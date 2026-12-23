@@ -86,8 +86,8 @@ CREATE TRIGGER mgt204_participant_once BEFORE INSERT ON public.thread_participan
 
 -- ---------- Repairs that name no tenant ----------
 
--- Whose repair it is on a lease with two or more people: the person on the lease who filed it, else another tenant who
--- filed it, else (entered by staff) the main tenant. NULL on a lease with one person: nothing changes there.
+-- Whose repair it is on a lease with two or more people: the person on the lease who filed it, else (entered by staff) the
+-- main tenant. A repair a tenant files names that tenant already. NULL on a lease with one person: nothing changes there.
 CREATE FUNCTION app.mgt204_repair_tenant(p_org uuid, p_lease uuid, p_reporter uuid) RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH people AS (
@@ -96,10 +96,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
      WHERE lp.org_id = p_org AND lp.lease_id = p_lease)
   SELECT CASE WHEN (SELECT count(*) FROM people) > 1 THEN coalesce(
     (SELECT contact_id FROM people WHERE user_id = p_reporter ORDER BY place LIMIT 1),
-    (SELECT c.id FROM public.contacts c WHERE c.org_id = p_org AND c.user_id = p_reporter AND c.is_tenant
-       AND NOT EXISTS (SELECT 1 FROM public.organizations o JOIN public.org_members m ON m.org_id = coalesce(o.live_org_id, o.id)
-         WHERE o.id = p_org AND m.user_id = p_reporter)
-     ORDER BY c.created_at, c.id LIMIT 1),
     (SELECT contact_id FROM people ORDER BY place LIMIT 1)) END
 $$;
 REVOKE ALL ON FUNCTION app.mgt204_repair_tenant(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
