@@ -123,7 +123,40 @@ BEGIN
  END LOOP;
 END $$;
 
--- The last check before sending: a confirmed visit that is over isn't announced any more.
+-- Messages LINE was asked to send without a clear yes. After the last try with the same key the message is recorded:
+-- 'line_unknown' (LINE may have it; it is never sent again in any way) or 'line_refused' (LINE said no, no Email address).
+CREATE FUNCTION app.b120_close_unanswered(p_org uuid,p_kinds text[],p_allowed jsonb) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+DECLARE r record; v app.b033_push_reservations;
+BEGIN
+ FOR r IN SELECT d.claim_id FROM app.b120_handoff_deliveries d
+   JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
+   JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
+   JOIN app.b033_push_reservations x ON x.org_id=d.org_id AND x.claim_id=d.claim_id
+  WHERE d.org_id=p_org AND d.status='pending' AND e.kind=ANY(p_kinds) AND p_allowed->>e.kind=h.persona
+   AND (x.status IN ('released','expired')
+    OR (x.status IN ('reserved','dispatching','unknown') AND least(x.notification_deadline,x.retry_until)<=clock_timestamp()))
+  ORDER BY e.admitted_at,d.claim_id LIMIT 25
+ LOOP
+  CONTINUE WHEN NOT pg_try_advisory_xact_lock(hashtextextended(r.claim_id::text,33));
+  PERFORM 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.claim_id=r.claim_id AND d.status='pending' FOR UPDATE SKIP LOCKED;
+  CONTINUE WHEN NOT FOUND;
+  SELECT x.* INTO v FROM app.b033_push_reservations x WHERE x.claim_id=r.claim_id FOR UPDATE SKIP LOCKED;
+  CONTINUE WHEN NOT FOUND OR v.status='settled';
+  IF v.status NOT IN ('released','expired') THEN
+   CONTINUE WHEN least(v.notification_deadline,v.retry_until)>clock_timestamp();
+   UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,owner_token=NULL,completed_at=clock_timestamp()
+    WHERE claim_id=r.claim_id;
+  END IF;
+  UPDATE public.deliveries SET status='failed',
+   error=CASE v.status WHEN 'released' THEN 'line_failed' ELSE 'line_unknown_possible_duplicate' END
+   WHERE org_id=p_org AND b033_claim_id=r.claim_id AND channel='line' AND status='queued';
+  UPDATE app.b120_handoff_deliveries SET status='withheld',reason=CASE v.status WHEN 'released' THEN 'line_refused' ELSE 'line_unknown' END
+   WHERE org_id=p_org AND claim_id=r.claim_id AND status='pending';
+ END LOOP;
+END $$;
+
+-- The last check before sending: a confirmed visit that is over isn't announced any more, nor an old payment result.
 CREATE OR REPLACE FUNCTION app.b120_repair_fresh(e app.b120_handoff_events) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE freshness_window CONSTANT interval := interval '72 hours';
@@ -134,6 +167,10 @@ BEGIN
   WHERE a.org_id=e.org_id AND a.id=e.source_id AND a.proposed_start>clock_timestamp())
  WHEN 'dispatch_assigned' THEN EXISTS(SELECT 1 FROM public.repair_vendor_jobs j WHERE j.org_id=e.org_id AND j.id=e.source_id
    AND j.sharing_approved_at>clock_timestamp()-freshness_window)
+ -- A payment result is a day old at most, so that switching LINE on or linking later never sends old ones. One hour
+ -- more than a day: every message meets one daily run.
+ WHEN 'payment_confirmed' THEN e.admitted_at>clock_timestamp()-interval '25 hours'
+ WHEN 'payment_rejected' THEN e.admitted_at>clock_timestamp()-interval '25 hours'
  ELSE e.kind NOT IN ('visit_agreed','visit_agreed_in_slots','vendor_time_confirmed')
   OR (e.admitted_at>clock_timestamp()-freshness_window AND EXISTS(SELECT 1 FROM app.b013_repair_appointments a
    WHERE a.org_id=e.org_id AND a.id=app.b120_visit_of(e) AND coalesce(a.proposed_end,a.proposed_start)>clock_timestamp())) END;
@@ -255,20 +292,71 @@ BEGIN
  fn:='app.b120_close_stale_repairs(uuid,text[],jsonb)'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
  IF md5(body)<>'7e9cb0a2763a20800b3fa8192a4d5e64' THEN RAISE EXCEPTION 'send at once: b120_close_stale_repairs changed' USING ERRCODE='23514'; END IF;
- amended:=replace(body,$q$
+ amended:=replace(replace(replace(body,$q$
  UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason=stale.reason,$q$,
   $q$
+ SELECT app.b120_close_unanswered(p_org,p_kinds,p_allowed);
  SELECT app.b120_close_not_needed(p_org,p_kinds,p_allowed);
- UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason=stale.reason,$q$);
- IF md5(amended)<>'d520a6cd254d2207fbc8fa54bfb69291' THEN RAISE EXCEPTION 'send at once: b120_close_stale_repairs patch failed' USING ERRCODE='23514'; END IF;
+ UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason=stale.reason,$q$),$q$ELSE 'repair_handoff_stale' END AS reason$q$,
+  $q$WHEN e.kind IN ('payment_confirmed','payment_rejected') THEN 'too_old' ELSE 'repair_handoff_stale' END AS reason$q$),$q$   AND app.b120_repair_fresh(e) IS NOT TRUE
+$q$,
+  $q$   AND app.b120_repair_fresh(e) IS NOT TRUE
+   -- LINE may still have this one. It is closed when its key ends.
+   AND NOT EXISTS(SELECT 1 FROM app.b033_push_reservations v WHERE v.claim_id=x.claim_id AND v.status IN ('reserved','dispatching','unknown'))
+$q$);
+ IF md5(amended)<>'202632a60226246a150bd853e82547dc' THEN RAISE EXCEPTION 'send at once: b120_close_stale_repairs patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.line_pending_items(uuid,timestamptz)'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
  IF md5(body)<>'c511e6d51c986a054d334a5ccc1b0250' THEN RAISE EXCEPTION 'send at once: line_pending_items changed' USING ERRCODE='23514'; END IF;
- amended:=replace(body,$q$'payment_rejected','visit_proposed','handover_published')$q$,
-  $q$'payment_rejected','visit_proposed','visit_agreed','visit_agreed_in_slots','handover_published')$q$);
- IF md5(amended)<>'0915f8a9b6855ff04839b9ecc08ffde8' THEN RAISE EXCEPTION 'send at once: line_pending_items patch failed' USING ERRCODE='23514'; END IF;
+ amended:=replace(replace(body,$q$'payment_rejected','visit_proposed','handover_published')$q$,
+  $q$'payment_rejected','visit_proposed','visit_agreed','visit_agreed_in_slots','handover_published')$q$),$q$         OR (e.reason='first_release_event_denied' AND$q$,
+  $q$         OR (e.lane='handoff' AND e.st='withheld' AND e.reason='line_unknown' AND e.err='line_unknown_possible_duplicate' AND e.ds='failed' AND e.failed_evidence)
+         OR (e.reason='first_release_event_denied' AND$q$);
+ IF md5(amended)<>'e67c706b8befbc8cbe2e156a351cdea3' THEN RAISE EXCEPTION 'send at once: line_pending_items patch failed' USING ERRCODE='23514'; END IF;
+ EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
+
+ fn:='app.b033_push_reserve(uuid,uuid,uuid,uuid,integer)'::regprocedure;
+ SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
+ IF md5(body)<>'b0046a470b42b142462909465b32dc16' THEN RAISE EXCEPTION 'send at once: b033_push_reserve changed' USING ERRCODE='23514'; END IF;
+ amended:=replace(body,$q$ IF NOT FOUND THEN RAISE EXCEPTION 'Notification unavailable' USING ERRCODE='22023'; END IF;
+$q$,
+  $q$ IF NOT FOUND THEN RAISE EXCEPTION 'Notification unavailable' USING ERRCODE='22023'; END IF;
+ -- LINE knows a message's key for 24 hours after the first request. Until then the daily run may ask again.
+ -- How old a message may get before its first request is app.b120_repair_fresh.
+ IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.claim_id=p_claim AND d.notification_id=p_notification) THEN
+  v_deadline:=now()+interval '23 hours 59 minutes';
+ END IF;
+$q$);
+ IF md5(amended)<>'2c499143158d2f3b850215bb0a30b099' THEN RAISE EXCEPTION 'send at once: b033_push_reserve patch failed' USING ERRCODE='23514'; END IF;
+ EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
+
+ fn:='app.b033_push_expire(uuid)'::regprocedure;
+ SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
+ IF md5(body)<>'fec3fdf992bd697c4ce2f91375d7c43a' THEN RAISE EXCEPTION 'send at once: b033_push_expire changed' USING ERRCODE='23514'; END IF;
+ amended:=replace(body,$q$  IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.claim_id=r.claim_id) THEN
+$q$,
+  $q$  IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.claim_id=r.claim_id) THEN
+   -- Sent right after the save: app.b120_close_unanswered records these as unknown. LINE may have them, so no Email.
+   IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
+     JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
+    WHERE d.org_id=p_org AND d.claim_id=r.claim_id AND e.kind IN ('payment_confirmed','payment_rejected','visit_proposed','visit_agreed',
+     'visit_agreed_in_slots','dispatch_assigned','vendor_time_confirmed')) THEN CONTINUE; END IF;
+$q$);
+ IF md5(amended)<>'ac3f72fedf73a8711440b4b375732c06' THEN RAISE EXCEPTION 'send at once: b033_push_expire patch failed' USING ERRCODE='23514'; END IF;
+ EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
+
+ fn:='app.owner_payment_reminder_line_reserve(uuid,uuid,uuid,uuid,jsonb,integer)'::regprocedure;
+ SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
+ IF md5(body)<>'26a56ee7ddb4cb5f3e8392c65815bf6e' THEN RAISE EXCEPTION 'send at once: owner_payment_reminder_line_reserve changed' USING ERRCODE='23514'; END IF;
+ amended:=replace(body,$q$  PERFORM app.b033_quota_alert_once(v_channel,v_month);
+  RETURN 'retry';$q$,
+  $q$  -- The day's limit isn't the month's: only the month's is reported.
+  IF EXISTS(SELECT 1 FROM public.line_push_usage u WHERE u.line_channel_id=v_channel AND u.period_month=v_month
+   AND u.pushed_count+u.reserved_count>=p_limit) THEN PERFORM app.b033_quota_alert_once(v_channel,v_month); END IF;
+  RETURN 'retry';$q$);
+ IF md5(amended)<>'c4dceff493017a84b4645d555073f51f' THEN RAISE EXCEPTION 'send at once: owner_payment_reminder_line_reserve patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 END $patch$;
 
@@ -323,22 +411,28 @@ BEGIN
   ORDER BY e.admitted_at,d.claim_id LIMIT 25;
 END $$;
 
--- A try that was cut off after the notice was written but before anything was reserved never reached LINE. Its five
--- minutes start again, so that the daily run sends it instead of treating it as "maybe sent".
-CREATE FUNCTION app.b120_notice_restart(p_org uuid,p_claim uuid) RETURNS void
-LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
- UPDATE public.notifications n SET scheduled_for=clock_timestamp()
- FROM app.b120_handoff_deliveries d
- WHERE d.org_id=p_org AND d.claim_id=p_claim AND d.status='pending' AND n.org_id=d.org_id AND n.id=d.notification_id AND n.status='queued'
-  AND greatest(n.created_at,n.scheduled_for)+interval '4 minutes'<=clock_timestamp()
-  AND NOT EXISTS(SELECT 1 FROM app.b033_push_reservations x WHERE x.claim_id=d.claim_id)
-  AND NOT EXISTS(SELECT 1 FROM app.b033_push_fallbacks x WHERE x.claim_id=d.claim_id)
-$$;
+-- An optional limit for one day, next to the monthly one: platform_settings line_push {"daily_limit": N}. All LINE lanes
+-- take their place in the month through this one row, so all of them count. No setting: no daily limit. A setting that
+-- can't be read refuses everything.
+ALTER TABLE public.line_push_usage ADD COLUMN usage_day date, ADD COLUMN day_count integer NOT NULL DEFAULT 0;
+CREATE FUNCTION app.line_push_day_limit() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE today date:=(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date; day_limit jsonb;
+BEGIN
+ NEW.day_count:=CASE WHEN OLD.usage_day=today THEN OLD.day_count ELSE 0 END+1;
+ NEW.usage_day:=today;
+ SELECT f.value->'daily_limit' INTO day_limit FROM public.platform_settings f WHERE f.key='line_push';
+ IF day_limit IS NULL THEN RETURN NEW; END IF;
+ IF day_limit::text!~'^[0-9]{1,4}$' THEN RETURN NULL; END IF;
+ IF NEW.day_count>day_limit::text::integer THEN RETURN NULL; END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER line_push_day_limit BEFORE UPDATE ON public.line_push_usage
+FOR EACH ROW WHEN (NEW.reserved_count>OLD.reserved_count) EXECUTE FUNCTION app.line_push_day_limit();
 
 REVOKE ALL ON FUNCTION app.b120_agreed_time(uuid,uuid), app.b120_visit_of(app.b120_handoff_events), app.b120_not_needed(app.b120_handoff_events),
  app.b120_close_not_needed(uuid,text[],jsonb,uuid[]), app.b120_repair_fresh(app.b120_handoff_events), app.b120_time_agreed(),
- app.b120_line_of(text,uuid,boolean,text[],jsonb), app.b120_notice_restart(uuid,uuid)
+ app.b120_close_unanswered(uuid,text[],jsonb), app.line_push_day_limit(), app.b120_line_of(text,uuid,boolean,text[],jsonb)
  FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.b120_line_of(text,uuid,boolean,text[],jsonb),
- app.b120_notice_restart(uuid,uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION app.b120_line_of(text,uuid,boolean,text[],jsonb) TO service_role;
 COMMIT;

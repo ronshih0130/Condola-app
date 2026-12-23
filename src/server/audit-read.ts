@@ -449,7 +449,7 @@ export type AuditView = {
 
 /** Written by the program, not by a person. A code word that isn't listed here shows nothing. */
 const REASON_LABELS: Record<string, string> = {
-  join_cancelled: "i_audit_r_join_cancelled", operator_drain: "i_audit_r_operator_drain", operator_settle: "i_audit_r_operator_settle",
+  operator_drain: "i_audit_r_operator_drain", operator_settle: "i_audit_r_operator_settle",
 };
 const REASON_CODE = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
 

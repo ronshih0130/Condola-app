@@ -1709,7 +1709,6 @@
  "i_audit_masked": "Sensitive fields are masked",
  "i_audit_system": "System",
  "i_audit_member": "Member",
- "i_audit_r_join_cancelled": "Join was cancelled, so this message wasn't sent",
  "i_audit_r_operator_drain": "No longer needed. Closed by Condola support, not sent",
  "i_audit_r_operator_settle": "Delivery couldn't be confirmed. Closed by Condola support",
  "i_audit_deleted": "Deleted",

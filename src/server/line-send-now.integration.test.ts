@@ -404,6 +404,114 @@ test("LINE's answer is lost: the next try has the same key, and LINE's 'already 
   assert.deepEqual(await rows({ source: id }), ["payment_confirmed:sent"]);
 });
 
+/** As if this message had been written and tried so many hours earlier. */
+async function age(source: string, hours: number) {
+  const { claim, notice, event } = (await db.query(`SELECT d.claim_id claim,d.notification_id notice,e.id event FROM app.b120_handoff_deliveries d
+    JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.source_id=$1`, [source])).rows[0];
+  const back = `interval '1 hour'*$2`;
+  // Events can't be changed; only the test's own clock does.
+  await db.query("BEGIN");
+  await db.query("ALTER TABLE app.b120_handoff_events DISABLE TRIGGER b120_events_immutable");
+  await db.query(`UPDATE app.b120_handoff_events SET admitted_at=admitted_at-${back} WHERE id=$1`, [event, hours]);
+  await db.query("ALTER TABLE app.b120_handoff_events ENABLE TRIGGER b120_events_immutable");
+  await db.query("COMMIT");
+  await db.query(`UPDATE notifications SET created_at=created_at-${back},scheduled_for=scheduled_for-${back} WHERE id=$1`, [notice, hours]);
+  await db.query(`UPDATE app.b033_push_reservations SET created_at=created_at-${back},started_at=started_at-${back},completed_at=completed_at-${back},
+    notification_deadline=notification_deadline-${back},retry_until=retry_until-${back} WHERE claim_id=$1`, [claim, hours]);
+  await db.query(`UPDATE deliveries SET queued_at=queued_at-${back} WHERE b033_claim_id=$1`, [claim, hours]);
+  return claim as string;
+}
+const attempt = async (claim: string) => (await db.query(`SELECT r.status reservation,r.has_unknown,x.status delivery,x.error,
+  (SELECT count(*)::int FROM app.b028_delivery_attempts a JOIN app.b120_handoff_deliveries d ON d.recipient_id=a.source_id WHERE d.claim_id=$1) emails
+  FROM app.b033_push_reservations r JOIN deliveries x ON x.b033_claim_id=r.claim_id AND x.channel='line' WHERE r.claim_id=$1`, [claim])).rows[0];
+
+for (const [name, first] of [["too many requests", () => 429], ["LINE's own error", () => 500], ["no answer", () => { throw new Error("synthetic"); }]] as const)
+  test(`${name} right after the save, and the daily run many hours later: asked again with the same key`, async t => {
+    t.mock.method(console, "warn", () => {});
+    answer = first;
+    const id = await payment();
+    await confirmPayment(admin, id);
+    await settled();
+    assert.deepEqual(await rows({ source: id }), ["payment_confirmed:pending"]);
+    await age(id, 23);
+    answer = () => 200;
+    await daily();
+    assert.equal(pushes.length, 2);
+    assert.deepEqual(pushes[1], pushes[0], "the same request with the same key");
+    assert.deepEqual(await rows({ source: id }), ["payment_confirmed:sent"]);
+  });
+
+test("no clear answer until LINE's key ends: recorded as unknown, and never sent again in any way", async t => {
+  t.mock.method(console, "warn", () => {});
+  await db.query("UPDATE contacts SET email='payer@example.invalid' WHERE id=$1", [lease.contact]);
+  try {
+    answer = () => 500;
+    const id = await payment();
+    await confirmPayment(admin, id);
+    await settled();
+    await age(id, 23);
+    await daily();
+    assert.equal(pushes.length, 2);
+    assert.deepEqual(await rows({ source: id }), ["payment_confirmed:pending"]);
+    const claim = await age(id, 1);
+    answer = () => 200;
+    await daily();
+    await daily();
+    assert.equal(pushes.length, 2, "LINE doesn't know the key any more: asking again could be a second message");
+    assert.deepEqual(await rows({ source: id }), ["payment_confirmed:withheld/line_unknown"]);
+    assert.deepEqual(await attempt(claim), { reservation: "expired", has_unknown: true, delivery: "failed", error: "line_unknown_possible_duplicate", emails: 0 });
+    assert.equal((await db.query("SELECT code FROM app.line_pending_items($1,clock_timestamp()) WHERE claim=$2", [ORG_ID, claim])).rows[0].code, "terminal");
+  } finally { await db.query("UPDATE contacts SET email=NULL WHERE id=$1", [lease.contact]); }
+});
+
+test("LINE says no and there is no Email address: the daily run closes the message", async () => {
+  answer = () => 400;
+  const id = await payment();
+  await confirmPayment(admin, id);
+  await settled();
+  await daily();
+  assert.equal(pushes.length, 1);
+  assert.deepEqual(await rows({ source: id }), ["payment_confirmed:withheld/line_refused"]);
+});
+
+test("switching LINE on later sends no old payment result", async () => {
+  const old = await payment(), young = await payment();
+  await withoutSending(async () => { await confirmPayment(admin, old); await rejectPayment(admin, young, "金額不符"); });
+  await age(old, 26);
+  await age(young, 23);
+  assert.deepEqual(await now("payment", old), []);
+  await daily();
+  assert.equal(pushes.length, 1);
+  assert.deepEqual([await rows({ source: old }), await rows({ source: young })], [["payment_confirmed:suppressed/too_old"], ["payment_rejected:sent"]]);
+});
+
+test("the daily limit: no message above it, and the next day's run sends what waited", async t => {
+  const usage = async () => (await db.query("SELECT day_count,pushed_count,reserved_count FROM line_push_usage WHERE line_channel_id=$1", [channel])).rows[0];
+  const limit = async (daily_limit: unknown) => setPlatform("line_push", { ...ON, allowed_contact_ids: [...people.keys()], daily_limit });
+  const send = async () => { const id = await payment(); await confirmPayment(admin, id); await settled(); return id; };
+  try {
+    await send();
+    const before = await usage();
+    assert.ok(before.day_count > 0);
+    await limit(before.day_count + 1);
+    await send();
+    const waits = await send();
+    assert.equal(pushes.length, 2);
+    assert.deepEqual(await usage(), { ...before, day_count: before.day_count + 1, pushed_count: before.pushed_count + 1 });
+    assert.deepEqual(await rows({ source: waits }), ["payment_confirmed:pending"]);
+    await db.query("UPDATE line_push_usage SET usage_day=usage_day-1 WHERE line_channel_id=$1", [channel]);
+    await daily();
+    assert.equal(pushes.length, 3);
+    assert.deepEqual(await rows({ source: waits }), ["payment_confirmed:sent"]);
+    assert.equal((await usage()).day_count, 1);
+    for (const broken of ["20", -1, 1.5, null, 0]) await t.test(`a limit of ${JSON.stringify(broken)} refuses everything`, async () => {
+      await limit(broken); await send();
+      assert.equal(pushes.length, 3);
+    });
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_quota_alerts")).rows[0].n, 0, "the month's limit isn't reached");
+  } finally { await allowPeople(); }
+});
+
 test("cut off before anything was reserved: the daily run sends it, although its five minutes are long over", async () => {
   const id = await payment();
   await withoutSending(() => confirmPayment(admin, id));
@@ -467,7 +575,7 @@ test("another company's id, an unknown id and a sandbox reach nobody", async (t:
   assert.deepEqual(await now("visit", id), []);
   for (const role of ["anon", "authenticated"]) await t.test(role, async () => {
     assert.equal((await db.query(`SELECT has_function_privilege($1,'app.b120_line_of(text,uuid,boolean,text[],jsonb)','EXECUTE')
-      OR has_function_privilege($1,'app.b120_notice_restart(uuid,uuid)','EXECUTE') p`, [role])).rows[0].p, false);
+      OR has_function_privilege($1,'app.b120_close_unanswered(uuid,text[],jsonb)','EXECUTE') p`, [role])).rows[0].p, false);
   });
   assert.deepEqual(pushes, []);
 });

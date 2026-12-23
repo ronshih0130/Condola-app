@@ -28,8 +28,10 @@ The owner's first notice already went out at once and is unchanged.
 
 - Cloudflare lets work run for up to 30 seconds after the response and then cancels it ([Context, waitUntil](https://developers.cloudflare.com/workers/runtime-apis/context/)).
 - A message is started only in the first 8 seconds after the save. LINE's answer is awaited for 10 seconds at most.
-- **Cut off before anything was reserved:** the daily run sends the message. Its notice may be older than the five minutes a send may take, so `app.b120_notice_restart` gives it a new start. It does this only for a message without a reservation.
-- **Cut off after the reservation:** nobody knows whether LINE took it. The next run repeats the same request with the same `X-Line-Retry-Key`, as before. LINE keeps the key for 24 hours and answers 409 when it already took the message ([Retrying a request](https://developers.line.biz/en/docs/messaging-api/retrying-api-request/)).
+- **Cut off before anything was reserved:** the daily run sends the message. The five minutes other notices have for their first try don't apply here.
+- **No clear answer (429, 5xx, no answer, or cut off after the reservation):** nobody knows whether LINE took it. The reservation stays open for 23 hours and 59 minutes. The daily run repeats the same request with the same `X-Line-Retry-Key`, three tries at most. LINE keeps the key for 24 hours and answers 409 when it already took the message ([Retrying a request](https://developers.line.biz/en/docs/messaging-api/retrying-api-request/)).
+
+- **Still no clear answer when the key ends:** the row is closed as `withheld / line_unknown`. LINE may have the message, so it isn't sent again, neither by LINE nor by Email. A message LINE refused, for somebody without an Email address, is closed as `withheld / line_refused`.
 
 The sending after the save and the daily run take the same lock and share one reservation for each message, so both together send it once.
 
@@ -45,6 +47,11 @@ Read again right before the first try and when the daily run picks a message up.
 | Confirmed time | The time was changed or taken back, the visit is over, or the job or repair ended. After a change only the newest time is sent |
 
 A message with a reservation is never closed this way: LINE may already have it.
+
+## Limits
+
+- **Age.** A payment result is sent for 25 hours at most, then closed as `suppressed / too_old`. So switching LINE on, or linking later, never sends old results. It is one hour more than a day because the daily run isn't exact to the minute: every message meets one run. The repair messages keep their 72 hours.
+- **A day.** `platform_settings.line_push.daily_limit` (a whole number, 0 to 9999) refuses every message above that number on one day in Taipei, for all kinds of LINE messages together. A refused message waits or goes by Email, as with the monthly limit. No value means no daily limit. A value that can't be read refuses everything. A second try of the same message isn't counted again.
 
 ## Rollback
 

@@ -156,8 +156,6 @@ async function deliverLineOnly(orgId: string, rows: HandoffRow[], deps: HandoffD
     const target = await deps.resolveRecipient({ orgId, channelId, linkId, contactId }).catch(() => null);
     if (!target?.to) return undo("no_recipient");
     if (late()) return undo("later");
-    // The notice may be left from a try that was cut off before anything was reserved.
-    await c.query("SELECT app.b120_notice_restart($1,$2)", [orgId, ctx.claimId]);
     return { status: "send" as const, ctx, content, persona, channelId, liffId, target };
    });
    if (decided.status === "origin_unset") {
