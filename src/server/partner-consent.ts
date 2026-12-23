@@ -21,6 +21,8 @@ import {
 export type PartnerRuntime = {
   config: PartnerDocumentConfig;
   privacyVersion?: string;
+  /** Tests only. The app always uses PARTNER_PRIVACY_MIN_VERSION. */
+  minimum?: string;
   text(entry: PartnerDocument): string | Promise<string>;
   report(entry: { doc_type: PartnerDocType; locale: string }): void;
 };
@@ -86,7 +88,7 @@ export async function verifiedPartnerDocuments(
 }
 
 /** OFF performs only the settings read. Once enabled, the company needs
- * verified privacy evidence. Unrelated database read failures retain D2.
+ * verified privacy evidence, of the minimum version or later. Unrelated database read failures retain D2.
  */
 export async function readPartnerStateOn(
   client: Client,
@@ -138,7 +140,7 @@ async function evaluatePartnerStateOn(
         WHERE c.company_id = $1 AND c.doc_type = 'privacy'`,
       [session.liveOrgId],
     );
-    return { active: true, required: !partnerConsentCovered(documents, result.rows), admin, documents };
+    return { active: true, required: !partnerConsentCovered(documents, result.rows, runtime.minimum), admin, documents };
   } catch {
     reportPartnerReadFailure("evidence");
     return { active: true, required: true, admin, documents: [] };

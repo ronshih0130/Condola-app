@@ -103,7 +103,7 @@ function exactFirst(a: TodayRow, b: TodayRow): number {
   // Within one repair step, exact waits come before approximate ones (Design Session 2026-11-16).
   return a.type === "repair" && b.type === "repair" && kindRank(a) < 20 ? Number(b.row.sinceExact) - Number(a.row.sinceExact) : 0;
 }
-export function oldestFirst(rows: TodayRow[]): TodayRow[] {
+export function oldestFirst(rows: TodayRow[], limit = 50): TodayRow[] {
   return [...rows].sort((a, b) => {
     const rank = kindRank(a) - kindRank(b);
     if (rank) return rank;
@@ -112,7 +112,7 @@ export function oldestFirst(rows: TodayRow[]): TodayRow[] {
     const left = rowDate(a), right = rowDate(b);
     const difference = (left ? Date.parse(left) : Infinity) - (right ? Date.parse(right) : Infinity);
     return (Number.isNaN(difference) ? 0 : difference) || rowKey(a).localeCompare(rowKey(b));
-  }).slice(0, 50);
+  }).slice(0, limit);
 }
 export type RepairMineStep = "confirm_cost" | "dispatch" | "re_estimate" | "in_progress";
 export type WaitingParty = "tenant" | "owner" | "vendor" | "manager";
