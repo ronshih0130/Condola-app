@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { recordMoneyCopy as c } from "../../../../i18n/lanes/brand-v3-record-money";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
-import { latePaymentText } from "../../../../i18n/lanes/brand-v3-late-payment";
+import { lateMoneyText, type LateMoney } from "../../../../i18n/lanes/brand-v3-late-payment";
 import { PaymentMonthNote } from "../money/payment-month-note";
 import { ManagerStatusTag } from "../status-tag";
 
@@ -73,7 +73,7 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
   const inFlight = useRef(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<Payload | null>(null);
-  const [done, setDone] = useState<{ remainder: number; paid: number; currency: string; late: { day: string; month: string } | null } | null>(null);
+  const [done, setDone] = useState<{ remainder: number; paid: number; currency: string; late: LateMoney | null } | null>(null);
   const alertRef = useRef<HTMLParagraphElement>(null);
   // On a phone the line sits below the fold: bring it into view and announce it.
   useEffect(() => { if (error) { alertRef.current?.scrollIntoView?.({ block: "center" }); alertRef.current?.focus({ preventScroll: true }); } }, [error]);
@@ -130,9 +130,9 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
       const chosen = choices.find(choice => choice.leaseId === payload.leaseId) ?? lease;
       const minor = Math.round(payload.amountMajor * 100);
       // MGT-200-AC1: the month is fixed by the save, and can be a later one than the note under the date said.
-      const month = (result as { result?: { reportMonth?: unknown } }).result?.reportMonth;
+      const { reportMonth: month, reportStart: start } = (result as { result?: { reportMonth?: unknown; reportStart?: unknown } }).result ?? {};
       setDone({ remainder: chosen.balanceMinor - minor, paid: chosen.paidMinor + minor, currency: chosen.currency,
-        late: typeof month === "string" ? { day: payload.paidOn, month } : null });
+        late: typeof month === "string" ? { day: payload.paidOn, month, start: typeof start === "string" ? start : null } : null });
       router.refresh();
     } finally {
       inFlight.current = false;
@@ -145,7 +145,7 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
     {done ? <section className="v3-record-money" aria-live="polite">
       {/* The save is confirmed on both done states; a remainder adds 部分已繳 under it (CoS 12/05). */}
       <p>{c.done}</p>
-      {done.late ? <p data-testid="payment-month-saved">{latePaymentText("zh-TW", "saved", done.late.day, done.late.month)}</p> : null}
+      {done.late ? <p data-testid="payment-month-saved">{lateMoneyText("zh-TW", "saved", done.late)}</p> : null}
       {done.remainder > 0 ? <>
         <div><ManagerStatusTag status={partial.partial}>{partial.partial}</ManagerStatusTag></div>
         <p>{partial.partialAmounts.replace("{paid}", money(done.paid, done.currency)).replace("{balance}", money(done.remainder, done.currency))}</p>
@@ -164,7 +164,7 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
         {lease && <p className="v3-record-balance">{c.balance.replace("{money}", money(lease.balanceMinor, lease.currency))}</p>}
         <label>{c.amount}<input required type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} /></label>
         <label>{c.date}<input required type="date" value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>
-        {lease ? <PaymentMonthNote locale="zh-TW" leaseId={lease.leaseId} day={paidOn} /> : null}
+        {lease ? <PaymentMonthNote locale="zh-TW" of={{ leaseId: lease.leaseId }} day={paidOn} /> : null}
         <fieldset className="v3-record-method"><legend>{c.method}</legend>
           <label><input type="radio" name="method" checked={method === "cash"} onChange={() => setMethod("cash")} />{c.cash}</label>
           <label><input type="radio" name="method" checked={method === "bank_transfer"} onChange={() => setMethod("bank_transfer")} />{c.transfer}</label>
