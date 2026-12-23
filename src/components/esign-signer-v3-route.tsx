@@ -9,11 +9,18 @@ import { signerTasksUI3, signerLeaseUI3, ownerLeaseFilesUI3, type CompanyAssignm
 import { SignerV3, SigningTaskV3 } from "./esign-signer-v3";
 import { signerCopy3 } from "../i18n/lanes/brand-v3-signer";
 
-/** TEN-60-AC14: notice above the normal lease, never a replacement signer page. */
-export function SignerVoidedNotice3({ view }: { view: Pick<SignerView3, "company" | "cancelled"> }) {
+/** TEN-60-AC14: notice above the normal lease, never a replacement signer page. On the staff page it stands alone, so `home` adds the way back. */
+export function SignerVoidedNotice3({ view, home }: { view: Pick<SignerView3, "company" | "cancelled">; home?: string }) {
   return <section className="card pad" data-testid="signer-voided-v3">
     <p>{signerCopy3.voided(view.company)}</p>{!view.cancelled && <p>{signerCopy3.voidedNext(view.company)}</p>}
+    {home ? <Link className="btn sec block" href={home}>{signerCopy3.home}</Link> : null}
   </section>;
+}
+/** MGT-158-AC6: the staff page before step 1 when nothing can check who they are (signerNoIdentity3). Same sentences as step 2. */
+export function SignerNoIdentity3({ view }: { view: SignerView3 }) {
+  return <><SignerStyle3 /><section className="signer-v3" data-testid="signer-v3-no-identity"><h1>{signerCopy3.signing}</h1>
+    <div className="card pad signer-v3-card"><p>{(view.identityMethods.includes("email") ? signerCopy3.paused : signerCopy3.lineUnavailable)(view.company)}</p>
+      <Link className="btn sec block" href="/m">{signerCopy3.home}</Link></div></section></>;
 }
 
 export function SignerStyle3() {

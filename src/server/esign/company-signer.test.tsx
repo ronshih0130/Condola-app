@@ -8,13 +8,13 @@ import { NextRequest } from "next/server";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { signerHasFrame3, type SignerView3 } from "../../lib/esign-signer-v3";
+import { signerHasFrame3, signerNoIdentity3, type SignerView3 } from "../../lib/esign-signer-v3";
 import { middleware } from "../../middleware";
 import { sessionLanding } from "../b064-notification-landing";
 import type { CenterOpened } from "../notification-center";
 import type { Session } from "../types";
 import { EsignDenied, EsignUnavailable } from "./access";
-import { companySigningsToday3, companySigningUI3, signerAvailableFor3 } from "./signer-ui";
+import { companySigningsToday3, companySigningUI3, signerAvailableFor3, companySigningAvailable3 } from "./signer-ui";
 
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
 const LEASE = "00000000-0000-4000-8000-000000000003", CASE = "00000000-0000-4000-8000-000000000001", VERSION = "00000000-0000-4000-8000-000000000002";
@@ -47,22 +47,29 @@ test("staff admission: only management roles, only with e-sign and brand_v3 on; 
       flow: { signerLeaseVersion: async () => { calls.push("version"); if (patch.read) throw patch.read; return { caseId: CASE, versionId: VERSION }; },
         signerView: async () => { calls.push("view"); return view; }, tasks: async () => [],
         companyAssignments: async () => { calls.push("today"); if (patch.read) throw patch.read; return []; } } };
-    return { calls, page: () => companySigningUI3(session, LEASE, deps), today: () => companySigningsToday3(session, deps), admitted: await signerAvailableFor3(session, deps) };
+    return { calls, page: () => companySigningUI3(session, LEASE, deps), today: () => companySigningsToday3(session, deps), admitted: await signerAvailableFor3(session, deps), gate: () => companySigningAvailable3(session, deps) };
   };
   const ok = await run(staff);
   assert.equal(await ok.page(), view); assert.deepEqual(ok.calls, ["version", "view"]);
   for (const [label, r] of [
     ["accountant", await run({ ...staff, role: "accountant" })], ["maintenance", await run({ ...staff, role: "maintenance" })],
     ["e-sign off", await run(staff, { enabled: false })], ["brand off", await run(staff, { brand: false })],
-    ["brand lookup fails", await run(staff, { brand: new Error("lookup") })], ["not rolled out", await run(staff, { available: false })],
+    ["not rolled out", await run(staff, { available: false })],
     ["membership gone", await run(staff, { available: new EsignDenied("gone") })],
   ] as const) {
-    assert.equal(r.admitted, false, label); assert.equal(await r.page(), null, label);
+    assert.equal(r.admitted, false, label); assert.equal(await r.gate(), false, label); assert.equal(await r.page(), null, label);
     assert.deepEqual(await r.today(), { state: "off" }, label); assert.deepEqual(r.calls, [], `${label}: no signing read`);
   }
   for (const kind of ["tenant", "owner"] as const) assert.equal(await (await run({ ...staff, kind, role: null })).page(), null, `${kind} never uses the staff page`);
   for (const read of [new EsignDenied("Membership changed"), new EsignUnavailable("off")]) {
     assert.equal(await (await run(staff, { read })).page(), null); assert.deepEqual(await (await run(staff, { read })).today(), { state: "off" });
+  }
+  // A setting that can't be read is an error on the staff page and 今天, not "off"; the shared helper still fails closed.
+  for (const patch of [{ brand: new Error("lookup") }, { available: new Error("lookup") }]) {
+    const r = await run(staff, patch);
+    assert.equal(r.admitted, false);
+    for (const read of [r.gate, r.page, r.today]) await assert.rejects(read(), /lookup/);
+    assert.deepEqual(r.calls, []);
   }
   await assert.rejects((await run(staff, { read: new Error("database") })).page(), /database/);
   await assert.rejects((await run(staff, { read: new Error("database") })).today(), /database/);
@@ -70,17 +77,17 @@ test("staff admission: only management roles, only with e-sign and brand_v3 on; 
 
 test("page: the named signer gets the shared steps; others get 404; finished states go to the lease card; a void is the tenant's notice", async () => {
   const run = async (signing: unknown, search: Record<string, string> = {}, id = LEASE, session = staff) => {
-    const calls: string[] = [], SignerRoute3 = () => null, SignerVoidedNotice3 = () => null;
+    const calls: string[] = [], SignerRoute3 = () => null, SignerVoidedNotice3 = () => null, SignerNoIdentity3 = () => null;
     const page = compile("src/app/m/leases/[id]/esign/page.tsx", {
-      "@/components/esign-signer-v3-route": { SignerRoute3, SignerVoidedNotice3 }, "@/lib/esign-signer-v3": { signerHasFrame3 },
+      "@/components/esign-signer-v3-route": { SignerRoute3, SignerVoidedNotice3, SignerNoIdentity3 }, "@/lib/esign-signer-v3": { signerHasFrame3, signerNoIdentity3 },
       "@/lib/notification-context": createRequire(import.meta.url)("../../lib/notification-context"), "@/server/repair-rules": createRequire(import.meta.url)("../repair-rules"),
-      "@/server/esign/signer-ui": { signerAvailableFor3: async () => true, companySigningUI3: async (_s: Session, lease: string) => { calls.push(lease); return signing; } },
+      "@/server/esign/signer-ui": { companySigningAvailable3: async (s: Session) => s.kind === "staff", companySigningUI3: async (_s: Session, lease: string) => { calls.push(lease); return signing; } },
       "@/server/page-flag-gate": { withPageFlagGate: (spec: { flag: (s: Session) => Promise<boolean> }, Page: (p: unknown, s: Session) => unknown) =>
         async (props: unknown) => { if (!await spec.flag(session)) throw new Error("404"); return Page(props, session); } },
       "next/navigation": { notFound: () => { throw new Error("404"); }, redirect: (to: string) => { throw new Error("to " + to); } },
     });
     const result = await page.default({ params: Promise.resolve({ id }), searchParams: Promise.resolve(search) }).catch((e: Error) => e.message);
-    return { calls, result, SignerRoute3, SignerVoidedNotice3 };
+    return { calls, result, SignerRoute3, SignerVoidedNotice3, SignerNoIdentity3 };
   };
   for (const patch of [{}, { status: "pending_identity" }, { status: "pending_review" }, { status: "pending_signature" }, { status: "pending_identity", identityMethods: ["line"] }] as Partial<SignerView3>[]) {
     const r = await run({ ...view, ...patch }, { step: "4" });
@@ -94,6 +101,12 @@ test("page: the named signer gets the shared steps; others get 404; finished sta
   for (const cancelled of [true, false]) {
     const r = await run({ company: "安居物業", cancelled, versionStatus: "voided" });
     assert.equal(r.result.type, r.SignerVoidedNotice3); assert.equal(r.result.props.view.cancelled, cancelled);
+    assert.equal(r.result.props.home, "/m", "TEN-60-AC14: the way back");
+  }
+  // No way to check who they are before step 1: say so, also from the bell, instead of a round trip to 「前往簽署」.
+  for (const patch of [{ identityAvailable: { email: false, line: false } }, { identityMethods: ["line"] }] as Partial<SignerView3>[]) for (const search of [{}, { via: "n", nk: "esign_signer_assigned" }] as Record<string, string>[]) {
+    const r = await run({ ...view, ...patch }, search);
+    assert.equal(r.result.type, r.SignerNoIdentity3); assert.equal(r.result.props.view.versionId, VERSION);
   }
   // MGT-158-AC20: an old bell row opens the lease's card, with its notification line kept.
   const bell = { via: "n", nk: "esign_signer_assigned", other: "x" };
@@ -117,6 +130,17 @@ test("the four steps in the staff app: the tenant's approved copy, no ID photo s
     assert.doesNotMatch(html, /\/t\/|身分證件/);
   }
   assert.match(render({ waitingForId: true, status: "pending_signature" }), /href="\/m"/);
+});
+
+test("staff page without the steps: the adopted sentence for why, and the way back to 今天", () => {
+  const blocked = (patch: Partial<SignerView3>) => renderToStaticMarkup(React.createElement(route.SignerNoIdentity3, { view: { ...view, ...patch } }));
+  const noMail = blocked({ identityAvailable: { email: false, line: false } }), lineOnly = blocked({ identityMethods: ["line"] });
+  assert.match(noMail, /簽署租約.*目前無法寄送驗證碼，請稍後再試，或聯絡安居物業。.*href="\/m"[^>]*>回首頁/);
+  assert.match(lineOnly, /目前尚無法以 LINE 確認你的身分。請聯絡安居物業，改以 Email 驗證碼或紙本簽約。.*href="\/m"[^>]*>回首頁/);
+  const notice = (props: object) => renderToStaticMarkup(React.createElement(route.SignerVoidedNotice3, props));
+  const voided = { company: "安居物業", cancelled: false };
+  assert.match(notice({ view: voided, home: "/m" }), /此份簽署已由安居物業作廢，你無需再簽署。.*href="\/m"[^>]*>回首頁/);
+  assert.doesNotMatch(notice({ view: voided }), /<a /, "a tenant's notice sits above their lease");
 });
 
 test("R15-TODAY-SIGN card: approved copy, the lease's place and tenant, a text link, no solid button", () => {

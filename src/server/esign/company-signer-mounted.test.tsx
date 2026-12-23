@@ -27,13 +27,13 @@ const source = `
     step: async form => { const step = form.get("step"); window.calls.push(step); view = { ...view, status: next[step] }; return ok; },
     email: async () => { window.calls.push("email"); const now = Date.now();
       view = { ...view, challenge: { issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 600000).toISOString() } }; return { ...ok, emailOutcome: "sent" }; },
-    sign: async input => { window.calls.push("sign:" + input.strokes.length); return { ...ok, completion: "done" }; },
+    sign: async input => { window.calls.push("sign:" + input.strokes.length); if (window.refuse) { window.refuse = false; return { ok: false, error: "errors.forbidden" }; } return { ...ok, completion: "done" }; },
   };
   const root = createRoot(document.getElementById("root"));
   const session = { kind: "staff", role: "manager", locale: "zh-TW", orgId: "org", liveOrgId: "org", userId: "user", sessionId: "session", environment: "live" };
-  window.refresh = () => root.render(<ManagerShellV3 areas={areasFor(session)} tabs={tabsFor(session)} locale="zh-TW" name="陳志明" role="manager" firm="安居物業"
+  window.refresh = () => { window.refreshes = (window.refreshes ?? 0) + 1; root.render(<ManagerShellV3 areas={areasFor(session)} tabs={tabsFor(session)} locale="zh-TW" name="陳志明" role="manager" firm="安居物業"
     sandbox={false} showReset={false} hasLiveCompany canSwitchCompany={false} todayTitle="今天" buildSha="test" trialBanner={null}>
-    <SignerV3 key="version" view={view} party="m" actions={actions} /></ManagerShellV3>);
+    <SignerV3 key="version" view={view} party="m" actions={actions} /></ManagerShellV3>); };
   window.refresh();
 `;
 
@@ -97,11 +97,18 @@ test("the company signer completes the four steps at 390 px and on a desktop", {
     const canvas = (await page.locator("canvas").boundingBox())!;
     await page.mouse.move(canvas.x + 20, canvas.y + 20); await page.mouse.down();
     await page.mouse.move(canvas.x + 120, canvas.y + 60, { steps: 5 }); await page.mouse.move(canvas.x + 200, canvas.y + 30, { steps: 5 }); await page.mouse.up();
+    // Refused (signed or voided in another tab): the state is read again. Still this step: the message, and the drawing stays.
+    const refreshes = () => page.evaluate(() => (window as unknown as { refreshes: number }).refreshes);
+    const before = await refreshes();
+    await page.evaluate(() => { (window as unknown as { refuse: boolean }).refuse = true; });
+    await sign.click();
+    await page.getByRole("alert").filter({ hasText: "沒有存成功，請再試一次。" }).waitFor();
+    assert.equal(await refreshes(), before + 1, "a refused signature reads the state again");
     await sign.click();
     await page.getByRole("heading", { level: 1, name: "你已完成簽署。" }).waitFor();
     assert.equal(await page.getByRole("link", { name: "回首頁" }).getAttribute("href"), "/m");
     assert.equal(await page.getByText("我的租約").count(), 0, "no pointer to a tenant page");
-    assert.deepEqual(await page.evaluate(() => (window as unknown as { calls: string[] }).calls), ["consent", "email", "confirm", "review", "sign:1"]);
+    assert.deepEqual(await page.evaluate(() => (window as unknown as { calls: string[] }).calls), ["consent", "email", "confirm", "review", "sign:1", "sign:1"]);
     assert.deepEqual(errors, []);
     await page.close();
   });
