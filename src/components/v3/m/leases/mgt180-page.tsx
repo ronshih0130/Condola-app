@@ -16,8 +16,8 @@ import { esignV3PresentationFor } from "../../../../server/esign/ui-v3";
 import { esignFlowV3 } from "../../../../server/esign/v3";
 import { paperContractAvailableFor } from "../../../../server/paper-contract-v3";
 import { leaseInviteCardsV3, type TenantInviteCard } from "../../../../server/invite-card";
-import { roomInviteEnabledForOrg } from "../../../../server/room-invite";
 import { readCreateSigningBannerState } from "../../../../server/esign/create-signing-state";
+import { realEmailLaneEnabled } from "../../../../server/real-email-lane";
 import { receiptsEnabled, readReceipts } from "../../../../server/b011-receipts";
 import { loadR3mo, r3moEnabled } from "../../../../server/b011-r3mo";
 import { readHandover } from "../../../../server/handover";
@@ -42,7 +42,8 @@ import { brandV3AuditCopy } from "../../../../i18n/lanes/brand-v3-r5-audit";
 import { InviteCardV3 } from "../invite-card";
 import { EsignPanelV3 } from "./esign-panel";
 import { signingLead } from "./esign-model";
-import { CreateInviteBanner, type CreateInviteBannerData } from "./create-invite-banner";
+import { CreateInviteBanner } from "./create-invite-banner";
+import { createInviteBannerData } from "./create-invite-banner-rules";
 import { PaperContractEntry } from "../../paper-contract/entry";
 import { IdvCard } from "../../../idv-card";
 import { LeaseTermsForm, LeaseTermsSaved } from "../../../lease-terms-form";
@@ -273,18 +274,12 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
 
   // 1. The post-create banner (R40-CREATED, MGT-172-AC7/AC9), as built.
   let banner: React.ReactNode = null;
-  if (query.created === "1" && cards && signingV3) {
-    let data: CreateInviteBannerData | undefined;
-    const outcome = await readCreateSigningBannerState(viewer, id).catch(() => "unavailable" as const);
-    const accepted = cards.find(card => card.data.state === "pending" && card.data.delivery === "accepted" && card.data.channel === "email");
-    const link = cards.find(card => card.data.state === "pending" && card.data.delivery === "link");
-    if (outcome === "email" && accepted?.data.state === "pending") data = { state: "email", email: accepted.data.to };
-    else if (outcome === "link" && link) data = { state: "link", contactId: link.contactId };
-    else if (outcome === "notified") data = { state: "notified" };
+  if (query.created === "1" && cards) {
+    const outcome = signingV3 ? await readCreateSigningBannerState(viewer, id).catch(() => null) : null;
+    const data = createInviteBannerData({ signing: signingV3, outcome, cards, emailLive: realEmailLaneEnabled(viewer.orgId, process.env) });
     banner = data ? <CreateInviteBanner data={data} leaseId={id} locale="zh-TW" /> : null;
   }
-  if (!banner && query.created === "1") banner = <div className="alert ok" data-testid="lease-created">
-    {signingV3 && await roomInviteEnabledForOrg(viewer.orgId).catch(() => false) ? mgt172Copy("zh-TW").leaseCreated : makeT("zh-TW")("i_lease_created")}</div>;
+  if (!banner && query.created === "1") banner = <div className="alert ok" data-testid="lease-created">{mgt172Copy("zh-TW").leaseCreated}</div>;
 
   // 5. 身分證件: not sent, not cancelled, not imported, while the ID is missing (MGT-158-AC9 check unchanged). Fixes LP-4.
   const reviewer = manager && canReviewId(viewer);

@@ -58,7 +58,7 @@ export async function RenewalWizardPage({ session, params }: { session: Session;
   const values = handoff.inputs;
   return <>
     <PageHeader title={t('s_c93e6db')} crumb={t('s_fba85ae')} />
-    <LeaseWizard rooms={rooms} tenants={tenants} firmLocale={firm.defaultLocale} showLine={showDemoLineCopy(admitted.environment)}
+    <LeaseWizard v3 rooms={rooms} tenants={tenants} firmLocale={firm.defaultLocale} showLine={showDemoLineCopy(admitted.environment)}
       callingCode={country.callingCode} billingEnabled={billingEnabled}
       renewal={{ handoffId: handoff.handoffId, roomId: handoff.targetId, tenantContactId: handoff.tenantContactId, tenantName: tenant.name,
         start: values.startDate, months: values.months, rent: values.rent, dueDay: values.dueDay, depositMonths: values.depositMonths,
