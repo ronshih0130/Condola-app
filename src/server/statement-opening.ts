@@ -3,6 +3,18 @@ import { one } from "./db";
 import { FlowError } from "./errors";
 import { paymentMonthDaySql } from "./payment-report-month";
 
+/** MGT-198-AC8: what the expense should have been, for a report that was not issued before the correction. */
+export type CorrectedExpense = { id: string; amount_minor: string; bill_to: string };
+/** A difference from an earlier report of this owner. `amount_minor` is what is not settled by hand yet. */
+export type CorrectionFact = {
+  id: string; /** Counts up: the order they were made in. */ seq: string; correction_id: string; reported_id: string; reported_month: string; property_id: string; category: string;
+  description: string | null; incurred_on: string; amount_minor: string;
+  /** For the owner's sentences (correction-notes.ts). `difference_minor` is all of it, also what was settled by hand. */
+  expense_id: string; was_minor: string; was_bill_to: string; now_minor: string; now_bill_to: string; read_before: boolean; follows: boolean;
+  target_minor: string; difference_minor: string; returned_minor: string; returned_by_hand: boolean; property_name: string; unit_label: string; company: string;
+  bill_start: string | null; bill_end: string | null; others: Array<{ name: string; amount: string }>;
+};
+
 export type PreviousStatementClosing = {
   id: string;
   version: string; // Base row xmin (also retained in the preview fingerprint).
@@ -24,7 +36,66 @@ const RLS_BYPASS = `(SELECT bool_and(r.rolname=current_user OR me.rolsuper OR me
      'app.owner_statement_details'::regclass,
      'public.payments'::regclass,'public.leases'::regclass,'public.property_owners'::regclass,
      'app.m176_payment_attributions'::regclass,'app.b010_payment_confirmations'::regclass,
-     'app.b010_lease_collectors'::regclass))`;
+     'app.b010_lease_collectors'::regclass,'app.expense_corrections'::regclass,'app.expense_correction_differences'::regclass,
+     'app.expense_correction_offsets'::regclass,'app.expense_correction_settlements'::regclass))`;
+
+// MGT-198-AC8. `own`: the report of this month, when it is issued. An expense counts as corrected unless this report was made before the
+// correction, which the correction's own row for it says. Differences of earlier months: an issued report keeps the ones it holds, another
+// one takes every one that no report holds and nobody settled by hand.
+const CORRECTIONS = `
+         LEFT JOIN LATERAL (
+           SELECT st.id FROM public.owner_statements st WHERE guard.admitted AND guard.bypass AND st.org_id=$1 AND st.owner_contact_id=$2
+              AND st.currency=$3 AND st.period_start=$4::date AND st.status IN ('draft','issued') LIMIT 1
+         ) own ON true
+         LEFT JOIN LATERAL (
+           SELECT jsonb_object_agg(x.expense_id,x.fact) AS expenses FROM (
+             SELECT DISTINCT ON (c.expense_id) c.expense_id,
+                    jsonb_build_object('id',c.id,'amount_minor',c.amount_minor::text,'bill_to',c.bill_to) AS fact
+               FROM app.expense_corrections c
+              WHERE guard.admitted AND guard.bypass AND c.org_id=$1 AND c.counts_in=$4::date
+                AND NOT EXISTS (SELECT 1 FROM app.expense_correction_differences d
+                  WHERE d.org_id=c.org_id AND d.correction_id=c.id AND d.statement_id=own.id)
+              ORDER BY c.expense_id,c.seq DESC) x
+         ) fixed ON true
+         LEFT JOIN LATERAL (
+           SELECT jsonb_agg(jsonb_build_object('id',d.id,'seq',d.seq::text,'correction_id',c.id,'reported_id',st.id,'reported_month',st.period_start,
+                    'property_id',e.property_id,'category',e.category,'description',e.description,'incurred_on',e.incurred_on,
+                    'amount_minor',(d.amount_minor-coalesce(z.amount_minor,0))::text,
+                    'expense_id',e.id,'was_minor',c.was_minor::text,'was_bill_to',c.was_bill_to,'now_minor',c.amount_minor::text,'now_bill_to',c.bill_to,
+                    'read_before',(EXISTS (SELECT 1 FROM app.owner_statement_offsets o WHERE o.org_id=d.org_id AND o.statement_id=st.id AND o.expense_id=e.id)
+                       OR EXISTS (SELECT 1 FROM public.owner_statement_lines l WHERE l.org_id=d.org_id AND l.statement_id=st.id AND l.expense_id=e.id)
+                       -- or a later report said so: the last correction it holds of this expense left it with the owner.
+                       OR EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (h.statement_id) k.bill_to,k.amount_minor
+                           FROM app.expense_correction_differences b
+                           JOIN app.expense_corrections k ON k.org_id=b.org_id AND k.id=b.correction_id AND k.expense_id=e.id
+                           JOIN LATERAL app.expense_correction_on_report(b.org_id,b.id) h ON h.statement_id IS DISTINCT FROM own.id
+                          WHERE b.org_id=d.org_id AND b.statement_id=st.id AND NOT b.follows_version AND b.seq<d.seq
+                          ORDER BY h.statement_id,b.seq DESC) said WHERE said.bill_to='owner' AND said.amount_minor>0)),
+                    'follows',d.follows_version,'target_minor',d.target_minor::text,'difference_minor',d.amount_minor::text,
+                    'returned_minor',(SELECT coalesce(-sum(least(coalesce(h.applied_minor,0)+coalesce(y.amount_minor,0),0)),0)::text
+                       FROM app.expense_correction_differences b
+                       LEFT JOIN app.expense_correction_settlements y ON y.org_id=b.org_id AND y.difference_id=b.id
+                       LEFT JOIN LATERAL app.expense_correction_on_report(b.org_id,b.id) h ON true
+                      WHERE b.org_id=d.org_id AND b.statement_id=d.statement_id AND b.seq<d.seq AND (h.statement_id=own.id) IS NOT TRUE),
+                    'returned_by_hand',EXISTS (SELECT 1 FROM app.expense_correction_differences b JOIN app.expense_correction_settlements y ON y.org_id=b.org_id AND y.difference_id=b.id
+                      WHERE b.org_id=d.org_id AND b.statement_id=d.statement_id AND b.seq<d.seq AND y.amount_minor<0),
+                    'property_name',pr.name,'unit_label',coalesce(u.label,''),'company',org.name,'bill_start',e.period_start,'bill_end',e.period_end,
+                    'others',(SELECT coalesce(jsonb_agg(jsonb_build_object('name',coalesce(nullif(btrim(x.description),''),x.category),'amount',f->>'amount') ORDER BY x.incurred_on,x.id),'[]'::jsonb)
+                       FROM jsonb_array_elements(d.freed) f JOIN public.expenses x ON x.org_id=d.org_id AND x.id=(f->>'id')::uuid)
+                  ) ORDER BY d.seq) AS lines
+             FROM public.owner_statements st
+             JOIN app.expense_correction_differences d ON d.org_id=st.org_id AND d.statement_id=st.id
+             JOIN app.expense_corrections c ON c.org_id=d.org_id AND c.id=d.correction_id
+             JOIN public.expenses e ON e.org_id=c.org_id AND e.id=c.expense_id
+             JOIN public.properties pr ON pr.org_id=e.org_id AND pr.id=e.property_id
+             JOIN public.organizations org ON org.id=d.org_id
+             LEFT JOIN public.units u ON u.org_id=e.org_id AND u.id=e.unit_id
+             LEFT JOIN app.expense_correction_settlements z ON z.org_id=d.org_id AND z.difference_id=d.id
+             LEFT JOIN LATERAL app.expense_correction_on_report(d.org_id,d.id) held ON true
+            WHERE guard.admitted AND guard.bypass AND st.org_id=$1 AND st.owner_contact_id=$2 AND st.currency=$3
+              AND st.status='issued' AND st.period_start<$4::date AND (d.amount_minor<>coalesce(z.amount_minor,0) OR d.amount_minor=0)
+              AND CASE WHEN own.id IS NULL THEN held.statement_id IS NULL ELSE held.statement_id=own.id END
+         ) earlier ON true`;
 
 /** STMT-V1a / MGT-27: a stored correction is an accounting fact, independent of
  * the optional ledger UI's flag. The private history table has no app-role
@@ -62,9 +133,11 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
   }
   let usable = false;
   try {
-    const row = await one<{ admitted: boolean; bypass: boolean; previous: PreviousStatementClosing | null; collectors: Record<string, Collector> }>(client,
+    const row = await one<{ admitted: boolean; bypass: boolean; previous: PreviousStatementClosing | null; collectors: Record<string, Collector>;
+      corrected?: Record<string, CorrectedExpense>; corrections?: CorrectionFact[] }>(client,
       `SELECT guard.admitted, guard.bypass, to_jsonb(prior) AS previous,
-                coalesce(receipts.collectors,'{}'::jsonb) AS collectors
+                coalesce(receipts.collectors,'{}'::jsonb) AS collectors,
+                coalesce(fixed.expenses,'{}'::jsonb) AS corrected, coalesce(earlier.lines,'[]'::jsonb) AS corrections
          FROM (SELECT CASE WHEN $5::boolean THEN ${STAFF_SCOPE} ELSE true END AS admitted,
                       ${RLS_BYPASS} AS bypass) guard
          LEFT JOIN LATERAL (
@@ -106,7 +179,7 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
               AND EXISTS (SELECT 1 FROM public.property_owners po
                 WHERE po.org_id=p.org_id AND po.owner_contact_id=$2 AND po.property_id=l.property_id
                   AND (po.effective_to IS NULL OR po.effective_to >= $4::date OR p.report_month IS NOT NULL))
-         ) receipts ON true`,
+         ) receipts ON true${CORRECTIONS}`,
       [orgId,ownerContactId,currency,periodStart,authority.authenticated,paymentIds]);
     usable = true;
     // A changed admission is a refusal, never a spurious first-period zero.
@@ -122,7 +195,7 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
     if (paymentIds.some(id => row.collectors[id] !== "company" && row.collectors[id] !== "owner_direct")) {
       throw new FlowError("errors.statementPreviewChanged");
     }
-    return { previous: row.previous, collectors: row.collectors };
+    return { previous: row.previous, collectors: row.collectors, corrected: row.corrected ?? {}, corrections: row.corrections ?? [] };
   } finally {
     // An SQL error aborts the transaction; its enclosing rollback restores
     // SET LOCAL ROLE. Never fall back to base on a failed history read.
