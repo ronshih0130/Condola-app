@@ -138,19 +138,22 @@ export async function verifyPassword(email: string, password: string): Promise<s
   const url = supabaseUrl();
   const anon = process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
   if (url && anon) {
-    let remote: ReturnType<typeof classifyPasswordGrant> = "unavailable";
+    let remote: ReturnType<typeof classifyPasswordGrant> = "unavailable", status: number | null = null;
     try {
       const response = await fetch(`${url.replace(/\/$/, "")}/auth/v1/token?grant_type=password`, {
         method: "POST",
         headers: { apikey: anon, "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
+      status = response.status;
       const body = await response.json().catch(() => ({}));
       remote = classifyPasswordGrant(response.status, body);
     } catch {
       remote = "unavailable";
     }
     if (typeof remote === "object") return remote.userId;
+    // Only that it happened and the service's status (null: no answer). Never who signs in, nor what the service said.
+    if (remote === "unavailable") console.warn("password check: the sign-in service gave no usable answer, the app's own check was used", { status });
     const local = await localPasswordCheck(email, password);
     if (remote === "unconfirmed" || local === "unconfirmed") return "unconfirmed";
     if (remote === "unavailable" && typeof local === "string") return local;
@@ -435,6 +438,11 @@ async function passwordMark(email: string) {
   return row.rows[0]?.mark ?? "";
 }
 
+/** person-lock.ts: this sign-in ends with "please try again". Only that and why, never who. */
+function logSignInAgain(error: unknown) {
+  console.warn("sign-in: ended with try again", { reason: error instanceof SignInAgain ? error.reason : connectionLost(error) ? "connection lost" : "account busy" });
+}
+
 async function continueSignIn(userId: string, email: string, remember: boolean, meta: RequestMeta, context: MintContext = {}, mark?: string): Promise<SignInResult> {
   const state = await accessState(userId);
   const access = state === "vendor_candidate" ? "none" : state;
@@ -463,8 +471,9 @@ async function continueSignIn(userId: string, email: string, remember: boolean, 
     const token = await createSession(userId, remember, meta, context, relied);
     return { ok: true, token, remember, ...destination };
   } catch (error) {
-    if (tryAgain(error)) return { ok: false, error: "unavailable" };
-    throw error;
+    if (!tryAgain(error)) throw error;
+    logSignInAgain(error);
+    return { ok: false, error: "unavailable" };
   }
 }
 
@@ -707,10 +716,12 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
       await client.query("ROLLBACK").catch(() => {});
       if (!tryAgain(error)) throw error;
       if (!codeRead) await withClient((other) => releaseSecondStep(other, peek.user_id, peek.purpose));
+      logSignInAgain(error);
       return "again" as const;
     }
   })).catch((error) => {
     if (!tryAgain(error)) throw error;
+    logSignInAgain(error);
     return "again" as const;
   });
   if (done === "locked") return { ok: false, error: "locked" };
