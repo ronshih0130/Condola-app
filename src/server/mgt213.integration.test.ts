@@ -48,7 +48,7 @@ test.before(async () => {
       VALUES($1,$2,$3,'TWD',$4,'2098-10-10','bank_transfer','confirmed','manager_entry',$5,$5,now())`, [ORG_ID, property, lease, total, USERS.admin]);
     await query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor,created_by) VALUES($1,$2,$3,$4,$5)", [ORG_ID, payment, invoice, total, USERS.admin]);
     if (name === "Synthetic A") for (const [description, category, day, minor] of [["Synthetic repair", "repair", "2098-10-20", 200000], [null, "cleaning", "2098-10-05", 50000]] as const) {
-      await query(`INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status) VALUES($1,$2,$3,$4,'TWD',$5,$6,'company','owner','approved')`,
+      await query(`INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status) VALUES($1,$2,$3,$4,'TWD',$5,$6,'manager_firm','owner','approved')`,
         [ORG_ID, property, category, description, minor, day]);
     }
   }
