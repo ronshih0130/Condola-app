@@ -3286,7 +3286,8 @@ export async function reversePayment(session: Session, paymentId: string, reason
   assertPerm(session, "pay.reverse");
   const note=reason.trim();
   if (!note) throw new FlowError("errors.required");
-  await tx(session.userId,async (client) => withEffectiveAuthority(client, session, "pay.reverse", async () => {
+  // The row may be held for a moment by somebody who says that a report is this same payment. Everything is written in this transaction.
+  await retryPaymentRowBusy(() => tx(session.userId,async (client) => withEffectiveAuthority(client, session, "pay.reverse", async () => {
     await assertCustomAuthorityOn(client, session, "pay.reverse");
     const initial=await maybe<{id:string;lease_id:string;status:string;ledger_transaction_id:string|null}>(client,
       `SELECT id::text,lease_id::text,status::text,ledger_transaction_id::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
@@ -3309,7 +3310,7 @@ export async function reversePayment(session: Session, paymentId: string, reason
     const source=enabled ? await emitPaymentResult(client,payment.id,"payment_reversed") : null;
     await finalizePaymentCenter(client,center,source);
     await producePaymentResultEvent(client,session,payment.id);
-  }),{orgId:session.orgId,environment:session.environment});
+  }),{orgId:session.orgId,environment:session.environment}));
 }
 
 /** `confirmed`: the owner reports named beside the ticked boxes (MGT-182). They are kept with the close. */

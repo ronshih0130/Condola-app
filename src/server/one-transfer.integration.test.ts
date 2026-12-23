@@ -596,6 +596,31 @@ test("MGT-226-AC5: 「確認是同一筆」 at the same moment as a reversal is 
   assert.ok(!answers.has("failed"), [...answers].join());
 });
 
+test("MGT-226-AC5: a reversal that meets a held payment is tried again and writes everything once; a second reversal changes nothing", async () => {
+  for (const key of ["notification_center_v2", "notification_events_v2", "handoff_notifications_v3", "notification_delivery_v2", "line_rent_push", "line_platform", "line_push", "line_tenant_portal"]) await flag(key, true);
+  const more = (from: Map<string, number>, to: Map<string, number>) => [...to].filter(([name, n]) => n !== from.get(name)).map(([name, n]) => [name, n - from.get(name)!]).sort();
+  const paid = async () => { const f = await lease(); await f.bill(-30); return (await f.record(12000)).paymentId; };
+  const free = await paid(), held = await paid(), start = await counts();
+  await reversePayment(admin, free, "Synthetic"); const middle = await counts(), once = more(start, middle);
+  assert.ok(["public.ledger_transactions", "app.b010_source_events", "app.b028_center_recipients"].every(name => once.some(([table]) => table === name)), JSON.stringify(once));
+  // Held as app.close_same_payment_report holds it, until the first try has failed.
+  const other = new Client({ connectionString: process.env.DATABASE_URL }), print = console.error, codes: unknown[] = []; let released: Promise<unknown> | undefined;
+  await other.connect();
+  try {
+    await other.query("BEGIN"); await other.query("SELECT 1 FROM payments WHERE id=$1 FOR SHARE", [held]);
+    console.error = (...args: unknown[]) => { codes.push((args[1] as { code?: unknown } | undefined)?.code); released ??= other.query("ROLLBACK"); };
+    await reversePayment(admin, held, "Synthetic");
+  } finally { console.error = print; await (released ?? other.query("ROLLBACK")); await other.end(); }
+  assert.ok(codes.length > 0 && codes.every(code => code === "55P03"), JSON.stringify(codes));
+  const end = await counts(); assert.deepEqual(more(middle, end), once, "as many rows in every table as without a second try");
+  const entries = async () => (await db.query("SELECT count(*)::int AS n FROM ledger_transactions r JOIN payments p ON p.ledger_transaction_id=r.reverses_transaction_id WHERE p.id=$1", [held])).rows[0].n;
+  assert.deepEqual([(await stored(held)).status, await entries()], ["reversed", 1]);
+  // Again, and by two people at once.
+  await assert.rejects(reversePayment(admin, held, "Synthetic"), key("errors.paymentState")); assert.deepEqual(more(end, await counts()), []); assert.equal(await entries(), 1);
+  const third = await paid();
+  assert.deepEqual((await Promise.all([1, 2].map(() => refusedWith(reversePayment(admin, third, "Synthetic"))))).sort(), ["errors.paymentState", "saved"]);
+});
+
 test("MGT-226-AC6: 「確認已撤銷」 stays away while another entry of the same money still counts", async () => {
   const undone = async (f: Awaited<ReturnType<typeof lease>>, report: string) => (await asService(db, () => sameReportsOf(db, ORG_ID, f.id, USERS.tenant))).find(row => row.id === report)?.undone;
   // Typed twice; the report was closed as the nearer one, which is taken back.
