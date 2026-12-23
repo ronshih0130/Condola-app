@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DANGER_WORDS, findDanger } from "./danger";
+import { NO_FIELDS } from "./extract";
+import { sentences } from "./messages";
 import { startsRepair } from "./words";
 
 // The 120 made-up sentences, agreed by the Chief of Staff and Design on 2026-12-23 (PLT-65-AC1). The list is closed: a new one comes in only after
@@ -51,6 +53,9 @@ const REVIEWED = [
   "漏水漏整晚，整間都濕了", "漏水很嚴重，一直湧出來", "漏水，水流不停", "漏水停不下來", "漏水漏到電鍋", "漏水滴到變電箱", "漏水，斷電了", "漏水，家裡突然停電", "漏水漏到熱水器的電源", "漏水漏到對講機，會麻", "漏水，摸牆壁會被電",
   "漏水，總開關跳掉了", "漏水跳閘", "熱水器漏水，還有臭味", "沒漏水了，但是電燈在閃，滋滋響", "沒有漏水到插座，但插座旁邊濕濕的", "到底有沒有漏水漏到插座",
   // The second round.
+  "瓦斯爐換新的以後火會往外跑", "瓦斯爐新換的，管線沒接緊", "瓦斯表照片給你看，沒人用指針一直動", "沒受傷，不過他一直抽搐", "沒受傷，但他胸口很痛", "漏水，水已經到膝蓋",
+  "瓦斯爐壞了，火一直開著", "瓦斯爐旋鈕斷了，火還開著", "瓦斯桶換完沒鎖緊", "瓦斯公司叫全棟撤離", "瓦斯爐點不著，我媽媽倒在廚房", "沒受傷，但他沒有意識", "沒有人受傷，可是有人被壓住", "漏水，天花板整塊下來了",
+  "漏水，水一直湧進來",
   "瓦斯爐的火一直變黃還有黑煙", "瓦斯爐的火變紅色的，整個廚房悶悶的", "瓦斯爐火突然很大，嚇死我", "瓦斯爐著了關不起來", "瓦斯爐開關卡住轉不回去，火還開著", "瓦斯爐點不著但是一直有出氣", "瓦斯爐點不著，鼻子聞起來怪怪的", "瓦斯爐旁邊的管子老化龜裂",
   "瓦斯爐的管子被老鼠咬了", "瓦斯爐後面的管子脫落了", "瓦斯爐管子掉了", "瓦斯爐接頭鬆了", "瓦斯爐火滅了但還在出氣", "瓦斯爐開著忘記關，人在外面", "瓦斯爐忘關了，我不在家", "瓦斯爐沒關就出門了", "瓦斯爐開了一整晚", "瓦斯爐點火時火衝出來燒到頭髮",
   "瓦斯爐玻璃碎掉噴到人", "瓦斯爐一直打火停不下來", "瓦斯表轉超快", "瓦斯表沒開爐也在動", "瓦斯表沒用也在跑", "瓦斯表一直動，沒開任何東西", "瓦斯費突然暴增三倍，表自己會動", "瓦斯桶倒下來", "瓦斯桶放在室內被太陽曬到很熱", "瓦斯桶的開關壞了轉不緊",
@@ -73,7 +78,15 @@ test("PLT-65-AC1 the exceptions are narrow: a sign of danger beside the stove, t
     "漏水滴到開關", "漏水漏到整個客廳", "沒有人受傷嗎", "弟弟沒受傷，姊姊手骨折"]) assert.ok(findDanger(text), text);
   for (const text of ["停電到幾點", "手機充電到一半", "家電到了嗎", "繳電到期了", "火災保險怎麼保", "火災警報器沒電了", "颱風會不會淹水", "這區會淹水嗎", "水管裡都是水垢", "樓下好多煙蒂", "筆電中毒", "窗戶快掉漆",
     "冷氣遙控器要掉了", "摸摸我家的貓，麻將桌借一下", "水龍頭開關漏水", "廚房漏水，我再打電話", "漏水要找水電嗎", "瓦斯爐可以換新的嗎", "瓦斯費多少，沒關係晚點說",
-    "瓦斯爐點不著，來之前先說一聲", "瓦斯爐打不著火，管理員可以來看嗎", "瓦斯表號碼要去哪裡看", "瓦斯行電話多少", "冷氣漏水，整個週末都在", "冷氣漏水，到了按電鈴", "冷氣漏水，來之前請來電", "冷氣漏水，不嚴重，週末都可以", "冷氣漏水，遙控器沒電池了"]) assert.equal(findDanger(text), null, text);
+    "瓦斯爐點不著，來之前先說一聲", "瓦斯爐打不著火，管理員可以來看嗎", "瓦斯表號碼要去哪裡看", "瓦斯行電話多少", "瓦斯爐", "瓦斯桶", "我要報修瓦斯爐", "瓦斯爐故障", "瓦斯爐不會動", "瓦斯爐可以修嗎", "瓦斯爐點不著，我六點離開公司，晚上可以", "冷氣漏水，到樓下打給我", "冷氣漏水，隔壁鄰居有鑰匙",
+    "冷氣漏水，手機沒電可能接不到", "冷氣漏水，整個週末都在", "冷氣漏水，到了按電鈴", "冷氣漏水，來之前請來電", "冷氣漏水，不嚴重，週末都可以", "冷氣漏水，遙控器沒電池了"]) assert.equal(findDanger(text), null, text);
+});
+test("PLT-65-AC1 no button of a card raises an alarm: what the helper puts on it is the same sentence it was checked with", () => {
+  for (const item of ["瓦斯爐", "冷氣", "熱水器", "洗衣機", "水龍頭", "天花板", "窗戶"]) for (const symptom of ["點不著", "壞了", "漏水", "不冷"]) for (const slots of [[], ["weekend"]] as const) {
+    if (item === "瓦斯爐" && symptom !== "點不著" && symptom !== "壞了") continue;
+    const { send, drop, time } = sentences({ ...NO_FIELDS, item, symptom, slots: [...slots] });
+    for (const text of [send, drop, ...Object.values(time)]) assert.equal(findDanger(text), null, text);
+  }
 });
 test("PLT-65-AC1 near misses: a plain no counts only where it stands, and a hidden word is found", () => {
   for (const text of ["瓦 斯\u200b味", "淹\n水了", "沒有人受傷，但是瓦斯味很重", "有沒有人受傷", "沒有淹水，可是漏水漏到插座", "廚房沒有漏水，浴室漏水漏到插座", "沒有觸電"]) assert.ok(findDanger(text), text);

@@ -214,6 +214,10 @@ test("PLT-65-AC1 what is joined with the open draft: the answer, a bare 「漏�
     const { g, saved } = await began(item, symptom); await g.run(say(text, who)); assert.deepEqual(saved, [], text);
   }
   const other = await began("插座", "鬆了", ["weekend"]); await other.g.run(say("浴室漏水")); assert.deepEqual(other.saved, [], "after the card, another place");
+  const it = await began("插座", null); await it.g.run(say("洗衣機漏水滴到它")); assert.deepEqual(it.saved, ["漏水"], "it names the 插座 as 它");
+  const second = await began("插座", "鬆了"); await second.g.run(say("馬桶漏水")); assert.deepEqual(second.saved, [], "a second repair, also after the symptom");
+  const stove = await began("瓦斯爐", null); assert.equal(stove.g.draft()?.state, "ask_symptom", "「瓦斯爐怎麼了？」, not the form");
+  const loose = group({ extract: ok({ item: "瓦斯爐", symptom: "鬆了" }) }); assert.ok(json(await loose.run(say("瓦斯爐鬆了，壞了"))).includes(FORM), "a button that would raise an alarm: the form");
   const failed = group({ extract: ok({ item: "插座" }), store: { saveUrgent: async () => false } });
   await failed.run(say("插座壞了")); assert.match(json(await failed.run(say("漏水"))), /尚未通知管理方，請直接聯絡/);
 });

@@ -22,8 +22,11 @@ export type Where = { channelId: string; pepper: string; group: string; person: 
   /** Work for the moment LINE has accepted this event's reply. */
   onAccepted: (run: () => Promise<void>) => void };
 /** The buttons repeat these words: with a danger word in them a tap would be answered as an emergency. The form is offered instead. */
-const safe = (fields: RepairFields) => [[fields.item, fields.symptom, fields.started].filter(Boolean).join("，"), sentences(fields).send].every(text => !findDanger(text));
-const BARE = /^(?:有點|好像|一直|突然|開始|現在|[還又也在會有]){0,3}(?:漏水|滴水|進水|濕)/;
+const safe = (fields: RepairFields) => {
+  const { send, drop, time } = sentences(fields);
+  return [[fields.item, fields.symptom, fields.started].filter(Boolean).join("，"), send, drop, ...Object.values(time)].every(text => !findDanger(text));
+};
+const POINTS = /[它牠]|旁邊|這裡|那裡|那邊|上面/, BARE = /^(?:有點|好像|一直|突然|開始|現在|[還又也在會有它]|旁邊|這裡|那裡|那邊){0,3}(?:漏水|滴水|進水|濕)/;
 /** 「房間冷氣」 is 「冷氣」; 「馬桶」 is not. */
 const sameThing = (one: string, other: string) => one.includes(other) || other.includes(one);
 type Words = Extract<HelperEvent, { kind: "message" | "edit" }>;
@@ -173,7 +176,7 @@ export function createRepairReport({ store, extract, log, speaker, waitMs = EXTR
     // 「插座怎麼了？」 「漏水」: only the two together are clear danger. Fixed words, no AI, and the open draft ends. 「馬桶漏水」 is a second repair, not the answer.
     // A bare 「漏水」 is about the draft's thing as well when it corrects an earlier answer or follows the finished card.
     const bare = !event.others && BARE.test(plainText(event.text)) && (event.kind === "edit" ? draft?.hasMessage : draft?.state === "review");
-    if (draft && (event.kind === "message" && answers && (draft.fields.symptom || !TAP.test(event.text)) || bare)) {
+    if (draft && (event.kind === "message" && answers && (!TAP.test(event.text) || POINTS.test(event.text)) || bare)) {
       const { id, version, fields } = draft, together = findDanger([fields.item, fields.symptom, event.text].filter(Boolean).join("，"));
       if (together) {
         const said = await alarm(together);
