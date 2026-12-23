@@ -42,7 +42,8 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
   // Codes only: never the text, a name, or a LINE id, not even a hash.
   const log = deps.log ?? (code => { console.warn("helper_group", code); });
 
-  const report = createRepairReport({ store, extract: deps.extract ?? createAiExtract({ env: deps.env, log: deps.log }), log, waitMs: deps.extractWaitMs });
+  const report = createRepairReport({ store, extract: deps.extract ?? createAiExtract({ env: deps.env, log: deps.log }), log, waitMs: deps.extractWaitMs,
+    speaker: (at, when) => keepTrying(() => store.speaker(at.channelId, at.group, at.person, when), "speaker_not_saved") });
 
   async function danger(found: Danger, event: HelperEvent, channel: HelperChannel, group: string, person: string | null, fresh: boolean) {
     const read = () => store.context(channel.channelId, group, person);
@@ -64,14 +65,21 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     return dangerMessages(found, { name: context.company, phone: context.phone }, urgent);
   }
 
-  /** Our copy of an unsent or edited message, and the open draft made from it, go. Never throws; a code when it failed for good. */
-  async function forget(messageId: string, edited: boolean, at: Where): Promise<void> {
+  /** What LINE tells us once and we must not lose is tried again. Never throws; null and a code when it failed for good. */
+  async function keepTrying<T>(run: () => Promise<T>, code: string): Promise<T | null> {
     for (const wait of deps.forgetWaitsMs ?? FORGET_WAITS_MS) {
       if (wait) await new Promise(resolve => setTimeout(resolve, wait));
-      try { await report.gone(messageId, edited, at); return; } catch { /* Tried again. */ }
+      try { return await run(); } catch { /* Tried again. */ }
     }
-    log(edited ? "edit_not_saved" : "unsend_not_saved");
+    log(code);
+    return null;
   }
+  /** Our copy of an unsent or edited message, and the open draft made from it, go. */
+  const forget = (messageId: string, edited: boolean, at: Where) => keepTrying(() => report.gone(messageId, edited, at), edited ? "edit_not_saved" : "unsend_not_saved");
+  /** Whoever writes anything: a vendor, an owner or another lease's tenant pauses the group, also with a photo or a danger word. */
+  const seen = async (channel: HelperChannel, group: string, person: string, when: Date) => {
+    if (await keepTrying(() => store.speaker(channel.channelId, group, person, when), "speaker_not_saved") === "outsider") log("paused");
+  };
 
   async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"]): Promise<LineReplyMessage[]> {
     const group = groupHash(channel.providerId, event.groupId, channel.identityPepper);
@@ -87,11 +95,19 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
         const reply = await danger(found, event, channel, group, person, fresh);
         // The edited words are no repair any more: the draft made from the old ones stops. The safety lines do not wait for it.
         if (event.kind === "edit") keep(forget(event.messageId, true, at));
+        if (person && fresh) keep(seen(channel, group, person, event.at));
         return reply;
       }
     }
+    const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
+    if (event.kind === "parted") { await keepTrying(() => store.parted(channel.channelId, group, people, event.at), "parted_not_saved"); return []; }
     if (!fresh) return [];
-    if (event.kind === "join") return await store.joinReady(channel.channelId) ? joinMessages() : [];
+    if (event.kind === "seen") { if (person) await seen(channel, group, person, event.at); return []; }
+    if (event.kind === "join") return await store.greet(channel.channelId, group) ? joinMessages() : [];
+    if (event.kind === "joined") {
+      const state = await keepTrying(() => store.joined(channel.channelId, group, people, event.at), "joined_not_saved");
+      return state === "linked" ? report.welcome(at) : state === "waiting" ? joinMessages() : [];
+    }
     if (event.kind === "postback") return report.tap(event.data, event.at, at);
     if (event.kind === "message") {
       const phrase = normalizePhrase(event.text);
