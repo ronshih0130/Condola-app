@@ -3241,7 +3241,8 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
    // 3.0 only too: the last registered reading.
    "@/server/brand-v3":{brandV3ReadForOrg:async()=>false},
-   "@/components/v3/m/utilities/prev-reading":{PrevReading:noop},"@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
+   "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{registeredMonth:async()=>null,electricityReview:async()=>null},
+   "@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
    "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},
    "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
   });

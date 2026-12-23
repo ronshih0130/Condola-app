@@ -5,9 +5,10 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { PrevReading } from "../components/v3/m/utilities/prev-reading";
+import { ElectricityFields } from "../components/v3/m/utilities/electricity-fields";
 import { ReadingRefusal, readingRefusal } from "../components/v3/m/utilities/reading-refusal";
 import { makeT } from "../i18n";
+import * as again from "../i18n/lanes/brand-v3-electricity-again";
 import * as copy from "../i18n/lanes/brand-v3-reading";
 import { typedReading, typedReadingParams } from "../lib/typed-readings";
 import * as format from "./format";
@@ -19,7 +20,7 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|"
 const requireHere = createRequire(import.meta.url);
 
 /** 電費登記 itself, with its data given here. */
-async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number } | null = null, others = 0) {
+async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number } | null = null, others = 0, review: object | null = null) {
   const noop = () => null;
   const space = { unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", space_id: ROOM, space_label: "A", method: "by_reading", rate: "4", lease_id: null, tenant: null };
   // The list has 48 units a page; this one is the last of them, and is listed as well when it is asked for.
@@ -32,12 +33,13 @@ async function page(reading: ReadingView | null, params: Record<string, string> 
     "@/components/management-empty-state": { ManagementEmptyState: noop }, "@/server/consent-gate": { requireCurrentConsent: async () => null },
     "@/i18n/lanes/brand-v3-j32": { j32Copy: () => ({ reasons: {} }) }, "@/i18n": { makeT }, "@/i18n/record-archive": { archiveCopy: () => ({}) },
     "@/components/ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <b>banner {error}</b> : null, PageHeader: noop }, "@/server/actions": {}, "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
-    "@/components/utility-confirm": { PendingSubmit: noop, UtilityConfirmForm: () => <i>confirm</i> }, "@/components/utility-unit-select": { UtilityUnitSelect: noop }, "@/server/format": format, "@/server/money": money,
+    "@/components/utility-confirm": { PendingSubmit: noop, UtilityConfirmForm: ({ review }: { review?: string }) => <i>{["confirm", review].filter(Boolean).join(" ")}</i> }, "@/components/utility-unit-select": { UtilityUnitSelect: noop }, "@/server/format": format, "@/server/money": money,
     "@/server/perms": { can: () => true }, "@/server/session": { getSession: async () => ({ orgId: UNIT, locale: "zh-TW" }) },
     "@/components/v3/m/utilities/taipower-form": { TaipowerChoice: noop }, "@/components/v3/m/utilities/taipower-panel": { TaipowerPanel: noop }, "@/i18n/lanes/brand-v3-taipower": { taipowerCopy: () => ({}) },
     "@/server/taipower-bill": { taipowerView: async () => null }, "@/server/taipower-action": {},
     "@/server/utility-posting": { listUtilityBoard: async (...args: unknown[]) => ({ spaces: spaces(args[7] as string | undefined), runs: [], page: 1, runPage: 1, hasMore: false, runHasMore: false }), utilityRunDetail: async () => detail },
-    "@/components/v3/m/utilities/prev-reading": { PrevReading }, "@/components/v3/m/utilities/reading-refusal": { ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading },
+    "@/components/v3/m/utilities/electricity-fields": { ElectricityFields }, "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { registeredMonth: async () => null, electricityReview: async (_: unknown, runId: string, id?: string) => review && runId === RUN && id === "review" ? { ...review, detail: { ...detail, run: { ...detail!.run, status: "pending_repost" } } } : null },
+    "@/components/v3/m/utilities/reading-refusal": { ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading },
     "@/server/utility-last-reading": { readingView: async (_: unknown, request: { typed?: string; rate?: string; error?: string }) => { asked.push(request); return reading && { ...reading, rate: reading.rate ?? (request.error ? request.rate ?? null : null) }; } },
   };
   const { outputText } = ts.transpileModule(readFileSync("src/app/m/rent/utilities/page.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } });
@@ -192,4 +194,17 @@ test("typed values go back only into the form of the same unit and month", async
     assert.deepEqual(["utility-rate", "utility-bill", "utility-total-kwh"].map(id => field(html, id)), ["4", "", ""]);
     assert.deepEqual([asked.at(-1)!.typed, asked.at(-1)!.rate], [undefined, undefined]);
   }
+});
+
+test("MGT-220: a correction that isn't confirmed is shown as one: which bill it voids, 確認登記電費 for this review, and no 作廢", async () => {
+  const review = { id: "review", again: "correct", effect: null, voided: 100000, inputs: {}, typed: { billTotalMajor: null, totalKwh: null, readings: [] } }, posted = { status: "posted", previousKwh: 1000 };
+  const html = await page(view({ last: {} }), { review: "review" }, posted, 0, review);
+  assert.match(html, /data-testid="utility-status">待確認</);
+  assert.match(text(html), /這次沒有填台電帳單金額，原本的 NT\$1,000會作廢，不再向屋主收取。/);
+  assert.match(html, /<i>confirm review<\/i>/);
+  assert.doesNotMatch(html, /這期電費已登記|這個月的電費已登記過|utility-void/);
+  // Left, or already confirmed: the registration as it is.
+  const left = await page(view({ last: {} }), {}, posted, 0, review);
+  assert.match(left, /data-testid="utility-status">電費已登記</);
+  assert.doesNotMatch(left, /會作廢|<i>confirm/);
 });

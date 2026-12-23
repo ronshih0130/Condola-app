@@ -1,0 +1,85 @@
+"use client";
+
+import React, { useRef, useState, type ReactNode } from "react";
+import type { AgainCopy } from "../../../../i18n/lanes/brand-v3-electricity-again";
+import { PrevReading, type LastFigure } from "./prev-reading";
+
+export type AgainAnswer = "correct" | "second";
+/** whole: one meter for the unit, by readings. rooms: a reading per room. even: 平均分攤, no readings. */
+export type SplitKind = "whole" | "rooms" | "even";
+/** bill, total and per space prev:<id> and curr:<id>. */
+export type FieldValues = Record<string, string>;
+type Space = { id: string; name: string; label: string; /** Used when a registration has no readings. */ kwh: string; last: LastFigure | null };
+type Props = {
+  copy: AgainCopy; labels: { bill: string; total: string; rooms: string; evenHelp: string; prev: string; curr: string };
+  kind: SplitKind; spaces: Space[];
+  /** The registration of this month in one sentence, or null when there is none. */ registered: string | null;
+  /** AC6: this month's registration, or the last one before it, was one of two meters. */ sums: string | null; one: boolean;
+  again: AgainAnswer | null; refused: boolean;
+  /** What the registration has, or the figures to continue from. */ values: FieldValues; /** What was typed before. */ typed: FieldValues;
+  children?: ReactNode; /** Between the question and the fields. */ head: ReactNode;
+};
+
+/** The fields of 電費登記 in 3.0. MGT-220: for a registered month, first whether this corrects it or adds the unit's other meter. */
+export function ElectricityFields({ copy, labels, kind, spaces, registered, sums, values, head, children, ...start }: Props) {
+  const [again, setAgain] = useState(start.again), [one, setOne] = useState(start.one), [missing, setMissing] = useState(start.refused);
+  const alert = useRef<HTMLParagraphElement>(null);
+  /** The registration's figures, or the last ones. The second meter's sums and a meter that is alone again start empty: those figures belong to something else. */
+  const filled = (field: string, answer: AgainAnswer | null, alone: boolean) => {
+    const reading = field !== "bill" && field !== "total", prev = field.startsWith("prev:");
+    return (answer === "second" && (!reading || kind === "whole")) || (alone && kind === "whole" && prev) ? "" : values[field] ?? "";
+  };
+  // What a person typed stays with the answer it was typed under; typed before the question was answered, it stays under either.
+  const [typed, setTyped] = useState<Record<string, FieldValues>>(() => ({ [start.again ?? ""]: Object.fromEntries(Object.entries(start.typed).filter(([field, value]) => value !== filled(field, start.again, start.one))) }));
+  const value = (field: string) => typed[again ?? ""]?.[field] ?? typed[""]?.[field] ?? filled(field, again, one);
+  const type = (field: string) => (value: string) => setTyped(all => ({ ...all, [again ?? ""]: { ...all[again ?? ""], [field]: value } }));
+  const remind = sums !== null && !one && again !== "second" && !(registered && !again);
+  const reminder = remind ? <div className="v3-electricity-sums" data-testid="electricity-sums">
+    <p>{sums}</p>
+    <button type="button" className="btn txt" data-testid="electricity-one-meter" onClick={() => {
+      setOne(true);
+      if (kind === "whole") setTyped(all => Object.fromEntries(Object.entries(all).map(([answer, fields]) => [answer, Object.fromEntries(Object.entries(fields).filter(([field]) => !field.startsWith("prev:")))])));
+    }}>{copy.one}</button>
+  </div> : null;
+  const twoMeters = again === "second" || (sums !== null && !one);
+  return <>
+    {registered !== null && <p data-testid="electricity-registered"><b>{registered}</b></p>}
+    {registered !== null && <fieldset className="v3-taipower-choice" data-testid="electricity-again" aria-describedby={missing ? "electricity-again-missing" : undefined}>
+      <legend>{copy.question}</legend>
+      {(["correct", "second"] as const).map(answer => <label key={answer}>
+        <input type="radio" name="again" value={answer} required checked={again === answer}
+          onInvalid={event => { event.preventDefault(); setMissing(true); alert.current?.scrollIntoView({ block: "center" }); }} onChange={() => { setMissing(false); setAgain(answer); }} />
+        <span><b>{copy[answer]}</b></span>
+      </label>)}
+      <p className="muted">{copy.replaces}</p>
+      <p ref={alert} id="electricity-again-missing" role="alert" className="v3-taipower-missing">{missing ? copy.missing : ""}</p>
+      <p role="status" className="v3-electricity-guide" data-testid="electricity-second">{again === "second" ? copy[kind === "whole" ? "sumWhole" : kind === "rooms" ? "sumRooms" : "sumEven"] : ""}</p>
+    </fieldset>}
+    <input type="hidden" name="meters" value={twoMeters ? "2" : "1"} />
+    {head}
+    {kind !== "whole" && reminder}
+    <div className="grid2">
+      {([["bill", "billTotal", "utility-bill"], ["total", "totalKwh", "utility-total-kwh"]] as const).map(([field, name, testId]) => <div className="fg" key={field}>
+        <label className="f" htmlFor={testId}>{labels[field]}</label>
+        <input id={testId} className="inp" name={name} data-testid={testId} inputMode="decimal" value={value(field)} onChange={event => type(field)(event.target.value)} />
+      </div>)}
+    </div>
+    {kind === "even" ? <p className="small">{labels.evenHelp}</p> : <>
+      <h3>{labels.rooms}</h3>
+      {reminder && kind === "whole" ? reminder : null}
+      {spaces.map(space => <div className="fg" key={space.id}>
+        <label className="f">{space.label}</label>
+        <input type="hidden" name="spaceId" value={space.id} />
+        <input type="hidden" name="kwh" value={kind === "whole" && (again === "second" || one) ? "" : space.kwh} />
+        <div className="grid2">
+          {/* The last registered figure says nothing about sums, nor the last sum about one meter. */}
+          <PrevReading testId={`kwh-prev-${space.name}`} label={`${space.name} ${labels.prev}`} placeholder={labels.prev} value={value(`prev:${space.id}`)} onChange={type(`prev:${space.id}`)}
+            last={space.last?.sums === twoMeters ? space.last : null} />
+          <input className="inp" name="currKwh" data-testid={`kwh-curr-${space.name}`} inputMode="decimal" value={value(`curr:${space.id}`)} onChange={event => type(`curr:${space.id}`)(event.target.value)}
+            placeholder={labels.curr} aria-label={`${space.name} ${labels.curr}`} />
+        </div>
+      </div>)}
+    </>}
+    {children}
+  </>;
+}

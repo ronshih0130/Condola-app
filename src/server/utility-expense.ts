@@ -31,6 +31,9 @@ export const BILL_GAP_DESCRIPTION = "電費（帳單差額）";
 /** MGT-198-AC4: the whole Taipower bill, when the company pays it. It replaces the three descriptions above for its registration. */
 export const TAIPOWER_BILL_DESCRIPTION = "台電帳單";
 
+/** MGT-220-AC5: the change log's reason when a month's electricity is registered again. The cost's page finds the change by it. */
+export const REREGISTERED_REASON = "重新登記電費";
+
 const SIGNED_OWNER_DESCRIPTIONS = new Set<string>([PUBLIC_ELECTRICITY_DESCRIPTION, BILL_GAP_DESCRIPTION]);
 
 /**
@@ -50,6 +53,8 @@ export async function syncVacantOwnerExpense(
     incurredOn: string;
     amountMinor: number;
     description?: string;
+    /** For the change log; without it, the texts used so far. */
+    reason?: string;
     /** MGT-198: the bill's own first and last day, and the later month it counts in (null: its own month). */
     bill?: { from: string; to: string; reportMonth: string | null };
   },
@@ -85,7 +90,7 @@ export async function syncVacantOwnerExpense(
   const writtenDescription = expenseDescriptionToWrite(description, existing?.description ?? null);
   if (amount === 0) {
     if (!existing) return { changed: false };
-    await voidOwnerExpense(client, session.orgId, existing, "作廢空房電費");
+    await voidOwnerExpense(client, session.orgId, existing, input.reason ?? "作廢空房電費");
     return { changed: true };
   }
   if (
@@ -96,7 +101,7 @@ export async function syncVacantOwnerExpense(
   ) {
     return { changed: false };
   }
-  await client.query(`SELECT set_config('app.change_reason', $1, true)`, ["空房電費"]);
+  await client.query(`SELECT set_config('app.change_reason', $1, true)`, [input.reason ?? "空房電費"]);
   const currency = input.currency.trim();
   // Worked out once and kept: a correction never moves the bill to another month.
   const reportMonth = existing ? existing.report_month : input.bill?.reportMonth ?? null;
