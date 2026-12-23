@@ -52,6 +52,10 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-tenant .b4-facts dd { overflow-wrap:anywhere; min-width:0; }
 .b4.b4.b4.b4 .b4-tenant section > .b4-h2 { margin-bottom:8px; }
 .b4.b4.b4.b4 .b4-tenant .b4-facts + p { margin-top:10px; }
+.b4.b4.b4.b4 .b4-tenant header > .b4-h1 + p { margin-top:12px; }
+.b4.b4.b4.b4 .b4-tenant [data-month] + [data-month] { margin-top:20px; }
+.b4.b4.b4.b4 .b4-tenant [data-month] > h3 { margin-bottom:6px; }
+.b4.b4.b4.b4 .b4-tenant [data-month] ~ p { margin-top:12px; }
 .b4.b4.b4.b4 .b4-tenant > .b4-row { margin-top:-18px; gap:0 20px; }
 .b4.b4.b4.b4 .b4-tenant summary { cursor:pointer; list-style:none; }
 .b4.b4.b4.b4 .b4-tenant summary::-webkit-details-marker { display:none; }
@@ -59,10 +63,7 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 /* the report form and the payment history keep their 3.0 code; these lines only take off the card look */
 .b4.b4.b4.b4 .b4-keep.v3-tenant-pay .t-pay-card { background:none; border:0; border-radius:0; box-shadow:none; padding:0; }
 .b4.b4.b4.b4 .b4-keep.v3-tenant-pay .t-pay-card h2 { font-size:var(--fs-h2); }
-.b4.b4.b4.b4 .b4-keep.v3-tenant-pay .t-pay-hrow { border-top:0; border-bottom:1px solid var(--c-border); }
-.b4.b4.b4.b4 .b4-keep.v3-tenant-pay .t-pay-hrow:first-of-type { border-top:1px solid var(--c-text); }
 .b4.b4.b4.b4 .b4-keep.v3-tenant-pay .t-pay-badge { background:none; border:0; padding:0; border-radius:0; }
-.b4.b4.b4.b4 .b4-keep.v3-tenant-pay .t-pay-ok { color:var(--c-success); }
 .b4.b4.b4.b4 .b4-keep.v3-tenant-pay .t-pay-form { gap:16px; }
 .b4.b4.b4.b4 .b4-keep.v3-tenant-pay .t-pay-field { gap:6px; font-size:.875rem; }
 .b4.b4.b4.b4 .b4-keep.v3-tenant-pay .t-pay-field input { min-height:var(--h-control); border:1px solid var(--c-border-strong); border-radius:var(--r-md); }
@@ -137,6 +138,18 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 dialog h3 { margin:20px 0 4px; font-size:var(--fs-text); font-weight:600; }
 .b4.b4.b4.b4 #property-history { scroll-margin-top:80px; }
 .b4.b4.b4.b4 .b4-more { display:inline-flex; align-items:center; gap:4px; min-height:44px; }
+/* two-step, backup codes, password */
+.b4.b4.b4.b4 .b4-gate-lks { flex-wrap:wrap; gap:0 20px; }
+.b4.b4.b4.b4 .b4-two-phone { display:none; }
+.b4.b4.b4.b4 .b4-qr { display:grid; justify-content:center; padding:4px 0 12px; }
+.b4.b4.b4.b4 .b4-qr svg { width:200px; height:200px; }
+.b4.b4.b4.b4 .b4-key { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:48px; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-key .b4-lk { flex:none; white-space:nowrap; }
+.b4.b4.b4.b4 .b4-key code { font-weight:600; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-codes { display:grid; grid-template-columns:1fr 1fr; border-top:1px solid var(--c-text); }
+.b4.b4.b4.b4 .b4-codes li { display:flex; align-items:center; min-height:44px; border-bottom:1px solid var(--c-border); font-size:1.0625rem; font-weight:600; }
+.b4.b4.b4.b4 .b4-gate-lks .b4-lk,.b4.b4.b4.b4 .b4-key .b4-lk { display:inline-flex; align-items:center; min-height:44px; }
+@media (max-width:760px) { .b4.b4.b4.b4 .b4-two-phone { display:inline-flex; } .b4.b4.b4.b4 .b4-two-wide { display:none; } .b4.b4.b4.b4 a.b4-two-phone { margin-bottom:12px; } }
 /* room panel */
 .b4.b4.b4.b4 .b4-pn .hd h2:focus { outline:none; }
 .b4.b4.b4.b4 .b4-dlg .b4-say { margin:0; }
@@ -145,3 +158,60 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-room-acts > .btn { background:var(--c-primary); border-color:var(--c-primary); color:var(--c-on-primary); }
 .b4.b4.b4.b4 .b4-room-acts > .b4-lk { display:inline-flex; align-items:center; min-height:44px; }
 @media (max-width:760px) { .b4.b4.b4.b4 dialog.v3-invite-dialog { width:100vw; max-width:100vw; margin:auto 0 0; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } }
+/* Amounts and dates stay whole. The page lets any text break at any letter, which also lets a table column get narrower
+   than its amount. In tables text breaks between words only, so the names wrap and every amount and date keeps its width. */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content table :is(th,td) { overflow-wrap:break-word; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content :is(.v3-money-amount,.v3-wide-number,.amount-neg,td.num,.b4-c .a,.b4-c .d) { overflow-wrap:normal; white-space:nowrap; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .b4-tb td:nth-child(2) { overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-tb .r:not(:last-child) { padding-right:12px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .b4-tb td:first-child { min-width:3.4em; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-tb th { white-space:nowrap; }
+.b4.b4.b4.b4 .b4-tb td.b4-st { min-width:4.2em; }
+@media (min-width:64em) { html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .v3-r169-table { table-layout:auto; } }
+/* a page with its own button fixed at the bottom has no round ＋ over it */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content:has(.v3-property-new-cta,.v3-imp-bar) .v3-quick-trigger { display:none; }
+/* 收支報表 on a phone: the browser's own month field is wider than its column and made the page scroll sideways */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .v3-income-report-filters input { min-width:0; width:100%; max-width:100%; }
+/* 3.0 pages: a label is never squeezed letter by letter, and an amount in an overview row stays whole */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .v3-overview-card :is(.v3-overview-row > .num,.v3-overview-amount .num,.v3-overview-action,dt) { overflow-wrap:normal; white-space:nowrap; flex:none; }
+/* 3.0 pages: empty states and the set-up list still had the old navy */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.empty-state,.setup-checklist,.setup-steps li.current) { color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .setup-checklist { border-color:var(--c-border); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .setup-checklist progress { accent-color:var(--c-primary); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .setup-checklist progress::-webkit-progress-value { background:var(--c-primary); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.es-links a,.es-view) { color:var(--c-primary); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.es-primary .btn,.setup-steps .current .setup-number) { background:var(--c-primary); border-color:var(--c-primary); color:var(--c-on-primary); }
+/* a phone's row with a form in its first cell (報修, the older list): one below the other, not four narrow columns */
+@container main (max-width:800px) { html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content table.t.rf td:first-child:has(> form) { display:block; } }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-self-channels dt { overflow-wrap:normal; white-space:nowrap; flex:none; }
+/* 收支報表: whole dates; the table scrolls inside its card */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .v3-income-report-tableWrap { overflow-x:auto; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .v3-income-report-tableWrap td:is(:first-child,.v3-income-report-amount) { white-space:nowrap; }
+/* an open panel has no round ＋ over it */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content:has(.v3-ops-layer) .v3-quick-trigger { display:none; }
+/* 4.0 has no pill shapes */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content :is(.noti-primary,.noti-outline,.v3-ops-switch label,.r34-sheet .btn) { border-radius:var(--r-md); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell :is(.chip,.steps .s,.side .badge) { border-radius:var(--r-sm); }
+/* the arrow of a row is as readable as its second line */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .noti-chev { color:var(--c-text-2); }
+/* 「＋」 stands in the top bar between search and the avatar; its menu opens below the bar */
+@media (max-width:63.99em) {
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add) { grid-template-columns:minmax(0,1fr) 44px 44px 44px; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .shell-add { grid-column:3; grid-row:1; display:flex; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add) .shell-avatar { grid-column:4; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add):has(.shell-bell) { grid-template-columns:minmax(0,1fr) 44px 44px 44px 44px; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add):has(.shell-bell) .shell-bell { grid-column:4; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add):has(.shell-bell) .shell-avatar { grid-column:5; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-add .v3-quick-trigger { position:static; width:44px; height:44px; padding:0; border:0; border-radius:var(--r-md); background:none; box-shadow:none; color:var(--c-text); font-size:22px; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .v3-quick-sheet[style*="--quick-top"] { inset:calc(var(--quick-top) + 8px) 16px auto auto; width:min(320px,calc(100vw - 32px)); max-height:calc(100dvh - var(--quick-top) - 24px); border:1px solid var(--c-border); border-radius:var(--r-md); }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .v3-quick-sheet button:focus-visible { outline-offset:2px; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .v3-quick-sheet::backdrop { background:var(--c-dim); opacity:1; }
+}
+/* 選擇租約: every lease looks the same; none is the main button */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card.pad { background:var(--c-surface); border:1px solid var(--c-line-2); border-radius:var(--r-md); box-shadow:none; color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card.pad:hover { background:var(--c-surface-2); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card .small { color:var(--c-text-2); }
+/* copying was refused: the line stands under the key or the codes */
+.b4.b4.b4.b4 .b4-key { flex-wrap:wrap; }
+.b4.b4.b4.b4 .b4-key code { flex:1 1 0; min-width:0; }
+.b4.b4.b4.b4 .b4-copy-failed { flex:1 0 100%; margin:0; }

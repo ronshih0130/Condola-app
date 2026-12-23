@@ -8,6 +8,7 @@ import type { Locale } from "../../../../i18n";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { j32Copy, type J32Copy } from "../../../../i18n/lanes/brand-v3-j32";
+import { moveOutBillWords, recordMoveOutLabel } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { monthlyRentCopy } from "../../../../i18n/monthly-rent-preview";
 import { moneyLabel } from "../../../../server/format";
 import { applyFullBillResult, fullBillCell, fullBillRequest, type FullBillActionResult, type FullBillRequest, type ExcludedItem, type FullBillPart, type FullBillRow, type FullBillView, type PartKind } from "../../../../server/j32-full-bill-view";
@@ -99,8 +100,8 @@ export async function submitFullBillView(view: FullBillView, action: (request: F
   return applyFullBillResult(view, result);
 }
 
-export function FullBillsPage({ view: initialView, locale, addLease = false, action }: {
-  view: FullBillView; locale: Locale; addLease?: boolean;
+export function FullBillsPage({ view: initialView, locale, addLease = false, moveOut = null, action }: {
+  view: FullBillView; locale: Locale; addLease?: boolean; /** MGT-202-AC1: null while a move-out date can't be recorded on the lease page; act: this viewer may record it. */ moveOut?: { act: boolean } | null;
   action?: (input: FullBillRequest) => Promise<FullBillActionResult>;
 }) {
   const [view, submit, pending] = useActionState(async (previous: FullBillView | null) => {
@@ -108,6 +109,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
     return submitFullBillView(previous, action);
   }, initialView);
   const c = j32Copy(locale), m = mgt169Copy(locale);
+  const words = moveOut && moveOutBillWords(locale);
   const month = Number(initialView.month.slice(5));
   const title = <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money} › {m.billsTitle}</span></div>;
   if (!view) return <div className="v3-money v3-r169-bills" data-testid="bills-failed">
@@ -175,11 +177,13 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
           const place = <>
             <strong>{displaySampleName(row.place)}</strong>{row.tenant && <span className="v3-money-sub">{displaySampleName(row.tenant)}</span>}
             {notes.map(n => <span key={n} className="v3-money-sub v3-j32-note" data-testid="bills-note">{n}</span>)}
-            {row.pastEndDate && row.endDate ? <span className="v3-money-sub v3-j32-note" data-testid="bills-past-end">{fill(c.pastEnd, { date: md(row.endDate) })}</span> : null}
+            {row.pastEndDate && row.endDate ? <span className="v3-money-sub v3-j32-note" data-testid="bills-past-end">{fill(words?.pastEnd ?? c.pastEnd, { date: md(row.endDate) })}</span> : null}
             {failed ? <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{m.notGenerated}</ManagerStatusTag></span> : null}
             {row.state === "ready" && row.lateDue ? <span className="v3-money-sub v3-j32-note" data-testid="bills-late-due">{fill(c.lateDue, { date: md(row.lateDue) })}</span> : null}
             {failed ? <span className="v3-money-sub" data-testid="bills-reason">{fullBillFailureMessage(view.failures[row.leaseId], locale)}</span> : null}
-            {refused ? <span className="v3-money-sub" data-testid="bills-reason">{reasonText(row.reason, locale)}</span> : null}
+            {refused ? <span className="v3-money-sub" data-testid="bills-reason">{row.reason === "move_out_unconfirmed" && words ? words.unconfirmed : reasonText(row.reason, locale)}</span> : null}
+            {moveOut?.act && ((row.pastEndDate && row.endDate) || (refused && row.reason === "move_out_unconfirmed"))
+              ? <Link className="v3-j32-move-out" href={`/m/leases/${encodeURIComponent(row.leaseId)}?edit=moveout#lease-terms`} data-testid="bills-record-move-out">{recordMoveOutLabel(locale)}</Link> : null}
             {row.reason!=="deducted_from_deposit"&&row.parts.some(p=>p.state==="deducted_from_deposit")?<span className="v3-money-sub">{c.reasons.deducted_from_deposit}</span>:null}
             {phone ? <span className="v3-money-sub v3-j32-line" data-testid="bills-parts-line">{phone}</span> : null}
           </>;

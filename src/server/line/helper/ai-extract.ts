@@ -11,12 +11,13 @@ const MAX_OUTPUT_TOKENS = 2048, TRIES = 2, TRY_MS = 5_000;
 /** A token is at least one byte, so the bytes of the request bound its input; this is for what the API adds itself. */
 const ADDED_TOKENS = 1_500;
 
-const RULES = `You read one chat message that a tenant in Taiwan wrote about something in their home that needs repair. Fill four fields. You do nothing else.
+const RULES = `You read one chat message that a tenant in Taiwan wrote about something in their home that needs repair. Fill five fields. You do nothing else.
 
 item: the thing that has the problem, for example 冷氣 or 浴室的燈.
 symptom: what is wrong with it.
 started: when the problem began, for example 昨天晚上.
 slots: when the tenant says they are at home. weekday_day = Monday to Friday in the daytime, weekday_evening = Monday to Friday in the evening, weekend = Saturday or Sunday. Use every one that applies, and none that the tenant rules out.
+broken: true when the message says that something in the home itself does not work or is damaged: the rooms, doors, windows, lights, water, electricity, internet, furniture or appliances. false when it is about anything else, for example a person, a vehicle, a phone, something outside the home, or having run out of something to buy.
 
 Rules:
 - For item, symptom and started, copy one unbroken piece of the message exactly as written, as short as it can be and still be clear. Do not translate, correct, summarize or join separate pieces.
@@ -31,8 +32,8 @@ const ASKED: Record<RepairContext["question"], string> = {
 };
 const text = { anyOf: [{ type: "string" }, { type: "null" }] };
 const SCHEMA = {
-  type: "object", additionalProperties: false, required: ["item", "symptom", "started", "slots"],
-  properties: { item: text, symptom: text, started: text,
+  type: "object", additionalProperties: false, required: ["item", "symptom", "started", "slots", "broken"],
+  properties: { broken: { type: "boolean" }, item: text, symptom: text, started: text,
     slots: { type: "array", items: { type: "string", enum: ["weekday_day", "weekday_evening", "weekend"] } } },
 };
 /** Everything that is sent, besides the key. A test holds it against the note's 「never」 list. */
@@ -113,8 +114,9 @@ export function createAiExtract(deps: AiDeps = {}): ExtractRepair {
         const done = await call(key, words, context);
         if (done === "stop") break;
         if (!done) continue;
+        const broken = (done.answer as { broken?: unknown }).broken === true ? { broken: true } : {};
         const fields = checkedFields(saidFields(done.answer as Parameters<typeof saidFields>[0], words, { asked: context.question === "time", entry }));
-        return fields.item || fields.symptom || fields.started || fields.slots.length ? { status: "ok", fields } : { status: "unclear" };
+        return fields.item || fields.symptom || fields.started || fields.slots.length ? { status: "ok", fields, ...broken } : { status: "unclear", ...broken };
       }
     } catch { log("failed"); }
     return { status: "unavailable" };

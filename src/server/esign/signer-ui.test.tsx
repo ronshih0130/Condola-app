@@ -362,7 +362,8 @@ test("TEN-60-AC3 B1: RT-LEASE persists and contains final download only for comp
     const result = await shell.props.children.type(shell.props.children.props);
     assert.equal(result.type, leaseMarker, JSON.stringify(patch));
     const after = renderToStaticMarkup(result.props.after);
-    assert.match(after, /existing lease PDF/);
+    // Spec-Change: MGT-203-AC6: a signed lease offers only its signed copy, never the unsigned file beside it.
+    assert.equal(after.includes("existing lease PDF"), view.versionStatus !== "completed");
     assert.equal(after.includes("下載已簽署的租約"), view.versionStatus === "completed");
   }
 });
@@ -400,7 +401,7 @@ test("S5: approved PDF page indicator, read error and frame element order", () =
   assert.ok(signature.indexOf(">清除<") < signature.indexOf("送出後無法修改。"));
 });
 
-test("TEN-60 / OWN-37 S7: signing card is immediately after each home heading", () => {
+test("TEN-60 / OWN-37 S7: signing card is immediately after each home heading; the owner's is first in 待你處理", () => {
   const tenant = compile("src/components/v3/tenant/home.tsx", {});
   const owner = compile("src/components/v3/owner/home.tsx", { "./payment": {}, "../completion-check": {},
     "next/navigation": { useRouter: () => ({}) }, "../../../app/o/approvals/decision-request": {},
@@ -409,9 +410,10 @@ test("TEN-60 / OWN-37 S7: signing card is immediately after each home heading", 
   const signing = <section data-testid="synthetic-signing-card">待簽署的租約</section>;
   for (const html of [
     renderToStaticMarkup(React.createElement(tenant.TenantHomeV3, { view: { headline: { kind: "paid", month: "2026-11" }, repairs: [], currency: "TWD", waiting: false }, name: "Tenant", company: "公司", locale: "zh-TW", signing })),
-    renderToStaticMarkup(React.createElement(owner.OwnerHomeV3, { name: "Owner", locale: "zh-TW", state: { status: "ready", rows: [] }, signing })),
+    renderToStaticMarkup(React.createElement(owner.OwnerHomeV3, { name: "Owner", locale: "zh-TW", state: { status: "ready", rows: [] }, signing, signings: 1 })),
   // Spec-Change: brand-3.0 B1 shared lead (Branch D, CoS 12/21): the home heading sits in the lead <header>; the card still follows it directly.
-  ]) assert.match(html, /<\/h1>(?:<\/header>)?<section data-testid="synthetic-signing-card">/);
+  // Spec-Change: MGT-203-AC5: the owner's card is the first entry of 待你處理, which directly follows the heading.
+  ]) assert.match(html, /<\/h1>(?:<\/header>)?(?:<section class="owner-task-card"[^>]*><h2[^>]*>待你處理<\/h2>)?<section data-testid="synthetic-signing-card">/);
 });
 
 test("TEN-60 S10: each actionable step heading is focusable and step change focuses it", () => {

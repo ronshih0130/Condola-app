@@ -2,16 +2,8 @@ import type { Client } from "pg";
 import { FlowError } from "./errors";
 import { buildSnapshot, reconcileSnapshot } from "./owner-net-ledger-rules";
 import type { StatementCalculation } from "./statement-calculation";
+import { statementLines } from "./statement-groups";
 import { appendStatementOffsets } from "./statement-offset-history";
-
-type Line = {
-  line_type: "rent" | "other_income" | "management_fee" | "expense";
-  description: string;
-  amount: string;
-  property_id: string | null;
-  expense_id?: string;
-  receipt_file_id?: string | null;
-};
 
 // MGT-27 / MGT-60. The compatibility rows and immutable detail come from
 // the same calculation. Amounts stay decimal strings across the JSON boundary.
@@ -20,17 +12,7 @@ export function buildStatementDetail(statementId: string, calc: StatementCalcula
     currency: calc.currency, periodStart: calc.start, periodEnd: calc.end,
     statementId, calculationFingerprint: calc.fingerprint, calculationPolicy: calc.calculationPolicy,
   });
-  const lines: Line[] = [];
-  for (const b of calc.propertyAmounts) {
-    if (b.rent) lines.push({ line_type: "rent", property_id: b.propertyId, description: b.name, amount: String(b.rent) });
-    if (b.utility) lines.push({ line_type: "other_income", property_id: b.propertyId, description: "電費", amount: String(b.utility) });
-    if (b.other) lines.push({ line_type: "other_income", property_id: b.propertyId, description: b.name, amount: String(b.other) });
-  }
-  if (calc.fee) lines.push({ line_type: "management_fee", property_id: null, description: calc.rule?.name ?? "fee", amount: String(calc.fee) });
-  for (const e of calc.expenses) {
-    lines.push({ line_type: "expense", description: e.description?.trim() || e.category, amount: String(e.applied),
-      property_id: e.property_id, expense_id: e.id, receipt_file_id: e.receipt_file_id });
-  }
+  const lines = statementLines(calc);
   const receipts = calc.payments.flatMap(p => p.allocations.map(a => ({
     payment_id: p.id, property_id: p.property_id, allocation_id: a.id, invoice_id: a.invoice_id,
     paid_on: p.paid_on, allocated: a.amount_minor, collector: p.collector, rent: String(a.attributed.rent), utility: String(a.attributed.utility),
@@ -42,7 +24,7 @@ export function buildStatementDetail(statementId: string, calc: StatementCalcula
   // Match preview: only the allocated deposit component is displayed.
   // Retain unallocated deposit payments privately without counting them twice.
   const deposit = receipts.reduce((n, r) => n + BigInt(r.deposit), BigInt(0));
-  const sum = (type: Line["line_type"]) => lines.reduce((n, l) => l.line_type === type ? n + BigInt(l.amount) : n, BigInt(0));
+  const sum = (type: (typeof lines)[number]["line_type"]) => lines.reduce((n, l) => l.line_type === type ? n + BigInt(l.amount) : n, BigInt(0));
   const company = receipts.filter(r => r.collector === "company");
   if (!reconcileSnapshot(snapshot) || snapshot.closing_minor !== calc.closing ||
       snapshot.opening_minor !== (calc.previous?.closing_balance_minor ?? "0") ||

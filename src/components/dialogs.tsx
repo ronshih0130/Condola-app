@@ -5,6 +5,7 @@ import { actionApproveMatch, actionImportCsv, actionRecordPayment, actionStateme
 import { taipeiToday } from "@/server/money";
 import { useLocale, useT } from "./locale";
 import { partialPaymentCopy } from "@/i18n/copy-limits";
+import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
 
 type ScrollMark = { el: HTMLElement | Window; left: number; top: number };
 
@@ -47,6 +48,16 @@ function restoreAndHold(marks: ScrollMark[]) {
   window.setTimeout(() => window.removeEventListener("scroll", onScroll, true), 520);
 }
 
+/** The date starts at today each time the dialog opens. Staff see which report a late one counts in (MGT-200-AC1); a tenant sees no note. */
+function PaidOnField({ leaseId }: { leaseId: string | null }) {
+  const locale = useLocale();
+  const [day, setDay] = useState(taipeiToday);
+  return <>
+    <input className="inp" type="date" name="paidOn" value={day} onChange={(event) => setDay(event.target.value)} />
+    {leaseId ? <PaymentMonthNote locale={locale} of={{ leaseId }} day={day} /> : null}
+  </>;
+}
+
 export function PayDialog({
   leaseId,
   dueMinor,
@@ -56,7 +67,10 @@ export function PayDialog({
   returnTo,
   status,
   requestScope,
+  ended = false,
 }: {
+  /** TEN-59-AC1: the lease has ended; the report leads back to its own page. */
+  ended?: boolean;
   leaseId: string;
   dueMinor: number;
   unpaidMinor?: number;
@@ -172,6 +186,7 @@ export function PayDialog({
           <input type="hidden" name="leaseId" value={leaseId} />
           <input type="hidden" name="requestId" value={paymentRequestId.current} />
           <input type="hidden" name="returnTo" value={returnTo === "tenant" ? "tenant" : "staff"} />
+          {ended ? <input type="hidden" name="endedLease" value={leaseId} /> : null}
           {requestScope ? <div className="alert" data-testid="payment-request-status">{requestScope.copy[requestStatus]} {requestStatus === "recorded" ? <button className="btn sm" type="button" data-testid="payment-new-intent" onClick={newPayment}>{requestScope.copy.newPayment}</button> : null} {requestStatus === "unavailable" && paymentRequestId.current ? <button className="btn sm" type="button" onClick={() => setRequestCheck(n=>n+1)}>{requestScope.copy.checking}</button> : null}</div> : null}
           {status ? (
             <div className="alert" data-testid="pay-status">
@@ -194,7 +209,7 @@ export function PayDialog({
           </div>
           <div className="fg">
             <label className="f">{t("i_paid_on")}</label>
-            <input className="inp" type="date" name="paidOn" defaultValue={taipeiToday()} />
+            <PaidOnField leaseId={returnTo === "staff" ? leaseId : null} />
           </div>
           <div className="fg">
             <label className="f">{t("i_last5")}</label>

@@ -24,11 +24,11 @@ function monthsInput(value: string) {
   return Number.isFinite(parsed) ? String(parsed) : value;
 }
 
-export function LeaseTermsSaved() {
+export function LeaseTermsSaved({ text }: { text?: string }) {
   const t = useT();
   const saved = useRef<HTMLDivElement>(null);
   useEffect(() => { if (saved.current) revealFormAlert(saved.current); }, []);
-  return <div className="alert ok" data-testid="rent-updated" role="status" tabIndex={-1} ref={saved}>{t("i_rent_updated")}</div>;
+  return <div className="alert ok" data-testid="rent-updated" role="status" tabIndex={-1} ref={saved}>{text ?? t("i_rent_updated")}</div>;
 }
 
 export function LeaseTermsForm({

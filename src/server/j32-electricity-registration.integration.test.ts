@@ -275,10 +275,11 @@ test("J3.2 S2b: ON, billed 電費 cannot change or be voided; an unchanged corre
 
     const counts = async () => (await h.db.query("SELECT (SELECT count(*) FROM invoice_lines)::int lines, (SELECT count(*) FROM ledger_transactions)::int tx")).rows[0];
 
-    await assert.rejects(voidUtilityRun(admin, run.runId, "S2b billed"), flow("errors.utilityState"));
+    // Spec-Change: under 3.0 the same refusal says that the 電費 is already billed, not that the run is void (utility-last-reading.ts).
+    await assert.rejects(voidUtilityRun(admin, run.runId, "S2b billed"), flow("errors.utilityBilled"));
     assert.equal(await runStatus(run.runId), "posted");
     // A correction that changes billed money is refused at prepare (Q13): the run stays posted, never pending_repost.
-    await assert.rejects(prepareUtilityRun(admin, input(f, 12)), flow("errors.utilityState"));
+    await assert.rejects(prepareUtilityRun(admin, input(f, 12)), flow("errors.utilityBilled"));
     assert.equal(await runStatus(run.runId), "posted");
     assert.equal((await h.db.query("SELECT amount_minor::text a FROM utility_allocation_lines WHERE id=$1", [g.allocation_line_id])).rows[0].a, "4000");
     // The same readings again: prepare and confirm keep the billed registration and change nothing.
@@ -296,9 +297,9 @@ test("J3.2 S2b: ON, billed 電費 cannot change or be voided; an unchanged corre
     for (const [set, args] of [["lease_id=$2", [other]], ["lease_id=NULL, bearer='owner'", []]] as const) {
       await h.db.query(`UPDATE utility_allocation_lines SET ${set} WHERE id=$1`, [g.allocation_line_id, ...args]);
       try {
-        await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityState"), set);
+        await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityBilled"), set);
         await flags(false);
-        await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityState"), `OFF ${set}`);
+        await assert.rejects(confirmUtilityRun(admin, run.runId), flow("errors.utilityBilled"), `OFF ${set}`);
       } finally {
         await flags(true);
         await h.db.query("UPDATE utility_allocation_lines SET lease_id=$2, bearer='tenant' WHERE id=$1", [g.allocation_line_id, f.lease]);
@@ -309,8 +310,8 @@ test("J3.2 S2b: ON, billed 電費 cannot change or be voided; an unchanged corre
     // Kill switch: full_bill_v1 OFF again. The billed registered 電費 still cannot change or be voided (no silent
     // reverse and repost); unchanged readings confirm as before and leave the billed line alone.
     await flags(false);
-    await assert.rejects(prepareUtilityRun(admin, input(f, 12)), flow("errors.utilityState"));
-    await assert.rejects(voidUtilityRun(admin, run.runId, "S2b billed OFF"), flow("errors.utilityState"));
+    await assert.rejects(prepareUtilityRun(admin, input(f, 12)), flow("errors.utilityBilled"));
+    await assert.rejects(voidUtilityRun(admin, run.runId, "S2b billed OFF"), flow("errors.utilityBilled"));
     await prepareUtilityRun(admin, input(f, 10));
     await confirmUtilityRun(admin, run.runId);
     assert.equal(await runStatus(run.runId), "posted");

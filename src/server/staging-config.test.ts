@@ -71,6 +71,9 @@ test("the staging wrangler env names secrets and keeps demo mode off", () => {
   assert.equal(staging.observability?.enabled, true);
   assert.equal(staging.vars?.MAIL_PROVIDER, "cloudflare");
   assert.equal(staging.vars?.PAPER_CONTRACT_V3_ENABLED, "true");
+  // MGT-202: on staging only.
+  assert.equal(staging.vars?.MOVE_OUT_NOTICE_ENABLED, "true");
+  assert.equal(raw.match(/"MOVE_OUT_NOTICE_ENABLED"/g)?.length, 1);
   assert.equal(staging.vars?.MAIL_ALLOWED_RECIPIENTS, undefined);
   assert.equal(staging.vars?.MAIL_ALLOWED_UNTIL, undefined);
   assert.equal(staging.vars?.MAIL_DAILY_LIMIT, undefined);

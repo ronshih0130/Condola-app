@@ -1,6 +1,7 @@
 import { cache } from "react";
 import { LEASE_RENEWAL_FLAG_SQL } from "./b071-renewal-lane";
 import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
+import { pricingTrialOn } from "./b056-trial-rules";
 import { roomInviteFlagSql } from "./portal-tenant-gate";
 import type { Session } from "./types";
 
@@ -10,7 +11,7 @@ import type { Session } from "./types";
  * permission and never business rows. React's `cache` keeps the answer for this request and this company only; outside a
  * render every call reads again. A failed read THROWS: each caller keeps its own rule for that.
  */
-const PAIRED = ["maint_unit_assign", "payment_results_v2", "photo_repair_v1", "billing_previews"] as const;
+const PAIRED = ["maint_unit_assign", "payment_results_v2", "photo_repair_v1", "billing_previews", "lease_end_invoices"] as const;
 export type CompanySwitch = (typeof PAIRED)[number];
 export type CompanySwitches = {
   name: string;
@@ -22,7 +23,7 @@ export type CompanySwitches = {
   /** 續約 is on for the company (LEASE_RENEWAL_FLAG_SQL). */
   renewal: boolean;
   flags: unknown;
-  move_out: unknown; vendor_link: unknown; tenant_thread: unknown;
+  pricing_trial: unknown; move_out: unknown; vendor_link: unknown; tenant_thread: unknown;
 };
 
 export const COMPANY_SWITCHES_SQL = `SELECT o.name, o.feature_flags AS flags,
@@ -30,6 +31,7 @@ export const COMPANY_SWITCHES_SQL = `SELECT o.name, o.feature_flags AS flags,
   app.b042_flag_on('today_dash', coalesce(o.live_org_id, o.id)) AS today,
   ${roomInviteFlagSql("o.id")} AS room_invite,
   (${LEASE_RENEWAL_FLAG_SQL}) AS renewal,
+  (SELECT value FROM public.platform_settings WHERE key = 'pricing_trial') AS pricing_trial,
   (SELECT value FROM public.platform_settings WHERE key = 'move_out_notice') AS move_out,
   (SELECT value FROM public.platform_settings WHERE key = 'vendor_link') AS vendor_link,
   (SELECT value FROM public.platform_settings WHERE key = 'tenant_thread_create') AS tenant_thread
@@ -45,6 +47,14 @@ export const readCompanySwitches = cache(async (orgId: string): Promise<CompanyS
 export async function companySwitchOn(orgId: string, key: CompanySwitch): Promise<boolean> {
   return (await readCompanySwitches(orgId)).on[key] === true;
 }
+/** b056-trial.ts pricingTrialOnFor's rule on the same two values. */
+export async function trialSwitchOn(orgId: string): Promise<boolean> {
+  const row = await readCompanySwitches(orgId);
+  return pricingTrialOn(row.pricing_trial, row.flags, orgId);
+}
+/** leaseEndFlagOn's rule (b124-lease-end.ts): the item flag and its allow list, and the company's own brand_v3. */
+export const leaseEndSwitchOn = (switches: Pick<CompanySwitches, "on" | "flags">): boolean =>
+  switches.on.lease_end_invoices === true && ownSwitch(switches, "brand_v3");
 /** Company switch alone, exactly true. */
 export function ownSwitch(switches: Pick<CompanySwitches, "flags">, key: string): boolean {
   const flags = switches.flags;

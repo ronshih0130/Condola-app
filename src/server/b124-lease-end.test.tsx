@@ -298,12 +298,14 @@ const REVIEWED: Record<string, [number, string]> = {
   "src/server/taipower-bill.ts": [5, "Spec-Change: MGT-198 AC2 to AC4b, status of expenses (4) and of one electricity registration, not invoices"],
   "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": [2, "Spec-Change: MGT-198-AC4, fn_expense_locks as before (owner_statements status) and the one-bill-per-day constraint (expenses status), not invoices"],
   "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": [1, "Spec-Change: MGT-185-AC2, a written-off deposit bill was issued, so the deposit is never asked for or billed again"],
+  "src/server/imported-lease-terms.ts": [1, "MGT-201: a written-off bill was issued too, so it locks the start date and bounds the end date; no balance"],
   "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],
   "supabase/migrations/20261215090000_j32_c_deposit.sql": [2, "MGT-169-AC6 amended: app.deposit_settlement_records status filters, not invoices"],
   "supabase/migrations/20261231140000_j32_a1_set_based_full_bill_plan.sql": [1, "deposit_settlement_records status, not invoices"],
   "src/server/queries.ts": [4, "dashboard 'billed' keeps written_off (it was billed, OQ-9), two utility runs and one owner_statements roster check"],
   "src/server/statement-current.ts": [1, "MGT-27: current projection filters owner_statements.status only, no invoice balance"],
   "supabase/migrations/20261231130000_stmt_v1b_version_details.sql": [1, "MGT-27: app.statement_document filters owner_statements.status only, no invoice balance"],
+  "supabase/migrations/20261231235520_report_row_headings.sql": [1, "MGT-213: the same app.statement_document with three more returned fields; owner_statements.status only"],
   "src/server/move-in-invoice.ts": [1, "move-in existence check at signing, no sum"],
   "src/server/move-in-preview.ts": [1, "move-in existence check, no sum"],
   "src/server/utility-reconciliation.ts": [1, "utility_allocation_runs status"],
@@ -570,6 +572,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
   const ended = { ended: true, endDate: "2026-11-30", stop: null, bills: [RENT], canStop: true, canVoid: true, counted: true };
   const data = { month: "2026-11", tab: "all", bills: { state: "ready", rows: [{ leaseId: LEASE, status: "overdue", leaseEnd: ended }] }, reports: { state: "forbidden" } };
   const pageModule = compile("src/components/v3/m/money/page.tsx", {
+    "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
     "./screenshot": { ConfirmScreenshot: () => null },
     "../../../../server/money-page": { readMoneyPage: async () => data },
@@ -586,6 +589,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     // MGT-169 (harness only): read only for a submitted panel or ?rlog=, which this fixture never has.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
+    "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => assert.fail("OFF") }, "./confirmed-line": {},
     "../../../../server/errors": { FlowError }, "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => null, PayConfirmDrawer: () => null },
     "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "", emptyMonth: "" }) },
   }) as { MoneyMonthPage: (p: { session: Session; params: object }) => Promise<React.ReactElement> };

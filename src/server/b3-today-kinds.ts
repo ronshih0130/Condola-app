@@ -19,7 +19,9 @@ import type { Session } from "./types";
 export const TODAY_KIND_FLAGS = { reply: "today_dash_msg_reply" } as const;
 export type TodayBank = { state: "off" } | { state: "ready"; count: number; oldestMonth: string | null; since: string | null };
 export type TodayMonthClose = { state: "off" } | { state: "ready"; row: null | { period: string; month: number; owners: number; since: string } };
-export type TodayReply = { state: "off" } | { state: "ready"; threads: number; oldest: string | null };
+export type TodayReply = { state: "off" } | { state: "ready"; threads: number; oldest: string | null;
+  /** The conversation itself when exactly one waits. */
+  onlyThread?: string };
 type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date };
 
 type NativeRole = "admin" | "manager" | "accountant";
@@ -102,7 +104,7 @@ export async function todayMonthCloseTurn(session: Session, deps: Deps = {}): Pr
 
 /**
  * 待你回覆 (P-ADM, P-MGR; MGT-105-AC1): lease threads whose last non-deleted, non-system message came from a
- * tenant (primary or co-tenant) of that lease, so no later staff reply exists. Reading a thread does not clear it. One summary row.
+ * person living there (primary tenant, co-tenant or occupant) of that lease, so no later staff reply exists. Reading a thread does not clear it. One summary row.
  */
 export const TODAY_REPLY_SQL_FOR_TEST = `WITH last AS (
   SELECT t.id, t.lease_id, m.sender_contact_id, m.created_at
@@ -114,11 +116,12 @@ export const TODAY_REPLY_SQL_FOR_TEST = `WITH last AS (
    WHERE t.org_id = $1 AND t.kind = 'lease'
 )
 SELECT count(*)::int AS threads,
-  to_char(min(created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS oldest
+  to_char(min(created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS oldest,
+  CASE WHEN count(*) = 1 THEN min(id::text) END AS "onlyThread"
  FROM last
  WHERE sender_contact_id IS NOT NULL
    AND EXISTS (SELECT 1 FROM lease_parties lp WHERE lp.org_id = $1 AND lp.lease_id = last.lease_id AND lp.contact_id = last.sender_contact_id
-     AND lp.role IN ('primary','co_tenant'))`;
+     AND lp.role IN ('primary','co_tenant','occupant'))`;
 export async function todayReplyTurn(session: Session, deps: Deps = {}): Promise<TodayReply> {
   if (!(await v3On(session, deps))) return { state: "off" };
   const viewer = await guardEffectiveSession(session, "messages.send");
@@ -131,8 +134,8 @@ export async function todayReplyTurn(session: Session, deps: Deps = {}): Promise
     // MGT-105-AC5: also absent unless the B-019 tenant-thread path is on for the org.
     const flags = gates.flags && typeof gates.flags === "object" && !Array.isArray(gates.flags) ? gates.flags as Record<string, unknown> : {};
     if (flags[TODAY_KIND_FLAGS.reply] !== true || !tenantThreadCreateOn(gates.thread, gates.flags, admitted.orgId)) return { state: "off" as const };
-    const row = (await client.query<{ threads: number; oldest: string | null }>(TODAY_REPLY_SQL_FOR_TEST, [admitted.orgId])).rows[0];
+    const row = (await client.query<{ threads: number; oldest: string | null; onlyThread: string | null }>(TODAY_REPLY_SQL_FOR_TEST, [admitted.orgId])).rows[0];
     if (!row) throw new Error("Missing reply count");
-    return { state: "ready" as const, threads: row.threads, oldest: row.oldest };
+    return { state: "ready" as const, threads: row.threads, oldest: row.oldest, ...(row.onlyThread ? { onlyThread: row.onlyThread } : {}) };
   });
 }

@@ -3,6 +3,7 @@ import { guardEffectiveSession } from './b017-custom-role-governance';
 import { svc } from './db';
 import { FlowError } from './errors';
 import { isMoveOutNoticeGloballyEnabled } from './move-out-notice';
+import { maskedName } from '../lib/masked-name';
 import type { Session } from './types';
 
 export type IntentChoice = 'renew' | 'decline' | 'undecided';
@@ -51,7 +52,11 @@ export async function readTenantIntent(session: Session, input: () => string, de
         FROM public.leases l JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
         WHERE l.org_id=$1 AND l.id=$2`, [s.orgId, lease, result.today, result.recordedAt, result.answerer, s.userId])).rows[0];
     if (!presentation) return {status:'not_found'};
-    return {...result, ...presentation, isAnswerer: result.isAnswerer === true || presentation.isAnswerer};
+    const isAnswerer = result.isAnswerer === true || presentation.isAnswerer;
+    // PLT-60-AC14f-3: another tenant on the lease gets the answer and its date, with a masked name and no contact id.
+    const { answerer, answererName, ...shared } = result;
+    if (!isAnswerer && answerer) return {...shared, ...presentation, isAnswerer, answererName: maskedName(String(answererName ?? ''))};
+    return {...result, ...presentation, isAnswerer};
   });
 }
 async function write(session: Session, input: () => IntentInput, op: string, staff: boolean, deps: Deps) {

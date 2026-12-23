@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { one, tx } from "./db";
-import { FlowError } from "./errors";
+import { FlowError, sqlStateForLog } from "./errors";
 import { depositExceedsCap } from "./lease-rules";
 import {
   IMPORT_DRY_BATCH,
@@ -18,9 +18,11 @@ import {
   indexTenantPhone,
   phoneMatchKeys,
   planRows,
+  propertyNamed,
   totalsFromPlans,
   validateImportRows,
   unitKey,
+  unitLabelKey,
   type ImportIssue,
   type ImportResult,
   type ParsedImportRow,
@@ -188,7 +190,7 @@ export async function commitImportBatch(
       reported = done;
       onProgress?.(done, total);
     };
-    const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
+    const write = async () => await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
       const region = await loadImportRegion(client, session.orgId);
       const parsed = validateImportRows(rows, undefined, region, input.sameOwners);
       if (!parsed.length) return { totals: totalsFromPlans([], fileName, false), saved: false };
@@ -220,6 +222,16 @@ export async function commitImportBatch(
       await assertCurrentArchiveCaller(client,session);
       return { totals, saved: !rejected };
     }), scope(session));
+    // Someone saved a lease (MGT-202), a unit or a tenant that a row meets after the rows were planned. Everything is rolled back;
+    // planning once more names the row or uses what is there now. A refusal the plan doesn't know names its row as well.
+    const refusedRows = (error: unknown) => {
+      if (error instanceof RowsRefused) return { totals: totalsFromPlans(error.plans, fileName, false), saved: false };
+      throw error;
+    };
+    const result = await write().catch((error: unknown) => {
+      if (!(error instanceof RowsRefused) && !collides(error)) throw error;
+      return write().catch(refusedRows);
+    });
     if (result.saved) {
       try {
         await writeAudit(session.orgId, session.userId, "import_batch", {
@@ -296,8 +308,10 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
       [orgId, names],
     );
     for (const property of properties.rows) {
-      const key = property.address_key || addressKey(property.address_display ?? "");
-      index.properties.set(property.name, { id: property.id, addressKey: key });
+      const saved = { id: property.id, addressKey: property.address_key || addressKey(property.address_display ?? "") };
+      const other = index.properties.get(property.name);
+      if (other) index.namesakes.set(property.name, [...(index.namesakes.get(property.name) ?? [other]), saved]);
+      else index.properties.set(property.name, saved);
     }
   }
   tick(0.34);
@@ -307,11 +321,12 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
       id: string;
       property_id: string;
       label: string;
+      archived: boolean;
       rental_mode: string;
       address_key: string;
       address_display: string | null;
     }>(
-      `SELECT u.id::text, u.property_id::text, u.label, u.rental_mode::text AS rental_mode,
+      `SELECT u.id::text, u.property_id::text, u.label, u.archived_at IS NOT NULL AS archived, u.rental_mode::text AS rental_mode,
               coalesce(u.import_address_key, p.address_key, '') AS address_key,
               p.address_display
          FROM units u
@@ -319,7 +334,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         WHERE u.org_id = $1 AND u.archived_at IS NULL AND p.archived_at IS NULL
           AND u.import_address_key = ANY($2::text[])
        UNION
-       SELECT u.id::text, u.property_id::text, u.label, u.rental_mode::text AS rental_mode,
+       SELECT u.id::text, u.property_id::text, u.label, u.archived_at IS NOT NULL AS archived, u.rental_mode::text AS rental_mode,
               coalesce(u.import_address_key, p.address_key, '') AS address_key,
               p.address_display
          FROM units u
@@ -327,35 +342,37 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         WHERE u.org_id = $1 AND u.archived_at IS NULL AND p.archived_at IS NULL
           AND p.address_key = ANY($2::text[])
        UNION
-       SELECT u.id::text, u.property_id::text, u.label, u.rental_mode::text AS rental_mode,
+       SELECT u.id::text, u.property_id::text, u.label, u.archived_at IS NOT NULL AS archived, u.rental_mode::text AS rental_mode,
               coalesce(u.import_address_key, p.address_key, '') AS address_key,
               p.address_display
          FROM units u
          JOIN properties p ON p.id = u.property_id
-        WHERE u.org_id = $1 AND u.archived_at IS NULL AND p.archived_at IS NULL
+        WHERE u.org_id = $1 AND p.archived_at IS NULL
           AND p.name = ANY($3::text[])`,
       [orgId, keys, names],
     );
     for (const unit of units.rows) {
+      if (unit.archived) {
+        index.archived.add(`${unit.property_id}\n${unit.label}`);
+        continue;
+      }
+      const known = { id: unit.id, propertyId: unit.property_id, mode: unit.rental_mode === "by_room" ? "room" as const : "whole_unit" as const };
+      index.unitsByLabel.set(unitLabelKey(unit.property_id, unit.label), known);
       const key = unit.address_key || addressKey(unit.address_display ?? "");
-      if (!key) continue;
-      index.units.set(`${key}\n${unit.label.normalize("NFKC").trim()}`, {
-        id: unit.id,
-        propertyId: unit.property_id,
-        mode: unit.rental_mode === "by_room" ? "room" : "whole_unit",
-      });
+      if (key) index.units.set(`${key}\n${unit.label.normalize("NFKC").trim()}`, known);
     }
   }
   tick(0.7);
 
-  const unitIds = [...new Set([...index.units.values()].map((unit) => unit.id).filter((id) => !id.startsWith("new-")))];
+  const unitIds = [...new Set([...index.units.values(), ...index.unitsByLabel.values()].map((unit) => unit.id).filter((id) => !id.startsWith("new-")))];
   if (unitIds.length) {
-    const rooms = await client.query<{ id: string; unit_id: string; label: string }>(
-      `SELECT id::text, unit_id::text, label FROM rooms
-        WHERE org_id = $1 AND archived_at IS NULL AND unit_id = ANY($2::uuid[])`,
+    const rooms = await client.query<{ id: string; unit_id: string; label: string; archived: boolean }>(
+      `SELECT id::text, unit_id::text, label, archived_at IS NOT NULL AS archived FROM rooms
+        WHERE org_id = $1 AND unit_id = ANY($2::uuid[])`,
       [orgId, unitIds],
     );
-    for (const room of rooms.rows) index.rooms.set(`${room.unit_id}\n${room.label}`, { id: room.id, unitId: room.unit_id });
+    for (const room of rooms.rows) if (room.archived) index.archived.add(`${room.unit_id}\n${room.label}`);
+      else index.rooms.set(`${room.unit_id}\n${room.label}`, { id: room.id, unitId: room.unit_id });
     const leases = await client.query<{
       unit_id: string;
       room_label: string | null;
@@ -393,6 +410,17 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         dueDay: Number(lease.due_day),
       });
     }
+    // The database refuses a lease over these days (app.mgt202_space_guard); the same rule here names the row.
+    const taken = await client.query<{ unit_id: string; room_label: string | null; from_day: string; to_day: string }>(
+      `SELECT d.* FROM (SELECT l.unit_id::text, r.label AS room_label, l.moved_out_on::text AS to_day,
+                (CASE WHEN l.status IN ('ended', 'terminated') THEN l.start_date ELSE l.end_date + 1 END)::text AS from_day
+           FROM leases l LEFT JOIN rooms r ON r.id = l.target_room_id
+          WHERE l.org_id = $1 AND l.unit_id = ANY($2::uuid[]) AND l.moved_out_on IS NOT NULL
+            AND l.status IN ('pending_signature', 'active', 'ended', 'terminated')) d
+        WHERE d.from_day <= d.to_day`,
+      [orgId, unitIds],
+    );
+    index.taken = taken.rows.map((days) => ({ unitId: days.unit_id, roomLabel: days.room_label, from: days.from_day, to: days.to_day }));
   }
 
   if (rows.some((row) => row.ownerName)) {
@@ -414,6 +442,15 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
       if (!owner.archived) addOwner(index, saved);
       for (const property of owner.properties) index.propertyOwners.set(property.id, [...(index.propertyOwners.get(property.id) ?? []), saved]);
     }
+  }
+  const emails = unique(rows.map((row) => row.tenantEmail).filter((value): value is string => Boolean(value)));
+  if (emails.length) {
+    const tenants = await client.query<{ id: string; email: string; display_name: string; no_phone: boolean }>(
+      `SELECT id::text, lower(email::text) AS email, display_name, phone_e164 IS NULL AS no_phone FROM contacts
+        WHERE org_id = $1 AND is_tenant AND archived_at IS NULL AND lower(email::text) = ANY($2::text[])`,
+      [orgId, emails],
+    );
+    for (const tenant of tenants.rows) index.tenantsByEmail.set(tenant.email, { id: tenant.id, name: tenant.display_name, noPhone: tenant.no_phone });
   }
   if (phones.length) {
     // Same org the session is pinned to (live or that firm's sandbox). RLS hides the other environment.
@@ -438,7 +475,7 @@ async function checkTargetRegions(
   client: Client, orgId: string, rows: ParsedImportRow[], index: ReturnType<typeof emptyIndex>, region: ImportRegion | null,
 ) {
   if (!region) return;
-  const ids = [...new Set([...index.properties.values()].map(property => property.id)
+  const ids = [...new Set([...index.properties.values(), ...[...index.namesakes.values()].flat()].map(property => property.id)
     .concat([...index.units.values()].map(unit => unit.propertyId)))];
   if (!ids.length) return;
   const properties = await client.query<{ id: string; country_code: string; jurisdiction_id: string | null; currency: string; timezone: string }>(
@@ -448,8 +485,9 @@ async function checkTargetRegions(
     && property.jurisdiction_id === region.jurisdictionId && property.currency === region.currency
     && property.timezone === region.timezone).map(property => property.id));
   for (const row of rows) {
-    const propertyId = index.units.get(unitKey(row.address, row.unitLabel))?.propertyId
-      ?? index.properties.get(row.propertyName)?.id;
+    const named = propertyNamed(index, row);
+    const chosen = named === "several" ? undefined : named;
+    const propertyId = chosen && chosen.addressKey === row.addressKey ? chosen.id : index.units.get(unitKey(row.address, row.unitLabel))?.propertyId ?? chosen?.id;
     if (propertyId && !compatible.has(propertyId)) row.issues.push({ line: row.line, severity: "error",
       key: "im_region_conflict", fields: ["propertyName", "address"] });
   }
@@ -513,6 +551,48 @@ async function persistPlans(
   return planned;
 }
 
+const collides = (error: unknown) => ["23P01", "23505"].includes(sqlStateForLog(error) ?? "");
+
+/** The database refused rows that the plan allowed. `plans` is the whole file, with those rows blocked. */
+class RowsRefused extends FlowError {
+  constructor(readonly plans: RowPlan[]) { super("im_none"); }
+}
+
+/** One statement for all rows. If the database refuses it, the rows are tried one by one to find which, and nothing of the file is kept. */
+async function writeRows<T extends { plan: RowPlan }>(
+  client: Client, plans: RowPlan[], rows: T[], key: "im_e_occupied" | "im_e_saved", write: (some: T[]) => Promise<unknown>,
+) {
+  if (rows.length === 0) return;
+  await client.query("SAVEPOINT import_rows");
+  const refusal = async (some: T[]) => {
+    try {
+      await write(some);
+      return null;
+    } catch (error) {
+      if (!collides(error)) throw error;
+      await client.query("ROLLBACK TO SAVEPOINT import_rows");
+      return { error };
+    }
+  };
+  const all = await refusal(rows);
+  if (all) {
+    let named = false;
+    for (const row of rows) {
+      if (!await refusal([row])) {
+        await client.query("SAVEPOINT import_rows");
+        continue;
+      }
+      named = true;
+      row.plan.blocked = true;
+      row.plan.issues.push({ line: row.plan.row.line, severity: "error", key });
+    }
+    // Every row goes in on its own: what stood in the way is gone, and the caller plans again.
+    if (!named) throw all.error;
+    throw new RowsRefused(plans);
+  }
+  await client.query("RELEASE SAVEPOINT import_rows");
+}
+
 function materializeIds(plans: RowPlan[]) {
   const ids = new Map<string, string>();
   const real = (id: string | null) => {
@@ -547,12 +627,12 @@ async function bulkWrite(client: Client, session: Session, plans: RowPlan[], jur
       onProgress?.(offset + Math.ceil((chunk.length * step) / steps), total);
     };
     await tick(insertProperties(client, session, chunk, jurisdictionId, region));
-    await tick(insertPeople(client, session, chunk));
+    await tick(insertPeople(client, session, plans, chunk));
     await tick(insertPropertyOwners(client, session, chunk));
-    await tick(insertUnits(client, session, chunk));
-    await tick(insertRooms(client, session, chunk));
+    await tick(insertUnits(client, session, plans, chunk));
+    await tick(insertRooms(client, session, plans, chunk));
     const leaseIds = new Map<RowPlan, string>();
-    await tick(insertLeases(client, session, chunk, leaseIds, region));
+    await tick(insertLeases(client, session, plans, chunk, leaseIds, region));
     await tick(insertParties(client, session, chunk, leaseIds));
     await tick(upsertListingsBulk(client, session.orgId, chunk));
   }
@@ -582,13 +662,14 @@ async function insertProperties(client: Client, session: Session, plans: RowPlan
   );
 }
 
-async function insertPeople(client: Client, session: Session, plans: RowPlan[]) {
-  const people: { id: string; owner: boolean; tenant: boolean; name: string; email: string; phone: string }[] = [];
+async function insertPeople(client: Client, session: Session, file: RowPlan[], plans: RowPlan[]) {
+  const people: { plan: RowPlan; id: string; owner: boolean; tenant: boolean; name: string; email: string; phone: string }[] = [];
   const seen = new Set<string>();
   for (const plan of plans) {
     if (plan.createOwner && plan.ownerId && !seen.has(plan.ownerId)) {
       seen.add(plan.ownerId);
       people.push({
+        plan,
         id: plan.ownerId,
         owner: true,
         tenant: false,
@@ -600,6 +681,7 @@ async function insertPeople(client: Client, session: Session, plans: RowPlan[]) 
     if (plan.createTenant && plan.tenantId && !seen.has(plan.tenantId)) {
       seen.add(plan.tenantId);
       people.push({
+        plan,
         id: plan.tenantId,
         owner: false,
         tenant: true,
@@ -609,8 +691,7 @@ async function insertPeople(client: Client, session: Session, plans: RowPlan[]) 
       });
     }
   }
-  if (people.length === 0) return;
-  await client.query(
+  await writeRows(client, file, people, "im_e_saved", (some) => client.query(
     `INSERT INTO contacts (id, org_id, is_owner, is_tenant, display_name, email, phone_e164, locale)
      SELECT t.id, $1, t.is_owner, t.is_tenant, t.display_name, NULLIF(t.email, ''), NULLIF(t.phone, ''), $2
        FROM unnest($3::uuid[], $4::bool[], $5::bool[], $6::text[], $7::text[], $8::text[])
@@ -618,14 +699,14 @@ async function insertPeople(client: Client, session: Session, plans: RowPlan[]) 
     [
       session.orgId,
       session.locale,
-      people.map((person) => person.id),
-      people.map((person) => person.owner),
-      people.map((person) => person.tenant),
-      people.map((person) => person.name),
-      people.map((person) => person.email),
-      people.map((person) => person.phone),
+      some.map((person) => person.id),
+      some.map((person) => person.owner),
+      some.map((person) => person.tenant),
+      some.map((person) => person.name),
+      some.map((person) => person.email),
+      some.map((person) => person.phone),
     ],
-  );
+  ));
 }
 
 async function insertPropertyOwners(client: Client, session: Session, plans: RowPlan[]) {
@@ -671,10 +752,15 @@ function electricityStored(method: string | null | undefined) {
   return { method: method ?? "", included: false };
 }
 
-async function insertUnits(client: Client, session: Session, plans: RowPlan[]) {
-  const rows = uniquePlans(plans.filter((plan) => plan.createUnit && plan.unitId && plan.propertyId), (plan) => plan.unitId ?? "");
-  if (rows.length === 0) return;
-  await client.query(
+async function insertUnits(client: Client, session: Session, file: RowPlan[], plans: RowPlan[]) {
+  const all = uniquePlans(plans.filter((plan) => plan.createUnit && plan.unitId && plan.propertyId), (plan) => plan.unitId ?? "");
+  await writeRows(client, file, all.map((plan) => ({ plan })), "im_e_saved", (some) => insertUnitRows(client, session, some.map((row) => row.plan)));
+  for (const plan of all) await recordUsage(client, { orgId: session.orgId, dimension: 'units', quantity: BigInt(1), occurredAt: new Date(),
+    sourceTable: 'units', sourceId: plan.unitId!, dedupeKey: usageDedupeKey('units', 'units', plan.unitId!) });
+}
+
+function insertUnitRows(client: Client, session: Session, rows: RowPlan[]) {
+  return client.query(
     `INSERT INTO units (
        id, org_id, property_id, label, floor, rental_mode, area_value, area_unit, base_rent_minor, import_address_key,
        electricity_method, electricity_included, rate_per_kwh, taipower_kwh, taipower_amount_minor, rate_cap_reason, notes
@@ -705,17 +791,18 @@ async function insertUnits(client: Client, session: Session, plans: RowPlan[]) {
       rows.map((plan) => (plan.row.kind === "whole_unit" ? plan.row.notes ?? "" : "")),
     ],
   );
-  for (const plan of rows) await recordUsage(client, { orgId: session.orgId, dimension: 'units', quantity: BigInt(1), occurredAt: new Date(),
-    sourceTable: 'units', sourceId: plan.unitId!, dedupeKey: usageDedupeKey('units', 'units', plan.unitId!) });
 }
 
-async function insertRooms(client: Client, session: Session, plans: RowPlan[]) {
-  const rows = uniquePlans(
+async function insertRooms(client: Client, session: Session, file: RowPlan[], plans: RowPlan[]) {
+  const all = uniquePlans(
     plans.filter((plan) => plan.createRoom && plan.roomId && plan.unitId && plan.row.roomLabel),
     (plan) => plan.roomId ?? "",
   );
-  if (rows.length === 0) return;
-  await client.query(
+  await writeRows(client, file, all.map((plan) => ({ plan })), "im_e_saved", (some) => insertRoomRows(client, session, some.map((row) => row.plan)));
+}
+
+function insertRoomRows(client: Client, session: Session, rows: RowPlan[]) {
+  return client.query(
     `INSERT INTO rooms (
        id, org_id, unit_id, label, room_type, area_value, area_unit, base_rent_minor,
        electricity_method, electricity_included, rate_per_kwh, taipower_kwh, taipower_amount_minor, rate_cap_reason, notes
@@ -751,53 +838,54 @@ function leaseRows(plans: RowPlan[]) {
   );
 }
 
-async function insertLeases(client: Client, session: Session, plans: RowPlan[], leaseIds: Map<RowPlan, string>, region?: ImportRegion | null) {
-  const rows = leaseRows(plans);
-  if (rows.length === 0) return;
-  for (const plan of rows) if (!leaseIds.has(plan)) leaseIds.set(plan, randomUUID());
+async function insertLeases(client: Client, session: Session, file: RowPlan[], plans: RowPlan[], leaseIds: Map<RowPlan, string>, region?: ImportRegion | null) {
+  const all = leaseRows(plans);
+  for (const plan of all) if (!leaseIds.has(plan)) leaseIds.set(plan, randomUUID());
+  await writeRows(client, file, all.map((plan) => ({ plan })), "im_e_occupied", (some) => insertLeaseRows(client, session, some.map((row) => row.plan), leaseIds, region));
+}
+
+async function insertLeaseRows(client: Client, session: Session, rows: RowPlan[], leaseIds: Map<RowPlan, string>, region?: ImportRegion | null) {
   const reasons = [...new Set(rows.map((plan) => plan.row.depositReason).filter((reason): reason is string => Boolean(reason)))];
   if (reasons.length === 1) await client.query(`SELECT set_config('app.change_reason', $1, true)`, [reasons[0]]);
-  try {
-    await client.query(
-      `INSERT INTO leases (
-         id, org_id, property_id, unit_id, target_unit_id, target_room_id, status, esign_status,
-         start_date, end_date, currency, rent_amount_minor, due_day, prorate_first_period,
-         deposit_amount_minor, deposit_months, deposit_override_reason, deposit_overridden_by, deposit_overridden_at,
-         notes, created_by
-       )
-       SELECT t.id, $1, t.property_id, t.unit_id, NULLIF(t.target_unit, '')::uuid, NULLIF(t.target_room, '')::uuid,
-              'active', 'imported', t.start_date::date, t.end_date::date, coalesce($18::char(3), 'TWD'::char(3)), t.rent, t.due_day::smallint, false,
-              t.deposit, t.months, NULLIF(t.reason, ''), NULLIF(t.by_user, '')::uuid, NULLIF(t.at, '')::timestamptz,
-              NULLIF(t.notes, ''), $2
-         FROM unnest(
-           $3::uuid[], $4::uuid[], $5::uuid[], $6::text[], $7::text[],
-           $8::text[], $9::text[], $10::bigint[], $11::text[], $12::bigint[], $13::numeric[],
-           $14::text[], $15::text[], $16::text[], $17::text[]
-         ) AS t(id, property_id, unit_id, target_unit, target_room, start_date, end_date, rent, due_day, deposit, months, reason, by_user, at, notes)`,
-      [
-        session.orgId,
-        session.userId,
-        rows.map((plan) => leaseIds.get(plan)),
-        rows.map((plan) => plan.propertyId),
-        rows.map((plan) => plan.unitId),
-        rows.map((plan) => (plan.row.kind === "whole_unit" ? plan.unitId : "")),
-        rows.map((plan) => (plan.row.kind === "room" ? plan.roomId ?? "" : "")),
-        rows.map((plan) => plan.row.startDate),
-        rows.map((plan) => plan.row.endDate),
-        rows.map((plan) => plan.row.rentMinor),
-        rows.map((plan) => String(plan.row.dueDay)),
-        rows.map((plan) => plan.row.depositMinor),
-        rows.map((plan) => exactDepositMonths(plan.row.depositMinor, plan.row.rentMinor, region?.currency ?? "TWD")),
-        rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) ? plan.row.depositReason ?? "" : "")),
-        rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) && plan.row.depositReason ? session.userId : "")),
-        rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) && plan.row.depositReason ? new Date().toISOString() : "")),
-        rows.map((plan) => plan.row.notes ?? ""),
-        region?.currency ?? null,
-      ],
-    );
-  } finally {
-    if (reasons.length === 1) await client.query(`SELECT set_config('app.change_reason', '', true)`);
-  }
+  await client.query(
+    `INSERT INTO leases (
+       id, org_id, property_id, unit_id, target_unit_id, target_room_id, status, esign_status,
+       start_date, end_date, currency, rent_amount_minor, due_day, prorate_first_period,
+       deposit_amount_minor, deposit_months, deposit_override_reason, deposit_overridden_by, deposit_overridden_at,
+       notes, created_by
+     )
+     SELECT t.id, $1, t.property_id, t.unit_id, NULLIF(t.target_unit, '')::uuid, NULLIF(t.target_room, '')::uuid,
+            'active', 'imported', t.start_date::date, t.end_date::date, coalesce($18::char(3), 'TWD'::char(3)), t.rent, t.due_day::smallint, false,
+            t.deposit, t.months, NULLIF(t.reason, ''), NULLIF(t.by_user, '')::uuid, NULLIF(t.at, '')::timestamptz,
+            NULLIF(t.notes, ''), $2
+       FROM unnest(
+         $3::uuid[], $4::uuid[], $5::uuid[], $6::text[], $7::text[],
+         $8::text[], $9::text[], $10::bigint[], $11::text[], $12::bigint[], $13::numeric[],
+         $14::text[], $15::text[], $16::text[], $17::text[]
+       ) AS t(id, property_id, unit_id, target_unit, target_room, start_date, end_date, rent, due_day, deposit, months, reason, by_user, at, notes)`,
+    [
+      session.orgId,
+      session.userId,
+      rows.map((plan) => leaseIds.get(plan)),
+      rows.map((plan) => plan.propertyId),
+      rows.map((plan) => plan.unitId),
+      rows.map((plan) => (plan.row.kind === "whole_unit" ? plan.unitId : "")),
+      rows.map((plan) => (plan.row.kind === "room" ? plan.roomId ?? "" : "")),
+      rows.map((plan) => plan.row.startDate),
+      rows.map((plan) => plan.row.endDate),
+      rows.map((plan) => plan.row.rentMinor),
+      rows.map((plan) => String(plan.row.dueDay)),
+      rows.map((plan) => plan.row.depositMinor),
+      rows.map((plan) => exactDepositMonths(plan.row.depositMinor, plan.row.rentMinor, region?.currency ?? "TWD")),
+      rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) ? plan.row.depositReason ?? "" : "")),
+      rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) && plan.row.depositReason ? session.userId : "")),
+      rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) && plan.row.depositReason ? new Date().toISOString() : "")),
+      rows.map((plan) => plan.row.notes ?? ""),
+      region?.currency ?? null,
+    ],
+  );
+  // After a refusal the savepoint of writeRows takes the reason back; nothing can run in the failed transaction before that.
+  if (reasons.length === 1) await client.query(`SELECT set_config('app.change_reason', '', true)`);
 }
 
 async function insertParties(client: Client, session: Session, plans: RowPlan[], leaseIds: Map<RowPlan, string>) {

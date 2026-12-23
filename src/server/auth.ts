@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { writeConsent } from "./consent";
+import { isJoinGateRefusal } from "./join-records";
 import { teamInviteBlocked } from "./consent-gate";
 import { query, withClient } from "./db";
 import { insertLineSessionOn, insertMintContextOn, pickMintContextOn, type MintContext, type MintPick } from "./b041-session-context";
@@ -963,6 +964,11 @@ function assertTeamAdmin(session: Session) {
   if (session.kind !== "staff" || session.role !== "admin" || (session.customRole && !can(session, "team.manage"))) throw new FlowError("errors.forbidden");
 }
 
+/** The name typed for a colleague, as it is stored with the invitation: at most 100 characters, "" when none was typed. */
+function invitedName(raw: string) {
+  return Array.from(raw.trim()).slice(0, 100).join("").trim();
+}
+
 export async function inviteMember(session: Session, input: { email: string; name: string; role: string }) {
   session = await guardEffectiveSession(session, "team.manage");
   assertTeamAdmin(session);
@@ -972,6 +978,7 @@ export async function inviteMember(session: Session, input: { email: string; nam
   if (!TEAM_ROLES.has(input.role as OrgRole)) throw new FlowError("errors.required");
   const role = input.role as OrgRole;
   if (session.customRole && PERMS.some(([key]) => can(role, key) && !can(session, key))) throw new FlowError("errors.forbidden");
+  const name = invitedName(input.name);
   const token = newToken();
   const issued = await withClient(async (client) => {
     await client.query("BEGIN");
@@ -982,21 +989,30 @@ export async function inviteMember(session: Session, input: { email: string; nam
         throw new FlowError("errors.teamInvitesSoon");
       }
       assertTeamInvitesAllowed(session.orgId);
-      const duplicate = await client.query(
-        `SELECT 1 FROM profiles p JOIN org_members m ON m.user_id = p.id
+      const duplicate = await client.query<{ team_invite: string | null }>(
+        `SELECT NULL AS team_invite FROM profiles p JOIN org_members m ON m.user_id = p.id
           WHERE m.org_id = $1 AND lower(p.email::text) = lower($2) AND m.status <> 'removed'
          UNION ALL
-         SELECT 1 FROM invitations
+         SELECT CASE WHEN kind = 'team_member' THEN id::text END FROM invitations
           WHERE org_id = $1 AND lower(email::text) = lower($2) AND status = 'pending' AND expires_at > now()`,
         [session.orgId, email],
       );
+      // MGT-133-AC2a: an open staff invitation is pointed to. Any other use of the Email keeps its own message.
+      const open = duplicate.rows.every((row) => row.team_invite) ? duplicate.rows[0]?.team_invite : null;
+      if (open) throw new FlowError("errors.teamInviteOpen", { invitationId: open });
       if (duplicate.rows[0]) throw new FlowError("errors.emailTaken");
       await assertSeatAvailableOn(client, session.orgId, organization);
+      // An expired invitation for this Email is replaced: withdrawn, or the list would show the colleague twice.
+      await client.query(
+        `UPDATE invitations SET status = 'revoked', invited_name = NULL
+          WHERE org_id = $1 AND kind = 'team_member' AND status = 'pending' AND expires_at <= now() AND lower(email::text) = lower($2)`,
+        [session.orgId, email],
+      );
       const inserted = await client.query<{ id: string; expires_at: Date }>(
-        `INSERT INTO invitations (org_id, kind, role, email, code_hash, expires_at, invited_by)
-         VALUES ($1, 'team_member', $2::org_role, $3, $4, now() + make_interval(days => $5), $6)
+        `INSERT INTO invitations (org_id, kind, role, email, code_hash, expires_at, invited_by, invited_name)
+         VALUES ($1, 'team_member', $2::org_role, $3, $4, now() + make_interval(days => $5), $6, $7)
          RETURNING id::text, expires_at`,
-        [session.orgId, role, email, sha256(token), INVITE_DAYS, session.userId],
+        [session.orgId, role, email, sha256(token), INVITE_DAYS, session.userId, name || null],
       );
       await requireEffectivePerm(client, session, "team.manage");
       await client.query("COMMIT");
@@ -1064,7 +1080,7 @@ export async function revokeInvite(session: Session, invitationId: string) {
   session = await guardEffectiveSession(session, "team.manage");
   assertTeamAdmin(session);
   const updated = await query(
-    `UPDATE invitations SET status = 'revoked' WHERE id = $1 AND org_id = $2 AND kind = 'team_member' AND status = 'pending'`,
+    `UPDATE invitations SET status = 'revoked', invited_name = NULL WHERE id = $1 AND org_id = $2 AND kind = 'team_member' AND status = 'pending'`,
     [invitationId, session.orgId],
   );
   if (updated.rowCount !== 1) throw new FlowError("errors.notFound");
@@ -1174,6 +1190,16 @@ function dbTimeout(error: unknown) {
     code === "57014" ||
     /lock timeout|canceling statement due to statement timeout|statement timeout|timeout exceeded when trying to connect/i.test(message)
   );
+}
+
+/** MGT-133-AC2a: the name typed for a colleague, for the join page of an invitation that is still open. */
+export async function teamInviteName(token: string): Promise<string> {
+  const result = await query<{ invited_name: string | null }>(
+    `SELECT invited_name FROM invitations
+      WHERE code_hash = $1 AND kind = 'team_member' AND status = 'pending' AND expires_at > clock_timestamp()`,
+    [hashInviteToken(token)],
+  );
+  return result.rows[0]?.invited_name ?? "";
 }
 
 export async function describeInvite(token: string, meta?: { ip: string | null }): Promise<InviteView> {
@@ -1593,6 +1619,7 @@ async function acceptPortalInvite(
       return { ok: false as const, error: bind, kind };
     }
     if (bind === "bound") return { ok: false as const, error: "bound" as const, kind };
+    if (isJoinGateRefusal(error)) return { ok: false as const, error: "invalid" as const, kind };
     console.error("portal accept failed", error);
     return { ok: false as const, error: "failed" as const, kind };
   }
@@ -1760,7 +1787,7 @@ export async function acceptTeamInvite(
       );
     }
     await client.query(
-      `UPDATE invitations SET status = 'accepted', accepted_by = $2, accepted_at = now() WHERE id = $1`,
+      `UPDATE invitations SET status = 'accepted', accepted_by = $2, accepted_at = now(), invited_name = NULL WHERE id = $1`,
       [row.id, userId],
     );
     await client.query("COMMIT");

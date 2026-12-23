@@ -256,8 +256,13 @@ test('MGT-156-AC5 / MGT-27: equal-money correction replaces confirmed screenshot
  const visible=(p:string)=>screenshotListed(reader,p,{},id);
  assert.equal(await visible(first.p),true);
  const next=await attached();
- await mandate(next.property);
+ // Confirmed before the property had an owner, so it stays in its own month. With an owner whose report is issued it would count in the next one (MGT-200).
  await confirmPayment(staff,next.p);
+ await mandate(next.property);
+ // Forgotten until April's report was issued: it counts in May, and correcting April for another reason doesn't pull it in (MGT-200).
+ const forgotten=await attached();
+ await mandate(forgotten.property);
+ await confirmPayment(staff,forgotten.p);
  // Still authorized today for BOTH properties. Only the second is in the corrected period.
  await db.query("UPDATE property_owners SET effective_to='2089-12-31' WHERE property_id=$1",[first.property]);
  assert.equal(await visible(first.p),true);
@@ -277,6 +282,8 @@ test('MGT-156-AC5 / MGT-27: equal-money correction replaces confirmed screenshot
  }
  assert.equal(correction.state,'recorded');
  assert.equal((await db.query("SELECT id FROM payments WHERE status='confirmed' AND id=ANY($1::uuid[])",[[first.p,next.p]])).rowCount,2);
+ assert.deepEqual((await db.query("SELECT paid_on::text,report_month::text FROM payments WHERE id=ANY($1::uuid[]) ORDER BY report_month NULLS FIRST",[[next.p,forgotten.p]])).rows.map(r=>[r.paid_on.slice(0,7),r.report_month]),[[month,null],[month,'2090-05-01']]);
+ assert.equal(await visible(forgotten.p),false);
  assert.equal(await visible(first.p),false);
  assert.equal(await visible(next.p),true);
  assert.deepEqual((await ownerStatementRentPayments(reader,id,correction.versionId))?.map(p=>p.paymentId),[next.p]);

@@ -29,6 +29,7 @@ import {
   tenantSignedPdfOn,
 } from "./tenant-signed-pdf-rules";
 import { requireOrgScope } from "./org-guard";
+import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
 import { readTenantLeaseDueOrNull } from "./tenant-lease-due";
 
 /** Layouts and pages render concurrently; every reader owns its admission. */
@@ -941,8 +942,8 @@ export async function statementRoster(session: Session, month: string): Promise<
            SELECT p.currency, string_agg(DISTINCT p.name, '、' ORDER BY p.name) AS properties
              FROM property_owners po JOIN properties p ON p.org_id=po.org_id AND p.id=po.property_id
             WHERE po.org_id=c.org_id AND po.owner_contact_id=c.id
-              AND po.effective_from < $2::date + interval '1 month'
-              AND (po.effective_to IS NULL OR po.effective_to > $2::date)
+              AND (${ownedInMonthSql("po", "$2::date")}
+                OR ${latePaymentOwnerSql("po", "$2::date")})
             GROUP BY p.currency
          ) scope ON true
         WHERE c.org_id = $1 AND c.is_owner AND c.archived_at IS NULL
@@ -1266,29 +1267,6 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
       `SELECT app.b027_ticket_attachment_count($1)::text AS n`, [ticket.id]))?.n ?? 0);
     return { ticket, comments, photos, hiddenPhotoCount };
   }), requireOrgScope(session), effectiveReadOptions(session));
-}
-
-export async function listThreads(session: Session) {
-  session = await guardEffectiveSession(session, "messages.send");
-  await admitCustomRead(session, "messages.send");
-  return tx(session.userId, async (client) =>
-    withEffectiveReadAuthority(client, session, "messages.send", async () => many<{ id: string; place: string; tenant: string; preview: string | null }>(
-      client,
-      `SELECT t.id::text,
-              p.name || coalesce(' ' || r.label, '') AS place,
-              c.display_name AS tenant,
-              (SELECT m.body FROM messages m WHERE m.thread_id = t.id ORDER BY m.created_at DESC LIMIT 1) AS preview
-         FROM message_threads t
-         JOIN leases l ON l.id = t.lease_id
-         JOIN properties p ON p.id = l.property_id
-         LEFT JOIN rooms r ON r.id = l.target_room_id
-         JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
-         JOIN contacts c ON c.id = lp.contact_id
-        WHERE t.org_id = $1
-        ORDER BY t.last_message_at DESC NULLS LAST`,
-      [session.orgId],
-    )), requireOrgScope(session), effectiveReadOptions(session),
-  );
 }
 
 export async function threadMessages(session: Session, threadId: string) {
@@ -1856,7 +1834,7 @@ export async function statementPdfSource(session: Session, id: string) {
   const { owner_name, period_start, period_end, ...row } = doc.statement;
   return {
     statement: { ...row, orgId: session.orgId, ownerName: owner_name, periodStart: period_start, periodEnd: period_end },
-    lines: doc.lines.map(({ line_type, description, amount }) => ({ lineType: line_type, description, amount })),
+    lines: doc.lines.map(({ line_type, description, amount, date }) => ({ lineType: line_type, description, amount, date })),
     addresses: doc.addresses,
   };
 }

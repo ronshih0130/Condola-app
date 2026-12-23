@@ -65,7 +65,8 @@ test("OWN-37-AC1 / WALK-1222 E5: while a signing waits, 首頁 never says nothin
   const signing = <section data-testid="signer-v3-task" />;
   const only = renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "ready", rows: [] }} signing={signing} />);
   assert.match(only, /<h1[^>]*>首頁<\/h1>/); assert.match(only, /signer-v3-task/);
-  assert.doesNotMatch(only, /目前沒有待你處理|owner-empty|owner-task-card/);
+  // Spec-Change: MGT-203-AC5 (2026-12-22): the signing is the first line of the tasks card, which never says that nothing waits.
+  assert.doesNotMatch(only, /目前沒有待你處理|owner-empty/); assert.match(only, /owner-task-card[\s\S]*signer-v3-task/);
   const both = renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "ready", rows: [row] }} signing={signing} />);
   assert.match(both, /有 1 件事項待你處理。/); assert.match(both, /owner-task-card/);
   assert.match(renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "error" }} signing={signing} />), /目前無法載入，請再試一次。/);
@@ -258,11 +259,11 @@ function pageMocks(v3: boolean, pending = [row], overview: boolean | "throws" = 
     "next/navigation": { redirect: (url: string) => { throw new Error(`REDIRECT:${url}`); }, notFound: () => { throw new Error("NOT_FOUND"); } },
     // B-092 RO-UNITS replaces the interim tenant card under v3 (OQ-095).
     "@/server/b092-owner-units": { ownerUnits: async () => ({ state: "ready", rows: [] }) },
-    "@/components/v3/owner/units": { OwnerUnitsView: ({ result }: { result: { state: string } }) => <section data-owner-units={result.state} /> },
+    "@/components/v3/owner/units": { OwnerUnitsView: ({ result }: { result: { state: string } }) => <section data-owner-units={result.state} />, shownNext: () => undefined },
     // B-064: the notification landing on 首頁 (via=n only); these renders carry no notification context.
     "@/components/v3/notifications/owner-landing": { ownerLanding: async () => ({ kind: "none" }) },
     // B001-S3 signer UI: the 3.0 signing card on 首頁; these renders have no 3.0 signing (OFF parity unchanged).
-    "@/components/esign-signer-v3-route": { SigningHome3: async () => null },
+    "@/components/esign-signer-v3-route": { SigningHome3: async () => null, OwnerSigningHome3: async () => ({ signing: null, signings: 0 }) },
     // B-062 O-HOME summary row (OWN-27-AC1/AC2) and the live 總覽 link on O-EMPTY.
     "@/components/v3/owner/overview": { OWNER_OVERVIEW_HREF: "/o/overview", OwnerSummaryLoading: () => <i data-summary-loading="" />,
       ownerOverviewLandingHref: (_params: unknown, property: string) => `/o/overview?property=${property}#owner-property-${property}` },

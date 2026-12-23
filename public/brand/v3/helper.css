@@ -1,0 +1,2 @@
+/* PLT-78-AC6: the helper's pages open from LINE without the app's navigation, so its top bar and footer go too. The sandbox banner stays. */
+html[data-brand="v2"][data-brand-v3] body:has(> .v3-tenant-repair-frame) > :is(header.top, .site-foot) { display:none; }
