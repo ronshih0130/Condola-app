@@ -43,6 +43,12 @@ test("MGT-195-AC1: one bill shows its month and every line before the amount, in
   assert.match(text(drawer({ plan }, { locale: "en" })), /\|Bill\|January\|Includes\|Rent NT\$12,000, Security deposit NT\$24,000\|/);
 });
 
+test("MGT-195-AC1 with MGT-200-AC1: the bills stand before the amount, and the late-payment line under the date", async () => {
+  const plan = (await planOf("3600000", [first], firstLines))!;
+  for (const reject of [false, true]) assert.match(text(drawer({ plan, paidOn: "2026-11-28", reportMonth: "2026-12" }, { reject })),
+    /\|帳單\|1 月\|包含\|租金 NT\$12,000、押金 NT\$24,000\|金額\|NT\$36,000\|繳款日期\|[^|]+\|11 月的屋主報表不會再變動。請照實填寫日期，此筆款項會計入 12 月的報表。\|/);
+});
+
 test("MGT-195-AC1: several bills each show what they get; 應繳 shows only when the amount doesn't cover them", async () => {
   const december = { id: "dec", balance_minor: "300000", period_start: "2026-12-01" };
   const lines = [line("dec", "utility", "300000", "電費 11/1–11/30"), ...firstLines];
@@ -67,7 +73,11 @@ test("MGT-195-AC1: a partly paid bill lists what is left; a line with its own na
 test("MGT-195-AC1: without a possible plan the panel shows no bill; a changed plan is said in the panel, not above the list", async () => {
   assert.equal(await planOf("3600001", [first], firstLines), null);
   assert.equal(await planOf("100", [], []), null);
-  assert.doesNotMatch(drawer({}), /帳單|confirmPlan/);
+  for (const reject of [false, true]) {
+    const html = drawer({}, { reject });
+    assert.doesNotMatch(html, />帳單</);
+    assert.match(html, /name="confirmPlan" value="none"/, "showing no bill is said too");
+  }
   const panel = { state: "ready", status: "submitted" } as PayConfirmPanel;
   assert.equal(moneyConfirmBannerError(session, panel, "errors.paymentPlanChanged"), undefined);
   for (const reject of [false, true]) assert.match(drawer({}, { reject, error: "errors.paymentPlanChanged" }), /role="alert">此筆已有變動，請重新整理後查看。</);
@@ -100,12 +110,14 @@ test("MGT-195-AC2/AC3: the adopted sentences, with the button only for a lease t
   assert.equal(text(say({ month: null })), "|已確認王小明的繳款，NT$36,000。|");
   assert.equal(text(say({}, { locale: "en" })), "|王小明&#x27;s payment for January is confirmed: NT$36,000.|");
   const deposit = { amountMinor: "2400000", recordedMinor: "0", canRecord: true };
-  assert.match(text(say({ deposit })), /NT\$36,000。\|其中包含押金 NT\$24,000，尚未記錄收到押金。\|記錄收到押金\|/);
+  assert.match(text(say({ deposit })), /NT\$36,000。\|這張帳單包含押金 NT\$24,000，尚未記錄收到押金。\|記錄收到押金\|/);
   assert.match(say({ deposit }), new RegExp(`href="/m/leases/${id}/deposit"`));
-  assert.match(text(say({ deposit: { ...deposit, recordedMinor: "1000000" } })), /其中包含押金 NT\$24,000，目前只記錄收到 NT\$10,000。/);
+  assert.match(text(say({ deposit: { ...deposit, recordedMinor: "1000000" } })), /這張帳單包含押金 NT\$24,000，目前只記錄收到 NT\$10,000。/);
+  assert.match(text(say({ deposit }, { locale: "en" })), /NT\$36,000\.\|This bill includes a security deposit of NT\$24,000 that hasn&#x27;t been recorded as received\.\|Record security deposit\|/);
+  assert.match(text(say({ deposit: { ...deposit, recordedMinor: "1000000" } }, { locale: "en" })), /This bill includes a security deposit of NT\$24,000; only NT\$10,000 is recorded as received\./);
   const without = say({ deposit: { ...deposit, canRecord: false } });
   assert.match(without, /尚未記錄收到押金。/); assert.doesNotMatch(without, /<a /);
-  assert.doesNotMatch(say({ deposit }, { proxied: true }), /已確認/); assert.match(say({ deposit }, { proxied: true }), /其中包含押金/);
+  assert.doesNotMatch(say({ deposit }, { proxied: true }), /已確認/); assert.match(say({ deposit }, { proxied: true }), /這張帳單包含押金/);
   assert.equal(say({}, { proxied: true }), "");
 });
 
@@ -127,5 +139,6 @@ test("MGT-195-AC3: the 押金 tab names the paid bill in place of the start line
   const tab = (extra: Partial<ReceiptView>) => renderToStaticMarkup(<DepositView leaseId={id} initial={{ ...view, ...extra } as never} />);
   const open = tab({ paidDepositBill: { month: "2027-01", amountMinor: "2400000" } });
   assert.match(open, />1 月帳單包含押金 NT\$24,000，已確認繳款。請記錄收到押金。</); assert.doesNotMatch(open, /少收可以先存/);
+  assert.match(tab({ paidDepositBill: { month: null, amountMinor: "2400000" } }), />帳單包含押金 NT\$24,000，已確認繳款。請記錄收到押金。</, "a bill without a month");
   assert.match(tab({}), /起租。少收可以先存，之後再補記。/); assert.doesNotMatch(tab({}), /帳單包含押金/);
 });

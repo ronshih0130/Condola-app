@@ -1,6 +1,7 @@
 import { isOwnerPaymentPersona, lockOwnerDecision, pendingReportsOn, reportPreview, rejectionVersion, ownerPaymentsEnabled } from "./b062-owner-payment-context";
 import { ALLOCATION_INVOICES, planPaymentAllocation, type AllocationInvoice, type PaymentAllocation } from "./payment-allocation";
 import { confirmPlanOn } from "./mgt195-confirm-plan";
+import { confirmPlanValue } from "../lib/confirm-plan";
 import { lockRepairAssignment } from "./b073-offboarding";
 import { renewalHandoffId, renewalLeaseInput } from './b071-renewal-context';
 import { reportRowSql } from "./b3-money-month";
@@ -2436,8 +2437,8 @@ export async function confirmPayment(session: Session, paymentId: string, option
       }
       await c.query("SELECT app.b062_prepare_confirm($1,$2,$3,$4,$5)",[session.orgId,session.liveOrgId,session.environment,session.sessionId,payment.id]);
     } else {
-      // MGT-195-AC1: the bills are locked. If they are no longer the ones the panel showed, nothing is saved.
-      if (options.confirmPlan !== undefined && (await confirmPlanOn(c,session.orgId,payment,invoices))?.version !== options.confirmPlan) {
+      // MGT-195-AC1: the bills are locked. If they are no longer what the panel showed, or it showed none and there are some now, nothing is saved.
+      if (options.confirmPlan !== undefined && confirmPlanValue(await confirmPlanOn(c,session.orgId,payment,invoices)) !== options.confirmPlan) {
         throw new FlowError("errors.paymentPlanChanged");
       }
       const balance=invoices.reduce((sum,invoice)=>sum+Number(invoice.balance_minor),0);

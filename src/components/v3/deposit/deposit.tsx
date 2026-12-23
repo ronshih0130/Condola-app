@@ -19,7 +19,7 @@ export type ReceiptView = {
   status: "ready"; amountMinor: string; agreedMinor: string; currency: string;
   sourceRevision: string; receipts: ReceiptRow[]; lease: { address: string; tenant: string; start: string; state: string; minorUnit: number };
   /** MGT-195-AC3: a paid bill with a deposit that is not recorded in full. */
-  paidDepositBill?: { month: string; amountMinor: string };
+  paidDepositBill?: { month: string | null; amountMinor: string };
 };
 type Props = { initial: ReceiptAnswer; leaseId: string };
 const methods = { bank_transfer: "轉帳", cash: "現金", other: "其他" } as const;
@@ -206,7 +206,7 @@ export function DepositView({ initial, leaseId }: Props) {
         <p className="v3-topup-kv"><span>約定押金</span><b>{money(view.agreedMinor)}</b></p>
         <p className="v3-topup-kv"><span>已收</span><b>{money(view.amountMinor)}</b></p>
         <p className="v3-topup-kv"><span>{difference < BigInt(0) ? "多收" : "還差"}</span><b>{money((difference < BigInt(0) ? -difference : difference).toString())}</b></p>
-        <p>{view.paidDepositBill ? mgt195Copy("zh-TW").depositTab(Number(view.paidDepositBill.month.slice(5)), money(view.paidDepositBill.amountMinor)) : `${day(start)} 起租。少收可以先存，之後再補記。`}</p>
+        <p>{view.paidDepositBill ? mgt195Copy("zh-TW").depositTab(view.paidDepositBill.month ? Number(view.paidDepositBill.month.slice(5)) : null, money(view.paidDepositBill.amountMinor)) : `${day(start)} 起租。少收可以先存，之後再補記。`}</p>
         {!groups.length && <div className="deposit-empty"><p>尚無收到押金的紀錄。</p></div>}
         {groups.map(group => {
           const head = group[group.length - 1], original = group[0], voided = head.eventType === "void", current = voided ? group[group.length - 2] ?? original : head;

@@ -44,13 +44,15 @@ export type ConfirmedPayment = { leaseId: string; tenant: string | null; amountM
   deposit: { amountMinor: string; recordedMinor: string; canRecord: boolean } | null };
 type ReadDeps = { transaction?: typeof tx; receipts?: typeof readReceipts };
 
-/** $1 org, $2 payment, $3 the person who confirmed it. */
+/** $1 org, $2 payment, $3 the person who confirmed it. A bill counts as completed by its last confirmed payment only. */
 export const CONFIRMED_PAYMENT_SQL = `SELECT p.lease_id::text AS "leaseId", c.display_name AS tenant, p.amount_minor::text AS "amountMinor", p.currency,
  ARRAY(SELECT to_char(i.period_start,'YYYY-MM') FROM payment_allocations a JOIN invoices i ON i.id=a.invoice_id AND i.org_id=a.org_id
    WHERE a.org_id=p.org_id AND a.payment_id=p.id ORDER BY i.due_date,i.id) AS months,
  (SELECT coalesce(sum(il.amount_minor),0)::text FROM payment_allocations a JOIN invoices i ON i.id=a.invoice_id AND i.org_id=a.org_id
    JOIN invoice_lines il ON il.invoice_id=i.id AND il.org_id=i.org_id
-   WHERE a.org_id=p.org_id AND a.payment_id=p.id AND i.status='paid' AND il.charge_type='deposit') AS deposit
+   WHERE a.org_id=p.org_id AND a.payment_id=p.id AND i.status='paid' AND il.charge_type='deposit'
+    AND NOT EXISTS (SELECT 1 FROM payment_allocations later JOIN payments q ON q.id=later.payment_id AND q.org_id=later.org_id
+      WHERE later.org_id=a.org_id AND later.invoice_id=a.invoice_id AND q.status='confirmed' AND (q.confirmed_at,q.id)>(p.confirmed_at,p.id))) AS deposit
  FROM payments p LEFT JOIN contacts c ON c.id=p.payer_contact_id AND c.org_id=p.org_id
  WHERE p.org_id=$1 AND p.id=$2 AND p.source='tenant_portal' AND p.status='confirmed' AND p.confirmed_by=$3`;
 
@@ -64,7 +66,7 @@ export async function confirmedPayment(input: Session, paymentId: string, deps: 
     const row = await (deps.transaction ?? tx)(session.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, session, "pay.record", async () =>
-        (await client.query<{ leaseId: string; tenant: string | null; amountMinor: string; currency: string; months: string[]; deposit: string }>(
+        (await client.query<{ leaseId: string; tenant: string | null; amountMinor: string; currency: string; months: (string | null)[]; deposit: string }>(
           CONFIRMED_PAYMENT_SQL, [session.orgId, paymentId, session.userId])).rows[0]);
     }, requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
     if (!row) return null;

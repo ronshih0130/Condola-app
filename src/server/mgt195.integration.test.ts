@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import ts from "typescript";
+import { PayConfirmDrawer } from "../components/v3/m/money/confirm-panel";
+import { ERRORS } from "../i18n/errors";
 import { readReceipts, receiptAction } from "./b011-receipts";
 import { brandPayConfirm } from "./b057-pay-confirm";
 import { buildStoredConsent } from "./consent";
+import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";
 import { confirmPayment, reversePayment } from "./domain";
 import { FlowError } from "./errors";
 import { confirmedHref, confirmedPayment } from "./mgt195-after-confirm";
+import { paymentReturnTo } from "./payment-return-to";
 import { scheduleHarness, ORG_ID, USERS } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 
@@ -52,6 +61,31 @@ async function panel(payment: string, s = staff()) {
 const stored = async (payment: string) => (await h.db.query(`SELECT p.status::text, (SELECT count(*)::int FROM payment_allocations a WHERE a.payment_id=p.id) AS bills,
   (SELECT count(*)::int FROM ledger_transactions t WHERE t.source_table='payments' AND t.source_id=p.id) AS ledger FROM payments p WHERE p.id=$1`, [payment])).rows[0];
 const confirm = (payment: string, plan: string | undefined, s = staff()) => confirmPayment(s, payment, { source: "staff_ui", confirmPanel: true, confirmPlan: plan });
+const list = "/m/payments?month=2031-01&tab=yours";
+/** The panel as the page renders it: what it shows, and the fields its button sends. */
+async function shownPanel(payment: string, reject: boolean) {
+  const html = renderToStaticMarkup(React.createElement(AppRouterContext.Provider, { value: { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} } as never },
+    React.createElement(PayConfirmDrawer, { session: staff(), panel: await brandPayConfirm(staff(), payment), closeHref: list, retryHref: list, returnTo: list, action: async () => {},
+      reject: reject ? { doneHref: list } : undefined })));
+  return { html, fields: [...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value.replaceAll("&amp;", "&")] as const) };
+}
+/** 「確認已繳款」: the real action with the real confirmPayment. Only the sign-in, the consent page and the redirect are replaced. Returns where it leads. */
+async function press(fields: readonly (readonly [string, string])[]) {
+  const code = ts.transpileModule(readFileSync("src/server/actions.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const exports: Record<string, unknown> = {};
+  let path = "";
+  const mocks: Record<string, unknown> = {
+    "../i18n/errors": { ERRORS }, "./errors": { FlowError, logServerError() {} }, "./payment-return-to": { paymentReturnTo }, "./b010-proxy-confirm-rules": { readProxyOwnerConfirmed },
+    "./session": { getSession: async () => staff() }, "./consent-gate": { requireCurrentConsent: async () => {} }, "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => staff() },
+    "./domain": { confirmPayment }, "./mgt195-after-confirm": { confirmedHref },
+    "next/navigation": { redirect: (href: string) => { path = href; throw Object.assign(new Error("redirect"), { digest: "NEXT_REDIRECT" }); } },
+  };
+  new Function("require", "exports", code)((name: string) => mocks[name] ?? {}, exports);
+  const form = new FormData();
+  for (const [name, value] of fields) form.set(name, value);
+  await assert.rejects((exports.actionConfirmPayment as (data: FormData) => Promise<void>)(form), { message: "redirect" });
+  return path;
+}
 const changed = (error: unknown) => error instanceof FlowError && error.key === "errors.paymentPlanChanged";
 const record = (leaseId: string, amountMinor: string) => receiptAction(staff(), async () => ({ action: "record", form: { requestId: randomUUID(), leaseId, receivedOn: "2030-12-22", amountMinor, method: "bank_transfer" } }));
 
@@ -115,6 +149,52 @@ test("MGT-195-AC1: a bill whose lines changed is a changed plan, and an older pa
   assert.equal((await stored(payment)).status, "submitted");
   await confirm(payment, undefined);
   assert.equal((await stored(payment)).status, "confirmed");
+});
+
+test("MGT-195-AC1: a panel that showed no bill saves nothing once there are bills to pay, pressed through the real form and action", async () => {
+  for (const reject of [false, true]) {
+    const f = await lease();
+    const december = await f.bill("2030-12", "2030-12-05", [["rent", 1200000]]);
+    const payment = await f.report(2400000), reopen = `${list}&confirm=${payment}`;
+    const empty = await shownPanel(payment, reject);
+    assert.doesNotMatch(empty.html, />帳單</);
+    assert.equal(await press(empty.fields), `${list}&error=errors.amountTooHigh`, "still no bill for it: the answer from before");
+    const january = await f.bill("2031-01", "2031-01-05", [["rent", 1200000]]);
+    assert.equal(await press(empty.fields), `${reopen}&error=errors.paymentPlanChanged`);
+    assert.equal(await press(empty.fields.map(([name, value]) => [name, name === "confirmPlan" ? "" : value])), `${reopen}&error=errors.paymentPlanChanged`, "an empty value is not a missing one");
+    assert.deepEqual(await stored(payment), { status: "submitted", bills: 0, ledger: 0 });
+    assert.equal((await h.db.query("SELECT count(*)::int n FROM invoices WHERE id=ANY($1::uuid[]) AND status='open' AND paid_minor=0", [[december, january]])).rows[0].n, 2);
+    const now = await shownPanel(payment, reject);
+    assert.match(now.html.replace(/<[^>]+>/g, "|"), /12 月，NT\$12,000.*1 月，NT\$12,000/);
+    assert.match(await press(now.fields), new RegExp(`&confirmed=${payment}$`));
+    assert.deepEqual(await stored(payment), { status: "confirmed", bills: 2, ledger: 1 });
+  }
+});
+
+test("MGT-195-AC1: only a page without the field at all, loaded before it existed, is not checked", async () => {
+  const f = await lease();
+  await f.bill("2030-12", "2030-12-05", [["rent", 1200000]]);
+  const payment = await f.report(2400000), { fields } = await shownPanel(payment, false);
+  await f.bill("2031-01", "2031-01-05", [["rent", 1200000]]);
+  assert.ok(fields.some(([name]) => name === "confirmPlan"));
+  assert.match(await press(fields.filter(([name]) => name !== "confirmPlan")), /&confirmed=/);
+  assert.equal((await stored(payment)).status, "confirmed");
+});
+
+test("MGT-195-AC3: the deposit line belongs to the payment that completed the bill, never to a part payment", async () => {
+  const deposit = async (payment: string) => (await confirmedPayment(staff(), payment))!.deposit, line = { amountMinor: "2400000", recordedMinor: "0", canRecord: true };
+  for (const [part, rest] of [[3000000, 600000], [600000, 3000000]]) {
+    const f = await lease();
+    await f.bill("2031-01", "2030-12-29", moveIn, "move_in");
+    const first = await f.report(part), last = await f.report(rest);
+    await confirm(first, (await panel(first))!.version);
+    assert.equal(await deposit(first), null, `after ${part}`);
+    await confirm(last, (await panel(last))!.version);
+    assert.deepEqual(await deposit(last), line, `after the last ${rest}`);
+    assert.equal(await deposit(first), null, "still not the part payment's, once the bill is complete");
+    await reversePayment(staff(), last, "Synthetic correction");
+    assert.equal(await deposit(first), null);
+  }
 });
 
 test("MGT-195-AC2/AC3: the line names what was confirmed, and the deposit until it is recorded in full", async () => {

@@ -365,14 +365,15 @@ export async function actionConfirmPayment(formData: FormData) {
   const reopen = `${returnTo}&confirm=${encodeURIComponent(id)}`;
   const proxy = readProxyOwnerConfirmed(formData.get("proxyOwnerConfirmed"));
   const shownOwner = text(formData.get("proxyOwnerContactId"));
-  const confirmPlan = text(formData.get("confirmPlan")) || undefined;
+  const confirmPlan = formData.has("confirmPlan") ? text(formData.get("confirmPlan")) : undefined;
   const proxyOwnerContactId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(shownOwner) ? shownOwner.toLowerCase() : undefined;
   try {
     const session = await guardEffectiveSession(await getSession(), "pay.record");
     const result = await confirmPayment(session, id, {
       proxyOwnerConfirmed: proxy,
       source: "staff_ui",
-      ...(panel ? { confirmPanel: true, ...(confirmPlan ? { confirmPlan } : {}), ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),
+      ...(confirmPlan === undefined ? {} : { confirmPlan }),
+      ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),
     });
     redirect(panel ? await confirmedHref(session, returnTo, id, result.proxied === true) : returnTo);
   } catch (error) {
