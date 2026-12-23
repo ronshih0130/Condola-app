@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231235080_mgt204_cotenant_conversation.sql": {
+    addOnly: false,
+    reason: "MGT-204-AC9 and AC9b (CoS 2026-12-22): every tenant on a lease is in its one conversation and reads what is written after they were added; on a lease with two or more people a repair that names no tenant is recorded as the main tenant's. Five private helpers and trigger functions on lease_parties, message_threads, thread_participants and maintenance_tickets, two functions for authenticated (message reading rule, short repair list), two policies narrowed. Backfill: missing participants join now, unnamed repairs on leases with two or more people get a contact. No flag change; the previous app version keeps working.",
+  },
   "supabase/migrations/20261231234990_imported_paper_void.sql": {
     addOnly: false,
     reason: "MGT-158-AC25 (CoS 2026-12-22): replaces app.b001s3b_paper_void so an admin can also void the paper file on an imported lease, which stays imported. Same signature, SECURITY DEFINER, search_path, owner and grants; the body before is checked by hash. No table, data or flag change.",

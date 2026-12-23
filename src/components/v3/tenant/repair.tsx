@@ -5,7 +5,7 @@ import { brandV3TenantLeaseRepairCopy } from "../../../i18n/lanes/brand-v3-tenan
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { SLOT_KINDS, type SlotKind } from "../../../server/b088-visit-rules";
 import { formatDate } from "../../../server/format";
-import type { RepairStage, RepairStep, TenantRepairProgress, TenantRepairRow, TenantRepairVisit } from "../../../server/b090-tenant-lease-repair";
+import type { RepairStage, RepairStep, TenantRepairProgress, TenantRepairRow, TenantRepairVisit, TenantSharedRepairRow } from "../../../server/b090-tenant-lease-repair";
 import type { CalendarMode } from "../../../server/types";
 import { Illustration } from "../illustrations";
 
@@ -23,15 +23,17 @@ export function repairLead(stage: RepairStage, locale: Locale, company: string):
 /**
  * RT-REPAIR list (`/t/repair`). Each repair is the RT-HOME card: 「報修・{title}」, its step badge and 「看進度」 (text).
  * No repairs: drawing 08 with today's empty words. Today's 新增報修 form follows (`newForm`, rendered by the route).
+ * `shared` (PLT-60-AC14f-4): repairs of the others on the lease, by category, with their steps and agreed visit. They open nothing.
  */
-export function TenantRepairListV3({ repairs, locale, notices, empty, newForm }: {
-  repairs: TenantRepairRow[]; locale: Locale; notices: ReactNode; empty: { title: string; hint: string }; newForm: ReactNode;
+export function TenantRepairListV3({ repairs, shared, locale, calendar, notices, empty, newForm }: {
+  repairs: TenantRepairRow[]; shared?: { items: TenantSharedRepairRow[]; categoryLabel: (repair: TenantSharedRepairRow) => string };
+  locale: Locale; calendar?: CalendarMode; notices: ReactNode; empty: { title: string; hint: string }; newForm: ReactNode;
 }) {
   const copy = brandV3TenantLeaseRepairCopy(locale).repair;
   return <section className="v3-tenant-repair" data-testid="tenant-repair-v3" data-view="list">
     <h1 className="t-rp-lead">{copy.title}</h1>
     {notices}
-    {repairs.length === 0 ? <div className="t-rp-card t-rp-empty" data-testid="repair-tenant-empty">
+    {repairs.length === 0 && !shared?.items.length ? <div className="t-rp-card t-rp-empty" data-testid="repair-tenant-empty">
       <Illustration name="08" />
       <p><b>{empty.title}</b></p>
       <p className="t-rp-muted">{empty.hint}</p>
@@ -42,6 +44,14 @@ export function TenantRepairListV3({ repairs, locale, notices, empty, newForm }:
         {repair.stage ? <span className="t-rp-badge" data-testid={`tenant-repair-status-${repair.number}`}>{repairStageLabel(repair.stage, locale)}</span> : null}
       </div>
       <Link className="t-rp-text" href={`/t/repair?id=${encodeURIComponent(repair.id)}`}>{copy.viewProgress}</Link>
+    </div>)}
+    {shared?.items.map((repair, i) => <div key={i} className="t-rp-card" data-testid="tenant-shared-repair">
+      <div className="t-rp-row">
+        <h2>{copy.cardTitle.replace("{title}", () => shared.categoryLabel(repair))}</h2>
+        {repair.stage ? <span className="t-rp-badge">{repairStageLabel(repair.stage, locale)}</span> : null}
+      </div>
+      {repair.when ? <p>{fill(brandV3TenantVisitCopy(locale).agreed, repair.when)}</p> : null}
+      <RepairSteps steps={repair.steps} locale={locale} calendar={calendar ?? "gregorian"} />
     </div>)}
     <div className="t-rp-card t-rp-form" id="new-repair">{newForm}</div>
   </section>;
@@ -69,6 +79,17 @@ function stepLabel(step: RepairStep, visit: TenantRepairVisit | undefined, local
   return step.id === "scheduled" && step.current && visit?.state === "question" ? brandV3TenantVisitCopy(locale).scheduledAsk : copy.steps[step.id];
 }
 
+function RepairSteps({ steps, visit, locale, calendar }: { steps: RepairStep[]; visit?: TenantRepairVisit; locale: Locale; calendar: CalendarMode }) {
+  const copy = brandV3TenantLeaseRepairCopy(locale).repair;
+  // list-style:none drops list semantics in some screen readers: the steps keep an explicit list role.
+  return steps.length ? <ol className="t-rp-steps" role="list" data-testid="tenant-repair-steps">
+    {steps.map(step => <li key={step.id} className={step.state} aria-current={step.current ? "step" : undefined}>
+      <i aria-hidden="true" />
+      {step.date ? copy.stepAt.replace("{step}", copy.steps[step.id]).replace("{date}", formatDate(step.date, locale, calendar, dictionary(locale))) : stepLabel(step, visit, locale)}
+    </li>)}
+  </ol> : null;
+}
+
 /** Slot pills 平日白天／平日晚上／週末: all three, the given ones pre-selected (TEN-56-AC9). */
 function SlotPills({ locale, checked }: { locale: Locale; checked: readonly SlotKind[] }) {
   const v = brandV3TenantVisitCopy(locale);
@@ -92,7 +113,6 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
 }) {
   const copy = brandV3TenantLeaseRepairCopy(locale).repair;
   const v = brandV3TenantVisitCopy(locale);
-  const dict = dictionary(locale);
   const ended = repair.stage === "done" || repair.stage === "cancelled";
   const visit = repair.visit;
   const reopenedVisitLead = repair.stage === "working" && repair.reopened ? visitLead(visit, locale) : null;
@@ -151,13 +171,7 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
         <h2>{repair.title}</h2>
         {repair.stage === "cancelled" ? <span className="t-rp-badge">{copy.cancelled}</span> : null}
       </div>
-      {/* list-style:none drops list semantics in some screen readers: the steps keep an explicit list role. */}
-      {repair.steps.length ? <ol className="t-rp-steps" role="list" data-testid="tenant-repair-steps">
-        {repair.steps.map(step => <li key={step.id} className={step.state} aria-current={step.current ? "step" : undefined}>
-          <i aria-hidden="true" />
-          {step.date ? copy.stepAt.replace("{step}", copy.steps[step.id]).replace("{date}", formatDate(step.date, locale, calendar, dict)) : stepLabel(step, visit, locale)}
-        </li>)}
-      </ol> : null}
+      <RepairSteps steps={repair.steps} visit={visit} locale={locale} calendar={calendar} />
     </div>
     <div className="t-rp-card" data-testid="tenant-repair-sent">
       <h2>{copy.sent}</h2>

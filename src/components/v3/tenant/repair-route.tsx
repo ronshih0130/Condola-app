@@ -96,7 +96,8 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
   }
   if (view.state === "list") {
     // B-064: a notification whose repair is no longer in this lease's list lands on the list WITH the line, never silently.
-    return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale}
+    return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale} calendar={session.calendar}
+      shared={view.shared ? { items: view.shared, categoryLabel: r => r.repairCategory ?? t(REPAIR_CAT_KEY[r.category] ?? "i_cat_other") } : undefined}
       notices={<>
         <ErrorBanner t={t} error={params.error} />
         {params.done ? <div className="alert ok" data-testid="repair-sent"><p>{t("i_repair_success_alone")}</p></div> : null}

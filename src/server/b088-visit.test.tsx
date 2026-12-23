@@ -189,7 +189,7 @@ test("PR-008: the repair view reads visits only with tenant_visit ON; OFF is the
     appointmentId: A1, start: START, end: null, timezone: "Asia/Taipei" };
   let reads = 0;
   const deps = (on: boolean) => ({ repairs: (async () => [row]) as never, detail: (async () => detail) as never, recovery: (async () => null) as never,
-    visitFlag: (async () => on) as never, visits: (async () => { reads++; return [visit]; }) as never });
+    shared: (async () => []) as never, visitFlag: (async () => on) as never, visits: (async () => { reads++; return [visit]; }) as never });
   const off = await tenantRepairView(session, "lease", T1, deps(false));
   assert.ok(off.state === "progress" && !("visit" in off.repair));
   assert.deepEqual(off.state === "progress" && off.repair.steps.map(s => s.id), ["reported", "dispatched", "working", "done"]);

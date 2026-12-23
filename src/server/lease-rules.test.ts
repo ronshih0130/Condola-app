@@ -447,6 +447,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231234960_mgt185a_deposit_hold.sql", // MGT-185a part 1
     "20261231234970_first_open_month.sql", // MGT-198-AC4
     "20261231234990_imported_paper_void.sql", // MGT-158-AC25 on an imported lease
+    "20261231235080_mgt204_cotenant_conversation.sql", // MGT-204-AC9, AC9b
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

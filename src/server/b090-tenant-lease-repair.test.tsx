@@ -67,6 +67,7 @@ const deps = (over: { repairs?: unknown; detail?: unknown } = {}) => ({
   repairs: (async () => over.repairs ?? rows) as never,
   detail: (async (_s: Session, id: string) => over.detail !== undefined ? over.detail : detail(id, statusOf(id))) as never,
   recovery: (async () => null) as never,
+  shared: (async () => []) as never, // MGT-204: nobody else on the lease
   visitFlag: (async () => false) as never, // B-088's tenant_visit item flag OFF: the B-090 read part, unchanged
 });
 const progress = (status: string, over: Partial<TenantRepairProgress> = {}): TenantRepairProgress => {
@@ -313,6 +314,30 @@ test("Copy: the lane is complete in both locales, never says 收款 / 入帳 on 
   assert.doesNotMatch(css.slice(0, start), /\.v3-tenant-(repair|lease)\b/, "nothing of slice 3 outside its block");
 });
 
+// ---------- MGT-204-AC9b / PLT-60-AC14f-4: somebody else's repair on the same lease ----------
+test("PLT-60-AC14f-4: another tenant's repair is a card with category, steps and the agreed visit, and nothing to open", async () => {
+  const shared = (over: object) => async () => [{ repairCategory: null, category: "plumbing", status: "assigned", completedOn: null, visitAt: null, timezone: "Asia/Taipei", ...over }];
+  const read = async (over: object, visits: boolean) => {
+    const view = await tenantRepairView(session, "lease", undefined, { ...deps({ repairs: [] }), shared: shared(over) as never, visitFlag: (async () => visits) as never });
+    return view.state === "list" ? view : assert.fail(view.state);
+  };
+  const render = (view: Awaited<ReturnType<typeof read>>) => renderToStaticMarkup(<TenantRepairListV3 repairs={view.repairs}
+    shared={{ items: view.shared ?? [], categoryLabel: r => r.repairCategory ?? "其他" }} locale="zh-TW" notices={null} empty={{ title: "還沒有報修紀錄", hint: "hint" }} newForm={null} />);
+  const visit = render(await read({ repairCategory: "漏水", visitAt: "2026-11-20T02:30:00Z" }, true));
+  assert.match(visit, /data-testid="tenant-shared-repair"/);
+  assert.match(visit, /報修・漏水/);
+  assert.match(visit, /師傅將於 11\/20（五） 10:30 到場。/);
+  assert.match(visit, /<li class="now" aria-current="step"|<li class="done"/);
+  assert.doesNotMatch(visit, /<a |<button|還沒有報修紀錄/);
+  // tenant_visit OFF: today's four steps and no time, whatever the reader returns
+  const off = await read({ visitAt: "2026-11-20T02:30:00Z" }, false);
+  assert.equal(off.shared?.[0].when, null);
+  assert.deepEqual(off.shared?.[0].steps.map(s => s.id), ["reported", "dispatched", "working", "done"]);
+  assert.match(render(off), /報修・其他/);
+  assert.doesNotMatch(render(off), /到場/);
+  assert.match(render(await read({ status: "closed", completedOn: "2026-11-16" }, true)), /已完成・2026年11月16日/);
+});
+
 // ---------- the brand_v3 ON routes ----------
 const link = { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> };
 const tFn = () => (key: string, vars?: unknown) => vars ? `${key}:${JSON.stringify(vars)}` : key;
@@ -328,7 +353,7 @@ function repairRouteMocks(state: RepairState) {
     // B-064: the notification-landing helpers (only used with via=n; these renders carry none).
     "../notifications/tenant-landing": { tenantLanding: async () => assert.fail("no landing without via=n"), TenantLandingNotice: () => null },
     "../../../server/b090-tenant-lease-repair": { tenantRepairView: (s: Session, l: string, id: string | undefined) => tenantRepairView(s, l, id,
-      { repairs: readRepairs as never, detail: readDetail as never, recovery: (async () => null) as never, visitFlag: (async () => false) as never }) },
+      { repairs: readRepairs as never, detail: readDetail as never, recovery: (async () => null) as never, shared: (async () => []) as never, visitFlag: (async () => false) as never }) },
     // B-088 modules the route imports (used only with tenant_visit ON), loaded only when the route asks for them.
     get "../../../i18n/lanes/brand-v3-tenant-visit"() { return requireHere("../i18n/lanes/brand-v3-tenant-visit"); },
     get "../../../server/b088-visit-rules"() { return requireHere("./b088-visit-rules"); },
