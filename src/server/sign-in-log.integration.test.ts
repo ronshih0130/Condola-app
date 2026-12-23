@@ -86,6 +86,38 @@ test("a sign-in that ends with try again writes one line that says so; one that 
   assert.deepEqual(written(), []);
 });
 
+/** The sign-in waits for this account; then `act` happens, and whoever held the account lets it go. */
+async function whileWaiting<T>(work: () => Promise<T>, act: (waiting: number) => Promise<unknown>): Promise<T> {
+  await db.query("BEGIN");
+  let result: Promise<T> | undefined;
+  try {
+    await db.query("SELECT 1 FROM auth.users WHERE id=$1 FOR NO KEY UPDATE", [USERS.manager]);
+    result = work();
+    let waiting: number | undefined;
+    for (let i = 0; waiting === undefined && i < 100; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      waiting = (await db.query<{ pid: number }>("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))")).rows[0]?.pid;
+    }
+    assert.ok(waiting !== undefined, "the sign-in waits");
+    await act(waiting);
+  } finally { await db.query("COMMIT"); }
+  return result;
+}
+const cut = (waiting: number) => db.query("SELECT pg_terminate_backend($1)", [waiting]);
+
+test("the line names what happened: the password changed meanwhile, or the connection was lost", async () => {
+  const at = () => signIn(email, DEMO_PASSWORD, false, META);
+  // The same password stored anew: it isn't the one that was checked any more.
+  assert.deepEqual(await whileWaiting(at, () => db.query("UPDATE auth.users SET encrypted_password=crypt($2,gen_salt('bf')) WHERE id=$1", [USERS.manager, DEMO_PASSWORD])), { ok: false, error: "unavailable" });
+  assert.deepEqual(written(), [[AGAIN, { reason: "changed meanwhile" }]], SAYS);
+  lines = [];
+  assert.deepEqual(await whileWaiting(at, cut), { ok: false, error: "unavailable" });
+  assert.deepEqual(written(), [[AGAIN, { reason: "connection lost" }]], SAYS);
+  lines = [];
+  assert.equal((await at()).ok, true);
+  assert.deepEqual(written(), []);
+});
+
 test("the second step says it the same way", async () => {
   const secret = randomBase32();
   await db.query("INSERT INTO user_mfa(user_id,totp_secret,enabled,confirmed_at) VALUES($1,$2,true,now()) ON CONFLICT(user_id) DO UPDATE SET totp_secret=excluded.totp_secret,enabled=true", [USERS.manager, secret]);
@@ -93,7 +125,10 @@ test("the second step says it the same way", async () => {
   assert.ok(!first.ok && "challengeId" in first);
   lines = [];
   const code = () => completeSecondFactor(first.challengeId, totpCode(secret), META);
-  const result = await busy(code);
-  assert.deepEqual([result.ok, "error" in result && result.error], [false, "unavailable"]);
-  assert.deepEqual(written(), [[AGAIN, { reason: "account busy" }]], SAYS);
+  for (const [reason, during] of [["account busy", () => busy(code)], ["connection lost", () => whileWaiting(code, cut)]] as const) {
+    lines = [];
+    const result = await during();
+    assert.deepEqual([result.ok, "error" in result && result.error], [false, "unavailable"], reason);
+    assert.deepEqual(written(), [[AGAIN, { reason }]], SAYS);
+  }
 });

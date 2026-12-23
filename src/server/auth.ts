@@ -438,7 +438,7 @@ async function passwordMark(email: string) {
 
 /** person-lock.ts: this sign-in ends with "please try again". Only that and why, never who. */
 function logSignInAgain(error: unknown) {
-  console.warn("sign-in: ended with try again", { reason: error instanceof SignInAgain ? "changed meanwhile" : connectionLost(error) ? "connection lost" : "account busy" });
+  console.warn("sign-in: ended with try again", { reason: error instanceof SignInAgain ? error.reason : connectionLost(error) ? "connection lost" : "account busy" });
 }
 
 async function continueSignIn(userId: string, email: string, remember: boolean, meta: RequestMeta, context: MintContext = {}, mark?: string): Promise<SignInResult> {

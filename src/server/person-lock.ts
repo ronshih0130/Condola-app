@@ -43,10 +43,13 @@ export const PERSON_MARK = `encode(sha256(convert_to(coalesce(encrypted_password
 export const markOf = (encryptedPassword: string | null | undefined) =>
   createHash("sha256").update(encryptedPassword ?? "").digest("hex");
 
-/** What a sign-in relied on is no longer so. It carries the code of a lock that was not free: the answer is the same. */
+/**
+ * What a sign-in relied on is no longer so, or its connection is gone. It carries the code of a lock that was not free: the answer is the same.
+ * `reason` is for the log: one of these two fixed words, never the error it stands for.
+ */
 export class SignInAgain extends Error {
   readonly code = "55P03";
-  constructor() { super("sign in again"); this.name = "SignInAgain"; }
+  constructor(readonly reason: "changed meanwhile" | "connection lost" = "changed meanwhile") { super("sign in again"); this.name = "SignInAgain"; }
 }
 
 /** The connection is gone, for one because the database ended it (HOLD_LIMIT). The next operation opens a new one. */
@@ -73,7 +76,7 @@ export async function answerInTime<T>(client: Client, work: () => Promise<T>): P
   try {
     return await work();
   } catch (error) {
-    throw connectionLost(error) ? new SignInAgain() : error;
+    throw connectionLost(error) ? new SignInAgain("connection lost") : error;
   } finally {
     clearTimeout(timer);
   }
