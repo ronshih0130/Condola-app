@@ -1,4 +1,5 @@
 // Disposable DB helpers only; no production hooks. MGT-160 / PLT-56 S2B-G6 / S2B-LOCK.
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Client } from "pg";
@@ -10,6 +11,7 @@ import { acceptLineLink, callbackLineLogin, createLineFlow, randomProof, startLi
 import { LineError } from "./line/login-token";
 import { hashInviteToken, issuePortalInvite, savePortalInviteSecret } from "./portal-invite";
 import { resetAndSeed } from "./seed";
+import { shownTerms } from "./shown-terms";
 import { disposableDbUrl } from "./test-disposable-db";
 import { insertTestAuthSession } from "./test-auth-session";
 import type { Session } from "./types";
@@ -94,7 +96,7 @@ export async function line(f: Fixture) {
     },
     // portalConsent mirrors the join panel's portal-consent checkbox (PLT-59 PR 3: required when joining without credentials).
     run:async(verified=false,portalConsent?:"true")=> {
-      try { landed=(await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),password,consentTextKey:"line.binding.v1",...(portalConsent?{portalConsent}:{})},proof,resolve,meta,"invite")).next; return 200; }
+      try { landed=(await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),password,consentTextKey:"line.binding.v1",...(portalConsent?{portalConsent,shownTerms:await shownTerms()}:{})},proof,resolve,meta,"invite")).next; return 200; }
       catch(e) { if(e instanceof LineError) return e.status; throw e; }
     }
   };
