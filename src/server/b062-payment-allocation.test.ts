@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planPaymentAllocation } from "./payment-allocation";
+import { ALLOCATION_BILLS_SQL, planPaymentAllocation } from "./payment-allocation";
 import { reportPreview, type PendingReportSnapshot } from "./b062-owner-payment-context";
 
 const invoice = (id: string,balance_minor: string,period_start="2026-12-01") => ({id,balance_minor,period_start});
@@ -63,6 +63,7 @@ test("MGT-143-AC4 / OWN-38-AC3: only the owner preview path selects invoice peri
   ];
   await lockAllocationInvoices(c,"o","l");
   assert.deepEqual(calls,legacy);
+  assert.ok(calls[1].sql.endsWith(` AND ${ALLOCATION_BILLS_SQL}`),"readers that plan a report use the confirmation's own bills and order");
   calls.length=0;
   await lockAllocationInvoices(c,"o","l",true);
   assert.deepEqual(calls,[legacy[0],{...legacy[1],sql:legacy[1].sql.replace("balance_minor::text","balance_minor::text,period_start::text")}]);

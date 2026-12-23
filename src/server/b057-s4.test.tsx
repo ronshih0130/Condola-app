@@ -100,6 +100,7 @@ async function renderMonth(source: string, flag: boolean, params: Record<string,
   const trace: unknown[] = [];
   const data = { month: "2026-11", tab: "yours", bills: { state: "ready", rows: [] }, reports: { state: "ready" }, cursor: undefined };
   const mod = compile(source, {
+    "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
     "./screenshot": { ConfirmScreenshot: () => null },
     "../../../../server/money-page": { readMoneyPage: async (_s: Session, _p: unknown, opts: unknown) => { trace.push(["read", opts]); return data; },
@@ -176,6 +177,14 @@ test("MGT-114-AC1/AC5 and MGT-169-AC3: confirm navigations reset the money skele
     await t.test(`${page}: reject done`, () => assert.notEqual(drawerKey, doneKey));
     assert.equal(doneKey, listKey, "consuming done keeps the list boundary");
   }
+});
+test("a bill the money month does not list: the page goes to the address the reader names, before anything renders", async () => {
+  const elsewhere = `/m/leases/${id(8)}?tab=pay#bill-2026-11`, went: string[] = [];
+  await assert.rejects(renderMonth(read("src/components/v3/m/money/page.tsx"), false, { tab: "all", bill: id(8) }, {
+    "next/navigation": { redirect: (to: string) => { went.push(to); throw new Error("NEXT_REDIRECT"); } },
+    "../../../../server/money-page": { readMoneyPage: async () => ({ month: "2026-11", tab: "all", elsewhere }) },
+  }), /NEXT_REDIRECT/);
+  assert.deepEqual(went, [elsewhere]);
 });
 test("money Suspense identity covers each body query parameter", async t => {
   const source = read("src/components/v3/m/money/page.tsx");

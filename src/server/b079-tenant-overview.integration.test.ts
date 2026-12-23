@@ -89,7 +89,7 @@ async function fixture() {
   const thread = (await db.query("INSERT INTO message_threads(org_id,kind,lease_id,property_id) VALUES($1,'lease',$2,$3) RETURNING id::text", [org, lease, property])).rows[0].id as string;
   await db.query("INSERT INTO messages(org_id,thread_id,sender_contact_id,body,created_at) VALUES($1,$2,$3,'Synthetic older message',now()-interval '1 hour')", [org, thread, tenant]);
   await db.query("INSERT INTO messages(org_id,thread_id,sender_contact_id,body) VALUES($1,$2,$3,'Synthetic latest message')", [org, thread, tenant]);
-  return { org, staff, property, unit, lease, tenant, thread };
+  return { org, staff, property, unit, lease, tenant, thread, bill };
 }
 async function ready(s: Session, id: string, deps: Record<string, unknown> = {}) {
   const result = await overview()(s, id, { enabled, ...deps }) as Overview;
@@ -127,6 +127,29 @@ test("MGT-140-AC6 / money-month parity: each month line has the money month page
     assert.ok(row, `money month row for ${line.month}`);
     assert.deepEqual([line.status, line.remainingMinor], [row!.status, row!.remainingMinor], `B079-RED-PARITY ${line.month}`);
   }
+});
+
+test("MGT-140-AC1: a later month that already has a bill is listed, paid or not; the list still starts five months back", async () => {
+  const f = await fixture(), month = (n: number) => firstOfMonth(n).slice(0, 7);
+  // The first bill of a new lease can be next month's, and it can be paid today.
+  await f.bill(firstOfMonth(1), addDays(firstOfMonth(1), 4), 100000, 100000);
+  await f.bill(firstOfMonth(2), addDays(firstOfMonth(2), 4), 100000, 0);
+  await f.bill(firstOfMonth(-5), addDays(firstOfMonth(-5), 4), 100000, 100000);
+  await f.bill(firstOfMonth(-6), addDays(firstOfMonth(-6), 4), 100000, 100000);
+  const listed = [[month(2), "future", "100000"], [month(1), "paid", "0"], [month(0), "partial", "60000"], [month(-1), "paid", "0"],
+    [month(-2), "overdue", "100000"], [month(-5), "paid", "0"]];
+  for (const on of [false, true]) {
+    const leaseEnd = async () => on, o = await ready(f.staff.accountant, f.tenant, { leaseEnd });
+    assert.deepEqual(o.payments!.months!.map(m => [m.month, m.status, m.remainingMinor]), listed, `lease_end_invoices ${on}`);
+    assert.equal(o.payments!.currentMonth, month(0), "the current month stays the calendar's");
+    const strip = await context()(f.staff.manager, f.lease, { enabled, leaseEnd }) as Overview & { rent?: { month: { month: string } | null } };
+    assert.equal(strip.rent!.month!.month, month(0), "the rent chip is still this month's");
+  }
+  // A later month whose only bill was stopped, as the month page shows it.
+  await db.query(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,total_minor,voided_at,void_reason)
+    VALUES($1,$2,$3,'B079-later-void','USD',$4,$5,$6,'void',100000,now(),'Synthetic void')`, [f.org, f.property, f.lease, addDays(firstOfMonth(3), 4), firstOfMonth(3), addDays(firstOfMonth(3), 27)]);
+  const stopped = await ready(f.staff.accountant, f.tenant, { leaseEnd: async () => true });
+  assert.deepEqual(stopped.payments!.months!.map(m => [m.month, m.status, m.remainingMinor]), [[month(3), "stopped", "0"], ...listed]);
 });
 
 test("accountant (decision 2; PR-063 QL = a): 租約 and 繳款, read-only; no contact details, no repairs, no messages", async () => {

@@ -1,7 +1,6 @@
 import { TodayPage } from "@/components/v3/m/today/today";
 import { UrgentItemsSection } from "@/components/v3/m/urgent/urgent-items";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
-import { CompanySigningCards3 } from "@/components/esign-signer-v3-route";
 import { readTodayPage } from "@/server/today-page-load";
 import { readTodayTurn } from "@/server/today-v3";
 import { NotificationCenterEntry } from "@/components/notification-center-entry";
@@ -25,8 +24,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       session.role === "admin" || session.role === "manager" ? readTodayTurn(async () => ({ state: "ready" as const, setup: await readSetupStep(session) }), "setup") : undefined,
       searchParams,
     ]);
-    return <><UrgentItemsSection session={session} read={urgent} /><TodayPage session={session} turns={turns} monthly={monthly} interim={interim} figuresFailed={failed} setup={setup?.state === "ready" ? setup.setup : undefined} setupFailed={setup?.state === "unavailable" || signings.state === "unavailable"}
-      signing={signings.state === "ready" && signings.rows.length ? <CompanySigningCards3 rows={signings.rows} /> : undefined} query={query} /></>;
+    return <><UrgentItemsSection session={session} read={urgent} /><TodayPage session={session} turns={signings.state === "ready" ? { ...turns, signings } : turns} monthly={monthly} interim={interim} figuresFailed={failed} setup={setup?.state === "ready" ? setup.setup : undefined} setupFailed={setup?.state === "unavailable" || signings.state === "unavailable"} query={query} /></>;
   }
   const [v2, query, data, setup] = await Promise.all([
     brandV2EnabledForOrg(session.orgId), searchParams, dashboard(session), readSetupStep(session),

@@ -131,3 +131,13 @@ test("MGT-140 page host: item OFF/EN retain existing detail; allowed ON uses the
   assert.ok(React.isValidElement<{ fallback: React.ReactNode }>(suspense));
   assert.deepEqual(sections(renderToStaticMarkup(suspense.props.fallback)), ["lease", "payments"]);
 });
+
+test("MGT-140-AC1: a bill for a month that hasn't begun is a row with its year", () => {
+  assert.ok(overviewFixture.payments?.state === "ready");
+  const [month] = overviewFixture.payments.months;
+  const next = { ...month, month: "2027-01", dueDate: "2027-01-05", totalMinor: "4500000", confirmedMinor: "4500000", remainingMinor: "0", status: "paid" as const };
+  const html = render({ ...overviewFixture, payments: { state: "ready", currentMonth: "2026-12", months: [next] } });
+  assert.match(html, /<span>2027-01<\/span><span class="num v3-overview-due">NT\$45,000<\/span>/);
+  assert.ok(html.includes("已繳") && !html.includes("最近 6 個月尚無繳款紀錄。"));
+  assert.match(html, /<h2[^>]*>繳款（最近 6 個月和未來帳單）<\/h2>/);
+});
