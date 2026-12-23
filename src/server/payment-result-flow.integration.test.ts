@@ -6,6 +6,7 @@ import { ORG_ID, USERS } from "./ids";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { approveMatch, confirmPayment, recordPayment, rejectPayment, reversePayment } from "./domain";
+import { recordingQuestion } from "./recording-question";
 import { decideBankMatch } from "./bank-matching";
 import type { Session } from "./types";
 import { paymentRequestEnabled, paymentRequestStatus } from "./payment-request-status";
@@ -15,6 +16,8 @@ let clone: Awaited<ReturnType<typeof cloneTestDatabase>>;
 test.before(async()=>{clone=await cloneTestDatabase();});
 test.after(async()=>{await clone.cleanup();});
 
+/** 「再記一筆」 (MGT-226-AC10): the tests of this file record the same amount on the same lease. */
+const another=async(session:Session,leaseId:string)=>(await recordingQuestion(session,{leaseId,amountMajor:10,paidOn:'2026-10-30'},'zh-TW'))?.shown;
 /** What the form shows before money is recorded by hand (MGT-226): the reports earlier tests left waiting. */
 const waiting=async(c:Client,lease:string)=>(await c.query<{id:string}>(`SELECT id::text FROM payments WHERE lease_id=$1 AND source='tenant_portal' AND status='submitted'`,[lease])).rows.map(row=>row.id);
 
@@ -89,7 +92,7 @@ test("both bank paths emit only on a submitted-to-confirmed transition",async()=
     const first=await makePair();
     assert.equal(await decideBankMatch(admin,{bankId:first.bank,suggestionId:first.suggestion,decision:'match',reason:'other'}),true);
     assert.equal((await c.query(`SELECT 1 FROM app.b010_source_events WHERE payment_id=$1 AND kind='payment_confirmed' AND actor_id=$2`,[first.payment,USERS.admin])).rowCount,1);
-    const already=await recordPayment(admin,{leaseId:lease.id,amountMajor:10,paidOn:'2026-10-30',last5:'12345',reference:'Synthetic',requestId:randomUUID()});
+    const already=await recordPayment(admin,{leaseId:lease.id,amountMajor:10,paidOn:'2026-10-30',last5:'12345',reference:'Synthetic',requestId:randomUUID(),recordedShown:await another(admin,lease.id)});
     const link=await makePair(already.paymentId);
     assert.equal(await decideBankMatch(admin,{bankId:link.bank,suggestionId:link.suggestion,decision:'match',reason:'other'}),true);
     assert.equal((await c.query(`SELECT 1 FROM app.b010_source_events WHERE payment_id=$1 AND kind='payment_confirmed'`,[already.paymentId])).rowCount,1);
@@ -169,7 +172,7 @@ test("accountant can record and reverse under ON without configuration write acc
     const requestId=randomUUID();
     assert.equal(await paymentRequestEnabled(session),true);
     assert.equal(await paymentRequestStatus(session,lease.id,requestId),'unknown');
-    const result=await recordPayment(session,{leaseId:lease.id,amountMajor:10,paidOn:'2026-10-30',last5:'12345',reference:'synthetic',requestId,reportsShown:await waiting(c,lease.id)});
+    const result=await recordPayment(session,{leaseId:lease.id,amountMajor:10,paidOn:'2026-10-30',last5:'12345',reference:'synthetic',requestId,reportsShown:await waiting(c,lease.id),recordedShown:await another(session,lease.id)});
     assert.equal(await paymentRequestStatus(session,lease.id,requestId),'recorded');
     await assert.rejects(paymentRequestStatus({...session,role:'maintenance'},lease.id,requestId));
     await assert.rejects(paymentRequestStatus({...session,kind:'tenant'},lease.id,requestId));
@@ -191,7 +194,7 @@ test("concurrent reversal attempts preserve one original and one reversal event"
     await c.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='payment_results_v2'`,[ORG_ID]);
     const lease=(await c.query<{id:string}>(`SELECT l.id::text FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.role='primary' WHERE l.org_id=$1 AND EXISTS (SELECT 1 FROM invoices i WHERE i.lease_id=l.id AND i.status IN ('open','partially_paid') AND i.balance_minor>1000) LIMIT 1`,[ORG_ID])).rows[0]; assert.ok(lease);
     const session:Session={userId:USERS.admin,orgId:ORG_ID,liveOrgId:ORG_ID,sessionId:sid,kind:'staff',role:'admin',environment:'live',locale:'en',calendar:'gregorian',leaseId:null,email:'synthetic@example.test',name:'Synthetic'};
-    const payment=await recordPayment(session,{leaseId:lease.id,amountMajor:10,paidOn:'2026-10-30',last5:'12345',reference:'synthetic',requestId:randomUUID(),reportsShown:await waiting(c,lease.id)});
+    const payment=await recordPayment(session,{leaseId:lease.id,amountMajor:10,paidOn:'2026-10-30',last5:'12345',reference:'synthetic',requestId:randomUUID(),reportsShown:await waiting(c,lease.id),recordedShown:await another(session,lease.id)});
     const outcomes=await Promise.allSettled([reversePayment(session,payment.paymentId,'First synthetic reversal'),reversePayment(session,payment.paymentId,'Second synthetic reversal')]);
     assert.equal(outcomes.filter(item=>item.status==='fulfilled').length,1);
     assert.equal((await c.query(`SELECT 1 FROM app.b010_source_events WHERE payment_id=$1 AND kind='payment_reversed'`,[payment.paymentId])).rowCount,1);

@@ -3,6 +3,7 @@ import { defaultCsrfCookieName } from "@/lib/cookie-names";
 import { knownPermissionsHeader, linePermissions } from "@/lib/line-permissions";
 import { useState } from "react";
 import { lineTenantCopy } from "@/i18n/line-tenant";
+import { SHOWN_TERMS_FIELD, type TermsChange } from "../lib/shown-terms";
 export { phoneOutsideLine } from "../lib/line-phone";
 import type { Locale } from "@/i18n";
 
@@ -81,12 +82,17 @@ export async function preparePhoneInvite(token: string, retry: boolean, again?: 
  return { url: result.url, expiresIn: result.expiresIn };
 }
 
-export type LegalVersions = { terms: string; privacy: string };
-/** PLT-76-AC11. Keep the two ticks with the attempt this link leads to. The server records consent only with the join. */
-export async function agreePhoneInvite(url: string, agreed: boolean, shown: LegalVersions): Promise<void> {
+/** `shown`: the checksums of the current texts. */
+export type OtherTerms = { change: TermsChange | "unknown"; shown: string };
+/** PLT-76-AC11. Keep the two ticks with the attempt this link leads to. The server records consent only with the join.
+ * An answer means that nothing was kept: the texts are other ones than `shown` names. */
+export async function agreePhoneInvite(url: string, agreed: boolean, shown: string): Promise<OtherTerms | null> {
  const state = new URL(url).searchParams.get("state") ?? "";
- const response = await postPhoneInvite({ handoff: "agree", state, agreed: String(agreed), ...shown });
- if (!response.ok) throw new Error("unavailable");
+ const response = await postPhoneInvite({ handoff: "agree", state, agreed: String(agreed), [SHOWN_TERMS_FIELD]: shown });
+ if (response.ok) return null;
+ const terms = response.status === 409 ? (await response.json().catch(() => null))?.terms : null;
+ if (typeof terms?.shown !== "string" || !["terms", "privacy", "both", "unknown"].includes(terms.change)) throw new Error("unavailable");
+ return terms;
 }
 
 /** Too many LINE attempts for this invitation within the hour. It opens again by itself. */

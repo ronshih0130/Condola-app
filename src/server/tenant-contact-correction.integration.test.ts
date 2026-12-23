@@ -23,6 +23,7 @@ import { portalResendControl, resendPortalInvite } from "./portal-resend";
 import { readRoomInviteState } from "./room-invite";
 import { closeDirectoryEdit, directoryContactEditView, directoryEditStatus, editDirectoryContact } from "./tenant-directory-edit";
 import { insertTestAuthSession } from "./test-auth-session";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
 
@@ -243,7 +244,7 @@ test("MGT-177-AC9 LINE reissue uses the corrected wizard login both directly and
           return {ok:true,provider:"cloudflare",messageId:"local"};
         });
         assert.ok(code);
-        await acceptLineLink({flow:join.flow,emailCode:code,consentTextKey:"line.binding.v1",portalConsent:"true"},
+        await acceptLineLink({flow:join.flow,emailCode:code,consentTextKey:"line.binding.v1",portalConsent:"true",shownTerms:await shownTerms()},
           join.proof,async()=>null,meta,"invite");
       } else assert.equal(await join.run(true,"true"),200);
       assert.ok((await query("SELECT 1 FROM invitations WHERE contact_id=$1 AND status='accepted' AND accepted_by=$2",

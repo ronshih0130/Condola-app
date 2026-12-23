@@ -17,6 +17,7 @@ import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./lin
 import { hashInviteToken } from "./portal-invite";
 import { sessionTokenHash } from "./session";
 import { confirmSignupToken } from "./signup";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { keepConnections } from "./test-kept-connections";
@@ -209,7 +210,8 @@ const LINE_WAYS: Record<string, Way & { join: boolean }> = {
     await read(await handlers.accept(call("/api/line/invites/accept", { flow, emailAction: "send" })));
     const emailCode = /驗證碼是 (\d{6})/.exec(mails.get(p.email) ?? "")?.[1];
     assert.ok(emailCode);
-    return () => handlers.accept(call("/api/line/invites/accept", { flow, idToken: jwt(), consentTextKey: "line.binding.v1", emailCode, portalConsent: "true" }))
+    const shown = await shownTerms();
+    return () => handlers.accept(call("/api/line/invites/accept", { flow, idToken: jwt(), consentTextKey: "line.binding.v1", emailCode, portalConsent: "true", shownTerms: shown }))
       .then(answer => answer.status === 200 ? "in" : String(answer.status));
   } },
 };

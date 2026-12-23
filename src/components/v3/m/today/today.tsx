@@ -22,6 +22,7 @@ import { SignupNotice } from "./signup-notice";
 import { SnoozeControl, SnoozedList, SnoozeProvider, type SnoozedRow } from "./snooze";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
+import { remindersNotSentLine } from "../../../../i18n/lanes/reminders-not-sent";
 import { BILLS_PATH } from "../../../../server/b169-paths";
 
 type TodayCopy = ReturnType<typeof brandV3TodayCopy>;
@@ -78,6 +79,8 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
   if (item.type === "inviteFailure") {
     main = mgt172Copy(session.locale).todayFailure.replace("{name}", displaySampleName(item.row.name));
     kind = "invite-send-failed";
+  } else if (item.type === "reminders") {
+    main = remindersNotSentLine(item.row, session.locale); kind = "reminders"; turn = tr("yourStep", { step: copy.contactTenants });
   } else if (item.type === "signing") {
     ({ main, subline, turn, avatar, mine, kind } = signingRow(item.row, copy, session.locale));
   } else if (item.type === "leaseStep") {
@@ -148,7 +151,7 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
 }
 /** MGT-193-AC1: one line in place of each source that couldn't be read, with its own retry (a plain reload of 今天). */
 const SOURCE_NAME: Record<TodaySource, keyof TodayCopy> = { payments: "sourcePayments", rentals: "sourceRentals", overdue: "sourceOverdue", repairs: "sourceRepairs",
-  bank: "sourceBank", monthClose: "sourceMonthClose", reply: "sourceReply", inviteFailures: "sourceInvites" };
+  bank: "sourceBank", monthClose: "sourceMonthClose", reply: "sourceReply", inviteFailures: "sourceInvites", reminders: "sourceReminders" };
 function MissingSources({ missing, setupFailed, copy }: { missing: TodaySource[]; setupFailed: boolean; copy: TodayCopy }) {
   const lines = [...missing.map(source => ({ id: source as string, text: translate(copy, "sourceFailed", { item: copy[SOURCE_NAME[source]] as string }) })),
     ...(setupFailed ? [{ id: "setup", text: copy.setupFailed }] : [])];
@@ -346,7 +349,8 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   let supporting = "";
   if (overview.state === "ready" && !partial) {
     // T-HEAD-VAR: same kind order as the 輪到你 group (MGT-148-AC3, MGT-149-AC4), incl. 「處理中 {n} 件」.
-    const summaries = { companySign: "companySignSummary", payments: "paymentSummary", confirmCost: "confirmCostSummary", dispatch: "dispatchSummary", reEstimate: "reEstimateSummary",
+    const summaries = { companySign: "companySignSummary", payments: "paymentSummary",
+      reminders: overview.summary.reminders ? "contactSummary" : "contactDaySummary", confirmCost: "confirmCostSummary", dispatch: "dispatchSummary", reEstimate: "reEstimateSummary",
       inProgress: "inProgressSummary", reply: "replySummary", leaseCreate: "leaseCreateSummary", leaseInvite: "leaseInviteSummary",
       leaseSign: "leaseSignSummary", bank: "bankSummary", monthClose: "monthCloseSummary", inviteResend: "inviteResendSummary",
       renewal: "renewalSummary", early: "earlySummary", vacant: "vacantSummary" } as const;
