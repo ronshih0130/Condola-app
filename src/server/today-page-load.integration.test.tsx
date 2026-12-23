@@ -9,8 +9,10 @@ import { PDFDocument } from "pdf-lib";
 import { Client } from "pg";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { prerenderToNodeStream } from "react-dom/static";
 import ManagerLayout from "@/app/m/layout";
 import DashboardPage from "@/app/m/page";
+import PaymentsPage from "@/app/m/payments/page";
 import { UrgentItemsSection } from "@/components/v3/m/urgent/urgent-items";
 import { TodayPage } from "@/components/v3/m/today/today";
 import { monthlyBillTotals } from "../lib/b3-today";
@@ -516,6 +518,52 @@ test("MGT-125：已結束租約的帳單月份，照 lease_end_invoices 的開�
   await query("UPDATE platform_settings SET value = value || '{\"allowed_org_ids\":[]}' WHERE key = $1", [KEY]);
   assert.equal(ofEnded(await same(session, "not on the allow list")), null);
   await company(KEY, false);
+});
+/** 收款 at the address a row opens, as the server renders it. An error inside the page fails the test. */
+async function moneyPage(as: Actor, href: string) {
+  token = as.token; process.env.CONDOLA_ENV = "staging";
+  return inRequest(async () => {
+    const page = await PaymentsPage({ searchParams: Promise.resolve(Object.fromEntries(new URL(href, "http://127.0.0.1").searchParams)) });
+    const errors: unknown[] = [];
+    const { prelude } = await prerenderToNodeStream(<AppRouterContext.Provider value={router}>{page}</AppRouterContext.Provider>, { onError: error => { errors.push(error); } });
+    let html = "";
+    for await (const chunk of prelude) html += chunk;
+    if (errors.length) throw errors[0];
+    return html;
+  });
+}
+test("MGT-210-AC3：新租客在十二月回報一月的第一張帳單（租金加押金），今天那一列打開一月的待確認繳款，確認面板已打開", async () => {
+  const org = (await query<{ id: string }>(`INSERT INTO organizations (name, country_code, default_currency, timezone) VALUES ('Synthetic first bill', 'TW', 'TWD', 'Asia/Taipei') RETURNING id::text`)).rows[0].id;
+  await allOn(org);
+  await query("UPDATE organizations SET feature_flags = feature_flags || '{\"daily_ops_pay_confirm\":true}' WHERE id = $1", [org]);
+  await query(`INSERT INTO platform_settings (key, value) VALUES ('daily_ops_pay_confirm', jsonb_build_object('enabled', true, 'allowed_org_ids', jsonb_build_array($1::text)))
+    ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [org]);
+  // Moves in on 1 January 2027; the first bill is January's, due in December, and is reported as paid in December.
+  const home = await rental("新生南路", "'2027-01-01'", "'2027-12-31'", "active", org);
+  const invoice = (await query<{ id: string }>(`INSERT INTO invoices (org_id, property_id, lease_id, invoice_number, currency, issue_date, due_date, period_start, period_end, status)
+    VALUES ($1, $2, $3, $4, 'TWD', '2026-12-20', '2026-12-29', '2027-01-01', '2027-01-31', 'open') RETURNING id::text`, [org, home.property, home.lease, randomUUID()])).rows[0].id;
+  await query(`INSERT INTO invoice_lines (org_id, invoice_id, line_no, charge_type, description, quantity, unit_amount_minor, amount_minor)
+    VALUES ($1, $2, 1, 'rent', 'Synthetic rent', 1, 1200000, 1200000), ($1, $2, 2, 'deposit', 'Synthetic deposit', 1, 2400000, 2400000)`, [org, invoice]);
+  const payment = (await query<{ id: string }>(`INSERT INTO payments (org_id, property_id, lease_id, payer_contact_id, currency, amount_minor, method, paid_on, source, status, submitted_at)
+    VALUES ($1, $2, $3, $4, 'TWD', 3600000, 'bank_transfer', '2026-12-22', 'tenant_portal', 'submitted', '2026-12-22T04:00:00Z') RETURNING id::text`, [org, home.property, home.lease, home.contact])).rows[0].id;
+  const href = `/m/payments?month=2027-01&tab=yours&confirm=${payment}`, row = `id="bill-${home.lease}"`, panel = 'data-testid="pay-confirm-rows"';
+  for (const role of ["admin", "manager", "accountant"] as const) {
+    const viewer = await actor(role, org);
+    const today = await same(viewer.session, role);
+    assert.deepEqual(paid(today).map(item => [item.id, item.bill]), [[payment, { month: "2027-01", only: true }]], role);
+    assert.ok(today.html.includes(`href="${href.replaceAll("&", "&amp;")}"`), `${role}: the row's own link`);
+    const load = await open(viewer);
+    console.log(`first bill, ${role}`, `${load.statements.length} statements, ${load.peak} at once`);
+    assert.ok(load.statements.length <= LIMIT && load.peak <= AT_ONCE, role);
+    const january = await moneyPage(viewer, href);
+    assert.ok(january.includes('data-month="2027-01"') && january.includes(row), `${role}: January lists the bill`);
+    assert.match(january, /aria-current="page"[^>]*data-testid="money-tab-yours"/, role);
+    assert.equal(january.split(panel).length, 2, `${role}: the confirm panel is open`);
+    assert.match(january, new RegExp(`name="paymentId"[^>]*value="${payment}"`), `${role}: it confirms this report`);
+    // Where the row used to lead: December does not list the bill, and no panel is open.
+    const december = await moneyPage(viewer, "/m/payments?month=2026-12&tab=yours");
+    assert.ok(december.includes('data-month="2026-12"') && !december.includes(row) && !december.includes(panel), role);
+  }
 });
 test("沒有任何回報時，不多問帳單月份", async () => {
   const org = (await query<{ id: string }>(`INSERT INTO organizations (name, country_code, default_currency) VALUES ('Synthetic empty', 'TW', 'TWD') RETURNING id::text`)).rows[0].id;
