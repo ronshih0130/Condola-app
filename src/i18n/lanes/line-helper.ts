@@ -81,6 +81,23 @@ export const helperExplainCopy = {
   privacy: "隱私權政策",
 } as const;
 
+/** The sheet behind 「修改或加照片」 and 「建立報修」 (PLT-78-AC4). zh approved by Ron, en adopted by the Chief of Staff, 2026-12-22. */
+export const helperSheetCopy = {
+  "zh-TW": {
+    title: "報修", what: "哪裡壞了", arranged: "小幫手整理", example: "例如：冷氣有風但不涼", times: "方便的時段（可以多選）",
+    slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" },
+    away: "如到訪時無人在家，請聯絡{company}安排。", photos: "新增照片（選填）", send: "送出報修",
+    sent: "報修已送出", progress: "你可以在「報修」查看進度。", back: "回到群組", view: "查看報修",
+  },
+  en: {
+    title: "Maintenance request", what: "What's broken", arranged: "Arranged by the helper", example: "For example: the air conditioner blows but isn't cold",
+    times: "Times that suit you (choose any)",
+    slots: { weekday_day: "Weekday daytime", weekday_evening: "Weekday evening", weekend: "Weekend" },
+    away: "If nobody will be home for the visit, please contact {company} to arrange it.", photos: "Add photos (optional)", send: "Submit maintenance request",
+    sent: "Maintenance request sent", progress: "You can follow the progress under \"Maintenance requests\".", back: "Back to the group", view: "View maintenance request",
+  },
+} as const;
+
 /** PLT-65: the urgent item in the app (今天 and 通知). */
 export const helperUrgentCopy = {
   title: "急件待你處理",

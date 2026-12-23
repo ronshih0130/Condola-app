@@ -20,7 +20,7 @@ test("PLT-69 the page explains and asks nothing: no button, no form, nothing to 
   assert.doesNotMatch(html, /<(button|form|input|select)\b|使用 AI 整理|改用自行填寫/);
 });
 test("PLT-78-AC6 the page has no app navigation, and its frame asks for none of the shell's data", () => {
-  const layout = readFileSync("src/app/t/layout.tsx", "utf8"), bare = layout.indexOf('if (path === "/t/helper")');
+  const layout = readFileSync("src/app/t/layout.tsx", "utf8"), bare = layout.indexOf('if (path === "/t/helper" || path === "/t/repair/new")');
   for (const before of ["await requireCurrentConsent(", "await guardEffectiveSession(", "await brandV3EnabledForOrg("]) assert.ok(layout.indexOf(before) > 0 && layout.indexOf(before) < bare, before);
   for (const after of ["await tenantLineEntryEnabled(", "<TenantShellV3"]) assert.ok(layout.indexOf(after) > bare, after);
   assert.doesNotMatch(layout.slice(bare, layout.indexOf("</>;", bare)), /Link|nav|Shell/);
