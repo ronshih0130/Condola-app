@@ -56,21 +56,29 @@ type MonthlyDeps = { context: typeof monthlyContext; rows: typeof rentRoll;
   /** MGT-169-AC5 (R35-TODAY-NOBILL, billing_previews): only the default deps read it, so callers passing their own deps
    * get exactly today's result. */
   bills?: typeof todayBillsNotice };
-export async function readTodayMonthly(session: Session, deps: MonthlyDeps = { context: monthlyContext, rows: rentRoll, bills: todayBillsNotice }): Promise<TodayMonthly | undefined> {
-  if (!can(session, "stmt.view")) return undefined;
+export type TodayFigure<T> = { state: "ready"; data: T } | { state: "off" } | { state: "unavailable" };
+const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, bills: todayBillsNotice };
+export async function readTodayMonthly(session: Session, deps: MonthlyDeps = MONTHLY_READS): Promise<TodayMonthly | undefined> {
+  const read = await readTodayMonthlyTurn(session, deps);
+  return read.state === "ready" ? read.data : undefined;
+}
+/** The same read with a failure kept apart from "not for this person", so 今天 can say it in place (MGT-193-AC1). */
+export async function readTodayMonthlyTurn(session: Session, deps: MonthlyDeps = MONTHLY_READS): Promise<TodayFigure<TodayMonthly>> {
+  if (!can(session, "stmt.view")) return { state: "off" };
   try {
     // Bracket the unchanged rentRoll call with the DB calendar; omit across month rollover.
     const before = await deps.context(session);
     const rows = await deps.rows(session);
     const after = await deps.context(session);
-    if (before.period !== after.period || before.currency !== after.currency) return undefined;
+    if (before.period !== after.period || before.currency !== after.currency) return { state: "off" };
     const monthly: TodayMonthly = { rows, month: Number(before.period.slice(5)), defaultCurrency: before.currency };
     // A failed flag lookup is OFF inside todayBillsNotice; any other failure only drops the sentence.
     const noBills = deps.bills ? await deps.bills(session, monthly).catch(() => undefined) : undefined;
-    return noBills ? { ...monthly, noBills } : monthly;
+    return { state: "ready", data: noBills ? { ...monthly, noBills } : monthly };
   } catch (error) {
-    if (!(error instanceof FlowError && error.key === "errors.forbidden")) logServerError("b3_today_monthly", error);
-    return undefined;
+    if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "off" };
+    logServerError("b3_today_monthly", error);
+    return { state: "unavailable" };
   }
 }
 /** Configuration-only service helper; today_dash includes today_home and allowlist admission. */
@@ -81,7 +89,7 @@ async function todayOperationsEnabled(session: Session): Promise<boolean> {
   if (!row) throw new Error("Missing Today configuration");
   return row.enabled === true;
 }
-type TodayReadDeps = {
+export type TodayReadDeps = {
   enabled: typeof todayOperationsEnabled; payments: typeof staffPaymentTurns; rentals: typeof staffRentalTurns;
   overdue: typeof staffOverdueTurns; roomUnits: typeof roomUnitsFor; repairs?: typeof todayRepairRows;
   bank?: typeof todayBankTurn; monthClose?: typeof todayMonthCloseTurn; reply?: typeof todayReplyTurn;
@@ -89,20 +97,27 @@ type TodayReadDeps = {
   snoozes?: typeof readTodaySnoozes;
   inviteFailures?: typeof import("./esign/create-signing-state").readInviteFailureTurns;
 };
-export async function readTodayTurns(session: Session, deps: TodayReadDeps = {
+export const TODAY_READS: Required<TodayReadDeps> = {
   enabled: todayOperationsEnabled, payments: staffPaymentTurns, rentals: staffRentalTurns,
   overdue: staffOverdueTurns, roomUnits: roomUnitsFor, repairs: todayRepairRows,
   bank: todayBankTurn, monthClose: todayMonthCloseTurn, reply: todayReplyTurn, snoozes: readTodaySnoozes, inviteFailures: async session => (await import("./esign/create-signing-state")).readInviteFailureTurns(session),
-}): Promise<TodayTurns> {
+};
+/** Which lists this session's role may have at all. The 今天 page (today-page-load.ts) asks the same question here. */
+export function todayAccess(session: Session) {
   const staffLead = session.role === "admin" || session.role === "manager";
-  const paymentAllowed = can(session, "pay.record");
-  const rentalAllowed = staffLead && can(session, "leases.edit") && can(session, "props.view");
-  // T-REPAIR: P-ADM and P-MGR only; the accountant and maintenance see no repair rows (MGT-149-AC7).
-  const repairAllowed = staffLead && can(session, "tickets.update");
-  // T-ROWS-2: the accountant keeps only money rows (bank, month-close); 待你回覆 is admin/manager (messages.send).
-  const bankAllowed = can(session, "bank.reconcile");
-  const monthCloseAllowed = can(session, "month.close") && can(session, "stmt.view");
-  const replyAllowed = staffLead && can(session, "messages.send");
+  return {
+    paymentAllowed: can(session, "pay.record"),
+    rentalAllowed: staffLead && can(session, "leases.edit") && can(session, "props.view"),
+    // T-REPAIR: P-ADM and P-MGR only; the accountant and maintenance see no repair rows (MGT-149-AC7).
+    repairAllowed: staffLead && can(session, "tickets.update"),
+    // T-ROWS-2: the accountant keeps only money rows (bank, month-close); 待你回覆 is admin/manager (messages.send).
+    bankAllowed: can(session, "bank.reconcile"),
+    monthCloseAllowed: can(session, "month.close") && can(session, "stmt.view"),
+    replyAllowed: staffLead && can(session, "messages.send"),
+  };
+}
+export async function readTodayTurns(session: Session, deps: TodayReadDeps = TODAY_READS): Promise<TodayTurns> {
+  const { paymentAllowed, rentalAllowed, repairAllowed, bankAllowed, monthCloseAllowed, replyAllowed } = todayAccess(session);
   const none = { payments: { state: "off" as const }, rentals: { state: "off" as const }, overdue: { state: "off" as const }, repairs: { state: "off" as const },
     bank: { state: "off" as const }, monthClose: { state: "off" as const }, reply: { state: "off" as const }, roomUnits: {} };
   if (!paymentAllowed && !rentalAllowed && !repairAllowed && !bankAllowed && !monthCloseAllowed && !replyAllowed) return none;

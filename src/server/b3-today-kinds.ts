@@ -82,6 +82,13 @@ SELECT to_char(prev.period, 'YYYY-MM') AS period, to_char(prev.today, 'YYYY-MM')
        AND s.period_start = prev.period AND s.status <> 'void')) AS owners,
   to_char((prev.period + interval '1 month')::date, 'YYYY-MM-DD') AS since
  FROM prev`;
+export type MonthCloseSqlRow = { today: string; period: string | null; due: boolean; owners: number; since: string };
+export function monthCloseFrom(row: MonthCloseSqlRow | null | undefined): Extract<TodayMonthClose, { state: "ready" }> {
+  if (!row || !/^\d{4}-\d{2}$/.test(row.today)) throw new Error("Missing month-close calendar");
+  // When no owner is waiting, the line is the approved one without its second half.
+  return { state: "ready", row: row.due && row.period
+    ? { period: row.period, month: Number(row.period.slice(5)), owners: row.owners, since: row.since } : null };
+}
 export async function todayMonthCloseTurn(session: Session, deps: Deps = {}): Promise<TodayMonthClose> {
   if (!(await v3On(session, deps))) return { state: "off" };
   let viewer = await guardEffectiveSession(session, "month.close");
@@ -89,18 +96,15 @@ export async function todayMonthCloseTurn(session: Session, deps: Deps = {}): Pr
   viewer = await guardEffectiveSession(viewer, "stmt.view");
   assertPerm(viewer, "stmt.view");
   return readKind(viewer, ["month.close", "stmt.view"], ["admin", "accountant"], deps, async (client, admitted) => {
-    const row = (await client.query<{ today: string; period: string | null; due: boolean; owners: number; since: string }>(
+    const row = (await client.query<MonthCloseSqlRow>(
       TODAY_MONTH_CLOSE_SQL_FOR_TEST, [admitted.orgId, deps.now ? deps.now().toISOString() : null])).rows[0];
-    if (!row || !/^\d{4}-\d{2}$/.test(row.today)) throw new Error("Missing month-close calendar");
-    // When no owner is waiting, the line is the approved one without its second half.
-    return { state: "ready" as const, row: row.due && row.period
-      ? { period: row.period, month: Number(row.period.slice(5)), owners: row.owners, since: row.since } : null };
+    return monthCloseFrom(row);
   });
 }
 
 /**
  * 待你回覆 (P-ADM, P-MGR; MGT-105-AC1): lease threads whose last non-deleted, non-system message came from a
- * tenant (primary or co-tenant) of that lease, so no later staff reply exists. Reading a thread does not clear it. One summary row.
+ * person living there (primary tenant, co-tenant or occupant) of that lease, so no later staff reply exists. Reading a thread does not clear it. One summary row.
  */
 export const TODAY_REPLY_SQL_FOR_TEST = `WITH last AS (
   SELECT t.id, t.lease_id, m.sender_contact_id, m.created_at
@@ -117,7 +121,7 @@ SELECT count(*)::int AS threads,
  FROM last
  WHERE sender_contact_id IS NOT NULL
    AND EXISTS (SELECT 1 FROM lease_parties lp WHERE lp.org_id = $1 AND lp.lease_id = last.lease_id AND lp.contact_id = last.sender_contact_id
-     AND lp.role IN ('primary','co_tenant'))`;
+     AND lp.role IN ('primary','co_tenant','occupant'))`;
 export async function todayReplyTurn(session: Session, deps: Deps = {}): Promise<TodayReply> {
   if (!(await v3On(session, deps))) return { state: "off" };
   const viewer = await guardEffectiveSession(session, "messages.send");

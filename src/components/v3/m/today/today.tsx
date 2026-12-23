@@ -125,8 +125,12 @@ const SOURCE_NAME: Record<TodaySource, keyof TodayCopy> = { payments: "sourcePay
 function MissingSources({ missing, setupFailed, copy }: { missing: TodaySource[]; setupFailed: boolean; copy: TodayCopy }) {
   const lines = [...missing.map(source => ({ id: source as string, text: translate(copy, "sourceFailed", { item: copy[SOURCE_NAME[source]] as string }) })),
     ...(setupFailed ? [{ id: "setup", text: copy.setupFailed }] : [])];
+  return <MissingLines lines={lines} copy={copy} />;
+}
+/** Each line has its own retry (a plain reload of 今天). */
+function MissingLines({ lines, copy, testId = "today-missing" }: { lines: { id: string; text: string }[]; copy: TodayCopy; testId?: string }) {
   if (!lines.length) return null;
-  return <section className="card v3-today-missing" data-testid="today-missing">{lines.map(line =>
+  return <section className="card v3-today-missing" data-testid={testId}>{lines.map(line =>
     <form key={line.id} action="/m" method="get" data-missing-source={line.id}><p id={`today-missing-${line.id}`}>{line.text}</p>
       <button className="btn o" type="submit" aria-describedby={`today-missing-${line.id}`}>{copy.retry}</button></form>)}</section>;
 }
@@ -231,9 +235,11 @@ function SetupCard({ setup, locale, only = false }: { setup: SetupProgress; loca
     {needsEarlyAction && cta.primary && <EmptyPrimary action={cta.primary} locale={locale} />}
   </div>;
 }
-export function TodayPage({ session, turns, monthly, setup, setupFailed = false, query, interim, signing, now = new Date() }: {
+export function TodayPage({ session, turns, monthly, setup, setupFailed = false, query, interim, figuresFailed, signing, now = new Date() }: {
   session: Session; turns: TodayTurns; monthly?: TodayMonthly; setup?: SetupProgress; setupFailed?: boolean; query: { dupFirm?: string; code?: string };
   interim?: InterimNumbers; now?: Date;
+  /** MGT-193-AC1: a figure that could not be read says so in its place; absent without a word means "not for this viewer". */
+  figuresFailed?: { monthly: boolean; interim: boolean };
   /** MGT-158-AC6: leases waiting for this viewer's signature for the company. While present, 今天 never claims all done. */
   signing?: React.ReactNode;
 }) {
@@ -244,6 +250,9 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   const missing = overview.state === "ready" ? overview.missing : [];
   /** Something couldn't be read: no total anywhere, and never 「nothing to do」. */
   const partial = overview.state === "ready" && (missing.length > 0 || setupFailed);
+  const t = makeT(session.locale);
+  const figureMissing = (id: string, items: string[]) => <MissingLines copy={copy} testId={`today-${id}-missing`}
+    lines={[{ id, text: translate(copy, "sourceFailed", { item: items.join(copy.separator) }) }]} />;
   // MGT-169-AC5: set by readTodayMonthly only while billing_previews is ON and the month has no bill.
   const noBills = monthly?.noBills ? { month: monthly.month, preview: monthly.noBills.preview } : null;
   // The money area name exists only as the navigation string (copy guard, PLT-49): reuse it.
@@ -313,8 +322,10 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
     {snoozeOn ? <SnoozeProvider>{body}</SnoozeProvider> : body}
     {partial && <MissingSources missing={missing} setupFailed={setupFailed} copy={copy} />}
     {hasMonthlyFigure(monthly) ? <ConfirmedBills data={monthly} locale={session.locale} />
-      : noBills ? <NoBills month={noBills.month} preview={noBills.preview} locale={session.locale} /> : null}
-    {interim ? <InterimCards data={interim} locale={session.locale} /> : null}
+      : noBills ? <NoBills month={noBills.month} preview={noBills.preview} locale={session.locale} />
+      : figuresFailed?.monthly ? figureMissing("monthly", [t("i_invoice")]) : null}
+    {interim ? <InterimCards data={interim} locale={session.locale} />
+      : figuresFailed?.interim ? figureMissing("interim", [t("i_nav_tickets"), t("i_occ")]) : null}
   </div>;
 }
 
@@ -323,7 +334,8 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
  * dashboard (same labels, values and links); each leaves 今天 in the PR that adds it to its page. 已繳 and 待確認 are not
  * shown (the large number replaces 已繳; the to-confirm count is on the money page).
  * 未結餘額 moved to the money month page in phase 3 PR 2. */
-export type InterimNumbers = { outstanding: string | number; owingCount: number; tickets: number; occupied: number; rooms: number };
+/** The money totals of the older dashboard are accepted but never shown here, so 今天 no longer reads them. */
+export type InterimNumbers = { outstanding?: string | number; owingCount?: number; tickets: number; occupied: number; rooms: number };
 export function InterimCards({ data, locale }: { data: InterimNumbers; locale: Locale }) {
   const t = makeT(locale);
   const cards = [

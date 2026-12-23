@@ -66,15 +66,16 @@ export async function trialCardState(session: Session): Promise<null | {
   };
 }
 
-/** Display-only: an unavailable reminder must never break the manager shell. */
-export async function trialBannerFor(session: Session): Promise<null | {
+/** Display-only: an unavailable reminder must never break the manager shell. `on`: the 3.0 shell already has the switch. */
+export async function trialBannerFor(session: Session,
+  on = (orgId: string) => withClient((client) => pricingTrialOnFor(client, orgId))): Promise<null | {
   kind: "d14" | "d3" | "d1"; plan: TrialPlan; endsAt: Date; daysLeft: number;
 }> {
   try {
     // Custom-role sessions are refused by the null key and simply get no banner (caught below).
     session = await guardEffectiveSession(session, null);
     if (session.environment !== "live") return null;
-    if (!await withClient((client) => pricingTrialOnFor(client, session.liveOrgId))) return null;
+    if (!await on(session.liveOrgId)) return null;
     const plan = await withClient((client) => effectivePlanOn(client, session.liveOrgId));
     if (!plan) return null;
     const now = new Date();

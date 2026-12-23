@@ -697,13 +697,17 @@ const reportBillsText = (population: string) => `${reportLeases(population)}, ${
 SELECT id::text, to_char(min(month), 'YYYY-MM') AS month, count(*) = 1 AND bool_and(fits) AS only FROM report_months GROUP BY id`;
 const REPORT_BILLS_SQL = reportBillsText(POPULATION_SQL), B124_REPORT_BILLS_SQL = reportBillsText(B124_POPULATION_SQL);
 export const reportBillsSql = (leaseEnd: boolean) => leaseEnd ? B124_REPORT_BILLS_SQL : REPORT_BILLS_SQL;
+export type ReportBillRow = ReportBill & { id: string };
+/** The parameters of reportBillsSql, in its order. */
+export function reportBillsParams(orgId: string, reports: { id: string; lease: string }[], now: Date): unknown[] {
+  const at = now.toISOString();
+  return [orgId, `${at.slice(0, 7)}-01`, at, reports.map(r => r.id), [...new Set(reports.map(r => r.lease))]];
+}
+export const reportBillsFrom = (rows: ReportBillRow[]) => new Map<string, ReportBill>(rows.map(row => [row.id, { month: row.month, only: row.only }]));
 /** Runs inside the caller's pay.record snapshot; it opens no transaction and checks no permission of its own. */
 export async function reportBillsOn(client: Client, orgId: string, reports: { id: string; lease: string }[], leaseEnd: boolean, now: Date): Promise<Map<string, ReportBill>> {
   if (!reports.length) return new Map();
-  const at = now.toISOString();
-  const rows = (await client.query<ReportBill & { id: string }>(reportBillsSql(leaseEnd),
-    [orgId, `${at.slice(0, 7)}-01`, at, reports.map(r => r.id), [...new Set(reports.map(r => r.lease))]])).rows;
-  return new Map(rows.map(row => [row.id, { month: row.month, only: row.only }]));
+  return reportBillsFrom((await client.query<ReportBillRow>(reportBillsSql(leaseEnd), reportBillsParams(orgId, reports, now))).rows);
 }
 /** The tenant may edit a report more than once; a notice names the version it replaced. $1 org, $2 any version. */
 const LIVE_REPORT_SQL = `WITH RECURSIVE versions AS (

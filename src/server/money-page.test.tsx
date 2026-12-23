@@ -400,6 +400,7 @@ test("v3 layout admits either reader only on the two exact money routes; OFF/nes
         "@/components/chrome": { Sidebar: stub, TaskPanel: stub }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
         "@/server/demo": { demoModeEnabled: () => false }, "@/server/perms": perms,
         "@/server/queries": { loadManagerChrome: async () => ({ flags: {}, firm: { name: "Company" }, badge: {} }) },
+        "@/server/company-switches": { loadShellV3: async () => ({ flags: {}, firm: { name: "Company" }, badge: {} }) },
         "@/server/session": { getSession: async () => limited }, "@/server/b056-trial": { trialBannerFor: async () => null }, "@/components/b056-trial-banner": { TrialBanner: stub },
       }).default as Layout;
       const oldDenied = perms.noPermHref(path, limited);

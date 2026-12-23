@@ -243,18 +243,16 @@ export async function readCreateSigningDelivery(session: Session, invitationId: 
 
 export type InviteFailureTurn = { invitationId:string; leaseId:string; name:string; failedAt:string; kind:"invite_send_failed" };
 export type InviteFailureTurns = {state:"ready"; rows:InviteFailureTurn[]} | {state:"off"|"unavailable"};
+type InviteFailureRow={invitationId:string;leaseId:string;name:string;failedAt:Date};
+export const inviteFailureTurn=(row:InviteFailureRow):InviteFailureTurn=>({...row,failedAt:row.failedAt.toISOString(),kind:"invite_send_failed"});
 export async function readInviteFailureTurns(session:Session, propertyId?:string):Promise<InviteFailureTurns> {
   // Spec-Change: MGT-172 — OFF and local permission denial precede authority/business reads.
   if (!management(session) || !esignEnabled()) return {state:"off"};
   try {
     if (!await roomInviteEnabledForOrg(session.orgId, "throw")) return {state:"off"}; // MGT-193-AC1: a failed lookup is not "off"
     return await staffOperation(session,async c=>{
-      const {rows}=await c.query<{invitationId:string;leaseId:string;name:string;failedAt:Date}>(`
-        SELECT d.invitation_id::text AS "invitationId",d.lease_id::text AS "leaseId",ct.display_name AS name,d.updated_at AS "failedAt"
-        FROM ${deliverySourceSql}${propertyId ? ` JOIN (${propertyTargetsSql("$1","$2::uuid")}) t ON ${propertyLeaseStatusSql("$1","$2::uuid","id")}=l.id::text` : ""}
-        WHERE d.org_id=$1 AND ${retryableDeliverySql}${propertyId ? " AND l.property_id=$2::uuid AND d.state='rejected'" : ""}
-        ORDER BY d.updated_at,${propertyId ? "t.unit_label,t.label,t.id," : ""}d.invitation_id LIMIT 50`,propertyId ? [session.orgId,propertyId] : [session.orgId]);
-      return {state:"ready" as const,rows:rows.map(row=>({...row,failedAt:row.failedAt.toISOString(),kind:"invite_send_failed" as const}))};
+      const {rows}=await c.query<InviteFailureRow>(inviteFailuresSql(!!propertyId),propertyId ? [session.orgId,propertyId] : [session.orgId]);
+      return {state:"ready" as const,rows:rows.map(inviteFailureTurn)};
     });
   } catch(error) {
     if (error instanceof EsignDenied || error instanceof EsignUnavailable ||
@@ -263,6 +261,12 @@ export async function readInviteFailureTurns(session:Session, propertyId?:string
     return {state:"unavailable"};
   }
 }
+/** $1 org, and $2 the property for one property's list. */
+export const inviteFailuresSql=(propertyId=false)=>`
+        SELECT d.invitation_id::text AS "invitationId",d.lease_id::text AS "leaseId",ct.display_name AS name,d.updated_at AS "failedAt"
+        FROM ${deliverySourceSql}${propertyId ? ` JOIN (${propertyTargetsSql("$1","$2::uuid")}) t ON ${propertyLeaseStatusSql("$1","$2::uuid","id")}=l.id::text` : ""}
+        WHERE d.org_id=$1 AND ${retryableDeliverySql}${propertyId ? " AND l.property_id=$2::uuid AND d.state='rejected'" : ""}
+        ORDER BY d.updated_at,${propertyId ? "t.unit_label,t.label,t.id," : ""}d.invitation_id LIMIT 50`;
 
 /** The existing lease_to_sign LINE capture/skip plan (domain.ts queueDemoNotice),
  * now tied to the joined signer and version rather than a pre-signing lease.
