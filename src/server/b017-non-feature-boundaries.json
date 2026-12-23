@@ -859,6 +859,11 @@
     "reason": "MGT-130 AC6 private transaction helper: opaque DB handoff id, called only inside createLease with effective leases.edit and archive ancestry admission. Same-connection service RPC repeats scope/session/consent/flags/native/effective authority, locks the private handoff and validates actor, expiry, terms and replay. No standalone route; B071 source/provenance tests cover its calls.",
     "sha256": "82dbcf7ba9388f75c4fe6b4b627e3da70f28b6528bfd563636d22aa2b558b7a4"
   },
+  "src/app/(line)/liff/sheet/route.ts#GET": {
+    "classification": "identity-establishment",
+    "reason": "PLT-78-AC4: the PLT-34-AC4 entry for the second LIFF app, 404 without its setting; gate before input, browser/session proof and current tenant authority; one tenant page, no flow, invitation or handoff",
+    "sha256": "a70666c1d9ad2af5da29a260fb8d8fccca2c09fec2ea35c1b98036be36bf3a7e"
+  },
   "src/app/(line)/liff/route.ts#GET": {
     "classification": "identity-establishment",
     "reason": "PLT-34-AC4: gate before input, browser/session proof and current per-portal authority; no staff LINE session or merged permissions",
