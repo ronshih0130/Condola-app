@@ -54,6 +54,8 @@ function mailDeadline(value: string | undefined): number {
   return new Date(date).toISOString().slice(0, 10) === date ? end : 0;
 }
 
+const STAGING = ["staging", "staging-real"];
+
 function refuse(): false {
   console.warn("mail skipped: recipient not allowed");
   return false;
@@ -77,7 +79,7 @@ export function mailRecipientListed(to: string, kind: MailKind): boolean {
 
 /** A deployed test environment will not send this. Read from settings alone, so it says nothing about whether an account exists. */
 export function testMailWithheld(to: string, kind: MailKind): boolean {
-  return ["staging", "staging-real"].includes(process.env.CONDOLA_ENV?.trim().toLowerCase() ?? "") && !mailRecipientListed(to, kind);
+  return STAGING.includes(process.env.CONDOLA_ENV?.trim().toLowerCase() ?? "") && !mailRecipientListed(to, kind);
 }
 
 /** Only the explicit production Worker sends without a list and a daily limit. */
@@ -351,6 +353,8 @@ export async function sendMail(message: MailMessage, kind: MailKind, fetchImpl: 
     if (held.closed) { refuse(); return { ok: false, skipped: true, reason: MAIL_RECIPIENT_REFUSED, outcome: "rejected" }; }
     held.due--; // From here the provider has it: spent, whatever it answers.
   }
+  // Staging mail reaches real inboxes, so its subject says that it is a test.
+  if (STAGING.includes(process.env.CONDOLA_ENV?.trim().toLowerCase() ?? "")) checked.subject = "[測試] " + checked.subject;
   if (transport.provider === "cloudflare") return sendCloudflare(checked, transport.binding);
   if (transport.provider === "brevo") return sendBrevo(checked, transport.apiKey, fetchImpl);
   return sendResend(checked, transport.apiKey, fetchImpl);

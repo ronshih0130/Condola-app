@@ -11,7 +11,7 @@ import { brandV3ReadForOrg } from "../brand-v3";
 import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
-import { svc } from "../db";
+import { depositHoldEnabled, svc } from "../db";
 import { roomInviteEnabledOn } from "../portal-tenant-gate";
 import { admitFreshLeaseAncestry } from "../record-archive-admission";
 import { paperContractAvailableFor, paperContractView3 } from "../paper-contract-v3";
@@ -681,9 +681,9 @@ export class EsignFlowV3 {
       const owners = await this.parties(c, session.orgId, leaseId, "owner");
       const company = await this.sendFormCompany(c, session);
       // AC11/14: only an online send eligibility bit; paper display belongs to the paper UI slice.
-      const recorded = (await c.query<{ blocked: boolean; terms: string }>(
+      const recorded = (await c.query<{ blocked: boolean; held: boolean; terms: string }>(
         `SELECT (l.esign_status='fully_signed'
-          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked, ${SIGNING_TERMS_SQL} AS terms
+          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked, l.deposit_hold IS NOT NULL AS held, ${SIGNING_TERMS_SQL} AS terms
          FROM leases l WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0];
       ensure(recorded);
       let onlineSendBlocked = recorded.blocked === true;
@@ -695,7 +695,7 @@ export class EsignFlowV3 {
       }
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
-        ...company, onlineSendBlocked, preparedTerms: recorded.terms,
+        ...company, onlineSendBlocked, ...(recorded.held && await depositHoldEnabled(session.orgId, c) ? { depositHeld: true } : {}), preparedTerms: recorded.terms,
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
       };
     });

@@ -240,12 +240,12 @@
     "sha256": "eef0f079b06180a1e8f1841693196aa329fcd022856cb6cb1349b9cb4a857d1c"
   },
   "src/app/consent/page.tsx#ReconsentPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
-    "sha256": "c1d0448122fa2c292e24014aab2e23be426510a0d553faf0034c6e3f4878c993"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; Brand 4.0 (2026-12-22) only draws the same form in the 4.0 look, chosen after every redirect; no new read of business data, no new authority",
+    "sha256": "7f7c6fa41e7fa55c89670294e73c7ff571c28aec1386e1a876e48538756e67fb"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step",
-    "sha256": "539b8beed47979ea261f2ddde6eaf743f21faebdb54edf7c71b69f5061982104"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority",
+    "sha256": "9e92195648d9221bc48b6b534b96dbbf685263523c8606c342b432e18cf5f068"
   },
   "src/app/m/account/page.tsx#AccountPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first); F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
@@ -612,6 +612,10 @@
   "src/server/brand-v3.ts#brandV3EnabledForOrg": {
     "reason": "Presentation-only organization brand flag reader: exact JSON opt-in plus effective v2; fails closed, reads no business records, grants no permission and performs no mutation.",
     "sha256": "d0f24ea47ac673125dbda63c4be7c71d514775b96df2d011ab4b70327d3b4faf"
+  },
+  "src/server/brand-v4.ts#brandV4EnabledForOrg": {
+    "reason": "Presentation-only organization brand flag reader: reads only organizations.feature_flags.brand_v4 for one organization, on top of effective v3; returns only on or off, fails closed, reads no business records, gives nobody access and performs no mutation.",
+    "sha256": "1ad57f4c5e96cf5b7e2b9c0c537e030b1ddb7566e0934834d98358a47c0479e5"
   },
   "src/server/b3-vendor-repair-turn.ts#loadVendorRepairTurns": {
     "reason": "Vendor token boundary: full loader/capability/sharing admission and one writable repeatable-read projection; OFF delegates to existing loaders.",

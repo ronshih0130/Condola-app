@@ -46,7 +46,9 @@
         "MAIL_PROVIDER": "cloudflare",
         // Each company also needs its own paper_contract_v3 switch.
         "PAPER_CONTRACT_V3_ENABLED": "true",
-        "ESIGN_V3_MAIL_ENABLED": "false",
+        // In-app signing. Each company also needs its own esign switch.
+        "ESIGN_ENABLED": "true",
+        "ESIGN_V3_MAIL_ENABLED": "true",
         "ESIGN_DISPOSAL_MODE": "off"
       },
       "send_email": [{ "name": "EMAIL", "remote": true }],

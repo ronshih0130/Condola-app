@@ -5,7 +5,7 @@
  */
 import { guardEffectiveSession } from "../b017-custom-role-governance";
 import { PDFDocument } from "pdf-lib";
-import { svc } from "../db";
+import { depositHoldEnabled, svc } from "../db";
 import { checkSigningTerms, signingTermsOn } from "./lease-terms";
 import { FlowError } from "../errors";
 import { issuePortalInvite } from "../portal-invite";
@@ -54,9 +54,9 @@ export async function sendSigning3(
     await validateSigningEligibility(c, session, input, async () => {
       preparedTerms = await signingTermsOn(c, session.orgId, input.leaseId);
       if (input.preparedTerms !== undefined) checkSigningTerms(input.preparedTerms, preparedTerms);
-      const lease = await c.query<{ open: boolean; signed: boolean; paper: boolean; tenants: number; owners: number }>(
+      const lease = await c.query<{ held: boolean; open: boolean; signed: boolean; paper: boolean; tenants: number; owners: number }>(
         `SELECT EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=l.id AND ec.org_id=l.org_id
-                  AND v.status IN ('draft','sent','partially_signed') AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())) AS open,
+                  AND v.status IN ('draft','sent','partially_signed') AND (v.sign_by IS NULL OR v.sign_by > clock_timestamp())) AS open, l.deposit_hold IS NOT NULL AS held,
                 EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id WHERE ec.lease_id=l.id AND ec.org_id=l.org_id
                   AND v.status IN ('fully_signed','superseded')) AS signed,
                 EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.lease_id=l.id AND p.org_id=l.org_id) AS paper,
@@ -70,6 +70,7 @@ export async function sendSigning3(
            FROM leases l WHERE l.id=$1 AND l.org_id=$2 AND l.status<>'cancelled'`, [input.leaseId, session.orgId]);
       const facts = lease.rows[0];
       if (!facts) throw new EsignDenied("Unavailable");
+      if (facts.held && await depositHoldEnabled(session.orgId, c)) throw new EsignDenied("Held lease requires paper");
       if (facts.open) throw new EsignDenied("Online signing already open");
       if (facts.signed) throw new EsignDenied("Lease already signed");
       if (facts.paper) throw new EsignDenied("Paper contract recorded");

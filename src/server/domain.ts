@@ -1834,7 +1834,7 @@ async function signLeaseOn(client: Client, session: Session, input: SignLeaseInp
     );
     await ensureThread(client, input.leaseId);
     const invoiceId = await issueMoveInInvoice(client, input.leaseId);
-    await queueDemoNotice(client, input.leaseId, "rent_due");
+    if (invoiceId) await queueDemoNotice(client, input.leaseId, "rent_due");
     await assertCurrentArchiveCaller(client,session);
     return { esign: "fully_signed" as const, invoiceId };
 }
@@ -1958,7 +1958,7 @@ export async function uploadSignedLeasePdf(
     return { activated: false, invoiceId: null as string | null };
   }), requireOrgScope(session));
   if (result.activated) {
-    await svc(session.userId, (client) => queueDemoNotice(client, leaseId, "rent_due"));
+    if (result.invoiceId) await svc(session.userId, (client) => queueDemoNotice(client, leaseId, "rent_due"));
     await markTryout(session.orgId, "lease");
   }
   return result;

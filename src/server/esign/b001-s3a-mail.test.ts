@@ -156,7 +156,9 @@ test('single approved source renders escaped HTML and refuses missing legal/CTA 
 
 test('mail defaults OFF in every Worker config and has no v3 legacy copy fallback', () => {
   const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8').replace(/^\s*\/\/.*$/gm, ''));
-  for (const vars of [config.vars, config.env.staging.vars, config.env.production.vars]) assert.equal(vars.ESIGN_V3_MAIL_ENABLED, 'false');
+  for (const vars of [config.vars, config.env.production.vars]) { assert.equal(vars.ESIGN_V3_MAIL_ENABLED, 'false'); assert.notEqual(vars.ESIGN_ENABLED, 'true'); }
+  assert.equal(config.env.staging.vars.ESIGN_V3_MAIL_ENABLED, 'true');
+  assert.equal(config.env.staging.vars.ESIGN_ENABLED, 'true');
   const workerTest = JSON.parse(readFileSync('src/server/esign/wrangler.test.jsonc', 'utf8'));
   assert.equal(workerTest.vars.ESIGN_V3_MAIL_ENABLED, 'false');
   for (const path of ['src/server/esign/v3.ts', 'src/i18n/lanes/brand-v3-esign-mail.ts', 'src/server/esign/mail-v3.ts']) {
