@@ -36,7 +36,8 @@ import {
 } from "./utility-post";
 import { requireOrgScope } from "./org-guard";
 import { chargedTwice, reviewOrder, type MeterMonth } from "./utility-last-reading";
-import { paymentMonthDaySql } from "./payment-report-month";
+import { lockOwnerMonths } from "./owner-open-month";
+import { paymentMonthDaySql, placeLateCost } from "./payment-report-month";
 import { asService, correctionSeededMilli, parseSharedRecord, readRunSharedConfig, seededTotalMilli, sharedWeights, splitSharesMilli, type SharedRecord } from "./b109b-run-split";
 
 /**
@@ -935,6 +936,8 @@ export async function confirmUtilityRun(session: Session, runId: string) {
   if (!runId) throw new FlowError("errors.required");
   const v3 = await brandV3ReadForOrg(session.orgId);
   const posted = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    // First of all, as in voidUtilityRun and recordTaipowerBill. Also when nothing is left for the owner: the cost written before is voided then.
+    await lockOwnerMonths(client, session.orgId);
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`utility-post:${runId}`]);
     const run = await maybe<{ id: string; status: string; utility_bill_id: string | null }>(
       client,
@@ -950,9 +953,8 @@ export async function confirmUtilityRun(session: Session, runId: string) {
     await assertRunCoversOccupied(client, session.orgId, runId);
     const priorStatus = run.status;
     const taipower = taipowerRecord(await runInputs(client, runId));
-    // MGT-198-AC4: before any invoice row is touched (lock order in owner-open-month.ts).
     const taipowerBill = taipower?.payer === "company" && taipower.billMinor ? await placeTaipowerBill(client, session, runId) : null;
-    if (!taipower) await assertNoBillBesideOldShare(client, session.orgId, runId);
+    const oldShareMonth = taipower ? null : await placeOldShare(client, session.orgId, runId);
     // Q7: with full_bill_v1 ON the tenant lines are registered for the complete monthly bill, not invoiced here.
     const fullBill = await syncElectricityRegistrations(client, session, runId, "confirm");
     // OFF: complete-bill lines and all equivalent-period deposit-settled allocations are frozen.
@@ -1038,7 +1040,7 @@ export async function confirmUtilityRun(session: Session, runId: string) {
       post.linkAllocation = target.linkAllocation;
     }
     await postChargeLines(client, session, posts);
-    const ownerBase = await ownerExpenseInput(client, session.orgId, runId);
+    const ownerBase = { ...await ownerExpenseInput(client, session.orgId, runId), reportMonth: oldShareMonth };
     const adjustments = ownerAdjustments(await runInputs(client, runId));
     // The owner bears the empty rooms, shared use and the difference either inside the whole bill the company pays, or in
     // the bill they pay themself. A record therefore writes the whole bill or nothing, never these three beside it.
@@ -1102,6 +1104,7 @@ export async function voidUtilityRun(session: Session, runId: string, reason: st
   const note = reason.trim();
   if (!runId || !note) throw new FlowError("errors.required");
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    await lockOwnerMonths(client, session.orgId);
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`utility-post:${runId}`]);
     const run = await maybe<{ id: string; status: string }>(
       client,
@@ -1165,13 +1168,17 @@ export async function voidUtilityRun(session: Session, runId: string, reason: st
   }), scope(session));
 }
 
-/** MGT-198-AC4: a registration made the old way writes the owner's share. It can't stand beside a whole bill for the same days. */
-async function assertNoBillBesideOldShare(client: Client, orgId: string, runId: string) {
+/**
+ * MGT-198-AC4: a registration made the old way writes the owner's share. It can't stand beside a whole bill for the same days.
+ * Returns the later month that share counts in when the owner's report for its own month is delivered.
+ */
+async function placeOldShare(client: Client, orgId: string, runId: string) {
   const own = await ownerExpenseInput(client, orgId, runId), more = ownerAdjustments(await runInputs(client, runId));
-  if (!own.amountMinor && !more.remainderMinor && !more.publicAmountMinor && !more.billGapMinor) return;
+  if (!own.amountMinor && !more.remainderMinor && !more.publicAmountMinor && !more.billGapMinor) return null;
   const run = await maybe<{ unit_id: string; from: string; to: string }>(client, `SELECT unit_id::text, period_start::text AS from, period_end::text AS to
     FROM utility_allocation_runs WHERE id = $1 AND org_id = $2`, [runId, orgId]);
   if (run?.unit_id) await assertTaipowerDaysFree(client, { orgId, unitId: run.unit_id, from: run.from, to: run.to, runId });
+  return placeLateCost(client, { orgId, propertyId: own.propertyId, currency: own.currency, day: own.incurredOn });
 }
 
 /** The whole bill of this registration: its period, and the month it counts in. Refused when the same days are recorded already. */

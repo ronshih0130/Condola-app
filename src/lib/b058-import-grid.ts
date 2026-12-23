@@ -14,6 +14,7 @@ import {
   type ImportField,
   type ImportIssue,
   type ImportRequestRow,
+  rentalKind,
 } from "../server/owner-import";
 import type { ImportRegion } from "../server/import-region";
 
@@ -189,7 +190,7 @@ export function readGridDate(raw: string, today: string): { iso: string; ambiguo
 const DATE_FIELDS = new Set<ImportField>(["startDate", "endDate"]);
 
 function rentalIsRoom(raw: string) {
-  return ["分租", "by_room", "room", "byroom"].includes(raw.trim().toLowerCase().replace(/\s+/g, ""));
+  return rentalKind(raw) === "room";
 }
 
 /** Server and commit issues that block a row (errors), and the already-in-Condola verdict. */
