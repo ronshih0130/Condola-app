@@ -30,3 +30,10 @@ export function LoginEntryV4({ line, startOpen, copy, children }: {
     </div>
   );
 }
+
+/** After a wrong password the same page comes back without a reload, so the typed Email is still here. It stays in this
+ * page's memory: never in the address and never stored. */
+export function EmailFieldV4() {
+  const [email, setEmail] = useState("");
+  return <input className="b4-inp" name="email" type="email" data-testid="login-email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} />;
+}
