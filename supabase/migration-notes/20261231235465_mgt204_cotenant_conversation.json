@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-204-AC9 and AC9b (CoS 2026-12-22): every tenant on a lease is in its one conversation and reads what is written after they were added; on a lease with two or more tenants a repair that names no tenant is recorded as the main tenant's. Five private helpers and trigger functions on lease_parties, message_threads, thread_participants and maintenance_tickets, two functions for authenticated (message reading rule, short repair list), two policies narrowed after a check of their text. b088_record_visit and b088_respond_time ask app.tenant_owns_ticket (PLT-60-AC14f-4), patched with the body checked before and after. MGT-207: one private helper that masks a name and two functions for authenticated (who wrote each readable message, whether the lease is shared). Backfill: missing participants join now, unnamed repairs on leases with two or more tenants get a contact. No flag change; the previous app version keeps working."
+}

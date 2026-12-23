@@ -6,12 +6,15 @@ import { isUuid } from "./repair-rules";
 import { reconcileSnapshot } from "./owner-net-ledger-rules";
 import type { Session } from "./types";
 
-export type StatementLine = { line_type: string; description: string | null; amount: string };
+/** `date` is the day of a cost (MGT-213-AC1). */
+export type StatementLine = { line_type: string; description: string | null; amount: string; date?: string | null };
 type Identity = { versionId: string | null; versionNo: number };
 export type Figures = Identity & {
   opening: string; rent: string; directRent: string | null; other: string; fee: string;
   expenses: string; payouts: string; closing: string; prepayDraws: string;
   deposit: string | null; calculationPolicy: string | null;
+  /** How the fee was set when this version was issued. Words only, never an amount. */
+  feeKind?: string | null; feePercentBp?: string | null;
 };
 type Header = {
   id: string; owner_id: string; owner_name: string; period_start: string;

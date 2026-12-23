@@ -3,7 +3,8 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { PageHeader } from "@/components/ui";
-import { listThreads } from "@/server/queries";
+import { conversationCopy } from "@/i18n/lanes/brand-v3-messages";
+import { listConversations } from "@/server/conversations";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
 
@@ -13,7 +14,8 @@ export default async function MessagesPage() {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   const t = makeT(session.locale);
-  const threads = await listThreads(session);
+  const copy = conversationCopy(session.locale);
+  const threads = await listConversations(session);
   return (
     <>
       <PageHeader title={t("i_nav_msg")} />
@@ -26,11 +28,15 @@ export default async function MessagesPage() {
               {threads.map((thread) => (
                 <tr key={thread.id}>
                   <td>
-                    <Link href={`/m/messages/${thread.id}`}>
-                      <b>{displaySampleName(thread.tenant)}</b>
-                    </Link>
-                    <div className="small muted">{displaySampleName(thread.place)}</div>
-                    <div className="small">{thread.preview}</div>
+                    {/* One block: on a phone the cell lays its children out side by side. */}
+                    <div>
+                      <Link href={`/m/messages/${thread.id}`}>
+                        <b>{displaySampleName(thread.tenants.join(copy.names) || thread.place)}</b>
+                      </Link>
+                      {thread.waiting ? <> <span className="chip warn" style={{ whiteSpace: "nowrap" }}>{copy.waiting}</span></> : null}
+                      <div className="small muted">{displaySampleName(thread.place)}</div>
+                      <div className="small">{thread.preview}</div>
+                    </div>
                   </td>
                 </tr>
               ))}

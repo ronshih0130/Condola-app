@@ -55,6 +55,8 @@ export async function syncVacantOwnerExpense(
     description?: string;
     /** For the change log; without it, the texts used so far. */
     reason?: string;
+    /** The later month this cost counts in, from placeLateCost (null: its own). */
+    reportMonth?: string | null;
     /** MGT-198: the bill's own first and last day, and the later month it counts in (null: its own month). */
     bill?: { from: string; to: string; reportMonth: string | null };
   },
@@ -104,7 +106,7 @@ export async function syncVacantOwnerExpense(
   await client.query(`SELECT set_config('app.change_reason', $1, true)`, [input.reason ?? "空房電費"]);
   const currency = input.currency.trim();
   // Worked out once and kept: a correction never moves the bill to another month.
-  const reportMonth = existing ? existing.report_month : input.bill?.reportMonth ?? null;
+  const reportMonth = existing ? existing.report_month : input.bill?.reportMonth ?? input.reportMonth ?? null;
   const counts = reportMonth ?? input.incurredOn;
   if (existing) {
     if (existing.ledger_transaction_id) await reverseExpenseLedger(client, existing.ledger_transaction_id, "更正空房電費");

@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-200-AC8 (CoS 2026-12-22): the list of money that is in no owner report, and 'count it in month X'. Adds app.unreported_owner_items (definer, reads only, admin, manager and accountant of that company) and payments.bill_turn_on (date, empty for every existing row). Replaces public.fn_expense_locks with one exception: an expense on that list may move out of a closed month to its open one when nothing else on it changes. No backfill, no flag change."
+}
