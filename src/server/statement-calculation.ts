@@ -163,7 +163,7 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
     SELECT id::text,xmin::text AS version,amount_minor::text,description,category,
            property_id::text,receipt_file_id::text,status::text,incurred_on::text,ticket_id::text,utility_run_id::text
       FROM expenses WHERE org_id=$1 AND property_id=ANY($2::uuid[]) AND ${STATEMENT_EXPENSE_SQL}
-       AND incurred_on BETWEEN $3 AND $4 AND currency=$5`, [orgId,heldIds,bounds.start,bounds.end,currency]);
+       AND coalesce(report_month,incurred_on) BETWEEN $3 AND $4 AND currency=$5`, [orgId,heldIds,bounds.start,bounds.end,currency]);
   const inForce = await maybe<Rule>(client, `SELECT fr.id::text,ma.id::text AS agreement_id,ma.xmin::text AS agreement_version,fr.xmin::text AS version,fr.kind::text,fr.hybrid_mode::text,fr.percent_bp,fr.fixed_amount_minor::text,fr.minimum_minor::text,fr.name ${feeRuleInForceSql("$1","$2","$3::date","$4")}`, [orgId,ownerContactId,bounds.end,currency]);
   // Unchanged terms keep the rule row, so a correction still matches the preview made from it.
   const rule = issuedFee === undefined || (issuedFee && inForce && sameTerms(issuedFee, inForce)) ? inForce : issuedFee;

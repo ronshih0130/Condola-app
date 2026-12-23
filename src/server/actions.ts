@@ -851,6 +851,7 @@ function utilityInput(formData: FormData) {
     totalKwh: total,
     billTotalMajor: bill,
     overrideReason: text(formData.get("overrideReason")),
+    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,
     readings: spaceIds.map((spaceId, index) => {
       const previousText = String(fieldAt(formData, "prevKwh", index) ?? "").trim();
       const currentText = String(fieldAt(formData, "currKwh", index) ?? "").trim();

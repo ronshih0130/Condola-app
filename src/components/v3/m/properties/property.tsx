@@ -27,7 +27,7 @@ export function PropertyLoading({locale}:{locale:Locale}) {
     <p role="status">{c.loading}</p><div className="v3-property-skeleton" aria-hidden="true" />
   </section>;
 }
-export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle,roomRows,urgencyFacts=[],moneyMissing=false,payeeMissing=false,repairHistoryAllowed,leaseRents,advancedMeter=false}:{
+export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHistory,archiveEntries,settingsLinks=[],settingsTitle,roomRows,urgencyFacts=[],moneyMissing=false,payeeMissing=false,repairHistoryAllowed,leaseRents,advancedMeter=false,electricity}:{
   data:PropertyResult | {state:"forbidden"};locale:Locale;id:string;invites?:{rowId:string;href:string}[];
   archiveEntries?:Record<string,React.ReactNode>;legacy?:LegacyPropertyControls;query?:PropertyQuery;auditHistory?:React.ReactNode;
   /** R2-PROP 物件設定 rows that exist today (B-135(b): 金流設定 behind its flag). */
@@ -37,6 +37,8 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
   leaseRents?:Record<string,{amount:string;currency:string}>;
   /** MGT-173-AC5/AC6: the shared-meter page is open to this viewer; R41 links to it instead of the inline form. */
   advancedMeter?:boolean;
+  /** MGT-198-AC2: 電費 › 台電帳單由誰繳. */
+  electricity?:React.ReactNode;
 }) {
   const c=propertyCopy(locale);
   const t=makeT(locale);
@@ -81,7 +83,7 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
       </table></div></>;
   // MGT-173: the live property host always supplies detail. Keep the archived
   // presentation and the old standalone projection for existing callers.
-  if (roomRows && legacy && !data.archived) return <PropertyOverview {...{data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing,rooms,repairHistoryAllowed,advancedMeter}} />;
+  if (roomRows && legacy && !data.archived) return <PropertyOverview {...{data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing,rooms,repairHistoryAllowed,advancedMeter,electricity}} />;
   const values={name:displaySampleName(data.name),n:data.rooms,k:data.pending,occupied:data.occupied,rooms:data.rooms};
   const format=(text:string)=>text.replace(/\{(name|n|k|occupied|rooms)\}/g,(_,key:keyof typeof values)=>String(values[key]));
   return <section className="v3-property" data-testid="v3-property">
@@ -103,6 +105,7 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
       </div>)}
     </div>}
     {rooms}
+    {electricity}
     {settingsLinks.length>0 && <nav className="v3-property-card v3-property-settings" aria-label={settingsTitle} data-testid="property-settings">
       <h3>{settingsTitle}</h3>
       {settingsLinks.map(link=><Link key={link.href} className="v3-property-settings-row" href={link.href}><b>{link.label}</b><span aria-hidden="true">›</span></Link>)}
