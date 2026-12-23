@@ -35,7 +35,9 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
   // TEN-59-AC1: while a bill of this lease is open, the bill, the payment account and the report form of 繳款 show here.
   const due = result.state === 'unavailable' ? null : await endedLeaseDue(session, leaseId);
   const open = due?.state === 'ready' && due.balanceMinor > 0 ? due : null;
-  const bodyV3 = open && v3 && payments?.state === 'ready';
+  // A report that is still waiting when the last bill has been paid another way: its state and 撤回 stay, as on 繳款.
+  const waiting = due?.state === 'ready' && due.pendingMinor > 0;
+  const bodyV3 = (open || waiting) && v3 && payments?.state === 'ready';
   const error = typeof query.error === 'string' ? query.error : undefined;
   const context = v3 ? readNotificationContext(query) : null;
   return <main data-testid="tenant-history-detail"><Link href="/t/history">{t.back}</Link><h1>{t.title}</h1>{result.state === 'unavailable' ? <p role="status">{t.unavailable}</p> : <>

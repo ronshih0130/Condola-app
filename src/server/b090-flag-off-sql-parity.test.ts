@@ -205,6 +205,12 @@ test("PR-043 (B-090 slice 2): only the v3 繳款 path uses the new pay reader", 
 // is unchanged from origin/main.
 const PAY_BASE = "9e296fd97e2cd52a98ce94c9c10ff0cd56312562"; // origin/main after the slice 1 re-land (#239)
 const PAY_PAGE = "src/app/t/pay/page.tsx", LEASE_LIB = "src/lib/tenant-lease.ts";
+/** TEN-59-AC1: the older payee block shows nothing to a person the gateway refuses. */
+function withPayeeLeftOut(source: string): string {
+  const at = "  const t = makeT(session.locale);\n";
+  assert.equal(source.split(at).length, 2);
+  return source.replace(at, `  // TEN-59-AC1: nothing about the account for somebody who may not see it.\n  if (view.kind === "denied") return null;\n${at}`);
+}
 // Spec-Change: TEN-59-AC1 — the report dialog can be told that its lease has ended, so the result leads back to that lease's page. Without
 // it (繳款, staff) the dialog renders what it did.
 function withEndedLeaseDialog(source: string): string {
@@ -347,7 +353,9 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';")
       : file === "src/server/payee.ts" ? withRefusedPayeeSave(show(PAY_BASE, file))
-      : file === "src/components/dialogs.tsx" ? withEndedLeaseDialog(show(PAY_BASE, file)) : show(PAY_BASE, file);
+      : file === "src/components/dialogs.tsx" ? withEndedLeaseDialog(show(PAY_BASE, file))
+      // Spec-Change: TEN-59-AC1 — nothing about the account for somebody who may not see it (one edit).
+      : file === "src/components/tenant-payee.tsx" ? withPayeeLeftOut(show(PAY_BASE, file)) : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);

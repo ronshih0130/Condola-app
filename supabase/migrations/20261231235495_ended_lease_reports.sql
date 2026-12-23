@@ -2,7 +2,8 @@
 -- still be paid, so its tenant can report the payment, with or without a screenshot, change or withdraw that report, and
 -- report again after a refusal. The rule for an ended lease is app.payee_lease_readable, the one that shows the account:
 -- a bill of that lease is open. Leases that are active or waiting for signatures are unchanged; a draft or cancelled
--- lease takes no report. Who the tenant is, the amounts, the locks, ownership and grants are unchanged.
+-- lease takes no report. A report that is still waiting when the last bill has been paid another way can be withdrawn, as
+-- on a running lease; more than what is owed can't be reported there either. Who the tenant is, the amounts, the locks, ownership and grants are unchanged.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
@@ -45,7 +46,7 @@ BEGIN
       $sql$id=p_lease AND app.tenant_lease_reportable(org_id,id,status);$sql$, '64c7c161143adfc676d46cf66f85fb60'),
     ('app.b117_change_report(uuid,uuid,text,uuid,uuid,uuid,text,bigint,date,text,text,boolean,uuid)', '150e69b208061e151824032b83dc756a',
       $sql$l.status IN ('active','pending_signature')$sql$,
-      $sql$app.tenant_lease_reportable(l.org_id,l.id,l.status)$sql$, '7cdfd031420a0d6996d3009d7fecd005'),
+      $sql$(l.status = 'ended' OR app.tenant_lease_reportable(l.org_id,l.id,l.status))$sql$, '680fae22105be6eaeae526e10e5f9636'),
     ('app.f20_lease_due(uuid,uuid)', 'a35036fee1fec8f2358579fa2278d168',
       $sql$l.status IN ('active', 'pending_signature') AND bills$sql$,
       $sql$app.tenant_lease_reportable(l.org_id, l.id, l.status) AND bills$sql$, '2120d9e128562368e4b354443ad96da3')

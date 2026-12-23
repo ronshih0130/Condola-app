@@ -79,7 +79,8 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
         const details = await readPayee(session, leaseId, true);
         const display = tenantPayeeDisplay(details);
         if (display.kind === "account") noticeMonth=details.noticeMonth;
-        account = display.kind === "account" ? accountOf(display.account, display.number) : display;
+        // TEN-59-AC1: no card for somebody who may not see the account.
+        account = display.kind === "account" ? accountOf(display.account, display.number) : display.kind === "denied" ? null : display;
       } catch (error) {
         logServerError("b090_tenant_pay_payee", error);
         account = { kind: "error" };

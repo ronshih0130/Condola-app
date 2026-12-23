@@ -10,6 +10,7 @@ import TenantPayPage from "../app/t/pay/page";
 import { actionRecordPayment } from "./actions";
 import { actionEditTenantReport, actionWithdrawTenantReport } from "./b117-report-actions";
 import { prepareScreenshot, uploadScreenshot } from "./b086-screenshots";
+import { payeeStrings } from "../i18n/payee";
 import { buildStoredConsent } from "./consent";
 import { withClient } from "./db";
 import { confirmPayment, recordPayment, rejectPayment } from "./domain";
@@ -24,6 +25,8 @@ import type { Session } from "./types";
 // disposable database, for a company on Brand 3 and for one that is not. Synthetic data only.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const ACCOUNT = "1234509876", LABEL = "已退租・待收";
+/** What the pages say when nobody has set an account, and the card it stands in. */
+const NO_ACCOUNT = ["管理方尚未提供匯款帳戶", payeeStrings("zh-TW").notSet, "tenant-pay-account"];
 const sql = (q: string, values: unknown[] = []) => withClient(client => client.query(q, values));
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const jar = new Map<string, string>();
@@ -239,11 +242,55 @@ for (const v3 of [true, false]) {
     await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant')", [ORG_ID, old, roommate.contact, occupant.contact]);
     as(roommate); assert.match(await history(old), new RegExp(ACCOUNT), "a co-tenant sees it");
     as(occupant);
-    assert.ok((await history(old)).includes(LABEL)); assert.doesNotMatch(await history(old), new RegExp(ACCOUNT));
+    const page = await history(old);
+    assert.ok(page.includes(LABEL)); assert.doesNotMatch(page, new RegExp(ACCOUNT));
+    for (const mark of NO_ACCOUNT) assert.ok(!page.includes(mark), `the account is left out, not called missing: ${mark}`);
     assert.equal(await report(filled(await history(old, v3 ? { report: "1" } : {}), 100, old)), `redirect /t/history/${old}?done=1`);
     assert.deepEqual((await rows(old)).map(r => r.amount), [10000]);
   });
 }
+
+for (const v3 of [true, false]) {
+  test(`TEN-59-AC1 a running lease outside the occupant's days leaves the account out; without an account the page says so (brand_v3 ${v3 ? "on" : "off"})`, async () => {
+    await flags(v3);
+    const t = await tenant(), occupant = await tenant(), running = await lease(t, "active");
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'occupant')", [ORG_ID, running, occupant.contact]);
+    as(occupant); assert.match(await pay(), new RegExp(ACCOUNT), "within the days");
+    await sql("UPDATE leases SET end_date='2025-06-30' WHERE id=$1", [running]);
+    const after = await pay();
+    assert.ok(after.includes(v3 ? "tenant-pay-bill" : "tenant-bill"), "the bill"); assert.doesNotMatch(after, new RegExp(ACCOUNT));
+    for (const mark of NO_ACCOUNT) assert.ok(!after.includes(mark), mark);
+    as(t); assert.match(await pay(), new RegExp(ACCOUNT), "the main tenant");
+    await sql("UPDATE bank_accounts SET show_to_tenants=false WHERE org_id=$1 AND nickname='Synthetic'", [ORG_ID]);
+    try { assert.ok((await pay()).includes(NO_ACCOUNT[v3 ? 0 : 1]), "nobody has set an account"); }
+    finally { await sql("UPDATE bank_accounts SET show_to_tenants=true WHERE org_id=$1 AND nickname='Synthetic'", [ORG_ID]); }
+  });
+}
+
+test("TEN-59-AC1 a report that waits when the last bill is paid another way can be withdrawn, by its own sender only", async () => {
+  await flags(true);
+  const t = await tenant(), roommate = await tenant(), old = await lease(t, "ended"), home = `/t/history/${old}`;
+  await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, old, roommate.contact]);
+  as(t);
+  assert.equal(await report(filled(await history(old, { report: "1" }), 1000, old)), `redirect ${home}?done=1`);
+  const id = (await rows(old))[0].id;
+  // The company enters the money it got another way.
+  const other = (await sql(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source)
+    SELECT org_id,property_id,id,'TWD',100000,'2025-07-03','cash','submitted','manager_entry' FROM leases WHERE id=$1 RETURNING id::text`, [old])).rows[0].id as string;
+  await confirmPayment(admin, other);
+  const page = await history(old);
+  assert.ok(!page.includes(LABEL), "nothing is owed"); assert.doesNotMatch(page, new RegExp(ACCOUNT)); assert.ok(!page.includes("report=1"));
+  assert.ok(page.includes(`${home}?withdraw=${id}`), "the waiting report can still be withdrawn");
+  const change = (kind: "edit" | "withdraw") => form({ paymentId: id, requestId: randomUUID(), endedLease: old, ...(kind === "edit" ? { amount: "500", paidOn: "2025-07-02", last5: "12345", reference: "" } : {}) });
+  assert.equal(await outcome(() => actionEditTenantReport(change("edit"))), `redirect ${home}?edit=${id}&error=errors.amountOverUnreported`, "nothing is left to report, as on a running lease");
+  as(roommate);
+  assert.equal(await outcome(() => actionWithdrawTenantReport(change("withdraw"))), `redirect ${home}?withdraw=${id}&error=errors.forbidden`, "somebody else's report");
+  as(t);
+  assert.match(await history(old, { withdraw: id }), new RegExp(`name="endedLease"[^>]*value="${old}"`));
+  assert.equal(await outcome(() => actionWithdrawTenantReport(change("withdraw"))), `redirect ${home}?done=1`);
+  assert.deepEqual((await rows(old)).map(r => r.status).sort(), ["confirmed", "withdrawn"]);
+  closed(await history(old, { done: "1" }), "withdrawn");
+});
 
 test("TEN-59-AC1 a report with a screenshot follows the same rule", async () => {
   await flags(true);
