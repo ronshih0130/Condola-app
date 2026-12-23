@@ -26,7 +26,7 @@ const ENTRY = new RegExp([
   "(?:沒有?|不會?|別|不用)(?:上)?鎖(?!不|住|起|好)", "門[^，。]{0,3}(?:開著|沒關)",
   "(?:出門|外出)[^，。]{0,3}[也都]", "(?:不在|沒人|沒有人|不用等|不必等)[我家在]{0,4}(?:的話|時|的時候)?\\s*(?:也|都|可以|沒關係|沒差|無妨|行|就|ok)",
 ].join("|"), "i");
-const AWAY = /不在|沒人|沒有人|不用等|不必等/;
+const AWAY = /不在|不會在家|沒有?在家|沒人|沒有人|不用等|不必等/;
 /** Next to any "nobody is home", 「直接來修」 is leave to enter too. */
 const ALONE = /(?:直接|自己|自行)[^，。]{0,3}(?:來|修|處理|弄)/;
 /** 「週末不在」 rules a time out. 「我不在」 without a time is about being let in while nobody is home. */
@@ -109,7 +109,7 @@ function saidStart(value: unknown, text: string): string | null {
 const FAULT = new RegExp(`開始|昨|前天|(?<![早晚])上[週周個]|上禮拜|上星期|剛剛|剛才|突然|一直|就不|又|${REPAIR_WORDS.join("|")}`);
 const HOME = /可以(?!用|開|關|動|調|聽|看到)|[都皆也]可|在家|在\p{P}*\s*$|都在|我在|人在|有空|方便|都行|都好|ok|來修|來看|過來|到府/iu;
 const WORK = /加班|上班(?!日)/, EXCEPT = /除了|除外|以外|不是(?=[^，。]{0,2}(?:[週周早晚]|禮拜|星期|假日|平日|白天|下午))/;
-const DENIED = /不行|不在|不方便|不可以|不能|不要|不想|不太|(?<!特)別|勿|沒空|沒有空|沒辦法|沒人|沒有人|有事|出門|外出/;
+const DENIED = /不行|不在|不會在|不一定|不常|沒有?在家|[很較]?少在家|未必|無法|很難|不方便|不可以|不能|不要|不想|不太|(?<!特)別|勿|沒空|沒有空|沒辦法|沒人|沒有人|有事|出門|外出/;
 const ONE_DAY = /(?<![到至~-]\s*)(?:星期|禮拜|[週周]|拜)[一二三四五](?!\s*[到至~-])/;
 const KINDS: readonly SlotKind[] = ["weekday_day", "weekday_evening", "weekend"];
 /** The times one clause names. 「週六晚上」 is a weekend, not a weekday evening; an hour alone may be either half of the day. */
@@ -153,17 +153,19 @@ export function saidSlots(text: string, asked: boolean): Set<SlotKind> {
   return yes;
 }
 
-const I_AM_HOME = /(?:在家|(?:我|人|我人)(?:都|會|也|就)?在|有空)[喔哦唷啦的]?\p{P}*\s*$/u;
-/** Not a time for the visit: a question, somebody else, or one certain day. */
-const NOT_A_TIME = /[?？]|嗎|呢|幾點|鄰居|隔壁|樓[上下]|屋主|管理|師傅|今|明|後天|那[天時]|當時|時候|如果|要是/;
-/** The model left the times out. They are taken from the words only when one part of the message says both a named time and "I am home",
- * and nothing in the message rules a time out. 「七點後」 alone may be morning or evening, so the helper asks. */
+const DAYS = "(?:平日|平常日|上班日|[週周]末|假日|(?:星期|禮拜|[週周])(?:[六日天]日?|[一二三四五][到至](?:星期|禮拜|[週周])?[五六日天]))";
+const HOURS = "(?:白天|早上|上午|中午|下午|晚上|傍晚|下班)", AFTER = "(?:以後|之後|過後|後)";
+const HOUR = `(?:[0-9一二三四五六七八九十兩]{1,3}(?:點半?|:[0-9]{2})${AFTER}?)`, TIME = `(?:${DAYS}的?${HOURS}?|${HOURS})${AFTER}?${HOUR}?`;
+/** One whole part of a message: a named time, then "I am home", and nothing else. */
+const HOME_THEN = new RegExp(`^我?${TIME}(?:(?:或者?|跟|和|與|還有)${TIME})*我?(?:都|也|就|會|都會|通常)?(?:在家?|有空)[喔哦唷啦]?$`);
+const CONDITION = /如果|要是|除非|只要|時候|當時|[?？]/, SOMEBODY = /室友|鄰居|隔壁|樓[上下]|屋主|管理|師傅|水電|廠商|[他她你妳]/;
+/** The model left the times out. They are taken from the words only when the message ends with a plain "at this time I am home", and nothing in it
+ * rules a time out or sets a condition. 「七點後我在」 may be morning or evening, so the helper asks. A question too many is better than a wrong time. */
 function plainSlots(text: string, times: Set<SlotKind>): SlotKind[] {
-  const all = plain(text);
-  if (EXCEPT.test(all) || DENIED.test(all) || WORK.test(all)) return [];
-  const said = new Set(pieces(all).filter(part => I_AM_HOME.test(part) && !NOT_A_TIME.test(part) && !FAULT.test(part)
-    && [WEEKEND, WEEKDAY, DAY, EVENING].some(time => time.test(part))).flatMap(named));
-  return KINDS.filter(kind => said.has(kind) && times.has(kind));
+  const all = plain(text), last = pieces(all).filter(part => bare(part) && !/^(?:謝謝|感謝|麻煩)/.test(bare(part))).at(-1)?.replace(/[^\p{L}\p{N}:]/gu, "") ?? "";
+  if (EXCEPT.test(all) || DENIED.test(all) || WORK.test(all) || CONDITION.test(all) || !HOME_THEN.test(last) || !last.includes("我") && SOMEBODY.test(all)) return [];
+  const said = named(last);
+  return KINDS.filter(kind => said.includes(kind) && times.has(kind));
 }
 
 /** What may be kept of the model's answer: only what `text`, the words it was given, really says. No times next to a sentence about being let in. */

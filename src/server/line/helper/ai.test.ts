@@ -132,9 +132,13 @@ test("PLT-42-AC2 a time the model left out: taken from the words when they say i
   const slots = (words: string, model: string[] = [], asked = false) => { const { words: sent, entry } = forAi(words); return saidFields({ ...empty, slots: model } as never, sent ?? "", { asked, entry }).slots; };
   for (const [words, want] of [["開了十分鐘就自己關掉，晚上七點後我在", [E]], ["冷氣吹一下就停，晚上8點以後我都在家", [E]], ["洗衣機不會轉，平日晚上七點半後有空", [E]], ["按了沒反應，週六晚上七點後我在", [W]],
     ["燈不亮，平日白天或週末我都在家", [D, W]], ["馬桶不通，下班後我都在家喔", [E]]] as const) assert.deepEqual(slots(words), want, words);
-  // Too open, no time for a visit, ruled out, about somebody else, or about being let in: nothing is filled in.
-  for (const words of ["轉不動，七點後我在", "晚上七點後", "冷氣晚上都有怪聲", "昨天晚上我在家的時候壞的", "昨天晚上不冷，我在家", "今天晚上我在家", "晚上鄰居在家", "師傅晚上幾點會到？我在家", "晚上我在嗎", "晚上我不在", "平日晚上我在，週末不行",
-    "平日要上班，晚上我在家", "除了晚上我都在家", "那天晚上我在", "如果晚上我在家", "晚上我在公司", "晚上我在，直接進來就好"]) assert.deepEqual(slots(words), [], words);
+  // Too open, ruled out, past, a condition, one day, somebody else, or about being let in: nothing is filled in, and the helper asks.
+  for (const words of ["轉不動，七點後我在", "晚上七點後", "冷氣晚上都有怪聲", "昨天晚上我在家的時候壞的", "昨天晚上不冷，我在家", "今天晚上我在家", "25號晚上我在家", "週三晚上我在家", "晚上鄰居在家", "師傅晚上幾點會到？我在家", "晚上我在嗎", "晚上我不在",
+    "平日晚上我在，週末不行", "平日要上班，晚上我在家", "除了晚上我都在家", "那天晚上我在", "如果晚上我在家", "晚上我在公司", "晚上我在，直接進來就好", "冷氣不冷，平日白天我都沒在家", "馬桶不通，白天我不會在家", "水龍頭滴水，週末很少在家", "燈不亮，週末不一定在家",
+    "燈不亮，白天沒在家，你們自己來修就好", "平日白天在公司晚上我在家", "週末很忙平日晚上我在家", "禮拜天我在家，水管塞住了", "只要晚上我在家，冷氣就跳電", "冷氣就跳電，只要晚上我在家", "燈不亮，水電說晚上有空", "室友在，晚上有空", "請問你們週末有空",
+    "除非週末我在家", "晚上我在，先不用來修了"]) assert.deepEqual(slots(words), [], words);
+  // The same when the model names a time that the words rule out.
+  for (const words of ["冷氣不冷，平日白天我都沒在家", "馬桶不通，白天我不會在家", "燈不亮，白天沒在家，你們自己來修就好"]) assert.deepEqual(slots(words, [D]), [], words);
   // What the model did find stays as it is.
   assert.deepEqual(slots("燈不亮，平日白天或週末我都在家", [W]), [W]);
   // On the whole list: never a time that was not said.
