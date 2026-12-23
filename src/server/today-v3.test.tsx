@@ -380,6 +380,12 @@ test("MGT-210-AC1/AC2: one row under 等待他人 says who is missing, and 今�
   assert.match(english, /陳怡君, sign by 12\/01</); assert.match(english, /Your turn · sign for the company/); assert.match(english, /Waiting for 2 people to sign/);
 });
 
+test("MGT-210-AC1: a colleague without a name is 「同事」, never an id", () => {
+  const nameless = withSignings(emptyTurns, signing({ companySigner: "" }));
+  assert.match(rowText(render({ turns: nameless }), "signing")!, /等待同事代表公司簽署/);
+  assert.match(render({ session: { ...session, locale: "en" }, turns: nameless }), /Waiting for a colleague to sign for the company/);
+});
+
 test("MGT-210: during set-up the signing rows stand above the checklist, and nothing else does", () => {
   const during = { ...setup(2), hasUnits: true };
   const html = render({ setup: during, turns: withSignings(turns, signing({ mine: true }), signing({ versionId: "b2", place: "和平路 5 樓" })) });

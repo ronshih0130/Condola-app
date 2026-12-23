@@ -174,6 +174,9 @@ test("only the named signer: other staff, administrators, other roles, another c
   const [mine] = await turn(named) as OpenSigningRow[];
   assert.deepEqual([mine.mine, mine.companySigner, mine.place, mine.tenantName, mine.missing], [true, null, "信義路 2 樓", "陳怡君", [{ role: "tenant", name: "陳怡君" }]]);
   for (const [label, s] of others.slice(0, 3)) assert.deepEqual((await turn(s) as OpenSigningRow[]).map(row => [row.mine, row.companySigner]), [[false, "陳志明"]], label);
+  await query("UPDATE profiles SET display_name=' ' WHERE display_name='陳志明'");
+  assert.deepEqual((await turn(others[0][1]) as OpenSigningRow[]).map(row => row.companySigner), [""], "no name, and no id in its place");
+  await query("UPDATE profiles SET display_name='陳志明' WHERE display_name=' '");
   for (const [label, s] of others.slice(3, 5)) assert.equal(await turn(s), "off", label);
   assert.deepEqual(await turn(others[5][1]), [], "another company's administrator");
   assert.equal(await turn(others[6][1]), "off", "the named signer's id under another company");

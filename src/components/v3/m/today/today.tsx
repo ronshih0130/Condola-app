@@ -56,7 +56,7 @@ function signingRow(row: Extract<TodayRow, { type: "signing" }>["row"], copy: To
   return { main: row.place, kind: row.mine ? "sign-company" : "signing", mine: row.mine,
     subline: row.mine && tenant ? translate(copy, "signLine", { name: tenant, date }) : translate(copy, "signBy", { date }),
     turn: row.mine ? translate(copy, "yourStep", { step: copy.signCompany })
-      : row.companySigner !== null ? translate(copy, "waitCompanySign", { name: displaySampleName(row.companySigner) })
+      : row.companySigner !== null ? translate(copy, "waitCompanySign", { name: displaySampleName(row.companySigner) || copy.colleague })
       : only ? translate(copy, "waitSign", { name: displaySampleName(only) }) : translate(copy, "waitSignMany", { count: row.missing.length }),
     avatar: (row.mine || row.companySigner !== null ? "m" : row.missing.some(x => x.role === "tenant") ? "t" : "o") as Avatar };
 }

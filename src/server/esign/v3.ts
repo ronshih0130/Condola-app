@@ -112,7 +112,7 @@ export const OPEN_SIGNINGS_SQL = `SELECT ec.lease_id::text AS "leaseId", v.id::t
            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
            JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
            LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id
-           LEFT JOIN LATERAL (SELECT s.id, coalesce(nullif(pr.display_name,''), s.id::text) AS name FROM esign_signers s JOIN profiles pr ON pr.id=s.id
+           LEFT JOIN LATERAL (SELECT s.id, coalesce(btrim(pr.display_name),'') AS name FROM esign_signers s JOIN profiles pr ON pr.id=s.id
              WHERE s.version_id=v.id AND s.party_role='company' AND s.signed_at IS NULL ORDER BY s.id LIMIT 1) company ON true
            CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(jsonb_build_object('role', w.role, 'name', c.display_name) ORDER BY w.role DESC, c.display_name, c.id), '[]'::jsonb) AS missing
              FROM (SELECT s.party_role AS role, s.state->>'contactId' AS contact FROM esign_signers s
