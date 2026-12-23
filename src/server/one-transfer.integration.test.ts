@@ -621,24 +621,23 @@ test("MGT-226-AC5: a reversal that meets a held payment is tried again and write
   assert.deepEqual((await Promise.all([1, 2].map(() => refusedWith(reversePayment(admin, third, "Synthetic"))))).sort(), ["errors.paymentState", "saved"]);
 });
 
-test("MGT-226-AC6: 「確認已撤銷」 stays away while another entry of the same money still counts", async () => {
+test("MGT-226-AC6: 「確認已撤銷」 as soon as one of the payments the report was closed as is taken back, whatever else still counts", async () => {
   const undone = async (f: Awaited<ReturnType<typeof lease>>, report: string) => (await asService(db, () => sameReportsOf(db, ORG_ID, f.id, USERS.tenant))).find(row => row.id === report)?.undone;
-  // Typed twice; the report was closed as the nearer one, which is taken back.
+  // Two entries by hand; the report was closed as the nearer one, which is taken back.
   const f = await lease(); await f.bill(-30, 3600000); const report = await f.report(-20);
   const near = (await f.record(12000, { reportsShown: [report], paidOn: day(-19) })).paymentId, twin = (await f.record(12000, { reportsShown: [report], paidOn: day(-17) })).paymentId;
   assert.deepEqual(await recordSamePayment(manager, { paymentId: report, recordedShown: await shownOf(report) }), { ok: true });
   assert.deepEqual((await sameRows(report)).map(row => row.payment), [near]); assert.equal(await undone(f, report), false);
-  await reversePayment(admin, near, "Synthetic"); assert.equal(await undone(f, report), false);
-  await reversePayment(admin, twin, "Synthetic"); assert.equal(await undone(f, report), true);
+  await reversePayment(admin, near, "Synthetic"); assert.equal(await undone(f, report), true); assert.equal((await stored(twin)).status, "confirmed");
   // Two parts of one report, or the same money typed twice, both kept with the report.
-  for (const [reported, each, expected] of [[20000, 10000, true], [12000, 11985, false]] as const) {
+  for (const [reported, each] of [[20000, 10000], [12000, 11985]] as const) {
     const g = await lease(); await g.bill(-30, 4000000); const id = await g.report(-20, reported * 100);
     const hands = [(await g.record(each, { reportsShown: [id] })).paymentId];
     hands.push((await g.record(each, { reportsShown: [id], recordedShown: (await ask(g, each))!.shown })).paymentId); await g.bill(-1);
     await db.query("UPDATE invoices SET created_at=now() WHERE lease_id=$1", [g.id]);
     assert.deepEqual(await recordSamePayment(manager, { paymentId: id, recordedShown: await shownOf(id) }), { ok: true });
     assert.equal((await sameRows(id)).length, 2);
-    await reversePayment(admin, hands[0], "Synthetic"); assert.equal(await undone(g, id), expected, `${reported} as twice ${each}`);
+    await reversePayment(admin, hands[0], "Synthetic"); assert.equal(await undone(g, id), true, `${reported} as twice ${each}`);
   }
 });
 
