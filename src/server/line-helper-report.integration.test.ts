@@ -424,6 +424,8 @@ test("PLT-78 a time question older than an hour: its form, its edit and its repl
   const first = say("冷氣不冷"), ask = await send(first); await later();
   const form = await person(USERS.tenant, async c => (await c.query("SELECT app.helper_form_read($1) v", [ORG_ID])).rows[0].v);
   assert.ok(form.draftId, "the form carries the draft"); assert.match(await send(say(button(ask, "週末"))), /要為你建立此筆報修嗎？/);
+  // LINE dates a message to the millisecond, the database a card more exactly: in the same millisecond the message would count as the earlier one.
+  await new Promise(resolve => setTimeout(resolve, 3));
   assert.match(await send(say("送出報修")), /報修已送出/); assert.equal(await made(), 1);
   assert.equal(await person(USERS.tenant, async c => (await c.query("SELECT app.helper_form_sent($1,$2) v", [lease, form.draftId])).rows[0].v), false, "the form opened before is refused");
   await send(say("冷氣不冷")); await later(); assert.match(await send(say("冷氣不冷")), /上一筆報修尚未送出/); await later();
