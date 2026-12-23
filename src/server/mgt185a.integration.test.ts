@@ -435,6 +435,15 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   const ordinary = await active("2032-01-01");
   await bothOn();
   const rollback = readFileSync("scripts/rollback/20261231234960_mgt185a_deposit_hold.sql", "utf8");
+  // MGT-203-AC1 changed both planners later. MGT-185a's undo refuses them until that change is undone first.
+  await assert.rejects(h.db.query(rollback), /scalar planner drift/);
+  await h.db.query("ROLLBACK");
+  const lateBill = "20261231235310_mgt203_late_bill_due.sql", reminder = "app.owner_payment_reminder_line_context(uuid,uuid,uuid,uuid)";
+  const planners = async () => (await h.db.query(`SELECT oid::regprocedure::text AS fn, md5(prosrc) AS hash, proacl::text, proconfig, prosecdef, provolatile
+    FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('j32_full_bill_plan','j32_full_bill_plans','owner_payment_reminder_line_context') ORDER BY 1`)).rows;
+  const current = await planners();
+  assert.ok(current.some(x => x.fn === reminder));
+  await h.db.query(readFileSync(`scripts/rollback/${lateBill}`, "utf8"));
   await h.db.query(rollback);
   await h.db.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [a]);
   await h.db.query("UPDATE lease_parties SET lease_id=lease_id, role='co_tenant' WHERE lease_id=$1", [a]);
@@ -453,6 +462,9 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   await h.db.query(migration);
   assert.equal(await stamp(b), "pending");
   assert.deepEqual(await scalar(ordinary), before);
+  // Reapplied in order, the planners are the same as before the undo: text, rights and settings.
+  await h.db.query(readFileSync(`supabase/migrations/${lateBill}`, "utf8"));
+  assert.deepEqual(await planners(), current);
   assert.equal(await stamp(ordinary), null);
   assert.equal(await stamp(zero), "covered");
   const rentBill = await previousBill(zero, "rent");
