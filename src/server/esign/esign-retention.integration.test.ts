@@ -122,8 +122,9 @@ test("e-sign retention extensions and gated post-retention disposal", async () =
              $1::uuid,$2::uuid,$3::uuid,$4::uuid,$4::uuid,
              $5::date,$6::date,'ended',$6::date,'USD',0
            )`,
-          [id, ORG_ID, propertyId, unitId, start, end],
+          [id, ORG_ID, propertyId, unitId, id === expiredLease ? "2032-01-01" : start, id === expiredLease ? "2033-01-31" : end],
         );
+        if (id === expiredLease) await client.query("UPDATE leases SET start_date=$2,end_date=$3,moved_out_on=$3 WHERE id=$1", [id, start, end]);
       }
 
       for (const [id, lease] of [

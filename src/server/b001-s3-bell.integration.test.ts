@@ -76,7 +76,7 @@ async function makeLease(): Promise<Lease> {
   const tenant = await user(`t${n}`), owner = await user(`o${n}`);
   await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,$3,'TW','TWD','Asia/Taipei')`, [property, ORG_ID, place]);
   await c.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'1F')`, [unit, ORG_ID, property]);
-  await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0)`, [lease, ORG_ID, property, unit]);
+  await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0)`, [lease, ORG_ID, property, unit]);
   const tenantContact = (await c.query<{ id: string }>(`INSERT INTO contacts(org_id,is_tenant,display_name,user_id) VALUES($1,true,'S3bell tenant',$2) RETURNING id::text`, [ORG_ID, tenant])).rows[0].id;
   await c.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')`, [ORG_ID, lease, tenantContact]);
   const ownerContact = (await c.query<{ id: string }>(`INSERT INTO contacts(org_id,is_owner,display_name,user_id) VALUES($1,true,'S3bell owner',$2) RETURNING id::text`, [ORG_ID, owner])).rows[0].id;

@@ -44,7 +44,7 @@ async function setup(c: import("pg").Client) {
     const property = randomUUID(), unit = randomUUID(), id = randomUUID();
     await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'30d','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
     await c.query(`INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'30d')`, [unit, ORG_ID, property]);
-    await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0)`, [id, ORG_ID, property, unit]);
+    await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0)`, [id, ORG_ID, property, unit]);
     await c.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')`, [ORG_ID, id, contact]);
     return { id, contact };
   };

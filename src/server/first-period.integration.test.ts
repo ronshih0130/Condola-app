@@ -66,7 +66,7 @@ test("captured first period survives flag off and is used by tenant-final signin
   await query(`UPDATE organizations SET feature_flags=feature_flags || '{"billing_previews":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   await query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='billing_previews'`, [ORG_ID]);
   const property = await createProperty(staff, { name: "B008 fixture", city: "Sunnyvale", district: "", street: "Fixture 1", currency: "USD", ownerMode: "new", ownerName: "Fixture owner", ownerPhone: "0912000111", ownerEmail: "b008-owner@example.com", canViewTenantPhone: false, unitLabel: "A", floor: "1", rentalMode: "by_room", rooms: [{ label: "A", roomType: "suite", baseRentMajor: 300 }, {label:"B",roomType:"suite",baseRentMajor:300}, {label:"C",roomType:"suite",baseRentMajor:300}] });
-  const lease = await createLease(staff, { roomId: property.roomIds[0], tenantName: "B008 tenant", tenantPhone: "0912000222", tenantEmail: "b008-tenant@example.com", lineUserId: "", startDate: "2026-12-16", endDate: "2027-11-30", rentMajor: 300, depositMonths: 2, depositReason: "", dueDay: 5, splitMethod: "even", periodStart: "2026-12-01", periodEnd: "2026-12-31", billTotalMajor: null, usageKwh: null, rateMajor: null, rateSource: "bill_average", overrideReason: "", subUsages: [], firstPeriodProrate: true });
+  const lease = await createLease(staff, { roomId: property.roomIds[0], tenantName: "B008 tenant", tenantPhone: "0912000222", tenantEmail: "b008-tenant@example.com", lineUserId: "", startDate: "2032-12-16", endDate: "2033-11-30", rentMajor: 300, depositMonths: 2, depositReason: "", dueDay: 5, splitMethod: "even", periodStart: "2032-12-01", periodEnd: "2032-12-31", billTotalMajor: null, usageKwh: null, rateMajor: null, rateSource: "bill_average", overrideReason: "", subUsages: [], firstPeriodProrate: true });
   const source = await query<{ basis: { monthlyRentMinor: number; actor: string; prorateFirstPeriod: boolean } }>(`SELECT first_period_basis AS basis FROM leases WHERE id=$1`, [lease.leaseId]);
   assert.equal(source.rows[0].basis.monthlyRentMinor, 30000);
   assert.equal(source.rows[0].basis.actor, USERS.admin);
@@ -82,7 +82,7 @@ test("captured first period survives flag off and is used by tenant-final signin
     await client.query("ROLLBACK TO SAVEPOINT denied");
     await assert.rejects(() => client.query(`UPDATE leases SET rent_amount_minor=100 WHERE id=$1`, [lease.leaseId]), (error: unknown) => (error as {code?: string}).code === "42501");
     await client.query("ROLLBACK TO SAVEPOINT denied");
-    await assert.rejects(() => client.query(`UPDATE leases SET end_date='2026-12-20' WHERE id=$1`, [lease.leaseId]), (error: unknown) => (error as {code?: string}).code === "42501");
+    await assert.rejects(() => client.query(`UPDATE leases SET end_date='2032-12-20' WHERE id=$1`, [lease.leaseId]), (error: unknown) => (error as {code?: string}).code === "42501");
     await client.query("ROLLBACK TO SAVEPOINT denied");
     await assert.rejects(() => client.query(`UPDATE leases SET first_period_basis=jsonb_set(first_period_basis,'{actor}',to_jsonb($2::text)) WHERE id=$1`, [lease.leaseId, USERS.manager]), (error: unknown) => (error as {code?: string}).code === "42501");
     await client.query("ROLLBACK TO SAVEPOINT denied");
@@ -95,7 +95,7 @@ test("captured first period survives flag off and is used by tenant-final signin
     await assert.rejects(() => client.query(`UPDATE leases SET first_period_basis=NULL WHERE id=$1`, [lease.leaseId]), (error: unknown) => (error as {code?: string}).code === "42501");
     await client.query("ROLLBACK TO SAVEPOINT denied");
     await client.query("SET LOCAL ROLE service_role");
-    await assert.rejects(() => client.query(`UPDATE leases SET end_date='2026-12-20' WHERE id=$1`, [lease.leaseId]), (error: unknown) => (error as {code?: string}).code === "42501");
+    await assert.rejects(() => client.query(`UPDATE leases SET end_date='2032-12-20' WHERE id=$1`, [lease.leaseId]), (error: unknown) => (error as {code?: string}).code === "42501");
     await client.query("ROLLBACK");
   } finally { await client.end(); }
   await query(`UPDATE platform_settings SET value='{"enabled":false,"allowed_org_ids":[]}'::jsonb WHERE key='billing_previews'`);
@@ -106,12 +106,12 @@ test("captured first period survives flag off and is used by tenant-final signin
   assert.equal(refreshed.prorateFirstPeriod,true);
   // Simulate a stale pre-guard writer using the explicitly trusted owner.
   // Both activation paths must reject before any signature or invoice write.
-  await query(`UPDATE leases SET end_date='2026-12-20' WHERE id=$1`,[lease.leaseId]);
+  await query(`UPDATE leases SET end_date='2032-12-20' WHERE id=$1`,[lease.leaseId]);
   await assert.rejects(() => signLease(staff,{leaseId:lease.leaseId,signedName:"Staff",consent:true}), (error:unknown) => (error as {key?:string}).key === "errors.staleLease");
   await assert.rejects(() => uploadSignedLeasePdf(staff,lease.leaseId,{bytes:Buffer.from("%PDF-1.4\nfixture\n%%EOF\n"),fileName:"signed.pdf"}), (error:unknown) => (error as {key?:string}).key === "errors.staleLease");
   const untouched=await query<{signatures:string;invoices:string}>(`SELECT (SELECT count(*) FROM lease_signatures WHERE lease_id=$1 AND status='signed')::text AS signatures,(SELECT count(*) FROM invoices WHERE lease_id=$1 AND source='move_in')::text AS invoices`,[lease.leaseId]);
   assert.deepEqual(untouched.rows[0],{signatures:"0",invoices:"0"});
-  await query(`UPDATE leases SET end_date='2027-11-30' WHERE id=$1`,[lease.leaseId]);
+  await query(`UPDATE leases SET end_date='2033-11-30' WHERE id=$1`,[lease.leaseId]);
   await identityReady(lease.leaseId);
   assert.equal((await signLease(staff, {leaseId:lease.leaseId,signedName:"Staff",consent:true})).esign, "partially_signed");
   const tenant: Session = {...staff, sessionId:await withClient(c=>insertTestAuthSession(c,lease.tenantUserId)), userId:lease.tenantUserId, kind:"tenant", role:null};
@@ -120,13 +120,13 @@ test("captured first period survives flag off and is used by tenant-final signin
   const rent = await query<{amount:string}>(`SELECT amount_minor::text AS amount FROM invoice_lines WHERE invoice_id=$1 AND charge_type='rent'`, [result.invoiceId]);
   assert.equal(rent.rows[0].amount, "17600");
   const signedPeriod=await query<{start:string;end:string}>(`SELECT period_start::text AS start,period_end::text AS end FROM invoices WHERE id=$1`,[result.invoiceId]);
-  assert.deepEqual(signedPeriod.rows[0],{start:"2026-12-16",end:"2026-12-31"});
+  assert.deepEqual(signedPeriod.rows[0],{start:"2032-12-16",end:"2032-12-31"});
   const beforeLifecycle=(await query<{basis:unknown}>(`SELECT first_period_basis AS basis FROM leases WHERE id=$1`,[lease.leaseId])).rows[0].basis;
-  await query(`UPDATE leases SET end_date='2027-10-01' WHERE id=$1`,[lease.leaseId]);
+  await query(`UPDATE leases SET end_date='2033-10-01' WHERE id=$1`,[lease.leaseId]);
   const afterLifecycle=(await query<{basis:unknown}>(`SELECT first_period_basis AS basis FROM leases WHERE id=$1`,[lease.leaseId])).rows[0].basis;
   assert.deepEqual(afterLifecycle,beforeLifecycle);
 
-  const input = { tenantName: "Paper tenant", tenantPhone: "0912000444", tenantEmail: "paper-first@example.com", lineUserId: "", startDate: "2026-12-16", endDate: "2027-11-30", rentMajor: 300, depositMonths: 2, depositReason: "", dueDay: 5, splitMethod: "even" as const, periodStart: "2026-12-01", periodEnd: "2026-12-31", billTotalMajor: null, usageKwh: null, rateMajor: null, rateSource: "bill_average" as const, overrideReason: "", subUsages: [] };
+  const input = { tenantName: "Paper tenant", tenantPhone: "0912000444", tenantEmail: "paper-first@example.com", lineUserId: "", startDate: "2032-12-16", endDate: "2033-11-30", rentMajor: 300, depositMonths: 2, depositReason: "", dueDay: 5, splitMethod: "even" as const, periodStart: "2032-12-01", periodEnd: "2032-12-31", billTotalMajor: null, usageKwh: null, rateMajor: null, rateSource: "bill_average" as const, overrideReason: "", subUsages: [] };
   // The historic boolean can be true without establishing a new basis.
   const legacy = await createLease(staff,{...input,roomId:property.roomIds[1]});
   await query(`UPDATE leases SET prorate_first_period=true WHERE id=$1`, [legacy.leaseId]);
@@ -135,7 +135,7 @@ test("captured first period survives flag off and is used by tenant-final signin
   const legacyRent = await query<{amount:string}>(`SELECT amount_minor::text AS amount FROM invoice_lines WHERE invoice_id=$1 AND charge_type='rent'`, [legacyPaper.invoiceId]);
   assert.equal(legacyRent.rows[0].amount,"30000");
   const legacyPeriod=await query<{start:string;end:string}>(`SELECT period_start::text AS start,period_end::text AS end FROM invoices WHERE id=$1`,[legacyPaper.invoiceId]);
-  assert.deepEqual(legacyPeriod.rows[0],{start:"2026-12-16",end:"2027-11-30"});
+  assert.deepEqual(legacyPeriod.rows[0],{start:"2032-12-16",end:"2033-11-30"});
 
   await query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='billing_previews'`, [ORG_ID]);
   const paper = await createLease(staff,{...input,roomId:property.roomIds[2],tenantEmail:"paper-second@example.com",firstPeriodProrate:true});
@@ -145,7 +145,7 @@ test("captured first period survives flag off and is used by tenant-final signin
   const paperRent = await query<{amount:string}>(`SELECT amount_minor::text AS amount FROM invoice_lines WHERE invoice_id=$1 AND charge_type='rent'`, [activated.invoiceId]);
   assert.equal(paperRent.rows[0].amount,"16000");
   const paperPeriod=await query<{start:string;end:string}>(`SELECT period_start::text AS start,period_end::text AS end FROM invoices WHERE id=$1`,[activated.invoiceId]);
-  assert.deepEqual(paperPeriod.rows[0],{start:"2026-12-16",end:"2026-12-31"});
+  assert.deepEqual(paperPeriod.rows[0],{start:"2032-12-16",end:"2032-12-31"});
 });
 
 test("a concurrent B001 signature wins before a waiting basis capture", async () => {
@@ -154,7 +154,7 @@ test("a concurrent B001 signature wins before a waiting basis capture", async ()
   await query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='billing_previews'`, [ORG_ID]);
   const property = (await query<{id:string}>(`INSERT INTO properties(org_id,name,country_code,currency,timezone,default_rental_mode) VALUES ($1,'B008 race','US','USD','America/Los_Angeles','whole_unit') RETURNING id::text`,[ORG_ID])).rows[0].id;
   const unit = (await query<{id:string}>(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES ($1,$2,'race','whole_unit') RETURNING id::text`,[ORG_ID,property])).rows[0].id;
-  const lease = (await query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$3,'draft','2026-12-16','2027-11-30','USD',30000,0) RETURNING id::text`,[ORG_ID,property,unit])).rows[0].id;
+  const lease = (await query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$3,'draft','2032-12-16','2033-11-30','USD',30000,0) RETURNING id::text`,[ORG_ID,property,unit])).rows[0].id;
   const caseId=randomUUID(), versionId=randomUUID();
   const admin={userId:USERS.admin,sessionId:staff.sessionId,orgId:ORG_ID,liveOrgId:ORG_ID,environment:"live",kind:"staff",role:"admin"} as const, owner={userId:USERS.owner,sessionId:ownerSessionId,orgId:ORG_ID,liveOrgId:ORG_ID,environment:"live",kind:"owner",role:null} as const;
   const repo=new EsignRepo({check:async () => true});
@@ -198,7 +198,7 @@ test("capturing first fences B001 signing and concurrent case creation", async (
   const property = (await query<{id:string}>(`INSERT INTO properties(org_id,name,country_code,currency,timezone,default_rental_mode) VALUES ($1,'B008 capture first','US','USD','America/Los_Angeles','whole_unit') RETURNING id::text`,[ORG_ID])).rows[0].id;
   async function draft() {
     const unit=(await query<{id:string}>(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES ($1,$2,$3,'whole_unit') RETURNING id::text`,[ORG_ID,property,randomUUID()])).rows[0].id;
-    return (await query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$3,'draft','2026-12-16','2027-11-30','USD',30000,0) RETURNING id::text`,[ORG_ID,property,unit])).rows[0].id;
+    return (await query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$3,'draft','2032-12-16','2033-11-30','USD',30000,0) RETURNING id::text`,[ORG_ID,property,unit])).rows[0].id;
   }
   const admin={userId:USERS.admin,sessionId:staff.sessionId,orgId:ORG_ID,liveOrgId:ORG_ID,environment:"live",kind:"staff",role:"admin"} as const, owner={userId:USERS.owner,sessionId:ownerSessionId,orgId:ORG_ID,liveOrgId:ORG_ID,environment:"live",kind:"owner",role:null} as const;
   const repo=new EsignRepo({check:async () => true});
@@ -266,7 +266,7 @@ test("basis adoption requires the exact rollout, firm, environment and staff rol
     await client.query("BEGIN");
     const property=(await client.query<{id:string}>(`INSERT INTO properties(org_id,name,country_code,currency,timezone,default_rental_mode) VALUES ($1,'B008 guard','US','USD','America/Los_Angeles','whole_unit') RETURNING id::text`,[ORG_ID])).rows[0].id;
     const unit=(await client.query<{id:string}>(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES ($1,$2,'guard','whole_unit') RETURNING id::text`,[ORG_ID,property])).rows[0].id;
-    const lease=(await client.query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$3,'draft','2026-12-16','2027-11-30','USD',30000,0) RETURNING id::text`,[ORG_ID,property,unit])).rows[0].id;
+    const lease=(await client.query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$3,'draft','2032-12-16','2033-11-30','USD',30000,0) RETURNING id::text`,[ORG_ID,property,unit])).rows[0].id;
     const pin=async (user:string,org:string,env:string) => client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)`,[user,org,env]);
     const denied=async () => { await client.query("SAVEPOINT deny"); try { await assert.rejects(() => client.query(`SELECT app.b008_capture_first_period($1,true)`,[lease]),(error:unknown)=>(error as {code?:string}).code==="42501"); } finally { await client.query("ROLLBACK TO SAVEPOINT deny"); await client.query("RELEASE SAVEPOINT deny"); } };
     await pin(USERS.admin,ORG_ID,"live");
@@ -297,7 +297,7 @@ test("actual disposal of an expired partially signed case keeps basis capture lo
     await client.query(`INSERT INTO platform_settings(key,value) VALUES ('esign_disposal_enabled','true'::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`);
     const property=(await client.query<{id:string}>(`INSERT INTO properties(org_id,name,country_code,currency,timezone,default_rental_mode) VALUES ($1,'B008 disposal','US','USD','UTC','whole_unit') RETURNING id::text`,[ORG_ID])).rows[0].id;
     const unit=(await client.query<{id:string}>(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES ($1,$2,'disposal','whole_unit') RETURNING id::text`,[ORG_ID,property])).rows[0].id;
-    const lease=(await client.query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$3,'draft','1900-01-01','1901-01-31','USD',30000,0) RETURNING id::text`,[ORG_ID,property,unit])).rows[0].id;
+    const lease=(await client.query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$3,'draft','2032-01-01','2033-01-31','USD',30000,0) RETURNING id::text`,[ORG_ID,property,unit])).rows[0].id;
     const caseId=randomUUID(),versionId=randomUUID(),pdf=Buffer.from("%PDF-1.7 disposal fixture"),image=Buffer.from([137,80,78,71,13,10,26,10,1]);
     const runner:TransactionRunner=async (actor,work)=>{
       await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true)`,[actor]);
@@ -315,7 +315,7 @@ test("actual disposal of an expired partially signed case keeps basis capture lo
     await repo.recordSignature(owner,caseId,{versionId,signerId:owner.userId,at,strokes:[[{x:0,y:0},{x:8,y:12},{x:20,y:4}]],imageBytes:image,documentDigest:state.versions[0].documentDigest,ip:"127.0.0.1",device:"fixture",userAgent:"fixture"});
     const partial=await client.query<{status:string}>(`SELECT status FROM esign_versions WHERE id=$1`,[versionId]);
     assert.equal(partial.rows[0].status,"partially_signed");
-    await client.query("UPDATE leases SET status='ended', moved_out_on='1901-01-31' WHERE id=$1", [lease]);
+    await client.query("UPDATE leases SET start_date='1900-01-01', end_date='1901-01-31', status='ended', moved_out_on='1901-01-31' WHERE id=$1", [lease]);
     const disposed=await client.query<{case_id:string;disposed:boolean}>(`SELECT case_id::text,disposed FROM esign_dispose_expired(false,10000)`);
     assert.ok(disposed.rows.some(row=>row.case_id===caseId && row.disposed));
     const evidence=await client.query<{cases:string;images:string;tombstones:string;digests:number}>(`SELECT (SELECT count(*) FROM esign_cases WHERE id=$1)::text AS cases,(SELECT count(*) FROM esign_signature_images WHERE version_id=$2)::text AS images,(SELECT count(*) FROM esign_disposals WHERE case_id=$1)::text AS tombstones,(SELECT cardinality(final_digests) FROM esign_disposals WHERE case_id=$1) AS digests`,[caseId,versionId]);

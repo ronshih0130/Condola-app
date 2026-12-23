@@ -10,6 +10,8 @@ const copy = {
     identity: "身分", tenant: "租客", owner: "屋主", roleSep: "・", placeSep: "、",
     lineJoinNote: "加入後用這個 LINE 登入，通知也會傳到這個 LINE。", joined: "已加入{company}",
     line: "用 LINE 加入", email: "用 Email 加入",
+    // PLT-76-AC1/AC2: the card after LINE is the last step, not the start again.
+    lastStep: "LINE 已確認，最後一步", agree: "同意並加入", agreeMissing: "請先勾選兩項，才能加入。",
     existing: "已有帳號？登入後加入",
     create: "建立帳號並加入", signin: "登入並加入",
     deadTitle: "加入連結已失效",
@@ -19,6 +21,8 @@ const copy = {
     identity: "Role", tenant: "Tenant", owner: "Owner", roleSep: " · ", placeSep: ", ",
     lineJoinNote: "Use this LINE account to sign in and receive notifications after joining.", joined: "Joined {company}",
     line: "Join with LINE", email: "Join with email",
+    // PLT-76: draft English.
+    lastStep: "LINE confirmed, last step", agree: "Agree and join", agreeMissing: "Tick both boxes to join.",
     existing: "Already have an account? Sign in to join",
     create: "Create account and join", signin: "Sign in and join",
     deadTitle: "This join link has expired",
