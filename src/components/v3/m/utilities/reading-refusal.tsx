@@ -1,19 +1,33 @@
 import React from "react";
 import Link from "../../../link";
-import { readingCopy } from "../../../../i18n/lanes/brand-v3-reading";
+import { fill, readingCopy, readingMonth } from "../../../../i18n/lanes/brand-v3-reading";
 import type { Locale } from "../../../../i18n";
-import type { BilledHelp } from "../../../../server/utility-last-reading";
+import type { BilledHelp, OrderHelp } from "../../../../server/utility-last-reading";
 
 /** The refusals this notice explains in full, in place of the general sentence. */
-export const readingRefusal = (error: string | undefined) => error === "errors.utilityBilled" || error === "errors.utilityLower";
+export const readingRefusal = (error: string | undefined) => error === "errors.utilityBilled" || error === "errors.utilityLower" || error === "errors.utilityOrder";
 
 /** Why a reading was refused on 電費登記, and the way on that ends at the right amount. */
-export function ReadingRefusal({ locale, error, billed, unit }: { locale: Locale; error: string | undefined; billed: BilledHelp | null; unit: { id: string; label: string } | null }) {
+export function ReadingRefusal({ locale, error, billed, order = null, rooms = [], unit }: { locale: Locale; error: string | undefined; billed: BilledHelp | null; order?: OrderHelp | null;
+  /** The labels of the rooms `order` is about; none for a whole unit. */ rooms?: string[]; unit: { id: string; label: string } | null }) {
   const c = readingCopy(locale);
   const contact = <a href="mailto:service@condola.app">{c.contact}</a>;
   if (error === "errors.capReason") return <div className="alert warn" data-testid="reading-price">{c.price}</div>;
   const name = unit ? <p><b>{unit.label}</b></p> : null;
   if (error === "errors.utilityLower") return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-lower">{name}<p>{c.lower}</p><p>{c.lowerContact} {contact}</p></div>;
+  if (error === "errors.utilityOrder") {
+    if (!order || !unit) return null;
+    // MGT-219: the reason and each way out are paragraphs of their own, under the room names.
+    const months = { this: readingMonth(order.month, locale), other: readingMonth(order.other, locale) }, say = (key: "order" | "orderDo" | "orderNext" | "orderBilled" | "orderSame" | "orderOther" | "orderEarlier" | "orderEarlierDo") => fill(c[key], months);
+    const query = new URLSearchParams({ unit: unit.id, month: order.other, run: order.runId });
+    return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-order"><p><b>{[unit.label, ...rooms].join(" · ")}</b></p>
+      {order.kind !== "billed" && order.restart ? <><p>{say(order.kind === "earlier" ? "orderEarlier" : "order")}</p><p>{contact}</p></>
+        : order.kind === "earlier" ? <><p>{say("orderEarlier")}</p><p>{say("orderEarlierDo")}</p></>
+        : order.kind === "billed" ? <><p>{say("orderBilled")}</p>
+          {order.tenant !== "other" && <p>{say("orderSame")}</p>}
+          {order.tenant !== "same" && <p>{say("orderOther")} {contact}</p>}</>
+        : <><p>{say("order")}</p><p>{say("orderDo")}</p><p><Link href={`/m/rent/utilities?${query}`}>{say("orderNext")}</Link></p></>}</div>;
+  }
   if (error !== "errors.utilityBilled") return null;
   if (billed?.kind !== "next" || !unit) return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-billed-contact">{name}<p>{c.billedContact}</p><p>{contact}</p></div>;
   const query = new URLSearchParams({ unit: unit.id, month: billed.month, ...(billed.runId ? { run: billed.runId } : {}) });
