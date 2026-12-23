@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Fragment } from "react";
 import type { Locale } from "../../../../i18n";
 import { brandV3ImportGridCopy, fillImportGrid } from "../../../../i18n/lanes/brand-v3-import-grid";
 import { cellKey, rowStanding, type GridAt, type GridMapping, type GridReview, type GridRow, type GridYellow } from "../../../../lib/b058-import-grid";
@@ -165,7 +165,7 @@ const LEGEND_ID = "v3-imp-legend";
 export function ImportGridView(props: GridViewProps) {
   const { locale, headers, mapping, pending, ignored, rows, reviewed, mode, counts, focus, draft, dialog, on } = props;
   const c = brandV3ImportGridCopy(locale);
-  const shown = mode === "fix" ? rows.filter(row => rowStanding(row, reviewed).needsWork) : rows;
+  const shown = mode === "fix" ? rows.filter(row => rowStanding(row, reviewed).needsWork || row.notices.length > 0) : rows;
   const flags = (row: GridRow | undefined, col: number) => {
     const cell = row?.cells[col];
     const yellow = row && cell?.yellow && !reviewed[cellKey(row.index, col)] ? cell.yellow : null;
@@ -222,7 +222,7 @@ export function ImportGridView(props: GridViewProps) {
             </select>
           </th>;
         })}</tr></thead>
-        <tbody>{shown.map(row => <tr key={row.index} data-line={row.line} data-testid="imp-row">
+        <tbody>{shown.map(row => <Fragment key={row.index}><tr data-line={row.line} data-testid="imp-row">
           {headers.map((_, col) => {
             const cell = row.cells[col];
             const { yellow, red } = flags(row, col);
@@ -242,7 +242,9 @@ export function ImportGridView(props: GridViewProps) {
               {why.length ? <span className="v3-imp-sr" id={reasonId}>{why.join("；")}</span> : null}
             </td>;
           })}
-        </tr>)}</tbody>
+        </tr>
+          {row.notices.map(issue => <tr key={issue.key} data-testid="imp-row-notice"><td colSpan={headers.length}><p className="v3-imp-help">{props.reason(issue)}</p></td></tr>)}
+        </Fragment>)}</tbody>
       </table>
     </div>
     <div className="v3-imp-bar" data-testid="imp-bar">
