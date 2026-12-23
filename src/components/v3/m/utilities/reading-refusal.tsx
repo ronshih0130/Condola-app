@@ -17,10 +17,15 @@ export function ReadingRefusal({ locale, error, billed, order = null, rooms = []
   if (error === "errors.utilityLower") return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-lower">{name}<p>{c.lower}</p><p>{c.lowerContact} {contact}</p></div>;
   if (error === "errors.utilityOrder") {
     if (!order || !unit) return null;
-    const month = { month: readingMonth(order.month, locale) }, query = new URLSearchParams({ unit: unit.id, month: order.month, run: order.runId });
+    // MGT-219: the reason and each way out are paragraphs of their own, under the room names.
+    const months = { this: readingMonth(order.month, locale), other: readingMonth(order.other, locale) }, say = (key: "order" | "orderDo" | "orderNext" | "orderBilled" | "orderSame" | "orderOther" | "orderEarlier" | "orderEarlierDo") => fill(c[key], months);
+    const query = new URLSearchParams({ unit: unit.id, month: order.other, run: order.runId });
     return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-order"><p><b>{[unit.label, ...rooms].join(" · ")}</b></p>
-      {order.earlier ? <p>{fill(c.orderEarlier, month)}</p> : order.billed ? <><p>{fill(c.orderBilled, month)}</p><p>{c.orderContact} {contact}</p></>
-        : <><p>{fill(c.order, month)}</p><p><Link href={`/m/rent/utilities?${query}`}>{fill(c.orderNext, month)}</Link></p></>}</div>;
+      {order.kind === "earlier" ? <><p>{say("orderEarlier")}</p><p>{say("orderEarlierDo")}</p></>
+        : order.kind === "billed" ? <><p>{say("orderBilled")}</p>
+          {order.tenant !== "other" && <p>{say("orderSame")}</p>}
+          {order.tenant !== "same" && <p>{say("orderOther")} {contact}</p>}</>
+        : <><p>{say("order")}</p><p>{say("orderDo")}</p><p><Link href={`/m/rent/utilities?${query}`}>{say("orderNext")}</Link></p></>}</div>;
   }
   if (error !== "errors.utilityBilled") return null;
   if (billed?.kind !== "next" || !unit) return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-billed-contact">{name}<p>{c.billedContact}</p><p>{contact}</p></div>;

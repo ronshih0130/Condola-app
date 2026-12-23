@@ -96,20 +96,35 @@ test("a billed registration: next month where that is true, support where it isn
   }
 });
 
-test("a later month already registered from the same figure: which one, the way on, and nothing once it is put right", async () => {
-  const order = { month: "2027-01", runId: RUN, billed: false, spaces: [ROOM] }, draft = { status: "draft", previousKwh: 1080 };
-  const html = await page(view({ order }), { error: "errors.utilityOrder" }, draft);
-  assert.match(text(html), /1F · A\|2027 年 1 月的電費已從相同的上期度數登記，再確認這一期會重複收費。[^|]*\|前往2027 年 1 月的電費登記\|/);
-  assert.ok(html.includes(`href="/m/rent/utilities?unit=${UNIT}&amp;month=2027-01&amp;run=${RUN}"`));
-  assert.doesNotMatch(html, /banner|\{month\}/);
+test("MGT-219: the same electricity a second time: both months by name, only the way out that fits, and nothing once it is put right", async () => {
+  const base = { month: "2026-12", other: "2027-01", runId: RUN, spaces: [ROOM] }, draft = { status: "draft", previousKwh: 1080 };
+  const notice = async (order: ReadingView["order"]) => (await page(view({ order }), { error: "errors.utilityOrder" }, draft)).match(/<div[^>]*data-testid="reading-order">[\s\S]*?<\/div>/)?.[0] ?? "";
+  /** Its paragraphs, in order. */
+  const says = async (order: ReadingView["order"]) => [...(await notice(order)).matchAll(/<p>(.*?)<\/p>/g)].map(([, p]) => p.replace(/<[^>]+>/g, ""));
+  const later = { ...base, kind: "later" as const };
+  assert.deepEqual(await says(later), ["Synthetic · 1F · A", "2027 年 1 月的電費已從相同的上期度數登記，再確認會重複收費。",
+    "請先到2027 年 1 月的電費登記，將上期度數改為2026 年 12 月的本期度數，重新試算並確認登記電費，再回來確認2026 年 12 月。", "前往2027 年 1 月的電費登記"], "AC1");
+  assert.ok((await notice(later)).includes(`href="/m/rent/utilities?unit=${UNIT}&amp;month=2027-01&amp;run=${RUN}"`));
+  const reason = "2027 年 1 月的帳單已從相同的上期度數計算電費，再確認會重複收費。";
+  const zero = "如果這兩個月是同一位租客，請將2026 年 12 月的本期度數改為與上期度數相同，讓2026 年 12 月的電費為 0，再重新試算並確認登記電費。", support = "如果租客不同，請勿修改，請聯絡租多啦。 聯絡租多啦";
+  for (const [tenant, ways] of [["same", [zero]], ["other", [support]], [null, [zero, support]]] as const) {
+    assert.deepEqual(await says({ ...base, kind: "billed", tenant }), ["Synthetic · 1F · A", reason, ...ways], `AC2 ${tenant}`);
+    const html = await notice({ ...base, kind: "billed", tenant });
+    assert.equal(html.includes("mailto:service@condola.app"), tenant !== "same");
+    assert.doesNotMatch(html, /month=2027-01/);
+  }
+  const earlier = { ...base, other: "2026-11", kind: "earlier" as const };
+  assert.deepEqual(await says(earlier), ["Synthetic · 1F · A", "2026 年 12 月試算後，2026 年 11 月的電費已從相同的上期度數登記，再確認會重複收費。",
+    "請將2026 年 12 月的上期度數改為2026 年 11 月的本期度數，再重新試算並確認登記電費。"], "AC3");
+  assert.doesNotMatch(await notice(earlier), /<a /);
+  const html = await page(view({ order: later }), { error: "errors.utilityOrder" }, draft);
+  assert.doesNotMatch(html, /banner/);
   assert.match(html, /<i>confirm<\/i>/, "the review stays, to confirm it afterwards");
-  const billed = await page(view({ order: { ...order, billed: true } }), { error: "errors.utilityOrder" }, draft);
-  assert.match(text(billed), /並已列入帳單，[^|]*本期電費為 0。\|如這兩期的租客不同，請聯絡租多啦。 \|聯絡租多啦\|/);
-  assert.doesNotMatch(billed, /month=2027-01/);
-  const earlier = await page(view({ order: { ...order, month: "2026-11", earlier: true } }), { error: "errors.utilityOrder" }, draft);
-  assert.match(text(earlier), /1F · A\|2026 年 11 月的電費在這次試算之後已從相同的上期度數登記，[^|]*請將上期度數改為2026 年 11 月的本期度數，再重新試算。\|/);
-  assert.doesNotMatch(earlier, /並已列入帳單|前往2026/);
   assert.doesNotMatch(await page(view({ order: null }), { error: "errors.utilityOrder" }, draft), /reading-order|banner/);
+  const en = (order: ReadingView["order"]) => text(renderToStaticMarkup(<ReadingRefusal locale="en" error="errors.utilityOrder" billed={null} order={order} rooms={["A"]} unit={{ id: UNIT, label: "1F" }} />)).replaceAll("&#x27;", "'");
+  assert.equal(en(later), "|1F · A|January 2027 is already registered from the same previous reading. Confirming would charge the same electricity twice.|First open the January 2027 registration, change its previous reading to December 2026's current reading, review it and confirm it. Then come back and confirm December 2026.|Go to the January 2027 registration|");
+  assert.equal(en({ ...base, kind: "billed", tenant: null }), "|1F · A|The January 2027 bill already charges electricity from the same previous reading. Confirming would charge it twice.|If both months have the same tenant, change December 2026's current reading to the same number as its previous reading, so December 2026's electricity is 0. Then review and confirm again.|If the tenants are different, don't change anything and contact Condola support. |Contact Condola support|");
+  assert.equal(en(earlier), "|1F · A|After December 2026 was reviewed, November 2026 was registered from the same previous reading. Confirming would charge the same electricity twice.|Change December 2026's previous reading to November 2026's current reading. Then review and confirm again.|");
 });
 
 test("a reading below the billed one, and the price check, say how to go on", async () => {

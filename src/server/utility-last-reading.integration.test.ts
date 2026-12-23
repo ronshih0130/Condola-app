@@ -369,7 +369,7 @@ test("reading order: two months reviewed from the same figure and confirmed in r
   await assert.rejects(confirmUtilityRun(admin, second.runId), again);
   assert.deepEqual(await written(x), before, "nothing was written");
   assert.equal(await registered(x), 1040);
-  assert.deepEqual(await order(x, M2), { month: M3, runId: third.runId, billed: false, spaces: [x.unit] });
+  assert.deepEqual(await order(x, M2), { kind: "later", month: M2, other: M3, runId: third.runId, spaces: [x.unit] });
   assert.equal((await page(x, M2))!.order, undefined, "only after a refusal");
   await confirmUtilityRun(admin, third.runId); // pressed twice
 
@@ -381,27 +381,33 @@ test("reading order: two months reviewed from the same figure and confirmed in r
   assert.equal(await registered(x), 1040);
 });
 
-test("reading order: the way the page names, correcting the later month, ends at the right amount", async () => {
+test("MGT-219-AC1: following the page's instructions registers both months and charges nothing twice", async () => {
   const x = await home();
   await register(x, M1, [[1000, 1080]]);
   const second = await prepare(x, M2, [[1080, 1170]]), third = await register(x, M3, [[1080, 1260]]);
   await assert.rejects(confirmUtilityRun(admin, second.runId), again);
+  const shown = (await order(x, M2))!;
+  assert.deepEqual(shown, { kind: "later", month: M2, other: M3, runId: third, spaces: [x.unit] });
+  // Its 上期度數 still the same one: not put right yet.
   await prepare(x, M3, [[1080, 1250]], null, { sourceRunId: third });
-  await assert.rejects(confirmUtilityRun(admin, second.runId), again, "the later month is being corrected, still from the same figure");
-  await prepare(x, M3, [[1170, 1260]], null, { sourceRunId: third });
+  await assert.rejects(confirmUtilityRun(admin, second.runId), again, "being corrected, still from the same figure");
+  // The other month first: 上期度數 = this month's 本期度數, 試算, 確認登記電費. Then back to this month's review and confirm it.
+  await prepare(x, shown.other, [[1170, 1260]], null, { sourceRunId: shown.runId });
+  await confirmUtilityRun(admin, shown.runId);
+  assert.equal((await page(x, M2, { error: "errors.utilityOrder" }))!.order, null, "nothing left to put right");
   await confirmUtilityRun(admin, second.runId);
-  await confirmUtilityRun(admin, third);
+  assert.deepEqual((await written(x)).map(row => row.status), ["posted", "posted", "posted"]);
   assert.equal(await registered(x), 1040);
   assert.equal(await bill(x, M4), 1040, "the bill has all three months");
 });
 
-test("reading order: a later month on a bill: 0 kWh here is accepted, and the total stays right", async () => {
+test("MGT-219-AC2: a later month on the same tenant's bill: 0 kWh here is accepted, and the total stays right", async () => {
   const x = await home();
   await register(x, M1, [[1000, 1080]]);
   const second = await prepare(x, M2, [[1080, 1170]]), third = await register(x, M3, [[1080, 1260]]);
   assert.equal(await bill(x, M4), 1040, "the bill has both registered months");
   await assert.rejects(confirmUtilityRun(admin, second.runId), again);
-  assert.deepEqual(await order(x, M2), { month: M3, runId: third, billed: true, spaces: [x.unit] });
+  assert.deepEqual(await order(x, M2), { kind: "billed", tenant: "same", month: M2, other: M3, runId: third, spaces: [x.unit] });
   const zero = await register(x, M2, [[1080, 1080]]);
   assert.equal(await registered(x), 1040);
   // Raised again later: refused as well, and back to 0 is a way out.
@@ -527,7 +533,7 @@ test("reading order: the earlier month was registered after the later one was re
   const before = await written(x);
   await assert.rejects(confirmUtilityRun(admin, third.runId), again);
   assert.deepEqual(await written(x), before);
-  assert.deepEqual(await order(x, M3), { month: M2, runId: second.runId, billed: false, spaces: [x.unit], earlier: true });
+  assert.deepEqual(await order(x, M3), { kind: "earlier", month: M3, other: M2, runId: second.runId, spaces: [x.unit] });
   assert.equal((await page(x, M3))!.last[x.unit].kwh, 1170, "the figure the sentence asks for");
   await register(x, M3, [[1170, 1260]]);
   assert.equal(await registered(x), 1040);
@@ -573,4 +579,41 @@ test("reading order: with 3.0 off nothing changes", async () => {
     await confirmUtilityRun(admin, second.runId);
     assert.equal(await registered(x), 1080);
   } finally { await brand(true); }
+});
+
+test("MGT-219-AC2: a later month on a bill: the way out for the tenants of both months, and both when that isn't certain", async () => {
+  /** M2 reviewed, then M3 registered from the same figure and billed to `payer`. What the page says for M2, after the refusal. */
+  const asked = async (x: Home, payer: string, expected: "same" | "other" | null, why: string) => {
+    const second = await prepare(x, M2, [[1080, 1170]]), third = await register(x, M3, [[1080, 1260]]);
+    await bill(x, M4, payer);
+    await assert.rejects(confirmUtilityRun(admin, second.runId), again);
+    assert.deepEqual(await order(x, M2), { kind: "billed", tenant: expected, month: M2, other: M3, runId: third, spaces: [x.unit] }, why);
+  };
+  const ends = (x: Home, day: string) => h.db.query("UPDATE leases SET end_date=$2, moved_out_on=$2, status='ended' WHERE id=$1", [x.first.id, day]);
+  const x = await home();
+  await asked(x, x.first.id, "same", "one lease through both months");
+
+  const renewed = await home();
+  await ends(renewed, monthBounds(M2).end);
+  await asked(renewed, (await renewed.lease(`${M3}-01`, undefined, renewed.first.tenant)).id, "same", "the same person's next lease");
+
+  const moved = await home();
+  await ends(moved, monthBounds(M2).end);
+  await asked(moved, (await moved.lease(`${M3}-01`)).id, "other", "another tenant from the later month on");
+
+  // A lease that changed inside this month, or inside the later one.
+  const inside = await home();
+  await ends(inside, `${M2}-15`);
+  await asked(inside, (await inside.lease(`${M2}-16`)).id, null, "two tenants in this month");
+  const after = await home();
+  await ends(after, `${M3}-15`);
+  await asked(after, (await after.lease(`${M3}-16`)).id, null, "two tenants in the later month");
+
+  // Two rooms at once: only A is let here, and the reading of the empty room B is nobody's.
+  const rooms = await home("owner", true);
+  const second = await prepare(rooms, M2, [[1080, 1170], [500, 550]]), third = await register(rooms, M3, [[1080, 1260], [500, 560]]);
+  await bill(rooms, M4);
+  await assert.rejects(confirmUtilityRun(admin, second.runId), again);
+  const { spaces, ...rest } = (await order(rooms, M2))!;
+  assert.deepEqual([rest, [...spaces].sort()], [{ kind: "billed", tenant: null, month: M2, other: M3, runId: third }, [...rooms.spaces].sort()]);
 });

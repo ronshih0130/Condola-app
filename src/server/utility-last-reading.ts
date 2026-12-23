@@ -17,9 +17,10 @@ import { rateMajorFromStored } from "./utility-post";
 export type LastReading = { kwh: number; month: string; sameTenant: boolean; blank?: true };
 /** A billed registration can't change. next: keeping its 本期度數 as the next 上期度數 makes up the difference. contact: it wouldn't. */
 export type BilledHelp = { kind: "next"; month: string; runId: string | null } | { kind: "contact" };
-/** Another month is registered from the same 上期度數 in these spaces, so confirming this one would charge the same kWh twice.
- *  earlier: it is an earlier month, registered after this one was reviewed. */
-export type OrderHelp = { month: string; runId: string; billed: boolean; spaces: string[]; earlier?: true };
+/** MGT-219: another month (`other`) is registered from the same 上期度數 as `month` in these spaces, so confirming `month` would charge the
+ *  same kWh twice. later: it can still be corrected. billed: it is a later month on a bill; `tenant` says whether the same tenant has both
+ *  months, or null when that isn't certain. earlier: an earlier month, registered after `month` was reviewed. */
+export type OrderHelp = { month: string; other: string; runId: string; spaces: string[] } & ({ kind: "later" | "earlier" } | { kind: "billed"; tenant: "same" | "other" | null });
 export type ReadingView = { last: Record<string, LastReading>; billed: BilledHelp | null; order?: OrderHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
 type Request = { unitId: string; spaceIds: string[]; month: string; error?: string; typed?: string | string[]; rate?: string };
 
@@ -95,7 +96,7 @@ export async function readingView(session: Session, request: Request): Promise<R
       WHERE r.org_id = $1 AND r.unit_id = $2 AND m.unit_id = $2 AND m.utility = 'electricity' AND m.room_id IS NULL AND m.archived_at IS NULL
         AND r.status IN ('draft', 'approved', 'posted', 'pending_repost') ORDER BY r.period_start DESC, r.computed_at DESC`, [session.orgId, request.unitId]);
     const runs = all.filter(run => run.status !== "draft");
-    const leases = [...new Set(runs.flatMap(run => readings(run.inputs).flatMap(row => row.leaseId ?? [])))];
+    const leases = [...new Set(all.flatMap(run => readings(run.inputs).flatMap(row => row.leaseId ?? [])))];
     const contact = new Map(leases.length ? (await many<{ lease: string; contact: string }>(client,
       "SELECT lease_id::text AS lease, contact_id::text AS contact FROM lease_parties WHERE org_id = $1 AND lease_id = ANY($2::uuid[]) AND role = 'primary'", [session.orgId, leases])).map(row => [row.lease, row.contact]) : []);
     const were = (run: Run, space: string) => new Set(readings(run.inputs).flatMap(row => row.spaceId === space && row.leaseId ? contact.get(row.leaseId) ?? row.leaseId : []));
@@ -131,15 +132,22 @@ export async function readingView(session: Session, request: Request): Promise<R
       return changed.every(continues) && !await sharedMeterIn(client, session, request.unitId, month) ? { kind: "next", month, runId: later[0]?.id ?? null } : contactUs;
     };
     /** Read again, not taken from the address: once the order is right, the notice is gone. */
-    const order = (): OrderHelp | null => {
+    const order = async (): Promise<OrderHelp | null> => {
       const run = all.find(run => run.month === request.month);
       if (!run) return null;
       for (const other of [...runs.filter(other => other.month > run.month).reverse(), ...runs.filter(other => other.month < run.month)]) {
-        const spaces = chargedTwice(run.inputs, other.inputs);
-        if (spaces.length) return { month: other.month, runId: other.id, billed: spaces.some(id => other.billed?.includes(id)), spaces, ...(other.month < run.month && { earlier: true as const }) };
+        const spaces = chargedTwice(run.inputs, other.inputs), found = { month: run.month, other: other.month, runId: other.id, spaces };
+        if (!spaces.length) continue;
+        if (other.month < run.month) return { ...found, kind: "earlier" };
+        if (!spaces.some(id => other.billed?.includes(id))) return { ...found, kind: "later" };
+        const then = await tenants(client, session.orgId, request.unitId, other.month);
+        // Certain only when one lease has the whole share of the month, and the leases still say the same person.
+        const one = (month: Run, at: typeof now, id: string) => { const [person, ...more] = were(month, id); return readings(month.inputs).filter(row => row.spaceId === id).length === 1 && !more.length && same(new Set([person]), at.who(id)) ? person : null; };
+        const pairs = spaces.map(id => [one(run, now, id), one(other, then, id)]), certain = pairs.every(([a, b]) => a && b);
+        return { ...found, kind: "billed", tenant: certain && pairs.every(([a, b]) => a === b) ? "same" : certain && pairs.every(([a, b]) => a !== b) ? "other" : null };
       }
       return null;
     };
-    return { last, billed: request.error === "errors.utilityBilled" ? await help() : null, ...(request.error === "errors.utilityOrder" ? { order: order() } : {}), typed, rate: request.error && request.rate !== undefined ? request.rate : null };
+    return { last, billed: request.error === "errors.utilityBilled" ? await help() : null, ...(request.error === "errors.utilityOrder" ? { order: await order() } : {}), typed, rate: request.error && request.rate !== undefined ? request.rate : null };
   }), requireOrgScope(session));
 }
