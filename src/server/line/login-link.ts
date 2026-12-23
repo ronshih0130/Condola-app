@@ -23,6 +23,8 @@ import { acceptedInviteLandingOn } from "../signing-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
 import { HOLD_LIMIT, lockPersonOn } from "../person-lock";
+import { shownTerms } from "../shown-terms";
+import { requireShownTerms } from "./line-terms";
 import { clearSecondStep, countingSecondStep, reserveSecondStep, secondStepCounted, SecondStepUncounted } from "../second-step-limit";
 import { verifyTotp } from "../totp";
 import { readLineConfig } from "./config";
@@ -57,7 +59,8 @@ export type Channel = { mode: LiffMode; id: string; login_channel_id: string; lo
 type Invite = { id: string; org_id: string; contact_id: string; kind: LinePersona; code_hash: string;
  status: string; expires_at: Date; email: string | null; lease_id: string | null };
 type Account = { id: string; email: string; email_confirmed_at: Date | null; has_password: boolean; matches: boolean };
-export type AuthInput = { email?: string; password?: string; secondFactor?: string; sessionToken?: string };
+/** `shownTerms` comes with `portalConsent`: checksums of the texts the page showed. */
+export type AuthInput = { email?: string; password?: string; secondFactor?: string; sessionToken?: string; shownTerms?: string };
 
 /** Uses the existing local DB auth/provisioning helpers. No GoTrue or provider calls. */
 export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise<T> {
@@ -506,6 +509,8 @@ export async function exchangeLineSession(handle: string, proof: BrowserProof, i
 }
 export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; sealedSubject?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
  proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta, purpose: "invite" | "bind", ticks?: PhoneTicks) {
+ // Nobody accepts a text other than the one they were shown. Compared before an attempt, a code or LINE's answer is used.
+ if (purpose === "invite" && (ticks || input.portalConsent === "true")) await requireShownTerms(ticks ? ticks.shown : input.shownTerms);
  if (purpose === "invite" && !ticks) {
   const emailJoin = await acceptInviteEmailCode(input, proof, resolve, meta);
   if (emailJoin) return emailJoin;
@@ -660,7 +665,7 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
  if (mintedLoginEmail(contact.login_email ?? "")) {
   if (!await mintedWizardJoinOn(c, f, contact.user_id, contact.login_email)) return { lineJoin: true, joinContactCompany: true };
   const place = await inviteJoinPlaceOn(c, f, invitation.lease_id);
-  return { lineJoin: true, joinWithoutCredentials: true, ...(place ? { joinIdentity: place } : {}) };
+  return { lineJoin: true, joinWithoutCredentials: true, shownTerms: await shownTerms(), ...(place ? { joinIdentity: place } : {}) };
  }
  const pinned = portalShownEmail(contact.login_email, invitation.email ?? contact.email);
  const target = normalizeEmail(pinned || "");
@@ -671,7 +676,7 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
  if (contact.user_id && account?.id !== contact.user_id) return { lineJoin: true, joinContactCompany: true };
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
  const place = await inviteJoinPlaceOn(c, f, invitation.lease_id);
- return { lineJoin: true, joinWithoutCredentials: branch !== "existing",
+ return { lineJoin: true, joinWithoutCredentials: branch !== "existing", shownTerms: await shownTerms(),
   ...(branch === "existing" && account?.email_confirmed_at && !mintedLoginEmail(account.email)
    ? { emailCode: await emailCodeViewOn(c, f, account) } : {}), ...(place ? { joinIdentity: place } : {}) };
 }

@@ -228,6 +228,52 @@ test("ON enhanced sharing and approval locks preserve all original capability re
   }
 });
 
+test("VEN-29-AC4a: above 「送出回報」 and 「完工回報」 stands how many after photos go along, and nowhere else", async () => {
+  const texts = {
+    "zh-TW": { 1: "1 張處理後照片會一起送出，之後無法移除。", 3: "3 張處理後照片會一起送出，之後無法移除。" },
+    en: { 1: "1 after photo will be sent with this and can't be removed afterwards.", 3: "3 after photos will be sent with this and can't be removed afterwards." },
+  } as const;
+  const state = { locked: false, currentEvent: "none", requestId: "r", versionId: "v" };
+  const link: NonNullable<VendorJobPage["vendorLink"]> = { capability: "write", sharingApproved: true, typeFields: [] };
+  for (const enabled of [true, false]) for (const v2 of [true, false]) for (const locale of ["zh-TW", "en"] as const) {
+    const draw = async (extra: Partial<VendorJobPage>, current: Record<string, unknown> | null = state) =>
+      (await page(pageSource, { enabled, v2, locale, job: { ...job, vendorLink: link, ...extra }, state: current }).html()).replace(/&#x27;/g, "'");
+    const count = (html: string) => html.split('data-testid="vendor-photos-go"').length - 1;
+    for (const n of [1, 3] as const) {
+      const html = await draw({ unsentPhotos: n });
+      const line = `<p data-testid="vendor-photos-go">${texts[locale][n]}</p>`;
+      assert.equal(html.split(line).length, 3, "above both buttons");
+      assert.match(html.slice(html.indexOf(line) + line.length), /^<button[^>]*data-testid="vendor-submit"/);
+      assert.match(html.slice(html.lastIndexOf(line) + line.length), /^<button[^>]*data-testid="vendor-complete"/);
+    }
+    assert.equal(count(await draw({})), 0, "no photo waits");
+    assert.equal(count(await draw({ unsentPhotos: 1 }, null)), 1, "no estimate: only the cost");
+    assert.equal(count(await draw({ unsentPhotos: 1, reported: true }, null)), 0, "reported: no step left");
+    assert.equal(count(await draw({ unsentPhotos: 1 }, { ...state, locked: true })), 0, "waiting for the owner: neither step can be taken");
+    assert.equal(count(await draw({ unsentPhotos: 1, vendorLink: { ...link, capability: "read_only" } })), 0, "reading only");
+    // The steps that don't finish the job, a time and a decline, say nothing.
+    const html = await draw({ unsentPhotos: 1 });
+    for (const step of ["vendor-propose", "vendor-reject"]) assert.doesNotMatch(html.slice(0, html.indexOf(`data-testid="${step}"`)).split("<form").at(-1)!, /vendor-photos-go/);
+  }
+});
+
+test("VEN-29-AC4a: when no step is left that would send a photo, the sentence stands where the upload was", async () => {
+  const link: NonNullable<VendorJobPage["vendorLink"]> = { capability: "write", sharingApproved: true, typeFields: [] };
+  const texts = { "zh-TW": "此工單已回報，無法再新增照片。如需補照片，請聯絡安居物業。",
+    en: "This work order has been reported, so no more photos can be added. To add photos, please contact 安居物業." } as const;
+  for (const enabled of [true, false]) for (const v2 of [true, false]) for (const locale of ["zh-TW", "en"] as const) {
+    const draw = (extra: Partial<VendorJobPage>) => page(pageSource, { enabled, v2, locale, job: { ...job, vendorLink: link, ...extra } }).html();
+    const over = await draw({ reported: true, photosOver: "安居物業" });
+    assert.equal(over.split(`<p data-testid="vendor-photos-over">${texts[locale]}</p>`).length, 2);
+    assert.doesNotMatch(over, /data-testid="vendor-photo"/);
+    // Something is still to be sent (or 「重開」 made it so): the upload, and no sentence.
+    for (const extra of [{}, { reported: true }]) {
+      const open = await draw(extra);
+      assert.match(open, /data-testid="vendor-photo"/); assert.doesNotMatch(open, /vendor-photos-over/);
+    }
+  }
+});
+
 test("server brand reader: org comes only from bearer gateway; exact job/org/ticket joins, no list or writes", async () => {
   const sql: { query: string; params: unknown[] }[] = []; const flags: string[] = [];
   let enabled = true; let admitted = true; let disappear = false;
@@ -352,8 +398,9 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutLineSend(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutVendorLinkOff(source(file))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutVendorLinkOff(source(file)))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
+    actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
   }
 });
@@ -376,6 +423,51 @@ function withoutLineSend(text: string) {
   for (const addition of ['import { scheduleLineSend } from "./line/send-now";\n', '  scheduleLineSend("vendor_job", jobId, session);\n']) {
     assert.equal(text.split(addition).length, 2, addition);
     text = text.replace(addition, "");
+  }
+  return text;
+}
+
+// Spec-Change: VEN-29-AC4a, no upload when no step is left that would send a photo: a sentence stands there on the estimate page too.
+function withoutPhotosOver(file: string, text: string) {
+  if (file !== "src/app/v/[token]/estimate/page.tsx") return text;
+  for (const [from, to] of [
+    ['import { vendorPhotosOver } from "@/server/b097-vendor-photos";\n', ""],
+    ["  const over = await vendorPhotosOver(token);\n", ""],
+    ['{over !== null ? <p data-testid="vendor-photos-over">{t("i_vendor_photos_over", { company: over })}</p> : <TicketPhotoUpload ', "<TicketPhotoUpload "],
+    [', over: t("i_vendor_photos_over") }}', " }}"],
+    ["extra={{ token }} />}", "extra={{ token }} />"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
+// Spec-Change: VEN-29-AC4a, a photo of the finished work that no report has sent isn't one staff can share.
+function withoutUnsentPhotos(text: string) {
+  for (const [from, to] of [
+    [" AND app.b097_photo_shown(id, vendor_job_id, phase)", ""],
+    [" AND app.b097_photo_shown(a.id, a.vendor_job_id, a.phase)", ""],
+    ["  /** VEN-29-AC4a: how many photos of the finished work go along with the step that finishes the job. Absent when there is none. */\n  unsentPhotos?: number;\n  /** VEN-29-AC4a: no step is left that would send a photo, so none can be added. The company to ask instead. */\n  photosOver?: string;\n", ""],
+    // No upload when no step is left that would send a photo: refused when it is signed, when it arrives, and under the lock.
+    ["import { assertVendorPhotosOpen, discardVendorUpload, refuseVendorUpload, refuseVendorUploadOn, vendorPhotosOverOn } from \"./b097-vendor-photos\";\n",
+      ""],
+    ["  await assertVendorPhotosOpen(token);\n",
+      ""],
+    ["  return svc(null, async (client): Promise<string | { over: string }> => {\n    await lockVendorPhotoTicket(client, job);\n    const over = await refuseVendorUploadOn(client, hash, input.path);\n    if (over !== null) return { over };\n",
+      "  return svc(null, async (client) => {\n    await lockVendorPhotoTicket(client, job);\n"],
+    ["  const hash = hashVendorToken(token);\n  // VEN-29-AC4a: reported from another page meanwhile. This page then says so; nothing of the file is kept.\n  if (isTicketPhotoPath(input.path, job.org_id, job.ticket_id) && vendorUploadGrantMatches(hash, job.ticket_id, input.path, input.uploadToken ?? \"\")) {\n    await refuseVendorUpload(hash, input.path);\n  }\n  if (enhanced) {\n    await svc(null, (client) => lockedVendorLink(client, job, hash));\n  }\n  if (!isTicketPhotoPath(input.path, job.org_id, job.ticket_id)) throw new FlowError(\"errors.forbidden\");\n",
+      "  if (enhanced) {\n    await svc(null, (client) => lockedVendorLink(client, job, hashVendorToken(token)));\n  }\n  if (!isTicketPhotoPath(input.path, job.org_id, job.ticket_id)) throw new FlowError(\"errors.forbidden\");\n  const hash = hashVendorToken(token);\n"],
+    ["    const attached = await attachVendorPhoto(job, hash, {",
+      "    return await attachVendorPhoto(job, hash, {"],
+    ["    return typeof attached === \"string\" ? attached : await discardVendorUpload(attached.over, input.path);\n",
+      ""],
+    // VEN-01: the photo route follows the same rule as the page, photos while the job is theirs.
+    ["            AND app.b097_photos_open(j.id) AND (a.vendor_job_id = j.id OR EXISTS (",
+      "            AND ((a.vendor_job_id = j.id\n              AND t.status IN ('open', 'triaged', 'assigned', 'in_progress', 'on_hold', 'resolved')) OR EXISTS ("],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
   }
   return text;
 }
@@ -405,7 +497,7 @@ function withoutVendorLinkOff(text: string) {
   };
   const report = "export async function submitVendorReport(", stream = "/** Authorize and deliver private bytes in one transaction";
   const loader = block(text, "/** The open link of a repair of which nothing is shared", report);
-  assert.equal(createHash("sha256").update(loader).digest("hex"), "cf616cb841bc8c421462e1e1beb61d70ecb1a7efc42ed2e2e58f7e92ce1d8277");
+  assert.equal(createHash("sha256").update(loader).digest("hex"), "2ce88f8c6390fa3e021ccbb2c07516e80f0bef2e1495de222b1510a9951951b4");
   return text
     .replace("export async function vendorLinkEnabledOn(", "async function vendorLinkEnabledOn(")
     // Spec-Change: MGT-184-AC8, staff get no link while the vendor can't open it.

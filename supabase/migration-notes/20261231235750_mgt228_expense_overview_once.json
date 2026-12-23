@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-228 (CoS 2026-12-23): the expense page took about 5 seconds for 300 expenses and 480 issued reports, because one function looked through all reports for each expense. Only app.expense_corrections_overview is replaced, with the same name, arguments, answer, checks and grants; it now reads what the page needs in one pass. The app before and after works with it. No table, index, grant, data or flag change."
+}

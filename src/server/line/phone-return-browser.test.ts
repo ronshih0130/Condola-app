@@ -1,3 +1,4 @@
+import "../legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -12,7 +13,7 @@ import { inviteJoinPanel } from "./invite-join-panel";
 import { randomProof } from "./login-link";
 import { phoneFixture } from "./phone-return-fixture";
 import { openPhoneReturn, phoneAlias, phoneCookieNames } from "./phone-return";
-import { PRIVACY_VERSION, TERMS_VERSION } from "../legal-versions";
+import { shownTerms } from "../shown-terms";
 import { cookie, LINE_CSRF_COOKIE, phoneTicks } from "./login-routes";
 
 // PLT-76-AC11: the one card, LINE, then the join finishes by itself in the same window.
@@ -26,10 +27,10 @@ test("PLT-75 AC7 / PLT-76 AC11 " + engine + " joins in a second cookie store wit
  const bundle = await build({ stdin: { contents: `
   import {createRoot} from "react-dom/client";
   import {InviteAcceptV3} from "./src/components/v3/invite/invite-accept";
-  createRoot(document.querySelector("main")).render(<InviteAcceptV3 shown="" locale="zh-TW" token={document.body.dataset.invite}
+  createRoot(document.querySelector("main")).render(<InviteAcceptV3 shown="${await shownTerms()}" locale="zh-TW" token={document.body.dataset.invite}
    lead="Example" line={{orgId:"fixture", persona:"tenant", handoff:true}} lineAgain={location.search==="?line=again"}
    lineReturn={location.pathname.split("/")[2]} lineIncomplete={location.search==="?line=incomplete"}
-   joinHere={location.search ? ${JSON.stringify({ terms: TERMS_VERSION, privacy: PRIVACY_VERSION })} : undefined}/>);
+   joinHere={!!location.search}/>);
  `, loader: "tsx", resolveDir: process.cwd() }, bundle: true, write: false, jsx: "automatic", platform: "browser",
   define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" } });
  // Same ephemeral localhost TLS setup as the PLT-59 private runner. Keep Secure cookies intact.

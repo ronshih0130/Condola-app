@@ -1,3 +1,4 @@
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import test, { mock } from "node:test";
@@ -14,6 +15,7 @@ import { createWebhookPost } from "./line/webhook";
 import { phoneCookieNames, phoneSlot } from "./line/phone-return";
 import { decryptRecipient } from "./line/recipient-crypto";
 import { resetAndSeed } from "./seed";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
@@ -82,7 +84,7 @@ async function returned(kind: "phone" | "computer", page: "new" | "old" = "new")
   else finish = { flow: jar.get(LINE_FLOW_COOKIE)! };
   const subject = kind === "phone" ? names.subject : "condola_line_subject", csrf = jar.get(kind === "phone" ? names.csrf : LINE_CSRF_COOKIE)!;
   const join = async (more: Record<string, string> = {}, status = 200) => {
-    const response = await handlers.accept(post("/api/line/invites/accept", jar, csrf, { ...finish, consentTextKey: "line.binding.v1", portalConsent: "true", ...more }));
+    const response = await handlers.accept(post("/api/line/invites/accept", jar, csrf, { ...finish, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms(), ...more }));
     assert.equal(response.status, status, await response.clone().text());
     return response;
   };

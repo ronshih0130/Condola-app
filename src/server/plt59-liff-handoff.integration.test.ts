@@ -1,9 +1,11 @@
 // Spec-Change: PLT-59 PR 3 — successful flagged card joins now require both explicit consents.
 import { phoneCookieNames } from "./line/phone-return";
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
@@ -385,7 +387,7 @@ test("redemption reaches ordinary NEW join; verified same-subject replay after j
  const opened = await result(await open(code)); assert.equal(opened.kind, "flow");
  const entry = await createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: "?portal=tenant&flow=" + opened.flow }));
  assert.match((await result(entry)).panel, /plt59-line-new/);
- const accepted = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1", portalConsent: "true" }));
+ const accepted = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms() }));
  assert.equal(accepted.status, 200);
  assert.equal((await result(accepted)).next, "/t");
  const replay = await result(await open(code)); assert.deepEqual(replay, { kind: "home", orgId: ORG_ID });
@@ -403,7 +405,7 @@ test("existing verified subject for another principal cannot bind or establish a
  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
  await db.query("UPDATE contacts SET user_id=NULL,email=$2 WHERE id=$1", [contact, `plt59-${randomUUID()}@example.test`]);
  const next = await invite(), code = await codeFrom(next.token), opened = await result(await open(code));
- const refused = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1", portalConsent: "true" }));
+ const refused = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms() }));
  assert.equal(refused.status,409);
  // Spec-Change: 20-build/specs/B-033.md:35 — the refusal also says that this LINE account is linked to another login, never whose.
  assert.deepEqual(await refused.clone().json(),{error:"identity_conflict",linked:true});
@@ -601,7 +603,7 @@ for (const existing of [false, true]) test("PLT-75 AC1/2 two simultaneous first 
   assert.match(entry.panel, /name="consent"/);
   assert.match(entry.panel, /name="portalConsent"/);
  }
- const joined = await result(await submit({ consentTextKey: "line.binding.v1", portalConsent: "true", ...(existing ? { emailCode } : {}) }));
+ const joined = await result(await submit({ consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms(), ...(existing ? { emailCode } : {}) }));
  assert.equal(joined.next, "/t");
  assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [f.id])).rows[0].status, "accepted");
 });

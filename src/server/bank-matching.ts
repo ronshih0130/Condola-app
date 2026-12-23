@@ -189,9 +189,9 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
     }
     if (payment.status === "submitted") {
       const invoices = await lockAllocationInvoices(client,session.orgId,payment.lease_id);
-      if (Number(payment.amount_minor) > invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor),0)) throw fail();
       if (resultEnabled && !await lockPaymentResultContext(client,session,payment.lease_id)) throw fail();
       await assertOtherPayment(client,session.orgId,payment,invoices,input.recordedShown); // MGT-226-AC7
+      if (Number(payment.amount_minor) > invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor),0)) throw fail();
       await client.query(`UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now(),bank_transaction_id=$3,report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE org_id=$4 AND id=$1`,[payment.id,session.userId,input.bankId,session.orgId]);
       await allocateAndLedger(client,payment,session.userId,invoices,session.role ?? session.kind);
       if (resultEnabled) await client.query(`SELECT app.b010_record_confirmation($1,false,'bank_match')`,[payment.id]);

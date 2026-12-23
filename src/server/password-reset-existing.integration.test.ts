@@ -16,6 +16,7 @@ import { acceptLineLink } from "./line/login-link";
 import { useEmailBinding as setEmailBinding } from "./mail";
 import { MAIL_DAILY_KEY } from "./mail-limit";
 import { issuePortalInvite } from "./portal-invite";
+import { shownTerms } from "./shown-terms";
 import { confirmSupabaseAccessToken, confirmSupabaseTokenHash, resendSignup, startSignup } from "./signup";
 import { actionConfirmSupabaseHash } from "./signup-actions";
 import { directoryContactEditView, editDirectoryContact } from "./tenant-directory-edit";
@@ -115,7 +116,7 @@ async function withCode(enter = true): Promise<Account> {
     code = /驗證碼是 (\d{6})，/.exec(message.text)![1];
     return { ok: true, messageId: randomUUID(), provider: "cloudflare" };
   });
-  if (enter) await acceptLineLink({ flow: joining.flow, emailCode: code, consentTextKey: "line.binding.v1", portalConsent: "true" }, joining.proof, joining.resolve, meta, "invite");
+  if (enter) await acceptLineLink({ flow: joining.flow, emailCode: code, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms() }, joining.proof, joining.resolve, meta, "invite");
   await query("DELETE FROM org_members WHERE org_id=$1 AND user_id=$2", [ORG2_ID, account.user]);
   const codes = (await query("SELECT consumed_at IS NOT NULL AS entered FROM app.plt59_email_codes WHERE user_id=$1", [account.user])).rows;
   assert.deepEqual(codes, [{ entered: enter }]);
