@@ -2879,28 +2879,34 @@ export async function approveMatch(session: Session, suggestionId: string, optio
   return { leaseId };
 }
 
+/**
+ * Which report a bill of these homes stands on: the latest issued one of an owner of the home with a confirmed payment of the bill in its month.
+ * All their bills, also older ones: a payment can have been moved or reversed, or a report withdrawn, since the last time.
+ * Each table is read once, by what the step before found, and only then joined. Row security asks a function for every row it looks at, so
+ * joined in one go the plan could ask it for each pair of a payment and a report: seconds for one report while the tables' statistics are old.
+ */
+export const STATEMENT_OF_BILL_SQL = `
+  WITH bills AS MATERIALIZED (SELECT id, lease_id FROM invoices WHERE org_id = $1 AND property_id = ANY($2::uuid[])),
+  parts AS MATERIALIZED (SELECT invoice_id, payment_id FROM payment_allocations WHERE invoice_id = ANY(ARRAY(SELECT id FROM bills))),
+  paid AS MATERIALIZED (SELECT pay.id, ${paymentMonthDaySql("pay")} AS day FROM payments pay
+    WHERE pay.id = ANY(ARRAY(SELECT payment_id FROM parts)) AND pay.status = 'confirmed'),
+  homes AS MATERIALIZED (SELECT id, property_id FROM leases WHERE id = ANY(ARRAY(SELECT lease_id FROM bills))),
+  owners AS MATERIALIZED (SELECT property_id, owner_contact_id FROM property_owners WHERE property_id = ANY(ARRAY(SELECT property_id FROM homes))),
+  reports AS MATERIALIZED (SELECT id, owner_contact_id, period_start, period_end FROM owner_statements
+    WHERE org_id = $1 AND status = 'issued' AND owner_contact_id = ANY(ARRAY(SELECT owner_contact_id FROM owners)))
+  SELECT DISTINCT ON (bills.id) bills.id AS invoice_id, reports.id AS statement_id
+    FROM bills JOIN parts ON parts.invoice_id = bills.id JOIN paid ON paid.id = parts.payment_id
+    JOIN homes ON homes.id = bills.lease_id JOIN owners ON owners.property_id = homes.property_id
+    JOIN reports ON reports.owner_contact_id = owners.owner_contact_id AND paid.day BETWEEN reports.period_start AND reports.period_end
+   ORDER BY bills.id, reports.period_end DESC, reports.id DESC`;
+
 /** Point each paid invoice at the latest issued statement that includes its payment. The ledger pointer is not involved. */
 async function linkStatementInvoices(client: Client, orgId: string, propertyIds: string[]) {
   if (propertyIds.length === 0) return;
   await client.query(
     `UPDATE invoices i
         SET owner_statement_id = picked.statement_id
-       FROM (
-         SELECT DISTINCT ON (inv.id) inv.id AS invoice_id, s.id AS statement_id
-           FROM invoices inv
-           JOIN payment_allocations a ON a.invoice_id = inv.id
-           JOIN payments pay ON pay.id = a.payment_id AND pay.status = 'confirmed'
-           JOIN leases l ON l.id = inv.lease_id
-           JOIN property_owners po ON po.property_id = l.property_id
-           JOIN owner_statements s ON s.owner_contact_id = po.owner_contact_id
-            AND s.org_id = inv.org_id
-            AND s.status = 'issued'
-            AND ${paymentMonthDaySql("pay")} >= s.period_start
-            AND ${paymentMonthDaySql("pay")} <= s.period_end
-          WHERE inv.org_id = $1
-            AND inv.property_id = ANY($2::uuid[])
-          ORDER BY inv.id, s.period_end DESC, s.id DESC
-       ) picked
+       FROM (${STATEMENT_OF_BILL_SQL}) picked
       WHERE i.id = picked.invoice_id
         AND i.owner_statement_id IS DISTINCT FROM picked.statement_id`,
     [orgId, propertyIds],
