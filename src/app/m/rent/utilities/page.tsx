@@ -15,6 +15,11 @@ import { monthBounds, taipeiToday } from "@/server/money";
 import { can } from "@/server/perms";
 import { listUtilityBoard, utilityRunDetail } from "@/server/utility-posting";
 import { getSession } from "@/server/session";
+import { TaipowerChoice } from "@/components/v3/m/utilities/taipower-form";
+import { TaipowerPanel } from "@/components/v3/m/utilities/taipower-panel";
+import { taipowerCopy } from "@/i18n/lanes/brand-v3-taipower";
+import { taipowerView } from "@/server/taipower-bill";
+import { actionRecordTaipowerBill } from "@/server/taipower-action";
 
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
@@ -102,6 +107,10 @@ export default async function UtilityPostingPage({
   const formSpaces = correctionDetail ? correctionDetail.correctionSpaces : selected?.spaces ?? [];
   const canPrepare = !!selected && (correctionDetail ? correctionDetail.correctionAvailable : selected.spaces.length > 0);
   const money = (minor: number, currency: string) => signedMoney(minor, currency, session.locale, v2);
+  // MGT-198, 3.0 only: null keeps this page as it was.
+  const taipower = selected ? await taipowerView(session, selected.propertyId, detail?.run.id ?? null) : null;
+  const tc = taipowerCopy(session.locale);
+  const unanswered = params.error === "errors.taipowerPayer" && taipower?.payer === null;
   const statusLabel = utilityStatusLabel(t, detail?.run.status);
   const formPeriod = detail
     ? { start: detail.run.period_start, end: detail.run.period_end }
@@ -110,7 +119,8 @@ export default async function UtilityPostingPage({
   return (
     <>
       <PageHeader title={t("i_utility_title")} crumb={<Link href="/m/rent">{t("i_rentroll_title")}</Link>} />
-      <ErrorBanner t={t} error={params.error} />
+      {taipower ? <link rel="stylesheet" href="/brand/v3/taipower.css" /> : null}
+      <ErrorBanner t={t} error={unanswered ? undefined : params.error} />
       {params.saved === "posted" && detail?.run.status === "posted" ? <div className="alert ok" data-testid="utility-saved">{t("i_utility_saved")}</div> : null}
       {params.saved === "void" ? <div className="alert ok">{t("i_utility_voided")}</div> : null}
       <p className="small">{t("i_utility_hint")}</p>
@@ -160,6 +170,9 @@ export default async function UtilityPostingPage({
             <Link href={`/m/properties/${selected.propertyId}/edit`} style={{ marginLeft: "auto" }}>{t("i_utility_settings")}</Link>
           </div>
           <h3 style={{ marginTop: 16 }}>{t("i_utility_section_bill")}</h3>
+          {taipower && !correctionDetail ? taipower.payer ? (
+            <p data-testid="taipower-answer">{tc.question} <b>{tc[taipower.payer]}</b></p>
+          ) : <TaipowerChoice copy={tc} refused={unanswered} /> : null}
           <div className="grid2">
             <div className="fg">
               <label className="f">{t("i_bill_total")}</label>
@@ -264,6 +277,9 @@ export default async function UtilityPostingPage({
               ) : null}
             </tbody>
           </table>
+          {taipower?.effect ? (
+            <TaipowerPanel locale={session.locale} effect={taipower.effect} money={money} canPost={canPost} unitId={detail.run.unit_id} runId={detail.run.id} record={actionRecordTaipowerBill} />
+          ) : null}
           {canPost && detail.run.status !== "void" && detail.run.status !== "posted" ? (
             <div className="bd">
               <UtilityConfirmForm

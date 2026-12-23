@@ -16,7 +16,6 @@ export function roomInviteFlagSql(org: string): string {
   return `EXISTS (
     SELECT 1 FROM public.organizations ro CROSS JOIN public.platform_settings rs
     WHERE ro.id=${org} AND rs.key='room_invite_v1'
-      AND clock_timestamp() < '2027-02-01T08:00:00Z'::timestamptz
       AND ro.feature_flags->'room_invite_v1'='true'::jsonb
       AND rs.value->'enabled'='true'::jsonb
       AND jsonb_typeof(rs.value->'allowed_org_ids')='array'

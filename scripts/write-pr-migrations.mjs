@@ -14,10 +14,6 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
-  "supabase/migrations/20261231235460_feature_end_dates.sql": {
-    addOnly: false,
-    reason: "MGT-172, MGT-176, OWN-38, OPR (CoS 12/22): replaces app.b005_resend_claim, app.m176_enabled, app.b062_enabled and app.owner_payment_reminders_enabled without their fixed 2027-02-01 end date; the switches and each setting's own expires_at still decide. Same signatures, SECURITY DEFINER, search_path, owner and grants; the bodies before are checked by hash. No table, policy, trigger, data or flag change.",
-  },
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,
     reason: "PLT-42-AC1 (Ron 2026-12-22, one staging test): one new private table (RLS on, no client grants) with time, tokens, cost and a result code per AI call, and two SECURITY DEFINER gateways for service_role that enforce the US$1 cap. No existing object, grant, policy, trigger or data changes.",
@@ -1230,6 +1226,22 @@ const added = {
   "supabase/migrations/20261106020000_b010_payment_result_events.sql": {
     addOnly: true,
     reason: "Adds private lease collector reserve and append-only one-per-payment confirmation audit (CAP-M-35 proxy-owner confirm), nullable source-event dedupe/source metadata, and context-checked SECURITY DEFINER collector/record/audit functions; no table grants, backfill or flag seed; payment_results_v2 stays OFF.",
+  },
+  "supabase/migrations/20261231235320_visit_time_no_estimate.sql": {
+    addOnly: false,
+    reason: "VEN-27 / TEN-56-AC3 / MGT-146: five tables may hold a visit time without an estimate version (one CHECK, one unique key, four version-free foreign keys). Replaces two private functions and patches six; owner, grants and settings stay. Function review required. No backfill or flag change.",
+  },
+  "supabase/migrations/20261231235310_mgt203_late_bill_due.sql": {
+    addOnly: false,
+    reason: "MGT-203-AC1: one line in each full-bill planner: a bill planned after its payment day is due 7 days after today; the owner reminder orders equal due dates by rent month. Fingerprint-checked patches; same signatures, owners, privileges and search paths. No stored bill changes.",
+  },
+  "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": {
+    addOnly: false,
+    reason: "MGT-198 / Ron and CoS 2026-12-22: one private table for who pays each property's Taipower bill with a role-checked reader and writer; three nullable columns on expenses (the bill's days and the later month it counts in); fn_expense_locks checks the month an expense counts in. Function and privilege review required. No backfill or flag change.",
+  },
+  "supabase/migrations/20261231235460_feature_end_dates.sql": {
+    addOnly: false,
+    reason: "MGT-172, MGT-176, OWN-38, OPR (CoS 12/22): replaces app.b005_resend_claim, app.m176_enabled, app.b062_enabled and app.owner_payment_reminders_enabled without their fixed 2027-02-01 end date; the switches and each setting's own expires_at still decide. Same signatures, SECURITY DEFINER, search_path, owner and grants; the bodies before are checked by hash. No table, policy, trigger, data or flag change.",
   },
 };
 

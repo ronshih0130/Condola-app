@@ -59,7 +59,7 @@ test("MGT-143-AC4 / OWN-38-AC3: only the owner preview path selects invoice peri
   }} as unknown as import("pg").Client;
   const legacy=[
     {sql:"SELECT id::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid') ORDER BY id FOR UPDATE",params:["o","l"]},
-    {sql:"SELECT id::text,balance_minor::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,created_at,id",params:["o","l",["a","b"]]},
+    {sql:"SELECT id::text,balance_minor::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,period_start,created_at,id",params:["o","l",["a","b"]]},
   ];
   await lockAllocationInvoices(c,"o","l");
   assert.deepEqual(calls,legacy);

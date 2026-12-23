@@ -177,6 +177,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
             {notes.map(n => <span key={n} className="v3-money-sub v3-j32-note" data-testid="bills-note">{n}</span>)}
             {row.pastEndDate && row.endDate ? <span className="v3-money-sub v3-j32-note" data-testid="bills-past-end">{fill(c.pastEnd, { date: md(row.endDate) })}</span> : null}
             {failed ? <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{m.notGenerated}</ManagerStatusTag></span> : null}
+            {row.state === "ready" && row.lateDue ? <span className="v3-money-sub v3-j32-note" data-testid="bills-late-due">{fill(c.lateDue, { date: md(row.lateDue) })}</span> : null}
             {failed ? <span className="v3-money-sub" data-testid="bills-reason">{fullBillFailureMessage(view.failures[row.leaseId], locale)}</span> : null}
             {refused ? <span className="v3-money-sub" data-testid="bills-reason">{reasonText(row.reason, locale)}</span> : null}
             {row.reason!=="deducted_from_deposit"&&row.parts.some(p=>p.state==="deducted_from_deposit")?<span className="v3-money-sub">{c.reasons.deducted_from_deposit}</span>:null}

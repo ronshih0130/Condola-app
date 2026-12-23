@@ -38,6 +38,12 @@ test("a floor is read only when it is plainly a floor", () => {
   assert.deepEqual([floorLabel(3), floorLabel(-1)], ["3F", "B1"]);
 });
 
+test("MGT-198-AC2: the electricity section handed to the page shows, once", () => {
+  const rows = [room("301")];
+  assert.equal(count(html(props(rows, projection(rows), { electricity: <section data-testid="property-electricity" /> })), "property-electricity"), 1);
+  assert.equal(count(html(props(rows)), "property-electricity"), 0);
+});
+
 test("the building has the top floor first; one unknown floor means the list", () => {
   const rows = [room("B1", { floor: "B1" }), room("201", { floor: "2" }), room("202", { floor: "2F" }), room("301")];
   const cells = roomCells(rows, projection(rows), { locale: "zh-TW", today: "2026-12-22" });
