@@ -147,11 +147,15 @@ async function prepareInvite(request: Request, b: Record<string, string>) {
  return res;
 }
 
-/** A person opening the address, as opposed to a script, frame or subresource. Decides only how a refusal looks. */
+/** A person opening the address, as opposed to a script, frame or subresource. A hint from the client, never proof of who it is. */
 function opensPage(request: Request) {
  const mode = request.headers.get("sec-fetch-mode"), dest = request.headers.get("sec-fetch-dest");
  return request.method === "GET" && (request.headers.get("accept") ?? "").includes("text/html")
   && (!mode || mode === "navigate") && (!dest || dest === "document");
+}
+/** Loaded ahead of a visit that may never happen. */
+function loadsAhead(request: Request) {
+ return ["sec-purpose", "purpose", "x-purpose", "x-moz"].some(name => /prefetch|prerender|preview/i.test(request.headers.get(name) ?? ""));
 }
 function unfinishedReturn(origin: string) {
  return new NextResponse(null, { status: 303, headers: { ...privateHeaders, Location: new URL(phoneReturnFallback, origin).toString() } });
@@ -172,7 +176,8 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
   // proof must never downgrade a bound callback into an invitation transfer.
   const present = (request.headers.get("cookie") ?? "").split(";").map(pair => pair.split("=")[0].trim());
   if (Object.values(names).some(name => present.includes(name))) return redirect(phoneLoginFailure);
-  if (request.method !== "GET" || !single || url.searchParams.has("error")) return redirect(phoneReturnFallback);
+  // Continuing here closes the earlier attempt, so it waits for a page visit. Anything else changes nothing.
+  if (!opensPage(request) || loadsAhead(request) || !single || url.searchParams.has("error")) return redirect(phoneReturnFallback);
   try {
    const token = await recoverPhoneInvite(state);
    if (!token) return redirect(phoneReturnFallback);

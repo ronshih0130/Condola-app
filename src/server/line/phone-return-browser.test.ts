@@ -98,8 +98,10 @@ for (const engine of ["chromium", "webkit"]) test("PLT-75 AC7 " + engine + " joi
   assert.ok(second !== first && calls.mints === 2);
   await b.goto(second);
   await b.locator("#line-confirm").waitFor();
+  // Spec-Change: 20-build/specs/B-033.md:25 — one attempt at a time: the earlier one closes when the invitation continues in another window.
   await a.goto(first);
-  await a.locator("#line-confirm").waitFor();
-  assert.equal(calls.exchanges, 2);
+  await a.locator('[data-testid="invite-v3-line"][href]').waitFor();
+  assert.equal(await a.locator("#line-confirm").count(), 0);
+  assert.equal(calls.exchanges, 1);
  } catch { assert.fail("Cross-browser join failed after " + calls.mints + " mints and " + calls.exchanges + " exchanges"); }
 });

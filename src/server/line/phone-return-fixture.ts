@@ -5,7 +5,7 @@ import type { TestContext } from "node:test";
 import ts from "typescript";
 import { randomProof, type BrowserProof } from "./login-link";
 import { lineAuthorizationUrl } from "./oauth-authorize";
-import { lineHash } from "./login-token";
+import { LineError, lineHash } from "./login-token";
 import { phoneSlot, sealPhoneAttempt, sealPhoneReturn } from "./phone-return";
 
 function load<T>(file: string, mocks: Record<string, unknown>) {
@@ -23,7 +23,7 @@ export function phoneFixture(t: TestContext) {
  t.after(() => { if (old === undefined) delete process.env.ESIGN_EMAIL_SECRET; else process.env.ESIGN_EMAIL_SECRET = old; });
  const token = randomProof();
  const attempts = new Map<string, { proof: BrowserProof; verifier: string; flow: string }>();
- const live = new Map<string, string>();
+ const live = new Map<string, string>(), ended = new Set<string>();
  const issue = (state: string) => live.set(lineHash(state), phoneSlot(state));
  const calls = { lookups: 0, exchanges: 0, callbacks: 0, mints: 0 };
  const config = { readLineConfig: () => ({ platformEnabled: true }) };
@@ -46,6 +46,7 @@ export function phoneFixture(t: TestContext) {
    if (flow.verified_hash || flow.consumed_at || !live.has(hash)) return { rows: [] };
    const return_seal = sealPhoneAttempt(live.get(hash)!, token);
    live.delete(hash);
+   if (/SET [^()]*consumed_at=/.test(sql)) ended.add(hash);
    return { rows: [{ return_seal }] };
   }
   if (sql.includes("FROM invitations")) return { rows: [invite] };
@@ -73,6 +74,7 @@ export function phoneFixture(t: TestContext) {
    const attempt = attempts.get(input.state);
    if (!attempt || attempt.flow !== input.flow || attempt.verifier !== input.verifier ||
     proof.browser !== attempt.proof.browser || proof.csrf !== attempt.proof.csrf || proof.phoneSlot !== phoneSlot(input.state)) throw Error("wrong proof");
+   if (ended.has(lineHash(input.state))) throw new LineError(409, "already_consumed");
    live.delete(lineHash(input.state));
    calls.exchanges++;
    return { next: "/liff?join=" + proof.phoneSlot, cookieMaxAge: 900 };

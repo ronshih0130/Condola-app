@@ -663,7 +663,8 @@ async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, 
    redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry }), verifier };
 }
 /** PLT-75-AC7. Lock the invitation before the flow, as for acceptance. Never admit an
- * exchange, mint a flow, or expose a handle to the returning browser. */
+ * exchange, mint a flow, or expose a handle to the returning browser. One attempt at a time:
+ * opening the seal also closes this attempt, and the invitation continues with a new one. */
 export async function recoverPhoneInvite(state: string) {
  const hash = lineHash(state), slot = phoneSlot(state);
  return lineTransaction(async c => {
@@ -682,14 +683,14 @@ export async function recoverPhoneInvite(state: string) {
     WHERE state_hash=$1 AND return_seal IS NOT NULL AND kind='invite' AND persona='tenant'
      AND consumed_at IS NULL AND verified_hash IS NULL AND oauth_started_at IS NOT NULL
      AND attempts<5 AND expires_at>clock_timestamp() FOR UPDATE
-  ) UPDATE app.b033_line_flows f SET return_seal=NULL FROM prior
+  ) UPDATE app.b033_line_flows f SET return_seal=NULL,consumed_at=clock_timestamp() FROM prior
    WHERE f.id=prior.id AND f.id=$2 AND f.invitation_id=$3 AND f.invitation_hash=$4
     AND f.org_id=$5 AND f.contact_id=$6 AND f.line_channel_id=$7 AND f.entry_unified AND f.expires_at>clock_timestamp()
    RETURNING prior.return_seal`, [hash, peek.id, peek.invitation_id, peek.invitation_hash, peek.org_id, peek.contact_id, peek.line_channel_id])).rows[0];
   if (!taken) return null;
   const token = openPhoneAttempt(slot, taken.return_seal);
   if (!token || hashInviteToken(token) !== peek.invitation_hash) return null;
-  // A dead invitation must not restore the spent seal by rolling back the transaction.
+  // A dead invitation must not restore the spent seal or the closed attempt by rolling back the transaction.
   const invite = await inviteOn(c, peek.invitation_id, peek.invitation_hash).catch(error => {
    if (error instanceof LineError) return null;
    throw error;
