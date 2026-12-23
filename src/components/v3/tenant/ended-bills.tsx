@@ -18,7 +18,6 @@ function rowText(bill: EndedLeaseBill, locale: Locale): string {
   const money = (minor: number) => moneyLabel(minor, bill.currency, locale), party = bill.payee === "owner" ? pay.payeeOwner : bill.company;
   switch (row.kind) {
     case "due": return own.due.replace("{amount}", () => money(row.amountMinor));
-    case "waiting": return own.waiting.replace("{amount}", () => money(row.amountMinor)).replace("{company}", () => party);
     case "reported": return (row.restMinor > 0 ? pay.waitingRest : pay.waiting).replace("{pending}", () => money(row.pendingMinor)).replace("{company}", () => party).replace("{rest}", () => money(row.restMinor));
   }
 }

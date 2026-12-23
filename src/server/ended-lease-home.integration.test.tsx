@@ -44,8 +44,8 @@ test.after(async () => {
   await clone?.cleanup();
 });
 
-async function flags(v3: boolean, history = true, orgs = [ORG_ID]) {
-  const org = { brand_v2: v3, brand_v3: v3, brand_v4: false, tenant_payment_history: history, tenant_report_edit: true, payee_details: false, mgt176_payee_s1: false, tenant_payment_screenshots: v3 };
+async function flags(v3: boolean, history = true, orgs = [ORG_ID], v4 = false) {
+  const org = { brand_v2: v3, brand_v3: v3, brand_v4: v4, tenant_payment_history: history, tenant_report_edit: true, payee_details: false, mgt176_payee_s1: false, tenant_payment_screenshots: v3 };
   await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=ANY($1::uuid[])", [orgs, JSON.stringify(org)]);
   for (const key of ["tenant_payment_history", "tenant_report_edit", "payee_details", "tenant_payment_screenshots"] as const) {
     await sql("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: orgs })]);
@@ -180,23 +180,38 @@ test("TEN-64-AC4: a running lease: its own bill, and one line about the old ones
   assert.ok(running);
 });
 
-test("TEN-64-AC2, TEN-52-AC3: an occupant sees totals only, a guarantor and other people nothing", async () => {
-  await flags(true);
-  const t = await tenant(), roommate = await tenant(), occupant = await tenant(), guarantor = await tenant(), stranger = await tenant(), old = await lease(t, "ended"), voided = await lease(t, "cancelled");
-  await join(old, roommate, "co_tenant"); await join(old, occupant, "occupant"); await join(old, guarantor, "guarantor");
-  await reported(old, 40000);
-  as(roommate); assert.match(await home(), /已回報 NT\$400・等待[^<]+確認；還差 NT\$600/);
-  as(occupant);
-  assert.equal(await pay(), page(old));
-  let html = await home(); assert.match(html, /待繳 NT\$1,000/); assert.ok(!html.includes("已回報"));
-  await reported(old, 60000);
-  html = await home(); assert.match(html, />NT\$1,000・等待[^<]+確認</); assert.ok(!html.includes("已回報"));
-  as(guarantor); html = await pay(); assert.ok(html.includes(EMPTY)); assert.ok(html.includes(LINK));
-  as(stranger); for (const one of [await pay(), await home()]) { assert.ok(one.includes(EMPTY)); assert.ok(!one.includes(old)); }
-  as(t); assert.ok(!(await home()).includes(voided), "a voided lease's bill doesn't count");
-  await sql("UPDATE contacts SET user_id=NULL WHERE id=$1", [t.contact]);
-  assert.ok(!(await home()).includes(old), "a cancelled join");
-});
+for (const v4 of [false, true]) {
+  test(`TEN-64 (CoS, 2026-12-23): only the people who signed: no row, amount, jump or line for an occupant, a guarantor or anybody else (${v4 ? "4.0" : "3.0"})`, async () => {
+    await flags(true, true, [ORG_ID], v4);
+    const t = await tenant(), roommate = await tenant(), occupant = await tenant(), guarantor = await tenant(), stranger = await tenant(), old = await lease(t, "ended"), voided = await lease(t, "cancelled");
+    await join(old, roommate, "co_tenant"); await join(old, occupant, "occupant"); await join(old, guarantor, "guarantor");
+    as(roommate); assert.equal(await pay(), page(old)); assert.deepEqual(rows(await home()), [old]);
+    const silent = (html: string) => { for (const mark of [old, TITLE, FAILED, "1,000", "待繳", "已回報", "等待", "ended-bill"]) assert.ok(!html.includes(mark), mark); };
+    const nothing = async (person: Tenant, link: boolean) => {
+      as(person);
+      for (const html of [await pay(), await pay({ ended: "1" })]) { assert.ok(html.includes(EMPTY)); assert.equal(html.includes(LINK), link); silent(html); }
+      const html = await home(); assert.ok(html.includes(EMPTY)); silent(html);
+    };
+    for (const pending of [0, 40000, 60000]) {
+      if (pending) await reported(old, pending);
+      for (const person of [occupant, guarantor]) await nothing(person, true);
+      await nothing(stranger, false);
+    }
+    as(roommate); assert.match(await home(), /已回報 NT\$1,000・等待[^<]+確認</);
+    // The mail's link: the lease's own page, which has no bill for them (ended-lease-pay.integration.test.tsx).
+    for (const person of [occupant, guarantor]) { as(person); assert.equal(await pay({ lease: old, via: "n" }), `${page(old)}?via=n`); }
+    // A bill that can't be read is not their matter either.
+    await sql("UPDATE properties SET currency='USD' WHERE id=(SELECT property_id FROM leases WHERE id=$1)", [old]); await sql("UPDATE leases SET currency='USD' WHERE id=$1", [old]);
+    await nothing(occupant, true); as(roommate); assert.ok((await home()).includes(FAILED));
+    // Beside a running lease: its totals as before, and no line about the old one.
+    const running = await lease(t, "active", [200000]); await join(running, occupant, "occupant");
+    await reported(running, 200000); as(occupant);
+    const html = await pay(); assert.ok(!html.startsWith("redirect")); assert.match(html, /2,000/); assert.equal(line(html), null); assert.ok(!html.includes(FAILED));
+    as(t); assert.ok(!(await home()).includes(voided), "a voided lease's bill doesn't count");
+    await sql("UPDATE contacts SET user_id=NULL WHERE id=$1", [t.contact]);
+    assert.ok(!(await home()).includes(old), "a cancelled join");
+  });
+}
 
 test("TEN-64-AC6: ended leases that can't be read are never shown as nothing; a running lease keeps its bill", async () => {
   await flags(true);
@@ -269,8 +284,8 @@ test("TEN-64-AC7: somebody else's lease and one that does not exist get the same
 test("TEN-64-AC2: a row names the owner while the payment account is the owner's, as the lease's own page does, without a payee read", async () => {
   await flags(true);
   const { tenantPayView } = await import("./b090-tenant-pay"), { getSession } = await import("./session");
-  const t = await tenant(), occupant = await tenant(), old = await lease(t, "ended"), other = await lease(t, "ended"), owner = randomUUID(), account = randomUUID();
-  await join(old, occupant, "occupant"); for (const id of [old, other]) await reported(id, 100000);
+  const t = await tenant(), old = await lease(t, "ended"), other = await lease(t, "ended"), owner = randomUUID(), account = randomUUID();
+  for (const id of [old, other]) await reported(id, 100000);
   await sql("INSERT INTO contacts(id,org_id,is_owner,display_name) VALUES($1,$2,true,'Synthetic owner')", [owner, ORG_ID]);
   await sql(`INSERT INTO bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,show_to_tenants,is_default_payee,owner_contact_id)
     VALUES($1,$2,'Owner','Synthetic owner','Example bank','013','1234','TW','TWD',true,false,$3)`, [account, ORG_ID, owner]);
@@ -284,8 +299,6 @@ test("TEN-64-AC2: a row names the owner while the payment account is the owner's
   for (const html of [await pay(), await home()]) { assert.match(row(html, old), /已回報 NT\$1,000・等待屋主確認</); assert.match(row(html, other), /已回報 NT\$1,000・等待[^<]+確認</); assert.ok(!row(html, other).includes("屋主")); }
   assert.equal(await reads(), before, "the lists disclose no account");
   assert.deepEqual([await party(old), await party(other)], ["owner", "company"], "the pages say the same");
-  as(occupant); assert.ok(!(await home()).includes("屋主"), "an occupant isn't shown the account of an ended lease"); assert.equal(await party(old), "company");
-  as(t);
   for (const change of ["archived_at=now()", "archived_at=NULL,show_to_tenants=false"]) {
     await sql(`UPDATE bank_accounts SET ${change} WHERE id=$1`, [account]);
     assert.ok(!(await home()).includes("屋主"), change); assert.equal(await party(old), "company", change);

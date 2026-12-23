@@ -2,35 +2,27 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { endedBillRow, endedBillsToPay, type EndedLeaseBill } from "./ended-lease-bills-rules";
+import { endedBillsToPay, type EndedLeaseBill } from "./ended-lease-bills-rules";
 import { EndedBillList, EndedBills, EndedBillsFailed, EndedBillsLine } from "../components/v3/tenant/ended-bills";
 
 // TEN-64: the open bills of leases that have ended, on 繳款 and 首頁.
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
 const A = "00000000-0000-4000-8000-0000000000a1", B = "00000000-0000-4000-8000-0000000000b2";
-const bill = (over: Partial<EndedLeaseBill> = {}): EndedLeaseBill => ({ leaseId: A, place: "示範大樓 2F A", company: "示範物業", currency: "TWD", balanceMinor: 600_000, pendingMinor: 0, signs: true, ...over });
+const bill = (over: Partial<EndedLeaseBill> = {}): EndedLeaseBill => ({ leaseId: A, place: "示範大樓 2F A", company: "示範物業", currency: "TWD", balanceMinor: 600_000, pendingMinor: 0, ...over });
 const text = (node: React.ReactElement) => renderToStaticMarkup(node).replace(/<svg[^]*?<\/svg>/g, "").replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
 const list = (over: Partial<EndedLeaseBill>, locale: "zh-TW" | "en" = "zh-TW") => text(<EndedBillList bills={[bill(over)]} locale={locale} />);
 
-test("TEN-64-AC2: a signer's row says what is left to pay and what is reported", () => {
+test("TEN-64-AC2: a row says what is left to pay and what is reported", () => {
   assert.equal(list({}), "|已結束租約的帳單|示範大樓 2F A|待繳 NT$6,000|");
   assert.equal(list({ pendingMinor: 200_000 }), "|已結束租約的帳單|示範大樓 2F A|已回報 NT$2,000・等待示範物業確認；還差 NT$4,000|");
   assert.equal(list({ pendingMinor: 600_000 }), "|已結束租約的帳單|示範大樓 2F A|已回報 NT$6,000・等待示範物業確認|");
   assert.equal(list({}, "en"), "|Bills from ended leases|示範大樓 2F A|NT$6,000 due|");
 });
 
-test("TEN-64-AC2, TEN-52-AC3: an occupant's row shows the lease's total only, never that something is reported", () => {
-  assert.equal(list({ signs: false }), "|已結束租約的帳單|示範大樓 2F A|待繳 NT$6,000|");
-  assert.equal(list({ signs: false, pendingMinor: 200_000 }), "|已結束租約的帳單|示範大樓 2F A|待繳 NT$6,000|");
-  assert.equal(list({ signs: false, pendingMinor: 600_000 }), "|已結束租約的帳單|示範大樓 2F A|NT$6,000・等待示範物業確認|");
-  assert.equal(list({ signs: false, pendingMinor: 600_000 }, "en"), "|Bills from ended leases|示範大樓 2F A|NT$6,000 · waiting for 示範物業 to confirm|");
-  assert.deepEqual(endedBillRow(bill({ signs: false, pendingMinor: 700_000 })), { kind: "waiting", amountMinor: 600_000 });
-});
-
 test("TEN-64-AC2: the owner is named while the payment account is the owner's", () => {
   assert.equal(list({ pendingMinor: 200_000, payee: "owner" }), "|已結束租約的帳單|示範大樓 2F A|已回報 NT$2,000・等待屋主確認；還差 NT$4,000|");
   assert.equal(list({ pendingMinor: 600_000, payee: "owner" }), "|已結束租約的帳單|示範大樓 2F A|已回報 NT$6,000・等待屋主確認|");
-  assert.equal(list({ signs: false, pendingMinor: 600_000, payee: "owner" }, "en"), "|Bills from ended leases|示範大樓 2F A|NT$6,000 · waiting for owner to confirm|");
+  assert.equal(list({ pendingMinor: 600_000, payee: "owner" }, "en").includes("owner"), true);
 });
 
 test("TEN-64-AC2: the whole row is the link to the lease's own page", () => {
@@ -46,8 +38,8 @@ test("TEN-64-AC4: one line beside a running lease, only while something is left 
   assert.match(line([bill(), bill({ leaseId: B })]), /href="\/t\/pay\?ended=1"[^>]*>有 2 份已結束的租約還有帳單待繳。<\/a>/);
   assert.match(line([bill(), bill({ leaseId: B })], "en"), />2 ended leases still have bills to pay\.<\/a>/);
   assert.match(line([bill({ pendingMinor: 600_000 }), bill({ leaseId: B })]), new RegExp(`href="/t/history/${B}"`), "a lease where everything is reported isn't counted");
-  assert.equal(line([bill({ pendingMinor: 600_000 }), bill({ leaseId: B, pendingMinor: 600_000, signs: false })]), "");
-  assert.deepEqual(endedBillsToPay([bill({ signs: false, pendingMinor: 200_000 })]).map(b => b.amountMinor), [600_000], "an occupant's amount is the lease's total");
+  assert.equal(line([bill({ pendingMinor: 600_000 }), bill({ leaseId: B, pendingMinor: 700_000 })]), "");
+  assert.deepEqual(endedBillsToPay([bill({ pendingMinor: 200_000 })]).map(b => b.amountMinor), [400_000]);
 });
 
 test("TEN-64-AC6: what can't be read says so, with a way to try again", () => {

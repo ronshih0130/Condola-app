@@ -6,14 +6,12 @@ const copy = {
   "zh-TW": {
     title: "已結束租約的帳單",
     due: "待繳 {amount}",
-    waiting: "{amount}・等待{company}確認",
     one: "{place}的租約已結束，還有 {amount}待繳。",
     several: "有 {n} 份已結束的租約還有帳單待繳。",
   },
   en: {
     title: "Bills from ended leases",
     due: "{amount} due",
-    waiting: "{amount} · waiting for {company} to confirm",
     one: "Your lease at {place} has ended. {amount} is still due.",
     several: "{n} ended leases still have bills to pay.",
   },
