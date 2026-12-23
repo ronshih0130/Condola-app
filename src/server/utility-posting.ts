@@ -913,6 +913,7 @@ export async function confirmUtilityRun(session: Session, runId: string) {
     const taipower = taipowerRecord(await runInputs(client, runId));
     // MGT-198-AC4: before any invoice row is touched (lock order in owner-open-month.ts).
     const taipowerBill = taipower?.payer === "company" && taipower.billMinor ? await placeTaipowerBill(client, session, runId) : null;
+    if (!taipower) await assertNoBillBesideOldShare(client, session.orgId, runId);
     // Q7: with full_bill_v1 ON the tenant lines are registered for the complete monthly bill, not invoiced here.
     const fullBill = await syncElectricityRegistrations(client, session, runId, "confirm");
     // OFF: complete-bill lines and all equivalent-period deposit-settled allocations are frozen.
@@ -1119,6 +1120,15 @@ export async function voidUtilityRun(session: Session, runId: string, reason: st
     ]);
     return { runId, reversed: lines.length };
   }), scope(session));
+}
+
+/** MGT-198-AC4: a registration made the old way writes the owner's share. It can't stand beside a whole bill for the same days. */
+async function assertNoBillBesideOldShare(client: Client, orgId: string, runId: string) {
+  const own = await ownerExpenseInput(client, orgId, runId), more = ownerAdjustments(await runInputs(client, runId));
+  if (!own.amountMinor && !more.remainderMinor && !more.publicAmountMinor && !more.billGapMinor) return;
+  const run = await maybe<{ unit_id: string; from: string; to: string }>(client, `SELECT unit_id::text, period_start::text AS from, period_end::text AS to
+    FROM utility_allocation_runs WHERE id = $1 AND org_id = $2`, [runId, orgId]);
+  if (run?.unit_id) await assertTaipowerDaysFree(client, { orgId, unitId: run.unit_id, from: run.from, to: run.to, runId });
 }
 
 /** The whole bill of this registration: its period, and the month it counts in. Refused when the same days are recorded already. */

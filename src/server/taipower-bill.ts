@@ -111,12 +111,12 @@ export async function taipowerReportMonth(client: Client, item: { orgId: string;
  */
 export async function assertTaipowerDaysFree(client: Client, bill: { orgId: string; unitId: string; from: string; to: string; runId: string | null }) {
   await client.query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))", [bill.orgId, `taipower-bill:${bill.unitId}`]);
-  const [taken] = await many<{ id: string }>(client, `SELECT e.id::text FROM expenses e LEFT JOIN utility_allocation_runs r ON r.id = e.utility_run_id AND r.org_id = e.org_id
+  const [taken] = await many<{ bill: boolean }>(client, `SELECT e.period_start IS NOT NULL AS bill FROM expenses e LEFT JOIN utility_allocation_runs r ON r.id = e.utility_run_id AND r.org_id = e.org_id
     WHERE e.org_id = $1 AND coalesce(r.unit_id, e.unit_id) = $2 AND e.status <> 'void' AND (e.period_start IS NOT NULL OR r.id IS NOT NULL)
       AND coalesce(e.period_start, r.period_start) <= $4::date AND coalesce(e.period_end, r.period_end) >= $3::date
-      AND ($5::uuid IS NULL OR e.utility_run_id IS DISTINCT FROM $5::uuid) LIMIT 1`,
+      AND ($5::uuid IS NULL OR e.utility_run_id IS DISTINCT FROM $5::uuid) ORDER BY 1 DESC LIMIT 1`,
   [bill.orgId, bill.unitId, bill.from, bill.to, bill.runId]);
-  if (taken) throw new FlowError("errors.taipowerBillExists");
+  if (taken) throw new FlowError(taken.bill ? "errors.taipowerBillExists" : "errors.taipowerOldShare");
 }
 
 /** The bill a registration wrote, whatever its text on 支出 says now. Null: none, or voided there. */

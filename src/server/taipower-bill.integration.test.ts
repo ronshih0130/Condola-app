@@ -224,7 +224,7 @@ test("a bill is refused over days whose owner share was written before MGT-198",
     await assert.rejects(recordTaipowerBill(admin, { unitId: h.unit, amountMajor: 9000, from: "2026-12-01", to: "2026-12-31" }), /errors\.notFound/, "3.0 only");
   } finally { await brand(true); }
   await changeTaipowerPayer(admin, h.property, "company");
-  await assert.rejects(recordTaipowerBill(admin, { unitId: h.unit, amountMajor: 9000, from: "2026-11-01", to: "2026-12-31" }), /errors\.taipowerBillExists/);
+  await assert.rejects(recordTaipowerBill(admin, { unitId: h.unit, amountMajor: 9000, from: "2026-11-01", to: "2026-12-31" }), /errors\.taipowerOldShare/);
   await recordTaipowerBill(admin, { unitId: h.unit, amountMajor: 4500, from: "2026-12-01", to: "2026-12-31" });
 });
 
@@ -245,4 +245,19 @@ test("AC4: with two owners the month is open for both, and the bill stands in th
       assert.equal(String(calculated.grossExpenses), month === "2027-01" ? "600000" : "0", month);
     }
   });
+});
+
+test("a registration made the old way can't put an owner share beside a bill for the same days", async () => {
+  const h = await home();
+  await brand(false);
+  const readings = [{ spaceId: h.rooms[0], kwh: 900 }, { spaceId: h.rooms[1], kwh: 0 }];
+  const old = await register(h, { totalKwh: 900, billTotalMajor: null, readings }); // every kWh is a tenant's: no owner expense
+  try { await confirmUtilityRun(admin, old); } finally { await brand(true); }
+  assert.deepEqual(await expenses(h), []);
+  await changeTaipowerPayer(admin, h.property, "company");
+  await recordTaipowerBill(admin, { unitId: h.unit, amountMajor: 9000, from: "2026-11-01", to: "2026-12-31" });
+  const before = await expenses(h), draft = await register(h, { sourceRunId: old, totalKwh: 1000, readings });
+  await query("UPDATE utility_allocation_runs SET inputs = inputs - 'taipower' WHERE id = $1", [draft]); // a draft from before MGT-198
+  await assert.rejects(confirmUtilityRun(admin, draft), /errors\.taipowerBillExists/);
+  assert.deepEqual(await expenses(h), before);
 });

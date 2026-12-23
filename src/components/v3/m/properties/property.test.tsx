@@ -404,6 +404,9 @@ test("MGT-173 AC8 wrapper gates overview, financial flag and repair target by la
 test("MGT-173 AC8 custom edit restrictions with room rows retain only authorized links",()=>{
   const s:typeof session={...session,customRole:{orgId:session.orgId,userId:session.userId,sessionId:session.sessionId,nativeRole:session.role,keys:["props.view"],photos:false,audit:false}};
   const html=renderToStaticMarkup(<PropertyView data={data} locale={s.locale} id="p" legacy={{session:s,detail,...actions}} roomRows={{rows:[],manage:false,money:false}}/>);
+  const shown=renderToStaticMarkup(<PropertyView data={data} locale={s.locale} id="p" legacy={{session:s,detail,...actions}} roomRows={{rows:[],manage:false,money:false}} electricity={<section data-testid="property-electricity"/>}/>);
+  assert.equal(shown.split('data-testid="property-electricity"').length-1,1,"MGT-198-AC2: the page staff see shows the electricity section");
+
   assert.deepEqual(controls(html).map(link=>link.href),["/m/properties","#property-missing"].sort((a,b)=>a.localeCompare(b)));
   assert.doesNotMatch(html,/data-testid="edit-property"|href="\/m\/(?:owners|tickets|units|leases)/);
 });
