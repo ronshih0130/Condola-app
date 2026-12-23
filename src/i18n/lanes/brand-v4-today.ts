@@ -13,6 +13,8 @@ const zh = {
   more: "再看 {count} 件", room: "房間", tenant: "租客", amount: "金額", status: "狀態",
   lease: "看租約", confirm: "去確認", match: "去對帳", close: "開始月結", answer: "去回覆",
   intent: "記下意向", find: "找新租客", again: "重新派工", invite: "看邀請",
+  /** Where a repair stands, beside how long it has waited. 「待派工」 and 「處理中」 are the repair list's own words. */
+  checkCost: "費用待核對", reEstimate: "待重新估價",
   confirmed: "{month} 月帳單已確認繳款", due: "應繳 {amount}",
 };
 const en: typeof zh = {
@@ -21,6 +23,7 @@ const en: typeof zh = {
   more: "Show {count} more", room: "Room", tenant: "Tenant", amount: "Amount", status: "Status",
   lease: "View lease", confirm: "Review", match: "Reconcile", close: "Start month close", answer: "Reply",
   intent: "Record intention", find: "Find a tenant", again: "Dispatch again", invite: "View invitation",
+  checkCost: "Cost to check", reEstimate: "Needs a new estimate",
   confirmed: "Bills for month {month}: payments confirmed", due: "Due {amount}",
 };
 export function brandV4TodayCopy(locale: Locale) { return locale === "en" ? en : zh; }
