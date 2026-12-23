@@ -78,13 +78,13 @@ export async function sendSigning3(
     const rows = await c.query<{ contact_id: string; role: "tenant" | "owner"; email: string | null }>(
       `SELECT DISTINCT c.id::text AS contact_id, 'tenant'::text AS role, c.email::text AS email
          FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
-        WHERE lp.org_id=$1 AND lp.lease_id=$2 AND lp.role IN ('primary','co_tenant') AND c.archived_at IS NULL AND NOT ${signingJoinedSql(!!deps.createRequestId)}
+        WHERE lp.org_id=$1 AND lp.lease_id=$2 AND lp.role IN ('primary','co_tenant') AND c.archived_at IS NULL AND NOT ${signingJoinedSql}
        UNION
        SELECT DISTINCT c.id::text, 'owner'::text, c.email::text
          FROM leases l JOIN organizations o ON o.id=l.org_id
          JOIN property_owners po ON po.property_id=l.property_id AND po.org_id=l.org_id
          JOIN contacts c ON c.id=po.owner_contact_id AND c.org_id=po.org_id
-        WHERE $3 AND l.org_id=$1 AND l.id=$2 AND c.archived_at IS NULL AND NOT ${signingJoinedSql(!!deps.createRequestId)}
+        WHERE $3 AND l.org_id=$1 AND l.id=$2 AND c.archived_at IS NULL AND NOT ${signingJoinedSql}
           AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
           AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)
         ORDER BY 2, 1`,

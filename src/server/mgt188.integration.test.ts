@@ -40,8 +40,8 @@ const flow = new EsignFlowV3({
 async function actor(role: Session["role"], orgId: string = ORG_ID): Promise<Session> {
   const userId = randomUUID();
   const email = userId + "@example.com";
-  await query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,role,aud)
-    VALUES($1,$2,'{}',now(),'authenticated','authenticated')`, [userId, email]);
+  await query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,last_sign_in_at,role,aud)
+    VALUES($1,$2,'{}',now(),now(),'authenticated','authenticated')`, [userId, email]);
   if (role) await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,$3,'active')", [orgId, userId, role]);
   return { userId, sessionId: await withClient(c => insertTestAuthSession(c, userId)), kind: role ? "staff" : "tenant",
     role, orgId, liveOrgId: orgId, environment: "live", locale: "zh-TW", calendar: "gregorian",
