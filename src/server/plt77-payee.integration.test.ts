@@ -204,6 +204,31 @@ test("PLT-77-AC3: the owner's own setting that follows such an account asks agai
     [{ id: kept, shown: true }, { id: later, shown: false }]);
 });
 
+test("PLT-77-AC3, TEN-52: a cancelled join as a tenant shows no account, before the first day and after the lease has ended too", async () => {
+  const owner = await joined("owner"), tenant = await joined("tenant"), place = await home(owner.contact, tenant.contact), id = place.lease;
+  await choose("property", place.property, await add(staff, owner.contact, "0000011111"));
+  const states = [
+    async () => { await query("UPDATE leases SET status='active',start_date=current_date+20,end_date=current_date+300 WHERE id=$1", [id]); },
+    async () => { await query("UPDATE leases SET status='active',start_date=current_date-400,end_date=current_date-10 WHERE id=$1", [id]); },
+    async () => { await query("UPDATE leases SET status='ended' WHERE id=$1", [id]); },
+  ];
+  const bill = randomUUID();
+  await query(`INSERT INTO invoices(id,org_id,property_id,lease_id,invoice_number,currency,issue_date,due_date,period_start,status)
+    VALUES($1,$2,$3,$4,$5,'TWD',current_date,current_date+7,current_date,'open')`, [bill, ORG_ID, place.property, id, bill]);
+  await query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
+    VALUES($1,$2,1,'rent','Fixture',1000,1000)`, [ORG_ID, bill]);
+  const refused = async () => (await svc(tenant.user, c => c.query("SELECT app.payee_gateway($1,$2,$3,'live',$4,'tenant',$5,'{}') r",
+    [tenant.session.sessionId, tenant.user, ORG_ID, randomUUID(), id]))).rows[0].r;
+  const every = async (check: () => Promise<void>) => {
+    for (const on of [true, false]) { await flag("mgt176_payee_s1", on); for (const set of states) { await set(); await check(); } }
+    await flag("mgt176_payee_s1", true);
+  };
+  await every(async () => assert.ok((await shown(tenant, id)).id));
+  await query("UPDATE leases SET status='active' WHERE id=$1", [id]);
+  await cancel(tenant.contact);
+  await every(async () => assert.deepEqual(await refused(), { ok: false, reason: "forbidden", data: null }));
+});
+
 test("PLT-77-AC4: the page says when the Email on the record belongs to the cancelled account, and to nobody else", async () => {
   const wrong = await joined("tenant"), other = await joined("tenant");
   const email = (await one("SELECT email FROM contacts WHERE id=$1", [other.contact])).email;
