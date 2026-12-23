@@ -50,13 +50,14 @@ function connectionLost(error: unknown) {
   return !code || code === "EPIPE" || /^(08|57P)/.test(code);
 }
 
-/** One database step. Tries again when another transaction holds a row (twice) or the connection was lost (once).
+/** One database step. Tries again when another transaction holds a row (twice) or the connection was lost (once; `lostAnswer`).
  * Only for steps that are safe to repeat: what a provider may already have is never claimed again. */
-async function step<T>(left: () => number, work: () => Promise<T>): Promise<T> {
+async function step<T>(left: () => number, work: () => Promise<T>, lostAnswer?: () => void): Promise<T> {
   for (let busy = 0, lost = 0; ;) {
     try { return await within(Math.max(0, Math.min(DELIVERY_DB_STEP_MS, left())), work); } catch (error) {
       if (isBusy(error) ? ++busy > 2 : !connectionLost(error) || ++lost > 1) throw error;
       if (left() < DELIVERY_DB_STEP_MS + 1000) throw error;
+      if (lost) lostAnswer?.();
       await pause();
     }
   }
@@ -86,7 +87,7 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
     return { ...off, skipped: "unreadable" };
   }
   const result = { ...off }, out = { companies: 0, bills: 0, mails: 0 };
-  let broken = false;
+  let broken = false, unsure = 0; // Bills whose number of planned mails is not known.
   const fail = (name: string, error: unknown) => { result.failed++; logFailure(name, error); };
   const counted: DeliveryAdapter = {
     channel: "email",
@@ -112,8 +113,13 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
     for (const [index, bill] of bills.entries()) {
       if (planned >= limit || !timeLeft()) { out.bills += bills.length - index; break; }
       try {
-        planned += await step(left, () => svc(null, async c => (await c.query<{ people: number | null }>(
-          "SELECT app.rent_reminder_mail_schedule($1,$2,$3) AS people", [org, bill.id, now().toISOString()])).rows[0]?.people ?? 0));
+        let repeated = false;
+        const people = await step(left, () => svc(null, async c => (await c.query<{ people: number | null }>(
+          "SELECT app.rent_reminder_mail_schedule($1,$2,$3) AS people", [org, bill.id, now().toISOString()])).rows[0]?.people ?? null),
+          () => { repeated = true; });
+        // "Nothing planned" on the second try can also mean that the first one planned it and its answer was lost.
+        if (people === null && repeated) { unsure++; broken = true; }
+        planned += people ?? 0;
       } catch (error) { fail("plan", error); broken = true; out.bills++; }
     }
     result.planned += planned;
@@ -156,8 +162,8 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
     // After a lost connection a row may be claimed without this run knowing its token, so count by the plan there too.
     out.mails += Math.max(unstarted.length, stopped || !done || lostAt >= 0 ? planned - (result.processed - before) : 0);
   }
-  if (out.companies || out.bills || out.mails) {
-    console.error("rent_reminder_mail_left_out", { reason: !timeLeft() ? "time" : broken ? "error" : "limit", ...out, planned: result.planned, sent: result.accepted });
+  if (out.companies || out.bills || out.mails || unsure) {
+    console.error("rent_reminder_mail_left_out", { reason: !timeLeft() ? "time" : broken ? "error" : "limit", ...out, planned: result.planned, sent: result.accepted, ...(unsure ? { unsure } : {}) });
   }
   return { ...result, skipped: null as string | null };
 }

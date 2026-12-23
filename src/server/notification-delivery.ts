@@ -1,4 +1,4 @@
-import { renderB136RentMail, type B136MailContext } from "./b136-rent-mail";
+import { rentMailHasText, renderB136RentMail, type B136MailContext } from "./b136-rent-mail";
 import { prepareInvitationMail } from "./b129-invitation-mail";
 import { eventMail, repairTextWithheld } from "./b129-email-copy";
 import { enrichHandoffContext } from "./b129-handoff-context";
@@ -271,6 +271,8 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       }
       const prepared = renderB136RentMail(ctx, publicSiteOrigin(options.origin ?? ""));
       if (!prepared) {
+        // The row only says that no mail could be made; staff can correct the language of the contact.
+        if (ctx && !rentMailHasText(ctx.locale)) console.error("rent_reminder_mail_no_text", { attempt: claim.attempt_id, locale: ctx.locale });
         await db(c => c.query("SELECT app.b136_email_cancel($1,$2,$3)", [orgId, claim.attempt_id, claim.token]));
         continue;
       }

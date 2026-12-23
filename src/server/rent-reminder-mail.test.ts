@@ -78,7 +78,7 @@ test("without a mail provider nothing is planned", async t => {
   } finally { restore(); }
 });
 
-type Handlers = { schedule?: () => void; claim?: () => Promise<void> | void; start?: () => Promise<void> | void; complete?: () => Promise<void> | void };
+type Handlers = { locale?: string; schedule?: () => unknown; claim?: () => Promise<void> | void; start?: () => Promise<void> | void; complete?: () => Promise<void> | void };
 /** One company with `count` bills on a fake database and a fake clock. `skew` moves the step's clock ahead at once. */
 function simulate(t: { mock: typeof test.mock }, count: number, on: Handlers, deliver?: () => Promise<{ result: "accepted" }>) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_800_000_000_000 });
@@ -93,7 +93,7 @@ function simulate(t: { mock: typeof test.mock }, count: number, on: Handlers, de
   t.mock.method(Client.prototype, "query", async (sql: string, params: unknown[] = []) => {
     if (sql.includes("platform_settings")) return { rows: [{ value: { enabled: true, allowed_org_ids: [ORG] } }] };
     if (sql.includes("public.invoices")) return { rows: queue.map(id => ({ id })) };
-    if (sql.includes("_schedule(")) { on.schedule?.(); return { rows: [{ people: 1 }] }; }
+    if (sql.includes("_schedule(")) { const people = on.schedule?.(); return { rows: [{ people: people === undefined ? 1 : people }] }; }
     if (sql.includes("_claim(")) {
       if (!queue.length) return { rows: [] };
       seen.claims++;
@@ -104,7 +104,7 @@ function simulate(t: { mock: typeof test.mock }, count: number, on: Handlers, de
     if (sql.includes("b136_email_start(")) {
       seen.starts++;
       await on.start?.();
-      return { rows: [{ context: { kind: "rent_due", email: "tenant@example.test", locale: "zh-TW", name: "Synthetic", company: "Synthetic", companyEmail: null, companyPhone: null,
+      return { rows: [{ context: { kind: "rent_due", email: "tenant@example.test", locale: on.locale ?? "zh-TW", name: "Synthetic", company: "Synthetic", companyEmail: null, companyPhone: null,
         dueDate: "2026-12-05", periodStart: "2026-12-01", balanceMinor: "100", currency: "TWD", address: "Synthetic", unitLabel: null, roomLabel: null } }] };
     }
     if (sql.includes("_complete(")) { await on.complete?.(); seen.results.push(params[2]); }
@@ -114,6 +114,7 @@ function simulate(t: { mock: typeof test.mock }, count: number, on: Handlers, de
   const adapter = { channel: "email" as const, deliver: () => { seen.sent++; return deliver ? deliver() : Promise.resolve({ result: "accepted" as const }); } };
   const elapsed = () => Date.now() - began + time.skew;
   return { seen, queue, time, elapsed,
+    logs: (name: string) => errors.mock.calls.map(call => call.arguments).filter(line => line[0] === name).map(line => line[1]),
     left: () => errors.mock.calls.map(call => call.arguments).filter(line => line[0] === "rent_reminder_mail_left_out").map(line => line[1]),
     async run() {
       try {
@@ -181,6 +182,25 @@ test("the claim went through but its answer was lost: the others get theirs, and
   const s = simulate(t, 3, { claim: () => { if (drops-- > 0) { s.queue.shift(); throw new Error("Connection terminated unexpectedly"); } } });
   assert.equal((await s.run()).accepted, 2);
   assert.deepEqual(s.left(), [{ reason: "error", companies: 0, bills: 0, mails: 1, planned: 3, sent: 2 }]);
+});
+
+test("a planning step repeated after a lost connection: the line says its number of mails is not known", async t => {
+  const answers = ["lost", null, "lost", 1]; // The first bill was planned before its answer was lost, the second one was not.
+  const s = simulate(t, 2, { schedule: () => {
+    const answer = answers.shift();
+    if (answer === "lost") throw new Error("Connection terminated unexpectedly");
+    return answer;
+  } });
+  const result = await s.run();
+  assert.deepEqual([result.planned, result.accepted, answers], [1, 2, []]);
+  assert.deepEqual(s.left(), [{ reason: "error", companies: 0, bills: 0, mails: 0, planned: 1, sent: 2, unsure: 1 }]);
+});
+
+test("a contact whose language has no text: nothing is sent, and one line says why", async t => {
+  const s = simulate(t, 1, { locale: "ja" });
+  await s.run();
+  assert.equal(s.seen.sent, 0);
+  assert.deepEqual(s.logs("rent_reminder_mail_no_text"), [{ attempt: "bill-0", locale: "ja" }]);
 });
 
 test("a lost connection while starting is never tried again: the mail may count as started", async t => {

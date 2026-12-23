@@ -24,10 +24,13 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 const monthEn = (iso: string) => MONTHS[Number(iso.slice(5, 7)) - 1];
 const dateEn = (iso: string) => `${monthEn(iso)} ${Number(iso.slice(8, 10))}, ${iso.slice(0, 4)}`;
 
+/** The languages with an approved text. A contact in any other language gets no mail. */
+export const rentMailHasText = (locale: string | null) => locale === "zh-TW" || locale === "en";
+
 /** Approved Chinese and English reminder copy only. No message is produced for missing/unknown
  * facts; callers must never substitute another channel or a generic template. */
 export function renderB136RentMail(ctx: B136MailContext | null | undefined, origin: string) {
-  if (!ctx || (ctx.locale !== "zh-TW" && ctx.locale !== "en") || ctx.currency !== "TWD"
+  if (!ctx || !rentMailHasText(ctx.locale) || ctx.currency !== "TWD"
     || !ctx.email?.trim() || !ctx.company?.trim()
     || !["rent_due", "rent_overdue"].includes(ctx.kind)
     || !/^\d{1,15}$/.test(ctx.balanceMinor) || BigInt(ctx.balanceMinor) <= BigInt(0)

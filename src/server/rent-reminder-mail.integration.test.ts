@@ -450,6 +450,17 @@ test("a tenant's row held at the wrong moment: tried again in the same run, else
   } finally { await other.end(); }
 });
 
+test("a row of more than two days ago is not taken up any more; one of the longest possible day still is", async () => {
+  // The reminder is of today in both cases, so only the age of the row differs.
+  for (const [hours, sent] of [[25, 1], [49, 0]]) {
+    await db.query("SELECT app.rent_reminder_mail_schedule($1,$2,now())", [ORG_ID, bill.invoice]);
+    await db.query("UPDATE app.b028_delivery_attempts SET created_at=clock_timestamp()-make_interval(hours=>$1)", [hours]);
+    assert.equal((await run()).accepted, sent, `${hours} hours`);
+    assert.deepEqual((await attempts()).map(a => a.status), [sent ? "accepted" : "queued"]);
+    await resetRows();
+  }
+});
+
 test("only a claim that was never started goes back", async () => {
   await db.query("SELECT app.rent_reminder_mail_schedule($1,$2,now())", [ORG_ID, bill.invoice]);
   type Claim = { attempt_id: string; token: string };

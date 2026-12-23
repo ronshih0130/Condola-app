@@ -98,7 +98,9 @@ BEGIN
  SELECT a.id INTO v_id FROM app.b028_delivery_attempts a
   WHERE a.org_id=p_org AND a.source_kind='b136_rent' AND a.channel='email' AND a.suppression_reason IS NULL
    AND a.b120_provider_started_at IS NULL AND a.attempt<5
-   AND a.status='queued'
+   -- A reminder counts only on its own local day, at most 25 hours in any time zone. Older rows stay queued and would
+   -- each be checked again on every claim.
+   AND a.status='queued' AND a.created_at>clock_timestamp()-interval '2 days'
    AND app.b136_email_claim_current(p_org,a.id,clock_timestamp()) IS TRUE
   ORDER BY a.created_at,a.id LIMIT 1 FOR UPDATE OF a SKIP LOCKED;
  IF v_id IS NULL THEN RETURN; END IF;
