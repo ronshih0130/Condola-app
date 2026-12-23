@@ -13,6 +13,7 @@ import { syncVacantOwnerExpense } from "./utility-expense";
 import { BILL_GAP_DESCRIPTION, PUBLIC_ELECTRICITY_DESCRIPTION, TAIPOWER_BILL_DESCRIPTION } from "./utility-expense";
 import { answerTaipowerPayer, assertTaipowerDaysFree, isTaipowerPayer, readTaipowerPayer, registeredBill, taipowerRecord, taipowerReportMonth, type TaipowerPayer, type TaipowerRecord } from "./taipower-bill";
 import { brandV3ReadForOrg } from "./brand-v3";
+import { fullBillEnabledForOrg } from "./j32-full-bill-preview";
 import { isUuid } from "./repair-rules";
 import {
   allocateUtilityMinor,
@@ -342,8 +343,11 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
   const rateMajor = normalizeRateMajor(input.rateMajor);
   if (!input.unitId || rateMajor == null) throw new FlowError("errors.amount", { field: "i_rate" });
   if (input.readings.length > MAX_READINGS) throw new FlowError("errors.amount", { field: "i_usage" });
+  // 3.0 says why a reading is refused and how to go on (utility-last-reading.ts). Outside it the refusals stay as they were.
+  const v3 = await brandV3ReadForOrg(session.orgId);
   const readingBySpace = new Map<string, { kwh: number; previousKwh: number | null; currentKwh: number | null }>();
   for (const reading of input.readings) {
+    if (v3 && reading.previousKwh != null && reading.currentKwh != null && reading.currentKwh < reading.previousKwh) throw new FlowError("errors.utilityLower");
     if (!Number.isFinite(reading.kwh) || reading.kwh < 0 || reading.kwh > 1_000_000) {
       throw new FlowError("errors.amount", { field: "i_usage" });
     }
@@ -673,7 +677,10 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     // A run confirmed after the correction check above (prior read before this row lock) must go through the correction
     // path, which takes its utility-post lock and releases its complete-bill registrations first: refuse, a retry does.
     if (!prior && existing && ['posted','pending_repost'].includes(existing.status)) throw new FlowError("errors.utilityState");
-    if (usageMilli <= 0 && !evenMode && !existing) throw new FlowError("errors.amount", { field: "i_usage" });
+    // 3.0: the same reading typed in both fields is a month of 0 kWh, also for a whole unit (the meter is still below a figure
+    // that was already billed). Its bill row needs a usage above zero, as an even split without a total does.
+    const zeroMonth = v3 && !evenMode && usageMilli === 0 && meterRows.every(({ space }) => readingBySpace.get(space.space_id)?.currentKwh != null);
+    if (usageMilli <= 0 && !evenMode && !existing && !zeroMonth) throw new FlowError("errors.amount", { field: "i_usage" });
     if (evenMode && usageMilli < 0) throw new FlowError("errors.amount", { field: "i_usage" });
 
     const enteredBill = input.billTotalMajor == null ? null : toMinor(input.billTotalMajor);
@@ -697,7 +704,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     if (!Number.isSafeInteger(gapMinor) || !Number.isSafeInteger(pureGap)) throw new FlowError("errors.amount");
     // A blank even-split total still needs a positive bill usage. That figure is not a reading.
     const storedUsageMilli =
-      usageMilli > 0 ? usageMilli : evenMode && enteredBill != null ? evenBillUsageMilli(enteredBill, rateMajor) : 0;
+      usageMilli > 0 ? usageMilli : evenMode && enteredBill != null ? evenBillUsageMilli(enteredBill, rateMajor) : zeroMonth ? 1 : 0;
     const averageBelow =
       evenMode &&
       enteredBill != null &&
@@ -710,9 +717,9 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     let billId = existing?.utility_bill_id ?? null;
     const exceeds = capReason !== "";
     if (exceeds) await client.query(`SELECT set_config('app.change_reason', $1, true)`, [capReason]);
-    if (storedUsageMilli > 0 && (usageMilli > 0 || enteredBill != null)) {
-      const synthetic = usageMilli > 0 ? billMinorCeil(usageMilli, rateMajor) : 0;
-      const billMinor = enteredBill ?? synthetic;
+    if (storedUsageMilli > 0 && (usageMilli > 0 || enteredBill != null || zeroMonth)) {
+      const synthetic = usageMilli > 0 || zeroMonth ? billMinorCeil(storedUsageMilli, rateMajor) : 0;
+      const billMinor = zeroMonth ? enteredBill || synthetic : enteredBill ?? synthetic;
       const saved = await one<{ id: string }>(
         client,
         `INSERT INTO utility_bills (
@@ -818,9 +825,17 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     await writeShares(client, session.orgId, runId, shares, ratePerUnit, totalMinor);
     // S2b (Q13): a correction may not change 電費 a complete bill already billed; refuse it here, not at 確認登記電費.
     if (prior) await syncElectricityRegistrations(client, session, runId, "check");
+    if (prior && v3 && await fullBillEnabledForOrg(session.orgId)) await assertPostedElectricityKept(client, runId);
     await assertCurrentArchiveCaller(client, session);
     return { runId };
   }), scope(session));
+}
+
+/** Electricity put on a bill before complete bills can't change either: 確認登記 refuses it, so it is refused here, before the readings are replaced. */
+async function assertPostedElectricityKept(client: Client, runId: string) {
+  const changed = await maybe<{ id: string }>(client, `SELECT id::text FROM utility_allocation_lines WHERE run_id = $1 AND posted_ledger_transaction_id IS NOT NULL
+    AND posted_amount_minor IS DISTINCT FROM (CASE WHEN lease_id IS NOT NULL AND bearer = 'tenant' THEN amount_minor ELSE 0 END) LIMIT 1`, [runId]);
+  if (changed) throw new FlowError("errors.utilityBilled");
 }
 
 type PostedLine = {
@@ -877,7 +892,10 @@ async function syncElectricityRegistrations(client: Client, session: Session, ru
   } catch (error) {
     const e = error as { code?: string; message?: string };
     if (e.code === "42501") throw new FlowError("errors.forbidden");
-    if (e.code === "P0001" && e.message === "errors.utilityState") throw new FlowError("errors.utilityState");
+    if (e.code === "P0001" && e.message === "errors.utilityState") {
+      // Every caller has refused a void run already, so this is 電費 that a bill or a deposit settlement holds. 3.0 says so.
+      throw new FlowError(await brandV3ReadForOrg(session.orgId) ? "errors.utilityBilled" : "errors.utilityState");
+    }
     if (e.code === "P0002") throw new FlowError("errors.notFound");
     throw error;
   }
