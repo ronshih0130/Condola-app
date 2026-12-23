@@ -248,7 +248,7 @@
     "sha256": "7f7c6fa41e7fa55c89670294e73c7ff571c28aec1386e1a876e48538756e67fb"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority; the same for the second step, its set-up and the backup codes: same action and fields, no new authority",
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority; the same for the second step and its set-up: same action and fields; the backup codes use the same action to clear their cookie and now stay on screen until the person leaves; no new authority",
     "sha256": "031819dbacf0d2fa5abde9b79efc7f69d2c810b9c5ef704910d4ca7e5519989f"
   },
   "src/app/m/account/page.tsx#AccountPage": {
@@ -260,11 +260,11 @@
     "sha256": "47fa9872f5a068810e82612ff8a2e16cdb1e61cda210d405a26170ab555ca7e7"
   },
   "src/app/reset/[token]/page.tsx#ResetPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization, if there is one, only to choose the look; same check of the link, fields and action",
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization and its brand switches, or the site-wide switch without a session, only to choose the look; same check of the link, fields and action",
     "sha256": "2128d51842f3184bf6d5d1358834974d7c92fe16f0f52b813650b9a1cb26168b"
   },
   "src/app/reset/page.tsx#ResetLinkPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization, if there is one, only to choose the look; same check of the link, fields and action",
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization and its brand switches, or the site-wide switch without a session, only to choose the look; same check of the link, fields and action",
     "sha256": "2446825051fcbb25b25d505f8cefc6a78eed4889efa56a693d2970df75cdda6a"
   },
   "src/server/auth.ts#changePassword": {
