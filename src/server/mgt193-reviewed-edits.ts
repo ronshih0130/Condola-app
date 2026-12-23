@@ -1,12 +1,13 @@
 /**
  * MGT-193 (lighter 今天), following b074-reviewed-edits.ts: with brand_v3 on, the inherited manager layout reads the
- * company once and skips the chrome figures the v3 shell does not show; with it off, loadManagerChrome as before.
+ * company once and skips the chrome figures the v3 shell does not show, and the trial reminder takes its switch from that same read;
+ * with it off, loadManagerChrome and the reminder's own read as before.
  * Reversing exactly these three edits (with the other reviewed ones) must restore the layout of KIT_LAYOUT_BASE
  * byte for byte.
  */
 export const MGT193_IMPORT_ANCHOR = `import { can, hasPersonalReminders, noPermHref } from "@/server/perms";
 `;
-export const MGT193_IMPORT = `import { companySwitchOn, loadShellV3 } from "@/server/company-switches";
+export const MGT193_IMPORT = `import { companySwitchOn, loadShellV3, trialSwitchOn } from "@/server/company-switches";
 `;
 export const MGT193_BASE_LOAD = `  const { flags, firm, badge } = await loadManagerChrome(session);
   const banner = session.kind === "staff" ? await trialBannerFor(session) : null;
@@ -18,7 +19,7 @@ export const MGT193_BRAND = `  // Each of moneyV3 / reportV3 / notifyV3 is itsel
 export const MGT193_LOAD = `  // The v3 shell shows only the company's name: no transaction for the try-out marks and counts it does not show.
   // Its switches come from the same one read of the company.
   const { flags, firm, badge } = brandV3 ? await loadShellV3(session) : await loadManagerChrome(session);
-  const banner = session.kind === "staff" ? await trialBannerFor(session) : null;
+  const banner = session.kind === "staff" ? await (brandV3 ? trialBannerFor(session, trialSwitchOn) : trialBannerFor(session)) : null;
 `;
 export const MGT193_BASE_NAV = `await maintUnitAssignEnabledForOrg(session.orgId) : false };
 `;

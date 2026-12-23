@@ -148,7 +148,9 @@ test("the lease idempotency migration is additive and later than shared staging 
   const previous = names.filter((name) => name < ours[0]).map((name) => name.slice(0, 14)).sort().at(-1);
   assert.equal(previous, "20261027120000");
   const later = names.filter((name) => name.slice(0, 14) > stamp);
-  assert.deepEqual(later, [
+  // Applied names up to 2026-12-22. None may be renamed or removed. Do not add new ones: a new migration needs a file in
+  // supabase/migration-notes/, and scripts/write-pr-migrations.mjs stops without it, or when its migration is gone.
+  const applied = Object.freeze([
     "20261027140000_id_anon_revoke.sql",
     "20261028120000_id_delete_after_consent.sql",
     "20261028130000_utility_charge_posting.sql",
@@ -456,19 +458,10 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235360_mgt198_taipower_payer.sql", // MGT-198
     "20261231235370_mgt201_start_date_hold.sql", // MGT-201, corrected start date holds the deposit
     "20261231235371_mgt201_correction_notice.sql", // MGT-201-AC6
-    "20261231235400_plt77_join_records.sql", // PLT-77-AC9: join records and the invite-again gate
-    "20261231235401_plt77_detach_access.sql", // PLT-77-AC3: access follows the contact
-    "20261231235402_plt77_drop_notices.sql", // PLT-77-AC3: LINE link and waiting notices end with the join
-    "20261231235403_plt77_cancel_begin.sql", // PLT-77-AC3/AC8: locks and version check before an open signing ends
-    "20261231235404_plt77_end_visits.sql", // PLT-77-AC11: entry permission and visits end with the join
-    "20261231235405_plt77_page_reads.sql", // PLT-77-AC5/AC9: what the pages read after a cancelled join
-    "20261231235406_plt77_withdraw_accounts.sql", // PLT-77-AC3: a bank account the cancelled owner added is no longer shown
-    "20261231235407_plt77_email_taken.sql", // PLT-77-AC4: the record still names the cancelled account's Email
-    "20261231235408_plt77_time_state.sql", // PLT-77-AC11: a time agreed before the join was cancelled no longer stands
     "20261231235460_feature_end_dates.sql", // MGT-172, MGT-176, OWN-38, OPR: no fixed end date in the functions (CoS 12/22)
-    "20261231235465_mgt204_cotenant_conversation.sql", // MGT-204-AC9, AC9b, MGT-207
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
+  assert.deepEqual(applied.filter((name) => !later.includes(name)), []);
   assert.match(sql, /Version 20261027130000/);
   assert.doesNotMatch(sql, /Version 20261027120000/);
   assert.match(sql, /ADD COLUMN IF NOT EXISTS idempotency_key text/);

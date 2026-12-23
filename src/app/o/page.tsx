@@ -3,7 +3,7 @@ import { ownerPaymentRecords } from "@/server/b062-owner-payments";
 import { ownerPaymentsEnabled, isOwnerPaymentPersona } from "@/server/b062-owner-payment-context";
 import { ownerPendingPaymentsAction } from "@/server/b062-owner-payment-actions";
 import { Suspense } from "react";
-import { SigningHome3 } from "@/components/esign-signer-v3-route";
+import { OwnerSigningHome3 } from "@/components/esign-signer-v3-route";
 import { OwnerHomeV3 } from "@/components/v3/owner/home";
 import { OwnerUnitsView } from "@/components/v3/owner/units";
 import { OWNER_OVERVIEW_HREF, OwnerSummaryLoading, ownerOverviewLandingHref } from "@/components/v3/owner/overview";
@@ -99,7 +99,7 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
         only with data; 「看總覽」 on O-EMPTY while 總覽 is live (owner_home_v1). */}
     <OwnerHomeV3 name={session.name} locale={session.locale} state={state} estimate={typeof estimate === "string" ? estimate : undefined}
       payments={payments} payment={typeof params.payment === "string" ? params.payment : undefined}
-      renewal={renewal} firm={privacy.name} signing={await SigningHome3({ session })} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}
+      renewal={renewal} firm={privacy.name} {...await OwnerSigningHome3(session)} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}
       summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} /></Suspense> : undefined} />
     {/* B-092 RO-UNITS (OWN-33, OQ-095): 「我的物件」 replaces the interim tenant card under v3 (首頁 until 總覽 exists).
         Unauthorised spaces are absent and no phone is shown (phones belong to the RO-UNIT panel). */}

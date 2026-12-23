@@ -6,13 +6,14 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { classifyMigration } from "./migration-classification.mjs";
+import { migrationNotes } from "./migration-notes.mjs";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.resolve(process.argv[2] ?? path.join(root, "pr-migrations"));
 const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
-/** Added files. Modified files are classified from their diff. */
+/** Do not add to this list: write supabase/migration-notes/<name>.json instead. Modified files are classified from their diff. */
 const added = {
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,
@@ -1251,46 +1252,6 @@ const added = {
     addOnly: false,
     reason: "MGT-201 (CoS 2026-12-22): replaces the trigger function app.mgt185a_stamp so a corrected start date of an active imported lease decides again whether its deposit is billed, and adds two definer functions, of which only app.mgt201_lease_facts is executable, by service_role. The body before is checked by hash. No table, data or flag change.",
   },
-  "supabase/migrations/20261231235408_plt77_time_state.sql": {
-    addOnly: false,
-    reason: "PLT-77-AC11 B4a: replaces app.b088_time_state so a cancelled join ends every earlier proposal and agreement, also one without an estimate version. Starts from the body of 20261231235320 (preflight pins it); same signature, owner, grants and search path. Without a join_cancelled row every existing answer is unchanged.",
-  },
-  "supabase/migrations/20261231235407_plt77_email_taken.sql": {
-    addOnly: false,
-    reason: "PLT-77-AC4: one new service-only read (whether a record still names the cancelled account's own Email). No table, write, existing function, grant, policy or flag changes.",
-  },
-  "supabase/migrations/20261231235406_plt77_withdraw_accounts.sql": {
-    addOnly: false,
-    reason: "PLT-77-AC3: a cancelled join as an owner stops showing the bank accounts that login added; the rows stay. Replaces app.plt77_detach_effects and app.m176_resolve (same signature, owner, grants and settings; preflight pins the replaced body; the only change is that an owner's pick made by a cancelled login stays the current choice when its account is hidden). One new service-only read for the owner's page. No table, constraint, policy or flag changes; without a cancelled join every answer is the same.",
-  },
-  "supabase/migrations/20261231235405_plt77_page_reads.sql": {
-    addOnly: false,
-    reason: "PLT-77 B5: three new service-only read functions (the company a removed account may ask; a room QR applicant's record; who answered a repair's current estimate when that join was cancelled since). No table, write, existing function, grant, policy or flag changes.",
-  },
-  "supabase/migrations/20261231235404_plt77_end_visits.sql": {
-    addOnly: false,
-    reason: "PLT-77-AC11 B4a: a cancelled join ends the entry permission, times and coming visits on open repairs. Adds the visit reason join_cancelled (two checks replaced, lease_id nullable for that reason only), replaces app.b026_work_guard (same signature, owner, grants and search path; preflight pins the replaced body) and app.plt77_detach_effects, adds one trigger for a reopened repair and two service-only reads. Without a join_cancelled row every existing answer is unchanged.",
-  },
-  "supabase/migrations/20261231235403_plt77_cancel_begin.sql": {
-    addOnly: false,
-    reason: "PLT-77 B4: one new service-only function that admits a live administrator, takes the locks of the whole cancellation in signing order and returns the open signings to void. No existing function, table, grant, policy or flag changes.",
-  },
-  "supabase/migrations/20261231235402_plt77_drop_notices.sql": {
-    addOnly: false,
-    reason: "PLT-77 B3: replaces app.plt77_detach_effects (the empty extension point of B2, same grants) so a cancelled join also ends that contact's LINE link, its helper group link and its waiting notices, codes and half-finished links, in the same transaction. Rows a sender holds are skipped, never waited for. No other existing function, grant, policy or flag changes; nothing runs until an administrator cancels a join.",
-  },
-  "supabase/migrations/20261231235401_plt77_detach_access.sql": {
-    addOnly: false,
-    reason: "PLT-77 B2: replaces app.tenant_owns_ticket, public.esign_can_read, app.esign_can_read and app.esign_can_read_version (same signature, owner, grants and search path; preflight pins the replaced bodies) so access follows the contact for a reporter or signer whose join was cancelled, adds four restrictive policies (files, notifications, contact_channels, esign_signers) that only remove the caller's own detached rows, and one service-only detach command for a live administrator, which also writes this record on a repair the login reported without naming a tenant. No caller yet, no backfill or flag change; with no cancellation recorded every rule answers as before.",
-  },
-  "supabase/migrations/20261231235400_plt77_join_records.sql": {
-    addOnly: false,
-    reason: "PLT-77 B1: two private tables (who joined which contact, who cancelled it), service-only readers, and triggers on invitations, contacts.user_id and app.unit_bindings that record a join and refuse inviting again while a cancelled join's data is on the contact. Backfills joins that existing rows prove. No existing function, grant, policy or flag changes; with no cancellation recorded the gate never refuses.",
-  },
-  "supabase/migrations/20261231235465_mgt204_cotenant_conversation.sql": {
-    addOnly: false,
-    reason: "MGT-204-AC9 and AC9b (CoS 2026-12-22): every tenant on a lease is in its one conversation and reads what is written after they were added; on a lease with two or more tenants a repair that names no tenant is recorded as the main tenant's. Five private helpers and trigger functions on lease_parties, message_threads, thread_participants and maintenance_tickets, two functions for authenticated (message reading rule, short repair list), two policies narrowed after a check of their text. b088_record_visit and b088_respond_time ask app.tenant_owns_ticket (PLT-60-AC14f-4), patched with the body checked before and after. MGT-207: one private helper that masks a name and two functions for authenticated (who wrote each readable message, whether the lease is shared). Backfill: missing participants join now, unnamed repairs on leases with two or more tenants get a contact. No flag change; the previous app version keeps working.",
-  },
 };
 
 const functions = [
@@ -1334,6 +1295,14 @@ function livePrivileges() {
   } catch {
     return "";
   }
+}
+
+let reasons;
+try {
+  reasons = migrationNotes(root, added);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
 }
 
 mkdirSync(outDir, { recursive: true });
@@ -1411,9 +1380,10 @@ for (const entry of entries) {
     ? git(["diff", "--unified=0", base, "HEAD", "--", entry.file]) : "";
   let classification;
   try {
-    classification = classifyMigration(entry.status, diff, added[entry.file]);
+    classification = classifyMigration(entry.status, diff, reasons[entry.file]);
   } catch (error) {
     console.error(`${error.message} for ${entry.file}`);
+    if (entry.status === "A") console.error(`Write supabase/migration-notes/${baseName.replace(/\.sql$/, "")}.json with "addOnly" and "reason".`);
     process.exit(1);
   }
   rows.push({

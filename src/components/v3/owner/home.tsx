@@ -33,10 +33,10 @@ export type OwnerHomeState = { status: "ready"; rows: EstimateRow[] } | { status
  * FE-OWNEMPTY: `summary` (the O-HOME summary row) renders only when its reader supplies data, and the
  * O-EMPTY 「看總覽」 link renders only when 總覽 is live (`overviewHref`); neither is invented here.
  */
-export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHref, firm = null, signing, renewal, payments, payment }: {
+export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHref, firm = null, signing, signings = 0, renewal, payments, payment }: {
   name: string; locale: Locale; state: OwnerHomeState; estimate?: string; summary?: React.ReactNode; overviewHref?: string;
   /** The management company's name for the O-EST relay subs (GS-43: company, never a person). */
-  firm?: string | null; signing?: React.ReactNode; renewal?: OwnerRenewalHome; payments?: PaymentState; payment?: string;
+  firm?: string | null; signing?: React.ReactNode; signings?: number; renewal?: OwnerRenewalHome; payments?: PaymentState; payment?: string;
 }) {
   const router = useRouter();
   const copy = brandV3OwnerHomeCopy(locale);
@@ -79,17 +79,18 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
   const named = Boolean(name.trim());
   const allClear = state.status === "ready" && !renewalUnavailable && !paymentUnavailable && count === 0;
   // FE-OWNEMPTY: at zero the lead is its own sentence, never a second 「首頁」 under the shell title.
-  const title = state.status === "error" || rows.some(row => row.emergency) || ((renewalUnavailable || paymentUnavailable || signing) && count === 0) ? brandV3OwnerShellCopy(locale).home
+  // MGT-203-AC5: a lease waiting for this owner's signature is the first line, whatever else is on the page.
+  const title = signings > 0 ? (named ? copy.leadSign : copy.leadSignNoName).replace("{name}", name.trim()).replace("{n}", String(signings))
+    : state.status === "error" || rows.some(row => row.emergency) || ((renewalUnavailable || paymentUnavailable || signing) && count === 0) ? brandV3OwnerShellCopy(locale).home
     : count === 0 ? (named ? copy.leadEmpty : copy.leadEmptyNoName).replace("{name}", name.trim())
     : (named ? copy.lead : copy.leadNoName).replace("{name}", name.trim()).replace("{count}", String(count));
   return <section className="v3-owner-home" data-testid="owner-home-v3">
     <header className="v3-lead"><h1 ref={heading} tabIndex={-1}>{title}</h1></header>
-    {signing}
     {paymentToast && <p role="status" className="owner-recorded">{paymentToast === paymentCopy.confirmed && <CompletionCheck />} {paymentToast} {paymentToast === paymentCopy.confirmed && <Link href="/o?paymentRecords=1">{paymentCopy.viewRecords}</Link>}</p>}
     {state.status === "ready" && summary ? <div className="owner-summary" data-testid="owner-summary">{summary}</div> : null}
-    {/* A waiting signing has its own card above, so 首頁 must not also say that nothing waits. */}
-    {allClear && signing && !renewalStale ? null : <section className="owner-task-card" aria-labelledby="owner-tasks-title">
+    <section className="owner-task-card" aria-labelledby="owner-tasks-title">
       <h2 id="owner-tasks-title">{copy.tasks}</h2>
+      {signing}
       {renewal?.state === "ready" && renewalStale ? <p role="alert" className="owner-renewal-failed">{renewalStale}</p> : null}
       {questions.map(question => <OwnerRenewalQuestion key={questionKey(question)} question={question} rule={renewal?.state === "ready" ? renewal.rule : ""} locale={locale} onStale={setRenewalStale}
         onRemove={() => setRemovedQuestions(previous => [...previous, questionKey(question)])} />)}
@@ -100,9 +101,9 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
       {rows.length ? <ul className="owner-estimates">{rows.map(row => <li key={row.versionId} data-testid="owner-estimate-row">
         <div><b>{row.property}{row.item}</b><div className="owner-badges"><span>{copy.estimate} {row.amount}</span><span>{row.emergency ? copy.emergencyNote : copy.pending}</span></div></div>
         <button className="owner-action" onClick={event => { trigger.current = event.currentTarget; setSelected(row); }}>{copy.approve}</button>
-      </li>)}</ul> : allClear ? <div className="owner-empty" data-testid="owner-empty"><Illustration name="20" />
+      </li>)}</ul> : allClear && !signing ? <div className="owner-empty" data-testid="owner-empty"><Illustration name="20" />
         {overviewHref ? <Link className="owner-text-link" href={overviewHref}>{copy.overview}</Link> : null}</div> : null}
-    </section>}
+    </section>
     {renewal?.state === "ready" ? <OwnerRenewalNotices renewed={renewal.renewed} moveOuts={renewal.moveOuts} locale={locale} company={firm ?? ""} /> : null}
     {payment && payments?.state === "ready" && !payments.rows.some(row => row.id === payment && handledPayments.includes(row.rejectionVersion)) && <PaymentDrawer locale={locale} key={payment} row={paymentRows.find(row => row.id === payment)}
       onClose={() => router.replace("/o", { scroll: false })}

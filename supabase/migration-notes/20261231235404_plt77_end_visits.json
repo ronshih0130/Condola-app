@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-77-AC11 B4a: a cancelled join ends the entry permission, times and coming visits on open repairs. Adds the visit reason join_cancelled (two checks replaced, lease_id nullable for that reason only), replaces app.b026_work_guard (same signature, owner, grants and search path; preflight pins the replaced body) and app.plt77_detach_effects, adds one trigger for a reopened repair and two service-only reads. Without a join_cancelled row every existing answer is unchanged."
+}
