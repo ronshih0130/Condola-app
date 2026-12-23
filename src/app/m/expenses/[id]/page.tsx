@@ -38,7 +38,7 @@ export default async function ExpenseDetailPage({
   const editable = row.status !== "void" && !row.month_closed;
   const canApprove = expenseCanBeApproved(row.status) && !row.month_closed;
   // MGT-200: where it really counts, once it is saved or approved.
-  const counted = row.report_month ? <p data-testid="expense-month-saved">{lateMoneyText(session.locale, "saved", { day: row.incurred_on, month: row.report_month.slice(0, 7), start: row.report_start, item: "expense" })}</p> : null;
+  const counted = row.report_month && (row.report_start || !row.period_start) ? <p data-testid="expense-month-saved">{lateMoneyText(session.locale, "saved", { day: row.incurred_on, month: row.report_month.slice(0, 7), start: row.report_start, item: "expense" })}</p> : null;
   return (
     <>
       <PageHeader title={categoryLabel} crumb={<Link href="/m/expenses">{t("i_nav_expenses")}</Link>} />

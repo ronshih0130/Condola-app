@@ -969,6 +969,8 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   try {
     result = await leaseWrite(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
     await assertCustomAuthorityOn(client, session, "leases.edit");
+    // Electricity can write an owner's cost at the end; a renewal locks the old lease before that, and a payment takes these two in this order.
+    if (electricity) await lockOwnerMonths(client, session.orgId);
     if (idempotencyKey.value) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`lease-key:${session.orgId}:${idempotencyKey.value}`]);
     }

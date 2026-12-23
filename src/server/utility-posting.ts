@@ -34,6 +34,7 @@ import {
   utilityLineDescription,
 } from "./utility-post";
 import { requireOrgScope } from "./org-guard";
+import { lockOwnerMonths } from "./owner-open-month";
 import { paymentMonthDaySql, placeLateCost } from "./payment-report-month";
 import { asService, correctionSeededMilli, parseSharedRecord, readRunSharedConfig, seededTotalMilli, sharedWeights, splitSharesMilli, type SharedRecord } from "./b109b-run-split";
 
@@ -910,7 +911,8 @@ export async function confirmUtilityRun(session: Session, runId: string) {
     await assertRunCoversOccupied(client, session.orgId, runId);
     const priorStatus = run.status;
     const taipower = taipowerRecord(await runInputs(client, runId));
-    // MGT-198-AC4: before any invoice row is touched (lock order in owner-open-month.ts).
+    // Before any invoice row is touched (lock order in owner-open-month.ts), also when nothing is left for the owner: the cost written before is voided then.
+    await lockOwnerMonths(client, session.orgId);
     const taipowerBill = taipower?.payer === "company" && taipower.billMinor ? await placeTaipowerBill(client, session, runId) : null;
     const oldShareMonth = taipower ? null : await placeOldShare(client, session.orgId, runId);
     // Q7: with full_bill_v1 ON the tenant lines are registered for the complete monthly bill, not invoiced here.
@@ -1058,6 +1060,7 @@ export async function voidUtilityRun(session: Session, runId: string, reason: st
   const note = reason.trim();
   if (!runId || !note) throw new FlowError("errors.required");
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    await lockOwnerMonths(client, session.orgId);
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`utility-post:${runId}`]);
     const run = await maybe<{ id: string; status: string }>(
       client,

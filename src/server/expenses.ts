@@ -292,7 +292,7 @@ async function onIssuedStatement(client: Client, orgId: string, expenseId: strin
        SELECT 1 FROM owner_statement_lines l
        JOIN owner_statements s ON s.id = l.statement_id
        WHERE l.expense_id = $1 AND s.org_id = $2 AND s.status <> 'void'
-     ) AS linked`,
+     ) OR app.staff_expense_in_correction($1) AS linked`,
     [expenseId, orgId],
   );
   return Boolean(row?.linked);
@@ -616,6 +616,8 @@ export async function voidExpense(session: Session, expenseId: string, reason: s
   if (!UUID.test(expenseId)) throw new FlowError("errors.notFound");
   if (!note) throw new FlowError("errors.required");
   await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "exp.add", async () => {
+    // A report being issued either holds this cost already or waits and leaves it out.
+    await lockOwnerMonths(client, session.orgId);
     const current = await loadStored(client, session.orgId, expenseId);
     if (current.status === "void") throw new FlowError("errors.expenseVoid");
     if (await onIssuedStatement(client, session.orgId, expenseId)) throw new FlowError("errors.expenseLocked");
