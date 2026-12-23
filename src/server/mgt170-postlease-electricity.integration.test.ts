@@ -42,6 +42,8 @@ async function fixture(opts: {
 } = {}): Promise<Fixture> {
   const org = opts.org ?? ORG_ID;
   const property = opts.target?.property ?? (await h.db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW',$3,'Asia/Taipei') RETURNING id", [org, opts.name ?? "J32 synthetic",opts.currency??"TWD"])).rows[0].id as string;
+  // MGT-198-AC1: under 3.0 the first registration asks who pays 台電. Answered here; these cases are about the tenant's side.
+  await h.db.query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,'owner',$3) ON CONFLICT DO NOTHING", [org, property, USERS.admin]);
   const unit = opts.target?.unit ?? (await h.db.query("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) VALUES($1,$2,'A',$4,$3) RETURNING id", [org, property, opts.method ?? "by_reading",opts.byRoom?"by_room":"whole_unit"])).rows[0].id as string;
   const room=opts.sameRoom?opts.target!.room:opts.byRoom?(await h.db.query("INSERT INTO rooms(org_id,unit_id,label,electricity_method) VALUES($1,$2,$3,'by_reading') RETURNING id",[org,unit,randomUUID()])).rows[0].id as string:null;
   const lease = (await h.db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor,deposit_amount_minor,deposit_months)

@@ -17,6 +17,7 @@ import { FlowError } from "../errors";
 import { createSessionOn, normalizeEmail, provisionAcceptedLogin, type RequestMeta } from "../auth";
 import { appendConsentOn, buildStoredConsent, consentCoversCurrent, writeConsentSql, type StoredConsent } from "../consent";
 import { hashInviteToken, lockPortalContact, mintedLoginEmail, portalShownEmail } from "../portal-invite";
+import { acceptedInviteLandingOn } from "../signing-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
 import { clearSecondStep, reserveSecondStepApart } from "../second-step-limit";
@@ -581,7 +582,9 @@ export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string,
   const identity = (await c.query("SELECT login_identity_id FROM line_account_links WHERE id=$1", [linkId])).rows[0].login_identity_id;
   const token = Boolean(invitation) ? await lineSessionOn(c, f, userId, identity, meta, sessionToken) : undefined;
   await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]);
-  return { ...(joinedWithoutCredentials ? { joined: true } : {}), next: Boolean(invitation) ? await inviteConsentNextOn(c, userId, f) : f.return_path, linkId, status: "linked", token, orgId: f.org_id, persona: f.persona };
+  // OWN-37-AC4 / TEN-60-AC8: an invitation to sign goes straight to that signing.
+  const landing = invitation && await acceptedInviteLandingOn(c, invitation.id, userId);
+  return { ...(joinedWithoutCredentials ? { joined: true } : {}), next: Boolean(invitation) ? await inviteConsentNextOn(c, userId, landing ? { ...f, return_path: landing } : f) : f.return_path, linkId, status: "linked", token, orgId: f.org_id, persona: f.persona };
 }
 
 /** PLT-59 AC0: no branch or account/2FA reads before verified_hash exists on THIS flow. */

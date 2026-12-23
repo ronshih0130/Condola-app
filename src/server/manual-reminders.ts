@@ -31,7 +31,7 @@ export async function manualReminderInvoices(session: Session, leaseId: string) 
     WHERE i.org_id=$1 AND l.id=$2 AND l.status='active' AND l.terminated_on IS NULL
       AND i.status IN ('open','partially_paid') AND i.balance_minor>0
       AND EXISTS (SELECT 1 FROM invoice_lines il WHERE il.invoice_id=i.id AND il.org_id=i.org_id AND il.charge_type='rent' AND il.amount_minor>0)
-    ORDER BY i.due_date,i.created_at,i.id`,[session.orgId,leaseId]); }),{orgId:session.orgId,environment:session.environment});
+    ORDER BY i.due_date,i.period_start,i.created_at,i.id`,[session.orgId,leaseId]); }),{orgId:session.orgId,environment:session.environment});
 }
 
 export async function queueManualReminder(session: Session, leaseId: string, invoiceId: string, requestId: string) {

@@ -266,6 +266,7 @@ function host(over: Record<string, Record<string, unknown>> = {}) {
       readMgt178Space: async (s: Session) => { calls.push(`space:${s.role}`); return space; } },
     "../../../audit-log": { AuditHistory: () => <div data-testid="audit" /> },
     "../archive/controls": { ArchiveEntryV3: () => <button data-testid="archive">封存</button> },
+    "../utilities/property-electricity": { propertyElectricity: async () => undefined },
     "./overview-data": { readPropertyOverview: async () => ({ urgencyFacts: [], moneyMissing: false }) },
     "./overview-rules": overviewRules, "./room-page": roomPage,
   };

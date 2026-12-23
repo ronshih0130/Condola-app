@@ -46,7 +46,7 @@ export function EsignReview({ caseId, versionId, pages, locale, presentation, on
         el.scrollHeight - el.scrollTop - el.clientHeight <= 4) setEnd(true);
   }
   return <div>
-    {presentation ? null : <><h4>{copy.label}</h4><p>{c.read}</p></>}
+    {presentation ? presentation.download : <><h4>{copy.label}</h4><p>{c.read}</p></>}
     {error ? <p ref={alert} tabIndex={-1} role="alert">{copy.loadError} <button type="button" onClick={() => setRetry((n) => n + 1)}>{presentation?.retry ?? c.retry}</button></p> : null}
     <div ref={region} onScroll={scroll} tabIndex={0} aria-label={copy.label}
       style={{ height: 480, overflowY: "auto", overflowX: "hidden", width: "100%", border: "1px solid #aaa" }}>
@@ -59,7 +59,7 @@ export function EsignReview({ caseId, versionId, pages, locale, presentation, on
       </div>)}
       {presentation ? <div aria-hidden="true" /> : <p aria-hidden="true">—</p>}
     </div>
-    {presentation ? <><p>{presentation.read}</p>{presentation.download}</> : null}
+    {presentation ? <p>{presentation.read}</p> : null}
     <form action={onReview ?? actionEsignStep}>
       <input type="hidden" name="caseId" value={caseId} />
       <input type="hidden" name="versionId" value={versionId} />

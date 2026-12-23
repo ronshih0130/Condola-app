@@ -183,6 +183,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
       {pay.owedMinor !== null ? <p className="t-pay-kv"><span>{copy.amount}</span><b className="num" data-testid="tenant-pay-amount">{money(pay.owedMinor, view.currency, locale)}</b></p> : null}
       <div className="t-pay-kv"><span>{copy.status}</span><span className={`t-pay-badge t-pay-${badge.tone}`} data-testid="tenant-pay-status">{pay.badge.kind === "paid" ? <CompletionCheck /> : null}{badge.text}</span></div>
       {view.detail ? <TenantBillDetails detail={view.detail} currency={view.currency} locale={locale} /> : null}
+      {view.lateDay ? <p className="t-bill-detail" data-testid="tenant-bill-late">{brandV3TenantHomeCopy(locale).lateBill(view.lateDay)}</p> : null}
       {pay.canReport ? <Link className="t-pay-solid" href="/t/pay?report=1" data-testid="tenant-pay-report">{copy.report}</Link> : null}
     </div>
     {view.noticeMonth && view.account?.kind==="account" ? <p className="t-pay-card" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p>:null}

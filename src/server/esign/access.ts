@@ -25,14 +25,16 @@ export function requireEsign(session: Session, enabled = esignEnabled()) {
   if (!enabled) throw new EsignUnavailable("E-sign unavailable");
 }
 
+/** The company, in its own environment, with the e-sign rollout on. Arguments are SQL parameters, never request input. */
+export const esignOrgSql = (org: string, env: string, live: string) => `SELECT id FROM organizations WHERE id=${org} AND environment::text=${env}
+       AND coalesce(live_org_id,id)=${live} AND feature_flags->'esign'='true'::jsonb
+       AND ((${env}='live' AND id=${live}) OR (${env}='sandbox' AND live_org_id=${live}))`;
 /** Writes pin the rollout row before any lease/case lock, fencing disable races. */
 export async function requireEsignOrganization(c: Connection, actor: SigningActor, lock: boolean, enabled = esignEnabled()) {
   if (!enabled) throw new EsignUnavailable("E-sign unavailable");
   await assertCustomAuthorityOn(c, actor, "leases.edit");
   const row = await c.query(
-    `SELECT id FROM organizations WHERE id=$1 AND environment::text=$2
-       AND coalesce(live_org_id,id)=$3 AND feature_flags->'esign'='true'::jsonb
-       AND (($2='live' AND id=$3) OR ($2='sandbox' AND live_org_id=$3))
+    `${esignOrgSql("$1", "$2", "$3")}
        ${lock ? "FOR SHARE" : ""}`,
     [actor.orgId, actor.environment, actor.liveOrgId],
   );
