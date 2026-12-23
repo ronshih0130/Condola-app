@@ -708,12 +708,18 @@ test("staff read who has to answer; the tenant's page asks, then shows the answe
   assert.ok(asked.state === "progress" && asked.repair.visit?.state === "question");
 });
 
+/** The migration's own two statements: the reopens of completed repairs, and those in the timeline. */
+const copies = () => {
+  const sql = readFileSync(new URL("../../supabase/migrations/20261231235620_one_visit_answer.sql", import.meta.url), "utf8");
+  const found = [...sql.matchAll(/INSERT INTO app\.b088_visit_reopens\(org_id,ticket_id,reopened_at\)\n SELECT[^;]+;/g)].map(m => m[0]);
+  assert.equal(found.length, 2, "the migration's own statements");
+  return found;
+};
+
 // Spec-Change: CoS review of #676 (2026-12-22): every copied reopen asks again.
 test("the copy of earlier reopens: the tenant is asked again, whatever happened after the reopen", async () => {
-  const sql = readFileSync(new URL("../../supabase/migrations/20261231235620_one_visit_answer.sql", import.meta.url), "utf8");
-  const copy = /INSERT INTO app\.b088_visit_reopens\(org_id,ticket_id,reopened_at\)\n SELECT[^;]+;/.exec(sql)?.[0];
-  assert.ok(copy, "the migration's own statement");
-  /** A repair reopened while the database did not note it, as before the migration. */
+  const [copy, timeline] = copies();
+  /** A reopened repair whose reopen is not noted yet. */
   const earlier = async (choice: "home" | "authorised_entry") => {
     const f = await fixture({ choice });
     await close(f); await reopen(f);
@@ -745,17 +751,18 @@ test("the copy of earlier reopens: the tenant is asked again, whatever happened 
   const cases: [string, Fixture][] = [["only a rejection", rejected], ["another vendor", changed], ["授權進入 and a newer time", entry], ["nothing later", untouched]];
   const read = async (f: Fixture) => (await db.query(`SELECT s.state,app.b095_blocker($1,$2,'in_progress',NULL) blocker,
     (SELECT v.choice FROM app.b088_answer($1,$2) v) choice FROM app.b088_time_state($1,$2) s`, [ORG_ID, f.ticket])).rows[0];
-  assert.equal((await read(entry)).state, "informed", "before the copy the old permission still let the vendor in");
+  assert.equal((await read(entry)).state, "informed", "without a noted reopen the permission counts");
 
   await db.query("BEGIN");
   try {
     await db.query("ALTER TABLE app.b088_visit_events DISABLE TRIGGER USER"); // the other tests' answers go, until the rollback
     await db.query("DELETE FROM app.b088_visit_events WHERE reopen_id IS NOT NULL");
     await db.query("DELETE FROM app.b088_visit_reopens");
-    await db.query(copy);
+    await db.query(copy); await db.query(timeline);
     const missed = await db.query(`SELECT c.ticket_id FROM app.b097_completions c WHERE c.reopened_at IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM app.b088_visit_reopens o WHERE o.ticket_id=c.ticket_id AND o.reopened_at=c.reopened_at)`);
     assert.deepEqual(missed.rows, [], "every recorded reopen is copied");
+    for (const [label, f] of cases) assert.equal((await db.query("SELECT count(*)::int n FROM app.b088_visit_reopens WHERE ticket_id=$1", [f.ticket])).rows[0].n, 1, `${label}: once`);
     for (const [label, f] of cases) assert.deepEqual(await read(f), { state: "none", blocker: "no_choice", choice: null }, label);
   } finally { await db.query("ROLLBACK"); }
   // The same three, copied for good: the tenant answers and the vendor can offer a time.
@@ -768,13 +775,95 @@ test("the copy of earlier reopens: the tenant is asked again, whatever happened 
   }
 });
 
+test("the copy of reopens from the timeline: staff closed, resolved or cancelled the repair and opened it again", async () => {
+  const again = async (f: Fixture, ended: string) => { await save(f, ended); await save(f, "in_progress"); };
+  const forget = (f: Fixture) => db.query("DELETE FROM app.b088_visit_reopens WHERE ticket_id=$1", [f.ticket]);
+  // What the trigger notes for the same steps is what the copy has to find.
+  const cases: [string, number, Fixture][] = [];
+  const add = async (label: string, reopens: number, steps: (f: Fixture) => Promise<void>, choice: "home" | "authorised_entry" | null = "home") => {
+    const f = await fixture({ choice });
+    await steps(f);
+    cases.push([label, reopens, f]);
+  };
+  await add("closed", 1, f => again(f, "closed"));
+  await add("resolved, with 授權進入", 1, f => again(f, "resolved"), "authorised_entry");
+  await add("closed twice", 2, async f => { await again(f, "closed"); await again(f, "resolved"); });
+  await add("cancelled after an answer", 1, f => again(f, "cancelled"));
+  await add("cancelled after an offered time", 1, async f => { await informed(f); await again(f, "cancelled"); }, null);
+  await add("cancelled before anybody said anything", 0, f => again(f, "cancelled"), null);
+  await add("cancelled again before anybody said anything new", 1, async f => { await again(f, "cancelled"); await again(f, "cancelled"); });
+  await add("the vendor's completion", 1, async f => { await close(f); await reopen(f); });
+  await add("the vendor's completion, opened with the status field", 1, async f => { await close(f); await save(f, "in_progress"); });
+  await add("the vendor's completion, then closed by staff", 2, async f => { await close(f); await reopen(f); await again(f, "closed"); });
+  await add("closed by staff, then the vendor's completion", 2, async f => { await again(f, "closed"); await close(f); await reopen(f); });
+  const noted = async (f: Fixture) => (await db.query("SELECT reopened_at at FROM app.b088_visit_reopens WHERE ticket_id=$1 ORDER BY reopened_at", [f.ticket])).rows.map(r => +r.at);
+  const own = new Map<string, number[]>();
+  for (const [label, reopens, f] of cases) { const at = await noted(f); assert.equal(at.length, reopens, `${label}: noted`); own.set(label, at); }
+  // An answer that is newer than the reopen counts: the tenant asked for other times.
+  const newer = await fixture();
+  await again(newer, "closed"); await forget(newer);
+  assert.equal(await respond(newer, recorded(await propose(newer)), "change_requested"), "recorded");
+  // Ended now: nothing is copied. The trigger notes it when it is opened again.
+  const ended = await fixture();
+  await again(ended, "closed"); await forget(ended); await save(ended, "closed");
+
+  const [completions, timeline] = copies();
+  const read = async (f: Fixture) => (await db.query(`SELECT s.state,app.b095_blocker($1,$2,'in_progress',NULL) blocker,(SELECT to_jsonb(v.slots) FROM app.b088_answer($1,$2) v) slots
+    FROM app.b088_time_state($1,$2) s`, [ORG_ID, f.ticket])).rows[0];
+  await db.query("BEGIN");
+  try {
+    for (const [, , f] of cases) await forget(f);
+    await db.query(completions); await db.query(timeline);
+    for (const [label, reopens, f] of cases) {
+      const at = await noted(f);
+      assert.equal(at.length, reopens, label);
+      at.forEach((time, i) => assert.ok(time <= own.get(label)![i] && (i === 0 || time > own.get(label)![i - 1]), `${label}: never later than the reopen itself`));
+      assert.deepEqual(await read(f), { state: "none", blocker: "no_choice", slots: null }, label);
+    }
+    assert.equal((await noted(newer)).length, 1);
+    assert.deepEqual(await read(newer), { state: "none", blocker: null, slots: ["weekday_evening"] }, "the newer answer");
+    assert.deepEqual(await noted(ended), []);
+  } finally { await db.query("ROLLBACK"); }
+  await save(ended, "in_progress");
+  assert.equal((await noted(ended)).length, 1);
+  // Copied for good: the next time that the vendor offers is a question for the tenant.
+  await db.query(timeline.replace(/;$/, " AND r.ticket_id=$1;"), [newer.ticket]);
+  assert.equal((await noted(newer)).length, 1);
+  await all(newer, "none", null);
+  recorded(await propose(newer, T2));
+  await all(newer, "question", T2);
+});
+
+test("a request sent again after another reopen is refused: the page shows what it asks now", async () => {
+  const f = await fixture({ choice: null }), slots = ["weekend" as const];
+  const first = { ticketId: f.ticket, requestId: randomUUID(), reopenId: "", slots };
+  assert.equal(await chooseVisitAgain(asTenant(), first), "recorded");
+  assert.equal(await chooseVisitAgain(asTenant(), first), "recorded", "the same request, no reopen in between");
+  const calls = [
+    (request: string, reopenId?: string) => recordVendorPhone(f.token, { requestId: request, start: T1, reopenId }),
+    (request: string, reopenId?: string) => recordStaffPhone(admin, { ticketId: f.ticket, requestId: request, start: T1, reopenId }),
+  ];
+  for (const call of calls) {
+    const request = randomUUID(), before = await latestReopen(f) ?? undefined;
+    recorded(await call(request, before));
+    recorded(await call(request, before));
+    await save(f, "closed"); await save(f, "in_progress");
+    const history = await events(f), count = await written(f);
+    assert.deepEqual(await call(request, before), { status: "rejected_conflict" });
+    assert.equal(await chooseVisitAgain(asTenant(), first), "rejected_conflict");
+    assert.deepEqual([await events(f), await written(f)], [history, count], "nothing written");
+    assert.deepEqual((await sides(f)).blockers, ["no_choice", "no_choice"], "it asks again");
+    assert.equal((await answer(f)).status, "recorded");
+  }
+});
+
 test("the reopen record and its helpers are private", async () => {
   for (const role of ["anon", "authenticated", "service_role"]) {
     assert.equal((await db.query("SELECT has_table_privilege($1,'app.b088_visit_reopens','SELECT,INSERT,UPDATE,DELETE') ok", [role])).rows[0].ok, false, role);
     for (const fn of ["app.b088_reopened(uuid,uuid)", "app.b088_note_reopen()", "app.b088_lives_there(uuid,uuid,uuid)", "app.b088_join_cancelled_at(uuid,uuid)",
       "app.b088_answer(uuid,uuid)", "app.b088_entry_open(uuid,uuid)", "app.b088_waits(uuid,uuid)", "app.b088_waits_again(uuid,uuid)", "app.b088_staff_recorded(uuid,uuid)",
       "app.b088_answer_changeable(uuid,uuid)", "app.b088_entered_by_staff(uuid,uuid)", "app.b088_repair_tenant(uuid,uuid)", "app.b088_tenant_left(uuid,uuid)",
-      "app.b088_repair_tenants(uuid,uuid)", "app.b088_staff_may_record(uuid,uuid)", "app.b088_agreed_by(uuid,uuid)",
+      "app.b088_repair_tenants(uuid,uuid)", "app.b088_others_took_part(uuid,uuid,uuid)", "app.b088_recorded_with_another(uuid,uuid,uuid)", "app.b088_staff_may_record(uuid,uuid)", "app.b088_agreed_by(uuid,uuid)",
       "app.b088_home_lived_in(uuid,uuid)", "app.b088_tenant_actor(uuid,uuid,text,uuid,uuid,boolean,boolean)"])
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, false, `${role} ${fn}`);
     for (const fn of ["app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)", "app.b088_tenant_ask(uuid,uuid,text,uuid,boolean,uuid,uuid)",
@@ -783,6 +872,40 @@ test("the reopen record and its helpers are private", async () => {
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, role === "service_role", `${role} ${fn}`);
   }
   assert.equal((await db.query("SELECT relrowsecurity r FROM pg_class WHERE oid='app.b088_visit_reopens'::regclass")).rows[0].r, true);
+});
+
+test("every visit function and table: owner, search_path, lock limit and grants, and the trigger that notes a reopen", async () => {
+  // Writers wait 3 s for a lock. Gateways are for service_role; everything else runs inside them, for no role.
+  const writers = ["b088_record_visit", "b088_respond_time", "b088_choose_again", "b088_change_answer", "b088_vendor_phone", "b088_staff_phone", "b088_staff_record_answer"];
+  const gateways = [...writers, "b088_tenant_visits", "b088_staff_visit_again", "b088_staff_answer", "b088_lease_tenants", "b088_tenant_ask", "b088_tenant_recorded",
+    "b088_vendor_reopen", "b088_vendor_waits", "b088_vendor_recorded", "b088_staff_reopen"];
+  const inside = ["b088_enabled", "b088_tenant_actor", "b088_tenant_actor", "b088_current_slots", "b088_time_state", "b088_slots_ok", "b088_reopened", "b088_answer", "b088_entry_open",
+    "b088_entered_by_staff", "b088_tenant_left", "b088_agreed_by", "b088_home_lived_in", "b088_note_reopen", "b088_join_cancelled_at", "b088_lives_there", "b088_waits",
+    "b088_waits_again", "b088_staff_recorded", "b088_answer_changeable", "b088_staff_may_record", "b088_repair_tenant", "b088_repair_tenants",
+    "b088_others_took_part", "b088_recorded_with_another"];
+  // Read from the catalogue, so a function that this list doesn't name fails too. The owner is the one of an older visit function.
+  const rows = (await db.query(`SELECT p.proname AS name,p.prosecdef AS definer,p.proconfig AS config,
+      p.proowner=(SELECT o.proowner FROM pg_proc o WHERE o.oid='app.b088_enabled(uuid,boolean)'::regprocedure) AS owner,
+      (SELECT coalesce(array_agg(DISTINCT CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END ORDER BY CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END),'{}')
+        FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.privilege_type='EXECUTE' AND a.grantee<>p.proowner) AS grants,
+      ARRAY(SELECT r FROM unnest(ARRAY['anon','authenticated','service_role']) r WHERE has_function_privilege(r,p.oid,'EXECUTE')) AS runs
+    FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND (p.proname LIKE 'b088\\_%' OR p.proname='tenant_lives_there') ORDER BY p.proname`)).rows;
+  assert.deepEqual(rows.map(r => r.name).sort(), [...gateways, ...inside, "tenant_lives_there"].sort(), "the whole list");
+  for (const row of rows) {
+    // tenant_lives_there answers about the signed-in person's own lease; the insert policy for a new repair reads it.
+    const role = row.name === "tenant_lives_there" ? ["authenticated"] : gateways.includes(row.name) ? ["service_role"] : [];
+    assert.deepEqual([row.owner, row.definer, row.config, row.grants, row.runs], [true, row.name !== "b088_slots_ok",
+      ["search_path=pg_catalog, pg_temp", ...(writers.includes(row.name) ? ["lock_timeout=3s"] : [])], role, role], row.name);
+  }
+  for (const table of ["b088_visit_events", "b088_time_responses", "b088_visit_reopens", "b088_repair_named"]) {
+    const state = (await db.query(`SELECT c.relrowsecurity AS rls,c.relowner=(SELECT e.relowner FROM pg_class e WHERE e.oid='app.b088_visit_events'::regclass) AS owner,
+        EXISTS(SELECT 1 FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a WHERE a.grantee=0) AS public,
+        ARRAY(SELECT r FROM unnest(ARRAY['anon','authenticated','service_role']) r WHERE has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          OR has_any_column_privilege(r,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')) AS roles FROM pg_class c WHERE c.oid=$1::regclass`, [`app.${table}`])).rows[0];
+    assert.deepEqual(state, { rls: true, owner: true, public: false, roles: [] }, table);
+  }
+  assert.deepEqual((await db.query(`SELECT tgenabled::text AS enabled,tgrelid::regclass::text AS on,tgfoid::regprocedure::text AS runs FROM pg_trigger
+    WHERE tgname='b088_note_reopen' AND NOT tgisinternal`)).rows, [{ enabled: "O", on: "maintenance_tickets", runs: "app.b088_note_reopen()" }]);
 });
 
 // ---------- One rule for which answer counts ----------
