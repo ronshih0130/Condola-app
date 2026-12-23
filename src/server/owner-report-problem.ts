@@ -1,7 +1,8 @@
 // MGT-182: what 月結 says about an owner report. Plain values, shared by the check and the page.
 export type ReportProblem = {
   /** earlier: an earlier month with money and no report. missing: this month's, which this person may not make. fee: this month's waits for the
-   * fee setting. mixed: properties in two currencies. payment, transfer, opening: the report was made and no longer fits. unreadable: nobody can tell. */
+   * fee setting. mixed: properties in two currencies. payment, transfer, opening: the report was made and no longer fits. unreadable: nobody can tell;
+   * when somebody can correct it, that makes it readable again. */
   kind: "earlier" | "missing" | "fee" | "mixed" | "payment" | "transfer" | "opening" | "unreadable";
   /** Who can put it right in the app. */
   by: "me" | "colleague" | "admin" | "nobody";

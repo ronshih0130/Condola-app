@@ -8,8 +8,9 @@ import { tx } from "./db";
 import { governCustomRole } from "./b017-custom-role-governance";
 import { closeStatus, monthCloseReadiness, type CloseChecks } from "./b3-month-close";
 import { closeMonth, generateStatement, recordPayment, reversePayment } from "./domain";
+import { createExpense, updateExpense } from "./expenses";
 import { FlowError } from "./errors";
-import { ownerNetLedgerView, recordStatementVersion } from "./owner-net-ledger";
+import { canRecoverStatement, ownerNetLedgerView, recordStatementVersion } from "./owner-net-ledger";
 import { recordOwnerTransfer, reverseOwnerTransfer } from "./owner-transfers";
 import { calculateStatement } from "./statement-calculation";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -35,7 +36,8 @@ test.before(async () => {
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
 
 /** Loaded when used, so that the other cases also run on a version without it. */
-const previewEarlierMissing = async (session: Session, owner: string, month: string) => (await import("./owner-report-check")).previewEarlierMissing(session, owner, month);
+const previewEarlier = async (session: Session, owner: string, month: string) =>
+  (await import("./owner-report-check").catch(() => assert.fail("nothing says which earlier report comes first"))).previewEarlierReport(session, owner, month);
 const unreadKey = ({ ownerId, month }: { ownerId: string; month: string }) => `${ownerId}:${month}`;
 
 type Flag = "statement_money_check" | "owner_net_ledger" | "monthly_report_delivery" | "owner_transfers" | "custom_roles";
@@ -110,8 +112,9 @@ const books = async (org: string) => (await db.query<{ v: string }>(`SELECT md5(
   UNION ALL SELECT row_to_json(t)::text FROM ledger_entries t WHERE org_id=$1 UNION ALL SELECT row_to_json(t)::text FROM invoices t WHERE org_id=$1
   UNION ALL SELECT row_to_json(t)::text FROM payments t WHERE org_id=$1) rows`, [org])).rows[0].v;
 /** A stored report whose figures no longer match it: nobody can read it. Only a repair of the data mends that. */
-const spoil = (statement: string) => db.query(`BEGIN; SET LOCAL session_replication_role=replica;
-  UPDATE app.owner_statement_details SET detail=jsonb_set(detail,'{owner_contact_id}','"unknown"') WHERE statement_id='${statement}'; COMMIT`);
+const spoil = (statement: string) => db.query(`BEGIN; ALTER TABLE app.owner_statement_details DISABLE TRIGGER USER;
+  UPDATE app.owner_statement_details SET detail=jsonb_set(detail,'{owner_contact_id}','"unknown"') WHERE statement_id='${statement}';
+  ALTER TABLE app.owner_statement_details ENABLE TRIGGER USER; COMMIT`);
 
 test("AC1: a report that wasn't made holds the month, also with report delivery off, until it is made", async () => {
   const c = await company(), o = await c.owner(`${nov}-01`);
@@ -139,13 +142,13 @@ test("AC6: an earlier month without its report comes first, and the next report 
   const c = await company(), o = await c.owner(`${nov}-01`);
   await c.pay(o.lease, 10000, `${nov}-05`);
   await c.pay(o.lease, 10000, `${dec}-05`);
-  assert.equal(await previewEarlierMissing(c.accountant, o.id, dec), nov);
-  assert.equal(await previewEarlierMissing(c.accountant, o.id, nov), null);
+  assert.deepEqual(await previewEarlier(c.accountant, o.id, dec), { month: nov, unreadable: null });
+  assert.equal(await previewEarlier(c.accountant, o.id, nov), null);
   assert.deepEqual((await c.says(dec)).problems, [["earlier", "me", nov]]);
   await assert.rejects(c.issue(o.id, dec), refused("errors.earlierReportMissing"));
   await c.issue(o.id, nov);
   await c.close(nov);
-  assert.equal(await previewEarlierMissing(c.accountant, o.id, dec), null);
+  assert.equal(await previewEarlier(c.accountant, o.id, dec), null);
   assert.equal((await c.amounts(o.id, dec)).opening, "900000");
   await c.issue(o.id, dec);
   await c.close(dec);
@@ -283,6 +286,127 @@ test("case 13: a report nobody can read is confirmed by the person who closes th
   assert.ok(kept.reports.every((x: { month: string }) => x.month === nov));
 });
 
+test("case 13: a corrected report nobody can read holds the month while it can be corrected again; when it can't, nobody is asked for the reports after it", async () => {
+  const c = await company(), o = await c.owner(`${nov}-01`), key = unreadKey({ ownerId: o.id, month: nov });
+  await c.pay(o.lease, 10000, `${nov}-05`);
+  await c.pay(o.lease, 10000, `${dec}-05`);
+  const report = await c.issue(o.id, nov);
+  await c.correct(report);
+  await spoil(report);
+  assert.equal(await canRecoverStatement(c.accountant, report), true, "its page offers the correction");
+  assert.deepEqual(await c.says(nov), { missing: 0, problems: [["unreadable", "me", nov]], closes: false });
+  await assert.rejects(c.close(nov, c.accountant, [key]), PENDING, "a tick is no way around it");
+  assert.deepEqual((await c.says(dec)).problems, [["unreadable", "me", nov]]);
+  const first = { month: nov, unreadable: { statementId: report, fixable: true } };
+  for (const month of [dec, jan]) assert.deepEqual(await previewEarlier(c.accountant, o.id, month), first);
+  await assert.rejects(c.issue(o.id, dec), refused("errors.earlierReportMissing"));
+  // Corrections off: nobody can put it right, nor make December's report, which starts from it. Both months close with the tick.
+  await turn(c.org, "owner_net_ledger", false);
+  assert.equal(await canRecoverStatement(c.accountant, report), false);
+  const warned = { missing: 0, problems: [["unreadable", "nobody", nov]], closes: true };
+  for (const month of [nov, dec]) {
+    assert.deepEqual(await c.says(month), warned, month);
+    await assert.rejects(c.close(month), refused("errors.reportsUnread"));
+    await c.close(month, c.accountant, [key]);
+  }
+  assert.deepEqual(await c.says(jan), warned, "December's report isn't asked for either");
+  for (const month of [dec, jan]) {
+    assert.deepEqual(await previewEarlier(c.accountant, o.id, month), { ...first, unreadable: { statementId: report, fixable: false } });
+    await assert.rejects(c.issue(o.id, month), refused("errors.earlierReportMissing"));
+  }
+  // Corrections back on: November first, then December, then January.
+  await turn(c.org, "owner_net_ledger", true);
+  assert.equal((await c.correct(report)).state, "recorded");
+  assert.deepEqual((await c.says(jan)).problems, [["earlier", "me", dec]]);
+  await c.issue(o.id, dec);
+  await c.issue(o.id, jan);
+  await c.close(jan);
+});
+
+test("case 13: an original report nobody can read doesn't stop the next one, whose opening balance is stored by itself", async () => {
+  const c = await company(), o = await c.owner(`${nov}-01`);
+  await c.pay(o.lease, 10000, `${nov}-05`);
+  await c.pay(o.lease, 10000, `${dec}-05`);
+  const report = await c.issue(o.id, nov);
+  await c.close(nov);
+  await spoil(report);
+  assert.equal(await previewEarlier(c.accountant, o.id, dec), null);
+  assert.deepEqual(await c.says(dec), { missing: 1, problems: [["unreadable", "nobody", nov]], closes: false });
+  await c.issue(o.id, dec);
+  await c.close(dec, c.accountant, [unreadKey({ ownerId: o.id, month: nov })]);
+});
+
+test("AC9: after a payment is reversed, another payment on the bill may pay for the rent instead of the deposit: that report is named too", async () => {
+  const c = await company(), [o, same] = [await c.owner(`${nov}-01`), await c.owner(`${nov}-01`)];
+  // One bill of 10,000 rent and 10,000 deposit, and one of 20,000 rent. Two payments each; a repair of 15,000 keeps November's closing balance.
+  const bill = async (lease: string, type: string) => db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
+    SELECT org_id,id,2,$2,'Synthetic',1000000,1000000 FROM invoices WHERE lease_id=$1 AND period_start=$3::date`, [lease, type, `${nov}-01`]);
+  await bill(o.lease, "deposit");
+  await bill(same.lease, "rent");
+  const made: Record<string, { first: string; nov: string; dec: string }> = {};
+  for (const { id, lease, property } of [o, same]) {
+    const first = await c.pay(lease, 10000, `${nov}-05`);
+    await createExpense(c.accountant, { propertyId: property, category: "repair", amountText: "15000", incurredOn: `${nov}-10`, requestId: randomUUID() });
+    await c.pay(lease, 10000, `${dec}-05`);
+    made[id] = { first, nov: await c.issue(id, nov), dec: await c.issue(id, dec) };
+  }
+  await c.close(nov);
+  assert.deepEqual(await c.says(dec), FREE);
+  const before = (await c.amounts(o.id, jan)).opening;
+  for (const { id } of [o, same]) {
+    await reversePayment(c.accountant, made[id].first, "Synthetic: bounced");
+    await c.correct(made[id].nov);
+  }
+  const { problems } = await c.checks(dec).then((read) => ({ problems: read.reportProblems! }));
+  assert.deepEqual(problems.map((x) => [x.ownerId, x.kind, x.by, x.month]), [[o.id, "payment", "me", dec]], "December's report counts a deposit that is rent now, and nothing says so");
+  await assert.rejects(c.close(dec), PENDING);
+  // Corrections off: it is found all the same, and only warns.
+  await turn(c.org, "owner_net_ledger", false);
+  assert.deepEqual((await c.says(dec)).problems, [["payment", "nobody: off", dec]]);
+  await turn(c.org, "owner_net_ledger", true);
+  await c.correct(made[o.id].dec);
+  assert.deepEqual(await c.says(dec), FREE, "the reversed payment is still on the bill, and the report fits");
+  assert.equal(BigInt((await c.amounts(o.id, jan)).opening) - BigInt(before), BigInt(900000), "10,000 rent less 10% fee");
+  await c.close(dec);
+});
+
+test("cases 9 and 11: amounts that can't be worked out only warn, and two currencies are named once, for the earliest month", async () => {
+  const c = await company(), o = await c.owner(`${nov}-01`), paid = await c.pay(o.lease, 10000, `${dec}-05`);
+  await c.issue(o.id, dec);
+  await c.issue(o.id, nov).then(() => c.close(nov));
+  // From December on this owner has a property in another currency as well, so December's report can't be calculated again.
+  const usd = await c.home(o.id, `${dec}-01`, "USD");
+  await c.pay(usd.lease, 100, `${dec}-06`);
+  await reversePayment(c.accountant, paid, "Synthetic: bounced");
+  const found = [["mixed", "nobody", dec], ["payment", "nobody: amounts", dec]];
+  assert.deepEqual(await c.says(dec).then((x) => [x.missing, x.problems?.sort(), x.closes]), [0, found, true]);
+  assert.deepEqual((await c.says(jan)).problems?.sort(), found, "January has two currencies too");
+  await c.close(dec);
+});
+
+test("AC1: an earlier month without its report and without a fee setting names the administrator", async () => {
+  const c = await company(), o = await c.owner(`${nov}-01`, { fee: false });
+  await c.pay(o.lease, 10000, `${nov}-05`);
+  assert.deepEqual((await c.says(dec)).problems, [["fee", "admin", nov]]);
+  assert.deepEqual((await c.says(dec, c.admin)).problems, [["fee", "me", nov]]);
+  await c.setFee(o.id);
+  assert.deepEqual((await c.says(dec)).problems, [["earlier", "me", nov]]);
+});
+
+test("an expense in a report can't be moved into or out of the utilities, which are paid from other money; another category is only a name", async () => {
+  const c = await company(), o = await c.owner(`${nov}-01`), draft = { propertyId: o.property, amountText: "1000", incurredOn: `${nov}-10` };
+  const [repair, utility] = await Promise.all(["repair", "utility"].map((category) => createExpense(c.accountant, { ...draft, category, requestId: randomUUID() })));
+  await updateExpense(c.accountant, repair.expenseId, { ...draft, category: "utility" });
+  await updateExpense(c.accountant, repair.expenseId, { ...draft, category: "repair" });
+  await c.issue(o.id, nov);
+  const before = await books(c.org), LOCKED = refused("errors.expenseLocked");
+  await assert.rejects(updateExpense(c.accountant, repair.expenseId, { ...draft, category: "utility" }), LOCKED);
+  await assert.rejects(updateExpense(c.accountant, utility.expenseId, { ...draft, category: "repair" }), LOCKED);
+  await updateExpense(c.accountant, repair.expenseId, { ...draft, category: "cleaning" });
+  assert.equal(await books(c.org), before);
+  assert.deepEqual((await db.query("SELECT category FROM expenses WHERE org_id=$1 ORDER BY category", [c.org])).rows.map((row) => row.category), ["cleaning", "utility"]);
+});
+
 test("a tick for a report that can be read after all isn't kept", async () => {
   const c = await company(), o = await c.owner(`${nov}-01`);
   await c.issue(o.id, nov);
@@ -296,7 +420,7 @@ test("looking and closing change no amount, no balance and no existing report", 
   await c.issue(o.id, nov);
   const before = await books(c.org), opening = await c.amounts(o.id, dec);
   await c.says(nov);
-  await previewEarlierMissing(c.accountant, o.id, dec);
+  await previewEarlier(c.accountant, o.id, dec);
   await c.close(nov);
   assert.equal(await books(c.org), before);
   assert.deepEqual(await c.amounts(o.id, dec), opening);

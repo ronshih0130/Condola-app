@@ -31,7 +31,7 @@ function ReportLine({ problem, closing, today, locale }: { problem: ReportProble
   const text = (key: keyof typeof copy) => translate(copy, key, words);
   const preview = `/m/statements/preview?owner=${ownerId}&month=${month}`;
   const [sentence, action] = ((): [string, React.ReactNode] => {
-    if (kind === "unreadable") return [text("unread"), <a key="a" className="btn" href={`/m/close?month=${closing}`}>{copy.retry}</a>];
+    if (kind === "unreadable" && by === "nobody") return [text("unread"), <a key="a" className="btn" href={`/m/close?month=${closing}`}>{copy.retry}</a>];
     if (kind === "mixed") return [copy.mixed, null];
     if (problem.why) return [problem.why === "off" ? copy.correctOff : copy.correctAmounts, <a key="a" className="btn" href="mailto:service@condola.app">{copy.contact}</a>];
     if (kind === "fee") {
@@ -41,10 +41,10 @@ function ReportLine({ problem, closing, today, locale }: { problem: ReportProble
     }
     if (by !== "me" || kind === "missing") return [text("askColleague"), null];
     if (kind === "earlier") return [text("earlierReport"), <Link key="a" className="btn" href={preview}>{text("goReport")}</Link>];
-    return [copy[kind], <Link key="a" className="btn" href={`/m/statements/${problem.statementId}#correct`}>{copy.correct}</Link>];
+    return [kind === "unreadable" ? text("unread") : copy[kind], <Link key="a" className="btn" href={`/m/statements/${problem.statementId}#correct`}>{copy.correct}</Link>];
   })();
   // The sentences about an unreadable report and the fee name the owner themselves.
-  const named = kind === "unreadable" || kind === "fee";
+  const named = kind === "fee" || (kind === "unreadable" && by !== "colleague");
   return <div className="close-report" data-report={kind} data-by={by}>
     <p>{!named && <strong>{owner} · {translate(moneyPageCopy(locale), "month", { month: words.month })}</strong>} {sentence}</p>{action}
   </div>;
@@ -72,7 +72,7 @@ export function MonthCloseChecklist({ locale, month, today, checks, action }: Pr
   const problems = checks.reportProblems ?? [];
   // CoS 2026-12-23: what nobody in the company can put right only warns.
   const warnings = problems.filter(problem => !holdsClose(problem));
-  const unread = problems.filter(problem => problem.kind === "unreadable");
+  const unread = warnings.filter(problem => problem.kind === "unreadable");
   const unreadOwners = [...new Map(unread.map(problem => [problem.ownerId, problem.owner])).values()];
   // Another year is named: 「請先完成 2025 年 3 月月結。」 Another year is one other than this page's month or the current one.
   const earlier = checks.earlier ? { month: monthLabel(checks.earlier, checks.earlier.slice(0, 4) === month.slice(0, 4) ? today : month, locale) } : null;

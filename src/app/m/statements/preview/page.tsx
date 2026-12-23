@@ -14,7 +14,7 @@ import { s3StatementRows, statementServicePeriod, statementSignedMoney, statemen
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
 import { calculatedTerms, chargeName, statementLines } from "@/server/statement-groups";
 import { statementPreview } from "@/server/statement-preview";
-import { previewEarlierMissing } from "@/server/owner-report-check";
+import { previewEarlierReport } from "@/server/owner-report-check";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { monthLabel } from "@/components/v3/m/month-close";
 import { taipeiToday } from "@/server/money";
@@ -60,15 +60,15 @@ export default async function StatementPreviewPage({
   if (!row) redirect("/m/statements");
   if (row.id) redirect(`/m/statements/${row.id}`);
   if (row.unavailable) return failure;
+  // MGT-182-AC6: what has to be done before this report, in the place of 「產生報表」. The server refuses too.
+  const earlier = can(session, "stmt.generate") ? await previewEarlierReport(session, owner, month) : null;
   const preview = await statementPreview(session, owner, month).catch(() => undefined);
-  if (preview === undefined) return failure;
+  if (preview === undefined && !earlier?.unreadable) return failure;
   const v3 = await brandV3EnabledForOrg(session.orgId);
   const copy = billingPreviewCopy(session.locale);
   // MGT-197-AC5: without a fee setting the refusal stands where 「產生報表」 would be. The server refuses too.
   const fee = ownerFeeCopy(session.locale), unset = v3 && (preview ? !preview.rule : !row.fee_rule);
-  // MGT-182-AC6: the same place says that an earlier month's report comes first. The server refuses too.
-  const earlier = can(session, "stmt.generate") ? await previewEarlierMissing(session, owner, month) : null;
-  const close = monthCloseCopy(session.locale), earlierMonth = earlier && { month: monthLabel(earlier, taipeiToday(), session.locale) };
+  const close = monthCloseCopy(session.locale), earlierMonth = earlier && { owner: row.owner_name, month: monthLabel(earlier.month, taipeiToday(), session.locale) };
   return (
     <>
       <PageHeader title={row.owner_name} crumb={<Link href="/m/statements">{t("i_nav_stmt")}</Link>} />
@@ -83,9 +83,12 @@ export default async function StatementPreviewPage({
           </p>
           {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
           {preview ? <StatementAmounts preview={preview} locale={session.locale} v3={v3} />
-            : <p className="small">{t("i_preview_pending")}</p>}
-          {earlierMonth ? <div className="alert warn" role="status" data-testid="earlier-report-missing"><p>{translate(close, "earlierReport", earlierMonth)}</p>
-            <Link className="btn pri" href={`/m/statements/preview?owner=${encodeURIComponent(owner)}&month=${earlier}`}>{translate(close, "goReport", earlierMonth)}</Link></div>
+            : earlier?.unreadable ? null : <p className="small">{t("i_preview_pending")}</p>}
+          {earlierMonth && earlier?.unreadable ? <div className="alert warn" role="status" data-testid="earlier-report-unreadable"><p>{translate(close, "unread", earlierMonth)}</p>
+            {earlier.unreadable.fixable ? <Link className="btn pri" href={`/m/statements/${earlier.unreadable.statementId}#correct`}>{close.correct}</Link>
+              : <a className="btn" href={`/m/statements/preview?owner=${encodeURIComponent(owner)}&month=${month}`}>{close.retry}</a>}</div>
+            : earlierMonth ? <div className="alert warn" role="status" data-testid="earlier-report-missing"><p>{translate(close, "earlierReport", earlierMonth)}</p>
+            <Link className="btn pri" href={`/m/statements/preview?owner=${encodeURIComponent(owner)}&month=${earlier!.month}`}>{translate(close, "goReport", earlierMonth)}</Link></div>
             : unset ? <div className="alert warn" role="status" data-testid="owner-fee-missing"><p>{fee.refused.replace("{owner}", row.owner_name)}</p>
             {session.role === "admin" && session.customRole?.assigned !== true
               ? <Link className="btn pri" href={`/m/owners/${encodeURIComponent(owner)}/billing?report=${month}#management-fee`}>{fee.link}</Link>

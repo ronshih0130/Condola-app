@@ -113,19 +113,19 @@ async function calculateSnapshot(client: Client, session: Session, statement: St
   return { detail: buildStatementDetail(statement.id, calc), calc };
 }
 
-/** MGT-182-AC9: whether a correction of this report would get its amounts. It runs the real calculation and saves nothing, so 月結 never
- * holds a month for a report that nobody can correct. A database that is busy or too slow is no answer, so that error goes on. */
-export async function correctionCalculates(client: Client, session: Session, statementId: string): Promise<boolean> {
+/** MGT-182-AC9: what a correction of this report would count of each payment, or null when its amounts can't be worked out. It runs the real
+ * calculation and saves nothing, so 月結 never holds a month for a report that nobody can correct, or one that still fits.
+ * A database that is busy or too slow is no answer, so that error goes on. */
+export async function correctionReceipts(client: Client, session: Session, statementId: string) {
   await client.query("SAVEPOINT correction_calculates");
   try {
     const statement = await statementFor(client, session, statementId);
-    if (statement?.status !== "issued") return false;
-    await calculateSnapshot(client, session, statement);
-    return true;
+    if (statement?.status !== "issued") return null;
+    return (await calculateSnapshot(client, session, statement)).detail.receipts;
   } catch (error) {
     await client.query("ROLLBACK TO SAVEPOINT correction_calculates");
     if (/^(08|40|55|57)/.test(sqlStateForLog(error) ?? "")) throw error;
-    return false;
+    return null;
   } finally {
     await client.query("RELEASE SAVEPOINT correction_calculates");
   }

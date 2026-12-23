@@ -9,14 +9,17 @@ SET LOCAL statement_timeout = '60s';
 ALTER TABLE public.month_closes ADD COLUMN unread_reports jsonb,
   ADD CONSTRAINT month_closes_unread_reports_check CHECK (unread_reports IS NULL OR (jsonb_typeof(unread_reports) = 'array' AND unread_reports <> '[]'::jsonb));
 
--- One row per issued report up to month p_through that needs a look, and nothing for the others. It changes nothing and returns no amount.
+-- One row per issued report up to month p_through that needs a look, and nothing for the others. It changes nothing.
 --   unreadable  its stored figures can't be read, so nobody knows whether it still fits
 --   payment     it counts a payment that has been reversed
 --   transfer    the transfers to the owner in that month add up to another amount now
 --   opening     the report before it was corrected, or made later, and closes with another amount
+--   recheck     a bill it counts a payment for has another payment that was reversed, so its own payment may pay for something else now. Only the
+--               calculation can tell; `receipts` holds what the report says, for that comparison. Null for the others.
+-- corrected: the report has a corrected version. Only such a report can be corrected again while it can't be read (MGT-27).
 -- Reports from before their details were kept are compared by their opening balance only.
 CREATE FUNCTION app.owner_report_changes(p_org uuid, p_through date)
-RETURNS TABLE (statement_id uuid, owner_contact_id uuid, currency text, period_start date, problem text)
+RETURNS TABLE (statement_id uuid, owner_contact_id uuid, currency text, period_start date, problem text, corrected boolean, receipts jsonb)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 BEGIN
@@ -27,6 +30,7 @@ BEGIN
     OR row_security_active('app.b014_statement_versions'::regclass)
     OR row_security_active('app.owner_statement_details'::regclass)
     OR row_security_active('public.payments'::regclass)
+    OR row_security_active('public.payment_allocations'::regclass)
     OR row_security_active('public.ledger_entries'::regclass)
     OR row_security_active('public.ledger_transactions'::regclass) THEN
     RAISE EXCEPTION 'Owner reports unavailable' USING ERRCODE = '42501';
@@ -34,7 +38,7 @@ BEGIN
   RETURN QUERY
   WITH reports AS MATERIALIZED (
     -- What each report says now, read like app.statement_document: its latest version, else the original.
-    SELECT s.id, s.owner_contact_id, s.currency, s.period_start, s.period_end, d.detail,
+    SELECT s.id, s.owner_contact_id, s.currency, s.period_start, s.period_end, d.detail, v.id IS NOT NULL AS corrected,
            CASE WHEN d.detail IS NOT NULL THEN d.detail->'snapshot'
              ELSE jsonb_build_object('opening_minor', s.opening_balance_minor::text, 'closing_minor', s.closing_balance_minor::text) END AS says,
            CASE WHEN d.detail IS NULL THEN v.id IS NULL
@@ -50,7 +54,7 @@ BEGIN
     SELECT r.*, lag(r.readable) OVER earlier AS prior_readable, lag(r.says->>'closing_minor') OVER earlier AS prior_closing
       FROM reports r WINDOW earlier AS (PARTITION BY r.owner_contact_id, r.currency ORDER BY r.period_end, r.id)
   ), checked AS (
-    SELECT c.id, c.owner_contact_id, c.currency::text AS currency, c.period_start, CASE
+    SELECT c.id, c.owner_contact_id, c.currency::text AS currency, c.period_start, c.corrected, c.detail, CASE
         WHEN NOT c.readable THEN 'unreadable'
         WHEN c.detail IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.detail->'receipts') r
           JOIN public.payments p ON p.org_id = p_org AND p.id = (r->>'payment_id')::uuid AND p.status = 'reversed') THEN 'payment'
@@ -60,10 +64,14 @@ BEGIN
            WHERE t.org_id = p_org AND t.source_table = 'b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')
              AND t.currency = c.currency AND e.currency = t.currency AND e.account = 'owner_payable' AND e.contact_id = c.owner_contact_id
              AND t.effective_date BETWEEN c.period_start AND c.period_end) THEN 'transfer'
-        WHEN c.prior_readable AND c.prior_closing::numeric <> (c.says->>'opening_minor')::numeric THEN 'opening' END AS problem
+        WHEN c.prior_readable AND c.prior_closing::numeric <> (c.says->>'opening_minor')::numeric THEN 'opening'
+        WHEN c.detail IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.detail->'receipts') r
+          JOIN public.payment_allocations a ON a.org_id = p_org AND a.invoice_id = (r->>'invoice_id')::uuid
+          JOIN public.payments p ON p.org_id = p_org AND p.id = a.payment_id AND p.status = 'reversed') THEN 'recheck' END AS problem
       FROM chained c
   )
-  SELECT k.id, k.owner_contact_id, k.currency, k.period_start, k.problem FROM checked k WHERE k.problem IS NOT NULL;
+  SELECT k.id, k.owner_contact_id, k.currency, k.period_start, k.problem, k.corrected, CASE WHEN k.problem = 'recheck' THEN k.detail->'receipts' END
+    FROM checked k WHERE k.problem IS NOT NULL;
 END $$;
 REVOKE ALL ON FUNCTION app.owner_report_changes(uuid, date) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.owner_report_changes(uuid, date) TO authenticated;

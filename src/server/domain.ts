@@ -20,7 +20,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { assertMonthCloseReadyOn, effectiveBrand, monthCloseError } from "./b3-month-close";
-import { confirmedUnread, earlierReportMissing, statementCheckOn } from "./owner-report-check";
+import { confirmedUnread, earlierReportFirst, statementCheckOn } from "./owner-report-check";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
@@ -2928,9 +2928,9 @@ export async function generateStatement(session: Session, input: { ownerContactI
       return { id: existing.id, earned: BigInt(row.rent) + BigInt(row.other) > BigInt(0) };
     }
 
-    // MGT-182-AC6: this report starts from the closing balance of the one before, so a missing earlier report comes first.
+    // MGT-182-AC6: this report starts from the closing balance of the one before, so one that is missing or unreadable comes first.
     if (await effectiveBrand(client, session.orgId) && await statementCheckOn(client, session.orgId)
-      && await earlierReportMissing(client, session.orgId, input.ownerContactId, input.month)) throw new FlowError("errors.earlierReportMissing");
+      && await earlierReportFirst(client, session, input.ownerContactId, input.month)) throw new FlowError("errors.earlierReportMissing");
     const calculation = await calculateStatement(client, session.orgId, input.ownerContactId, input.month);
     if ((previewEnabled || input.previewFingerprint) && (!input.previewFingerprint || input.previewFingerprint !== calculation.fingerprint)) {
       throw new FlowError("errors.statementPreviewChanged");

@@ -38,6 +38,8 @@ test("each case that somebody can put right holds the month, with Design's sente
     [problem("payment", "me"), "繳款或支出已變動，請更正報表。", 'href="/m/statements/s1#correct">去更正<'],
     [problem("transfer", "me"), "匯給屋主的款項紀錄已變動，請更正報表。", ">去更正<"],
     [problem("opening", "me"), "報表製作後，資料已有變動，請更正報表。", ">去更正<"],
+    [problem("unreadable", "me"), "目前無法讀取林屋主的 11 月報表，因此無法確認是否需要更正。請再試一次。", 'href="/m/statements/s1#correct">去更正<'],
+    [problem("unreadable", "colleague"), "11 月報表尚未處理完成，請由管理員，或可以製作屋主報表的同事處理。", null],
     [problem("missing", "colleague"), "11 月報表尚未處理完成，請由管理員，或可以製作屋主報表的同事處理。", null],
     [problem("earlier", "colleague", { month: "2030-10" }), "10 月報表尚未處理完成，請由管理員，或可以製作屋主報表的同事處理。", null],
     [problem("payment", "colleague"), "11 月報表尚未處理完成，請由管理員，或可以製作屋主報表的同事處理。", null],
@@ -90,6 +92,7 @@ test("an unreadable report needs the box, not ticked in advance, and the box nam
   const two = box(render({ reportProblems: [problem("unreadable", "nobody"), problem("unreadable", "nobody", { ownerId: "o2", owner: "王屋主" })] }));
   assert.match(two, /我知道以上 2 位屋主的報表尚未確認，仍要月結。/);
   assert.match(two, /value="o1:2030-11,o2:2030-11"/);
+  assert.equal(box(render({ reportProblems: [problem("unreadable", "me"), problem("unreadable", "colleague")] })), "", "one that can be corrected isn't confirmed away");
   assert.equal(box(render({ reportProblems: [problem("mixed", "nobody")] })), "", "nothing to confirm for the other warnings");
   assert.equal(errorText(makeT("zh-TW"), "errors.reportsUnread"), "請先勾選，再月結。");
 });

@@ -69,7 +69,7 @@ const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="
   "@/components/v3/m/wide-list-format": listFormat, "@/server/statement-groups": statementGroupsModule };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
 const previewRows = { "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule, "@/server/money": money,
-  "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { previewEarlierMissing: async () => null } };
+  "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { previewEarlierReport: async () => null } };
 const pageHeader = compile(source("src/components/ui.tsx"), { "@/i18n/errors": {} });
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
@@ -1097,14 +1097,14 @@ test("MGT-197-AC5: a report without a fee setting is refused on the preview; onl
 
 test("MGT-182-AC6: an earlier month without its report is named on the preview, with the way there instead of 「產生報表」", async () => {
   const owner = "00000000-0000-4000-8000-000000000011", year = money.taipeiToday().slice(0, 4);
-  const show = async (earlier: string | null, role = "accountant") => renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+  const show = async (earlier: string | null, role = "accountant", unreadable: { statementId: string; fixable: boolean } | null = null) => renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
     ...listMocks, "@/i18n/billing-preview": billingPreview, ...previewRows, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role }) }, "@/server/perms": { can: (_s: Session, key: string) => key !== "stmt.generate" || role !== "manager" },
     "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
     "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
-    "@/server/statement-preview": { statementPreview: async () => ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
+    "@/server/statement-preview": { statementPreview: async () => unreadable ? assert.fail("it can't be calculated") : ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
       netInput: { prepayDraws: "0" }, propertyAmounts: [], expenses: [], payments: [], rule: { name: "10%" }, feeOffset: calculated.feeOffset }) },
-    "@/server/owner-report-check": { previewEarlierMissing: async (_s: Session, id: string, month: string) => { assert.deepEqual([id, month], [owner, "2026-10"]); return earlier; } },
+    "@/server/owner-report-check": { previewEarlierReport: async (_s: Session, id: string, month: string) => { assert.deepEqual([id, month], [owner, "2026-10"]); return earlier && { month: earlier, unreadable }; } },
   }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
   const html = await show(`${year}-03`);
   assert.match(html, /3 月報表尚未製作，請先產生 3 月的報表。/);
@@ -1113,6 +1113,11 @@ test("MGT-182-AC6: an earlier month without its report is named on the preview, 
   assert.match(await show("2019-12"), /2019 年 12 月報表尚未製作，請先產生 2019 年 12 月的報表。/);
   assert.match(await show(null), /data-testid="issue"/);
   assert.doesNotMatch(await show(`${year}-03`, "manager"), /報表尚未製作/, "a person who can't make reports isn't asked to");
+  // The report before it can't be read: that one is the reason, also when this one can't be calculated.
+  const fix = await show(`${year}-03`, "accountant", { statementId: "s9", fixable: true }), stuck = await show(`${year}-03`, "accountant", { statementId: "s9", fixable: false });
+  for (const page of [fix, stuck]) { assert.match(page, /目前無法讀取王屋主的 3 月報表/); assert.doesNotMatch(page, /data-testid="issue"|報表尚未製作/); }
+  assert.match(fix, /href="\/m\/statements\/s9#correct"[^>]*>去更正</);
+  assert.doesNotMatch(stuck, /去更正/); assert.match(stuck, />再試一次</);
 });
 
 test("MGT-197-AC7: 「尚未設定」 is only for a report that isn't made yet; an issued one without a rule shows 「—」", async () => {

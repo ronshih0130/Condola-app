@@ -6,10 +6,11 @@ import { FlowError, logServerError } from "./errors";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { requireOrgScope } from "./org-guard";
 import { feeRuleInForceSql } from "./owner-fee-rules";
-import { correctionCalculates } from "./owner-net-ledger";
+import { correctionReceipts } from "./owner-net-ledger";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { holdsClose, unreadKey, type ReportProblem } from "./owner-report-problem";
 import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
+import { can } from "./perms";
 import type { Session } from "./types";
 
 /**
@@ -54,19 +55,45 @@ const MISSING = (closing: boolean) => `WITH money AS MATERIALIZED (
          (SELECT count(DISTINCT p.currency) FROM public.property_owners po JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id
            WHERE po.org_id=$1 AND po.owner_contact_id=c.id
              AND (po.effective_to IS NULL OR po.effective_to > d.period OR ${latePaymentOwnerSql("po", "d.period")})) > 1 AS mixed,
-         EXISTS (SELECT 1 ${feeRuleInForceSql("$1", "c.id", "(d.period + interval '1 month - 1 day')::date", "d.currency")}) AS fee
+         EXISTS (SELECT 1 ${feeRuleInForceSql("$1", "c.id", "(d.period + interval '1 month - 1 day')::date", "d.currency")}) AS fee,
+         -- The report it starts from, chosen like selectStatementOpening does.
+         (SELECT s.id::text FROM public.owner_statements s WHERE s.org_id=$1 AND s.owner_contact_id=c.id AND s.currency=d.currency
+           AND s.status='issued' AND s.period_end<d.period ORDER BY s.period_end DESC, s.id DESC LIMIT 1) AS previous
     FROM due d JOIN public.contacts c ON c.org_id=$1 AND c.id=d.owner AND c.is_owner AND c.archived_at IS NULL
    WHERE ($3::uuid IS NULL OR c.id=$3::uuid)
      AND NOT EXISTS (SELECT 1 FROM public.owner_statements s WHERE s.org_id=$1 AND s.owner_contact_id=c.id AND s.currency=d.currency
        AND s.period_start=d.period AND s.status<>'void')
    ORDER BY d.period, c.display_name, c.id`;
-type Missing = { ownerId: string; owner: string; month: string; mixed: boolean; fee: boolean };
-type Changed = { ownerId: string; owner: string; month: string; statementId: string; kind: "payment" | "transfer" | "opening" | "unreadable" };
+type Missing = { ownerId: string; owner: string; month: string; mixed: boolean; fee: boolean; previous: string | null };
+type Receipt = { allocation_id: string; rent: string; utility: string; other: string; deposit: string };
+type Changed = { ownerId: string; owner: string; month: string; statementId: string; currency: string; corrected: boolean; receipts: Receipt[] | null;
+  kind: "payment" | "transfer" | "opening" | "unreadable" | "recheck" };
 
 const CHANGED = `SELECT r.owner_contact_id::text AS "ownerId", c.display_name AS owner, to_char(r.period_start,'YYYY-MM') AS month,
-    r.statement_id::text AS "statementId", r.problem AS kind
+    r.statement_id::text AS "statementId", r.problem AS kind, r.currency, r.corrected, r.receipts
   FROM app.owner_report_changes($1, $2::date) r JOIN public.contacts c ON c.org_id=$1 AND c.id=r.owner_contact_id
  ORDER BY r.period_start, c.display_name, c.id`;
+
+/** Whether every payment the report counts still pays for the same things. */
+const sameReceipts = (stored: Receipt[], now: Receipt[]) => stored.every(receipt => {
+  const found = now.find(item => item.allocation_id === receipt.allocation_id);
+  return found && (["rent", "utility", "other", "deposit"] as const).every(part => found[part] === receipt[part]);
+});
+
+type Unreadable = { statementId: string; month: string; fixable: boolean };
+/** The corrected reports nobody can read, by id: the next report can't start from them. The original's closing balance stays readable by itself.
+ * `fixable`: a correction in the app makes it readable again, like canRecoverStatement says on its page.
+ * One that starts from another fixable report follows once that one is right. */
+async function unreadableReports(client: Client, session: Session, changed: Changed[], corrections: boolean) {
+  const found = new Map<string, Unreadable>(), fixable = new Set<string>();
+  for (const report of changed) {
+    if (report.kind !== "unreadable" || !report.corrected) continue;
+    const chain = `${report.ownerId}:${report.currency}`;
+    if (corrections && (fixable.has(chain) || await correctionReceipts(client, session, report.statementId))) fixable.add(chain);
+    found.set(report.statementId, { statementId: report.statementId, month: report.month, fixable: fixable.has(chain) });
+  }
+  return found;
+}
 
 /**
  * Per owner the first thing to do, in the order of the months: putting an earlier report right changes what the later ones start from.
@@ -77,53 +104,79 @@ export async function ownerReportCheck(client: Client, session: Session, month: 
   const missing = await many<Missing>(client, MISSING(true), [...args, null]);
   const changed = await many<Changed>(client, CHANGED, args);
   const corrections = await ownerNetLedgerEnabled(client, session.orgId);
+  const unreadable = await unreadableReports(client, session, changed, corrections);
+  // Nobody can make a report that starts from one nobody can read. The line about that one says why, and is confirmed.
+  const stuck = (item: Missing) => item.previous !== null && unreadable.get(item.previous)?.fixable === false;
   const by = may.make ? "me" as const : "colleague" as const;
   const owners = new Map<string, (Missing | Changed)[]>();
   for (const item of [...missing, ...changed]) owners.set(item.ownerId, [...owners.get(item.ownerId) ?? [], item]);
   const problems: ReportProblem[] = [];
   for (const items of owners.values()) {
     items.sort((a, b) => a.month < b.month ? -1 : a.month > b.month ? 1 : 0);
-    const said = new Set<string>();
+    let saidMixed = false;
     for (const item of items) {
       const place = { ownerId: item.ownerId, owner: item.owner, month: item.month };
       if ("mixed" in item) {
         if (item.mixed) {
-          if (!said.has(item.month)) problems.push({ ...place, kind: "mixed", by: "nobody", statementId: null });
-          said.add(item.month);
+          if (!saidMixed) problems.push({ ...place, kind: "mixed", by: "nobody", statementId: null });
+          saidMixed = true;
           continue;
         }
-        if (item.month < month) problems.push({ ...place, kind: "earlier", by, statementId: null });
-        else if (!may.make) problems.push({ ...place, kind: "missing", by, statementId: null });
+        if (stuck(item)) continue;
+        if (!may.make) problems.push({ ...place, kind: item.month < month ? "earlier" : "missing", by, statementId: null });
         else if (!item.fee) problems.push({ ...place, kind: "fee", by: may.setFee ? "me" : "admin", statementId: null });
+        else if (item.month < month) problems.push({ ...place, kind: "earlier", by, statementId: null });
         // With the fee set it is only counted: 「{n} 份屋主報表尚未製作」.
         break;
       }
-      const found = { ...place, kind: item.kind, statementId: item.statementId };
-      if (item.kind === "unreadable") { problems.push({ ...found, by: "nobody" }); continue; }
-      const why = !corrections ? "off" as const : await correctionCalculates(client, session, item.statementId) ? null : "amounts" as const;
+      const found = { ...place, kind: item.kind === "recheck" ? "payment" as const : item.kind, statementId: item.statementId };
+      if (item.kind === "unreadable") {
+        const fixable = unreadable.get(item.statementId)?.fixable;
+        problems.push({ ...found, by: fixable ? by : "nobody" });
+        if (fixable) break;
+        continue;
+      }
+      const receipts = corrections || item.receipts ? await correctionReceipts(client, session, item.statementId) : null;
+      if (item.receipts && receipts && sameReceipts(item.receipts, receipts)) continue;
+      const why = !corrections ? "off" as const : receipts ? null : "amounts" as const;
       if (why) { problems.push({ ...found, by: "nobody", why }); continue; }
       problems.push({ ...found, by });
       break;
     }
   }
-  return { missing: missing.filter(item => item.month === month && !item.mixed).length,
+  return { missing: missing.filter(item => item.month === month && !item.mixed && !stuck(item)).length,
     problems: problems.sort((a, b) => Number(holdsClose(b)) - Number(holdsClose(a))) };
 }
 
+/** What comes before this month's report: an earlier month without one, or the report it starts from, which nobody can read now. */
+export type EarlierReport = { month: string; unreadable: { statementId: string; fixable: boolean } | null };
+
 /**
- * MGT-182-AC6: the first earlier month (YYYY-MM) with this owner's money and no report, or null. Its closing balance is what the next report
- * starts from. A month whose report nobody can make (two currencies) doesn't count, or the owner would never get a report again.
+ * MGT-182-AC6: the first thing to do before this owner's report can be made, or null. The closing balance of the report before is what it starts
+ * from. An earlier month whose report nobody can make (two currencies, or it starts from a report nobody can read) doesn't count, or the owner
+ * would never get a report again.
  */
-export async function earlierReportMissing(client: Client, orgId: string, ownerId: string, month: string): Promise<string | null> {
-  const rows = await many<Missing>(client, MISSING(false), [orgId, `${month}-01`, ownerId]);
-  return rows.find(row => !row.mixed)?.month ?? null;
+export async function earlierReportFirst(client: Client, session: Session, ownerId: string, month: string): Promise<EarlierReport | null> {
+  const missing = (await many<Missing>(client, MISSING(true), [session.orgId, `${month}-01`, ownerId])).filter(row => !row.mixed);
+  // A role that may make reports and not see them can't ask which ones are unreadable: the calculation then refuses by itself.
+  const changed = can(session, "stmt.view") && missing.some(row => row.previous)
+    ? (await many<Changed>(client, CHANGED, [session.orgId, `${month}-01`])).filter(row => row.ownerId === ownerId) : [];
+  const unreadable = await unreadableReports(client, session, changed, await ownerNetLedgerEnabled(client, session.orgId));
+  for (const row of missing) {
+    const before = unreadable.get(row.previous ?? "");
+    // The first report of the owner that can be put right comes first; the ones after it start from it.
+    const first = before?.fixable ? [...unreadable.values()].find(report => report.fixable)! : before;
+    if (first && (first.fixable || row.month === month)) return { month: first.month, unreadable: { statementId: first.statementId, fixable: first.fixable } };
+    if (!first && row.month < month) return { month: row.month, unreadable: null };
+  }
+  return null;
 }
 
 /** The same answer for the preview page. A failed read says nothing there: generateStatement asks again and refuses by itself. */
-export async function previewEarlierMissing(session: Session, ownerId: string, month: string): Promise<string | null> {
+export async function previewEarlierReport(session: Session, ownerId: string, month: string): Promise<EarlierReport | null> {
   const s = await guardEffectiveSession(session, "stmt.view");
   return tx(s.userId, client => withEffectiveReadAuthority(client, s, "stmt.view", async () =>
-    await effectiveBrand(client, s.orgId) && await statementCheckOn(client, s.orgId) ? earlierReportMissing(client, s.orgId, ownerId, month) : null),
+    await effectiveBrand(client, s.orgId) && await statementCheckOn(client, s.orgId) ? earlierReportFirst(client, s, ownerId, month) : null),
   requireOrgScope(s), { isolation: "repeatable read", readOnly: true })
     .catch(error => { logServerError("earlier_report_missing", error); return null; });
 }

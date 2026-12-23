@@ -552,7 +552,9 @@ export async function updateExpense(session: Session, expenseId: string, input: 
       fields.amount !== Number(current.amount_minor) ||
       incurred !== current.incurred_on ||
       fields.propertyId !== current.property_id;
-    if (financial && (await onIssuedStatement(client, session.orgId, expenseId))) {
+    // Utilities are paid out of the money for utilities first (CALC-S3), so moving a cost into or out of them changes the report too.
+    const otherOrder = (fields.category === "utility") !== (current.category === "utility");
+    if ((financial || otherOrder) && (await onIssuedStatement(client, session.orgId, expenseId))) {
       throw new FlowError("errors.expenseLocked");
     }
     const vendorId = await vendorIdFor(client, session.orgId, fields.vendorName);
