@@ -39,7 +39,7 @@ test("PLT-78-AC4 in a browser: two quick taps send once, an error keeps the word
 
   // A lost answer, then a closed card: the words and the photo stay.
   for (const [answer, shown] of [["throw", "FAILED"], [{ error: "errors.generic" }, "FAILED"], [{ error: "errors.helperDraftChanged" }, "CHANGED"], [{ error: "errors.required" }, "REQUIRED"]] as const) {
-    await answers([answer]); await send.click(); 
+    await answers([answer]); await send.click();
     // Nothing can be changed while it is on its way: it would not be sent.
     assert.deepEqual([await page.locator("textarea").isDisabled(), await page.getByLabel("週末").isDisabled()], [true, true]); await page.getByRole("alert").filter({ hasText: shown }).waitFor();
     assert.equal(await page.locator("textarea").inputValue(), "冷氣不冷，會滴水"); assert.equal(await page.getByText("a.png").count(), 1);
