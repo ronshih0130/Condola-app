@@ -29,6 +29,11 @@ export function messageHash(channelId: string, messageId: string, pepper: string
   return createHmac("sha256", pepper).update(JSON.stringify(["helper-message", channelId, messageId])).digest("hex");
 }
 
+/** What was already offered once, keyed, so the few characters it is made from cannot be guessed back. */
+export function matterHash(channelId: string, matter: string, pepper: string): string {
+  return createHmac("sha256", pepper).update(JSON.stringify(["helper-matter", channelId, matter])).digest("hex");
+}
+
 const HANDLE = /^helper:([A-Za-z0-9_-]{43})$/;
 /** What a 「確認」 button carries: a random value that names nothing. The database keeps only its hash. */
 export function newHandle(): { data: string; hash: string } {

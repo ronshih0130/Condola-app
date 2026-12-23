@@ -103,8 +103,12 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     return report.words(event, at);
   }
 
-  const read = (raw: WebhookEvent, channel: HelperChannel) =>
-    helperWindow(deps.env ?? process.env, deps.now?.() ?? new Date()) ? readHelperEvent(raw, channel.destination) : null;
+  const read = (raw: WebhookEvent, channel: HelperChannel) => {
+    const env = deps.env ?? process.env, open = helperWindow(env, deps.now?.() ?? new Date()) !== null;
+    // Deleting goes on after the test: an unsent message and a left group are still handled on staging. Neither gets a reply.
+    if (!open && !(env.CONDOLA_ENV === "staging" && (raw.type === "unsend" || raw.type === "leave"))) return null;
+    return readHelperEvent(raw, channel.destination);
+  };
   return {
     urgent(raw, channel) {
       const event = read(raw, channel);

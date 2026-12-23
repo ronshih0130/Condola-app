@@ -55,6 +55,7 @@ function view<T>(path: string, session: Session): T {
     "@/components/v3/vendor/token-shell": {VendorTokenShell: () => assert.fail("v3 token shell reached with brand_v3 OFF")},
     "@/components/v3/notifications/preferences": {TokenNotificationSignIn: () => assert.fail("v3 token entry reached with brand_v3 OFF")},
     "@/components/v3/notifications/route": {NotificationsV3Route: () => { throw new Error("v3 list reached with brand_v3 OFF"); }},
+    "@/components/v3/m/urgent/urgent-items": {UrgentItemsSection: () => assert.fail("v3 urgent items reached with brand_v3 OFF")},
     "@/components/link": {default: () => null},
     "next/navigation": {notFound: () => { throw Object.assign(new Error("Not found"), {digest:"NEXT_HTTP_ERROR_FALLBACK;404"}); }},
     "react/jsx-runtime": requireLocal("react/jsx-runtime"),

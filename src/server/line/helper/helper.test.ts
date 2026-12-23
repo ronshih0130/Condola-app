@@ -60,8 +60,11 @@ test("PLT-60 the helper runs only on staging, before its end time, at most 31 da
   for (const change of closed) {
     assert.equal(helperWindow({ ...env, ...change }, now), null, JSON.stringify(change));
     const s = setup({}, { env: { ...env, ...change } });
-    for (const raw of [event("join"), say("瓦斯味"), say(phrase), event("leave")]) assert.deepEqual(await s.run(raw), []);
+    for (const raw of [event("join"), say("瓦斯味"), say(phrase)]) assert.deepEqual(await s.run(raw), []);
     assert.deepEqual(s.calls, [], "nothing is even looked up");
+    // Deleting goes on after the test, on staging only.
+    for (const raw of [event("leave"), event("unsend", { unsend: { messageId: "m" } })]) assert.deepEqual(await s.run(raw), []);
+    assert.deepEqual(s.calls.map(c => c[0]), { ...env, ...change }.CONDOLA_ENV === "staging" ? ["left", "gone"] : []);
   }
   assert.ok(helperWindow({ ...env, HELPER_GROUP_TEST_UNTIL: at(HELPER_WINDOW_MAX_MS) }, now));
 });
@@ -189,6 +192,15 @@ test("PLT-65 several events in one delivery: danger is answered first, without w
   const again = delivery(); await again.deliver([say("瓦斯味")], false);
   assert.deepEqual(again.sent, []); assert.equal(again.calls.filter(c => c[0] === "saveUrgent").length, 1);
 });
+test("PLT-69-AC3 an unsend does not wait behind slow answers in the same delivery, and is handled once", async () => {
+  let release: () => void = () => {};
+  const d = delivery({ joinReady: () => new Promise<boolean>(resolve => { release = () => resolve(false); }) });
+  const work = d.deliver([event("join"), event("unsend", { unsend: { messageId: "m" } })]);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(d.calls.some(c => c[0] === "gone"), "the join is still waiting");
+  release(); await work;
+  assert.equal(d.calls.filter(c => c[0] === "gone").length, 1); assert.deepEqual(d.sent, []);
+});
 test("PLT-65 the phrase and a danger message in one delivery: the danger message is answered once the group is linked, also after a refused reply only once", async () => {
   let linked = false;
   const d = delivery({ redeem: async () => { linked = true; return "linked"; },
@@ -238,6 +250,13 @@ test("PLT-60 the helper can only reply: one endpoint, one method, gated at the m
   assert.equal(sent.length, 1);
   assert.equal((await createHelperReplyTransport({ env, now: () => now, fetchImpl: (async () => { throw new Error("down"); }) as never,
     resolveAccessToken: async () => "local-token" }).reply("t", message, "channel")).status, "timeout");
+  // One dropped connection while looking up the channel token must not cost the safety lines; two give up without a request.
+  for (const [misses, status] of [[1, "accepted"], [2, "failed"]] as const) for (const miss of [async () => null, async () => { throw new Error("dropped"); }]) {
+    let looks = 0; const before: number = sent.length;
+    const transport = createHelperReplyTransport({ env: env as never, now: () => now, fetchImpl, resolveAccessToken: async () => looks++ < misses ? miss() : "local-token" });
+    assert.deepEqual(await transport.reply("t", message, "channel"), { status });
+    assert.deepEqual([looks, sent.length - before], [2, status === "accepted" ? 1 : 0]);
+  }
 });
 test("PLT-60 no path from the helper to push, multicast, a direct message, Email or another sender", () => {
   const dir = path.dirname(fileURLToPath(import.meta.url));

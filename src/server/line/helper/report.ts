@@ -2,14 +2,14 @@ import { helperGroupCopy as copy } from "@/i18n/lanes/line-helper";
 import type { LineReplyMessage } from "../transport";
 import type { HelperEvent } from "./events";
 import { checkedFields, labelledSlots, NO_FIELDS, type ExtractRepair, type RepairExtraction, type RepairFields } from "./extract";
-import { messageHash, newHandle, readHandle } from "./hashes";
+import { matterHash, messageHash, newHandle, readHandle } from "./hashes";
 import { helperLinks, type HelperLinks } from "./links";
 import { askSymptomMessages, askTimeMessages, draftMessages, formMessages, personMessages, sentMessages, textMessage } from "./messages";
 import type { HelperContext, HelperDraft, HelperStore, HelperTurn } from "./store";
-import { needsPerson, says, startsRepair } from "./words";
+import { needsPerson, repairMatter, says, startsRepair } from "./words";
 
-/** A reply token lives about a minute. Reading stops well before that and the form is offered instead. */
-export const EXTRACT_WAIT_MS = 20_000;
+/** A reply token lives about a minute, and Workers gives the work after a response about 30 seconds. Reading stops well before that and the form is offered. */
+export const EXTRACT_WAIT_MS = 12_000;
 export type ReportDeps = { store: HelperStore; extract: ExtractRepair; log: (code: string) => void; waitMs?: number };
 /** Everything is a hash except the ids of our own channel. person = null when LINE did not say who it was. */
 export type Where = { channelId: string; pepper: string; group: string; person: string | null;
@@ -28,9 +28,9 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
       return helperLinks(entry, found?.orgId ?? "");
     } catch { log("no_link"); return helperLinks(null, ""); }
   }
-  /** 「要建立報修嗎？」, once an hour in one group, unless the helper was called by name. */
-  async function offer(at: Where, called: boolean): Promise<LineReplyMessage[]> {
-    const first = await store.sayOnce(at.channelId, at.group, "offer");
+  /** 「要建立報修嗎？」, once a day for one matter, unless the helper was called by name. */
+  async function offer(at: Where, called: boolean, matter: string): Promise<LineReplyMessage[]> {
+    const first = await store.sayOnce(at.channelId, at.group, `offer:${matterHash(at.channelId, matter, at.pepper)}`);
     return first || called ? formMessages("offer", (await links(at)).form) : [];
   }
 
@@ -72,20 +72,20 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     const found = await read(draft.text, "none", NO_FIELDS);
     if (found.status === "ok" && found.fields.item) return next(at, place, draft, found.fields, false, called);
     // If the draft is gone already (unsent, withdrawn), silence; otherwise the form.
-    return await store.drop(draft.id, draft.version, false) ? offer(at, called) : [];
+    return await store.drop(draft.id, draft.version, false) ? offer(at, called, repairMatter(event.text)) : [];
   }
 
   async function answer(at: Where, event: Words, turn: HelperTurn, draft: HelperDraft): Promise<LineReplyMessage[]> {
     const question = draft.state === "ask_symptom" ? "symptom" as const : "time" as const;
     const found = await read(event.text, question, draft.fields);
-    if (found.status === "unavailable") return offer(at, event.mentioned);
+    if (found.status === "unavailable") return offer(at, event.mentioned, draft.id);
     const fields = found.status === "ok" ? {
       item: draft.fields.item, symptom: draft.fields.symptom ?? found.fields.symptom, started: draft.fields.started ?? found.fields.started,
       slots: found.fields.slots.length ? found.fields.slots : draft.fields.slots,
     } : null;
     if (!fields || (question === "symptom" ? !fields.symptom : !fields.slots.length))
       return await store.unclear(draft.id, draft.version) ? formMessages("unclear", (await links(at)).form) : [];
-    const version = await store.answer(draft.id, draft.version, messageHash(at.channelId, event.messageId, at.pepper), event.text);
+    const version = await store.answer(draft.id, draft.version, messageHash(at.channelId, event.messageId, at.pepper), event.text, event.at);
     return version ? next(at, turn.place, { id: draft.id, version }, fields, true, event.mentioned) : [];
   }
 
@@ -104,7 +104,7 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     if (!at.person) {
       // LINE did not say who wrote this: the words are not read, only the form is offered. An edited message still ends its old draft.
       if (event.kind === "edit") await store.gone(at.channelId, at.group, messageHash(at.channelId, event.messageId, at.pepper), true);
-      return event.kind === "message" && starts && await context(at) ? offer(at, event.mentioned) : [];
+      return event.kind === "message" && starts && await context(at) ? offer(at, event.mentioned, repairMatter(event.text)) : [];
     }
     const turn = await store.turn(at.channelId, at.group, at.person, messageHash(at.channelId, event.messageId, at.pepper), event.at);
     if (!turn) return [];
@@ -114,7 +114,7 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     if (says(event.raw, copy.confirm) && !event.others) return draft?.state === "review" && draft.presented ? confirm(at, null, event.at) : [];
     if (says(event.text, copy.noRepair) && !event.others) return draft && await store.drop(draft.id, draft.version, true) ? [textMessage(copy.noRepairDone)] : [];
     if (draft && (draft.state === "ask_symptom" || draft.state === "ask_time") && (event.mentioned || !event.others) && event.text) return answer(at, event, turn, draft);
-    if (starts) return turn.agreed ? start(at, event, turn.place, event.mentioned) : offer(at, event.mentioned);
+    if (starts) return turn.agreed ? start(at, event, turn.place, event.mentioned) : offer(at, event.mentioned, repairMatter(event.text));
     if (!event.mentioned) return [];
     const known = await context(at);
     if (!known) return [];

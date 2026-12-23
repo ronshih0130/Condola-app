@@ -21,14 +21,15 @@ export interface HelperStore {
   /** null = not the group's own tenant. */
   turn(channelId: string, group: string, identity: string, message: string, at: Date): Promise<HelperTurn | null>;
   begin(channelId: string, group: string, identity: string, message: string, text: string, at: Date, edit: boolean): Promise<{ id: string; version: number; text: string } | null>;
-  answer(draftId: string, version: number, message: string, text: string): Promise<number | null>;
+  answer(draftId: string, version: number, message: string, text: string, at: Date): Promise<number | null>;
   advance(draftId: string, version: number, step: HelperStep): Promise<boolean>;
   /** LINE accepted the reply that shows this version. Until then it cannot be confirmed. */
   presented(draftId: string, version: number): Promise<boolean>;
   unclear(draftId: string, version: number): Promise<boolean>;
   drop(draftId: string, version: number, declined: boolean): Promise<boolean>;
   gone(channelId: string, group: string, message: string, edited: boolean): Promise<void>;
-  sayOnce(channelId: string, group: string, about: "offer" | "unclear"): Promise<boolean>;
+  /** 「要建立報修嗎？」 once a day for one matter (`offer:` and its hash); "not understood" once an hour. */
+  sayOnce(channelId: string, group: string, about: "unclear" | `offer:${string}`): Promise<boolean>;
   confirm(channelId: string, group: string, identity: string | null, handle: string | null, at: Date): Promise<ConfirmResult | null>;
   /** The tenant's LIFF entry on this channel, or null when it is not set up. */
   entry(channelId: string, orgId: string): Promise<LiffEntry | null>;
@@ -48,7 +49,7 @@ export const helperStore: HelperStore = {
     value("SELECT app.helper_turn($1,$2,$3,$4,$5,$6) AS value", [channel, group, identity, message, HELPER_CONSENT_VERSION, at]),
   begin: (channel, group, identity, message, text, at, edit) =>
     value("SELECT app.helper_draft_begin($1,$2,$3,$4,$5,$6,$7,$8) AS value", [channel, group, identity, message, text, HELPER_CONSENT_VERSION, at, edit]),
-  answer: (draft, version, message, text) => value("SELECT app.helper_draft_answer($1,$2,$3,$4) AS value", [draft, version, message, text]),
+  answer: (draft, version, message, text, at) => value("SELECT app.helper_draft_answer($1,$2,$3,$4,$5) AS value", [draft, version, message, text, at]),
   advance: (draft, version, step) => value("SELECT app.helper_draft_advance($1,$2,$3,$4,$5,$6,$7,$8,$9) AS value",
     [draft, version, step.state, step.fields.item, step.fields.symptom, step.fields.started, step.fields.slots, step.handle, step.called]),
   presented: (draft, version) => value("SELECT app.helper_draft_presented($1,$2) AS value", [draft, version]),

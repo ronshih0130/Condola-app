@@ -129,6 +129,7 @@ test("join and phrase: silent until prepared; only the named LINE account, once,
   assert.deepEqual((await h.send([event("join", {}, null)])).replies, [], "nothing prepared");
   await prepare();
   assert.match((await h.send([event("join", {}, null)])).replies[0], /我是租多啦小幫手/);
+  assert.deepEqual((await h.send([event("join", {}, null, group2)])).replies, [], "one greeting for one phrase, so a second group gets none");
   assert.deepEqual((await h.send([say("瓦斯味")])).replies, [], "danger before the group is linked");
   assert.deepEqual((await h.send([say(phrase, other)])).replies, [], "the right phrase from another person");
   assert.deepEqual((await h.send([say(phrase, null)])).replies, [], "no user id");
@@ -161,7 +162,7 @@ test("one group in total: no second link, no second phrase, no greeting, whateve
   const theirPhrase = "f0123456789abcdef0123456", mine = "c0123456789abcdef0123456", late = "b0123456789abcdef0123456", theirs = { lease: otherLease, identity: otherIdentity, phrase: theirPhrase };
   await prepare(); await prepare(theirs); await prepare({ phrase: mine });
   assert.equal((await db.query("SELECT count(*)::int n FROM app.helper_group_setups WHERE used_at IS NULL AND ended_at IS NULL")).rows[0].n, 1, "a newer phrase replaces the waiting one, whoever it was for");
-  // While the phrase waits: LINE does not say who added the helper, so any group gets the two sentences, but none is linked.
+  // While the phrase waits: LINE does not say who added the helper, so the first group it joins gets the two sentences, but is not linked.
   assert.match((await h.send([event("join", {}, null, group2)])).replies[0], /我是租多啦小幫手/);
   assert.deepEqual((await h.send([say("大家好", ron, group2), say("瓦斯味", ron, group2), say(theirPhrase, other, group2), say(mine, other, group2)])).replies, []);
   assert.equal(await linked(), 0, "joining and talking link nothing");

@@ -1,6 +1,7 @@
 -- PLT-60-AC5…AC8/AC13a, PLT-62-AC1, PLT-69 (one staging test, 2026-12-22): reporting a repair in the linked LINE group.
 -- Consent rows, one open draft per tenant, our short-lived copy of the message text, one-tap handles. No model here.
 -- Message text exists only in app.helper_draft_sources and only while its draft is open: every way a draft ends deletes it.
+-- A draft that runs out cannot be used from that moment; its words go with the next group message, or in the nightly purge.
 -- Six new tables (RLS on, no policy, no direct grants), new gateways, and new bodies for two functions of
 -- 20261231235200 (app.helper_group_left, app.helper_purge: same signature, owner and grants).
 BEGIN;
@@ -54,6 +55,8 @@ CREATE TABLE app.helper_draft_sources (
  message_hash text NOT NULL CHECK (message_hash ~ '^[0-9a-f]{64}$'),
  seq integer NOT NULL,
  body text NOT NULL CHECK (char_length(body) <= 10000),
+ -- LINE's time of the message or of its newest edit: an older edit that arrives late changes nothing.
+ said_at timestamptz NOT NULL,
  PRIMARY KEY (draft_id,message_hash)
 );
 CREATE INDEX helper_draft_sources_message ON app.helper_draft_sources(message_hash);
@@ -69,7 +72,7 @@ CREATE INDEX helper_draft_handles_draft ON app.helper_draft_handles(draft_id);
 -- What the helper must not say again for a while. `about` is a fixed word or a hash, never text.
 CREATE TABLE app.helper_quiet (
  setup_id uuid NOT NULL REFERENCES app.helper_group_setups(id) ON DELETE CASCADE,
- about text NOT NULL CHECK (about ~ '^(offer|unclear|declined:[0-9a-f]{64})$'),
+ about text NOT NULL CHECK (about ~ '^(unclear|(offer|declined):[0-9a-f]{64})$'),
  until timestamptz NOT NULL,
  PRIMARY KEY (setup_id,about)
 );
@@ -145,9 +148,10 @@ CREATE FUNCTION app.helper_turn(p_channel uuid,p_group_hash text,p_identity_hash
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE r record; d app.helper_drafts;
 BEGIN
+ -- Whoever speaks: drafts that ran out lose their words now.
+ PERFORM app.helper_drafts_expire();
  SELECT * INTO r FROM app.helper_group_reporter(p_channel,p_group_hash,p_identity_hash);
  IF r.setup_id IS NULL THEN RETURN NULL; END IF;
- PERFORM app.helper_drafts_expire();
  -- The dates again: a draft that another call holds right now is skipped by the line above.
  SELECT x.* INTO d FROM app.helper_drafts x WHERE x.setup_id=r.setup_id AND x.user_id=r.user_id AND x.closed_at IS NULL
   AND x.expires_at>clock_timestamp() AND coalesce(x.question_expires_at>clock_timestamp(),true);
@@ -175,22 +179,23 @@ BEGIN
  IF EXISTS (SELECT 1 FROM app.helper_gone_messages g WHERE g.setup_id=r.setup_id AND g.message_hash=p_message_hash) THEN RETURN NULL; END IF;
  SELECT x.* INTO prev FROM app.helper_drafts x WHERE x.setup_id=r.setup_id AND x.user_id=r.user_id AND x.closed_at IS NULL FOR UPDATE;
  IF p_edit THEN
-  IF prev.id IS NULL OR prev.expires_at<=clock_timestamp() OR NOT EXISTS (SELECT 1 FROM app.helper_draft_sources s WHERE s.draft_id=prev.id AND s.message_hash=p_message_hash) THEN RETURN NULL; END IF;
-  SELECT jsonb_agg(jsonb_build_object('h',s.message_hash,'p',s.seq,'b',CASE WHEN s.message_hash=p_message_hash THEN p_body ELSE s.body END))
+  IF prev.id IS NULL OR prev.expires_at<=clock_timestamp() OR NOT EXISTS (SELECT 1 FROM app.helper_draft_sources s WHERE s.draft_id=prev.id AND s.message_hash=p_message_hash AND s.said_at<=p_at) THEN RETURN NULL; END IF;
+  SELECT jsonb_agg(jsonb_build_object('h',s.message_hash,'p',s.seq,'b',CASE WHEN s.message_hash=p_message_hash THEN p_body ELSE s.body END,
+    't',CASE WHEN s.message_hash=p_message_hash THEN p_at ELSE s.said_at END))
    INTO v_keep FROM app.helper_draft_sources s WHERE s.draft_id=prev.id;
- ELSE v_keep:=jsonb_build_array(jsonb_build_object('h',p_message_hash,'p',1,'b',p_body));
+ ELSE v_keep:=jsonb_build_array(jsonb_build_object('h',p_message_hash,'p',1,'b',p_body,'t',p_at));
  END IF;
  IF prev.id IS NOT NULL THEN PERFORM app.helper_draft_close(prev.id,'replaced'); END IF;
  INSERT INTO app.helper_drafts(org_id,lease_id,setup_id,user_id,expires_at)
   VALUES(r.org_id,r.lease_id,r.setup_id,r.user_id,least(now()+interval '24 hours',r.ends_at)) RETURNING id INTO v_id;
- INSERT INTO app.helper_draft_sources(draft_id,message_hash,seq,body)
-  SELECT v_id,k->>'h',(k->>'p')::integer,k->>'b' FROM jsonb_array_elements(v_keep) k;
+ INSERT INTO app.helper_draft_sources(draft_id,message_hash,seq,body,said_at)
+  SELECT v_id,k->>'h',(k->>'p')::integer,k->>'b',(k->>'t')::timestamptz FROM jsonb_array_elements(v_keep) k;
  SELECT string_agg(x.body,E'\n' ORDER BY x.seq) INTO v_text FROM app.helper_draft_sources x WHERE x.draft_id=v_id;
  RETURN jsonb_build_object('id',v_id,'version',1,'text',v_text);
 END $$;
 
 -- The tenant's answer to the open question. Two answers at once: one gets the new version, the other NULL.
-CREATE FUNCTION app.helper_draft_answer(p_draft uuid,p_version integer,p_message_hash text,p_body text) RETURNS integer
+CREATE FUNCTION app.helper_draft_answer(p_draft uuid,p_version integer,p_message_hash text,p_body text,p_at timestamptz) RETURNS integer
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE d app.helper_drafts;
 BEGIN
@@ -199,8 +204,8 @@ BEGIN
  IF EXISTS (SELECT 1 FROM app.helper_gone_messages g WHERE g.setup_id=d.setup_id AND g.message_hash=p_message_hash) THEN RETURN NULL; END IF;
  IF d.id IS NULL OR d.version<>p_version OR d.state NOT IN ('ask_symptom','ask_time') OR d.expires_at<=clock_timestamp()
   OR d.question_expires_at<=clock_timestamp() THEN RETURN NULL; END IF;
- INSERT INTO app.helper_draft_sources(draft_id,message_hash,seq,body)
-  VALUES(d.id,p_message_hash,(SELECT coalesce(max(s.seq),0)+1 FROM app.helper_draft_sources s WHERE s.draft_id=d.id),p_body)
+ INSERT INTO app.helper_draft_sources(draft_id,message_hash,seq,body,said_at)
+  VALUES(d.id,p_message_hash,(SELECT coalesce(max(s.seq),0)+1 FROM app.helper_draft_sources s WHERE s.draft_id=d.id),p_body,p_at)
   ON CONFLICT DO NOTHING;
  IF NOT FOUND THEN RETURN NULL; END IF;
  UPDATE app.helper_drafts x SET version=x.version+1 WHERE x.id=d.id;
@@ -277,16 +282,19 @@ BEGIN
  END LOOP;
 END $$;
 
--- 「要建立報修嗎？」 and "not understood" are said once an hour at most in a linked group. True = say it now.
+-- 「要建立報修嗎？」 is said once for one matter (offer: and its hash) until the company's next day, "not understood" once an hour,
+-- in a linked group. True = say it now.
 CREATE FUNCTION app.helper_say_once(p_channel uuid,p_group_hash text,p_about text) RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
-DECLARE v_setup uuid;
+DECLARE v_setup uuid; v_until timestamptz;
 BEGIN
- IF p_about NOT IN ('offer','unclear') THEN RAISE EXCEPTION 'helper_about' USING ERRCODE='22023'; END IF;
- SELECT s.id INTO v_setup FROM app.helper_group_setups s WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash
+ IF p_about IS NULL OR p_about !~ '^(unclear|offer:[0-9a-f]{64})$' THEN RAISE EXCEPTION 'helper_about' USING ERRCODE='22023'; END IF;
+ SELECT s.id,CASE WHEN p_about='unclear' THEN clock_timestamp()+interval '1 hour'
+   ELSE (date_trunc('day',now() AT TIME ZONE o.timezone)+interval '1 day') AT TIME ZONE o.timezone END INTO v_setup,v_until
+  FROM app.helper_group_setups s JOIN public.organizations o ON o.id=s.org_id WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash
   AND s.used_at IS NOT NULL AND s.ended_at IS NULL AND s.expires_at>clock_timestamp() AND app.helper_group_lease_ok(s.org_id,s.lease_id,p_channel);
  IF v_setup IS NULL THEN RETURN false; END IF;
- INSERT INTO app.helper_quiet AS q(setup_id,about,until) VALUES(v_setup,p_about,clock_timestamp()+interval '1 hour')
+ INSERT INTO app.helper_quiet AS q(setup_id,about,until) VALUES(v_setup,p_about,v_until)
   ON CONFLICT (setup_id,about) DO UPDATE SET until=excluded.until WHERE q.until<=clock_timestamp();
  RETURN FOUND;
 END $$;
@@ -464,13 +472,13 @@ END $$;
 
 REVOKE ALL ON FUNCTION app.helper_draft_close(uuid,text), app.helper_drafts_expire(), app.helper_group_reporter(uuid,text,text),
  app.helper_consented_at(uuid,uuid,text), app.helper_place(uuid,uuid), app.helper_turn(uuid,text,text,text,text,timestamptz),
- app.helper_draft_begin(uuid,text,text,text,text,text,timestamptz,boolean), app.helper_draft_answer(uuid,integer,text,text),
+ app.helper_draft_begin(uuid,text,text,text,text,text,timestamptz,boolean), app.helper_draft_answer(uuid,integer,text,text,timestamptz),
  app.helper_draft_advance(uuid,integer,text,text,text,text,text[],text,boolean), app.helper_draft_presented(uuid,integer), app.helper_draft_unclear(uuid,integer),
  app.helper_draft_drop(uuid,integer,boolean), app.helper_message_gone(uuid,text,text,boolean), app.helper_say_once(uuid,text,text),
  app.helper_draft_confirm(uuid,text,text,text,timestamptz), app.helper_my_setup(uuid), app.helper_consent_read(uuid,text),
  app.helper_consent_set(uuid,text,text), app.helper_form_read(uuid), app.helper_form_sent(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.helper_turn(uuid,text,text,text,text,timestamptz),
- app.helper_draft_begin(uuid,text,text,text,text,text,timestamptz,boolean), app.helper_draft_answer(uuid,integer,text,text),
+ app.helper_draft_begin(uuid,text,text,text,text,text,timestamptz,boolean), app.helper_draft_answer(uuid,integer,text,text,timestamptz),
  app.helper_draft_advance(uuid,integer,text,text,text,text,text[],text,boolean), app.helper_draft_presented(uuid,integer), app.helper_draft_unclear(uuid,integer),
  app.helper_draft_drop(uuid,integer,boolean), app.helper_message_gone(uuid,text,text,boolean), app.helper_say_once(uuid,text,text),
  app.helper_draft_confirm(uuid,text,text,text,timestamptz) TO service_role;
