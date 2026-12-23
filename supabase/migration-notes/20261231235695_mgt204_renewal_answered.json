@@ -1,0 +1,1 @@
+{ "addOnly": true, "reason": "One new read-only function for the server role: whether one person gave the tenant's answer about renewing on one lease. The app version before it doesn't call it." }

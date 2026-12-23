@@ -5,6 +5,7 @@ import { leaseEndEnabledForOrg } from "./b124-lease-end";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
+import { coTenantStateOn, type CoTenantState } from "./cotenants";
 import { cancellationOn, cancelOfferOn, type CancelBlocked, type Cancellation, type CancelOffer } from "./mgt190";
 import { leaseTermsFactsOn } from "./lease-terms";
 import { leaseMoveOutOn, type LeaseMoveOut } from "./move-out-date";
@@ -35,6 +36,8 @@ export type Mgt180Lease = {
   editor?: { open: boolean; version: string; preparedTerms: string; offer?: { signing: string; invited: boolean } };
   /** MGT-202: the 搬離日 row; absent while its switch is off. */
   moveOut?: LeaseMoveOut;
+  /** MGT-204-AC3, AC10: adding a co-tenant and taking one out; for those who may edit leases. */
+  coTenants?: CoTenantState;
   /** MGT-201: an active imported lease, for a company admin only. */
   correction?: ImportedLeaseForm;
   updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown; savedProrate: boolean | null;
@@ -135,6 +138,18 @@ export async function readMgt180Lease(session: Session, leaseId: string, deps: D
         } catch (error) {
           await client.query("ROLLBACK TO SAVEPOINT mgt202_move_out");
           logServerError("mgt202_move_out", error);
+        }
+        if (role !== "accountant" && lease.archiveState === "active" && can(admitted, "leases.edit") && await customAuthorityAllowsOn(client, admitted, "leases.edit")) {
+          // Its own savepoint: without this read the page still shows the tenants, only without the two actions.
+          await client.query("SAVEPOINT mgt204_cotenants");
+          try {
+            const state = await coTenantStateOn(client, admitted.orgId, lease.id);
+            await client.query("RELEASE SAVEPOINT mgt204_cotenants");
+            if (state) lease.coTenants = state;
+          } catch (error) {
+            await client.query("ROLLBACK TO SAVEPOINT mgt204_cotenants");
+            logServerError("mgt204_cotenants", error);
+          }
         }
         if (money && role === "admin" && lease.status === "active" && lease.esign === "imported" && lease.archiveState === "active" && can(admitted, "leases.edit")
           && await customAuthorityAllowsOn(client, admitted, "leases.edit") && await customAuthorityAllowsOn(client, admitted, null)) {
