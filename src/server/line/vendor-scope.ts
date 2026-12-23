@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { Client } from "pg";
-import { lockTicketThenJobs } from "../vendor-repair";
+import { lockTicketThenJobs, vendorLinkEnabledOn } from "../vendor-repair";
 import { vendorLinkCapability, vendorLinkSafeView } from "../vendor-link-rules";
 import { lineHash, rejectLine } from "./login-token";
 import type { LineFlow } from "./login-link";
@@ -50,7 +50,9 @@ export async function finishVendorFlowOn(c: Client, f: LineFlow) {
  await c.query("UPDATE app.b033_line_flows SET consumed_at=clock_timestamp() WHERE id=$1", [f.id]);
  return { next: "/v/liff/job", jobClaim };
 }
+/** What staff shared through vendor_link (VEN-01): nothing of the repair while that switch is not in effect. */
 export async function vendorViewOn(c: Client, job: VendorScope) {
+ if (!(await vendorLinkEnabledOn(c, job.org_id))) rejectLine(404, "not_found");
  const row = (await c.query(`SELECT j.shared_description description,j.contact_window AS window,
   coalesce(nullif(btrim(p.address_display),''),p.name) address,coalesce(u.label,'') place,
   p.currency,j.reported_at IS NOT NULL reported,t.status,j.expires_at::text AS "expiresAt"
