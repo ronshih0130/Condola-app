@@ -58,10 +58,10 @@ async function fixture() {
     VALUES($1,$2,$3,$3,'active','imported','2027-01-01','2027-12-31','TWD',1200000,29) RETURNING id::text`, [org, property, unit]);
   const tenant = await one("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic A',true) RETURNING id::text", [org]);
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, tenant]);
-  const bill = async (month: string, due: string, on = lease) => {
+  const bill = async (month: string, due: string, on = lease, amount = 1200000, charge = "rent") => {
     const invoice = await one(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status)
       VALUES($1,$2,$3,$4,'TWD',$5,$6,'open') RETURNING id::text`, [org, property, on, randomUUID(), due, `${month}-01`]);
-    await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',1200000,1200000)`, [org, invoice]);
+    await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,$3::charge_type,'Synthetic',$4::bigint,$4::bigint)`, [org, invoice, charge, amount]);
     return invoice;
   };
   /** Another lease in the building with one bill. */
@@ -132,6 +132,20 @@ test("a report larger than its bill opens the oldest month without the panel, an
   await confirmPayment(manager, report, { source: "staff_ui" });
   const paid = (await db.query("SELECT invoice_id::text AS id FROM payment_allocations WHERE payment_id=$1", [report])).rows.map(r => r.id);
   assert.deepEqual(paid.sort(), [f.january, february].sort());
+});
+
+test("rent and a utility bill in one month: the panel opens only when confirming pays that month and no other", async () => {
+  // Confirming pays by due date. February's rent (29 January) stands before or after January's utility bill.
+  for (const [due, panel] of [["2027-01-31", false], ["2027-01-20", true]] as const) {
+    const f = await fixture(), manager = f.staff.manager;
+    const utility = await f.bill("2027-01", due, f.lease, 50000, "utility"), february = await f.bill("2027-02", "2027-01-29");
+    const report = await f.report(1250000);
+    assert.equal(await row(manager, "mine"), panel ? `/m/payments?month=2027-01&tab=yours&confirm=${report}`
+      : `/m/payments?month=2027-01&tab=all&bill=${f.lease}#bill-${f.lease}`, `utility bill due ${due}`);
+    await confirmPayment(manager, report, { source: "staff_ui" });
+    const paid = (await db.query("SELECT invoice_id::text AS id, amount_minor::int AS amount FROM payment_allocations WHERE payment_id=$1 ORDER BY amount_minor DESC", [report])).rows;
+    assert.deepEqual(paid, [{ id: f.january, amount: 1200000 }, { id: panel ? utility : february, amount: 50000 }], `utility bill due ${due}: what confirming pays`);
+  }
 });
 
 test("a part-paid bill: only a report of up to the amount still open offers the panel", async () => {
@@ -268,6 +282,8 @@ test("重新回報 for a bill voided since: the link opens the lease's 繳款 ta
     { enabled: async () => true }), { ok: true, status: "stopped", replayed: false });
   assert.equal(await row(manager, "others"), href);
   assert.equal((await open(manager, href)).elsewhere, `/m/leases/${f.lease}?tab=ledger#bill-2027-01`);
+  // Known limit: with lease_end_invoices off the 繳款 tab does not list the voided bill either, only what is still owed.
+  assert.deepEqual([await leaseMonths(manager, f.lease), await leaseMonths(manager, f.lease, true)], [["2027-02"], ["2027-02", "2027-01"]]);
   const on = await open(manager, href, true);
   assert.ok(on.elsewhere === undefined && on.bills.state === "ready");
   assert.deepEqual(on.bills.rows.map(r => [r.leaseId, r.status]), [[f.lease, "stopped"]]);
