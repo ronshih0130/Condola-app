@@ -55,7 +55,9 @@ async function state(f: Fixture) {
 
 test("MGT-160-AC10 Email correction kills the link, QR and started LINE joins for all properties", async () => {
   const f = await fixture("owner"), email = address();
-  const properties = (await query<{ id: string }>("SELECT id FROM properties WHERE org_id=$1 AND archived_at IS NULL ORDER BY id LIMIT 2", [ORG_ID])).rows.map(p => p.id);
+  // New properties: one that already has an owner refuses a second (errors.ownerReplace).
+  const properties = (await query<{ id: string }>(`INSERT INTO properties(org_id,name,country_code,currency,timezone)
+    SELECT $1,'Synthetic '||n,'TW','TWD','Asia/Taipei' FROM generate_series(1,2) n RETURNING id::text`, [ORG_ID])).rows.map(p => p.id);
   assert.equal(properties.length, 2);
   await updateOwner(staff, f.contact, edit(f.email, "", properties));
   assert.equal((await card(f))?.state, "pending");

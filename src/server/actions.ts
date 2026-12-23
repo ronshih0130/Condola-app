@@ -703,6 +703,7 @@ export async function actionUpdateOwner(formData: FormData) {
       email: text(formData.get("email")),
       phone: submittedPhone(formData, "phone"),
       propertyIds: propertyIds(formData),
+      shownPropertyIds: formData.getAll("shownPropertyId").map(String),
     });
     redirect("/m/owners");
   } catch (error) {
