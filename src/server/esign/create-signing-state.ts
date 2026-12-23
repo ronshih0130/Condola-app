@@ -15,7 +15,7 @@ import { maskInviteEmail } from "../../lib/invite-mask";
 import { inviteStoredEmail, portalInviteUrl, readPortalTokenForSigning } from "../portal-invite";
 import { deliveryPlan, SANDBOX_NOT_SENT } from "../outbound";
 import { writeAudit } from "../audit";
-import { FlowError } from "../errors";
+import { FlowError, logServerError } from "../errors";
 import { management, esignEnabled, EsignDenied, EsignUnavailable, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { dispatchMail3, renderMail3, signingMailDeadline3, MailDispatchError3, type MailOptions3 } from "./mail-v3";
 import type { MailMessage } from "../mail";
@@ -244,8 +244,9 @@ export type InviteFailureTurn = { invitationId:string; leaseId:string; name:stri
 export type InviteFailureTurns = {state:"ready"; rows:InviteFailureTurn[]} | {state:"off"|"unavailable"};
 export async function readInviteFailureTurns(session:Session, propertyId?:string):Promise<InviteFailureTurns> {
   // Spec-Change: MGT-172 — OFF and local permission denial precede authority/business reads.
-  if (!management(session) || !esignEnabled() || !await roomInviteEnabledForOrg(session.orgId)) return {state:"off"};
+  if (!management(session) || !esignEnabled()) return {state:"off"};
   try {
+    if (!await roomInviteEnabledForOrg(session.orgId, "throw")) return {state:"off"}; // MGT-193-AC1: a failed lookup is not "off"
     return await staffOperation(session,async c=>{
       const {rows}=await c.query<{invitationId:string;leaseId:string;name:string;failedAt:Date}>(`
         SELECT d.invitation_id::text AS "invitationId",d.lease_id::text AS "leaseId",ct.display_name AS name,d.updated_at AS "failedAt"
@@ -255,8 +256,10 @@ export async function readInviteFailureTurns(session:Session, propertyId?:string
       return {state:"ready" as const,rows:rows.map(row=>({...row,failedAt:row.failedAt.toISOString(),kind:"invite_send_failed" as const}))};
     });
   } catch(error) {
-    return error instanceof EsignDenied || error instanceof EsignUnavailable ||
-      (error instanceof FlowError && ["errors.forbidden","errors.notFound"].includes(error.key)) ? {state:"off"} : {state:"unavailable"};
+    if (error instanceof EsignDenied || error instanceof EsignUnavailable ||
+      (error instanceof FlowError && ["errors.forbidden","errors.notFound"].includes(error.key))) return {state:"off"};
+    logServerError("mgt172_invite_failure_turns", error); // MGT-193-AC1: this failure was silent
+    return {state:"unavailable"};
   }
 }
 

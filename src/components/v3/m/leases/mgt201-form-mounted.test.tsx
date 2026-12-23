@@ -74,7 +74,7 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
   await page.getByLabel("到期日").fill("2026-12-01");
   await page.getByLabel("每月繳租日").fill("31");
   await save().click();
-  await expect(page.getByRole("alert")).toHaveText(["到期日不能早於今天。", "請填寫 1 到 28。"]);
+  await expect(page.getByRole("alert")).toHaveText(["到期日不能早於今天。", "繳租日須為 1–28"]);
   await expect(page.locator("#mgt201-end")).toBeFocused();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByLabel("到期日").fill("2027-05-31");

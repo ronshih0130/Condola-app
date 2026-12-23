@@ -13,11 +13,11 @@ export const mgt201 = {
   rent: "月租", startDate: "起租日", endDate: "到期日", dueDay: "每月繳租日", deposit: mgt180Copy.tabs.deposit,
   locked: "已開立的帳單是依起租日計算的，因此無法更改。",
   title: "確認修改租約條件", reason: "修改原因（必填）", confirm: "確認修改",
-  dueDayRange: "請填寫 1 到 28。",
+  dueDayRange: "繳租日須為 1–28",
   stale: "這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。",
   viewRenewal: "查看續約租約", viewLease: "查看租約",
   signing: "此租約有一份簽署正在進行，目前無法修改。請先作廢該份簽署，再修改。",
-  signed: "此租約已在租多啦完成簽署，因此無法修改。", // PROPOSED, with Design since 2026-12-22
+  signed: "此租約已在租多啦完成簽署，因此無法修改。",
   settlement: "退租結算已送出，因此無法修改租約條件。",
   renewal: "此租約已建立續約租約，因此無法修改。",
   overlap: (start: string, end: string | null) => `此房間在 ${start}–${end ?? ""} 已有租約。請調整日期。`,
@@ -64,7 +64,7 @@ export function problemText(problem: TermsProblem, facts: ImportedLeaseFacts, se
     case "date": return date;
     case "day": return mgt201.dueDayRange;
     case "billed": return mgt201.locked;
-    case "afterMoveOut": return "起租日不能晚於搬離日。"; // PROPOSED, with Design since 2026-12-22
+    case "afterMoveOut": return "起租日不能晚於搬離日。";
     case "beforeStart": return "到期日不能早於起租日。";
     case "beforeToday": return "到期日不能早於今天。" + (settlementOn ? "租客已搬離時，請使用「退租結算」。" : "");
     case "beforeMoveOut": return `租客預定 ${problem.on} 搬離，到期日不能早於這一天。`;

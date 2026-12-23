@@ -316,7 +316,7 @@ test("MGT-201-AC6: the correction and its notice are saved together, for each jo
   assert.deepEqual(await rows(coTenant), []);
 
   // A former owner loses it, and the center being off means nobody is told, now or later.
-  await h.db.query("UPDATE property_owners SET effective_to=effective_from+1 WHERE owner_contact_id=$1", [who.owner]);
+  await h.db.query("UPDATE property_owners SET effective_from=current_date-10, effective_to=current_date-1 WHERE owner_contact_id=$1", [who.owner]);
   assert.deepEqual(await rows(owner), []);
   await h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"notification_center_v2":false}'::jsonb WHERE id=$1`, [ORG_ID]);
   assert.equal((await form(id)).notices, false);
