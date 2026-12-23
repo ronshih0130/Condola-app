@@ -39,7 +39,7 @@ test("the team list fits a phone, and an Email invited twice leads to its row", 
       b.onResolve({ filter: /server\/auth-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "navigation", namespace: "stub" }));
       b.onResolve({ filter: /components\/link$/ }, () => ({ path: "link", namespace: "stub" }));
-      b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: args.path === "actions" ? actions : args.path === "link" ? 'export default "a";' : 'export const usePathname = () => "/m/team";' }));
+      b.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: args.path === "actions" ? actions : args.path === "link" ? 'export default "a";' : 'export const usePathname = () => "/m/team"; export const unstable_isUnrecognizedActionError = () => false;' }));
     } }] });
   const list = renderToStaticMarkup(<TeamView locale="zh-TW" rows={rows} seats={{ used: 2, limit: 5 }} panel="add" invite={<div id="form" />}
     rowActions={member => member.invitationId ? <div className="v3-team-actions"><button type="button" className="btn txt">重新產生連結</button></div> : <div className="v3-team-actions" />} />);

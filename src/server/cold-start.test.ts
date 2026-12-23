@@ -5,6 +5,7 @@ import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { Client } from "pg";
 import { coldStart, WARM_UP_CRON } from "../../cold-start.mjs";
+import { staleForms } from "../../stale-form.mjs";
 
 type Env = Record<string, unknown>;
 type Worker = {
@@ -15,7 +16,7 @@ type Worker = {
 /** A new copy of the deployed entry: its real source, around an app that answers with `app`. */
 function copy(app: (request: Request) => Promise<Response>, wrap: (worker: Worker) => Worker = coldStart) {
   const source = readFileSync("custom-worker.mjs", "utf8").replace(/^import .*;$/gm, "").replace("export default worker;", "worker;");
-  const worker = runInNewContext(source, { handler: { fetch: app }, cjkFont: null, latinFont: null, coldStart: wrap, Request, console }) as Worker;
+  const worker = runInNewContext(source, { handler: { fetch: app }, cjkFont: null, latinFont: null, coldStart: wrap, staleForms, Request, console }) as Worker;
   const work: Promise<unknown>[] = [];
   const ctx = { waitUntil: (promise: Promise<unknown>) => { work.push(promise); } };
   const settle = async () => { while (work.length) await work.shift(); };
