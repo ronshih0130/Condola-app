@@ -51,6 +51,7 @@ test("action results carry reason codes for send, step and signature failures, n
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   let error: unknown = new EsignDenied("Online signing already open"), refreshes = 0;
+  let elsewhere: unknown = null; const asked: unknown[] = [];
   const mocks: Record<string, unknown> = {
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s },
     "next/headers": { headers: async () => new Map() },
@@ -63,6 +64,7 @@ test("action results carry reason codes for send, step and signature failures, n
     "./failure-v3": { signingFailure },
     "./mail-v3": await import("./mail-v3"),
     "./send-form-input": await import("./send-form-input"),
+    "../invite-card": { signingInviteElsewhere: async (...args: unknown[]) => { asked.push(args); if (elsewhere instanceof Error) throw elsewhere; return elsewhere; } },
     "./send3": { sendSigning3: async () => { throw error; } },
     "./v3": { esignFlowV3: { step: async () => { throw error; } } },
   };
@@ -77,6 +79,21 @@ test("action results carry reason codes for send, step and signature failures, n
       assert.deepEqual(await actions[action](action.endsWith("Sign3") ? { caseId: "case", versionId: "version", strokes: [], digest: "digest" } : form), { ...signingFailure(error), error: "errors.forbidden" });
     }
   }
+  // MGT-160-AC9 / MGT-158-AC24: only this refusal names the other invitation, and only when this person may read it.
+  assert.deepEqual(asked, []);
+  const place = { name: "租客乙", role: "tenant", place: "信義路 2 樓", href: "/m/leases/other" };
+  error = new EsignDenied("Invitation unavailable: errors.portalRenew");
+  for (const [found, answer] of [[place, { reason: "invitation", elsewhere: place }], [null, { reason: "generic" }], [Error("private"), { reason: "generic" }]] as const) {
+    elsewhere = found;
+    assert.deepEqual(await actions.actionEsignSend3(form), { ok: false, error: "errors.forbidden", ...answer });
+  }
+  assert.deepEqual(asked, Array(3).fill([{ orgId: "org" }, "lease", false]));
+  elsewhere = place;
+  for (const reason of ["Invitation unavailable: errors.portalMismatch", "Invitation unavailable: errors.portalLocked"]) {
+    error = new EsignDenied(reason);
+    assert.deepEqual(await actions.actionEsignSend3(form), { ok: false, error: "errors.forbidden", reason: "generic" });
+  }
+  assert.equal(asked.length, 3);
   error = new EsignUnavailable("Email code unavailable");
   assert.deepEqual(await actions.actionEsignStep3(form), { ok: false, reason: "generic", error: "errors.generic" });
   const { MailDispatchError3 } = await import("./mail-v3");

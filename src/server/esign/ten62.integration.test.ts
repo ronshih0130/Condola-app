@@ -226,3 +226,20 @@ test("photos switched off (gate on, both company settings off): nobody is asked 
   await f.prepare(f.tenant);
   assert.equal((await f.sign(f.tenant)).completion, "complete");
 });
+
+test("TEN-60-AC3: a tenant who has signed learns only which side is left; staff and owners aren't told", async () => {
+  await policy(true, false);
+  for (const [pair, side] of [["owner_tenant", "owner"], ["company_tenant", "company"]] as const) {
+    const f = await fixture(pair, true);
+    assert.equal((await f.view(f.tenant)).waitingFor, undefined, "nothing before they sign");
+    await f.prepare(f.tenant); await f.sign(f.tenant);
+    assert.equal((await f.view(f.tenant)).waitingFor, "others", "another tenant and one other side");
+    await f.prepare(f.co!); await f.sign(f.co!);
+    assert.equal((await f.view(f.tenant)).waitingFor, side);
+    assert.equal((await f.view(f.co!)).waitingFor, side);
+    if (pair === "owner_tenant") assert.equal((await f.view(f.other)).waitingFor, undefined);
+  }
+  const f = await fixture("owner_tenant", true);
+  await f.prepare(f.tenant); await f.sign(f.tenant); await f.prepare(f.other); await f.sign(f.other);
+  assert.equal((await f.view(f.tenant)).waitingFor, "others", "only another tenant is left");
+});

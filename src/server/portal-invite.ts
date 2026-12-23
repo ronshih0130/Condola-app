@@ -239,7 +239,7 @@ async function readLogin(client: Client, userId: string) {
   }
 }
 
-async function withServiceRole<T>(client: Client, fn: () => Promise<T>, restore: "authenticated" | "reset") {
+export async function withServiceRole<T>(client: Client, fn: () => Promise<T>, restore: "authenticated" | "reset") {
   await client.query(`RESET ROLE`);
   await setPortalRole(client, "service_role");
   let failed = false;
