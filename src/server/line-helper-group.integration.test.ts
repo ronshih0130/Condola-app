@@ -267,7 +267,7 @@ test("LINE's event log and danger records go after 90 days: what is counted is w
   const none = { events: 0, dangers: 0, reports: 0 }, one = { events: 1, dangers: 1, reports: 1 }, two = { events: 2, dangers: 2, reports: 2 };
   assert.deepEqual(await expire(500), { due: none, gone: none }, "nothing of today");
   await db.query("DELETE FROM app.b033_webhook_events"); await db.query("DELETE FROM app.helper_urgent_items");
-  const [setup] = (await db.query("SELECT id FROM app.helper_group_setups")).rows, tickets = (await db.query("SELECT count(*)::int n FROM tickets")).rows[0].n;
+  const [setup] = (await db.query("SELECT id FROM app.helper_group_setups")).rows, tickets = (await db.query("SELECT count(*)::int n FROM maintenance_tickets")).rows[0].n;
   // Each danger is a year old and was last reported 89, 90 or 91 days ago. One was taken over, the others were not.
   for (const [age, word] of [[89, "漏水"], [90, "瓦斯"], [91, "觸電"]] as const) {
     await db.query("INSERT INTO app.b033_webhook_events(line_channel_id,webhook_event_id,event_type,event_ts,received_at) VALUES($1,$2,'message',now(),now()-$3*interval '1 day')", [channel, `old-${age}`, age]);
@@ -292,7 +292,7 @@ test("LINE's event log and danger records go after 90 days: what is counted is w
   assert.deepEqual((await expire(500)).gone, { events: 0, dangers: 0, reports: 1 });
   assert.deepEqual((await left()).dangers, ["漏水"]);
   assert.equal(await audit(), before, "the audit log is not touched");
-  assert.deepEqual([(await db.query("SELECT count(*)::int n FROM tickets")).rows[0].n, (await db.query("SELECT count(*)::int n FROM app.helper_group_setups")).rows[0].n], [tickets, 1]);
+  assert.deepEqual([(await db.query("SELECT count(*)::int n FROM maintenance_tickets")).rows[0].n, (await db.query("SELECT count(*)::int n FROM app.helper_group_setups")).rows[0].n], [tickets, 1]);
 });
 
 test("a danger reported again while the 90-day clean-up runs stays", async () => {
