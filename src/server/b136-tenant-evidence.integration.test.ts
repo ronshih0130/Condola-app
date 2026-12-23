@@ -16,7 +16,14 @@ async function bill(db: Client, org: string): Promise<Bill> {
     SELECT i.id AS invoice,i.lease_id AS lease,lp.contact_id AS contact
     FROM public.invoices i
     JOIN public.lease_parties lp ON lp.org_id=i.org_id AND lp.lease_id=i.lease_id AND lp.role='primary'
-    WHERE i.org_id=$1 ORDER BY i.id LIMIT 1
+    -- Ids are random and earlier suites leave leases behind: only a running lease in a property still in use has a row in 繳款.
+    JOIN public.leases l ON l.org_id=i.org_id AND l.id=i.lease_id AND l.status='active'
+    JOIN public.units u ON u.org_id=l.org_id AND u.id=l.unit_id AND u.archived_at IS NULL
+    JOIN public.properties p ON p.org_id=u.org_id AND p.id=u.property_id AND p.archived_at IS NULL
+    LEFT JOIN public.rooms r ON r.org_id=l.org_id AND r.id=l.target_room_id
+    WHERE i.org_id=$1 AND r.archived_at IS NULL
+      AND u.rental_mode=CASE WHEN r.id IS NULL THEN 'whole_unit' ELSE 'by_room' END::rental_mode
+    ORDER BY i.id LIMIT 1
   `, [org]);
   assert.ok(result.rows[0]);
   return result.rows[0];
