@@ -7,12 +7,8 @@ import { brandV3EnabledForOrg } from "./brand-v3";
 export const BRAND_V4_THEME_COLOR = "#FFFFFF";
 
 const readOrgBrandV4Flag = cache(async (orgId: string): Promise<unknown> => {
-  const { query } = await import("./db");
-  const { rows } = await query<{ flag: unknown }>(
-    "SELECT feature_flags -> 'brand_v4' AS flag FROM public.organizations WHERE id = $1",
-    [orgId],
-  );
-  return rows[0]?.flag;
+  const { readBrandSwitches } = await import("./brand-switches");
+  return (await readBrandSwitches(orgId))?.v4;
 });
 
 /** Presentation only: exact organization opt-in, on top of effective v3. Anything else, or a failed read, is OFF. */
