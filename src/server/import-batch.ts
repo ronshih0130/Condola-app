@@ -634,6 +634,14 @@ async function insertPropertyOwners(client: Client, session: Session, plans: Row
     (plan) => `${plan.propertyId}:${plan.ownerId}`,
   );
   if (links.length === 0) return;
+  // A former owner is no longer the main one once the property gets its next owner, as on the pages that add an owner.
+  await client.query(
+    `UPDATE property_owners po SET is_primary = false FROM organizations o
+      WHERE po.org_id = $1 AND o.id = po.org_id AND po.is_primary AND po.property_id = ANY($2::uuid[])
+        AND NOT EXISTS (SELECT 1 FROM property_owners held WHERE held.org_id = po.org_id AND held.property_id = po.property_id
+          AND (held.effective_to IS NULL OR held.effective_to > (now() AT TIME ZONE o.timezone)::date))`,
+    [session.orgId, [...new Set(links.map((plan) => plan.propertyId))]],
+  );
   await client.query(
     `WITH incoming AS (
        SELECT DISTINCT property_id, owner_id

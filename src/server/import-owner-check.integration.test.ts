@@ -131,4 +131,7 @@ test("an import after an ownership has ended gives the property a current owner:
   const next = `許屋主${stamp}`;
   assert.deepEqual(keys((await commit("next2", [row(3, "換人", { ownerName: next, ownerEmail: `next.${stamp}@example.com` })])).errors), []);
   assert.deepEqual(await current("換人"), [{ name: next, is_primary: true }], "the new owner is the main one");
+  const main = async (property: string) => (await query<{ name: string }>(`SELECT c.display_name AS name FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id
+    WHERE po.is_primary AND po.property_id=(SELECT id FROM properties WHERE org_id=$1 AND name=$2)`, [ORG_ID, `${property}${stamp}`])).rows;
+  assert.deepEqual([await main("換人"), (await main("回來")).length], [[{ name: next }], 1], "no former owner is still marked as the main one");
 });
