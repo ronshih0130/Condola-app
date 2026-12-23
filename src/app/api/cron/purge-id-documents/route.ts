@@ -59,9 +59,9 @@ export async function POST(request: Request) {
     logServerError("purge-id-documents", error);
     return NextResponse.json({ error: "purge_failed" }, { status: 500 });
   } finally {
+    // VEN-29-AC4a, after the work above, also when that failed: photos of finished work that no report sent, once the vendor's job has ended. At most 200 a run. It never throws.
+    if (!dryRun && params.get("maintenance") === "1") await sweepVendorPhotos();
     // Last, so it cannot delay the work above, and also when that failed. It never throws.
     if (!dryRun && params.get("maintenance") === "1") await expireLineRecords();
-    // VEN-29-AC4a, after it for the same reason: photos of finished work that no report sent, once the vendor's job has ended. It never throws either.
-    if (!dryRun && params.get("maintenance") === "1") await sweepVendorPhotos();
   }
 }
