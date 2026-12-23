@@ -80,6 +80,13 @@ SELECT to_char(prev.period, 'YYYY-MM') AS period, to_char(prev.today, 'YYYY-MM')
        AND s.period_start = prev.period AND s.status <> 'void')) AS owners,
   to_char((prev.period + interval '1 month')::date, 'YYYY-MM-DD') AS since
  FROM prev`;
+export type MonthCloseSqlRow = { today: string; period: string | null; due: boolean; owners: number; since: string };
+export function monthCloseFrom(row: MonthCloseSqlRow | null | undefined): Extract<TodayMonthClose, { state: "ready" }> {
+  if (!row || !/^\d{4}-\d{2}$/.test(row.today)) throw new Error("Missing month-close calendar");
+  // When no owner is waiting, the line is the approved one without its second half.
+  return { state: "ready", row: row.due && row.period
+    ? { period: row.period, month: Number(row.period.slice(5)), owners: row.owners, since: row.since } : null };
+}
 export async function todayMonthCloseTurn(session: Session, deps: Deps = {}): Promise<TodayMonthClose> {
   if (!(await v3On(session, deps))) return { state: "off" };
   let viewer = await guardEffectiveSession(session, "month.close");
@@ -87,12 +94,9 @@ export async function todayMonthCloseTurn(session: Session, deps: Deps = {}): Pr
   viewer = await guardEffectiveSession(viewer, "stmt.view");
   assertPerm(viewer, "stmt.view");
   return readKind(viewer, ["month.close", "stmt.view"], ["admin", "accountant"], deps, async (client, admitted) => {
-    const row = (await client.query<{ today: string; period: string | null; due: boolean; owners: number; since: string }>(
+    const row = (await client.query<MonthCloseSqlRow>(
       TODAY_MONTH_CLOSE_SQL_FOR_TEST, [admitted.orgId, deps.now ? deps.now().toISOString() : null])).rows[0];
-    if (!row || !/^\d{4}-\d{2}$/.test(row.today)) throw new Error("Missing month-close calendar");
-    // When no owner is waiting, the line is the approved one without its second half.
-    return { state: "ready" as const, row: row.due && row.period
-      ? { period: row.period, month: Number(row.period.slice(5)), owners: row.owners, since: row.since } : null };
+    return monthCloseFrom(row);
   });
 }
 
