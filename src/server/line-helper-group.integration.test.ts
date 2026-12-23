@@ -257,3 +257,40 @@ test("purge removes old links and replay keys, never an urgent item", async () =
   assert.equal(await service(async c => (await c.query("SELECT app.helper_purge() n")).rows[0].n), 2);
   assert.equal((await items()).length, 1);
 });
+
+test("LINE's event log and danger records go after 90 days: what is counted is what is deleted, at 89, 90 and 91 days", async () => {
+  await prepare();
+  const h = harness(); await h.send([say(phrase)]); await h.send([say("漏水了")]);
+  const expire = (limit: number, role = "service_role") => role === "service_role"
+    ? service(async c => (await c.query("SELECT app.line_records_expire($1) v", [limit])).rows[0].v) : manager(USERS.admin, ORG_ID, c => c.query("SELECT app.line_records_expire($1)", [limit]));
+  await assert.rejects(expire(0, "manager"), /permission denied/); await assert.rejects(expire(1001)); await assert.rejects(expire(-1));
+  const none = { events: 0, dangers: 0, reports: 0 }, one = { events: 1, dangers: 1, reports: 1 }, two = { events: 2, dangers: 2, reports: 2 };
+  assert.deepEqual(await expire(500), { due: none, gone: none }, "nothing of today");
+  await db.query("DELETE FROM app.b033_webhook_events"); await db.query("DELETE FROM app.helper_urgent_items");
+  const [setup] = (await db.query("SELECT id FROM app.helper_group_setups")).rows, tickets = (await db.query("SELECT count(*)::int n FROM tickets")).rows[0].n;
+  // Each danger is a year old and was last reported 89, 90 or 91 days ago. One was taken over, the others were not.
+  for (const [age, word] of [[89, "漏水"], [90, "瓦斯"], [91, "觸電"]] as const) {
+    await db.query("INSERT INTO app.b033_webhook_events(line_channel_id,webhook_event_id,event_type,event_ts,received_at) VALUES($1,$2,'message',now(),now()-$3*interval '1 day')", [channel, `old-${age}`, age]);
+    const item = (await db.query(`INSERT INTO app.helper_urgent_items(org_id,lease_id,setup_id,word,created_at,last_reported_at,taken_at,taken_by)
+      VALUES($1,$2,$3,$4,now()-interval '1 year',now()-$5*interval '1 day',CASE WHEN $5=91 THEN now() END,CASE WHEN $5=91 THEN $6::uuid END) RETURNING id`, [ORG_ID, lease, setup.id, word, age, USERS.admin])).rows[0].id;
+    await db.query("INSERT INTO app.helper_urgent_events(line_channel_id,event_hash,item_id,created_at) VALUES($1,$2,$3,now()-$4*interval '1 day')", [channel, String(age).repeat(32), item, age]);
+  }
+  const audit = async () => (await db.query("SELECT count(*)::int n FROM audit_log")).rows[0].n, before = await audit();
+  const left = async () => ({
+    events: (await db.query("SELECT webhook_event_id v FROM app.b033_webhook_events ORDER BY received_at DESC")).rows.map(row => row.v),
+    dangers: (await db.query("SELECT word v FROM app.helper_urgent_items ORDER BY last_reported_at DESC")).rows.map(row => row.v),
+    reports: (await db.query("SELECT left(event_hash,2) v FROM app.helper_urgent_events ORDER BY created_at DESC")).rows.map(row => row.v) });
+  assert.deepEqual(await expire(0), { due: two, gone: none });
+  assert.deepEqual(await left(), { events: ["old-89", "old-90", "old-91"], dangers: ["漏水", "瓦斯", "觸電"], reports: ["89", "90", "91"] }, "counting deletes nothing");
+  assert.deepEqual(await expire(1), { due: two, gone: one }, "a small batch, the oldest first");
+  assert.deepEqual((await left()).dangers, ["漏水", "瓦斯"]);
+  assert.deepEqual(await expire(500), { due: one, gone: one });
+  assert.deepEqual(await left(), { events: ["old-89"], dangers: ["漏水"], reports: ["89"] });
+  assert.deepEqual(await expire(500), { due: none, gone: none });
+  // The old report of a danger that is still being reported goes; the danger stays.
+  await db.query("UPDATE app.helper_urgent_events SET created_at=now()-interval '90 days'");
+  assert.deepEqual((await expire(500)).gone, { events: 0, dangers: 0, reports: 1 });
+  assert.deepEqual((await left()).dangers, ["漏水"]);
+  assert.equal(await audit(), before, "the audit log is not touched");
+  assert.deepEqual([(await db.query("SELECT count(*)::int n FROM tickets")).rows[0].n, (await db.query("SELECT count(*)::int n FROM app.helper_group_setups")).rows[0].n], [tickets, 1]);
+});
