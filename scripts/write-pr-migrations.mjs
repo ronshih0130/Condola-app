@@ -1239,6 +1239,10 @@ const added = {
     addOnly: false,
     reason: "MGT-198 / Ron and CoS 2026-12-22: one private table for who pays each property's Taipower bill with a role-checked reader and writer; three nullable columns on expenses (the bill's days and the later month it counts in); fn_expense_locks checks the month an expense counts in. Function and privilege review required. No backfill or flag change.",
   },
+  "supabase/migrations/20261231235460_feature_end_dates.sql": {
+    addOnly: false,
+    reason: "MGT-172, MGT-176, OWN-38, OPR (CoS 12/22): replaces app.b005_resend_claim, app.m176_enabled, app.b062_enabled and app.owner_payment_reminders_enabled without their fixed 2027-02-01 end date; the switches and each setting's own expires_at still decide. Same signatures, SECURITY DEFINER, search_path, owner and grants; the bodies before are checked by hash. No table, policy, trigger, data or flag change.",
+  },
   "supabase/migrations/20261231235371_mgt201_correction_notice.sql": {
     addOnly: false,
     reason: "MGT-201-AC6 (CoS 2026-12-22): the in-app notice of a corrected imported lease. One new append-only table without grants, one nullable column on app.b028_center_events, two widened checks, and five notification-center functions replaced after a hash check of their bodies; each only gains the branch for the new source. Two new definer functions for service_role. No Email or LINE, no data or flag change.",

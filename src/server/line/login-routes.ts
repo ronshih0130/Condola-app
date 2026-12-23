@@ -12,7 +12,9 @@ import { vendorMatchContextOn } from "./vendor-match";
 import { LINE_JOB_COOKIE } from "./vendor-scope";
 import { NextResponse } from "next/server";
 import { sessionCookie, SESSION_COOKIE } from "../auth";
+import { staysAtStaffCompany } from "../joined-company";
 import { ORG_COOKIE } from "../org-scope";
+import { appCookieOptions, orgCookieOptions } from "../public-origin";
 import { PORTAL_ROLE_COOKIE } from "../portal-role";
 import { selectLinePortal } from "./portal";
 import { readLineConfig } from "./config";
@@ -50,17 +52,25 @@ export function lineCookie(response: NextResponse, key: string, value: string, h
 export function joinRecoveryCookie(res: NextResponse, proof: BrowserProof) {
  lineCookie(res, LINE_JOIN_RECOVERY_COOKIE, `${proof.browser}.${proof.csrf}`, true, 1800);
 }
-function response(body: unknown, status = 200, token?: string, scope?: { orgId: string; persona: LinePersona }) {
+type PortalScope = { orgId: string; persona: LinePersona; keepCompany?: string };
+function response(body: unknown, status = 200, token?: string, scope?: PortalScope) {
  const res = NextResponse.json(body, { status, headers: privateHeaders });
  if (token) { const c = sessionCookie(token, false); res.cookies.set(c.name, c.value, { ...c.options, secure: true }); }
  if (scope) portalCookies(res, scope);
  return res;
 }
-function portalCookies(res: NextResponse, scope: { orgId: string; persona: LinePersona }) {
+function portalCookies(res: NextResponse, scope: PortalScope) {
  const options = { secure: true, httpOnly: true, sameSite: "lax" as const, path: "/" };
- res.cookies.set(cookieName(ORG_COOKIE), scope.orgId, options);
  res.cookies.set(cookieName(PORTAL_ROLE_COOKIE), scope.persona, options);
- res.cookies.set(cookieName(LEASE_COOKIE), "", { ...options, maxAge: 0 });
+ res.cookies.set(cookieName(ORG_COOKIE), scope.keepCompany ?? scope.orgId, { ...orgCookieOptions(), secure: true });
+ if (scope.keepCompany) return;
+ // In the picker's own scope (actionPickLease), so that no other company's lease stays chosen.
+ res.cookies.set(cookieName(LEASE_COOKIE), "", { ...appCookieOptions({ maxAge: 0 }), secure: true });
+}
+/** The company the next page would open. With two cookies of one name that is the last, as Next reads them. */
+function rememberedCompany(request: Request) {
+ const name = `${cookieName(ORG_COOKIE)}=`;
+ return (request.headers.get("cookie") ?? "").split(";").map(part => part.trim()).filter(part => part.startsWith(name)).at(-1)?.slice(name.length);
 }
 export async function lineResponse(work: () => Promise<Response>) {
  try { return await work(); }
@@ -406,7 +416,12 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    if (ticks === null) rejectLine(403, "consent_required");
    const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b),
     ...(ticks ? { consentTextKey: "line.binding.v1", portalConsent: "true" } : {}) }, proof, resolve, meta(request), purpose, ticks);
-   const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, result);
+   // Joining as an owner or tenant leaves a person who works at the remembered company there, as an Email join does.
+   // The company is written again, so that a browser with two copies ends with the one it opens.
+   const remembered = rememberedCompany(request);
+   const keepCompany = purpose === "invite" && result.persona !== "vendor" && remembered !== result.orgId
+    && await staysAtStaffCompany(result.token, remembered) ? remembered : undefined;
+   const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, { ...result, keepCompany });
    if (slot) {
     const names = phoneCookieNames(slot);
     for (const key of Object.values(names)) lineCookie(res, key, "", key !== names.csrf, 0);

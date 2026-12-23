@@ -137,3 +137,11 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 dialog h3 { margin:20px 0 4px; font-size:var(--fs-text); font-weight:600; }
 .b4.b4.b4.b4 #property-history { scroll-margin-top:80px; }
 .b4.b4.b4.b4 .b4-more { display:inline-flex; align-items:center; gap:4px; min-height:44px; }
+/* room panel */
+.b4.b4.b4.b4 .b4-pn .hd h2:focus { outline:none; }
+.b4.b4.b4.b4 .b4-dlg .b4-say { margin:0; }
+.b4.b4.b4.b4 .b4-room-acts { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:4px 24px; }
+.b4.b4.b4.b4 .b4-room-acts > :is(.b4-btn,.btn) { width:100%; min-height:48px; margin-bottom:8px; }
+.b4.b4.b4.b4 .b4-room-acts > .btn { background:var(--c-primary); border-color:var(--c-primary); color:var(--c-on-primary); }
+.b4.b4.b4.b4 .b4-room-acts > .b4-lk { display:inline-flex; align-items:center; min-height:44px; }
+@media (max-width:760px) { .b4.b4.b4.b4 dialog.v3-invite-dialog { width:100vw; max-width:100vw; margin:auto 0 0; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } }

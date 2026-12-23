@@ -1,5 +1,5 @@
-import { cookieName, NOTICE_COOKIE, LEASE_COOKIE } from "@/lib/cookie-names";
-import { appCookieOptions } from "./public-origin";
+import { cookieName, NOTICE_COOKIE, LEASE_COOKIE, ORG_COOKIE } from "@/lib/cookie-names";
+import { appCookieOptions, orgCookieOptions } from "./public-origin";
 import { moneyHref } from "./money-page";
 import { contextParams } from "../lib/notification-context";
 import type { CenterOpened } from "./notification-center";
@@ -11,7 +11,7 @@ import type { Session } from "./types";
  * the item. The open route reads nothing beyond the gateway (and, for staff money, one keyset positioning query);
  * the landing page re-validates scope and item on its own GET (PLT-43-AC2, AC8).
  */
-export type Landing = { location: string; leaseCookie?: string; noticeCookie?: boolean };
+export type Landing = { location: string; leaseCookie?: string; orgCookie?: string; noticeCookie?: boolean };
 export type LandingDeps = { billCursor: (month: string, leaseId: string) => Promise<{ found: boolean; cursor?: string }> };
 
 const list = (portal: "t" | "o" | "m", query: string) => `/${portal}/notifications?${query}`;
@@ -85,6 +85,12 @@ export function landingResponse(landing: Landing, headers: Record<string, string
     const o = appCookieOptions({ httpOnly: false });
     out.append("Set-Cookie", [`${cookieName(LEASE_COOKIE)}=${encodeURIComponent(landing.leaseCookie)}`, `Path=${o.path}`, "SameSite=Lax",
       o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : ""].filter(Boolean).join("; "));
+  }
+  // OWN-37-AC1: the owner's portal has no lease picker; the remembered company decides what it opens.
+  if (landing.orgCookie) {
+    const o = orgCookieOptions();
+    out.append("Set-Cookie", [`${cookieName(ORG_COOKIE)}=${encodeURIComponent(landing.orgCookie)}`, `Path=${o.path}`, "SameSite=Lax", "HttpOnly",
+      o.secure ? "Secure" : ""].filter(Boolean).join("; "));
   }
   if (landing.noticeCookie) cookie(cookieName(NOTICE_COOKIE), "1", 120, "/m");
   return new Response(null, { status: 303, headers: out });

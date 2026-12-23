@@ -25,6 +25,7 @@ function setup(opts: { failedList?: boolean; conflict?: boolean; next?: string; 
   "next/server": requireHere("next/server"),
   "../auth": { SESSION_COOKIE: "condola_session", sessionCookie: (token: string) => ({ name: "condola_session", value: token, options: { httpOnly: true, path: "/", sameSite: "lax" } }) },
   "../org-scope": { ORG_COOKIE: "condola_org" }, "../portal-role": { PORTAL_ROLE_COOKIE: "condola_portal_role" },
+  "../public-origin": requireHere("../public-origin"),
   "../../i18n/lanes/brand-v3-vendor-line-match": { vendorLineMatchCopy: copy },
   "./login-token": requireHere("./login-token"),
   "./liff-url": requireHere("./liff-url"), // PLT-34-AC4: real URL validator; existing legacy assertions retained.
