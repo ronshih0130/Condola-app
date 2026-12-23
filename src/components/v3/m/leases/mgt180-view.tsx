@@ -4,6 +4,7 @@ import { makeT } from "../../../../i18n";
 import { mgt180Copy } from "../../../../i18n/lanes/brand-v3-mgt180";
 import { mgt202 } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { brandV3NavigationCopy, brandV3OwnerStateCopy } from "../../../../i18n/lanes/brand-v3";
+import { inviteCardCopy } from "../../../../i18n/lanes/brand-v3-invite-card";
 import { brandV3TenantPayCopy } from "../../../../i18n/lanes/brand-v3-tenant-pay";
 import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
@@ -73,17 +74,19 @@ export function Mgt180Header({ id, crumb, title, line, lineLink, urgent, tenant,
  * P-ACC gets neither (`chips`/`phones` false); the server already withheld the phone. */
 export function Mgt180TenantsCard({ tenants, joined, phones, change }: { tenants: Mgt180Tenant[]; joined: Set<string> | null; phones: boolean;
   /** MGT-204-AC3, AC10: adding a co-tenant and taking one out. */
-  change?: { saved?: string; add?: React.ReactNode; row: (tenant: Mgt180Tenant) => React.ReactNode } }) {
-  const e = esignCopy(L);
+  change?: { saved?: string; add?: React.ReactNode; row: (tenant: Mgt180Tenant) => { below: React.ReactNode; saysJoined?: boolean } | null } }) {
+  const e = esignCopy(L), role = inviteCardCopy(L);
   if (!tenants.length) return null;
   return <section className="v3-lease-card" id="lease-tenants" data-testid="mgt180-tenants" aria-labelledby="mgt180-tenants-title">
     <h2 id="mgt180-tenants-title">{tenantsCopy(L).title}</h2>
     {change?.saved && <p role="status" data-testid="cotenant-saved">{change.saved}</p>}
-    {tenants.map(tenant => <React.Fragment key={tenant.contactId}><div className="v3-lease-row" data-contact={tenant.contactId}>
+    {tenants.map(tenant => { const own = change?.row(tenant); return <React.Fragment key={tenant.contactId}><div className="v3-lease-row" data-contact={tenant.contactId}>
       <span><Link href={`/m/tenants/${encodeURIComponent(tenant.contactId)}`}>{displaySampleName(tenant.name)}</Link>
-        {joined && <ManagerStatusTag status={joined.has(tenant.contactId) ? "已加入" : "未加入"}>{joined.has(tenant.contactId) ? e.joined : e.notJoined}</ManagerStatusTag>}</span>
+        {/* MGT-204-AC6: which of them is the main tenant, once there is more than one. */}
+        {tenants.length > 1 && <span className="v3-lease-role" data-testid="mgt180-role">{tenant.role === "primary" ? role.primary : role.coTenant}</span>}
+        {joined && !own?.saysJoined && <ManagerStatusTag status={joined.has(tenant.contactId) ? "已加入" : "未加入"}>{joined.has(tenant.contactId) ? e.joined : e.notJoined}</ManagerStatusTag>}</span>
       {phones && <span className="num" data-testid="mgt180-phone">{tenant.phone?.replace(/^\+886(9\d{2})(\d{3})(\d{3})$/, "0$1-$2-$3") || "—"}</span>}
-    </div>{change?.row(tenant)}</React.Fragment>)}
+    </div>{own?.below}</React.Fragment>; })}
     {change?.add}
   </section>;
 }

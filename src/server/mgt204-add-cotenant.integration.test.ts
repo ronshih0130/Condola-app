@@ -6,7 +6,9 @@ import { PDFDocument } from "pdf-lib";
 import { Client } from "pg";
 import { issue, setup, staff, web, type Fixture } from "./b005-s2b-test-fixture";
 import { describeInviteForPage } from "./auth";
-import { tenantRepairView } from "./b090-tenant-lease-repair";
+import { tenantHomeRead } from "./b090-tenant-home-reader";
+import { tenantPayRead } from "./b090-tenant-pay-reader";
+import { tenantLeaseView, tenantRepairView } from "./b090-tenant-lease-repair";
 import { buildStoredConsent } from "./consent";
 import { conversationMessages } from "./conversations";
 import { addCoTenant, coTenantOptions, removeCoTenant, type AddCoTenant } from "./cotenants";
@@ -16,10 +18,14 @@ import { testMailCatalog } from "./esign/mail-v3-fixture";
 import { EsignFlowV3 } from "./esign/v3";
 import { ORG_ID, ORG2_ID } from "./ids";
 import { commitImportBatch } from "./import-batch";
+import { useEmailBinding as setMailBinding } from "./mail";
 import { readMgt180Lease } from "./mgt180-lease-page";
+import { centerSessionOpen, centerSessionPage } from "./notification-center";
 import { requireOrgScope } from "./org-guard";
 import { paperContractFile3, recordPaperContract3, stagePaperFile3 } from "./paper-contract-v3";
+import { runRentReminderMail } from "./rent-reminder-mail";
 import { tenantHomeLeases } from "./tenant-account";
+import { tenantPaymentHistory } from "./tenant-payment-history";
 import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
@@ -257,6 +263,86 @@ test("MGT-204-AC4: on a lease signed on paper the added tenant reads the uploade
   assert.equal(await read(out), null, "somebody who isn't on the lease");
   assert.equal((await remove(l, p.contact)).state, "saved");
   assert.equal(await read(p), null);
+});
+
+test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing of this lease is left for them, their own leases are untouched", async () => {
+  const keys = ["tenant_payment_history", "notification_center_v2", "notification_delivery_v2", "handoff_notifications_v3", "rent_reminder_mail"];
+  for (const key of keys) await query("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  await query("UPDATE organizations SET feature_flags=feature_flags||(SELECT jsonb_object_agg(k,true) FROM unnest($2::text[]) k) WHERE id=$1", [ORG_ID, keys]);
+  await query("INSERT INTO reminder_rules(org_id,event_type,offsets_days,channels,is_enabled) VALUES($1,'rent_due','{-3}','{email}',true) ON CONFLICT(org_id,event_type) DO UPDATE SET offsets_days=excluded.offsets_days,channels=excluded.channels,is_enabled=true", [ORG_ID]);
+  await query("UPDATE invoices SET due_date=due_date-400 WHERE due_date>now()::date-60");
+
+  // Their own two leases: one with this company, one with another.
+  const own = await lease(), wrong = own.main, him = wrong.s!, l = await lease({ status: "pending_signature", esign: "sent" }), main = l.main;
+  const abroad = await contact(false, ORG2_ID);
+  await query("UPDATE contacts SET user_id=$2 WHERE id=$1", [abroad.contact, him.userId]);
+  const place = await id("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Fixture','TW','TWD','Asia/Taipei') RETURNING id::text", [ORG2_ID]);
+  const unit = await id("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'A') RETURNING id::text", [ORG2_ID, place]);
+  const theirs = await id("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported',current_date-30,current_date+335,'TWD',100) RETURNING id::text", [ORG2_ID, place, unit]);
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG2_ID, theirs, abroad.contact]);
+
+  const stage = await stagePaperFile3(staff, { leaseId: l.id, requestId: randomUUID(), fileName: "contract.pdf", bytes: pdf });
+  assert.ok(stage.ok);
+  const day = (await one("SELECT (now() AT TIME ZONE 'Asia/Taipei')::date::text AS day")).day;
+  assert.ok((await recordPaperContract3(staff, { leaseId: l.id, requestId: randomUUID(), signedOn: day, stagedIds: [stage.stagedId] })).ok);
+  await query("UPDATE leases SET status='active' WHERE id=$1 AND status<>'active'", [l.id]);
+  const file = await id("SELECT f.id::text FROM app.lease_paper_contract_files f JOIN app.lease_paper_contracts c ON c.id=f.contract_id WHERE c.lease_id=$1", [l.id]);
+  const bill = async (at: Made, days = 3) => {
+    const made = await id(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,source)
+      SELECT $1,$2,$3,$4,'TWD',(now() AT TIME ZONE timezone)::date+$5::int,'2026-04-01','2026-04-30','open','one_off' FROM organizations WHERE id=$1 RETURNING id::text`, [ORG_ID, at.property, at.id, randomUUID(), days]);
+    await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Rent',1850000,1850000)", [ORG_ID, made]);
+    return made;
+  };
+  const paid = await id("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,source,status,confirmed_by,confirmed_at) VALUES($1,$2,$3,$4,'TWD',100,current_date,'cash','manager_entry','confirmed',$5,now()) RETURNING id::text", [ORG_ID, l.property, l.id, main.contact, staff.userId]);
+
+  const before = { ...process.env }, mails: { to: string; text?: string }[] = [];
+  Object.assign(process.env, { CONDOLA_ENV: "staging", MAIL_PROVIDER: "cloudflare", MAIL_ALLOWED_RECIPIENTS: `${main.email},${wrong.email}`, MAIL_ALLOWED_UNTIL: new Date(Date.now() + 86_400_000).toISOString(), MAIL_DAILY_LIMIT: "30" });
+  setMailBinding({ async send(message) { mails.push(message as { to: string; text?: string }); return { messageId: randomUUID() }; } });
+  try {
+    await add(l, { contactId: wrong.contact, confirmedJoined: true });
+    him.leaseId = l.id;
+    const first = await bill(l);
+    await runRentReminderMail();
+    assert.deepEqual(mails.map(m => m.to).sort(), [main.email, wrong.email].sort(), "while they are on the lease");
+    const link = new URL(/https?:\/\/\S+/.exec(mails.find(m => m.to === wrong.email)!.text!)![0]);
+    assert.deepEqual([link.pathname, link.search, link.hash], ["/t/pay", "", ""], "a mail opens the signed-in page and carries no key of its own");
+    // A notice in the bell, as the reminder writes it.
+    const c = new Client({ connectionString: clone.url });
+    await c.connect();
+    let bell = "";
+    try {
+      await c.query("BEGIN");
+      const source = (await c.query("INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date) VALUES($1,$2,$3,'rent_due',$4,current_date) RETURNING id::text,created_at::text", [ORG_ID, l.id, first, randomUUID()])).rows[0];
+      const event = (await c.query("INSERT INTO app.b028_center_events(org_id,kind,b010_event_id,occurred_at) VALUES($1,'rent_due',$2,$3) RETURNING id::text", [ORG_ID, source.id, source.created_at])).rows[0].id;
+      bell = (await c.query("INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,contact_id) VALUES($1,$2,'tenant',$3,$4) RETURNING id::text", [ORG_ID, event, him.userId, wrong.contact])).rows[0].id;
+      await c.query("COMMIT");
+    } finally { await c.end(); }
+    const reads = async () => ({
+      page: (await tenantLeaseView(him, l.id)).state, home: (await tenantHomeRead(him, l.id)).state, pay: (await tenantPayRead(him, l.id)).state,
+      history: (await tenantPaymentHistory(him, l.id, { view: "current" })).state, listed: (await tenantHomeLeases(him, true)).leases.some(x => x.lease_id === l.id),
+      file: Boolean(await paperContractFile3(him, l.id, file).catch(() => null)), bell: (await centerSessionPage(him)).items.some(x => x.recipient_id === bell),
+      opened: (await centerSessionOpen(him, bell))?.destination?.lease ?? null,
+      rows: (await rows(him, "SELECT id FROM leases WHERE id=$1 UNION ALL SELECT id FROM invoices WHERE lease_id=$1 UNION ALL SELECT id FROM payments WHERE lease_id=$1", [l.id])).length > 0,
+    });
+    assert.deepEqual(await reads(), { page: "ready", home: "ready", pay: "ready", history: "ready", listed: true, file: true, bell: true, opened: l.id, rows: true });
+    const mine = async () => JSON.stringify([await tenantLeaseView(him, own.id), (await tenantHomeLeases(him, true)).leases.filter(x => x.lease_id !== l.id),
+      await rows({ ...him, orgId: ORG2_ID, liveOrgId: ORG2_ID }, "SELECT id, status::text FROM leases WHERE id=$1", [theirs])]);
+    const untouched = await mine();
+    assert.ok(untouched.includes(own.id) && untouched.includes(theirs));
+
+    // The same signed-in session, with the page still open.
+    assert.equal((await remove(l, wrong.contact)).state, "saved");
+    assert.deepEqual(await reads(), { page: "empty", home: "unavailable", pay: "unavailable", history: "unavailable", listed: false, file: false, bell: false, opened: null, rows: false });
+    assert.equal(await mine(), untouched, "their own leases");
+    assert.deepEqual(await rows(him, "SELECT id FROM payments WHERE id=$1", [paid]), []);
+
+    mails.length = 0;
+    await bill(l); await bill(own);
+    await runRentReminderMail();
+    assert.equal(mails.filter(m => m.to === main.email).length, 1, "the tenant of the lease");
+    assert.equal(mails.filter(m => m.to === wrong.email).length, 1, "only for their own lease");
+    assert.equal((await one("SELECT count(*)::int AS n FROM notifications WHERE recipient_contact_id=$1 AND lease_id=$2 AND status='queued'", [wrong.contact, l.id])).n, 0);
+  } finally { setMailBinding(undefined); for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key]; Object.assign(process.env, before); }
 });
 
 test("MGT-204-AC10: only this lease's invitation stops; one for another lease keeps working", async () => {

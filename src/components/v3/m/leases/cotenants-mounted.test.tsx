@@ -25,11 +25,16 @@ test("MGT-204-AC3/AC10 the 租客 card: without the right to change it stays as 
   const tenants = [{ contactId: A, name: "甲", role: "primary" }, { contactId: B, name: "乙", role: "co_tenant" }] as React.ComponentProps<typeof Mgt180TenantsCard>["tenants"];
   const plain = renderToStaticMarkup(<Mgt180TenantsCard tenants={tenants} joined={null} phones={false} />);
   assert.doesNotMatch(plain, /cotenant|button/);
-  const html = renderToStaticMarkup(<Mgt180TenantsCard tenants={tenants} joined={null} phones={false}
-    change={{ saved: "已新增乙。", add: <button>add</button>, row: tenant => tenant.role === "co_tenant" ? <i>{tenant.contactId}</i> : null }} />);
+  assert.deepEqual(plain.match(/主要租客|共同承租人/g), ["主要租客", "共同承租人"]);
+  assert.doesNotMatch(renderToStaticMarkup(<Mgt180TenantsCard tenants={tenants.slice(0, 1)} joined={null} phones={false} />), /主要租客/, "one tenant: as before");
+  const card = (saysJoined: boolean) => renderToStaticMarkup(<Mgt180TenantsCard tenants={tenants} joined={new Set([A, B])} phones={false}
+    change={{ saved: "已新增乙。", add: <button>add</button>, row: tenant => tenant.role === "co_tenant" ? { below: <i>{tenant.contactId}</i>, saysJoined } : null }} />);
+  const html = card(false);
   assert.match(html, /role="status"[^>]*>已新增乙。/);
   assert.equal(html.split("<i>").length, 2);
   assert.ok(html.indexOf(`<i>${B}`) > html.indexOf(`data-contact="${B}"`) && html.indexOf("<button>add") > html.indexOf("<i>"));
+  assert.equal(html.split(">已加入<").length - 1, 2, "both have joined");
+  assert.equal(card(true).split(">已加入<").length - 1, 1, "the sentence under the row replaces the second one");
 });
 
 const source = `

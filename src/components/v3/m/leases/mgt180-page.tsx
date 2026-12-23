@@ -285,9 +285,9 @@ function coTenantChange(id: string, lease: Mgt180Lease, tenants: Mgt180Tenant[],
       : <AddCoTenantDialog leaseId={id} paper={state.add.paper} admin={role === "admin"} idempotencyKey={randomUUID()} options={actionCoTenantOptions} action={actionAddCoTenant} />,
     row: (tenant: Mgt180Tenant) => {
       const can = tenant.role === "co_tenant" ? state.remove[tenant.contactId] : undefined, name = displaySampleName(tenant.name);
-      return can === "allowed" ? <RemoveCoTenantDialog leaseId={id} contactId={tenant.contactId} name={name} invited={state.invited.includes(tenant.contactId)}
-          idempotencyKey={randomUUID()} action={actionRemoveCoTenant} />
-        : can === "joined" ? <p className="v3-lease-note" data-testid="cotenant-joined">{copy.joined(name)}</p> : null;
+      return can === "allowed" ? { below: <RemoveCoTenantDialog leaseId={id} contactId={tenant.contactId} name={name} invited={state.invited.includes(tenant.contactId)}
+          idempotencyKey={randomUUID()} action={actionRemoveCoTenant} /> }
+        : can === "joined" ? { below: <p className="v3-lease-note" data-testid="cotenant-joined">{copy.joined(name)}</p>, saysJoined: true } : null;
     },
   };
 }
