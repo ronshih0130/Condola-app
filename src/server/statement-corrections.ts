@@ -252,7 +252,7 @@ export async function correctUnpaidBill(session: Session, input: BillCorrectionI
   return tx(session.userId, client => withEffectiveAuthority(client, session, "exp.add", async () => {
     await lockOwnerMonths(client, orgId);
     const correction = { expenseId, amountMinor, billTo: "owner" as const, reason, requestId: input.requestId, token: input.token };
-    const known = await maybe<{ mine: boolean; corrected: boolean }>(client, `SELECT e.utility_run_id = $3 AND e.created_by = $4 AND e.amount_minor = $5 AND e.status <> 'void' AS mine, app.staff_expense_in_correction(e.id) AS corrected
+    const known = await maybe<{ mine: boolean; corrected: boolean }>(client, `SELECT e.utility_run_id = $3 AND e.created_by = $4 AND e.amount_minor = $5 AND e.status = 'posted' AS mine, app.staff_expense_in_correction(e.id) AS corrected
       FROM expenses e WHERE e.org_id = $1 AND e.id = $2`, [orgId, expenseId, runId, session.userId, amountMinor]);
     // The same press again.
     if (known) return known.mine && !known.corrected ? { state: "recorded" as const, expenseId } : known.mine ? store(client, session, correction) : { state: "invalid" as const };
