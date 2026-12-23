@@ -56,7 +56,8 @@ test("the route takes one small same-origin JSON body and refuses the rest befor
   assert.equal(await send("{}", { ...json, origin: "https://example.test" }), 403);
   assert.equal(await send("{}", { "content-type": "text/plain" }), 415);
   assert.equal(await send("x".repeat(5000)), 413);
-  for (const body of ["", "[]", "{}", JSON.stringify({ token: newVendorToken(), photoId: "1" }), JSON.stringify({ token: "short", photoId: PHOTO })]) assert.equal(await send(body), 400, body);
+  const link = newVendorToken();
+  for (const body of ["", "[]", "{}", JSON.stringify({ token: link, photoId: "1" }), JSON.stringify({ token: "short", photoId: PHOTO })]) assert.equal(await send(body), 400, body);
 });
 
 type Element = React.ReactElement<Record<string, unknown>>;

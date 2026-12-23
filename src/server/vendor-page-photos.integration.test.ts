@@ -81,7 +81,7 @@ const vendorContact = async () => (await db.query(`INSERT INTO public.contacts(o
   VALUES($1,true,$2,'+886900000097','plumbing') RETURNING id::text`, [ORG_ID, `Photo vendor ${randomUUID().slice(0, 8)}`])).rows[0].id as string;
 /** An accepted job on a new repair of the seeded lease, reported by its tenant. */
 async function fixture(decision: "accepted" | "declined" | null = "accepted"): Promise<Fixture> {
-  const ticket = randomUUID(), job = randomUUID(), token = newVendorToken(), contact = await vendorContact();
+  const ticket = randomUUID(), job = randomUUID(), link = newVendorToken(), token = link, contact = await vendorContact();
   assert.equal((await db.query(`INSERT INTO public.maintenance_tickets
     (id,org_id,ticket_number,property_id,unit_id,room_id,lease_id,reported_by_contact_id,category,priority,status,title,cost_bearer,owner_approval,assigned_vendor_contact_id)
     SELECT $1,$2,(SELECT coalesce(max(ticket_number),0)+1 FROM public.maintenance_tickets WHERE org_id=$2),

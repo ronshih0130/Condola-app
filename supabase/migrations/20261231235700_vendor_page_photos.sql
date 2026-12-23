@@ -17,7 +17,7 @@
 --   app.b026_vendor_estimate_context, app.b026_manager_estimates: 20261121180000_b066_estimate_versions.sql
 --   app.b026_submit_vendor_estimate: 20261107170000_s3_b026_photo_refs.sql
 --   app.b028_repair_photo_refs: 20261107120000_b028_repair_context_integrity.sql
---   app.b077_source_token: 20261121190000_b077_today_snooze.sql; app.b013_record_vendor_appointment: 20261123120000_b095_ven_visit.sql
+--   20261121190000_b077_today_snooze.sql for app.b077_source_token; app.b013_record_vendor_appointment: 20261123120000_b095_ven_visit.sql
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
