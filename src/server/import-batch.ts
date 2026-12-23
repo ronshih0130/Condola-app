@@ -641,15 +641,18 @@ async function insertPropertyOwners(client: Client, session: Session, plans: Row
      ), ranked AS (
        SELECT property_id, owner_id, row_number() OVER (PARTITION BY property_id ORDER BY owner_id) AS n
          FROM incoming
+     ), current AS (
+       -- An ownership that has ended counts for neither question, the same reading as the check of the file.
+       SELECT po.property_id, po.owner_contact_id FROM property_owners po JOIN organizations o ON o.id = po.org_id
+        WHERE po.org_id = $1 AND (po.effective_to IS NULL OR po.effective_to > (now() AT TIME ZONE o.timezone)::date)
      )
      INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary)
      SELECT $1, r.property_id, r.owner_id,
-            r.n = 1 AND NOT EXISTS (SELECT 1 FROM property_owners po WHERE po.property_id = r.property_id)
+            r.n = 1 AND NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id)
        FROM ranked r
-      WHERE NOT EXISTS (
-        SELECT 1 FROM property_owners po
-         WHERE po.property_id = r.property_id AND po.owner_contact_id = r.owner_id
-      )`,
+      WHERE NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id AND c.owner_contact_id = r.owner_id)
+     -- Ended on the day it began, and the same owner again that day: the same ownership goes on.
+     ON CONFLICT (property_id, owner_contact_id, effective_from) DO UPDATE SET effective_to = NULL, is_primary = EXCLUDED.is_primary`,
     [session.orgId, links.map((plan) => plan.propertyId), links.map((plan) => plan.ownerId)],
   );
 }
