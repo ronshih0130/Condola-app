@@ -178,3 +178,15 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .v3
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content:has(.v3-ops-layer) .v3-quick-trigger { display:none; }
 /* 4.0 has no pill shapes */
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content :is(.noti-primary,.v3-ops-switch label) { border-radius:var(--r-md); }
+/* 「＋」 stands in the top bar between search and the avatar; its menu opens below the bar */
+@media (max-width:63.99em) {
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add) { grid-template-columns:minmax(0,1fr) 44px 44px 44px; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .shell-add { grid-column:3; grid-row:1; display:flex; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add) .shell-avatar { grid-column:4; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add):has(.shell-bell) { grid-template-columns:minmax(0,1fr) 44px 44px 44px 44px; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add):has(.shell-bell) .shell-bell { grid-column:4; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add):has(.shell-bell) .shell-avatar { grid-column:5; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-add .v3-quick-trigger { position:static; width:44px; height:44px; padding:0; border:0; border-radius:var(--r-md); background:none; box-shadow:none; color:var(--c-text); font-size:22px; }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .v3-quick-sheet[style*="--quick-top"] { inset:calc(var(--quick-top) + 8px) 16px auto auto; width:min(320px,calc(100vw - 32px)); max-height:calc(100dvh - var(--quick-top) - 24px); border:1px solid var(--c-border); border-radius:var(--r-md); }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .v3-quick-sheet::backdrop { background:var(--c-dim); opacity:1; }
+}
