@@ -248,6 +248,9 @@ test('MGT-156-AC5 / MGT-27: equal-money correction replaces confirmed screenshot
  await mandate(first.property);
  await confirmPayment(staff,first.p);
  const month='2090-04';
+ // MGT-197: under 3.0 a report needs the owner's management fee.
+ const fee=(await db.query("INSERT INTO fee_rules(org_id,name,purpose,kind,currency,fixed_amount_minor) VALUES($1,'Synthetic','management_fee','fixed','TWD',0) RETURNING id",[ORG_ID])).rows[0].id;
+ await db.query("INSERT INTO management_agreements(org_id,owner_contact_id,fee_rule_id,effective_from) VALUES($1,$2,$3,'2020-01-01')",[ORG_ID,owner,fee]);
  const preview=await statementPreview(staff,owner,month);
  const {statementId:id}=await generateStatement(staff,{ownerContactId:owner,month,previewFingerprint:preview?.fingerprint});
  const visible=(p:string)=>screenshotListed(reader,p,{},id);
