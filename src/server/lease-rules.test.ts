@@ -148,7 +148,9 @@ test("the lease idempotency migration is additive and later than shared staging 
   const previous = names.filter((name) => name < ours[0]).map((name) => name.slice(0, 14)).sort().at(-1);
   assert.equal(previous, "20261027120000");
   const later = names.filter((name) => name.slice(0, 14) > stamp);
-  assert.deepEqual(later, [
+  // Applied names up to 2026-12-22. None may be renamed or removed. Do not add new ones: a new migration needs a file in
+  // supabase/migration-notes/, and scripts/write-pr-migrations.mjs stops without it, or when its migration is gone.
+  const applied = Object.freeze([
     "20261027140000_id_anon_revoke.sql",
     "20261028120000_id_delete_after_consent.sql",
     "20261028130000_utility_charge_posting.sql",
@@ -459,6 +461,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235460_feature_end_dates.sql", // MGT-172, MGT-176, OWN-38, OPR: no fixed end date in the functions (CoS 12/22)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
+  assert.deepEqual(applied.filter((name) => !later.includes(name)), []);
   assert.match(sql, /Version 20261027130000/);
   assert.doesNotMatch(sql, /Version 20261027120000/);
   assert.match(sql, /ADD COLUMN IF NOT EXISTS idempotency_key text/);
