@@ -200,7 +200,8 @@ test("a message reserved while the list is read: the locked row decides, as befo
   const other = new Client({ connectionString: clone.url });
   await other.connect();
   try {
-    for (const [kind, status] of [["rent_due", "pending"], [null, "suppressed"]] as const) for (const name of ["old_close_stale", "b120_close_stale_repairs"]) {
+    // Its own message, reserved meanwhile: the question is over all the same. The function before closed it in the next run, this one does now.
+    for (const [kind, before, now, next] of [["rent_due", "pending", "pending", "pending"], [null, "suppressed", "suppressed", "suppressed"], ["visit_proposed", "pending", "suppressed", "suppressed"]] as const) for (const name of ["old_close_stale", "b120_close_stale_repairs"]) {
       await q("UPDATE app.b120_handoff_deliveries SET notification_id=NULL WHERE claim_id=$1", [claim]);
       await q("SELECT pg_advisory_lock(235725)");
       await other.query("BEGIN");
@@ -209,9 +210,14 @@ test("a message reserved while the list is read: the locked row decides, as befo
       if (kind) await q("UPDATE app.b120_handoff_deliveries SET notification_id=$2 WHERE claim_id=$1", [claim, await message(kind)]);
       await q("SELECT pg_advisory_unlock(235725)");
       await closing;
-      assert.equal((await other.query("SELECT status FROM app.b120_handoff_deliveries WHERE claim_id=$1", [claim])).rows[0].status, status, `${name}, ${kind}`);
+      const status = async () => (await other.query("SELECT status FROM app.b120_handoff_deliveries WHERE claim_id=$1", [claim])).rows[0].status as string;
+      assert.equal(await status(), name === "old_close_stale" ? before : now, `${name}, ${kind}`);
+      await other.query(`SELECT app.${name}($1,$2,$3::jsonb)`, [ORG_ID, KINDS, allowed]);
+      assert.equal(await status(), next, `${name}, ${kind}, the next run`);
       await other.query("ROLLBACK");
     }
+    await q(fresh);
+    assert.equal((await q("SELECT app.b120_repair_fresh(e) AS fresh FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE d.claim_id=$1 AND d.notification_id IS NOT NULL", [claim])).rows[0].fresh, false, "a reservation doesn't make the question current again");
   } finally { await other.end(); await q(fresh); await over(); }
 });
 
