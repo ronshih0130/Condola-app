@@ -548,7 +548,7 @@ test("AC4, AC8: staff and the tenant save at the same moment: the tenant's answe
     else await db.query("UPDATE public.maintenance_tickets SET reported_by_contact_id=$2 WHERE id=$1", [f.ticket, lease.contact]);
     const reopenId = await latestReopen(f.ticket), requestId = randomUUID(), count = (await events(f.ticket)).length;
     const choose = () => chooseVisitAgain(asTenant(), { ticketId: f.ticket, requestId, reopenId: reopenId ?? "", slots: ["weekday_evening"] });
-    const [staff, tenant] = await Promise.all([record(f.ticket, ["weekday_day"], { reopenId }), choose()]);
+    const [staff, tenant] = await Promise.all([record(f.ticket, ["weekday_day"], { reopenId, contactId: lease.contact }), choose()]);
     assert.equal(tenant, "recorded"); assert.ok(staff === "recorded" || staff === "rejected_conflict", staff);
     assert.equal((await events(f.ticket)).length, count + (staff === "recorded" ? 2 : 1));
     assert.equal((await events(f.ticket)).at(-1)?.who, lease.user);
@@ -623,10 +623,10 @@ test("AC8, AC12: an accountant, a vendor and a tenant can't record it; on a repa
   assert.deepEqual(await events(f.ticket), before);
   const unnamed = await entered();
   await save(unnamed, "closed"); await save(unnamed, "in_progress");
-  const asks = (await loadStaffAnswer(admin, unnamed.ticket))!;
+  const asks = (await loadStaffAnswer(admin, unnamed.ticket))!, filledIn = await reporter(unnamed.ticket); // by the database, on a shared lease
   assert.equal(asks.canRecord, true); assert.ok(asks.tenants.some(t => t.contactId === lease.contact) && asks.tenants.some(t => t.contactId === f.tenant));
   assert.equal(await record(unnamed.ticket), "rejected_invalid", "with more than one tenant somebody has to say who it was");
-  assert.deepEqual([await reporter(unnamed.ticket), (await events(unnamed.ticket)).length], [null, 0]);
+  assert.deepEqual([await reporter(unnamed.ticket), (await events(unnamed.ticket)).length], [filledIn, 0]);
   assert.equal(await record(unnamed.ticket, ["weekend"], { contactId: lease.contact }), "recorded", "a tenant who has joined");
   assert.deepEqual([await reporter(unnamed.ticket), (await loadStaffAnswer(admin, unnamed.ticket))?.recorded?.name], [lease.contact, lease.name]);
   // A tenant filled in by the system, not named by anybody, is not yet whose repair it is.
