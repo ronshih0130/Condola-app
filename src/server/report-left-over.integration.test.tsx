@@ -184,9 +184,8 @@ test("AC8: the unpaid rent is named only when the company collects it, it is due
   const left = ["尚有 NT$4,200 未扣", cost(f, "Repair unpaid", at, "15,000", "10,800", "4,200"), one, unpaid("12,000")];
   assert.deepEqual(words((await preview(f)).note), left);
   // The tenant reported it, nobody confirmed it: still unpaid.
-  const payment = await insert("INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status) VALUES($1,$2,$3,'TWD',1200000,$4::date,'bank_transfer','submitted')", [ORG_ID, f.property, f.lease, `${m1}-25`]);
+  await insert("INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source) VALUES($1,$2,$3,'TWD',1200000,$4::date,'bank_transfer','submitted','tenant_portal')", [ORG_ID, f.property, f.lease, `${m1}-25`]);
   assert.deepEqual(words((await preview(f)).note), left);
-  await query("DELETE FROM payments WHERE id=$1", [payment]);
   await pay(f, 12000, `${m1}-25`);
   assert.equal((await preview(f)).note, null, "confirmed with a date in the month: the cost is covered");
 
@@ -271,7 +270,7 @@ test("AC10, AC11: under 3.0 a month closes with something left, also when it can
   assert.ok((await monthCloseReadiness(by, m1))?.closedAt);
   const left = await reads.readMonthLeft(by, m1);
   assert.ok(left !== "unreadable");
-  assert.equal(rules.closeLeftText(left, "zh-TW"), "1 位屋主共有 NT$3,000 未扣，請與屋主另行處理。不影響月結。");
+  assert.equal(rules.closeLeftText(left, "zh-TW"), "1 位屋主尚有 NT$3,000 未扣，請與屋主另行處理。不影響月結。");
 });
 
 test("only staff of this company who may read owner reports; nobody else can call the functions", async () => {
