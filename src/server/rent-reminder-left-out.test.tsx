@@ -13,7 +13,7 @@ const LEASE = "11111111-1111-4111-8111-111111111111";
 const statuses = ["overdue", "partial", "due_today", "future", "reported", "paid", "stopped"] as const;
 const bills = statuses.map((status, n): Mgt180Bill => ({ leaseId: LEASE, month: `2026-0${n + 1}`, place: "", tenantName: null, currency: "TWD", dueDate: `2026-0${n + 1}-05`,
   totalMinor: "100000", confirmedMinor: status === "paid" ? "100000" : status === "partial" ? "40000" : "0", remainingMinor: "60000", propertyToday: "2026-05-01", status, reportId: null }));
-const left = (over: Partial<RentReminderLeftOut> = {}): RentReminderLeftOut => ({ notJoined: [], turnedOff: [], noEmail: [], fillHref: null, ...over });
+const left = (over: Partial<RentReminderLeftOut> = {}): RentReminderLeftOut => ({ notJoined: [], turnedOff: [], noEmail: [], fillHref: null, months: bills.map(bill => bill.month), ...over });
 const card = (noReminder?: RentReminderLeftOut) => renderToStaticMarkup(<Mgt180BillsCard id={LEASE} bills={bills} payRecord signingComplete signingLink={false} noReminder={noReminder} />);
 const rows = (html: string) => html.split('class="v3-lease-bill"').slice(1);
 
@@ -23,6 +23,8 @@ test("the line stands under every unpaid bill without a report, and under no oth
   assert.deepEqual(under.sort(), ["due_today", "future", "overdue", "partial"], "MGT216_UNPAID_BILLS");
   assert.match(two, />王一、陳二尚未加入租多啦，不會收到繳款提醒 Email。如需提醒，請直接聯絡。<\/span>/);
   assert.ok(card(left({ notJoined: ["$& A"] })).includes(">$&amp; A尚未加入租多啦"), "a name stands exactly as it is written");
+  // MGT-216-AC5: only in the months with a bill for rent.
+  assert.deepEqual(rows(card(left({ notJoined: ["王一"], months: ["2026-02", "2026-06"] }))).filter(row => row.includes("bill-no-reminder")).map(row => /data-month="([^"]+)"/.exec(row)![1]), ["2026-02"], "MGT216_RENT_MONTHS");
   assert.doesNotMatch(card(left({ fillHref: "/x" })), /bill-no-reminder/); assert.doesNotMatch(card(), /bill-no-reminder/);
 });
 

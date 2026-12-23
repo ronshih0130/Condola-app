@@ -9,6 +9,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import ts from "typescript";
 import * as i18n from "../i18n";
 import * as paymentCopy from "../i18n/lanes/brand-v3-owner-payment";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as repairCopy from "../i18n/repair-approval";
 import * as rules from "./repair-approval-rules";
@@ -38,7 +39,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
 }
 const row: EstimateRow = { ticketId: "11111111-1111-4111-8111-111111111111", versionId: "22222222-2222-4222-8222-222222222222", requestId: "33333333-3333-4333-8333-333333333333", version: "2", property: "松山公寓", item: "水龍頭", amount: "NT$5,200", vendor: "水務廠商", scope: "更換進水零件", managementExplanation: "請依這個範圍施工", emergency: null };
 const emergency = compile(source("src/app/o/approvals/emergency.tsx"), { "@/server/repair-approval-rules": rules });
-const uiMocks = { "../../../i18n/lanes/brand-v3-owner-payment": paymentCopy, "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": repairCopy,
+const uiMocks = { "../../../i18n/lanes/brand-v3-owner-payment": paymentCopy, "../../../i18n/lanes/brand-v3-mgt226": mgt226, "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": repairCopy,
   "../../../server/repair-approval-rules": rules, "../../../app/o/approvals/decision-request": wire,
   "../../../app/o/approvals/emergency": emergency, "../illustrations": { Illustration }, "../wait-mark": { WaitMark },
   "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,

@@ -356,12 +356,12 @@ test("Codex r2 #1 + Design Session (MGT-169-AC3): the row's 看紀錄 keeps its 
   assert.ok(april.rejected?.[f.lease]); assert.ok(april.rejectedLog?.includes(f.lease));
   assert.ok(!(await lines("2090-05")).rejectedLog?.includes(f.lease), "May's row has no rejected report of its own");
   // A newer tenant report: the temporary line goes, April's log stays.
-  await report(f.a.s, f.lease);
+  const newer = await report(f.a.s, f.lease);
   april = await lines("2090-04");
   assert.equal(april.rejected?.[f.lease], undefined);
   assert.ok(april.rejectedLog?.includes(f.lease));
   // Staff record a payment that settles April; April keeps its log.
-  await recordPayment(staff.admin, { leaseId: f.lease, amountMajor: 1000, paidOn: "2026-04-05", last5: "11111", reference: "" });
+  await recordPayment(staff.admin, { leaseId: f.lease, amountMajor: 1000, paidOn: "2026-04-05", last5: "11111", reference: "", reportsShown: [newer] });
   assert.ok((await lines("2090-04")).rejectedLog?.includes(f.lease));
   // The next report now belongs to May; rejecting it puts it on May's row only.
   const pending = (await db.query<{ id: string }>("SELECT id::text FROM payments WHERE lease_id=$1 AND status='submitted' ORDER BY created_at", [f.lease])).rows.map(r => r.id);
