@@ -17,6 +17,8 @@ const copy = {
     none: "尚未邀請。按「複製連結」即產生邀請連結。",
     resent: "此邀請已重寄過。如需再次寄送，請重新產生連結。",
     dialogTitle: "重新產生連結？", dialogBody: "重新產生後，舊連結即失效。", cancel: "取消", confirm: "重新產生",
+    // MGT-160-AC11 (ADOPTED 2026-12-22): until an invitation can really be sent.
+    invitedPerson: "邀請對象", copied: "已複製{name}的邀請連結，請自行傳給對方。",
     notJoined: "{name}尚未加入租多啦。", ownerCrumb: "物件與租客 › 屋主 › {name}", close: "關閉",
   },
   en: {
@@ -30,6 +32,7 @@ const copy = {
     none: "Not invited yet. Press “Copy link” to create an invitation link.",
     resent: "This invitation has already been resent. To send it again, generate a new link.",
     dialogTitle: "Generate a new link?", dialogBody: "After a new link is generated, the old link no longer works.", cancel: "Cancel", confirm: "Generate",
+    invitedPerson: "For", copied: "Copied {name}'s invitation link. Please send it to them yourself.",
     notJoined: "{name} has not joined Condola yet.", ownerCrumb: "Properties & tenants › Owners › {name}", close: "Close",
   },
 } as const;

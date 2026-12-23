@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { createRequire } from "node:module";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { makeT } from "../i18n";
+import { inviteCardCopy } from "../i18n/lanes/brand-v3-invite-card";
+import * as portalCopy from "../lib/portal-copy";
+import * as errors from "../i18n/errors";
+
 
 function source(path: string) {
   return readFileSync(new URL(path, import.meta.url), "utf8");
@@ -152,4 +161,76 @@ test("legacy acceptance has no team form or demo LINE button", () => {
   assert.match(refusal, /i_team_invite_unavailable/);
   assert.doesNotMatch(refusal, /<form|<AcceptForm/);
   assert.doesNotMatch(page, /accept-name|accept-submit|<PasswordFields|line-login|showDemoLineCopy/);
+});
+
+const requireHere = createRequire(import.meta.url);
+
+type Props = { children?: React.ReactNode; onClick?: () => void; ref?: { current: unknown } };
+function find(element: React.ReactNode, predicate: (el: React.ReactElement<Props>) => boolean): React.ReactElement<Props> | undefined {
+  if (!React.isValidElement<Props>(element)) return;
+  if (predicate(element)) return element;
+  for (const child of React.Children.toArray(element.props.children)) {
+    const found = find(child, predicate);
+    if (found) return found;
+  }
+}
+
+for (const locale of ["zh-TW", "en"] as const) test(`MGT-133-AC9 ${locale}: regeneration prompts before replacing the colleague's link`, async () => {
+  let activeLink = "old-link";
+  let calls = 0;
+  const code = ts.transpileModule(readFileSync("src/components/team-invite-link-button.tsx", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const mocks: Record<string, unknown> = {
+    react: { ...React, useEffect: () => {}, useState: (value: unknown) => [value, () => {}], useRef: (value: unknown) => ({ current: value }) },
+    "next/navigation": { usePathname: () => "/m/team" },
+    "@/i18n/errors": errors,
+    "@/i18n/lanes/brand-v3-invite-card": { inviteCardCopy },
+    "@/lib/portal-copy": portalCopy,
+    "./locale": { useT: () => makeT(locale), useLocale: () => locale },
+    "@/server/auth-actions": { actionIssueTeamInviteLink: async (input: unknown) => {
+      assert.deepEqual(input, { invitationId: "synthetic" });
+      calls++;
+      activeLink = "new-link";
+      return { ok: true, url: "https://example.invalid/join#t=new-link", expiresAt: "2099-01-01", email: "fixture@example.invalid" };
+    } },
+  };
+  const exports = {} as typeof import("../components/team-invite-link-button");
+  new Function("require", "exports", code)((name: string) => name in mocks ? mocks[name] : requireHere(name), exports);
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async () => {} } } });
+  try {
+    const c = inviteCardCopy(locale);
+    const element = exports.TeamInviteLinkButton({ invitationId: "synthetic", label: c.regenerate, buttonClassName: "btn txt" });
+    const markup = renderToStaticMarkup(element);
+    for (const label of [c.regenerate, c.regenLine, c.dialogTitle, c.dialogBody, c.cancel, c.confirm]) assert.ok(markup.includes(label), label);
+    assert.ok(!markup.includes("<form"), "the live row issues a link; it has no resend form");
+    const dialog = find(element, el => el.type === "dialog");
+    assert.ok(dialog?.props.ref);
+    let open = false;
+    dialog.props.ref.current = { showModal: () => { open = true; }, close: () => { open = false; } };
+    const button = (label: string) => {
+      const match = find(element, el => el.type === "button" && el.props.children === label);
+      assert.ok(match?.props.onClick, label);
+      return match;
+    };
+    const trigger = button(c.regenerate);
+    if (trigger.props.ref) trigger.props.ref.current = { focus() {} };
+    trigger.props.onClick!();
+    assert.equal(open, true);
+    assert.equal(calls, 0);
+    button(c.cancel).props.onClick!();
+    assert.equal(open, false);
+    assert.equal(activeLink, "old-link");
+    assert.equal(calls, 0);
+    trigger.props.onClick!();
+    button(c.confirm).props.onClick!();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(open, false);
+    assert.equal(calls, 1);
+    assert.equal(activeLink, "new-link");
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "navigator", descriptor);
+    else Reflect.deleteProperty(globalThis, "navigator");
+  }
 });

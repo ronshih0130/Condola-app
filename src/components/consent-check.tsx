@@ -25,6 +25,7 @@ export function LegalConsentCheckbox({
   privacyTestId,
   errorTestId,
   errorKey,
+  look,
 }: {
   variant: "service" | "portal";
   checked?: boolean;
@@ -36,6 +37,8 @@ export function LegalConsentCheckbox({
   privacyTestId: string;
   errorTestId: string;
   errorKey?: string;
+  /** Brand 4.0 classes only; the tick, links and rules are the same. */
+  look?: "v4";
 }) {
   const t = useT();
   const control = useContext(ConsentFieldContext);
@@ -49,7 +52,7 @@ export function LegalConsentCheckbox({
   const message = errorKey || (variant === "portal" ? "i_portal_consent_error" : "i_signup_consent_error");
   return (
     <>
-      <label className="radio" data-testid={labelTestId}>
+      <label className={look ? "b4-ck" : "radio"} data-testid={labelTestId}>
         <input
           type="checkbox"
           name="consent"
@@ -71,7 +74,7 @@ export function LegalConsentCheckbox({
         </span>
       </label>
       {error ? (
-        <p className="hint" data-testid={errorTestId}>
+        <p className={look ? "b4-err" : "hint"} data-testid={errorTestId}>
           {t(message)}
         </p>
       ) : null}
@@ -86,6 +89,7 @@ export function ConsentGateForm({
   error,
   titleKey,
   marker,
+  look,
 }: {
   action: (formData: FormData) => void | Promise<void>;
   variant: "service" | "portal";
@@ -94,6 +98,8 @@ export function ConsentGateForm({
   titleKey: string;
   /** B-005 S1: the 3.0 invite marker, posted back so a consent error keeps the 3.0 card. Absent → no field. */
   marker?: "3";
+  /** Brand 4.0: its classes, and the error always sits under the tick. Absent → today's markup. */
+  look?: "v4";
 }) {
   const t = useT();
   const [agreed, setAgreed] = useState(false);
@@ -101,7 +107,7 @@ export function ConsentGateForm({
   const errorKey = variant === "portal" ? "i_portal_consent_error" : "i_reconsent_error";
   return (
     <form
-      className="card pad"
+      className={look ? "b4-form" : "card pad"}
       action={action}
       data-testid="consent-gate"
       onSubmit={(event) => {
@@ -110,8 +116,8 @@ export function ConsentGateForm({
         setConsentError(true);
       }}
     >
-      <h1>{t(titleKey)}</h1>
-      {error === "consent" ? (
+      <h1 className={look ? "b4-h1" : undefined}>{t(titleKey)}</h1>
+      {error === "consent" && !look ? (
         <div className="alert bad" data-testid="consent-error">
           {t(errorKey)}
         </div>
@@ -125,15 +131,16 @@ export function ConsentGateForm({
           setAgreed(value);
           if (value) setConsentError(false);
         }}
-        showError={consentError && error !== "consent"}
+        showError={consentError && (Boolean(look) || error !== "consent")}
         labelTestId="consent-label"
         inputTestId="consent-check"
         termsTestId="consent-terms"
         privacyTestId="consent-privacy"
         errorTestId="consent-error"
         errorKey={errorKey}
+        look={look}
       />
-      <PendingSubmit className="btn pri block" idle={t("i_continue")} pending={t("i_portal_working")} testId="consent-submit" disabled={!agreed} />
+      <PendingSubmit className={look ? "b4-btn pri wide" : "btn pri block"} idle={t("i_continue")} pending={t("i_portal_working")} testId="consent-submit" disabled={!agreed} />
     </form>
   );
 }

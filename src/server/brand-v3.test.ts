@@ -92,6 +92,7 @@ test("PLT-46-AC1: actual root layout OFF serialization matches the pre-v3 commit
       "@/server/demo": { demoModeEnabled: () => false },
       "@/server/brand-v2": { BRAND_V2_PAGE_STYLES, brandV2EnabledForOrg: async () => v2 },
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
+      "@/server/brand-v4": { brandV4ForRequest: async () => false },
       "@/server/sandbox": { sandboxChrome: async () => ({ environment: "live" }) },
       "@/server/session": { requestPrefs: async () => ({ locale }), readSession: async () => session },
       "@/lib/brand-root": { brandRoot },

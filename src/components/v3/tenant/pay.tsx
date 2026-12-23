@@ -13,7 +13,7 @@ import type { OwnPendingReport, PayBadge, PayHistoryLine, PayHistoryStatus, PayR
 import { groupedMajor, serverErrorField, type ReportField, type ReportProblem } from "../../../server/b090-tenant-pay-form";
 import { CompletionCheck } from "../completion-check";
 import { WaitMark } from "../wait-mark";
-import { TenantBillDetails, tenantHomeSentence } from "./home";
+import { TenantBillDetails, tenantHomeSentence, UnsignedLease } from "./home";
 import { PayCopyButton, ReportDraftSweep, TenantReportForm, type DraftOwner, type ReportAction } from "./pay-client";
 
 type Ready = Extract<TenantPayView, { state: "ready" }>;
@@ -173,7 +173,8 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   const actions: HistoryActions = { enabled: view.editEnabled === true, company,
     pending: new Set((view.ownPending ?? []).filter(r => r.id !== single?.id).map(r => r.id)) };
   return <section className="v3-tenant-pay" data-testid="tenant-pay-v3" data-headline={pay.headline.kind}>
-    <header className="v3-lead"><h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1></header>
+    {locale === "zh-TW" && pay.headline.kind === "none" && pay.headline.state === "unsigned" ? <UnsignedLease company={company} />
+      : <header className="v3-lead"><h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1></header>}
     {notice ? <p className="t-pay-alert" role="alert" data-testid="tenant-pay-notice">{notice}</p> : null}
     <TenantPayRedo view={view} locale={locale} />
     <TenantPayWaiting view={view} locale={locale} company={company} />

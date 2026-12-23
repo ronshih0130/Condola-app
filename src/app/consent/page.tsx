@@ -2,7 +2,9 @@ import { redirect } from "next/navigation";
 import { makeT } from "@/i18n";
 import { AuthBrand } from "@/components/brand";
 import { brandV2Enabled } from "@/server/brand-v2";
+import { pageBrandV4 } from "@/server/brand-v4";
 import { ConsentGateForm } from "@/components/consent-check";
+import { GateV4 } from "@/components/v4/gate";
 import { actionAcceptReconsent } from "@/server/consent-actions";
 import { consentCoversCurrent, readConsent } from "@/server/consent";
 import { consentNextPath } from "@/server/consent-gate";
@@ -24,6 +26,13 @@ export default async function ReconsentPage({ searchParams }: { searchParams: Pr
   if (consentCoversCurrent(await readConsent(identity.user_id))) redirect(next);
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
+  if (await pageBrandV4(session?.orgId)) {
+    return (
+      <GateV4>
+        <ConsentGateForm action={actionAcceptReconsent} variant="service" next={next} error={params.error} titleKey="i_reconsent_title" look="v4" />
+      </GateV4>
+    );
+  }
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />

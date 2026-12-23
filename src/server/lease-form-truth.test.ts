@@ -62,7 +62,7 @@ function wizard(initial: Record<string, unknown> = {}, locale: Locale = "zh-TW")
   function render() {
     index = 0;
     nodes.clear();
-    LeaseWizard({ rooms: [], tenants: [{ id: "fixture", name: "Fixture" }], firmLocale: locale, wizardSigningOn: values.signingOn, renewal: values.renewal });
+    LeaseWizard({ rooms: [], tenants: [{ id: "fixture", name: "Fixture" }], firmLocale: locale, wizardSigningOn: values.signingOn, invitationEmailEnabled: values.invitationEmailEnabled, renewal: values.renewal });
     return nodes;
   }
   return { values, render };
@@ -158,13 +158,16 @@ test("ordinary form rejects missing or invalid terms before create, with field k
 
 for (const locale of ["zh-TW", "en"] as const) {
   test("MGT-172 only an accepted send gets the sent toast in " + locale, () => {
-    const { render, values } = wizard({ step: 8, signingOn: true, signingFile: new File([], "fixture.pdf") }, locale);
+    const { render, values } = wizard({ step: 8, signingOn: true, signingFile: new File([], "fixture.pdf"), invitationEmailEnabled: true }, locale);
     const toast = () => render().get("lease-created-toast")?.children;
     const created = mgt172Copy(locale).leaseCreated;
     for (const state of [undefined, "link", "notified", "send_failed", "unavailable", "email"]) {
       values.result = { leaseHref: "/m/leases", signing: state && { state } };
       assert.equal(toast(), state === "email" ? makeT(locale)("i_lease_created_sent") : created, String(state));
     }
+    values.invitationEmailEnabled = false;
+    assert.equal(toast(), mgt172Copy(locale).linkCreated);
+    values.invitationEmailEnabled = true;
     values.signingOn = false;
     assert.equal(toast(), created);
     values.signingOn = true;

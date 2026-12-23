@@ -33,18 +33,10 @@ export function joinedContactSql(c: string) {
   return `app.mgt172_contact_joined(${c}.org_id,${c}.id)`;
 }
 
-// MGT-188-AC4. A wizard login can still be awaiting activation after a void.
-// Use the same decision in the form, invitation preflight and lease-locked send.
-// Outside create and previously bound invitees, preserve the legacy user-id rule.
-export function signingJoinedSql(onCreate: boolean) {
-  if (onCreate) return joinedContactSql("c");
-  return `(c.user_id IS NOT NULL AND (NOT EXISTS (
-    SELECT 1 FROM invitations i JOIN esign_versions v ON v.id=i.signing_version_id
-      JOIN esign_cases ec ON ec.id=v.case_id
-    WHERE i.org_id=c.org_id AND i.contact_id=c.id AND i.status='revoked'
-      AND ec.org_id=c.org_id AND ec.lease_id=$2 AND v.status='voided'
-  ) OR ${joinedContactSql("c")}))`;
-}
+// MGT-158-AC17 / MGT-188-AC4: a signer has joined only when there is a sign-in for that person. A lease gives its tenant
+// a login before they join, so a login alone would send them a link they can't open. The form, the invitation
+// preflight and the lease-locked send all use this same decision.
+export const signingJoinedSql = joinedContactSql("c");
 
 export async function createSigningReceiptOn(c: Connection, orgId: string, leaseId: string, requestId: string, inputDigest:string) {
   await c.query(`INSERT INTO app.mgt172_create_signing(org_id,lease_id,request_id,input_digest,started_at) VALUES($1,$2,$3,$4,clock_timestamp())`, [orgId,leaseId,requestId,inputDigest]);
