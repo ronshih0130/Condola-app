@@ -44,7 +44,8 @@ export function EndedBillsFailed({ locale, href }: { locale: Locale; href: strin
 /** AC2, AC5, AC6: the list; above it, when one of the leases can't be read, that sentence with "try again". */
 export function EndedBills({ result, locale, href }: { result: EndedLeaseBills; locale: Locale; href: string }) {
   if (result.state !== "ready") return <EndedBillsFailed locale={locale} href={href} />;
-  return <>{result.unreadable ? <EndedBillsFailed locale={locale} href={href} /> : null}<EndedBillList bills={result.bills} locale={locale} /></>;
+  const list = <EndedBillList bills={result.bills} locale={locale} />;
+  return result.unreadable ? <div className="v3-tenant-pay"><EndedBillsFailed locale={locale} href={href} />{list}</div> : list;
 }
 
 /** AC4: one line under a running lease's bill, while something of an ended one is left to pay. */
@@ -55,7 +56,7 @@ export function EndedBillsLine({ result, locale }: { result: EndedLeaseBills; lo
   if (!open.length) return failed;
   const text = open.length > 1 ? copy.several.replace("{n}", String(open.length))
     : copy.one.replace("{place}", () => displaySampleName(open[0].place)).replace("{amount}", () => moneyLabel(open[0].amountMinor, open[0].currency, locale));
-  return <>{failed}<div className="v3-tenant-pay"><Link className="t-pay-card t-pay-ended" href={open.length > 1 ? ENDED_BILLS_PATH : endedLeaseHome(open[0].leaseId)} data-testid="ended-bills-line">{text}</Link></div></>;
+  return <div className="v3-tenant-pay">{failed}<Link className="t-pay-card t-pay-ended" href={open.length > 1 ? ENDED_BILLS_PATH : endedLeaseHome(open[0].leaseId)} data-testid="ended-bills-line">{text}</Link></div>;
 }
 
 /** AC3: under the empty page, the way to the leases that have ended. */

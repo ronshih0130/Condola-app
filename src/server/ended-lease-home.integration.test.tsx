@@ -283,6 +283,8 @@ test("TEN-64-AC7: somebody else's lease and one that does not exist get the same
 
 test("TEN-64-AC2: a row names the owner while the payment account is the owner's, as the lease's own page does, without a payee read", async () => {
   await flags(true);
+  const payeeDetails = (on: boolean) => sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ payee_details: on })]);
+  await payeeDetails(true);
   const { tenantPayView } = await import("./b090-tenant-pay"), { getSession } = await import("./session");
   const t = await tenant(), old = await lease(t, "ended"), other = await lease(t, "ended"), owner = randomUUID(), account = randomUUID();
   for (const id of [old, other]) await reported(id, 100000);
@@ -304,7 +306,7 @@ test("TEN-64-AC2: a row names the owner while the payment account is the owner's
     assert.ok(!(await home()).includes("屋主"), change); assert.equal(await party(old), "company", change);
   }
   await sql("UPDATE bank_accounts SET show_to_tenants=true WHERE id=$1", [account]); assert.ok((await home()).includes("屋主"));
-  await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"payee_details\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  await payeeDetails(false);
   assert.ok(!(await home()).includes("屋主")); assert.equal(await party(old), "company");
 });
 
