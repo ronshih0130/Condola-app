@@ -16,11 +16,13 @@ import { leaseCreateSigningDigest, validateLeaseCreateSigning } from "./esign/cr
 const org="10000000-0000-4000-8000-000000000001", id="10000000-0000-4000-8000-000000000002";
 const client=(fn:(sql:string,params:unknown[])=>unknown)=>({query:async(sql:string,params:unknown[]=[])=>fn(sql,params)}) as unknown as Pick<Client,"query">;
 
-test("MGT172 flag must be boolean, global allowlist + org override + expiry; missing or failed lookup fails closed",async()=>{
+test("MGT172 flag must be boolean, global allowlist + org override; missing or failed lookup fails closed",async()=>{
   const sql=roomInviteFlagSql("$1::uuid");
-  for (const required of ["ro.id=$1::uuid","rs.key='room_invite_v1'","clock_timestamp() <","ro.feature_flags->'room_invite_v1'='true'::jsonb",
+  for (const required of ["ro.id=$1::uuid","rs.key='room_invite_v1'","ro.feature_flags->'room_invite_v1'='true'::jsonb",
     "rs.value->'enabled'='true'::jsonb","jsonb_typeof(rs.value->'allowed_org_ids')='array'","rs.value->'allowed_org_ids' @> jsonb_build_array(ro.id::text)"])
     assert.ok(sql.includes(required),required);
+  // The switch alone ends room invitations: no date is written into the condition.
+  assert.doesNotMatch(sql,/clock_timestamp|now\(\)|current_date|\d{4}-\d{2}-\d{2}/i);
   for(const value of [undefined,null,false,"true",1,true]){
     assert.equal(await roomInviteEnabledOn(client((sql,params)=>{
       assert.match(sql,/SELECT EXISTS/);assert.deepEqual(params,[org]);
