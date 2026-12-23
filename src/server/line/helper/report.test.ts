@@ -31,7 +31,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
   const quiet = new Set<string>(), sent = new Set<string>(), confirms: unknown[][] = [], read: string[] = [], presses: string[] = [], logs: string[] = [], order: string[] = [];
   const store: HelperStore = {
     greet: async () => true, joined: async () => { order.push("joined"); told = false; return "linked"; }, parted: async () => {}, speaker: async () => "unknown", redeem: async () => "linked", saveUrgent: async () => true, left: async () => {}, noticeRound: async () => 0, told: async () => { told = true; order.push("told"); },
-    context: async () => ({ setupId: "s", orgId: org, company: "範例物業", phone: "02-2700-1234", isTenant: false }),
+    context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: org, company: "範例物業", phone: "02-2700-1234", isTenant: false }),
     entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
     async turn(_c, _g, person, message) {
       tenantHash ||= person; // The first speaker of each test is the group's own tenant.
@@ -40,7 +40,7 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
     async begin(_c, _g, _p, message, text, _at, edited) {
       if (edited && !draft?.sources.has(message)) return null;
       const replaced = !edited && draft !== null && draft.state !== "reading";
-      draft = { id: `d-${++serial}`, version: 1, state: "reading", fields: fields(), presented: false, hasMessage: false, sources: new Set([message]), cards: new Map() };
+      draft = { id: `33333333-3333-4333-8333-${String(++serial).padStart(12, "0")}`, version: 1, state: "reading", fields: fields(), presented: false, hasMessage: false, sources: new Set([message]), cards: new Map() };
       return { id: draft.id, version: 1, text, replaced };
     },
     async answer(id, version, message) {
@@ -93,7 +93,7 @@ type Card = { type: string; altText: string; contents: { footer: { contents: { s
 const buttons = (message: LineReplyMessage) => (message as Card).contents.footer.contents.map(one => one.action);
 /** What a tap on this button posts. */
 const posts = (messages: readonly LineReplyMessage[], label: string) => messages.filter(one => one.type === "flex").flatMap(buttons).find(one => one.label === label)?.text ?? assert.fail(`no button ${label}: ${json(messages)}`);
-const FORM = `"label":"建立報修","uri":"https://liff.line.me/1234567890-local?portal=tenant&org=${org}&next=%2Ft%2Frepair%3Fnew%3Dhelper"`;
+const FORM = `"label":"建立報修","uri":"https://liff.line.me/1234567890-local?portal=tenant&org=${org}&next=%2Ft%2Frepair%2Fnew%3Fgroup%3D22222222-2222-4222-8222-222222222222"`;
 
 test("PLT-60 without an AI key every start word ends in 「要建立報修嗎？」「建立報修」, once a day for one matter, and the copy is dropped", async () => {
   assert.deepEqual(await createAiExtract({ env })("冷氣壞了", { question: "none", known: NO_FIELDS, signal: new AbortController().signal }), { status: "unavailable" });
@@ -129,6 +129,7 @@ test("PLT-78-AC3 the normal case: a time, then 「送出報修」; every button 
   const [send, change, no] = buttons(draft[0]);
   assert.deepEqual([send, no], [{ type: "message", label: "送出報修", text: "平日晚上，送出報修：冷氣有風但不涼，昨天晚上開始" }, { type: "message", label: "先不用報修", text: "先不用報修：冷氣有風但不涼" }]);
   assert.deepEqual([change.type, change.label], ["uri", "修改或加照片"]);
+  assert.equal(new URL(change.uri!).searchParams.get("next"), `/t/repair/new?group=22222222-2222-4222-8222-222222222222&card=${g.draft()!.id}`, "exactly this card, never the newest group or lease");
   assert.deepEqual((draft[0] as Card).contents.footer.contents.map(one => one.style), ["primary", "link", "link"], "one solid button");
   const reads = g.read.length, sent = await g.run(say(send.text!));
   assert.equal(g.read.length, reads, "a tap never goes to AI"); assert.equal(g.sent.size, 1);

@@ -6,6 +6,7 @@ import { signedHomeCopy3, signerCopy3, type SignedWait3 } from "../../../i18n/la
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
 import { brandV4TenantCopy } from "../../../i18n/lanes/brand-v4-tenant";
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
+import { mgt224Copy } from "../../../i18n/lanes/brand-v3-mgt224";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
 import { moneyLabel, signedMoneyLabel } from "../../../server/format";
 import type { TenantBillDetail } from "../../../server/b090-tenant-bill-detail";
@@ -77,6 +78,12 @@ function billDisplayRows(rows: TenantBillDetail["rows"]) {
     Array.from(amounts, ([key, amountMinor]) => ({ month, key, amountMinor })));
 }
 
+/** MGT-224-AC2: how the deposit on this bill is worked out, when part of it was paid before the signing. */
+export function DepositRestLine({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }) {
+  const rest = detail.depositRest, money = (minor: number) => moneyLabel(minor, currency, locale);
+  return rest ? <p data-testid="tenant-deposit-rest">{mgt224Copy(locale).rest(money(rest.paidMinor + rest.restMinor), money(rest.paidMinor), money(rest.restMinor))}</p> : null;
+}
+
 export function TenantBillDetails({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }) {
   const copy = brandV3TenantHomeCopy(locale);
   const date = copy.date(detail.dueOn);
@@ -97,6 +104,7 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
         </div>)}
         <div><dt>{copy.total}</dt><dd className="num">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div>
       </dl>
+      <DepositRestLine detail={detail} currency={currency} locale={locale} />
     </details> : null}
   </div>;
 }

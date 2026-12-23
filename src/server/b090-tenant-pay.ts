@@ -1,5 +1,6 @@
 import { tenantBillDetail, type TenantBillDetail } from "./b090-tenant-bill-detail";
 import { logServerError } from "./errors";
+import { withDepositRest, type tenantDepositRest } from "./mgt224-tenant-deposit";
 import { tenantPayee } from "./payee";
 import { tenantPayeeDisplay, type PayeeAccount } from "./payee-rules";
 import { tenantPaymentHistory } from "./tenant-payment-history";
@@ -42,7 +43,7 @@ export type TenantPayView =
     home?: string;
   };
 
-type Deps = { read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; editEnabled?: (orgId: string) => Promise<boolean> };
+type Deps = { depositRest?: typeof tenantDepositRest; read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; editEnabled?: (orgId: string) => Promise<boolean> };
 
 function accountOf(account: PayeeAccount, number: string): TenantPayAccount {
   const text = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : null;
@@ -70,7 +71,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     if (history.state !== "ready" || !history.turn) return { state: "error", ...home };
     // The shared reader keeps an ended lease read-only (its older page); here an open bill decides, as in the database.
     const open = ended && facts.bill.balanceMinor > 0;
-    const detail = tenantBillDetail(facts.bill, facts.facts, history, leaseId);
+    const detail = await withDepositRest(tenantBillDetail(facts.bill, facts.facts, history, leaseId), session, leaseId, deps.depositRest);
     const pay = tenantPayState(facts.bill, facts.facts, history.lease.canReport || open);
     const lateDay = lateBillNote(pay.headline, facts.facts);
     // TEN-52-AC5: a failed payee read shows the error in that card only, never a wrong account.

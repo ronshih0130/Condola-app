@@ -1,5 +1,6 @@
 import type { TenantHomeBill, TenantHomeFacts } from "./b090-tenant-home-rules";
 import type { DueComponentKey } from "./tenant-monthly-due-rules";
+import type { DepositRest } from "./mgt224-tenant-deposit";
 import type { TenantPaymentHistory } from "./tenant-payment-history";
 import { safeMinor, sumMinor } from "./tenant-payment-history-rules";
 
@@ -14,6 +15,8 @@ export type TenantBillDetail = {
   othersReport?: true;
   /** Empty for a signer whose bill is addressed to another one: its lines stay with that person (MGT-204-AC7). */
   rows: { month: string; key: DueComponentKey; amountMinor: number }[];
+  /** MGT-224-AC2: the deposit on this bill is only the rest. */
+  depositRest?: DepositRest;
 };
 
 /** TEN-52-AC6 / TEN-54-AC6. The original components survive even when a payment cleared a whole line. */

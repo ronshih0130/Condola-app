@@ -7,7 +7,7 @@ import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
 import { moneyLabel, signedMoneyLabel } from "@/server/format";
 import type { TenantBillDetail } from "@/server/b090-tenant-bill-detail";
 import type { TenantHomeHeadline } from "@/server/b090-tenant-home-rules";
-import { tenantHomeSentence } from "../v3/tenant/home";
+import { DepositRestLine, tenantHomeSentence } from "../v3/tenant/home";
 
 const lateDays = (month: string, days: number, locale: Locale) => {
   const copy = brandV3TenantHomeCopy(locale);
@@ -106,8 +106,8 @@ export function BillMonths({ detail, currency, locale }: { detail: TenantBillDet
 /** What the bill is made of. The total shows only when it differs from the amount above (part of it is paid or reported). */
 export function BillFacts({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }): ReactNode {
   const copy = brandV3TenantHomeCopy(locale), months = detail.rows.map(row => row.month);
-  return <dl className="b4-facts" data-testid="tenant-bill-facts">
+  return <><dl className="b4-facts" data-testid="tenant-bill-facts">
     {detail.rows.filter(row => row.amountMinor !== 0).map((row, i) => <div key={`${row.month}-${row.key}-${i}`}><dt>{detail.month ? null : `${monthName(row.month, months, locale)} · `}{copy.charges[row.key]}</dt><dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd></div>)}
     {detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0 ? <div><dt>{copy.total}</dt><dd className="num b4-st">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div> : null}
-  </dl>;
+  </dl><DepositRestLine detail={detail} currency={currency} locale={locale} /></>;
 }

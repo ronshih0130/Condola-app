@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { makeT } from "@/i18n";
+import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { pdfContainsAscii } from "@/lib/pdf-text";
 import type { PdfDocument } from "@/lib/pdf-document";
 import { PdfFontError, renderPdf } from "@/lib/pdf-render";
@@ -199,5 +200,20 @@ test("MGT-60-AC1 / RD-03: S3 PDF renders gross collections, non-cash use and sig
       "i_stmt_advances","i_stmt_prepay_draws","i_payouts","i_stmt_payable_closing"];
     const values = ["NT$2","NT$0","NT$500","NT$3","NT$0","NT$500","NT$4","-NT$1","NT$3"];
     assert.ok(text.includes(keys.map((key,i)=>t(key).replace(/\s+/g,"")+values[i]).join("")),text);
+  }
+});
+
+test("MGT-213-AC5: the PDF has the reason under a limited fee, before the next group, in both languages", async () => {
+  const font = readFileSync(new URL("../../public/fonts/DroidSansFallback-subset.ttf", import.meta.url));
+  for (const locale of ["zh-TW", "en"] as const) {
+    const t = makeT(locale), fee = ownerFeeCopy(locale);
+    const doc = buildStatementPdf({
+      id:"s", orgId:"org", ownerName:"Owner", periodStart:"2095-01-01", periodEnd:"2095-01-31", headings:true, feeKind:"fixed", feeLimited:true,
+      calculationPolicy:"calc-s3-v1", currency:"TWD", opening:0, rent:60000, other:0, directRent:0, fee:60000, expenses:-5000, prepayDraws:0, payouts:0, closing:5000,
+      lines:[{lineType:"rent",description:"Home",amount:60000},{lineType:"management_fee",description:"fee",amount:60000},{lineType:"expense",description:"Synthetic",amount:-5000}], addresses:[], audience:"owner",
+    },locale,"gregorian",t);
+    const text = execFileSync("pdftotext",["-layout","-","-"],{input:await renderPdf(doc,font),encoding:"utf8"}).replace(/\s+/g,"");
+    const expected = [t("i_fee"),fee.fixed,"NT$600",fee.limited,t("i_stmt_advances"),"Synthetic"].join("").replace(/\s+/g,"");
+    assert.ok(text.includes(expected),text);
   }
 });

@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import { depositHoldEnabled, maybe, many, one } from "./db";
+import { asService } from "./b109b-run-split";
 import { readMoveInPlan } from "./move-in-plan";
 import { nextInvoiceNumber } from "./invoice-number";
 
@@ -63,7 +64,7 @@ export async function issueMoveInInvoice(client: Client, leaseId: string, actual
     [leaseId],
   );
   if (existing) return existing.id;
-  const { lease, allocation, plan } = await readMoveInPlan(client, leaseId);
+  const { lease, allocation, deposit, plan } = await readMoveInPlan(client, leaseId);
   const party = await one<{ contact_id: string }>(
     client,
     `SELECT contact_id FROM lease_parties WHERE lease_id = $1 AND role = 'primary' LIMIT 1`,
@@ -100,6 +101,8 @@ export async function issueMoveInInvoice(client: Client, leaseId: string, actual
         line.type === "rent" ? plan.calculation?.periodEnd ?? null : null],
     );
   }
+  // MGT-224: the bill keeps which records it took off.
+  if (deposit.paidMinor > 0) await asService(client, () => client.query("SELECT app.mgt224_bill_takes($1::uuid,$2::uuid)", [lease.org_id, invoice.id]));
   const total = plan.totalMinor;
   // A zero first invoice remains an explicit source record; it has no posting.
   if (total === 0) return invoice.id;
