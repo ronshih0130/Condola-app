@@ -28,15 +28,26 @@ type Status = "sent" | "no_recipient" | "suppressed" | "retry" | "unknown";
 type Admission = "reserved" | "suppressed" | "no_recipient" | "retry";
 type Ready = Extract<Context, { status: "ready" }>;
 
+const NUMBER = "[0-9〇零一二三四五六七八九十百廿卅兩]+";
+/** A road with a number, or a number that only an address has. 「光復大樓 3F」 is a name. */
+const ADDRESS = [
+  new RegExp(`(?:[路街巷弄段]|大道)[\\s,、-]*(?:[0-9]|${NUMBER}\\s*[段巷弄號樓之])`),
+  /[0-9]\s*[段巷弄號樓]/,
+  new RegExp(`${NUMBER}\\s*[巷弄]`),
+  /^(?=.*[0-9]).*\b(?:road|rd|street|lane|alley|avenue|ave|boulevard|blvd|section)\b/i,
+];
+/** Something with a dot and a slash, or with a known ending. LINE makes a link of it. */
+const LINK = /[^\s.]\.\S*\/|\bwww\.|[^\s.]\.(?:com|net|org|edu|gov|tw|hk|cn|jp|sg|us|uk|io|ai|app|dev|me|co|cc|tv|info|biz|xyz|link|site|shop|store|online|page|top|ly|gl|台灣|香港)(?![a-z0-9])/i;
+
 /** F15: the property display label is the only free-text substitution. Refuse
  * personal-data patterns, including fullwidth and formatted phone digits.
  * The address, payer name and other descriptive fields are never inputs. */
 export function ownerReminderPropertyLabel(label: string): string | null {
   if (typeof label !== "string") return null;
   const normalized = label.normalize("NFKC");
-  if (/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff{}]|https?:\/\//i.test(normalized)
-      || /\d{6,}|[A-Z][12]\d{8}|[^\s@]@[^\s@]|(?:\d[ .()+-]*){6}/i.test(normalized)
-      || (/[路街段巷弄號樓]/.test(normalized) && /\d/.test(normalized))) return null;
+  if (LINK.test(normalized) || ADDRESS.some(address => address.test(normalized))
+      || /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff{}]|https?:\/\//i.test(normalized)
+      || /\d{6,}|[A-Z][12]\d{8}|[^\s@]@[^\s@]|(?:\d[ .()+-]*){6}/i.test(normalized)) return null;
   return label.trim() || null;
 }
 

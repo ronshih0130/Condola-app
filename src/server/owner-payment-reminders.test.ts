@@ -36,6 +36,16 @@ test("OPR-AC1/AC2 F15: use only a safe property display label", () => {
   }
 });
 
+test("PLT-55 a road with a number and a link never stand in a message; a building's name does", () => {
+  for (const label of ["信義路五段七號三樓", "信義路五段", "中山北路二段 12 號", "民生街八巷", "市民大道三段", "和平東路１００", "十二巷之家", "光復大樓 3樓",
+    "12 Main Street", "Xinyi Rd 5", "example.com/x", "https://example.com", "www.example", "example．com", "Synthetic home.example.tw", "a.b/c"]) {
+    assert.equal(ownerReminderPropertyLabel(label), null, label);
+  }
+  for (const label of ["光復大樓 3F", "信義松仁", "五路財神大樓", "路易十六", "三民大樓 A 棟", "第一街區", "一品院 12F", "St. Mary 3F", "Main Street Lofts", "No.12 B", "段家大院"]) {
+    assert.equal(ownerReminderPropertyLabel(label), label, label);
+  }
+});
+
 test("OPR-AC1/AC2 F15: reject address-like display labels", () => {
   for (const label of ["信義路五段7號3樓", "7號", "大安街１２", "２樓花園", "5巷", "3弄"]) {
     assert.equal(ownerReminderPropertyLabel(label), null, "OPR_ADDRESS_LABEL: address-like label must be suppressed");
