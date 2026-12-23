@@ -60,6 +60,8 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
       const lease = context.rows[0];
       if (!lease || !consentCoversCurrent(lease.consent)) return unavailable;
       if (!(ended ? ["ended"] : ["active", "pending_signature"]).includes(lease.status)) return unavailable;
+      // After the end the payment page is for the people who signed (CoS, 2026-12-23).
+      if (ended && !lease.signs) return unavailable;
       const invoices = await c.query<InvoiceRow>(
         `SELECT status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,period_start::text period_start,issue_date::text issued_on,currency::text
          FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,period_start,id`, [s.orgId, leaseId]);

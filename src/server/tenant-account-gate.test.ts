@@ -65,6 +65,8 @@ async function render(t: TestContext, mode: Mode, view: "selected" | "picker" | 
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
     "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
     "@/server/tenant-account": account,
+    "@/lib/lease-open": { openLeaseCompany: () => {} },
+    "@/server/ended-lease-bills": { tenantEndedLeaseBills: async () => ({ state: "ready", bills: [], hasEnded: false }) },
     "@/server/queries": queries,
     "@/server/sandbox-data": { displaySampleName: String },
     "@/server/esign/signer-ui": { leasesToSign3: async () => [] },

@@ -14,6 +14,8 @@ import { resetAndSeed } from "./seed";
 import type { Session } from "./types";
 
 const FRAGMENT = ",\n                o.feature_flags -> 'brand_v2' AS brand_v2, o.feature_flags -> 'brand_v3' AS brand_v3";
+/** Brand 4.0's look flag, read in the same SELECT. */
+const FRAGMENT_V4 = ",\n                o.feature_flags -> 'brand_v4' AS brand_v4";
 const admin: Session = {
   userId: USERS.admin, sessionId: "b005-s1-sql", email: "staff@example.com", name: "Staff", kind: "staff", role: "admin",
   orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null,
@@ -26,7 +28,7 @@ async function trace(fn: () => Promise<unknown>) {
   proto.query = function (this: unknown, ...args: unknown[]) {
     const first = args[0];
     const text = typeof first === "string" ? first : (first as { text?: string })?.text ?? "";
-    seen.push(text.split(FRAGMENT).join("").replace(/\s+/g, " ").trim());
+    seen.push(text.split(FRAGMENT).join("").split(FRAGMENT_V4).join("").replace(/\s+/g, " ").trim());
     return original.apply(this, args);
   } as typeof proto.query;
   try {

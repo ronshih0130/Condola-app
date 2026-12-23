@@ -96,6 +96,7 @@ export async function actionStartSignup(formData: FormData) {
   });
   if ("step" in result) redirect(startSignInStep(await cookies(), result, "/signup/firm"));
   if (!result.ok) {
+    if (result.error === "unavailable") redirect("/login?error=unavailable");
     redirect(`/signup?error=${result.error}`);
   }
   if (result.status === "firm") {
@@ -146,7 +147,7 @@ export async function actionConfirmSupabaseHash(formData: FormData) {
 
 async function finishConfirmation(result: Awaited<ReturnType<typeof confirmSignupToken>>) {
   if ("step" in result) redirect(startSignInStep(await cookies(), result, "/signup/firm"));
-  if (!result.ok) redirect("/signup/confirm?expired=1");
+  if (!result.ok) redirect(result.error === "unavailable" ? "/login?error=unavailable" : "/signup/confirm?expired=1");
   await setSession(result.token);
   redirect(sessionEntryPath("/signup/firm"));
 }

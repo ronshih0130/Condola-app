@@ -142,12 +142,13 @@ export function estimateRelay(f: EstimateFacts): EstimateRelay {
   const M = (s: RelayStep, state: RelayNode["state"]): RelayNode => ({ party: "m", step: s, state, subs: mgr(state) });
   const ownerState = decided ? "done" : "next";
 
-  // TK-RELAY-END: closed/resolved show every step done, cancelled only the steps done before it; a grey end pill, no tick.
+  // TK-RELAY-END: closed/resolved show every step done (but a cost still to confirm), cancelled only the steps done before it; a grey end pill, no tick.
   if (rule === "R1" || rule === "R4") {
     let nodes: RelayNode[];
     if (f.status === "cancelled") nodes = [T, ...(jobs.any ? [M("dispatch", "done")] : []), ...(decided ? O("done") : []),
       ...(jobs.reported ? [V("done")] : []), ...(jobs.confirmed ? [M("confirm_cost", "done")] : [])];
-    else if (rule === "R1") nodes = [T, M("dispatch", "done"), ...O("done"), V("done"), M("confirm_cost", "done")];
+    // MGT-218-AC4: a reported cost can still be confirmed on a closed repair; until then that step isn't done.
+    else if (rule === "R1") nodes = [T, M("dispatch", "done"), ...O("done"), V("done"), M("confirm_cost", f.pendingCost ? "next" : "done")];
     else nodes = [T, M("dispatch", "done"), ...O("done"), V("done"), ...(jobs.confirmed ? [M("confirm_cost", "done")] : [])];
     return out(nodes, null, null, f.status === "cancelled" ? "cancelled" : rule === "R1" ? "closed" : "resolved");
   }

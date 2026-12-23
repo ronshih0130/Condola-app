@@ -21,6 +21,9 @@ import { signingDate3 } from "@/lib/esign-signer-v3";
 import { InviteAcceptV3 } from "@/components/v3/invite/invite-accept";
 import { InviteShellV3 } from "@/components/v3/invite/invite-shell";
 import { InviteOtherAccountV3 } from "@/components/v3/invite/invite-states";
+import { InviteClosedV4, InviteFrameV4, InviteLostV4, InviteOtherAccountV4 } from "@/components/v4/invite";
+import { brandV4InviteCopy } from "@/i18n/lanes/brand-v4-invite";
+import { brandV4PublicEnabled } from "@/server/brand-v4";
 import { inviteAcceptCopy } from "@/i18n/lanes/brand-v3-invite-accept";
 import { inviteStateMessageKey } from "@/server/team-invites";
 import { readSession, requestPrefs } from "@/server/session";
@@ -38,6 +41,8 @@ export default async function AcceptPage({
   const query = await searchParams;
   const prefs = await requestPrefs();
   if (`/accept/${address}` === phoneReturnFallback) {
+    // Brand 4.0: this page and a dead link know no company, so they follow the site-wide switch.
+    if (brandV4PublicEnabled()) return <InviteLostV4 locale={prefs.locale} />;
     const copy = lineTenantCopy(prefs.locale);
     return <InviteShellV3 brand={inviteAcceptCopy(prefs.locale).brand} context="" title={copy.unfinished}>
       <p className="inv-v3-lead">{copy.differentWindow}</p><p>{copy.reopen}</p>
@@ -103,7 +108,7 @@ export default async function AcceptPage({
   if (invitePage?.brandV3 === true) {
     if (invite.state === "ready" && (invite.kind === "owner" || invite.kind === "tenant")) {
       const v3Copy = inviteAcceptCopy(prefs.locale);
-      const company = invitePage.firm;
+      const company = invitePage.firm, v4 = invitePage.brandV4 === true;
       // PLT-59: an admitted tenant's LINE join always mints a handoff (the start path also sends handoff=true), which
       // needs ESIGN_EMAIL_SECRET. Without it, offer no LINE button at all: 「用 Email 加入」 is solid (PLT-56-AC5).
       const cardOn = lineEntry?.persona === "tenant" && await lineCardEnabled(lineEntry.orgId);
@@ -113,25 +118,34 @@ export default async function AcceptPage({
       // Back from LINE: also an invitation without an Email can tell that someone else is signed in.
       const backFromLine = joinHere || (!!line?.handoff && !!returned && query.line === "incomplete");
       if (otherAccount || (backFromLine && session && await signedInElsewhere(token, session.userId))) {
-        return <InviteOtherAccountV3 locale={prefs.locale} company={company} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}` + (returned?.trip && (lineAgain || query.line === "incomplete") ? `?line=${query.line}` : ""))}`} />;
+        const OtherAccount = v4 ? InviteOtherAccountV4 : InviteOtherAccountV3;
+        return <OtherAccount locale={prefs.locale} company={company} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}` + (returned?.trip && (lineAgain || query.line === "incomplete") ? `?line=${query.line}` : ""))}`} />;
       }
       const identity = await describeInviteIdentity(token, invite.kind, inviteMeta);
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;
       // OWN-37-AC4: only an invitation sent with a signing that is still open names the property and the deadline.
       const signing = v3Copy.signLead && identity ? await describeInviteSigning(token, invite.kind) : null;
       const places = identity?.places.length || !signing ? identity?.places ?? [] : [signing.property];
-      const identityLine = identity ? [role, places.join(v3Copy.placeSep)].filter(Boolean).join(v3Copy.roleSep) : null;
+      const identityLine = identity ? [role, places.join(v3Copy.placeSep)].filter(Boolean).join(v4 ? brandV4InviteCopy(prefs.locale).roleSep : v3Copy.roleSep) : null;
       const mode = query.mode === "create" || query.mode === "signin" ? query.mode : query.error ? "create" : null;
-      return (
-        <InviteShellV3 brand={v3Copy.brand} context={v3Copy.context.replaceAll("{company}", company)} title={v3Copy.title.replaceAll("{company}", company)}>
-          <InviteAcceptV3 locale={prefs.locale} token={token} action={actionAcceptInviteV3}
+      const title = v3Copy.title.replaceAll("{company}", company);
+      const card = (
+          <InviteAcceptV3 {...(v4 && { look: "v4" as const, joinTitle: title })} locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={(signing ? v3Copy.signLead : v3Copy.lead).replaceAll("{company}", company)} identity={identityLine}
             signing={signing ? { label: v3Copy.signDeadline, deadline: signingDate3(signing.signBy, signing.timezone), next: v3Copy.signNext } : null}
             line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain} joinHere={joinHere ? { terms: TERMS_VERSION, privacy: PRIVACY_VERSION } : undefined}
             email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} />
+      );
+      if (v4) return <InviteFrameV4 locale={prefs.locale}>{card}</InviteFrameV4>;
+      return (
+        <InviteShellV3 brand={v3Copy.brand} context={v3Copy.context.replaceAll("{company}", company)} title={title}>
+          {card}
         </InviteShellV3>
       );
     }
+  }
+  if (invite.state !== "ready" && brandV4PublicEnabled()) {
+    return <InviteClosedV4 locale={prefs.locale} wait={invite.state === "locked" || invite.state === "timeout" ? stateMessage : null} />;
   }
   return (
     <div className="auth-wrap">
