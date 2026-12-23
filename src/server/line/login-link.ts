@@ -723,6 +723,8 @@ export async function recoverPhoneInvite(state: string) {
 export type LineCodeExchange = (input: { code: string; verifier: string; redirectUri: string; channelId: string; secretRef: string }) => Promise<string>;
 export async function callbackLineLogin(input: { flow: string; state: string; code?: string; error?: string; verifier: string; origin: string },
  proof: BrowserProof, resolve: SecretResolver, exchange: LineCodeExchange, meta: RequestMeta, auth: AuthInput) {
+ // LINE's one-time code is spent inside this transaction, so it must never run twice: no authenticator code is taken here (see lineTransaction).
+ auth = { ...auth, secondFactor: undefined };
  const validOAuth = (f: LineFlow) => f.oauth_started_at && equalHash(input.state, f.state_hash) && equalHash(input.verifier, f.pkce_hash);
  if (proof.phoneSlot) {
   // Only a fully authenticated cancellation is free. Commit failed attempts

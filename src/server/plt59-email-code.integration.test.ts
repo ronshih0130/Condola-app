@@ -200,7 +200,11 @@ for(const source of ['own','org'] as const)test(`PLT-59 PR2 ${source} 2FA requir
  assert.deepEqual(await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}),429),{error:"rate_limited"});
  assert.equal((await row(f.flow)).wrong_attempts,used);await unbound(f.id);
  await db.query("UPDATE app.b033_line_limits SET reset_at=now() WHERE key_hash=$1",[key]);
- await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}));
+ // One database connection at a time: behind a pooler, a request that holds one and waits for a second can wait forever.
+ const {connect}=Client.prototype;let open=0,most=0;
+ Client.prototype.connect=function(this:Client){most=Math.max(most,++open);this.once("end",()=>{open-=1;});return (connect as ()=>Promise<unknown>).call(this);} as typeof connect;
+ try{await parsed(await accept(f.flow,{emailCode:code(),secondFactor:totpCode(secret),portalConsent:"true"}));}finally{Client.prototype.connect=connect;}
+ assert.equal(most,1);
 });
 test("PLT-59 PR2 consent unticked and cross-org hints refuse without consumption",async()=>{
  const f=await start();await parsed(await accept(f.flow,{emailCode:code(),consentTextKey:undefined}),403);
