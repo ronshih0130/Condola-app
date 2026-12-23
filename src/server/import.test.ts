@@ -191,6 +191,13 @@ test("row checks cover deposit cap, ended leases, duplicates, due day, and phone
   const justOver = validateImportRows([lease({ deposit: "20001" })], today)[0];
   assert.ok(justOver.issues.some((issue) => issue.key === "im_e_dep" && issue.vars?.v === 2.01));
 
+  const bound = (row: ReturnType<typeof lease>) => validateImportRows([row], today)[0].issues.filter((issue) => issue.key === "im_e_bound").map((issue) => issue.vars?.f);
+  assert.deepEqual(bound(lease({ deposit: "15000.4" })), ["押金"]);
+  assert.deepEqual(bound(lease({ rent: "10000.25", deposit: "20000" })), ["月租"]);
+  assert.deepEqual(bound(lease({ rent: "0", deposit: "1000", depositReason: "屋主同意" })), ["押金"]);
+  assert.deepEqual(bound(lease({ rent: "0", deposit: "0" })), []);
+  assert.deepEqual(bound(lease({ rent: "13500", deposit: "20000" })), []);
+
   const ended = validateImportRows([lease({ startDate: "2024-01-01", endDate: "2025-01-01", unitLabel: "6F" })], today)[0];
   assert.ok(ended.issues.some((issue) => issue.key === "im_e_ended"));
 

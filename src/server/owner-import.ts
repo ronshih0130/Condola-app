@@ -490,8 +490,11 @@ export function validateImportRows(
       if (startDate && endDate && endDate < startDate) issues.push({ line: raw.line, severity: "error", key: "im_e_order" });
       if (endDate && endDate < today) issues.push({ line: raw.line, severity: "error", key: "im_e_ended" });
       dueDay = dueField(raw.line, raw.dueDay, issues);
-      depositMonths = rentMinor > 0 ? depositMonthsShown(depositMinor, rentMinor) : depositMinor > 0 ? 99 : 0;
-      if (depositMonths > DEPOSIT_MONTHS_MAX) {
+      depositMonths = rentMinor > 0 ? depositMonthsShown(depositMinor, rentMinor) : 0;
+      // The database refuses a deposit without rent, and Taiwan dollars have no cents. Say so here, or the whole file fails.
+      const cents = (minor: number) => (region?.currency ?? "TWD") === "TWD" && minor % 100 !== 0;
+      if (cents(rentMinor)) issues.push({ line: raw.line, severity: "error", key: "im_e_bound", vars: { f: ZH_HEADERS.rent } });
+      if (depositMonths > DEPOSIT_MONTHS_MAX || cents(depositMinor) || (rent === 0 && depositMinor > 0)) {
         issues.push({ line: raw.line, severity: "error", key: "im_e_bound", vars: { f: ZH_HEADERS.deposit } });
       }
       const reason = raw.depositReason.trim();
