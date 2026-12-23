@@ -78,5 +78,7 @@ test("amounts and dates stay whole: table text breaks between words only, and th
   assert.equal(rules.get(`${shell} table :is(th,td)`), "overflow-wrap:break-word");
   assert.match(rules.get(`${shell} :is(.v3-money-amount,.v3-wide-number,.amount-neg,td.num,.b4-c .a,.b4-c .d)`) ?? "", /white-space:nowrap/);
   assert.equal(rules.get(`${shell} .b4-tb td:nth-child(2)`), "overflow-wrap:anywhere", "the tenant's name");
+  assert.equal(rules.get(`${shell} .b4-tb td:first-child`), "min-width:3.4em;overflow-wrap:anywhere", "a room number stays whole, a long room name wraps");
   assert.equal(rules.get(`${shell}:has(.v3-property-new-cta,.v3-imp-bar) .v3-quick-trigger`), "display:none");
+  assert.equal(rules.get(`${shell}:has(.v3-ops-layer) .v3-quick-trigger`), "display:none", "no round + over an open panel");
 });
