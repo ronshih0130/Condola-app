@@ -1,4 +1,5 @@
 // PLT-76-AC11. The one card in the window LINE moved to. Real routes and transactions, a stand-in provider, one cookie jar per window.
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -13,6 +14,7 @@ import { lineHash } from "./line/login-token";
 import { openPhoneReturn, phoneCookieNames, phoneSlot, sealPhoneTicks } from "./line/phone-return";
 import { signedInElsewhere } from "./line/tenant-entry";
 import { resetAndSeed } from "./seed";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
@@ -58,7 +60,7 @@ class Window {
   return { state, nonce: url.searchParams.get("nonce")!, slot: phoneSlot(state), names: phoneCookieNames(phoneSlot(state)) };
  }
  async agree(state: string, fields: Record<string, string> = {}, headers: Record<string, string> = {}) {
-  return this.post(handlers.flows, { purpose: "invite", handoff: "agree", state, agreed: "true", terms: TERMS_VERSION, privacy: PRIVACY_VERSION,
+  return this.post(handlers.flows, { purpose: "invite", handoff: "agree", state, agreed: "true", shownTerms: await shownTerms(),
    csrf: this.jar.get(LINE_CSRF_COOKIE) ?? "", ...fields }, headers);
  }
  async back(p: { state: string; nonce: string }, sub: string, params: Record<string, string> = {}) {
@@ -209,7 +211,7 @@ test("PLT-76 AC11 another window again, or too late, ends at the neutral page", 
 test("PLT-76 AC11 ticks need this window, this attempt, both current documents and CSRF", async t => {
  const f = await phoneInvitation(db, contact, lease), before = await consents();
  const { first, second, one, two } = await moved(f.token);
- for (const [fields, status] of [[{ terms: "2026-01-01" }, 409], [{ privacy: "2026-01-01" }, 409], [{ agreed: "yes" }, 400],
+ for (const [fields, status] of [[{ shownTerms: "2026-01-01" }, 409], [{ shownTerms: `${"0".repeat(64)}.${"0".repeat(64)}` }, 409], [{ agreed: "yes" }, 400],
   [{ csrf: randomProof() }, 403], [{ state: one.state }, 403], [{ state: "p75_" + randomProof() }, 403], [{ extra: "1" }, 400]] as const) {
   assert.equal((await second.agree(two.state, fields)).status, status, JSON.stringify(Object.keys(fields)));
  }
@@ -221,7 +223,7 @@ test("PLT-76 AC11 ticks need this window, this attempt, both current documents a
  assert.equal((await second.agree(two.state, { agreed: "false" })).status, 200);
  assert.equal(second.jar.has(two.names.ticks), false, "unticking clears them");
  assert.equal(await second.back(two, person()), "/liff?join=" + two.slot);
- const other = sealPhoneTicks(phoneSlot("p75_" + randomProof()), f.token);
+ const other = sealPhoneTicks(phoneSlot("p75_" + randomProof()), f.token, await shownTerms());
  for (const value of [undefined, (good.startsWith("a") ? "b" : "a") + good.slice(1), other]) {
   if (value) second.jar.set(two.names.ticks, value); else second.jar.delete(two.names.ticks);
   const view = await second.view(two.slot);
@@ -323,7 +325,7 @@ test("PLT-76 AC11 a failure while joining leaves no consent, link or session, an
  await second.back(two, person());
  await db.query(`CREATE FUNCTION public.plt76_stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stop'; END $$`);
  for (const table of ["public.consents", "public.line_account_links", "public.auth_sessions"]) {
-  second.jar.set(two.names.ticks, sealPhoneTicks(two.slot, f.token));
+  second.jar.set(two.names.ticks, sealPhoneTicks(two.slot, f.token, await shownTerms()));
   await db.query(`CREATE TRIGGER plt76_stop BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION public.plt76_stop()`);
   try {
    const r = await second.finish(two.slot);

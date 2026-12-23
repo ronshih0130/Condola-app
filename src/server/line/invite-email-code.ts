@@ -8,6 +8,7 @@ import { verifyTotp } from "../totp";
 import { HOLD_LIMIT } from "../person-lock";
 import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
+import { shownTerms } from "../shown-terms";
 import { joinCompanyOn, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount } from "./invite-join";
 import { flowOn, inviteOn, lineTransaction, lockLineAccountOn, finishInviteLinkOn, inviteJoinPlaceOn, restoreSubjectOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
@@ -153,7 +154,7 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
   const company = await joinCompanyOn(c, f.org_id);
   const joinIdentity = await inviteJoinPlaceOn(c, f, ctx.invitation.lease_id);
   const emailCode = await emailCodeViewOn(c, f, account);
-  const view = { lineJoin: true as const, verified: true, company, joinIdentity, emailCode };
+  const view = { lineJoin: true as const, verified: true, company, joinIdentity, emailCode, shownTerms: await shownTerms() };
   return { ctx, id, message: joinCodeMessage(account.email, code, company), view } as const;
  });
  if ("error" in prepared) rejectLine(429, prepared.error!);
