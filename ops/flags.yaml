@@ -637,7 +637,7 @@ flags:
     ring: internal
     global_kill: "CUSTOM_ROLES_ORG_ALLOWLIST absent/malformed/without selected org disables runtime admission without SQL; admitted orgs additionally require platform_settings.custom_roles.enabled strict boolean true and valid allowed_org_ids containing selected org"
     org_override: "organizations.feature_flags.custom_roles must be strict boolean true; SQL gateways independently repeat and lock both durable gates"
-    activation: "OFF; deployment admission list must be provisioned before durable opt-in and removed only after durable disable; local synthetic validation only"
+    activation: "OFF; not for any company before removing a member and a LINE sign-in or join of the same person can no longer clash; deployment admission list must be provisioned before durable opt-in and removed only after durable disable; local synthetic validation only"
 
   notification_events_v2:
     owner: Ron

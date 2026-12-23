@@ -3,6 +3,7 @@ import { RevokeSessionForm } from "@/components/revoke-session-form";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { cookies } from "next/headers";
 import { PendingSubmit } from "@/components/pending-submit";
+import { passwordOtherDevicesCopy } from "@/i18n/lanes/password-other-devices";
 import { staffProfileCopy } from "@/i18n/staff-profile";
 import { staffProfileView } from "@/server/staff-profile";
 import { actionSaveStaffDisplayName } from "@/server/staff-profile-actions";
@@ -59,6 +60,7 @@ export default async function AccountPage({
       <PageHeader title={t("i_account")} />
       <ErrorBanner t={t} error={params.error} />
       {params.saved === "1" ? <div className="alert ok">{t("i_saved")}</div> : null}
+      {params.saved === "devices" ? <div className="alert warn" role="status">{passwordOtherDevicesCopy(session.locale).account}</div> : null}
       <div className="grid2">
         <div className="card pad">
           <h3>{t("i_profile")}</h3>
@@ -76,7 +78,7 @@ export default async function AccountPage({
             <PendingSubmit className="btn sm" idle={profileCopy.save} pending={profileCopy.working} />
           </form>}
         </div>
-        <form className="card pad" action={actionChangePassword}>
+        <form key={params.saved} className="card pad" action={actionChangePassword}>
           <h3>{t("i_change_password")}</h3>
           <div className="fg">
             <label className="f">{t("i_current_password")}</label>

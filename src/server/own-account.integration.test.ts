@@ -4,11 +4,12 @@ import { randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
 import nextHeaders from "next/headers";
 import { Client } from "pg";
+import { POST as signOutRoute } from "@/app/api/auth/sign-out/route";
 import { cookieName } from "@/lib/cookie-names";
 import { AccountSection } from "@/components/v3/m/settings/account-page";
 import { AccountError } from "@/components/v3/m/settings/account";
-import { beginMfa, CHALLENGE_COOKIE, completeSecondFactor, listSessions, mfaStatus, peekChallenge, resetPassword, SESSION_COOKIE, verifyPassword } from "./auth";
-import { actionBeginMfa, actionChangePassword, actionConfirmMfa, actionDisableMfa, actionRequireMfa, actionRevokeOthers, actionRevokeSession, actionSecondFactor, actionSignIn, actionSignOut } from "./auth-actions";
+import { beginMfa, CHALLENGE_COOKIE, completeSecondFactor, listSessions, mfaStatus, peekChallenge, resetPassword, SESSION_COOKIE, signIn as signInByEmail, verifyPassword } from "./auth";
+import { actionBeginMfa, actionChangePassword, actionConfirmMfa, actionDisableMfa, actionRequireMfa, actionReset, actionRevokeOthers, actionRevokeSession, actionSecondFactor, actionSignIn, actionSignOut } from "./auth-actions";
 import { accountRead } from "./b073-account";
 import { governCustomRole, guardEffectiveSession } from "./b017-custom-role-governance";
 import { buildStoredConsent } from "./consent";
@@ -16,7 +17,7 @@ import { DEMO_PASSWORD } from "./demo-password";
 import { ORG_ID, USERS } from "./ids";
 import type { PermKey } from "./perms";
 import { resetAndSeed } from "./seed";
-import { getSession, sessionTokenHash } from "./session";
+import { getSession, readSession, sessionTokenHash } from "./session";
 import { actionSaveStaffDisplayName } from "./staff-profile-actions";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -108,6 +109,81 @@ test("changing the password needs the current one and signs out the other device
   assert.equal(await verifyPassword(email, NEW_PASSWORD), USERS.manager);
   assert.deepEqual([await ended(here), await ended(otherDevice)], [false, true]);
 });
+
+/** While this runs, the database refuses to end a session. Says how often it was asked. */
+async function sessionsCannotEnd(run: () => Promise<void>): Promise<number> {
+  await db.query(`CREATE SEQUENCE IF NOT EXISTS public.own_account_asked;
+    ALTER SEQUENCE public.own_account_asked RESTART;
+    CREATE OR REPLACE FUNCTION public.own_account_busy() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS
+      $$ BEGIN PERFORM nextval('public.own_account_asked'); RAISE EXCEPTION 'busy' USING ERRCODE='55P03'; END $$;
+    CREATE TRIGGER own_account_busy BEFORE UPDATE ON auth_sessions FOR EACH STATEMENT WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION public.own_account_busy()`);
+  const quiet = mock.method(console, "error", () => {});
+  try { await run(); } finally {
+    quiet.mock.restore();
+    await db.query("DROP TRIGGER own_account_busy ON auth_sessions");
+  }
+  return Number((await db.query("SELECT CASE WHEN is_called THEN last_value ELSE 0 END AS n FROM public.own_account_asked")).rows[0].n);
+}
+const lastAudit = async (userId: string, event: string) => (await db.query<{ row: Record<string, unknown> }>(
+  "SELECT new_row AS row FROM audit_log WHERE actor_user_id=$1 AND event_type=$2 ORDER BY id DESC LIMIT 1", [userId, event])).rows[0]?.row;
+
+test("changing the password when the other devices cannot be signed out: the page says so, and the button does it later", async () => {
+  await customRole(USERS.manager);
+  const otherDevice = await signIn(USERS.manager), here = await signIn(USERS.manager), email = (await getSession()).email;
+  const tries = await sessionsCannotEnd(async () => { assert.equal(await changePassword(DEMO_PASSWORD), "/m/account?saved=devices"); });
+  assert.equal(tries, 2, "once more, and then no more");
+  assert.deepEqual([await verifyPassword(email, NEW_PASSWORD), await verifyPassword(email, DEMO_PASSWORD)], [USERS.manager, null]);
+  assert.equal((await getSession()).sessionId, here);
+  assert.deepEqual([await ended(here), await ended(otherDevice)], [false, false]);
+  assert.deepEqual(await lastAudit(USERS.manager, "password_change"), { event: "password_change", other_sessions_ended: false });
+  assert.equal(await goesTo(actionRevokeOthers()), "/m/account?saved=1");
+  assert.deepEqual([await ended(here), await ended(otherDevice)], [false, true]);
+  await signIn(USERS.manager);
+  assert.equal(await goesTo(actionChangePassword(form({ current: NEW_PASSWORD, password: `${NEW_PASSWORD}2`, confirm: `${NEW_PASSWORD}2` }))), "/m/account?saved=1");
+  assert.deepEqual(await lastAudit(USERS.manager, "password_change"), { event: "password_change" });
+});
+
+/** Somebody who is only a vendor, with an account. */
+async function vendor(): Promise<string> {
+  const userId = randomUUID(), email = `${userId}@example.test`, invite = randomUUID();
+  await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())", [userId, email]);
+  await db.query("INSERT INTO profiles(id,display_name,email) VALUES($1,'Vendor',$2)", [userId, email]);
+  const contact = (await db.query("INSERT INTO contacts(org_id,is_vendor,display_name) VALUES($1,true,'Vendor') RETURNING id", [ORG_ID])).rows[0].id;
+  await db.query(`INSERT INTO app.b026_vendor_account_invites(id,org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at)
+    VALUES($1,$2,$3,$4,$5,$6,now()+interval '1 day',now())`, [invite, ORG_ID, contact, userId, sessionTokenHash(invite), USERS.admin]);
+  await db.query("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, contact, userId, invite]);
+  return userId;
+}
+const PEOPLE = { staff: async () => USERS.manager, tenant: async () => USERS.tenant, owner: async () => USERS.owner, vendor } as const;
+for (const [kind, who] of Object.entries(PEOPLE)) {
+  test(`${kind}: after a reset that could not sign out the other devices, one sign-out ends all sessions`, async () => {
+    const userId = await who(), email = (await db.query("SELECT email FROM auth.users WHERE id=$1", [userId])).rows[0].email as string;
+    if (kind !== "vendor") {
+      await signIn(userId);
+      assert.equal((await readSession())?.kind, kind);
+    }
+    const older = [await signIn(userId), await signIn(userId)], link = randomUUID();
+    jar.clear();
+    await db.query("INSERT INTO auth_password_resets(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')", [userId, sessionTokenHash(link)]);
+    const reset = (password: string) => goesTo(actionReset(form({ token: link, password, confirm: password })));
+    const tries = await sessionsCannotEnd(async () => { assert.equal(await reset(NEW_PASSWORD), "/login?reset=devices"); });
+    assert.equal(tries, 2);
+    assert.equal(await verifyPassword(email, NEW_PASSWORD), userId);
+    assert.deepEqual(await Promise.all(older.map(ended)), [false, false]);
+    assert.deepEqual(await lastAudit(userId, "password_reset"), { event: "password_reset", other_sessions_ended: false });
+    // The link stays used up.
+    assert.match(await reset(`${NEW_PASSWORD}2`), /error=expired/);
+    assert.equal(await verifyPassword(email, NEW_PASSWORD), userId);
+    // As the sentence says: signs in with the new password, then signs out once, with the button that everybody has.
+    const signedIn = await signInByEmail(email, NEW_PASSWORD, false, { ua: "test", ip: null });
+    assert.ok("token" in signedIn && signedIn.token, JSON.stringify(signedIn));
+    jar.set(cookieName(SESSION_COOKIE), signedIn.token);
+    assert.ok((await validSessions(userId)).length >= 3);
+    assert.equal((await signOutRoute(new Request("https://example.test/api/auth/sign-out", { method: "POST" }))).status, 303);
+    assert.deepEqual(await validSessions(userId), []);
+    assert.deepEqual(await Promise.all(older.map(ended)), [true, true]);
+  });
+}
 
 const challenge = () => jar.get(cookieName(CHALLENGE_COOKIE)) ?? "";
 const confirmWith = (code: string) => goesTo(actionConfirmMfa(form({ code })));

@@ -17,7 +17,7 @@ import { accountBrandV3 } from "./b129-account-brand";
 import { consumePasswordReset } from "./reset-limit";
 import { classifyPasswordGrant, gotrueVerifyBody, parseGenerateLink, parseGotrueUserId, passwordResetUrl } from "./signup-gotrue";
 import { lineLoginEnabled } from "./demo";
-import { FlowError, mapDbError } from "./errors";
+import { errorLogFields, FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
 import { answerInTime, connectionLost, dropSetUpsOn, dropStepsOn, endSessionsOn, HOLD_LIMIT, lockPersonOn, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
@@ -907,11 +907,10 @@ export async function resetPassword(token: string, password: string, confirm: st
   }
   await setUserPassword(reset.user_id, password);
   await query(`UPDATE auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, [reset.user_id]);
-  await endSessionsAfterPassword(reset.user_id);
   const account = await query<{ email: string }>(`SELECT email FROM auth.users WHERE id = $1`, [reset.user_id]);
   if (account.rows[0]?.email) await clearFailures(account.rows[0].email);
-  await writeAudit(await primaryOrg(reset.user_id), reset.user_id, "password_reset", {});
-  return { ok: true as const };
+  const othersEnded = await finishPassword("password_reset", reset.user_id, () => primaryOrg(reset.user_id));
+  return { ok: true as const, othersEnded };
 }
 
 export async function describeReset(token: string) {
@@ -1858,10 +1857,21 @@ async function inTx<T>(run: (client: Client) => Promise<T>, statementLimit?: typ
   }));
 }
 
-/** The password is already the new one, so the ending has to follow: when the database gave no answer, once more. */
-async function endSessionsAfterPassword(userId: string, keep: string | null = null) {
-  const end = () => inTx((client) => endSessionsOn(client, userId, keep));
-  await end().catch((error) => { if (!tryAgain(error)) throw error; return end(); });
+/**
+ * The end of a password change or reset. The password is already the new one here, so nothing below may say otherwise:
+ * the sessions end now, or at a second try on a new connection. False: they didn't, and the caller says so. The audit
+ * entry says the same.
+ */
+async function finishPassword(event: "password_change" | "password_reset", userId: string, orgId: () => Promise<string | null>, keep: string | null = null) {
+  const end = () => inTx((client) => endSessionsOn(client, userId, keep)).then(() => true);
+  const othersEnded = await end().catch(end).catch((error) => {
+    console.error("sessions after a new password", errorLogFields(error));
+    return false;
+  });
+  const audit = async () => writeAudit(await orgId(), userId, event, othersEnded ? {} : { other_sessions_ended: false });
+  if (othersEnded) await audit();
+  else await audit().catch((error) => console.error("audit after a new password", errorLogFields(error)));
+  return othersEnded;
 }
 
 export async function revokeSession(userId: string, sessionId: string) {
@@ -1950,6 +1960,7 @@ export async function revokeOtherSessions(userId: string, currentSessionId: stri
   await writeAudit(await primaryOrg(userId), userId, "sign_out_others", {});
 }
 
+/** Changes the password. `othersEnded`: whether the person's other devices are signed out. */
 export async function changePassword(session: Session, current: string, password: string, confirm: string) {
   if (password !== confirm) throw new FlowError("errors.mismatch");
   if (!passwordAcceptable(password)) throw new FlowError("errors.weakPassword");
@@ -1957,8 +1968,7 @@ export async function changePassword(session: Session, current: string, password
   const userId = await verifyPassword(email, current);
   if (userId !== session.userId) throw new FlowError("errors.authInvalid");
   await setUserPassword(session.userId, password);
-  await endSessionsAfterPassword(session.userId, session.sessionId);
-  await writeAudit(session.orgId, session.userId, "password_change", {});
+  return { othersEnded: await finishPassword("password_change", session.userId, async () => session.orgId, session.sessionId) };
 }
 
 export async function beginMfa(session: Session) {

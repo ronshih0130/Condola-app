@@ -232,7 +232,7 @@ export async function actionReset(formData: FormData) {
   }
   const jar = await cookies();
   jar.delete(cookieName(SESSION_COOKIE));
-  redirect("/login?reset=1");
+  redirect(result.othersEnded ? "/login?reset=1" : "/login?reset=devices");
 }
 
 export async function actionEmailPrefs(formData: FormData) {
@@ -641,8 +641,8 @@ export async function actionChangePassword(formData: FormData) {
   await requireCurrentConsent();
   try {
     const session = await getSession();
-    await changePassword(session, text(formData.get("current")), text(formData.get("password")), text(formData.get("confirm")));
-    redirect("/m/account?saved=1");
+    const { othersEnded } = await changePassword(session, text(formData.get("current")), text(formData.get("password")), text(formData.get("confirm")));
+    redirect(othersEnded ? "/m/account?saved=1" : "/m/account?saved=devices");
   } catch (error) {
     bounce("/m/account", error);
   }
