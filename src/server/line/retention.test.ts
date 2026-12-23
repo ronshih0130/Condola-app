@@ -32,7 +32,8 @@ test("records older than 90 days: a limit per night, and a failure never reaches
   const full = { events: 500, dangers: 0, reports: 0 };
   assert.equal((await night(production, { ...none, events: 99_999 }, Array(50).fill(full))).limits.length, 21);
   const failed = await night(production, { ...none, events: 900 }, [full, new Error("down")]);
-  assert.deepEqual(failed.limits, [0, 500, 500]); assert.equal(failed.logs.length, 1); assert.match(failed.logs[0], /^error /);
+  assert.deepEqual(failed.limits, [0, 500, 500]); assert.equal(failed.logs.length, 2); assert.match(failed.logs[0], /^error /);
+  assert.equal(failed.logs[1], 'line_records_90_days {"due":{"events":900,"dangers":0,"reports":0},"gone":{"events":500,"dangers":0,"reports":0}}', "what was already deleted");
 });
 test("records older than 90 days: once a night, after the job's own work, also when that failed, never in a dry run", () => {
   const route = readFileSync("src/app/api/cron/purge-id-documents/route.ts", "utf8");

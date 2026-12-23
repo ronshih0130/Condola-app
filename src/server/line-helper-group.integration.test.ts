@@ -294,3 +294,17 @@ test("LINE's event log and danger records go after 90 days: what is counted is w
   assert.equal(await audit(), before, "the audit log is not touched");
   assert.deepEqual([(await db.query("SELECT count(*)::int n FROM tickets")).rows[0].n, (await db.query("SELECT count(*)::int n FROM app.helper_group_setups")).rows[0].n], [tickets, 1]);
 });
+
+test("a danger reported again while the 90-day clean-up runs stays", async () => {
+  await prepare();
+  const h = harness(); await h.send([say(phrase)]); await h.send([say("漏水了")]);
+  const old = () => db.query("UPDATE app.helper_urgent_items SET last_reported_at=now()-interval '91 days'");
+  const gone = () => service(async c => (await c.query("SELECT app.line_records_expire(500) v")).rows[0].v.gone.dangers);
+  await old();
+  // The new report has written its row but not committed yet: the clean-up passes it by, without waiting.
+  await db.query("BEGIN"); await db.query("UPDATE app.helper_urgent_items SET last_reported_at=now()");
+  try { assert.equal(await gone(), 0); } finally { await db.query("COMMIT"); }
+  assert.equal(await gone(), 0); assert.equal((await items()).length, 1);
+  await old(); assert.equal(await gone(), 1);
+  await h.send([say("又漏水了")]); assert.deepEqual((await items()).map(row => row.taken), [false], "a later report is a new danger");
+});

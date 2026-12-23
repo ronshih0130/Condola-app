@@ -14,14 +14,17 @@ const expire: Expire = limit => svc(null, async c => (await c.query("SELECT app.
  */
 export async function expireLineRecords(env: Record<string, string | undefined> = process.env, run: Expire = expire): Promise<void> {
   if (env.CONDOLA_ENV !== "staging" && env.CONDOLA_ENV !== "production") return;
+  const gone: LineRecords = { events: 0, dangers: 0, reports: 0 };
+  let due: LineRecords | null = null;
   try {
-    const { due } = await run(0), gone: LineRecords = { events: 0, dangers: 0, reports: 0 };
+    due = (await run(0)).due;
     if (!due.events && !due.dangers && !due.reports) return;
     for (let round = 0; round < ROUNDS; round++) {
       const batch = (await run(BATCH)).gone;
       for (const kind of ["events", "dangers", "reports"] as const) gone[kind] += batch[kind];
       if (Math.max(batch.events, batch.dangers, batch.reports) < BATCH) break;
     }
-    console.info("line_records_90_days", JSON.stringify({ due, gone }));
   } catch (error) { logServerError("line_records_90_days", error); }
+  // Also after a failure: the batches before it are gone.
+  if (due) console.info("line_records_90_days", JSON.stringify({ due, gone }));
 }

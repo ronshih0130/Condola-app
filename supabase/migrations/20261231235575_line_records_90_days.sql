@@ -1,6 +1,7 @@
 -- PLT-78 (Ron 2026-12-22): LINE's event log and the helper's danger records are kept 90 days, everywhere, with no extra time.
 -- A danger counts from the last time it was reported, so one that is still being reported stays; one nobody took over goes too.
--- Everything else counts from the day it came in. The repairs, their messages and the audit log are not touched.
+-- Everything else counts from the day it came in. On staging app.helper_purge already drops the replay keys of danger reports
+-- (hashes only) after 31 days; that stays as it is. The repairs, their messages and the audit log are not touched.
 -- Additive: one service-only function and one index. No row changes with this migration; the 03:00 (Taiwan) job deletes.
 BEGIN;
 SET LOCAL lock_timeout='5s';
@@ -27,7 +28,8 @@ BEGIN
    SELECT r.line_channel_id,r.event_hash FROM app.helper_urgent_events r WHERE r.created_at<=v_until
    ORDER BY r.created_at LIMIT p_limit FOR UPDATE SKIP LOCKED);
   GET DIAGNOSTICS reports=ROW_COUNT;
-  -- Reported again while this runs: the row is locked or no longer matches, and stays.
+  -- Reported again while this runs: the row is locked or no longer matches, and stays. Reports of a deleted danger that are
+  -- still there go with it and are not in the count.
   DELETE FROM app.helper_urgent_items d WHERE d.id IN (
    SELECT u.id FROM app.helper_urgent_items u WHERE u.last_reported_at<=v_until
    ORDER BY u.last_reported_at LIMIT p_limit FOR UPDATE SKIP LOCKED);
