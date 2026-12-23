@@ -21,6 +21,7 @@ import { realEmailLaneEnabled } from "../../../../server/real-email-lane";
 import { receiptsEnabled, readReceipts } from "../../../../server/b011-receipts";
 import { loadR3mo, r3moEnabled } from "../../../../server/b011-r3mo";
 import { readHandover } from "../../../../server/handover";
+import { tenantsWithoutRentReminder } from "../../../../server/rent-reminder-left-out";
 import { mgt180RenewalFacts } from "../../../../server/mgt180-old-routes";
 import { canReviewId, loadLeaseIdCheck } from "../../../../server/id-docs";
 import { taipeiStamp } from "../../../../server/id-crypto";
@@ -145,6 +146,7 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
           action={actionCancelLease} idempotencyKey={randomUUID()} />);
   }
   const title = displaySampleName(mgt180Title(lease));
+  const noReminder = route.tab === "pay" && bills.state === "ready" ? await tenantsWithoutRentReminder(viewer, id) : [];
   return <section className="v3-lease" data-testid="mgt180-lease" data-tab={route.tab}>
     {lease.archiveState !== "active" && <p className="v3-lease-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
     <Mgt180Header id={id} crumb={mgt180Crumb({ propertyName: displaySampleName(lease.propertyName) }, name)} title={title} line={line} urgent={urgent}
@@ -167,7 +169,7 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
         signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} settlementTab={gates.settlement} room={room}
         successor={renewal.successor} />
       : route.tab === "pay" ? bills.state === "ready"
-        ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} />
+        ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} noReminder={noReminder} />
         : <Mgt180Error id={id} />
       : route.tab === "fees" ? <Fees viewer={viewer} id={id} lease={lease} leasesEdit={leasesEdit} />
       : route.tab === "deposit" ? <Deposit viewer={viewer} id={id} />

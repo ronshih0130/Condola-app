@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/rent-reminder-left-out.test.tsx
