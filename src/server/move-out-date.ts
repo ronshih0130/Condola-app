@@ -9,7 +9,7 @@ import { lockLeaseBrandOn, lockLeaseSigningOn } from "./lease-signing-void";
 import { isMoveOutNoticeEnabled } from "./move-out-notice";
 import { requireOrgScope } from "./org-guard";
 import { can } from "./perms";
-import { admitLeaseArchiveAncestry } from "./record-archive-admission";
+import { admitActiveArchiveAncestry, admitLeaseArchiveAncestry } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { isUuid } from "./repair-rules";
 import { assertStaff, type Session } from "./types";
@@ -97,6 +97,16 @@ export async function moveOutDateOffered(session: Session): Promise<{ act: boole
   return on ? { act: ["admin", "manager"].includes(session.customRole?.nativeRole ?? session.role ?? "") && can(session, "leases.edit") && can(session, "stmt.view") } : null;
 }
 
+/** The shared check, except that an ended lease of a whole unit is still found after that unit was switched to rooms. */
+async function admitMoveOut(client: Client, orgId: string, leaseId: string) {
+  const unit = async () => (await client.query<{ id: string }>(
+    "SELECT unit_id::text AS id FROM leases WHERE org_id=$1 AND id=$2 AND status='ended' AND target_room_id IS NULL", [orgId, leaseId])).rows[0]?.id;
+  const ended = await unit();
+  if (!ended) { await admitLeaseArchiveAncestry(client, orgId, leaseId); return; }
+  await admitActiveArchiveAncestry(client, orgId, { kind: "unit", id: ended });
+  if (await unit() !== ended) throw new FlowError("errors.notFound");
+}
+
 export async function saveMoveOutDate(input: Session, change: MoveOutChange): Promise<MoveOutSaved> {
   const session = await guardEffectiveSession(input, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
@@ -121,7 +131,7 @@ export async function saveMoveOutDate(input: Session, change: MoveOutChange): Pr
       if (!await isMoveOutNoticeEnabled(client, orgId)) throw new FlowError("errors.notFound");
       // The key both bill writers take first, before any row. A bill being made finishes before this reads, or plans again after it saves.
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", [orgId, `monthly-rent:${leaseId}`]);
-      await admitLeaseArchiveAncestry(client, orgId, leaseId, true);
+      await admitMoveOut(client, orgId, leaseId);
       const lease = await client.query("SELECT 1 FROM leases WHERE org_id=$1 AND id=$2 FOR UPDATE", [orgId, leaseId]);
       if (!lease.rowCount) throw new FlowError("errors.notFound");
       await lockLeaseSigningOn(client, session, leaseId);
