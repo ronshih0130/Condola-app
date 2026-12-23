@@ -6,10 +6,12 @@ import test from "node:test";
 import { completeVendorCase, staffReopenRepair } from "./b097-vendor-close";
 import { query } from "./db";
 import { ORG_ID, USERS } from "./ids";
+import { decideEstimate } from "./repair-approval";
 import { saveRepairRecord } from "./repairs";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
+import { submitVendorEstimate } from "./vendor-estimates";
 import { confirmVendorCost, submitVendorReport } from "./vendor-repair";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
 
@@ -173,3 +175,53 @@ test("MGT-218-AC4: a cost staff typed in while closing gives way to the vendor's
   assert.equal((await state(f.ticket)).cost, "180000");
   await bookedOnce(f);
 });
+
+/** The vendor reported, closed the repair and staff reopened it. From then on the company asks owners about estimates, and every
+ * estimate on this home needs its owner's answer. */
+async function askingOwners<T>(run: (owner: Session, f: Awaited<ReturnType<typeof reported>>) => Promise<T>) {
+  const f = await reported();
+  await done(f);
+  assert.equal((await staffReopenRepair(staff, { ticketId: f.ticket, requestId: randomUUID(), reason: "Synthetic: still leaking" })).status, "reopened");
+  const owner: Session = { ...staff, userId: USERS.owner, sessionId: randomUUID(), kind: "owner", role: null };
+  const flags = (on: boolean) => query(`UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('repair_approvals',$2::boolean,'vendor_estimates',$2::boolean) WHERE id=$1`, [ORG_ID, on]);
+  for (const key of ["repair_approvals", "vendor_estimates"]) await query(`INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)))
+    ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [key, ORG_ID]);
+  if (!(await query("SELECT 1 FROM property_owners WHERE property_id=$1", [property])).rowCount) {
+    const contact = (await query<{ id: string }>("SELECT id::text FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_owner AND archived_at IS NULL LIMIT 1", [ORG_ID, USERS.owner])).rows[0].id;
+    await query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from,repair_approval_threshold_minor) VALUES($1,$2,$3,current_date-30,0)`, [ORG_ID, property, contact]);
+  }
+  await query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [owner.sessionId, owner.userId, randomUUID()]);
+  await flags(true);
+  try { return await run(owner, f); } finally { await flags(false); }
+}
+/** The vendor sends a new estimate, which waits for the owner. */
+async function estimate(f: { token: string }) {
+  const sent = await submitVendorEstimate(f.token, { requestId: randomUUID(), expectedHeadId: null, amountMinor: BigInt(250000), currency: "TWD", minorUnit: 2, workScope: "Synthetic: another part", evidence: [] });
+  assert.deepEqual([sent.status, sent.state], ["recorded", "pending_approval"]);
+  return String(sent.version_id);
+}
+const answer = async (owner: Session, versionId: string, decision: "approved" | "rejected") => assert.equal((await decideEstimate(owner, { versionId, requestId: randomUUID(), decision, ...(decision === "rejected" ? { reason: "Synthetic: too much" } : {}) })).status, "recorded");
+/** The answer the database's own estimate check gives for closing such a repair. */
+const estimateNotApproved = (error: unknown) => (error as { key?: string }).key === "errors.generic" && (error as { cause?: { code?: string } }).cause?.code === "40001";
+
+for (const decision of [null, "rejected"] as const) test(`MGT-218-AC4: reopened, and the new estimate ${decision ? "was refused by" : "waits for"} the owner: the old cost isn't booked`, () => askingOwners(async (owner, f) => {
+  const version = await estimate(f);
+  if (decision) await answer(owner, version, decision);
+  const before = await state(f.ticket);
+  await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), estimateNotApproved);
+  assert.deepEqual(await state(f.ticket), before);
+  assert.deepEqual(await booked(f.ticket), []);
+  assert.equal((await query("SELECT count(*)::int AS n FROM audit_log WHERE event_type='repair_cost_confirm' AND new_row->>'ticketId'=$1", [f.ticket])).rows[0].n, 0);
+}));
+
+test("MGT-218-AC4: reopened, and the owner approved the new estimate: the reported cost is booked once and the repair stays open", () => askingOwners(async (owner, f) => {
+  const version = await estimate(f);
+  await answer(owner, version, "approved");
+  const { expense_id: none, ...before } = await state(f.ticket);
+  assert.equal(none, null);
+  await confirmVendorCost(staff, f.ticket, f.job);
+  const { expense_id, ...after } = await state(f.ticket);
+  assert.ok(expense_id);
+  assert.deepEqual(after, { ...before, confirmed: 1 });
+  await bookedOnce(f);
+}));

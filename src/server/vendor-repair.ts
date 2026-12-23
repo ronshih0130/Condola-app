@@ -959,6 +959,18 @@ export async function submitVendorReportOn(client: Client, opened: OpenJob, toke
     );
 }
 
+/**
+ * Confirming a cost normally closes the repair, and the database (app.b026_work_guard) refuses that while the vendor's
+ * current estimate isn't approved. A repair that stays open never changes status, so the same check is asked here by
+ * closing it inside a savepoint that is always rolled back. A refusal reads the same as for a repair that closes.
+ */
+async function assertEstimateLetsClose(client: Client, orgId: string, ticketId: string) {
+  await client.query("SAVEPOINT vendor_cost_estimate");
+  try {
+    await client.query("UPDATE maintenance_tickets SET status = 'closed'::ticket_status WHERE id = $1 AND org_id = $2", [ticketId, orgId]);
+  } finally { await client.query("ROLLBACK TO SAVEPOINT vendor_cost_estimate"); }
+}
+
 export async function confirmVendorCost(session: Session, ticketId: string, jobId: string) {
   session = await guardEffectiveSession(session, "tickets.update");
   assertStaff(session);
@@ -998,6 +1010,9 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       [session.orgId, ticket.id],
     );
     if (existing) throw new FlowError("errors.expenseState");
+    // A repair that staff took up again stays open: only the cost is booked, its status and dates are left alone.
+    const openAgain = openAgainAfterReport(ticket.status), nextStatus = openAgain ? ticket.status : "closed";
+    if (openAgain) await assertEstimateLetsClose(client, session.orgId, ticket.id);
     const amount = Number(job.reported_cost);
     const today = taipeiToday();
     const incurredOn = vendorCompletedOn(ticket.scheduled_on, today);
@@ -1012,8 +1027,6 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       amountCents: amount,
       incurredOn,
     });
-    // A repair that staff took up again stays open: only the cost is booked, its status and dates are left alone.
-    const openAgain = openAgainAfterReport(ticket.status), nextStatus = openAgain ? ticket.status : "closed";
     await client.query(
       `UPDATE maintenance_tickets
           SET expense_id = $3::uuid,
