@@ -106,9 +106,14 @@ export default async function VendorJobPage({
     internal: t("i_repair_internal"),
     wait: t("i_repair_upload_wait"),
     failed: t("i_repair_photo_failed"),
+    over: t("i_vendor_photos_over"),
   };
+  // VEN-29-AC4a: above each button that finishes the job, while photos wait to be sent with it.
+  const photosGo = job.unsentPhotos
+    ? <p data-testid="vendor-photos-go">{t(job.unsentPhotos === 1 ? "i_vendor_photo_goes" : "i_vendor_photos_go", { n: job.unsentPhotos })}</p> : null;
   function renderReportControls() {
-    const upload = (
+    const upload = job!.photosOver !== undefined
+      ? <p data-testid="vendor-photos-over">{t("i_vendor_photos_over", { company: job!.photosOver })}</p> : (
       <div style={{ marginTop: 16 }} data-v2-upload={v2 ? "vendor" : undefined}>
         <TicketPhotoUpload
           ticketId=""
@@ -141,6 +146,7 @@ export default async function VendorJobPage({
               <input className="inp" name="cost" inputMode="decimal" required data-testid="vendor-cost" />
             </div>
             {v2 ? upload : null}
+            {photosGo}
             <button className="btn pri" type="submit" data-testid="vendor-submit">
               {t("i_vendor_submit")}
             </button>
@@ -199,6 +205,7 @@ export default async function VendorJobPage({
           <label>{t("i_vendor_completion_reason")}
             <textarea className="inp" name="reason" required={job!.donePhotos.length === 0} maxLength={4000} />
           </label>
+          {photosGo}
           <button className="btn pri" type="submit" style={{ minHeight: 44, minWidth: 44 }} data-testid="vendor-complete">
             {t("i_vendor_complete")}
           </button>

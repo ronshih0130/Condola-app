@@ -31,8 +31,8 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 | public.audit_log catalog | src/server/b027-denial-inventory.integration.test.ts:391 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.audit_log |
 | public.consents catalog | src/server/b027-denial-inventory.integration.test.ts:392 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.consents |
 | public.platform_settings catalog | src/server/b027-denial-inventory.integration.test.ts:393 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.platform_settings |
-| public.files catalog | src/server/b027-denial-inventory.integration.test.ts:395 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT/INSERT/UPDATE/DELETE; RLS ON; FORCE false | B027 grants: public.files |
-| public.vendor_document_pdf_bytes catalog | src/server/b027-denial-inventory.integration.test.ts:397 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE true | B027 grants: public.vendor_document_pdf_bytes |
+| public.files catalog | src/server/b027-denial-inventory.integration.test.ts:396 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT/INSERT/UPDATE/DELETE; RLS ON; FORCE false | B027 grants: public.files |
+| public.vendor_document_pdf_bytes catalog | src/server/b027-denial-inventory.integration.test.ts:398 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE true | B027 grants: public.vendor_document_pdf_bytes |
 
 ## Seven-table grants contract
 
@@ -46,7 +46,7 @@ All seven tables are in `public`. Each checks effective table and every column p
 | public.audit_log | company activity and sensitive row snapshots | SELECT; anon none | Admin SELECT only + B-017 RESTRICTIVE b017_company_audit_floor | false |
 | public.consents | user legal consent evidence | SELECT; anon none | own-user SELECT; no client mutation | false |
 | public.platform_settings | global control plane and rollout settings | SELECT; anon none | authenticated SELECT intentionally global; no client mutation | false |
-| public.files | private object paths and filenames | SELECT, INSERT, UPDATE, DELETE; anon none | member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor + PLT-77 RESTRICTIVE plt77_files_detached (no file of a contact whose join was cancelled) | false |
+| public.files | private object paths and filenames | SELECT, INSERT, UPDATE, DELETE; anon none | member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor + PLT-77 RESTRICTIVE plt77_files_detached (no file of a contact whose join was cancelled) + VEN-29 RESTRICTIVE b097_unsent_photo (no photo of finished work before its report is sent) | false |
 
 These seven existing migrations enable RLS but do not FORCE it. The test pins that fact rather than claiming owner isolation. Supplemental `vendor_document_pdf_bytes` asserts ENABLE + FORCE and no client grants, exercising the forced expectation where the migration requires it. Service roles and table owners remain trusted. `platform_settings` reads are intentionally global; they are not an org-denial surface. Files' Accountant ticket-photo metadata exposure (GAP-01) is closed by 20261106232000.
 
@@ -175,6 +175,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/vendor-jobs/case-complete/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/case-decision/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/case-photos/confirm/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/vendor-jobs/case-photos/remove/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/case-share/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/photos/confirm/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/vendor-jobs/photos/sign/route.ts:1 | Enumerated only; outside representative selection |

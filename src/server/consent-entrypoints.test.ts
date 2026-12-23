@@ -140,6 +140,8 @@ const openRoutes: Record<string, Record<string, string>> = {
   "api/vendor-jobs/visit-propose/route.ts": { POST: "B095 admitted vendor token through app.b095_vendor_propose, no user session" },
   "api/vendor-jobs/visit-phone/route.ts": { POST: "B095 admitted vendor token through app.b095_vendor_record_phone, no user session" },
   "api/vendor-jobs/case-photos/confirm/route.ts": { POST: "Vendor link token authentication, no user session" },
+  // Spec-Change: VEN-29-AC4a (Design 2026-12-23): 「移除」 beside a photo of the finished work that isn't sent yet, for the same bearer.
+  "api/vendor-jobs/case-photos/remove/route.ts": { POST: "Vendor link token authentication, no user session" },
   "api/vendor-job-completion/route.ts": { POST: "Vendor link token authentication, no user session" },
   "api/vendor-documents/route.ts": { POST: "B-025 vendor document grant token, no user session" },
   "api/vendor-documents/pdf/route.ts": { POST: "B-025 vendor document grant token, no user session" },

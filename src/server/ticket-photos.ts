@@ -139,6 +139,20 @@ export async function removeRepairObject(path: string) {
   await deleteObject(path);
 }
 
+/** Whether the object is gone now, also when it was gone already. */
+export async function deleteRepairObject(path: string): Promise<boolean> {
+  const encoded = path.split("/").map((part) => encodeURIComponent(part)).join("/");
+  try {
+    const response = await storageRequest("DELETE", `/object/${PHOTO_BUCKET}/${encoded}`);
+    if (response.ok || response.status === 404) { await response.body?.cancel().catch(() => undefined); return true; }
+    // Storage answers a missing object with 400 and its own code.
+    const body = (await response.json().catch(() => null)) as { statusCode?: unknown } | null;
+    return response.status === 400 && String(body?.statusCode) === "404";
+  } catch {
+    return false;
+  }
+}
+
 export async function inspectRepairObject(path: string) {
   return ensureJpegObject(path);
 }
