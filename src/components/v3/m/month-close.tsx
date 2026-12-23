@@ -118,7 +118,7 @@ export function MonthCloseChecklist({ locale, month, today, checks, action }: Pr
     <ul className="card">
       {row("bank", checks.bank === 0 ? copy.bankDone : typeof checks.bank === "number" ? text("bank", checks.bank) : money.bank, copy.review, "/m/bank",
         !passed.bank && <p>{copy.bankNote}</p>)}
-      {row("statements", typeof checks.statements !== "number" || ((checks.changed || problems.length || checks.undelivered) && !checks.statements) ? t("i_nav_stmt")
+      {row("statements", typeof checks.statements !== "number" || ((checks.changed || problems.length || checks.undelivered) && !checks.statements) ? copy.statementsTitle
         : checks.statements === 0 ? copy.statementsDone : text("statements", checks.statements),
         checks.changed ? copy.correct : copy.prepare, problems.some(problem => problem.kind === "missing") || (checks.reportProblems && !checks.statements && !checks.undelivered) ? null : "/m/statements",
         <>{checks.changed > 0 && <p>{text("changed")}</p>}{checks.undelivered ? <p>{text("undelivered", checks.undelivered)}</p> : null}

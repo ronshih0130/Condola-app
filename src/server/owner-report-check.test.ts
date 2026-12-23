@@ -93,3 +93,11 @@ test("an unreadable report needs the box, not ticked in advance, and the box nam
   assert.equal(box(render({ reportProblems: [problem("mixed", "nobody")] })), "", "nothing to confirm for the other warnings");
   assert.equal(errorText(makeT("zh-TW"), "errors.reportsUnread"), "請先勾選，再月結。");
 });
+
+test("the English page says reports everywhere, never statements (Design 2026-12-23)", () => {
+  const all = [problem("earlier", "me"), problem("payment", "me"), problem("unreadable", "nobody")];
+  const pages = [{}, { statements: 2, undelivered: 1, changed: 1, bank: 1, expenses: 1, reports: 1 }, { reportProblems: all }, { statements: "retry" as const }, { closedAt: "2030-12-01 09:00" }].map(checks => render(checks, "en"));
+  for (const html of pages) assert.doesNotMatch(html.replace(/<[^>]*>/g, " "), /statement/i);
+  assert.match(pages[0], /All owner reports are done/);
+  assert.match(pages[1], /Owner reports not made yet · 2/);
+});
