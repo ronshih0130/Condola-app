@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
-import { respondTime } from "./b088-visit";
+import { chooseVisitAgain, respondTime, tenantVisitAsk } from "./b088-visit";
 import { proposeVendorVisit, recordStaffPhone } from "./b095-vendor-visit";
 import { completeVendorCase, staffReopenRepair } from "./b097-vendor-close";
 import { svc } from "./db";
@@ -318,10 +318,10 @@ export async function payment(over: { contact?: string; user?: string; periods?:
   [ORG_ID, lease.property, lease.id, over.contact ?? lease.contact, day(0), over.user ?? lease.user, over.amount ?? 1000 * periods.length])).rows[0].id as string;
 }
 /** What the page says it showed about payments that may be the same money (MGT-226). */
-export async function shown(id: string) {
-  const report = (await db.query("SELECT id::text,lease_id::text lease,amount_minor::text FROM payments WHERE org_id=$1 AND id=$2", [ORG_ID, id])).rows[0];
-  const bills = (await db.query<AllocationInvoice>(`SELECT id::text,balance_minor::text,period_start::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND ${ALLOCATION_BILLS_SQL}`, [ORG_ID, report.lease])).rows;
-  return recordedValue(id, await recordedPaymentsOn(db, ORG_ID, report, bills));
+export async function shown(id: string, client = db) {
+  const report = (await client.query("SELECT id::text,org_id::text org,lease_id::text lease,amount_minor::text FROM payments WHERE id=$1", [id])).rows[0];
+  const bills = (await client.query<AllocationInvoice>(`SELECT id::text,balance_minor::text,period_start::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND ${ALLOCATION_BILLS_SQL}`, [report.org, report.lease])).rows;
+  return recordedValue(id, await recordedPaymentsOn(client, report.org, report, bills));
 }
 /** Staff confirm it. These tests pay equal amounts on one lease, so staff looked at the others and said that this is another payment. */
 export const confirm = async (id: string, who = admin) => confirmPayment(who, id, { recordedShown: await shown(id) });
@@ -391,7 +391,10 @@ export async function appointment(result: Promise<{ status: string; appointmentI
   return r.appointmentId!;
 }
 export const propose = (r: Repair, start: string) => appointment(proposeVendorVisit(r.token, { requestId: randomUUID(), start, reason: null }));
-export const staffPhone = (r: Repair, start: string) => appointment(recordStaffPhone(admin, { ticketId: r.ticket, requestId: randomUUID(), start }));
+export async function staffPhone(r: Repair, start: string) {
+  const reopened = (await db.query("SELECT app.b088_staff_reopen($1,$2)::text id", [ORG_ID, r.ticket])).rows[0].id as string | null;
+  return appointment(recordStaffPhone(admin, { ticketId: r.ticket, requestId: randomUUID(), start, ...(reopened ? { reopenId: reopened } : {}) }));
+}
 export async function respond(r: Repair, id: string, response: "accepted" | "change_requested") {
   assert.equal(await respondTime(tenant, { ticketId: r.ticket, requestId: randomUUID(), appointmentId: id, response,
     slots: response === "accepted" ? [] : ["weekday_evening"] }), "recorded");
@@ -409,6 +412,14 @@ export async function finishAndReopen(r: Repair) {
   assert.equal((await staffReopenRepair(admin, { ticketId: r.ticket, requestId: randomUUID(), reason: "Synthetic reason" })).status, "reopened");
   await settled();
 }
+/** After a reopen the tenant says again when somebody is home. No time can be agreed before that. */
+export async function answerAgain(r: Repair) {
+  const ask = await tenantVisitAsk(tenant, lease.id, r.ticket);
+  assert.ok(ask && ask.chooseAgain !== null, "the repair waits for an answer");
+  assert.equal(await chooseVisitAgain(tenant, { ticketId: r.ticket, requestId: randomUUID(), reopenId: ask.chooseAgain, slots: ["weekday_day", "weekend"] }), "recorded");
+  await settled();
+}
+export const reopenAndAnswer = async (r: Repair) => { await finishAndReopen(r); await answerAgain(r); };
 export const at = async (instant: string) => (await db.query("SELECT to_char($1::timestamptz AT TIME ZONE $2,'YYYY-MM-DD HH24:MI') t", [instant, it.timezone])).rows[0].t as string;
 export const sentence = (p: Push) => p.text.split("\n")[0];
 export const confirmed = async (instant: string) => `${it.property}的到場時間 ${await at(instant)} 已確認。`;

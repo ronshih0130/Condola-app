@@ -16,9 +16,9 @@ import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delive
 import { rejectedReportHistory } from "./b169-history";
 import { recordSamePayment } from "./same-payment";
 import { decideEstimate, submitEstimate } from "./repair-approval";
-import { admin, age, allowPeople, askLine, at, bill, cancelVisit, confirm, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
+import { admin, age, allowPeople, answerAgain, askLine, at, bill, cancelVisit, confirm, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
   LATE1, LATE2, lease, line, lineNowWorld, link, neverConnected, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, nothingOwed, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
-  payment, people, person, place, propose, rejected, repair, respond, row, rows, run, sentence, setPlatform, settled, shown, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
+  payment, people, person, place, propose, rejected, reopenAndAnswer, repair, respond, row, rows, run, sentence, setPlatform, settled, shown, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
   withEmail, withEnv, type Repair } from "./test-line-now";
 import { revokeVendorJob } from "./vendor-repair";
 
@@ -100,10 +100,13 @@ for (const months of ["one month", "several months", "no bill left"]) for (const
 for (const connected of [true, false]) test(`every result has its message or its line, except a report closed as the same payment: ${connected ? "connected" : "not connected"}`, () => withEmail(lease.contact, async () => {
   await nothingOwed();
   if (!connected) await linkIs("status='unlinked',unlinked_at=now(),notification_opt_in=false");
-  const attempts = async () => (await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts")).rows[0].n as number;
+  let hand = "";
+  // A payment that is taken back has its own older Email, as before. It isn't about this report.
+  const attempts = async () => (await db.query(`SELECT count(*)::int n FROM app.b028_delivery_attempts a LEFT JOIN app.b028_notification_events e
+    ON e.org_id=a.org_id AND e.id=a.source_id WHERE e.source_row_id IS DISTINCT FROM $1::uuid`, [hand])).rows[0].n as number;
   try {
     const report = await payment(), month = day(0).slice(0, 7);
-    const hand = (await recordPayment(admin, { leaseId: lease.id, amountMajor: 10, paidOn: day(0), last5: "12345", reference: "", requestId: randomUUID(), reportsShown: [report] })).paymentId;
+    hand = (await recordPayment(admin, { leaseId: lease.id, amountMajor: 10, paidOn: day(0), last5: "12345", reference: "", requestId: randomUUID(), reportsShown: [report] })).paymentId;
     await settled(); await run();
     const filed = await attempts();
     line.pushes = [];
@@ -591,7 +594,7 @@ test("H2 again while the first is open", async () => {
 });
 
 for (const [name, between] of [
-  ["", (r: Repair) => phone(r, LATE2)], [", a cancellation in between", cancelVisit], [", a reopening in between", finishAndReopen],
+  ["", (r: Repair) => phone(r, LATE2)], [", a cancellation in between", cancelVisit], [", a reopening in between", reopenAndAnswer],
 ] as [string, (r: Repair) => Promise<unknown>][]) test(`H2b there and back before the next run${name}`, async () => {
   const r = await repair();
   line.answer = () => 500;
@@ -750,7 +753,7 @@ test("H13 back after a refusal", async () => {
   }
 });
 test("H14 again after a cancelled visit", async () => {
-  for (const stop of [cancelVisit, finishAndReopen]) {
+  for (const stop of [cancelVisit, reopenAndAnswer]) {
     const r = await repair();
     line.pushes = [];
     await phone(r, LATE1);
@@ -1140,6 +1143,8 @@ test("K5 reopened not sent", async () => {
   assert.deepEqual(await note.reopened(r), [LINE]);
   assert.deepEqual(await note.reopened(r, { ...admin, locale: "en" }), [`The LINE message wasn't sent. Please tell ${r.vendorName} directly that this repair was reopened.`]);
   await onlyStaff(who => note.reopened(r, who), []);
+  await answerAgain(r);
+  assert.deepEqual(await note.reopened(r), [LINE], "the tenant's answer doesn't tell the vendor");
   await cutOff(() => propose(r, LATE1));
   assert.deepEqual(await note.reopened(r), [], "the vendor offers a time");
   for (const end of [(x: Repair) => revokeVendorJob(admin, x.ticket, x.job), (x: Repair) => db.query("UPDATE maintenance_tickets SET status='cancelled' WHERE id=$1", [x.ticket])]) {

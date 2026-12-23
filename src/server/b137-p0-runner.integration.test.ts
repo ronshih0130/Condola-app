@@ -21,7 +21,7 @@ import { confirmPayment } from "./domain";
 import { noRecipientResolver, runLinePushes, type LinePushRun } from "./line/push-runner";
 import type { LineRecipientResolver } from "./line/rent-pushes";
 import { P01_HANDOFF_KINDS, runHandoffPushes as olderHandoffPushes } from "./line/test-older-handoff-pushes";
-import { it, link as connect, people, pepper, rows as endOf, switches, useDatabase, workerSwitchesOn } from "./test-line-now";
+import { it, link as connect, people, pepper, rows as endOf, shown, switches, useDatabase, workerSwitchesOn } from "./test-line-now";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 // Guard NOT ready: no explicit LINE_PUSH_MONTHLY_LIMIT (the implicit 180 default does not count).
@@ -565,7 +565,7 @@ async function confirmedPayment(amount = 1000) {
     email: "synthetic@example.invalid", name: "Local", kind: "staff", role: "manager",
     orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
   const previous = process.env.BRAND_V2;
-  try { process.env.BRAND_V2 = "true"; await confirmPayment(manager, payment); }
+  try { process.env.BRAND_V2 = "true"; await confirmPayment(manager, payment, { recordedShown: await shown(payment, db) }); }
   finally { if (previous === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = previous; }
   assert.equal((await db.query("SELECT 1 FROM app.b120_handoff_events WHERE kind='payment_confirmed' AND source_id=$1", [payment])).rowCount, 1);
   return payment;

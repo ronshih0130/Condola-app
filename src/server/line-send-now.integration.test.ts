@@ -106,10 +106,12 @@ test("a confirmed visit time: the vendor records a phone call, so nobody is told
 });
 
 test("the save never waits for LINE, and no database transaction is open while LINE is asked", async () => {
-  let release = () => {}, open = -1;
+  let release = () => {}, open: unknown;
   const wait = new Promise<void>(resolve => { release = resolve; });
   line.answer = async () => {
-    open = (await db.query(`SELECT count(*)::int n FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND xact_start IS NOT NULL`)).rows[0].n;
+    // The app's own connections. The database's own housekeeping can run at any time.
+    open = (await db.query(`SELECT query FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND xact_start IS NOT NULL
+      AND backend_type='client backend'`)).rows;
     await wait;
     return 200;
   };
@@ -118,7 +120,7 @@ test("the save never waits for LINE, and no database transaction is open while L
   assert.equal(await note.payment(id), undefined, "nothing while LINE is still being asked");
   release();
   await settled();
-  assert.equal(open, 0);
+  assert.deepEqual(open, []);
   await one(id, "sent");
 });
 
