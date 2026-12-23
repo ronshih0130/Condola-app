@@ -197,8 +197,8 @@ test("a late Taipower bill goes to the owner of its last day, once, also after t
 test("an owner added by the import today, two owners, and no owner", async () => {
   const today = await text("SELECT current_date::text AS v"), imported = await home("new", today);
   await bill(imported, nov); await report(imported.owner, nov);
-  assert.equal((await stored((await pay(admin, imported.id, 100, `${nov}-28`)).paymentId)).month, dec);
-  assert.deepEqual(await sums(imported.owner, dec), [100, 0]);
+  assert.equal((await stored((await pay(admin, imported.id, 100, `${nov}-28`)).paymentId)).month, today.slice(0, 7), "their first report, not the month after November's (AC7)");
+  assert.deepEqual([await sums(imported.owner, dec), await sums(imported.owner, today.slice(0, 7))], [[0, 0], [100, 0]]);
 
   const shared = await home(), second = await ownerContact("Synthetic second owner");
   await owns(shared.property, second, "2020-01-01"); await fee(second, 1000, "2020-01-01");
@@ -270,7 +270,7 @@ test("asking for the month stores nothing, and only the company's staff can ask"
   await bill(f, nov); await report(f.owner, nov);
   const payment = { orgId: ORG_ID, propertyId: f.property, currency: "TWD", day: `${nov}-28` };
   const ask = (user: string, org = ORG_ID) => tx(user, async (c) => { await asApiRole(c, "authenticated"); return previewPaymentMonth(c, { ...payment, orgId: org }); }, undefined, { isolation: "repeatable read", readOnly: true });
-  assert.equal(await ask(USERS.admin), dec);
+  assert.deepEqual(await ask(USERS.admin), { month: dec, start: null });
   assert.equal(await tx(USERS.admin, (c) => previewPaymentMonth(c, { ...payment, day: `${dec}-02` })), null);
   await assert.rejects(ask(USERS.tenant)); await assert.rejects(ask(USERS.admin, ORG2_ID));
   const rights = (await db.query(`SELECT proname, prosecdef, has_function_privilege('anon',oid,'EXECUTE') AS anon, has_function_privilege('public',oid,'EXECUTE') AS everyone,

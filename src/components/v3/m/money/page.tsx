@@ -21,9 +21,11 @@ import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import { quietRejectAvailable } from "../../../../server/b169-reject";
 import { rejectedReportHistory, type RejectedHistory } from "../../../../server/b169-history";
 import { MoneyRejectFeedback } from "./reject-feedback";
+import { confirmedPayment } from "../../../../server/mgt195-after-confirm";
+import { ConfirmedLine } from "./confirmed-line";
 
 export const MONEY_SUSPENSE_KEY_PARAMS = [
-  "month", "tab", "close", "cursor", "confirm", "error", "rlog", "log", "billLog", "billAfter", "bill", "via", "nk", "nt", "nz",
+  "month", "tab", "close", "cursor", "confirm", "error", "rlog", "log", "billLog", "billAfter", "bill", "confirmed", "via", "nk", "nt", "nz",
 ] as const;
 // One-shot toasts remove these flags in place, so the list must keep its current boundary.
 export const MONEY_SUSPENSE_KEY_EXCLUDED_PARAMS = ["done", "proxyDone"] as const;
@@ -83,7 +85,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   } : undefined;
   // B-057 S4 (daily_ops_pay_confirm ON only): the 確認已繳款 panel for ?confirm=, and the empty-month line.
   let bannerError = moneyConfirmBannerError(session, undefined, params.error);
-  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; rejectedToast: boolean; rejectedRetryHref?: string;
+  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; confirmed?: React.ReactNode; rejectedToast: boolean; rejectedRetryHref?: string;
     rejectedHistory: { leaseId: string; data: RejectedHistory } | null; proxyAudit?: ProxyMoneyAudit } | null = null;
   if (payConfirm) {
     let panel: React.ReactNode = null;
@@ -106,7 +108,11 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     const proxyDone = params.proxyDone && isUuid(params.proxyDone) ? params.proxyDone : undefined;
     const leases = data.bills.state === "ready" ? data.bills.rows.map(row => row.leaseId) : [];
     const proxyAudit = leases.length || proxyDone ? await proxyMoneyAudit(session, leases, data.month, proxyDone) : undefined;
-    ops = { ...(proxyAudit ? { proxyAudit } : {}), payConfirm: true, panel, emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
+    // MGT-195-AC2/AC3: the payment this person has just confirmed.
+    const confirmedId = params.confirmed ?? proxyDone;
+    const confirmed = confirmedId ? await confirmedPayment(session, confirmedId) : null;
+    ops = { ...(proxyAudit ? { proxyAudit } : {}), payConfirm: true, panel,
+      ...(confirmed ? { confirmed: <ConfirmedLine payment={confirmed} locale={session.locale} proxied={params.confirmed === undefined} /> } : {}), emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
       rejectedToast: params.done === "rejected",
       // An unavailable reports read can fall back to the all tab. Retry the requested view instead.
       ...(params.done === "rejected" ? { rejectedRetryHref: moneyHref(data.month, moneyTab(params.tab), params.cursor) } : {}),
