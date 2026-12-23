@@ -93,7 +93,7 @@ test.before(async () => {
   await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
   await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref',messaging_access_token_ref='local-token' WHERE id=$1", [channel]);
   await db.query("SELECT app.b033_channel_verify($1)", [channel]);
-  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,400)", [channel, ORG_ID]);
+  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [channel, ORG_ID]);
   process.env.LINE_CHANNEL_SECRETS = JSON.stringify({ "local-ref": { secret: "synthetic", identityPepper: pepper, destination: "synthetic" } });
   process.env.LINE_MESSAGING_TOKENS = JSON.stringify({ "local-token": "synthetic-token" });
   const l = (await db.query(`SELECT l.id,l.property_id,l.unit_id,l.target_room_id,c.id contact,c.user_id::text uid FROM leases l
