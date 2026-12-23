@@ -44,6 +44,9 @@ import { brandV3AuditCopy } from "../../../../i18n/lanes/brand-v3-r5-audit";
 import { mgt202 } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { actionSaveMoveOutDate } from "../../../../server/move-out-date-action";
 import { MoveOutForm } from "./move-out-form";
+import { coTenantBlockText, mgt204Copy } from "../../../../i18n/lanes/brand-v3-mgt204";
+import { actionAddCoTenant, actionCoTenantOptions, actionRemoveCoTenant } from "../../../../server/cotenants-action";
+import { AddCoTenantDialog, RemoveCoTenantDialog } from "./cotenants";
 import { actionCorrectImportedLease } from "../../../../server/imported-lease-terms-action";
 import { ImportedLeaseTermsBlocked, ImportedLeaseTermsForm } from "./mgt201-form";
 import { InviteCardV3 } from "../invite-card";
@@ -67,7 +70,7 @@ import { mgt180CanMessage, mgt180Crumb, mgt180EmptyBills, mgt180IsNavigation, mg
 import { MGT180_SIGNING_ANCHOR, Mgt180BillsCard, Mgt180Error, Mgt180Header, Mgt180Loading, Mgt180Styles, Mgt180Successor, Mgt180TenantsCard, Mgt180TermsCard,
   mgt180MessageLabel } from "./mgt180-view";
 
-export type Mgt180Query = { saved?: string; tab?: string; created?: string; idv?: string; edit?: string; history?: string; after?: string; error?: string; changed?: string };
+export type Mgt180Query = { saved?: string; added?: string; tab?: string; created?: string; idv?: string; edit?: string; history?: string; after?: string; error?: string; changed?: string };
 
 /**
  * MGT-180 (Round 50): the Brand 3.0 lease page at /m/leases/[id]. Returns null (the host renders the shipped page,
@@ -156,7 +159,7 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
     <Mgt180Header id={id} crumb={mgt180Crumb({ propertyName: displaySampleName(lease.propertyName) }, name)} title={title} line={line} urgent={urgent}
       lineLink={line?.kind === "activePast" && lease.moveOut?.act && !lease.movedOutOn ? { href: mgt180MoveOutHref(id), text: mgt202.record } : undefined}
       tenant={primary && name ? { name, href: `/m/tenants/${encodeURIComponent(primary.contactId)}` } : undefined} room={room} menu={menu} tabs={tabs} current={route.tab} />
-    {lease.cancel && <>
+    {(lease.cancel || lease.coTenants) && <>
       {/* eslint-disable-next-line @next/next/no-css-tags -- same dialog as signing, including leases without a signing card */}
       <link rel="stylesheet" href="/brand/v3/esign.css" />
     </>}
@@ -268,6 +271,27 @@ async function LeaseHistory({ viewer, id, title, after, tab }: { viewer: Session
   </section>;
 }
 
+/** MGT-204: what an administrator or manager can do on the 租客 card. The invitation cards below it follow from the row alone. */
+function coTenantChange(id: string, lease: Mgt180Lease, tenants: Mgt180Tenant[], role: string, cards: TenantInviteCard[] | null, addedId?: string) {
+  const state = lease.coTenants, copy = mgt204Copy("zh-TW");
+  if (!state) return;
+  const person = tenants.find(tenant => tenant.role === "co_tenant" && tenant.contactId === addedId);
+  const card = person && cards?.find(row => row.contactId === person.contactId)?.data;
+  const own = card?.state === "pending" || (card?.state === "none" && !card.closed);
+  return {
+    saved: person && (own ? copy.addedInvite : copy.added)(displaySampleName(person.name)),
+    add: !state.add ? undefined : state.add.blocked
+      ? <p className="v3-lease-note" data-testid="cotenant-blocked">{coTenantBlockText(state.add.blocked, role === "admin")}</p>
+      : <AddCoTenantDialog leaseId={id} paper={state.add.paper} admin={role === "admin"} idempotencyKey={randomUUID()} options={actionCoTenantOptions} action={actionAddCoTenant} />,
+    row: (tenant: Mgt180Tenant) => {
+      const can = tenant.role === "co_tenant" ? state.remove[tenant.contactId] : undefined, name = displaySampleName(tenant.name);
+      return can === "allowed" ? { below: <RemoveCoTenantDialog leaseId={id} contactId={tenant.contactId} name={name} invited={state.invited.includes(tenant.contactId)}
+          idempotencyKey={randomUUID()} action={actionRemoveCoTenant} /> }
+        : can === "joined" ? { below: <p className="v3-lease-note" data-testid="cotenant-joined">{copy.joined(name)}</p>, saysJoined: true } : null;
+    },
+  };
+}
+
 /** AC3 概要: cards side by side in the page (never nested), in the story's order, each only when it applies. */
 async function Summary({ viewer, id, query, lease, tenants, role, cards, joined, signingCard, signingV3, paperV3, leasesEdit, depositTab, settlementTab, room, successor }: {
   viewer: Session; id: string; query: Mgt180Query; lease: Mgt180Lease; tenants: Mgt180Tenant[]; role: string; cards: TenantInviteCard[] | null;
@@ -313,7 +337,8 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
   return <div className="v3-lease-cards" data-testid="mgt180-summary">
     {banner}
     {signingTop && signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>}
-    <Mgt180TenantsCard tenants={tenants} joined={manager ? joined : null} phones={manager && tenants.some(t => "phone" in t)} />
+    <Mgt180TenantsCard tenants={tenants} joined={manager ? joined : null} phones={manager && tenants.some(t => "phone" in t)}
+      change={leasesEdit ? coTenantChange(id, lease, tenants, role, cards, query.added) : undefined} />
     {manager && cards && cards.length > 0 && <section id="tenant-invite" data-lease-page={id} className="v3-invite-page v3-lease-slot" data-slot="invites">
       <InviteLanding />
       {/* eslint-disable-next-line @next/next/no-css-tags */}
