@@ -12,17 +12,14 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 // Spec-Change: MGT-172 — the B017 inventory pins this flag-only metadata probe.
 /** Metadata failure keeps legacy lease creation unchanged. Never infer enabled from a
  * failed lookup. The write transaction must recheck if this probe succeeds. */
-export async function roomInviteEnabledForOrg(orgId: string) {
+export async function roomInviteEnabledForOrg(orgId: string, onFailure: "off" | "throw" = "off") {
   try {
-    return await readRoomInviteEnabled(orgId);
-  } catch {
+    const result=await query<{enabled:boolean}>(`SELECT ${roomInviteFlagSql("$1::uuid")} AS enabled`,[orgId]);
+    return result.rows[0]?.enabled===true;
+  } catch (error) {
+    if (onFailure === "throw") throw error; // MGT-193-AC1: this reader must tell "off" from "could not be read"
     return false;
   }
-}
-/** The same probe for a reader that must tell "off" from "could not be read" (MGT-193-AC1). */
-export async function readRoomInviteEnabled(orgId: string) {
-  const result=await query<{enabled:boolean}>(`SELECT ${roomInviteFlagSql("$1::uuid")} AS enabled`,[orgId]);
-  return result.rows[0]?.enabled===true;
 }
 
 export type RoomInviteRow =

@@ -3042,7 +3042,7 @@ test("MGT-172 Today room-invite OFF and failed flag probe precede guard and busi
   const off = { state: "off" } as const;
   for (const failed of [false, true]) {
     const calls: string[] = [], logged: string[] = [];
-    const {roomInviteEnabledForOrg, readRoomInviteEnabled} = compile(read("src/server/room-invite.ts"), name => {
+    const {roomInviteEnabledForOrg} = compile(read("src/server/room-invite.ts"), name => {
       if (name === "./db") return {query: async () => { calls.push("flag"); if (failed) throw new Error("fixture lookup failure"); return {rows:[{enabled:false}]}; }};
       if (name === "./portal-tenant-gate") return {roomInviteFlagSql: () => "false", roomInviteTargetSql: () => "false"};
       return {};
@@ -3050,7 +3050,7 @@ test("MGT-172 Today room-invite OFF and failed flag probe precede guard and busi
     const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
       if (name === "./access") return {management, esignEnabled: () => true, EsignDenied, EsignUnavailable};
       if (name === "../errors") return {FlowError, logServerError: (tag: string) => { logged.push(tag); }};
-      if (name === "../room-invite") return {roomInviteEnabledForOrg, readRoomInviteEnabled};
+      if (name === "../room-invite") return {roomInviteEnabledForOrg};
       if (name === "../b017-custom-role-governance") return {guardEffectiveSession: () => assert.fail("OFF authority guard")};
       if (name === "../db") return {svc: () => assert.fail("OFF business read")};
       return {};
@@ -3087,7 +3087,7 @@ test("MGT-172 Today invite failure reader distinguishes permission/esign OFF fro
         requireManagement: () => undefined, requireEsign: () => undefined,
         requireEsignOrganization: async () => { if (scenario === "esign-org-off") throw new EsignUnavailable("fixture"); } };
       if (name === "../errors") return {FlowError, logServerError: (tag: string) => { logged.push(tag); }};
-      if (name === "../room-invite") return {readRoomInviteEnabled: async () => { calls.push("flag"); return true; }};
+      if (name === "../room-invite") return {roomInviteEnabledForOrg: async () => { calls.push("flag"); return true; }};
       if (name === "../b017-custom-role-governance") return {
         guardEffectiveSession: async () => { calls.push("guard"); if (scenario === "permission-denied") throw new FlowError("errors.forbidden"); return viewer; },
         withEffectiveAuthority: async (_c: unknown, _s: unknown, _k: unknown, run: () => Promise<unknown>) => run(),

@@ -863,7 +863,7 @@
   },
   "src/server/room-invite.ts#roomInviteEnabledForOrg": {
     "reason": "Spec-Change: MGT-172. Feature-flag metadata predicate only, before current leases.edit authority and any business reads. Returns one org-scoped boolean; lookup failures fail closed. No business data, writes, or authority.",
-    "sha256": "1fca00ca56a03a3fd7b96b8d7c2c223ffcf99410736562e46c625c40965fc3ea"
+    "sha256": "0ad1ee68993b3b879560d35a06c27ac53d642e73c7ee1e144c3ea5af1bf3f4bb"
   },
   "src/server/esign/create-signing.ts#settleCreateSigning": {
     "reason": "Spec-Change: MGT-172. Internal system completion only after the original authorized lease create commits its start receipt; exact org/lease/request/digest and unsettled started row. Records one existing result enum even after permission/flag denial. No business reads, no invitation or version writes, no provider call, no request entry.",
