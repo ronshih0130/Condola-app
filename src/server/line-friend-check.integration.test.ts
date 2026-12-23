@@ -277,7 +277,7 @@ test("PLT-55 leaving the account while LINE answers is newer than the question",
   assert.deepEqual([again.friend_state, again.is_friend], [true, true]);
   assert.ok(again.recipient_id);
   // A stale or future question, or one about somebody else, writes nothing.
-  const flow = (await db.query("SELECT id FROM app.b033_line_flows WHERE verified_hash=$1 ORDER BY created_at DESC LIMIT 1", [hash()])).rows[0].id;
+  const flow = (await db.query("SELECT id FROM app.b033_line_flows WHERE verified_hash=$1 ORDER BY verified_at DESC LIMIT 1", [hash()])).rows[0].id;
   for (const minutes of [-10, 10]) assert.equal((await db.query("SELECT app.line_friend_answered($1,$2,false,clock_timestamp()+$3*interval '1 minute') ok", [flow, hash(), minutes])).rows[0].ok, false);
   assert.equal((await db.query("SELECT app.line_friend_answered($1,$2,false,clock_timestamp()) ok", [flow, "0".repeat(64)])).rows[0].ok, false);
   assert.equal((await state()).is_friend, true);
