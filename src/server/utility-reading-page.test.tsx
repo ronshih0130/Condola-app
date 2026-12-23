@@ -6,7 +6,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { PrevReading } from "../components/v3/m/utilities/prev-reading";
-import { ReadingRefusal, readingRefusal } from "../components/v3/m/utilities/reading-refusal";
+import { ReadingOverlap, ReadingRefusal, readingRefusal } from "../components/v3/m/utilities/reading-refusal";
 import { makeT } from "../i18n";
 import * as copy from "../i18n/lanes/brand-v3-reading";
 import { typedReading, typedReadingParams } from "../lib/typed-readings";
@@ -37,7 +37,7 @@ async function page(reading: ReadingView | null, params: Record<string, string> 
     "@/components/v3/m/utilities/taipower-form": { TaipowerChoice: noop }, "@/components/v3/m/utilities/taipower-panel": { TaipowerPanel: noop }, "@/i18n/lanes/brand-v3-taipower": { taipowerCopy: () => ({}) },
     "@/server/taipower-bill": { taipowerView: async () => null }, "@/server/taipower-action": {},
     "@/server/utility-posting": { listUtilityBoard: async (...args: unknown[]) => ({ spaces: spaces(args[7] as string | undefined), runs: [], page: 1, runPage: 1, hasMore: false, runHasMore: false }), utilityRunDetail: async () => detail },
-    "@/components/v3/m/utilities/prev-reading": { PrevReading }, "@/components/v3/m/utilities/reading-refusal": { ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading },
+    "@/components/v3/m/utilities/prev-reading": { PrevReading }, "@/components/v3/m/utilities/reading-refusal": { ReadingOverlap, ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading },
     "@/server/utility-last-reading": { readingView: async (_: unknown, request: { typed?: string; rate?: string; error?: string }) => { asked.push(request); return reading && { ...reading, rate: reading.rate ?? (request.error ? request.rate ?? null : null) }; } },
   };
   const { outputText } = ts.transpileModule(readFileSync("src/app/m/rent/utilities/page.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } });
@@ -139,6 +139,19 @@ test("out of order, the review warns when the month starts below the last regist
   const html = await page(view({ last: {}, below: [ROOM] }), {}, { status: "draft", previousKwh: 1070 });
   assert.equal(html.match(/data-testid="reading-differs"/g)?.length, 1);
   assert.equal(field(html, "kwh-prev-A"), "1070");
+});
+
+test("MGT-219-AC5: readings that overlap a registered month say which one, once a room, beside the sentence about the start only when that differs too", async () => {
+  const zh = "|A：度數與2026 年 10 月的電費有部分重疊。|如果更換過電表，且度數正確，即可繼續。如果沒有更換，請核對兩個月的度數；如果都正確，請先聯絡租多啦，以免重複收費。 |聯絡租多啦|";
+  const shown = (html: string) => [html.match(/data-testid="reading-differs"/g)?.length ?? 0, ...[...html.matchAll(/<div[^>]*data-testid="reading-overlaps">[\s\S]*?<\/div>/g)].map(one => text(one[0]))];
+  const last = { [ROOM]: { kwh: 1080, month: "2026-11", sameTenant: true, blank: true as const } }, overlaps = { [ROOM]: "2026-10" };
+  const only = await page(view({ last, overlaps }), {}, { status: "draft", previousKwh: 1080 });
+  assert.deepEqual(shown(only), [0, zh]);
+  assert.match(only, /<i>confirm/, "nobody is stopped");
+  assert.deepEqual(shown(await page(view({ last, overlaps }), {}, { status: "draft", previousKwh: 1070 })), [1, zh]);
+  assert.deepEqual(shown(await page(view({ last }), {}, { status: "draft", previousKwh: 1070 })), [1]);
+  assert.deepEqual(shown(await page(view({ last, overlaps }), {}, { status: "posted", previousKwh: 1070 })), [0], "registered already");
+  assert.equal(text(renderToStaticMarkup(<ReadingOverlap locale="en" label="A" month="2026-10" />)), "|A：These readings partly overlap those registered for October 2026.|If the meter was replaced and the readings are correct, you can continue. If it wasn&#x27;t, check the readings of both months. If both are correct, contact Condola support first, so that nothing is charged twice. |Contact Condola support|");
 });
 
 test("a reading below the billed one, and the price check, say how to go on", async () => {

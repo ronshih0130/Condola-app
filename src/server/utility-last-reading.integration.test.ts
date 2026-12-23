@@ -802,16 +802,27 @@ async function lateMonths() {
     await register(x, M2, [[1080, 1170]]);
     const filled = (await page(x, M4))!.last[x.unit];
     await prepare(x, M4, [[1080, 1260]]);
-    found.push([august, filled?.kwh ?? null, filled?.blank ?? null, (await page(x, M4))!.below?.length ?? 0]);
+    found.push([august, filled?.kwh ?? null, filled?.blank ?? null, (await page(x, M4))!.overlaps?.[x.unit] ?? null, (await page(x, M4))!.below ?? null]);
     // From where the electricity was really registered to: nothing to warn about, and NT$1,040 for the readings.
     const { runId } = await prepare(x, M4, [[1170, 1260]]);
-    found.push((await page(x, M4))!.below ?? null);
+    found.push((await page(x, M4))!.overlaps ?? null);
     await confirmUtilityRun(admin, runId);
   }
   return found;
 }
 test("reading order: a month registered late, under one without use or split equally: the page never fills in a figure that was charged already, and the review warns (complete bills on and off)", async () => {
-  const expected = [["0 kWh", 1080, true, 1], null, ["even", null, null, 1], null];
+  const expected = [["0 kWh", 1080, true, M2, null], null, ["even", null, null, M2, null], null];
   assert.deepEqual(overlapped, expected, "complete bills off");
   assert.deepEqual(await lateMonths(), expected, "on");
+});
+
+test("MGT-219-AC5: a replaced sub-meter: the latest month that its readings overlap is named, room by room, and nobody is stopped", async () => {
+  const x = await home("owner", true);
+  await register(x, M1, [[0, 90], [0, 90]]);
+  await register(x, M2, [[90, 150], [0, 20]]);
+  const { runId } = await prepare(x, M3, [[0, 100], [20, 60]]);
+  assert.deepEqual((await page(x, M3))!.overlaps, { [x.spaces[0]]: M2, [x.spaces[1]]: M1 });
+  await confirmUtilityRun(admin, runId);
+  await prepare(x, M4, [[150, 200], [90, 120]]);
+  assert.equal((await page(x, M4))!.overlaps, undefined);
 });

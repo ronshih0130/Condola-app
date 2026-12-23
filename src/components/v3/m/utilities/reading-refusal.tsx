@@ -7,6 +7,13 @@ import type { BilledHelp, OrderHelp } from "../../../../server/utility-last-read
 /** The refusals this notice explains in full, in place of the general sentence. */
 export const readingRefusal = (error: string | undefined) => error === "errors.utilityBilled" || error === "errors.utilityLower" || error === "errors.utilityOrder";
 
+/** MGT-219-AC5: the reviewed readings have kWh of `month` too. A warning only: after a replaced sub-meter both can be right. */
+export function ReadingOverlap({ locale, label, month }: { locale: Locale; label: string; month: string }) {
+  const c = readingCopy(locale);
+  return <div className="alert warn v3-reading-refusal" data-testid="reading-overlaps"><p>{label}：{fill(c.overlaps, { other: readingMonth(month, locale) })}</p>
+    <p>{c.overlapsCheck} <a href="mailto:service@condola.app">{c.contact}</a></p></div>;
+}
+
 /** Why a reading was refused on 電費登記, and the way on that ends at the right amount. */
 export function ReadingRefusal({ locale, error, billed, order = null, rooms = [], unit }: { locale: Locale; error: string | undefined; billed: BilledHelp | null; order?: OrderHelp | null;
   /** The labels of the rooms `order` is about; none for a whole unit. */ rooms?: string[]; unit: { id: string; label: string } | null }) {

@@ -23,8 +23,9 @@ export type BilledHelp = { kind: "next"; month: string; runId: string | null } |
  *  months, or null when that isn't certain. earlier: an earlier month, registered after `month` was reviewed. restart: whichever of
  *  the two is later ends below the other, so its sub-meter was replaced and no figure of one month continues in the other. */
 export type OrderHelp = { month: string; other: string; runId: string; spaces: string[] } & ({ kind: "later" | "earlier"; restart?: true } | { kind: "billed"; tenant: "same" | "other" | null });
-/** below: in these spaces the month reviewed here has kWh of an earlier registered month, whichever one: not only the last. */
-export type ReadingView = { last: Record<string, LastReading>; below?: string[]; billed: BilledHelp | null; order?: OrderHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
+/** below: a later month is registered, and the month reviewed here starts below the last registered 本期度數 in these spaces.
+ *  overlaps (MGT-219-AC5): per space, the latest earlier month that has some of the kWh reviewed here. Not only the nearest month. */
+export type ReadingView = { last: Record<string, LastReading>; below?: string[]; overlaps?: Record<string, string>; billed: BilledHelp | null; order?: OrderHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
 type Request = { unitId: string; spaceIds: string[]; month: string; error?: string; typed?: string | string[]; rate?: string };
 
 type Reading = { spaceId: string; leaseId: string | null; previousKwh: number | null; currentKwh: number | null; kwh: number | null };
@@ -151,7 +152,8 @@ export async function readingView(session: Session, request: Request): Promise<R
     // Out of order: a later registered month already starts from a figure. Continuing from the same one would charge the same kWh twice.
     const later = runs.some(run => run.month > request.month), run = all.find(run => run.month === request.month);
     const before = (id: string) => runs.find(run => run.month < request.month && readings(run.inputs).some(row => row.spaceId === id));
-    const registered = (id: string) => runs.flatMap(run => run.month < request.month && run.status === "posted" ? spans(run.inputs).get(id) ?? [] : []);
+    /** The latest earlier month that has kWh of this span there. */
+    const overlapped = (id: string, span: Span) => runs.find(run => run.month < request.month && run.status === "posted" && overlap(span, spans(run.inputs).get(id)))?.month;
     for (const id of later ? [] : request.spaceIds) {
       const run = before(id);
       const kwh = run && readings(run.inputs).find(row => row.spaceId === id)!.currentKwh;
@@ -160,11 +162,13 @@ export async function readingView(session: Session, request: Request): Promise<R
       // A later or in-between month that was only reviewed: leave the field to the person, and still say what the last figure was.
       const reviewed = all.some(other => other.status === "draft" && other.month > run.month && other.month !== request.month);
       // Registered late: an earlier month went on from this figure, so it was charged from here already.
-      const passed = registered(id).some(span => span.from <= kwh * 1000 && kwh * 1000 < span.to);
+      const at = Math.round(kwh * 1000), passed = overlapped(id, { from: at, to: at + 1 });
       last[id] = { kwh, month: run.month, sameTenant: same(were(run, id), now.who(id)), ...((reviewed || passed) && { blank: true as const }) };
     }
-    // 確認登記電費 counts every earlier registered month as shown to the person, so the review warns for every one that has some of these kWh.
-    const below = run ? [...spans(run.inputs)].flatMap(([id, span]) => registered(id).some(other => overlap(span, other)) ? [id] : []) : [];
+    // The review still says when its figures don't continue from the last registered one, or both would be charged unnoticed.
+    const below = later && run ? [...spans(run.inputs)].flatMap(([id, span]) => { const last = before(id), other = last && spans(last.inputs).get(id); return last?.status === "posted" && overlap(span, other) ? [id] : []; }) : [];
+    // 確認登記電費 counts every earlier registered month as shown to the person, so the review names one whenever there is any.
+    const overlaps = Object.fromEntries((run ? [...spans(run.inputs)] : []).flatMap(([id, span]) => { const month = overlapped(id, span); return month ? [[id, month]] : []; }));
 
     const help = async (): Promise<BilledHelp> => {
       const contactUs = { kind: "contact" } as const, run = runs.find(run => run.month === request.month && run.status === "posted");
@@ -199,6 +203,6 @@ export async function readingView(session: Session, request: Request): Promise<R
       }
       return null;
     };
-    return { last, ...(below.length && { below }), billed: request.error === "errors.utilityBilled" ? await help() : null, ...(request.error === "errors.utilityOrder" ? { order: await order() } : {}), typed, rate: request.error && request.rate !== undefined ? request.rate : null };
+    return { last, ...(below.length && { below }), ...(Object.keys(overlaps).length && { overlaps }), billed: request.error === "errors.utilityBilled" ? await help() : null, ...(request.error === "errors.utilityOrder" ? { order: await order() } : {}), typed, rate: request.error && request.rate !== undefined ? request.rate : null };
   }), requireOrgScope(session));
 }
