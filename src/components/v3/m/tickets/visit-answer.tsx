@@ -8,7 +8,7 @@ import { displaySampleName } from "../../../../sample-name";
 import type { StaffVisit } from "../../../../server/b095-vendor-visit";
 import { leaseInviteCardsV3 } from "../../../../server/invite-card";
 import { actionRecordStaffAnswer } from "../../../../server/staff-visit-actions";
-import { askable, loadStaffAnswer, type StaffAnswer } from "../../../../server/staff-visit-answer";
+import { loadStaffAnswer, type StaffAnswer } from "../../../../server/staff-visit-answer";
 import type { Session } from "../../../../server/types";
 import { RecordAnswerDialog } from "./record-answer";
 
@@ -56,7 +56,7 @@ export async function VisitAnswer(props: Props) {
     {notice ? <p data-testid="visit-not-joined">{fill(copy[notice.line], { name: notice.name })}</p> : null}
     {/* Also after a cancelled join, which left no answer (PLT-77-AC11): the card says so itself. Without any answer the card
         below asks. */}
-    {answer?.canRecord && visit.choice === "home" ? <RecordAnswerDialog key={recorded?.at ?? ""} ticketId={ticketId} reopenId={answer.reopenId} tenants={askable(answer)} slots={recorded?.slots ?? []}
+    {answer?.canRecord && visit.choice === "home" ? <RecordAnswerDialog key={recorded?.at ?? ""} ticketId={ticketId} reopenId={answer.reopenId} tenants={answer.tenants} slots={recorded?.slots ?? []}
       locale={session.locale} action={actionRecordStaffAnswer} /> : null}
   </>;
 }
@@ -78,7 +78,7 @@ export async function VisitAnswerCard(props: Props) {
     {read?.answer ? <><p className="b095-visit-lead">{noAnswerLead(read.answer, props.session.locale)}</p>
       {/* The visit that is over, if any, has its own card, which already says who took 授權進入 back. */}
       {props.visit.state === "none" ? <VisitFacts answer={read.answer} visit={props.visit} session={props.session} /> : null}
-      {read.answer.canRecord ? <RecordAnswerDialog ticketId={props.ticketId} reopenId={read.answer.reopenId} tenants={askable(read.answer)} slots={[]} locale={props.session.locale} action={actionRecordStaffAnswer} /> : null}</>
+      {read.answer.canRecord ? <RecordAnswerDialog ticketId={props.ticketId} reopenId={read.answer.reopenId} tenants={read.answer.tenants} slots={[]} locale={props.session.locale} action={actionRecordStaffAnswer} /> : null}</>
       : <Unavailable ticketId={props.ticketId} />}
   </section>;
 }

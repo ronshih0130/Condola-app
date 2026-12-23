@@ -774,7 +774,7 @@ test("the reopen record and its helpers are private", async () => {
     for (const fn of ["app.b088_reopened(uuid,uuid)", "app.b088_note_reopen()", "app.b088_lives_there(uuid,uuid,uuid)", "app.b088_join_cancelled_at(uuid,uuid)",
       "app.b088_answer(uuid,uuid)", "app.b088_entry_open(uuid,uuid)", "app.b088_waits(uuid,uuid)", "app.b088_waits_again(uuid,uuid)", "app.b088_staff_recorded(uuid,uuid)",
       "app.b088_answer_changeable(uuid,uuid)", "app.b088_entered_by_staff(uuid,uuid)", "app.b088_repair_tenant(uuid,uuid)", "app.b088_tenant_left(uuid,uuid)",
-      "app.b088_repair_tenants(uuid,uuid)", "app.b088_tenant_chooses(uuid,uuid,uuid)", "app.b088_staff_may_record(uuid,uuid)", "app.b088_agreed_by(uuid,uuid)",
+      "app.b088_repair_tenants(uuid,uuid)", "app.b088_staff_may_record(uuid,uuid)", "app.b088_agreed_by(uuid,uuid)",
       "app.b088_home_lived_in(uuid,uuid)", "app.b088_tenant_actor(uuid,uuid,text,uuid,uuid,boolean,boolean)"])
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, false, `${role} ${fn}`);
     for (const fn of ["app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)", "app.b088_tenant_ask(uuid,uuid,text,uuid,boolean,uuid,uuid)",
@@ -938,8 +938,9 @@ test("the one who answered left: the tenant who stays is asked on the page and b
       assert.deepEqual((await loadStaffVisitAgain(admin, f.ticket))?.tenants.map(t => t.contactId), [stays.contact]);
       assert.equal(await vendorVisitWaits(f.token), true);
       assert.deepEqual(await propose(f, dayAt(true)), { status: "rejected_state" });
+      // Spec-Change: MGT-205-AC8 (Ron 2026-12-22, 23:45 PT, 2A): before, staff couldn't record for a joined tenant after a reopen.
       const card = await loadStaffAnswer(admin, f.ticket);
-      assert.deepEqual([card?.canRecord, card?.tenants.map(t => t.contactId)], [false, [stays.contact]], "after a reopen a tenant who has joined chooses themselves (MGT-205-AC8)");
+      assert.deepEqual([card?.canRecord, card?.tenants.map(t => t.contactId)], [true, [stays.contact]], "staff can ask them by phone too (MGT-205-AC8)");
     }
     await assert.rejects(accepts(offered, offer), refused);
     assert.equal(await chooseVisitAgain(asTenant(stays), { ticketId: offered.ticket, requestId: randomUUID(), reopenId: (await latestReopen(offered))!, slots: ["weekday_evening"] }), "recorded");

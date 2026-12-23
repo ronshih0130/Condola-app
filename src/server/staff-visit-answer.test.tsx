@@ -18,7 +18,7 @@ import { tenantRepairView } from "./b090-tenant-lease-repair";
 import type { StaffVisit } from "./b095-vendor-visit";
 import type { TenantInviteCard } from "./invite-card";
 import type { StaffRepairState } from "./staff-visit-actions";
-import { askable, parseStaffAnswer, staffAnswerFields, type StaffAnswer } from "./staff-visit-answer";
+import { parseStaffAnswer, staffAnswerFields, type StaffAnswer } from "./staff-visit-answer";
 import type { Session } from "./types";
 
 // Staff write down when the tenant is home: MGT-205-AC1 to AC7 and AC10 to AC12. Synthetic names only.
@@ -150,7 +150,7 @@ async function block(name: "VisitAnswer" | "VisitAnswerCard", answer: StaffAnswe
     "@/components/link": { default: (p: object) => <a {...p} />, __esModule: true },
     "../../../../server/invite-card": { leaseInviteCardsV3: async (_s: unknown, lease: string) => { asked++; assert.equal(lease, LEASE); return cards; } },
     "../../../../server/staff-visit-actions": { actionRecordStaffAnswer: "/record" },
-    "../../../../server/staff-visit-answer": { askable, loadStaffAnswer: async () => { if (answer instanceof Error) throw answer; return answer; } },
+    "../../../../server/staff-visit-answer": { loadStaffAnswer: async () => { if (answer instanceof Error) throw answer; return answer; } },
     "./record-answer": { RecordAnswerDialog: (p: { tenants: unknown[]; slots: string[] }) => { dialogs.push([p.tenants, p.slots]); return <i>dialog</i>; } },
   }) as Record<string, (p: object) => Promise<React.ReactElement | null>>;
   const el = await mod[name]({ session: { ...staff, locale }, ticketId: T1, visit: v });
@@ -263,11 +263,11 @@ test("the reader is decoded strictly", () => {
 
 const controls: VisitControls = { sheet: null, requestId: RQ, respond: "/respond" as never, withdraw: "/withdraw" as never, chooseAgain: "/again" as never, changeAnswer: "/change" as never };
 async function tenantPage(recorded: RecordedAnswer | null | Error, over: Partial<TenantVisit> = {}, sheet: VisitControls["sheet"] = null, locale: "zh-TW" | "en" = "zh-TW",
-  ask: VisitAsk = { chooseAgain: null, mayWithdraw: false, livesThere: true, byStaff: true }) {
+  ask: VisitAsk = { chooseAgain: null, mayWithdraw: false, livesThere: true, byStaff: true }, pending: boolean | null = null) {
   const view = await tenantRepairView({ kind: "tenant", locale: "zh-TW", orgId: "o", userId: "u" } as unknown as Session, "lease", T1, {
     repairs: (async () => [{ id: T1, number: "1", title: "漏水", category: "plumbing", status: "assigned" }]) as never,
     detail: (async () => ({ ticket: { id: T1, number: "1", title: "漏水", description: null, category: "plumbing", status: "assigned", completed_on: null }, comments: [], photos: [] })) as never,
-    recovery: (async () => null) as never, visitFlag: async () => true, reopenPending: async () => null, visitAsk: async () => ask,
+    recovery: (async () => null) as never, visitFlag: async () => true, reopenPending: async () => pending, visitAsk: async () => ask,
     recorded: async () => { if (recorded instanceof Error) throw recorded; return recorded; },
     visits: async () => [{ ticketId: T1, choice: "home", slots: ["weekend"], chosenAt: AT, currentSlots: ["weekend"], state: "none", appointmentId: null, start: null, end: null,
       timezone: "Asia/Taipei", proposalReason: null, phoneAgreed: false, autoSlot: null, ...over }] });
@@ -289,6 +289,9 @@ test("AC3, AC4: the tenant reads that the company wrote the times down, never as
   assert.doesNotMatch(agreed, /你勾選/, "the tenant did not choose these times in the app"); assert.match(agreed, /記下你方便的時段：週末。如到訪時間不方便，可以更換。/);
   const over = await tenantPage({ slots: ["weekend"], canChange: false, reopenId: null }, { state: "informed", start: "2026-12-20T02:00:00.000Z" });
   assert.match(over, /記下你方便的時段：週末。<\/p>/, "nothing to change, so the sentence offers nothing");
+  // After a reopen too (AC8): said on the repair itself, instead of the question.
+  const again = await tenantPage({ slots: ["weekend"], canChange: true, reopenId: C2 }, {}, null, "zh-TW", { chooseAgain: null, mayWithdraw: false, livesThere: true, byStaff: false }, true);
+  assert.match(again, /已重開本案.*data-testid="tenant-visit-recorded"><p>安居物業已依你的回覆，記下你方便的時段：週末。如不正確，請修改時段。.*data-testid="repair-detail"/); assert.doesNotMatch(again, /tenant-visit-again/);
   const own = await tenantPage(null);
   assert.match(own, /我會在家，請先與我約定時間/); assert.doesNotMatch(own, /tenant-visit-recorded/);
   assert.equal(await tenantPage(new Error("db")), "error", "a failed read never shows it as the tenant's own");

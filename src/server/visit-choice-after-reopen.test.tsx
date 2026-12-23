@@ -16,7 +16,7 @@ import type { TenantVisit } from "./b088-visit-rules";
 import { tenantRepairView } from "./b090-tenant-lease-repair";
 import { parsePhoneInput, parseStaffPhoneBody, type StaffVisitAgain } from "./b095-vendor-visit";
 import type { TenantInviteCard } from "./invite-card";
-import { askable, type StaffAnswer } from "./staff-visit-answer";
+import type { StaffAnswer } from "./staff-visit-answer";
 import type { Session } from "./types";
 
 // The visit after a reopen: TEN-56-AC12, VEN-29-AC6, MGT-205-AC8. Synthetic names only.
@@ -155,7 +155,7 @@ async function card(answer: Partial<StaffAnswer> | null | Error, cards: TenantIn
   const { VisitAgainCard } = compile("src/components/v3/m/tickets/visit-again.tsx", {
     "@/components/link": { default: (p: object) => <a {...p} />, __esModule: true },
     "../../../../server/b095-vendor-visit": { loadStaffVisitAgain: async () => answer === null ? null : { ...both, tenants: !(answer instanceof Error) && answer.tenants?.length === 0 ? [] : both.tenants } },
-    "../../../../server/staff-visit-answer": { askable, loadStaffAnswer: async () => { if (answer instanceof Error) throw answer; return { ...both, canRecord: true, reopened: true, reopenId: RO, recorded: null, joined: [], tenantLeft: false, waits: true, withdrawn: null, agreedByLeft: null, ...answer }; } },
+    "../../../../server/staff-visit-answer": { loadStaffAnswer: async () => { if (answer instanceof Error) throw answer; return { ...both, canRecord: true, reopened: true, reopenId: RO, recorded: null, joined: [], tenantLeft: false, waits: true, withdrawn: null, agreedByLeft: null, ...answer }; } },
     "../../../../server/staff-visit-actions": { actionRecordStaffAnswer: "/record" },
     "../../../../server/invite-card": { leaseInviteCardsV3: async (_s: unknown, lease: string) => { asked++; assert.equal(lease, LEASE); return cards; } },
     "../invite-card": { InviteCardV3: (p: Record<string, unknown>) => { hosted.push([p.contactId, p.leaseId, p.hostTicketId, p.inline]); return <i>invite</i>; } },
@@ -166,23 +166,27 @@ async function card(answer: Partial<StaffAnswer> | null | Error, cards: TenantIn
 }
 // Spec-Change: MGT-205-AC8 (Ron 2026-12-22, words adopted by the CoS): for a tenant who hasn't joined, staff call and write the answer down.
 // The database decides who has joined, not the invitations.
-test("MGT-205-AC8: a tenant who has joined chooses; for one who hasn't, staff record the answer beside the invitation", async () => {
-  const joined = "本案已重開。請租客在報修頁重新選擇方便的時段，廠商才能約時間。";
+// Spec-Change: MGT-205-AC8 (Ron 2026-12-22, 23:45 PT, 2A, words adopted by the CoS): staff record for a tenant who has joined too, under their own sentence.
+test("MGT-205-AC8: a silent tenant who has joined can be asked by phone; for one who hasn't joined the invitation stays beside it", async () => {
   const invites = [invite(C1, "第一位租客"), invite(C2, "第二位租客")];
-  const chooses = await card({ canRecord: false }, invites);
-  assert.ok(chooses.html.includes(joined));
-  assert.deepEqual([chooses.hosted, chooses.dialogs, chooses.asked], [[], [], 0], "no control for staff, whatever the invitations say");
+  const silent = await card({ tenants: [both.tenants[0]], joined: [C1] }, invites);
+  assert.ok(silent.html.includes("本案已重開，先前的時段不再適用。第一位租客尚未重新選擇方便的時段。你也可以打電話詢問，再記下對方的回覆。"));
+  assert.deepEqual([silent.dialogs, silent.hosted, silent.asked], [[[[both.tenants[0]], [], "/record"]], [], 0], "the same sheet, nothing filled in, no invitation");
+  assert.match((await card({ joined: [C1] }, invites, "en")).html, /This repair was reopened, so the earlier times no longer count\. 第一位租客 hasn&#x27;t chosen times again yet\. You can also call them, then record their answer\./);
+  assert.equal((await card({ canRecord: false, reopened: false }, invites)).html, "", "the tenant answered between the two reads");
   const waiting = await card({ tenants: [both.tenants[1]] }, invites);
   assert.ok(waiting.html.includes("本案已重開，先前的時段不再適用。第二位租客尚未加入租多啦，請打電話詢問，再記下對方的回覆。"));
   assert.deepEqual(waiting.dialogs, [[[both.tenants[1]], [], "/record"]], "the earlier times are not filled in");
   assert.deepEqual(waiting.hosted, [[C2, LEASE, T1, true]], "the invitation of the tenant whose repair it is");
   const unnamed = await card({}, invites);
   assert.deepEqual([unnamed.dialogs, unnamed.hosted], [[[both.tenants, [], "/record"]], [[C1, LEASE, T1, true]]]);
-  // One of two has joined: staff are asked to call the other one only, unless the repair's tenant has left (AC12).
-  const one = await card({ joined: [C1] }, invites);
-  assert.deepEqual([one.dialogs, one.hosted], [[[[both.tenants[1]], [], "/record"]], [[C2, LEASE, T1, true]]]);
-  assert.ok(one.html.includes("第二位租客尚未加入租多啦"));
-  assert.deepEqual((await card({ joined: [C1], tenantLeft: true }, invites)).dialogs, [[both.tenants, [], "/record"]]);
+  // One of two has joined: the sheet asks whom staff spoke with (AC12), the sentence names the one who could have chosen.
+  const one = await card({ joined: [C2] }, invites);
+  assert.deepEqual([one.dialogs, one.hosted], [[[both.tenants, [], "/record"]], []]);
+  assert.ok(one.html.includes("第二位租客尚未重新選擇方便的時段"));
+  const left = await card({ joined: [C1], tenantLeft: true }, invites);
+  assert.deepEqual([left.dialogs, left.hosted], [[[both.tenants, [], "/record"]], []]);
+  assert.ok(left.html.includes("尚未確認租客何時在家。確認後，廠商才能約時間。"));
   for (const cards of [null, []]) {
     const out = await card({}, cards);
     assert.equal(out.dialogs.length, 1); assert.deepEqual(out.hosted, [], "no invitation to show");

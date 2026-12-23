@@ -8,8 +8,8 @@
 --   status notes every reopen, whichever page or function did it. A cancelled repair counts only when something still stood.
 -- * A repair without an answer that counts asks its tenant, reopened or not ('answered'), also one that staff entered.
 -- * Staff may write down what the tenant said by phone ('staff_recorded'): 在家 with at least one slot, never 授權進入, with who
---   wrote it, when, and which tenant it was. The tenant's own change ('changed') and own answer win. After a reopen a tenant
---   who has joined chooses themselves (app.b088_tenant_chooses).
+--   wrote it, when, and which tenant it was. The tenant's own change ('changed') and own answer win. It is the same after a
+--   reopen, whether or not the tenant has joined.
 -- * It also says whose repair it is, unless the repair belongs to somebody who has left: it is never handed on.
 -- * A visit that was agreed stays when the person who agreed leaves; the company reads who that was.
 -- * A new repair by somebody who has left is refused, on the form and in the LINE group. Their old repairs and messages stay readable.
@@ -375,8 +375,8 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   AND (SELECT s.state FROM app.b088_time_state(p_org,p_ticket) s)='none'
 $$;
 REVOKE ALL ON FUNCTION app.b088_answer_changeable(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
--- Writer, as before. New: 'answered' (the repair waited for an answer; it belongs to the latest reopen, if any) and 'changed'
--- (instead of the times the company wrote down).
+-- Writer, as before. New: 'answered' (the repair waited for an answer, or the company wrote one down meanwhile; it belongs to the
+-- latest reopen, if any) and 'changed' (instead of the times the company wrote down).
 CREATE OR REPLACE FUNCTION app.b088_record_visit(p_org uuid,p_live uuid,p_env text,p_session uuid,p_env_v2 boolean,
  p_ticket uuid,p_request uuid,p_reason text,p_choice text,p_slots text[]) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
@@ -419,7 +419,8 @@ BEGIN
    RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
  ELSIF p_reason IN ('answered','changed') THEN
   IF p_choice<>'home' OR cardinality(p_slots)=0 THEN RETURN '{"status":"rejected_invalid"}'::jsonb; END IF;
-  IF NOT (CASE p_reason WHEN 'answered' THEN app.b088_waits(p_org,p_ticket) ELSE app.b088_answer_changeable(p_org,p_ticket) END) THEN
+  -- When the company wrote an answer down while the tenant had the question open, the tenant's own answer still wins.
+  IF NOT (app.b088_answer_changeable(p_org,p_ticket) OR (p_reason='answered' AND app.b088_waits(p_org,p_ticket))) THEN
    RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
   answered:=reopened.id;
  ELSE
@@ -623,25 +624,14 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
    OR NOT EXISTS(SELECT 1 FROM public.contacts x WHERE x.user_id=t.reported_by_user AND x.is_tenant AND x.archived_at IS NULL))))))
 $$;
 REVOKE ALL ON FUNCTION app.b088_repair_tenants(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
--- After a reopen a tenant who has joined chooses the times themselves, and staff can't write them down (MGT-205-AC8). It is about
--- p_contact, the person staff spoke with; NULL, for the page: the tenant the repair names, or anybody on the lease when it names
--- nobody. This is the only place with this rule: SELECT false lifts it. The locks in app.b088_staff_record_answer belong to it.
-CREATE FUNCTION app.b088_tenant_chooses(p_org uuid,p_ticket uuid,p_contact uuid) RETURNS boolean
-LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT EXISTS(SELECT 1 FROM app.b088_reopened(p_org,p_ticket) o WHERE o.id IS NOT NULL) AND NOT app.b088_tenant_left(p_org,p_ticket)
-  AND EXISTS(SELECT 1 FROM app.b088_repair_tenants(p_org,p_ticket) r
-   JOIN public.maintenance_tickets t ON t.org_id=p_org AND t.id=p_ticket AND coalesce(p_contact,t.reported_by_contact_id,r.contact_id)=r.contact_id
-   WHERE app.mgt172_contact_joined(p_org,r.contact_id))
-$$;
-REVOKE ALL ON FUNCTION app.b088_tenant_chooses(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 
 -- Whether staff may write the answer down now (internal), shared by the page and the write; both also need somebody in
--- app.b088_repair_tenants. Only while no tenant's own answer counts, and no agreed visit is ahead.
+-- app.b088_repair_tenants. Only while no tenant's own answer counts, and no agreed visit is ahead. Whether the tenant
+-- has joined makes no difference, also after a reopen (MGT-205-AC8).
 CREATE FUNCTION app.b088_staff_may_record(p_org uuid,p_ticket uuid) RETURNS boolean
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT EXISTS(SELECT 1 FROM public.maintenance_tickets t WHERE t.org_id=p_org AND t.id=p_ticket AND t.lease_id IS NOT NULL
    AND t.status::text IN ('open','triaged','assigned','in_progress','on_hold'))
-  AND NOT app.b088_tenant_chooses(p_org,p_ticket,NULL)
   AND NOT EXISTS(SELECT 1 FROM app.b088_answer(p_org,p_ticket) e WHERE e.id IS NOT NULL AND e.reason NOT IN ('staff_recorded','join_cancelled'))
   AND ((SELECT s.state FROM app.b088_time_state(p_org,p_ticket) s) NOT IN ('agreed','informed') OR app.b088_waits(p_org,p_ticket))
 $$;
@@ -654,7 +644,7 @@ REVOKE ALL ON FUNCTION app.b088_staff_may_record(uuid,uuid) FROM PUBLIC,anon,aut
 CREATE FUNCTION app.b088_staff_record_answer(p_org uuid,p_live uuid,p_env text,p_session uuid,p_env_v2 boolean,
  p_ticket uuid,p_request uuid,p_contact uuid,p_reopen uuid,p_slots text[]) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
-DECLARE actor uuid; t public.maintenance_tickets; prior app.b088_visit_events; tenant uuid; people bigint; reopen uuid; person uuid; gone boolean;
+DECLARE actor uuid; t public.maintenance_tickets; prior app.b088_visit_events; tenant uuid; people bigint; reopen uuid; gone boolean;
 BEGIN
  IF NOT app.b088_enabled(p_org,p_env_v2) THEN RETURN '{"status":"rejected_disabled"}'::jsonb; END IF;
  IF p_ticket IS NULL OR auth.uid() IS NULL THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
@@ -671,23 +661,12 @@ BEGIN
   THEN RETURN '{"status":"recorded","replayed":true}'::jsonb; END IF;
   RETURN '{"status":"rejected_invalid"}'::jsonb;
  END IF;
- -- After a reopen it matters who has joined. Accepting an invitation holds this lock for its person (lockPortalContact in
- -- portal-invite.ts), so a tenant who joins at the same moment is seen below, or joins after this answer.
  SELECT o.id INTO reopen FROM app.b088_reopened(p_org,p_ticket) o;
  IF reopen IS DISTINCT FROM p_reopen THEN RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
- IF reopen IS NOT NULL THEN
-  FOR person IN SELECT r.contact_id FROM app.b088_repair_tenants(p_org,p_ticket) r ORDER BY r.contact_id LOOP
-   PERFORM pg_catalog.pg_advisory_xact_lock(50052,pg_catalog.hashtext('portal-invite:'||person::text));
-  END LOOP;
- END IF;
- -- Everybody it could belong to stays on the lease and unarchived until this is saved; connecting an account waits too.
+ -- Everybody it could belong to stays on the lease and unarchived until this is saved.
  PERFORM 1 FROM app.b088_repair_tenants(p_org,p_ticket) r
   JOIN public.lease_parties lp ON lp.org_id=p_org AND lp.lease_id=t.lease_id AND lp.contact_id=r.contact_id
   JOIN public.contacts c ON c.org_id=p_org AND c.id=r.contact_id ORDER BY c.id FOR SHARE OF lp,c;
- IF reopen IS NOT NULL THEN
-  PERFORM 1 FROM auth.users u JOIN public.contacts c ON c.user_id=u.id JOIN app.b088_repair_tenants(p_org,p_ticket) r ON r.contact_id=c.id
-   WHERE c.org_id=p_org ORDER BY u.id FOR SHARE OF u;
- END IF;
  IF t.lease_id IS NULL OR NOT app.b088_staff_may_record(p_org,p_ticket) THEN RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
  SELECT count(*) INTO people FROM app.b088_repair_tenants(p_org,p_ticket);
  IF people=0 THEN RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
@@ -695,7 +674,6 @@ BEGIN
  IF p_contact IS NULL AND people>1 THEN RETURN '{"status":"rejected_invalid"}'::jsonb; END IF;
  SELECT r.contact_id INTO tenant FROM app.b088_repair_tenants(p_org,p_ticket) r WHERE p_contact IS NULL OR r.contact_id=p_contact;
  IF tenant IS NULL THEN RETURN '{"status":"rejected_invalid"}'::jsonb; END IF;
- IF app.b088_tenant_chooses(p_org,p_ticket,tenant) THEN RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
  -- The repair of somebody who has left stays theirs: the person who was asked doesn't get to see it (MGT-205-AC12).
  gone:=app.b088_tenant_left(p_org,p_ticket);
  IF NOT gone THEN UPDATE public.maintenance_tickets SET reported_by_contact_id=tenant

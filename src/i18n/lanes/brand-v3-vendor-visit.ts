@@ -27,13 +27,13 @@ export const vendorVisitCopy = {
 // vendor: the same wait on the vendor's page (VEN-29-AC6).
 const again = {
   "zh-TW": {
-    joined: "本案已重開。請租客在報修頁重新選擇方便的時段，廠商才能約時間。",
+    joined: "本案已重開，先前的時段不再適用。{name}尚未重新選擇方便的時段。你也可以打電話詢問，再記下對方的回覆。",
     notJoined: "本案已重開，先前的時段不再適用。{name}尚未加入租多啦，請打電話詢問，再記下對方的回覆。",
     nobody: "目前沒有可以回覆的租客，請確認本案的租客資料。",
     vendor: "本案已重開，請等候租客重新選擇到場時間。",
   },
   en: {
-    joined: "This repair was reopened. The tenant needs to choose times again on the repair page before the vendor can offer one.",
+    joined: "This repair was reopened, so the earlier times no longer count. {name} hasn't chosen times again yet. You can also call them, then record their answer.",
     notJoined: "This repair was reopened, so the earlier times no longer count. {name} hasn't joined Condola. Call them, then record their answer.",
     nobody: "No tenant can answer right now. Please check the tenant on this repair.",
     vendor: "This repair was reopened. Please wait for the tenant to choose a time again.",

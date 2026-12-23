@@ -26,7 +26,7 @@ export type StaffAnswer = {
   tenantLeft: boolean;
   /** No answer counts and no visit is ahead: somebody has to answer. */
   waits: boolean;
-  /** The same, after a reopen. canRecord is then true only while its tenant has not joined (AC8). */
+  /** The same, after a reopen (AC8). */
   reopened: boolean;
   /** The repair's latest reopen, or null; the form sends it back and the database refuses another one. */
   reopenId: string | null;
@@ -86,10 +86,6 @@ function admitted(session: Session, ...ids: (string | null)[]) {
 export async function staffAnswerFormOn(session: Session): Promise<boolean> {
   return staffAnswerRole(session) && await brandV3EnabledForOrg(session.orgId) && await tenantVisitEnabledForOrg(session.orgId);
 }
-
-/** Whose answer staff can write down: after a reopen not of a tenant who has joined, unless the repair's tenant has left (AC8, AC12). */
-export const askable = (answer: StaffAnswer) => answer.reopenId === null || answer.tenantLeft ? answer.tenants
-  : answer.tenants.filter(tenant => !answer.joined.includes(tenant.contactId));
 
 /** null: OFF, or a repair without a lease. Throws FlowError("errors.forbidden") when not admitted. */
 export async function loadStaffAnswer(session: Session, ticketId: string): Promise<StaffAnswer | null> {
