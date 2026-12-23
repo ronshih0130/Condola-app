@@ -1,6 +1,8 @@
 import { Fragment, Suspense, type ComponentProps, type ReactNode } from "react";
 import Link from "@/components/link";
 import { makeT, type Locale } from "@/i18n";
+import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
+import { renewalV3Copy } from "@/i18n/lanes/brand-v3-renewal";
 import { brandV3TodayCopy } from "@/i18n/lanes/brand-v3";
 import { leasesCopy } from "@/i18n/lanes/brand-v3-leases";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
@@ -23,12 +25,15 @@ import { PropertyLegacyForms } from "../v3/m/properties/legacy-controls";
 import { missingPropertyItems, propertySummary, propertyUrgency } from "../v3/m/properties/overview-rules";
 import { PropertyV3Page, type PropertyQuery } from "../v3/m/properties/page";
 import type { PropertyView } from "../v3/m/properties/property";
+import type { RoomUrgency } from "../v3/m/properties/overview-rules";
 import { mgt178RoomHrefs } from "../v3/m/properties/room-page-rules";
 import { UrgentLine } from "../v3/m/properties/urgent-line";
 import { MenuV4 } from "./menu";
 import { PropertyAddRoomV4 } from "./property-add-room";
 import { PropertyRoomsV4 } from "./property-rooms";
-import { floorPlan, roomCells } from "./property-rules";
+import { floorPlan, roomCells, roomPanels, todoRows } from "./property-rules";
+import { readPropertyTodos } from "./property-todo";
+import { PropertyTodosV4 } from "./property-todos";
 
 type View = ComponentProps<typeof PropertyView>;
 const Frame = ({ children, after }: { children: ReactNode; after?: ReactNode }) => <><div className="b4"><div className="b4-region"><section className="b4-property" data-testid="property-v4">{children}</section></div></div>{after}</>;
@@ -49,7 +54,9 @@ export function PropertyRouteV4(props: { session: Session; id: string; query: Pr
  * archived property, or a company without the room rows (MGT-172), keeps the 3.0 page. */
 export async function PropertyV4Page(props: { session: Session; id: string; query: PropertyQuery }) {
   const view = await PropertyV3Page(props), data = view.props as View;
-  return propertyFitsV4(data) ? <PropertyV4 {...data} /> : view;
+  if (!propertyFitsV4(data)) return view;
+  const todos = data.data.state === "ready" && data.roomRows ? await readPropertyTodos(props.session, data.data, data.roomRows, data.urgencyFacts ?? []) : [];
+  return <PropertyV4 {...data} todos={todos} />;
 }
 export function propertyFitsV4({ data, roomRows, legacy }: View) {
   if (data.state !== "ready") return true;
@@ -58,7 +65,7 @@ export function propertyFitsV4({ data, roomRows, legacy }: View) {
 }
 
 /** Brand 4.0 物件頁 (hub first-wave.md 「物件頁」; kit.html 「樓層圖」). */
-export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory, settingsLinks = [], roomRows, urgencyFacts = [], moneyMissing = false, payeeMissing = false, repairHistoryAllowed, advancedMeter = false, electricity, now = new Date() }: View & { now?: Date }) {
+export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory, settingsLinks = [], roomRows, urgencyFacts = [], moneyMissing = false, payeeMissing = false, repairHistoryAllowed, advancedMeter = false, electricity, todos = [], now = new Date() }: View & { todos?: RoomUrgency[]; now?: Date }) {
   const c = propertyCopy(locale), t = makeT(locale), c4 = brandV4PropertyCopy(locale), m = moneyPageCopy(locale);
   const base = `/m/properties/${encodeURIComponent(id)}`;
   if (data.state !== "ready" || !roomRows || !legacy) return <Frame><h1 className="b4-h1">{c.title}</h1>
@@ -78,6 +85,8 @@ export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory,
   const add = roomRows.addRoom && mgt179OpenUnits(roomRows.addRoom.units).length > 0 ? <PropertyAddRoomV4 data={roomRows.addRoom} locale={locale} /> : null;
 
   const cells = roomCells(data.rows, roomRows, { locale, today: taipeiDate(now), hrefs: can(session, "props.edit") ? mgt178RoomHrefs(data.rows) : undefined });
+  const waiting = todoRows(todos, cells, roomRows, { confirm: monthCloseCopy(locale).confirm, record: renewalV3Copy(locale).record, create: t("s_f426ede"), room: c4.room, lease: t("i_nav_leases") }, locale);
+  const panels = roomPanels(name, data.rows, cells, roomRows, waiting, { tenant: t("s_74f19b0"), rent: t("i_rent_label"), due: t("s_876b366"), empty: c4.empty, create: t("s_f426ede"), lease: t("im_go_leases"), room: c4.full }, locale);
   const unitCount = new Set([...data.rows.map(row => row.unitId), ...detail.byRoomUnits.map(unit => unit.id)]).size;
   const emptyUnits = detail.byRoomUnits.filter(unit => !data.rows.some(row => row.unitId === unit.id));
 
@@ -104,9 +113,9 @@ export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory,
     </header>
     {query.created === "1" ? <p className="b4-note" role="status" data-testid="property-created">{t("i_created_prop")}</p> : null}
     <ErrorBanner t={t} error={query.error} />
-    {urgency ? <div className="b4-urgent"><UrgentLine item={urgency} month={month} locale={locale} /></div> : null}
-    {cells.length ? <PropertyRoomsV4 cells={cells} floors={floorPlan(cells)} money={roomRows.money} units={unitCount > 1} summary={summary} words={{
-      title: t("i_room"), floor: t("i_floor"), list: c4.list, view: c4.view, filter: c4.filter, tenant: t("s_74f19b0"), due: mgt175Copy(locale).due, rent: t("i_rent_label"),
+    {waiting.length ? <PropertyTodosV4 rows={waiting} title={m.yours} more={t("i_repair_open")} /> : urgency ? <div className="b4-urgent"><UrgentLine item={urgency} month={month} locale={locale} /></div> : null}
+    {cells.length ? <PropertyRoomsV4 cells={cells} floors={floorPlan(cells)} money={roomRows.money} units={unitCount > 1} summary={summary} panels={panels} locale={locale} words={{
+      close: t("i_close"), title: t("i_room"), floor: t("i_floor"), list: c4.list, view: c4.view, filter: c4.filter, tenant: t("s_74f19b0"), due: mgt175Copy(locale).due, rent: t("i_rent_label"),
       status: roomRows.money ? mgt172Copy(locale).rentMonth.replace("{month}", month || "—") : c.status,
       all: m.all, overdue: m.overdue, reported: m.reported, ending: c.list.endingSoon, vacant: brandV3TodayCopy(locale).vacantBadge }} />
       : <section className="b4-rooms"><h2 className="b4-h2">{t("i_room")}</h2><div className="b4-empty" role="status" data-testid="empty-UNIT"><p className="b4-say">{t("es_UNIT_title")}</p><p className="b4-m">{t("es_UNIT_reason")}</p>

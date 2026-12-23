@@ -1,3 +1,4 @@
+import type { Client } from "pg";
 import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { svc, tx } from "./db";
 import { FlowError } from "./errors";
@@ -29,8 +30,11 @@ export async function readUrgentItems(session: Session): Promise<UrgentItem[] | 
   assertPerm(admitted, "tickets.update");
   if (!await helperGroupTestEnabledForOrg(admitted.orgId)) return null;
   return tx(admitted.userId, client => withEffectiveReadAuthority(client, admitted, "tickets.update", async () =>
-    (await client.query<{ items: UrgentItem[] }>("SELECT app.helper_urgent_list($1) AS items", [admitted.orgId])).rows[0].items),
-  requireOrgScope(admitted), { readOnly: true });
+    urgentItemsOn(client, admitted.orgId)), requireOrgScope(admitted), { readOnly: true });
+}
+/** The list itself, in a transaction that already carries the signed-in person and this company. */
+export async function urgentItemsOn(client: Pick<Client, "query">, orgId: string): Promise<UrgentItem[]> {
+  return (await client.query<{ items: UrgentItem[] }>("SELECT app.helper_urgent_list($1) AS items", [orgId])).rows[0].items;
 }
 
 /** 「接手急件」. The database decides who was first; the company comes from the session, never from the form. */

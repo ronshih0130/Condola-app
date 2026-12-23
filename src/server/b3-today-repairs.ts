@@ -1,3 +1,4 @@
+import type { Client } from "pg";
 import { staffRepairTodayTurns, type RepairMatter, type StaffRepairTurns } from "./b3-repair-turns";
 import { turnDayNumber } from "./b3-payment-turns";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
@@ -32,6 +33,22 @@ export function repairDayNumber(matter: Pick<RepairMatter, "since" | "sinceExact
   return matter.since && matter.sinceExact ? turnDayNumber({ since: matter.since, sinceExact: true, timezone: matter.timezone }, now) : null;
 }
 
+/** The rows the signed-in person may see (row security); every asked repair must be among them. */
+export async function repairFactsOn(client: Pick<Client, "query">, orgId: string, ids: string[]): Promise<Record<string, RepairJobFacts>> {
+  const rows = (await client.query<RepairJobFacts & { id: string }>(
+    `SELECT t.id::text, t.title,
+              j.id IS NOT NULL AS "activeJob",
+              coalesce(j.expires_at <= now(), false) AS expired,
+              coalesce(j.sharing_approved_at IS NULL, false) AS unshared,
+              coalesce((SELECT h.revoked_at IS NOT NULL FROM repair_vendor_jobs h
+                 WHERE h.org_id = t.org_id AND h.ticket_id = t.id ORDER BY h.created_at DESC, h.id DESC LIMIT 1), false) AS "lastRevoked"
+         FROM maintenance_tickets t
+         LEFT JOIN repair_vendor_jobs j ON j.org_id = t.org_id AND j.ticket_id = t.id AND j.active AND j.revoked_at IS NULL
+        WHERE t.org_id = $1 AND t.id = ANY($2::uuid[])`, [orgId, ids])).rows;
+  const facts = Object.fromEntries(rows.map(({ id, ...row }) => [id, row]));
+  if (ids.some(id => !facts[id])) throw new Error("Missing repair row facts");
+  return facts;
+}
 /** Presentation lookup only (repair item and why facts) for the ≤100 matters already admitted by the gateway. */
 async function repairFacts(session: Session, ids: string[]): Promise<{ enhanced: boolean; facts: Record<string, RepairJobFacts> }> {
   session = await guardEffectiveSession(session, "tickets.update");
@@ -42,19 +59,7 @@ async function repairFacts(session: Session, ids: string[]): Promise<{ enhanced:
       "SELECT feature_flags, (SELECT value FROM platform_settings WHERE key = 'vendor_link') AS vendor_link FROM organizations WHERE id = $1",
       [session.orgId])).rows[0];
     if (!org) throw new Error("Missing repair organization");
-    const rows = (await client.query<RepairJobFacts & { id: string }>(
-      `SELECT t.id::text, t.title,
-              j.id IS NOT NULL AS "activeJob",
-              coalesce(j.expires_at <= now(), false) AS expired,
-              coalesce(j.sharing_approved_at IS NULL, false) AS unshared,
-              coalesce((SELECT h.revoked_at IS NOT NULL FROM repair_vendor_jobs h
-                 WHERE h.org_id = t.org_id AND h.ticket_id = t.id ORDER BY h.created_at DESC, h.id DESC LIMIT 1), false) AS "lastRevoked"
-         FROM maintenance_tickets t
-         LEFT JOIN repair_vendor_jobs j ON j.org_id = t.org_id AND j.ticket_id = t.id AND j.active AND j.revoked_at IS NULL
-        WHERE t.org_id = $1 AND t.id = ANY($2::uuid[])`, [session.orgId, ids])).rows;
-    const facts = Object.fromEntries(rows.map(({ id, ...row }) => [id, row]));
-    if (ids.some(id => !facts[id])) throw new Error("Missing repair row facts");
-    return { enhanced: vendorLinkOn(org.vendor_link, org.feature_flags, session.orgId), facts };
+    return { enhanced: vendorLinkOn(org.vendor_link, org.feature_flags, session.orgId), facts: await repairFactsOn(client, session.orgId, ids) };
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 

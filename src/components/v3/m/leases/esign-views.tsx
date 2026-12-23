@@ -61,10 +61,10 @@ function useSigningFields({ data, pair, companySigner, date, foreign, busy = fal
   return { parties, file, deadline };
 }
 
-export function SigningSendForm({ data, leaseId, pair, companySigner, date, foreign, busy = false, error, reusePdf = false,
+export function SigningSendForm({ data, leaseId, pair, companySigner, date, foreign, busy = false, error, errorLink, reusePdf = false,
   onPair, onCompany, onDate, onForeign, onSubmit, paperEntry, locale = "zh-TW",
 }: { data: SendForm; leaseId: string; pair: string; companySigner: string; date: string; foreign: readonly string[];
-  busy?: boolean; error?: string; reusePdf?: boolean; paperEntry?: ReactNode; locale?: Locale;
+  busy?: boolean; error?: string; errorLink?: { href: string; label: string }; reusePdf?: boolean; paperEntry?: ReactNode; locale?: Locale;
   onPair?: (pair: string) => void; onCompany?: (id: string) => void; onDate?: (date: string) => void;
   onForeign?: (id: string, checked: boolean) => void; onSubmit?: (event: React.FormEvent<HTMLFormElement>) => void }) {
   const c = esignCopy(locale);
@@ -77,6 +77,7 @@ export function SigningSendForm({ data, leaseId, pair, companySigner, date, fore
     {fields.deadline}
     <button className="btn pri" type="submit" disabled={busy || !pair || !data.tenants.length}>{c.send}</button>
     <SigningAlert message={error} />
+    {error && errorLink ? <a className="btn txt" href={errorLink.href}>{errorLink.label}</a> : null}
     {!pair ? <p className="v3-esign-note">{c.choosePair}</p> : null}
     {paperEntry}
   </form>;
