@@ -50,9 +50,9 @@ const added = {
     addOnly: false,
     reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
   },
-  "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": {
+  "supabase/migrations/20261231235300_electricity_stays.sql": {
     addOnly: false,
-    reason: "MGT-198 / Ron and CoS 2026-12-22: one private table for who pays each property's Taipower bill with a role-checked reader and writer; three nullable columns on expenses (the bill's days and the later month it counts in); fn_expense_locks checks the month an expense counts in. Function and privilege review required. No backfill or flag change.",
+    reason: "Electricity after a lease's end date (CoS 12/22): one new STABLE SECURITY DEFINER reader app.electricity_stays, bound to the caller through app.has_role; EXECUTE for authenticated/service_role only. It writes nothing and changes no existing object.",
   },
   "supabase/migrations/20261231234970_first_open_month.sql": {
     addOnly: false,
@@ -1226,6 +1226,10 @@ const added = {
   "supabase/migrations/20261106020000_b010_payment_result_events.sql": {
     addOnly: true,
     reason: "Adds private lease collector reserve and append-only one-per-payment confirmation audit (CAP-M-35 proxy-owner confirm), nullable source-event dedupe/source metadata, and context-checked SECURITY DEFINER collector/record/audit functions; no table grants, backfill or flag seed; payment_results_v2 stays OFF.",
+  },
+  "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": {
+    addOnly: false,
+    reason: "MGT-198 / Ron and CoS 2026-12-22: one private table for who pays each property's Taipower bill with a role-checked reader and writer; three nullable columns on expenses (the bill's days and the later month it counts in); fn_expense_locks checks the month an expense counts in. Function and privilege review required. No backfill or flag change.",
   },
 };
 

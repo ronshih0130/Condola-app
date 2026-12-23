@@ -2243,6 +2243,8 @@
  "i_utility_curr_kwh": "本期度數",
  "i_utility_owner_vacant": "電費（空房／未簽約）",
  "i_utility_void_reason": "作廢原因",
+ "i_lease_end_unknown": "租約已結束，但未填寫結束日期。請先在租約補上。",
+ "i_move_out_unconfirmed": "預定退租日已過，尚未確認退租。請先在租約確認。",
  "i_utility_method_skip": "這個空間是共同電表或租客自繳，電費不會計入租金帳單。請改成分表或依電表度數。",
  "i_utility_state": "這次分攤已經作廢，不能再登記。請重新試算一期。",
  "i_utility_runs": "最近的分攤",
