@@ -23,6 +23,9 @@
 //     branch is the dispatched branch (open first, so a branch that merged
 //     another PR into itself still gets its own PR; a re-run after the branch
 //     moved on still finds it). Base = origin/<PR base branch>.
+//     Without such a PR, a HEAD that is already on the default branch (a release
+//     tag, or a branch made at an older merge) is handled like a dispatch on
+//     the default branch: the PR merged as HEAD, base HEAD^1.
 //   - anything else (e.g. a direct push that no PR merged): an error. The PR
 //     rules (R2 Spec-Change, R4 Verification) need a PR body.
 //
@@ -57,7 +60,7 @@ export function parseRetryDelaysEnv(value) {
 const pick = (pr, base, how) => ({ number: pr.number, title: pr.title || '', body: pr.body || '', base, how });
 
 // Pure resolution, with every input injected (tests stub them).
-// io: { eventName, event, headSha, firstParent, parentCount, branch, repo, getJson(urlPath), sleep?(ms), retryDelaysMs? }
+// io: { eventName, event, headSha, firstParent, parentCount, onDefaultBranch?, branch, repo, getJson(urlPath), sleep?(ms), retryDelaysMs? }
 export async function resolveContext(io) {
   const { eventName, event } = io;
   const needParent = () => { if (!io.firstParent) throw new ContextError('HEAD has no first parent (checkout needs fetch-depth: 0)'); return io.firstParent; };
@@ -80,12 +83,14 @@ export async function resolveContext(io) {
     const own = prs.filter(pr => pr.head && pr.head.ref === io.branch);
     const open = own.filter(pr => pr.state === 'open');
     const chosen = open.length ? open : own;
-    if (chosen.length !== 1) {
-      throw new ContextError(`expected one PR with head branch ${io.branch} containing ${sha}, found ${chosen.length}${open.length ? ' open' : ''}`);
+    if (chosen.length || !io.onDefaultBranch) {
+      if (chosen.length !== 1) {
+        throw new ContextError(`expected one PR with head branch ${io.branch} containing ${sha}, found ${chosen.length}${open.length ? ' open' : ''}`);
+      }
+      const pr = chosen[0];
+      if (!pr.base || !pr.base.ref) throw new ContextError(`PR #${pr.number} has no base branch`);
+      return pick(pr, `origin/${pr.base.ref}`, `PR for branch ${io.branch}`);
     }
-    const pr = chosen[0];
-    if (!pr.base || !pr.base.ref) throw new ContextError(`PR #${pr.number} has no base branch`);
-    return pick(pr, `origin/${pr.base.ref}`, `PR for branch ${io.branch}`);
   }
 
   // GitHub can return HTTP 200 with an empty association list for several
@@ -161,6 +166,10 @@ function git(args) {
   try { return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 }
 
+function isAncestor(a, b) {
+  try { execFileSync('git', ['merge-base', '--is-ancestor', a, b], { stdio: 'ignore' }); return true; } catch { return false; }
+}
+
 async function main() {
   const out = process.argv[2];
   if (!out) { process.stderr.write('usage: node scripts/ci-pr-context.mjs <out-dir>\n'); process.exit(2); }
@@ -169,12 +178,14 @@ async function main() {
   if (process.env.GITHUB_EVENT_PATH) {
     try { event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')); } catch { event = null; }
   }
+  const defaultBranch = event?.repository?.default_branch || 'main';
   const io = {
     eventName,
     event,
     headSha: git(['rev-parse', 'HEAD']),
     firstParent: git(['rev-parse', '--verify', '--quiet', 'HEAD^1']),
     parentCount: Math.max(0, git(['rev-list', '--parents', '-n', '1', 'HEAD']).split(/\s+/).filter(Boolean).length - 1),
+    onDefaultBranch: isAncestor('HEAD', `refs/remotes/origin/${defaultBranch}`),
     branch: process.env.GITHUB_REF_NAME || '',
     repo: process.env.GITHUB_REPOSITORY || '',
     getJson: makeGetJson({ token: process.env.GH_API_TOKEN || '', apiUrl: process.env.GITHUB_API_URL || 'https://api.github.com' }),

@@ -432,6 +432,22 @@ test("dispatch on a branch: that branch's own PR, even when HEAD merged another 
   await assert.rejects(() => resolveContext(io({ eventName: "push", branch: "feat/p", api: { [assoc]: [p] } })), /expected one PR merged as this commit/);
 });
 
+test("dispatch on a tag or branch without its own PR: a HEAD that is on the default branch uses the PR merged as HEAD", async () => {
+  const release = { eventName: "workflow_dispatch", branch: "rel-20261224.6", onDefaultBranch: true, parentCount: 2 };
+  // the association also lists a PR whose branch merely contains HEAD
+  const x = io({ ...release, api: { [assoc]: [pr(320), mergedAs(321)] } });
+  assert.deepEqual(await resolveContext(x), { number: 321, title: "PR 321", body: "## Verification\nbody 321", base: PARENT, how: "PR #321 merged as HEAD (merge commit)" });
+  assert.deepEqual(x.calls, [assoc]);
+  // a branch's own PR still wins, and two of them are still an error
+  const own = n => pr(n, { head: { ref: "feat/p", sha: HEAD } });
+  assert.equal((await resolveContext(io({ ...release, branch: "feat/p", api: { [assoc]: [mergedAs(321), own(322)] } }))).base, "origin/main");
+  await assert.rejects(() => resolveContext(io({ ...release, branch: "feat/p", api: { [assoc]: [mergedAs(321), own(322), own(323)] } })), /found 2 open/);
+  // not on the default branch, not merged as HEAD, or not a two-parent merge: no guess
+  await assert.rejects(() => resolveContext(io({ ...release, onDefaultBranch: false, api: { [assoc]: [mergedAs(321)] } })), /expected one PR with head branch rel-20261224\.6/);
+  await assert.rejects(() => resolveContext(io({ ...release, api: { [assoc]: [mergedAs(321, "d".repeat(40))] } })), /expected one PR merged as this commit, found 0/);
+  await assert.rejects(() => resolveContext(io({ ...release, parentCount: 1, api: { [assoc]: [mergedAs(321)] } })), /not a two-parent merge commit/);
+});
+
 test("dispatch on another branch: an empty association does not trigger retries or fallback", async () => {
   const x = io({
     eventName: "workflow_dispatch",
