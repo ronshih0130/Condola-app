@@ -7,6 +7,7 @@ import { Client } from "pg";
 import { issue, meta, password, setup, staff, web, type Fixture } from "./b005-s2b-test-fixture";
 import { acceptInvite, describeInviteForPage } from "./auth";
 import { tenantHomeRead } from "./b090-tenant-home-reader";
+import { tenantPayView } from "./b090-tenant-pay";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
 import { tenantLeaseView, tenantRepairView } from "./b090-tenant-lease-repair";
 import { buildStoredConsent } from "./consent";
@@ -386,6 +387,44 @@ test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing o
     assert.equal(mails.filter(m => m.to === wrong.email).length, 1, "only for their own lease");
     assert.equal((await one("SELECT count(*)::int AS n FROM notifications WHERE recipient_contact_id=$1 AND lease_id=$2 AND status='queued'", [wrong.contact, l.id])).n, 0);
   } finally { setMailBinding(undefined); for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key]; Object.assign(process.env, before); }
+});
+
+test("MGT-204, TEN-59-AC2: of an older cancelled bill the added tenant reads the month and the amount, never a name or the reason, and nothing after being taken out", async () => {
+  const l = await lease(), main = l.main.s!, wrong = await contact(true), him = wrong.s!;
+  const reason = "Private reason", number = randomUUID();
+  const stopped = async (to: string | null, month: string, status: string, amount: number) => {
+    const made = await id(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,period_end,status)
+      VALUES($1,$2,$3,$4,$5,'TWD',$6::date+4,$6::date,$6::date+27,'open') RETURNING id::text`, [ORG_ID, l.property, l.id, to, `${number}-${month}-${status}`, `${month}-01`]);
+    await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent',$4,$3::bigint,$3::bigint)", [ORG_ID, made, amount, reason]);
+    // As app.b124_stop_bill does it, which refuses a lease that goes on: a bill stops only with its record, in one transaction.
+    const c = new Client({ connectionString: clone.url }), request = randomUUID(), at = [ORG_ID, staff.userId, request, l.id, `${month}-01`, status];
+    await c.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("INSERT INTO app.b124_stop_commands(org_id,actor_id,request_id,lease_id,bill_month,kind,reason_digest,invoice_ids,outcome) VALUES($1,$2,$3,$4,$5,$6,encode(sha256(convert_to($7,'UTF8')),'hex'),ARRAY[$8::uuid],'stopped')", [...at, reason, made]);
+      await c.query("INSERT INTO app.b124_invoice_stops(org_id,actor_id,request_id,lease_id,bill_month,kind,reason,invoice_id,amount_minor,currency,tx_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'TWD',txid_current())", [...at, reason, made, amount]);
+      await c.query("UPDATE invoices SET status=$2::invoice_status, void_reason=$3 WHERE id=$1", [made, status, reason]);
+      await c.query("COMMIT");
+    } finally { await c.end(); }
+  };
+  await stopped(null, "2026-02", "void", 41000); await stopped(null, "2026-01", "written_off", 42000);
+  await stopped(l.main.contact, "2025-12", "void", 43000); // Addressed to the first tenant: nobody else reads it.
+  await add(l, { contactId: wrong.contact, confirmedJoined: true });
+  him.leaseId = l.id;
+  const pay = await tenantPayView(him, l.id);
+  assert.ok(pay.state === "ready");
+  assert.deepEqual(pay.stopped, [{ month: "2026-02", kind: "void", amountMinor: 41000 }, { month: "2026-01", kind: "written_off", amountMinor: 42000 }]);
+  const told = JSON.stringify(pay);
+  for (const hidden of [reason, number, l.main.name, l.main.phone, l.main.email, l.main.contact]) assert.ok(!told.includes(hidden), hidden);
+  const his = await tenantPayView(main, l.id);
+  assert.ok(his.state === "ready");
+  assert.deepEqual(his.stopped?.map(b => b.month), ["2026-02", "2026-01", "2025-12"], "the first tenant reads their own as well");
+
+  assert.equal((await remove(l, wrong.contact)).state, "saved");
+  const gone = await tenantPayView(him, l.id);
+  assert.notEqual(gone.state, "ready");
+  assert.ok(!/stopped|2026-0[12]|4[12]000/.test(JSON.stringify(gone)));
+  assert.deepEqual(await rows(him, "SELECT id FROM invoices WHERE lease_id=$1", [l.id]), []);
 });
 
 test("MGT-204-AC10: only this lease's invitation stops; one for another lease keeps working", async () => {
