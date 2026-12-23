@@ -23,6 +23,7 @@ import {
   coerceImportRows,
   emptyIndex,
   ignoredNationalIdHeaders,
+  importDateIso,
   indexTenantPhone,
   issuePreviewColumns,
   matchColumns,
@@ -361,6 +362,24 @@ test("ROC year 115 is 2026-01-05 for era text, separators, and full-width digits
     const row = validateImportRows([lease({ startDate: form, unitLabel: `R${index}` })], "2026-10-21")[0];
     assert.equal(row.issues.some((issue) => issue.key === "im_e_date"), false, form);
     assert.equal(row.startDate, "2026-01-05", form);
+  }
+});
+
+test("a lease date before 1991 is refused, never guessed: a two-digit year reads as an early ROC year", () => {
+  // 「26/12/1」 is ROC 26, 1937-12-01; an American 「12/1/26」 is ROC 12, 1923-01-26. 33238 is Excel's 1990-12-31.
+  const refused = ["26/12/1", "12/1/26", "民國26年12月1日", "26年12月1日", "79/12/31", "1937/12/1", "1990-12-31", "33238", "0026-12-01"];
+  const kept: [string, string][] = [["115/1/5", "2026-01-05"], ["99/3/1", "2010-03-01"], ["80/1/1", "1991-01-01"], ["1991-01-01", "1991-01-01"], ["33239", "1991-01-01"], ["2026/12/1", "2026-12-01"], ["46357", "2026-12-01"]];
+  for (const field of ["startDate", "endDate"] as const) {
+    for (const typed of refused) {
+      const [row] = validateImportRows([lease({ [field]: typed })], "2026-10-21");
+      assert.deepEqual(row.issues.filter((issue) => issue.severity === "error"), [{ line: row.line, severity: "error", key: "im_e_date", vars: { v: typed }, fields: [field] }], `${field} ${typed}`);
+      assert.equal(row[field], null, `${field} ${typed}`);
+      assert.equal(importDateIso(typed), null, typed);
+    }
+  }
+  for (const [typed, iso] of kept) {
+    const [row] = validateImportRows([lease({ startDate: typed })], "2026-10-21");
+    assert.deepEqual([row.startDate, row.issues.some((issue) => issue.severity === "error"), importDateIso(typed)], [iso, false, iso], typed);
   }
 });
 

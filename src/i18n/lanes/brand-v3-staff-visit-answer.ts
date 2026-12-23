@@ -17,8 +17,15 @@ const copy = {
     noneJoined: "此租約的租客尚未加入租多啦，無法自行選擇時段。請打電話詢問，再記下對方的回覆。",
     joinedSilent: "{name}尚未選擇方便的時段。你也可以打電話詢問，再記下對方的回覆。",
     recorded: "{name}會在家・{slots}（{staff}於 {date} 記下）",
+    // Adopted, Design, 2026-12-23: the answer is another tenant's than the one the repair belongs to.
+    recordedForOther: "{name}無法開啟此件報修，也不會收到通知。約好時間後，請直接告知對方。",
     leftLivedIn: "到訪時間仍然有效，但同意此時間的{name}已搬離。請與目前的租客確認。",
     leftEmpty: "到訪時間仍然有效，但同意此時間的{name}已搬離，目前沒有租客居住。請安排人員到場開門。",
+    // Adopted, Design, 2026-12-23: nobody who lived there on the day the visit was agreed had agreed to it.
+    nobodyLivedIn: "到訪時間仍然有效，但目前的租客尚未同意此時間。請與目前的租客確認。",
+    nobodyEmpty: "到訪時間仍然有效，但目前沒有租客居住。請安排人員到場開門。",
+    // MGT-205-AC13 (ADOPTED, Design, 2026-12-23).
+    vendorUndecided: "{name}尚未接單。接單後才能約到場時間。",
     tenantAsked: "{company}已為你建立此筆報修。請選擇你會在家的時段，廠商才能約時間。",
     // The earlier adopted sentence, for a page that offers no way to change the times (an ended repair, a visit that is over).
     tenantRecordedOnly: "{company}已依你的回覆，記下你方便的時段：{slots}。",
@@ -44,8 +51,12 @@ const copy = {
     noneJoined: "No tenant on this lease has joined Condola, so they can't choose times here. Call them, then record their answer.",
     joinedSilent: "{name} hasn't chosen times yet. You can also call them, then record their answer.",
     recorded: "{name} will be home: {slots} (recorded by {staff} on {date})",
+    recordedForOther: "{name} can't open this maintenance request and gets no notice. Once a time is agreed, please tell them directly.",
     leftLivedIn: "The visit time still stands, but {name}, who agreed to it, has moved out. Check it with the current tenant.",
     leftEmpty: "The visit time still stands, but {name}, who agreed to it, has moved out and nobody lives there now. Arrange for someone to open the door.",
+    nobodyLivedIn: "The visit time still stands, but the current tenant hasn't agreed to it. Check it with them.",
+    nobodyEmpty: "The visit time still stands, but nobody lives there now. Arrange for someone to open the door.",
+    vendorUndecided: "{name} hasn't accepted the work order yet. A visit can be agreed once they do.",
     tenantAsked: "{company} entered this repair for you. Choose times when you'll be home so the vendor can offer a visit.",
     tenantRecordedOnly: "{company} recorded the times you said suit you: {slots}.",
     tenantRecorded: "{company} recorded the times you said suit you: {slots}. If that's not right, change the times.",

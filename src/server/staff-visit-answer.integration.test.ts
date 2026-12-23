@@ -388,12 +388,12 @@ test("AC5: who called counts more than the main tenant that a two-person lease f
   assert.equal(await reporter(unanswered.ticket), lease.contact);
 });
 
-/** The line about the recorded answer inside 「來訪」, as the company reads it. */
-async function staffLine(ticketId: string) {
+/** A line inside 「來訪」, as the company reads it: about the recorded answer, or what the tenant they spoke with doesn't get. */
+async function staffLine(ticketId: string, line: "recorded" | "other" = "recorded") {
   const visit = (await loadStaffVisit(admin, ticketId))!;
   assert.equal(visit.choice, "home", "the page shows the block with the answer");
   const block = await VisitAnswer({ session: admin, ticketId, visit }) as { props: { children: ({ props?: Record<string, unknown> } | null)[] } };
-  return block.props.children.find(c => c?.props?.["data-testid"] === "visit-answer-recorded")?.props?.children as string | undefined;
+  return block.props.children.find(c => c?.props?.["data-testid"] === `visit-answer-${line}`)?.props?.children as string | undefined;
 }
 for (const how of ["wrote", "added a photo", "agreed to a time", "did nothing"] as const) test(`AC5, AC12: staff record the second tenant's answer on a repair the first one can open; the first one ${how}`, async () => {
   const other = await second(), f = await entered(), text = "Synthetic message of the first tenant";
@@ -433,6 +433,7 @@ for (const how of ["wrote", "added a photo", "agreed to a time", "did nothing"] 
   assert.equal(await record(f.ticket, ["weekend"], { contactId: other.contact }), "recorded");
   // 「來訪」 on the company's page says whose answer it is, also when the repair stays with the first tenant.
   assert.match(await staffLine(f.ticket) ?? "", /^Synthetic second tenant會在家・週末（.+於 .+ 記下）$/);
+  assert.equal(await staffLine(f.ticket, "other"), kept ? "Synthetic second tenant無法開啟此件報修，也不會收到通知。約好時間後，請直接告知對方。" : undefined);
   assert.deepEqual([(await loadVendorVisit(f.token))?.slots, await loadVendorRecorded(f.token)], [["weekend"], true]);
   const [mine, theirs] = kept ? [{ ...lease, session: tenantSession }, other] : [other, { ...lease, session: tenantSession }];
   assert.equal(await reporter(f.ticket), mine.contact);
@@ -460,6 +461,7 @@ for (const how of ["wrote", "added a photo", "agreed to a time", "did nothing"] 
   assert.deepEqual((await tenants()).filter(id => people.includes(id)), people);
   assert.equal(await record(f.ticket, ["weekday_day"], { contactId: lease.contact }), "recorded");
   assert.deepEqual((await tenantRecordedAnswer(asTenant(), lease.id, f.ticket))?.slots, ["weekday_day"]);
+  assert.equal(await staffLine(f.ticket, "other"), undefined, "their own repair");
   assert.equal(await chooseVisitAgain(asTenant(), { ticketId: f.ticket, requestId: randomUUID(), reopenId: reopenId!, slots: ["weekday_evening"] }), "recorded");
   assert.deepEqual((await loadVendorVisit(f.token))?.slots, ["weekday_evening"]);
 });
@@ -520,17 +522,17 @@ test("the gateways are service-only and the helpers private", async () => {
   for (const role of ["anon", "authenticated", "service_role"]) {
     const may = async (fn: string) => (await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok;
     assert.equal((await db.query("SELECT has_table_privilege($1,'app.b088_repair_named','SELECT,INSERT,UPDATE,DELETE') ok", [role])).rows[0].ok, false, role);
-    for (const fn of ["b088_join_cancelled_at(uuid,uuid)", "b088_staff_recorded(uuid,uuid)", "b088_answer_changeable(uuid,uuid)", "b088_staff_may_record(uuid,uuid)", "b088_repair_tenant(uuid,uuid)", "b088_repair_tenants(uuid,uuid)", "b088_others_took_part(uuid,uuid,uuid)", "b088_recorded_with_another(uuid,uuid,uuid)"])
+    for (const fn of ["b088_join_cancelled_at(uuid,uuid)", "b088_staff_recorded(uuid,uuid)", "b088_answer_changeable(uuid,uuid)", "b088_staff_may_record(uuid,uuid)", "b088_staff_may_agree(uuid,uuid)", "b088_agreement_refusal(uuid,uuid,boolean)", `b088_staff_answer_save(${context},uuid,uuid,uuid,uuid,text[],boolean)`, "b088_repair_tenant(uuid,uuid)", "b088_repair_tenants(uuid,uuid)", "b088_others_took_part(uuid,uuid,uuid)", "b088_recorded_with_another(uuid,uuid,uuid)"])
       assert.equal(await may(`app.${fn}`), false, `${role} ${fn}`);
-    for (const fn of [`b088_staff_record_answer(${context},uuid,uuid,uuid,uuid,text[])`, `b088_change_answer(${context},uuid,uuid,uuid,text[])`, `b088_staff_answer(${context},uuid)`, `b088_lease_tenants(${context})`, `b088_tenant_recorded(${context},uuid,uuid)`, "b088_vendor_recorded(text,boolean)"])
+    for (const fn of [`b088_staff_record_answer(${context},uuid,uuid,uuid,uuid,text[])`, `b088_staff_agree(${context},uuid,uuid,uuid,uuid,text[],timestamptz)`, `b088_change_answer(${context},uuid,uuid,uuid,text[])`, `b088_staff_answer(${context},uuid)`, `b088_staff_answer_read(${context},uuid)`, `b088_lease_tenants(${context})`, `b088_tenant_recorded(${context},uuid,uuid)`, "b088_vendor_recorded(text,boolean)"])
       assert.equal(await may(`app.${fn}`), role === "service_role", `${role} ${fn}`);
   }
   assert.equal((await db.query("SELECT relrowsecurity r FROM pg_class WHERE oid='app.b088_repair_named'::regclass")).rows[0].r, true);
   const f = await entered();
-  for (const role of ["anon", "authenticated"] as const) await assert.rejects(svc(USERS.admin, async c => {
+  for (const read of ["b088_staff_answer", "b088_staff_answer_read"]) for (const role of ["anon", "authenticated"] as const) await assert.rejects(svc(USERS.admin, async c => {
     await asApiRole(c, role);
-    await c.query("SELECT app.b088_staff_answer($1,$1,'live',$2,false,$3)", [ORG_ID, admin.sessionId, f.ticket]);
-  }), sqlRefused, role);
+    await c.query(`SELECT app.${read}($1,$1,'live',$2,false,$3)`, [ORG_ID, admin.sessionId, f.ticket]);
+  }), sqlRefused, `${role} ${read}`);
 });
 
 // ---------- MGT-205-AC8: after a reopen ----------
