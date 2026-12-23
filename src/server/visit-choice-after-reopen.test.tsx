@@ -45,7 +45,7 @@ test("TEN-56-AC12: on a reopened repair the tenant chooses the times again, what
   for (const status of ["open", "triaged", "assigned", "in_progress", "on_hold"]) {
     const out = show(await page(status, true, {}));
     assert.match(out, /data-testid="tenant-repair-lead">安居物業已重開本案，將再安排處理。<\/h1>/, status);
-    assert.match(out, /<form class="t-rp-card" action="\/again" data-testid="tenant-visit-again"><h2>師傅來的時候<\/h2><p>我會在家，請先與我約定時間<\/p>/, status);
+    assert.match(out, /<form class="t-rp-card" data-testid="tenant-visit-again" action="\/again"><h2>師傅來的時候<\/h2><p>我會在家，請先與我約定時間<\/p>/, status);
     assert.ok(out.includes(`name="ticketId" value="${T1}"`) && out.includes(`name="requestId" value="${RQ}"`));
     assert.equal((out.match(/type="checkbox" name="slots"/g) ?? []).length, 3);
     assert.doesNotMatch(out, /checked=""|授權進入/, "nothing chosen in advance; 授權進入 is not offered");

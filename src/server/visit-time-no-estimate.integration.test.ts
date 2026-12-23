@@ -359,8 +359,12 @@ test("a reopened repair starts the visit over: the same vendor's earlier time do
   assert.equal((await svc(USERS.admin, async c => (await c.query("SELECT app.b097_staff_reopen($1,$1,'live',$2,false,$3,$4,'Synthetic reason') r",
     [ORG_ID, admin.sessionId, f.ticket, randomUUID()])).rows[0].r)).status, "reopened");
   const s = await all(f, "none", null);
-  assert.deepEqual(s.blockers, [null, null]);
+  // Spec-Change: VEN-29-AC6 / TEN-56-AC12 (CoS 2026-12-22): the tenant's earlier answer no longer counts either.
+  assert.deepEqual(s.blockers, ["no_choice", "no_choice"]);
   assert.equal(await respond(f, old, "change_requested"), "rejected_conflict");
+  assert.deepEqual(await propose(f, T2), { status: "rejected_state" });
+  assert.equal((await svc(lease.user, async c => (await c.query("SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,'reopened','home',$5::text[]) r",
+    [ORG_ID, tenantSession, f.ticket, randomUUID(), ["weekday_day"]])).rows[0].r)).status, "recorded");
   const next = recorded(await propose(f, T2));
   await all(f, "question", T2);
   assert.equal(await respond(f, next, "accepted"), "recorded");

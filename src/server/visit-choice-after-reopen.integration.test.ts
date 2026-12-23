@@ -12,6 +12,7 @@ import { saveRepairRecord } from "./repairs";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { asApiRole } from "./esign/line-source-guard.test";
 import type { Session } from "./types";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
 
@@ -28,7 +29,7 @@ const ORG_FLAGS = { vendor_dispatch: true, vendor_link: true, brand_v2: true, br
 const ON = { enabled: true, allowed_org_ids: [ORG_ID] };
 const admin: Session = { userId: USERS.admin, sessionId: randomUUID(), orgId: ORG_ID, liveOrgId: ORG_ID, role: "admin", kind: "staff",
   name: "Staff", email: "staff@example.test", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
-let currency = "", minorUnit = 0, tenantSession = "";
+let tenantSession = "";
 let lease: { id: string; property: string; unit: string | null; room: string | null; contact: string; user: string; phone: string; name: string };
 const brandEnv = process.env.BRAND_V2;
 // Outside the tenant's slots, so the tenant is asked.
@@ -76,10 +77,6 @@ test.before(async () => {
   assert.ok(row, "a seeded lease with a signed-up primary tenant who has a phone");
   lease = { id: row.id, property: row.property_id, unit: row.unit_id, room: row.target_room_id, contact: row.contact, user: row.uid,
     phone: row.phone_e164, name: row.display_name };
-  const money = (await db.query(`SELECT p.currency::text currency,r.minor_unit FROM public.properties p
-    JOIN public.organizations o ON o.id=p.org_id JOIN app.b013_regional_defaults r ON r.country_code=o.country_code::text AND r.currency=p.currency
-    WHERE p.id=$1`, [lease.property])).rows[0];
-  currency = money.currency.trim(); minorUnit = money.minor_unit;
   // One current owner with an approval threshold (as in the B-097 test), so an estimate over it waits for the owner.
   const owner = (await db.query(`SELECT po.id FROM public.property_owners po WHERE po.org_id=$1 AND po.property_id=$2
     ORDER BY po.id LIMIT 1`, [ORG_ID, lease.property])).rows[0];
@@ -324,9 +321,9 @@ test("only a tenant who can open the full repair can answer, also straight at th
   await assert.rejects(answer(f, { who: { user: lease.user, session: await session(lease.user, "revoked") } }), sqlRefused, "a revoked session");
   const outsider = USERS.tenant2 === lease.user ? USERS.tenant : USERS.tenant2;
   await assert.rejects(answer(f, { who: { user: outsider, session: await session(outsider) } }), sqlRefused, "a tenant of another lease");
-  for (const role of ["anon", "authenticated"]) {
+  for (const role of ["anon", "authenticated"] as const) {
     await assert.rejects(svc(lease.user, async c => {
-      await c.query(`SET LOCAL ROLE ${role}`);
+      await asApiRole(c, role);
       await c.query(recordSql, [ORG_ID, tenantSession, f.ticket, randomUUID(), "reopened", "home", ["weekend"]]);
     }), sqlRefused, role);
   }
