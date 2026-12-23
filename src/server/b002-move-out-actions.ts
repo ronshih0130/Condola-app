@@ -33,6 +33,8 @@ export async function actionRecordMoveOut(leaseId: string, movedOutOn: string, r
     }));
   } catch (error) {
     if (error instanceof TypeError) return { ok: false as const, reason: "invalid" as const };
+    // MGT-202: another lease in the same room or unit has these days (app.mgt202_space_guard).
+    if (error instanceof Error && "code" in error && error.code === "23P01") return { ok: false as const, reason: "occupied" as const };
     throw error;
   }
 }
