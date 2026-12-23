@@ -11,12 +11,13 @@ import type { Session } from "./types";
 export type IncomeReportInput = { mode?: string; month?: string; from?: string; to?: string; property?: string; owner?: string; cursor?: string };
 export type IncomeReportPeriod = { mode: "month" | "range"; month: string; start: string; end: string };
 export type IncomeReportLine = {
-  key: string; date: string; kind: "income" | "expense" | "deposit" | "earlyRent" | "prepayment"; item: string;
+  key: string; date: string; kind: "income" | "expense" | "expenseCorrection" | "deposit" | "earlyRent" | "prepayment"; item: string;
   paidOn: string | null; serviceMonthStart: string | null; leaseId: string | null;
   propertyId: string; property: string; ownerId: string | null; owner: string | null;
   currency: string; amountMinor: string; sourceAmountMinor: string; sourceId: string; invoiceId: string | null; allocationId: string | null;
 };
-export type IncomeReportTotal = { currency: string; incomeMinor: string; expenseMinor: string; netMinor: string; depositMinor: string; earlyRentMinor: string; prepaymentMinor: string };
+export type IncomeReportTotal = { currency: string; incomeMinor: string; expenseMinor: string; netMinor: string; depositMinor: string; earlyRentMinor: string; prepaymentMinor: string;
+  /** Part of the expenses: corrections of earlier ones. Absent when there are none. */ correctionMinor?: string };
 export type IncomeReportReady = {
   state: "ready"; period: IncomeReportPeriod; timezone: string; count: number;
   totals: IncomeReportTotal[]; rows: IncomeReportLine[]; nextCursor: string | null;
@@ -157,13 +158,20 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
   FROM expenses e JOIN props p ON p.id = e.property_id
   WHERE e.org_id = $1 AND e.status IN ('approved','posted') AND e.bill_to IN ('owner','manager')
     AND coalesce(e.report_month, e.incurred_on) BETWEEN $2::date AND $3::date
+  UNION ALL
+  -- MGT-198-AC8m: a corrected expense keeps its row. The whole difference is a line of its own, in the month fixed when it was corrected.
+  SELECT c.correction_id::text, c.booked, 'expenseCorrection', coalesce(nullif(btrim(e.description), ''), e.category),
+    p.id, p.name, p.owner_id, p.owner_name, btrim(e.currency), c.amount_minor,
+    e.id, NULL::uuid, NULL::uuid, c.amount_minor, NULL::date, NULL::date, NULL::uuid
+  FROM app.expense_corrections_booked($1, $2::date, $3::date) c JOIN expenses e ON e.id = c.expense_id AND e.org_id = $1 JOIN props p ON p.id = e.property_id
 )`;
 export const INCOME_REPORT_SUMMARY_SQL = `${INCOME_REPORT_POPULATION_SQL}
 SELECT (SELECT count(*)::int FROM report_lines) AS count,
-  coalesce(jsonb_agg(t ORDER BY currency), '[]'::jsonb) AS totals FROM (
+  coalesce(jsonb_agg(jsonb_strip_nulls(to_jsonb(t)) ORDER BY currency), '[]'::jsonb) AS totals FROM (
     SELECT currency, coalesce(sum(amount) FILTER (WHERE kind = 'income'), 0)::text AS "incomeMinor",
-      coalesce(sum(amount) FILTER (WHERE kind = 'expense'), 0)::text AS "expenseMinor",
-      (coalesce(sum(amount) FILTER (WHERE kind = 'income'), 0) - coalesce(sum(amount) FILTER (WHERE kind = 'expense'), 0))::text AS "netMinor",
+      coalesce(sum(amount) FILTER (WHERE kind IN ('expense','expenseCorrection')), 0)::text AS "expenseMinor",
+      (coalesce(sum(amount) FILTER (WHERE kind = 'income'), 0) - coalesce(sum(amount) FILTER (WHERE kind IN ('expense','expenseCorrection')), 0))::text AS "netMinor",
+      sum(amount) FILTER (WHERE kind = 'expenseCorrection')::text AS "correctionMinor",
       coalesce(sum(amount) FILTER (WHERE kind = 'deposit'), 0)::text AS "depositMinor",
       coalesce(sum(amount) FILTER (WHERE kind = 'earlyRent'), 0)::text AS "earlyRentMinor",
       coalesce(sum(amount) FILTER (WHERE kind = 'prepayment'), 0)::text AS "prepaymentMinor"

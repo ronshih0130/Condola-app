@@ -2,7 +2,7 @@ import React, { type ReactNode } from "react";
 import type { Locale, T } from "@/i18n";
 import { BrandImage } from "@/components/brand";
 import { listDate } from "@/components/v3/m/wide-list-format";
-import { statementGroups, sumName, type StatementRow, type StatementTerms } from "@/server/statement-groups";
+import { statementGroups, sumName, withCorrectionRow, type StatementRow, type StatementTerms } from "@/server/statement-groups";
 import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 
 /** A negative amount has its own style once the brand is on. */
@@ -11,6 +11,9 @@ function amountFor(v2?: boolean) {
   return amount;
 }
 
+/** MGT-198-AC8h: a sentence for each correction in the row. */
+const Notes = ({ notes }: { notes?: string[] }) => <>{notes?.map((note, index) => <p className="small muted" data-testid="statement-correction" key={index}>{note}</p>)}</>;
+
 /** MGT-213-AC1/AC2: the rows after the total, on the preview and on the finished report. */
 export function StatementGroups({ lines, terms, currency, year, locale, v2 }: {
   lines: readonly StatementRow[]; terms: StatementTerms; currency: string; locale: Locale; v2?: boolean;
@@ -18,11 +21,11 @@ export function StatementGroups({ lines, terms, currency, year, locale, v2 }: {
   year: string;
 }) {
   const amount = amountFor(v2), signed = (minor: bigint) => statementSignedMoney(minor, currency, locale);
-  return statementGroups(lines, terms, locale).map(group => <table className="t" key={group.key} data-testid="statement-group" data-group={group.key}>
+  return statementGroups(lines, { ...terms, currency }, locale).map(group => <table className="t" key={group.key} data-testid="statement-group" data-group={group.key}>
     <caption style={{ textAlign: "left", fontWeight: 600, padding: "16px 10px 4px" }}>{group.heading}</caption>
     <tbody>{group.rows.map((line, index) => <tr key={index}>
       <td data-testid="statement-line">{line.label}{line.date && <div className="small muted">{listDate(line.date, year)}</div>}
-        {line.under ? <p className="small muted" data-testid="statement-line-under">{line.under}</p> : null}</td>
+        {line.under ? <p className="small muted" data-testid="statement-line-under">{line.under}</p> : null}<Notes notes={line.notes} /></td>
       <td className="num" data-testid="statement-line-amount">{amount(signed(BigInt(line.amount)))}</td>
     </tr>)}</tbody>
   </table>);
@@ -163,9 +166,9 @@ export function StatementDocument({
         : lines && lines.length > 0 ? (
         <table className="t">
           <tbody>
-            {lines.map((line, index) => (
+            {withCorrectionRow(lines, row.currency, locale).map((line, index) => (
               <tr key={`${line.line_type}-${index}`}>
-                <td data-testid="statement-line">{line.description || t("i_expenses")}{line.under ? <p className="small muted" data-testid="statement-line-under">{line.under}</p> : null}</td>
+                <td data-testid="statement-line">{line.description || t("i_expenses")}{line.under ? <p className="small muted" data-testid="statement-line-under">{line.under}</p> : null}<Notes notes={line.notes} /></td>
                 <td className="num" data-testid="statement-line-amount">{amount(signed(BigInt(line.amount)))}</td>
               </tr>
             ))}

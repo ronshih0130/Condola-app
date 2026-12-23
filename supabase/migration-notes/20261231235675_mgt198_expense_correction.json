@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-198-AC8 (CoS 2026-12-23): a wrong expense on an issued owner report is corrected on the owner's next report. Adds four append-only tables in app (RLS on, no grants). Six functions that check the company, the person and the permission themselves are granted to authenticated: they read the reports behind an expense, record a correction, record what goes back after a new version, settle by hand, and give the income report its correction lines. Five private helper functions have no grants. Two functions are changed: app.expense_in_correction gets one more condition, so that a corrected expense stays locked, and app.statement_document also returns the corrections a report holds, which the older app ignores. No column change, no backfill, no flag change."
+}

@@ -7,6 +7,7 @@ import { monetarySnapshot, resolveStatements, statementHistory, type StatementLi
 import { calculateStatement, type FeeTerms } from "./statement-calculation";
 import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
 import { lockOwnerMonths } from "./owner-open-month";
+import { correctAfterVersion } from "./statement-corrections";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { produceNotificationEvent } from "./notification-event-producers";
 import { type OwnerNetSnapshot } from "./owner-net-ledger-rules";
@@ -142,6 +143,7 @@ export async function recordStatementVersion(session: Session, input: RecordStat
         const result = await client.query<{id:string}>(`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb)::text AS id`,
           [statement.id,input.requestId,input.reason,JSON.stringify(detail.snapshot)]);
         await appendStatementDetail(client, statement.id, result.rows[0].id, calc, detail);
+        await correctAfterVersion(client, session.orgId, statement.id);
         await produceNotificationEvent(client,session.orgId,"statement_version",result.rows[0].id);
         return {state:"recorded" as const,versionId:result.rows[0].id};
       }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read"});

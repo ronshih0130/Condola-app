@@ -1,9 +1,12 @@
 import { chargeKey, expenseCategoryKey } from "@/components/ui";
 import { makeT, type Locale } from "@/i18n";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
+import { correctionRow, withCorrectionRow, type CorrectionNote } from "./correction-notes";
 import { percentText } from "./owner-fee-rules";
 import type { StatementCalculation } from "./statement-calculation";
 import { isS3Statement } from "./statement-format";
+
+export { withCorrectionRow };
 
 /** A charge's own name. Rent, deposit and electricity have one name each; a line stored with only its type takes the type's name. */
 export function chargeName(line: { charge_type?: string; description: string }, locale: Locale) {
@@ -13,16 +16,17 @@ export function chargeName(line: { charge_type?: string; description: string }, 
 }
 
 /** One row below the total. `date` is the day of a cost, `under` a sentence that explains the row. */
-export type StatementRow = { line_type: string; description: string | null; amount: string; date?: string | null; under?: string };
+export type StatementRow = { line_type: string; description: string | null; amount: string; date?: string | null; under?: string;
+  /** MGT-198-AC8h: a correction of an earlier report. All of them become one row. */ correction?: CorrectionNote; due?: string };
 /** How the report's own fee was set: as stored for an issued report, as calculated for a preview. */
-export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null;
+export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null; currency?: string;
   /** MGT-213-AC5: less than the full fee was deducted. Null when the report did not store it. */ feeLimited?: boolean | null };
-type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" | "expenses">;
+type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" | "expenses" | "corrections">;
 
 /** The rows a report is issued with. The preview takes them from here too, so staff check what the owner will see. */
 export function statementLines(calc: Calculated) {
   const lines: Array<{ line_type: "rent" | "other_income" | "management_fee" | "expense"; description: string; amount: string;
-    property_id: string | null; expense_id?: string; receipt_file_id?: string | null; date?: string }> = [];
+    property_id: string | null; expense_id?: string; receipt_file_id?: string | null; date?: string; difference_id?: string; due?: string; correction?: CorrectionNote }> = [];
   for (const b of calc.propertyAmounts) {
     if (b.rent) lines.push({ line_type: "rent", property_id: b.propertyId, description: b.name, amount: String(b.rent) });
     if (b.utility) lines.push({ line_type: "other_income", property_id: b.propertyId, description: "電費", amount: String(b.utility) });
@@ -33,11 +37,24 @@ export function statementLines(calc: Calculated) {
     lines.push({ line_type: "expense", description: e.description?.trim() || e.category, amount: String(e.applied),
       property_id: e.property_id, expense_id: e.id, receipt_file_id: e.receipt_file_id, date: e.incurred_on });
   }
+  // MGT-198-AC8. The expense belongs to the earlier report, so its id isn't stored as one of this report's. A home the owner no longer has
+  // isn't this report's either: with it the owner couldn't open the report (app.statement_document).
+  const homes = new Set(calc.propertyAmounts.map(p => p.propertyId));
+  const corrections = calc.corrections ?? [], same = (c: (typeof corrections)[number]) => `${c.reported_id} ${c.expense_id}`;
+  for (const [order, c] of corrections.entries()) {
+    lines.push({ line_type: "expense", description: c.description?.trim() || c.category, amount: String(c.applied),
+      property_id: homes.has(c.property_id) ? c.property_id : null, date: c.incurred_on, difference_id: c.id, due: String(c.assessed), correction: {
+        month: c.reported_month.slice(0, 7), expense: corrections.findIndex(x => same(x) === same(c)), order, follows: c.follows,
+        was: c.was_minor, wasOwner: c.was_bill_to === "owner", now: c.now_minor, nowOwner: c.now_bill_to === "owner",
+        target: c.target_minor, difference: c.difference_minor, returned: c.returned_minor, property: c.property_name, unit: c.unit_label, company: c.company,
+        bill: c.bill_start && c.bill_end ? [c.bill_start, c.bill_end] : null, others: c.others } });
+  }
   return lines;
 }
 
 /** The terms of a preview, as issuing would store them. */
-export const calculatedTerms = (calc: Pick<StatementCalculation, "calculationPolicy" | "rule" | "feeOffset">): StatementTerms => ({
+export const calculatedTerms = (calc: Pick<StatementCalculation, "calculationPolicy" | "rule" | "feeOffset" | "currency">): StatementTerms => ({
+  currency: calc.currency,
   calculationPolicy: calc.calculationPolicy, feeKind: calc.rule?.kind, feePercentBp: calc.rule?.percent_bp?.toString(),
   feeLimited: calc.feeOffset.applied < calc.feeOffset.assessed,
 });
@@ -77,9 +94,12 @@ export function statementGroups(lines: readonly StatementRow[], terms: Statement
     ? [...lines, { line_type: "management_fee", description: null, amount: "0" }] : lines;
   const under = (line: StatementRow) => line.under ?? (line.line_type === "management_fee" && terms.feeLimited ? fee.limited : undefined);
   return groups.flatMap(([key, heading]) => {
-    const rows = all.filter(line => line.line_type === key && (key !== "expense" || BigInt(line.amount) !== BigInt(0)))
-      .map(line => ({ label: label(line), date: key === "expense" ? line.date ?? null : null, amount: line.amount, ...(under(line) ? { under: under(line) } : {}) }))
-      .sort((a, b) => compare(a.date ?? "9", b.date ?? "9") || compare(a.label, b.label) || compare(a.amount, b.amount));
+    const rows: Array<{ label: string; date: string | null; amount: string; under?: string; notes?: string[] }> = all
+      .filter(line => line.line_type === key && !line.correction && (key !== "expense" || BigInt(line.amount) !== BigInt(0)))
+      .map(line => ({ label: label(line), date: key === "expense" ? line.date ?? null : null, amount: line.amount, ...(under(line) ? { under: under(line) } : {}) }));
+    rows.sort((a, b) => compare(a.date ?? "9", b.date ?? "9") || compare(a.label, b.label) || compare(a.amount, b.amount));
+    const corrected = key === "expense" ? correctionRow(all, terms.currency ?? "TWD", locale) : null;
+    if (corrected) rows.push({ ...corrected, date: null });
     return rows.length ? [{ key, heading, rows }] : [];
   });
 }
