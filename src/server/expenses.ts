@@ -554,8 +554,8 @@ export async function updateExpense(session: Session, expenseId: string, input: 
     const property = await loadProperty(client, session.orgId, fields.propertyId, sameTarget);
     const unitId = await loadUnit(client, session.orgId, fields.propertyId, fields.unitId, sameTarget);
     if (sameProperty) property.currency = current.currency;
-    // The same date and property keep the month they were given; anything else is placed again. Approving a draft places it once more.
-    const reportMonth = sameProperty && incurred === current.incurred_on ? current.report_month
+    // The same date and property keep the month they were given; anything else is placed again. A draft is placed on every edit and once more on approval.
+    const reportMonth = sameProperty && incurred === current.incurred_on && (current.period_start || !expenseCanBeApproved(current.status)) ? current.report_month
       : current.bill_to !== "owner" ? null : await firstReportMonth(client, { orgId: session.orgId, propertyId: fields.propertyId, currency: property.currency, day: incurred });
     if (monthIsClosed(reportMonth ?? incurred, closed)) throw new FlowError("errors.monthClosed");
     const financial =

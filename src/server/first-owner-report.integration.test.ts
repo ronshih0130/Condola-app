@@ -143,6 +143,8 @@ test("an expense moved to another date or property is placed again; a repair app
   await updateExpense(admin, draft, { ...fields, amountText: "500", incurredOn: `${nov}-16` });
   assert.deepEqual(await row("expenses", draft), { day: `${nov}-16`, month: dec });
   await generateStatement(admin, { ownerContactId: owner, month: dec });
+  await updateExpense(admin, draft, { ...fields, amountText: "500", incurredOn: `${nov}-16`, description: "Synthetic, edited" });
+  assert.deepEqual(await row("expenses", draft), { day: `${nov}-16`, month: jan }, "an edit names the month that is open now");
   await approveExpense(admin, draft);
   assert.deepEqual(await row("expenses", draft), { day: `${nov}-16`, month: jan });
   assert.deepEqual([await sums(owner, dec), await sums(owner, jan)], [none, [0, 500]]);
