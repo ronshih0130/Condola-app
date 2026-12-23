@@ -1,9 +1,13 @@
 import { requireCurrentConsent } from "@/server/consent-gate";
+import { notFound } from "next/navigation";
 import Link from "@/components/link";
 import { makeT } from "@/i18n";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { actionMessage } from "@/server/actions";
-import { threadMessages } from "@/server/queries";
+import { ConversationMessages } from "@/components/conversation";
+import { conversationCopy } from "@/i18n/lanes/brand-v3-messages";
+import { conversationHead, conversationMessages } from "@/server/conversations";
+import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -20,17 +24,18 @@ export default async function ThreadPage({
   const query = await searchParams;
   const session = await getSession();
   const t = makeT(session.locale);
-  const messages = await threadMessages(session, id);
+  const head = await conversationHead(session, id);
+  if (!head) notFound();
+  const messages = await conversationMessages(session, id);
+  const place = displaySampleName(head.place);
   return (
     <>
-      <PageHeader title={t("i_message")} crumb={<Link href="/m/messages">{t("i_nav_msg")}</Link>} />
+      <PageHeader title={displaySampleName(head.tenants.join(conversationCopy(session.locale).names)) || t("i_message")}
+        crumb={<Link href="/m/messages">{t("i_nav_msg")}</Link>} />
+      <p><Link href={`/m/leases/${head.leaseId}`} data-testid="conversation-lease">{place}</Link></p>
       <ErrorBanner t={t} error={query.error} />
       <div className="card pad" style={{ maxWidth: 720 }}>
-        {messages.map((message) => (
-          <p key={message.id} className={message.mine ? "b" : ""}>
-            {message.body}
-          </p>
-        ))}
+        <ConversationMessages messages={messages} locale={session.locale} />
         <form action={actionMessage}>
           <input type="hidden" name="threadId" value={id} />
           <textarea className="inp" name="body" rows={3} placeholder={t("i_message")} />

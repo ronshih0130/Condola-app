@@ -110,7 +110,7 @@ test("the item's own month is closed: it still moves to the open month, and only
   assert.deepEqual([await sums(owner, nov), await sums(owner, dec)], [[0, 0], [4000, 300]]);
 });
 
-test("a draft approved after its month's report was issued is listed; what a report holds or will hold isn't", async () => {
+test("a draft approved after its month's report was issued goes into the next open report by itself; what a report holds or will hold isn't listed", async () => {
   const f = await home(), owner = await ownerContact();
   await owns(f.property, owner, `${nov}-01`);
   const inReport = await pay(f.lease, 4000, `${nov}-10`), later = await spend(f.property, "50", `${dec}-05`);
@@ -120,8 +120,9 @@ test("a draft approved after its month's report was issued is listed; what a rep
   await issue(owner, nov);
   assert.deepEqual(await list(f.property), [], "a draft isn't money yet");
   await approveExpense(admin, draft);
-  assert.deepEqual(await list(f.property), [["expense", draft, 300, dec]]);
-  await count("expense", draft, dec);
+  assert.equal(await text("SELECT to_char(report_month, 'YYYY-MM') AS v FROM expenses WHERE id=$1", [draft]), dec, "the approval chose the open month");
+  assert.deepEqual(await list(f.property), [], "nothing left for staff to choose");
+  await assert.rejects(count("expense", draft, dec), /statementPreviewChanged/, "it can't be counted a second time");
   assert.deepEqual([await sums(owner, nov), await sums(owner, dec)], [[4000, 0], [0, 350]]);
   assert.ok(inReport && later);
 });

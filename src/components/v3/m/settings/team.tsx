@@ -6,7 +6,7 @@ import { teamPermissionMatrix, type TeamRowV3, type TeamSeats } from "../../../.
 import { ROLE_KEYS } from "../../../../server/perms";
 import type { OrgRole } from "../../../../server/types";
 import { TeamFocus } from "./team-focus";
-import { TEAM_ADD_ID, TEAM_CLOSE_HREF, TEAM_PANEL_ID } from "./team-focus-state";
+import { TEAM_ADD_ID, TEAM_CLOSE_HREF, TEAM_PANEL_ID, teamInviteRowId } from "./team-focus-state";
 
 /**
  * R5-TEAM + R5-FULL (設定 › 團隊, MGT-133). Presentation only (server-safe, no hooks): row actions, the existing
@@ -118,7 +118,7 @@ export function TeamView({ locale, rows, seats, panel, permsOpen = false, plans 
               <td><b>{row.name}</b>{row.contact && <span className="v3-team-sub">{row.contact}</span>}</td>
               <td>{roleLabel(locale, row.role)}</td>
               <td><StatusCell locale={locale} row={row} /></td>
-              <td className="v3-team-acts">{rowActions(row)}</td>
+              <td className="v3-team-acts" {...(row.invitationId ? { id: teamInviteRowId(row.invitationId), tabIndex: -1 } : {})}>{rowActions(row)}</td>
             </tr>)}</tbody>
           </table>
         </div>
