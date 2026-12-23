@@ -974,6 +974,7 @@
  "i_first_bill_custodian_missing": "No one is set to hold this lease's deposit, so this payment can't be confirmed. Ask an admin to finish the owner billing settings, then try again.",
  "i_first_bill_deposit_reversal_refused": "This payment already recorded the deposit automatically. Void that record on the deposit page first, then undo the confirmation.",
  "i_pay_changed_by_tenant": "The tenant just changed these payment details. Refresh the page and look again.",
+ "i_pay_plan_changed": "This item has changed. Please refresh to see it.",
  "i_reject_reason_too_long": "The reason can be at most 500 characters.",
  "i_report_confirmed": "{company} just confirmed this one, so it can no longer be changed.",
  "i_match_state": "This suggestion can't be approved.",

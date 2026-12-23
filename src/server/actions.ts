@@ -354,6 +354,7 @@ export async function actionRecordPayment(formData: FormData) {
 
 import { ERRORS } from "../i18n/errors";
 import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";
+import { confirmedHref } from "./mgt195-after-confirm";
 
 export async function actionConfirmPayment(formData: FormData) {
   await requireCurrentConsent();
@@ -364,20 +365,21 @@ export async function actionConfirmPayment(formData: FormData) {
   const reopen = `${returnTo}&confirm=${encodeURIComponent(id)}`;
   const proxy = readProxyOwnerConfirmed(formData.get("proxyOwnerConfirmed"));
   const shownOwner = text(formData.get("proxyOwnerContactId"));
+  const confirmPlan = text(formData.get("confirmPlan")) || undefined;
   const proxyOwnerContactId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(shownOwner) ? shownOwner.toLowerCase() : undefined;
   try {
     const session = await guardEffectiveSession(await getSession(), "pay.record");
     const result = await confirmPayment(session, id, {
       proxyOwnerConfirmed: proxy,
       source: "staff_ui",
-      ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),
+      ...(panel ? { confirmPanel: true, ...(confirmPlan ? { confirmPlan } : {}), ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),
     });
-    redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);
+    redirect(panel ? await confirmedHref(session, returnTo, id, result.proxied === true) : returnTo);
   } catch (error) {
     if (isRedirect(error)) throw error;
     const key = error instanceof FlowError ? error.key : "errors.generic";
     if (panel && (key === "errors.proxyOwnerConfirmRequired" || key === "errors.proxyCollectorChanged")) redirect(reopen);
-    if (panel && (key === "errors.proxyAlreadyConfirmed" || key === "errors.firstBillCustodianMissing" || proxy && key === "errors.paymentChangedByTenant")) {
+    if (panel && (key === "errors.proxyAlreadyConfirmed" || key === "errors.firstBillCustodianMissing" || key === "errors.paymentPlanChanged" || proxy && key === "errors.paymentChangedByTenant")) {
       bounce(reopen, error);
     }
     if (panel && proxy && (key === "errors.generic" || !Object.hasOwn(ERRORS, key))) {

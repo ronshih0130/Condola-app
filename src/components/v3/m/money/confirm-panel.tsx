@@ -4,19 +4,23 @@ import Link from "@/components/link";
 import { dictionary, makeT, type Locale } from "../../../../i18n";
 import { ownStatusCopy } from "../../../../i18n/lanes/brand-v3-own-status";
 import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
+import { mgt195Copy } from "../../../../i18n/lanes/brand-v3-mgt195";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
+import type { ConfirmPlan } from "../../../../server/mgt195-confirm-plan";
 import type { PayConfirmPanel } from "../../../../server/b057-pay-confirm";
 import { formatDate, moneyLabel } from "../../../../server/format";
+import { statementSignedMoney } from "../../../../server/statement-format";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { can } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
+import { chargeKey } from "../../../ui";
 import { OpsDrawer } from "../ops-drawer";
 import { PayConfirmChoice } from "./reject-panel";
 
 /** AC11: panel-only keys must not escape to the page banner if the drawer cannot render them. */
 export function moneyConfirmBannerError(session: Session, panel: PayConfirmPanel | undefined, error: string | undefined): string | undefined {
   if (!error) return;
-  if (panel && error === "errors.firstBillCustodianMissing") return;
+  if (panel && (error === "errors.firstBillCustodianMissing" || error === "errors.paymentPlanChanged")) return;
   if (can(session, "pay.record") && panel?.state === "ready") {
     if (error === "errors.paymentChangedByTenant") return;
     if (error === "errors.proxyAlreadyConfirmed" && panel.status === "confirmed") return;
@@ -24,6 +28,21 @@ export function moneyConfirmBannerError(session: Session, panel: PayConfirmPanel
   }
   if (error === "errors.proxySaveFailed" || error === "errors.proxyAlreadyConfirmed") return "errors.paymentState";
   return Object.hasOwn(ERRORS, error) ? error : "errors.generic";
+}
+
+/** MGT-195-AC1: which bills this payment pays and what they contain, from the plan the payment itself uses. */
+function PlanRows({ plan, amountMinor, currency, locale }: { plan: ConfirmPlan; amountMinor: string; currency: string; locale: Locale }) {
+  const c = mgt195Copy(locale), t = makeT(locale), money = (minor: number | string) => statementSignedMoney(minor, currency, locale);
+  // Rent, deposit and electricity have one name each. Any other line keeps its own, unless only its type is stored.
+  const name = (type: string, description: string) => ["rent", "deposit", "utility"].includes(type) || !description.trim() || description === type ? t(chargeKey(type)) : description;
+  // A no-break space keeps a name and its amount on one line.
+  return <>{plan.bills.map(bill => {
+    const month = bill.month ? c.month(Number(bill.month.slice(5))) : "—";
+    return <React.Fragment key={bill.invoiceId}>
+      <dt>{c.bill}</dt><dd>{plan.bills.length > 1 ? `${month}${c.comma}${money(bill.amountMinor)}` : month}</dd>
+      <dt>{c.includes}</dt><dd>{bill.items.map(item => `${name(item.chargeType, item.description)}\u00a0${money(item.amountMinor)}`).join(c.list) || "—"}</dd>
+    </React.Fragment>;
+  })}{BigInt(plan.dueMinor) > BigInt(amountMinor) && <><dt>{c.due}</dt><dd>{money(plan.dueMinor)}</dd></>}</>;
 }
 
 // B-057 S4 確認已繳款 panel (MGT-114-AC1/AC2/AC4/AC5; R10-PAY-SHOT-PANEL, thumbnail supplied only behind B-086;
@@ -37,7 +56,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
 }) {
   if (!can(session, "pay.record")) panel = { state: "forbidden" };
   const locale: Locale = session.locale, c = payConfirmCopy(locale);
-  const refusal = error === "errors.firstBillCustodianMissing" ? <p role="alert">{errorText(makeT(locale), error)}</p> : null;
+  const refusal = error === "errors.firstBillCustodianMissing" || error === "errors.paymentPlanChanged" ? <p role="alert">{errorText(makeT(locale), error)}</p> : null;
   const proxy = panel.state === "ready" && panel.proxyOwner !== undefined;
   const proxyCopy = ownStatusCopy(locale);
   const failed = proxy && error === "errors.proxySaveFailed";
@@ -47,11 +66,12 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
   // eslint-disable-next-line @next/next/no-css-tags
   if (reject && panel.state === "ready" && panel.status === "submitted") return <><link rel="stylesheet" href="/brand/v3/mgt169.css" />
     <PayConfirmChoice locale={locale} title={title} paymentId={panel.id} returnTo={returnTo} closeHref={closeHref} doneHref={reject.doneHref}
-      raceLine={makeT(locale)("i_pay_changed_by_tenant")} proxy={proxy} proxyOwnerContactId={panel.proxyOwnerContactId} confirmLabel={label} cancelLabel={c.cancel} confirmAction={action}
+      raceLine={makeT(locale)("i_pay_changed_by_tenant")} proxy={proxy} proxyOwnerContactId={panel.proxyOwnerContactId} confirmLabel={label} cancelLabel={c.cancel} confirmAction={action} confirmPlan={panel.plan?.version}
       details={<>{refusal}{error === "errors.paymentChangedByTenant" && <p role="alert">{makeT(locale)("i_pay_changed_by_tenant")}</p>}{proxy && <p className="v3-ops-note v3-proxy-note">{proxyCopy.proxyNote}</p>}<p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
         {screenshot}
         <dl className="v3-ops-kv" data-testid="pay-confirm-rows">
           {proxy && <><dt>{makeT(locale)("i_owner")}</dt><dd>{displaySampleName(panel.proxyOwner!)}</dd></>}
+          {panel.plan && <PlanRows plan={panel.plan} amountMinor={panel.amountMinor} currency={panel.currency} locale={locale} />}
           <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
           <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}</dd>
           <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
@@ -69,7 +89,8 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
       {screenshot}
       <dl className="v3-ops-kv" data-testid="pay-confirm-rows">
         {proxy && <><dt>{makeT(locale)("i_owner")}</dt><dd>{displaySampleName(panel.proxyOwner!)}</dd></>}
-        <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
+        {panel.plan && <PlanRows plan={panel.plan} amountMinor={panel.amountMinor} currency={panel.currency} locale={locale} />}
+          <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
         <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}</dd>
         <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
         <dt>{c.note}</dt><dd>{panel.note ?? "—"}</dd>
@@ -82,6 +103,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
         <input type="hidden" name="paymentId" value={panel.id} />
         <input type="hidden" name="confirmPanel" value="1" />
         <input type="hidden" name="returnTo" value={returnTo} />
+        {panel.plan && <input type="hidden" name="confirmPlan" value={panel.plan.version} />}
         {proxy && <><input type="hidden" name="proxyOwnerConfirmed" value="true" />
           <input type="hidden" name="proxyOwnerContactId" value={panel.proxyOwnerContactId} /></>}
         <button type="submit" className="btn pri" data-testid="confirm-payment">{label}</button>

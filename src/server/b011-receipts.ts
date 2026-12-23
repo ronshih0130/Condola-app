@@ -71,7 +71,13 @@ async function query(s:Session,sql:string,args:unknown[],deps:Deps):Promise<Rece
   const names=ids.length ? (await c.query<{id:string;name:string}>(`SELECT p.id::text AS id,p.display_name AS name FROM public.profiles p
    JOIN public.org_members m ON m.user_id=p.id WHERE m.org_id=$1 AND p.id=ANY($2::uuid[])`,[s.orgId,ids])).rows : [];
   const byId=new Map(names.map(n=>[n.id,n.name]));
-  return {...r,lease,receipts:r.receipts.map((row:{createdBy:string})=>({...row,actorName:byId.get(row.createdBy)??null}))};
+  // MGT-195-AC3: a paid bill that contains a deposit, while less than that deposit is recorded as received.
+  const bill=(await c.query<{month:string;amountMinor:string}>(`SELECT to_char(i.period_start,'YYYY-MM') AS month,d.amount::text AS "amountMinor" FROM public.invoices i
+   CROSS JOIN LATERAL (SELECT sum(il.amount_minor) AS amount FROM public.invoice_lines il WHERE il.org_id=i.org_id AND il.invoice_id=i.id AND il.charge_type='deposit') d
+   WHERE i.org_id=$1 AND i.lease_id=$2 AND i.status='paid' AND d.amount>$3::numeric AND EXISTS(SELECT 1 FROM public.payment_allocations a
+    JOIN public.payments p ON p.id=a.payment_id AND p.org_id=a.org_id WHERE a.org_id=i.org_id AND a.invoice_id=i.id AND p.status='confirmed')
+   ORDER BY i.due_date,i.period_start,i.id LIMIT 1`,[s.orgId,args[4],r.amountMinor])).rows[0];
+  return {...r,lease,...(bill ? {paidDepositBill:bill} : {}),receipts:r.receipts.map((row:{createdBy:string})=>({...row,actorName:byId.get(row.createdBy)??null}))};
  }
  if(r.key==='dateRequired' || r.key==='dateInvalid') return {...r,message:R3MO_COPY[r.key]};
  // B-135(b) PR 3: the writer refused a new receipt because no custodian resolves. Same transaction, lease already

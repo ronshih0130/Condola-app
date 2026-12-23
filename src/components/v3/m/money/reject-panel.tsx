@@ -24,10 +24,12 @@ const rejectedInDocument = new Set<string>();
  * report the tenant just changed shows the approved Q39 line. Success closes the drawer before the month page refresh.
  */
 export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, closeHref, doneHref, raceLine, confirmLabel, cancelLabel,
-  confirmAction, proxy = false, proxyOwnerContactId, submit = rejectReportAction }: {
+  confirmAction, confirmPlan, proxy = false, proxyOwnerContactId, submit = rejectReportAction }: {
   locale: Locale; title: string; details: React.ReactNode; paymentId: string; returnTo: string; closeHref: string; doneHref: string;
   /** 「租客已修改此筆回報，請重新整理後查看。」 (i_pay_changed_by_tenant), passed in so the dictionary stays on the server. */
   raceLine: string; confirmLabel: string; cancelLabel: string;
+  /** MGT-195-AC1: the version of the bills shown in `details`. */
+  confirmPlan?: string;
   proxy?: boolean;
   proxyOwnerContactId?: string;
   confirmAction: (formData: FormData) => void | Promise<void>;
@@ -81,6 +83,7 @@ export function PayConfirmChoice({ locale, title, details, paymentId, returnTo, 
       <input type="hidden" name="paymentId" value={paymentId} />
       <input type="hidden" name="confirmPanel" value="1" />
       <input type="hidden" name="returnTo" value={returnTo} />
+      {confirmPlan && <input type="hidden" name="confirmPlan" value={confirmPlan} />}
       {proxy && <><input type="hidden" name="proxyOwnerConfirmed" value="true" />
         <input type="hidden" name="proxyOwnerContactId" value={proxyOwnerContactId} /></>}
       <button ref={opener} type="button" className="btn txt v3-r169-reject" data-testid="reject-report" onClick={toReject}>{c.reject}</button>

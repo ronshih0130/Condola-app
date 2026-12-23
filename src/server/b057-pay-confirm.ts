@@ -1,7 +1,9 @@
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
+import { confirmPlanOn, type ConfirmPlan } from "./mgt195-confirm-plan";
 import { requireOrgScope } from "./org-guard";
+import { ALLOCATION_INVOICES, type AllocationInvoice } from "./payment-allocation";
 import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
@@ -19,6 +21,8 @@ export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden"
    * live successor is its own submitted row with its own id (the one the report list links to). */
   state: "ready"; id: string; status: PaymentStatus; amountMinor: string; currency: string; paidOn: string;
   last5: string | null; note: string | null; place: string; tenant: string | null;
+  /** MGT-195-AC1: the bills this report will pay. Absent when it is no longer waiting, or no bills can take the amount. */
+  plan?: ConfirmPlan;
   proxyOwner?: string;
   proxyOwnerContactId?: string;
 };
@@ -44,6 +48,9 @@ export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.a
  LEFT JOIN contacts c ON c.id = p.payer_contact_id AND c.org_id = $1
  WHERE p.org_id = $1 AND p.id = $2 AND p.source = 'tenant_portal'`;
 
+const PLAN_INVOICES_SQL = `SELECT id::text,balance_minor::text,period_start::text FROM invoices
+ WHERE org_id=$1 AND lease_id=(SELECT lease_id FROM payments WHERE org_id=$1 AND id=$2) AND ${ALLOCATION_INVOICES}`;
+
 /** P-ADM, P-MGR, P-ACC (pay.record, the same key actionConfirmPayment guards). P-MNT throws errors.forbidden
  * (MGT-114-AC6); the page renders that as the panel's no-permission state. */
 export async function brandPayConfirm(session: Session, paymentId: string, deps: Deps = {}): Promise<PayConfirmPanel> {
@@ -62,7 +69,9 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
           "SELECT to_regprocedure('app.b010_f1_panel_owner(uuid,text,uuid)') IS NOT NULL AS present")).rows[0]?.present;
         const owner = available ? (await client.query<{ owner_name: string; owner_contact_id: string }>(
           "SELECT owner_name,owner_contact_id::text FROM app.b010_f1_panel_owner($1,$2,$3)", [admitted.orgId, admitted.environment, paymentId])).rows[0] : undefined;
-        return { state: "ready" as const, ...row, ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
+        const plan = row.status === "submitted" ? await confirmPlanOn(client, admitted.orgId, { id: row.id, amount_minor: row.amountMinor },
+          (await client.query<AllocationInvoice>(PLAN_INVOICES_SQL, [admitted.orgId, paymentId])).rows) : null;
+        return { state: "ready" as const, ...row, ...(plan ? { plan } : {}), ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {

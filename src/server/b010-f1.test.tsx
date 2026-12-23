@@ -15,6 +15,7 @@ import { FlowError } from "./errors";
 import { paymentReturnTo } from "./payment-return-to";
 import { can } from "./perms";
 import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";
+import { confirmedHref } from "./mgt195-after-confirm";
 import type { Session } from "./types";
 
 const id = "00000000-0000-4000-8000-000000000001";
@@ -84,6 +85,8 @@ async function submit(proxyFlag: boolean, result: unknown, fail = false, ownerCo
       options = opts; if (fail) throw result; return result;
     } },
     "./b010-proxy-confirm-rules": { readProxyOwnerConfirmed },
+    "./mgt195-after-confirm": { confirmedHref: (s: Session, to: string, payment: string, proxied: boolean) =>
+      confirmedHref(s, to, payment, proxied, { reports: (async () => ({ state: "ready", yourTurn: 1 })) as never }) },
     "next/navigation": { redirect: (href: string) => { path = href; throw Object.assign(new Error("redirect"), { digest: "NEXT_REDIRECT" }); } },
   };
   new Function("require", "exports", code)((name: string) => mocks[name] ?? {}, exports);
@@ -97,7 +100,8 @@ test("F1 AC10: action passes panel marker and proxy acknowledgement; success red
   const result = await submit(true, { status: "confirmed", proxied: true });
   assert.deepEqual(result.options, { proxyOwnerConfirmed: true, source: "staff_ui", confirmPanel: true }, "F1 action forwards proxy acknowledgement");
   assert.equal(result.path, back + "&proxyDone=" + id, "F1 proxy success toast redirect");
-  assert.equal((await submit(false, { status: "confirmed" })).path, back, "F1 standard success unchanged");
+  // Spec-Change: MGT-195-AC2 (CoS 2026-12-22) — the list now says which payment was confirmed.
+  assert.equal((await submit(false, { status: "confirmed" })).path, back + "&confirmed=" + id, "standard success names the payment");
 });
 test("F1 AC11: both collector flips reopen the panel silently", async () => {
   for (const [proxyFlag, key] of [[false, "errors.proxyOwnerConfirmRequired"], [true, "errors.proxyCollectorChanged"]] as const) {

@@ -973,6 +973,7 @@
  "i_first_bill_custodian_missing": "這份租約的押金尚未設定由誰保管，無法確認這筆繳款。請管理員先完成屋主帳務設定，再試一次。",
  "i_first_bill_deposit_reversal_refused": "此筆繳款已自動記錄收到押金。請先在押金頁作廢該筆紀錄，再撤銷確認。",
  "i_pay_changed_by_tenant": "租客已修改此筆回報，請重新整理後查看。",
+ "i_pay_plan_changed": "此筆已有變動，請重新整理後查看。",
  "i_reject_reason_too_long": "原因最多 500 字。",
  "i_report_confirmed": "{company}已確認此筆，無法再修改。",
  "i_room_lease_exists": "此房間在 {start}–{end} 已有租約",

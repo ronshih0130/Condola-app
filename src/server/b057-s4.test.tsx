@@ -116,6 +116,7 @@ async function renderMonth(source: string, flag: boolean, params: Record<string,
     // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
+    "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => null }, "./confirmed-line": { ConfirmedLine: () => null },
     ...mocks,
   });
   const element = await (mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>)({ session, params: { month: "2026-11", tab: "yours", ...params } });
@@ -183,7 +184,7 @@ test("money Suspense identity covers each body query parameter", async t => {
   const listKey = await key(list);
   for (const [param, value] of Object.entries({
     month: "2026-12", tab: "yours", cursor: "page-2+/=", confirm: id(7), error: "errors.generic",
-    rlog: id(8), log: id(8), billLog: id(9), billAfter: "123", bill: id(8),
+    rlog: id(8), log: id(8), billLog: id(9), billAfter: "123", bill: id(8), confirmed: id(7),
     via: "n", nk: "rent_due", nt: "2026-11-12T02:00:00Z", nz: "Asia/Taipei",
   })) {
     await t.test(`changing ${param} resets the key`, async () => {
