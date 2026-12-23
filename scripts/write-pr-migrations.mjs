@@ -6,13 +6,14 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { classifyMigration } from "./migration-classification.mjs";
+import { migrationNotes } from "./migration-notes.mjs";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.resolve(process.argv[2] ?? path.join(root, "pr-migrations"));
 const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
-/** Added files. Modified files are classified from their diff. */
+/** Do not add to this list: write supabase/migration-notes/<name>.json instead. Modified files are classified from their diff. */
 const added = {
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,
@@ -1251,10 +1252,6 @@ const added = {
     addOnly: false,
     reason: "MGT-201 (CoS 2026-12-22): replaces the trigger function app.mgt185a_stamp so a corrected start date of an active imported lease decides again whether its deposit is billed, and adds two definer functions, of which only app.mgt201_lease_facts is executable, by service_role. The body before is checked by hash. No table, data or flag change.",
   },
-  "supabase/migrations/20261231235430_rent_reminder_mail.sql": {
-    addOnly: false,
-    reason: "Rent reminder mail (Ron 2026-12-22): one setting seeded off, a planner, a claim and a give-back for service_role only, one function that names who gets the mail (each tenant who has joined), a check for a waiting payment report, a trigger that keeps the older tenant mail from following a planned one, and three B-037/B-136 functions, checked by hash, that also accept the new setting. No backfill; rent_reminders_v2 unchanged.",
-  },
 };
 
 const functions = [
@@ -1298,6 +1295,14 @@ function livePrivileges() {
   } catch {
     return "";
   }
+}
+
+let reasons;
+try {
+  reasons = migrationNotes(root, added);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
 }
 
 mkdirSync(outDir, { recursive: true });
@@ -1375,9 +1380,10 @@ for (const entry of entries) {
     ? git(["diff", "--unified=0", base, "HEAD", "--", entry.file]) : "";
   let classification;
   try {
-    classification = classifyMigration(entry.status, diff, added[entry.file]);
+    classification = classifyMigration(entry.status, diff, reasons[entry.file]);
   } catch (error) {
     console.error(`${error.message} for ${entry.file}`);
+    if (entry.status === "A") console.error(`Write supabase/migration-notes/${baseName.replace(/\.sql$/, "")}.json with "addOnly" and "reason".`);
     process.exit(1);
   }
   rows.push({
