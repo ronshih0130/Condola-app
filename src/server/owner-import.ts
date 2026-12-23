@@ -382,6 +382,17 @@ export function ownerKey(name: string) {
   return name.normalize("NFKC").replace(/\s+/g, "").toLowerCase();
 }
 
+/** MGT-209-AC12: 「王一、王二」 is two people in one cell. Only the planner can tell it from a saved company with such a name. */
+function severalNames(name: string) {
+  return /[、,/\r\n]/.test(name.normalize("NFKC"));
+}
+
+/** Spacing, width and case don't matter, as in ownerKey, but a line break is not part of a saved name. */
+function sameCell(name: string, saved: string) {
+  const plain = (value: string) => value.normalize("NFKC").trim().replace(/[^\S\r\n]+/g, "").toLowerCase();
+  return plain(name) === plain(saved);
+}
+
 /**
  * A property has one owner, or co-owners who share all of it, so its rows name one owner. Two names on one Email, or one
  * name that may be two people, are never merged by the import: the row waits for a correction or an answer.
@@ -408,6 +419,8 @@ function checkOwners(rows: ParsedImportRow[], answers: SameOwners | undefined) {
     if (emails > 1) for (const row of open) flag(row, "im_e_owner_which", { name: row.ownerName });
     else if (emails + new Set(open.map((row) => row.propertyName)).size < 2) continue;
     else if (confirmed.has(ownerKey(list[0].ownerName))) oneEmail(list);
+    // Not asked whether two names are one person: the planner refuses the cell, or asks about the saved owner.
+    else if (list.every((row) => severalNames(row.ownerName))) continue;
     else for (const row of list) flag(row, "im_e_owner_ask", { name: list[0].ownerName });
   }
   // Rows at one address and unit are one property too, whatever each row calls it.
@@ -720,6 +733,7 @@ export function rememberPlan(index: ExistingIndex, plan: RowPlan) {
 /** The row's owner: a saved id, null to create one, or the reason the import must not choose. */
 function matchOwner(row: ParsedImportRow, propertyId: string | null, index: ExistingIndex, answers: SameOwners | undefined): string | null | Omit<ImportIssue, "line" | "severity"> {
   const sameName = index.ownersByName.get(ownerKey(row.ownerName)) ?? [];
+  if (severalNames(row.ownerName) && !sameName.some((owner) => !owner.id.startsWith("new-") && sameCell(row.ownerName, owner.name))) return { key: "im_e_owner_property" };
   const sameEmail = (row.ownerEmail && index.ownersByEmail.get(row.ownerEmail)) || [];
   const byEmail = sameEmail.find((owner) => sameName.some((item) => item.id === owner.id));
   if (sameEmail.length && !byEmail) return { key: "im_e_owner_email_saved", vars: { name: sameEmail[0].name } };
