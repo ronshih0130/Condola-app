@@ -224,8 +224,8 @@
     "sha256": "ee397baf58170ce61b69adf809de561c5ca3775a0bfdcdb4d389d82d881f92eb"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
-    "sha256": "b2603db1861cfb10e5452c906b369ccaa0e6ea18de3537cc9c5c3f93aee10c52"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-23: also returns the name typed for this open invitation, to its bearer",
+    "sha256": "4d037472ed3c126db70886376dce8aad5aea9a4f237aaf9465caa936882bbe48"
   },
   "src/server/auth-actions.ts#actionAcceptTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
