@@ -19,6 +19,7 @@ import {
   missingRequired,
   previewBadColumns,
   rowHasError,
+  savedAnswer,
   tableToRows,
   templateHeaders,
   validateImportRows,
@@ -27,11 +28,14 @@ import {
   type ImportResult,
   type ParsedImportRow,
   type PreviewColumn,
+  type SameOwners,
 } from "@/server/owner-import";
 
 import type { ImportRegion } from "@/server/import-region";
 
 const PREVIEW_ROWS = 5;
+
+const NO_ANSWERS: SameOwners = { file: [], saved: [], other: [] };
 
 const EMPTY: ImportResult = {
   dryRun: true,
@@ -65,13 +69,14 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   const [done, setDone] = useState<ImportResult>(EMPTY);
   const [serverIssues, setServerIssues] = useState<ImportIssue[]>([]);
   const [serverErrors, setServerErrors] = useState<ImportIssue[]>([]);
+  const [sameOwners, setSameOwners] = useState<SameOwners>(NO_ANSWERS);
   const submitGuard = useRef(false);
   const tRef = useRef(t);
   tRef.current = t;
 
   const mapping = useMemo(() => (table[0] ? matchColumns(table[0]) : null), [table]);
   const ignoredIds = useMemo(() => ignoredNationalIdHeaders(table[0] ?? []), [table]);
-  const parsed = useMemo(() => (mapping ? validateImportRows(tableToRows(table, mapping, detailsEnabled ? rowNumbers : undefined), undefined, region) : []), [mapping, table, rowNumbers, detailsEnabled, region]);
+  const parsed = useMemo(() => (mapping ? validateImportRows(tableToRows(table, mapping, detailsEnabled ? rowNumbers : undefined), undefined, region, sameOwners) : []), [mapping, table, rowNumbers, detailsEnabled, region, sameOwners]);
   const missing = mapping ? missingRequired(mapping) : [];
   const serverByLine = useMemo(() => {
     const map = new Map<number, ImportIssue[]>();
@@ -91,13 +96,14 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       }),
     [parsed, serverByLine],
   );
+  const ownerQuestions = useMemo(() => ownerQuestionsOf(viewed), [viewed]);
   const problemRows = viewed.filter((row) => rowHasError(row));
   const sendable = viewed.filter((row) => !rowHasError(row));
   const importable = sendable.filter((row) => !row.issues.some((issue) => issue.key === "im_row_exists"));
   const importableCount = importable.length;
   const preview = viewed.slice(0, PREVIEW_ROWS);
   const stepperAt = step >= 2 ? 3 : step + 1;
-  const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0;
+  const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0 && ownerQuestions.length === 0;
 
   useEffect(() => {
     if (step !== 2) return;
@@ -105,7 +111,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     if (!headers) return;
     const matched = matchColumns(headers);
     if (missingRequired(matched).length) return;
-    const rows = validateImportRows(tableToRows(table, matched, detailsEnabled ? rowNumbers : undefined), undefined, region).filter((row) => !rowHasError(row));
+    const rows = validateImportRows(tableToRows(table, matched, detailsEnabled ? rowNumbers : undefined), undefined, region, sameOwners).filter((row) => !rowHasError(row));
     let cancelled = false;
     setPreviewing(true);
     setPreviewDone(false);
@@ -119,7 +125,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     void (async () => {
       const found: ImportIssue[] = [];
       for (let offset = 0; offset < rows.length; offset += IMPORT_PREVIEW_BATCH) {
-        const issues = await postPreview(fileName, requestRows(rows.slice(offset, offset + IMPORT_PREVIEW_BATCH)));
+        const issues = await postPreview(fileName, requestRows(rows.slice(offset, offset + IMPORT_PREVIEW_BATCH)), sameOwners);
         found.push(...issues);
       }
       if (!cancelled) {
@@ -138,7 +144,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     return () => {
       cancelled = true;
     };
-  }, [step, table, rowNumbers, fileName, detailsEnabled, region]);
+  }, [step, table, rowNumbers, fileName, detailsEnabled, region, sameOwners]);
 
   async function loadFile(file: File, choice: "auto" | "utf-8" | "big5") {
     setNotice("");
@@ -148,6 +154,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     setProgress("");
     setServerIssues([]);
     setServerErrors([]);
+    setSameOwners(NO_ANSWERS);
     const buffer = new Uint8Array(await file.arrayBuffer());
     setBytes(buffer);
     setFileName(file.name);
@@ -212,7 +219,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     setNotice("");
     setProgress(t("im_progress_n", { done: 0, total: rows.length }));
     try {
-      const result = await postImport("commit", fileName, rows, (doneRows, total) => {
+      const result = await postImport("commit", fileName, rows, sameOwners, (doneRows, total) => {
         setProgress(t("im_progress_n", { done: doneRows, total }));
       });
       const errors = result.errors.filter((issue) => issue.severity === "error");
@@ -425,6 +432,34 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
               {t("im_unit")}
             </span>
           </div>
+          {ownerQuestions.map((question) => (
+            <div className="alert" key={`${question.kind}-${question.value}`} data-testid="import-owner-question" role="group" aria-label={question.name}>
+              <p>
+                {t(question.key, { name: question.name, props: question.count > 3 ? t("im_owner_q_props", { props: question.props, n: question.count }) : question.props, email: question.email })}
+              </p>
+              <p className="small">{t(question.email ? "im_owner_q_email_note" : "im_owner_q_no")}</p>
+              <button
+                className="btn sm"
+                type="button"
+                data-testid="import-owner-same"
+                disabled={busy || previewing}
+                onClick={() => setSameOwners((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] }))}
+              >
+                {t("im_owner_q_yes")}
+              </button>
+              {question.email ? (
+                <button
+                  className="btn sm"
+                  type="button"
+                  data-testid="import-owner-other"
+                  disabled={busy || previewing}
+                  onClick={() => setSameOwners((previous) => ({ ...previous, other: [...previous.other, question.value] }))}
+                >
+                  {t("im_owner_q_other")}
+                </button>
+              ) : null}
+            </div>
+          ))}
           {previewDone && importableCount === 0 ? (
             <p className="alert" data-testid="import-nothing" role="status">
               {t("im_nothing")}
@@ -499,6 +534,9 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             <button className="btn" type="button" data-testid="import-errors-csv" disabled={problemRows.length === 0 && (!detailsEnabled || serverErrors.length === 0)} onClick={downloadProblems}>
               {t("im_dl_problems")}
             </button>
+            {previewDone && ownerQuestions.length ? (
+              <p className="small" data-testid="import-owner-left" role="status">{t("im_owner_q_left", { n: ownerQuestions.length })}</p>
+            ) : null}
             <button className="btn pri" type="button" data-testid="import-run" disabled={busy || !canRun} onClick={() => void runCommit()}>
               {importableCount > 0 ? t("im_run", { n: importableCount }) : t("im_run_empty")}
             </button>
@@ -551,6 +589,23 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       ) : null}
     </div>
   );
+}
+
+/** One question per name in the file, and one per owner already in Condola and Email in the file. */
+export function ownerQuestionsOf(rows: ParsedImportRow[]) {
+  const questions = new Map<string, { kind: "file" | "saved"; value: string; key: string; name: string; props: string; count: number; email: string }>();
+  for (const issue of rows.flatMap((row) => row.issues)) {
+    const name = String(issue.vars?.name ?? "");
+    if (issue.key === "im_e_owner_ask") questions.set(`file:${name}`, { kind: "file", value: name, key: "im_owner_q_file", name, props: "", count: 0, email: "" });
+    if (issue.key === "im_e_owner_saved") {
+      const props = String(issue.vars?.props ?? "");
+      const email = String(issue.vars?.email ?? "");
+      const value = savedAnswer(String(issue.vars?.id ?? ""), email);
+      const key = `im_owner_q_saved${email ? "_email" : ""}${props ? "" : "_none"}`;
+      questions.set(`saved:${value}`, { kind: "saved", value, key, name, props, count: Number(issue.vars?.count ?? 0), email });
+    }
+  }
+  return [...questions.values()];
 }
 
 function PreviewCell({ bad, title, text }: { bad: boolean; title: string; text: string }) {
@@ -663,11 +718,11 @@ function requestRows(rows: ParsedImportRow[]): ImportRequestRow[] {
   }));
 }
 
-async function postPreview(fileName: string, rows: ImportRequestRow[]) {
+async function postPreview(fileName: string, rows: ImportRequestRow[], sameOwners: SameOwners) {
   const response = await fetch("/api/import", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ mode: "preview", fileName, rows }),
+    body: JSON.stringify({ mode: "preview", fileName, rows, sameOwners }),
   });
   const body = (await response.json()) as { issues?: ImportIssue[]; error?: string; vars?: Record<string, string | number> };
   if (!response.ok) throw body;
@@ -678,12 +733,13 @@ async function postImport(
   mode: "commit",
   fileName: string,
   rows: ImportRequestRow[],
+  sameOwners: SameOwners,
   onProgress: (done: number, total: number) => void,
 ): Promise<ImportResult> {
   const response = await fetch("/api/import", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ mode, fileName, rows }),
+    body: JSON.stringify({ mode, fileName, rows, sameOwners }),
   });
   if (!response.ok || !response.body) {
     const body = await response.json().catch(() => ({ error: "im_none" }));

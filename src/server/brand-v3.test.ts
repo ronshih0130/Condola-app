@@ -98,6 +98,8 @@ test("PLT-46-AC1: actual root layout OFF serialization matches the pre-v3 commit
       "@/lib/brand-root": { brandRoot },
       "@/server/vendor-workbench": { vendorWorkbenchBrandOrg: async () => null },
       "@/components/v3/role-avatar": { RoleAvatar },
+      // The real rule: only invitation pages leave the signed-in name out.
+      "@/server/header-name": compile(readFileSync("src/server/header-name.ts", "utf8"), { "next/headers": { headers: async () => ({ get: () => "/m" }) } }),
     };
     const render = async (source: string) => {
       const layout = compile(source, mocks).default as (props: { children: React.ReactNode }) => Promise<React.ReactNode>;

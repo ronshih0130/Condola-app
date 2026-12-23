@@ -8,7 +8,7 @@ import { resetAndSeed } from "./seed";
 import { preparePhoneLogin, randomProof } from "./line/login-link";
 import { createLineHandlers } from "./line/login-routes";
 import { lineHash } from "./line/login-token";
-import { openPhoneAttempt, openPhoneReturn, phoneSlot } from "./line/phone-return";
+import { openPhoneAttempt, openPhoneReturn, phoneCookieNames, phoneSlot } from "./line/phone-return";
 import { ORG2_ID } from "./ids";
 
 test("PLT-75 AC7 sealed invitation transfers once, independently of browser admission", async t => {
@@ -35,18 +35,22 @@ test("PLT-75 AC7 sealed invitation transfers once, independently of browser admi
  let exchanges = 0;
  const { callback } = createLineHandlers({ exchangeCode: async () => { exchanges++; throw Error(); } });
  async function start() {
-  const p = await preparePhoneLogin(token, { browser: randomProof(), csrf: randomProof() }, origin, false);
+  const proof = { browser: randomProof(), csrf: randomProof() };
+  const p = await preparePhoneLogin(token, proof, origin, false);
   const slot = phoneSlot(p.state), hash = lineHash(p.flow);
   const row = async () => (await db.query("SELECT return_seal,attempts,verified_hash,consumed_at FROM app.b033_line_flows WHERE flow_hash=$1", [hash])).rows[0];
   const url = new URL("/api/line/login/callback", origin);
   url.search = new URLSearchParams({ state: p.state, code: randomProof() }).toString();
-  const get = () => callback(new Request(url));
+  const get = (headers: Record<string, string> = {}) => callback(new Request(url, { headers: { accept: "text/html", ...headers } }));
+  const names = phoneCookieNames(slot);
+  const own = Object.entries({ [names.browser]: proof.browser, [names.csrf]: proof.csrf, [names.flow]: p.flow,
+   [names.pkce]: p.verifier, [names.recovery]: p.recovery }).map(pair => pair.join("=")).join("; ");
   const denied = async () => {
    const r = await get();
    assert.equal(r.status, 303);
    assert.ok(r.headers.get("location") === origin + "/accept/line-return" && !r.headers.has("set-cookie"));
   };
-  return { hash, row, get, denied, slot };
+  return { hash, row, get, denied, slot, own };
  }
  const first = await start();
  const sealed = (await first.row()).return_seal;
@@ -62,6 +66,12 @@ test("PLT-75 AC7 sealed invitation transfers once, independently of browser admi
   } finally { await db.query("ROLLBACK"); }
  }
  await assert.rejects(db.query("UPDATE app.b033_line_flows SET return_seal=repeat('x',161) WHERE flow_hash=$1", [first.hash]), { code: "23514" });
+ for (const [name, value] of [["accept", "*/*"], ["sec-fetch-dest", "iframe"], ["sec-purpose", "prefetch"]]) {
+  const r = await first.get({ [name]: value });
+  assert.ok(r.headers.get("location") === origin + "/accept/line-return" && !r.headers.has("set-cookie"));
+ }
+ const untouched = await first.row();
+ assert.ok(untouched.return_seal === sealed && !untouched.consumed_at);
  const pair = await Promise.all([first.get(), first.get()]);
  assert.equal(pair.filter(r => r.headers.get("location") === origin + "/accept/line-" + first.slot + "?line=again").length, 1);
  assert.equal(pair.filter(r => r.headers.get("location") === origin + "/accept/line-return").length, 1);
@@ -69,8 +79,16 @@ test("PLT-75 AC7 sealed invitation transfers once, independently of browser admi
  assert.equal(cookies.length, 1);
  assert.ok(openPhoneReturn(first.slot, cookies[0].split(";")[0].split("=")[1])?.token === token);
  const after = await first.row();
- assert.ok(after.return_seal === null && after.attempts === 0 && !after.consumed_at && !after.verified_hash);
+ // Spec-Change: 20-build/specs/B-033.md:25 — one attempt at a time: the earlier one closes when the invitation continues in another window.
+ assert.ok(after.return_seal === null && after.attempts === 0 && after.consumed_at && !after.verified_hash);
  await first.denied();
+ const again = await first.get({ cookie: cookies[0].split(";")[0] });
+ assert.equal(again.headers.get("location"), origin + "/accept/line-" + first.slot + "?line=again");
+ // The window that started it shows its invitation again.
+ const refused = await first.get({ cookie: first.own });
+ assert.equal(refused.headers.get("location"), origin + "/accept/line-" + first.slot);
+ assert.deepEqual(await first.row(), after);
+ assert.equal(exchanges, 0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_liff_handoffs WHERE invitation_id=$1", [id])).rows[0].n, 1);
  for (const update of ["expires_at=now()-interval '1 minute'", "consumed_at=now()", "verified_hash=nonce_hash,verified_at=now()", "return_seal=NULL"]) {
   const attempt = await start();

@@ -298,6 +298,18 @@ test("monthly adapter uses DB month, omits errors/forbidden and rollover instead
   assert.equal(await api.readTodayMonthly(session, { rows, context: async () => ({ period: calls++ ? "2026-12" : "2026-11", currency: "TWD" }) }), undefined);
 });
 
+test("MGT-158-AC6: a lease waiting for this viewer's signature shows after the heading and 今天 never claims all done", () => {
+  const signing = <section data-testid="company-signing" />;
+  for (const input of [{ turns: emptyTurns }, { turns: { ...turns, payments: { ...payments, mine: [], yourTurn: 0, counts: [{ holder: "tenant" as const, step: "re_report" as const, count: 1 }] }, rentals: off } }]) {
+    const html = render({ ...input, signing });
+    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /<\/header><section data-testid="company-signing">/);
+    assert.doesNotMatch(html, /今天的事項皆已處理完成|today-clear|今天沒有待你處理/);
+  }
+  assert.match(render({ signing }), /<h1[^>]*>王怡君，今天有 4 件待你處理。/);
+  assert.match(render({ setup: { ...setup(2), hasUnits: true }, signing }), /company-signing/, "also beside the setup checklist");
+  assert.equal(render({ turns: emptyTurns, signing: undefined }), render({ turns: emptyTurns }));
+});
+
 test("signup notices retain existing copy and consume only their two result parameters", () => {
   const html = render({ query: { dupFirm: "1", code: "list" } });
   assert.match(html, /role="status"/); assert.match(html, /data-testid="dup-firm"/); assert.match(html, /data-testid="code-list"/);
@@ -324,6 +336,8 @@ test("flag OFF /m is byte-identical to the exact branch base, including reads an
       "@/server/session": { getSession: async () => session }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/server/today-v3": { readTodayTurns: () => assert.fail("OFF must not read turns"), readTodayMonthly: () => assert.fail("OFF must not read monthly") },
       "@/components/v3/m/today/today": { TodayPage: () => assert.fail("OFF must not render TodayPage") },
+      "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => assert.fail("OFF must not read urgent items") },
+      "@/components/esign-signer-v3-route": {}, "@/server/esign/signer-ui": { companySigningsToday3: () => assert.fail("OFF must not read signings") },
     };
     type Page = (p: { searchParams: Promise<{ dupFirm?: string; code?: string }> }) => Promise<React.ReactNode>;
     const old = compile(baseline("src/app/m/page.tsx"), mocks).default as Page;
@@ -427,7 +441,9 @@ test("v3 route preserves consent/dashboard guard; accountant skips setup and eve
     const api = readers();
     const mocks = {
       "@/components/notification-center-entry": {}, "@/components/dashboard-content": {},
+      "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => null },
       "@/components/v3/m/today/today": { TodayPage }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+      "@/components/esign-signer-v3-route": {}, "@/server/esign/signer-ui": { companySigningsToday3: async () => off },
       "@/server/today-v3": { readTodayTurns: async () => emptyTurns, readTodayMonthly: async () => monthly, readTodayTurn: api.readTodayTurn },
       "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
       "@/server/b017-custom-role-governance": { guardEffectiveSession: async (value: Session, key: string) => { calls.push(key); return value; } },

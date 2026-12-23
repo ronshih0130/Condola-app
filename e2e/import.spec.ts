@@ -68,7 +68,7 @@ test("Big5 import maps columns, skips invalid rows, and is idempotent", async ({
   const blankRent = [
     "物件名稱,地址,屋主姓名,出租型態,戶別／樓層,月租,租客姓名,租客電話,起租日,到期日,押金,繳租日",
     "中山北路公寓,台北市中山區中山北路1號,王屋主,整層,3F,9500,陳美玲,0912000111,2026-11-01,2027-10-31,19000,5",
-    "民生東路套房,台北市松山區民生東路2號,王屋主,整層,2F,,黃怡君,0912000222,2026-11-01,2027-10-31,,5",
+    "民生東路套房,台北市松山區民生東路2號,黃屋主,整層,2F,,黃怡君,0912000222,2026-11-01,2027-10-31,,5",
   ].join("\n");
   await page.getByTestId("import-file").setInputFiles({
     name: "租金空白.csv",
@@ -153,6 +153,30 @@ test("Big5 import maps columns, skips invalid rows, and is idempotent", async ({
   await expect(page.getByTestId("import-nothing")).toHaveText("沒有可匯入的資料");
   await expect(page.getByTestId("import-run")).toHaveText("匯入");
   await expect(page.getByTestId("import-run")).toBeDisabled();
+
+  // One owner name on two properties, without an Email: the import waits for an answer.
+  await page.getByTestId("import-restart").click();
+  await page.getByTestId("import-file").setInputFiles({
+    name: "同名屋主.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from([
+      "物件名稱,地址,屋主姓名,出租型態,戶別／樓層,月租",
+      "同名甲公寓,台北市大安區同名路1號,同名屋主,整層,1F,9500",
+      "同名乙公寓,台北市大安區同名路2號,同名屋主,整層,1F,9500",
+      "同名丙公寓,台北市大安區同名路3號,另一位屋主,整層,1F,9500",
+    ].join("\n"), "utf8"),
+  });
+  await expect(page.getByTestId("import-owner-question")).toHaveCount(1);
+  await expect(page.getByTestId("import-owner-question")).toContainText("是同一個人嗎？");
+  await expect(page.getByTestId("import-ok-count")).toHaveText("1");
+  await expect(page.getByTestId("import-run")).toBeDisabled();
+  await expect(page.getByTestId("import-owner-left")).toHaveText("請先回答上方的 1 個問題，再匯入。");
+  await page.getByTestId("import-owner-same").click();
+  await expect(page.getByTestId("import-owner-question")).toHaveCount(0);
+  await expect(page.getByTestId("import-run")).toHaveText("匯入 3 筆");
+  await page.getByTestId("import-run").click();
+  await expect(page.getByTestId("import-result")).toBeVisible();
+  await expect(page.getByTestId("import-count-properties")).toHaveText("3");
 
   await signIn(page, ACCOUNTS.accountant);
   await page.goto("/api/demo/locale?set=zh-TW&next=/m/properties");

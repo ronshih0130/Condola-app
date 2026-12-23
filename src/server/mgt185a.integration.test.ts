@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { Client } from "pg";
 import { receiptAction } from "./b011-receipts";
+import { breakdownLines } from "../components/v3/m/money/full-bills";
 import { buildStoredConsent } from "./consent";
 import { depositHoldEnabled, svc, tx } from "./db";
 import { createLease, createProperty, signLease, uploadSignedLeasePdf } from "./domain";
@@ -14,6 +15,7 @@ import { commitImportBatch } from "./import-batch";
 import { readBillPreview } from "./b169-bills";
 import { readFullBillPreview } from "./j32-full-bill-preview";
 import { leaseTermsFactsOn } from "./lease-terms";
+import { readMgt180Lease } from "./mgt180-lease-page";
 import { cancelLease, cancelOfferOn } from "./mgt190";
 import { moveInPreview } from "./move-in-preview";
 import { writeMonthlyRent } from "./monthly-rent-writer";
@@ -122,7 +124,7 @@ test("MGT-185a AC5 import, hand and renewal repros", async () => {
   await bothOn();
   const name = "Import " + randomUUID();
   const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [{ line: 2, propertyName: name,
-    address: "台北市大安區測試路" + name, ownerName: "合成屋主", ownerEmail: "", rentalMode: "整層", unitLabel: "5F",
+    address: "台北市大安區測試路" + name, ownerName: "合成屋主" + name, ownerEmail: "", rentalMode: "整層", unitLabel: "5F",
     rent: "10000", tenantName: "合成租客", tenantPhone: phone(), startDate: "2025-05-01", endDate: "2032-12-31",
     deposit: "20000", dueDay: "5", opening: "5000" }] });
   assert.deepEqual(result.errors, []);
@@ -521,10 +523,32 @@ test("MGT-185a D late paper and final e-signature protect the next lease before 
   }
 });
 
+test("an imported deposit without a number of months shows as an amount on the lease page and the first bill", async () => {
+  await bothOn();
+  const name = "Import " + randomUUID();
+  const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [{ line: 2, propertyName: name,
+    address: "台北市大安區測試路" + name, ownerName: "屋主" + name, ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "13500",
+    tenantName: name, tenantPhone: phone(), startDate: month + "-01", endDate: "2032-12-31", deposit: "20000", dueDay: "5" }] });
+  assert.deepEqual(result.errors, []);
+  const id = (await h.db.query("SELECT l.id FROM leases l JOIN properties p ON p.id=l.property_id WHERE p.name=$1", [name])).rows[0].id;
+  assert.equal(await stamp(id), null);
+  const page = await readMgt180Lease(admin, id);
+  assert.equal(page.state, "ready");
+  assert.deepEqual([page.lease.depositMinor, page.lease.depositMonths], ["2000000", null]);
+  const view = await readFullBillPreview(admin, month);
+  assert.equal(view.state, "ready");
+  const bill = view.rows.find(x => x.leaseId === id);
+  assert.ok(bill?.digest);
+  assert.deepEqual(breakdownLines(bill, "zh-TW").lines.slice(-2).map(line => [line.label, line.amount]), [["押金", "NT$20,000"], ["合計", "NT$33,500"]]);
+  assert.equal(await issue(true, id, bill.digest), "created");
+  assert.deepEqual((await h.db.query(`SELECT il.charge_type,il.amount_minor FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
+    WHERE i.lease_id=$1 ORDER BY il.line_no`, [id])).rows, [{ charge_type: "rent", amount_minor: "1350000" }, { charge_type: "deposit", amount_minor: "2000000" }]);
+});
+
 test("MGT-185a D importing the earlier lease in a later file holds the existing lease", async () => {
   await bothOn();
   const name = "Import " + randomUUID(), tenantPhone = phone();
-  const row = { line: 2, propertyName: name, address: "台北市大安區測試路" + name, ownerName: "合成屋主",
+  const row = { line: 2, propertyName: name, address: "台北市大安區測試路" + name, ownerName: "合成屋主" + name,
     ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000", tenantName: name, tenantPhone, deposit: "20000", dueDay: "5" };
   const load = async (year: number) => {
     const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [
@@ -853,7 +877,7 @@ async function lateRecord(kind: "paper" | "signature" | "import"): Promise<{ b: 
   const name = "Import " + randomUUID();
   const load = async (year: number, tenantName: string) => {
     const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [{ line: 2, propertyName: name,
-      address: "台北市大安區測試路" + name, ownerName: "合成屋主", ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000",
+      address: "台北市大安區測試路" + name, ownerName: "合成屋主" + name, ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000",
       tenantName, tenantPhone: phone(), startDate: year + "-01-01", endDate: year + "-12-31", deposit: "20000", dueDay: "5" }] });
     assert.deepEqual(result.errors, []);
   };
