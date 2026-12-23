@@ -353,10 +353,12 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';")
-        // Spec-Change: TEN-64 (CoS, 2026-12-23) — on an ended lease somebody who didn't sign reads their own reports without the balance's note.
-        .replace("allowReport = true, v3 = false }:", "allowReport = true, balance = true, v3 = false }:")
-        .replace("allowReport?: boolean; v3?: boolean }", "allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; v3?: boolean }")
+        // Spec-Change: TEN-64 (CoS, 2026-12-23) — on an ended lease somebody who didn't sign reads their own reports without the balance's note, with 撤回 beside one that waits.
+        .replace("allowReport = true, v3 = false }:", "allowReport = true, balance = true, withdraw = false, v3 = false }:")
+        .replace("allowReport?: boolean; v3?: boolean }", "allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; /** TEN-64: 撤回 beside each report that waits. */ withdraw?: boolean; v3?: boolean }")
         .replace('    <p className="small">{t.currentBillNote}</p>\n', '    {balance ? <p className="small">{t.currentBillNote}</p> : null}\n')
+        .replace("import { makeT, type Locale } from '@/i18n';\n", "$&import { brandV3TenantPayCopy } from '@/i18n/lanes/brand-v3-tenant-pay';\n")
+        .replace("{t.reportDetails}</Link></p>\n", `$&      {withdraw && report.status === 'submitted' ? <p><Link href={{ pathname, query: { withdraw: report.id } }} data-testid="tenant-report-withdraw">{brandV3TenantPayCopy(locale).withdraw}</Link></p> : null}\n`)
       : file === "src/server/payee.ts" ? withRefusedPayeeSave(show(PAY_BASE, file))
       : file === "src/components/dialogs.tsx" ? withEndedLeaseDialog(show(PAY_BASE, file))
       // Spec-Change: TEN-59-AC1 — nothing about the account for somebody who may not see it (one edit).
