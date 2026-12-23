@@ -93,13 +93,22 @@ const dayLater = (made: Home[]) => plain(["app.b010_source_events", "invoices"],
 });
 const schedule = async (home: Home) => (await q("SELECT app.rent_reminder_mail_schedule($1,$2,now()) AS n", [ORG_ID, home.invoice])).rows[0].n as number | null;
 const claim = async (client: Client = db) => (await client.query<{ attempt_id: string; token: string }>("SELECT * FROM app.rent_reminder_mail_claim($1,120)", [ORG_ID])).rows[0];
+/** Until every other connection to this database is gone: it has finished its work and handed in its counts. */
+async function alone() {
+  for (let tries = 0; tries < 1200; tries++) {
+    if (!(await q("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()")).rowCount) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail("a connection stays open");
+}
 /** The calls that `work` makes on connections of its own, by name of the function. */
 async function calls(work: (client: Client) => Promise<unknown>) {
   const read = async () => new Map((await q("SELECT funcname,sum(calls)::int n FROM pg_stat_user_functions WHERE schemaname='app' GROUP BY 1")).rows.map(row => [row.funcname as string, row.n as number]));
+  await alone();
   const before = await read(), client = new Client({ connectionString: clone.url });
   await client.connect();
   try { await work(client); } finally { await client.end(); }
-  await new Promise(resolve => setTimeout(resolve, 500)); // A closed connection hands in its counts.
+  await alone();
   const after = await read();
   return (name: string) => (after.get(name) ?? 0) - (before.get(name) ?? 0);
 }
@@ -218,15 +227,21 @@ test("two runs at once take different mails, in turn", async () => {
 
 test("a step that takes too long never sends a mail twice: it is still waiting, or it counts as sent", { timeout: 120_000 }, async () => {
   const [home] = await homes(1, 3);
-  const slow = (status: string) => q(`CREATE FUNCTION public.slow_step() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(11); RETURN NEW; END $$;
-    CREATE TRIGGER slow_step BEFORE UPDATE ON app.b028_delivery_attempts FOR EACH ROW WHEN (NEW.status='${status}' AND OLD.status<>'${status}') EXECUTE FUNCTION public.slow_step()`);
+  // The step waits for a lock that this test holds until the job has given up.
+  const slow = async (status: string) => {
+    await q("SELECT pg_advisory_lock(229)");
+    await q(`CREATE FUNCTION public.slow_step() RETURNS trigger LANGUAGE plpgsql SET lock_timeout=0 AS $$ BEGIN PERFORM pg_advisory_xact_lock(229); RETURN NEW; END $$;
+      CREATE TRIGGER slow_step BEFORE UPDATE ON app.b028_delivery_attempts FOR EACH ROW WHEN (NEW.status='${status}' AND OLD.status<>'${status}') EXECUTE FUNCTION public.slow_step()`);
+  };
+  /** The database finishes the step on its own. */
+  const finished = async () => { await q("SELECT pg_advisory_unlock(229)"); await alone(); };
   const fast = () => q("DROP FUNCTION public.slow_step() CASCADE");
   const state = async () => (await q("SELECT status,b120_provider_started_at IS NOT NULL AS started FROM app.b028_delivery_attempts WHERE source_kind='b136_rent'")).rows;
   const { given, run } = fake();
   // Taking the mail takes longer than the step may: nothing was handed over.
   await slow("claimed");
   assert.equal((await run()).processed, 0);
-  await new Promise(resolve => setTimeout(resolve, 12_000)); // The database finishes on its own.
+  await finished();
   assert.deepEqual([given, await state()], [[], [{ status: "claimed", started: false }]]);
   await fast();
   await q("UPDATE app.b028_delivery_attempts SET claim_expires_at=now()-interval '1 second'");
@@ -234,7 +249,7 @@ test("a step that takes too long never sends a mail twice: it is still waiting, 
   await slow("accepted");
   await run();
   assert.equal(given.length, 1);
-  await new Promise(resolve => setTimeout(resolve, 2_000));
+  await finished();
   assert.deepEqual(await state(), [{ status: "accepted", started: true }]);
   await fast();
   await run();
