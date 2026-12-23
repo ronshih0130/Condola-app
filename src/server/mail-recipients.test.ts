@@ -281,14 +281,16 @@ test("provider bindings and APIs stay in mail.ts and GoTrue sends stay in the tw
     if (!/\.(?:[cm]?[jt]sx?|sh|py|sql)$/.test(path) || path.includes(".test.") || path === "src/server/mail.ts") continue;
     const source = readFileSync(path, "utf8");
     assert.equal(provider.test(source) || auth.test(source), false, path);
-    // These injected adapters have no runtime callers. Revisit the policy before wiring either one.
-    assert.equal(/(?<!function )\b(?:createStaffEmailMockAdapter|runDeliveryAttempts)\s*\(/.test(source), false, path);
+    // Spec-Change: rent reminder mail (Ron 2026-12-22). The delivery runner has one caller, for the two rent reminders only
+    // (b124-dunning-inventory.test.ts). The mock adapter has none. Revisit the policy before wiring another one.
+    assert.equal(/(?<!function )\bcreateStaffEmailMockAdapter\s*\(/.test(source), false, path);
+    assert.equal(/(?<!function )\brunDeliveryAttempts\s*\(/.test(source), path === "src/server/rent-reminder-mail.ts", path);
     for (const [endpoint] of source.matchAll(/\/auth\/v1\/(?:signup|resend|recover|invite|otp|magiclink)\b/g)) endpoints.push(path + endpoint);
   }
   assert.deepEqual(endpoints.sort(), ["src/server/signup.ts/auth/v1/resend", "src/server/signup.ts/auth/v1/signup"]);
 });
 
-test("only the five explicit kinds may reserve, including through the V3 and join adapters", async t => {
+test("only the seven explicit kinds may reserve, including through the V3 and join adapters", async t => {
   const calls: string[] = [];
   setBinding({ async send({ to }) { calls.push(to); return { messageId: "capture" }; } });
   t.mock.method(console, "warn", () => {});
@@ -303,7 +305,8 @@ test("only the five explicit kinds may reserve, including through the V3 and joi
   assert.deepEqual(reservations, []);
   assert.deepEqual(calls, []);
   process.env.MAIL_DAILY_LIMIT = "200";
-  for (const kind of ["signing_notice", "signing_code", "joining_code", "signup_verification", "password_reset"] as const) {
+  // Spec-Change: rent reminder mail (Ron 2026-12-22) adds rent_due and rent_overdue. The older "reminder" kind stays refused.
+  for (const kind of ["signing_notice", "signing_code", "joining_code", "signup_verification", "password_reset", "rent_due", "rent_overdue"] as const) {
     assert.equal((await sendMail(message, kind)).ok, true);
   }
   process.env.ESIGN_V3_MAIL_ENABLED = "true";
@@ -315,8 +318,8 @@ test("only the five explicit kinds may reserve, including through the V3 and joi
   await dispatchMail3(session, "code", message, { mail, secret: "synthetic-only-mail-secret-32-bytes-long" });
   assert.equal(await deliverJoinCode(message, mail), "accepted");
   assert.deepEqual(kinds, ["signing_notice", "signing_notice", "signing_code", "joining_code"]);
-  assert.equal(calls.length, 9);
-  assert.equal(reservations.length, 9);
+  assert.equal(calls.length, 11);
+  assert.equal(reservations.length, 11);
 });
 
 test("end date requires a real ISO instant with offset in (now, now + 31 days]", async t => {

@@ -1,4 +1,4 @@
-import { renderB136RentMail, type B136MailContext } from "./b136-rent-mail";
+import { rentMailHasText, renderB136RentMail, type B136MailContext } from "./b136-rent-mail";
 import { prepareInvitationMail } from "./b129-invitation-mail";
 import { eventMail, repairTextWithheld } from "./b129-email-copy";
 import { enrichHandoffContext } from "./b129-handoff-context";
@@ -7,6 +7,7 @@ import { handoffContent, isLegacyHandoverEmail, type HandoffContext } from "./li
 import type { LineEnv } from "./line/config";
 import type { Client } from "pg";
 import { svc } from "./db";
+import { sqlStateForLog } from "./errors";
 import { readLineConfig } from "./line/config";
 import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineExpiry } from "./line/first-release-events";
 
@@ -17,12 +18,15 @@ export type DeliveryResult = {
   providerRef?: string;
   failureCode?: string;
 };
+export type RentMailKind = "rent_due" | "rent_overdue";
 export type DeliveryRequest = {
   attemptId: string;
   sourceKind: string;
   sourceId: string;
   recipientKey: string;
   attempt: number;
+  /** Set for source kind b136_rent only: which of the two rent reminders this is. */
+  rentKind?: RentMailKind;
   /** B-120 renderer output, never persisted/logged; the adapter sends this exact approved text. */
   message?: { to: string; text: string; path: string; subject?: string; html?: string; replyTo?: string };
 };
@@ -99,6 +103,35 @@ async function boundedDeliver(adapter: DeliveryAdapter, req: DeliveryRequest, ti
   } finally { if (timer) clearTimeout(timer); }
 }
 
+/** The longest one database step of a timed run may take, connecting included. */
+export const DELIVERY_DB_STEP_MS = 10_000;
+/** What keeps a run inside its time. It is asked again after the claim, because connecting and claiming take time too. */
+export type DeliveryRun = {
+  mayClaim: () => boolean;
+  /** "No" ends the run and gives the claimed row back. */
+  mayStart: () => boolean;
+  /** Time for the mail itself, asked right before it is handed over. */
+  mailMs: () => number;
+  /** A mail went to the provider with this result. Told before the result is written down. */
+  handedOver: (outcome: DeliveryResult) => void;
+  /** This claim was never handed to the provider. The caller returns it with app.rent_reminder_mail_release. */
+  giveBack: (attemptId: string, token: string, error?: unknown) => void;
+};
+export class DeliveryKindRefused extends Error {
+  constructor() { super("Delivery kind refused"); }
+}
+
+/** Rejects when the work takes longer. The work itself isn't stopped, so it must be safe if it still finishes later. */
+export async function within<T>(ms: number, work: () => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Database step took too long")), ms); })]);
+  } finally { if (timer) clearTimeout(timer); }
+}
+/** Lock or statement timeout: the database rolled the step back. */
+export const isBusy = (error: unknown) => ["55P03", "57014"].includes(sqlStateForLog(error) ?? "");
+export const pause = () => new Promise<void>(resolve => { setTimeout(resolve, 500); });
+
 /**
  * Claims ONE attempt at a time immediately before dispatching it (never a batch whose later
  * items could expire while earlier ones run), so a claim cannot be re-taken by another worker
@@ -106,14 +139,16 @@ async function boundedDeliver(adapter: DeliveryAdapter, req: DeliveryRequest, ti
  * as their idempotency key. A timed-out adapter is recorded as `unknown` and is never
  * automatically retried (the provider may still accept it); it needs reconciliation first.
  * Never pass claim tokens to adapters or log invitation links.
+ * `only` claims that one kind and leaves every other row alone. The real mail connection always sets it.
+ * `run` keeps such a run inside its time, see DeliveryRun.
  */
 export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapter, limit: number,
-  options: { adapterTimeoutMs?: number; env?: LineEnv; origin?: string } = {}): Promise<number> {
+  options: { adapterTimeoutMs?: number; env?: LineEnv; origin?: string; only?: "b136_rent"; run?: DeliveryRun } = {}): Promise<number> {
   const timeoutMs = Math.min(options.adapterTimeoutMs ?? DELIVERY_ADAPTER_TIMEOUT_MS, DELIVERY_ADAPTER_TIMEOUT_MS);
   // OFF keeps the original B-028 query sequence. Maintenance has its own bounded
   // transaction: a failure rolls it back, leaves deadlines retryable, and never
   // prevents unrelated Email claims. Log only a classified SQLSTATE, never DB text.
-  if (adapter.channel === "email" && readLineConfig().platformEnabled) {
+  if (adapter.channel === "email" && !options.only && readLineConfig().platformEnabled) {
     let maintenanceCode: string | undefined;
     // Each pass gets a separate bounded transaction so expiry contention cannot
     // undo a committed suppression batch. Both passes fail closed independently.
@@ -142,14 +177,20 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       console.error("b033_expiry_retry_pending", { code: typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : "unknown" });
     }
   }
+  const run = options.run;
+  const db = <T>(fn: (client: Client) => Promise<T>) => run ? within(DELIVERY_DB_STEP_MS, () => deliverySvc(orgId, fn)) : deliverySvc(orgId, fn);
   let processed = 0;
   for (let i = 0; i < limit; i++) {
-    const claim = (await deliverySvc(orgId, async (client) => {
+    if (run && !run.mayClaim()) break;
+    const claim = (await db(async (client) => {
       if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
+      if (options.only) return (await client.query<Claim>(
+        "SELECT * FROM app.rent_reminder_mail_claim($1,$2)", [orgId, DELIVERY_CLAIM_TTL_SECONDS])).rows;
       return (await client.query<Claim>(
       "SELECT * FROM app.b028_delivery_claim($1,$2,1,$3)", [orgId, adapter.channel, DELIVERY_CLAIM_TTL_SECONDS],
     )).rows; }))[0];
     if (!claim) break;
+    if (options.only && claim.source_kind !== options.only) throw new DeliveryKindRefused();
     // Generic adapter claims lack a verified notification kind and recipient persona.
     // Approved LINE events use the dedicated push workers and shared dispatcher.
     if (adapter.channel === "line" && !isFirstReleaseLineEvent(claim.source_kind, null)) {
@@ -191,6 +232,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       }
     }
     let message: DeliveryRequest["message"];
+    let rentKind: RentMailKind | undefined;
     if (claim.source_kind === "b120_handoff") {
       const ctx = await deliverySvc(orgId, async c => enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
         "SELECT app.b120_email_start($1,$2,$3,$4) AS context", [orgId, claim.attempt_id, claim.token, (options.env ?? process.env).BRAND_V2 === "true"],
@@ -207,17 +249,37 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
     if (claim.source_kind === "b136_rent") {
       // B136 Email is admitted with the occurrence, never because LINE failed.
       // A committed start fence and current source/policy check precede rendering.
-      const ctx = await deliverySvc(orgId, async c => {
+      const start = () => db(async c => {
         if (options.env) await c.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
         return (await c.query<{ context: B136MailContext | null }>(
           "SELECT app.b136_email_start($1,$2,$3) AS context", [orgId, claim.attempt_id, claim.token])).rows[0]?.context;
       });
+      let ctx: B136MailContext | null | undefined;
+      if (!run) ctx = await start();
+      else {
+        if (!run.mayStart()) { run.giveBack(claim.attempt_id, claim.token); break; }
+        try {
+          ctx = await start().catch(async error => {
+            // Someone else held a row, so nothing was started. Only then is a second try safe.
+            if (!isBusy(error)) throw error;
+            await pause();
+            if (!run.mayStart()) throw error;
+            return start();
+          });
+        } catch (error) {
+          run.giveBack(claim.attempt_id, claim.token, error);
+          continue;
+        }
+      }
       const prepared = renderB136RentMail(ctx, publicSiteOrigin(options.origin ?? ""));
       if (!prepared) {
-        await deliverySvc(orgId, c => c.query("SELECT app.b136_email_cancel($1,$2,$3)", [orgId, claim.attempt_id, claim.token]));
+        // The row only says that no mail could be made; staff can correct the language of the contact.
+        if (ctx && !rentMailHasText(ctx.locale)) console.error("rent_reminder_mail_no_text", { attempt: claim.attempt_id, locale: ctx.locale });
+        await db(c => c.query("SELECT app.b136_email_cancel($1,$2,$3)", [orgId, claim.attempt_id, claim.token]));
         continue;
       }
       message = prepared;
+      rentKind = ctx?.kind === "rent_due" ? "rent_due" : "rent_overdue"; // The renderer refuses every other kind.
     }
     let invitationFailure: string | undefined;
     if (adapter.channel === "email" && ["invitation", "b028_event"].includes(claim.source_kind)) {
@@ -232,9 +294,12 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
     // B001-S3a-mail: a signing email replaces the generic invitation email (runs after B-120's legacy-email gate).
     const suppressed = adapter.channel === "email" && ["b028_event", "invitation"].includes(claim.source_kind)
       && await deliverySvc(orgId, client => genericSigningInviteSuppressed(client, orgId, adapter.channel, claim.source_kind, claim.source_id));
-    const outcome: DeliveryResult = invitationFailure ? { result: "failed", failureCode: invitationFailure } : suppressed ? { result: "failed", failureCode: "signing_invitation" } : await boundedDeliver(adapter, { ...(message ? { message } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,
-      sourceId: claim.source_id, recipientKey: claim.recipient_key, attempt: claim.attempt }, timeoutMs);
-    await deliverySvc(orgId, (client) => client.query(
+    const mailMs = run ? Math.min(timeoutMs, run.mailMs()) : timeoutMs;
+    const outcome: DeliveryResult = run && mailMs < 1000 ? { result: "failed", failureCode: "no_time" } // Never handed over.
+      : invitationFailure ? { result: "failed", failureCode: invitationFailure } : suppressed ? { result: "failed", failureCode: "signing_invitation" } : await boundedDeliver(adapter, { ...(message ? { message } : {}), ...(rentKind ? { rentKind } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,
+      sourceId: claim.source_id, recipientKey: claim.recipient_key, attempt: claim.attempt }, mailMs);
+    if (run && mailMs >= 1000) run.handedOver(outcome);
+    await db((client) => client.query(
       "SELECT app.b028_delivery_complete($1,$2,$3,$4,$5)",
       [claim.attempt_id, claim.token, outcome.result, outcome.providerRef ?? null, outcome.failureCode ?? null],
     ));
