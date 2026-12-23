@@ -9,6 +9,10 @@ export type PaymentAllocation = {
   status: "paid" | "partially_paid";
 };
 
+/** Which bills a payment pays, and in what order: the end of the query in lockAllocationInvoices (domain.ts), for readers
+ * that plan the same payment before it is confirmed. b062-payment-allocation.test.ts keeps the two the same. */
+export const ALLOCATION_BILLS_SQL = "status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,period_start,created_at,id";
+
 /** OWN-38-AC3: inputs are already ordered by due_date, period_start, created_at, id.
  * Exact minor-unit arithmetic; the same plan is used for preview and writes. */
 export function planPaymentAllocation(amountMinor: string, invoices: readonly AllocationInvoice[]): PaymentAllocation[] {

@@ -94,6 +94,20 @@ function withoutPaidDateCheck(entries: TraceEntry[]): TraceEntry[] {
   return [...entries.slice(0, at - 2), ...entries.slice(at + 2)];
 }
 
+/** MGT-200 came after the fixture: the owner-month lock, the month stored with the payment, and its read on a repeated request. */
+function withoutReportMonth(name: string, entries: TraceEntry[]): TraceEntry[] {
+  const lock = "SELECT app.lock_owner_months($1::uuid)", read = "SELECT to_char(report_month,'YYYY-MM') AS month FROM payments WHERE id=$1 AND org_id=$2";
+  const parts = [[", confirmed_at, report_month\n", ", confirmed_at\n"], [",now(),app.payment_report_month($1::uuid, $2::uuid, $5::bpchar::text, $7::date)\n", ",now()\n"],
+    [", to_char(report_month, 'YYYY-MM') AS report_month", ""]];
+  const count = (text: string) => entries.filter((entry) => entry.text === text).length;
+  const inserts = entries.filter((entry) => String(entry.text).includes("INSERT INTO payments"));
+  const recorded = name === "success" || name === "first";
+  assert.deepEqual([inserts.length, count(read)], [recorded ? 1 : 0, name === "replay" ? 1 : 0], name);
+  assert.ok(count(lock) <= 1 && (!recorded || count(lock) === 1), `${name}: one owner-month lock`);
+  return entries.filter((entry) => entry.text !== lock && entry.text !== read).map((entry) => inserts.includes(entry)
+    ? { ...entry, text: parts.reduce((text, [now, before]) => { assert.equal(text.split(now).length, 2, now); return text.replace(now, before); }, String(entry.text)) } : entry);
+}
+
 async function tenant() {
   const userId = randomUUID(), sessionId = randomUUID(), consent = buildStoredConsent("signup");
   await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [userId, `${randomUUID()}@example.test`]);
@@ -194,7 +208,7 @@ test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query t
     const r = await spied("observe", fn);
     assert.equal(r.result.status, expect, `${name}: ${r.result.status === "rejected" ? String(r.result.reason) : "fulfilled"}`);
     assert.ok(r.trace.length > 5, `${name}: the spy recorded the call`);
-    traces[name] = normalizeTrace(withoutPaidDateCheck(r.trace));
+    traces[name] = normalizeTrace(withoutReportMonth(name, withoutPaidDateCheck(r.trace)));
   };
   await results(false);
   const a = await lease("TWD", "b0780000-0000-4000-8000-0000000000a1");

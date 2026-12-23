@@ -99,8 +99,9 @@ export async function readMoneyPage(session: Session, params: MoneyParams, given
     bills = await readBills();
   }
   // A 今天 row names its bill's lease (billRowHref in lib/b3-today). A row past the first page: start the list at it, as the
-  // bell does. A bill this page does not list (ended lease, archived property, voided bill): the lease page's 繳款 tab has
-  // it (tab=ledger is that tab on both lease pages). The bell (via=n) has already looked its row up.
+  // bell does. A bill this page does not list: the lease page's 繳款 tab (tab=ledger on both lease pages), which has the
+  // bills of an ended lease or an archived property. A voided bill is there only with lease_end_invoices ON; with it OFF
+  // no page lists it, and the tab shows what the lease still owes. The bell (via=n) has already looked its row up.
   const target = tab === "all" && params.via !== "n" && params.cursor === undefined && typeof params.bill === "string" && isUuid(params.bill)
     && month === params.month ? params.bill.toLowerCase() : undefined;
   if (target && bills.state === "ready" && !bills.rows.some(row => row.leaseId === target)) {

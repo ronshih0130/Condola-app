@@ -2,6 +2,7 @@ import React from "react";
 import Link from "@/components/link";
 import { makeT, type Locale } from "@/i18n";
 import { brandV3OwnerReportCopy, brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
+import { latePaymentText } from "@/i18n/lanes/brand-v3-late-payment";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { MonthSwitch } from "../../month-switch";
 import { moneyLabel } from "@/server/format";
@@ -58,6 +59,7 @@ export function OwnerReportView({ data, locale }: { data: OwnerReportData; local
             <summary>{copy.source}</summary><p>{copy.sourceLine.replace("{n}", String(report.source.count)).replace("{date}", report.source.date)}</p>
             {report.rentPayments.map(payment => <div key={payment.paymentId} className="small" data-testid="report-rent-payment">
               {listDate(payment.date, report.row.period_start)}・<span className="num">{moneyLabel(payment.amountMinor, payment.currency, locale)}</span>{payment.fromTenantReport && <>・{moneyPageCopy(locale).tenantReport}</>}
+              {payment.date < report.row.period_start && <p data-testid="report-late-payment">{latePaymentText(locale, "owner", payment.date, report.row.period_start.slice(0, 7))}</p>}
               {payment.hasScreenshot && <ConfirmScreenshot paymentId={payment.paymentId} view="owner" statementId={report.id} />}
             </div>)}
           </details> : undefined} />

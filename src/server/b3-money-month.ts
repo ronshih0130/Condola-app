@@ -1,3 +1,4 @@
+import { ALLOCATION_BILLS_SQL, planPaymentAllocation, type AllocationInvoice } from "./payment-allocation";
 import type { Client } from "pg";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { leaseEndEnabledForOrg, type MoneyLeaseEnd, type MoneyStopBill, type MoneyStoppedBill, type StopKind } from "./b124-lease-end";
@@ -341,13 +342,13 @@ export const B124_BILLS_SUMMARY_SQL_FOR_TEST = anchored(BILLS_SUMMARY_SQL_FOR_TE
 
 /**
  * B-079 S1 (MGT-140-AC1 繳款, MGT-140-AC6, MGT-145-AC1 rent chip): one tenant's month rows for the six organization
- * months up to this one, from the SAME effective population as the money month page, so the overview line, the 訊息
- * chip and the month page row agree. The caller picks the text by the same B-124 item flag as moneyMonthBills
+ * months up to this one, and every later month that already has a bill (a first bill can be next month's), from the
+ * SAME effective population as the money month page, so the overview line, the 訊息 chip and the month page row agree. The caller picks the text by the same B-124 item flag as moneyMonthBills
  * (lease_end_invoices; a failed lookup is OFF) and applies moneyMonthStatus to counted rows; a month whose every bill
  * was stopped is `stopped` (R11-STOPPED-ROW), exactly as the month page shows it. $1 org, $2 any first-of-month (the
  * selected-month parts are unused), $3 one captured instant, $4 the tenant's lease ids.
  */
-const TENANT_MONTHS_WINDOW = `date_trunc('month', c.today)::date - interval '5 months' AND date_trunc('month', c.today)::date`;
+const TENANT_MONTHS_START = `date_trunc('month', c.today)::date - interval '5 months'`;
 const TENANT_MONTHS_COLUMNS = `b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.currency, b.currency_count,
        b.due_date::text AS "dueDate", b.total::text AS "totalMinor", b.confirmed::text AS "confirmedMinor",
        b.remaining::text AS "remainingMinor", b.property_today::text AS "propertyToday",
@@ -356,7 +357,7 @@ const TENANT_MONTHS_COLUMNS = `b.lease_id::text AS "leaseId", to_char(b.month, '
 export const TENANT_MONTHS_SQL_FOR_TEST = `${POPULATION_SQL}
 SELECT ${TENANT_MONTHS_COLUMNS}
   FROM bill_rows b CROSS JOIN calendar c
- WHERE b.lease_id = ANY($4::uuid[]) AND b.month BETWEEN ${TENANT_MONTHS_WINDOW}
+ WHERE b.lease_id = ANY($4::uuid[]) AND b.month >= ${TENANT_MONTHS_START}
  ORDER BY 2 DESC, 1`;
 /** MGT-175: batch the current month and its exact attached report for list rows.
  * This is the same rent status source as the record pages, not another ledger. */
@@ -382,12 +383,12 @@ export const B124_TENANT_MONTHS_SQL_FOR_TEST = `${B124_POPULATION_SQL}, b079_ten
 )
 SELECT ${TENANT_MONTHS_COLUMNS}
   FROM bill_rows b CROSS JOIN calendar c
- WHERE b.lease_id = ANY($4::uuid[]) AND b.month BETWEEN ${TENANT_MONTHS_WINDOW}
+ WHERE b.lease_id = ANY($4::uuid[]) AND b.month >= ${TENANT_MONTHS_START}
 UNION ALL
 SELECT s.lease_id::text, to_char(s.month, 'YYYY-MM'), s.currency, s.currency_count, s.due_date::text, '0', '0', '0',
        s.property_today::text, false, false, to_char(date_trunc('month', c.today), 'YYYY-MM')
   FROM b079_tenant_stops s CROSS JOIN calendar c
- WHERE s.month BETWEEN ${TENANT_MONTHS_WINDOW}
+ WHERE s.month >= ${TENANT_MONTHS_START}
    AND NOT EXISTS (SELECT 1 FROM bill_rows b WHERE b.lease_id = s.lease_id AND b.month = s.month)
  ORDER BY 2 DESC, 1`;
 
@@ -670,14 +671,15 @@ SELECT i.id::text AS invoice_id
  ORDER BY b.due_date, b.month, i.due_date, i.id LIMIT 1`;
 }
 
-/** The bill month a report belongs to: the oldest unpaid one. `only` is true when that one month's open amount takes the
- * whole report; a larger report also pays later bills, or is more than is owed. */
+/** The bill month a report belongs to: the oldest unpaid one. `only` is true when confirming the report now would pay bills
+ * of that month and no other; otherwise it also pays another month's bills, or is more than is owed. */
 export type ReportBill = { month: string; only: boolean };
 /**
  * The month THIS page lists each report's bill under, for links that open the report (今天, the bell). Reused, never a
  * second rule: a pending report through the page's own `attachments`, a rejected one through the bill stored with the
  * rejection (rejectedTargetsCte). Allocations are written only when a report is confirmed, so a pending one is attached to
- * one month at most and only its amount shows whether that month takes all of it. A report that belongs to no bill returns
+ * one month at most. Confirming pays the lease's bills by due date, whatever their month, so a pending report also returns
+ * those bills in that order, and reportBillsFrom asks the confirmation's own plan. A report that belongs to no bill returns
  * no row. The population is narrowed to these reports' leases, so the organization's other bills and payments are not read.
  * $1 org, $2 any first-of-month (unused by these parts), $3 the captured instant, $4 the report ids, $5 their lease ids.
  */
@@ -687,23 +689,37 @@ const reportLeases = (sql: string) => anchored(anchored(anchored(sql,
   "   WHERE l.org_id = $1 AND l.status IN (", "   WHERE l.org_id = $1 AND l.id = ANY($5::uuid[]) AND l.status IN ("),
   `SELECT p.* FROM payments p WHERE ${PENDING_TENANT_REPORT_SQL}\n`, `SELECT p.* FROM payments p WHERE ${PENDING_TENANT_REPORT_SQL} AND p.id = ANY($4::uuid[])\n`);
 const reportBillsText = (population: string) => `${reportLeases(population)}, ${rejectedTargetsCte(" AND p.id = ANY($4::uuid[])")}, report_months AS (
-  SELECT a.report_id AS id, a.month, b.currency = r.currency AND r.amount_minor <= b.remaining AS fits
+  SELECT a.report_id AS id, a.month, CASE WHEN b.currency = r.currency THEN r.amount_minor END AS amount, r.lease_id AS pays
     FROM attachments a
     JOIN payments r ON r.org_id = $1 AND r.id = a.report_id AND r.lease_id = a.lease_id
     JOIN bill_rows b ON b.lease_id = a.lease_id AND b.month = a.month
   UNION
-  SELECT t.id, t.month, false FROM rejected_targets t
+  SELECT t.id, t.month, NULL, NULL FROM rejected_targets t
+), report_month AS (
+  SELECT id, min(month) AS month, CASE WHEN count(*) = 1 THEN min(amount) END AS amount, min(pays::text)::uuid AS pays
+    FROM report_months GROUP BY id
 )
-SELECT id::text, to_char(min(month), 'YYYY-MM') AS month, count(*) = 1 AND bool_and(fits) AS only FROM report_months GROUP BY id`;
+SELECT m.id::text, to_char(m.month, 'YYYY-MM') AS month, m.amount::text AS amount,
+       CASE WHEN m.amount IS NOT NULL THEN (SELECT jsonb_agg(to_jsonb(o)) FROM (
+         SELECT id::text, balance_minor::text, period_start::text FROM invoices
+          WHERE org_id = $1 AND lease_id = m.pays AND ${ALLOCATION_BILLS_SQL}) o) END AS bills
+  FROM report_month m`;
 const REPORT_BILLS_SQL = reportBillsText(POPULATION_SQL), B124_REPORT_BILLS_SQL = reportBillsText(B124_POPULATION_SQL);
 export const reportBillsSql = (leaseEnd: boolean) => leaseEnd ? B124_REPORT_BILLS_SQL : REPORT_BILLS_SQL;
-export type ReportBillRow = ReportBill & { id: string };
+/** `amount` and `bills` (in the order a payment pays them): only for a pending report on one month in the bill's currency. */
+export type ReportBillRow = { id: string; month: string; amount: string | null; bills: AllocationInvoice[] | null };
 /** The parameters of reportBillsSql, in its order. */
 export function reportBillsParams(orgId: string, reports: { id: string; lease: string }[], now: Date): unknown[] {
   const at = now.toISOString();
   return [orgId, `${at.slice(0, 7)}-01`, at, reports.map(r => r.id), [...new Set(reports.map(r => r.lease))]];
 }
-export const reportBillsFrom = (rows: ReportBillRow[]) => new Map<string, ReportBill>(rows.map(row => [row.id, { month: row.month, only: row.only }]));
+/** Would confirming this report now pay bills of its month only? More than is owed can't be confirmed at all. */
+function paysOnlyItsMonth({ month, amount, bills }: ReportBillRow): boolean {
+  if (amount === null || !bills) return false;
+  try { return planPaymentAllocation(amount, bills).every(part => part.periodStart?.slice(0, 7) === month); }
+  catch (error) { if (error instanceof FlowError) return false; throw error; }
+}
+export const reportBillsFrom = (rows: ReportBillRow[]) => new Map<string, ReportBill>(rows.map(row => [row.id, { month: row.month, only: paysOnlyItsMonth(row) }]));
 /** Runs inside the caller's pay.record snapshot; it opens no transaction and checks no permission of its own. */
 export async function reportBillsOn(client: Client, orgId: string, reports: { id: string; lease: string }[], leaseEnd: boolean, now: Date): Promise<Map<string, ReportBill>> {
   if (!reports.length) return new Map();
