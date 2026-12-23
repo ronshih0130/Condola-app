@@ -39,8 +39,9 @@ const all = [...cleared, "lease", "persona", "reset_flash", "notice", "unit_qr",
 const resolvers = new Set(["cookieName", "cookieFrom", "cookie", "lineCookie"]);
 const isKey = (name: string) => /^(?:[A-Z_]+_COOKIE(?:_NAME)?|ESIGN_LINE_COOKIES)$/.test(name);
 // Each of these passes its keys on to a resolver.
+// Spec-Change: PLT-34 — sign-out also asks which key is the company's, to clear that one for this host.
 const reviewedKeyUses: Record<string, number> = {
-  "server/sign-out.ts": 8, "server/esign/line-routes.ts": 3,
+  "server/sign-out.ts": 9, "server/esign/line-routes.ts": 3,
 };
 function bareKeys(source: string) {
   const found: string[] = [];
@@ -138,7 +139,8 @@ for (const env of [undefined, "production", "development", "STAGING", "staging "
     clearAuthCookies({ getAll: () => [{ name: "sb-example" }], set(name, value, options) {
       writes.push(name + value + (options.domain ?? ""));
     } });
-    assert.deepEqual(writes, names.map(name => name + (prod ? ".condola.app" : "")));
+    // Spec-Change: PLT-34 — the company cookie is host-only; custom-worker.mjs expires a wide copy (org-cookie-scope.test.ts).
+    assert.deepEqual(writes, names.map(name => name + (prod && name !== prefix + "org" ? ".condola.app" : "")));
   });
 }
 

@@ -1,9 +1,7 @@
-// OpenNext's generated worker only exports fetch. Cron calls scheduled().
-// Reminders and B-137 LINE pushes run at 09:00 Asia/Taipei. The ID-photo purge runs at 03:00.
-// Keep this file a thin entry that only imports the OpenNext worker. The purge
-// route runs inside that worker, which already loads the database driver.
-// The TTF imports are Wrangler Data modules. The watermark code reads
-// globalThis.__CONDOLA_FONTS because the OpenNext handler has no filesystem.
+// Cron calls scheduled(): reminders and LINE pushes at 09:00 Asia/Taipei, the ID-photo
+// purge at 03:00, all as OpenNext routes.
+// Keep this entry under 4 KB, with no database driver. The TTFs are Wrangler Data
+// modules for the watermark code (no filesystem here).
 import { default as handler } from "./.open-next/worker.js";
 import cjkFont from "./public/fonts/DroidSansFallback-subset.ttf";
 import latinFont from "./src/server/fonts/DejaVuSans.ttf";
@@ -21,8 +19,19 @@ function siteRequest(env, pathname) {
   });
 }
 
+// PLT-34: writing this host's condola_org also expires a .condola.app copy.
+// Next's own cookie API keeps one Set-Cookie per name.
+async function site(request, env, ctx) {
+  const response = await handler.fetch(request, env, ctx);
+  if (env.CONDOLA_ENV === "production" && response.headers.getSetCookie()
+    .some((c) => c.startsWith("condola_org=") && !/; *domain=/i.test(c))) {
+    response.headers.append("Set-Cookie", "condola_org=; Path=/; Domain=.condola.app; Max-Age=0; Secure");
+  }
+  return response;
+}
+
 const worker = {
-  fetch: handler.fetch,
+  fetch: site,
   async scheduled(controller, env, ctx) {
     const secret = env.CRON_SECRET || "";
     if (controller.cron === REMINDER_CRON) {
@@ -30,8 +39,7 @@ const worker = {
         console.warn("cron reminders skipped: CRON_SECRET missing");
         return;
       }
-      // Reminders finish first; the B-137 LINE push only starts afterwards, so it
-      // can never cost the reminders their CPU time or stop them.
+      // Reminders finish first: the LINE push can't cost them CPU time or stop them.
       ctx.waitUntil((async () => {
         try {
           await handler.fetch(siteRequest(env, "/api/cron/reminders"), env, ctx);
@@ -51,7 +59,7 @@ const worker = {
       console.warn("cron id-purge skipped: CRON_SECRET missing");
       return;
     }
-    // Independent retention job, even when ID purge is disabled.
+    // Retention job: runs even when the ID purge is disabled.
     ctx.waitUntil((async () => {
       try {
         const response = await handler.fetch(siteRequest(env, "/api/cron/purge-id-documents?task=esign-disposal"), env, ctx);
@@ -92,5 +100,4 @@ const worker = {
 
 export default worker;
 
-// Named classes on worker.js are not properties of its default export. Re-exporting
-// handler.DOQueueHandler publishes undefined, and workerd then refuses to start.
+// Don't re-export handler.DOQueueHandler: it is undefined, so workerd won't start.
