@@ -6,13 +6,11 @@ import { pathToFileURL } from 'node:url';
 const MAC = '.github/workflows/ci-shadow.yml';
 const LINUX = '.github/workflows/ci-shadow-linux.yml';
 const MAC_JOB = 'shadow (self-hosted macOS)';
-// Only the compatibility pair awards Linux green. Matrix jobs can veto it early.
-const COMPAT = ['check (shard 1/2)', 'check (shard 2/2)'];
+// Linux is green only when all six machines of its newest run succeeded.
 export const MATRIX = Array.from({ length: 6 }, (_, i) => `check (shard ${i + 1}/6)`);
-const SHARDS = [...MATRIX, ...COMPAT];
 const red = job => ['failure', 'cancelled', 'timed_out'].includes(job.conclusion);
 const isLane = path => path === MAC || path === LINUX;
-const relevant = (path, name) => path === MAC ? name === MAC_JOB : path === LINUX && SHARDS.includes(name);
+const relevant = (path, name) => path === MAC ? name === MAC_JOB : path === LINUX && MATRIX.includes(name);
 const validId = n => Number.isSafeInteger(n) && n > 0;
 // Keep the lane inventory explicit. Only the tests read workflow YAML.
 const LANE_SCRIPTS = new Set([
@@ -48,7 +46,7 @@ export function decide(jobs, { workflowChanged = false, ciChanged = false } = {}
     if (!previous || newer(job, previous) > 0) latest.set(job.name, job);
   }
   const mac = latest.get(MAC_JOB);
-  const linuxJobs = SHARDS.map(name => latest.get(name)).filter(Boolean);
+  const linuxJobs = MATRIX.map(name => latest.get(name)).filter(Boolean);
   const newestRun = Math.max(...linuxJobs.map(j => j.run_id).filter(validId));
   const linux = linuxJobs.filter(j => j.run_id === newestRun);
   const selected = mac ? [mac, ...linux] : linux;
@@ -56,9 +54,8 @@ export function decide(jobs, { workflowChanged = false, ciChanged = false } = {}
   const running = j => j.conclusion === null;
   const macGreen = mac?.conclusion === 'success';
   // A partial retry may carry a success from an earlier attempt of the same run.
-  const [one, two] = COMPAT.map(name => linux.find(j => j.name === name));
-  const linuxGreen = one?.conclusion === 'success' && two?.conclusion === 'success';
-  const green = macGreen ? mac : linuxGreen ? one : undefined;
+  const linuxGreen = MATRIX.every(name => linux.find(j => j.name === name)?.conclusion === 'success');
+  const green = macGreen ? mac : linuxGreen ? linux[0] : undefined;
   const target = failed ?? green ?? selected.find(running) ?? selected[0];
 
   function label(green, jobs) {
@@ -102,7 +99,7 @@ async function readJobs(request, repo, sha, trigger) {
   const runs = await list(request, '/actions/runs', 'workflow_runs', { head_sha: sha });
   const lanes = runs.filter(r => r.head_sha === sha && isLane(r.path) && r.head_repository?.full_name === repo);
   // Do not publish green from a stale list that omits a just-completed run.
-  if (trigger?.status === 'completed') {
+  if (trigger.status === 'completed') {
     const seen = lanes.find(r => r.id === trigger.id && r.path === trigger.path);
     if (!seen || seen.run_attempt < trigger.run_attempt || (seen.run_attempt === trigger.run_attempt &&
         (seen.status !== 'completed' || seen.conclusion !== trigger.conclusion))) {
@@ -111,38 +108,38 @@ async function readJobs(request, repo, sha, trigger) {
   }
   // A newer run supersedes every job in an older run of that lane.
   const jobs = [];
-  let linuxRunning = false;
   for (const run of lanes) {
     if (lanes.some(other => other.path === run.path && other.id > run.id)) continue;
     if (!validId(run.id) || !validId(run.run_attempt)) throw new EvidenceError('Invalid run identity');
     const rows = await list(request, `/actions/runs/${run.id}/jobs`, 'jobs', { filter: 'all' });
     // The run summary is a consistency check only. It cannot award a pass.
-    if (run.conclusion === 'failure' && !rows.some(j =>
-      j.run_attempt === run.run_attempt && red(j))) {
-      throw new EvidenceError('Incomplete job list for failed run');
-    }
     const matching = rows.filter(job => relevant(run.path, job.name));
+    const now = matching.filter(job => job.run_attempt === run.run_attempt);
+    if (run.status === 'completed' && run.conclusion !== 'success' && (now.length || run.conclusion === 'failure')
+        && !rows.some(j => j.run_attempt === run.run_attempt && red(j))) {
+      throw new EvidenceError('Incomplete job list for a run that did not succeed');
+    }
+    if (run.status === 'completed' && now.some(j => j.conclusion === null)) {
+      throw new EvidenceError('Completed run still lists unfinished jobs');
+    }
     for (const job of matching) {
       if (job.run_id !== run.id || !validId(job.run_attempt) || job.run_attempt > run.run_attempt
           || job.head_sha !== sha || job.conclusion === undefined) {
         throw new EvidenceError('Inconsistent job evidence');
       }
-      if (run.path === LINUX && job.run_attempt === run.run_attempt && MATRIX.includes(job.name)
-          && job.status === 'in_progress' && job.conclusion === null) linuxRunning = true;
       jobs.push({ ...job, path: run.path, html_url: run.html_url });
     }
     // Queued runs and skipped matrices may have no named jobs yet. Represent
     // that attempt explicitly so it cannot inherit a previous pair of greens.
     // For partial reruns, retain the actual per-job history above.
-    const newAttempt = !matching.some(job => job.run_attempt === run.run_attempt);
-    if (newAttempt) {
-      for (const name of run.path === MAC ? [MAC_JOB] : SHARDS) {
+    if (!now.length) {
+      for (const name of run.path === MAC ? [MAC_JOB] : MATRIX) {
         jobs.push({ name, path: run.path, run_id: run.id, run_attempt: run.run_attempt,
           html_url: run.html_url, conclusion: run.status === 'completed' ? 'skipped' : null });
       }
     }
   }
-  return { jobs, linuxRunning };
+  return jobs;
 }
 
 function current(pr, repo, sha) {
@@ -162,28 +159,19 @@ async function readDiff(request, path) {
   return { ciChanged: paths.some(isCI), count: files.length };
 }
 
-export function reconcile(input) {
-  return watch(input);
-}
-
-// Completion events reconcile either lane. Only an active matrix needs polling
-// between events, including while a green Mac status is already posted.
+// Runs once per completed lane run and never waits for tests. GitHub's lists can lag a moment
+// behind the event, and nothing would judge the head again, so read up to four times in 30 seconds.
 // An API error must fail the workflow run without posting a replacement status.
-export async function watch({ eventName, event, repo, runId, request: api }, wait, now = Date.now) {
-  const run = eventName === 'workflow_run'
-    ? { ...event.workflow_run, path: event.workflow_run?.path ?? event.workflow?.path } : undefined;
-  const pr = eventName === 'pull_request_target' ? event.pull_request : undefined;
-  if (eventName === 'workflow_run') {
-    if (run?.head_repository?.full_name !== repo || !isLane(run.path)) return;
-  } else if (eventName === 'pull_request_target') {
-    if (pr?.head?.repo?.full_name !== repo || pr.base?.ref !== 'main') return;
-  } else throw new Error('Unexpected event');
-  const sha = eventName === 'workflow_run' ? run.head_sha : pr.head.sha;
+export async function reconcile({ eventName, event, repo, runId, request: api, wait = ms => new Promise(done => setTimeout(done, ms)) }) {
+  if (eventName !== 'workflow_run') throw new Error('Unexpected event');
+  const run = { ...event.workflow_run, path: event.workflow_run?.path ?? event.workflow?.path };
+  if (run.head_repository?.full_name !== repo || !isLane(run.path)) return;
+  const sha = run.head_sha;
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/i.test(sha)) throw new Error('Invalid head SHA');
   // Embedded PRs are summaries. Verify the exact open head and repository via
   // the numbered endpoint before trusting a diff, without scanning open PRs.
-  const ref = run ? run.pull_requests?.find(p => validId(p.number)
-    && (!p.head?.sha || p.head.sha === sha) && (!p.base?.ref || p.base.ref === 'main')) : pr;
+  const ref = run.pull_requests?.find(p => validId(p.number)
+    && (!p.head?.sha || p.head.sha === sha) && (!p.base?.ref || p.base.ref === 'main'));
   if (!validId(ref?.number)) return;
   const path = `/pulls/${ref.number}`;
   const gateUrl = `https://github.com/${repo}/actions/runs/${runId}`;
@@ -193,45 +181,44 @@ export async function watch({ eventName, event, repo, runId, request: api }, wai
     } catch (error) {
       // Keep response bodies, URLs and exception text out of the job log.
       const status = Number.isInteger(error?.status) ? ' HTTP ' + error.status : '';
-      throw new ApiError(`Merge gate API ${body ? 'write' : 'read'} failed for ${sha}${status}`);
+      throw Object.assign(new ApiError(`Merge gate API ${body ? 'write' : 'read'} failed for ${sha}${status}`),
+        { retry: !body && !(error?.status < 500) });
     }
   }
   const post = result => request(`/statuses/${sha}`, {
     context: 'condola/merge-gate', ...result, target_url: result.target_url ?? gateUrl,
   });
 
-  const deadline = now() + 30 * 60_000;
-  const interval = 90_000;
-  let last;
-  try {
-    const initial = pr ?? await request(path);
+  async function judge() {
+    const initial = await request(path);
     if (!current(initial, repo, sha)) return;
     const { ciChanged, count } = await readDiff(request, path);
-    do {
-      const { jobs, linuxRunning } = ciChanged ? { jobs: [] } : await readJobs(request, repo, sha, run);
-      const result = decide(jobs, { ciChanged });
-      const key = JSON.stringify(result);
-      if (key !== last) {
-        // Reuse the file inventory only for the same base/head. GitHub caps
-        // /files at 3,000 entries, so check the count before every write.
-        const fresh = await request(path);
-        if (!current(fresh, repo, sha)) return;
-        if (fresh.base.sha !== initial.base.sha || fresh.changed_files !== count) {
-          throw new EvidenceError('PR diff changed or was truncated');
-        }
-        await post(result);
-        last = key;
-      }
-      if (!wait || !run || !linuxRunning || result.state === 'failure' || now() + interval > deadline) return result;
-      await wait(interval);
-    } while (now() < deadline);
-  } catch (error) {
-    // Contradictory evidence must still fail closed. Transport errors carry no
-    // verdict and must never replace an existing status with a failure.
-    if (error instanceof EvidenceError) {
-      await post({ state: 'failure', description: 'Inconsistent CI evidence, re-run Merge gate workflow' });
+    const result = decide(ciChanged ? [] : await readJobs(request, repo, sha, run), { ciChanged });
+    // The file list belongs to this base and head. GitHub caps /files at 3,000 entries,
+    // so check the count before the write.
+    const fresh = await request(path);
+    if (!current(fresh, repo, sha)) return;
+    if (fresh.base.sha !== initial.base.sha || fresh.changed_files !== count) {
+      throw new EvidenceError('PR diff changed or was truncated');
     }
-    throw error;
+    await post(result);
+    return result;
+  }
+  for (let tries = 1; ; tries++) {
+    try {
+      return await judge();
+    } catch (error) {
+      if (tries < 4 && (error instanceof EvidenceError || error.retry)) {
+        await wait(10_000);
+        continue;
+      }
+      // Contradictory evidence must still fail closed. Transport errors carry no
+      // verdict and must never replace an existing status with a failure.
+      if (error instanceof EvidenceError) {
+        await post({ state: 'failure', description: 'Inconsistent CI evidence, re-run Merge gate workflow' });
+      }
+      throw error;
+    }
   }
 }
 
@@ -252,7 +239,7 @@ async function main() {
     if (!res.ok) throw Object.assign(new Error('GitHub API error'), { status: res.status });
     return res.json();
   }
-  await watch({ eventName, event, repo, runId, request }, ms => new Promise(resolve => setTimeout(resolve, ms)));
+  await reconcile({ eventName, event, repo, runId, request });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

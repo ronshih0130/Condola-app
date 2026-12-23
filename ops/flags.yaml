@@ -980,6 +980,15 @@ flags:
     org_override: "organizations.feature_flags.owner_renewal_v1 must be boolean true; owner_rules (same strict check) and brand_v3 must also be ON"
     activation: "B-094 RO-RENEW R1 / OWN-36-AC1…AC4: on the owner's 首頁, the renewal question only under the rule 「每次都問我」 for a lease ending within 60 days, recorded as the owner's intent (source 屋主 App); one-line notices for a signed renewal and a tenant's move-out notice. In-app only; no outbound; OFF; exact-SHA GO and QA required before any ON"
 
+  helper_group_test:
+    owner: Ron
+    expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "Worker setting HELPER_GROUP_TEST_UNTIL (ISO time with a zone, in the future, at most 31 days ahead) and CONDOLA_ENV exactly staging; missing, malformed, past or any other environment is OFF"
+    org_override: "organizations.feature_flags.helper_group_test must be boolean true; missing, malformed or lookup error is OFF"
+    activation: "PLT-60 / PLT-65 (Ron 2026-12-22): one LINE test group on staging; replies only, no push, no Email. Needs a row prepared by scripts/helper-group-prepare.mjs. AI reading (PLT-42) also needs the Worker secret HELPER_ANTHROPIC_API_KEY; without it the approved buttons are used. US$1 cap in the database. Never ON for production; remove after the test"
+
   consent_retention:
     owner: Ron
     expires_at: "2027-03-31T23:59:59-07:00 PT (America/Los_Angeles)"

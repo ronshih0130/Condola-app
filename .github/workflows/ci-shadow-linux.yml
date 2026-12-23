@@ -20,7 +20,10 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ci-shadow-linux-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  # Pushes to main share one group, as in ci-shadow.yml (Ron 2026-12-02 D2): the running main run
+  # finishes, and only the newest waits. For another SHA, start the
+  # workflow by hand on a branch or tag at that SHA.
+  group: ci-shadow-linux-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'main-push' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -385,21 +388,3 @@ jobs:
             fi
           fi
           rm -rf -- "$pg_root"
-
-  # merge-gate.mjs still requires both /2 names. Each reports the entire
-  # hosted matrix so neither can go green with a failed shard.
-  merge-gate-compat:
-    name: check (shard ${{ matrix.shard }}/2)
-    needs: check
-    if: ${{ !cancelled() && !inputs.runner_label && needs.check.result != 'skipped' }}
-    runs-on: ubuntu-24.04
-    permissions: {}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    steps:
-      - name: Require all six Linux shards to pass
-        env:
-          RESULT: ${{ needs.check.result }}
-        run: test "$RESULT" = success

@@ -15,6 +15,18 @@ test('MGT-130 AC9 every backend refuses OFF/failed lookup before input/transacti
  for(const entry of entries) await assert.rejects(entry({...s,liveOrgId:'other'},()=>assert.fail('input'),{admission:async()=>assert.fail('flag')}),/errors.forbidden/);
  for(const role of ['accountant','maintenance',null] as const) await assert.rejects(renewal.recordPartyIntent({...s,role},()=>assert.fail('input'),{admission:async()=>true}),/errors.forbidden/);
 });
+test('Brand 4.0 several leases: refused before any read like the single read; one statement; only ready ones',async()=>{
+ for(const admission of [async()=>false,async()=>{throw Error('lookup');}]) await assert.rejects(renewal.readRenewals(s,[s.orgId],{admission,transaction:async()=>assert.fail('business')}),/errors.notFound/);
+ await assert.rejects(renewal.readRenewals({...s,liveOrgId:'other'},[s.orgId],{admission:async()=>assert.fail('flag')}),/errors.forbidden/);
+ await assert.rejects(renewal.readRenewals({...s,role:'maintenance'},[s.orgId],{admission:async()=>true,transaction:async()=>assert.fail('business')}),/errors.forbidden/);
+ await assert.rejects(renewal.readRenewals(s,['x'],{admission:async()=>true,transaction:async()=>assert.fail('business')}),/errors.required/);
+ const reads:unknown[][]=[];
+ const client={query:async(sql:string,values:unknown[])=>{if(sql.includes('b071_read_renewal')){reads.push(values);return {rows:[{r:{status:'ready',leaseId:'a'}},{r:{status:'not_found'}},{r:{status:'disabled'}}]};}return {rows:[]};}} as unknown as Client;
+ const transaction=(async(_user:string,run:(c:Client)=>Promise<unknown>)=>run(client)) as renewal.RenewalDeps['transaction'];
+ assert.deepEqual((await renewal.readRenewals(s,[s.orgId,s.userId],{admission:async()=>true,transaction})).map(r=>r.leaseId),['a']);
+ assert.equal(reads.length,1);assert.deepEqual(reads[0].slice(0,5),[s.orgId,s.liveOrgId,s.environment,s.sessionId,[s.orgId,s.userId]]);
+ assert.deepEqual(await renewal.readRenewals(s,[],{admission:async()=>true,transaction:async()=>assert.fail('business')}),[]);
+});
 test('MGT-130 AC6 opaque ids and authoritative server prefill ignore forged linked form values',()=>{
  for(const value of ['',null,{},'forged','signed.payload']) assert.throws(()=>renewalHandoffId(value));
  assert.equal(renewalHandoffId(s.orgId),s.orgId);

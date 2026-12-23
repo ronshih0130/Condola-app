@@ -1,10 +1,10 @@
 import { headers } from "next/headers";
-import { logServerError } from "../errors";
 import { signerCanAct3, signerHasFrame3, signerState3 } from "../../lib/esign-signer-v3";
 /** B001-S3 signer UI read wiring only. No actions, sends, binding or state changes. */
 import { brandV3ReadForOrg } from "../brand-v3";
 import type { Session } from "../types";
-import { esignAvailableFor, esignEnabled } from "./access";
+import { FlowError, logServerError } from "../errors";
+import { esignAvailableFor, esignEnabled, management } from "./access";
 import { esignFlowV3 } from "./v3";
 
 type Reads = Pick<typeof esignFlowV3, "signerLeaseVersion" | "signerView" | "tasks">;
@@ -12,28 +12,35 @@ export type SignerReadDeps = {
   enabled: () => boolean; brand: (id: string) => Promise<boolean>;
   available: (session: Session) => Promise<boolean>; flow: Reads; link?: () => Promise<string | null>;
 };
-const defaults: SignerReadDeps = { enabled: esignEnabled, brand: brandV3ReadForOrg, available: esignAvailableFor, flow: esignFlowV3,
+const defaults: SignerReadDeps & { flow: Pick<typeof esignFlowV3, "companyAssignments"> } = { enabled: esignEnabled, brand: brandV3ReadForOrg, available: esignAvailableFor, flow: esignFlowV3,
   link: async () => (await headers()).get("x-esign-link") };
-async function admitted(session: Session, deps: SignerReadDeps) {
-  if (session.kind !== "tenant" && session.kind !== "owner") return false;
-  if (!deps.enabled()) return false;
-  try { return await deps.brand(session.orgId) && await deps.available(session); }
+/** The answer itself; a switch that can't be read throws. */
+async function admission(session: Session, deps: Omit<SignerReadDeps, "flow">) {
+  // MGT-158-AC6: staff in a role that may sign. Being the named signer is decided per lease by the reads below.
+  if (session.kind !== "tenant" && session.kind !== "owner" && !management(session)) return false;
+  return deps.enabled() && await deps.brand(session.orgId) && await deps.available(session);
+}
+async function admitted(session: Session, deps: Omit<SignerReadDeps, "flow">) {
+  try { return await admission(session, deps); }
   catch (error) { logServerError("esign.signer.admission", error); return false; }
 }
 /** Shared contracts destination: admission only, before reading request input or lease data. */
-export async function signerAvailableFor3(session: Session, deps = defaults) {
+export async function signerAvailableFor3(session: Session, deps: SignerReadDeps = defaults) {
   return admitted(session, deps);
 }
-async function signerLeaseRead3(session: Session, leaseId: string, deps = defaults) {
+async function signerVersion3(session: Session, leaseId: string, deps: SignerReadDeps) {
+  const version = await deps.flow.signerLeaseVersion(session, leaseId, await deps.link?.());
+  if (version?.voidedCompany) return { company: version.voidedCompany, cancelled: false, versionStatus: "voided" } as const;
+  if (version?.cancelledCompany) return { company: version.cancelledCompany, cancelled: true, versionStatus: "voided" } as const;
+  return version ? await deps.flow.signerView(session, version.caseId, version.versionId) : null;
+}
+async function signerLeaseRead3(session: Session, leaseId: string, deps: SignerReadDeps = defaults) {
   if (!(await admitted(session, deps))) return null;
   try {
-    const version = await deps.flow.signerLeaseVersion(session, leaseId, await deps.link?.());
-    if (version?.voidedCompany) return { company: version.voidedCompany, cancelled: false, versionStatus: "voided" } as const;
-    if (version?.cancelledCompany) return { company: version.cancelledCompany, cancelled: true, versionStatus: "voided" } as const;
-    return version ? await deps.flow.signerView(session, version.caseId, version.versionId) : null;
+    return await signerVersion3(session, leaseId, deps);
   } catch (error) { logServerError("esign.signer.optional-read", error); return null; }
 }
-export async function signerTasksUI3(session: Session, leaseId?: string, deps = defaults) {
+export async function signerTasksUI3(session: Session, leaseId?: string, deps: SignerReadDeps = defaults) {
   if (!(await admitted(session, deps))) return [];
   try {
     // TEN-62: on the selected lease, a previous signature may still need a photo upload.
@@ -50,17 +57,40 @@ export async function signerTasksUI3(session: Session, leaseId?: string, deps = 
   } catch (error) { logServerError("esign.signer.tasks", error); return []; }
 }
 
-export async function signerLeaseUI3(session: Session, leaseId: string, deps = defaults) {
+export async function signerLeaseUI3(session: Session, leaseId: string, deps: SignerReadDeps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
   return view && "versionId" in view && signerHasFrame3(view) ? view : null;
 }
-export async function signerVoidedUI3(session: Session, leaseId: string, deps = defaults) {
+export async function signerVoidedUI3(session: Session, leaseId: string, deps: SignerReadDeps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
   return view?.versionStatus === "voided" ? view : null;
 }
-export async function signerCompletedUI3(session: Session, leaseId: string, deps = defaults) {
+export async function signerCompletedUI3(session: Session, leaseId: string, deps: SignerReadDeps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
   return view && "versionId" in view && ["completed", "superseded"].includes(view.versionStatus) ? view : null;
+}
+const refused = (error: unknown) => error instanceof FlowError && ["errors.forbidden", "errors.notFound"].includes(error.key);
+/** MGT-158-AC6: admission for the staff page and 今天. Refused or off is false; a failed read is an error, or the named
+ * signer would meet a 404 and 今天 could say everything is done. */
+export async function companySigningAvailable3(session: Session, deps: Omit<SignerReadDeps, "flow"> = defaults) {
+  if (session.kind !== "staff") return false;
+  try { return await admission(session, deps); }
+  catch (error) { if (refused(error)) return false; throw error; }
+}
+/** MGT-158-AC6: the staff signing page. The lease's current signing for the company's named signer, or its company-only
+ * void notice; null for everyone else. A refusal is null; a failed read is an error, never "not found" to the signer. */
+export async function companySigningUI3(session: Session, leaseId: string, deps: SignerReadDeps = defaults) {
+  if (!(await companySigningAvailable3(session, deps))) return null;
+  // A link to a voided version is for that version's signer; anyone else gets the current signing, if it names them.
+  try { return await signerVersion3(session, leaseId, deps) ?? await signerVersion3(session, leaseId, { ...deps, link: undefined }); }
+  catch (error) { if (refused(error)) return null; throw error; }
+}
+export type CompanyAssignment3 = Awaited<ReturnType<typeof esignFlowV3.companyAssignments>>[number];
+/** R15-TODAY-SIGN: 今天 cards. The caller maps a thrown read to 今天's own failure state. */
+export async function companySigningsToday3(session: Session, deps: Omit<SignerReadDeps, "flow"> & { flow: Pick<typeof esignFlowV3, "companyAssignments"> } = defaults) {
+  if (!(await companySigningAvailable3(session, deps))) return { state: "off" as const };
+  try { return { state: "ready" as const, rows: await deps.flow.companyAssignments(session) }; }
+  catch (error) { if (refused(error)) return { state: "off" as const }; throw error; }
 }
 export async function ownerLeaseFilesUI3(session: Session, target: Parameters<typeof esignFlowV3.ownerLeaseFiles>[1],
   deps: SignerReadDeps & { ownerFiles: typeof esignFlowV3.ownerLeaseFiles } = { ...defaults, ownerFiles: esignFlowV3.ownerLeaseFiles.bind(esignFlowV3) }) {

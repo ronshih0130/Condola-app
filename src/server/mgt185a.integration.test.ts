@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { Client } from "pg";
 import { receiptAction } from "./b011-receipts";
+import { breakdownLines } from "../components/v3/m/money/full-bills";
 import { buildStoredConsent } from "./consent";
 import { depositHoldEnabled, svc, tx } from "./db";
 import { createLease, createProperty, signLease, uploadSignedLeasePdf } from "./domain";
@@ -14,6 +15,7 @@ import { commitImportBatch } from "./import-batch";
 import { readBillPreview } from "./b169-bills";
 import { readFullBillPreview } from "./j32-full-bill-preview";
 import { leaseTermsFactsOn } from "./lease-terms";
+import { readMgt180Lease } from "./mgt180-lease-page";
 import { cancelLease, cancelOfferOn } from "./mgt190";
 import { moveInPreview } from "./move-in-preview";
 import { writeMonthlyRent } from "./monthly-rent-writer";
@@ -29,6 +31,9 @@ const pdf = { bytes: Buffer.from("%PDF-1.4\nfixture\n%%EOF\n"), fileName: "signe
 const phone = () => "09" + Math.floor(1e7 + Math.random() * 8e7);
 const month = "2032-02";
 const migration = readFileSync("supabase/migrations/20261231234960_mgt185a_deposit_hold.sql", "utf8");
+// MGT-203-AC1 changed both planners later, so it is undone before MGT-185a and applied again after it.
+const lateBill = { undo: readFileSync("scripts/rollback/20261231235310_mgt203_late_bill_due.sql", "utf8"),
+  apply: readFileSync("supabase/migrations/20261231235310_mgt203_late_bill_due.sql", "utf8") };
 const bothOn = () => enableFullBillForTest(h.db, ORG_ID, [ORG2_ID]);
 const flags = (values: Record<string, boolean>) =>
   h.db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, values]);
@@ -122,7 +127,7 @@ test("MGT-185a AC5 import, hand and renewal repros", async () => {
   await bothOn();
   const name = "Import " + randomUUID();
   const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [{ line: 2, propertyName: name,
-    address: "台北市大安區測試路" + name, ownerName: "合成屋主", ownerEmail: "", rentalMode: "整層", unitLabel: "5F",
+    address: "台北市大安區測試路" + name, ownerName: "合成屋主" + name, ownerEmail: "", rentalMode: "整層", unitLabel: "5F",
     rent: "10000", tenantName: "合成租客", tenantPhone: phone(), startDate: "2025-05-01", endDate: "2032-12-31",
     deposit: "20000", dueDay: "5", opening: "5000" }] });
   assert.deepEqual(result.errors, []);
@@ -433,6 +438,15 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   const ordinary = await active("2032-01-01");
   await bothOn();
   const rollback = readFileSync("scripts/rollback/20261231234960_mgt185a_deposit_hold.sql", "utf8");
+  // Out of order it refuses and changes nothing.
+  await assert.rejects(h.db.query(rollback), /scalar planner drift/);
+  await h.db.query("ROLLBACK");
+  const reminder = "app.owner_payment_reminder_line_context(uuid,uuid,uuid,uuid)";
+  const planners = async () => (await h.db.query(`SELECT oid::regprocedure::text AS fn, md5(prosrc) AS hash, proacl::text, proconfig, prosecdef, provolatile
+    FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('j32_full_bill_plan','j32_full_bill_plans','owner_payment_reminder_line_context') ORDER BY 1`)).rows;
+  const current = await planners();
+  assert.ok(current.some(x => x.fn === reminder));
+  await h.db.query(lateBill.undo);
   await h.db.query(rollback);
   await h.db.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [a]);
   await h.db.query("UPDATE lease_parties SET lease_id=lease_id, role='co_tenant' WHERE lease_id=$1", [a]);
@@ -451,6 +465,9 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   await h.db.query(migration);
   assert.equal(await stamp(b), "pending");
   assert.deepEqual(await scalar(ordinary), before);
+  // Reapplied in order, the planners are the same as before the undo: text, rights and settings.
+  await h.db.query(lateBill.apply);
+  assert.deepEqual(await planners(), current);
   assert.equal(await stamp(ordinary), null);
   assert.equal(await stamp(zero), "covered");
   const rentBill = await previousBill(zero, "rent");
@@ -492,8 +509,10 @@ test("MGT-185a A/E: undo on a migrated clone, issue an old bill, backfill real h
   assert.equal(p.amount, "3000000");
   assert.equal(await issue(true, fresh, p.digest), "created");
   assert.equal(await stamp(fresh), null);
+  await h.db.query(lateBill.undo);
   await h.db.query(rollback);
   await h.db.query(migration);
+  await h.db.query(lateBill.apply);
   assert.equal(await stamp(rent), "pending");
 });
 
@@ -521,10 +540,32 @@ test("MGT-185a D late paper and final e-signature protect the next lease before 
   }
 });
 
+test("an imported deposit without a number of months shows as an amount on the lease page and the first bill", async () => {
+  await bothOn();
+  const name = "Import " + randomUUID();
+  const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [{ line: 2, propertyName: name,
+    address: "台北市大安區測試路" + name, ownerName: "屋主" + name, ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "13500",
+    tenantName: name, tenantPhone: phone(), startDate: month + "-01", endDate: "2032-12-31", deposit: "20000", dueDay: "5" }] });
+  assert.deepEqual(result.errors, []);
+  const id = (await h.db.query("SELECT l.id FROM leases l JOIN properties p ON p.id=l.property_id WHERE p.name=$1", [name])).rows[0].id;
+  assert.equal(await stamp(id), null);
+  const page = await readMgt180Lease(admin, id);
+  assert.equal(page.state, "ready");
+  assert.deepEqual([page.lease.depositMinor, page.lease.depositMonths], ["2000000", null]);
+  const view = await readFullBillPreview(admin, month);
+  assert.equal(view.state, "ready");
+  const bill = view.rows.find(x => x.leaseId === id);
+  assert.ok(bill?.digest);
+  assert.deepEqual(breakdownLines(bill, "zh-TW").lines.slice(-2).map(line => [line.label, line.amount]), [["押金", "NT$20,000"], ["合計", "NT$33,500"]]);
+  assert.equal(await issue(true, id, bill.digest), "created");
+  assert.deepEqual((await h.db.query(`SELECT il.charge_type,il.amount_minor FROM invoice_lines il JOIN invoices i ON i.id=il.invoice_id
+    WHERE i.lease_id=$1 ORDER BY il.line_no`, [id])).rows, [{ charge_type: "rent", amount_minor: "1350000" }, { charge_type: "deposit", amount_minor: "2000000" }]);
+});
+
 test("MGT-185a D importing the earlier lease in a later file holds the existing lease", async () => {
   await bothOn();
   const name = "Import " + randomUUID(), tenantPhone = phone();
-  const row = { line: 2, propertyName: name, address: "台北市大安區測試路" + name, ownerName: "合成屋主",
+  const row = { line: 2, propertyName: name, address: "台北市大安區測試路" + name, ownerName: "合成屋主" + name,
     ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000", tenantName: name, tenantPhone, deposit: "20000", dueDay: "5" };
   const load = async (year: number) => {
     const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [
@@ -853,7 +894,7 @@ async function lateRecord(kind: "paper" | "signature" | "import"): Promise<{ b: 
   const name = "Import " + randomUUID();
   const load = async (year: number, tenantName: string) => {
     const result = await commitImportBatch(admin, { fileName: "existing.xlsx", rows: [{ line: 2, propertyName: name,
-      address: "台北市大安區測試路" + name, ownerName: "合成屋主", ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000",
+      address: "台北市大安區測試路" + name, ownerName: "合成屋主" + name, ownerEmail: "", rentalMode: "整層", unitLabel: "5F", rent: "10000",
       tenantName, tenantPhone: phone(), startDate: year + "-01-01", endDate: year + "-12-31", deposit: "20000", dueDay: "5" }] });
     assert.deepEqual(result.errors, []);
   };
@@ -979,6 +1020,7 @@ test("MGT-185a way back: undo restores the previous functions and the previous b
   }
   await bothOn();
   let applied = true;
+  await h.db.query(lateBill.undo);
   try {
     await h.db.query(undo);
     applied = false;
@@ -1011,6 +1053,7 @@ test("MGT-185a way back: undo restores the previous functions and the previous b
     }
   } finally {
     if (!applied) await h.db.query(migration);
+    await h.db.query(lateBill.apply);
   }
   // A deposit billed while the release was undone is not asked about again.
   for (const lease of [monthly, paper.b, signed.b]) assert.equal(await stamp(lease), null);

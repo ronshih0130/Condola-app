@@ -365,3 +365,25 @@ test("MGT-158-AC5/10/11/25/26 paper entry follows the staff read across signing 
   }
   assert.equal(repeated, 0, "reuse the panel instead of reading online signing again");
 });
+
+test("MGT-158-AC25: an admin may void a file on an active imported lease; then the card is 既有租約（匯入） again, with 作廢紀錄", async () => {
+  const offered = async (role: "admin" | "manager", status = "active", archived = false, view: PaperContractView = live) => {
+    let passed: Record<string, unknown> = {};
+    const mod = compile("src/components/v3/paper-contract/entry.tsx", {
+      "../../../server/paper-contract-v3": { paperContractAvailableFor: async () => true, paperContractView3: async () => view },
+      "../../../server/paper-contract-ui": { paperDateContext: async () => ({ today: "2026-11-24", timezone: "Asia/Taipei" }), importedLeaseDay: async () => "2026-11-24" },
+      "../m/leases/esign-card": esignCard, "./card": { PaperCard: (props: Record<string, unknown>) => { passed = props; return null; } }, "./views": views });
+    render(await (mod.PaperContractEntry as (p: unknown) => Promise<React.ReactNode>)({ session: { kind: "staff", role, calendar: "gregorian", locale: "zh-TW" },
+      leaseId: id, esign: "imported", status, archived, place: "信義路 2 樓", tenant: "陳怡君" }));
+    return passed.canVoid;
+  };
+  assert.equal(await offered("admin"), true);
+  assert.equal(await offered("manager"), false);
+  assert.equal(await offered("admin", "ended"), false);
+  assert.equal(await offered("admin", "active", true), false);
+  assert.equal(await offered("admin", "active", false, empty), false);
+  assert.match(await withRouter(<PaperCard {...base} canUpload={false} canVoid view={live} />), /作廢此份紙本租約<\/button>/);
+  const after = await withRouter(<PaperCard {...base} view={{ ...empty, voidedCount: 1 }} imported="2026-11-24" />);
+  for (const text of ["既有租約（匯入）", "已作廢紙本租約 1 份", c.historyEntry, "上傳已簽署的紙本租約"]) assert.ok(after.includes(text), text);
+  assert.doesNotMatch(after, NO_SEND);
+});

@@ -53,6 +53,7 @@ const copy = {
     why: {
       blocked_declined: "廠商未接此案。",
       blocked_link: "廠商的連結已失效，要重新分享或重新派工。",
+      blocked_unshared: "尚未把連結傳給廠商。請先確認分享內容。", // MGT-206-AC4
       emergency_open: "已緊急處理，屋主還可以核准估價。",
       emergency_back: "已緊急處理；屋主退回了估價，之後要重新估價。",
       resolved_owner: "已標成已解決，但還在等屋主核准估價。",
@@ -104,6 +105,7 @@ const copy = {
     why: {
       blocked_declined: "The vendor declined this work order.",
       blocked_link: "The vendor's link no longer works. Share it again or dispatch again.",
+      blocked_unshared: "The link hasn't been sent to the vendor yet. First confirm what to share.",
       emergency_open: "Handled as an emergency. The owner can still approve the estimate.",
       emergency_back: "Handled as an emergency; the owner sent the estimate back, so it needs a new estimate.",
       resolved_owner: "Marked resolved, but still waiting for the owner to approve the estimate.",

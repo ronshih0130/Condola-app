@@ -10,6 +10,7 @@ html[data-brand-v3] .signer-v3 .inp { width: 100%; box-sizing: border-box; }
 html[data-brand-v3] .signer-v3 .btn { min-height: 44px; margin-block: .35rem; white-space: normal; }
 html[data-brand-v3] .signer-v3 .block { display: flex; width: 100%; justify-content: center; box-sizing: border-box; }
 html[data-brand-v3] .signer-v3 button:disabled { opacity: .5; cursor: not-allowed; }
+html[data-brand-v3] .signer-v3 button[aria-busy="true"] { opacity: .8; cursor: progress; }
 html[data-brand-v3] .signer-v3 { color: var(--c-text); }
 html[data-brand-v3] .signer-v3 h1 { padding: 1.5rem; background: var(--c-tint-soft); border-radius: var(--r-lg); }
 html[data-brand-v3] .signer-v3-card { padding: 1.25rem; background: var(--c-surface); border: 1px solid var(--c-border); border-radius: var(--r-lg); }

@@ -185,7 +185,7 @@ test.before(async () => {
   leaseA = await lease(roomA, thisMonth.start, "王小明", 1);
   // B has an earlier tenant until the 5th of next month, then another from the 11th: two occupants with unequal days.
   leaseB0 = await lease(roomB, thisMonth.start, "張家豪", 3);
-  await db.query("UPDATE public.leases SET end_date=$2 WHERE id=$1", [leaseB0, day(next, 5)]);
+  await db.query("UPDATE public.leases SET end_date=$2, moved_out_on=$2 WHERE id=$1", [leaseB0, day(next, 5)]); // left that day; without a recorded day the stay runs to the next lease
   leaseB = await lease(roomB, `${next.start.slice(0, 8)}11`, "林美玲", 2);
   days = Number(next.end.slice(8));
   // A second by-room unit (one room) and a whole unit in the same property, for the blocked shapes.

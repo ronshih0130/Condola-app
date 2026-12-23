@@ -27,6 +27,8 @@ function compile(source: string, mocks: Record<string, unknown>) {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
     if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
+    // PLT-76-AC11: the real rule for which pages leave the signed-in name out, with the same mocked address.
+    if (name === "@/server/header-name") return compile(readFileSync("src/server/header-name.ts", "utf8"), mocks);
     // PLT-34-AC4: these existing shell cases exercise the unified rollout OFF.
     if (name === "./global-search") return { useGlobalSearch: () => undefined };
     if (name === "./line-switch") return { useLineSwitch: () => ({ view: null, close: () => {}, load: async () => {} }), LineSwitchRows: () => null };
@@ -53,6 +55,27 @@ async function renderLayout(text: string, mocks: Record<string, unknown>) {
   const layout = compile(text, mocks).default as (props: { children: React.ReactNode }) => Promise<React.ReactNode>;
   return renderToStaticMarkup(await layout({ children: <main data-testid="content">fixture</main> }));
 }
+
+test("PLT-76-AC11: an invitation page never carries the signed-in person's name; every other page keeps it", async () => {
+  for (const kind of ["staff", "tenant", "owner"] as const) for (const v3 of [false, true]) for (const path of ["/accept/line-" + "a".repeat(24), "/accept/fixture", "/t", "/privacy", "/acceptable"]) {
+    const actor = { ...session, kind };
+    const html = await renderLayout(source("src/app/layout.tsx"), {
+      "next/headers": { headers: async () => ({ get: (name: string) => name === "x-pathname" ? path : null }) }, "@/components/link": link, "@/i18n": i18n,
+      "@/components/auth-hash": { AuthHashForward: stub }, "@/components/chunk-reload": { ChunkReloadListener: stub },
+      "@/components/chrome": { BrandLink: stub, LocaleLinks: stub, ResetButton: stub, SignOutButton: () => <button data-testid="sign-out" /> },
+      "@/components/report-draft-lifecycle": { ReportDraftLifecycle: () => null },
+      "@/components/required-validity": { RequiredValidity: stub }, "@/components/env-mode": { EnvBanner: stub },
+      "@/components/locale": { LocaleProvider: stub }, "@/server/demo": { demoModeEnabled: () => false },
+      "@/server/brand-v2": { brandV2EnabledForOrg: async () => true }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+      "@/server/sandbox": { sandboxChrome: async () => ({ environment: "live" }) },
+      "@/server/session": { requestPrefs: async () => ({ locale: "zh-TW" }), readSession: async () => actor },
+      "@/lib/brand-root": { brandRoot }, "@/components/v3/role-avatar": { RoleAvatar }, "@/server/vendor-workbench": { vendorWorkbenchBrandOrg: async () => null },
+    });
+    const at = [kind, v3, path].join();
+    assert.equal(html.includes(actor.name), !path.startsWith("/accept/"), at);
+    assert.ok(!html.includes(actor.email) && html.includes('data-testid="sign-out"'), at);
+  }
+});
 
 test("PLT-46-AC1 / MGT-47-AC1: SH-SANDBOX root OFF is byte-identical to 529b4fa, ON retains root controls regardless of first-load path", async () => {
   const old = execFileSync("git", ["show", "529b4fa:src/app/layout.tsx"], { encoding: "utf8" });
@@ -100,6 +123,8 @@ test("PLT-46-AC1 / PLT-44-AC8: SH-ME/SH-ORG/SH-TRIAL manager OFF preserves marku
       "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
       "@/server/demo": { demoModeEnabled: () => demo }, "@/server/perms": { can, noPermHref: (p: string, s: Session) => { calls.push("permission"); return noPermHref(p, s); } },
       "@/server/queries": { loadManagerChrome: async () => { calls.push("chrome"); return { flags: { property: true }, firm: { name: "fixture" }, badge: { pending: 2, tickets: 3 } }; } },
+      // The 3.0 shell's own read of the company, at the same place in the order; never with brand_v3 OFF.
+      "@/server/company-switches": { loadShellV3: async () => { assert.ok(on); calls.push("chrome"); return { flags: {}, firm: { name: "fixture" }, badge: { pending: 0, tickets: 0 } }; } },
       "@/server/session": { getSession: async () => actor },
       "@/server/b056-trial": { trialBannerFor: async () => { calls.push("trial"); return { kind: "fixture" }; } },
       "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => on },
@@ -142,6 +167,7 @@ test("B-059 GS-46 nav row: 「單位分派」 needs brand_v3 AND maint_unit_assi
       "@/components/chrome": { Sidebar: stub, TaskPanel: stub }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/demo": { demoModeEnabled: () => false }, "@/server/perms": { can, noPermHref, hasPersonalReminders },
       "@/server/queries": { loadManagerChrome: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
+      "@/server/company-switches": { loadShellV3: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
       "@/server/session": { getSession: async () => ({ ...session, role }) }, "@/server/b056-trial": { trialBannerFor: async () => null },
       "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { reads.push("brand"); return brand; } },
       // maint_unit_assign is ON for this organization in every case.
@@ -176,6 +202,7 @@ test("SH-ORG / PLT-44-AC13: layout uses existing env eligibility, including miss
       "@/components/chrome": { Sidebar: stub, TaskPanel: stub }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/demo": { demoModeEnabled: () => false }, "@/server/perms": { can, noPermHref },
       "@/server/queries": { loadManagerChrome: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
+      "@/server/company-switches": { loadShellV3: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
       "@/server/session": { getSession: async () => actor }, "@/server/b056-trial": { trialBannerFor: async () => null },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
       "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },

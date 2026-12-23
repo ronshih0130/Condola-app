@@ -15,11 +15,12 @@ import type { TodayMonthly, TodayTurns } from "../lib/b3-today";
 import { todayBillsNotice } from "./b169-bills";
 
 /** Forbidden is an absent source; an operational failure is never an empty list. */
-export async function readTodayTurn<T extends { state: string }>(read: () => Promise<T>): Promise<T | { state: "off" } | { state: "unavailable" }> {
+export async function readTodayTurn<T extends { state: string }>(read: () => Promise<T>, source?: string): Promise<T | { state: "off" } | { state: "unavailable" }> {
   try { return await read(); }
   catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "off" };
-    logServerError("b3_today_turn", error);
+    // MGT-193-AC1: name the source, so the log says which one was slow.
+    logServerError(source ? `b3_today_turn_${source}` : "b3_today_turn", error);
     return { state: "unavailable" };
   }
 }
@@ -80,7 +81,7 @@ async function todayOperationsEnabled(session: Session): Promise<boolean> {
   if (!row) throw new Error("Missing Today configuration");
   return row.enabled === true;
 }
-type TodayReadDeps = {
+export type TodayReadDeps = {
   enabled: typeof todayOperationsEnabled; payments: typeof staffPaymentTurns; rentals: typeof staffRentalTurns;
   overdue: typeof staffOverdueTurns; roomUnits: typeof roomUnitsFor; repairs?: typeof todayRepairRows;
   bank?: typeof todayBankTurn; monthClose?: typeof todayMonthCloseTurn; reply?: typeof todayReplyTurn;
@@ -88,52 +89,59 @@ type TodayReadDeps = {
   snoozes?: typeof readTodaySnoozes;
   inviteFailures?: typeof import("./esign/create-signing-state").readInviteFailureTurns;
 };
-export async function readTodayTurns(session: Session, deps: TodayReadDeps = {
+export const TODAY_READS: Required<TodayReadDeps> = {
   enabled: todayOperationsEnabled, payments: staffPaymentTurns, rentals: staffRentalTurns,
   overdue: staffOverdueTurns, roomUnits: roomUnitsFor, repairs: todayRepairRows,
   bank: todayBankTurn, monthClose: todayMonthCloseTurn, reply: todayReplyTurn, snoozes: readTodaySnoozes, inviteFailures: async session => (await import("./esign/create-signing-state")).readInviteFailureTurns(session),
-}): Promise<TodayTurns> {
+};
+/** Which lists this session's role may have at all. The 今天 page (today-page-load.ts) asks the same question here. */
+export function todayAccess(session: Session) {
   const staffLead = session.role === "admin" || session.role === "manager";
-  const paymentAllowed = can(session, "pay.record");
-  const rentalAllowed = staffLead && can(session, "leases.edit") && can(session, "props.view");
-  // T-REPAIR: P-ADM and P-MGR only; the accountant and maintenance see no repair rows (MGT-149-AC7).
-  const repairAllowed = staffLead && can(session, "tickets.update");
-  // T-ROWS-2: the accountant keeps only money rows (bank, month-close); 待你回覆 is admin/manager (messages.send).
-  const bankAllowed = can(session, "bank.reconcile");
-  const monthCloseAllowed = can(session, "month.close") && can(session, "stmt.view");
-  const replyAllowed = staffLead && can(session, "messages.send");
+  return {
+    paymentAllowed: can(session, "pay.record"),
+    rentalAllowed: staffLead && can(session, "leases.edit") && can(session, "props.view"),
+    // T-REPAIR: P-ADM and P-MGR only; the accountant and maintenance see no repair rows (MGT-149-AC7).
+    repairAllowed: staffLead && can(session, "tickets.update"),
+    // T-ROWS-2: the accountant keeps only money rows (bank, month-close); 待你回覆 is admin/manager (messages.send).
+    bankAllowed: can(session, "bank.reconcile"),
+    monthCloseAllowed: can(session, "month.close") && can(session, "stmt.view"),
+    replyAllowed: staffLead && can(session, "messages.send"),
+  };
+}
+export async function readTodayTurns(session: Session, deps: TodayReadDeps = TODAY_READS): Promise<TodayTurns> {
+  const { paymentAllowed, rentalAllowed, repairAllowed, bankAllowed, monthCloseAllowed, replyAllowed } = todayAccess(session);
   const none = { payments: { state: "off" as const }, rentals: { state: "off" as const }, overdue: { state: "off" as const }, repairs: { state: "off" as const },
     bank: { state: "off" as const }, monthClose: { state: "off" as const }, reply: { state: "off" as const }, roomUnits: {} };
   if (!paymentAllowed && !rentalAllowed && !repairAllowed && !bankAllowed && !monthCloseAllowed && !replyAllowed) return none;
-  const gate = await readTodayTurn(async () => ({ state: "ready" as const, enabled: await deps.enabled(session) }));
+  const gate = await readTodayTurn(async () => ({ state: "ready" as const, enabled: await deps.enabled(session) }), "gate");
   if (gate.state !== "ready" || !gate.enabled) {
     const state = gate.state === "unavailable" ? "unavailable" as const : "off" as const;
     return { payments: { state }, rentals: { state }, overdue: { state }, repairs: { state }, bank: { state }, monthClose: { state }, reply: { state }, roomUnits: {} };
   }
   const off = { state: "off" as const };
   const [payments, initialRentals, overdue, repairs, bank, monthClose, reply] = await Promise.all([
-    paymentAllowed ? readTodayTurn(() => deps.payments(session)) : off,
-    rentalAllowed ? readTodayTurn(() => deps.rentals(session)) : off,
-    paymentAllowed ? readTodayTurn(() => deps.overdue(session)) : off,
-    repairAllowed ? readTodayTurn(() => (deps.repairs ?? todayRepairRows)(session)) : off,
-    bankAllowed ? readTodayTurn(() => (deps.bank ?? todayBankTurn)(session)) : off,
-    monthCloseAllowed ? readTodayTurn(() => (deps.monthClose ?? todayMonthCloseTurn)(session)) : off,
-    replyAllowed ? readTodayTurn(() => (deps.reply ?? todayReplyTurn)(session)) : off,
+    paymentAllowed ? readTodayTurn(() => deps.payments(session), "payments") : off,
+    rentalAllowed ? readTodayTurn(() => deps.rentals(session), "rentals") : off,
+    paymentAllowed ? readTodayTurn(() => deps.overdue(session), "overdue") : off,
+    repairAllowed ? readTodayTurn(() => (deps.repairs ?? todayRepairRows)(session), "repairs") : off,
+    bankAllowed ? readTodayTurn(() => (deps.bank ?? todayBankTurn)(session), "bank") : off,
+    monthCloseAllowed ? readTodayTurn(() => (deps.monthClose ?? todayMonthCloseTurn)(session), "month_close") : off,
+    replyAllowed ? readTodayTurn(() => (deps.reply ?? todayReplyTurn)(session), "reply") : off,
   ]);
   let rentals = initialRentals;
   let roomUnits: Record<string, string> = {};
   if (rentals.state === "ready") {
-    const result = await readTodayTurn(async () => ({ state: "ready" as const, units: await deps.roomUnits(session, rentals) }));
+    const result = await readTodayTurn(async () => ({ state: "ready" as const, units: await deps.roomUnits(session, rentals) }), "room_units");
     if (result.state === "ready") roomUnits = result.units;
     else rentals = result;
   }
   const inviteFailures = rentalAllowed && deps.inviteFailures
-    ? await readTodayTurn(()=>deps.inviteFailures!(session)) : undefined;
+    ? await readTodayTurn(()=>deps.inviteFailures!(session), "invites") : undefined;
   const turns: TodayTurns = { payments, rentals, overdue, repairs, bank, monthClose, reply, roomUnits,
     ...(inviteFailures && inviteFailures.state !== "off" ? {inviteFailures} : {}) };
   // B-077 / MGT-142-AC7: after the readers, one list call for the viewer's current candidates; a failure fails open.
   const readSnoozes = deps.snoozes;
   if (!readSnoozes) return turns;
   const candidates = snoozeCandidates(turns).map(x => x.candidate);
-  return { ...turns, snoozes: await readTodayTurn(() => readSnoozes(session, candidates)) };
+  return { ...turns, snoozes: await readTodayTurn(() => readSnoozes(session, candidates), "snoozes") };
 }

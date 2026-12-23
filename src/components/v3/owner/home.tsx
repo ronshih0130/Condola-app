@@ -77,10 +77,11 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
     });
   };
   const named = Boolean(name.trim());
+  const allClear = state.status === "ready" && !renewalUnavailable && !paymentUnavailable && count === 0;
   // FE-OWNEMPTY: at zero the lead is its own sentence, never a second 「首頁」 under the shell title.
   // MGT-203-AC5: a lease waiting for this owner's signature is the first line, whatever else is on the page.
   const title = signings > 0 ? (named ? copy.leadSign : copy.leadSignNoName).replace("{name}", name.trim()).replace("{n}", String(signings))
-    : state.status === "error" || rows.some(row => row.emergency) || ((renewalUnavailable || paymentUnavailable) && count === 0) ? brandV3OwnerShellCopy(locale).home
+    : state.status === "error" || rows.some(row => row.emergency) || ((renewalUnavailable || paymentUnavailable || signing) && count === 0) ? brandV3OwnerShellCopy(locale).home
     : count === 0 ? (named ? copy.leadEmpty : copy.leadEmptyNoName).replace("{name}", name.trim())
     : (named ? copy.lead : copy.leadNoName).replace("{name}", name.trim()).replace("{count}", String(count));
   return <section className="v3-owner-home" data-testid="owner-home-v3">
@@ -100,7 +101,7 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
       {rows.length ? <ul className="owner-estimates">{rows.map(row => <li key={row.versionId} data-testid="owner-estimate-row">
         <div><b>{row.property}{row.item}</b><div className="owner-badges"><span>{copy.estimate} {row.amount}</span><span>{row.emergency ? copy.emergencyNote : copy.pending}</span></div></div>
         <button className="owner-action" onClick={event => { trigger.current = event.currentTarget; setSelected(row); }}>{copy.approve}</button>
-      </li>)}</ul> : state.status === "ready" && !renewalUnavailable && !paymentUnavailable && !questions.length && !paymentRows.length && !signings ? <div className="owner-empty" data-testid="owner-empty"><Illustration name="20" /><p>{copy.emptyDetail}</p>
+      </li>)}</ul> : allClear && !signing ? <div className="owner-empty" data-testid="owner-empty"><Illustration name="20" />
         {overviewHref ? <Link className="owner-text-link" href={overviewHref}>{copy.overview}</Link> : null}</div> : null}
     </section>
     {renewal?.state === "ready" ? <OwnerRenewalNotices renewed={renewal.renewed} moveOuts={renewal.moveOuts} locale={locale} company={firm ?? ""} /> : null}

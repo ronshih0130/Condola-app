@@ -233,7 +233,8 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       assert.equal(captured.length, start + 1);
       const joinedNotices = captured.slice(start);
       assert.deepEqual(joinedNotices.map(m => m.to).sort(), [`${tenant}@example.invalid`]);
-      assert.ok(joinedNotices.find(m => m.to === `${tenant}@example.invalid`)!.text.includes('https://staging.condola.app/t/lease?'));
+      // Spec-Change: TEN-63-AC3, the tenant's link opens the signing's own lease through its route instead of /t/lease.
+      assert.ok(joinedNotices.find(m => m.to === `${tenant}@example.invalid`)!.text.includes('https://staging.condola.app/t/lease/signing?'));
       assert.equal(joinedNotices.some(m => m.to === `${admin}@example.invalid`), false);
       const pending = randomUUID(), invitation = randomUUID(), token = randomUUID().replaceAll('-', '');
       await query(`INSERT INTO contacts(id,org_id,display_name,email,is_tenant) VALUES($1,$2,'Pending','pending@example.invalid',true)`, [pending, org]);

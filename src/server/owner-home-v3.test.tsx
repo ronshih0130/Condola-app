@@ -47,7 +47,7 @@ const uiMocks = { "../../../i18n/lanes/brand-v3-owner-payment": paymentCopy, "./
   "next/navigation": { useRouter: () => ({ refresh() {}, replace() {} }) },
   "@/components/link": { __esModule: true, default: ({ children, ...props }: React.PropsWithChildren<{ href: string }>) => <a {...props}>{children}</a> } };
 const ui = compile(source("src/components/v3/owner/home.tsx"), uiMocks);
-const Home = ui.OwnerHomeV3 as React.ComponentType<{ name: string; locale: i18n.Locale; state: OwnerHomeState; estimate?: string; summary?: React.ReactNode; overviewHref?: string }>;
+const Home = ui.OwnerHomeV3 as React.ComponentType<{ name: string; locale: i18n.Locale; state: OwnerHomeState; estimate?: string; summary?: React.ReactNode; signing?: React.ReactNode; overviewHref?: string }>;
 const Panel = ui.EstimatePanel as React.ComponentType<{ row: EstimateRow; locale: i18n.Locale; onClose: () => void; firm?: string | null }>;
 
 test("O-HOME / O-ROW / OWN-26-AC1…4: uncapped rows, NONAME, no summary or other task types", () => {
@@ -61,15 +61,25 @@ test("O-HOME / O-ROW / OWN-26-AC1…4: uncapped rows, NONAME, no summary or othe
     assert.doesNotMatch(html, /owner-primary|總覽|空租|續約|退租|確認已收到/);
   }
 });
+test("OWN-37-AC1 / WALK-1222 E5: while a signing waits, 首頁 never says nothing waits", () => {
+  const signing = <section data-testid="signer-v3-task" />;
+  const only = renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "ready", rows: [] }} signing={signing} />);
+  assert.match(only, /<h1[^>]*>首頁<\/h1>/); assert.match(only, /signer-v3-task/);
+  // Spec-Change: MGT-203-AC5 (2026-12-22): the signing is the first line of the tasks card, which never says that nothing waits.
+  assert.doesNotMatch(only, /目前沒有待你處理|owner-empty/); assert.match(only, /owner-task-card[\s\S]*signer-v3-task/);
+  const both = renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "ready", rows: [row] }} signing={signing} />);
+  assert.match(both, /有 1 件事項待你處理。/); assert.match(both, /owner-task-card/);
+  assert.match(renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "error" }} signing={signing} />), /目前無法載入，請再試一次。/);
+});
 test("FE-OWNEMPTY / O-EMPTY / O-STATES / OWN-26-AC6…8 / P52: zero lead sentence, errors never masquerade as zero", () => {
   const empty = renderToStaticMarkup(<Home name="林小姐" locale="zh-TW" state={{ status: "ready", rows: [] }} />);
   assert.match(empty, /<h1[^>]*>林小姐，目前沒有待你處理的事項。<\/h1>/); assert.doesNotMatch(empty, /首頁/);
   assert.match(empty, /data-v3-illustration="20"/); assert.match(empty, /data-testid="owner-empty"/);
-  // Spec-Change: Design 12/21 (d), OWN-26 O-EMPTY keeps the body sentence without the duplicate caption.
   assert.match(empty, /<header class="v3-lead"><h1[^>]*>/);
-  assert.equal(empty.match(/目前沒有待你處理的事項/g)?.length, 2);
+  // Spec-Change: OWN-26 O-EMPTY, WALK-1222 E5 (2026-12-22): the heading says it once; the card no longer repeats it.
+  assert.equal(empty.match(/目前沒有待你處理的事項/g)?.length, 1);
   assert.doesNotMatch(empty, /<h3/);
-  assert.match(empty, /<p>目前沒有待你處理的事項。<\/p>/); assert.doesNotMatch(empty, /0 件|看總覽|owner-primary|owner-summary/);
+  assert.doesNotMatch(empty, /0 件|看總覽|owner-primary|owner-summary/);
   for (const name of ["", "  "]) { // OV-SH-NONAME: the headline drops the name part.
     const noName = renderToStaticMarkup(<Home name={name} locale="zh-TW" state={{ status: "ready", rows: [] }} />);
     assert.match(noName, /<h1[^>]*>目前沒有待你處理的事項。<\/h1>/); assert.doesNotMatch(noName, /，目前沒有|首頁/);

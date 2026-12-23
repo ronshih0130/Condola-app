@@ -482,6 +482,43 @@ test("PR-043 (B-090 slice 3): the extracted ID check reader changes only the F06
   assert.match(readFileSync("src/server/id-docs.ts", "utf8"), /^export \{ loadLeaseIdCheck \} from "\.\/id-docs-reader";$/m);
 });
 
+// Spec-Change: MGT-199-AC1b (adopted 2026-12-22): a company that doesn't collect ID photos receives none. The gate's one read is
+// shared with a second question, "does this company collect photos"; the signing answer and its SQL stay as they were.
+function withPhotosOffGate(source: string) {
+  return source.replace('import { tx } from "./db";', 'import { svc, tx } from "./db";').replace("import { idSignGateFlagOn,", "import { identityCollected, idSignGateFlagOn,")
+    .replace(/(\/\*\* Whether signing this [^\n]+\n)export async function identityRequiredForSigning\(client: Client, orgId: string\): Promise<boolean> \{\n([\s\S]*?)  if \(!row\) return true;\n  return signingRequiresIdentity\((.*)\);\n\}\n/,
+      "async function gateOn(client: Client, orgId: string) {\n$2  return row ? [$3] as const : null;\n}\n\n$1export async function identityRequiredForSigning(client: Client, orgId: string): Promise<boolean> {\n"
+        + "  const gate = await gateOn(client, orgId);\n  return gate ? signingRequiresIdentity(...gate) : true;\n}\n") + `
+/**
+ * MGT-199-AC1b: whether this company collects ID photos at all. A setting that can't be read counts as collecting, as
+ * before. Read apart from the caller's transaction, so a failed read can't abort it.
+ */
+export async function identityCollectedFor(session: Session): Promise<boolean> {
+  session = await guardEffectiveSession(session, null);
+  try {
+    const gate = await svc(session.userId, (client) => gateOn(client, session.orgId));
+    return gate ? identityCollected(...gate) : true;
+  } catch { return true; }
+}
+`;
+}
+/** The five upload and send entries refuse right after the tenant check, before any input is read. */
+function withPhotosOffRefusal(source: string) {
+  const tenant = '  if (session.kind !== "tenant") throw new FlowError("errors.forbidden");\n';
+  const edited = ["requireIdUploadAcknowledgement", "acknowledgeIdUpload", "submitTenantId", "storeIdPhoto", "commitTenantId"].reduce((text, name) => {
+    const start = text.search(new RegExp(`async function ${name}\\(`)), at = text.indexOf(tenant, start) + tenant.length;
+    assert.ok(start >= 0 && at > start + tenant.length, name);
+    return text.slice(0, at) + "  await requireIdCollection(session);\n" + text.slice(at);
+  }, source);
+  return edited.replace('import { allowIdUpload } from "./id-upload-guard";\n', '$&import { identityCollectedFor } from "./id-sign-gate";\n')
+    .replace("async function requireIdUploadAcknowledgementOn(", `/** MGT-199-AC1b: a company that doesn't collect photos receives none, whichever entry they come through. */
+async function requireIdCollection(session: Session) {
+  if (!await identityCollectedFor(session)) throw new FlowError("errors.forbidden");
+}
+
+$&`);
+}
+
 test("PR-043 (B-090 slice 3): ID document operations match the F02/F03, F06/F07 and F25 changes exactly", () => {
   // Spec-Change: Privacy F06/F07, docs/privacy-id-retention/reconciliation.md.
   // F02/F03 already extracted the reader and added consent and access auditing.
@@ -530,7 +567,7 @@ test("PR-043 (B-090 slice 3): ID document operations match the F02/F03, F06/F07 
   const watermark = section(expected, "/**\n * Build the watermarked copy", "/**\n * One `id_photo_open` call");
   const watermarkBody = section(watermark, "    const existing = await readCiphertext(", "  } finally {\n")
     .replace(/^  /gm, "");
-  const expectedWithWatermarkTransaction = expected
+  const expectedWithWatermarkTransaction = withPhotosOffRefusal(expected
     .replace(watermark,
       `type WatermarkInput = { orgId: string; documentId: string; slot: string; storagePath: string; firm: string; keyRef: string };
 
@@ -559,7 +596,7 @@ ${watermarkBody}}
 
 `)
     .replace("    for (const row of missing.rows) {\n      const made = await materializeWatermark(client, {",
-      "    for (const row of missing.rows) {\n      const made = await materializeWatermarkInTransaction(client, {");
+      "    for (const row of missing.rows) {\n      const made = await materializeWatermarkInTransaction(client, {"));
   // Spec-Change: Hyperdrive staging — watermark lock is transaction-scoped.
   assert.equal(readFileSync(file, "utf8"), expectedWithWatermarkTransaction);
 });
@@ -578,16 +615,24 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(S3_BASE, file))
       : file === "src/components/ui.tsx" ? withB117UiEdits(show(S3_BASE, file))
+      : file === "src/server/id-sign-gate.ts" ? withPhotosOffGate(show(S3_BASE, file))
       // Spec-Change: Round 25 TEN-56-AC11 adds only optional category parsing to the shared create action.
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
+        // Spec-Change: MGT-198-AC1 — 試算 also sends who pays the Taipower bill; nothing else in the shared action changes.
+        .replace('    overrideReason: text(formData.get("overrideReason")),\n', '$&    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n')
         // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
         .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
           ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>
             `      ${field}: text(formData.get("${field}")),\n`).join(""))
         .replace('import { paymentReturnTo }', 'import { repairCategoryInput } from "./b128-repair-category";\nimport { paymentReturnTo }')
         .replace('    const id = await createTicket(session, {\n', '    const id = await createTicket(session, {\n      ...repairCategoryInput(formData),\n')
+        // Spec-Change: PLT-60 (Ron 2026-12-22, one staging test) — forward the LINE group draft a tenant's form was opened from; absent on every other form.
+        .replace('import { repairCategoryInput } from "./b128-repair-category";\n', '$&import { helperDraftInput } from "./b088-visit-rules";\n')
+        .replace('      ...repairCategoryInput(formData),\n', '$&      ...helperDraftInput(formData),\n')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
+        // Spec-Change: CoS 12/22 owner links — the owner page also sends which properties it showed
+        .replace(/(await updateOwner\(session, ownerId, \{[^}]*propertyIds: propertyIds\(formData\),\n)/, '$1      shownPropertyIds: formData.getAll("shownPropertyId").map(String),\n')
         // Spec-Change: MGT-172 AC7 create-lease result carries the signing outcome
         .replace("  leaseHref?: string;\n", "  leaseHref?: string;\n  signing?: import(\"./esign/create-signing-state\").CreateSigningResult;\n")
         .replace("    if (created.billKept) notice.set(\"bill\", \"kept\");\n", "    if (created.billKept) notice.set(\"bill\", \"kept\");\n    const signing = \"signing\" in created ? created.signing : undefined;\n    if (signing) notice.set(\"signing\", signing.state);\n")

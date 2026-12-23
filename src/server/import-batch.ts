@@ -8,8 +8,10 @@ import { FlowError } from "./errors";
 import { depositExceedsCap } from "./lease-rules";
 import {
   IMPORT_DRY_BATCH,
+  IMPORT_FIELD_MAX,
   IMPORT_MAX_ROWS,
   IMPORT_PREVIEW_BATCH,
+  addOwner,
   addressKey,
   coerceImportRows,
   emptyIndex,
@@ -23,6 +25,7 @@ import {
   type ImportResult,
   type ParsedImportRow,
   type RowPlan,
+  type SameOwners,
   type SpaceKind,
 } from "./owner-import";
 import { assertPerm } from "./perms";
@@ -30,6 +33,7 @@ import { admitArchiveBatch } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { isUuid } from "./repair-rules";
 import type { ArchiveRef } from "@/lib/record-archive";
+import { exactDepositMonths } from "../lib/deposit-months";
 import { loadImportRegion } from "./import-region-context";
 import type { ImportRegion } from "./import-region";
 import type { Session } from "./types";
@@ -69,7 +73,7 @@ async function relaxStatementTimeout(client: Client) {
  *  ai_import_grid is ON (src/server/b058-import-grid.ts#parseGridAudit), so OFF the body is handled exactly as today. */
 const GRID_KEYS = ["gridSkipped", "headerSignature", "mapping"] as const;
 
-export async function readImportBody(request: Request): Promise<{ mode: "dry" | "preview" | "commit"; fileName: string; rows: unknown; gridFields?: unknown }> {
+export async function readImportBody(request: Request): Promise<{ mode: "dry" | "preview" | "commit"; fileName: string; rows: unknown; gridFields?: unknown; sameOwners?: SameOwners }> {
   const text = await readCappedText(request, IMPORT_BODY_MAX_BYTES);
   if (!text.trim()) throw new FlowError("im_body");
   let body: unknown;
@@ -84,10 +88,19 @@ export async function readImportBody(request: Request): Promise<{ mode: "dry" | 
   const fileName = typeof record.fileName === "string" ? record.fileName : "";
   if (fileName.length > 200) throw new FlowError("im_e_len", { f: "file", max: 200 });
   const raw = body as Record<string, unknown>;
+  const answers = raw.sameOwners === undefined ? {} : { sameOwners: readSameOwners(raw.sameOwners) };
   if (record.mode === "commit" && GRID_KEYS.some(key => raw[key] !== undefined)) {
-    return { mode: record.mode, fileName, rows: record.rows, gridFields: Object.fromEntries(GRID_KEYS.map(key => [key, raw[key]])) };
+    return { mode: record.mode, fileName, rows: record.rows, ...answers, gridFields: Object.fromEntries(GRID_KEYS.map(key => [key, raw[key]])) };
   }
-  return { mode: record.mode, fileName, rows: record.rows };
+  return { mode: record.mode, fileName, rows: record.rows, ...answers };
+}
+
+function readSameOwners(value: unknown): SameOwners {
+  const { file, saved, other } = (value ?? {}) as Record<string, unknown>;
+  const texts = (list: unknown): list is string[] => Array.isArray(list) && list.length <= IMPORT_MAX_ROWS
+    && list.every((item) => typeof item === "string" && item.length <= IMPORT_FIELD_MAX * 2);
+  if (!texts(file) || !texts(saved) || !texts(other)) throw new FlowError("im_body");
+  return { file, saved, other };
 }
 
 /** Validated JSON only. File bytes stay in the browser. */
@@ -118,7 +131,7 @@ export async function dryRunImport(session: Session, input: { fileName: string; 
  * Same plan as commit, read only. Issues include phone conflicts and rows that
  * already exist, so the preview does not mark them ready to insert.
  */
-export async function previewImport(session: Session, input: { fileName: string; rows: unknown }): Promise<ImportIssue[]> {
+export async function previewImport(session: Session, input: { fileName: string; rows: unknown; sameOwners?: SameOwners }): Promise<ImportIssue[]> {
   session = await guardEffectiveSession(session, "props.edit");
   const started = performance.now();
   let counted = 0;
@@ -129,11 +142,11 @@ export async function previewImport(session: Session, input: { fileName: string;
     if (!rows.length) return [];
     return await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
       const region = await loadImportRegion(client, session.orgId);
-      const parsed = validateImportRows(rows, undefined, region);
+      const parsed = validateImportRows(rows, undefined, region, input.sameOwners);
       await relaxStatementTimeout(client);
       const index = await loadIndex(client, session.orgId, parsed);
       await checkTargetRegions(client, session.orgId, parsed, index, region);
-      return previewIssues(planRows(parsed, index));
+      return previewIssues(planRows(parsed, index, input.sameOwners));
     }), scope(session));
   } finally {
     logImportTiming("preview", counted, started);
@@ -157,7 +170,7 @@ function previewIssues(plans: RowPlan[]) {
  */
 export async function commitImportBatch(
   session: Session,
-  input: { fileName: string; rows: unknown; grid?: GridAudit },
+  input: { fileName: string; rows: unknown; grid?: GridAudit; sameOwners?: SameOwners },
   onProgress?: ImportProgress,
 ): Promise<ImportResult> {
   session = await guardEffectiveSession(session, "props.edit");
@@ -177,22 +190,22 @@ export async function commitImportBatch(
     };
     const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
       const region = await loadImportRegion(client, session.orgId);
-      const parsed = validateImportRows(rows, undefined, region);
+      const parsed = validateImportRows(rows, undefined, region, input.sameOwners);
       if (!parsed.length) return { totals: totalsFromPlans([], fileName, false), saved: false };
       if (parsed.length > 0) progress(1, parsed.length);
       await relaxStatementTimeout(client);
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`import:${session.orgId}`]);
       const before = await loadIndex(client, session.orgId, parsed, progress);
-      const refs = reusedArchiveRefs(planRows(parsed, before));
+      const refs = reusedArchiveRefs(planRows(parsed, before, input.sameOwners));
       await admitArchiveBatch(client, session.orgId, refs);
       await assertCurrentArchiveCaller(client,session);
       const index = await loadIndex(client, session.orgId, parsed);
       const checkIndex = await loadIndex(client, session.orgId, parsed);
-      const rechecked = reusedArchiveRefs(planRows(parsed, checkIndex));
+      const rechecked = reusedArchiveRefs(planRows(parsed, checkIndex, input.sameOwners));
       if (JSON.stringify(refs) !== JSON.stringify(rechecked)) throw new FlowError("errors.notFound");
       await checkTargetRegions(client, session.orgId, parsed, index, region);
       const jurisdiction = region ? { id: region.jurisdictionId } : await one<{ id: string }>(client, `SELECT id::text FROM jurisdictions WHERE code = 'TW'`);
-      const plans = await persistPlans(client, session, parsed, index, jurisdiction.id, progress, region);
+      const plans = await persistPlans(client, session, parsed, index, jurisdiction.id, progress, region, input.sameOwners);
       await assertCurrentArchiveCaller(client,session);
       const totals = totalsFromPlans(plans, fileName, false);
       const rejected = plans.some((plan) => plan.blocked);
@@ -265,8 +278,6 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
   const index = emptyIndex();
   const names = unique(rows.map((row) => row.propertyName).filter(Boolean));
   const keys = unique(rows.map((row) => row.addressKey).filter(Boolean));
-  const emails = unique(rows.map((row) => row.ownerEmail).filter((value): value is string => Boolean(value)));
-  const ownerNames = unique(rows.map((row) => row.ownerName).filter(Boolean));
   const phones = unique(rows.map((row) => row.phoneE164).filter((value): value is string => Boolean(value)));
   const total = rows.length;
   // Leave the rest of the counter for the writes. These ticks are the phase that
@@ -384,17 +395,24 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
     }
   }
 
-  if (emails.length || ownerNames.length) {
-    const owners = await client.query<{ id: string; email: string | null; display_name: string }>(
-      `SELECT id::text, lower(email::text) AS email, display_name
-         FROM contacts
-        WHERE org_id = $1 AND is_owner AND archived_at IS NULL
-          AND (lower(email::text) = ANY($2::text[]) OR display_name = ANY($3::text[]))`,
-      [orgId, emails, ownerNames],
+  if (rows.some((row) => row.ownerName)) {
+    // Every owner: names are compared without spacing or width, which no stored key covers. An archived contact who
+    // still owns a property counts for that property only.
+    const owners = await client.query<{ id: string; email: string | null; display_name: string; archived: boolean; properties: { id: string; name: string }[] }>(
+      `SELECT c.id::text, lower(c.email::text) AS email, c.display_name, c.archived_at IS NOT NULL AS archived,
+              coalesce((SELECT jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) ORDER BY p.name)
+                 FROM property_owners po JOIN properties p ON p.id = po.property_id AND p.org_id = po.org_id
+                WHERE po.org_id = c.org_id AND po.owner_contact_id = c.id AND p.archived_at IS NULL
+                  AND (po.effective_to IS NULL OR po.effective_to > (now() AT TIME ZONE o.timezone)::date)), '[]') AS properties
+         FROM contacts c JOIN organizations o ON o.id = c.org_id
+        WHERE c.org_id = $1 AND c.is_owner
+        ORDER BY c.created_at, c.id`,
+      [orgId],
     );
     for (const owner of owners.rows) {
-      if (owner.email) index.ownersByEmail.set(owner.email, owner.id);
-      index.ownersByName.set(owner.display_name, owner.id);
+      const saved = { id: owner.id, name: owner.display_name, email: owner.email, properties: owner.properties.map((property) => property.name) };
+      if (!owner.archived) addOwner(index, saved);
+      for (const property of owner.properties) index.propertyOwners.set(property.id, [...(index.propertyOwners.get(property.id) ?? []), saved]);
     }
   }
   if (phones.length) {
@@ -487,8 +505,9 @@ async function persistPlans(
   jurisdictionId: string,
   onProgress?: ImportProgress,
   region?: ImportRegion | null,
+  sameOwners?: SameOwners,
 ) {
-  const planned = planRows(parsed, index);
+  const planned = planRows(parsed, index, sameOwners);
   if (planned.length === 0 || planned.some((plan) => plan.blocked)) return planned;
   await bulkWrite(client, session, planned, jurisdictionId, onProgress, region);
   return planned;
@@ -615,6 +634,14 @@ async function insertPropertyOwners(client: Client, session: Session, plans: Row
     (plan) => `${plan.propertyId}:${plan.ownerId}`,
   );
   if (links.length === 0) return;
+  // A former owner is no longer the main one once the property gets its next owner, as on the pages that add an owner.
+  await client.query(
+    `UPDATE property_owners po SET is_primary = false FROM organizations o
+      WHERE po.org_id = $1 AND o.id = po.org_id AND po.is_primary AND po.property_id = ANY($2::uuid[])
+        AND NOT EXISTS (SELECT 1 FROM property_owners held WHERE held.org_id = po.org_id AND held.property_id = po.property_id
+          AND (held.effective_to IS NULL OR held.effective_to > (now() AT TIME ZONE o.timezone)::date))`,
+    [session.orgId, [...new Set(links.map((plan) => plan.propertyId))]],
+  );
   await client.query(
     `WITH incoming AS (
        SELECT DISTINCT property_id, owner_id
@@ -622,15 +649,18 @@ async function insertPropertyOwners(client: Client, session: Session, plans: Row
      ), ranked AS (
        SELECT property_id, owner_id, row_number() OVER (PARTITION BY property_id ORDER BY owner_id) AS n
          FROM incoming
+     ), current AS (
+       -- An ownership that has ended counts for neither question, the same reading as the check of the file.
+       SELECT po.property_id, po.owner_contact_id FROM property_owners po JOIN organizations o ON o.id = po.org_id
+        WHERE po.org_id = $1 AND (po.effective_to IS NULL OR po.effective_to > (now() AT TIME ZONE o.timezone)::date)
      )
      INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary)
      SELECT $1, r.property_id, r.owner_id,
-            r.n = 1 AND NOT EXISTS (SELECT 1 FROM property_owners po WHERE po.property_id = r.property_id)
+            r.n = 1 AND NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id)
        FROM ranked r
-      WHERE NOT EXISTS (
-        SELECT 1 FROM property_owners po
-         WHERE po.property_id = r.property_id AND po.owner_contact_id = r.owner_id
-      )`,
+      WHERE NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id AND c.owner_contact_id = r.owner_id)
+     -- Ended on the day it began, and the same owner again that day: the same ownership goes on.
+     ON CONFLICT (property_id, owner_contact_id, effective_from) DO UPDATE SET effective_to = NULL, is_primary = EXCLUDED.is_primary`,
     [session.orgId, links.map((plan) => plan.propertyId), links.map((plan) => plan.ownerId)],
   );
 }
@@ -757,7 +787,7 @@ async function insertLeases(client: Client, session: Session, plans: RowPlan[], 
         rows.map((plan) => plan.row.rentMinor),
         rows.map((plan) => String(plan.row.dueDay)),
         rows.map((plan) => plan.row.depositMinor),
-        rows.map((plan) => plan.row.depositMonths),
+        rows.map((plan) => exactDepositMonths(plan.row.depositMinor, plan.row.rentMinor, region?.currency ?? "TWD")),
         rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) ? plan.row.depositReason ?? "" : "")),
         rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) && plan.row.depositReason ? session.userId : "")),
         rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) && plan.row.depositReason ? new Date().toISOString() : "")),

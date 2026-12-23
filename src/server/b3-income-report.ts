@@ -149,12 +149,12 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
     source_id, NULL::uuid, NULL::uuid, source_amount, date, NULL::date, lease_id
   FROM unallocated_payments WHERE amount > 0
   UNION ALL
-  SELECT e.id::text, e.incurred_on, 'expense', coalesce(e.description, e.category),
+  SELECT e.id::text, coalesce(e.report_month, e.incurred_on), 'expense', coalesce(e.description, e.category),
     p.id, p.name, p.owner_id, p.owner_name, btrim(e.currency), e.amount_minor,
     e.id, NULL::uuid, NULL::uuid, e.amount_minor, NULL::date, NULL::date, NULL::uuid
   FROM expenses e JOIN props p ON p.id = e.property_id
   WHERE e.org_id = $1 AND e.status IN ('approved','posted') AND e.bill_to IN ('owner','manager')
-    AND e.incurred_on BETWEEN $2::date AND $3::date
+    AND coalesce(e.report_month, e.incurred_on) BETWEEN $2::date AND $3::date
 )`;
 export const INCOME_REPORT_SUMMARY_SQL = `${INCOME_REPORT_POPULATION_SQL}
 SELECT (SELECT count(*)::int FROM report_lines) AS count,

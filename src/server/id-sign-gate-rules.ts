@@ -25,6 +25,11 @@ export function signingRequiresIdentity(flagOn: boolean, gate: IdSignGate): bool
   return flagOn !== true ? true : gate.mode === "block";
 }
 
+/** Photos are collected unless the company turned collecting off (「off」, or the invalid pair without the master switch). */
+export function identityCollected(flagOn: boolean, gate: IdSignGate): boolean {
+  return flagOn !== true || (gate.mode !== "off" && gate.mode !== "invalid");
+}
+
 export function idSignGateFlagOn(global: unknown, flags: unknown, orgId: string): boolean {
   if (!global || typeof global !== "object" || Array.isArray(global) || !flags || typeof flags !== "object" || Array.isArray(flags)) return false;
   const g = global as Record<string, unknown>, f = flags as Record<string, unknown>;

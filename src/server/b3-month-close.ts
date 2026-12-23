@@ -63,7 +63,7 @@ export const monthClosedSql = (org: string, period: string) =>
  * A deposit received is not rent and can date from years before the company joined, so it opens no month. */
 export const moneyMonthsSql = (org: string) => `SELECT date_trunc('month', i.period_start)::date AS period
     FROM public.invoices i WHERE i.org_id=${org} AND i.status NOT IN ('void','written_off') AND i.period_start IS NOT NULL
-  UNION SELECT date_trunc('month', e.incurred_on)::date
+  UNION SELECT date_trunc('month', coalesce(e.report_month, e.incurred_on))::date
     FROM public.expenses e WHERE e.org_id=${org} AND e.status NOT IN ('void','rejected')
   UNION SELECT date_trunc('month', p.paid_on)::date
     FROM public.payments p WHERE p.org_id=${org} AND p.status='confirmed' AND NOT p.is_deposit AND p.paid_on IS NOT NULL
@@ -72,15 +72,15 @@ export const moneyMonthsSql = (org: string) => `SELECT date_trunc('month', i.per
 
 // MGT-26. Use the same authenticated current document as the statement list.
 // An implicit first version has a NULL id. Pick its event only when still current.
+// MGT-197: the owners come from who had a property that month, like the report list (statementRoster). An owner
+// without a fee setting has no report yet, so the month waits for it.
 const STATEMENTS = `WITH roster AS (
-  SELECT DISTINCT a.owner_contact_id, p.currency
-    FROM public.management_agreements a
-    JOIN public.property_owners po ON po.org_id=a.org_id AND po.owner_contact_id=a.owner_contact_id
-      AND (a.property_id IS NULL OR a.property_id=po.property_id)
+  SELECT DISTINCT po.owner_contact_id, p.currency
+    FROM public.property_owners po
+    JOIN public.contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id AND c.is_owner AND c.archived_at IS NULL
     JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id
-   WHERE a.org_id=$1
-     AND greatest(a.effective_from,po.effective_from,$2::date)
-       < least(a.effective_to,po.effective_to,($2::date + interval '1 month')::date)
+   WHERE po.org_id=$1 AND po.effective_from < ($2::date + interval '1 month')::date
+     AND (po.effective_to IS NULL OR po.effective_to > $2::date)
 ), documents AS MATERIALIZED (
   SELECT s.id, prev.id AS prior_id, app.statement_document(s.id,'staff',$3,'list') AS doc,
          app.statement_document(prev.id,'staff',$3,'list') AS prior
@@ -145,7 +145,8 @@ SELECT currency::text, sum(billed)::text AS billed, sum(confirmed)::text AS conf
        coalesce(array_agg(issue ORDER BY issue) FILTER (WHERE issue IS NOT NULL), '{}'::text[]) AS issues
   FROM reviewed GROUP BY currency ORDER BY currency`;
 
-async function effectiveBrand(client: Client, orgId: string) {
+/** Brand 3.0, read inside the caller's transaction. */
+export async function effectiveBrand(client: Client, orgId: string) {
   return brandV3ReadForOrg(orgId, process.env, id => one<{ v2: unknown; v3: unknown }>(client,
     `SELECT feature_flags->'brand_v2' AS v2, feature_flags->'brand_v3' AS v3
        FROM public.organizations WHERE id=$1`, [id]));
@@ -203,7 +204,7 @@ async function checksOn(client: Client, s: Session, month: string): Promise<Clos
   if (await allowed("exp.add")) {
     checks.expenses = (await one<{ count: number }>(client,
       `SELECT count(*)::int AS count FROM public.expenses
-        WHERE org_id=$1 AND incurred_on >= $2::date AND incurred_on < $2::date + interval '1 month'
+        WHERE org_id=$1 AND coalesce(report_month,incurred_on) >= $2::date AND coalesce(report_month,incurred_on) < $2::date + interval '1 month'
           AND status = ANY($3::expense_status[])`, [...period, APPROVABLE_EXPENSE_STATUSES])).count;
   }
   if (await allowed("pay.record")) {

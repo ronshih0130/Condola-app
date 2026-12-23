@@ -21,7 +21,7 @@ export type InviteAcceptV3Outcome =
   | { kind: "redirect"; to: string }
   | { kind: "team" }
   | { kind: "challenge"; step: SignInStep["step"]; challengeId: string; destination: string }
-  | { kind: "session"; token: string; destination: string | null };
+  | { kind: "session"; token: string; destination: string | null; orgId?: string };
 
 const FIELD_ERRORS = new Set(["weak", "email", "auth", "timeout", "bound", "failed", "account"]);
 
@@ -62,5 +62,6 @@ export async function acceptInviteV3Core(formData: FormData, deps: InviteAcceptV
     if ("step" in result) return { kind: "challenge", step: result.step, challengeId: result.challengeId, destination: result.destination };
     return back(FIELD_ERRORS.has(result.error) ? result.error : undefined);
   }
-  return { kind: "session", token: result.token, destination: "destination" in result && result.destination ? result.destination : null };
+  return { kind: "session", token: result.token, destination: "destination" in result && result.destination ? result.destination : null,
+    ...("orgId" in result && result.orgId ? { orgId: result.orgId } : {}) };
 }

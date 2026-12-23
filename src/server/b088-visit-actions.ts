@@ -10,7 +10,7 @@ import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { getSession } from "./session";
 import { respondTime, tenantVisitEnabledForOrg, withdrawEntry, type VisitWriteResult } from "./b088-visit";
-import { repairDraft, sheetSlots, visitFormInput, type RepairCreateState } from "./b088-visit-rules";
+import { helperDraftInput, repairDraft, sheetSlots, visitFormInput, type RepairCreateState } from "./b088-visit-rules";
 import type { Session } from "./types";
 
 /**
@@ -71,6 +71,7 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
     id = await createTicket(session, {
       ...repairCategoryInput(formData),
       leaseId: text(formData.get("leaseId")),
+      ...helperDraftInput(formData),
       category: draft.category || "other",
       title: draft.title,
       description: draft.description,
@@ -79,7 +80,7 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
   } catch (error) {
     if (isRedirect(error)) throw error;
     const key = error instanceof FlowError ? error.key : "errors.generic";
-    if (key === "errors.notFound") bounce("/t/repair", error);
+    if (key === "errors.notFound" || key === "errors.helperDraftChanged") bounce("/t/repair", error);
     if (key === "errors.generic") console.error("action failed:", error instanceof Error ? error.message : String(error));
     return { error: key, draft, attempt: (prev?.attempt ?? 0) + 1 };
   }

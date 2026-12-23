@@ -15,6 +15,8 @@ export type FullBillRow = {
   /** The contractual end date, read only for a holdover row (pastEndDate) for its note 「{M/D} 到期・尚未記錄退租」. */
   endDate: string | null;
   digest: string | null;
+  /** MGT-203-AC1: the due date of a bill that would be issued after its payment day (7 days after today). */
+  lateDue?: string | null;
 };
 export type FullBillPreview = { state: "forbidden" | "unavailable" } | BillWarnings & { state: "ready"; month: string; rows: FullBillRow[] };
 
