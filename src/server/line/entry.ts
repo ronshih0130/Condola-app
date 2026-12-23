@@ -18,7 +18,6 @@ import { unifiedChannelOn, parseLiffSelectors, type LiffSelectors } from "./liff
 import { resolveLocalLineSecret } from "./secrets";
 import { vendorScopeOn } from "./vendor-scope";
 import { providerUserHash, type SecretResolver } from "./webhook";
-import { friendCheckOn } from "./friend-check";
 import { HELPER_SHEET_PATH, helperSheetLiffId } from "./helper/sheet-done";
 import { rememberVerifiedRecipientOn } from "./recipient";
 
@@ -124,14 +123,15 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
     flow: route.flow, purpose: f?.kind, lineJoin: true, joinDead: true };
    return { kind: "portal" as const, config: dead };
   }
-  const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [org])).rows[0]?.name ?? "";
+  // PLT-55: inside LINE only the page can ask whether this person has added the official account.
+  const { name: company = "", ask_friend: askFriend } = (await c.query<{ name?: string; ask_friend?: boolean }>(
+   "WITH company AS (SELECT name FROM organizations WHERE id=$1) SELECT name,app.line_friend_check_on($1) AS ask_friend FROM company", [org])).rows[0] ?? {};
   const vendorMatch = f ? f.return_path === "/v/link" : route.portal === "vendor" && (await c.query("SELECT app.b101_enabled($1,$2) enabled", [org, brandV2Enabled()])).rows[0]?.enabled === true;
   const bootstrap: PortalBootstrap = { unified: true, liffId: ch.liff_id, orgId: org, persona: route.portal, csrf: input.proof.csrf,
    flow: route.kind === "flow" ? route.flow : null, purpose: f?.kind ?? (route.kind === "portal" && route.mode === "manage" ? "manage" : "login"),
    company, contactId, verified: Boolean(f?.verified_hash), vendorMatch, ...(route.kind === "portal" && route.next ? { returnPath: route.next } : {}) };
   if (route.kind === "flow") Object.assign(bootstrap, join);
-  // PLT-55: inside LINE only the page can ask whether this person has added the official account.
-  if (await friendCheckOn(c, org)) bootstrap.askFriend = true;
+  if (askFriend === true) bootstrap.askFriend = true;
   return { kind: "portal" as const, config: bootstrap };
  });
  if (config.kind === "portal" && selected) {

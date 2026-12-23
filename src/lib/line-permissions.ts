@@ -11,4 +11,4 @@ export const LINE_SIGN_IN_ONLY = "openid";
 export const linePermissions = (person: keyof typeof LINE_PERMISSIONS, more: boolean) =>
   more ? LINE_PERMISSIONS[person].join(" ") : LINE_SIGN_IN_ONLY;
 /** Sent by an invitation page that also accepts the full list. A page from before the release doesn't send it. */
-export const LINE_PERMISSIONS_HEADER = "x-condola-line-permissions";
+export const knownPermissionsHeader = "x-condola-line-permissions";

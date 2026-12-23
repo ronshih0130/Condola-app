@@ -3,7 +3,7 @@ import {
  LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_SUBJECT_COOKIE, LINE_JOINED_COOKIE,
 } from "@/lib/cookie-names";
 import { phoneOutsideLine } from "@/lib/line-phone";
-import { LINE_PERMISSIONS_HEADER } from "@/lib/line-permissions";
+import { knownPermissionsHeader } from "@/lib/line-permissions";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../legal-versions";
 import { openPhoneReturn, openPhoneTicks, phoneAlias, phoneCookieNames, phoneLoginFailure, phoneReturnFallback, phoneReturnPrefix, phoneReturnSeconds, phoneSlot, phoneState, phoneTicksSeconds, sealPhoneReturn, sealPhoneTicks } from "./phone-return";
 import { sendInviteEmailCode } from "./invite-email-code";
@@ -142,7 +142,7 @@ async function prepareInvite(request: Request, b: Record<string, string>) {
   proof = { browser: randomProof(), csrf: randomProof() };
  }
  const prepared = await preparePhoneLogin(b.inviteToken, proof, origin, b.retry === "true", from !== undefined,
-  request.headers.get(LINE_PERMISSIONS_HEADER) === "profile");
+  request.headers.get(knownPermissionsHeader) === "profile");
  const slot = phoneSlot(prepared.state), names = phoneCookieNames(slot);
  const res = response({ url: prepared.url, expiresIn: prepared.cookieMaxAge }, 201);
  // Keep the newest previous tab. Cookie header order and recovery renewals do not indicate mint order.
@@ -426,7 +426,7 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    const ticks = slot && b.ticked ? phoneTicks(request, slot) : undefined;
    if (ticks === null) rejectLine(403, "consent_required");
    // Never from the body: only LINE's own answer to this browser sets this cookie.
-   const subject = slot ? phoneCookieNames(slot).subject : LINE_SUBJECT_COOKIE, sealedSubject = cookie(request, subject);
+   const subject = slot ? phoneCookieNames(slot).subject : cookieName(LINE_SUBJECT_COOKIE), sealedSubject = cookie(request, subject);
    const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b), sealedSubject,
     ...(ticks ? { consentTextKey: "line.binding.v1", portalConsent: "true" } : {}) }, proof, resolve, meta(request), purpose, ticks);
    // Joining as an owner or tenant leaves a person who works at the remembered company there, as an Email join does.

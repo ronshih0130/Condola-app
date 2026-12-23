@@ -17,9 +17,9 @@ A second gap had the same effect. When LINE answers in the browser and the perso
 
 1. **Permissions.** `src/lib/line-permissions.ts` lists what the app asks LINE for, for each kind of person. The server and the invitation page's own check both read it. Signing a contract with LINE asks for `openid` only, as before.
 2. **Question.** After LINE's answer has been checked and saved, the server asks for the friendship status once, with the access token of this very sign-in. It asks after the commit and after the response, 3 seconds at most. The token is only in memory.
-3. **Answer.** Yes or no and the date. A linked person gets it at once. For an invitation it waits on the sign-in's own row and is applied in the join.
+3. **Answer.** Yes or no and the date. A linked person gets it at once, in every company on this LINE channel whose switch is on. For an invitation it waits on the sign-in's own row and is applied in the join.
 4. **No clear answer** (an error, a slow answer, no link in LINE's console): nothing changes, and nobody counts as a friend.
-5. **The newest counts.** An unfollow or follow event, or the next sign-in, can turn a yes into a no and back. An event that comes in while LINE answers wins.
+5. **The newest counts.** An unfollow or follow event, or the next sign-in, can turn a yes into a no and back. An event that comes in while LINE answers wins. So does an event between LINE's answer and the join: `app.line_friend_event` puts it on the row of the sign-in that waits, before the webhook records it as usual.
 6. **Address.** After LINE's answer to an invitation the browser gets the address sealed in an HttpOnly cookie for 15 minutes. It uses the same key and binding as the stored address. The join opens it only when it belongs to the person LINE confirmed.
 
 Name, picture and status message are never read. The token check takes only the account, the time and the sign-in's own values.
@@ -30,6 +30,7 @@ A page opened inside LINE brings only an ID token. It proves who the person is, 
 
 - **Beside the sign-in.** The page asks once LINE has signed the person in, and waits 3 seconds at most. Joining and signing in don't wait for it. An error, a missing permission or a slow answer sends nothing.
 - **What the server takes.** A real `true` or `false`, with the ID token of the person whose sign-in this browser holds, while the company's switch is on. It counts in the company of that sign-in only.
+- **The shared identity.** All companies on the channel share one LINE identity, and a message needs a yes there and on the company's own link. Only LINE's events put a no on the identity. A yes from LINE or from the page opens it, and no other company's link changes. A company that this person joins later starts with the identity's yes, as before, until LINE answers there.
 - **Events win.** The answer is dated one minute before the ID token was checked. A block that LINE reports later, or reported just before, stays.
 - **It can be wrong.** The page's answer isn't proof. A person can at worst say something wrong about themselves. See below for what happens then.
 - `getProfile()` is never called. A LIFF app without `profile` works as before.
@@ -43,7 +44,7 @@ LINE answers such a push with 200, as for a friend, and nobody receives it. So o
 
 ## Old and new pages
 
-The invitation page on a phone checks LINE's address itself. The new page says in a request header that it knows the full list. Without the header the server asks for `openid` only. The new page accepts both, so it also works with an older server.
+The invitation page on a phone checks LINE's address itself. The new page says in a request header that it knows the full list. Without the header the server asks for `openid` only and leaves out the add-friend option. The new page accepts both, so it also works with an older server.
 
 ## Switches
 

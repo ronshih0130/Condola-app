@@ -698,10 +698,10 @@ async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, 
   const ttl = f.kind === "invite" && f.persona === "tenant" && await lineJoinEnabledOn(c, f.org_id) ? 900 : undefined;
   if (phone && !ttl) rejectLine(404, "not_found");
   // A phone's invitation page checks this address itself: only a page that knows the full list gets it.
-  const permissions = linePermissions(f.persona, (!phone || phone.morePermissions) && await friendCheckOn(c, f.org_id));
+  const more = (!phone || phone.morePermissions) && await friendCheckOn(c, f.org_id);
   return { joinRecovery: Boolean(ttl), ...(ttl ? { cookieMaxAge: ttl } : {}), url: lineAuthorizationUrl({ channelId: channel.login_channel_id,
-   redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry, permissions,
-   addFriend: f.kind === "invite" && await friendPromptOn(c, f.org_id) }), verifier };
+   redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry, permissions: linePermissions(f.persona, more),
+   addFriend: more && f.kind === "invite" && await friendPromptOn(c, f.org_id) }), verifier };
 }
 /** PLT-75-AC7. Lock the invitation before the flow, as for acceptance. Never admit an
  * exchange, mint a flow, or expose a handle to the returning browser. One attempt at a time:

@@ -85,7 +85,7 @@ async function returned(kind: "phone" | "computer", page: "new" | "old" = "new")
   };
   return { address, jar, subject, join, back };
 }
-const state = async () => (await db.query(`SELECT i.friend_state,i.friend_state_at,i.line_answered_at,l.is_friend,l.friend_event_at,r.recipient_id
+const state = async () => (await db.query(`SELECT i.friend_state,i.friend_state_at,l.is_friend,l.friend_event_at,r.recipient_id
   FROM line_account_links l JOIN app.b033_line_identities i ON i.id=l.login_identity_id LEFT JOIN app.b137_line_recipients r ON r.link_id=l.id
   WHERE l.contact_id=$1 AND l.status='linked'`, [contact])).rows[0];
 /** Inside LINE: the page brings an ID token and nothing the server could ask LINE with. */
@@ -153,8 +153,8 @@ for (const kind of ["phone", "computer"] as const) test(`PLT-55 a friend who joi
   assert.ok(response.headers.getSetCookie().some(value => value.startsWith(`${joining.subject}=;`)), "used up");
   const now = await state();
   assert.equal(now.friend_state, true); assert.equal(now.is_friend, true);
-  assert.deepEqual(now.friend_event_at, now.friend_state_at);
-  assert.deepEqual(now.line_answered_at, now.friend_state_at);
+  assert.ok(now.friend_event_at);
+  assert.equal(now.friend_state_at, null, "that day belongs to LINE's events");
   assert.equal(await decryptRecipient(now.recipient_id, { providerId: provider, providerUserHash: hash() }), sub);
   assert.equal(asked.length, 1, "the join asks nothing");
 });
@@ -164,13 +164,13 @@ test("PLT-55 a clear no is kept with its day and no address; the next sign-in ca
   await (await returned("phone")).join();
   const no = await state();
   assert.deepEqual([no.friend_state, no.is_friend, no.recipient_id], [false, false, null]);
-  assert.ok(no.line_answered_at);
+  assert.ok(no.friend_event_at);
   answer = says(true);
   assert.equal((await signIn()).searchParams.get("scope"), "openid profile");
   const yes = await state();
   assert.deepEqual([yes.friend_state, yes.is_friend], [true, true]);
   assert.ok(yes.recipient_id);
-  assert.ok(yes.line_answered_at > no.line_answered_at);
+  assert.ok(yes.friend_event_at > no.friend_event_at);
   answer = says(false);
   await signIn();
   assert.deepEqual([(await state()).is_friend, (await state()).recipient_id], [false, null]);
@@ -188,7 +188,7 @@ test("PLT-55 no clear answer: nobody counts as a friend, and the join and the si
     await signIn();
     assert.equal(asked.length, 1, name);
     const now = await state();
-    assert.deepEqual([now.friend_state, now.friend_state_at, now.is_friend, now.friend_event_at, now.line_answered_at], [false, null, false, null, null], name);
+    assert.deepEqual([now.friend_state, now.friend_state_at, now.is_friend, now.friend_event_at], [false, null, false, null], name);
     assert.ok(now.recipient_id, "the address is kept for the day they add the account");
   }
   answer = says(true);
@@ -253,12 +253,9 @@ test("PLT-55 inside LINE the page's yes or no counts for the person its ID token
   asked = [];
   assert.equal((await insidePage("true")).status, 200);
   assert.deepEqual(await known(), [true, true, true]);
-  const { line_answered_at } = await state();
-  assert.ok(line_answered_at);
-  await db.query("UPDATE app.b033_line_identities SET friend_state_at=friend_state_at-interval '1 hour' WHERE provider_user_hash=$1", [hash()]);
   await db.query("UPDATE line_account_links SET friend_event_at=friend_event_at-interval '1 hour' WHERE contact_id=$1", [contact]);
   assert.equal((await insidePage("false")).status, 200);
-  assert.deepEqual(await known(), [false, false, false]);
+  assert.deepEqual(await known(), [true, false, false], "no in this company; the identity all companies share changes only with LINE's events");
   assert.deepEqual(asked, [], "the server asks LINE nothing here");
 });
 
@@ -286,16 +283,81 @@ test("PLT-55 inside LINE a block that LINE reported stays, whatever the page say
   assert.deepEqual(await known(), [false, false, false]);
 });
 
-test("PLT-55 the page's answer counts in its own company only", async () => {
+/** The same person in a second company on the same LINE channel. */
+async function secondCompany(own: boolean, friend: boolean) {
+  const other = (await db.query("INSERT INTO organizations(name,country_code,default_currency,feature_flags) VALUES('Other company','TW','TWD',$1) RETURNING id",
+    [JSON.stringify(own ? { line_friend_check: true } : {})])).rows[0].id;
+  await on({ allowed_org_ids: [ORG_ID, other] });
+  const contactId = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name,user_id) SELECT $1,true,'Synthetic',user_id FROM app.b033_line_identities WHERE provider_user_hash=$2 RETURNING id", [other, hash()])).rows[0].id;
+  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona)
+    SELECT $1,$2,line_channel_id,status,linked_at,$4,login_identity_id,identity_verified_at,true,consented_at,consent_text_key,persona FROM line_account_links WHERE contact_id=$3`, [other, contactId, contact, friend]);
+  return async () => (await db.query("SELECT is_friend,friend_event_at IS NOT NULL AS dated FROM line_account_links WHERE contact_id=$1", [contactId])).rows[0];
+}
+/** The next answer of the page is dated by its sign-in, so an earlier one must be older. */
+const age = () => db.query("UPDATE line_account_links SET friend_event_at=friend_event_at-interval '1 hour' WHERE contact_id=$1", [contact]);
+
+test("PLT-55 the page's yes and no count in its own company only, also where the other company's switch is on", async () => {
   answer = () => Response.json({}, { status: 403 });
   await (await returned("phone")).join();
-  const other = (await db.query("INSERT INTO organizations(name,country_code,default_currency) VALUES('Other company','TW','TWD') RETURNING id")).rows[0].id;
-  const second = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name,user_id) SELECT $1,true,'Synthetic',user_id FROM app.b033_line_identities WHERE provider_user_hash=$2 RETURNING id", [other, hash()])).rows[0].id;
-  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona)
-    SELECT $1,$2,line_channel_id,status,linked_at,false,login_identity_id,identity_verified_at,true,consented_at,consent_text_key,persona FROM line_account_links WHERE contact_id=$3`, [other, second, contact]);
+  const second = await secondCompany(true, false);
   await insidePage("true");
   assert.equal((await state()).is_friend, true);
-  assert.equal((await db.query("SELECT is_friend FROM line_account_links WHERE contact_id=$1", [second])).rows[0].is_friend, false);
+  assert.deepEqual(await second(), { is_friend: false, dated: false });
+  await db.query("UPDATE line_account_links SET is_friend=true WHERE contact_id<>$1", [contact]);
+  await age();
+  await insidePage("false");
+  const now = await state();
+  assert.deepEqual([now.friend_state, now.is_friend], [true, false], "the other company can still write to this person");
+  assert.deepEqual(await second(), { is_friend: true, dated: false });
+});
+
+test("PLT-55 LINE's own answer counts in every company with the switch on, and in no other", async () => {
+  answer = says(false);
+  await (await returned("phone")).join();
+  const second = await secondCompany(true, true), off = await secondCompany(false, true);
+  await signIn();
+  assert.deepEqual([(await second()), (await off())], [{ is_friend: true, dated: false }, { is_friend: true, dated: false }], "the last company added replaced the list");
+  await on({ allowed_org_ids: (await db.query("SELECT array_agg(id) ids FROM organizations")).rows[0].ids });
+  await signIn();
+  assert.deepEqual([(await second()), (await off())], [{ is_friend: false, dated: true }, { is_friend: true, dated: false }]);
+  assert.equal((await state()).friend_state, false);
+  answer = says(true);
+  await signIn();
+  assert.equal((await second()).is_friend, true);
+  assert.equal((await state()).friend_state, true);
+});
+
+test("PLT-55 somebody who leaves or adds the account between LINE's answer and the join: the event wins", async () => {
+  const event = (type: "follow" | "unfollow", minutes = 0) => db.query("SELECT app.line_friend_event($1,$2,$3,clock_timestamp()+$4*interval '1 minute')", [channel, hash(), type === "follow", minutes]);
+  answer = says(true);
+  let joining = await returned("phone");
+  await event("unfollow", -10);
+  assert.equal((await db.query("SELECT friend_answer FROM app.b033_line_flows WHERE verified_hash=$1", [hash()])).rows[0].friend_answer, true, "an event from before the question is older");
+  await event("unfollow");
+  await joining.join();
+  assert.deepEqual(await known(), [false, false, false]);
+  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
+  await db.query("UPDATE contacts SET user_id=NULL,email=$2 WHERE id=$1", [contact, `friend-${randomProof().toLowerCase()}@example.test`]);
+  sub = "U" + randomBytes(16).toString("hex"); answer = says(false);
+  joining = await returned("phone");
+  await event("follow");
+  await joining.join();
+  assert.deepEqual(await known(), [true, true, true]);
+  // Finished sign-ins and other people's take nothing.
+  const flows = async () => (await db.query("SELECT id,friend_answer,friend_answered_at FROM app.b033_line_flows ORDER BY id")).rows;
+  const before = await flows();
+  await event("unfollow");
+  assert.deepEqual(await flows(), before);
+  sub = "U" + randomBytes(16).toString("hex");
+  await event("unfollow");
+  assert.deepEqual(await flows(), before);
+});
+
+test("PLT-55 a switched-off company's sign-in keeps no event", async () => {
+  await friendSwitch({ enabled: true, allowed_org_ids: [] });
+  await returned("phone");
+  await db.query("SELECT app.line_friend_event($1,$2,true,clock_timestamp())", [channel, hash()]);
+  assert.deepEqual((await db.query("SELECT friend_answer,friend_answered_at FROM app.b033_line_flows WHERE verified_hash=$1", [hash()])).rows, [{ friend_answer: null, friend_answered_at: null }]);
 });
 
 test("PLT-55 off: nobody is asked, and LINE's address is as before", async () => {
@@ -323,6 +385,13 @@ test("PLT-55 the add-friend option is asked for only with an invitation, and onl
     if (kind === "phone") await joining.join();
   }
   assert.equal((await signIn()).searchParams.has("bot_prompt"), false, "sign-in");
+});
+
+test("PLT-55 a page from before the release gets no add-friend option either", async () => {
+  await on({ prompt: true });
+  const { address } = await returned("phone", "old");
+  assert.equal(address.searchParams.has("bot_prompt"), false);
+  assert.equal([...address.searchParams].length, 8);
 });
 
 test("PLT-55 leaving the account while LINE answers is newer than the question", async () => {
@@ -375,7 +444,8 @@ test("PLT-55 LINE's name, picture and access token are kept nowhere and logged n
 
 test("PLT-55 only the server may ask or write", async () => {
   const flow = "10000000-0000-4000-8000-000000000001";
-  const calls = [`app.line_friend_check_on('${ORG_ID}')`, `app.line_friend_answered('${flow}','${hash()}',true,now())`, `app.line_friend_joined('${flow}')`];
+  const calls = [`app.line_friend_check_on('${ORG_ID}')`, `app.line_friend_answered('${flow}','${hash()}',true,now())`, `app.line_friend_joined('${flow}')`,
+    `app.line_friend_event('${channel}','${hash()}',true,now())`];
   const inner = `app.line_friend_write('${channel}','${hash()}',true,now(),NULL)`;
   for (const role of ["anon", "authenticated", "service_role"] as const) for (const call of [...calls, inner]) {
     await db.query("BEGIN");

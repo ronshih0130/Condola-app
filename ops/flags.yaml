@@ -610,7 +610,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.line_friend_check enabled must be boolean true and allowed_org_ids an array containing the organization; LINE_PLATFORM_ENABLED and the LINE portal gates also apply; missing or malformed is OFF (app.line_friend_check_on). prompt must also be boolean true for the add-friend option on LINE's consent screen"
     org_override: "organizations.feature_flags.line_friend_check must be strict boolean true"
-    activation: "PLT-55: a LINE sign-in in a browser also asks for `profile`, and after LINE's answer the server asks LINE Login's friendship status once with that sign-in's own token. It keeps yes or no and the date. Sends no message. OFF: no question, no change, and the sign-in address is as before. Needs the official account linked to the LINE Login channel in LINE's console; without that link LINE gives no clear answer and nothing changes. Turn prompt on only after one join was tried on a phone"
+    activation: "PLT-55, two questions. In a browser: the LINE sign-in also asks for `profile`, and after LINE's answer the server asks LINE Login's friendship status once with that sign-in's own token. Inside LINE: the page asks LINE itself (liff.getFriendship) and sends yes or no with its ID token, which counts for that company only. The app keeps yes or no and the date. Sends no message. OFF: no question, no change, and the sign-in address is as before. Needs the official account linked to the LINE Login channel in LINE's console; without that link LINE gives no clear answer and nothing changes. Turn prompt on only after one join was tried on a phone"
 
   vendor_documents:
     owner: Ron

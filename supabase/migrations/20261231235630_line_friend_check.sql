@@ -9,11 +9,11 @@ SET LOCAL statement_timeout='60s';
 INSERT INTO public.platform_settings(key,value) VALUES
  ('line_friend_check','{"enabled":false,"allowed_org_ids":[],"prompt":false}') ON CONFLICT(key) DO NOTHING;
 
--- The day LINE last answered. friend_state_at alone can't tell that from a follow event.
-ALTER TABLE app.b033_line_identities ADD COLUMN line_answered_at timestamptz;
--- An invitation is joined one request after LINE's answer. Until then the answer waits on that sign-in's own row.
+-- An invitation is joined one request after LINE's answer. Until then the answer, or a later follow or unfollow event,
+-- waits on that sign-in's own row.
 ALTER TABLE app.b033_line_flows ADD COLUMN friend_answer boolean, ADD COLUMN friend_answered_at timestamptz,
  ADD CONSTRAINT b033_line_flows_friend_answer_check CHECK((friend_answer IS NULL)=(friend_answered_at IS NULL));
+CREATE INDEX line_friend_running_flows ON app.b033_line_flows(verified_hash) WHERE verified_hash IS NOT NULL AND consumed_at IS NULL;
 
 -- Both switches of one company. Missing or malformed is off.
 CREATE FUNCTION app.line_friend_check_on(p_org uuid) RETURNS boolean
@@ -25,21 +25,26 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 
 -- The newest of LINE's answers and events counts. p_checked_at is taken before the question, so an event that came in
--- between, or comes later, wins. Same rows and same order of locks as app.b033_webhook_record. With p_org only that
--- company's links take the answer. Not callable from outside.
+-- between, or comes later, wins. Same rows and same order of locks as app.b033_webhook_record.
+-- The identity is shared by all companies on the channel; only LINE's events say no there. An answer goes to the links of
+-- companies whose switch is on, or with p_org to that company's alone. A yes also opens the shared identity, because a
+-- message needs both; it leaves the day of the last event as it is, and no other company's link changes.
+-- Not callable from outside.
 CREATE FUNCTION app.line_friend_write(p_channel uuid,p_identity_hash text,p_friend boolean,p_checked_at timestamptz,p_org uuid) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
 DECLARE v_identity uuid;
 BEGIN
  PERFORM app.lock_line_owner('line',p_identity_hash);
- UPDATE app.b033_line_identities SET friend_state=p_friend,friend_state_at=p_checked_at,line_answered_at=p_checked_at
+ SELECT id INTO v_identity FROM app.b033_line_identities
   WHERE line_channel_id=p_channel AND provider_user_hash=p_identity_hash AND status='linked' AND unlinked_at IS NULL
-   AND (friend_state_at IS NULL OR friend_state_at<p_checked_at)
-  RETURNING id INTO v_identity;
- IF v_identity IS NULL THEN RETURN false; END IF;
+   AND (friend_state_at IS NULL OR friend_state_at<p_checked_at) FOR UPDATE;
+ IF NOT FOUND THEN RETURN false; END IF;
  UPDATE public.line_account_links SET is_friend=p_friend,friend_event_at=p_checked_at,friend_event_id=NULL
   WHERE login_identity_id=v_identity AND line_channel_id=p_channel AND status='linked' AND unlinked_at IS NULL
-   AND (p_org IS NULL OR org_id=p_org) AND (friend_event_at IS NULL OR friend_event_at<p_checked_at);
+   AND (p_org IS NULL OR org_id=p_org) AND app.line_friend_check_on(org_id)
+   AND (friend_event_at IS NULL OR friend_event_at<p_checked_at);
+ IF NOT FOUND THEN RETURN false; END IF;
+ IF p_friend THEN UPDATE app.b033_line_identities SET friend_state=true WHERE id=v_identity AND NOT friend_state; END IF;
  RETURN true;
 END $$;
 
@@ -60,7 +65,22 @@ BEGIN
  RETURN app.line_friend_write(v_channel,p_identity_hash,p_friend,p_checked_at,CASE WHEN p_by_page THEN v_org END);
 END $$;
 
--- At the join: what LINE answered in this same sign-in.
+-- A follow or unfollow event of somebody who is about to join. Without a link app.b033_webhook_record keeps nothing, and
+-- the answer on the sign-in's own row would win at the join although it is older. Called before the lock on the person,
+-- because a join also takes its own row first.
+CREATE FUNCTION app.line_friend_event(p_channel uuid,p_identity_hash text,p_friend boolean,p_event_ts timestamptz) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
+BEGIN
+ IF p_channel IS NULL OR p_identity_hash IS NULL OR p_friend IS NULL OR p_event_ts IS NULL THEN RETURN; END IF;
+ PERFORM 1 FROM app.b033_line_flows WHERE verified_hash=p_identity_hash AND consumed_at IS NULL
+  AND line_channel_id=p_channel AND kind<>'esign_identity' AND expires_at>clock_timestamp() ORDER BY id FOR UPDATE;
+ UPDATE app.b033_line_flows SET friend_answer=p_friend,friend_answered_at=p_event_ts WHERE verified_hash=p_identity_hash
+  AND consumed_at IS NULL AND line_channel_id=p_channel AND kind<>'esign_identity' AND expires_at>clock_timestamp()
+  AND app.line_friend_check_on(org_id)
+  AND (friend_answered_at IS NULL OR friend_answered_at<p_event_ts OR (friend_answered_at=p_event_ts AND NOT p_friend));
+END $$;
+
+-- At the join: what LINE said last in this same sign-in.
 CREATE FUNCTION app.line_friend_joined(p_flow uuid) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE f app.b033_line_flows%ROWTYPE;
@@ -71,7 +91,8 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION app.line_friend_check_on(uuid),app.line_friend_write(uuid,text,boolean,timestamptz,uuid),
- app.line_friend_answered(uuid,text,boolean,timestamptz,boolean),app.line_friend_joined(uuid) FROM PUBLIC,anon,authenticated,service_role;
+ app.line_friend_answered(uuid,text,boolean,timestamptz,boolean),app.line_friend_event(uuid,text,boolean,timestamptz),
+ app.line_friend_joined(uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.line_friend_check_on(uuid),app.line_friend_answered(uuid,text,boolean,timestamptz,boolean),
- app.line_friend_joined(uuid) TO service_role;
+ app.line_friend_event(uuid,text,boolean,timestamptz),app.line_friend_joined(uuid) TO service_role;
 COMMIT;

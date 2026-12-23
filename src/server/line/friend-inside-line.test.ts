@@ -61,6 +61,15 @@ test("PLT-55 the page asks only when the server said so, and only a person LINE 
   assert.deepEqual(out.next, ["login"]);
 });
 
+test("PLT-55 the helper's sheet belongs to the same LINE channel: it asks once and reports the same way", async () => {
+  let asked = 0;
+  const at = page(async () => { asked += 1; return { friendFlag: true }; }, { entry: "sheet" });
+  await at.run();
+  assert.equal(asked, 1);
+  assert.deepEqual(at.reports(), [{ path: "/api/line/friendship", keepalive: true, body: { flow: "opaque", csrf: "proof", idToken: "local-id-token", friend: "true" } }]);
+  assert.equal(at.next.length, 1);
+});
+
 test("PLT-55 our own code never asks LINE for a profile", () => {
   // The bundled SDK contains the function; nothing of ours calls it.
   const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "src", "public"], { encoding: "utf8" }).split("\0")

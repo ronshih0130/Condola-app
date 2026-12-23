@@ -1,6 +1,6 @@
 "use client";
 import { defaultCsrfCookieName } from "@/lib/cookie-names";
-import { LINE_PERMISSIONS_HEADER, linePermissions } from "@/lib/line-permissions";
+import { knownPermissionsHeader, linePermissions } from "@/lib/line-permissions";
 import { useState } from "react";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 export { phoneOutsideLine } from "../lib/line-phone";
@@ -65,7 +65,7 @@ function postPhoneInvite(fields: Record<string, string>) {
  return fetch("/api/line/flows", { method: "POST", credentials: "same-origin", cache: "no-store",
   // Suppress the entire Referer, but retain the Origin required by the same-origin CSRF check.
   referrer: "", referrerPolicy: "origin", redirect: "error",
-  headers: { "Content-Type": "application/json", [LINE_PERMISSIONS_HEADER]: "profile" },
+  headers: { "Content-Type": "application/json", [knownPermissionsHeader]: "profile" },
   body: JSON.stringify({ purpose: "invite", csrf, ...fields }) });
 }
 
