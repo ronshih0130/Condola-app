@@ -1,0 +1,193 @@
+/** PLT-81-AC11: a password reset is for accounts that already have a password. Disposable clone, fake transport and fake
+ * Auth provider, real transactions. Every account here is made by the app's own steps. */
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import test from "node:test";
+import { completePasswordReset, describeRecoveryHash, describeReset, requestPasswordReset, resetPassword, verifyPassword } from "./auth";
+import { fixture, line, meta, password, setup, staff, web } from "./b005-s2b-test-fixture";
+import { buildStoredConsent } from "./consent";
+import { addCoTenant } from "./cotenants";
+import { query } from "./db";
+import { createLease } from "./domain";
+import { ORG_ID } from "./ids";
+import { useEmailBinding as setEmailBinding } from "./mail";
+import { MAIL_DAILY_KEY } from "./mail-limit";
+import { issuePortalInvite } from "./portal-invite";
+import { confirmSupabaseAccessToken, confirmSupabaseTokenHash } from "./signup";
+import { directoryContactEditView, editDirectoryContact } from "./tenant-directory-edit";
+import { cloneTestDatabase } from "./test-database-clone";
+
+const origin = "https://staging.condola.app", NEXT = "Another1234";
+const address = () => `${randomUUID()}@example.com`;
+const one = async (sql: string, args: unknown[] = []) => (await query(sql, args)).rows[0];
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const sent: string[] = [], asked: string[] = [];
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, cleanup: Awaited<ReturnType<typeof setup>>;
+const saved = process.env;
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  process.env = { ...saved, HYPERDRIVE_ENABLED: "false" };
+  cleanup = await setup();
+  staff.consent = buildStoredConsent("reconsent");
+  // Mail really goes out here, to the one address that is asked for, and each request takes one of the day's slots.
+  Object.assign(process.env, { CONDOLA_ENV: "staging", MAIL_PROVIDER: "cloudflare", CONDOLA_SITE_URL: origin, ESIGN_EMAIL_SECRET: randomUUID(),
+    MAIL_ALLOWED_UNTIL: new Date(Date.now() + 3_600_000).toISOString(), MAIL_DAILY_LIMIT: "200" });
+  for (const key of ["tenant_directory_edit", "room_invite_v1"]) {
+    await query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, { enabled: true, allowed_org_ids: [ORG_ID] }]);
+    await query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+  }
+  await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [{ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2099-01-01T00:00:00Z" }]);
+  await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"plt59_line_join":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  // The provider's own column; the local schema may not have it.
+  await query("ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS recovery_sent_at timestamptz");
+  setEmailBinding({ send: async message => { sent.push(...[message.to].flat().map(String)); return { messageId: randomUUID() }; } });
+});
+test.after(async () => {
+  setEmailBinding(null);
+  try { await cleanup?.(); } finally { process.env = saved; await clone?.cleanup(); }
+});
+
+type Account = { user: string; email: string };
+const accountOf = async (contact: string): Promise<Account> =>
+  one(`SELECT u.id::text AS "user", u.email::text AS email FROM contacts c JOIN auth.users u ON u.id=c.user_id WHERE c.id=$1`, [contact]) as Promise<Account>;
+async function room() {
+  const property = randomUUID(), unit = randomUUID(), id = randomUUID();
+  await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,$3,'TW','TWD','Asia/Taipei')", [property, ORG_ID, property]);
+  await query("INSERT INTO units(id,org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'U','by_room')", [unit, ORG_ID, property]);
+  await query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R','suite')", [id, ORG_ID, unit]);
+  return id;
+}
+async function lease() {
+  const made = await createLease(staff, { roomId: await room(), tenantName: "Fixture", tenantPhone: "+12025550101", tenantEmail: address(),
+    lineUserId: "", startDate: "2027-03-01", endDate: "2028-02-29", rentMajor: 9000, depositMonths: 2, depositReason: "", dueDay: 5,
+    splitMethod: "even", periodStart: "2027-03-01", periodEnd: "2027-03-31", billTotalMajor: null, usageKwh: null, rateMajor: null,
+    rateSource: "fixed_rate", overrideReason: "", subUsages: [], idempotencyKey: randomUUID() }, undefined, true);
+  const contact = (await one("SELECT id::text FROM contacts WHERE org_id=$1 AND user_id=$2", [ORG_ID, made.tenantUserId])).id as string;
+  return { lease: made.leaseId, contact };
+}
+
+/** Each way the app makes a sign-in without a password. */
+const WAYS: Record<string, () => Promise<Account>> = {
+  "a new lease": async () => accountOf((await lease()).contact),
+  "a second tenant": async () => {
+    const added = await addCoTenant(staff, { leaseId: (await lease()).lease, idempotencyKey: randomUUID(), name: "Second", phone: "+12025550102", email: address() });
+    assert.ok(added.state === "saved", JSON.stringify(added));
+    return accountOf(added.contactId);
+  },
+  "a corrected Email": async () => {
+    const { contact } = await lease(), before = await accountOf(contact), view = await directoryContactEditView(staff, contact);
+    assert.ok(view.state === "enabled");
+    const email = address(), saved = await editDirectoryContact(staff, { contactId: contact, requestId: randomUUID(), expected: view.expected,
+      name: view.name, email, phone: view.phone ?? "" }, "v3");
+    assert.ok(saved.status === "recorded" && saved.outcome === "changed", JSON.stringify(saved));
+    const after = await accountOf(contact);
+    assert.deepEqual(after, { user: before.user, email });
+    return after;
+  },
+  "joining with LINE": async () => {
+    const { lease: leaseId, contact } = await lease();
+    const invite = await issuePortalInvite(staff, { kind: "tenant", contactId: contact, pageId: leaseId, leaseId }, origin);
+    assert.ok(!invite.activated);
+    const joined = await line({ token: invite.token, id: "", contact, lease: leaseId, email: "", kind: "tenant" });
+    await joined.callback(await joined.start());
+    assert.equal(await joined.run(true, "true"), 200);
+    assert.equal((await query("SELECT 1 FROM invitations WHERE contact_id=$1 AND status='accepted'", [contact])).rowCount, 1);
+    return accountOf(contact);
+  },
+};
+async function withPassword(): Promise<Account> {
+  const f = await fixture();
+  assert.ok((await web(f)).ok);
+  return accountOf(f.contact);
+}
+
+/** The fake provider: it knows every address, and accepts every link and token of `user`. */
+function provider(t: { mock: { method: typeof test.mock.method } }, user?: Account) {
+  Object.assign(process.env, { SUPABASE_URL: "https://auth.example.test", SUPABASE_SERVICE_ROLE_KEY: "synthetic", SUPABASE_ANON_KEY: "synthetic" });
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+    const path = new URL(String(input)).pathname;
+    asked.push(path);
+    if (path.endsWith("/generate_link")) return Response.json({ id: randomUUID(), hashed_token: "h".repeat(40), verification_type: "recovery" });
+    if (path.endsWith("/verify") || path.endsWith("/user")) return Response.json({ id: user?.user, email: user?.email, email_confirmed_at: new Date() });
+    return new Response("{}", { status: 404 }); // The app then writes the password itself, as without a provider.
+  });
+}
+function noProvider() { for (const name of ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY"]) delete process.env[name]; }
+/** What a reset or a sign-in would leave behind. */
+const state = (user: string) => one(`SELECT coalesce(encrypted_password,'') AS password, last_sign_in_at,
+  (SELECT count(*)::int FROM auth_password_resets r WHERE r.user_id=u.id AND r.used_at IS NULL) AS links,
+  (SELECT count(*)::int FROM auth_sessions s WHERE s.user_id=u.id AND s.revoked_at IS NULL) AS sessions,
+  (SELECT count(*)::int FROM auth_challenges c WHERE c.user_id=u.id) AS steps,
+  (SELECT count(*)::int FROM audit_log a WHERE a.actor_user_id=u.id) AS audits FROM auth.users u WHERE u.id=$1`, [user]);
+const slots = async () => (await one("SELECT coalesce(sum(attempts),0)::int AS n FROM app.b033_line_limits WHERE key_hash=$1", [MAIL_DAILY_KEY])).n as number;
+async function ask(email: string) {
+  sent.length = asked.length = 0;
+  process.env.MAIL_ALLOWED_RECIPIENTS = email.toLowerCase(); // A mail to this address would go out.
+  const before = await slots(), answer = await requestPasswordReset(email, origin);
+  return { answer, sent: [...sent], asked: [...asked], slots: await slots() - before };
+}
+const jwt = () => {
+  const iat = Math.floor(Date.now() / 1000);
+  return [randomUUID(), Buffer.from(JSON.stringify({ iat, exp: iat + 60 })).toString("base64url"), randomUUID()].join(".");
+};
+
+test.beforeEach(noProvider);
+
+for (const [way, make] of Object.entries(WAYS)) {
+  test(`PLT-81-AC11 ${way}: a reset request is answered like an address without an account`, async t => {
+    const account = await make(), before = await state(account.user);
+    assert.equal(before.password, "");
+    const nobody = { answer: { token: null }, sent: [], asked: [], slots: 1 };
+    assert.deepEqual([await ask(account.email), await ask(address())], [nobody, nobody], "a reset went out, no provider");
+    provider(t);
+    assert.deepEqual([await ask(account.email.toUpperCase()), await ask(address())], [nobody, nobody], "a reset went out through the provider");
+    assert.deepEqual(await state(account.user), before);
+  });
+
+  test(`PLT-81-AC11 ${way}: a link from before, or one of the provider's own, sets no first password and signs nobody in`, async t => {
+    const account = await make(), link = randomUUID(), recovery = randomUUID();
+    await query("INSERT INTO auth_password_resets(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')", [account.user, hash(link)]);
+    await query("UPDATE auth.users SET recovery_token=$2, recovery_sent_at=now() WHERE id=$1", [account.user, recovery]);
+    const before = await state(account.user), expired = { ok: false, error: "expired" };
+    assert.equal(before.password, "");
+    assert.equal(await describeReset(link), "expired");
+    assert.deepEqual(await resetPassword(link, NEXT, NEXT), expired);
+    provider(t, account); asked.length = 0;
+    assert.equal(await describeRecoveryHash(recovery, "recovery"), "expired");
+    assert.deepEqual(await completePasswordReset({ tokenHash: recovery, type: "recovery", password: NEXT, confirm: NEXT }), expired);
+    assert.deepEqual(asked, [], "the provider's link is not spent");
+    assert.deepEqual(await confirmSupabaseTokenHash(recovery, "email", meta), expired);
+    assert.deepEqual(await confirmSupabaseTokenHash(recovery, "signup", meta), expired);
+    assert.deepEqual(await confirmSupabaseAccessToken(jwt(), meta), expired);
+    assert.deepEqual(await state(account.user), before);
+  });
+}
+
+test("PLT-81-AC11 an account with a password keeps its reset, with and without a provider", async t => {
+  const account = await withPassword();
+  const local = await ask(account.email);
+  assert.ok(local.answer.token);
+  assert.deepEqual([local.sent, local.asked], [[account.email], []]);
+  assert.equal(await describeReset(local.answer.token!), "ready");
+  assert.equal((await resetPassword(local.answer.token!, NEXT, NEXT)).ok, true);
+  assert.equal(await verifyPassword(account.email, NEXT), account.user);
+
+  provider(t, account);
+  assert.deepEqual(await ask(account.email), { answer: { token: null }, sent: [account.email], asked: ["/auth/v1/admin/generate_link"], slots: 1 });
+  const recovery = randomUUID();
+  await query("UPDATE auth.users SET recovery_token=$2, recovery_sent_at=now() WHERE id=$1", [account.user, recovery]);
+  assert.equal(await describeRecoveryHash(recovery, "recovery"), "ready");
+  assert.equal((await completePasswordReset({ tokenHash: recovery, type: "recovery", password, confirm: password })).ok, true);
+  noProvider();
+  assert.equal(await verifyPassword(account.email, password), account.user);
+});
+
+test("PLT-81-AC11 joining with the invitation still sets the password of a prepared sign-in", async () => {
+  const { lease: leaseId, contact } = await lease(), account = await accountOf(contact);
+  const invite = await issuePortalInvite(staff, { kind: "tenant", contactId: contact, pageId: leaseId, leaseId }, origin);
+  assert.ok(!invite.activated);
+  assert.ok((await web({ token: invite.token, id: "", contact, lease: leaseId, email: "", kind: "tenant" })).ok);
+  assert.equal(await verifyPassword(account.email, password), account.user);
+  assert.deepEqual((await ask(account.email)).sent, [account.email]);
+});

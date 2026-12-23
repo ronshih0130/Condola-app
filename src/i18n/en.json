@@ -1387,6 +1387,7 @@
  "i_forgot_sub": "Enter your email and we’ll send a link to reset your password.",
  "i_send_reset": "Send reset link",
  "i_forgot_sent": "If this email has a Condola account, a reset link has been sent. Use it within 60 minutes. If it doesn’t arrive, check your spam folder.",
+ "i_forgot_line": "If you joined with LINE, please sign in with LINE.",
  "i_test_mail_withheld": "The test environment can only send Email to listed mailboxes. Nothing was sent this time.",
  "i_test_mail_limit": "Today's limit for test emails has been reached. Nothing was sent this time. Please try again tomorrow.",
  "i_reset_title": "Set a new password",

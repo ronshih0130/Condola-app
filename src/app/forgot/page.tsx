@@ -48,6 +48,8 @@ export default async function ForgotPage() {
             </button>
           </>
         )}
+        {/* PLT-81-AC11: for everybody, whatever was entered. */}
+        <p className="small" data-testid="forgot-line">{t("i_forgot_line")}</p>
         <p className="small">
           <a href="/login">{t("i_sign_in")}</a>
         </p>

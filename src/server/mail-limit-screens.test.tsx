@@ -92,6 +92,12 @@ test("reset page: the limit replaces the usual confirmation, in both languages",
   assert.ok(!limited.includes("forgot-sent"));
   assert.match(await page(resetFlash.resetFlashCookie(false, true).value, "en"), /forgot-limit.*limit for test emails has been reached/);
   assert.match(await page(resetFlash.resetFlashCookie().value, "zh-TW"), /forgot-sent/);
+  // PLT-81-AC11: one line for everybody, before and after sending.
+  for (const value of ["", resetFlash.resetFlashCookie().value]) {
+    assert.match(await page(value, "zh-TW"), /data-testid="forgot-line">如果你是用 LINE 加入的，請用 LINE 登入。</);
+    assert.match(await page(value, "en"), /data-testid="forgot-line">If you joined with LINE, please sign in with LINE\.</);
+  }
+  assert.match(await page("", "zh-TW"), /data-testid="forgot-email"/);
   // An address outside the list keeps its own answer.
   assert.match(await page(resetFlash.resetFlashCookie(true, true).value, "zh-TW"), /forgot-withheld/);
 });

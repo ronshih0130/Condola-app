@@ -38,6 +38,8 @@ export const HOLD_LIMIT = `set_config('idle_in_transaction_session_timeout', '5s
 /** The longest the app waits for one of these transactions. A little longer than HOLD_LIMIT. */
 const ANSWER_WAIT_MS = 6000;
 
+/** The account has a password. A mailed link replaces a password; it never gives a first one. */
+export const HAS_PASSWORD = `coalesce(btrim(encrypted_password),'')<>''`;
 /** The password as it is now, as a digest. Read together with (or before) checking a password, compared under the lock. */
 export const PERSON_MARK = `encode(sha256(convert_to(coalesce(encrypted_password,''),'UTF8')),'hex')`;
 export const markOf = (encryptedPassword: string | null | undefined) =>

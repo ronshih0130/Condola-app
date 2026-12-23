@@ -1387,6 +1387,7 @@
  "i_forgot_sub": "輸入您的 Email，我們會寄送重設密碼的連結。",
  "i_send_reset": "寄送重設連結",
  "i_forgot_sent": "如果這個 Email 有租多啦帳號，重設連結已寄出，請於 60 分鐘內使用。沒收到請檢查垃圾郵件。",
+ "i_forgot_line": "如果你是用 LINE 加入的，請用 LINE 登入。",
  "i_test_mail_withheld": "測試環境只能寄信到指定的信箱，這次沒有寄出。",
  "i_test_mail_limit": "今天的測試信已達上限，這次沒有寄出。請明天再試。",
  "i_reset_title": "設定新密碼",

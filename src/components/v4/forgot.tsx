@@ -10,11 +10,14 @@ type Action = (formData: FormData) => void | Promise<void>;
 /** Drawings forgot, forgot-sent: the answer never says whether the Email has an account. */
 export function ForgotV4({ locale, flash, action }: { locale: Locale; flash: { sent: boolean; withheld?: boolean; limited?: boolean; clearCookie?: boolean }; action: Action }) {
   const t = makeT(locale), c = brandV4LoginCopy(locale), stopped = flash.withheld || flash.limited;
+  // PLT-81-AC11: for everybody, whatever was entered.
+  const line = <p className="b4-help" data-testid="forgot-line">{t("i_forgot_line")}</p>;
   return <GateV4>
     {flash.sent ? <>
       <h1 className="b4-h1">{stopped ? t("i_forgot") : c.sentTitle}</h1>
       {stopped ? <p className="b4-err" role="alert" data-testid={flash.withheld ? "forgot-withheld" : "forgot-limit"}>{t(flash.withheld ? "i_test_mail_withheld" : "i_test_mail_limit")}</p>
         : <p role="status" data-testid="forgot-sent">{t("i_forgot_sent")}</p>}
+      {line}
       {flash.clearCookie ? <ClearResetFlash /> : null}
       <div className="b4-row b4-gate-lks"><a className="b4-lk" href="/forgot">{t("i_reset_resend")}</a><a className="b4-lk" href="/login">{c.back}</a></div>
     </> : <form className="b4-form" action={action}>
@@ -22,6 +25,7 @@ export function ForgotV4({ locale, flash, action }: { locale: Locale; flash: { s
       <p>{c.forgotSay}</p>
       <label className="b4-f">{c.email}<input className="b4-inp" name="email" type="email" autoComplete="username" data-testid="forgot-email" /></label>
       <PendingSubmit className="b4-btn pri wide" idle={t("i_send_reset")} pending={t("i_signup_sending")} />
+      {line}
       <div className="b4-row b4-gate-lks"><a className="b4-lk" href="/login">{c.back}</a></div>
     </form>}
   </GateV4>;

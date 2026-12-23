@@ -253,9 +253,10 @@ test("password reset asks GoTrue for a link and sends it through the mail module
   let receipts = 0;
   t.mock.method(Client.prototype, "connect", async () => {});
   t.mock.method(Client.prototype, "end", async () => {});
-  t.mock.method(Client.prototype, "query", async (sql: string) => {
+  t.mock.method(Client.prototype, "query", async (sql: string, values?: unknown[]) => {
     if (sql.includes("INSERT INTO email_log")) receipts++;
-    return { rows: [] };
+    // The account with a password; `missing` has none.
+    return { rows: sql.startsWith("SELECT id::text AS id FROM auth.users") && values?.[0] !== "missing@example.com" ? [{ id: "user-1" }] : [] };
   });
   const saved = {
     url: process.env.SUPABASE_URL,
@@ -296,7 +297,8 @@ test("password reset asks GoTrue for a link and sends it through the mail module
     assert.equal(known.token, null);
     assert.equal(missing.token, null);
     assert.equal(blank.token, null);
-    assert.equal(calls.length, 3);
+    // Spec-Change: PLT-81-AC11, an address without an account that has a password is not asked for at the provider.
+    assert.equal(calls.length, 2);
     const first = new URL(calls[0].url);
     assert.equal(first.origin, "https://example.supabase.co");
     assert.equal(first.pathname, "/auth/v1/admin/generate_link");
@@ -315,7 +317,6 @@ test("password reset asks GoTrue for a link and sends it through the mail module
     assert.equal(mailed.subject, "重設你的租多啦密碼");
     assert.match(mailed.text, /https:\/\/staging\.condola\.app\/reset\?token_hash=hashed-token&type=recovery/);
     assert.equal(mailed.text.includes("收款"), false);
-    assert.equal(calls[2].url.includes("/auth/v1/recover"), false);
     assert.equal(calls.some((call) => call.url.includes("/auth/v1/recover")), false);
     assert.equal(receipts, 1);
     process.env.CONDOLA_ENV = "test";
