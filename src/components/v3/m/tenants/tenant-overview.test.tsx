@@ -139,4 +139,5 @@ test("MGT-140-AC1: a bill for a month that hasn't begun is a row with its year",
   const html = render({ ...overviewFixture, payments: { state: "ready", currentMonth: "2026-12", months: [next] } });
   assert.match(html, /<span>2027-01<\/span><span class="num v3-overview-due">NT\$45,000<\/span>/);
   assert.ok(html.includes("已繳") && !html.includes("最近 6 個月尚無繳款紀錄。"));
+  assert.match(html, /<h2[^>]*>繳款（最近 6 個月和未來帳單）<\/h2>/);
 });
