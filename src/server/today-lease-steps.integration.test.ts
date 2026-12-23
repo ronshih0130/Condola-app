@@ -5,6 +5,7 @@ import test from "node:test";
 import { buildStoredConsent } from "./consent";
 import { query, withClient } from "./db";
 import { ORG_ID } from "./ids";
+import { tenantPageInviteV3 } from "./invite-card";
 import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -154,6 +155,21 @@ test("a room somebody has a lease for, and a tenant whose last lease ended after
   // Changing rooms: their lease elsewhere ends after they joined here; this room still has none.
   await lease([second], "ended", "fully_signed", "300 days");
   assert.deepEqual(await step({ person: second.id }), ["create", "另一位", false]);
+});
+
+test("whether a tenant joined after their last lease ended goes by the property's own calendar, on 今天 and on the tenant's page", async () => {
+  // 20:00 UTC on 10 November: still the 10th in Los Angeles, already the 11th in Taipei. The last lease ended on the 10th.
+  for (const [zone, again] of [["America/Los_Angeles", false], ["Asia/Taipei", true]] as const) {
+    const at = await room(), person = await tenant(`住過的人 ${zone}`, true);
+    await query("UPDATE properties SET timezone=$2 WHERE id=$1", [at.property, zone]);
+    const old = await lease([person], "ended", "fully_signed", "300 days", at);
+    await query("UPDATE leases SET created_at='2025-11-01T00:00:00Z',start_date='2025-11-11',end_date='2026-11-10' WHERE id=$1", [old]);
+    const link = await invite(person, { room: at.id }, "accepted");
+    await query("UPDATE invitations SET created_at='2026-11-10T20:00:00Z',accepted_at='2026-11-10T20:00:00Z' WHERE id=$1", [link]);
+    assert.deepEqual(await step({ person: person.id }), again ? ["create", person.name, false] : null, zone);
+    const page = await inRequest(() => tenantPageInviteV3(admin, person.id));
+    assert.deepEqual(page && [page.targetId, page.associationDate], again ? [at.id, "2026-11-11"] : null, zone);
+  }
 });
 
 test("administrators and managers of this company only; the page's one read answers the same, without electronic signing too", async () => {

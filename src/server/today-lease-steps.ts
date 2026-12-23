@@ -24,7 +24,7 @@ const AFTER_SIGNING_DAYS = 14;
  * - A paper contract that was voided makes the lease unsigned again (active, signed_at kept). One recorded or
  *   signed after that counts from its own day: signed_at keeps the first.
  * - A joined room counts as on the tenant's page (tenantRoomAssociationSql): no current lease there, joined after their last
- *   lease there ended. A lease elsewhere says nothing: a tenant may be changing rooms. */
+ *   lease there ended by the property's own calendar. A lease elsewhere says nothing: a tenant may be changing rooms. */
 export const LEASE_STEPS_SQL = `WITH recorded AS MATERIALIZED (
     SELECT DISTINCT lease_id FROM lease_signatures
      WHERE org_id=$1 AND status='signed' AND signed_at > clock_timestamp() - interval '${AFTER_SIGNING_DAYS} days'
@@ -80,7 +80,7 @@ export const LEASE_STEPS_SQL = `WITH recorded AS MATERIALIZED (
        AND NOT EXISTS (SELECT 1 FROM lease_parties lp JOIN leases l ON l.id=lp.lease_id AND l.org_id=lp.org_id
          WHERE lp.org_id=$1 AND lp.contact_id=c.id AND (
            l.unit_id=u.id AND (a.at IS NULL OR l.created_at>=a.at)
-           OR l.unit_id=u.id AND (r.id IS NULL OR l.target_room_id IS NULL OR l.target_room_id=r.id) AND l.status IN ('ended','terminated') AND coalesce((a.at AT TIME ZONE 'Asia/Taipei')::date
+           OR l.unit_id=u.id AND (r.id IS NULL OR l.target_room_id IS NULL OR l.target_room_id=r.id) AND l.status IN ('ended','terminated') AND coalesce((a.at AT TIME ZONE p.timezone)::date
              <= coalesce(l.moved_out_on,l.terminated_on,l.end_date), true)))
      ORDER BY a.contact_id, a.unit_id, a.at DESC NULLS LAST)
   SELECT * FROM (
