@@ -205,6 +205,30 @@ test("PR-043 (B-090 slice 2): only the v3 繳款 path uses the new pay reader", 
 // is unchanged from origin/main.
 const PAY_BASE = "9e296fd97e2cd52a98ce94c9c10ff0cd56312562"; // origin/main after the slice 1 re-land (#239)
 const PAY_PAGE = "src/app/t/pay/page.tsx", LEASE_LIB = "src/lib/tenant-lease.ts";
+// Spec-Change: MGT-176 — a staff save of a payment account that the gateway refuses for what was entered has its own error, so the
+// form can say so. Exactly these edits, once each; the tenant's read in payee.ts stays byte for byte.
+function withRefusedPayeeSave(source: string): string {
+  for (const [from, to] of [
+    ['import { tenantPayeeDecision, validUuid } from "./payee-rules";\n', `import { tenantPayeeDecision, validUuid } from "./payee-rules";
+
+/** The gateway read the request and refused what was entered. Every other failure stays the general one. */
+export class PayeeInputRefused extends Error {
+  constructor() { super("Payee input refused"); }
+}
+
+/** The error for a staff write that wasn't saved. */
+function writeFailure(result: Result<unknown>) {
+  return result.reason === "invalid_input" ? new PayeeInputRefused() : new Error("Payee access unavailable");
+}
+`],
+    ['throw new Error("Payee access unavailable");\n  return result.data.accountId;', 'throw writeFailure(result);\n  return result.data.accountId;'],
+    ['{ accountId, invalid: !valid });\n  if (!result.ok || !result.data) throw new Error("Payee access unavailable");', '{ accountId, invalid: !valid });\n  if (!result.ok || !result.data) throw writeFailure(result);'],
+  ]) {
+    assert.equal(source.split(from).length, 2, "payee.ts edit applies exactly once");
+    source = source.replace(from, () => to);
+  }
+  return source;
+}
 const show = (rev: string, path: string) => execFileSync("git", ["show", `${rev}:${path}`], { encoding: "utf8" });
 type PayCase = { leases: unknown[]; leaseId: string | null; history: unknown; money: unknown };
 // B-117: the 修改／撤回 actions are passed to the v3 body only (recorded like the report action).
@@ -309,7 +333,8 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): tenant-payment-history.tsx labels tenant-withdrawn/replaced reports (one edit).
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
-      : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';") : show(PAY_BASE, file);
+      : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';")
+      : file === "src/server/payee.ts" ? withRefusedPayeeSave(show(PAY_BASE, file)) : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
