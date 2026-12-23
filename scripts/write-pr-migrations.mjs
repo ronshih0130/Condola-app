@@ -19,6 +19,14 @@ const added = {
     addOnly: false,
     reason: "PLT-42-AC1 (Ron 2026-12-22, one staging test): one new private table (RLS on, no client grants) with time, tokens, cost and a result code per AI call, and two SECURITY DEFINER gateways for service_role that enforce the US$1 cap. No existing object, grant, policy, trigger or data changes.",
   },
+  "supabase/migrations/20261231235540_helper_group_told.sql": {
+    addOnly: false,
+    reason: "PLT-60 / PLT-69 / PLT-78 (Ron 2026-12-22, staging test): two nullable columns and a CHECK on app.helper_group_setups, three private functions, two service-only gateways, and new bodies for app.helper_turn and app.helper_draft_begin (same signature, SECURITY DEFINER, search path, owner and grants): words are read once the group was told about AI, no longer by a saved choice; helper_words_expire ends drafts so that their words live at most a day. The Worker before it keeps working by consent. No row is changed.",
+  },
+  "supabase/migrations/20261231235550_helper_one_tap.sql": {
+    addOnly: false,
+    reason: "PLT-78 (Ron 2026-12-22, staging test): one table (RLS on, no grants) and four columns, five private functions, six service-only gateways, and new bodies for app.helper_drafts_expire, app.helper_group_reporter, app.helper_my_setup and app.helper_form_sent (same signature, SECURITY DEFINER, search path, owner and grants): every linked tenant of the group's lease is served, the group pauses while another party is in it, and a repair sent with the form counts as sent. The repair is still created only by app.helper_draft_confirm, unchanged. The Worker before it keeps working. No row is changed.",
+  },
   "supabase/migrations/20261231235210_helper_repair_drafts.sql": {
     addOnly: false,
     reason: "PLT-60-AC5…AC8 / PLT-62-AC1 / PLT-69 (Ron 2026-12-22, one staging test): six new private tables (RLS on, no client grants) for consent, repair drafts, their short-lived message copies, one-tap handles, quiet times and the hashes of unsent messages; new SECURITY DEFINER gateways, service_role only except four for the signed-in tenant's own row (auth.uid() under the pinned company). Replaces the bodies of app.helper_group_left and app.helper_purge from 20261231235200 with the same signature, owner and grants. No other existing object, grant, policy, trigger or data changes.",

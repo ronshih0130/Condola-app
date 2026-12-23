@@ -43,7 +43,7 @@ export function TenantRepairListV3({ repairs, locale, notices, empty, newForm }:
       </div>
       <Link className="t-rp-text" href={`/t/repair?id=${encodeURIComponent(repair.id)}`}>{copy.viewProgress}</Link>
     </div>)}
-    <div className="t-rp-card t-rp-form" id="new-repair">{newForm}</div>
+    {newForm ? <div className="t-rp-card t-rp-form" id="new-repair">{newForm}</div> : null}
   </section>;
 }
 

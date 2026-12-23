@@ -33,6 +33,14 @@ export default async function TenantLayout({ children }: { children: React.React
   // B-090 (OQ-107, REVIEW-CHECKLIST 13): the flag is read after consent and session, before any other data read.
   const v3 = await brandV3EnabledForOrg(session.orgId);
   if (v3 && mail) redirect(mail);
+  // PLT-78-AC6: the helper's page opens from LINE and only explains. No app navigation; LINE's own ✕ closes it.
+  if (path === "/t/helper") return <>
+    {/* eslint-disable-next-line @next/next/no-css-tags -- the tenant page sheet, as in the v3 shell */}
+    <link rel="stylesheet" href="/brand/v3/tenant.css" />
+    {/* eslint-disable-next-line @next/next/no-css-tags -- as above */}
+    <link rel="stylesheet" href="/brand/v3/helper.css" />
+    <main className="v3-tenant-repair-frame" data-testid="helper-frame">{children}</main>
+  </>;
   const lineEnabled = await tenantLineEntryEnabled(session.orgId);
   const task = path === "/t/id" || path.startsWith("/t/id/");
   const backHref = path === "/t/id/notice" || path.startsWith("/t/id/notice/") ? "/t/id" : "/t";
