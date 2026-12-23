@@ -162,7 +162,7 @@ test("MGT-219-AC5: readings that overlap a registered month say which one, once 
   assert.deepEqual(shown(await page(view({ last, overlaps }), {}, { status: "posted", previousKwh: 1070 })), [0], "registered already");
   assert.deepEqual(shown(await page(view({ last: {}, overlaps: { [ROOM]: ["2026-10", "2027-01"] } }), {}, { status: "draft", previousKwh: 1080 })),
     [0, zh.replace("重疊。|", "重疊。|A：度數與2027 年 1 月的電費有部分重疊。|")], "an earlier and a later month, once the way on");
-  assert.equal(text(renderToStaticMarkup(<ReadingOverlap locale="en" label="A" months={["2026-10"]} />)), "|A：These readings partly overlap those registered for October 2026.|If the meter was replaced and the readings are correct, you can continue. If it wasn&#x27;t, check the readings of both months. If both are correct, contact Condola support first, so that nothing is charged twice. |Contact Condola support|");
+  assert.equal(text(renderToStaticMarkup(<ReadingOverlap locale="en" label="A" months={["2026-10"]} />)), "|A：These readings partially overlap those registered for October 2026.|If the meter was replaced and the readings are correct, you can continue. If it wasn&#x27;t, check the readings of both months. If both are correct, contact Condola support first, so that nothing is charged twice. |Contact Condola support|");
 });
 
 test("a later month registered since the review overlaps it: what happened, and to review again; no figure of that month to continue from", async () => {

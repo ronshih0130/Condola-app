@@ -47,7 +47,7 @@ const en: typeof zh = {
   filledOther: "Filled in from the last registered reading. The tenant is different now, so check that this was the reading at the start of this month.",
   source: "Last registered: {month}, {kwh} kWh",
   differs: "This differs from the last registered reading, so this bill won't continue from it.",
-  overlaps: "These readings partly overlap those registered for {other}.",
+  overlaps: "These readings partially overlap those registered for {other}.",
   overlapsCheck: "If the meter was replaced and the readings are correct, you can continue. If it wasn't, check the readings of both months. If both are correct, contact Condola support first, so that nothing is charged twice.",
   order: "{other} is already registered from the same previous reading. Confirming would charge the same electricity twice.",
   orderDo: "First open the {other} registration, change its previous reading to {this}'s current reading, review it and confirm it. Then come back and confirm {this}.",

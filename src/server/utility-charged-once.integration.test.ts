@@ -214,11 +214,12 @@ const FIRST = 20261223, SEQUENCES = 240;
 test(`${SEQUENCES} random sequences of three months: no kWh is charged in two months unless the page had named the other month`, async t => {
   const count: Seen = { sequences: 0, steps: 0, registered: 0, corrected: 0, voided: 0, refused: 0, warned: 0, twoMeters: 0, laterFirst: 0, replaced: 0, putBack: [] }, broken: { kind: string; story: string }[] = [];
   for (let n = 0; n < SEQUENCES; n++) { const found = await sequence(FIRST + n, count); if (found) broken.push(found); }
-  t.diagnostic(`seeds ${FIRST} to ${FIRST + SEQUENCES - 1}: ${JSON.stringify(count)}`);
+  const { putBack, ...numbers } = count;
+  t.diagnostic(`seeds ${FIRST} to ${FIRST + SEQUENCES - 1}: ${JSON.stringify(numbers)}`);
+  for (const one of putBack) t.diagnostic(`corrected and put back in between: ${one}`);
   const kinds = new Map<string, string[]>();
   for (const { kind, story } of broken) kinds.set(kind, [...kinds.get(kind) ?? [], story]);
-  assert.equal(broken.length, 0, `${broken.length} of ${SEQUENCES} sequences\n${[...kinds].map(([kind, stories]) => `${stories.length} x ${kind}\n  ${stories[0]}`).join("\n")}`);
-  const { putBack: _, ...numbers } = count;
+  assert.equal(broken.length, 0, `${broken.length} of ${SEQUENCES} sequences\n${[...kinds].map(([kind, stories]) => `${stories.length} x ${kind}\n  ${stories.slice(0, 3).join("\n  ")}`).join("\n")}`);
   for (const [what, n] of Object.entries(numbers)) assert.ok(n >= 20, `too few: ${what} ${n}`);
 });
 
