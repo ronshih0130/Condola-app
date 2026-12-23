@@ -456,6 +456,14 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");
   }
+  // Spec-Change: MGT-204-AC10 (CoS 2026-12-23). Remove only the question, right after the tenant's insert, whether staff took this person off
+  // the lease while the insert waited (exactly once); a no refuses the repair. DB behaviour: mgt204-add-cotenant.integration.test.ts.
+  const stillTenant = "      // MGT-204-AC10: the insert waits while staff take this person off the lease. Whoever reported a repair can open it, so ask again.\n" +
+    "      if (!(await one<{ ok: boolean }>(client, `SELECT app.is_lease_tenant($1) AS ok`, [input.leaseId])).ok) throw new FlowError(\"errors.forbidden\");\n";
+  assert.equal(stripped.split(stillTenant).length, 2);
+  assert.ok(head.indexOf(stillTenant) > head.indexOf("INSERT INTO maintenance_tickets") && head.indexOf(stillTenant) < head.indexOf("app.note_ticket_opened"),
+    "asked in the tenant's half only, after the insert and before anything else is written");
+  stripped = stripped.replace(stillTenant, "");
   // Spec-Change: the next number is read on the transaction's own connection, so a report never holds one connection while it waits for a second.
   assert.equal(stripped.split("await nextTicketNumber(client, lease.org_id)").length, 2);
   stripped = stripped.replace("await nextTicketNumber(client, lease.org_id)", "await nextTicketNumber(lease.org_id)");

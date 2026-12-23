@@ -64,3 +64,10 @@ html[data-brand="v2"][data-brand-v3] .v3-lease-skeleton { display:block; height:
   html[data-brand="v2"][data-brand-v3] .v3-lease-card { padding:16px; }
   html[data-brand="v2"][data-brand-v3] .v3-lease-bill { grid-template-columns:minmax(0,1fr) auto auto; }
 }
+/* MGT-204: adding a co-tenant and taking one out, on the 租客 card */
+html[data-brand="v2"][data-brand-v3] .v3-cotenant-button { justify-self:start; padding:0; border:0; background:none; font-family:inherit; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3] .v3-cotenant-way { display:flex; align-items:center; gap:8px; min-height:44px; }
+html[data-brand="v2"][data-brand-v3] .v3-cotenant-list { display:grid; gap:4px; max-height:240px; overflow:auto; }
+html[data-brand="v2"][data-brand-v3] .v3-cotenant-list button { min-height:44px; padding:8px 12px; text-align:left; font:inherit; color:var(--c-text); background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-lg); cursor:pointer; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-cotenant-list button[aria-pressed="true"] { border-color:var(--c-primary); box-shadow:inset 0 0 0 1px var(--c-primary); }
+html[data-brand="v2"][data-brand-v3] .v3-lease-role { margin-inline:8px; color:var(--c-text-2); font-size:14px; }
