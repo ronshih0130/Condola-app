@@ -1,6 +1,7 @@
 import type { Client } from "pg";
 import { one } from "./db";
 import { FlowError } from "./errors";
+import { paymentMonthDaySql } from "./payment-report-month";
 
 export type PreviousStatementClosing = {
   id: string;
@@ -100,11 +101,11 @@ export async function selectStatementAccountingFacts(client: Client, orgId: stri
              LEFT JOIN app.b010_payment_confirmations c ON c.org_id=p.org_id AND c.payment_id=p.id
              LEFT JOIN app.b010_lease_collectors lc ON lc.org_id=p.org_id AND lc.lease_id=p.lease_id
             WHERE guard.admitted AND guard.bypass AND p.org_id=$1 AND p.id=ANY($6::uuid[])
-              AND p.currency=$3 AND p.status='confirmed' AND p.paid_on >= $4::date
-              AND p.paid_on < ($4::date + interval '1 month')
+              AND p.currency=$3 AND p.status='confirmed' AND ${paymentMonthDaySql("p")} >= $4::date
+              AND ${paymentMonthDaySql("p")} < ($4::date + interval '1 month')
               AND EXISTS (SELECT 1 FROM public.property_owners po
                 WHERE po.org_id=p.org_id AND po.owner_contact_id=$2 AND po.property_id=l.property_id
-                  AND (po.effective_to IS NULL OR po.effective_to >= $4::date))
+                  AND (po.effective_to IS NULL OR po.effective_to >= $4::date OR p.report_month IS NOT NULL))
          ) receipts ON true`,
       [orgId,ownerContactId,currency,periodStart,authority.authenticated,paymentIds]);
     usable = true;

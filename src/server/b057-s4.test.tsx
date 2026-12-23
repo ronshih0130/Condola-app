@@ -48,6 +48,12 @@ test("S4 panel (R10-PAY-SHOT-PANEL, D2 = A): title, read-only 金額 / 繳款日
   assert.ok(anchors(html).some(([href, label]) => href === "/m/payments?month=2026-11&tab=yours" && label === "取消"), "cancel keeps the page (AC5)");
   for (const word of ["收款日期", "確認已收到", "代屋主"]) assert.ok(!html.includes(word), word);
 });
+test("MGT-200-AC1: a late payment's note stands under the date; a confirmed one shows the month it really counts in", () => {
+  const line = (html: string) => html.match(/data-testid="payment-month-note">([^<]*)</)?.[1];
+  assert.equal(line(drawer(ready({ reportMonth: "2026-12" }))), "11 月的屋主報表不會再變動。請照實填寫日期，此筆款項會計入 12 月的報表。");
+  assert.equal(line(drawer(ready({ status: "confirmed", reportMonth: "2027-01" }))), "2026 年 11 月的屋主報表不會再變動，此筆款項因此計入 2027 年 1 月的報表。");
+  for (const panel of [ready(), ready({ reportMonth: null }), ready({ status: "rejected", reportMonth: "2026-12" })]) assert.equal(line(drawer(panel)), undefined);
+});
 test("S4 states: already confirmed (no button), read error with retry inside the panel, no permission; skeleton without NT$0", () => {
   const done = drawer(ready({ status: "confirmed" }));
   assert.ok(done.includes("已確認繳款")); assert.doesNotMatch(done, /<form|btn pri/);
@@ -94,6 +100,7 @@ async function renderMonth(source: string, flag: boolean, params: Record<string,
   const trace: unknown[] = [];
   const data = { month: "2026-11", tab: "yours", bills: { state: "ready", rows: [] }, reports: { state: "ready" }, cursor: undefined };
   const mod = compile(source, {
+    "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
     "./screenshot": { ConfirmScreenshot: () => null },
     "../../../../server/money-page": { readMoneyPage: async (_s: Session, _p: unknown, opts: unknown) => { trace.push(["read", opts]); return data; },
@@ -170,6 +177,14 @@ test("MGT-114-AC1/AC5 and MGT-169-AC3: confirm navigations reset the money skele
     await t.test(`${page}: reject done`, () => assert.notEqual(drawerKey, doneKey));
     assert.equal(doneKey, listKey, "consuming done keeps the list boundary");
   }
+});
+test("a bill the money month does not list: the page goes to the address the reader names, before anything renders", async () => {
+  const elsewhere = `/m/leases/${id(8)}?tab=pay#bill-2026-11`, went: string[] = [];
+  await assert.rejects(renderMonth(read("src/components/v3/m/money/page.tsx"), false, { tab: "all", bill: id(8) }, {
+    "next/navigation": { redirect: (to: string) => { went.push(to); throw new Error("NEXT_REDIRECT"); } },
+    "../../../../server/money-page": { readMoneyPage: async () => ({ month: "2026-11", tab: "all", elsewhere }) },
+  }), /NEXT_REDIRECT/);
+  assert.deepEqual(went, [elsewhere]);
 });
 test("money Suspense identity covers each body query parameter", async t => {
   const source = read("src/components/v3/m/money/page.tsx");
