@@ -253,7 +253,7 @@ function pageMocks(v3: boolean, pending = [row], overview: boolean | "throws" = 
     // B-064: the notification landing on 首頁 (via=n only); these renders carry no notification context.
     "@/components/v3/notifications/owner-landing": { ownerLanding: async () => ({ kind: "none" }) },
     // B001-S3 signer UI: the 3.0 signing card on 首頁; these renders have no 3.0 signing (OFF parity unchanged).
-    "@/components/esign-signer-v3-route": { SigningHome3: async () => null },
+    "@/components/esign-signer-v3-route": { SigningHome3: async () => null, OwnerSigningHome3: async () => ({ signing: null, signings: 0 }) },
     // B-062 O-HOME summary row (OWN-27-AC1/AC2) and the live 總覽 link on O-EMPTY.
     "@/components/v3/owner/overview": { OWNER_OVERVIEW_HREF: "/o/overview", OwnerSummaryLoading: () => <i data-summary-loading="" />,
       ownerOverviewLandingHref: (_params: unknown, property: string) => `/o/overview?property=${property}#owner-property-${property}` },

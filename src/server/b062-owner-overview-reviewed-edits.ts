@@ -44,6 +44,8 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ]
   ],
   "src/app/o/page.tsx": [
+    // Spec-Change: MGT-203-AC5: the signing cards come with their count, for the first line of 首頁.
+    ['import { SigningHome3 } from', 'import { OwnerSigningHome3 } from'],
     // OWN-38-AC1…AC9: exact additional owner-payment host edits.
     ["", 'import { PaymentRecords } from "@/components/v3/owner/payment-records";\nimport { ownerPaymentRecords } from "@/server/b062-owner-payments";\nimport { ownerPaymentsEnabled, isOwnerPaymentPersona } from "@/server/b062-owner-payment-context";\nimport { ownerPendingPaymentsAction } from "@/server/b062-owner-payment-actions";\n'],
     ["", '  const paymentEnabled = isOwnerPaymentPersona(session) && await ownerPaymentsEnabled(session);\n  if (paymentEnabled && params.paymentRecords === "1") return <PaymentRecords locale={session.locale} rows={await ownerPaymentRecords(session)} />;\n  const payments = paymentEnabled ? await ownerPendingPaymentsAction() : undefined;\n'],
@@ -92,7 +94,7 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ],
     [
       "firm={privacy.name} signing={await SigningHome3({ session })} />",
-      "firm={privacy.name} signing={await SigningHome3({ session })} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}\n      summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} /></Suspense> : undefined} />"
+      "firm={privacy.name} {...await OwnerSigningHome3(session)} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}\n      summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} /></Suspense> : undefined} />"
     ],
     [
       "",

@@ -75,3 +75,9 @@ export function TenantSignedFile3({ view }: { view: SignerView3 | null }) {
   if (!view || !["completed", "superseded"].includes(view.versionStatus)) return null;
   return <p><a href={`/api/esign/${view.caseId}/${view.versionId}?final=1`} download>下載已簽署的租約</a></p>;
 }
+
+/** MGT-203-AC5: the owner's 首頁 lists the leases waiting for this owner in 待你處理, and its first line counts them. */
+export async function OwnerSigningHome3(session: Session): Promise<{ signing: React.ReactNode; signings: number }> {
+  const tasks = await signerTasksUI3(session);
+  return { signings: tasks.length, signing: tasks.length ? <><SignerStyle3 />{tasks.map(view => <SigningTaskV3 key={view.versionId} view={view} party="o" />)}</> : null };
+}
