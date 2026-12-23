@@ -1,6 +1,7 @@
 import { brandV3ReadForOrg } from "./brand-v3";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { LEASE_RENEWAL_FLAG_SQL } from "./b071-renewal-lane";
+import { countsAndRows } from "./counts-and-rows";
 import { query, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { isMoveOutNoticeGloballyEnabled, moveOutNoticeAdmitted } from "./move-out-notice";
@@ -159,11 +160,11 @@ WITH spaces AS (
      AND NOT EXISTS (SELECT 1 FROM early e WHERE e.target_kind = c.target_kind AND e.target_id = c.target_id)
 )`;
 
+const COUNTS = "SELECT kind, count(*)::int AS count FROM matters GROUP BY kind";
 export const COUNTS_SQL_FOR_TEST = `${MATTERS_SQL}
-SELECT kind, count(*)::int AS count FROM matters GROUP BY kind`;
+${COUNTS}`;
 
-export const LISTS_SQL_FOR_TEST = `${MATTERS_SQL}
-SELECT m.kind, m.target_kind, m.target_id::text, m.property_id::text, m.place, m.lease_id::text,
+const LISTS = `SELECT m.kind, m.target_kind, m.target_id::text, m.property_id::text, m.place, m.lease_id::text,
        m.date::text, CASE WHEN m.kind = 'vacant' THEN $2::date - m.date ELSE m.date - $2::date END AS day_number,
        tenant.display_name AS tenant_name, m.rent_minor::text AS rent_minor, m.rent_currency, m.reason
   FROM (SELECT * FROM matters
@@ -179,12 +180,38 @@ SELECT m.kind, m.target_kind, m.target_id::text, m.property_id::text, m.place, m
   ) tenant ON true
  ORDER BY CASE m.kind WHEN 'renewal_ask' THEN 0 WHEN 'early_vacancy' THEN 1 ELSE 2 END,
           m.date ASC NULLS LAST, coalesce(m.lease_id, m.target_id), m.target_kind`;
+export const LISTS_SQL_FOR_TEST = `${MATTERS_SQL}
+${LISTS}`;
+/** 今天: the same counts and list from one reading of the matters, with each room's unit (the row's link). $1 to $6 as above. */
+export const RENTAL_TURNS_SQL = countsAndRows(MATTERS_SQL, COUNTS, `SELECT l.*, CASE WHEN l.target_kind = 'room' THEN
+  (SELECT r.unit_id::text FROM rooms r JOIN units u ON u.id = r.unit_id AND u.org_id = $1 WHERE r.org_id = $1 AND r.id = l.target_id::uuid) END AS unit_id
+ FROM (${LISTS}) l`);
 
-type ListRow = {
+export type RentalTurnListRow = {
   kind: RentalTurnKind; target_kind: RentalTurnRow["targetKind"]; target_id: string; property_id: string;
   place: string; lease_id: string | null; date: string | null; day_number: number | null; tenant_name: string | null;
   rent_minor: string | null; rent_currency: string | null; reason: "declined" | "notice" | null;
 };
+
+export type RentalTurnCount = { kind: RentalTurnKind; count: number };
+export function rentalTurnsFrom(kinds: RentalTurnCount[], rows: RentalTurnListRow[]): Extract<StaffRentalTurns, { state: "ready" }> {
+  const counts = { vacant: 0, renewalAsk: 0, earlyVacancy: 0 };
+  for (const row of kinds) {
+    const key = { vacant: "vacant", renewal_ask: "renewalAsk", early_vacancy: "earlyVacancy" } as const;
+    counts[key[row.kind]] = row.count;
+  }
+  return { state: "ready", counts, mine: rows.map((r): RentalTurnRow => ({
+    kind: r.kind, targetKind: r.target_kind, targetId: r.target_id, propertyId: r.property_id,
+    place: r.place, tenantName: r.tenant_name, leaseId: r.lease_id, date: r.date, dayNumber: r.day_number,
+    rentMinor: r.rent_minor, rentCurrency: r.rent_currency, reason: r.reason,
+  })) };
+}
+/** Asia/Taipei calendar day (R2). */
+export function rentalToday(now: Date): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(now);
+}
 
 export async function staffRentalTurns(session: Session, deps: Deps = {}): Promise<StaffRentalTurns> {
   const v3 = deps.v3 ?? brandV3ReadForOrg;
@@ -197,9 +224,7 @@ export async function staffRentalTurns(session: Session, deps: Deps = {}): Promi
     assertPerm(admitted, "props.view");
     const flags = await gates(admitted);
     if (!flags.enabled) return { state: "off" };
-    const today = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
-    }).format((deps.now ?? (() => new Date()))());
+    const today = rentalToday((deps.now ?? (() => new Date()))());
     return await transaction(admitted.userId, async (client) => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "leases.edit", () =>
@@ -208,17 +233,9 @@ export async function staffRentalTurns(session: Session, deps: Deps = {}): Promi
             "SELECT app.has_role($1::uuid, '{admin,manager}'::org_role[]) AS ok", [admitted.orgId]);
           if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
           const params = [admitted.orgId, today, admitted.environment, flags.vacant, flags.earlyVacancy, flags.renewal];
-          const counts = { vacant: 0, renewalAsk: 0, earlyVacancy: 0 };
-          for (const row of (await client.query<{ kind: RentalTurnKind; count: number }>(COUNTS_SQL_FOR_TEST, params)).rows) {
-            const key = { vacant: "vacant", renewal_ask: "renewalAsk", early_vacancy: "earlyVacancy" } as const;
-            counts[key[row.kind]] = row.count;
-          }
-          const rows = (await client.query<ListRow>(LISTS_SQL_FOR_TEST, [...params, RENTAL_TURN_LIST_LIMIT])).rows;
-          return { state: "ready" as const, counts, mine: rows.map((r): RentalTurnRow => ({
-            kind: r.kind, targetKind: r.target_kind, targetId: r.target_id, propertyId: r.property_id,
-            place: r.place, tenantName: r.tenant_name, leaseId: r.lease_id, date: r.date, dayNumber: r.day_number,
-            rentMinor: r.rent_minor, rentCurrency: r.rent_currency, reason: r.reason,
-          })) };
+          const counts = (await client.query<RentalTurnCount>(COUNTS_SQL_FOR_TEST, params)).rows;
+          const rows = (await client.query<RentalTurnListRow>(LISTS_SQL_FOR_TEST, [...params, RENTAL_TURN_LIST_LIMIT])).rows;
+          return rentalTurnsFrom(counts, rows);
         }));
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {

@@ -12,6 +12,8 @@ const copy = {
     ownerTitle: "邀請", tenantTitle: "租客邀請・{name}", sentAt: "邀請時間", sentTo: "寄到",
     identity: "身分", primary: "主要租客", coTenant: "共同承租人", roleOwner: "屋主", roleTenant: "租客",
     elsewhere: "{name}已有一份待接受的邀請（{role}{sep}{place}）。該邀請接受或失效後，即可在此邀請。", sep: "・", elsewhereLink: "前往該邀請",
+    // MGT-158-AC24 (2026-12-22): the same line under 「送出簽署」; only the ending differs.
+    elsewhereSigning: "{name}已有一份待接受的邀請（{role}{sep}{place}）。該邀請接受或失效後，即可送出簽署。",
     copy: "複製連結", qr: "顯示 QR", resendEmail: "再寄一次 Email", resendSms: "再寄一次簡訊", regenerate: "重新產生連結",
     regenLine: "重新產生後，舊連結即失效。",
     none: "尚未邀請。按「複製連結」即產生邀請連結。",
@@ -27,6 +29,7 @@ const copy = {
     ownerTitle: "Invitation", tenantTitle: "Tenant invitation · {name}", sentAt: "Invited", sentTo: "Sent to",
     identity: "Role", primary: "Primary tenant", coTenant: "Co-tenant", roleOwner: "Owner", roleTenant: "Tenant",
     elsewhere: "{name} already has a pending invitation ({role}{sep}{place}). You can invite here once that invitation is accepted or expires.", sep: " · ", elsewhereLink: "Go to that invitation",
+    elsewhereSigning: "{name} already has a pending invitation ({role}{sep}{place}). You can send this for signing once it is accepted or expires.",
     copy: "Copy link", qr: "Show QR", resendEmail: "Resend email", resendSms: "Resend text", regenerate: "Generate a new link",
     regenLine: "After a new link is generated, the old link no longer works.",
     none: "Not invited yet. Press “Copy link” to create an invitation link.",
@@ -38,3 +41,9 @@ const copy = {
 } as const;
 export type InviteCardCopy = (typeof copy)["zh-TW"] | (typeof copy)["en"];
 export function inviteCardCopy(locale: Locale): InviteCardCopy { return copy[locale]; }
+
+/** The pending-elsewhere line, on the invitation card and under 「送出簽署」. */
+export function inviteElsewhereLine(c: ReturnType<typeof inviteCardCopy>, template: "elsewhere" | "elsewhereSigning", data: { name: string; role: "owner" | "tenant"; place: string }) {
+  return c[template].replace("{name}", () => data.name).replace("{role}", data.role === "owner" ? c.roleOwner : c.roleTenant)
+    .replace("{sep}", data.place ? c.sep : "").replace("{place}", () => data.place);
+}

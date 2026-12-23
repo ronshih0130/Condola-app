@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import ts from "typescript";
 import * as model from "./esign-model";
 import * as copy from "../../../../i18n/lanes/brand-v3-esign";
+import * as inviteCopy from "../../../../i18n/lanes/brand-v3-invite-card";
 import type { EsignCardProps } from "./esign-card";
 
 type Node = React.ReactElement<Record<string, unknown>>;
@@ -18,7 +19,7 @@ function harness(input: Partial<EsignCardProps> = {}) {
   const hooks = { ...React, useEffect() {}, useState(value: unknown) { const i = cursor++; if (!(i in cells)) cells[i] = value;
     return [cells[i], (value: unknown) => { cells[i] = typeof value === "function" ? value(cells[i]) : value; }]; },
     useRef(value: unknown) { const i = cursor++; if (!(i in cells)) cells[i] = { current: value }; return cells[i]; } };
-  const mocks: Record<string, unknown> = { react: hooks, "./esign-model": model, "../../../../i18n/lanes/brand-v3-esign": copy,
+  const mocks: Record<string, unknown> = { react: hooks, "./esign-model": model, "../../../../i18n/lanes/brand-v3-esign": copy, "../../../../i18n/lanes/brand-v3-invite-card": inviteCopy,
     "next/navigation": { useRouter: () => ({ refresh() { refreshes++; } }) },
     "./esign-views": Object.fromEntries(["SigningSendForm", "SigningStatus", "SigningVoidForm", "SigningDocumentForm", "SigningLogContent"].map(name => [name, name])),
   };
@@ -51,6 +52,24 @@ test("AC24 send refusals render their sentence and permit retry; thrown failures
     assert.equal(form.props.error, model.refusalSentence(reason, "王怡君", "安居物業", 12));
     assert.equal(form.props.busy, false); assert.equal(h.refreshes(), 0);
     await submit(); assert.equal(calls, 2);
+  }
+});
+test("MGT-160-AC9 / MGT-158-AC24 an open invitation for another lease is named under 送出簽署, with the way to it; the next try clears it", async () => {
+  for (const [locale, line, label] of [
+    ["zh-TW", "租客乙已有一份待接受的邀請（租客・信義路 2 樓）。該邀請接受或失效後，即可送出簽署。", "前往該邀請"],
+    ["en", "租客乙 already has a pending invitation (Tenant · 信義路 2 樓). You can send this for signing once it is accepted or expires.", "Go to that invitation"],
+  ] as const) {
+    let first = true;
+    const h = harness({ locale, send: async () => {
+      if (!first) return { ok: false, reason: "generic" };
+      first = false;
+      return { ok: false, error: "errors.forbidden", reason: "invitation", elsewhere: { name: "租客乙", role: "tenant", place: "信義路 2 樓", href: "/m/leases/other" } };
+    } });
+    const submit = () => (h.node("SigningSendForm").props.onSubmit as (e: unknown) => Promise<void>)({ preventDefault() {}, currentTarget: undefined });
+    await submit();
+    assert.deepEqual([h.node("SigningSendForm").props.error, h.node("SigningSendForm").props.errorLink, h.node("SigningSendForm").props.busy], [line, { href: "/m/leases/other", label }, false]);
+    await submit();
+    assert.deepEqual([h.node("SigningSendForm").props.error, h.node("SigningSendForm").props.errorLink], [copy.esignCopy(locale).saveFailure, undefined]);
   }
 });
 test("AC10 halted paper handoff prefills the verbatim approved reason and opens paper only after successful void", async () => {
