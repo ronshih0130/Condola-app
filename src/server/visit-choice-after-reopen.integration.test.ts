@@ -1216,7 +1216,7 @@ for (const how of ["by the slots", "by phone"] as const) test(`both tenants answ
 
 test("nobody reads a visit time agreed after the day they left, also when they alone answered or said 可以 themselves", async () => {
   const stays = await second(), slot = await fixture(), phone = await fixture(), yes = await fixture(), entry = await fixture({ choice: "authorised_entry" });
-  const starts = new Map([[slot, dayAt(false)], [phone, T2], [yes, T1], [entry, T1]]), every = [...starts.keys()];
+  const starts = new Map([[slot, dayAt(false)], [phone, T1], [yes, T1], [entry, T1]]), every = [...starts.keys()];
   recorded(await propose(slot, dayAt(false)));
   recorded(await staffPhone(phone));
   assert.equal(await accepts(yes, recorded(await propose(yes))), "recorded");
