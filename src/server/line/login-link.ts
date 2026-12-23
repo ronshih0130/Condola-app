@@ -3,7 +3,7 @@ import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, lineJoinEnabledOn
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "../portal-tenant-gate";
 import { lineHandoffBrandOn, mintLiffHandoffOn, recordPhoneMintOn } from "./invite-handoff";
 import { buildLiffFlowPath, unifiedChannelOn, type LiffMode } from "./liff-url";
-import { openPhoneAttempt, phoneSlot, sealPhoneAttempt, sealPhoneReturn } from "./phone-return";
+import { openPhoneAttempt, phoneSlot, phoneTicksSeconds, sealPhoneAttempt, sealPhoneReturn, type PhoneTicks } from "./phone-return";
 import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
 import { inviteBrandV3 } from "../invite-brand";
@@ -467,8 +467,8 @@ export async function exchangeLineSession(handle: string, proof: BrowserProof, i
  });
 }
 export async function acceptLineLink(input: AuthInput & { flow: string; idToken?: string; emailCode?: string; consentTextKey?: string; portalConsent?: string; orgId?: string; contactId?: string },
- proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta, purpose: "invite" | "bind") {
- if (purpose === "invite") {
+ proof: BrowserProof, resolve: SecretResolver, meta: RequestMeta, purpose: "invite" | "bind", ticks?: PhoneTicks) {
+ if (purpose === "invite" && !ticks) {
   const emailJoin = await acceptInviteEmailCode(input, proof, resolve, meta);
   if (emailJoin) return emailJoin;
  }
@@ -551,12 +551,21 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
   // Same locked branch predicate as inviteJoinViewOn's joinWithoutCredentials card.
   // Preserve existing refusals first; any tentative account/contact writes roll back on rejection.
   if (joinedWithoutCredentials && input.portalConsent !== "true") rejectLine(403, "consent_required");
-  return finishInviteLinkOn(c, f, userId, invitation, input.consentTextKey, meta, input.sessionToken, joinedWithoutCredentials);
+  // PLT-76-AC11: ticks made before LINE join only a new account or this LINE's own, and only for this invitation.
+  if (ticks && (!joinedWithoutCredentials || ticks.invite !== f.invitation_hash || ticks.at <= Date.now() - phoneTicksSeconds * 1000)) rejectLine(403, "consent_required");
+  return finishInviteLinkOn(c, f, userId, invitation, input.consentTextKey, meta, input.sessionToken, joinedWithoutCredentials, ticks && new Date(ticks.at));
  });
 }
 
+/** PLT-76-AC11: this LINE account is linked to another login. Only the wording depends on it; app.b033_link still decides, under its locks. */
+export async function lineLinkedToAnother(c: Client, f: Pick<LineFlow, "line_channel_id" | "verified_hash">, userId: string): Promise<boolean> {
+ return !!(await c.query(`SELECT 1 FROM app.b033_line_identities
+  WHERE line_channel_id=$1 AND provider_user_hash=$2 AND user_id<>$3 AND status='linked' AND unlinked_at IS NULL`, [f.line_channel_id, f.verified_hash, userId])).rows[0];
+}
+
 export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string, invitation: Invite | null,
- consentTextKey: string, meta: RequestMeta, sessionToken?: string, joinedWithoutCredentials = false) {
+ consentTextKey: string, meta: RequestMeta, sessionToken?: string, joinedWithoutCredentials = false, agreedAt?: Date) {
+  if (invitation && await lineLinkedToAnother(c, f, userId)) throw new LineError(409, "identity_conflict", undefined, true);
   const linkId = (await c.query("SELECT app.b033_link($1,$2,$3,$4) AS id", [f.id, f.verified_hash, userId, consentTextKey])).rows[0].id as string;
   await refreshVerifiedRecipientOn(c, f);
   if (invitation) {
@@ -565,7 +574,7 @@ export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string,
   }
   if (joinedWithoutCredentials) {
    // Both flagged LINE acceptance branches already required explicit portal consent.
-   const record = buildStoredConsent("portal");
+   const record = buildStoredConsent("portal", agreedAt);
    await appendConsentOn(c, userId, record);
    await writeConsentSql(userId, record, c);
   }
@@ -640,19 +649,21 @@ export async function inviteJoinPlaceOn(c: Client, f: LineFlow, leaseId: string 
 }
 
 /** PLT-75: the same create and start transactions, committed together before the anchor is published. */
-export async function preparePhoneLogin(inviteToken: string, proof: BrowserProof, origin: string, retry: boolean) {
+export async function preparePhoneLogin(inviteToken: string, proof: BrowserProof, origin: string, retry: boolean, card = false) {
  return lineTransaction(async c => {
   const created = await createLineFlowOn(c, { purpose: "invite", inviteToken, handoff: "true" }, proof, { phoneInvite: true });
   const state = "p75_" + randomProof();
-  const started = await startLineLoginOn(c, created.flow, proof, origin, { state, retry, seal: sealPhoneAttempt(phoneSlot(state), inviteToken) });
-  const recovery = sealPhoneReturn(phoneSlot(state), inviteToken);
+  const started = await startLineLoginOn(c, created.flow, proof, origin, { state, retry,
+   // PLT-76-AC11: a second trip stores no seal and finishes only in its own window.
+   ...(card ? {} : { seal: sealPhoneAttempt(phoneSlot(state), inviteToken) }) });
+  const recovery = sealPhoneReturn(phoneSlot(state), inviteToken, Date.now(), card ? 2 : 0);
   return { ...started, state, flow: created.flow, recovery };
  });
 }
 export async function startLineLogin(handle: string, proof: BrowserProof, origin: string) {
  return lineTransaction(c => startLineLoginOn(c, handle, proof, origin));
 }
-async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, origin: string, phone?: { state: string; retry: boolean; seal: string }) {
+async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, origin: string, phone?: { state: string; retry: boolean; seal?: string }) {
   const f = await flowOn(c, handle, proof, true);
   await checkInviteFlowOn(c, f);
   if (f.oauth_started_at || f.verified_hash) rejectLine(409, "already_consumed");
@@ -666,7 +677,8 @@ async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, 
    redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry }), verifier };
 }
 /** PLT-75-AC7. Lock the invitation before the flow, as for acceptance. Never admit an
- * exchange, mint a flow, or expose a handle to the returning browser. */
+ * exchange, mint a flow, or expose a handle to the returning browser. One attempt at a time:
+ * opening the seal also closes this attempt, and the invitation continues with a new one. */
 export async function recoverPhoneInvite(state: string) {
  const hash = lineHash(state), slot = phoneSlot(state);
  return lineTransaction(async c => {
@@ -685,14 +697,14 @@ export async function recoverPhoneInvite(state: string) {
     WHERE state_hash=$1 AND return_seal IS NOT NULL AND kind='invite' AND persona='tenant'
      AND consumed_at IS NULL AND verified_hash IS NULL AND oauth_started_at IS NOT NULL
      AND attempts<5 AND expires_at>clock_timestamp() FOR UPDATE
-  ) UPDATE app.b033_line_flows f SET return_seal=NULL FROM prior
+  ) UPDATE app.b033_line_flows f SET return_seal=NULL,consumed_at=clock_timestamp() FROM prior
    WHERE f.id=prior.id AND f.id=$2 AND f.invitation_id=$3 AND f.invitation_hash=$4
     AND f.org_id=$5 AND f.contact_id=$6 AND f.line_channel_id=$7 AND f.entry_unified AND f.expires_at>clock_timestamp()
    RETURNING prior.return_seal`, [hash, peek.id, peek.invitation_id, peek.invitation_hash, peek.org_id, peek.contact_id, peek.line_channel_id])).rows[0];
   if (!taken) return null;
   const token = openPhoneAttempt(slot, taken.return_seal);
   if (!token || hashInviteToken(token) !== peek.invitation_hash) return null;
-  // A dead invitation must not restore the spent seal by rolling back the transaction.
+  // A dead invitation must not restore the spent seal or the closed attempt by rolling back the transaction.
   const invite = await inviteOn(c, peek.invitation_id, peek.invitation_hash).catch(error => {
    if (error instanceof LineError) return null;
    throw error;

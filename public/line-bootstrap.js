@@ -255,7 +255,10 @@ function startOAuth(flow) { location.assign("/api/line/login/start?flow=" + enco
 
 // On private pages use an empty Referer and retain Origin for CSRF validation.
 function recoverPhoneJoin(flow, error) {
- if (!/^line-[a-f0-9]{24}$/.test(flow) || !["csrf", "flow_expired", "not_found", "already_consumed", "invite_expired"].includes(error?.message)) return false;
+ if (!/^line-[a-f0-9]{24}$/.test(flow)) return false;
+ // PLT-76-AC11: someone else is signed in here. Their invitation page says so and offers to sign out.
+ if (error?.message === "account_mismatch") { location.replace("/accept/" + flow + "?line=incomplete"); return true; }
+ if (!["csrf", "flow_expired", "not_found", "already_consumed", "invite_expired"].includes(error?.message)) return false;
  location.replace("/accept/" + flow);
  return true;
 }
@@ -302,6 +305,22 @@ async function runLinePortal(config, sdk) {
       if (busy) return;
       busy = true;
       try { await work(); } catch (error) { if (!recoverPhoneJoin(config.flow, error)) showError(error); } finally { busy = false; }
+    }
+    async function finishTicked() {
+      const waiting = document.getElementById("line-finishing");
+      let joined = false;
+      try {
+        const result = await post("/api/line/invites/accept", { flow: config.flow, ticked: "true" });
+        joined = true;
+        await confirmSession();
+        next(result.next || "/t");
+      } catch (error) {
+        if (recoverPhoneJoin(config.flow, error)) return;
+        if (waiting) waiting.hidden = true;
+        showError(error);
+        // Another person's LINE cannot be helped by asking again. Anything else can: show the last step.
+        if (!joined && !["identity_conflict", "contact_company"].includes(error?.message)) form.hidden = false;
+      }
     }
     // Recovery management remains usable without a LINE SDK or live provider availability.
     if (config.purpose === "manage") {
@@ -355,6 +374,8 @@ async function runLinePortal(config, sdk) {
           }
           submit.disabled = false;
         }
+        // PLT-76-AC11: both boxes were ticked in this window before LINE. The server holds them; finish without a card.
+        if (config.joinTicked === true && config.purpose === "invite" && config.joinWithoutCredentials) await finishTicked();
         return;
       }
       if (config.flow) { startOAuth(config.flow); return; }
@@ -644,6 +665,7 @@ function runInviteEmailCode(config) {
 function lineResponseError(result) {
  const error = new Error(result?.error || "line_unavailable");
  if (result?.error === "contact_company" && typeof result.company === "string") error.company = result.company;
+ if (result?.linked === true) error.linked = true;
  return error;
 }
 function showLineStatus(status, error) {
@@ -651,6 +673,10 @@ function showLineStatus(status, error) {
  const copy = status.dataset;
  if (error?.message === "contact_company" && error.company?.trim() && copy?.contactCompany) {
   status.textContent = copy.contactCompany.replace("{company}", () => error.company);
+ } else if (error?.message === "identity_conflict" && error.linked && copy?.linked) {
+  status.textContent = copy.linked;
+  // Nothing else on this card can help: only the sentence and the way to Email stay.
+  for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = part.id !== "line-email-way";
  } else if (error?.message === "rate_limited" && copy?.wait) status.textContent = copy.wait;
  else if (copy?.unavailable) status.textContent = copy.unavailable;
  status.hidden = false;

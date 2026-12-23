@@ -12,6 +12,7 @@ const copy = {
     line: "用 LINE 加入", email: "用 Email 加入",
     // PLT-76-AC1/AC2: the card after LINE is the last step, not the start again.
     lastStep: "LINE 已確認，最後一步", agree: "同意並加入", agreeMissing: "請先勾選兩項，才能加入。",
+    otherAccount: "你目前登入的是另一個帳號。請先登出，再繼續加入{company}。",
     existing: "已有帳號？登入後加入",
     create: "建立帳號並加入", signin: "登入並加入",
     deadTitle: "加入連結已失效",
@@ -25,6 +26,7 @@ const copy = {
     line: "Join with LINE", email: "Join with email",
     // PLT-76: draft English.
     lastStep: "LINE confirmed, last step", agree: "Agree and join", agreeMissing: "Tick both boxes to join.",
+    otherAccount: "You are signed in to a different account. Please sign out first, then continue joining {company}.", // PLT-76-AC11, draft English
     existing: "Already have an account? Sign in to join",
     create: "Create account and join", signin: "Sign in and join",
     deadTitle: "This join link has expired",

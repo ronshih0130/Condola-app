@@ -29,6 +29,7 @@ body:has(.inv-v3) > .top, body:has(.inv-v3) > .env-banner { display: none; }
 .inv-v3 .inv-v3-inp[readonly] { background: var(--c-surface-2); }
 .inv-v3 .inv-v3-alert { padding: 12px 16px; border-radius: var(--r-md); color: var(--c-danger); background: var(--c-danger-soft); }
 .inv-v3 .inv-v3-next { padding: 12px 16px; border-radius: var(--r-md); color: var(--c-text); background: var(--c-info-soft); }
+.inv-v3 .inv-v3-missing { margin: 0; color: var(--c-danger); }
 .inv-v3 .radio { display: flex; gap: 8px; align-items: flex-start; }
 .inv-v3 :is(button, a):focus-visible, .inv-v3 input:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 3px; }
 .inv-v3 .inv-v3-other .card { margin: 0 !important; padding: 0 !important; box-shadow: none !important; background: transparent !important; }

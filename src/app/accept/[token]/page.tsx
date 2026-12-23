@@ -2,11 +2,13 @@ import { maskInviteEmail } from "@/lib/invite-mask";
 import { lineCardEnabled } from "@/server/line/card-gate";
 import { handoffSecretReady } from "@/server/line/invite-handoff";
 import { LineInviteEntry } from "@/components/line-invite-entry";
-import { lineInviteEntry } from "@/server/line/tenant-entry";
+import { lineInviteEntry, signedInElsewhere } from "@/server/line/tenant-entry";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import { openPhoneReturn, phoneCookieNames, phoneReturnFallback } from "@/server/line/phone-return";
+import { phoneOutsideLine } from "@/lib/line-phone";
+import { PRIVACY_VERSION, TERMS_VERSION } from "@/server/legal-versions";
 import { makeT } from "@/i18n";
 import { AcceptForm, AcceptSubmit } from "@/components/accept-form";
 import { AuthBrand } from "@/components/brand";
@@ -42,9 +44,12 @@ export default async function AcceptPage({
     </InviteShellV3>;
   }
   const slot = /^line-([a-f0-9]{24})$/.exec(address)?.[1];
-  const token = slot ? openPhoneReturn(slot, (await cookies()).get(phoneCookieNames(slot).recovery)?.value)?.token : address;
+  const returned = slot ? openPhoneReturn(slot, (await cookies()).get(phoneCookieNames(slot).recovery)?.value) : null;
+  const token = slot ? returned?.token : address;
   const lineAgain = !!slot && query.line === "again";
   if (token === undefined) redirect(lineAgain ? phoneReturnFallback : "/login?error=line-invite");
+  // PLT-76-AC11: the one card shows once. Its own attempt comes back here only when LINE was cancelled or the Email form refused.
+  if (returned?.trip === 2 && query.line !== "incomplete" && !query.mode && !query.error) redirect(phoneReturnFallback);
   const t = makeT(prefs.locale);
   const headerList = await headers();
   const inviteMeta = {
@@ -99,9 +104,16 @@ export default async function AcceptPage({
     if (invite.state === "ready" && (invite.kind === "owner" || invite.kind === "tenant")) {
       const v3Copy = inviteAcceptCopy(prefs.locale);
       const company = invitePage.firm;
-      if (otherAccount) {
-        return <InviteOtherAccountV3 locale={prefs.locale} company={company} inviteEmail={maskInviteEmail(invite.email)}
-          currentEmail={session?.email ?? ""} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}`)}`} />;
+      // PLT-59: an admitted tenant's LINE join always mints a handoff (the start path also sends handoff=true), which
+      // needs ESIGN_EMAIL_SECRET. Without it, offer no LINE button at all: 「用 Email 加入」 is solid (PLT-56-AC5).
+      const cardOn = lineEntry?.persona === "tenant" && await lineCardEnabled(lineEntry.orgId);
+      const line = lineEntry && !(cardOn && !handoffSecretReady()) ? { orgId: lineEntry.orgId, persona: lineEntry.persona, ...(cardOn ? { handoff: true } : {}) } : null;
+      const joinHere = !!line?.handoff && (returned?.trip === 1 ? lineAgain : returned?.trip === 2 && query.line === "incomplete")
+        && phoneOutsideLine(headerList.get("user-agent") ?? "");
+      // Back from LINE: also an invitation without an Email can tell that someone else is signed in.
+      const backFromLine = joinHere || (!!line?.handoff && !!returned && query.line === "incomplete");
+      if (otherAccount || (backFromLine && session && await signedInElsewhere(token, session.userId))) {
+        return <InviteOtherAccountV3 locale={prefs.locale} company={company} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}` + (returned?.trip && (lineAgain || query.line === "incomplete") ? `?line=${query.line}` : ""))}`} />;
       }
       const identity = await describeInviteIdentity(token, invite.kind, inviteMeta);
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;
@@ -110,16 +122,12 @@ export default async function AcceptPage({
       const places = identity?.places.length || !signing ? identity?.places ?? [] : [signing.property];
       const identityLine = identity ? [role, places.join(v3Copy.placeSep)].filter(Boolean).join(v3Copy.roleSep) : null;
       const mode = query.mode === "create" || query.mode === "signin" ? query.mode : query.error ? "create" : null;
-      // PLT-59: an admitted tenant's LINE join always mints a handoff (the start path also sends handoff=true), which
-      // needs ESIGN_EMAIL_SECRET. Without it, offer no LINE button at all: 「用 Email 加入」 is solid (PLT-56-AC5).
-      const cardOn = lineEntry?.persona === "tenant" && await lineCardEnabled(lineEntry.orgId);
-      const line = lineEntry && !(cardOn && !handoffSecretReady()) ? { orgId: lineEntry.orgId, persona: lineEntry.persona, ...(cardOn ? { handoff: true } : {}) } : null;
       return (
         <InviteShellV3 brand={v3Copy.brand} context={v3Copy.context.replaceAll("{company}", company)} title={v3Copy.title.replaceAll("{company}", company)}>
           <InviteAcceptV3 locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={(signing ? v3Copy.signLead : v3Copy.lead).replaceAll("{company}", company)} identity={identityLine}
             signing={signing ? { label: v3Copy.signDeadline, deadline: signingDate3(signing.signBy, signing.timezone), next: v3Copy.signNext } : null}
-            line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain}
+            line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain} joinHere={joinHere ? { terms: TERMS_VERSION, privacy: PRIVACY_VERSION } : undefined}
             email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} />
         </InviteShellV3>
       );
