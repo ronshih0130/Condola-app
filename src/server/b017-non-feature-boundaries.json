@@ -393,7 +393,7 @@
   },
   "src/server/notification-center.ts#centerVendorItems": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role",
-    "sha256": "9d9ff42277871e69be2a583351e8e8de556e5c09c03f885a5dd5e300211fc719"
+    "sha256": "9f7af7f471e45c8df8a641108fbb07002caa215d5ceedb726bfe64c77e8cb805"
   },
   "src/server/sandbox.ts#sandboxChrome": {
     "reason": "Account environment chrome and own sample preference; no business records or aggregates returned",

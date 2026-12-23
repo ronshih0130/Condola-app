@@ -114,7 +114,7 @@ test("the save never waits for LINE, and no database transaction is open while L
     return 200;
   };
   const id = await payment();
-  assert.equal((await confirm(admin, id)).status, "confirmed", "LINE hasn't answered yet");
+  assert.equal((await confirm(id)).status, "confirmed", "LINE hasn't answered yet");
   assert.equal(await note.payment(id), undefined, "nothing while LINE is still being asked");
   release();
   await settled();
@@ -163,7 +163,7 @@ test("A1 accepted at once", async () => {
 
 test("A2 cut off after LINE's yes", async () => {
   const id = await payment();
-  await cutOffAfterRequest(() => confirm(admin, id));
+  await cutOffAfterRequest(() => confirm(id));
   await one(id, "pending");
   await run();
   assert.equal(line.pushes.length, 1, "LINE could still answer the first one");
@@ -206,7 +206,7 @@ test("B7 settled always wins", async () => {
   for (const over of ["16 minutes", "2 days"]) {
     const id = await payment();
     line.pushes = [];
-    await cutOffAfterRequest(() => confirm(admin, id));
+    await cutOffAfterRequest(() => confirm(id));
     const { claim_id } = await row({ source: id }), { owner_token } = await place(claim_id);
     assert.equal((await db.query("SELECT app.b033_push_settle($1,$2) ok", [claim_id, owner_token])).rows[0].ok, true);
     assert.equal(await note.payment(id), undefined, "settled but not marked shows nothing");
@@ -430,7 +430,7 @@ test("C14 closing meets a request", async () => {
     FROM app.b120_handoff_recipients h JOIN app.b120_handoff_events e ON e.id=h.event_id WHERE h.id=d.recipient_id AND e.source_id=$1`, [id]);
   const answered = await payment(), silent = await payment();
   let answer = onItsWay(200);
-  await confirm(admin, answered);
+  await confirm(answered);
   await answer.asked;
   await over(answered);
   await run();
@@ -440,7 +440,7 @@ test("C14 closing meets a request", async () => {
   await one(answered, "sent");
 
   answer = onItsWay(500);
-  await confirm(admin, silent);
+  await confirm(silent);
   await answer.asked;
   await over(silent);
   await run();

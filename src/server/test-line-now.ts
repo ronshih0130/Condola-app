@@ -17,6 +17,7 @@ import { rememberVerifiedRecipientOn } from "./line/recipient";
 import { approvalLineNotes, handoverLineNotes, paymentLineNotes, reopenedLineNotes, visitLineNote } from "./line/staff-note";
 import { providerUserHash } from "./line/webhook";
 import { resetAndSeed } from "./seed";
+import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -62,8 +63,7 @@ export const orgFlags = (patch: Record<string, unknown>) =>
   db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(patch)]);
 export const allowPeople = (more: Record<string, unknown> = {}) => setPlatform("line_push", { ...ON, allowed_contact_ids: [...people.keys()], ...more });
 export async function person(userId: string, kind: "staff" | "tenant" | "owner", role: "admin" | "manager" | "accountant" | "maintenance" | null, leaseId: string | null): Promise<Session> {
-  const sessionId = randomUUID();
-  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')", [sessionId, userId, sha(randomUUID())]);
+  const sessionId = await insertTestAuthSession(db, userId);
   return { userId, sessionId, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", kind, role, leaseId,
     email: "synthetic@example.invalid", name: "Synthetic", locale: "zh-TW", calendar: "gregorian" };
 }
@@ -324,11 +324,11 @@ export async function shown(id: string) {
   return recordedValue(id, await recordedPaymentsOn(db, ORG_ID, report, bills));
 }
 /** Staff confirm it. These tests pay equal amounts on one lease, so staff looked at the others and said that this is another payment. */
-export const confirm = async (who: Session, id: string) => confirmPayment(who, id, { recordedShown: await shown(id) });
+export const confirm = async (id: string, who = admin) => confirmPayment(who, id, { recordedShown: await shown(id) });
 /** Staff confirm a payment, and everything the save started has ended. */
 export async function paid(over: Parameters<typeof payment>[0] = {}) {
   const id = await payment(over);
-  assert.equal((await confirm(admin, id)).status, "confirmed");
+  assert.equal((await confirm(id)).status, "confirmed");
   await settled();
   return id;
 }

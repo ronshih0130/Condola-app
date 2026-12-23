@@ -662,7 +662,7 @@ test("H6 a new time while the first is on its way", async () => {
 
 test("H7 save and run together", async () => {
   const id = await payment(), answer = onItsWay(200);
-  await confirm(admin, id);
+  await confirm(id);
   await answer.asked;
   await Promise.all([run(), daily()]);
   assert.equal(line.pushes.length, 1);
@@ -671,7 +671,7 @@ test("H7 save and run together", async () => {
   await one(id, "sent");
 });
 test("H8 two confirmations", async () => {
-  const id = await payment(), both = await Promise.allSettled([confirm(admin, id), confirm(admin, id)]);
+  const id = await payment(), both = await Promise.allSettled([confirm(id), confirm(id)]);
   assert.ok(both.some(b => b.status === "fulfilled"));
   await settled();
   await run();
@@ -836,7 +836,7 @@ test("I5 the same bill", async () => {
   const { id } = await refusedReport(), again = await payment({ report: true });
   // The new report is there and the lease has this one open bill. A decision about it says the same.
   assert.equal(await note.payment(id), undefined);
-  await confirm(admin, again);
+  await confirm(again);
   await settled();
   assert.equal(await note.payment(id), undefined);
   // With two open bills only the decision tells: it was for this row's bill.
@@ -844,7 +844,7 @@ test("I5 the same bill", async () => {
   await bill();
   assert.equal(await note.payment(other.id), await PAY_NOT_SENT());
   await db.query("UPDATE invoices SET status='paid' WHERE org_id=$1 AND lease_id=$2 AND status='open' AND id<>$3", [ORG_ID, lease.id, other.bill]);
-  await confirm(admin, more);
+  await confirm(more);
   await settled();
   assert.equal(await note.payment(other.id), undefined);
 });
@@ -986,7 +986,7 @@ async function secondCompany() {
       await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',1000,1000)`, [ORG2_ID, invoice]);
       const id = (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
         VALUES($1,$2,$3,$4,'TWD',1000,$5,'bank_transfer','submitted','tenant_portal',$6) RETURNING id::text`, [ORG2_ID, property, theirLease, contact, day(0), user])).rows[0].id as string;
-      await confirm(staff, id);
+      await confirm(id, staff);
       return id;
     },
   };
