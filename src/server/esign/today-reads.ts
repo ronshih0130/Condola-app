@@ -1,4 +1,5 @@
 import type { Client } from "pg";
+import { guardEffectiveSession } from "../b017-custom-role-governance";
 import { brandV3ReadForOrg } from "../brand-v3";
 import { consentCoversCurrent } from "../consent";
 import { FlowError } from "../errors";
@@ -44,7 +45,8 @@ async function settle<T>(read: () => Promise<T>): Promise<PromiseSettledResult<T
  * has open: the same checks in the same order as companySigningsToday3 and readInviteFailureTurns, which answer the
  * other pages. A failure of one list does not touch the other.
  */
-export async function readTodaySignings(session: Session, wantInvites: boolean, read: Read): Promise<TodaySignings> {
+export async function readTodaySignings(input: Session, wantInvites: boolean, read: Read): Promise<TodaySignings> {
+  const session = await guardEffectiveSession(input, "dash.view");
   const absent = { status: "fulfilled", value: off } as const;
   if (!management(session) || !esignEnabled() || !consentCoversCurrent(session.consent ?? null)
     || ![session.sessionId, session.userId, session.orgId, session.liveOrgId].every(isUuid)) return { signings: absent, inviteFailures: absent };

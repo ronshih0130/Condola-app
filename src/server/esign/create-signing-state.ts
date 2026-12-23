@@ -15,7 +15,7 @@ import { maskInviteEmail } from "../../lib/invite-mask";
 import { inviteStoredEmail, portalInviteUrl, readPortalTokenForSigning } from "../portal-invite";
 import { deliveryPlan, SANDBOX_NOT_SENT } from "../outbound";
 import { writeAudit } from "../audit";
-import { FlowError } from "../errors";
+import { FlowError, logServerError } from "../errors";
 import { management, esignEnabled, EsignDenied, EsignUnavailable, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { dispatchMail3, renderMail3, signingMailDeadline3, MailDispatchError3, type MailOptions3 } from "./mail-v3";
 import type { MailMessage } from "../mail";
@@ -246,15 +246,18 @@ type InviteFailureRow={invitationId:string;leaseId:string;name:string;failedAt:D
 export const inviteFailureTurn=(row:InviteFailureRow):InviteFailureTurn=>({...row,failedAt:row.failedAt.toISOString(),kind:"invite_send_failed"});
 export async function readInviteFailureTurns(session:Session, propertyId?:string):Promise<InviteFailureTurns> {
   // Spec-Change: MGT-172 — OFF and local permission denial precede authority/business reads.
-  if (!management(session) || !esignEnabled() || !await roomInviteEnabledForOrg(session.orgId)) return {state:"off"};
+  if (!management(session) || !esignEnabled()) return {state:"off"};
   try {
+    if (!await roomInviteEnabledForOrg(session.orgId, "throw")) return {state:"off"}; // MGT-193-AC1: a failed lookup is not "off"
     return await staffOperation(session,async c=>{
       const {rows}=await c.query<InviteFailureRow>(inviteFailuresSql(!!propertyId),propertyId ? [session.orgId,propertyId] : [session.orgId]);
       return {state:"ready" as const,rows:rows.map(inviteFailureTurn)};
     });
   } catch(error) {
-    return error instanceof EsignDenied || error instanceof EsignUnavailable ||
-      (error instanceof FlowError && ["errors.forbidden","errors.notFound"].includes(error.key)) ? {state:"off"} : {state:"unavailable"};
+    if (error instanceof EsignDenied || error instanceof EsignUnavailable ||
+      (error instanceof FlowError && ["errors.forbidden","errors.notFound"].includes(error.key))) return {state:"off"};
+    logServerError("mgt172_invite_failure_turns", error); // MGT-193-AC1: this failure was silent
+    return {state:"unavailable"};
   }
 }
 /** $1 org, and $2 the property for one property's list. */

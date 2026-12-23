@@ -37,7 +37,7 @@ import type { Session } from "./types";
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 Object.assign(globalThis, { React });
 const FLAGS = ["today_home", "today_dash", "bank_matching", "tenant_thread_create", "vendor_link", "room_invite_v1", "billing_previews",
-  "payment_results_v2", "photo_repair_v1", "maint_unit_assign", "pricing_trial", "move_out_notice"];
+  "payment_results_v2", "photo_repair_v1", "maint_unit_assign", "pricing_trial", "move_out_notice", "lease_renewal"];
 const ENV = { ESIGN_ENABLED: "true", ESIGN_V3_MAIL_ENABLED: "true", MOVE_OUT_NOTICE_ENABLED: "true" };
 type Role = "admin" | "manager" | "accountant" | "maintenance";
 type Actor = { session: Session; token: string };
@@ -225,7 +225,7 @@ test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資�
     assert.ok(turns.overdue.state === "ready" && turns.overdue.others.length > 0);
     if (role !== "manager") assert.ok(turns.bank?.state === "ready" && turns.bank.count > 0 && turns.monthClose?.state === "ready" && turns.monthClose.row);
     if (role === "accountant") continue;
-    assert.ok(turns.rentals.state === "ready" && turns.rentals.mine.length > 0);
+    assert.ok(turns.rentals.state === "ready" && turns.rentals.mine.some(row => row.kind === "renewal_ask"));
     assert.ok(turns.repairs?.state === "ready" && turns.repairs.mine.length > 0);
     assert.ok(turns.reply?.state === "ready" && turns.reply.threads > 0);
     assert.ok(turns.inviteFailures?.state === "ready" && turns.inviteFailures.rows.length > 0);
@@ -294,7 +294,7 @@ test("今天的開關關閉時和以前一樣；開關讀不到時每張清單�
   await query("UPDATE platform_settings SET value = value || '{\"enabled\":false}' WHERE key = 'today_dash'");
   for (const role of ROLES) await same(staff[role].session, `${role}, off`);
   await query("UPDATE platform_settings SET value = value || '{\"enabled\":true}' WHERE key = 'today_dash'");
-  for (const flag of ["today_dash_vacant", "today_dash_msg_reply", "esign", "helper_group_test"]) {
+  for (const flag of ["today_dash_vacant", "lease_renewal", "room_invite_v1", "today_dash_msg_reply", "esign", "helper_group_test"]) {
     await query("UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object($2::text, false) WHERE id = $1", [ORG_ID, flag]);
     await same(staff.admin.session, `${flag} off`);
     await query("UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object($2::text, true) WHERE id = $1", [ORG_ID, flag]);

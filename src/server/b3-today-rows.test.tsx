@@ -311,16 +311,19 @@ test("roles: the accountant reads money rows only; P-MNT reads nothing; manager 
   assert.deepEqual(calls, ["repairs"], "repair-only custom manager still loads repair work");
 });
 
-test("T-FAIL: any new source failing hides the whole turn section and the count; forbidden is absent", async () => {
+// Spec-Change: MGT-193-AC1 (changes MGT-148-AC4) — only the count and the missing source are hidden; the other rows stay.
+test("a new source failing hides the count and its own rows only; forbidden is absent", async () => {
   for (const key of ["repairs", "bank", "monthClose", "reply"] as const) {
     const html = render({ payments, rentals, overdue, roomUnits: {}, ...kinds, repairs: repairs([repair("manager", "dispatch")]), [key]: { state: "unavailable" } });
-    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /待辦暫時讀不到。/);
-    assert.doesNotMatch(html, /\d+ 件|data-testid="today-(mine|others)"/);
+    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, new RegExp(`data-missing-source="${key}"`));
+    assert.match(html, /data-testid="today-mine"/); assert.match(html, /data-testid="today-others"/);
+    assert.doesNotMatch(html, /\d+ 件|待辦暫時讀不到。/);
   }
   const api = readers();
   const result = await api.readTodayTurns({ ...session, role: "admin" }, { ...deps([]), bank: async () => { throw new FlowError("errors.forbidden"); }, reply: async () => { throw new Error("timeout"); } });
   assert.equal(result.bank?.state, "off"); assert.equal(result.reply?.state, "unavailable");
-  assert.equal(model.todayOverview(result).state, "unavailable");
+  const view = model.todayOverview(result);
+  assert.equal(view.state, "ready"); assert.deepEqual(view.state === "ready" && view.missing, ["reply"]);
 });
 
 test("MGT-148-AC5: a kind whose flag is OFF has no row and no count; only kinds with rows are named", () => {

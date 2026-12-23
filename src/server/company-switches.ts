@@ -1,4 +1,5 @@
 import { cache } from "react";
+import { LEASE_RENEWAL_FLAG_SQL } from "./b071-renewal-lane";
 import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { roomInviteFlagSql } from "./portal-tenant-gate";
 import type { Session } from "./types";
@@ -18,6 +19,8 @@ export type CompanySwitches = {
   /** app.b042_flag_on('today_dash'), asked for the live company also in the sandbox. */
   today: boolean;
   room_invite: boolean;
+  /** 續約 is on for the company (LEASE_RENEWAL_FLAG_SQL). */
+  renewal: boolean;
   flags: unknown;
   move_out: unknown; vendor_link: unknown; tenant_thread: unknown;
 };
@@ -26,6 +29,7 @@ export const COMPANY_SWITCHES_SQL = `SELECT o.name, o.feature_flags AS flags,
   (SELECT jsonb_object_agg(k.key, (${DAILY_OPS_FLAG_SQL.replaceAll("$2", "k.key")})) FROM unnest($2::text[]) k(key)) AS "on",
   app.b042_flag_on('today_dash', coalesce(o.live_org_id, o.id)) AS today,
   ${roomInviteFlagSql("o.id")} AS room_invite,
+  (${LEASE_RENEWAL_FLAG_SQL}) AS renewal,
   (SELECT value FROM public.platform_settings WHERE key = 'move_out_notice') AS move_out,
   (SELECT value FROM public.platform_settings WHERE key = 'vendor_link') AS vendor_link,
   (SELECT value FROM public.platform_settings WHERE key = 'tenant_thread_create') AS tenant_thread

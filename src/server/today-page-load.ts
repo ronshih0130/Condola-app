@@ -77,9 +77,9 @@ export async function readTodaySeparately(session: Session): Promise<TodayPageDa
       snoozes: (s, candidates) => turn(() => TODAY_READS.snoozes(s, candidates)),
     }),
     turn(() => readTodayMonthly(session)),
-    readTodayTurn(() => turn(async () => ({ state: "ready" as const, data: await dashboard(session) }))),
+    readTodayTurn(() => turn(async () => ({ state: "ready" as const, data: await dashboard(session) })), "interim"),
     // MGT-158-AC6: independent of the operations rows; a failed read is T-FAIL, never "all done".
-    readTodayTurn(() => turn(() => companySigningsToday3(session))),
+    readTodayTurn(() => turn(() => companySigningsToday3(session)), "signings"),
   ]);
   return { turns, monthly, signings, interim: legacy.state === "ready"
     ? { tickets: legacy.data.tickets, rooms: legacy.data.rooms, occupied: legacy.data.occupied } : undefined };
@@ -134,7 +134,7 @@ const MONTH_BILLS_SQL = `SELECT p.currency, l.id::text AS lease_id, coalesce(inv
      SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'))
  ORDER BY p.name, u.label, r.label, l.id`;
 
-const forbidden = () => new FlowError("errors.forbidden");
+const refused = () => new FlowError("errors.forbidden");
 const conflict = (error: unknown) => (error as { cause?: { code?: unknown } } | null)?.cause?.code === "40001";
 
 async function readTodayTogether(session: Session): Promise<TodayPageData> {
@@ -142,7 +142,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
   const access = todayAccess(session), settled = !session.needsSandbox;
   // Off, or a failed switch read: every list is absent, or every list is "can't read". Nothing below is asked for them.
   const gate = Object.values(access).some(Boolean)
-    ? await readTodayTurn(async () => ({ state: "ready" as const, switches: await readCompanySwitches(org) })) : off;
+    ? await readTodayTurn(async () => ({ state: "ready" as const, switches: await readCompanySwitches(org) }), "gate") : off;
   const switches = gate.state === "ready" && gate.switches.today ? gate.switches : null;
   const absent = gate.state === "unavailable" ? { state: "unavailable" as const } : off;
 
@@ -171,29 +171,29 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
   });
 
   /** One list: the role in this snapshot first, then its rows. */
-  const list = <T extends { state: string }>(allowed: boolean, role: (viewer: Admission) => boolean | null, read: (client: Client, viewer: Admission) => Promise<T>) =>
+  const list = <T extends { state: string }>(source: string, allowed: boolean, role: (viewer: Admission) => boolean | null, read: (client: Client, viewer: Admission) => Promise<T>) =>
     switches && allowed ? readTodayTurn(() => person.read(async (client, viewer) => {
-      if (role(viewer) !== true) throw forbidden();
+      if (role(viewer) !== true) throw refused();
       return read(client, viewer);
-    })) : absent;
+    }), source) : absent;
 
   async function readLists() {
-    const payments = await list(access.paymentAllowed, viewer => viewer.money, async client => {
+    const payments = await list("payments", access.paymentAllowed, viewer => viewer.money, async client => {
       const row = (await client.query<{ counts: PaymentTurnCount[]; rows: PaymentTurnListRow[] }>(
         `SELECT p.counts, p.rows, set_config('enable_seqscan', 'on', true) FROM (${PAYMENT_TURNS_SQL}) p`, [org, PAYMENT_TURN_LIST_LIMIT])).rows[0];
       return paymentTurnsFrom(row.counts, row.rows);
     });
     paymentsNext = false;
-    const overdue = await list(access.paymentAllowed, viewer => viewer.money, async client => {
+    const overdue = await list("overdue", access.paymentAllowed, viewer => viewer.money, async client => {
       const row = (await client.query<{ counts: { count: number }[]; rows: OverdueTurnListRow[] }>(OVERDUE_TURNS_SQL,
         [org, new Date().toISOString(), session.environment, OVERDUE_TURN_LIST_LIMIT])).rows[0];
       return overdueTurnsFrom(row.counts[0]?.count, row.rows);
     });
     let roomUnits: Record<string, string> = {};
-    const rentals = await list(access.rentalAllowed, viewer => viewer.lead, async client => {
+    const rentals = await list("rentals", access.rentalAllowed, viewer => viewer.lead, async client => {
       const row = (await client.query<{ counts: RentalTurnCount[]; rows: (RentalTurnListRow & { unit_id: string | null })[] }>(RENTAL_TURNS_SQL,
         [org, rentalToday(new Date()), session.environment, ownSwitch(switches!, "today_dash_vacant"),
-          isMoveOutNoticeGloballyEnabled() && moveOutNoticeAdmitted(switches!.move_out, switches!.flags, org), RENTAL_TURN_LIST_LIMIT])).rows[0];
+          isMoveOutNoticeGloballyEnabled() && moveOutNoticeAdmitted(switches!.move_out, switches!.flags, org), switches!.renewal === true, RENTAL_TURN_LIST_LIMIT])).rows[0];
       const rooms = row.rows.filter(r => r.target_kind === "room" && r.kind !== "renewal_ask");
       if (rooms.some(r => !r.unit_id)) throw new Error("Missing rental turn unit");
       roomUnits = Object.fromEntries(rooms.map(r => [r.target_id, r.unit_id!]));
@@ -207,7 +207,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       ...(["bank", "monthClose", "reply", "interim"] as const).map(key => keys.includes(key))]).then(r => r.rows[0]);
     const replying = switches !== null && ownSwitch(switches, TODAY_KIND_FLAGS.reply) && tenantThreadCreateOn(switches.tenant_thread, switches.flags, org);
     // Refused or switched off is decided here, exactly as each reader decides it; undefined = to be read below.
-    const admitted = await readTodayTurn(() => person.read(async (_client, viewer) => ({ state: "ready" as const, viewer })));
+    const admitted = await readTodayTurn(() => person.read(async (_client, viewer) => ({ state: "ready" as const, viewer })), "numbers");
     const viewer = admitted.state === "ready" ? admitted.viewer : null;
     const wanted: Record<Exclude<NumberKey, "interim">, boolean> = {
       bank: switches !== null && settled && access.bankAllowed && viewer?.books === true && viewer.live && viewer.bank,
@@ -223,11 +223,11 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       return value;
     };
     const number = async <T extends { state: string }>(key: Exclude<NumberKey, "interim">, allowed: boolean, read: () => Promise<T>) =>
-      !switches || !allowed ? absent : !viewer ? { state: admitted.state as "off" | "unavailable" } : wanted[key] ? readTodayTurn(read) : off;
+      !switches || !allowed ? absent : !viewer ? { state: admitted.state as "off" | "unavailable" } : wanted[key] ? readTodayTurn(read, key === "monthClose" ? "month_close" : key) : off;
     const bank = await number("bank", access.bankAllowed, async () => { const { count, oldestMonth, since }: NonNullable<Numbers["bank"]> = await one("bank"); return { state: "ready" as const, count, oldestMonth, since }; });
     const monthClose = await number("monthClose", access.monthCloseAllowed, async () => monthCloseFrom(await one("monthClose")));
     const reply = await number("reply", access.replyAllowed, async () => { const { threads, oldest }: NonNullable<Numbers["reply"]> = await one("reply"); return { state: "ready" as const, threads, oldest }; });
-    const interim = viewer ? await readTodayTurn(async () => ({ state: "ready" as const, data: await one("interim") })) : off;
+    const interim = viewer ? await readTodayTurn(async () => ({ state: "ready" as const, data: await one("interim") }), "interim") : off;
     return { bank, monthClose, reply, interim: interim.state === "ready" ? interim.data : undefined };
   }
 
@@ -258,7 +258,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     const readRepairs = async () => readTodayTurn(() => todayRepairRows(session, {
       turns: s => staffRepairTodayTurns(s, { v3: async () => true, transaction: gateway, begun: true }).finally(gatewayRead),
       facts: async (_session, ids) => ({ enhanced: vendorLinkOn(switches!.vendor_link, switches!.flags, org), facts: await person.read(client => repairFactsOn(client, org, ids)) }),
-    }));
+    }), "repairs");
     if (!repairsNext) gatewayRead();
     const repairs = repairsNext ? readRepairs() : Promise.resolve(absent);
     const lists = readLists();
@@ -284,16 +284,16 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     await person.close();
 
     const inviteFailures = switches && access.rentalAllowed
-      ? await readTodayTurn(async () => { if (signing.inviteFailures.status === "rejected") throw signing.inviteFailures.reason; return signing.inviteFailures.value; }) : off;
+      ? await readTodayTurn(async () => { if (signing.inviteFailures.status === "rejected") throw signing.inviteFailures.reason; return signing.inviteFailures.value; }, "invites") : off;
     const turns: TodayTurns = { ...read, repairs: repairRows, ...(inviteFailures.state !== "off" ? { inviteFailures } : {}) };
     // B-077 / MGT-142-AC7: after the lists, one read for the viewer's current candidates; a failure fails open.
     const snoozes = async () => readTodaySnoozes(session, snoozeCandidates(turns).map(x => x.candidate), { transaction: snoozeGateway, begun: true });
     // In its own transaction this read waited for a parallel page load of the same viewer; here it asks once more instead.
-    const withSnoozes = switches ? { ...turns, snoozes: await readTodayTurn(() => snoozes().catch(error => { if (conflict(error)) return snoozes(); throw error; })) } : turns;
+    const withSnoozes = switches ? { ...turns, snoozes: await readTodayTurn(() => snoozes().catch(error => { if (conflict(error)) return snoozes(); throw error; }), "snoozes") } : turns;
     await service.close();
     return {
       turns: withSnoozes, monthly, interim,
-      signings: await readTodayTurn(async () => { if (signing.signings.status === "rejected") throw signing.signings.reason; return signing.signings.value; }),
+      signings: await readTodayTurn(async () => { if (signing.signings.status === "rejected") throw signing.signings.reason; return signing.signings.value; }, "signings"),
       ...(urgent ? { urgent: async () => { if (urgent.status === "rejected") throw urgent.reason; return urgent.value; } } : {}),
     };
   }
