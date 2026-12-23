@@ -26,6 +26,10 @@ const added = {
     addOnly: false,
     reason: "PLT-60-AC5 / PLT-65-AC1 (Ron 2026-12-22, one staging test): three new private tables (RLS on, no client grants) and new SECURITY DEFINER gateways for the LINE group link and urgent items; service_role only, except the urgent list and take for authenticated managers (app.has_role under the pinned company). OFF without the company flag and a prepared row. No existing object, grant, policy, trigger or data changes.",
   },
+  "supabase/migrations/20261231234990_imported_paper_void.sql": {
+    addOnly: false,
+    reason: "MGT-158-AC25 (CoS 2026-12-22): replaces app.b001s3b_paper_void so an admin can also void the paper file on an imported lease, which stays imported. Same signature, SECURITY DEFINER, search_path, owner and grants; the body before is checked by hash. No table, data or flag change.",
+  },
   "supabase/migrations/20261231234940_plt75_return_seal.sql": {
     addOnly: false,
     reason: "PLT-75-AC7: nullable sealed invitation, partial unique index and invoker trigger for cleanup on verification or consumption. No client grant or backfill.",

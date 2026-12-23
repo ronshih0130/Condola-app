@@ -61,6 +61,7 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/server/b119-vendor-acceptance": { loadProxyAcceptanceContext: async () => null },
     "@/i18n/lanes/brand-v3-vendor-visit": {},
     "@/components/repair-thread": { RepairThread: omit },
+    "@/components/repair-post-expense": { RepairPostExpense: omit },
     "@/components/vendor-dispatch": { VendorDispatch: omit },
     "@/components/ui": { ErrorBanner: omit, PageHeader: omit, statusKey: () => "i_status" },
     "./approval-panel": { ApprovalPanel: omit },

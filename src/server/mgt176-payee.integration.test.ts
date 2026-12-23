@@ -532,7 +532,7 @@ test("MGT-176 AC5 immediate: actual confirmation/rejection, no period binding, p
    await q("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')",[managerSession,USERS.manager,id()]);
    const manager:Session={...admin,role:"manager",userId:USERS.manager,sessionId:managerSession};
    await bill(p,l,"2027-01-01");
-   const input={leaseId:l,amountMajor:10,paidOn:"2027-01-01",last5:"12345",reference:"",requestId:id()};
+   const input={leaseId:l,amountMajor:10,paidOn:"2026-11-01",last5:"12345",reference:"",requestId:id()};
    // Confirm these legacy reports before M176 has ever been enabled for
    // this org; no historical evidence is invented by the migration.
    // A report confirmed before B-010 v2 has no confirmation receipt either.
