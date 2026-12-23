@@ -16,12 +16,13 @@ import type { LineTransport, PushRequest } from "./transport";
 // Match O-PAY's paymentHref(id) in src/components/v3/owner/payment.tsx.
 // Unify the helpers when both branches have landed.
 const OWNER_PAYMENT_PATH = "/o?payment=";
+const RENT = "月租金";
 type Stage = keyof typeof ownerPaymentReminderCopy["zh-TW"];
 type Claim = { stage_id: string; payment_id: string; owner_contact_id: string; stage: Stage; claim_id: string };
 type Context =
   | { status: "suppressed" | "no_recipient" | "retry" }
   | { status: "ready"; contactId: string; stage: Stage; channelId: string; linkId: string;
-      providerId: string; providerHash: string; propertyLabel: string; month: number; amountMinor: string };
+      providerId: string; providerHash: string; propertyLabel: string; month?: number; months?: { from: string; to: string }; amountMinor: string };
 type Outcome = "delivered" | "pre_send_failure" | "suppressed" | "unknown";
 type Status = "sent" | "no_recipient" | "suppressed" | "retry" | "unknown";
 type Admission = "reserved" | "suppressed" | "no_recipient" | "retry";
@@ -39,19 +40,28 @@ export function ownerReminderPropertyLabel(label: string): string | null {
   return label.trim() || null;
 }
 
-function reminderMessage(context: Ready, property: string, paymentId: string, origin: string): string | null {
-  // Render substitutions once so braces cannot add tokens.
-  if (!/^[1-9][0-9]{0,19}$/.test(context.amountMinor)
-      || !Number.isInteger(context.month) || context.month < 1 || context.month > 12) return null;
+/** The months with 「月租金」: "12 月租金", or PLT-55-AC15's range "11–12 月租金". Across a year both ends carry their year:
+ * "2025年12月–2026年1月租金". */
+function reminderMonths({ month, months }: Ready): string | null {
+  if (!months) return Number.isInteger(month) && month! >= 1 && month! <= 12 ? `${month} ${RENT}` : null;
+  const [from, to] = [months.from, months.to].map(value => /^(\d{4})-(0[1-9]|1[0-2])$/.exec(value));
+  if (month !== undefined || !from || !to || months.from >= months.to) return null;
+  if (from[1] === to[1]) return `${Number(from[2])}–${Number(to[2])} ${RENT}`;
+  return `${from[1]}年${Number(from[2])}月–${to[1]}年${Number(to[2])}${RENT}`;
+}
+
+/** Without a property when its label was refused. */
+function reminderMessage(context: Ready, property: string | null, paymentId: string, origin: string): string | null {
+  const month = reminderMonths(context);
+  if (!month || !/^[1-9][0-9]{0,19}$/.test(context.amountMinor)) return null;
   const template = ownerPaymentReminderCopy["zh-TW"][context.stage];
   if (!template) return null;
   const vars = {
-    property,
-    month: String(context.month),
+    month,
     amount: new Intl.NumberFormat("zh-TW").format((BigInt(context.amountMinor) + BigInt(50)) / BigInt(100)),
   };
-  const sentence = template.replace(/\{(property|month|amount)\}/g, (_, key: keyof typeof vars) => vars[key]);
-  return `${sentence}\n${b120Copy.open}\n${origin}${OWNER_PAYMENT_PATH}${encodeURIComponent(paymentId)}`;
+  const sentence = template.replace(/\{(month|amount)\}/g, (_, key: keyof typeof vars) => vars[key]);
+  return `${property ? `${property} ` : ""}${sentence}\n${b120Copy.open}\n${origin}${OWNER_PAYMENT_PATH}${encodeURIComponent(paymentId)}`;
 }
 
 type Options = {
@@ -151,11 +161,8 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         return;
       }
       const property = ownerReminderPropertyLabel(context.propertyLabel);
-      if (!property) {
-        console.warn("owner_payment_reminder_unsafe_property_label");
-        await finishRefusal("suppressed");
-        return;
-      }
+      // The message still goes out, without the property.
+      if (!property) console.warn("owner_payment_reminder_unsafe_property_label");
       const message = reminderMessage(context, property, claim.payment_id, origin);
       if (!message || context.contactId !== claim.owner_contact_id || context.stage !== claim.stage) {
         await finishRefusal("suppressed");

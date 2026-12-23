@@ -121,7 +121,7 @@ async function bindOwner(owner: Owner, capture = true) {
   return { subject, linkId };
 }
 
-async function beforeReport(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean;
+async function beforeReport(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean | string[];
   propertyLabel?: string; chargeTypes?: ("rent" | "utility")[]; currency?: "TWD" | "USD" } = {}) {
   const owner = await syntheticOwner(db);
   const payer = await decisionSession(db, USERS.tenant, "tenant");
@@ -134,7 +134,7 @@ async function beforeReport(options: { bind?: boolean; capture?: boolean; multiM
   const lease = await one("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported',current_date-60,current_date+365,$4,0) RETURNING id", [ORG_ID, property, unit, currency]);
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, contact]);
   await selectOwnerAccount(db, ORG_ID, property, lease, owner.contact);
-  for (const period of options.multiMonth ? ["2026-11-01", "2026-12-01"] : ["2026-12-01"]) {
+  for (const period of Array.isArray(options.multiMonth) ? options.multiMonth : options.multiMonth ? ["2026-11-01", "2026-12-01"] : ["2026-12-01"]) {
     const invoice = await one("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$6,$5::date,$5::date,'open') RETURNING id", [ORG_ID, property, lease, randomUUID(), period, currency]);
     for (const [index, chargeType] of (options.chargeTypes ?? ["rent"]).entries()) {
       await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',100000,100000)", [ORG_ID, invoice, index + 1, chargeType]);
@@ -1053,13 +1053,23 @@ for (const cap of ["missing org budget", "org budget exhausted", "channel quota 
   });
 }
 
-test("OPR-AC1_SEND_COPY_SCOPE: multi-month report has no approved push sentence", async () => {
-  const f = await fixture({ multiMonth: true });
+// Spec-Change: PLT-55-AC15 (approved 12/19) — a report over several months has a sentence now, with the range of months.
+for (const [kind, multiMonth, months] of [["one year", true, "11–12 月租金"], ["two years", ["2025-12-01", "2026-01-01"], "2025年12月–2026年1月租金"]] as const) {
+  test(`PLT-55-AC15: a report over months of ${kind} names the range at both stages`, async () => {
+    const f = await fixture({ multiMonth: multiMonth === true ? true : [...multiMonth] });
+    const first = await run();
+    assertPush(first.calls, f.binding!.subject, f.payment, (await stages(f.payment))[0].id,
+      `Synthetic property ${months} NT$1,500，租客回報已繳，請確認是否已收到。`);
+    await advanceToDay3(f.payment);
+    assertPush((await run()).calls, f.binding!.subject, f.payment, (await stages(f.payment))[1].id,
+      `Synthetic property ${months} NT$1,500 尚待你確認是否已收到。`);
+  });
+}
+
+test("PLT-55-AC15: a range with a bill that isn't rent alone still sends nothing", async () => {
+  const f = await fixture({ multiMonth: true, chargeTypes: ["rent", "utility"] });
   assert.equal((await run()).calls.length, 0);
   assert.equal((await stages(f.payment))[0].state, "suppressed");
-  await advanceToDay3(f.payment);
-  assert.equal((await run()).calls.length, 0);
-  assert.deepEqual((await stages(f.payment)).map(r => r.state), ["suppressed", "suppressed"]);
 });
 
 for (const [kind, chargeTypes] of [["utility-only", ["utility"]], ["mixed rent and utility", ["rent", "utility"]]] as const) {
@@ -1083,22 +1093,27 @@ for (const [kind, propertyLabel] of [
   ["formatted phone", "Synthetic 0900-000-000"],
   ["street address", "信義路五段7號3樓"],
 ] as const) {
-  test(`OPR-AC1/AC2_SEND_PRIVATE_LABEL: ${kind} is suppressed once per stage`, async t => {
+  // Spec-Change: OPR-AC1/2 — a refused name no longer stops the message; the message leaves the property out.
+  test(`OPR-AC1/AC2_SEND_PRIVATE_LABEL: ${kind} never reaches LINE; each stage goes out once without the property`, async t => {
     const f = await fixture({ propertyLabel });
     const warning = t.mock.method(console, "warn", () => {});
     const first = await run();
-    assert.equal(first.calls.length, 0, "OPR_UNSAFE_PROPERTY: private property label reached LINE");
-    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "pending"]);
+    assert.ok(!JSON.stringify(first.calls).includes(propertyLabel), "OPR_UNSAFE_PROPERTY: private property label reached LINE");
+    assertPush(first.calls, f.binding!.subject, f.payment, (await stages(f.payment))[0].id,
+      "12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["delivered", "pending"]);
     assert.equal((await run()).result.claimed, 0);
     assert.equal(warning.mock.callCount(), 1, "OPR unsafe label logged once for reported stage");
     await advanceToDay3(f.payment);
-    assert.equal((await run()).calls.length, 0, "OPR_UNSAFE_PROPERTY: private property label reached day-3 LINE");
-    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "suppressed"]);
+    const later = await run();
+    assert.ok(!JSON.stringify(later.calls).includes(propertyLabel), "OPR_UNSAFE_PROPERTY: private property label reached day-3 LINE");
+    assertPush(later.calls, f.binding!.subject, f.payment, (await stages(f.payment))[1].id, "12 月租金 NT$100 尚待你確認是否已收到。");
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["delivered", "delivered"]);
     assert.equal((await run()).result.claimed, 0);
     assert.deepEqual(warning.mock.calls.map(call => call.arguments), [
       ["owner_payment_reminder_unsafe_property_label"], ["owner_payment_reminder_unsafe_property_label"],
     ], "OPR one fixed diagnostic per stage with no private data");
-    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+    assert.deepEqual(await usage(), { pushed: 2, reserved: 0 });
   });
 }
 
