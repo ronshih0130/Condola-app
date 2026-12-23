@@ -177,7 +177,10 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .v3
 /* an open panel has no round ＋ over it */
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content:has(.v3-ops-layer) .v3-quick-trigger { display:none; }
 /* 4.0 has no pill shapes */
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content :is(.noti-primary,.v3-ops-switch label) { border-radius:var(--r-md); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content :is(.noti-primary,.noti-outline,.v3-ops-switch label,.r34-sheet .btn) { border-radius:var(--r-md); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell :is(.chip,.steps .s,.side .badge) { border-radius:var(--r-sm); }
+/* the arrow of a row is as readable as its second line */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .noti-chev { color:var(--c-text-2); }
 /* 「＋」 stands in the top bar between search and the avatar; its menu opens below the bar */
 @media (max-width:63.99em) {
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add) { grid-template-columns:minmax(0,1fr) 44px 44px 44px; }
@@ -190,3 +193,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content :is
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .v3-quick-sheet[style*="--quick-top"] { inset:calc(var(--quick-top) + 8px) 16px auto auto; width:min(320px,calc(100vw - 32px)); max-height:calc(100dvh - var(--quick-top) - 24px); border:1px solid var(--c-border); border-radius:var(--r-md); }
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .v3-quick-sheet::backdrop { background:var(--c-dim); opacity:1; }
 }
+/* 選擇租約: every lease looks the same; none is the main button */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card.pad { background:var(--c-surface); border:1px solid var(--c-line-2); border-radius:var(--r-md); box-shadow:none; color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card.pad:hover { background:var(--c-surface-2); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card .small { color:var(--c-text-2); }
