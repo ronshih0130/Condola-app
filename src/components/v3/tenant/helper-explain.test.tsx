@@ -24,6 +24,11 @@ test("PLT-78-AC6 the page has no app navigation, and its frame asks for none of 
   for (const before of ["await requireCurrentConsent(", "await guardEffectiveSession(", "await brandV3EnabledForOrg("]) assert.ok(layout.indexOf(before) > 0 && layout.indexOf(before) < bare, before);
   for (const after of ["await tenantLineEntryEnabled(", "<TenantShellV3"]) assert.ok(layout.indexOf(after) > bare, after);
   assert.doesNotMatch(layout.slice(bare, layout.indexOf("</>;", bare)), /Link|nav|Shell/);
+  assert.match(layout.slice(bare, layout.indexOf("</>;", bare)), /href="\/brand\/v3\/helper\.css"/);
+  // The root layout draws the top bar and the footer around every page: directly beside the frame, so the frame's own style sheet can hide them.
+  const root = readFileSync("src/app/layout.tsx", "utf8");
+  for (const part of ['<header className="top">', '<footer className="foot site-foot"']) assert.ok(root.includes(part), part);
+  assert.match(readFileSync("public/brand/v3/helper.css", "utf8"), /body:has\(> \.v3-tenant-repair-frame\) > :is\(header\.top, \.site-foot\) \{ display:none; \}/);
 });
 test("PLT-69 only a tenant, on staging, before the end of the test", () => {
   const now = new Date("2026-12-22T04:00:00Z"), env = { CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: "2026-12-29T00:00:00Z" };
