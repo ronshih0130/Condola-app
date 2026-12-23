@@ -233,10 +233,29 @@ BEGIN
  RETURN app.b088_staff_answer_save(p_org,p_live,p_env,p_session,p_env_v2,p_ticket,p_request,p_contact,p_reopen,p_slots,false);
 END $$;
 
+-- Why no time can be agreed by phone on this repair (internal), or NULL: no_version and work_not_allowed (the estimate), link,
+-- unshared, undecided or declined (the vendor). The conditions of app.b095_staff_record_phone. p_answered: the tenant's answer is
+-- written with the time, so the visit that stands doesn't stand in for a missing estimate.
+CREATE FUNCTION app.b088_agreement_refusal(p_org uuid,p_ticket uuid,p_answered boolean) RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE head uuid:=app.b104_current_repair_version(p_org,p_ticket);
+BEGIN
+ IF head IS NULL THEN
+  IF p_answered AND app.b026_estimates_enabled(p_org) THEN RETURN 'no_version'; END IF;
+ ELSIF NOT coalesce(app.b013_dispatch_allowed(p_org,head),false) THEN RETURN 'work_not_allowed'; END IF;
+ RETURN (SELECT CASE WHEN j.id IS NULL OR j.revoked_at IS NOT NULL OR j.expires_at<=clock_timestamp()
+    OR j.vendor_contact_id IS NULL OR j.vendor_contact_id IS DISTINCT FROM t.assigned_vendor_contact_id THEN 'link'
+   WHEN j.scope<>'case_collaboration' OR j.sharing_approved_at IS NULL THEN 'unshared'
+   WHEN d.vendor_job_id IS NULL THEN 'undecided' WHEN d.decision<>'accepted' THEN 'declined' END
+  FROM public.maintenance_tickets t LEFT JOIN public.repair_vendor_jobs j ON j.org_id=t.org_id AND j.ticket_id=t.id AND j.active
+  LEFT JOIN app.b105_vendor_job_decisions d ON d.org_id=j.org_id AND d.vendor_job_id=j.id
+  WHERE t.org_id=p_org AND t.id=p_ticket);
+END $$;
+REVOKE ALL ON FUNCTION app.b088_agreement_refusal(uuid,uuid,boolean) FROM PUBLIC,anon,authenticated,service_role;
+
 -- 「記下電話約好的時間」 while such a visit is ahead (service-only): who staff called, when that tenant is home and the time they agreed,
 -- saved together through the two existing writers, or nothing at all. A refusal leaves the visit as it was; for `rejected_state`
--- `reason` says why no time can be agreed: no_version and work_not_allowed (the estimate), link, unshared, undecided or declined
--- (the vendor). `rejected_conflict`: the repair, the visit or who lives there changed since the page was read.
+-- `reason` says why no time can be agreed (app.b088_agreement_refusal). `rejected_conflict`: the repair, the visit or who lives there changed since the page was read.
 CREATE FUNCTION app.b088_staff_agree(p_org uuid,p_live uuid,p_env text,p_session uuid,p_env_v2 boolean,
  p_ticket uuid,p_request uuid,p_contact uuid,p_reopen uuid,p_slots text[],p_start timestamptz) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
@@ -263,14 +282,7 @@ BEGIN
   agreed:=app.b088_staff_phone(p_org,p_live,p_env,p_session,p_env_v2,p_ticket,p_request,p_start,p_reopen);
   IF agreed->>'status'='recorded' AND agreed->'replayed'=said->'replayed' THEN RETURN agreed; END IF;
   refused:=CASE agreed->>'status' WHEN 'recorded' THEN '{"status":"rejected_conflict"}'::jsonb
-   -- Read here, where the visit stands on the new answer: that is what the writer refused.
-   WHEN 'rejected_state' THEN agreed||jsonb_build_object('reason',coalesce(
-    app.b095_blocker(p_org,p_ticket,t.status::text,app.b104_current_repair_version(p_org,p_ticket)),
-    (SELECT CASE WHEN j.revoked_at IS NOT NULL OR j.expires_at<=clock_timestamp() THEN 'link'
-       WHEN j.scope<>'case_collaboration' OR j.sharing_approved_at IS NULL THEN 'unshared'
-       WHEN d.vendor_job_id IS NULL THEN 'undecided' WHEN d.decision<>'accepted' THEN 'declined' END
-      FROM public.repair_vendor_jobs j LEFT JOIN app.b105_vendor_job_decisions d ON d.org_id=j.org_id AND d.vendor_job_id=j.id
-      WHERE j.org_id=p_org AND j.ticket_id=p_ticket AND j.active),'link'))
+   WHEN 'rejected_state' THEN agreed||jsonb_build_object('reason',coalesce(app.b088_agreement_refusal(p_org,p_ticket,true),'link'))
    ELSE agreed END;
   RAISE EXCEPTION 'visit agreement: refused' USING ERRCODE='VR001';
  EXCEPTION WHEN SQLSTATE 'VR001' THEN RETURN refused;
@@ -282,19 +294,20 @@ GRANT EXECUTE ON FUNCTION app.b088_staff_agree(uuid,uuid,text,uuid,boolean,uuid,
 -- app.b088_staff_answer, which does every check, and two more facts for the page. `recordedForOther`: the recorded answer is of a
 -- tenant the repair doesn't belong to, so that tenant can't open it and gets no notice. `agreedByNobody`: a visit is ahead and
 -- somebody answered about it, but nobody who lived there when it was agreed; livedIn: a tenant lives there now; canRecord: staff may
--- write down that tenant's answer and the time together (app.b088_staff_agree). It ends when
+-- write down that tenant's answer and the time together (app.b088_staff_agree); refusal: why no time can be agreed now. It ends when
 -- somebody who lives there agrees, when the time is changed or cancelled, when the repair ends and when the visit has begun.
 CREATE FUNCTION app.b088_staff_answer_read(p_org uuid,p_live uuid,p_env text,p_session uuid,p_env_v2 boolean,p_ticket uuid) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE answer jsonb;
+DECLARE answer jsonb; may boolean;
 BEGIN
  answer:=app.b088_staff_answer(p_org,p_live,p_env,p_session,p_env_v2,p_ticket);
  IF answer IS NULL THEN RETURN NULL; END IF;
+ may:=jsonb_array_length(answer->'tenants')>0 AND app.b088_staff_may_agree(p_org,p_ticket);
  RETURN answer||jsonb_build_object('recordedForOther',EXISTS(SELECT 1 FROM app.b088_staff_recorded(p_org,p_ticket) e
    JOIN public.maintenance_tickets t ON t.org_id=p_org AND t.id=p_ticket WHERE e.id IS NOT NULL AND e.actor_contact_id IS DISTINCT FROM t.reported_by_contact_id),
   'agreedByNobody',CASE WHEN app.b088_agreed_by_nobody(p_org,p_ticket)
    THEN jsonb_build_object('livedIn',app.b088_home_lived_in(p_org,p_ticket),
-    'canRecord',jsonb_array_length(answer->'tenants')>0 AND app.b088_staff_may_agree(p_org,p_ticket)) END);
+    'canRecord',may,'refusal',app.b088_agreement_refusal(p_org,p_ticket,may)) END);
 END $$;
 REVOKE ALL ON FUNCTION app.b088_staff_answer_read(uuid,uuid,text,uuid,boolean,uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b088_staff_answer_read(uuid,uuid,text,uuid,boolean,uuid) TO service_role;

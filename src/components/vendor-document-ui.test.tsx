@@ -59,6 +59,8 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['import { EstimateApproverRemoved, TicketEstimatesV3 } from', 'import { TicketEstimatesV3 } from'],
     ['async function TicketDetailBody({\n', 'export default async function TicketDetailPage({\n'],
     ['vendor={dispatch?.job?.vendorName??assignedVendorName}', 'vendor={dispatch?.job?.vendorName??ticket.vendor_name??null}'],
+    // Spec-Change: MGT-205-AC13 (CoS and Design 2026-12-23): the visit block also gets what the form for a time agreed by phone needs.
+    [' visit={visit}\n            phone={{subject:ticket.title,vendor:dispatch?.job?.vendorName??assignedVendorName,nowIso:new Date().toISOString()}}/>:null}/></>:null}\n', ' visit={visit}/>:null}/></>:null}\n'],
     // Spec-Change: CoS 2026-12-22 repair costs need a payer: the same checkbox, now stopped in the browser when none is chosen.
     // Spec-Change: MGT-215 (stories.md, 2026-12-22): the missing payer is named under 「費用負擔」 and a save says so by its button.
     ['import { RepairPayerNote, RepairPostExpense } from "@/components/repair-post-expense";\nimport { RepairSaved } from "@/components/repair-saved";\n', ''],

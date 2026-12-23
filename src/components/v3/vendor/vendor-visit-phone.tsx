@@ -5,28 +5,27 @@ import { visitButtons,visitDays,visitInstant } from "../../../lib/b095-visit-tim
 import { vendorVisitCopy as copy } from "../../../i18n/lanes/brand-v3-vendor-visit";
 import { createPhoneAgreementController,type PhoneAgreementScope } from "./vendor-visit-controller";
 
-/** Whom staff called and when that tenant is home, asked in the same form and saved with the time (MGT-205-AC8). The words come
- * from the staff page: `refused` is the sentence for each reason the server gives, `failed` for any other. */
+/** Whom staff called and when that tenant is home, asked in the same form and saved with the time (MGT-205-AC13). The words come
+ * from the staff page: `refused` is the sentence for each reason the server gives, `changed` when the repair, the visit or who lives
+ * there is not what the page showed, `failed` for anything else. The form stays open with what was entered. */
 export type PhoneAgreementAsk={tenants:readonly {contactId:string;name:string}[];kinds:readonly {kind:SlotKind;label:string}[];
- which:string;when:string;refused:Readonly<Record<string,string>>;failed:string};
+ which:string;when:string;refused:Readonly<Record<string,string>>;changed:string;failed:string};
 export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,subject,disabled=false,onOpenChange,ask,initialOpen=false}:{
- /** slots: the tenant's times; with `ask` the ones already written down, to start with. */
+ /** slots: the tenant's times. With `ask` they aren't known yet: every time is offered, and nothing is ticked. */
  scope:PhoneAgreementScope;timezone:string;slots:readonly SlotKind[];nowIso:string;
  prefill?:{day:string;time:string}|null;subject?:string;disabled?:boolean;onOpenChange?:(opened:boolean)=>void;ask?:PhoneAgreementAsk;initialOpen?:boolean;
 }){
  const only=ask?.tenants.length===1?ask.tenants[0].contactId:"";
- const [said,setSaid]=useState<readonly SlotKind[]>(known),[tenant,setTenant]=useState(only);
- const slots=ask?said:known;
+ const [said,setSaid]=useState<readonly SlotKind[]>([]),[tenant,setTenant]=useState(only);
+ const slots=ask?ask.kinds.map(k=>k.kind):known;
  const id=useId(),days=visitDays(new Date(nowIso),timezone,slots,"phone",ask?prefill?.day:null);
  const picked=prefill&&days.some(d=>d.day===prefill.day)?prefill:null,first=initialOpen?picked:null;
  const [opened,setOpened]=useState(initialOpen),[day,setDay]=useState(first?.day??""),[time,setTime]=useState(first?.time??"");
- const [other,setOther]=useState(false),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false);
+ const [other,setOther]=useState(Boolean(first&&!visitButtons(first.day,slots).includes(first.time))),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false);
  const [failed,setFailed]=useState(false),[locked,setLocked]=useState(false),[note,setNote]=useState<string|null>(null);
  const ctl=useRef<ReturnType<typeof createPhoneAgreementController>|null>(null);
  const start=day&&time?visitInstant(day,time,timezone):null,choices=visitButtons(day,slots);
  const valid=Boolean(start&&days.some(d=>d.day===day)&&confirmed&&(!ask||(tenant&&said.length)));
- // With the tenant's times in the same form, a chosen time can stop being one of the buttons.
- const typed=other||Boolean(time&&!choices.includes(time));
  const blocked=busy||locked;
  function open(){
   if(disabled||busy||opened)return;
@@ -34,15 +33,15 @@ export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,
   // reset the existing form or controller.
   if(ctl.current?.pending){setLocked(true);setOpened(true);onOpenChange?.(true);return;}
   if(locked)return;
-  setSaid(known);setTenant(only);
-  setDay(picked?.day??"");setTime(picked?.time??"");setOther(Boolean(!ask&&picked&&!visitButtons(picked.day,slots).includes(picked.time)));
+  setSaid([]);setTenant(only);
+  setDay(picked?.day??"");setTime(picked?.time??"");setOther(Boolean(picked&&!visitButtons(picked.day,slots).includes(picked.time)));
   setConfirmed(false);setFailed(false);setNote(null);setLocked(false);ctl.current=null;setOpened(true);onOpenChange?.(true);
  }
  async function save(){
   if(!valid||!start||busy)return;
   const active=ctl.current??(ctl.current=createPhoneAgreementController({
    fetch:(a,b)=>globalThis.fetch(a,b),onRecorded:()=>scope.type==="vendor"?window.location.assign(`/v/${encodeURIComponent(scope.token)}?visit=sent`):window.location.reload(),
-   onConflict:()=>window.location.reload(),...(ask?{onRefused:(reason:string)=>setNote(ask.refused[reason]??ask.failed)}:{}),
+   onConflict:()=>ask?setNote(ask.changed):window.location.reload(),...(ask?{onRefused:(reason:string)=>setNote(ask.refused[reason]??ask.failed)}:{}),
   }));
   setBusy(true);setFailed(false);setNote(null);
   const result=await active.submit(scope,start,confirmed,ask?{contactId:tenant,slots:said}:undefined);
@@ -59,10 +58,6 @@ export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,
       <div className="v-visit-options">{ask.tenants.map(p=><button type="button" key={p.contactId} className="v-token-secondary v-visit-choice"
        aria-pressed={tenant===p.contactId} onClick={()=>{setTenant(p.contactId);setConfirmed(false);}}>{p.name}</button>)}</div>
      </fieldset>:null}
-     {ask?<fieldset className="v-visit-group" disabled={blocked}><legend>{ask.when}</legend>
-      <div className="v-visit-options">{ask.kinds.map(k=><button type="button" key={k.kind} className="v-token-secondary v-visit-choice"
-       aria-pressed={said.includes(k.kind)} onClick={()=>setSaid(said.includes(k.kind)?said.filter(x=>x!==k.kind):[...said,k.kind])}>{k.label}</button>)}</div>
-     </fieldset>:null}
      <fieldset className="v-visit-group" disabled={blocked}><legend>{copy.day}</legend>
       <div className="v-visit-options">{days.map(d=><button type="button" key={d.day} aria-pressed={day===d.day}
        className={`v-token-secondary v-visit-choice${d.times.length?"":" v-visit-outside"}`}
@@ -70,10 +65,14 @@ export function PhoneAgreementDialog({scope,timezone,slots:known,nowIso,prefill,
      </fieldset>
      {day?<fieldset className="v-visit-group" disabled={blocked}><legend>{copy.time}</legend>
       <div className="v-visit-options">{choices.map(t=><button type="button" key={t} className="v-token-secondary v-visit-choice"
-       aria-pressed={!typed&&time===t} onClick={()=>{setTime(t);setOther(false);setConfirmed(false);}}>{t}</button>)}
-       <button type="button" className="v-token-secondary v-visit-choice" aria-pressed={typed} onClick={()=>{setTime("");setOther(true);setConfirmed(false);}}>{copy.other}</button>
+       aria-pressed={!other&&time===t} onClick={()=>{setTime(t);setOther(false);setConfirmed(false);}}>{t}</button>)}
+       <button type="button" className="v-token-secondary v-visit-choice" aria-pressed={other} onClick={()=>{setTime("");setOther(true);setConfirmed(false);}}>{copy.other}</button>
       </div>
-      {typed?<label htmlFor={`${id}-time`}>{copy.other}<input id={`${id}-time`} className="v-case-input" type="time" value={time} onChange={e=>{setTime(e.target.value);setOther(true);setConfirmed(false);}} /></label>:null}
+      {other?<label htmlFor={`${id}-time`}>{copy.other}<input id={`${id}-time`} className="v-case-input" type="time" value={time} onChange={e=>{setTime(e.target.value);setConfirmed(false);}} /></label>:null}
+     </fieldset>:null}
+     {ask?<fieldset className="v-visit-group" disabled={blocked}><legend>{ask.when}</legend>
+      <div className="v-visit-options">{ask.kinds.map(k=><button type="button" key={k.kind} className="v-token-secondary v-visit-choice"
+       aria-pressed={said.includes(k.kind)} onClick={()=>setSaid(said.includes(k.kind)?said.filter(x=>x!==k.kind):[...said,k.kind])}>{k.label}</button>)}</div>
      </fieldset>:null}
      <label className="b095-phone-confirm"><input type="checkbox" checked={confirmed} disabled={blocked}
       onChange={e=>setConfirmed(e.target.checked)} /> {copy.phoneConfirm}</label>

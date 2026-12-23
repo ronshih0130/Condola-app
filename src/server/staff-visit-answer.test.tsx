@@ -17,7 +17,7 @@ import { FlowError } from "./errors";
 import type { TenantVisit } from "./b088-visit-rules";
 import type { RecordedAnswer, VisitAsk } from "./b088-visit";
 import { tenantRepairView } from "./b090-tenant-lease-repair";
-import { parseStaffPhoneBody, type StaffVisit } from "./b095-vendor-visit";
+import { parseStaffPhoneBody, type AgreementRefusal, type StaffVisit } from "./b095-vendor-visit";
 import type { TenantInviteCard } from "./invite-card";
 import type { StaffRepairState } from "./staff-visit-actions";
 import { parseStaffAnswer, staffAnswerFields, type StaffAnswer } from "./staff-visit-answer";
@@ -227,7 +227,7 @@ test("a visit agreed by somebody who has moved out stays, and the company reads 
   assert.ok((await say(true, "en")).includes("The visit time still stands, but 第一位租客, who agreed to it, has moved out. Check it with the current tenant."));
   assert.ok((await say(false, "en")).includes("has moved out and nobody lives there now. Arrange for someone to open the door."));
   // Design, 2026-12-23: nobody who lived there had agreed. No name, in either case.
-  const nobody = async (livedIn: boolean, locale: "zh-TW" | "en" = "zh-TW") => (await block("VisitAnswer", answered({ recorded: null, canRecord: false, agreedByNobody: { livedIn, canRecord: false } }), ahead, [], locale)).html;
+  const nobody = async (livedIn: boolean, locale: "zh-TW" | "en" = "zh-TW") => (await block("VisitAnswer", answered({ recorded: null, canRecord: false, agreedByNobody: { livedIn, canRecord: false, refusal: null } }), ahead, [], locale)).html;
   assert.ok((await nobody(true)).includes("到訪時間仍然有效，但目前的租客尚未同意此時間。請與目前的租客確認。"));
   assert.ok((await nobody(false)).includes("到訪時間仍然有效，但目前沒有租客居住。請安排人員到場開門。"));
   assert.ok((await nobody(true, "en")).replaceAll("&#x27;", "'").includes("The visit time still stands, but the current tenant hasn't agreed to it. Check it with them."));
@@ -235,18 +235,25 @@ test("a visit agreed by somebody who has moved out stays, and the company reads 
   assert.doesNotMatch(await nobody(true) + await nobody(false), /已搬離/);
   // The CoS, 2026-12-23: staff call the tenant who lives there and write it down here, in one form: whom they called, that
   // tenant's times and the time that stands.
-  const called = answered({ recorded: null, canRecord: false, agreedByNobody: { livedIn: true, canRecord: true } }), phone = { subject: "漏水", vendor: "示範廠商", nowIso: AT };
+  const called = answered({ recorded: null, canRecord: false, agreedByNobody: { livedIn: true, canRecord: true, refusal: null } }), phone = { subject: "漏水", vendor: "示範廠商", nowIso: AT };
   const call = await block("VisitAnswer", called, ahead, [], "zh-TW", phone);
   assert.deepEqual(call.dialogs, [], "never the answer alone"); assert.match(call.html, /b095-phone-trigger[^>]*>記下電話約好的時間/);
   assert.deepEqual([call.phones.length, call.phones[0].ask?.tenants, call.phones[0].slots, call.phones[0].prefill], [1, [one], [], { day: "2026-12-26", time: "10:00" }]);
   const said = await block("VisitAnswer", { ...called, recorded: answered().recorded }, visit({ state: "agreed", start: START }), [], "zh-TW", phone);
-  assert.deepEqual([said.dialogs, said.phones[0].slots], [[], ["weekday_day", "weekend"]], "the times written down before");
+  assert.deepEqual([said.dialogs, said.phones[0].slots], [[], []], "not even the times written down before");
   assert.deepEqual((await block("VisitAnswer", { ...called, agreedByNobody: null }, ahead, [], "zh-TW", phone)).dialogs, [], "otherwise the card below asks");
-  const waits = await block("VisitAnswer", called, { ...ahead, blocker: "work_not_allowed" }, [], "zh-TW", phone);
-  assert.match(waits.html, /估價核准後才能約到場時間。/); assert.equal(waits.phones.length, 0);
+  // AC13: what the page already knows stands in place of the button.
+  const stopped = async (refusal: AgreementRefusal, canRecord = true, locale: "zh-TW" | "en" = "zh-TW") => {
+    const out = await block("VisitAnswer", { ...called, agreedByNobody: { livedIn: true, canRecord, refusal } }, canRecord ? ahead : visit({ state: "agreed", start: START }), [], locale, phone);
+    assert.equal(out.phones.length, 0, refusal); assert.doesNotMatch(out.html, /記下電話約好的時間/);
+    return /visit-agreement-refusal">([^<]*)</.exec(out.html)?.[1].replaceAll("&#x27;", "'");
+  };
+  for (const canRecord of [true, false]) assert.deepEqual([await stopped("no_version", canRecord), await stopped("work_not_allowed", canRecord), await stopped("link", canRecord), await stopped("unshared", canRecord), await stopped("undecided", canRecord), await stopped("declined", canRecord)],
+    ["等師傅送出估價，之後才能約到場時間。", "估價核准後才能約到場時間。", "廠商的連結已失效，要重新分享或重新派工。", "尚未把連結傳給廠商。請先確認分享內容。", "示範廠商尚未接單。接單後才能約到場時間。", "廠商未接此案。"]);
+  assert.equal(await stopped("undecided", true, "en"), "示範廠商 hasn't accepted the job yet. A visit can be agreed once they do.");
   assert.equal((await block("VisitAnswer", called, ahead, [], "zh-TW", { ...phone, vendor: null } as never)).phones.length, 0, "nobody could come");
   // That tenant has answered in the app: only the time, as before.
-  const own = { ...called, agreedByNobody: { livedIn: true, canRecord: false } };
+  const own = { ...called, agreedByNobody: { livedIn: true, canRecord: false, refusal: null } };
   const home = visit({ state: "agreed", start: START }), offers = async (a: StaffAnswer, v: StaffVisit, p?: typeof phone | { subject: string; vendor: null; nowIso: string }) => (await block("VisitAnswer", a, v, [], "zh-TW", p)).phones.map(x => x.ask === undefined);
   assert.deepEqual(await offers(own, home, phone), [true]);
   assert.deepEqual([await offers({ ...own, agreedByNobody: null }, home, phone), await offers(own, { ...home, blocker: "work_not_allowed" }, phone), await offers(own, { ...home, state: "informed" }, phone),
@@ -258,36 +265,37 @@ test("a visit agreed by somebody who has moved out stays, and the company reads 
   assert.match(back.html, /data-testid="visit-withdrawn">取消授權進入 第一位租客・12\/22/);
 });
 
-test("AC8: the phone form asks for the tenant and their times too, sends all of it at once and says why nothing was saved", async () => {
+test("AC13: the phone form asks for the tenant and their times too, sends all of it at once and says why nothing was saved", async () => {
   const START = "2026-12-26T02:00:00.000Z", phone = { subject: "漏水", vendor: "示範廠商", nowIso: AT };
   const ahead = visit({ choice: null, slots: null, currentSlots: [], blocker: "no_choice", state: "agreed", start: START });
   const opened = async (over: Partial<StaffAnswer>, start = START, locale: "zh-TW" | "en" = "zh-TW") => {
-    const { phones } = await block("VisitAnswer", answered({ recorded: null, canRecord: false, agreedByNobody: { livedIn: true, canRecord: true }, ...over }), { ...ahead, start }, [], locale, phone);
+    const { phones } = await block("VisitAnswer", answered({ recorded: null, canRecord: false, agreedByNobody: { livedIn: true, canRecord: true, refusal: null }, ...over }), { ...ahead, start }, [], locale, phone);
     return { ask: phones[0].ask as PhoneAgreementAsk, html: renderToStaticMarkup(<PhoneAgreementDialog {...phones[0]} initialOpen />) };
   };
   const both = await opened({ tenants: [one, two] });
-  assert.deepEqual([...both.html.matchAll(/<legend>([^<]*)<\/legend>/g)].map(m => m[1]), ["你與哪一位租客確認？", "方便的時段（可以多選）", "選日期", "選時間"]);
-  assert.deepEqual([...both.html.matchAll(/aria-pressed="true"[^>]*>([^<]*)</g)].map(m => m[1]), ["12/26（六）", "其他時間"], "the time that stands; no tenant and no times are guessed");
-  assert.match(both.html, /type="time" value="10:00"/);
+  assert.deepEqual([...both.html.matchAll(/<legend>([^<]*)<\/legend>/g)].map(m => m[1]), ["你與哪一位租客確認？", "選日期", "選時間", "方便的時段（可以多選）"]);
+  assert.deepEqual([...both.html.matchAll(/aria-pressed="true"[^>]*>([^<]*)</g)].map(m => m[1]), ["12/26（六）", "10:00"], "the time that stands; no tenant and no times are guessed");
+  assert.doesNotMatch(both.html, /v-visit-outside|checked=""/, "nothing is said about the tenant's times yet");
+  assert.match((await opened({}, "2026-12-26T03:20:00.000Z")).html, /type="time" value="11:20"/);
   assert.match(both.html, /確認已經跟租客電話約好這個時間。/); assert.match(both.html, /<button type="submit"[^>]*disabled=""[^>]*>記下這個時間<\/button>/);
   const single = await opened({ recorded: { slots: ["weekend"], at: AT, by: "示範員工", name: "第一位租客" } });
   assert.doesNotMatch(single.html, /你與哪一位租客確認/, "one tenant is not a question");
-  assert.deepEqual([...single.html.matchAll(/aria-pressed="true"[^>]*>([^<]*)</g)].map(m => m[1]), ["週末", "12/26（六）", "10:00"]);
+  assert.deepEqual([...single.html.matchAll(/aria-pressed="true"[^>]*>([^<]*)</g)].map(m => m[1]), ["12/26（六）", "10:00"], "nor the times written down before");
   assert.match((await opened({}, "2027-01-06T06:00:00.000Z")).html, /aria-pressed="true"[^>]*>1\/6（三）/, "also a visit later than the seven days");
-  assert.match((await opened({ tenants: [one, two] }, START, "en")).html, /<legend>Which tenant did you speak with\?<\/legend>.*<legend>Times that suit them \(choose any\)<\/legend>/);
+  assert.match((await opened({ tenants: [one, two] }, START, "en")).html, /<legend>Which tenant did you speak with\?<\/legend>.*<legend>選日期<\/legend>.*<legend>Times that suit them \(choose any\)<\/legend>/);
   // The sentences are the ones the company already reads elsewhere on this page.
   assert.deepEqual(both.ask.refused, { no_version: "等師傅送出估價，之後才能約到場時間。", work_not_allowed: "估價核准後才能約到場時間。", link: "廠商的連結已失效，要重新分享或重新派工。",
-    unshared: "尚未把連結傳給廠商。請先確認分享內容。", declined: "廠商未接此案。" });
-  assert.equal(both.ask.failed, "沒有存成功，請再試一次。");
+    unshared: "尚未把連結傳給廠商。請先確認分享內容。", undecided: "示範廠商尚未接單。接單後才能約到場時間。", declined: "廠商未接此案。" });
+  assert.deepEqual([both.ask.changed, both.ask.failed], ["狀態已變更，請重新整理。", "沒有存成功，請再試一次。"]);
 
   const sent: Record<string, unknown>[] = [], seen: string[] = [], replies: { status: string; reason?: string }[] = [{ status: "rejected_state", reason: "link" }, { status: "rejected_conflict" }, { status: "recorded" }];
-  const ctl = createPhoneAgreementController({ newId: () => RQ, onRecorded: () => seen.push("recorded"), onConflict: () => seen.push("page again"), onRefused: reason => seen.push(reason),
+  const ctl = createPhoneAgreementController({ newId: () => RQ, onRecorded: () => seen.push("recorded"), onConflict: () => seen.push("changed"), onRefused: reason => seen.push(reason),
     fetch: async (_url, init) => { sent.push(JSON.parse(String(init.body))); const reply = replies.shift()!; return Response.json(reply, { status: reply.status === "recorded" ? 200 : 409 }); } });
   const scope = { type: "staff" as const, ticketId: T1 }, answer = { contactId: C1, slots: ["weekend"] };
   assert.equal(await ctl.submit(scope, START, true, answer), "refused"); assert.equal(ctl.pending, false, "the form can be changed and sent again");
   assert.equal(await ctl.submit(scope, START, true, answer), "conflict");
   assert.equal(await ctl.submit(scope, START, true, answer), "recorded");
-  assert.deepEqual(seen, ["link", "page again", "recorded"]);
+  assert.deepEqual(seen, ["link", "changed", "recorded"]);
   assert.deepEqual(parseStaffPhoneBody(sent[0]), { ticketId: T1, requestId: RQ, start: START, answer });
   for (const bad of [null, {}, { contactId: C1 }, { contactId: "x", slots: ["weekend"] }, { contactId: C1, slots: [] }, { contactId: C1, slots: ["night"] }, { ...answer, name: "x" }])
     assert.equal(parseStaffPhoneBody({ ...sent[0], answer: bad }), null, JSON.stringify(bad));
@@ -326,11 +334,12 @@ test("the dialog asks for the times, and for the tenant only when there are seve
 test("the reader is decoded strictly", () => {
   const raw = { leaseId: LEASE, canRecord: true, reopened: false, reopenId: null, tenants: [one], joined: [C1], tenantLeft: false, waits: false, recordedForOther: true,
     recorded: { slots: ["weekend"], at: AT, by: null, name: "第一位租客" }, withdrawn: { at: AT, name: "第二位租客" }, agreedByLeft: { name: "第二位租客", livedIn: true }, agreedByNobody: null };
-  assert.deepEqual(parseStaffAnswer({ ...raw, agreedByNobody: { livedIn: false, canRecord: false } }).agreedByNobody, { livedIn: false, canRecord: false });
+  assert.deepEqual(parseStaffAnswer({ ...raw, agreedByNobody: { livedIn: false, canRecord: false, refusal: null } }).agreedByNobody, { livedIn: false, canRecord: false, refusal: null });
   assert.deepEqual(parseStaffAnswer(raw), raw);
   for (const bad of [null, { ...raw, extra: 1 }, { ...raw, canRecord: 1 }, { ...raw, reopened: null }, { ...raw, reopenId: "x" }, { ...raw, tenants: [{ contactId: C1 }] }, { ...raw, recorded: { ...raw.recorded, slots: [] } },
     { ...raw, recorded: { ...raw.recorded, slots: ["night"] } }, { ...raw, recorded: { slots: ["weekend"], at: AT, by: null } }, { ...raw, joined: [C2] }, { ...raw, waits: undefined }, { ...raw, tenantLeft: "no" }, { ...raw, recordedForOther: undefined },
-    { ...raw, withdrawn: { at: "x", name: "" } }, { ...raw, agreedByLeft: { name: "", livedIn: 1 } }, { ...raw, agreedByNobody: undefined }, { ...raw, agreedByNobody: {} }, { ...raw, agreedByNobody: { livedIn: true } }, { ...raw, agreedByNobody: { livedIn: true, canRecord: 1 } }, { ...raw, agreedByNobody: { livedIn: true, canRecord: true, name: "x" } }]) assert.throws(() => parseStaffAnswer(bad), /Malformed/);
+    { ...raw, withdrawn: { at: "x", name: "" } }, { ...raw, agreedByLeft: { name: "", livedIn: 1 } }, { ...raw, agreedByNobody: undefined }, { ...raw, agreedByNobody: {} }, { ...raw, agreedByNobody: { livedIn: true } }, { ...raw, agreedByNobody: { livedIn: true, canRecord: 1, refusal: null } }, { ...raw, agreedByNobody: { livedIn: true, canRecord: true } },
+    { ...raw, agreedByNobody: { livedIn: true, canRecord: true, refusal: "closed" } }, { ...raw, agreedByNobody: { livedIn: true, canRecord: true, refusal: null, name: "x" } }]) assert.throws(() => parseStaffAnswer(bad), /Malformed/);
 });
 
 // ---------- the tenant and the vendor ----------
