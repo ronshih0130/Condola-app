@@ -3570,3 +3570,56 @@ test("HELPER_EXPLAIN_FLAG_OFF: the page is 404 outside the test, with the flag O
   await assert.rejects(() => helperExplain({}, async () => false).default({}), /NEXT_NOT_FOUND/);
   assert.ok(await helperExplain({}, async () => true).default({}));
 });
+
+// The sheet of 「修改或加照片」 and 「建立報修」 (staging test, helper_group_test, PLT-78-AC4): the page and 「送出報修」 share helperSheetOpen.
+// Not a tenant on staging inside the test window, or the company's helper, 3.0 or visit switch OFF → 404 before any read, the form or a write.
+type SheetSwitches = { audience?: boolean; helper?: boolean; v3?: boolean; visit?: boolean; broken?: boolean };
+function helperSheetModules(on: SheetSwitches, reached: (what: string) => unknown) {
+  const lookup = (value: boolean | undefined) => async () => { if (on.broken) throw new Error("db"); return value ?? true; };
+  const all: Record<string, unknown> = {
+    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+    "next/headers": { headers: async () => new Headers() },
+    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (session: unknown) => session },
+    "@/server/session": { getSession: async () => ({ kind: "tenant", role: null, orgId: ORG, locale: "zh-TW" }) },
+    "@/server/errors": { FlowError, logServerError: () => {} },
+    "@/server/helper-report": { helperTenantAudience: () => on.audience ?? true, readHelperSheet: async () => reached("read"), readHelperSheetTicket: async () => { reached("ticket"); return null; } },
+    "@/server/helper-urgent": { helperGroupTestEnabledForOrg: lookup(on.helper) },
+    "@/server/brand-v3": { brandV3EnabledForOrg: lookup(on.v3) },
+    "@/server/b088-visit": { tenantVisitEnabledForOrg: lookup(on.visit) },
+    "@/server/b088-visit-rules": { canonicalSlots: (slots: string[]) => slots },
+    "@/server/repair-rules": { isUuid: () => true },
+    "@/server/domain": { createTicket: async () => { reached("write"); return "T"; } },
+    "@/server/queries": { tenantLeases: async () => { reached("leases"); return [{ lease_id: UNIT, firm_name: "安居物業" }]; } },
+    "@/server/flag-gate": { FLAG_GATE },
+    "@/server/line/helper/links": { helperSheetPath: (group: string) => `/t/repair/new?group=${group}` },
+    "@/server/line/helper/sheet-done": { helperSheetLiffId: () => null, inLine: () => false, SHEET_DONE_PATH: "" },
+    "@/components/v3/tenant/helper-sheet": { HelperSheet: () => null },
+    "@/i18n": { makeT: () => (key: string) => key },
+    "@/i18n/lanes/line-helper": { helperGroupCopy: { already: "already", lost: "lost", create: "create" } },
+  };
+  const mocks: Record<string, unknown> = { ...all, ...Object.fromEntries(Object.entries(all).filter(([name]) => name.startsWith("@/server/")).map(([name, value]) => [name.replace("@/server/", "./"), value])) };
+  const load = (name: string) => ["react", "react/jsx-runtime"].includes(name) ? requireHere(name) : mocks[name] ?? assert.fail(`Unmocked dependency: ${name}`);
+  const server = compile(read("src/server/helper-sheet.ts"), load); mocks["@/server/helper-sheet"] = mocks["./helper-sheet"] = server;
+  const action = compile(read("src/server/helper-sheet-action.ts"), load); mocks["@/server/helper-sheet-action"] = action;
+  mocks["@/server/page-flag-gate"] = compile(read("src/server/page-flag-gate.ts"), mocks);
+  return { action: (action as typeof import("./helper-sheet-action")).actionHelperSheet, page: (compile(read("src/app/t/repair/new/page.tsx"), load) as { default: (props: object) => Promise<unknown> }).default };
+}
+test("HELPER_SHEET_FLAG_OFF: the page and 「送出報修」 are 404 outside the test and with any of the three switches OFF; a failing lookup reads and writes nothing", async () => {
+  const props = new Proxy({}, { get() { assert.fail("HELPER_SHEET_FLAG_OFF: address read"); } }), form = new Proxy(new FormData(), { get() { assert.fail("HELPER_SHEET_FLAG_OFF: form read"); } });
+  for (const [on, error] of [[{ audience: false }, /NEXT_NOT_FOUND/], [{ helper: false }, /NEXT_NOT_FOUND/], [{ v3: false }, /NEXT_NOT_FOUND/], [{ visit: false }, /NEXT_NOT_FOUND/], [{ broken: true }, /db/]] as const) {
+    const { page, action } = helperSheetModules(on, what => assert.fail(`HELPER_SHEET_FLAG_OFF: ${what}`));
+    await assert.rejects(() => page(props), error, JSON.stringify(on)); await assert.rejects(() => action(form), error, JSON.stringify(on));
+  }
+});
+test("HELPER_SHEET_RESULTS: no form for a person outside the group; a card that is over offers the same group's empty form; 「送出報修」 answers with the repair", async () => {
+  const shown = async (answer: unknown) => JSON.stringify(await helperSheetModules({}, what => what === "read" ? answer : null).page({ searchParams: Promise.resolve({ group: ORG, card: UNIT }) }));
+  assert.match(await shown(null), /i_not_found/); assert.match(await shown({ state: "new", leaseId: ORG }), /i_not_found/, "a lease that is not theirs");
+  assert.match(await shown({ state: "sent", leaseId: UNIT }), /already/); assert.doesNotMatch(await shown({ state: "sent", leaseId: UNIT }), /href/);
+  assert.match(await shown({ state: "lost", leaseId: UNIT }), new RegExp(`lost.*/t/repair/new\\?group=${ORG}"`));
+  assert.match(await shown({ state: "new", leaseId: UNIT }), /"company":"安居物業"/);
+  const form = new FormData(); for (const [name, value] of [["group", ORG], ["requestId", UNIT], ["what", "門鎖卡住"], ["slots", "weekend"]]) form.append(name, value);
+  const seen: string[] = [];
+  assert.deepEqual(await helperSheetModules({}, what => { seen.push(what); return { state: "new", leaseId: UNIT }; }).action(form), { ticketId: "T" }); assert.deepEqual(seen, ["ticket", "read", "write"]);
+  assert.deepEqual(await helperSheetModules({}, () => null).action(form), { error: "errors.notFound" });
+});

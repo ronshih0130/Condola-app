@@ -429,6 +429,9 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");
   }
+  // Spec-Change: the next number is read on the transaction's own connection, so a report never holds one connection while it waits for a second.
+  assert.equal(stripped.split("await nextTicketNumber(client, lease.org_id)").length, 2);
+  stripped = stripped.replace("await nextTicketNumber(client, lease.org_id)", "await nextTicketNumber(lease.org_id)");
   assert.equal(stripped, base, "every other character of createTicket (all SQL text and parameters) equals the baseline");
   assert.ok(head.indexOf("if (visit) await recordInitialVisitOn") > head.indexOf("app.note_ticket_opened") && head.indexOf("if (visit) await recordInitialVisitOn") < head.indexOf("tryoutOrgId: lease.org_id"),
     "the visit write sits only in the tenant branch, after the opening comment");
