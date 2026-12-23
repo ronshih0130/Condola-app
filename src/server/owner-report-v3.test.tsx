@@ -23,6 +23,7 @@ import { ledgerPanelView } from "./owner-net-ledger-presentation";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as correctStaff from "../i18n/lanes/brand-v3-expense-correct-staff";
 import * as taipowerWords from "../i18n/lanes/brand-v3-taipower";
+import * as correctionView from "./expense-correction-view";
 import * as format from "./format";
 import * as statementFormat from "./statement-format";
 import * as statementGroupsModule from "./statement-groups";
@@ -67,7 +68,7 @@ const link = { __esModule: true, default: "a" };
 const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat,
   "@/components/v3/m/wide-list-format": listFormat, "@/server/statement-groups": statementGroupsModule };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
-const previewRows = { "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule };
+const previewRows = { "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule, "@/server/expense-correction-view": correctionView, "@/server/format": format };
 const pageHeader = compile(source("src/components/ui.tsx"), { "@/i18n/errors": {} });
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
@@ -545,7 +546,7 @@ async function renderPreview(input: typeof row & { directRent: string }, locale:
     "@/server/queries": {statementRoster: async () => [{owner_id:ownerId,period_start:"2026-10-01"}]},
     "@/server/statement-preview": {statementPreview: async () => ({
       ...input, start:input.period_start, end:input.period_end, directRent:BigInt(input.directRent), payouts:BigInt(input.payouts),
-      fee:BigInt(input.fee), feeOffset:{assessed:BigInt(0),applied:BigInt(0),open:BigInt(0)}, rule:null, expenses:[], expenseTotal:BigInt(input.expenses), netInput:{prepayDraws:BigInt(prepay)}, propertyAmounts:[],payments,
+      fee:BigInt(input.fee), feeOffset:{assessed:BigInt(0),applied:BigInt(0),open:BigInt(0)}, rule:null, expenses:[], leftOver:[], expenseTotal:BigInt(input.expenses), netInput:{prepayDraws:BigInt(prepay)}, propertyAmounts:[],payments,
     })},
   }).default;
   return renderToStaticMarkup(await Preview({searchParams:Promise.resolve({owner:ownerId,month:"2026-10"})}));
@@ -991,7 +992,7 @@ test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and 
       "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "admin", locale }) }, "@/server/perms": { can: () => true },
       "@/components/dialogs": { PreviewGenerateForm: () => null },
       "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
-      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calculated, start: row.period_start, end: row.period_end, expenseTotal: big(250000), netInput: { prepayDraws: "0" },
+      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calculated, leftOver: [], start: row.period_start, end: row.period_end, expenseTotal: big(250000), netInput: { prepayDraws: "0" },
         payments: [{ id: "x1", is_deposit: false, unallocated: big(0), allocations: [allocation] }] }) },
     }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
     // What issuing stores, read back in any order.
@@ -1017,6 +1018,7 @@ test("MGT-213-AC5: when less than the full fee was deducted, down to 0, the reas
   const owner = "00000000-0000-4000-8000-000000000011";
   const sentences = { "zh-TW": "管理費以這份報表中公司收到的租金為上限，因此扣除的金額較少。",
     en: "The management fee is limited to the rent the company received in this report, so less was deducted." };
+  const heater = { property: "測試物件", unit: "A", name: "Heater", bill: false, assessed: "6000", applied: "4000", open: "2000" }, money = (minor: number) => format.moneyLabel(String(minor), "TWD", "zh-TW");
   const percent = { ...calculated.rule!, kind: "percent", percent_bp: 1000 }, fixed = { ...percent, kind: "fixed", percent_bp: null };
   const cases = [{ rule: percent, assessed: 150000, applied: 60000 }, { rule: percent, assessed: 150000, applied: 0 },
     { rule: fixed, assessed: 98700, applied: 60000 }, { rule: fixed, assessed: 98700, applied: 0 }, { rule: fixed, assessed: 98700, applied: 98700 }];
@@ -1031,12 +1033,18 @@ test("MGT-213-AC5: when less than the full fee was deducted, down to 0, the reas
       "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "admin", locale }) }, "@/server/perms": { can: () => true },
       "@/components/dialogs": { PreviewGenerateForm: () => null },
       "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
-      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calc, start: row.period_start, end: row.period_end, expenseTotal: big(0), netInput: { prepayDraws: "0" }, payments: [] }) },
+      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calc, leftOver: limited ? [heater] : [], start: row.period_start, end: row.period_end, expenseTotal: big(0), netInput: { prepayDraws: "0" }, payments: [] }) },
     }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
     const stored = statementGroupsModule.statementLines(calc).map(({ line_type, description, amount: minor, date }) => ({ line_type, description, amount: minor, date }));
     const report = { ...figures, feeKind: rule.kind, feePercentBp: rule.percent_bp?.toString() ?? null, feeLimited: limited };
     const finished = renderToStaticMarkup(<document.StatementDocument v2 headings t={i18n.makeT(locale)} locale={locale} row={report} lines={stored} />);
     const under = limited ? `<p class="small muted" data-testid="statement-line-under">${sentences[locale]}</p>` : "";
+    // MGT-198-AC5, MGT-197-AC8: what is left is for staff, before they issue the report. The owner's report doesn't say it.
+    const left = preview.match(/data-testid="statement-left-over">(.*?)<\/div>/)?.[1].replace(/<[^>]+>/g, "|");
+    if (!limited) assert.equal(left, undefined);
+    else if (locale === "zh-TW") assert.equal(left, `|管理費 ${money(assessed)}，這份報表扣了 ${money(applied)}，尚有 ${money(assessed - applied)} 未扣。公司當月收到的房租不足以扣完。此筆不會自動扣在下個月，請與屋主另行處理。||測試物件A：Heater NT$60，報表扣了 NT$40，尚有 NT$20 未扣。當月收到的房租和水電費不足以扣完。此筆不會自動扣在下個月，請與屋主另行處理。|`);
+    else assert.match(left ?? "", /^\|Of the NT\$[\d,]+ management fee, this report deducts .+ is still open\. The rent the company/);
+    assert.doesNotMatch(finished, /statement-left-over|未扣|still open/);
     for (const html of [finished, preview]) assert.deepEqual(groupsOf(html).at(-1), [fee, `${label}${under}｜${amount}`]);
     const pdf = buildStatementPdf({ ...report, orgId: "org", ownerName: "Owner", headings: true, audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
       lines: stored.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, locale, "gregorian", i18n.makeT(locale));
@@ -1092,7 +1100,7 @@ test("MGT-197-AC5: a report without a fee setting is refused on the preview; onl
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role, customRole }) }, "@/server/perms": { can: () => role !== "manager" },
     "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
     "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
-    "@/server/statement-preview": { statementPreview: async () => ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
+    "@/server/statement-preview": { statementPreview: async () => ({ ...row, leftOver: [], start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
       netInput: { prepayDraws: "0" }, propertyAmounts: [], expenses: [], payments: [], rule, feeOffset: calculated.feeOffset }) },
   }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
   const admin = await show("admin", null);

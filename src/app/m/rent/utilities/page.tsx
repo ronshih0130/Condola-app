@@ -20,7 +20,10 @@ import { TaipowerChoice } from "@/components/v3/m/utilities/taipower-form";
 import { TaipowerPanel } from "@/components/v3/m/utilities/taipower-panel";
 import { taipowerCopy } from "@/i18n/lanes/brand-v3-taipower";
 import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-staff";
-import { taipowerView } from "@/server/taipower-bill";
+import { taipowerView, type TaipowerEffect } from "@/server/taipower-bill";
+import { olderText } from "@/server/expense-correction-view";
+import { readExpenseCorrections, unpaidBillFor } from "@/server/statement-corrections";
+import type { Session } from "@/server/types";
 import { actionRecordTaipowerBill } from "@/server/taipower-action";
 import { PrevReading } from "@/components/v3/m/utilities/prev-reading";
 import { ReadingRefusal, readingRefusal } from "@/components/v3/m/utilities/reading-refusal";
@@ -118,7 +121,7 @@ export default async function UtilityPostingPage({
   const money = (minor: number, currency: string) => signedMoney(minor, currency, session.locale, v2);
   // MGT-198, 3.0 only: null keeps this page as it was.
   const taipower = selected ? await taipowerView(session, selected.propertyId, detail?.run.id ?? null) : null;
-  const tc = taipowerCopy(session.locale), correctCopy = expenseCorrectStaffCopy(session.locale);
+  const tc = taipowerCopy(session.locale);
   const unanswered = params.error === "errors.taipowerPayer" && taipower?.payer === null;
   const statusLabel = utilityStatusLabel(t, detail?.run.status);
   const formPeriod = detail
@@ -301,8 +304,7 @@ export default async function UtilityPostingPage({
           </table>
           {taipower?.effect ? (
             <TaipowerPanel locale={session.locale} effect={taipower.effect} money={money} canPost={canPost} unitId={detail.run.unit_id} runId={detail.run.id} record={actionRecordTaipowerBill}
-              correct={detail.run.status !== "posted" || !can(session, "exp.add") ? null : taipower.effect.expenseId ? { href: `/m/expenses/${taipower.effect.expenseId}`, label: correctCopy.correct }
-                : taipower.effect.payer === "owner" ? { href: `/m/expenses/bill?run=${detail.run.id}`, label: correctCopy.correct } : null} />
+              correct={await correctBill(session, detail.run, taipower.effect)} />
           ) : null}
           {canPost && detail.run.status !== "void" && detail.run.status !== "posted" ? (
             <div className="bd">
@@ -362,4 +364,13 @@ export default async function UtilityPostingPage({
       </div>
     </>
   );
+}
+
+/** MGT-198-AC8e/AC8f: where 更正 of a registered Taipower bill leads, or why there is none (AC8n). */
+async function correctBill(session: Session, run: { id: string; status: string }, { expenseId, payer }: TaipowerEffect) {
+  if (run.status !== "posted" || !can(session, "exp.add") || !expenseId && payer !== "owner") return null;
+  const found = expenseId ? (await readExpenseCorrections(session, [expenseId])).get(expenseId) : await unpaidBillFor(session, run.id);
+  if (!found) return null;
+  return found.older.length ? { text: olderText(found.older, session.locale) }
+    : { href: expenseId ? `/m/expenses/${expenseId}` : `/m/expenses/bill?run=${run.id}`, label: expenseCorrectStaffCopy(session.locale).correct };
 }

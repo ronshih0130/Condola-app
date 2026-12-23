@@ -24,7 +24,7 @@ export default async function CorrectExpensePage({ params }: { params: Promise<{
   const { id } = await params, row = await getExpense(session, id);
   if (!row) notFound();
   const overview = (await readExpenseCorrections(session, [row.id])).get(row.id);
-  if (!overview?.reported.length || !["approved", "posted"].includes(row.status) || Number(row.amount_minor) <= 0) redirect(`/m/expenses/${row.id}`);
+  if (!overview?.reported.length || overview.older.length || !["approved", "posted"].includes(row.status) || Number(row.amount_minor) <= 0) redirect(`/m/expenses/${row.id}`);
   const t = makeT(session.locale), c = expenseCorrectStaffCopy(session.locale), tc = taipowerCopy(session.locale), bill = Boolean(row.period_end);
   const last = overview.steps[overview.steps.length - 1], owner = last ? last.nowOwner : row.bill_to === "owner";
   // The owner pays this bill now, so the last amount the company paid is what the field starts with.

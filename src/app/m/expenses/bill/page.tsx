@@ -22,6 +22,7 @@ export default async function CorrectBillPage({ searchParams }: { searchParams: 
   if (!await brandV3EnabledForOrg(session.orgId)) notFound();
   const { run = "" } = await searchParams, bill = await unpaidBillFor(session, run);
   if (!bill) redirect("/m/rent/utilities");
+  if (bill.older.length) redirect(`/m/rent/utilities?run=${encodeURIComponent(run)}`);
   const t = makeT(session.locale), c = expenseCorrectStaffCopy(session.locale), tc = taipowerCopy(session.locale);
   return <>
     <link rel="stylesheet" href="/brand/v3/taipower.css" />

@@ -8,15 +8,15 @@ import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-s
 import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { requireCurrentConsent } from "./consent-gate";
 import { FlowError, logServerError } from "./errors";
-import { calculatedText, type CalculatedText } from "./expense-correction-view";
+import { calculatedText, olderText, type CalculatedText } from "./expense-correction-view";
 import { parseAmountCents } from "./expenses";
 import { getSession } from "./session";
 import { correctReportedExpense, correctUnpaidBill, previewBillCorrection, previewExpenseCorrection, settleExpenseCorrections } from "./statement-corrections";
 
 const field = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
 export type CorrectTyped = { amount: string; billTo: string; reason: string };
-/** MGT-198-AC8g: the form, or what 試算 found. `error` stands beside its field, or above the form. */
-export type CorrectState = { typed: CorrectTyped; error?: { at: "amount" | "reason" | "top"; text: string }; attempt: number;
+/** MGT-198-AC8g: the form, or what 試算 found. `error` stands beside its field, above the form, or where 試算 shows its result. */
+export type CorrectState = { typed: CorrectTyped; error?: { at: "amount" | "reason" | "top" | "result"; text: string }; attempt: number;
   check?: { token: string; requestId: string; expenseId: string; text: CalculatedText } };
 
 const minorOf = (text: string) => /^0+(\.0{1,2})?$/.test(text.replace(/,/g, "")) ? 0 : parseAmountCents(text);
@@ -35,7 +35,7 @@ export async function actionCorrectExpense(previous: CorrectState, form: FormDat
   let expenseId = field(form, "expenseId"), done = "";
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add"), c = expenseCorrectStaffCopy(session.locale);
-    const refuse = (at: "amount" | "reason" | "top", text: string): CorrectState => ({ typed, attempt, error: { at, text } });
+    const refuse = (at: "amount" | "reason" | "top" | "result", text: string): CorrectState => ({ typed, attempt, error: { at, text } });
     const owner = typed.billTo === "owner", same = isBill ? c.sameBill : c.same;
     // A Taipower bill that the owner pays is a correction to 0, whatever the amount field says.
     const amountMinor = isBill && !owner ? 0 : minorOf(typed.amount);
@@ -46,13 +46,15 @@ export async function actionCorrectExpense(previous: CorrectState, form: FormDat
     if (intent === "confirm") {
       const confirmed = { reason: typed.reason, requestId: field(form, "requestId"), token: field(form, "token") };
       const result = runId ? await correctUnpaidBill(session, { ...bill, ...confirmed }) : await correctReportedExpense(session, { ...input, ...confirmed });
+      if (result.state === "no_amounts") return refuse("result", olderText([result.month], session.locale));
       if (result.state !== "recorded") return refuse("top", result.state === "unchanged" ? same : c.changed);
       done = result.expenseId;
     } else {
       if (runId) expenseId = bill.expenseId = randomUUID();
       const preview = runId ? await previewBillCorrection(session, bill) : await previewExpenseCorrection(session, input);
       if (preview.state === "unchanged") return refuse("amount", same);
-      if (preview.state !== "ready") return refuse("top", preview.state === "invalid" ? c.badAmount : preview.state === "not_reported" ? c.changed : errorText(makeT(session.locale), "errors.generic"));
+      if (preview.state === "no_amounts") return refuse("result", olderText([preview.month], session.locale));
+      if (preview.state !== "ready") return refuse("top", preview.state === "invalid" ? c.badAmount : c.changed);
       return { typed, attempt, check: { token: preview.token, requestId: randomUUID(), expenseId, text: calculatedText(preview, expenseId, session.locale) } };
     }
   } catch (error) {

@@ -11,7 +11,7 @@ import type { CorrectionOverview, CorrectionPreview, TooMuch } from "./statement
 const zero = BigInt(0);
 type Expense = { amount: string; owner: boolean; bill: boolean; currency: string };
 export type CorrectionText = {
-  /** On a reported expense, in place of today's hints. Null: no issued report holds it. */ reported: string | null;
+  /** On a reported expense, in place of today's hints. Null: no issued report holds it. */ reported: string | null; /** AC8n: in place of 「更正」. */ older: string | null;
   /** Under the amount, and in short in the list. */ line: string | null; short: string | null;
   history: string[];
   /** AC8i: one direction and one amount for each owner without a next report, until it is recorded. */
@@ -32,8 +32,11 @@ const helpers = (locale: Locale, currency: string) => {
     day: (value: string) => new Intl.DateTimeFormat(locale === "en" ? "en-US" : "zh-TW", { year: "numeric", month: locale === "en" ? "short" : "numeric", day: "numeric", timeZone: "UTC" }).format(new Date(`${value}T00:00:00Z`)) };
 };
 
+/** AC8n: nobody can tell what these reports really deducted. */
+export const olderText = (list: string[], locale: Locale) => { const { c, months } = helpers(locale, "TWD"); return fill(c.older, { month: months(list) }); };
+
 export function correctionText(expense: Expense, overview: CorrectionOverview | undefined, locale: Locale): CorrectionText {
-  const { c, months, money, abs, day } = helpers(locale, expense.currency), { reported = [], steps = [], differences = [] } = overview ?? {};
+  const { c, months, money, abs, day } = helpers(locale, expense.currency), { reported = [], older = [], steps = [], differences = [] } = overview ?? {};
   const who = (owner: boolean) => expense.bill ? owner ? c.company : c.owner : owner ? c.owner : c.manager;
   const last = steps[steps.length - 1];
   let line: string | null = null, short: string | null = null;
@@ -67,7 +70,7 @@ export function correctionText(expense: Expense, overview: CorrectionOverview | 
     const all = done.filter(s => s.request === request), total = all.reduce((sum, s) => sum + BigInt(s.amount), zero);
     return fill(total < zero ? c.returned : c.collected, { amount: abs(total), date: day(all[0].on), name: all[0].by, note: all[0].note });
   });
-  return { reported: reported.length ? fill(c.reported, { month: months(reported) }) : null, line, short, history: rows.map(row => row.text), settle, tell, settled };
+  return { reported: reported.length ? fill(c.reported, { month: months(reported) }) : null, older: older.length ? olderText(older, locale) : null, line, short, history: rows.map(row => row.text), settle, tell, settled };
 }
 
 export type CalculatedText = { was: string | null; now: string; /** No report of the bill's own month is out: where it is deducted. */ counts: string | null; reports: Array<{ /** With several owners: whose report. */ owner: string | null; rows: Array<[string, string]>; notes: string[] }> };
@@ -96,4 +99,12 @@ export function calculatedText(preview: CorrectionPreview, expenseId: string, lo
 export const tooMuchText = (found: TooMuch, locale: Locale) => {
   const { c, abs, named } = helpers(locale, found.currency), next = found.next && monthName(found.next, locale);
   return fill(next ? c.tooMuch : c.tooMuchReturn, { amount: abs(BigInt(found.amount)), what: found.expenses.map(named).join(c.and), owner: found.owner, next: next ?? "" });
+};
+
+/** An expense that a report about to be issued can't deduct in full (MGT-198-AC5). */
+export type LeftOver = { property: string; unit: string | null; name: string; bill: boolean; assessed: string; applied: string; open: string };
+/** On the preview, for staff: one sentence for each such expense, and why. */
+export const leftOverText = (rows: LeftOver[], currency: string, locale: Locale) => {
+  const { c, money, named } = helpers(locale, currency);
+  return rows.map(row => fill(row.bill ? c.leftBill : c.leftExpense, { place: [row.property, row.unit].filter(Boolean).join(locale === "en" ? " " : ""), what: named(row.name), total: money(row.assessed), deducted: money(row.applied), left: money(row.open) }) + (locale === "en" ? " " : "") + c.leftWhy);
 };

@@ -49,7 +49,7 @@ export default async function ExpenseDetailPage({
   const c = expenseCorrectStaffCopy(session.locale), tc = taipowerCopy(session.locale), bill = Boolean(row.period_end);
   const said = correctionText({ amount: row.amount_minor, owner: row.bill_to === "owner", bill, currency: row.currency }, overview, session.locale);
   const last = overview?.steps[overview.steps.length - 1], ownerBears = last ? last.nowOwner : row.bill_to === "owner";
-  const correctable = said.reported !== null && ["approved", "posted"].includes(row.status) && Number(row.amount_minor) > 0;
+  const reported = said.reported !== null && ["approved", "posted"].includes(row.status) && Number(row.amount_minor) > 0;
   const editable = row.status !== "void" && !row.month_closed;
   const canApprove = expenseCanBeApproved(row.status) && !row.month_closed;
   // MGT-200: where it really counts, once it is saved or approved.
@@ -99,9 +99,9 @@ export default async function ExpenseDetailPage({
           </p>
         ) : null}
       </div>
-      {correctable ? <div className="card pad" style={{ maxWidth: 640, marginBottom: 16 }} data-testid="expense-reported">
-        <p>{said.reported}</p>
-        <Link className="btn" href={`/m/expenses/${row.id}/correct`} data-testid="expense-correct">{c.correct}</Link>
+      {reported ? <div className="card pad" style={{ maxWidth: 640, marginBottom: 16 }} data-testid="expense-reported">
+        {said.older ? <p data-testid="expense-older">{said.older}</p> : <><p>{said.reported}</p>
+          <Link className="btn" href={`/m/expenses/${row.id}/correct`} data-testid="expense-correct">{c.correct}</Link></>}
       </div> : null}
       {said.settle.length || said.tell.length || said.settled.length ? <div className="card pad" style={{ maxWidth: 640, marginBottom: 16 }} data-testid="expense-settle">
         <link rel="stylesheet" href="/brand/v3/taipower.css" /><link rel="stylesheet" href="/brand/v3/esign.css" />
@@ -114,13 +114,13 @@ export default async function ExpenseDetailPage({
         <h3>{c.history}</h3>
         <ul>{said.history.map((text, index) => <li key={index}>{text}</li>)}</ul>
       </div> : null}
-      {row.status === "void" || row.month_closed && correctable ? null : row.month_closed ? (
+      {row.status === "void" || row.month_closed && reported ? null : row.month_closed ? (
         <p className="small" data-testid="expense-closed">
           {t("i_expense_closed_hint")}
         </p>
       ) : (
         <>
-          {row.on_issued && !correctable ? <p className="small">{t("i_expense_issued_hint")}</p> : null}
+          {row.on_issued && !reported ? <p className="small">{t("i_expense_issued_hint")}</p> : null}
           {canApprove ? (
             <form className="card pad" action={actionApproveExpense} data-testid="expense-approve-form" style={{ maxWidth: 640, marginBottom: 16 }}>
               <input type="hidden" name="expenseId" value={row.id} />

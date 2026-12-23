@@ -32,7 +32,7 @@ type Page = { default: (props: { params: Promise<{ id: string }>; searchParams: 
 const session = { orgId: "org", locale: "zh-TW" as const, kind: "staff", role: "accountant" };
 const row = { id: "e1", property_id: "p", property_name: "Synthetic", unit_id: null, unit_label: "1F", category: "repair", description: "Heater", amount_minor: "6000000", currency: "TWD", incurred_on: "2026-12-10", status: "approved",
   vendor_name: null, bill_to: "owner", on_issued: true, month_closed: false, report_month: null, period_start: null as string | null, period_end: null as string | null, included: true };
-const overview = (more: Partial<CorrectionOverview> = {}): CorrectionOverview => ({ reported: ["2026-12"], steps: [], differences: [], ...more });
+const overview = (more: Partial<CorrectionOverview> = {}): CorrectionOverview => ({ reported: ["2026-12"], older: [], steps: [], differences: [], ...more });
 const corrected = overview({ steps: [{ id: "s", on: "2027-01-08", by: "Colleague", was: "6000000", wasOwner: true, now: "600000", nowOwner: true, reason: "typed wrong" }],
   differences: [{ id: "d", correctionId: "s", on: "2027-01-08", month: "2026-12", ownerId: "o", owner: "Owner", amount: "-5400000", follows: false, held: null, next: "2027-01", settled: null }] });
 
@@ -47,7 +47,7 @@ async function page(file: string, { v3 = true, item = row, found = overview(), q
     "@/server/brand-v3": { brandV3ReadForOrg: async () => v3, brandV3EnabledForOrg: async () => v3 }, "@/server/expense-correction-action": {}, "@/server/expense-correction-view": view, "@/server/money": { taipeiToday: () => "2027-01-09" },
     "@/server/perms": { can: () => may }, "@/server/auth-actions": {}, "@/server/format": format, "@/server/sandbox-data": { displaySampleName: (name: string) => name }, "@/server/session": { getSession: async () => session },
     "@/server/statement-corrections": { readExpenseCorrections: async () => { assert.ok(v3, "2.0 reads nothing new"); return new Map(found ? [["e1", found]] : []); },
-      unpaidBillFor: async (_: unknown, run: string) => run === "run" ? { property: "Synthetic", unit: "1F", unitId: "u", amount: null, currency: "TWD", from: "2026-12-01", to: "2026-12-31" } : null },
+      unpaidBillFor: async (_: unknown, run: string) => run === "run" ? { property: "Synthetic", unit: "1F", unitId: "u", amount: null, currency: "TWD", from: "2026-12-01", to: "2026-12-31", older: found?.older ?? [] } : null },
     "@/server/expenses": { EXPENSE_CATEGORIES: ["repair"], expenseCanBeApproved: () => false, expenseFormOptions: async () => ({ properties: [], units: [], vendors: [] }), getExpense: async () => item, majorInput: (minor: string | number) => String(Number(minor) / 100) },
   };
   return renderToStaticMarkup(await compile<Page>(file, mocks).default({ params: Promise.resolve({ id: "e1" }), searchParams: Promise.resolve(query) }));
@@ -65,6 +65,15 @@ test("AC8f: a reported expense has 更正 in place of the old hint, also after i
     const old = await page(EXPENSE, { v3: false, item, found: null });
     assert.ok(old.includes(t(hint)) && !old.includes("更正"));
   }
+  // AC8n: a report from before its deductions were stored.
+  const older = overview({ older: ["2026-12"] });
+  for (const item of [row, { ...row, month_closed: true }]) {
+    const old = await page(EXPENSE, { found: older, item });
+    assert.match(old, /data-testid="expense-older">12 月的報表是舊版/);
+    assert.ok(!old.includes("/correct") && !old.includes("請按「更正」") && !old.includes(t("i_expense_issued_hint")) && !old.includes(t("i_expense_closed_hint")));
+  }
+  await assert.rejects(page(CORRECT, { found: older }), to("/m/expenses/e1"));
+  await assert.rejects(page(BILL, { found: older, query: { run: "run" } }), to("/m/rent/utilities?run=run"));
   const free = await page(EXPENSE, { item: { ...row, on_issued: false }, found: overview({ reported: [] }) });
   assert.ok(!free.includes("/correct") && free.includes("expense-void-form"));
 });
@@ -127,6 +136,9 @@ test("AC8g: 試算 stores nothing, 確認更正 sends what was read, 修改 keep
   assert.deepEqual(await errorOf({}, { preview: async () => ({ state: "unchanged" }) }), [{ at: "amount", text: "金額和費用負擔都沒有改變。請確認後再試算。" }, 1]);
   assert.deepEqual(await errorOf({ intent: "confirm" }, { correct: async () => ({ state: "changed" }) }), [{ at: "top", text: "報表狀態已變更，請再試算一次。" }, 1]);
   assert.equal((await press({ amount: "0" })).calls[0][1].amountMinor, 0);
+  const older = async () => ({ state: "no_amounts", month: "2026-12" }), sentence = "12 月的報表是舊版，未保存扣款明細，因此無法在此更正。請與屋主另行處理。";
+  assert.deepEqual(await errorOf({}, { preview: older }), [{ at: "result", text: sentence }, 1]);
+  assert.deepEqual(await errorOf({ intent: "confirm" }, { correct: older }), [{ at: "result", text: sentence }, 1]);
 });
 
 test("AC8e: a bill the owner pays is 0 whatever the field says; a registration needs the company as payer and an amount", async () => {

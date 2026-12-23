@@ -17,7 +17,7 @@ export function CorrectForm({ copy: c, calculate, edit, now, initial, choices, e
   const [state, send, pending] = useActionState(action, { typed: { ...initial, reason: "" }, attempt: 0 });
   const { typed, error, check } = state, alert = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (error) alert.current?.scrollIntoView({ block: "center" }); }, [error]);
-  const beside = (at: "amount" | "reason" | "top") => error?.at === at ? <p ref={alert} id={`correct-${at}-error`} role="alert" className="v3-taipower-missing" data-testid={`correct-error-${at}`}>{error.text}</p> : null;
+  const beside = (at: "amount" | "reason" | "top" | "result") => error?.at === at ? <p ref={alert} id={`correct-${at}-error`} role="alert" className="v3-taipower-missing" data-testid={`correct-error-${at}`}>{error.text}</p> : null;
   const hidden = <><input type="hidden" name="expenseId" value={check?.expenseId ?? expenseId} /><input type="hidden" name="runId" value={runId ?? ""} /><input type="hidden" name="bill" value={bill ? "1" : ""} /></>;
   const payer = choices.find(choice => choice.value === typed.billTo);
   if (check) return <form action={send} className="card pad v3-expense-correct" aria-busy={pending} data-testid="correct-check">
@@ -69,6 +69,7 @@ export function CorrectForm({ copy: c, calculate, edit, now, initial, choices, e
       {beside("reason")}
     </div>
     <button className="btn pri" name="intent" value="calculate" disabled={pending} data-testid="correct-calculate">{calculate}</button>
+    {beside("result")}
     {!runId && <p className="small muted">{c.otherField}</p>}
   </form>;
 }

@@ -5,13 +5,13 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CorrectForm, SettleCorrection } from "../components/v3/m/expenses/correct-form";
 import { expenseCorrectStaffCopy } from "../i18n/lanes/brand-v3-expense-correct-staff";
-import { calculatedText, correctionText, tooMuchText } from "./expense-correction-view";
+import { calculatedText, correctionText, leftOverText, olderText, tooMuchText } from "./expense-correction-view";
 import type { CorrectedReport, CorrectionOverview } from "./statement-corrections";
 
 const minor = (major: number) => String(major * 100);
 type Step = Partial<CorrectionOverview["steps"][number]>;
 type Difference = Partial<CorrectionOverview["differences"][number]> & { major?: number };
-const overview = (steps: Step[], differences: Difference[] = [{}], reported = ["2026-12"]): CorrectionOverview => ({ reported,
+const overview = (steps: Step[], differences: Difference[] = [{}], reported = ["2026-12"]): CorrectionOverview => ({ reported, older: [],
   steps: steps.map((step, n) => ({ id: `s${n}`, on: "2027-01-08", by: "Colleague", was: minor(60000), wasOwner: true, now: minor(6000), nowOwner: true, reason: "typed wrong", ...step })),
   differences: differences.map(({ major = -54000, ...d }, n) => ({ id: `d${n}`, correctionId: `s${steps.length - 1}`, on: "2027-01-08", month: "2026-12", ownerId: "o", owner: "Owner", amount: minor(major), follows: false, held: null, next: "2027-01", settled: null, ...d })) });
 const expense = (major = 60000, more: { owner?: boolean; bill?: boolean } = {}) => ({ amount: minor(major), owner: true, bill: false, currency: "TWD", ...more });
@@ -28,7 +28,7 @@ test("the expense's page: the hint, the latest correction with its report, the l
   // Several owners: every month, once. One of them has no next report.
   assert.equal(text(overview([{}], [{ next: "2027-02" }, { next: "2027-01" }, { next: "2027-01" }, { next: null }])).line, "已更正為 NT$6,000（2027/1/8），這次更正列在 1 月和 2 月的屋主報表。");
   assert.equal(text(overview([{}], [{ next: null }])).line, "已更正為 NT$6,000（2027/1/8），這次更正沒有列在屋主報表。");
-  assert.deepEqual(correctionText(expense(), overview([], [], []), "zh-TW"), { reported: null, line: null, short: null, history: [], settle: [], tell: [], settled: [] });
+  assert.deepEqual(correctionText(expense(), overview([], [], []), "zh-TW"), { reported: null, older: null, line: null, short: null, history: [], settle: [], tell: [], settled: [] });
   assert.equal(text(overview([{}]), expense(), "en").line, "Corrected to NT$6,000 on Jan 8, 2027. This correction goes on the owner's January report.");
 });
 
@@ -102,4 +102,13 @@ test("AC8k: what staff read before a corrected report that deducts too much", ()
   assert.equal(tooMuchText(found, "zh-TW"), "這份更正後的報表會多扣 NT$3,000，因為「Heater」先前已更正。多扣的金額會加回 2 月的報表。");
   assert.equal(tooMuchText({ ...found, next: null, expenses: ["Heater", "repair"] }, "zh-TW"), "這份更正後的報表會多扣 NT$3,000，因為「Heater」、「維修」先前已更正。Owner之後沒有報表，請自行退還屋主 NT$3,000，並告知原因。");
   assert.equal(tooMuchText(found, "en"), 'This corrected report deducts NT$3,000 too much, because "Heater" was corrected before. The amount is added back on the February report.');
+});
+
+test("AC8n, AC5: an older report, and what the report that is about to be issued can't deduct", () => {
+  assert.equal(text({ ...overview([]), older: ["2026-12"] }).older, "12 月的報表是舊版，未保存扣款明細，因此無法在此更正。請與屋主另行處理。");
+  assert.equal(olderText(["2026-12"], "en"), "The December report is an older version without its deductions, so this can't be corrected here. Please settle it with the owner directly.");
+  const bill = { property: "Home", unit: "1F", name: "台電帳單", bill: true, assessed: minor(6000), applied: minor(4000), open: minor(2000) }, why = "當月收到的房租和水電費不足以扣完。此筆不會自動扣在下個月，請與屋主另行處理。";
+  assert.deepEqual(leftOverText([bill, { ...bill, unit: null, name: "repair", bill: false }], "TWD", "zh-TW"),
+    [`Home1F：台電帳單 NT$6,000，這份報表扣了 NT$4,000，尚有 NT$2,000 未扣。${why}`, `Home：維修 NT$6,000，報表扣了 NT$4,000，尚有 NT$2,000 未扣。${why}`]);
+  assert.match(leftOverText([bill], "TWD", "en")[0], /^Home 1F: of the NT\$6,000 Taipower bill, this report deducts NT\$4,000. NT\$2,000 is still open. That month's rent/);
 });

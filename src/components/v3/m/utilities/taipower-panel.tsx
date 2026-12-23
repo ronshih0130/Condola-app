@@ -7,7 +7,7 @@ import { PendingSubmit } from "../../../utility-confirm";
 
 type Money = (minor: number, currency: string) => string;
 type Props = { locale: Locale; effect: TaipowerEffect; money: Money; canPost: boolean; unitId: string; runId: string; record: (form: FormData) => Promise<void>;
-  /** MGT-198-AC8e/AC8f: 更正 of the bill once it is registered, for whoever may change expenses. */ correct?: { href: string; label: string } | null };
+  /** MGT-198-AC8e/AC8f: 更正 of the bill once it is registered, for whoever may change expenses. AC8n: only a sentence, when a report can't be corrected. */ correct?: { href: string; label: string } | { text: string } | null };
 
 /** MGT-198-AC3/AC4b: what this registration does to the owner's report, before anybody confirms it. */
 export function TaipowerPanel({ locale, effect, money, canPost, unitId, runId, record, correct = null }: Props) {
@@ -44,7 +44,7 @@ export function TaipowerPanel({ locale, effect, money, canPost, unitId, runId, r
         </form>
       </details>}
     </>}
-    {correct && <p><Link className="btn" href={correct.href} data-testid="taipower-correct">{correct.label}</Link></p>}
+    {correct && ("text" in correct ? <p data-testid="taipower-older">{correct.text}</p> : <p><Link className="btn" href={correct.href} data-testid="taipower-correct">{correct.label}</Link></p>)}
     {effect.earlierExpense && <p className="alert warn" data-testid="taipower-first"><span>
       {fill(c.first, { m: month, text: effect.earlierExpense.description, amount: amount(effect.earlierExpense.amountMinor) })}{" "}
       <Link href={`/m/expenses/${effect.earlierExpense.id}`}>{c.view}</Link></span></p>}

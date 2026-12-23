@@ -8,6 +8,7 @@ import { closeMonth, generateStatement, recordPayment, reversePayment } from "./
 import { tx } from "./db";
 import { createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError } from "./errors";
+import { incomeReportCsv } from "./b3-income-report-csv";
 import { incomeExpenseExportData, type IncomeReportInput } from "./b3-income-report";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { saveOwnerFee } from "./owner-fee";
@@ -415,8 +416,14 @@ test("a report from before its amounts were kept is refused, and nothing is writ
   const expense = await spend(f, 9000, nov), report = await text(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_by,issued_at,rent_received_minor,expenses_minor)
     VALUES($1,$2,'TWD',$3::date,($3::date+interval '1 month - 1 day')::date,'issued',$4,now(),900000,900000) RETURNING id::text AS v`, [ORG_ID, f.owner, `${nov}-01`, USERS.admin]);
   await db.query("INSERT INTO owner_statement_lines(org_id,statement_id,line_type,description,amount_minor,property_id,expense_id) VALUES($1,$2,'expense','Synthetic',900000,$3,$4)", [ORG_ID, report, f.property, expense]);
-  assert.equal((await preview(expense, 1000)).state, "no_amounts");
-  assert.equal((await correctReportedExpense(accountant, { expenseId: expense, amountMinor: 100000, billTo: "owner", reason: "Synthetic", requestId: randomUUID(), token: "" })).state, "no_amounts");
+  // AC8n: the pages know it before anybody types an amount, and 試算 and 確認更正 say it too.
+  assert.deepEqual((await readExpenseCorrections(accountant, [expense])).get(expense)?.older, [nov]);
+  assert.deepEqual(await preview(expense, 1000), { state: "no_amounts", month: nov });
+  assert.deepEqual(await correctReportedExpense(accountant, { expenseId: expense, amountMinor: 100000, billTo: "owner", reason: "Synthetic", requestId: randomUUID(), token: "" }), { state: "no_amounts", month: nov });
+  const { runId } = await registered(f);
+  assert.deepEqual((await unpaidBillFor(accountant, runId))?.older, [nov]);
+  assert.deepEqual(await previewBillCorrection(accountant, { runId, expenseId: randomUUID(), amountMinor: 600000 }), { state: "no_amounts", month: nov });
+  assert.deepEqual(await bills(runId), []);
   assert.equal(await text("SELECT count(*)::text AS v FROM app.expense_corrections WHERE expense_id=$1", [expense]), "0");
 });
 
@@ -664,15 +671,15 @@ test("AC8m: corrected to 0 and entered again in the right category: over all mon
   }
 });
 
-/** A second unit with rooms, one of them let, whose electricity for November is registered; the owner pays Taipower. */
-async function registered(f: Home, billTotalMajor: number | null = 6000) {
+/** A second unit with rooms, one of them let, whose electricity for November is registered. */
+async function registered(f: Home, billTotalMajor: number | null = 6000, taipowerPayer: "owner" | "company" = "owner") {
   const last = await text("SELECT ($1::date + interval '1 month - 1 day')::date::text AS v", [`${nov}-01`]);
   const unit = await text("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) VALUES($1,$2,'1F','by_room','by_reading') RETURNING id::text AS v", [ORG_ID, f.property]), rooms: string[] = [];
   for (const label of ["A", "B"]) rooms.push(await text("INSERT INTO rooms(org_id,unit_id,label,electricity_method) VALUES($1,$2,$3,'by_reading') RETURNING id::text AS v", [ORG_ID, unit, label]));
   const lease = await text("INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,'active','imported','2025-01-01','2030-12-31','TWD',1000000) RETURNING id::text AS v", [ORG_ID, f.property, unit, rooms[0]]);
   const tenant = await text("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'Synthetic tenant') RETURNING id::text AS v", [ORG_ID]);
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
-  const { runId } = await prepareUtilityRun(admin, { unitId: unit, periodStart: `${nov}-01`, periodEnd: last, rateMajor: 5, totalKwh: null, billTotalMajor, overrideReason: "", taipowerPayer: "owner",
+  const { runId } = await prepareUtilityRun(admin, { unitId: unit, periodStart: `${nov}-01`, periodEnd: last, rateMajor: 5, totalKwh: null, billTotalMajor, overrideReason: "", taipowerPayer,
     readings: [{ spaceId: rooms[0], kwh: 900 }, { spaceId: rooms[1], kwh: 100 }] });
   await confirmUtilityRun(admin, runId);
   return { runId, last };
@@ -697,7 +704,9 @@ test("AC8e: a registration left the Taipower bill to the owner, but the company 
   assert.deepEqual((await Promise.all([correctUnpaidBill(accountant, press), correctUnpaidBill(accountant, press)])).map((x) => x.state), ["recorded", "recorded"]);
   assert.equal((await bills(runId)).length, 1);
   assert.deepEqual([await entries(f), await says(f.owner, dec)], [6000, [4000, [[4000, 4000]]]]);
-  assert.deepEqual([await income(f.property, nov), (await income(f.property, dec))[0]], [[0, []], 6000], "收支報表 has it once, in an open month");
+  assert.deepEqual([await income(f.property, nov), await income(f.property, dec)], [[0, []], [6000, [6000]]], "收支報表 has it once, from 0, in an open month");
+  const { rows } = await incomeExpenseExportData(admin, { month: dec, property: f.property });
+  assert.deepEqual(rows.filter((r) => r.sourceId === expenseId).map((r) => [r.kind, r.item]), [["expenseCorrection", "台電帳單"]]);
   assert.equal(await unpaidBillFor(accountant, runId), null);
   const shown = async () => { const e = (await taipowerView(accountant, f.property, runId))!.effect!; return [e.payer, e.billMinor, e.expenseId]; };
   assert.deepEqual(await shown(), ["company", 600000, expenseId]);
@@ -705,8 +714,31 @@ test("AC8e: a registration left the Taipower bill to the owner, but the company 
   // The owner had paid after all: the way back is the ordinary 更正 of this expense.
   await fix(expenseId, 6000, "manager");
   assert.deepEqual([await shown(), await says(f.owner, jan)], [["owner", null, expenseId], [-4000, [[-4000, -4000]]]]);
+  assert.deepEqual([await income(f.property, dec), await income(f.property, jan), await entries(f)], [[6000, [6000]], [-6000, [-6000]], 0]);
   const overview = (await readExpenseCorrections(accountant, [expenseId])).get(expenseId)!;
   assert.match(correctionText({ amount: "600000", owner: false, bill: true, currency: "TWD" }, overview, "zh-TW").line ?? "", new RegExp(`^已改由屋主繳（.+），這次更正列在 ${inMonth(jan)} 月的屋主報表。$`));
+});
+
+test("a Taipower bill typed as 60,000 instead of 6,000: 收支報表, its CSV and the owner's report", async () => {
+  const f = await home();
+  await pay(f, 80000, nov);
+  const { runId } = await registered(f, 60000, "company"), [{ id: expense }] = await bills(runId);
+  const report = await issue(f.owner, nov);
+  assert.equal((await figures(report))[0], 60000);
+  assert.deepEqual(await fix(expense, 6000), [[60000, 6000, -54000]]);
+  // The difference is the line, not the new amount: 60,000 stays in November, so both months together have 6,000.
+  assert.deepEqual([await income(f.property, nov), await income(f.property, dec)], [[60000, []], [-54000, [-54000]]]);
+  const csv = async (month: string) => incomeReportCsv(await incomeExpenseExportData(admin, { month, property: f.property }), "zh-TW").split(/\r?\n/).filter((line) => line.includes("台電帳單"));
+  const [was, now] = [await csv(nov), await csv(dec)];
+  assert.deepEqual([was.length, now.length], [1, 1]);
+  assert.match(was[0], /"台電帳單".*"60000/);
+  assert.match(now[0], /"更正：台電帳單".*"-54000/);
+  const next = await issue(f.owner, dec);
+  assert.equal((await figures(next))[0], -54000);
+  const said = await reads(next);
+  assert.equal(said?.[0], -54000);
+  assert.match(String(said?.[1]), /台電帳單（.+）：原為 NT\$60,000，應為 NT\$6,000。$/);
+  assert.equal(await entries(f), 6000, "the company's books agree");
 });
 
 test("AC8e: before the report of its month, the bill is simply entered as the owner's; a report that comes first stops it, and so does a colleague", async () => {
@@ -741,6 +773,12 @@ test("what staff see: the open 2,000 on the report's row, 待退還 until it is 
   assert.equal(await open(report), 2000);
   const next = await issue(low.owner, dec);
   assert.deepEqual([await open(report), await open(next, dec)], [2000, 0]);
+
+  // MGT-197-AC8: what is left of the management fee is in the same mark.
+  const charged = await home();
+  assert.deepEqual(await saveOwnerFee(admin, { ownerId: charged.owner, kind: "fixed", amount: "1000" }), { ok: true });
+  await pay(charged, 400, nov);
+  assert.equal(await open(await issue(charged.owner, nov)), 600);
 
   const gone = await home(undefined, "2020-01-01", `${dec}-01`);
   await pay(gone, 50000, nov);
@@ -787,7 +825,7 @@ test("the tables and functions are private: owner, search path, row security, no
       ARRAY(SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END FROM aclexplode(p.proacl) a WHERE a.grantee<>p.proowner) AS runs
     FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname ~ 'expense_correction|owner_report_marks' ORDER BY 1`)).rows;
   const open = ["expense_correction_bill_month", "expense_correction_facts", "expense_correction_latest", "expense_corrections_after_version", "expense_corrections_booked", "expense_corrections_overview", "record_expense_correction", "record_expense_correction_return", "settle_expense_corrections", "owner_report_marks"];
-  assert.deepEqual(functions.map((x) => x.name), [...open, "expense_correction_admit", "expense_correction_due", "expense_correction_held", "expense_correction_month", "expense_correction_next", "expense_correction_on_report", "expense_correction_own_month", "expense_correction_report", "expense_correction_store"].sort());
+  assert.deepEqual(functions.map((x) => x.name), [...open, "expense_correction_admit", "expense_correction_due", "expense_correction_entered", "expense_correction_held", "expense_correction_month", "expense_correction_next", "expense_correction_older", "expense_correction_on_report", "expense_correction_own_month", "expense_correction_report", "expense_correction_store"].sort());
   for (const x of functions) assert.deepEqual([x.definer, x.config, x.runs], [true, "search_path=pg_catalog, pg_temp", open.includes(x.name) ? ["authenticated"] : []], x.name);
   await assert.rejects(tx(accountant.userId, (c) => c.query("SELECT app.expense_correction_facts($1,$2,true,NULL)", [ORG2_ID, randomUUID()]), { orgId: ORG_ID, environment: "live" }));
   const f = await home();

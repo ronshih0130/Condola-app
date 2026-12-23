@@ -86,7 +86,7 @@ export type ExpensePayer = "owner" | "manager";
 export type ExpenseCorrectionInput = { expenseId: string; amountMinor: number; billTo: ExpensePayer };
 type Expense = Cost & { property_id: string; currency: string; bill: boolean; bill_to: string; status: string; counts_in: string; description: string | null;
   ledger_transaction_id: string | null; now_amount: string; now_bill_to: string };
-type Refused = { state: "invalid" | "unchanged" | "not_reported" | "no_amounts" };
+type Refused = { state: "invalid" | "unchanged" | "not_reported" } | { /** AC8n: that month's report doesn't have the stored deductions. */ state: "no_amounts"; month: string };
 
 type Prior = { id: string; expense_id: string; amount: string; bill_to: string; reason: string; mine: boolean };
 
@@ -109,7 +109,7 @@ async function plan(client: Client, orgId: string, input: ExpenseCorrectionInput
   const { id, category, incurred_on, utility_run_id } = expense, name = expense.description?.trim() || expense.category, reports: CorrectedReport[] = [];
   for (const report of facts.reports) {
     const corrected = correctReport(report, { amount, owner, cost: { id, name, category, incurred_on, utility_run_id, amount_minor: amount } });
-    if (!corrected) return { state: "no_amounts" as const };
+    if (!corrected) return { state: "no_amounts" as const, month: report.month_start.slice(0, 7) };
     reports.push(corrected);
   }
   const books = (owner ? BigInt(amount) : zero) - (wasOwner ? BigInt(expense.now_amount) : zero);
@@ -135,7 +135,7 @@ export async function previewExpenseCorrection(session: Session, input: ExpenseC
   await admitCorrections(session, "exp.add");
   return tx(session.userId, client => withEffectiveAuthority(client, session, "exp.add", async () => {
     const planned = await plan(client, session.orgId, input, null);
-    return planned.state === "planned" ? seen(planned) : { state: planned.state === "prior" ? "invalid" as const : planned.state };
+    return planned.state === "planned" ? seen(planned) : planned.state === "prior" ? { state: "invalid" as const } : planned;
   }), { orgId: session.orgId, environment: session.environment }, { isolation: "repeatable read", readOnly: true });
 }
 
@@ -164,7 +164,7 @@ async function store(client: Client, session: Session, input: ExpenseCorrectionI
       && (prior.amount === String(input.amountMinor) || prior.amount === "0" && input.billTo === "manager")
       ? { state: "recorded", expenseId: prior.expense_id } : { state: "invalid" };
   }
-  if (planned.state !== "planned") return { state: planned.state };
+  if (planned.state !== "planned") return planned;
   if (planned.token !== input.token) return { state: "changed" };
   const { expense, books, reports, amount } = planned;
   const { id, booked } = await one<{ id: string; booked: string }>(client, "SELECT correction_id::text AS id, booked::text FROM app.record_expense_correction($1,$2,$3,$4,$5,$6,$7::jsonb)",
@@ -186,6 +186,10 @@ async function unpaidBill(client: Client, orgId: string, runId: string) {
   return run && taipowerRecord(run.inputs)?.payer === "owner" && !await registeredBill(client, orgId, runId) ? { ...run, amount: taipowerRecord(run.inputs)?.billMinor ?? null } : null;
 }
 
+/** The month the bill is entered in when its own month's report is out, and the months of such reports without stored deductions (AC8n). */
+const billMonth = (client: Client, orgId: string, bill: Bill) => one<{ month: string | null; older: string[] }>(client,
+  "SELECT booked::text AS month, older FROM app.expense_correction_bill_month($1,$2,$3,$4)", [orgId, bill.property_id, bill.currency.trim(), bill.to]);
+
 /** What the form starts with. Null: there is nothing to correct this way. */
 export async function unpaidBillFor(session: Session, runId: string) {
   session = await guardEffectiveSession(session, "exp.add");
@@ -195,7 +199,7 @@ export async function unpaidBillFor(session: Session, runId: string) {
     const bill = await unpaidBill(client, session.orgId, runId);
     if (!bill) return null;
     const place = await one<{ property: string; unit: string }>(client, "SELECT p.name AS property, u.label AS unit FROM units u JOIN properties p ON p.id = u.property_id WHERE u.org_id = $1 AND u.id = $2", [session.orgId, bill.unit_id]);
-    return { ...place, unitId: bill.unit_id, amount: bill.amount, currency: bill.currency.trim(), from: bill.from, to: bill.to };
+    return { ...place, unitId: bill.unit_id, amount: bill.amount, currency: bill.currency.trim(), from: bill.from, to: bill.to, older: (await billMonth(client, session.orgId, bill)).older };
   }), { orgId: session.orgId, environment: session.environment });
 }
 
@@ -209,7 +213,7 @@ async function enterBill(client: Client, session: Session, input: BillCorrection
   if (!bill || !Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0 || input.amountMinor > MAX_EXPENSE_CENTS) return null;
   const currency = bill.currency.trim();
   await assertTaipowerDaysFree(client, { orgId, unitId: bill.unit_id, from: bill.from, to: bill.to, runId: input.runId });
-  const { month } = await one<{ month: string | null }>(client, "SELECT app.expense_correction_bill_month($1,$2,$3,$4)::text AS month", [orgId, bill.property_id, currency, bill.to]);
+  const { month } = await billMonth(client, orgId, bill);
   const reportMonth = month ?? await taipowerReportMonth(client, { orgId, propertyId: bill.property_id, currency, day: bill.to }, true);
   await client.query("SELECT set_config('app.change_reason', '更正台電帳單', true)");
   await client.query(`INSERT INTO expenses(id,org_id,property_id,unit_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status,approved_by,approved_at,created_by,utility_run_id,period_start,period_end,report_month)
@@ -233,7 +237,7 @@ export async function previewBillCorrection(session: Session, input: BillCorrect
     const planned = entered.corrected ? await plan(client, session.orgId, { ...input, billTo: "owner" }, null) : null;
     await client.query("ROLLBACK TO SAVEPOINT bill_preview");
     if (!planned) return { state: "ready" as const, token: billToken(input, entered.countsIn), reports: [], currency: entered.currency, amount: String(input.amountMinor), was: null, counts: { own: entered.own, in: entered.countsIn } };
-    return planned.state === "planned" ? { ...seen(planned), was: null } : { state: planned.state === "prior" ? "invalid" as const : planned.state };
+    return planned.state === "planned" ? { ...seen(planned), was: null } : planned.state === "prior" ? { state: "invalid" as const } : planned;
   }), { orgId: session.orgId, environment: session.environment });
 }
 
@@ -305,7 +309,7 @@ export async function settleExpenseCorrections(session: Session, input: Correcti
 
 /** What the pages show about corrected expenses: app.expense_corrections_overview, by expense. */
 export type CorrectionOverview = {
-  reported: string[];
+  reported: string[]; /** AC8n: of these, the months whose report can't be corrected. */ older: string[];
   steps: Array<{ id: string; on: string; by: string; was: string; wasOwner: boolean; now: string; nowOwner: boolean; reason: string }>;
   differences: Array<{ id: string; correctionId: string; on: string; month: string; ownerId: string; owner: string; amount: string; follows: boolean; held: string | null; next: string | null;
     settled: { request: string; amount: string; on: string; by: string; note: string } | null }>;

@@ -14,7 +14,7 @@ CREATE TABLE app.expense_corrections (
   expense_id uuid NOT NULL,
   amount_minor bigint NOT NULL,
   bill_to public.cost_bearer NOT NULL CHECK (bill_to IN ('owner','manager')),
-  was_minor bigint NOT NULL, -- what counted before this correction
+  was_minor bigint NOT NULL, -- what counted before this correction; 0 for a bill that was entered with it
   was_bill_to public.cost_bearer NOT NULL,
   counts_in date NOT NULL CHECK (extract(day FROM counts_in) = 1), -- the month whose report the expense belongs to
   booked_month date NOT NULL CHECK (extract(day FROM booked_month) = 1), -- the month of its line in the income report and the books; never a closed one
@@ -201,11 +201,18 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.expense_correction_report(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- The month whose report an expense belongs to. A Taipower bill stored with the company as its payer is one that a registration left to the
--- owner: it was entered with its correction (AC8e), counts for the company in the correction's month, and belongs to the month of its last day.
+-- A Taipower bill stored with the company as its payer is one that a registration left to the owner: it was entered with its correction (AC8e).
+CREATE FUNCTION app.expense_correction_entered(e public.expenses) RETURNS boolean
+LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT e.bill_to = 'manager' AND e.utility_run_id IS NOT NULL AND e.period_end IS NOT NULL;
+$$;
+REVOKE ALL ON FUNCTION app.expense_correction_entered(public.expenses) FROM PUBLIC, anon, authenticated, service_role;
+
+-- The month whose report an expense belongs to. A bill entered with its correction counts in the correction's month, and belongs to the month
+-- of its last day.
 CREATE FUNCTION app.expense_correction_own_month(e public.expenses) RETURNS date
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT CASE WHEN e.report_month IS NULL OR (e.bill_to = 'manager' AND e.period_end IS NOT NULL)
+  SELECT CASE WHEN e.report_month IS NULL OR app.expense_correction_entered(e)
     THEN date_trunc('month', e.incurred_on::timestamp)::date ELSE e.report_month END;
 $$;
 REVOKE ALL ON FUNCTION app.expense_correction_own_month(public.expenses) FROM PUBLIC, anon, authenticated, service_role;
@@ -232,6 +239,17 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.expense_correction_due(uuid, uuid, text, date, date) FROM PUBLIC, anon, authenticated, service_role;
 
+-- AC8n: the months of those reports that don't have the stored deductions a correction needs, as YYYY-MM.
+CREATE FUNCTION app.expense_correction_older(p_org uuid, p_statements uuid[]) RETURNS text[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT ARRAY(SELECT DISTINCT to_char(st.period_start, 'YYYY-MM') FROM public.owner_statements st
+      LEFT JOIN LATERAL (SELECT v.id FROM app.b014_statement_versions v WHERE v.org_id = st.org_id AND v.statement_id = st.id ORDER BY v.version_no DESC LIMIT 1) latest ON true
+     WHERE st.org_id = p_org AND st.id = ANY (p_statements) AND NOT EXISTS (SELECT 1 FROM app.owner_statement_details d
+       JOIN app.owner_statement_offsets f ON f.org_id = d.org_id AND f.statement_id = d.statement_id AND f.version_id IS NOT DISTINCT FROM d.version_id AND f.expense_id IS NULL
+      WHERE d.org_id = st.org_id AND d.statement_id = st.id AND d.version_id IS NOT DISTINCT FROM latest.id) ORDER BY 1);
+$$;
+REVOKE ALL ON FUNCTION app.expense_correction_older(uuid, uuid[]) FROM PUBLIC, anon, authenticated, service_role;
+
 -- MGT-198-AC8m: the month a correction of these reports stands in, in the income report and the books: the month of the owner's next report
 -- (with several owners the last of them), without one the month of today, and in both cases the first one from there that isn't closed.
 CREATE FUNCTION app.expense_correction_month(p_org uuid, p_statements uuid[]) RETURNS date
@@ -244,15 +262,15 @@ $$;
 REVOKE ALL ON FUNCTION app.expense_correction_month(uuid, uuid[]) FROM PUBLIC, anon, authenticated, service_role;
 
 -- AC8e: a Taipower bill that a registration left to the owner, and the company paid it after all. The month its expense is entered in when a
--- report for the bill's own month is issued. NULL: none is, so the bill simply counts like any other.
-CREATE FUNCTION app.expense_correction_bill_month(p_org uuid, p_property uuid, p_currency text, p_day date) RETURNS date
+-- report for the bill's own month is issued. NULL: none is, so the bill simply counts like any other. older: see AC8n.
+CREATE FUNCTION app.expense_correction_bill_month(p_org uuid, p_property uuid, p_currency text, p_day date) RETURNS TABLE (booked date, older text[])
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   held uuid[];
 BEGIN
   PERFORM app.expense_correction_admit(p_org, 'exp.add');
   held := app.expense_correction_due(p_org, p_property, p_currency, date_trunc('month', p_day::timestamp)::date, p_day);
-  RETURN CASE WHEN held <> '{}' THEN app.expense_correction_month(p_org, held) END;
+  RETURN QUERY SELECT CASE WHEN held <> '{}' THEN app.expense_correction_month(p_org, held) END, app.expense_correction_older(p_org, held);
 END $$;
 REVOKE ALL ON FUNCTION app.expense_correction_bill_month(uuid, uuid, text, date) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.expense_correction_bill_month(uuid, uuid, text, date) TO authenticated;
@@ -315,9 +333,9 @@ BEGIN
   PERFORM app.lock_owner_months(p_org);
   v_month := app.expense_correction_month(p_org, ARRAY(SELECT (r->>'reportId')::uuid FROM jsonb_array_elements(p_reports) r));
   INSERT INTO app.expense_corrections (org_id, expense_id, amount_minor, bill_to, was_minor, was_bill_to, counts_in, booked_month, reason, request_id, actor_user_id)
-  SELECT p_org, e.id, p_amount, p_bill_to::public.cost_bearer, coalesce(c.amount_minor, e.amount_minor), coalesce(c.bill_to, e.bill_to),
+  SELECT p_org, e.id, p_amount, p_bill_to::public.cost_bearer, CASE WHEN c.seq IS NULL AND app.expense_correction_entered(e) THEN 0 ELSE coalesce(c.amount_minor, e.amount_minor) END, coalesce(c.bill_to, e.bill_to),
          coalesce(c.counts_in, app.expense_correction_own_month(e)), v_month, p_reason, p_request, auth.uid()
-    FROM public.expenses e LEFT JOIN LATERAL (SELECT y.counts_in, y.amount_minor, y.bill_to FROM app.expense_corrections y
+    FROM public.expenses e LEFT JOIN LATERAL (SELECT y.seq, y.counts_in, y.amount_minor, y.bill_to FROM app.expense_corrections y
       WHERE y.org_id = e.org_id AND y.expense_id = e.id ORDER BY y.seq DESC LIMIT 1) c ON true
    WHERE e.org_id = p_org AND e.id = p_expense AND e.status IN ('approved','posted') AND e.amount_minor > 0
   RETURNING id INTO made;
@@ -329,11 +347,13 @@ REVOKE ALL ON FUNCTION app.record_expense_correction(uuid, uuid, bigint, text, t
 GRANT EXECUTE ON FUNCTION app.record_expense_correction(uuid, uuid, bigint, text, text, uuid, jsonb) TO authenticated;
 
 -- MGT-198-AC8m: the lines of the income report. The whole difference of the expense, whoever bears it: that report counts whole expenses.
-CREATE FUNCTION app.expense_corrections_booked(p_org uuid, p_from date, p_to date) RETURNS TABLE (correction_id uuid, expense_id uuid, booked date, amount_minor bigint)
+CREATE FUNCTION app.expense_corrections_booked(p_org uuid, p_from date, p_to date) RETURNS TABLE (correction_id uuid, expense_id uuid, booked date, amount_minor bigint, entered boolean)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   PERFORM app.expense_correction_admit(p_org, 'stmt.view');
-  RETURN QUERY SELECT c.id, c.expense_id, c.booked_month, c.amount_minor - c.was_minor FROM app.expense_corrections c
+  RETURN QUERY SELECT c.id, c.expense_id, c.booked_month, c.amount_minor - c.was_minor,
+      c.was_minor = 0 AND NOT EXISTS (SELECT 1 FROM app.expense_corrections b WHERE b.org_id = c.org_id AND b.expense_id = c.expense_id AND b.seq < c.seq)
+    FROM app.expense_corrections c
     WHERE c.org_id = p_org AND c.booked_month BETWEEN p_from AND p_to AND c.amount_minor <> c.was_minor;
 END $$;
 REVOKE ALL ON FUNCTION app.expense_corrections_booked(uuid, date, date) FROM PUBLIC, anon, authenticated, service_role;
@@ -409,6 +429,7 @@ BEGIN
   RETURN QUERY SELECT e.id, jsonb_build_object(
       'reported', (SELECT coalesce(jsonb_agg(DISTINCT to_char(st.period_start, 'YYYY-MM')), '[]'::jsonb) FROM public.owner_statements st
         WHERE st.org_id = p_org AND st.id = ANY (app.expense_correction_held(p_org, e.id))),
+      'older', to_jsonb(app.expense_correction_older(p_org, app.expense_correction_held(p_org, e.id))),
       'steps', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'on', (c.created_at AT TIME ZONE o.timezone)::date, 'by', coalesce(btrim(who.display_name), ''),
           'was', c.was_minor::text, 'wasOwner', c.was_bill_to = 'owner', 'now', c.amount_minor::text, 'nowOwner', c.bill_to = 'owner', 'reason', c.reason) ORDER BY c.seq), '[]'::jsonb)
         FROM app.expense_corrections c LEFT JOIN public.profiles who ON who.id = c.actor_user_id WHERE c.org_id = p_org AND c.expense_id = e.id),
@@ -441,7 +462,8 @@ GRANT EXECUTE ON FUNCTION app.expense_correction_latest(uuid, uuid) TO authentic
 
 -- The marks of the report list. settle (AC8i): what staff have to return (below zero) or collect themselves, because the owner has no next
 -- report; for each expense and owner, whatever month the list shows. open (AC5): what a report of p_month couldn't deduct and no later one
--- did: what is right for its expenses, less what was deducted, given back, settled or still waits for the next report.
+-- did: what is right for its expenses, less what was deducted, given back, settled or still waits for the next report; and what is left of the
+-- management fee (MGT-197-AC8).
 CREATE FUNCTION app.owner_report_marks(p_org uuid, p_month date) RETURNS TABLE (kind text, statement_id uuid, expense_id uuid, owner text, property text, currency text, amount_minor bigint)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -458,7 +480,7 @@ BEGIN
        AND app.expense_correction_next(p_org, st.id) IS NULL
      GROUP BY e.id, ow.id, ow.display_name, pr.name, st.currency HAVING sum(d.amount_minor) <> 0
     UNION ALL
-    SELECT 'open'::text, st.id, NULL::uuid, NULL::text, NULL::text, st.currency::text, (costs.due - costs.applied - since.moved)::bigint
+    SELECT 'open'::text, st.id, NULL::uuid, NULL::text, NULL::text, st.currency::text, (costs.due - costs.applied - since.moved + fee.left_over)::bigint
       FROM public.owner_statements st
       LEFT JOIN LATERAL (SELECT v.id FROM app.b014_statement_versions v WHERE v.org_id = st.org_id AND v.statement_id = st.id ORDER BY v.version_no DESC LIMIT 1) latest ON true
       CROSS JOIN LATERAL (
@@ -473,7 +495,10 @@ BEGIN
           FROM app.expense_correction_differences d LEFT JOIN app.expense_correction_settlements z ON z.org_id = d.org_id AND z.difference_id = d.id
           LEFT JOIN LATERAL app.expense_correction_on_report(d.org_id, d.id) held ON true
          WHERE d.org_id = p_org AND d.statement_id = st.id) since
-     WHERE st.org_id = p_org AND st.status = 'issued' AND st.period_start = p_month AND costs.due - costs.applied - since.moved > 0;
+      CROSS JOIN LATERAL (
+        SELECT coalesce(sum(o.assessed_minor - o.applied_minor), 0) AS left_over FROM app.owner_statement_offsets o
+         WHERE o.org_id = p_org AND o.statement_id = st.id AND o.version_id IS NOT DISTINCT FROM latest.id AND o.expense_id IS NULL) fee
+     WHERE st.org_id = p_org AND st.status = 'issued' AND st.period_start = p_month AND costs.due - costs.applied - since.moved + fee.left_over > 0;
 END $$;
 REVOKE ALL ON FUNCTION app.owner_report_marks(uuid, date) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.owner_report_marks(uuid, date) TO authenticated;

@@ -4,6 +4,9 @@ import type { Locale } from "../index";
 // are in brand-v3-expense-correction.ts. Months come as 「12 月」 / "December" and amounts with their currency.
 const zh = {
   reported: "此筆支出已列入 {month}的屋主報表。金額或負擔的人有誤時，請按「更正」，不會改動那份報表。",
+  older: "{month}的報表是舊版，未保存扣款明細，因此無法在此更正。請與屋主另行處理。",
+  leftBill: "{place}：台電帳單 {total}，這份報表扣了 {deducted}，尚有 {left} 未扣。", leftExpense: "{place}：{what} {total}，報表扣了 {deducted}，尚有 {left} 未扣。",
+  leftWhy: "當月收到的房租和水電費不足以扣完。此筆不會自動扣在下個月，請與屋主另行處理。",
   correct: "更正", title: "更正支出", amount: "正確金額", bearer: "費用負擔", billPayer: "台電帳單由誰繳？", reason: "更正原因", was: "原本金額",
   now: "目前記錄為 {amount}。如果不該有此筆支出，請填 0。", badAmount: "請輸入正確金額，可以是 0，且不超過 10,000,000。", private: "只有公司的人看得到。",
   otherField: "物件或日期填錯時，請先更正為 0，再新增正確的支出。", same: "金額和費用負擔都沒有改變。請確認後再試算。", sameBill: "金額和由誰繳都沒有改變。請確認後再試算。",
@@ -34,6 +37,9 @@ const zh = {
 };
 const en: typeof zh = {
   reported: "This expense is on the owner's {month} report. If the amount or who bears it is wrong, please use \"Correct\". That doesn't change the report.",
+  older: "The {month} report is an older version without its deductions, so this can't be corrected here. Please settle it with the owner directly.",
+  leftBill: "{place}: of the {total} Taipower bill, this report deducts {deducted}. {left} is still open.", leftExpense: "{place}: of {total} for {what}, the report deducted {deducted}. {left} is still open.",
+  leftWhy: "That month's rent and utilities weren't enough. The rest isn't deducted next month automatically. Please settle it with the owner.",
   correct: "Correct", title: "Correct an expense", amount: "Correct amount", bearer: "Borne by", billPayer: "Who pays the Taipower bill?", reason: "Reason", was: "Recorded amount",
   now: "Recorded now: {amount}. If this expense shouldn't exist, enter 0.", badAmount: "Please enter the correct amount. It can be 0, and at most 10,000,000.", private: "Only your company sees this.",
   otherField: "If the property or the date is wrong, please correct the amount to 0, then add the right expense.", same: "Neither the amount nor who bears it has changed. Please check, then calculate again.",

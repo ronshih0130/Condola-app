@@ -141,7 +141,9 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
   SELECT il.invoice_id, il.id AS line_id, il.charge_type, il.line_no, il.description AS item, il.amount_minor AS line_amount
   FROM invoice_lines il JOIN (SELECT DISTINCT invoice_id FROM allocation_inputs) i ON i.invoice_id = il.invoice_id
   WHERE il.org_id = $1
-), ${INCOME_REPORT_WATERFALL_SQL}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, report_lines AS (
+), ${INCOME_REPORT_WATERFALL_SQL}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, corrections AS MATERIALIZED (
+  SELECT * FROM app.expense_corrections_booked($1, $2::date, $3::date)
+), report_lines AS (
   SELECT allocation_id::text || ':' || line_id::text AS key,
     CASE WHEN kind = 'income' THEN income_date ELSE date END AS date, kind,
     item, property_id, property, owner_id, owner, currency, amount,
@@ -158,12 +160,14 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
   FROM expenses e JOIN props p ON p.id = e.property_id
   WHERE e.org_id = $1 AND e.status IN ('approved','posted') AND e.bill_to IN ('owner','manager')
     AND coalesce(e.report_month, e.incurred_on) BETWEEN $2::date AND $3::date
+    AND NOT EXISTS (SELECT 1 FROM corrections n WHERE n.expense_id = e.id AND n.entered)
   UNION ALL
   -- MGT-198-AC8m: a corrected expense keeps its row. The whole difference is a line of its own, in the month fixed when it was corrected.
+  -- A Taipower bill that was entered with its correction (AC8e, from 0) has only that line.
   SELECT c.correction_id::text, c.booked, 'expenseCorrection', coalesce(nullif(btrim(e.description), ''), e.category),
     p.id, p.name, p.owner_id, p.owner_name, btrim(e.currency), c.amount_minor,
     e.id, NULL::uuid, NULL::uuid, c.amount_minor, NULL::date, NULL::date, NULL::uuid
-  FROM app.expense_corrections_booked($1, $2::date, $3::date) c JOIN expenses e ON e.id = c.expense_id AND e.org_id = $1 JOIN props p ON p.id = e.property_id
+  FROM corrections c JOIN expenses e ON e.id = c.expense_id AND e.org_id = $1 JOIN props p ON p.id = e.property_id
 )`;
 export const INCOME_REPORT_SUMMARY_SQL = `${INCOME_REPORT_POPULATION_SQL}
 SELECT (SELECT count(*)::int FROM report_lines) AS count,

@@ -14,6 +14,8 @@ import { s3StatementRows, statementServicePeriod, statementSignedMoney, statemen
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
 import { calculatedTerms, chargeName, statementLines } from "@/server/statement-groups";
 import { statementPreview } from "@/server/statement-preview";
+import { leftOverText } from "@/server/expense-correction-view";
+import { moneyLabel } from "@/server/format";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 
 export const dynamic = "force-dynamic";
@@ -113,6 +115,10 @@ function StatementAmounts({ preview, locale, v3 }: {
     unit: v3 ? statementUnitPrice(line.unit_amount_minor, preview.currency, locale) : line.unit_amount_minor,
     amount: statementSignedMoney(line.amount_minor, preview.currency, locale),
   }))));
+  // MGT-198-AC5, MGT-197-AC8: what this report can't deduct, for staff only.
+  const fee = ownerFeeCopy(locale), money = (minor: bigint) => moneyLabel(String(minor), preview.currency, locale), { assessed, applied, open } = preview.feeOffset;
+  const left = !v3 ? [] : [...open > BigInt(0) ? [fee.left.replace("{total}", money(assessed)).replace("{deducted}", money(applied)).replace("{left}", money(open)) + (locale === "en" ? " " : "") + fee.leftWhy] : [],
+    ...leftOverText(preview.leftOver, preview.currency, locale)];
   return <div data-testid="statement-amount-preview" className={v3 ? "v3-statement-preview" : undefined}>
     <p>{copy.period}{sep}{preview.start} – {preview.end} · {preview.currency}</p>
     {v3 ? <PreviewTable rows={summary} /> : <dl>{summary.map(line => (
@@ -124,6 +130,7 @@ function StatementAmounts({ preview, locale, v3 }: {
       {/* MGT-213-AC2: what the owner will see. The two rows below it are for staff only and count in no group. */}
       <StatementGroups v2 lines={statementLines(preview)} currency={preview.currency} year={preview.start} locale={locale}
         terms={calculatedTerms(preview)} />
+      {left.length ? <div className="alert warn" role="status" data-testid="statement-left-over">{left.map((text, index) => <p key={index}>{text}</p>)}</div> : null}
       <PreviewTable rows={excluded.map(line => ({ ...line, affectsBalance: false }))} />
     </> : <>
       <h3>{copy.property}</h3>
