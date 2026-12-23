@@ -8,7 +8,7 @@ import { cookieName } from "@/lib/cookie-names";
 import { AccountSection } from "@/components/v3/m/settings/account-page";
 import { AccountError } from "@/components/v3/m/settings/account";
 import { beginMfa, CHALLENGE_COOKIE, completeSecondFactor, listSessions, mfaStatus, peekChallenge, resetPassword, SESSION_COOKIE, verifyPassword } from "./auth";
-import { actionBeginMfa, actionChangePassword, actionConfirmMfa, actionDisableMfa, actionRequireMfa, actionRevokeOthers, actionRevokeSession, actionSignOut } from "./auth-actions";
+import { actionBeginMfa, actionChangePassword, actionConfirmMfa, actionDisableMfa, actionRequireMfa, actionRevokeOthers, actionRevokeSession, actionSecondFactor, actionSignIn, actionSignOut } from "./auth-actions";
 import { accountRead } from "./b073-account";
 import { governCustomRole, guardEffectiveSession } from "./b017-custom-role-governance";
 import { buildStoredConsent } from "./consent";
@@ -20,7 +20,7 @@ import { getSession, sessionTokenHash } from "./session";
 import { actionSaveStaffDisplayName } from "./staff-profile-actions";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
-import { totpCode } from "./totp";
+import { randomBase32, totpCode } from "./totp";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -204,6 +204,60 @@ for (const [name, act] of Object.entries(ENDS_SESSIONS)) {
     assert.deepEqual(await validSessions(USERS.manager), left);
   });
 }
+
+const signInForm = (email: string, password: string) => goesTo(actionSignIn(form({ email, password })));
+const emailOf = async (userId: string) => (await db.query<{ email: string }>("SELECT email FROM auth.users WHERE id=$1", [userId])).rows[0].email;
+async function withFactor(userId: string): Promise<string> {
+  const secret = randomBase32();
+  await db.query("INSERT INTO user_mfa(user_id,totp_secret,enabled,confirmed_at) VALUES($1,$2,true,now()) ON CONFLICT(user_id) DO UPDATE SET totp_secret=excluded.totp_secret,enabled=true", [userId, secret]);
+  return secret;
+}
+/** A sign-in with the right password that now waits for its code; answers with the browser's step cookie. */
+async function waitingSignIn(userId: string): Promise<string> {
+  jar.clear();
+  assert.match(await signInForm(await emailOf(userId), DEMO_PASSWORD), /^\/login\?step=2fa/);
+  return challenge();
+}
+const finish = (handle: string, code: string, next = "") => {
+  jar.clear();
+  jar.set(cookieName(CHALLENGE_COOKIE), handle);
+  return goesTo(actionSecondFactor(form({ code, step: "2fa", next })));
+};
+for (const [name, act] of Object.entries(ENDS_SESSIONS)) {
+  const goesOn = name === "signing out one device";
+  test(`${name}: a sign-in at its second step ${goesOn ? "goes on" : "starts again"}, and nobody else's changes`, async () => {
+    const secret = await withFactor(USERS.manager), theirSecret = await withFactor(USERS.accountant);
+    const theirs = await waitingSignIn(USERS.accountant), waiting = await waitingSignIn(USERS.manager);
+    const older = await signIn(USERS.manager);
+    await signIn(USERS.manager);
+    await act(older);
+    const left = await validSessions(USERS.manager);
+    if (goesOn) {
+      assert.match(await finish(waiting, totpCode(secret)), /^\/auth\/enter\?/);
+      assert.equal((await validSessions(USERS.manager)).length, left.length + 1);
+    } else {
+      assert.equal(await finish(waiting, totpCode(secret), "/m/leases"), "/login?error=invalid&next=%2Fm%2Fleases");
+      assert.deepEqual(await validSessions(USERS.manager), left);
+    }
+    assert.match(await finish(theirs, totpCode(theirSecret)), /^\/auth\/enter\?/);
+  });
+}
+
+test("a wrong code stays on the second step, and the right one finishes it", async () => {
+  const secret = await withFactor(USERS.manager), waiting = await waitingSignIn(USERS.manager);
+  const right = totpCode(secret), wrong = right === "000000" ? "111111" : "000000";
+  assert.equal(await finish(waiting, wrong), "/login?step=2fa&error=invalid");
+  assert.match(await finish(waiting, totpCode(secret)), /^\/auth\/enter\?/);
+});
+
+test("a second step finished at the same moment as the other devices are signed out leaves only this device", async () => {
+  const secret = await withFactor(USERS.manager);
+  for (let round = 0; round < 8; round += 1) {
+    const waiting = await waitingSignIn(USERS.manager), here = await signIn(USERS.manager);
+    await Promise.allSettled([completeSecondFactor(waiting, totpCode(secret), { ua: null, ip: null }), goesTo(actionRevokeOthers())]);
+    assert.deepEqual(await validSessions(USERS.manager), [here]);
+  }
+});
 
 test("a set-up opened or finished at the same moment as the other devices are signed out leaves only this device", async () => {
   for (let round = 0; round < 8; round += 1) {

@@ -60,8 +60,8 @@
     "sha256": "7a473f66fedbf075fa0f956d172b694649955b80e406a5a6631adf6e30b550c9"
   },
   "src/server/auth-actions.ts#actionSecondFactor": {
-    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it",
-    "sha256": "d5affc6b68753e7ba9dbd6c8101387d7b7e3616eeb0944976eb09e461cdc4c21"
+    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it; re-reviewed 2026-12-23: a step that is over leads back to sign-in with the existing sentence, and a busy account with the existing try-again sentence; no new authority",
+    "sha256": "265419feaf854b5b90615cff49db0b08a302cccd40e9e596cf2cbc0d4af29119"
   },
   "src/server/auth-actions.ts#actionForgot": {
     "reason": "Recover identity; re-reviewed 2026-12-22: only adds the used-up test-mail answer, which does not depend on an account, no new authority",
@@ -188,8 +188,8 @@
     "sha256": "bfde3408bcae324c92bd16656e313c30db94a2ecda4d07459cb04212b533e3f5"
   },
   "src/server/signup-actions.ts#actionStartSignup": {
-    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "5121c2a4b2b25c959cc20ea4d9b46464f49439c017961b09651b5627829eead0"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: when only signing in has to wait, the person goes to sign-in with the existing try-again sentence; no new authority",
+    "sha256": "080519d3fb1f6da0f4136dead50887ffb292992387e45d081f6b34c39086910d"
   },
   "src/server/signup-actions.ts#actionResendSignup": {
     "reason": "Public signup or firm creation before staff membership exists",
@@ -308,12 +308,12 @@
     "sha256": "811feb983d7b2eed5bbec81c09625ca7e59240701fdaf1360945f0f0a7397378"
   },
   "src/server/auth.ts#beginMfa": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: a set-up opens only from the person's own valid session, no new authority",
-    "sha256": "06b31c9d448b80c861b0280c5a00838bc7ccbf67e3472ffdfc1c751f7295d8ca"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: a set-up opens only from the person's own valid session, no new authority; re-reviewed 2026-12-23: the same insert, in a transaction that holds the person's own row first, no new authority",
+    "sha256": "59d987e52c407ef2bfd8d7c8a26ae3cda66fb194d931470bed47499c79f76b5a"
   },
   "src/server/auth.ts#confirmMfa": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-22: also reads the new form of the challenge cookie; the session user, purpose and code checks are unchanged; re-reviewed 2026-12-22: the person's own wrong-code count is checked before the code, no new authority; re-reviewed 2026-12-23: the person's own set-up is used up and switched on in one statement, no new authority",
-    "sha256": "56330102c771bbb9225db7b2369ab0e06b426e80bb7bf2a1b01e49cfd40d3866"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-22: also reads the new form of the challenge cookie; the session user, purpose and code checks are unchanged; re-reviewed 2026-12-22: the person's own wrong-code count is checked before the code, no new authority; re-reviewed 2026-12-23: the person's own set-up is used up and switched on in one statement, no new authority; re-reviewed 2026-12-23: the same statement, in a transaction that holds the person's own row first, no new authority",
+    "sha256": "426fe30c2f8beafc1e4bfe7b8c47ad48fdf43053207b8ca7e0c226d521401aca"
   },
   "src/server/auth.ts#disableMfa": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
@@ -764,8 +764,8 @@
     "sha256": "fc860056791d5716360f2a2eaa5b4d829fe222b3d33e70657ab0ecdb7db172f7"
   },
   "src/server/signup-v3.ts#startSignupV3": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "79fdb631480383613421bea2906fb8344d0c1980044980087a9372adb98bade9"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: when only signing in has to wait, the person goes to sign-in with the existing try-again sentence; no new authority",
+    "sha256": "87bb24132c88ba8d8907e9968c8c99a0f3cf9b656b08e5bca91491cbbcb6d9ba"
   },
   "src/server/signup-v3.ts#resendSignupV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",

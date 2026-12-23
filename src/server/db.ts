@@ -291,12 +291,13 @@ function statementLimit(ms: number | undefined): { sql: string; values: number[]
 }
 
 /** Run as the signed-in persona so Postgres RLS applies. */
-export async function tx<T>(userId: string, fn: (client: Client, holds?: boolean) => Promise<T>, scope?: TxScope, options?: { isolation?: "repeatable read" | "serializable"; readOnly?: boolean; depositHold?: boolean; statementLimitMs?: number }): Promise<T> {
+export async function tx<T>(userId: string, fn: (client: Client, holds?: boolean) => Promise<T>, scope?: TxScope, options?: { isolation?: "repeatable read" | "serializable"; readOnly?: boolean; depositHold?: boolean; statementLimitMs?: number; first?: SvcOptions["first"] }): Promise<T> {
   const limit = statementLimit(options?.statementLimitMs);
   return withClient(async (client) => {
     try {
       const isolation = options?.isolation === "serializable" ? " ISOLATION LEVEL SERIALIZABLE" : options?.isolation === "repeatable read" ? " ISOLATION LEVEL REPEATABLE READ" : "";
       await client.query(`BEGIN${isolation}${options?.readOnly ? " READ ONLY" : ""}`);
+      await options?.first?.(client);
       // The projection reads auth.uid(), so the sub must already be visible.
       await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)${limit.sql}`, [userId, ...limit.values]);
       const bearer = await requestSessionTokenHash();
@@ -354,6 +355,8 @@ export type SvcOptions = {
   isolation?: "read committed" | "repeatable read"; readOnly?: boolean;
   /** The caller logs the final mapped error once across read retries. */
   errorLog?: "caller";
+  /** First in the transaction, as the connection's own role: what person-lock.ts takes before everything else. */
+  first?: (client: Client) => Promise<void>;
 };
 
 /**
@@ -370,6 +373,7 @@ export function svcBeginStatement(options?: SvcOptions): string {
 export async function svcOn<T>(client: Client, userId: string | null, fn: (client: Client) => Promise<T>, options?: SvcOptions): Promise<T> {
   try {
     await client.query(svcBeginStatement(options));
+    await options?.first?.(client);
     if (userId) {
       await client.query(
         `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,

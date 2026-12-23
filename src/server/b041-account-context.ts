@@ -10,6 +10,7 @@ import { withClient } from "./db";
 import { logServerError } from "./errors";
 import { FLAG_GATE } from "./flag-gate";
 import { ENV_COOKIE, ORG_COOKIE } from "./org-scope";
+import { lockPersonOn, SIGN_IN_LOCK_WAIT } from "./person-lock";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
 import { appCookieOptions, orgCookieOptions } from "./public-origin";
 import { readCappedJson } from "./read-capped-json";
@@ -175,24 +176,24 @@ export function parseSwitch(value: unknown): (ContextChoice & { revision: number
 type Switched = { ok: true; token: string; remember: boolean } | { ok: false; status: number; error: string };
 
 /**
- * One transaction: lock order (target member row) -> principal -> current context row -> current session
- * row, the S-a2.1/S-a2.2 canonical order (member -> principal -> context). Every check is redone after the
- * waits. Then mint the new session and its context, revoke the superseded context and session, store the
- * last-used choice and the audit row. Any refusal or error rolls everything back (no partial switch).
+ * One transaction in the order of person-lock.ts: the person, then the target member row, the current context row and
+ * the current session row. Every check is made after the person's lock, and the grant is read again after the waits.
+ * Then mint the new session and its context, revoke the superseded context and session, store the last-used choice and
+ * the audit row. Any refusal or error rolls everything back (no partial switch).
  */
 async function switchOn(c: Sql, bearer: Bearer, choice: ContextChoice & { revision: number }, request: Request, deps: AccountContextDeps): Promise<Switched> {
   const refuse = async (status: number, error: string): Promise<Switched> => { await c.query("ROLLBACK"); return { ok: false, status, error }; };
   await c.query("BEGIN");
   try {
-    await c.query("SET LOCAL lock_timeout='3s'");
+    await c.query(`SET LOCAL lock_timeout='${SIGN_IN_LOCK_WAIT}'`);
     await c.query("SET LOCAL statement_timeout='8s'");
     const allowed = await readAllowlist(c);
     if (!allowed?.includes(choice.orgId)) return refuse(404, "not_found");
+    await lockPersonOn(c, bearer.userId);
     const target = async () => (await grantsOn(c, bearer.userId, allowed, choice))[0];
     const grant = await target();
     if (!grant) return refuse(404, "not_found");
     if (grant.member_id) await c.query("SELECT 1 FROM public.org_members WHERE id=$1::uuid FOR SHARE", [grant.member_id]);
-    await c.query("SELECT 1 FROM auth.users WHERE id=$1::uuid FOR KEY SHARE", [bearer.userId]);
     const old = (await c.query<{ revision: string; active_role: ContextRole; org_id: string; auth_method: string; revoked: boolean }>(
       `SELECT revision::text AS revision, active_role, org_id::text AS org_id, auth_method, revoked_at IS NOT NULL AS revoked
          FROM app.session_contexts WHERE session_id=$1::uuid FOR UPDATE`, [bearer.sessionId])).rows[0];

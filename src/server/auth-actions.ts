@@ -34,6 +34,7 @@ import {
   setOwnerPrivacy,
   setRequireMfa,
   normalizeEmail,
+  peekChallenge,
   signIn,
   signInWithLine,
   startSignInStep,
@@ -170,6 +171,9 @@ export async function actionSecondFactor(formData: FormData) {
   if (!result.ok) {
     // The wait is longer than the challenge, so the person starts again from sign-in and keeps the return path.
     if (result.error === "locked") redirect(`/login?error=wait${next ? `&next=${encodeURIComponent(next)}` : ""}`);
+    if (result.error === "unavailable") redirect(`/login?error=unavailable${next ? `&next=${encodeURIComponent(next)}` : ""}`);
+    // The step is over (it ended with the person's sessions, or its time passed): start again from sign-in.
+    if (!await peekChallenge(challengeId)) redirect(`/login?error=invalid${next ? `&next=${encodeURIComponent(next)}` : ""}`);
     const step = text(formData.get("step")) === "enroll" ? "enroll" : "2fa";
     redirect(`/login?step=${step}&error=invalid${next ? `&next=${encodeURIComponent(next)}` : ""}`);
   }
