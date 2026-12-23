@@ -24,6 +24,8 @@ export default async function ForgotPage() {
           <>
             {flash.withheld ? (
               <div className="alert bad" data-testid="forgot-withheld">{t("i_test_mail_withheld")}</div>
+            ) : flash.limited ? (
+              <div className="alert bad" data-testid="forgot-limit">{t("i_test_mail_limit")}</div>
             ) : (
               <div className="alert info" data-testid="forgot-sent">
                 {t("i_forgot_sent")}

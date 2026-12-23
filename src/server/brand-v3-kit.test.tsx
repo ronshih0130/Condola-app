@@ -32,7 +32,9 @@ const ADOPTERS = new Set(["src/components/v3/m/photo-repair/form.tsx", "public/b
   // Spec-Change: MGT-179 物件頁「新增房間」 (room-1214 frame 6): its dialog links the kit stylesheet for its fields and buttons.
   "src/components/v3/m/properties/room-new.tsx",
   // MGT-178 room page (Round 49).
-  "src/components/v3/m/properties/room-host.tsx", "public/brand/v3/room.css"]);
+  "src/components/v3/m/properties/room-host.tsx", "public/brand/v3/room.css",
+  // Spec-Change: Brand 4.0 property page keeps 「新增房間」 as it is and gives its buttons the 4.0 look.
+  "public/brand/v4/shell.css"]);
 const requireHere = createRequire(import.meta.url);
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
   ["node_modules", ".next"].includes(entry.name) ? [] : entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);

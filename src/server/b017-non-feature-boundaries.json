@@ -60,8 +60,8 @@
     "sha256": "67829befd2edfdfd60c512590325e4d16b3f71d80033d06baa159174d9266537"
   },
   "src/server/auth-actions.ts#actionForgot": {
-    "reason": "Recover identity",
-    "sha256": "de62e39bda9933e3edc6085fbb6fbac9f8c5cf897598a548083b19c97bdeb5d2"
+    "reason": "Recover identity; re-reviewed 2026-12-22: only adds the used-up test-mail answer, which does not depend on an account, no new authority",
+    "sha256": "9949f4f87d4d1595a83f49cf5743f5dcbe601fedb6b1f8298af0b10bda996141"
   },
   "src/server/auth-actions.ts#actionReset": {
     "reason": "Recover identity",
@@ -217,7 +217,7 @@
   },
   "src/server/auth-actions.ts#actionAcceptInviteV3": {
     "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "b1f0309b630a4c8a9a8f4fd42b06539ae1674a9a3d868abbeae5c65202ff9f2e"
+    "sha256": "477fef7158e517156a151da7f0acd7f49e50d6f87d8be65aab3d6b5350e80c9e"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
@@ -229,7 +229,7 @@
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady; re-reviewed 2026-12-22 for PLT-75: a line-<slot> address opens the sealed invitation from this browser's own HttpOnly cookie, the sign-out link keeps that address, and without the cookie it goes to login): no new authority, read or write. PLT-75 re-reviewed 2026-12-22, the sealed cookie alone resolves an alias, the fixed failure hint only changes retry presentation, and legacy sign-out and form errors preserve the alias. AC7 adds a display-only prompt on a recovered invitation and generic guidance without an invitation lookup if recovery is lost. The account mismatch guard is unchanged.",
-    "sha256": "69c29309f4da3b38ac295b0477a72e28a8534842e49c7ced5365abb6e3e25f18"
+    "sha256": "b5869f516830c65f5e88845716adab24bccb194af9acfbc94c449ee7d66f91dd"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
     "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
@@ -712,8 +712,8 @@
     "sha256": "2b5a4d64434052e185ccca3e1ba3686fff770554227452dc260e6be6cd929df6"
   },
   "src/app/signup/verify/page.tsx#VerifyPage": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "cb9e34db68bfdf5b7fd48ad19ac9a573e00cc2c73a7da05cba69c7ce64354b9c"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only adds the sentence for a refused test mail, no new authority",
+    "sha256": "10f58c576ad0b3fdce2f1ea8a7a1095040f4faaa96a3dd7c78ed585603f16a5b"
   },
   "src/app/signup/waiting/page.tsx#WaitingPage": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
@@ -732,8 +732,8 @@
     "sha256": "d5dab17e28323de4a78733c814b2cee79a948a1dfce65acbbddae5694770dffa"
   },
   "src/server/signup-v3.ts#changeSignupEmailV3": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "79da983aa71e11b7cc48f768611280ae5f7c8078c13cf8d8ccd95302335dd55e"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only passes on the two test-mail refusals, no new authority",
+    "sha256": "0122a878862df81b007eae0514de1932d8a092a07ba1a96269912e095a253da4"
   },
   "src/server/signup-v3.ts#createFirmV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",

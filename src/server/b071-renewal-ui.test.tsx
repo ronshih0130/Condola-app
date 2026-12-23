@@ -662,7 +662,7 @@ test("MGT-172 step 8 tenant branches, disabled no-pair, multipart submit and one
   const source=read("src/components/lease-wizard.tsx");
   const room={id:"room-1",label:"A",unitLabel:"2F",propertyName:"Synthetic",currency:"TWD",baseRentMinor:1200000,unitRooms:[],leases:[]};
   const config=({on=true,withFile=true,pair="",joined=false,hasEmail=false,newTenant=false,reason,sourceOverride=source,invitationEmailEnabled=true,locale="zh-TW",v3=false}:{
-    on?:boolean;withFile?:boolean;pair?:string;joined?:boolean;hasEmail?:boolean;newTenant?:boolean;reason?:"owner";sourceOverride?:string;invitationEmailEnabled?:boolean;locale?:"zh-TW"|"en";v3?:boolean;
+    on?:boolean;withFile?:boolean;pair?:string;joined?:boolean;hasEmail?:boolean;newTenant?:boolean;reason?:"owner"|"mail_limit";sourceOverride?:string;invitationEmailEnabled?:boolean;locale?:"zh-TW"|"en";v3?:boolean;
   }={})=>{
     const hookNames=[...sourceOverride.matchAll(/const \[(\w+),\s*\w+\] = useState(?:<[^\n]*?>)?\(/g)].map(m=>m[1]);
     let index=0, calls=0;
@@ -729,4 +729,5 @@ test("MGT-172 step 8 tenant branches, disabled no-pair, multipart submit and one
   assert.equal(refused.out.split(sentence).length-1,1);
   assert.ok(refused.out.indexOf(sentence)>refused.out.indexOf('data-testid="submit-lease"'));
   await refused.submit();assert.equal(refused.calls(),0);
+  assert.ok(config({pair:"company_tenant",reason:"mail_limit"}).out.includes("租約尚未建立。今天的測試信已達上限，這次沒有寄出。請明天再試。"));
 });
