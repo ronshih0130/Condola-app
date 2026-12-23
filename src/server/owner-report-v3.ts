@@ -2,6 +2,7 @@ import { ownerPrivacy, tenantDisplayNames } from "./auth";
 import { maskTenantNames } from "./privacy";
 import { listStatements, statementDetail, ownerStatementRentSource, ownerStatementPropertyNames } from "./queries";
 import { ownerStatementRentPayments } from "./owner-rent-payments";
+import { firstReportLines, ownerFirstReportItems } from "./owner-first-report-items";
 import { ownerNetLedgerView } from "./owner-net-ledger";
 import { ledgerPanelView } from "./owner-net-ledger-presentation";
 import { ownerTransferHistory, reportRepliesView } from "./owner-finance-replies";
@@ -46,7 +47,10 @@ export async function loadOwnerReport(session: Session, requested: unknown) {
     if (!detail || detail.statement.status !== "issued") throw new Error("Report unavailable");
     const { versionId, versionNo } = detail.statement;
     if (listed.versionId !== versionId || properties.get(listed.id)?.versionId !== versionId) throw new Error("Report unavailable");
-    const lines = detail.lines.map(line => ({ ...line,
+    // MGT-200-AC7: a line of explanation; without it the report still stands.
+    const early = await ownerFirstReportItems(session, listed.id).catch(() => []);
+    const marks = firstReportLines(detail.lines, early);
+    const lines = detail.lines.map((line, index) => ({ ...line, ...(marks[index] ? { beforeFirst: true } : {}),
       description: line.description && !privacy.showName ? maskTenantNames(line.description, names, t("i_tenant_hidden")) : line.description,
     }));
     const ledger = await ownerNetLedgerView(session, listed.id);
@@ -71,7 +75,7 @@ export async function loadOwnerReport(session: Session, requested: unknown) {
           console.warn("MGT-156-AC5: owner statement screenshot lookup cap reached");
         }
       }
-      rentPayments.push({ ...payment, hasScreenshot });
+      rentPayments.push({ ...payment, hasScreenshot, beforeFirst: early.some(item => item.payment === payment.paymentId) });
     }
     return { id: listed.id, rentPayments, properties: listed.properties ?? "", row: detail.statement, lines, source,
       ledger: ledger ? ledgerPanelView(ledger, { statementId: listed.id, locale: session.locale }) : null,
