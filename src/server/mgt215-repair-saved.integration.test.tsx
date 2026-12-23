@@ -31,7 +31,8 @@ test.before(async () => {
     set() {}, delete() {}, has: (key: string) => jar.has(key), getAll: () => [] }) as never),
     mock.method(nextHeaders, "headers", async () => new Headers({ "x-pathname": "/m/tickets" }) as never));
   place = (await query<{ id: string; unit: string }>(`SELECT p.id::text, u.id::text AS unit FROM properties p JOIN units u ON u.property_id=p.id
-    WHERE p.org_id=$1 AND p.archived_at IS NULL AND u.archived_at IS NULL ORDER BY p.name LIMIT 1`, [ORG_ID])).rows[0];
+    WHERE p.org_id=$1 AND p.archived_at IS NULL AND u.archived_at IS NULL AND p.currency='TWD' ORDER BY p.name LIMIT 1`, [ORG_ID])).rows[0];
+  assert.ok(place, "the sample company has a place in TWD");
 });
 test.after(async () => {
   for (const spy of spies) spy.mock.restore();
