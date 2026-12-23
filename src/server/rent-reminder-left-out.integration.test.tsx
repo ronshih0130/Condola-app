@@ -130,7 +130,7 @@ test("MGT-216: nothing while a payment report waits, and again after staff refus
   const l = await lease([[await person("王一"), "primary"]]);
   const report = await money(l, "tenant_portal", "submitted");
   assert.deepEqual(lines(await page("admin", l.id, "pay")), [], "MGT216_REPORT_WAITS");
-  await sql("UPDATE payments SET status='rejected' WHERE id=$1", [report]);
+  await sql("UPDATE payments SET status='rejected',rejected_reason='Synthetic' WHERE id=$1", [report]);
   assert.deepEqual(lines(await page("admin", l.id, "pay")), [zh("王一")], "MGT216_REPORT_REFUSED");
 });
 
