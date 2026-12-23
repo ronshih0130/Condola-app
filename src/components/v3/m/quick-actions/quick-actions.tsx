@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Locale } from "../../../../i18n";
 
@@ -34,8 +34,9 @@ export function ManagerQuickActions({ locale, available, onChoose }: {
       setOpen(false);
     }
   }, [shown]);
-  // Brand 4.0: the button stands in the top bar, between search and the avatar. 3.0 keeps the round one over the page.
-  useEffect(() => {
+  // Brand 4.0: the button stands in the top bar, between search and the avatar, before the first paint. Its menu goes with
+  // it: a phone search hides the page, and a menu opened in there would block the screen unseen. 3.0 keeps the round one.
+  useLayoutEffect(() => {
     if (!shown || !document.documentElement.hasAttribute("data-brand-v4")) return;
     const next = document.querySelector(".v3-shell > .appbar > :is(.shell-bell,.shell-avatar)");
     if (!next) return;
@@ -51,10 +52,9 @@ export function ManagerQuickActions({ locale, available, onChoose }: {
   };
   const close = () => { if (dialog.current?.open) dialog.current.close(); };
   if (!shown) return null;
-  const button = <button ref={trigger} type="button" className="v3-quick-trigger" aria-label="快速動作" aria-haspopup="dialog" aria-expanded={open}
-      onClick={show}>＋</button>;
-  return <>
-    {bar ? createPortal(button, bar) : button}
+  const content = <>
+    <button ref={trigger} type="button" className="v3-quick-trigger" aria-label="快速動作" aria-haspopup="dialog" aria-expanded={open}
+      onClick={show}>＋</button>
     <dialog ref={dialog} className="v3-quick-sheet" aria-labelledby={title}
       onClose={() => { setOpen(false); trigger.current?.focus(); }}
       onClick={event => {
@@ -69,4 +69,5 @@ export function ManagerQuickActions({ locale, available, onChoose }: {
       <p>只會出現你有權限做的動作。</p>
     </dialog>
   </>;
+  return bar ? createPortal(content, bar) : content;
 }

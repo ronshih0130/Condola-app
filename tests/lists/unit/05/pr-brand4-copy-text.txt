@@ -1,2 +1,3 @@
 node --import tsx --test --test-concurrency=1 --test-force-exit
 src/server/copy-text-mounted.test.tsx
+src/server/brand-v4-add-in-bar.test.tsx
