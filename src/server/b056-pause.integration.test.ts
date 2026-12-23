@@ -199,8 +199,11 @@ const CLASSIFIED: Record<string, Entry> = {
   // The one 'active' literal checks current_lease.status for the reporting tenant.
   // Spec-Change: VEN-27-AC3 (20261231235320, re-reviewed 2026-12-22): a visit time may have no estimate version, so the
   // vendor's time-confirmed branch joins the estimate head optionally; membership and permission checks unchanged.
-  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "4ee56c2f099e53a390fdeeb64536e0c8" },
-  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "750c83d147c5d61dab9add8019bb32c0" },
+  // Spec-Change: PLT-55 / G4 (20261231235655): both write and check messages for tenants and vendors in more cases (a time agreed by
+  // phone or inside the offered hours, a payment by somebody who may live there). Before sending, a closed message is refused.
+  // The lines that read org_members and ask app.b120_staff are the same, and so are the counts and the class.
+  "app.b120_recipient_current(p_org uuid, p_recipient uuid, p_env_v2 boolean, p_outbound boolean)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "656f617d2d4dc1b63e73e18bcc5606d8" },
+  "app.b120_emit(p_org uuid, p_source text, p_id uuid, p_env_v2 boolean)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "1e10eae58b7ac557eb4621fe3b9b3b29" },
   // B-120: current custom-role permission + B-059 scope; pause checked for every candidate.
   "app.b120_staff(p_org uuid, p_permission text, p_ticket uuid)": { cls: "predicate", active: 1, guarded: 1, fp: "6ab63ac6128996838e83aa4ec2601fc7" },
   // predicate: every test that authorises the ACTING user carries the pause predicate

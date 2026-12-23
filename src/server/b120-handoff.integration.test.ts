@@ -91,8 +91,8 @@ for(const scenario of ['en','unallocated','multi-month','deliverable'] as const)
   if(legacyFirst)await runDeliveryAttempts(ORG_ID,email,100,{env});
   await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
   await run(false);await runDeliveryAttempts(ORG_ID,email,100,{env});
-  // Spec-Change: PLT-55 / G4: the company's LINE messages were off at the save, so the older Email goes out, also over several
-  // months. In English there is none (CoS 2026-12-19).
+  // Spec-Change: PLT-55 / G4: the company's LINE messages were off at the save, so the result keeps its row for the older Email, also
+  // over several months. Only a test sends that row: the app has no sender for it. In English there is none (CoS 2026-12-19).
   const sent=scenario!=='en';
   assert.equal(email.captures.length,sent?1:0);
   assert.deepEqual((await db.query('SELECT status,failure_code FROM app.b028_delivery_attempts WHERE id=$1',[legacy[0].id])).rows,
@@ -471,7 +471,7 @@ for(const lineOn of [true,false]) test(`PLT-55 B1/S4: real payment_confirmed, LI
  const old=(await db.query("SELECT a.id FROM app.b028_delivery_attempts a JOIN app.b028_notification_events e ON e.id=a.source_id WHERE a.source_kind='b028_event' AND e.source_row_id=$1 AND e.kind='payment_confirmed'",[payment])).rows;assert.equal(old.length,1);
  // Competing old Email gets the first worker turn: it still cannot steal B-120 ownership.
  const email=createCaptureAdapter('email');await runDeliveryAttempts(ORG_ID,email,100,{env});
- // Spec-Change: PLT-55 / G4: with the LINE messages off at the save the older Email has the result, once.
+ // Spec-Change: PLT-55 / G4: with the LINE messages off at the save the row for the older Email has the result, once. The app has no sender for it.
  assert.equal(email.captures.length,lineOn?0:1);
  const pushes=await sentBy('accepted',{LINE_PLATFORM_ENABLED:String(lineOn)});
  await runDeliveryAttempts(ORG_ID,email,100,{env});pushes.push(...await sentBy());await runDeliveryAttempts(ORG_ID,email,100,{env});
@@ -826,7 +826,7 @@ for (const category of ['action','result'] as const)
    await runDeliveryAttempts(ORG_ID,email,100,{env:{...env,...lineSwitch}});
   }
   assert.equal(pushes.length,allowed&&category==='result'&&route==='LINE'?1:0);
-  const older=allowed&&category==='result'&&route==='LINE off'; // LINE off at the save: the older Email has the result.
+  const older=allowed&&category==='result'&&route==='LINE off'; // LINE off at the save: the row for the older Email has the result. The app has no sender for it.
   assert.equal(email.captures.length,older?1:0);
   const kind=category==='action'?'handover_published':'payment_confirmed';
   assert.deepEqual(await endOf({source}),[`${kind}:${older?'suppressed/line_off':!allowed||route==='LINE off'?'suppressed/turned_off'

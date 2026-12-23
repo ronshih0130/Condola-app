@@ -19,9 +19,11 @@
 
 `app.line_now_receiver` is the one rule. Making the row, the check before each request, the closing and the staff line all ask it.
 
-- **A visit:** whoever reported the repair, while `app.b088_lives_there` says yes. The app accepts an answer by the same rule, so nobody is asked who can't answer. It counts somebody who may live there without having signed, and a lease past its end date while the tenant stays. Nobody else on the lease gets a copy.
-- **A payment result:** the payer, if the lease names them as main tenant, second signer or occupant. Also after they have moved out: whoever pays the last bill gets the result. A payer who was removed from the lease gets no message and staff read no line: they did that step themselves (possible only after the join was cancelled). With the join cancelled and the payer still on the lease, staff read the line, whether the result was saved before or after that. A result that still waits gets its end in the same transaction (`app.line_now_account_off`, on `contacts.user_id`), before the person's settings and connection are taken away. `app.line_now_start` first waits for a join that is being cancelled, so no request leaves for that account afterwards.
+- **A visit:** whoever reported the repair, while `app.b088_lives_there` says yes. The app accepts an answer by the same rule, so nobody is asked who can't answer. It counts somebody who may live there without having signed, and a lease past its end date while the tenant stays. Nobody else on the lease gets a copy. The button must lead somewhere: the repair page shows a repair of a running lease only. So once that lease has ended (also after a renewal), was terminated or cancelled, there is no message, and staff read the line. For a time that staff agreed on the phone they read it only if they agreed it with somebody else than the reporter (`app.b088_visit_events`, written with the time by `app.b088_staff_agree`).
+- **A payment result:** the payer, if the lease names them as main tenant, second signer or occupant. Also after they have moved out: whoever pays the last bill gets the result. A payer who was removed from the lease gets no message and staff read no line: they did that step themselves (possible only after the join was cancelled). With the join cancelled and the payer still on the lease, staff read the line, whether the result was saved before or after that. The result goes to the account that reported the payment (`app.line_now_reported_by`). If the contact is on another account by now, that account gets no message and staff read the line, whichever came first. For a payment that staff recorded, no account reported it, so the contact counts. A lease that was terminated early or cancelled has no payment page, and a contact that staff put away gets no message: staff read the line. A lease that has ended keeps its page. `app.line_now_opens` is the one rule for which lease opens a page. A result that still waits gets its end in the same transaction (`app.line_now_account_off`, on `contacts.user_id`), before the person's settings and connection are taken away. `app.line_now_start` first waits for a join that is being cancelled, so no request leaves for that account afterwards.
 - **A handover record:** main tenant and second signer, as before.
+
+**Two running leases.** The link names the lease of a payment, or the repair. If another lease is chosen, or none is (after a sign-in with LINE), the page goes once through `/t/lease/open`, which checks the lease and chooses it. That is `tenant-landing.tsx` for a payment and `openRepairLease` for a repair. Only the reader's own running leases in the open company are searched. Somebody else's lease or repair reads the same as one that doesn't exist.
 
 `app.line_now_writes_to` is the one place that says whether LINE is asked for an occupant. If it says no, staff read the line instead.
 
@@ -38,13 +40,13 @@ A message is a row of `app.b120_handoff_deliveries`. Everything about it is deci
 `app.line_now_end` is the one list that decides the end. The closing function and the staff line both use it. The first that fits counts:
 
 1. LINE's yes is written on the place at LINE: `sent`.
-2. The matter is gone, what the message asks for is done, or it is no longer this person's: silent.
+2. The matter is gone, what the message asks for is done, or it is no longer this person's: silent. If only the page or the account is missing (see "Which tenant"), it is "not sent" instead.
 3. The person turned the messages off: silent. The company did after the save: silent only if the row never showed a line, otherwise the line stays. For a payment result staff always read the line.
 4. The row is older than this release: silent.
 5. Known at the save: a switch was off, already told, already open: silent. Not on the list of allowed people or not connected to LINE: see the next table.
 6. The message only informs: silent.
 7. An answer from LINE was unclear: "can't confirm".
-8. Otherwise: "not sent".
+8. Otherwise, also with no page to open: "not sent". A time from a phone call without a page is silent, unless staff agreed it with somebody else.
 
 | Not connected, or not on the list | Staff read |
 |---|---|
@@ -86,7 +88,7 @@ The first place that led to a request makes it 23 h 45 min after that place at t
 3. **Every 15 minutes** `/api/cron/line-now` asks one cheap question: is anything due? If so, it closes (200 rows at most, no switch needed, never sends), then sends (25 requests at most, the nearest `close_at` first). It stops after 3 requests in a row without an answer, and leaves a LINE account after 3 account-wide "too many" in a row.
 4. **The daily run** does the same work once more.
 
-Two of them run inside a person's save (`app.line_now_overtaken`, `app.line_now_of`). They start from what was saved, one payment or one repair, and read a few rows however many messages wait. The others read the open rows through `app.line_now_waiting`. It starts from the open rows and finds each one's person and event by its number, one after the other. The work grows with the number of open rows, whatever the statistics of the tables say.
+Two of them run inside a person's save (`app.line_now_overtaken`, `app.line_now_of`). They start from what was saved, one payment or one repair, and read a few rows however many messages wait. So do the check before a request (`app.line_now_prepare`), the staff line (`app.line_now_staff_note`) and the words of a message (`app.b129_handoff_labels`): they look up the message, the payment or the repair by its own number and compare the company after that. The others read the open rows through `app.line_now_waiting`. It starts from the open rows and finds each one's person and event by its number, one after the other. The work grows with the number of open rows, whatever the statistics of the tables say.
 
 Before each request the row is locked, checked again and given a place in the limits. The request has the row's own key (`X-Line-Retry-Key`), so the save, the run and the daily run together send one message ([Retrying a request](https://developers.line.biz/en/docs/messaging-api/retrying-api-request/)).
 

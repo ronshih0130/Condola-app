@@ -14,11 +14,12 @@ import { createLiveLineTransport } from "./line/live-transport";
 import { createLineRecipientResolver } from "./line/recipient";
 import { resolveLineAccessToken } from "./line/secrets";
 import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
+import { recordingQuestion } from "./recording-question";
 import { rejectedReportHistory } from "./b169-history";
 import { recordSamePayment } from "./same-payment";
 import { decideEstimate, submitEstimate } from "./repair-approval";
 import { admin, age, allowPeople, answerAgain, askLine, at, bill, cancelTheJoin, cancelVisit, confirm, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
-  LATE1, LATE2, lease, line, lineNowWorld, link, neverConnected, linkIs, linkIsWell, lost, nameOf, newUser, nextRun, noPlace, note, nothingOwed, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
+  LATE1, LATE2, lease, line, lineNowWorld, link, neverConnected, linkIs, linkIsWell, lost, nameOf, newUser, nextRun, noPlace, note, nothingOwed, NOT_SENT, ON, earlierReports, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
   payment, people, person, place, propose, rejected, reopenAndAnswer, repair, reporting, respond, row, rows, run, sentence, setPlatform, settled, shown, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
   withEmail, withEnv, type Repair } from "./test-line-now";
 import { revokeVendorJob } from "./vendor-repair";
@@ -107,7 +108,9 @@ for (const connected of [true, false]) test(`every result has its message or its
     ON e.org_id=a.org_id AND e.id=a.source_id WHERE e.source_row_id IS DISTINCT FROM $1::uuid`, [hand])).rows[0].n as number;
   try {
     const report = await payment(), month = day(0).slice(0, 7);
-    hand = (await recordPayment(admin, { leaseId: lease.id, amountMajor: 10, paidOn: day(0), last5: "12345", reference: "", requestId: randomUUID(), reportsShown: [report] })).paymentId;
+    // Other money on this lease may be the same payment. The page asks, and staff say that it is another one.
+    const typed = { leaseId: lease.id, amountMajor: 10, paidOn: day(0) }, asked = await recordingQuestion(admin, typed, "zh-TW");
+    hand = (await recordPayment(admin, { ...typed, last5: "12345", reference: "", requestId: randomUUID(), reportsShown: [report], recordedShown: asked?.shown })).paymentId;
     await settled(); await run();
     const filed = await attempts();
     line.pushes = [];
@@ -435,14 +438,12 @@ test("G3 visit over, never asked", async () => {
 test("G4 no longer the person", async () => {
   for (const leave of [
     (t: Awaited<ReturnType<typeof coTenant>>) => t.leave(),
-    (t: Awaited<ReturnType<typeof coTenant>>) => db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [t.contact]),
-    // The contact now belongs to somebody else. Without any account it is a cancelled join (G5).
-    async (t: Awaited<ReturnType<typeof coTenant>>) => {
-      await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE contact_id=$1", [t.contact]);
-      await db.query("UPDATE contacts SET user_id=$2 WHERE id=$1", [t.contact, await newUser()]);
-    },
+    // The contact is on somebody else's account now, and staff recorded the payment. A reported one is the next test, a contact without any account is G5.
+    (t: Awaited<ReturnType<typeof coTenant>>) => onAccount(t.contact, ""),
   ]) {
-    const t = await coTenant(), id = await noPlace(() => paid(t));
+    const t = await coTenant(), report = await payment(t);
+    if (String(leave).includes("onAccount")) await db.query("UPDATE payments SET source='manager_entry' WHERE id=$1", [report]);
+    const id = await noPlace(async () => { assert.equal((await confirm(report)).status, "confirmed"); await settled(); return report; });
     assert.equal(await note.payment(id), payLine(NOT_SENT, t.name));
     await leave(t);
     assert.equal(await note.payment(id), undefined);
@@ -453,6 +454,34 @@ test("G4 no longer the person", async () => {
   }
 });
 
+/** This contact is on another account from now on (nothing: a new one), connected to LINE. */
+async function onAccount(contact: string, user: string) {
+  const account = user || await newUser();
+  await db.query("UPDATE contacts SET user_id=$2 WHERE id=$1", [contact, account]);
+  await link(contact, account, "tenant");
+  return account;
+}
+for (const kind of ["confirmed", "not accepted"] as const) for (const when of ["before the result", "while the result waits", "before the result, and that person said no", "before the result, and back again"] as const)
+  test(`G4 a payment that another account reported, ${kind}: the contact changes the account ${when}`, async () => {
+    const t = await coTenant(), id = await payment(t);
+    const decide = async () => { if (kind === "confirmed") assert.equal((await confirm(id)).status, "confirmed"); else await rejectPayment(admin, id, "Synthetic reason", { quiet: true, bell: true }); await settled(); };
+    try {
+      if (when === "while the result waits") await noPlace(decide);
+      await onAccount(t.contact, "");
+      if (when.endsWith("said no")) await linkIs("notification_opt_in=false", t.contact);
+      if (when.endsWith("back again")) await onAccount(t.contact, t.user);
+      line.pushes = [];
+      if (when !== "while the result waits") await decide();
+      const back = when.endsWith("back again");
+      for (const load of ["at once", "after a run", "after the daily run"]) {
+        if (load === "after a run") { await earlierReports(id); await nextRun({ source: id }); }
+        if (load === "after the daily run") await daily();
+        assert.equal(line.pushes.length, back ? 1 : 0, load);
+        assert.deepEqual(await rows({ source: id }), [`payment_${kind === "confirmed" ? "confirmed" : "rejected"}:${back ? "sent" : "withheld/line_not_sent"}`], load);
+        assert.equal(await note.payment(id), back ? undefined : payLine(NOT_SENT, t.name), load);
+      }
+    } finally { await t.leave(); }
+  });
 test("G4 two rooms in one unit: one message about the repair's room, and none once that room's lease has ended", async () => {
   const before = { ...lease };
   const unit = (await db.query("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'by_room') RETURNING id::text", [ORG_ID, lease.property, `G4 ${randomUUID().slice(0, 6)}`])).rows[0].id as string;
@@ -533,6 +562,38 @@ for (const status of [200, 400]) test(`G5 join cancelled while LINE is being ask
     assert.equal(await note.payment(id), status === 200 ? undefined : payLine(UNSURE, t.name));
     assert.equal(line.pushes.length, 1);
   } finally { way.release(); await t.leave(); }
+});
+for (const [name, before, end] of [["staff read the line", async () => {}, "payment_confirmed:withheld/line_not_sent"],
+  ["the tenant said no: nothing for anybody", t => linkIs("notification_opt_in=false", t.contact), "payment_confirmed:suppressed/join_cancelled"],
+  ["the tenant is off the lease: nothing for anybody", t => t.leave(), "payment_confirmed:suppressed/join_cancelled"],
+] as [string, (t: Awaited<ReturnType<typeof coTenant>>) => Promise<unknown>, string][]) test(`G5 a run holds the payment result when the join is cancelled, and lets go before the messages are closed: ${name}`, async () => {
+  const t = await coTenant(), id = await noPlace(() => paid(t)), { claim_id } = await row({ source: id });
+  await before(t);
+  const holds = new Client({ connectionString: process.env.DATABASE_URL }), stops = new Client({ connectionString: process.env.DATABASE_URL });
+  await holds.connect(); await stops.connect();
+  try {
+    // What a run takes before it looks at a message (app.line_now_look), until its transaction ends.
+    await holds.query("BEGIN");
+    await holds.query("SELECT pg_advisory_xact_lock(hashtextextended($1,33))", [claim_id]);
+    await holds.query("SELECT 1 FROM app.b120_handoff_deliveries WHERE claim_id=$1 FOR UPDATE", [claim_id]);
+    // The cancelling takes the account off first and the connection right after. It stops between the two.
+    await stops.query("BEGIN");
+    await stops.query("SELECT 1 FROM line_account_links WHERE contact_id=$1 FOR UPDATE", [t.contact]);
+    const me = (await stops.query("SELECT pg_backend_pid() pid")).rows[0].pid as number, cancelling = cancelTheJoin(t.contact);
+    for (let i = 0; !(await db.query("SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))", [me])).rowCount; i++) {
+      assert.ok(i < 200, "the cancelling stops at the connection");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await holds.query("COMMIT");
+    await stops.query("COMMIT");
+    await cancelling;
+    for (const load of ["at once", "after a run"]) {
+      if (load === "after a run") await run();
+      assert.deepEqual(await rows({ source: id }), [end], load);
+      assert.equal(await note.payment(id), end.includes("withheld") ? payLine(NOT_SENT, t.name) : undefined, load);
+    }
+    assert.deepEqual(line.pushes, []);
+  } finally { await holds.end(); await stops.end(); await t.leave(); }
 });
 test("G5 the join is being cancelled when the request is about to leave: it doesn't leave", async () => {
   const t = await coTenant(), id = await noPlace(() => paid(t)), admins = new Client({ connectionString: process.env.DATABASE_URL });
@@ -778,6 +839,14 @@ test("H10 two people, two ends", async () => {
   } finally { await t.leave(); }
 });
 
+test("the handover record is for the main tenant and the second signer only", async () => {
+  const lives = await coTenant("occupant"), vouches = await coTenant("guarantor");
+  try {
+    const version = await handover();
+    assert.deepEqual((await db.query("SELECT r.contact_id::text c FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.source_id=$1", [version])).rows, [{ c: lease.contact }]);
+    assert.deepEqual(await note.handover(version), [recordLine(await nameOf())]);
+  } finally { await lives.leave(); await vouches.leave(); }
+});
 test("H11 there and back", async () => {
   const r = await repair();
   for (const start of [LATE1, LATE2, LATE1]) await phone(r, start);

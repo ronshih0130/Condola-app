@@ -118,6 +118,55 @@ for (const only of [false, true]) test(`what runs inside a save reads a few rows
   }
 });
 
+// Before each request, and for the line under a page of payments or one repair. The older checks that a request asks as well are
+// not counted: they read the messages' events (app.b120_recipient_current).
+for (const only of [false, true]) test(`a request and the line of a page read the rows of their own messages, however many wait${only ? ", with statistics from the first message ever" : ""}`, { timeout: 180_000 }, async () => {
+  await paidThenCutOff();
+  await db.query("UPDATE app.b120_handoff_deliveries SET checked=true WHERE status='pending'");
+  await db.query("ANALYZE");
+  const note = (source: string, ids: string) => `SELECT * FROM app.line_now_staff_note((SELECT org_id FROM sample),'${source}',ARRAY(${ids}))`;
+  for (const [name, few, lines, tables, sql] of [
+    ["before a request", 0, 1, ["recipients", "deliveries"], "SELECT * FROM app.line_now_prepare((SELECT claim_id FROM sample),true)"],
+    ["the words of a message", 0, 1, ["recipients", "deliveries"], "SELECT * FROM app.b129_handoff_labels((SELECT org_id FROM sample),(SELECT claim_id FROM sample),true)"],
+    ["the line under 50 payments", 60, 50, ["events", "recipients", "deliveries"], note("payment", "SELECT source FROM copies ORDER BY i LIMIT 50")],
+    ["the line under one payment", 60, 1, ["events", "recipients", "deliveries"], note("payment", "SELECT source FROM copies WHERE i=50")],
+    ["the line under one repair", 60, 0, ["events", "recipients", "deliveries"], note("approval", "SELECT source FROM copies WHERE i=50")],
+  ] as [string, number, number, string[], string][]) {
+    const read = async () => (await db.query("SELECT coalesce(sum(coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0)),0)::int n FROM pg_stat_xact_user_tables WHERE relid=ANY($1::text[]::regclass[])",
+      [tables.map(table => `app.b120_handoff_${table}`)])).rows[0].n as number;
+    const count = async () => {
+      await db.query("UPDATE app.b120_handoff_deliveries SET held_reason='day_limit' WHERE status='pending'");
+      // Each copy is about a repair of its own.
+      if (name.endsWith("repair")) {
+        await db.query("ALTER TABLE app.b120_handoff_events DISABLE TRIGGER ALL");
+        await db.query("UPDATE app.b120_handoff_events e SET ticket_id=c.source,kind='repair_approval_requested' FROM copies c WHERE e.id=c.event");
+      }
+      await db.query("SET LOCAL statement_timeout='20s'");
+      const before = await read();
+      assert.equal((await db.query(sql)).rows.length, lines, name);
+      return await read() - before;
+    };
+    const alone = await among(few, ["payment_confirmed"], count, only), many = await among(3000, ["payment_confirmed"], count, only);
+    assert.ok(alone > 0 && many <= alone + 5, `${name}: ${alone} rows with ${few} others, ${many} with 3000`);
+  }
+});
+
+// The words are found by the message's own number, and the company is compared after that, for each of the three.
+for (const [what, table, key] of [["message", "deliveries", "claim_id"], ["person", "recipients", "id"], ["event", "events", "id"]] as const) test(`the words of a message: nothing for either company if the ${what} is another company's`, async () => {
+  const id = await paidThenCutOff();
+  const one = (await db.query("SELECT d.claim_id::text,r.id::text recipient,e.id::text event FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.source_id=$1", [id])).rows[0];
+  const words = async (org: string) => (await db.query("SELECT * FROM app.b129_handoff_labels($1,$2,true)", [org, one.claim_id])).rows;
+  await db.query("BEGIN");
+  try {
+    // The permission check stands beside the search. Here it always says yes, so that only the search answers.
+    await db.query("CREATE OR REPLACE FUNCTION app.b120_authorized(p_org uuid,p_recipient uuid,p_env_v2 boolean) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app AS 'SELECT true'");
+    assert.deepEqual([(await words(ORG_ID)).length, (await words(ORG2_ID)).length], [1, 0]);
+    await db.query(`ALTER TABLE app.b120_handoff_${table} DISABLE TRIGGER ALL`);
+    await db.query(`UPDATE app.b120_handoff_${table} SET org_id=$2 WHERE ${key}=$1`, [what === "message" ? one.claim_id : what === "person" ? one.recipient : one.event, ORG2_ID]);
+    assert.deepEqual([await words(ORG_ID), await words(ORG2_ID)], [[], []]);
+  } finally { await db.query("ROLLBACK"); }
+});
+
 /** The same copies, but every connection sees them for the time of `work`. */
 async function amongSaved<T>(more: number, work: () => Promise<T>): Promise<T> {
   const triggers = async (how: "ENABLE" | "DISABLE") => { for (const table of TABLES.slice(0, 3)) await db.query(`ALTER TABLE ${table} ${how} TRIGGER USER`); };

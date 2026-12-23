@@ -340,6 +340,8 @@ export async function rejected(over: Parameters<typeof payment>[0] = {}) {
   await settled();
   return id;
 }
+/** The other reports of this lease stay older than this one, also when its message is moved into the past: a later report ends the line. */
+export const earlierReports = (id: string) => db.query("UPDATE payments SET submitted_at=submitted_at-interval '1 day' WHERE lease_id=$1 AND id<>$2", [lease.id, id]);
 /** Pays every bill of the lease that is still open. */
 export async function nothingOwed() {
   const owed = Number((await db.query("SELECT coalesce(sum(balance_minor),0) n FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid')", [ORG_ID, lease.id])).rows[0].n);
@@ -370,16 +372,25 @@ export async function reporting<T>(who: { contact: string; user: string }, work:
   try { return await work(); } finally { Object.assign(lease, before); }
 }
 
+/** For the time of `work` the same people also have the next lease of the same home. */
+export async function renewed<T>(contacts: string[], work: (next: string) => Promise<T>): Promise<T> {
+  return leaseIs("end_date=current_date-10", async () => {
+    const next = (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,previous_lease_id,status,start_date,currency,rent_amount_minor)
+      SELECT org_id,property_id,unit_id,target_room_id,id,'active',current_date-9,currency,rent_amount_minor FROM leases WHERE id=$1 RETURNING id::text`, [lease.id])).rows[0].id as string;
+    for (const contact of contacts) await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, next, contact, contact === lease.contact ? "primary" : "co_tenant"]);
+    try { return await work(next); } finally { await db.query("UPDATE leases SET status='cancelled' WHERE id=$1", [next]); }
+  });
+}
 /** Changes the lease for the time of `work`. */
 export async function leaseIs<T>(change: string, work: () => Promise<T>): Promise<T> {
-  const old = (await db.query("SELECT start_date::text,end_date::text,status::text FROM leases WHERE id=$1", [lease.id])).rows[0];
+  const old = (await db.query("SELECT start_date::text,end_date::text,status::text,terminated_on::text FROM leases WHERE id=$1", [lease.id])).rows[0];
   await db.query(`UPDATE leases SET ${change} WHERE id=$1`, [lease.id]);
-  try { return await work(); } finally { await db.query("UPDATE leases SET start_date=$2,end_date=$3,status=$4::lease_status WHERE id=$1", [lease.id, old.start_date, old.end_date, old.status]); }
+  try { return await work(); } finally { await db.query("UPDATE leases SET start_date=$2,end_date=$3,status=$4::lease_status,terminated_on=$5 WHERE id=$1", [lease.id, old.start_date, old.end_date, old.status, old.terminated_on]); }
 }
 
 export type Repair = { ticket: string; job: string; token: string; vendor: string; vendorName: string };
-/** A repair reported by the tenant, with a vendor who is linked to LINE, has the job and has accepted it. */
-export async function repair(opts: { shared?: boolean; accepted?: boolean; linked?: boolean } = {}): Promise<Repair> {
+/** A repair reported by the tenant, with a vendor who is linked to LINE, has the job and has accepted it. `entered`: staff wrote it down for the tenant. */
+export async function repair(opts: { shared?: boolean; accepted?: boolean; linked?: boolean; entered?: boolean } = {}): Promise<Repair> {
   const ticket = randomUUID(), job = randomUUID(), token = newVendorToken(), user = await newUser(), vendorName = `師傅 ${randomUUID().slice(0, 6)}`;
   const vendor = (await db.query(`INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade,locale)
     VALUES($1,true,$2,'+886900000095','plumbing','zh-TW') RETURNING id::text`, [ORG_ID, vendorName])).rows[0].id as string;
@@ -391,7 +402,7 @@ export async function repair(opts: { shared?: boolean; accepted?: boolean; linke
       category,priority,status,title,cost_bearer,owner_approval,assigned_vendor_contact_id)
     SELECT $1,$2,(SELECT max(ticket_number)+1 FROM maintenance_tickets WHERE org_id=$2),$3,$4,$5,$6,$7,$8,'plumbing',priority,'assigned','廚房水龍頭漏水',
       cost_bearer,owner_approval,$9 FROM maintenance_tickets WHERE org_id=$2 ORDER BY id LIMIT 1`,
-  [ticket, ORG_ID, lease.property, lease.unit, lease.room, lease.id, lease.contact, lease.user, vendor]);
+  [ticket, ORG_ID, lease.property, lease.unit, lease.room, lease.id, lease.contact, opts.entered ? USERS.admin : lease.user, vendor]);
   await db.query(`INSERT INTO repair_vendor_jobs(id,org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_by,scope,
       sharing_approved_at,shared_description,vendor_contact_id)
     VALUES($1,$2,$3,$8,'+886900000095','平日白天',$4,clock_timestamp()+interval '20 days',$5,'case_collaboration',
@@ -402,7 +413,7 @@ export async function repair(opts: { shared?: boolean; accepted?: boolean; linke
     JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE d.recipient_id=r.id AND e.source_id=$1`, [job]);
   if (opts.accepted !== false) await db.query(`INSERT INTO app.b105_vendor_job_decisions(vendor_job_id,org_id,ticket_id,decision,request_id)
     VALUES($1,$2,$3,'accepted',$4)`, [job, ORG_ID, ticket, randomUUID()]);
-  await db.query(`INSERT INTO app.b088_visit_events(org_id,ticket_id,lease_id,choice,slots,reason,actor_user_id,actor_contact_id,request_id)
+  if (!opts.entered) await db.query(`INSERT INTO app.b088_visit_events(org_id,ticket_id,lease_id,choice,slots,reason,actor_user_id,actor_contact_id,request_id)
     VALUES($1,$2,$3,'home',ARRAY['weekday_day','weekend'],'reported',$4,$5,$6)`, [ORG_ID, ticket, lease.id, lease.user, lease.contact, randomUUID()]);
   return { ticket, job, token, vendor, vendorName };
 }

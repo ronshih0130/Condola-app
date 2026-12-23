@@ -3,13 +3,13 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { respondTime } from "./b088-visit";
 import { tenantRepairView } from "./b090-tenant-lease-repair";
-import { loadStaffVisit } from "./b095-vendor-visit";
+import { loadStaffVisit, recordStaffAgreement } from "./b095-vendor-visit";
 import { removeCoTenant } from "./cotenants";
 import { rejectPayment } from "./domain";
-import { ORG_ID } from "./ids";
+import { ORG_ID, USERS } from "./ids";
 import { loadStaffAnswer, recordStaffAnswer } from "./staff-visit-answer";
-import { admin, allowPeople, askLine, at, cancelTheJoin, confirm, confirmed, coTenant, cutOff, day, db, failing, it, LATE1, LATE2, lease, leaseIs, line, lineNowWorld, link, linkIs, linkIsWell, nameOf, nextRun, noPlace,
-  note, NOT_SENT, ON, orgFlags, paid, payLine, payment, people, person, propose, rejected, repair, reporting, rows, run, sentence, setPlatform, settled, staffPhone, toTenant, toVendor, visitLine, type Repair } from "./test-line-now";
+import { admin, allowPeople, appointment, askLine, at, cancelTheJoin, confirm, confirmed, coTenant, cutOff, day, db, earlierReports, failing, it, LATE1, LATE2, lease, leaseIs, line, lineNowWorld, link, linkIs, linkIsWell, nameOf, nextRun, noPlace,
+  note, NOT_SENT, ON, orgFlags, paid, payLine, payment, people, person, propose, rejected, renewed, repair, reporting, rows, run, sentence, setPlatform, settled, staffPhone, toTenant, toVendor, visitLine, type Repair } from "./test-line-now";
 
 // PLT-55 / G4: which tenant a message is for, and what staff read when that person gets none. A visit is a matter of whoever
 // reported the repair, for as long as the app accepts their answer; a payment one of whoever paid.
@@ -159,6 +159,112 @@ test("a payer who moved out gets the result; join cancelled and still on the lea
     assert.equal(line.pushes.length, 2, "only whoever moved out got messages");
   } finally { await signed("fully_signed"); await moved.leave(); await t.leave(); }
 });
+
+// No page would open, or staff put the contact away: no message, and staff read the line ----------------------------------------------
+const without = (change: string) => (_who: { contact: string }, work: () => Promise<void>) => leaseIs(change, work);
+const NO_PAGE = [["the lease was terminated early", without("status='terminated',terminated_on=current_date")], ["the lease was cancelled", without("status='cancelled'")],
+  ["staff put the contact away, and the lease still names it", async (who: { contact: string }, work: () => Promise<void>) => {
+    await db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [who.contact]);
+    try { await work(); } finally { await db.query("UPDATE contacts SET archived_at=NULL WHERE id=$1", [who.contact]); }
+  }]] as const;
+for (const [what, during] of NO_PAGE) for (const role of ["primary", "co_tenant", "occupant"] as const) test(`the result of a payment, ${what} (${role}): no message, and staff read the line, in both orders`, async () => {
+  const t = role === "primary" ? { contact: lease.contact, user: lease.user, name: await nameOf(), leave: async () => {} } : await coTenant(role);
+  try {
+    for (const kind of ["confirmed", "rejected"] as const) for (const first of [true, false]) {
+      const id = await payment(t), name = `${kind}, ${first ? "before the result" : "while it waits"}`;
+      const decide = async () => { if (kind === "confirmed") assert.equal((await confirm(id)).status, "confirmed"); else await rejectPayment(admin, id, "Synthetic reason", { quiet: true, bell: true }); await settled(); };
+      if (!first) await noPlace(decide);
+      await during(t, async () => {
+        if (first) await decide(); else { await earlierReports(id); await nextRun({ source: id }); }
+        assert.deepEqual([line.pushes, await rows({ source: id }), await note.payment(id)], [[], [`payment_${kind}:withheld/line_not_sent`], payLine(NOT_SENT, t.name)], name);
+      });
+      await earlierReports(id);
+    }
+    // Their own no still counts.
+    await linkIs("notification_opt_in=false", t.contact);
+    await during(t, async () => {
+      const id = await paid(t);
+      assert.deepEqual([await rows({ source: id }), await note.payment(id)], [["payment_confirmed:suppressed/turned_off"], undefined], "said no");
+    });
+    assert.deepEqual(line.pushes, []);
+  } finally { await linkIsWell(t.contact); await t.leave(); }
+});
+
+test("a payer who never joined: staff read the line about both results", async () => {
+  const contact = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name,locale) VALUES($1,true,'Synthetic','zh-TW') RETURNING id::text", [ORG_ID])).rows[0].id as string;
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, lease.id, contact]);
+  const id = await payment({ contact, user: USERS.admin }), no = await payment({ contact, user: USERS.admin });
+  await db.query("UPDATE payments SET source='manager_entry' WHERE id=ANY($1::uuid[])", [[id, no]]);
+  assert.equal((await confirm(id)).status, "confirmed");
+  await rejectPayment(admin, no, "Synthetic reason", { quiet: true, bell: true });
+  await settled();
+  assert.deepEqual([line.pushes, await rows({ source: id }), await rows({ source: no })], [[], ["payment_confirmed:withheld/line_not_sent"], ["payment_rejected:withheld/line_not_sent"]]);
+  assert.deepEqual([await note.payment(id), await note.payment(no)], Array(2).fill(payLine(NOT_SENT, "Synthetic")));
+});
+
+test("the second signer paid: the result is theirs alone, the main tenant gets no copy", async () => {
+  const t = await coTenant();
+  try {
+    const both = [await paid(t), await rejected(t)];
+    assert.deepEqual(line.pushes.map(p => p.to), Array(2).fill(people.get(t.contact)));
+    for (const id of both) assert.equal((await rows({ source: id })).length, 1);
+  } finally { await t.leave(); }
+});
+
+test("the second signer reported the repair: the question and both agreed times are theirs alone, the main tenant gets no copy", async () => {
+  const t = await coTenant();
+  try {
+    const all = await reporting(t, async () => [await repair(), await repair(), await repair()]);
+    await propose(all[0], LATE1); await propose(all[1], SOON); await staffPhone(all[2], LATE1);
+    await settled();
+    assert.deepEqual([to(t).length, toTenant().length], [3, 0]);
+    assert.deepEqual(await Promise.all(all.map(r => visits(r))), [["visit_proposed:sent"], ["visit_agreed_in_slots:sent"], ["visit_agreed:sent"]]);
+  } finally { await t.leave(); }
+});
+
+// The same home, the next lease. A repair stays on the lease it was reported on, and only a running lease opens it --------------------
+test("the lease was renewed: the question comes while both leases run; once the old one has ended, no message and staff read the line", () => renewed([lease.contact], async () => {
+  const name = await nameOf(), r = await repair(), waiting = await repair();
+  await propose(r, LATE1);
+  await settled();
+  assert.deepEqual([toTenant().length, await visits(r)], [1, ["visit_proposed:sent"]]);
+  await noPlace(async () => { await propose(waiting, LATE1); await settled(); });
+  const m = await everyKind(() => db.query("UPDATE leases SET status='ended' WHERE id=$1", [lease.id]));
+  await nextRun({ ticket: waiting.ticket });
+  assert.equal((await db.query("SELECT app.b088_lives_there($1,$2,$3) yes", [ORG_ID, lease.id, lease.contact])).rows[0].yes, true, "the tenant still lives there");
+  assert.deepEqual([await visits(waiting), await visits(m.asked), await visits(m.picked), await visits(m.phoned)],
+    [["visit_proposed:withheld/line_not_sent"], ["visit_proposed:withheld/line_not_sent"], ["visit_agreed_in_slots:withheld/line_not_sent"], ["visit_agreed:suppressed/not_needed"]]);
+  assert.deepEqual([await note.question(waiting), ...(await m.notes()).slice(0, 3)], [askLine(NOT_SENT, name), askLine(NOT_SENT, name), visitLine(NOT_SENT, name), undefined]);
+  assert.deepEqual([toTenant().length, await rows({ source: m.id })], [2, ["payment_confirmed:sent"]], "one question, and the result of the payment on the ended lease");
+}));
+for (const other of [true, false]) test(`no page opens for a time from a phone call: ${other ? "staff agreed it with somebody else, so they read the line about whoever reported the repair" : "staff agreed it with whoever reported the repair, so nothing"}`, async () => {
+  const t = await coTenant(), agreed = await coTenant();
+  try {
+    await renewed([lease.contact, t.contact, agreed.contact], async () => {
+      // Staff wrote the repair down for its reporter, and the main tenant wrote on it too: then the time can be agreed with either of them.
+      const r = await reporting(t, () => repair({ entered: true }));
+      await db.query("INSERT INTO ticket_comments(org_id,ticket_id,author_user_id,body) VALUES($1,$2,$3,'Synthetic')", [ORG_ID, r.ticket, lease.user]);
+      assert.equal(await recordStaffAnswer(admin, { ticketId: r.ticket, requestId: randomUUID(), contactId: agreed.contact, reopenId: null, slots: ["weekday_day"] }), "recorded");
+      await staffPhone(r, LATE1);
+      await settled();
+      // Whoever agreed to the visit has left, so staff agree a new time with somebody who lives there.
+      await agreed.leave();
+      await db.query("UPDATE leases SET status='ended' WHERE id=$1", [lease.id]);
+      line.pushes = [];
+      await appointment(recordStaffAgreement(admin, { ticketId: r.ticket, requestId: randomUUID(), start: LATE2, answer: { contactId: other ? lease.contact : t.contact, slots: ["weekday_day"] } }));
+      await settled();
+      assert.deepEqual([to(t), toTenant()], [[], []]);
+      assert.equal((await visits(r)).at(-1), other ? "visit_agreed:withheld/line_not_sent" : "visit_agreed:suppressed/not_needed");
+      assert.equal(await note.visit(r), other ? visitLine(NOT_SENT, t.name) : undefined);
+    });
+  } finally { await agreed.leave(); await t.leave(); }
+});
+
+test("the lease is past its end date: a time the vendor picked and a time from a phone call reach the tenant too", () => leaseIs("end_date=current_date-20", async () => {
+  const m = await everyKind(async () => {});
+  assert.deepEqual([await visits(m.picked), await visits(m.phoned)], [["visit_agreed_in_slots:sent"], ["visit_agreed:sent"]]);
+  assert.equal(toTenant().length, 4);
+}));
 
 test("the lease is past its end date and the tenant still lives there: the question comes, and the answer counts", () => leaseIs("end_date=current_date-20", async () => {
   const r = await repair(), id = await propose(r, LATE1), session = await person(lease.user, "tenant", null, lease.id);

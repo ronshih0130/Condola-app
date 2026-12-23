@@ -485,14 +485,17 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,replacement,contact]);
     return replacement;
   }
-  await t.test("ended lease renewed by the reporter still receives the question", async () => {
+  // Spec-Change: PLT-55 / G4: a repair stays on the lease it was reported on, and no page shows a repair of a lease that has ended. So
+  // the button would lead nowhere: the reporter, who still lives there, gets no message, and staff read that it wasn't sent.
+  await t.test("ended lease renewed by the reporter: no page shows the repair, so no question goes out and it is written as not sent", async () => {
     const next=await prepare();
     assert.equal((await run()).length,1);
-    await propose(next);
+    const appointmentId=await propose(next);
     await db.query("UPDATE leases SET status='ended' WHERE id=$1",[lease.id]);
     const replacement=await replaceLease(lease.contact);
-    expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${labels.date} ${labels.time} 到場處理「${repairLabel}」，請確認是否方便。`,"reporter on current lease");
+    assert.equal((await db.query("SELECT app.b088_lives_there($1,$2,$3) AS yes",[ORG_ID,lease.id,lease.contact])).rows[0].yes,true,"reporter on current lease");
     assert.equal((await run()).length,0);
+    assert.deepEqual(await delivery("visit_proposed",appointmentId),[{status:"withheld",reason:"line_not_sent",held_reason:null}]);
     await retire(next);
     await db.query("UPDATE leases SET status='ended' WHERE id=$1",[replacement]);
     await db.query("UPDATE leases SET status='active' WHERE id=$1",[lease.id]);

@@ -252,6 +252,24 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
    FROM public.maintenance_tickets t JOIN public.leases l ON l.org_id=t.org_id AND l.id=t.lease_id AND l.unit_id=t.unit_id
    WHERE t.org_id=p_org AND t.id=p_ticket AND t.reported_by_contact_id=p_contact) END,false)
 $$;
+-- A payment result goes only to the account that reported the payment. Nothing for a payment that staff recorded.
+CREATE FUNCTION app.line_now_reported_by(p_org uuid,p_payment uuid) RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT p.submitted_by FROM (SELECT y.org_id,y.source,y.submitted_by FROM public.payments y WHERE y.id=p_payment OFFSET 0) p
+  WHERE p.org_id=p_org AND p.source='tenant_portal'
+$$;
+-- Does the button of this message to a tenant lead to a page where they can read the matter? The app opens a payment on a lease that
+-- runs or has ended, and a repair on a lease that runs. A repair stays with the lease it was reported on, also after a renewal.
+CREATE FUNCTION app.line_now_opens(e app.b120_handoff_events) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT CASE WHEN e.kind IN ('payment_confirmed','payment_rejected') THEN EXISTS(SELECT 1 FROM public.payments p
+    JOIN public.leases l ON l.org_id=p.org_id AND l.id=p.lease_id
+    WHERE p.org_id=e.org_id AND p.id=e.source_id AND l.status IN ('pending_signature','active','ended'))
+  WHEN e.kind IN ('visit_proposed','visit_agreed','visit_agreed_in_slots') THEN EXISTS(SELECT 1 FROM public.maintenance_tickets t
+    JOIN public.leases l ON l.org_id=t.org_id AND l.id=t.lease_id
+    WHERE t.org_id=e.org_id AND t.id=e.ticket_id AND l.status IN ('pending_signature','active'))
+  ELSE true END
+$$;
 -- May LINE be asked for this person, by their part in the lease? Yes for everybody. Were it only for those who signed, this is
 -- the one place to say so: then staff read the line instead.
 CREATE FUNCTION app.line_now_writes_to(e app.b120_handoff_events,p_contact uuid) RETURNS boolean
@@ -267,11 +285,14 @@ BEGIN
   WHERE d.claim_id=p_claim AND x.org_id=d.org_id;
  SELECT x.* INTO e FROM (SELECT y.* FROM app.b120_handoff_events y WHERE y.id=h.event_id OFFSET 0) x WHERE x.org_id=h.org_id;
  IF h.id IS NULL OR app.line_now_kind(e.kind)='inform' THEN RETURN false; END IF;
- SELECT * INTO c FROM public.contacts x WHERE x.org_id=h.org_id AND x.id=h.contact_id AND x.archived_at IS NULL;
- IF NOT FOUND OR NOT (CASE h.persona WHEN 'tenant' THEN c.is_tenant WHEN 'owner' THEN c.is_owner ELSE c.is_vendor END) THEN RETURN true; END IF;
+ SELECT * INTO c FROM public.contacts x WHERE x.org_id=h.org_id AND x.id=h.contact_id;
+ -- Staff put a contact away and the lease still names it: a payment's result stays a matter they read a line about.
+ IF NOT FOUND OR c.archived_at IS NOT NULL AND e.kind NOT IN ('payment_confirmed','payment_rejected') OR NOT (CASE h.persona WHEN 'tenant' THEN c.is_tenant WHEN 'owner' THEN c.is_owner ELSE c.is_vendor END) THEN RETURN true; END IF;
  -- A payment result stays the payer's matter while the lease names them, also when their join was cancelled and they have no account
- -- any more: staff keep the line. A contact with another account is somebody else.
- IF NOT (c.user_id IS NULL AND e.kind IN ('payment_confirmed','payment_rejected')) AND h.principal_id IS NOT NULL AND h.principal_id IS DISTINCT FROM (CASE h.persona WHEN 'vendor' THEN
+ -- any more, and when somebody else's account is on this contact now: staff keep the line. Only of a payment that staff recorded
+ -- nobody knows whose it was, so there another account is somebody else.
+ IF NOT (e.kind IN ('payment_confirmed','payment_rejected') AND (c.user_id IS NULL
+   OR app.line_now_reported_by(e.org_id,e.source_id) IS NOT NULL)) AND h.principal_id IS NOT NULL AND h.principal_id IS DISTINCT FROM (CASE h.persona WHEN 'vendor' THEN
    (SELECT a.user_id FROM app.b026_vendor_accounts a WHERE a.org_id=c.org_id AND a.contact_id=c.id) ELSE c.user_id END) THEN RETURN true; END IF;
  v_today:=(clock_timestamp() AT TIME ZONE (SELECT o.timezone FROM public.organizations o WHERE o.id=e.org_id))::date;
 
@@ -370,7 +391,7 @@ $$;
 CREATE FUNCTION app.line_now_end(p_claim uuid,OUT status text,OUT reason text,OUT certain boolean,OUT asked boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE d app.b120_handoff_deliveries; h app.b120_handoff_recipients; e app.b120_handoff_events; x app.b033_push_reservations;
- lk record; v_kind text; v_switch text; v_listed boolean; v_paid boolean; v_new boolean; v_line boolean;
+ lk record; v_kind text; v_switch text; v_listed boolean; v_paid boolean; v_new boolean; v_line boolean; v_user uuid; v_archived boolean; v_by uuid; v_other boolean:=false; v_page boolean;
 BEGIN
  -- Found by its number alone, as in app.line_now_waiting; the company is compared outside.
  SELECT * INTO STRICT d FROM app.b120_handoff_deliveries y WHERE y.claim_id=p_claim;
@@ -389,14 +410,26 @@ BEGIN
  IF x.status='settled' THEN status:='sent'; RETURN; END IF;
  -- 2. The matter is gone or done, or it isn't this person's any more.
  IF app.line_now_gone(p_claim) THEN reason:='not_needed'; RETURN; END IF;
+ IF v_paid THEN
+  v_by:=app.line_now_reported_by(e.org_id,e.source_id);
+  SELECT c.user_id,c.archived_at IS NOT NULL INTO v_user,v_archived FROM public.contacts c WHERE c.org_id=h.org_id AND c.id=h.contact_id;
+  -- The contact is on somebody else's account now. What that person chose doesn't count for a payment they didn't report.
+  v_other:=coalesce(v_by<>v_user,false);
+ END IF;
+ v_page:=app.line_now_opens(e);
+ -- No page would open for a time from a phone call: silent, because they have just spoken with the tenant. If staff wrote down that
+ -- they agreed it with somebody else (app.b088_staff_agree keeps both under one number), the line stays.
+ IF e.kind='visit_agreed' AND NOT v_page AND NOT asked AND NOT EXISTS(SELECT 1 FROM app.b095_time_agreements g
+   JOIN app.b088_visit_events v ON v.org_id=g.org_id AND v.ticket_id=g.ticket_id AND v.request_id=g.request_id AND v.reason='staff_recorded'
+   WHERE g.org_id=e.org_id AND g.id=e.source_id AND v.actor_contact_id<>h.contact_id) THEN reason:='not_needed'; RETURN; END IF;
  IF h.persona<>'staff' THEN
   -- 3. The person said no. LINE's own setting is read on a live connection only: disconnecting sets it to no as well. The
   -- company's switch closes silently only what staff never read a line about, and never a payment result that was saved while it was on.
-  IF NOT app.b120_category_allowed(d.org_id,h.persona,h.contact_id,h.preference_key) THEN reason:='turned_off'; RETURN; END IF;
+  IF NOT v_other AND NOT app.b120_category_allowed(d.org_id,h.persona,h.contact_id,h.preference_key) THEN reason:='turned_off'; RETURN; END IF;
   v_switch:=app.line_now_switch(d.org_id,h.persona,e.kind);
   IF v_paid AND v_new AND NOT d.before_release AND d.line_switch IS DISTINCT FROM 'on' THEN reason:='line_off'; RETURN; END IF;
   SELECT * INTO lk FROM app.line_now_link(d.org_id,h.contact_id,h.persona,e.admitted_at);
-  IF lk.said_no THEN reason:='turned_off'; RETURN; END IF;
+  IF lk.said_no AND NOT v_other THEN reason:='turned_off'; RETURN; END IF;
   IF v_switch='company' AND NOT asked AND d.held_reason IS NULL AND NOT v_paid THEN reason:='turned_off'; RETURN; END IF;
  END IF;
  -- 4. From before this release, or its Email was already filed.
@@ -408,7 +441,7 @@ BEGIN
   -- Somebody who uses the app but doesn't get LINE messages: staff read a line about a payment result, about the vendor's question
   -- and about a time the vendor picked. For a time from a phone call they have just spoken with the tenant. About somebody who
   -- hasn't joined the app, the repair page has its own sentence.
-  v_line:=v_paid OR (e.kind IN ('visit_proposed','visit_agreed_in_slots') AND h.principal_id IS NOT NULL);
+  v_line:=v_paid OR (e.kind IN ('visit_proposed','visit_agreed_in_slots') AND h.principal_id IS NOT NULL) OR (e.kind='visit_agreed' AND NOT v_page);
   IF NOT v_listed AND NOT v_line THEN reason:='not_allowed'; RETURN; END IF;
   IF lk.link_id IS NULL AND NOT v_line THEN reason:='not_connected'; RETURN; END IF;
   reason:=app.line_now_told(p_claim);
@@ -417,12 +450,12 @@ BEGIN
  -- 6. It only informs.
  IF v_kind='inform' THEN reason:='too_old'; certain:=false; RETURN; END IF;
  -- 7 and 8. Staff read a line. It is certain now if the company turned the messages off, if this person can't be reached
- -- any more (also because it isn't their account now), or if LINE isn't asked about this kind. While our own switch is off nothing is known about reaching anybody.
+ -- any more (also because it isn't their account now, staff put the contact away, or no page would open), or if LINE isn't asked about this kind. While our own switch is off nothing is known about reaching anybody.
  status:='withheld';
  reason:=CASE WHEN asked THEN 'line_unknown' ELSE 'line_not_sent' END;
  certain:=v_kind='ask' OR (v_new AND NOT v_listed) OR v_switch='company' OR coalesce(x.status='expired',false)
   OR (v_switch='on' AND v_listed AND lk.reachable IS NOT TRUE)
-  OR (v_paid AND h.principal_id IS NOT NULL AND h.principal_id IS DISTINCT FROM (SELECT c.user_id FROM public.contacts c WHERE c.org_id=h.org_id AND c.id=h.contact_id));
+  OR v_other OR NOT v_page OR (v_paid AND (v_archived OR (h.principal_id IS NOT NULL AND h.principal_id IS DISTINCT FROM v_user)));
 END $$;
 
 -- Writes an end down. A place at LINE that was never used is given back. One that LINE may have used stays counted. The
@@ -557,11 +590,24 @@ CREATE TRIGGER line_now_unlinked AFTER UPDATE ON public.line_account_links FOR E
  EXECUTE FUNCTION app.line_now_unlinked();
 
 -- A cancelled join ends its open messages by itself (app.plt77_drop_notices) and gives back a place that was never used.
--- One that LINE may have used ends here with the message and stays counted. A late yes still counts. Payment results: below.
+-- One that LINE may have used ends here with the message and stays counted. A late yes still counts.
+-- A payment result usually has its end already (app.line_now_account_off, below). If a run held it at that moment, it gets the
+-- end that was decided there here, in the same transaction: now the cancelling holds the message.
 CREATE FUNCTION app.line_now_left() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE v record;
 BEGIN
  BEGIN
+  IF strpos(coalesce(current_setting('app.line_now_left',true),''),NEW.claim_id::text)>0 THEN
+   SELECT * INTO v FROM app.line_now_end(NEW.claim_id);
+   IF v.status IN ('sent','withheld') THEN
+    IF EXISTS(SELECT 1 FROM app.b033_push_reservations x WHERE x.claim_id=NEW.claim_id AND x.status='dispatching') THEN v.reason:='line_unknown'; END IF;
+    PERFORM app.line_now_write(NEW.claim_id,v.status,v.reason);
+    UPDATE app.b120_handoff_deliveries SET status=v.status,reason=CASE WHEN v.status<>'sent' THEN v.reason END,checked=true,looked_at=clock_timestamp()
+     WHERE claim_id=NEW.claim_id;
+    RETURN NULL;
+   END IF;
+  END IF;
   IF app.line_now_claim(NEW.claim_id) THEN
    UPDATE app.b033_push_reservations SET status='expired',has_unknown=true,completed_at=clock_timestamp(),owner_token=NULL
     WHERE claim_id=NEW.claim_id AND status IN ('dispatching','unknown'); END IF;
@@ -577,17 +623,23 @@ CREATE TRIGGER line_now_left AFTER UPDATE OF status ON app.b120_handoff_deliveri
 -- written by app.plt77_drop_notices, right after this.
 CREATE FUNCTION app.line_now_account_off() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE r record; v record;
+DECLARE r record; v record; v_held boolean;
 BEGIN
  FOR r IN SELECT w.claim_id FROM app.line_now_waiting w WHERE w.org_id=NEW.org_id AND w.contact_id=NEW.id AND w.kind IN ('payment_confirmed','payment_rejected')
   ORDER BY w.claim_id LOOP
   BEGIN
-   -- Whoever holds the message now sees the account off afterwards (app.line_now_start) or gets the end from the next run.
-   CONTINUE WHEN NOT pg_try_advisory_xact_lock(hashtextextended(r.claim_id::text,33));
-   PERFORM 1 FROM app.b120_handoff_deliveries d WHERE d.claim_id=r.claim_id AND d.status='pending' FOR UPDATE SKIP LOCKED;
-   CONTINUE WHEN NOT FOUND;
+   -- A run may hold the message now. This waits for nobody: it only notes for this transaction that the message ends with the
+   -- staff line. Whether the person said no can still be read here, and not any more when the connection is gone. If the message
+   -- is free when the cancelling closes the others, app.line_now_left writes the end. If it is still held, the next run does.
+   v_held:=NOT pg_try_advisory_xact_lock(hashtextextended(r.claim_id::text,33));
+   IF NOT v_held THEN
+    PERFORM 1 FROM app.b120_handoff_deliveries d WHERE d.claim_id=r.claim_id AND d.status='pending' FOR UPDATE SKIP LOCKED;
+    v_held:=NOT FOUND;
+   END IF;
    SELECT * INTO v FROM app.line_now_end(r.claim_id);
-   IF v.certain AND v.status IN ('sent','withheld') THEN
+   IF v_held AND v.certain AND v.status='withheld' THEN
+    PERFORM set_config('app.line_now_left',concat_ws(' ',nullif(current_setting('app.line_now_left',true),''),r.claim_id),true);
+   ELSIF NOT v_held AND v.certain AND v.status IN ('sent','withheld') THEN
     -- A request that is on its way may arrive. A late yes from LINE still counts.
     PERFORM app.line_now_write(r.claim_id,v.status,CASE WHEN EXISTS(SELECT 1 FROM app.b033_push_reservations x WHERE x.claim_id=r.claim_id AND x.status='dispatching')
      THEN 'line_unknown' ELSE v.reason END);
@@ -750,10 +802,12 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_ti
 DECLARE v_state text:=app.line_now_look(p_claim,p_env_v2);
 BEGIN
  RETURN QUERY SELECT v_state,d.org_id,h.id,e.kind,h.persona,h.contact_id,l.link_id,l.channel_id,t.sealed
-  FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
-  JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
+  FROM (SELECT y.claim_id,y.org_id,y.recipient_id FROM app.b120_handoff_deliveries y WHERE y.claim_id=p_claim OFFSET 0) d
+  CROSS JOIN LATERAL (SELECT y.id,y.org_id,y.event_id,y.persona,y.contact_id FROM app.b120_handoff_recipients y WHERE y.id=d.recipient_id OFFSET 0) h
+  CROSS JOIN LATERAL (SELECT y.org_id,y.kind,y.admitted_at FROM app.b120_handoff_events y WHERE y.id=h.event_id OFFSET 0) e
   LEFT JOIN LATERAL app.line_now_link(d.org_id,h.contact_id,h.persona,e.admitted_at) l ON v_state IN ('first','again')
-  LEFT JOIN app.line_now_texts t ON t.claim_id=d.claim_id AND v_state='again' WHERE d.claim_id=p_claim;
+  LEFT JOIN LATERAL (SELECT y.sealed FROM app.line_now_texts y WHERE y.claim_id=d.claim_id OFFSET 0) t ON v_state='again'
+  WHERE h.org_id=d.org_id AND e.org_id=h.org_id;
 END $$;
 
 -- Everything in one transaction just before the request: look again, take a place, write down that a request leaves and
@@ -886,7 +940,7 @@ BEGIN
  fn:='app.b120_emit(uuid,text,uuid,boolean)'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
  IF md5(body)<>'49bff4cb7db41f7bf5c67ce0706b290f' THEN RAISE EXCEPTION 'send at once: b120_emit changed' USING ERRCODE='23514'; END IF;
- amended:=replace(replace(replace(replace(replace(body,$q$(status='confirmed' OR (status='rejected' AND rejected_row_invoice_id IS NOT NULL))$q$,
+ amended:=replace(replace(replace(replace(replace(replace(body,$q$(status='confirmed' OR (status='rejected' AND rejected_row_invoice_id IS NOT NULL))$q$,
   $q$status IN ('confirmed','rejected')$q$),$q$ ELSIF p_source='b119_vendor_acceptance_events' THEN$q$,
   $q$ ELSIF p_source='b095_time_agreements' THEN
   -- A time agreed by phone and recorded by staff. The vendor isn't told of a time the vendor recorded.
@@ -915,11 +969,12 @@ BEGIN
   t:=s.ticket_id;l:=s.lease_id;contact:=s.reported_by_contact_id;persona:='tenant';actor:=s.actor_id;
  ELSIF p_source='b119_vendor_acceptance_events' THEN$q$),$q$(k='visit_proposed' OR EXISTS$q$,
   $q$(app.line_now_receiver(p_org,k,l,t,c.id) OR k='handover_published' AND EXISTS$q$),$q$WHEN k IN ('payment_confirmed','payment_rejected','vendor_time_confirmed',$q$,
-  $q$WHEN k IN ('payment_confirmed','payment_rejected','visit_agreed','visit_agreed_in_slots','vendor_time_confirmed',$q$),$q$-- The existing tenant visit question remains the in-app surface.
+  $q$WHEN k IN ('payment_confirmed','payment_rejected','visit_agreed','visit_agreed_in_slots','vendor_time_confirmed',$q$),$q$c.archived_at IS NULL AND (actor$q$,
+  $q$(c.archived_at IS NULL OR k IN ('payment_confirmed','payment_rejected')) AND (actor$q$),$q$-- The existing tenant visit question remains the in-app surface.
  IF k<>'visit_proposed' THEN$q$,
   $q$-- For the tenant the repair page already shows the question and the agreed time.
  IF k NOT IN ('visit_proposed','visit_agreed','visit_agreed_in_slots') THEN$q$);
- IF md5(amended)<>'a7c9ca2999fce00b2d1435b19a6fe00a' THEN RAISE EXCEPTION 'send at once: b120_emit patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'6b53a711d3490e5624c01638f7f06ca3' THEN RAISE EXCEPTION 'send at once: b120_emit patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b120_source_hook()'::regprocedure;
@@ -1010,6 +1065,23 @@ $q$),$q$app.b088_time_responses tr$q$,
  IF app.line_now_kind(e.kind)<>'inform' THEN RETURN true; END IF;
  IF locale='zh-TW' AND email IS NOT NULL AND app.b028_delivery_enabled(p_org) THEN RETURN true; END IF;$q$);
  IF md5(amended)<>'4b24fe773881dad9a671d1835a7dd839' THEN RAISE EXCEPTION 'send at once: b120_deliverable patch failed' USING ERRCODE='23514'; END IF;
+ EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
+
+ -- The words of a message: found by its own number, then the person and the event by theirs, and the company is compared after that.
+ -- With statistics from the first message ever, a search by company and number together reads every message of the company.
+ fn:='app.b129_handoff_labels(uuid,uuid,boolean)'::regprocedure;
+ SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
+ IF md5(body)<>'f0eb8958b4d9aaa47c1a68e46d0c03d6' THEN RAISE EXCEPTION 'send at once: b129_handoff_labels changed' USING ERRCODE='23514'; END IF;
+ amended:=replace(replace(body,$q$     FROM app.b120_handoff_deliveries d
+     JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
+     JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
+$q$,
+  $q$     FROM (SELECT x.* FROM app.b120_handoff_deliveries x WHERE x.claim_id=p_claim OFFSET 0) d
+     CROSS JOIN LATERAL (SELECT x.* FROM app.b120_handoff_recipients x WHERE x.id=d.recipient_id OFFSET 0) r
+     CROSS JOIN LATERAL (SELECT x.* FROM app.b120_handoff_events x WHERE x.id=r.event_id OFFSET 0) e
+$q$),$q$WHERE d.org_id=p_org AND d.claim_id=p_claim AND$q$,
+  $q$WHERE d.org_id=p_org AND r.org_id=d.org_id AND e.org_id=r.org_id AND$q$);
+ IF md5(amended)<>'67eaea596d58b1298dfad74898ca1425' THEN RAISE EXCEPTION 'send at once: b129_handoff_labels patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b120_context(uuid,uuid,boolean)'::regprocedure;
@@ -1357,17 +1429,21 @@ BEGIN
   WHEN 'reopened' THEN ARRAY['vendor_case_reopened'] WHEN 'handover' THEN ARRAY['handover_published'] END;
  IF v_kinds IS NULL OR p_ids IS NULL OR cardinality(p_ids)>50 THEN RETURN; END IF;
  FOR r IN
-  SELECT CASE WHEN p_source IN ('payment','handover') THEN e.source_id ELSE e.ticket_id END AS about,c.display_name,d.*
-  FROM app.b120_handoff_events e JOIN app.b120_handoff_recipients h ON h.org_id=e.org_id AND h.event_id=e.id
-  JOIN app.b120_handoff_deliveries d ON d.org_id=h.org_id AND d.recipient_id=h.id
-  JOIN public.contacts c ON c.org_id=h.org_id AND c.id=h.contact_id
-  WHERE e.org_id=p_org AND e.kind=ANY(v_kinds) AND h.persona<>'staff' AND NOT d.before_release
-   AND CASE WHEN p_source IN ('payment','handover') THEN e.source_id=ANY(p_ids) ELSE e.ticket_id=ANY(p_ids) END
+  -- Each payment or repair finds its messages by its own number, one step after the other. The company is compared at the end.
+  SELECT w.about,c.display_name,d.*
+  FROM (SELECT DISTINCT i AS about FROM unnest(p_ids) i) w
+  CROSS JOIN LATERAL (SELECT y.id,y.org_id,y.source_id,y.admitted_at,app.b120_visit_of(y) AS visit FROM app.b120_handoff_events y
+    WHERE p_source IN ('payment','handover') AND y.source_id=w.about AND y.kind=ANY(v_kinds)
+   UNION ALL SELECT y.id,y.org_id,y.source_id,y.admitted_at,app.b120_visit_of(y) FROM app.b120_handoff_events y
+    WHERE p_source NOT IN ('payment','handover') AND y.ticket_id=w.about AND y.kind=ANY(v_kinds) OFFSET 0) e
+  CROSS JOIN LATERAL (SELECT y.id,y.org_id,y.persona,y.contact_id FROM app.b120_handoff_recipients y WHERE y.event_id=e.id OFFSET 0) h
+  CROSS JOIN LATERAL (SELECT y.* FROM app.b120_handoff_deliveries y WHERE y.org_id=h.org_id AND y.recipient_id=h.id OFFSET 0) d
+  CROSS JOIN LATERAL (SELECT y.org_id,y.display_name FROM public.contacts y WHERE y.id=h.contact_id OFFSET 0) c
+  WHERE e.org_id=p_org AND h.org_id=e.org_id AND c.org_id=h.org_id AND h.persona<>'staff' AND NOT d.before_release
    AND (d.status='pending' OR (d.status='withheld' AND d.reason IN ('line_unknown','line_refused','line_not_sent')))
-   AND CASE p_source WHEN 'payment' THEN e.admitted_at>clock_timestamp()-interval '14 days' AND NOT app.line_now_reported(p_org,e.source_id,e.admitted_at)
+   AND CASE WHEN p_source='payment' THEN e.admitted_at>clock_timestamp()-interval '14 days' AND NOT app.line_now_reported(p_org,e.source_id,e.admitted_at)
     -- Until the visit begins.
-    WHEN 'visit' THEN EXISTS(SELECT 1 FROM app.b013_repair_appointments a WHERE a.org_id=p_org AND a.id=app.b120_visit_of(e) AND a.proposed_start>clock_timestamp())
-    WHEN 'question' THEN EXISTS(SELECT 1 FROM app.b013_repair_appointments a WHERE a.org_id=p_org AND a.id=app.b120_visit_of(e) AND a.proposed_start>clock_timestamp())
+    WHEN p_source IN ('visit','question') THEN EXISTS(SELECT 1 FROM app.b013_repair_appointments a WHERE a.org_id=p_org AND a.id=e.visit AND a.proposed_start>clock_timestamp())
     ELSE true END
   ORDER BY e.admitted_at,d.claim_id
  LOOP
@@ -1445,7 +1521,7 @@ WITH filed AS (
 UPDATE app.b028_delivery_attempts a SET status='failed',failure_code='too_old',updated_at=clock_timestamp()
  FROM filed WHERE a.id=filed.email_attempt_id AND a.status='queued';
 
-REVOKE ALL ON FUNCTION app.line_now_kind(text), app.b120_agreed_time(uuid,uuid), app.b120_visit_of(app.b120_handoff_events),
+REVOKE ALL ON FUNCTION app.line_now_kind(text), app.b120_agreed_time(uuid,uuid), app.b120_visit_of(app.b120_handoff_events), app.line_now_reported_by(uuid,uuid), app.line_now_opens(app.b120_handoff_events),
  app.line_now_close_at(app.b120_handoff_events), app.line_now_month(uuid,uuid), app.line_now_row(), app.line_now_switch(uuid,text,text), app.line_now_listed(uuid),
  app.line_now_link(uuid,uuid,text,timestamptz), app.line_now_same(uuid,uuid,uuid), app.line_now_changed(uuid,uuid,timestamptz),
  app.line_now_receiver(uuid,text,uuid,uuid,uuid), app.line_now_writes_to(app.b120_handoff_events,uuid),

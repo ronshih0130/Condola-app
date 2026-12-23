@@ -54,9 +54,13 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['const relay = brandV3 ?', 'const relay = await brandV3EnabledForOrg(session.orgId) ?'],
     // Spec-Change: PLT-77-AC11 (stories.md). The visit card also shows when a cancelled join ended the visit; v3 only.
     ['{visit||visitNotice?<>', '{visit?<>'],
-    // Spec-Change: PLT-55-AC16. The visit card also says that the agreed time didn't reach the tenant by LINE; v3 only.
-    ['import { visitLineNote } from "@/server/line/staff-note";\n', ''],
-    ['  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id) : undefined;\n', ''],
+    // Spec-Change: PLT-55-AC16, AC16c. The visit card, the estimate and the vendor's job also say what wasn't sent by LINE; v3 only.
+    ['import { approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";\n', ''],
+    ['  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id)\n    : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;\n', ''],
+    ['  const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];\n', ''],
+    ['  const approvalNotes = estimates?.state === "ready" && estimates.rows.some(row => row.isCurrent && row.state === "pending_approval")\n    ? await approvalLineNotes(session, ticket.id) : [];\n', ''],
+    [' estimates={estimates} lineNotes={approvalNotes} />', ' estimates={estimates} />'],
+    ['          lineNotes={reopenedNotes}\n', ''],
     [' notice={visitNotice} lineNote={lineNote}\n', ' notice={visitNotice}\n'],
     [' locale={session.locale} notice={visitNotice}\n', ' locale={session.locale}\n'], // Spec-Change: MGT-205-AC3: after the card gained `locale` and `answer`
     // Spec-Change: PLT-77 (review 2026-12-22): the sentence about a removed approver comes from the same v3 file.
