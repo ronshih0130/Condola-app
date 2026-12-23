@@ -146,7 +146,7 @@ for (const v4 of [false, true]) {
     // The same sentences as the main tenant's, in every state of one bill.
     const states: [string, (h: Awaited<ReturnType<typeof household>>) => Promise<unknown>, RegExp, string | null][] = [
       ["part reported", h => sent(h.id, h.main, 40000), /還差 NT\$600/, "已送出"],
-      ["part paid", async h => confirmPayment(admin, await sent(h.id, h.main, 40000)), /還差 NT\$600/, "還差 NT$600"],
+      ["part paid", async h => confirmPayment(admin, await sent(h.id, h.main, 40000)), /還差 NT\$600/, "部分已繳・還差 NT$600"],
       ["paid", async h => confirmPayment(admin, await sent(h.id, h.main, 100000)), /已繳清/, "已繳清"],
     ];
     for (const [name, step, words, badge] of states) {
