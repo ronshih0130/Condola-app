@@ -151,7 +151,7 @@ async function vendor(): Promise<string> {
     await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
   }
   const userId = randomUUID(), email = `${userId}@example.test`, invite = randomUUID();
-  await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())", [userId, email]);
+  await db.query("INSERT INTO auth.users(id,email,encrypted_password,email_confirmed_at) VALUES($1,$2,crypt($3,gen_salt('bf')),now())", [userId, email, DEMO_PASSWORD]);
   await db.query("INSERT INTO profiles(id,display_name,email) VALUES($1,'Vendor',$2)", [userId, email]);
   const contact = (await db.query("INSERT INTO contacts(org_id,is_vendor,display_name) VALUES($1,true,'Vendor') RETURNING id", [ORG_ID])).rows[0].id;
   await db.query(`INSERT INTO app.b026_vendor_account_invites(id,org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at)
