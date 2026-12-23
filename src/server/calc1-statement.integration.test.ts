@@ -602,8 +602,9 @@ test("CALC-S1: retain zero links, hide detail, reallocate once on correction and
   const detail=await statementDetail(staff,id), pdf=await statementPdfSource(staff,id);
   assert.ok(detail && pdf);
   assert.equal(pdf.statement.calculationPolicy,"calc-s3-v1");
-  assert.deepEqual(detail.lines.filter(l=>l.line_type==="expense"),[{line_type:"expense",description:"First repair",amount:"900"}]);
-  assert.deepEqual(pdf.lines.filter(l=>l.lineType==="expense"),[{lineType:"expense",description:"First repair",amount:"900"}]);
+  // Spec-Change: MGT-213-AC1 (adopted 2026-12-22) — a cost comes with its date.
+  assert.deepEqual(detail.lines.filter(l=>l.line_type==="expense"),[{line_type:"expense",description:"First repair",amount:"900",date:"2095-01-01"}]);
+  assert.deepEqual(pdf.lines.filter(l=>l.lineType==="expense"),[{lineType:"expense",description:"First repair",amount:"900",date:"2095-01-01"}]);
   assert.equal((await calculateStatement(db,ORG_ID,f.owner,nextMonth)).opening,"200");
 
   await payment(f,"200",false,"100"); // R=1100, other=300, fee=110. Remaining rent 990.

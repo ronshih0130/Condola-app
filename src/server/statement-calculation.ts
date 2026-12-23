@@ -6,7 +6,7 @@ import { FlowError } from "./errors";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { feeRuleInForceSql } from "./owner-fee-rules";
 import { monthBounds } from "./money";
-import { latePaymentOwnerSql, paymentMonthDaySql } from "./payment-report-month";
+import { latePaymentOwnerSql, paymentTurnDaySql } from "./payment-report-month";
 import { attributePaymentBig, managementFeeBig, computeOwnerNet, type OwnerNetInput } from "./owner-net-ledger-rules";
 import { allocateStatementOffsets, CALC_S3_POLICY, type AdvanceOffset, type Offset } from "./statement-offsets";
 import { selectStatementAccountingFacts, type PreviousStatementClosing } from "./statement-opening";
@@ -42,7 +42,7 @@ export type StatementCalculation = {
 // enter the fingerprint as selected rows. Hash older inputs once per invoice
 // so even an equal-total change of order invalidates a preview.
 // MGT-200: a late payment comes after everything an issued report has counted, whatever its real date.
-async function statementAllocations(client: Client, orgId: string, paymentIds: string[], currency: string, start: string) {
+async function statementAllocations(client: Client, orgId: string, paymentIds: string[], currency: string, start: string, turns?: Record<string, string>) {
   const byPayment = new Map<string, Allocation[]>();
   if (!paymentIds.length) return byPayment;
   const rows = await many<Allocation>(client, `
@@ -52,7 +52,7 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
     ), inputs AS (
       SELECT a.org_id, a.id AS allocation_id, a.xmin::text AS version, a.amount_minor,
              a.invoice_id, i.xmin::text AS invoice_version, i.status::text AS invoice_status,
-             a.payment_id, p.paid_on, ${paymentMonthDaySql("p")} AS month_day, p.confirmed_at, p.is_deposit, p.xmin::text AS payment_version
+             a.payment_id, p.paid_on, ${turns ? `coalesce(($5::jsonb->>p.id::text)::date, ${paymentTurnDaySql("p")})` : paymentTurnDaySql("p")} AS month_day, p.confirmed_at, p.is_deposit, p.xmin::text AS payment_version
       FROM payment_allocations a
       JOIN invoices i ON i.org_id = $1 AND i.id = a.invoice_id
       JOIN payments p ON p.org_id = $1 AND p.id = a.payment_id AND p.status = 'confirmed'
@@ -87,7 +87,7 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
            ) line) AS lines
     FROM selected_ranges r
     LEFT JOIN history h ON h.org_id = $1 AND h.invoice_id = r.invoice_id
-    ORDER BY r.payment_id, r.allocation_id`, [orgId, paymentIds, currency, start]);
+    ORDER BY r.payment_id, r.allocation_id`, [orgId, paymentIds, currency, start, ...(turns ? [JSON.stringify(turns)] : [])]);
   for (const row of rows) {
     const group = byPayment.get(row.payment_id) ?? [];
     group.push(row);
@@ -112,6 +112,15 @@ function attributeAllocation(allocation: Allocation, allocated: bigint, isDeposi
     rent: after.rent - before.rent, utility: after.utility - before.utility,
     deposit: after.deposit - before.deposit, other: after.other - before.other,
   };
+}
+
+/** MGT-200-AC8: what each payment would add to an owner's report if its turn on the bill were `turn`: its rent, utilities and other charges, never a deposit. */
+export async function ownerShareOfPayments(client: Client, orgId: string, currency: string, payments: { id: string; turn: string }[]) {
+  const byPayment = await statementAllocations(client, orgId, payments.map(p => p.id), currency, "0001-01-01", Object.fromEntries(payments.map(p => [p.id, p.turn])));
+  return new Map(payments.map(p => [p.id, (byPayment.get(p.id) ?? []).reduce((sum, allocation) => {
+    const part = attributeAllocation(allocation, BigInt(allocation.amount_minor), false);
+    return sum + part.rent + part.utility + part.other;
+  }, BigInt(0))]));
 }
 
 /** Read source rows and calculate exactly the amounts used to issue a statement.
