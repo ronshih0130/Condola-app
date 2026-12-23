@@ -1851,7 +1851,9 @@ export async function revokeSession(userId: string, sessionId: string) {
 
 /** Signing out never keeps the person waiting: a statement that takes longer than this is given up. */
 const SIGN_OUT_LIMIT = "2s";
-const signOutTx = <T>(run: (client: Client) => Promise<T>) => inTx(run, SIGN_OUT_LIMIT);
+function signOutTx<T>(run: (client: Client) => Promise<T>) {
+  return inTx(run, SIGN_OUT_LIMIT);
+}
 
 export async function revokeAllSessions(userId: string) {
   await signOutTx((client) => endSessionsOn(client, userId));
