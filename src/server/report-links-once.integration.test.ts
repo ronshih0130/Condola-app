@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { Client } from "pg";
 import { tx } from "./db";
 import { generateStatement } from "./domain";
@@ -65,19 +66,20 @@ async function plain<T>(work: () => Promise<T>) {
 }
 const first = (n: number) => new Date(Date.UTC(2026, n, 1)).toISOString().slice(0, 10), last = (n: number) => new Date(Date.UTC(2026, n + 1, 0)).toISOString().slice(0, 10);
 const contact = (kind: "is_owner" | "is_tenant") => add(`INSERT INTO contacts(org_id,display_name,${kind}) VALUES($1,'Synthetic',true)`, [ORG_ID]);
-async function home() {
+async function home(status = "active") {
   const property = await add("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei')", [ORG_ID, `Synthetic ${randomUUID()}`]);
   const unit = await add("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'A')", [ORG_ID, property]);
-  const lease = await add("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported','2025-01-01','TWD',0)", [ORG_ID, property, unit]);
+  const lease = await add("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,$4,'imported','2025-01-01',$5,'TWD',0)", [ORG_ID, property, unit, status, status === "active" ? null : "2026-02-10"]);
   return { property, lease };
 }
 type Home = Awaited<ReturnType<typeof home>>;
 const owns = (h: Home, owner: string, from = "2020-01-01", to: string | null = null) => add("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from,effective_to) VALUES($1,$2,$3,$4,$5)", [ORG_ID, h.property, owner, from, to]);
-const bill = (h: Home, n: number, report: string | null = null) => add(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status,period_start,period_end,owner_statement_id) VALUES($1,$2,$3,$4,'TWD',$5::date,'open',$5::date,$6::date,$7)`, [ORG_ID, h.property, h.lease, randomUUID(), first(n), last(n), report]);
+const bill = (h: Home, n: number, report: string | null = null, as: { status?: string; total?: number; currency?: string; property?: string } = {}) => add(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status,void_reason,total_minor,period_start,period_end,owner_statement_id)
+  VALUES($1,$2,$3,$4,$8,$5::date,$9::invoice_status,CASE WHEN $9='void' THEN 'Synthetic' END,$10,$5::date,$6::date,$7)`, [ORG_ID, as.property ?? h.property, h.lease, randomUUID(), first(n), last(n), report, as.currency ?? "TWD", as.status ?? "open", as.total ?? 0]);
 const payment = (h: Home, day: string, status = "confirmed", month: string | null = null) => add(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,confirmed_by,confirmed_at,report_month,rejected_reason)
   VALUES($1,$2,$3,'TWD',1000,$4,'bank_transfer',$5::payment_status,'manager_entry',$6,now(),$7,CASE WHEN $5='rejected' THEN 'Synthetic' END)`, [ORG_ID, h.property, h.lease, day, status, USERS.admin, month]);
 const part = (paid: string, of: string) => q("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,100) ON CONFLICT DO NOTHING", [ORG_ID, paid, of]);
-const report = (owner: string, n: number, status = "issued") => add("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_at) VALUES($1,$2,'TWD',$3,$4,$5::statement_status,now())", [ORG_ID, owner, first(n), last(n), status]);
+const report = (owner: string, n: number, status = "issued", currency = "TWD", from = first(n), to = last(n)) => add("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_at) VALUES($1,$2,$6,$3,$4,$5::statement_status,now())", [ORG_ID, owner, from, to, status, currency]);
 const reportOf = (sql: string, h: Home, invoice: string) => links(sql, [h.property]).then(({ after }) => after.find((x) => x.id === invoice)!.report);
 
 test("each case by itself, old and new", async () => {
@@ -155,7 +157,21 @@ test("even a plan that joins row by row and uses no index reads each table once"
   assert.ok(was > is * 3, `the statement before asked ${was} times, this one ${is}`);
 });
 
-test("random companies: every bill stands on the same report as with the old statement", async () => {
+/** Choices that leave something out or order it differently. The random companies have to hold what tells each of them from the old statement. */
+const instead = (part: string, by: string) => { assert.equal(BEFORE.split(part).length, 2, part); return BEFORE.replace(part, by); };
+const WRONG = {
+  "only active leases": instead("ON l.id = inv.lease_id", "ON l.id = inv.lease_id AND l.status = 'active'"),
+  "no voided bills": instead("WHERE inv.org_id = $1", "WHERE inv.org_id = $1 AND inv.status <> 'void'"),
+  "no credit bills": instead("WHERE inv.org_id = $1", "WHERE inv.org_id = $1 AND inv.total_minor >= 0"),
+  "only open bills": instead("WHERE inv.org_id = $1", "WHERE inv.org_id = $1 AND inv.status = 'open'"),
+  "only reports in TWD": instead("AND s.status = 'issued'", "AND s.status = 'issued' AND s.currency = 'TWD'"),
+  "the report that starts last": instead("s.period_end DESC", "s.period_start DESC"),
+  // The app writes no such bill. The database allows it, and the old statement goes by the home of the lease.
+  "only bills with the home of their lease": instead("ON po.property_id = l.property_id", "ON po.property_id = l.property_id AND l.property_id = inv.property_id"),
+};
+
+test("random companies: every bill stands on the same report as with the old statement", async (t) => {
+  const told = new Map(Object.keys(WRONG).map((name) => [name, 0]));
   const seed = process.env.REPORT_LINKS_SEED ? Number(process.env.REPORT_LINKS_SEED) : 228_1223; let state = seed;
   const pick = (n: number) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor(state / 65536) % n; }, one = <T>(from: readonly T[]) => from[pick(from.length)];
   for (let round = 0; round < 25; round++) {
@@ -163,14 +179,19 @@ test("random companies: every bill stands on the same report as with the old sta
     await plain(async () => {
       const owners = [await contact("is_owner"), await contact("is_owner"), await contact("is_owner")], reports: string[] = [];
       for (const owner of owners) for (let n = 0; n < 5; n++) for (const status of one([["issued"], ["void"], ["void", "issued"], ["draft"], ["issued"], []])) reports.push(await report(owner, n, status));
+      for (const owner of owners) for (let n = 0; n < 5; n++) {
+        if (pick(3) === 0) reports.push(await report(owner, n, one(["issued", "void"]), "USD"));
+        if (pick(5) === 0) reports.push(await report(owner, n, "issued", "TWD", `${first(n).slice(0, 8)}07`, last(n + pick(3)))); // Over other reports.
+      }
       for (let i = 0; i < 3; i++) {
-        const h = await home(); homes.push(h);
+        const h = await home(one(["active", "active", "ended", "terminated", "cancelled"])); homes.push(h);
         const kind = pick(4);
         if (kind === 0) { await owns(h, owners[0]); await owns(h, owners[1]); }
         else if (kind === 1) { const day = one([first(2), last(2), "2026-03-15"]); await owns(h, owners[0], "2020-01-01", day); await owns(h, owners[2], day); }
         else await owns(h, one(owners));
         const bills: string[] = [];
-        for (let n = 0; n < 5; n++) bills.push(await bill(h, n, pick(2) && reports.length ? one(reports) : null));
+        for (let n = 0; n < 5; n++) bills.push(await bill(h, n, pick(2) && reports.length ? one(reports) : null, {
+          status: one(["open", "open", "draft", "partially_paid", "paid", "void", "written_off"]), total: one([1000, 1000, 0, -1000]), currency: one(["TWD", "TWD", "USD"]), property: pick(6) === 0 ? one(homes).property : undefined }));
         for (let k = 0; k < 9; k++) {
           // Only a confirmed or reversed payment can stand in another month, and never in an earlier one.
           const n = pick(5), status = one(["confirmed", "confirmed", "confirmed", "reversed", "submitted", "rejected"]), moved = pick(4) === 0 && /confirmed|reversed/.test(status);
@@ -185,6 +206,9 @@ test("random companies: every bill stands on the same report as with the old sta
     for (const properties of [some, homes.map((h) => h.property)]) {
       const [was, is] = [await links(BEFORE, properties), await links(chosen, properties)];
       assert.deepEqual(is, was, `round ${round}, REPORT_LINKS_SEED=${seed}`);
+      for (const [name, sql] of Object.entries(WRONG)) if (!isDeepStrictEqual(await links(sql, properties), was)) told.set(name, told.get(name)! + 1);
     }
   }
+  t.diagnostic(`wrong choices noticed, of 50 comparisons: ${JSON.stringify(Object.fromEntries(told))}`);
+  for (const [name, times] of told) assert.ok(times > 5, `"${name}" was noticed ${times} times, REPORT_LINKS_SEED=${seed}`);
 });

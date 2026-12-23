@@ -2879,7 +2879,6 @@ export async function approveMatch(session: Session, suggestionId: string, optio
   return { leaseId };
 }
 
-/** Point each paid invoice at the latest issued statement that includes its payment. The ledger pointer is not involved. */
 /**
  * Which report a bill of these homes stands on: the latest issued one of an owner of the home with a confirmed payment of the bill in its month.
  * All their bills, also older ones: a payment can have been moved or reversed, or a report withdrawn, since the last time.
@@ -2901,6 +2900,7 @@ export const STATEMENT_OF_BILL_SQL = `
     JOIN reports ON reports.owner_contact_id = owners.owner_contact_id AND paid.day BETWEEN reports.period_start AND reports.period_end
    ORDER BY bills.id, reports.period_end DESC, reports.id DESC`;
 
+/** Point each paid invoice at the latest issued statement that includes its payment. The ledger pointer is not involved. */
 async function linkStatementInvoices(client: Client, orgId: string, propertyIds: string[]) {
   if (propertyIds.length === 0) return;
   await client.query(
