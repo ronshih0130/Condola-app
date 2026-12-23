@@ -157,6 +157,21 @@ test("valid assigned LINE flow opens only its shared job, without account identi
  await flag("vendor_link");
  await parsed(await exchange(req("/api/line/session",{flow:c.flow,idToken:jwt()})),409);
 });
+test("VEN-29-AC4a: the LINE job page says how many after photos go along, only while the step can still be taken",async()=>{
+ const job=await issue(),c=await claim(job.token);
+ const add=async()=>{const file=randomUUID();
+  await db.query("INSERT INTO files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes) VALUES($1,$2,'ticket-photos-private',$3,'after.jpg','image/jpeg',4)",[file,ORG_ID,`org/${ORG_ID}/tickets/${job.ticketId}/${file}.jpg`]);
+  await db.query("INSERT INTO ticket_attachments(org_id,ticket_id,file_id,vendor_job_id,phase) VALUES($1,$2,$3,$4,'after')",[ORG_ID,job.ticketId,file,job.jobId]);};
+ const line=async(locale:string)=>/<p data-testid="vendor-photos-go">([^<]*)<\/p>(<button[^>]*data-testid="vendor-submit")?/.exec((await (await page(req("/v/liff/job",undefined,{claim:c.credential,extra:`condola_locale=${locale}`}))).text()).replace(/&#39;/g,"'"));
+ const says=async(zh:string|null,en:string|null)=>{for(const [locale,text] of [["zh-TW",zh],["en",en]] as const){const m=await line(locale);assert.equal(m?.[1]??null,text);if(text)assert.ok(m![2],"directly above the button");}};
+ await says(null,null);
+ await add();await says("1 張處理後照片會一起送出，之後無法移除。","1 after photo will be sent with this and can't be removed afterwards.");
+ await add();await add();await says("3 張處理後照片會一起送出，之後無法移除。","3 after photos will be sent with this and can't be removed afterwards.");
+ assert.equal((await parsed(await read(req("/api/line/vendor-job",undefined,{claim:c.credential})))).unsentPhotos,3);
+ // Reported: they are sent, and there is no step left that could send one added later.
+ await db.query("UPDATE repair_vendor_jobs SET reported_at=clock_timestamp(),reported_cost_minor=100 WHERE id=$1",[job.jobId]);
+ await says(null,null);await add();await says(null,null);
+});
 test("generic vendor entry offers existing Email guidance and unknown LINE identity gets no job/account session",async()=>{
  const before=await snapshot(),res=await entry(req("/v/liff"));assert.equal(res.status,200);assert.match(await res.text(),/href="\/login"/);assert.equal(res.headers.get("set-cookie"),null);assert.deepEqual(await snapshot(),before);
  const f=await flow(),r=await exchange(req("/api/line/session",{flow:f.flow,idToken:jwt()}));assert.deepEqual(await parsed(r),{action:"account_required"});assert.equal(r.headers.get("set-cookie"),null);

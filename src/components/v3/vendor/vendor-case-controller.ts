@@ -42,7 +42,7 @@ export function createDecisionController(deps: { fetch: Fetch; reload: () => voi
 }
 
 export type PreparedPhoto = { file: File; mime: string; signed?: { path: string; uploadToken: string } };
-export type UploadOutcome = "saved" | "busy" | "limit" | "failed" | { invalid: string };
+export type UploadOutcome = "saved" | "busy" | "limit" | "over" | "failed" | { invalid: string };
 
 export function createPhotoUploadController(deps: {
   fetch: Fetch; reload: () => void; token: string; phase: "before" | "after";
@@ -60,6 +60,7 @@ export function createPhotoUploadController(deps: {
         });
         const body = (await response.json().catch(() => ({}))) as { error?: string; uploadUrl?: string; token?: string; path?: string; uploadToken?: string };
         if (body.error === "errors.photoLimit") { kept = null; return "limit"; }
+        if (body.error === "errors.vendorPhotosOver") { kept = null; return "over"; }
         if (!response.ok || !body.uploadUrl || !body.path || !body.uploadToken) throw new Error("sign");
         const headers: Record<string, string> = { "content-type": item.mime };
         if (body.token) headers.authorization = `Bearer ${body.token}`;
@@ -77,6 +78,7 @@ export function createPhotoUploadController(deps: {
       if (!confirmed.ok) {
         const body = (await confirmed.json().catch(() => ({}))) as { error?: string };
         if (body.error === "errors.photoLimit") { kept = null; return "limit"; }
+        if (body.error === "errors.vendorPhotosOver") { kept = null; return "over"; }
         throw new Error("confirm");
       }
       kept = null;

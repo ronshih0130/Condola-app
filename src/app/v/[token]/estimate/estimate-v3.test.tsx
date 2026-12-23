@@ -25,7 +25,7 @@ function compile(path: URL, mocks: Record<string, unknown>) {
 const token = Buffer.alloc(32, 3).toString("base64url");
 const context = { headId: null, currency: "TWD", minorUnit: 2, photos: [{ id: "p1" }], timezone: "Asia/Taipei", versions: [{ secret: "own version" }] };
 
-type PageScenario = { context?: unknown; waits?: boolean; probe?: boolean; v3?: unknown; compose?: string };
+type PageScenario = { context?: unknown; waits?: boolean; probe?: boolean; v3?: unknown; compose?: string; over?: string };
 async function page(scenario: PageScenario) {
   const calls: string[] = [];
   let formContext: unknown;
@@ -44,6 +44,7 @@ async function page(scenario: PageScenario) {
     "@/i18n": { makeT: () => (key: string) => key },
     "@/server/session": { requestPrefs: async () => { calls.push("prefs"); return { locale: "zh-TW" }; } },
     "@/server/b105-vendor-case": { vendorCaseAdmitted: async () => { calls.push("probe"); return scenario.probe ?? false; } },
+    "@/server/b097-vendor-photos": { vendorPhotosOver: async () => scenario.over ?? null },
     "./estimate-v3": { LEGACY, renderEstimateV3: async (_token: string, compose: boolean) => {
       calls.push(`v3:${compose}`); return scenario.v3 === "legacy" ? LEGACY : scenario.v3;
     } },
@@ -72,6 +73,11 @@ test("EST ON, vendor_job_v3 OFF (or a failed probe): exactly one extra probe, th
   const off = await page({ probe: false });
   assert.deepEqual(off.calls, ["context", "probe", "prefs"]);
   assert.match(off.html ?? "", /data-testid="legacy-form"/);
+  assert.match(off.html ?? "", /data-testid="legacy-upload"/);
+  // VEN-29-AC4a: no step is left that would send a photo, so the sentence stands where the upload was.
+  const over = (await page({ probe: false, over: "安居物業" })).html ?? "";
+  assert.match(over, /<p data-testid="vendor-photos-over">i_vendor_photos_over<\/p><form data-testid="legacy-form">/);
+  assert.doesNotMatch(over, /legacy-upload/);
   assert.deepEqual(off.formContext, { headId: null, currency: "TWD", minorUnit: 2, photos: [{ id: "p1" }] }, "the client payload stays as today");
 });
 

@@ -66,7 +66,7 @@ async function trace<T>(work: () => Promise<T>) {
   } finally { spy.mock.restore(); }
 }
 
-test("B-026 closed enhanced jobs are read-only with explicitly shared photos; legacy remains unchanged", async t => {
+test("B-026 closed enhanced jobs are read-only and have no photos; legacy remains unchanged", async t => {
   const clone = await cloneTestDatabase();
   const envKeys = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"] as const;
   const env = envKeys.map(key => [key, process.env[key]] as const);
@@ -233,18 +233,13 @@ test("B-026 closed enhanced jobs are read-only with explicitly shared photos; le
       const before = await snapshot();
       const view = await loadVendorJob(job.token);
       assert.equal(view?.vendorLink?.capability, "read_only");
-      assert.deepEqual(view?.issuePhotos, [{ id: shared.id, name: shared.name }]);
-      assert.deepEqual(view?.donePhotos, [{ id: sharedDone.id, name: sharedDone.name }]);
-      for (const hidden of [unshared, unsharedDone, internal]) {
+      // Spec-Change: VEN-01, a closed repair's link has no photos any more, shared ones included.
+      assert.deepEqual([view?.issuePhotos, view?.donePhotos], [[], []]);
+      for (const hidden of [shared, sharedDone, unshared, unsharedDone, internal]) {
         for (const value of [hidden.id, hidden.name, hidden.path]) assert.ok(!JSON.stringify(view).includes(value));
         const calls = storageCalls;
         assert.equal((await getPhoto(job, hidden.id)).status, 404);
         assert.equal(storageCalls, calls, "hidden photos must not touch storage");
-      }
-      for (const allowed of [shared, sharedDone]) {
-        const response = await getPhoto(job, allowed.id);
-        assert.equal(response.status, 200);
-        assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
       }
       const closedTrace = await trace(() => centerVendorItems(job.token));
       const closedNotifications = closedTrace.value;
@@ -294,12 +289,16 @@ test("B-026 closed enhanced jobs are read-only with explicitly shared photos; le
       assert.deepEqual(await snapshot(), before);
       const calls = storageCalls;
       const meta = { token: job.token, fileName: "upload.jpg", mime: "image/jpeg", size: 4 };
-      assert.equal((await sign(request("/api/vendor-jobs/photos/sign", meta))).status, 404);
+      // Spec-Change: VEN-29-AC4a, this vendor had reported the work as completed: still refused, and the answer says so. The refused
+      // picture is deleted from the storage, the one call that is left.
+      const refused = async (answer: Response) => { const body = await answer.json(); assert.deepEqual([answer.status, body.ok, body.error], [400, false, "errors.vendorPhotosOver"]); };
+      await refused(await sign(request("/api/vendor-jobs/photos/sign", meta)));
       const path = ticketPhotoPath(ORG_ID, job.ticketId, randomUUID(), "image/jpeg");
-      assert.equal((await confirm(request("/api/vendor-jobs/photos/confirm", {
-        ...meta, path, uploadToken: issueVendorUploadGrant(hashVendorToken(job.token), job.ticketId, path),
-      }))).status, 404);
       assert.equal(storageCalls, calls);
+      await refused(await confirm(request("/api/vendor-jobs/photos/confirm", {
+        ...meta, path, uploadToken: issueVendorUploadGrant(hashVendorToken(job.token), job.ticketId, path),
+      })));
+      assert.equal(storageCalls, calls + 1);
       assert.deepEqual(await snapshot(), before);
       await approvals(false);
     });

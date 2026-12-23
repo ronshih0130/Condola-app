@@ -8,8 +8,8 @@
     "sha256": "bb7d10da8a1830237d15f503a646cdf3ce85f8a84203ddbd8e20ff307222ded8"
   },
   "src/app/api/cron/purge-id-documents/route.ts#POST": {
-    "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts. PLT-60 (2026-12-22): the same daily maintenance request first removes the LINE group helper's expired rows in a step of its own that never throws, on staging only. PLT-78 (Ron 2026-12-22): after everything else it deletes LINE's event log and the helper's danger records after 90 days, in small batches, never in a dry run, never throws; staging and production.",
-    "sha256": "259d47512a56bcc8a9b04424207289cf19322a60869b3a9674f60b19c7d21886"
+    "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts. PLT-60 (2026-12-22): the same daily maintenance request first removes the LINE group helper's expired rows in a step of its own that never throws, on staging only. VEN-29-AC4a (2026-12-23): after the ID photos it removes photos of finished work that no report sent, once the vendor's job has ended, at most 200 a run; it never throws. PLT-78 (Ron 2026-12-22): after everything else it deletes LINE's event log and the helper's danger records after 90 days, in small batches, never in a dry run, never throws; staging and production.",
+    "sha256": "9dfed8bdb8d0687e71ab5336941c972de8209e3545cd261e21ec421fe12671cd"
   },
   "src/app/api/cron/reminders/route.ts#POST": {
     "reason": "Cron secret; scheduled operation without member session. PLT-69 (2026-12-22): after cron admission it first removes the LINE group helper's old draft words and expired rows, in a step of its own that never throws, on staging only. Since 2026-12-22 (Ron) it also sends the two rent reminders to tenants, before the older mails: only for companies listed in platform_settings.rent_reminder_mail (seeded off), one kind of delivery, never throws.",
@@ -145,11 +145,15 @@
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
     "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved. MGT-205-AC3: one more bearer reader (app.b088_vendor_recorded, a boolean only) so the page can name the company that wrote the tenant's times down; no staff or tenant name. VEN-29-AC6 (2026-12-22): the phone record also carries the opaque id of the latest reopen, from the same visit reader. While a reopened case waits for the tenant's new answer (app.b088_vendor_waits, the same bearer) the page shows only that, with no picker and no phone.",
-    "sha256": "40d9424c0c73c1ac6bdd0645ee10530b995da816183a7f296144b6b6f6c34bf0"
+    "sha256": "2cb2db1bee9d3363afc979a911b6b5a7aa2ceb9544707d9608484555a9d62d2f"
   },
   "src/app/api/vendor-jobs/case-decision/route.ts#POST": {
     "reason": "B-105 vendor bearer authority via the service-only app.b105_vendor_decide gateway (token-only admission, vendor_job_v3); no member session",
     "sha256": "aa9e903f8195e757a60b721e19af8ea0649bfd47a2e9d0df9589df6e80213ea5"
+  },
+  "src/app/api/vendor-jobs/case-photos/remove/route.ts#POST": {
+    "reason": "VEN-29-AC4a vendor bearer authority via the service-only app.b097_vendor_remove_photo gateway (token-only admission; only the vendor's own photo of finished work that no report has sent); no member session",
+    "sha256": "ccefedd8df8d4d9ddf967b586e0626db83f7ba8c1419b7976d9b35a30f625bcd"
   },
   "src/app/api/vendor-jobs/case-photos/confirm/route.ts#POST": {
     "reason": "B-105 vendor bearer authority: upload grant bound to the token hash, then the service-only app.b105_vendor_attach_photo gateway (token-only admission, vendor_job_v3); no member session",
@@ -157,7 +161,7 @@
   },
   "src/app/v/[token]/estimate/page.tsx#VendorEstimatePage": {
     "reason": "B-066 vendor bearer page: the legacy read (vendorEstimateContext, B-026 token gateway) first; VEN-01: when it is empty because the token's company is without vendor_link, a redirect to the link's own page; then the existing lock-free, write-free app.b105_vendor_case_admitted probe; only when vendor_job_v3 positively admits this token, the same token gateways as /v/[token]/photos (loadVendorJob, vendorTokenBrand, app.b105_vendor_case) and a second read of the B-026 context for the 3.0 view; 404 unless admitted on an accepted, open case with estimates on; the 3.0 form posts to the existing /api/vendor-estimate writer; no staff role or session",
-    "sha256": "4e049608a3c77c5c397d26817665d9cbbfe0798b4ee94f8c21439342b84b5048"
+    "sha256": "efb882eaa5e5c25973c07ff422b1b846ae90d1ee2427e270043a0e0a6fc2ac03"
   },
   "src/app/v/[token]/photos/page.tsx#VendorCasePhotosPage": {
     "reason": "B-105 vendor bearer page: the same token gateways as /v/[token] (loadVendorJob, vendorTokenBrand) plus the service-only app.b105_vendor_case read; 404 unless vendor_job_v3 admits this token; no staff role or session",
@@ -385,7 +389,7 @@
   },
   "src/app/v/[token]/page.tsx#VendorJobPage": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only. B095 R13: current admitted vendor visit read for picker/status; no staff session or broader write. B-119 B4: passes the read's optional proxy {recordedOn} date to the case view; no new read, gate or authority. Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Pins the earlier RM-REOPEN page change at 25819ca0. The reopen fact read uses the current B105 bearer job, and the scheduling fallback uses the existing B098 bearer phone admission. Both are token-scoped reads. Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a) and timezone fix. The same bearer can receive the latest same-contact reopen facts while awaiting acceptance, with the admitted property timezone. PLT-55-AC13 adds only the v3 token notification tab link after loadVendorJob and vendorTokenBrand; the destination re-admits the bearer and provides no account session or preferences. VEN-01: passes the already-allowlisted job.description (shared text only, enhanced path, after sharing approval) to the case view; the heading drops job.title, which is always empty there. No new read, authority or write. J5.3 renders the same admitted job address and contact window inside the shared writable case only. The agreed start comes from the existing case visit. No change to admission, readers or writes. J5.3 review: owner_wait also calls the existing token-scoped loadVendorVisit, only for the 約定到場 row; its read error stays open-stage only. No new read, authority or write. VEN-29-AC6 (2026-12-22): one more token-scoped read, app.b088_vendor_waits (service only, the same B105 bearer job), answers true or false: the reopened case waits for the tenant's new answer. Then the page says so and has no link to a visit time. No new authority or write. VEN-01 (2026-12-23): only the layout for a link that staff can share or not is left, as the loader always says which; reads, authority and writes are unchanged.",
-    "sha256": "ecc9da086722bed5d8bfd087f85c5f3d094ee6a71b270229948ac41a1ef98e19"
+    "sha256": "743fb855a759e6be0200cbde5a4c06f76cc46ab713404fcb90c353f8c8432733"
   },
   "src/server/notification-center.ts#centerVendorAdmission": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role",
@@ -672,7 +676,7 @@
   },
   "src/server/vendor-repair.ts#loadVendorJobOn": {
     "reason": "Internal vendor token loader: caller-owned client and token lookup; repeats capability/sharing/identity admission on that client; no independent transaction.",
-    "sha256": "b5f1640565fcdcb281001336db05d303beea8121e97aa14471b87c8f55b3437a"
+    "sha256": "f57db9165011dcbf0abffe974916bfb758328c34c883c0fd45d18abe32a407cf"
   },
   "src/server/brand-v3.ts#brandV3ReadForOrg": {
     "reason": "Presentation flag lookup only, before business admission. Failure throws; does not disclose business data or authorize any party.",
