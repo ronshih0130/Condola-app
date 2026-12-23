@@ -63,7 +63,7 @@ export const monthClosedSql = (org: string, period: string) =>
  * A deposit received is not rent and can date from years before the company joined, so it opens no month. */
 export const moneyMonthsSql = (org: string) => `SELECT date_trunc('month', i.period_start)::date AS period
     FROM public.invoices i WHERE i.org_id=${org} AND i.status NOT IN ('void','written_off') AND i.period_start IS NOT NULL
-  UNION SELECT date_trunc('month', e.incurred_on)::date
+  UNION SELECT date_trunc('month', coalesce(e.report_month, e.incurred_on))::date
     FROM public.expenses e WHERE e.org_id=${org} AND e.status NOT IN ('void','rejected')
   UNION SELECT date_trunc('month', p.paid_on)::date
     FROM public.payments p WHERE p.org_id=${org} AND p.status='confirmed' AND NOT p.is_deposit AND p.paid_on IS NOT NULL
@@ -204,7 +204,7 @@ async function checksOn(client: Client, s: Session, month: string): Promise<Clos
   if (await allowed("exp.add")) {
     checks.expenses = (await one<{ count: number }>(client,
       `SELECT count(*)::int AS count FROM public.expenses
-        WHERE org_id=$1 AND incurred_on >= $2::date AND incurred_on < $2::date + interval '1 month'
+        WHERE org_id=$1 AND coalesce(report_month,incurred_on) >= $2::date AND coalesce(report_month,incurred_on) < $2::date + interval '1 month'
           AND status = ANY($3::expense_status[])`, [...period, APPROVABLE_EXPENSE_STATUSES])).count;
   }
   if (await allowed("pay.record")) {

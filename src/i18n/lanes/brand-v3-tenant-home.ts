@@ -23,6 +23,8 @@ const copy = {
     billOverdue: "{month} 月帳單已逾期 {days} 天，應繳 {amount}",
     billLatePartial: "{month} 月帳單尚差 {amount}，已逾期 {days} 天。",
     dueBy: "{date} 前繳。",
+    // MGT-203-AC1: a bill issued after its payment day. A lease paid on day 31 is paid on the last day of the month.
+    lateBill: (day: number) => `這張帳單的期限是開立後 7 天。之後每月${day === 31 ? "最後一天" : ` ${day} 日`}前繳。`,
     details: "查看明細",
     charges: { rent: "租金", utility: "電費", deposit: "押金", other: "其他", offset: "抵扣" },
     total: "合計",
@@ -53,6 +55,7 @@ const copy = {
     billOverdue: "{month} bill: {days} overdue, {amount} due",
     billLatePartial: "{month} bill: {amount} remaining, {days} past due.",
     dueBy: "Due by {date}.",
+    lateBill: (day: number) => `This bill is due 7 days after it was issued. After that, pay by ${day === 31 ? "the last day" : `day ${day}`} of each month.`,
     details: "View details",
     charges: { rent: "Rent", utility: "Electricity", deposit: "Security deposit", other: "Other", offset: "Credit" },
     total: "Total",

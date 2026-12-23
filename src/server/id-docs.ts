@@ -42,6 +42,7 @@ import {
 } from "./id-crypto";
 import { burnFixedIdCopy } from "./id-watermark-image";
 import { allowIdUpload } from "./id-upload-guard";
+import { identityCollectedFor } from "./id-sign-gate";
 import { assertStaff, type Session } from "./types";
 import { recordAudit, svcAuditScope } from "./audit-write";
 
@@ -346,6 +347,11 @@ async function appendIdConsent(
 
 type TenantIdSubmission = IdNoticeAcceptance & { leaseId: string; docType: string; number: string; consent: boolean };
 
+/** MGT-199-AC1b: a company that doesn't collect photos receives none, whichever entry they come through. */
+async function requireIdCollection(session: Session) {
+  if (!await identityCollectedFor(session)) throw new FlowError("errors.forbidden");
+}
+
 async function requireIdUploadAcknowledgementOn(client: Client, session: Session, leaseId: string) {
   const acknowledged = await maybe<{ ok: boolean }>(
     client,
@@ -364,6 +370,7 @@ async function requireIdUploadAcknowledgementOn(client: Client, session: Session
 export async function requireIdUploadAcknowledgement(session: Session, leaseId: string) {
   session = await guardEffectiveSession(session, "leases.edit");
   if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
+  await requireIdCollection(session);
   await svc(session.userId, (client) => requireIdUploadAcknowledgementOn(client, session, leaseId));
 }
 
@@ -373,6 +380,7 @@ export async function acknowledgeIdUpload(
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
   if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
+  await requireIdCollection(session);
   if (!input.consent) throw new FlowError("errors.consentRequired");
   if (input.noticeSha !== ID_NOTICE_SHA256) throw new FlowError("errors.idNoticeStale");
   await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
@@ -405,6 +413,7 @@ export async function submitTenantId(
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
   if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
+  await requireIdCollection(session);
   if (!input.consent) throw new FlowError("errors.consentRequired");
   const docType = input.docType;
   if (!isIdDocType(docType) || !isValidIdNumber(docType, input.number)) throw new FlowError("errors.idNumber");
@@ -498,6 +507,7 @@ export async function storeIdPhoto(
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
   if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
+  await requireIdCollection(session);
   if (!isIdSlot(input.slot)) throw new FlowError("errors.idPhoto");
   const prepared = acceptUploadBytes(input.bytes, input.mime);
   if (!prepared) {
@@ -617,6 +627,7 @@ async function commitTenantId(
   input: TenantIdSubmission,
 ) {
   if (session.kind !== "tenant") throw new FlowError("errors.forbidden");
+  await requireIdCollection(session);
   if (!allowIdUpload(session.userId)) throw new FlowError("errors.forbidden");
   if (!input.consent) throw new FlowError("errors.consentRequired");
   const docType = input.docType;

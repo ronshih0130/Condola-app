@@ -123,6 +123,8 @@ test("PLT-46-AC1 / PLT-44-AC8: SH-ME/SH-ORG/SH-TRIAL manager OFF preserves marku
       "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
       "@/server/demo": { demoModeEnabled: () => demo }, "@/server/perms": { can, noPermHref: (p: string, s: Session) => { calls.push("permission"); return noPermHref(p, s); } },
       "@/server/queries": { loadManagerChrome: async () => { calls.push("chrome"); return { flags: { property: true }, firm: { name: "fixture" }, badge: { pending: 2, tickets: 3 } }; } },
+      // The 3.0 shell's own read of the company, at the same place in the order; never with brand_v3 OFF.
+      "@/server/company-switches": { loadShellV3: async () => { assert.ok(on); calls.push("chrome"); return { flags: {}, firm: { name: "fixture" }, badge: { pending: 0, tickets: 0 } }; } },
       "@/server/session": { getSession: async () => actor },
       "@/server/b056-trial": { trialBannerFor: async () => { calls.push("trial"); return { kind: "fixture" }; } },
       "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => on },
@@ -165,6 +167,7 @@ test("B-059 GS-46 nav row: 「單位分派」 needs brand_v3 AND maint_unit_assi
       "@/components/chrome": { Sidebar: stub, TaskPanel: stub }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/demo": { demoModeEnabled: () => false }, "@/server/perms": { can, noPermHref, hasPersonalReminders },
       "@/server/queries": { loadManagerChrome: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
+      "@/server/company-switches": { loadShellV3: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
       "@/server/session": { getSession: async () => ({ ...session, role }) }, "@/server/b056-trial": { trialBannerFor: async () => null },
       "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { reads.push("brand"); return brand; } },
       // maint_unit_assign is ON for this organization in every case.
@@ -199,6 +202,7 @@ test("SH-ORG / PLT-44-AC13: layout uses existing env eligibility, including miss
       "@/components/chrome": { Sidebar: stub, TaskPanel: stub }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/demo": { demoModeEnabled: () => false }, "@/server/perms": { can, noPermHref },
       "@/server/queries": { loadManagerChrome: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
+      "@/server/company-switches": { loadShellV3: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
       "@/server/session": { getSession: async () => actor }, "@/server/b056-trial": { trialBannerFor: async () => null },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
       "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },

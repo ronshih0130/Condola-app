@@ -23,7 +23,9 @@ export type StaffRepairTurns = { state: "off" | "unavailable" } | {
   next: { mine: RepairCursor | null; others: RepairCursor | null };
   detail: RepairDetail | { ticketId: string; status: string; holder: null; step: null; viewerCanAct: false; since: null; sinceExact: false } | null;
 };
-type Deps = { v3?: typeof brandV3ReadForOrg; transaction?: typeof svc };
+type Deps = { v3?: typeof brandV3ReadForOrg; transaction?: typeof svc;
+  /** The caller's transaction already carries beginRepairSnapshot's limits and company (今天 shares one). */
+  begun?: boolean };
 /** MGT-125/126, PLT-53. Counts and pages are computed by one admitted SQL snapshot. */
 /** svc/tx rethrow DB errors through mapDbError, which keeps the SQLSTATE in `cause.code`. */
 export function sqlDenied(error: unknown): boolean {
@@ -157,7 +159,7 @@ export async function staffRepairTodayTurns(session: Session, deps: Deps = {}): 
     if (!(await (deps.v3 ?? brandV3ReadForOrg)(session.orgId))) return { state: "off" };
     const { admitted, scope } = await admitStaffRepairs(session, {});
     return await (deps.transaction ?? svc)(admitted.userId, async client => {
-      await beginRepairSnapshot(client, scope);
+      if (!deps.begun) await beginRepairSnapshot(client, scope);
       const first = await repairSnapshotPage(client, admitted, {});
       if (first.projection === "maintenance") return { ...first, mine: [], others: [], next: { mine: null, others: null } };
       const mine = await allMine(client, admitted, first, REPAIR_TODAY_MAX_PAGES);

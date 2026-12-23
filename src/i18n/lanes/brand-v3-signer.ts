@@ -1,3 +1,4 @@
+import type { Locale } from "../index";
 /** B001-S3: verbatim R14-SIGN-T / R15-SIGN-ID/DOC, amended by the Round 15 wording table. */
 export const signerCopy3 = {
   preparing: (company: string) => `${company}正在準備租約，會與你確認簽約方式。`,
@@ -26,7 +27,17 @@ export const signerCopy3 = {
   signature: "手寫簽名", draw: "請在框內簽名。", clear: "清除", immutable: "送出後無法修改。", sign: "完成簽署",
   done: "你已完成簽署。", allDone: "租約已完成簽署。", download: "下載已簽署的租約",
   waiting: "所有簽署人完成後，即可在「我的租約」下載已簽署的租約。",
-  codeError: "Email 碼錯誤或已逾期，請重試或聯繫公司。",
+  codeError: "驗證碼不正確或已逾期，請再試一次，或重新寄送。",
   saveFailed: "沒有存成功，請再試一次。", readFailed: "目前無法載入，請再試一次。", retry: "再試一次",
   page: (n: number) => `第 ${n} 頁`,
 };
+
+/** TEN-60-AC3 on 首頁 (adopted 2026-12-22): the tenant has signed, others have not. Never a name. */
+const signedHome = {
+  "zh-TW": { owner: "你已完成簽署，正在等待屋主簽署。", company: "你已完成簽署，正在等待公司簽署。", others: "你已完成簽署，正在等待其他簽署人簽署。",
+    next: "所有人完成簽署後，第一張帳單會顯示在這裡。" },
+  en: { owner: "You have signed. Waiting for the owner to sign.", company: "You have signed. Waiting for the company to sign.", others: "You have signed. Waiting for the other signers.",
+    next: "Your first bill appears here once everyone has signed." },
+} as const;
+export type SignedWait3 = "owner" | "company" | "others";
+export const signedHomeCopy3 = (locale: Locale) => signedHome[locale === "en" ? "en" : "zh-TW"];
