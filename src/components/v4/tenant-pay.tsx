@@ -15,7 +15,7 @@ import { tenantNotice } from "@/server/mgt176-copy";
 import { payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
 import { PayCopyButton, ReportDraftSweep, TenantReportForm, type DraftOwner, type ReportAction } from "../v3/tenant/pay-client";
 import { SheetV4 } from "./sheet";
-import { BillFacts, BillLead, BillMonths } from "./tenant-bill";
+import { BillFacts, BillLead, BillMonths, ReportedLead, reportedRest } from "./tenant-bill";
 
 type Ready = Extract<TenantPayView, { state: "ready" }>;
 
@@ -94,7 +94,7 @@ function RecordsV4({ view, shown, company, anchorMonth, locale }: { view: Ready;
     {months.map(line => <div key={line.month} id={line.month === anchorMonth ? `pay-month-${line.month}` : undefined} data-month={line.month}><h3 className="b4-m b4-t">{payMonthLabel(line.month, view.today, locale)}</h3>
       <ul className="b4-list">{line.reports.map((r, i) => {
         const amount = moneyLabel(r.amountMinor, r.currency, locale), gone = r.status === "withdrawn" || r.status === "replaced", how = dated(r);
-        return <li key={r.id ?? `r${i}`} data-status={r.status} data-by={r.by}>
+        return <li key={r.id ?? `r${i}`} data-status={r.status}>
           <div><b className="num">{gone ? <s>{amount}</s> : amount}</b>
             {how ? <><br /><span className="b4-m">{how}</span></> : null}
             {r.status === "rejected" ? <><br /><span className="b4-m">{r.rejectionReason ? copy4.reason.replace("{reason}", r.rejectionReason) : bill.rejectionReasonUnavailable}</span></> : null}</div>
@@ -126,7 +126,8 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
   const copy = brandV3TenantPayCopy(locale), copy4 = brandV4TenantCopy(locale), home = brandV3TenantHomeCopy(locale), t = makeT(locale);
   const { pay, detail, account, currency } = view, money = (minor: number) => moneyLabel(minor, currency, locale);
   const party = account?.kind === "account" && account.payee === "owner" ? copy.payeeOwner : company;
-  const own = pay.waiting ? view.ownPending ?? [] : [], shown = new Set(own.map(r => r.id));
+  // Also when nothing is owed any more: the company recorded the payment itself while these reports waited.
+  const own = view.ownPending ?? [], shown = new Set(own.map(r => r.id));
   // A co-tenant's waiting report counts in the total but is never listed: then the heading names the whole amount.
   const allOwn = own.length > 0 && own.reduce((sum, r) => sum + r.amountMinor, 0) === pay.pendingMinor;
   const sheet = paySheet(view, mode, Boolean(change));
@@ -136,8 +137,12 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
 
   // 「1 月帳單已回報」 or 「已回報…，還差…」 above the list; without a month the 3.0 sentence already says who confirms.
   const reported = pay.waiting && pay.waiting.restMinor > 0
-    ? copy4.reportedRest.replace("{pending}", money(pay.waiting.pendingMinor)).replace("{rest}", money(pay.waiting.restMinor))
+    ? reportedRest(pay.waiting.pendingMinor, pay.waiting.restMinor, currency, locale)
     : pay.waiting && allOwn && pay.headline.kind === "reported" && detail?.month ? copy4.monthReported.replace("{month}", home.month(detail.month)) : null;
+
+  // Only the sentence 「已回報…，等…確認」 says it all; under any other heading (a total, 「已繳清」) the page still says what waits.
+  const wait = reported || (own.length && !pay.waiting) ? copy4.wait.replace("{company}", party)
+    : pay.waiting && pay.headline.kind !== "reported" ? copy.waiting.replace("{pending}", money(pay.waiting.pendingMinor)).replace("{company}", party) : null;
 
   const form = (report?: OwnPendingReport) => {
     const cap = pay.restMinor + (report?.amountMinor ?? 0), unit = report?.currency ?? currency;
@@ -158,11 +163,10 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
     {say ? <p className="b4-note" role="alert" data-testid="tenant-pay-notice">{say}</p> : null}
     {view.redo ? <div className="b4-note warn" role="status" data-testid="tenant-pay-redo"><b>{copy4.redo}</b><br />
       {view.redo.reason ? copy4.reason.replace("{reason}", view.redo.reason) : tenantPaymentHistoryCopy(locale).rejectionReasonUnavailable}</div> : null}
-    {reported ? <header><h1 className="b4-h1">{reported}</h1>
-      {detail && detail.overdueDays > 0 ? <p className="b4-st danger">{copy.billOverdue} · {home.date(detail.dueOn)}</p> : null}</header>
+    {reported ? <ReportedLead words={reported} rest={Boolean(pay.waiting?.restMinor)} detail={detail} locale={locale} />
       : <BillLead headline={pay.headline} detail={detail} currency={currency} locale={locale} company={party} preparing={company} />}
     {own.length ? <PendingV4 reports={own} today={view.today} editable={view.editEnabled === true && Boolean(change)} locale={locale} /> : null}
-    {reported ? <p data-testid="tenant-pay-wait">{copy4.wait.replace("{company}", party)}</p> : null}
+    {wait ? <p data-testid="tenant-pay-wait">{wait}</p> : null}
     {view.noticeMonth && account?.kind === "account" ? <p className="b4-note" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p> : null}
     {!detail && pay.headline.kind === "overdue" && pay.owedMinor !== null ? <dl className="b4-facts"><div><dt>{copy.amount}</dt><dd className="num b4-st" data-testid="tenant-pay-amount">{money(pay.owedMinor)}</dd></div></dl> : null}
     {pay.waiting ? null : <BillMonths detail={detail} currency={currency} locale={locale} />}

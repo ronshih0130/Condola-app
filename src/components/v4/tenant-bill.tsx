@@ -9,6 +9,23 @@ import type { TenantBillDetail } from "@/server/b090-tenant-bill-detail";
 import type { TenantHomeHeadline } from "@/server/b090-tenant-home-rules";
 import { tenantHomeSentence } from "../v3/tenant/home";
 
+/** When the rest is due, or since when it is late, under a heading that does not say so. Fully reported and not late: nothing more to do. */
+function BillWhen({ detail, open, locale }: { detail: TenantBillDetail | undefined; open: boolean; locale: Locale }) {
+  if (!detail || (!open && detail.overdueDays <= 0)) return null;
+  const copy = brandV3TenantHomeCopy(locale), by = copy.date(detail.dueOn);
+  return detail.overdueDays > 0 ? <p className="b4-st danger" data-testid="tenant-bill-when">{brandV3TenantPayCopy(locale).billOverdue} · {by}</p>
+    : <p className="b4-m" data-testid="tenant-bill-when">{copy.dueBy.replace("{date}", by)}</p>;
+}
+
+/** 「1 月帳單已回報」 or 「已回報…，還差…」, with the date the rest is due. */
+export function ReportedLead({ words, rest, detail, locale }: { words: string; rest: boolean; detail: TenantBillDetail | undefined; locale: Locale }) {
+  return <header><h1 className="b4-h1">{words}</h1><BillWhen detail={detail} open={rest} locale={locale} /></header>;
+}
+
+export function reportedRest(pendingMinor: number, restMinor: number, currency: string, locale: Locale) {
+  return brandV4TenantCopy(locale).reportedRest.replace("{pending}", moneyLabel(pendingMinor, currency, locale)).replace("{rest}", moneyLabel(restMinor, currency, locale));
+}
+
 /** How much, by when, or where it stands. The amount is set apart in size only. */
 export function BillLead({ headline, detail, currency, locale, company, preparing }: {
   headline: TenantHomeHeadline; detail: TenantBillDetail | undefined; currency: string; locale: Locale;
@@ -19,7 +36,11 @@ export function BillLead({ headline, detail, currency, locale, company, preparin
 }) {
   const copy = brandV3TenantHomeCopy(locale), copy4 = brandV4TenantCopy(locale), money = (minor: number) => moneyLabel(minor, currency, locale), late = headline.kind === "overdue";
   if (headline.kind === "reported") {
-    return <h1 className="b4-h1">{(company ? copy.reported.replace("{company}", company) : copy.reportedHome).replace("{amount}", money(headline.amountMinor))}</h1>;
+    return <ReportedLead rest={false} detail={detail} locale={locale} words={(company ? copy.reported.replace("{company}", company) : copy.reportedHome).replace("{amount}", money(headline.amountMinor))} />;
+  }
+  if (headline.kind === "partial" && detail) {
+    return <ReportedLead rest detail={detail} locale={locale} words={detail.pendingMinor > 0 ? reportedRest(detail.pendingMinor, headline.restMinor, currency, locale)
+      : tenantHomeSentence(headline, currency, locale, "", "", detail)} />;
   }
   if (headline.kind === "paid") {
     return <h1 className="b4-done b4-h1"><svg viewBox="0 0 100 100" aria-hidden="true"><path className="h" d="M12 50 L50 18 L88 50 V84 H12 Z" /><path className="k" pathLength="1" d="M34 56 L46 68 L68 44" /></svg><span>{copy.paid.replace("{month}", copy.month(headline.month))}</span></h1>;
@@ -60,7 +81,7 @@ function monthName(ym: string, all: readonly string[], locale: Locale): string {
 
 /** Several unpaid months, oldest first. Only while nothing is paid: after that the months no longer add up to the amount above. */
 export function BillMonths({ detail, currency, locale }: { detail: TenantBillDetail | undefined; currency: string; locale: Locale }): ReactNode {
-  if (!detail || detail.month || detail.totalMinor !== detail.balanceMinor) return null;
+  if (!detail || detail.month || detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0) return null;
   const months = [...new Set(detail.rows.map(row => row.month))].sort();
   return <dl className="b4-facts" data-testid="tenant-bill-months">
     {months.map(ym => <div key={ym}><dt>{monthName(ym, months, locale)}</dt>
@@ -68,11 +89,11 @@ export function BillMonths({ detail, currency, locale }: { detail: TenantBillDet
   </dl>;
 }
 
-/** What the bill is made of. The total shows only when it differs from the amount above (part of it is paid). */
+/** What the bill is made of. The total shows only when it differs from the amount above (part of it is paid or reported). */
 export function BillFacts({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }): ReactNode {
   const copy = brandV3TenantHomeCopy(locale), months = detail.rows.map(row => row.month);
   return <dl className="b4-facts" data-testid="tenant-bill-facts">
     {detail.rows.filter(row => row.amountMinor !== 0).map((row, i) => <div key={`${row.month}-${row.key}-${i}`}><dt>{detail.month ? null : `${monthName(row.month, months, locale)} · `}{copy.charges[row.key]}</dt><dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd></div>)}
-    {detail.totalMinor !== detail.balanceMinor ? <div><dt>{copy.total}</dt><dd className="num b4-st">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div> : null}
+    {detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0 ? <div><dt>{copy.total}</dt><dd className="num b4-st">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div> : null}
   </dl>;
 }

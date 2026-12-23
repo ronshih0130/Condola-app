@@ -27,7 +27,7 @@ const copy = {
     records: "View payment records",
     month: "{month}",
     total: "Total due",
-    lateDays: "{month} bill: {days} days past due",
+    lateDays: "{month} bill: {days} past due",
     monthReported: "{month} bill: payment reported",
     reportedRest: "Reported {pending}, {rest} still to pay",
     wait: "Waiting for {company} to confirm.",
