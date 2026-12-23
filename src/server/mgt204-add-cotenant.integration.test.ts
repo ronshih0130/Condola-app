@@ -1,0 +1,421 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { PDFDocument } from "pdf-lib";
+import { Client } from "pg";
+import { issue, setup, staff, web, type Fixture } from "./b005-s2b-test-fixture";
+import { describeInviteForPage } from "./auth";
+import { tenantRepairView } from "./b090-tenant-lease-repair";
+import { buildStoredConsent } from "./consent";
+import { conversationMessages } from "./conversations";
+import { addCoTenant, coTenantOptions, removeCoTenant, type AddCoTenant } from "./cotenants";
+import { query, tx, withClient } from "./db";
+import { createTicket, postMessage } from "./domain";
+import { testMailCatalog } from "./esign/mail-v3-fixture";
+import { EsignFlowV3 } from "./esign/v3";
+import { ORG_ID, ORG2_ID } from "./ids";
+import { commitImportBatch } from "./import-batch";
+import { readMgt180Lease } from "./mgt180-lease-page";
+import { requireOrgScope } from "./org-guard";
+import { paperContractFile3, recordPaperContract3, stagePaperFile3 } from "./paper-contract-v3";
+import { tenantHomeLeases } from "./tenant-account";
+import { insertTestAuthSession } from "./test-auth-session";
+import { cloneTestDatabase } from "./test-database-clone";
+import type { Session } from "./types";
+
+// MGT-204-AC3 to AC6, AC10, AC11: a co-tenant on a lease that already exists. Synthetic data in a private clone, real readers.
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, cleanup: Awaited<ReturnType<typeof setup>>;
+let manager: Session, pdf: Uint8Array;
+const prior = { paper: process.env.PAPER_CONTRACT_V3_ENABLED, esign: process.env.ESIGN_ENABLED, mail: process.env.ESIGN_V3_MAIL_ENABLED };
+const flow = new EsignFlowV3({ font: () => readFile("public/fonts/DroidSansFallback-subset.ttf"), enabled: () => true, secret: randomUUID(),
+  catalog: { code: testMailCatalog.code, signing: null }, mail: async () => ({ ok: true, provider: "cloudflare", messageId: randomUUID() }) });
+const one = async (sql: string, args: unknown[] = []) => (await query(sql, args)).rows[0];
+const id = async (sql: string, args: unknown[] = []) => (await one(sql, args)).id as string;
+const flag = (on: boolean) => query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('cotenant_portal_invite',$2::boolean) WHERE id=$1", [ORG_ID, on]);
+
+async function login(role: Session["role"] = null, orgId = ORG_ID): Promise<Session> {
+  const userId = randomUUID(), email = `${userId}@example.com`;
+  await query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,last_sign_in_at,role,aud) VALUES($1,$2,'{}',now(),now(),'authenticated','authenticated')`, [userId, email]);
+  await query("INSERT INTO profiles(id,display_name) VALUES($1,'Fixture') ON CONFLICT(id) DO NOTHING", [userId]);
+  const consent = buildStoredConsent("reconsent");
+  await query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [userId, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  if (role) await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,$3,'active')", [orgId, userId, role]);
+  return { ...staff, userId, email, kind: role ? "staff" : "tenant", role, orgId, liveOrgId: orgId, consent, sessionId: await withClient(c => insertTestAuthSession(c, userId)) };
+}
+/** The account somebody made with their invitation link. */
+async function portalPerson(contactId: string, leaseId: string): Promise<Session> {
+  const { user, email } = await one('SELECT c.user_id::text AS "user", u.email FROM contacts c JOIN auth.users u ON u.id=c.user_id WHERE c.id=$1', [contactId]);
+  return { ...staff, userId: user, email, kind: "tenant", role: null, leaseId, sessionId: await withClient(c => insertTestAuthSession(c, user)) };
+}
+type Person = { contact: string; name: string; phone: string; email: string; s: Session | null };
+let seq = 0;
+async function contact(joined: boolean, orgId = ORG_ID): Promise<Person> {
+  const n = ++seq, s = joined ? await login(null, orgId) : null, name = `Private person ${n}`, phone = `+8869${String(10000000 + n)}`, email = s?.email ?? `private-${n}-${randomUUID()}@example.com`;
+  return { s, name, phone, email, contact: await id("INSERT INTO contacts(org_id,user_id,is_tenant,display_name,phone_e164,email) VALUES($1,$2,true,$3,$4,$5) RETURNING id::text", [orgId, s?.userId ?? null, name, phone, email]) };
+}
+type Made = { id: string; property: string; main: Person };
+async function lease(over: { status?: string; esign?: string; joined?: boolean } = {}): Promise<Made> {
+  const property = await id("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Fixture','TW','TWD','Asia/Taipei') RETURNING id::text", [ORG_ID]);
+  const unit = await id("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'A') RETURNING id::text", [ORG_ID, property]);
+  const made = await id(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor,deposit_months,due_day)
+    VALUES($1,$2,$3,$3,$4,$5,current_date-30,current_date+335,'TWD',1200000,2400000,2,5) RETURNING id::text`, [ORG_ID, property, unit, over.status ?? "active", over.esign ?? "imported"]);
+  const main = await contact(over.joined ?? true);
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, made, main.contact]);
+  if (main.s) main.s.leaseId = made;
+  return { id: made, property, main };
+}
+const fresh = () => { const n = ++seq; return { name: `Added person ${n}`, phone: `+8869${String(20000000 + n)}`, email: `added-${n}-${randomUUID()}@example.com` }; };
+const input = (l: Made | string, who: { contactId: string; confirmedJoined?: boolean } | ReturnType<typeof fresh>): AddCoTenant =>
+  ({ leaseId: typeof l === "string" ? l : l.id, idempotencyKey: randomUUID(), ...who });
+async function add(l: Made | string, who: Parameters<typeof input>[1], by = staff) {
+  const saved = await addCoTenant(by, input(l, who));
+  assert.equal(saved.state, "saved", JSON.stringify(saved));
+  return saved.state === "saved" ? saved.contactId : assert.fail();
+}
+const remove = (l: Made | string, contactId: string, by = staff, key: string = randomUUID()) => removeCoTenant(by, { leaseId: typeof l === "string" ? l : l.id, contactId, idempotencyKey: key });
+const people = async (l: string) => (await query("SELECT contact_id::text AS c, role::text FROM lease_parties WHERE lease_id=$1 ORDER BY role, created_at, contact_id", [l])).rows as { c: string; role: string }[];
+const card = async (l: string, by = staff) => { const page = await readMgt180Lease(by, l); assert.equal(page.state, "ready"); return page.state === "ready" ? page.lease : assert.fail(); };
+/** The tenant's own database role and rules, as every page and route has them. */
+const rows = (who: Session, sql: string, args: unknown[]) => tx(who.userId, async c => (await c.query(sql, args)).rows, requireOrgScope(who));
+const flowError = (key: string) => (error: unknown) => (error as { key?: string }).key === key || assert.fail(String((error as Error)?.message));
+async function signing(l: Made, status: string) {
+  const caseId = await id("INSERT INTO esign_cases(org_id,lease_id,created_by,retention_until) VALUES($1,$2,$3,'infinity') RETURNING id::text", [ORG_ID, l.id, staff.userId]);
+  const version = randomUUID();
+  await query("INSERT INTO esign_versions(id,case_id,body,pdf_bytes,content_digest,state,retention_until) VALUES($1,$2,'Fixture',$3,repeat('a',64),$4::jsonb,'infinity')",
+    [version, caseId, Buffer.from("Fixture"), JSON.stringify({ id: version, body: "Fixture", documentDigest: "a".repeat(64), status: "draft" })]);
+  if (status !== "draft") await query("UPDATE esign_versions SET status=$2 WHERE id=$1", [version, status]);
+}
+/** Waits until something is really blocked by this connection. */
+async function waiting(c: Client) {
+  const pid = (c as unknown as { processID: number }).processID;
+  for (let i = 0; i < 400; i++) {
+    if ((await one("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))) AS yes", [pid])).yes) return;
+    await new Promise(done => setTimeout(done, 25));
+  }
+  assert.fail("nobody is waiting");
+}
+/** Runs `first` in an open transaction, starts `second`, sees it wait, then commits. */
+async function during<T>(first: (c: Client) => Promise<unknown>, second: () => Promise<T>): Promise<T> {
+  const c = new Client({ connectionString: clone.url });
+  await c.connect();
+  try {
+    await c.query("BEGIN");
+    await first(c);
+    const later = second();
+    later.catch(() => {});
+    await waiting(c);
+    await c.query("COMMIT");
+    return await later;
+  } finally { await c.end(); }
+}
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  cleanup = await setup();
+  process.env.ESIGN_ENABLED = process.env.ESIGN_V3_MAIL_ENABLED = process.env.PAPER_CONTRACT_V3_ENABLED = "true";
+  staff.consent = buildStoredConsent("reconsent");
+  await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"esign":true,"paper_contract_v3":true,"tenant_visit":true}'::jsonb,
+    settings=coalesce(settings,'{}')||'{"collect_id":false,"require_id_before_sign":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+  await query("INSERT INTO platform_settings(key,value) VALUES('tenant_visit',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  manager = await login("manager");
+  const doc = await PDFDocument.create();
+  doc.addPage();
+  pdf = await doc.save();
+});
+test.after(async () => {
+  for (const [key, value] of [["PAPER_CONTRACT_V3_ENABLED", prior.paper], ["ESIGN_ENABLED", prior.esign], ["ESIGN_V3_MAIL_ENABLED", prior.mail]] as const) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  try { await cleanup?.(); } finally { await clone?.cleanup(); }
+});
+
+test("MGT-204-AC3/AC6: a new person and an existing one become co-tenants; the main tenant stays; nothing is sent", async () => {
+  const l = await lease(), notices = (await one("SELECT count(*)::int AS n FROM notifications")).n;
+  const typed = fresh(), first = await add(l, typed, manager), old = await contact(false), second = await add(l, { contactId: old.contact });
+  assert.equal(second, old.contact);
+  assert.deepEqual(await people(l.id), [{ c: l.main.contact, role: "primary" }, { c: first, role: "co_tenant" }, { c: second, role: "co_tenant" }]);
+  const saved = await one("SELECT display_name AS name, phone_e164 AS phone, email::text, is_tenant FROM contacts WHERE id=$1", [first]);
+  assert.deepEqual(saved, { ...typed, is_tenant: true });
+  assert.equal((await one("SELECT count(*)::int AS n FROM invitations WHERE lease_id=$1", [l.id])).n, 0, "the link is made on the card");
+  assert.equal((await one("SELECT count(*)::int AS n FROM notifications")).n, notices);
+  // Each has a card of their own (MGT-160-AC7), the page offers both actions, and the lease's terms haven't moved.
+  const page = await card(l.id);
+  assert.deepEqual(page.coTenants, { add: { paper: true }, remove: { [first]: "allowed", [second]: "allowed" }, invited: [] });
+  await issue({ contact: first, lease: l.id, kind: "tenant" } as Fixture);
+  assert.deepEqual((await card(l.id)).coTenants?.invited, [first]);
+  assert.deepEqual(await one("SELECT rent_amount_minor::int AS rent, deposit_amount_minor::int AS deposit, status::text FROM leases WHERE id=$1", [l.id]), { rent: 1200000, deposit: 2400000, status: "active" });
+});
+
+test("MGT-204-AC3: what is typed is checked, and an Email that is taken is said", async () => {
+  const l = await lease(), typed = fresh(), taken = await contact(false);
+  for (const [over, key] of [[{ name: " " }, "errors.required"], [{ phone: "" }, "errors.required"], [{ phone: "abc" }, "errors.phone"], [{ email: "abc" }, "errors.email"], [{ email: taken.email }, "errors.tenantExists"]] as const)
+    await assert.rejects(addCoTenant(staff, input(l, { ...typed, ...over })), flowError(key), JSON.stringify(over));
+  assert.deepEqual(await addCoTenant(staff, input(l, { contactId: l.main.contact })), { state: "exists", name: l.main.name });
+  assert.equal((await people(l.id)).length, 1);
+});
+
+test("MGT-204-AC4/AC5: which leases take another tenant, and the one reason why not", async () => {
+  const cases: [string, Made, Awaited<ReturnType<typeof card>>["coTenants"]][] = [
+    ["not sent yet", await lease({ status: "draft", esign: "not_sent" }), { add: { paper: false }, remove: {}, invited: [] }],
+    ["not sent, as the wizard saves it", await lease({ status: "pending_signature", esign: "sent" }), { add: { paper: false }, remove: {}, invited: [] }],
+    ["imported", await lease(), { add: { paper: true }, remove: {}, invited: [] }],
+  ];
+  for (const status of ["draft", "sent", "partially_signed"]) {
+    const l = await lease({ status: "pending_signature", esign: "sent" }); await signing(l, status);
+    cases.push([`signing ${status}`, l, { add: { blocked: "unfinished", paper: false }, remove: {}, invited: [] }]);
+  }
+  const voided = await lease({ status: "pending_signature", esign: "sent" }); await signing(voided, "voided");
+  cases.push(["voided", voided, { add: { paper: false }, remove: {}, invited: [] }]);
+  const signed = await lease({ esign: "fully_signed" });
+  cases.push(["signed online", signed, { add: { blocked: "online", paper: false }, remove: {}, invited: [] }]);
+  const paper = await lease({ esign: "fully_signed" });
+  await query(`INSERT INTO audit_log(org_id,table_name,row_id,action,event_type,new_row) VALUES($1,'lease_paper_contracts',$2,'insert','paper_contract_recorded',jsonb_build_object('leaseId',$3::text))`, [ORG_ID, randomUUID(), paper.id]);
+  cases.push(["signed on paper", paper, { add: { paper: true }, remove: {}, invited: [] }]);
+  for (const [label, l, expected] of cases) {
+    assert.deepEqual((await card(l.id)).coTenants, expected, label);
+    const blocked = expected?.add?.blocked, result = await addCoTenant(staff, input(l, fresh()));
+    assert.equal(result.state, blocked ?? "saved", label);
+    assert.equal((await people(l.id)).length, blocked ? 1 : 2, label);
+  }
+  for (const status of ["ended", "terminated", "cancelled"]) {
+    const l = await lease(); await query("UPDATE leases SET status=$2 WHERE id=$1", [l.id, status]);
+    assert.equal((await card(l.id)).coTenants, undefined, status);
+    await assert.rejects(addCoTenant(staff, input(l, fresh())), flowError("errors.notFound"), status);
+  }
+  const gone = await lease(); await query("UPDATE leases SET moved_out_on=current_date-3 WHERE id=$1", [gone.id]);
+  assert.equal((await card(gone.id)).coTenants, undefined, "moved out");
+});
+
+test("MGT-204-AC9/AC9b, PLT-60-AC14f: an existing account sees the lease at once and nothing from before; the first tenant learns nothing new", async () => {
+  const l = await lease(), main = l.main.s!, other = await contact(true), him = other.s!;
+  const thread = await id("INSERT INTO message_threads(org_id,kind,lease_id,property_id) VALUES($1,'lease',$2,$3) RETURNING id::text", [ORG_ID, l.id, l.property]);
+  await query("INSERT INTO thread_participants(org_id,thread_id,contact_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [ORG_ID, thread, l.main.contact]);
+  await postMessage(main, thread, "Private earlier message");
+  const ticket = await createTicket(main, { leaseId: l.id, category: "plumbing", title: "Private earlier repair", description: "Private description" }, { choice: "authorised_entry", slots: [], requestId: randomUUID() });
+  const bill = async (to: string | null, amount: number) => {
+    const made = await id("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,status) VALUES($1,$2,$3,$4,$5,'TWD',current_date+10,'open') RETURNING id::text", [ORG_ID, l.property, l.id, to, randomUUID()]);
+    await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Fixture',$3,$3)", [ORG_ID, made, amount]);
+    return made;
+  };
+  const addressed = await bill(l.main.contact, 80000), shared = await bill(null, 20000);
+  const payment = await id(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,reference,status,source,submitted_by)
+    VALUES($1,$2,$3,$4,'TWD',1000,current_date,'bank_transfer','98765','private-ref','submitted','tenant_portal',$5) RETURNING id::text`, [ORG_ID, l.property, l.id, l.main.contact, main.userId]);
+  assert.deepEqual(await rows(him, "SELECT id FROM leases WHERE id=$1", [l.id]), [], "before: no lease");
+
+  // The page says what will happen first; without that the row isn't written.
+  assert.deepEqual(await addCoTenant(staff, input(l, { contactId: other.contact })), { state: "joins", name: other.name });
+  assert.equal((await people(l.id)).length, 1);
+  await add(l, { contactId: other.contact, confirmedJoined: true });
+  him.leaseId = l.id;
+
+  assert.ok((await tenantHomeLeases(him, true)).leases.some(x => x.lease_id === l.id), "the lease is there on the next page load");
+  assert.deepEqual((await conversationMessages(him, thread)).map(m => m.body), []);
+  assert.deepEqual(await rows(him, "SELECT body FROM messages WHERE thread_id=$1", [thread]), []);
+  const repair = await tenantRepairView(him, l.id, ticket);
+  assert.equal(repair.state, "list");
+  for (const [table, column, key] of [["maintenance_tickets", "id", ticket], ["contacts", "id", l.main.contact], ["lease_parties", "contact_id", l.main.contact], ["payments", "id", payment], ["invoices", "id", addressed],
+    ["invoice_lines", "invoice_id", addressed]] as const) assert.deepEqual(await rows(him, `SELECT ${column} FROM ${table} WHERE ${column}=$1`, [key]), [], table);
+  // Bills as today for a second signer: the lease's total, and a bill that names nobody.
+  const total = "SELECT balance_minor::text AS balance FROM app.f20_lease_due($1,$2)";
+  assert.deepEqual(await rows(him, total, [ORG_ID, l.id]), [{ balance: "100000" }]);
+  assert.equal((await rows(him, "SELECT id FROM invoices WHERE id=$1", [shared])).length, 1);
+  const told = JSON.stringify([await tenantHomeLeases(him, true), repair]);
+  for (const hidden of [l.main.name, l.main.phone, l.main.email, "98765", "private-ref", "Private earlier", "Private description"]) assert.ok(!told.includes(hidden), hidden);
+
+  // The first tenant: nothing about the new person, and their own things as before.
+  for (const [table, column] of [["contacts", "id"], ["lease_parties", "contact_id"]]) assert.deepEqual(await rows(main, `SELECT ${column} FROM ${table} WHERE ${column}=$1`, [other.contact]), [], table);
+  const mine = JSON.stringify([await tenantHomeLeases(main, true), await tenantRepairView(main, l.id, ticket), await conversationMessages(main, thread)]);
+  for (const hidden of [other.name, other.phone, other.email]) assert.ok(!mine.includes(hidden), hidden);
+  assert.equal((await tenantRepairView(main, l.id, ticket)).state, "progress");
+  assert.equal((await one("SELECT bill_to_contact_id::text AS c FROM invoices WHERE id=$1", [addressed])).c, l.main.contact, "whom a bill is addressed to doesn't change");
+  assert.deepEqual(await rows(main, total, [ORG_ID, l.id]), [{ balance: "100000" }]);
+  // From now on both are in the conversation.
+  await postMessage(staff, thread, "Later message");
+  assert.deepEqual((await conversationMessages(him, thread)).map(m => m.body), ["Later message"]);
+
+  // AC10: taken out again, everything is closed on the next page load, and the main tenant keeps theirs.
+  assert.equal((await remove(l, other.contact)).state, "saved");
+  assert.ok(!(await tenantHomeLeases(him, true)).leases.some(x => x.lease_id === l.id));
+  for (const [table, key] of [["leases", l.id], ["invoices", shared], ["message_threads", thread]]) assert.deepEqual(await rows(him, `SELECT id FROM ${table} WHERE id=$1`, [key]), [], table);
+  assert.deepEqual(await rows(him, "SELECT id FROM messages WHERE thread_id=$1", [thread]), []);
+  await assert.rejects(postMessage(him, thread, "Again"));
+  assert.equal((await conversationMessages(main, thread)).length, 2);
+  assert.equal((await one("SELECT count(*)::int AS n FROM contacts WHERE id=$1 AND archived_at IS NULL AND is_tenant", [other.contact])).n, 1, "the contact stays");
+});
+
+test("MGT-204-AC4: on a lease signed on paper the added tenant reads the uploaded contract, as every signer, until they are taken out", async () => {
+  const l = await lease({ status: "pending_signature", esign: "sent" }), p = await contact(true), out = await contact(true);
+  const stage = await stagePaperFile3(staff, { leaseId: l.id, requestId: randomUUID(), fileName: "contract.pdf", bytes: pdf });
+  assert.ok(stage.ok);
+  const day = (await one("SELECT (now() AT TIME ZONE 'Asia/Taipei')::date::text AS day")).day;
+  assert.ok((await recordPaperContract3(staff, { leaseId: l.id, requestId: randomUUID(), signedOn: day, stagedIds: [stage.stagedId] })).ok);
+  const file = await id("SELECT f.id::text FROM app.lease_paper_contract_files f JOIN app.lease_paper_contracts c ON c.id=f.contract_id WHERE c.lease_id=$1", [l.id]);
+  const read = (who: Person) => paperContractFile3(who.s!, l.id, file).catch(() => null);
+  assert.deepEqual((await card(l.id)).coTenants?.add, { paper: true });
+  assert.equal(await read(p), null);
+  await add(l, { contactId: p.contact, confirmedJoined: true });
+  assert.ok(await read(p));
+  assert.equal(await read(out), null, "somebody who isn't on the lease");
+  assert.equal((await remove(l, p.contact)).state, "saved");
+  assert.equal(await read(p), null);
+});
+
+test("MGT-204-AC10: only this lease's invitation stops; one for another lease keeps working", async () => {
+  const here = await lease(), there = await lease(), typed = await contact(false);
+  await add(here, { contactId: typed.contact });
+  const f = { contact: typed.contact, lease: here.id, kind: "tenant" } as Fixture, sent = await issue(f);
+  assert.ok(!sent.activated);
+  await query(`INSERT INTO notifications(org_id,channel,event_type,recipient_contact_id,lease_id,status,dedupe_key,body) VALUES($1,'email','message_received',$2,$3,'queued',$4,'Fixture')`, [ORG_ID, typed.contact, here.id, randomUUID()]);
+  assert.equal((await remove(here, typed.contact)).state, "saved");
+  assert.equal((await describeInviteForPage(sent.token)).view.state, "revoked");
+  assert.deepEqual((await query("SELECT status::text FROM notifications WHERE recipient_contact_id=$1 AND lease_id=$2", [typed.contact, here.id])).rows, [{ status: "cancelled" }]);
+
+  await add(there, { contactId: typed.contact });
+  const other = await issue({ ...f, lease: there.id });
+  assert.ok(!other.activated);
+  await add(here, { contactId: typed.contact });
+  assert.equal((await remove(here, typed.contact)).state, "saved");
+  assert.equal((await describeInviteForPage(other.token)).view.state, "ready", "the other lease's link");
+  assert.equal((await people(there.id)).length, 2);
+});
+
+test("MGT-204-AC10: who can't be taken out: the main tenant, somebody who joined here, somebody with an account who did something here", async () => {
+  const l = await lease();
+  assert.deepEqual(await remove(l, l.main.contact), { state: "stale" });
+  const typed = fresh(), joined = await add(l, typed), sent = await issue({ contact: joined, lease: l.id, kind: "tenant" } as Fixture);
+  assert.ok(!sent.activated);
+  assert.equal((await web({ token: sent.token } as Fixture)).ok, true);
+  assert.equal((await card(l.id)).coTenants?.remove[joined], "joined");
+  assert.deepEqual(await remove(l, joined), { state: "joined", name: typed.name });
+
+  const thread = await id("INSERT INTO message_threads(org_id,kind,lease_id,property_id) VALUES($1,'lease',$2,$3) RETURNING id::text", [ORG_ID, l.id, l.property]);
+  const did: [string, (p: Person) => Promise<unknown>][] = [
+    ["wrote a message", p => postMessage(p.s!, thread, "Fixture")],
+    ["reported a repair", p => createTicket(p.s!, { leaseId: l.id, category: "other", title: "Fixture", description: "Fixture" }, { choice: "authorised_entry", slots: [], requestId: randomUUID() })],
+    ["reported a payment", p => query("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',100,current_date,'bank_transfer','submitted','tenant_portal',$5)", [ORG_ID, l.property, l.id, p.contact, p.s!.userId])],
+  ];
+  for (const [label, act] of did) {
+    const p = await contact(true);
+    await add(l, { contactId: p.contact, confirmedJoined: true });
+    p.s!.leaseId = l.id;
+    assert.equal((await card(l.id)).coTenants?.remove[p.contact], "allowed", `before: ${label}`);
+    await act(p);
+    assert.equal((await card(l.id)).coTenants?.remove[p.contact], "joined", label);
+    assert.deepEqual(await remove(l, p.contact), { state: "joined", name: p.name }, label);
+    assert.ok((await people(l.id)).some(x => x.c === p.contact), label);
+  }
+  const blocked = await lease({ status: "pending_signature", esign: "sent" }), waitingFor = await add(blocked, fresh());
+  await signing(blocked, "sent");
+  assert.deepEqual(await remove(blocked, waitingFor), { state: "stale" }, "an unfinished signing names them");
+});
+
+test("MGT-204-AC11: only an administrator or manager of this company, with the switch on; who and when are kept", async () => {
+  const l = await lease(), typed = await contact(false), key = randomUUID();
+  const strangers: [string, Session][] = [["accountant", await login("accountant")], ["maintenance", await login("maintenance")], ["another company", await login("admin", ORG2_ID)], ["the tenant", l.main.s!]];
+  for (const [label, who] of strangers) {
+    await assert.rejects(addCoTenant(who, input(l, { contactId: typed.contact })), label);
+    await assert.rejects(coTenantOptions(who, l.id).then(x => who.orgId === ORG_ID ? x : assert.ok(!x.tenants.some(t => t.id === typed.contact)) ?? Promise.reject(new Error("nothing of this company"))), label);
+    await assert.rejects(remove(l, typed.contact, who), label);
+  }
+  assert.equal((await card(l.id, strangers[0][1])).coTenants, undefined);
+  const foreign = await contact(false, ORG2_ID);
+  await assert.rejects(addCoTenant(staff, input(l, { contactId: foreign.contact })), flowError("errors.notFound"));
+  await flag(false);
+  try {
+    assert.equal((await card(l.id)).coTenants?.add, undefined);
+    await assert.rejects(addCoTenant(staff, input(l, { contactId: typed.contact })), flowError("errors.notFound"));
+  } finally { await flag(true); }
+  assert.equal((await people(l.id)).length, 1);
+
+  await add(l, { contactId: typed.contact }, manager);
+  assert.equal((await remove(l, typed.contact, staff, key)).state, "saved");
+  assert.equal((await remove(l, typed.contact, staff, key)).state, "saved", "pressed twice");
+  const kept = (await query("SELECT action::text, actor_user_id::text AS who, occurred_at IS NOT NULL AS dated FROM audit_log WHERE table_name='lease_parties' AND coalesce(new_row,old_row)->>'lease_id'=$1 AND coalesce(new_row,old_row)->>'contact_id'=$2 ORDER BY id", [l.id, typed.contact])).rows;
+  assert.deepEqual(kept, [{ action: "insert", who: manager.userId, dated: true }, { action: "delete", who: staff.userId, dated: true }]);
+  const options = await coTenantOptions(manager, l.id);
+  assert.deepEqual(options.tenants.find(t => t.id === typed.contact), { id: typed.contact, name: typed.name, phone: typed.phone, email: typed.email, joined: false });
+  assert.equal(options.tenants.find(t => t.id === l.main.contact)?.joined, true);
+});
+
+test("MGT-204-AC11: pressing twice, or two people at once, adds one person", async () => {
+  const l = await lease(), typed = fresh(), same = input(l, typed);
+  const [a, b] = await Promise.all([addCoTenant(staff, same), addCoTenant(staff, same)]);
+  assert.deepEqual(a, b);
+  assert.equal((await people(l.id)).length, 2);
+  assert.equal((await one("SELECT count(*)::int AS n FROM contacts WHERE email=$1", [typed.email])).n, 1);
+  const picked = await contact(false);
+  const both = await Promise.all([addCoTenant(staff, input(l, { contactId: picked.contact })), addCoTenant(manager, input(l, { contactId: picked.contact }))]);
+  assert.deepEqual(both.map(x => x.state).sort(), ["exists", "saved"]);
+  assert.equal((await people(l.id)).length, 3);
+});
+
+test("MGT-204-AC5: adding while a signing is being sent: whichever is first wins, and no signing goes out without a tenant", async () => {
+  const send = async (l: Made) => ({ leaseId: l.id, pair: "company_tenant" as const, foreign: [], pdf, preparedTerms: (await flow.sendForm(staff, l.id)).preparedTerms });
+  const first = await lease({ status: "pending_signature", esign: "sent" }), prepared = await send(first);
+  await add(first, fresh());
+  await assert.rejects(flow.send(staff, prepared), "the text was prepared for one tenant");
+  assert.equal((await one("SELECT count(*)::int AS n FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id WHERE c.lease_id=$1 AND v.status<>'draft'", [first.id])).n, 0);
+
+  const second = await lease({ status: "pending_signature", esign: "sent" });
+  await flow.send(staff, await send(second));
+  assert.equal((await addCoTenant(staff, input(second, fresh()))).state, "unfinished");
+  // Sent while the addition waits for the lease: the addition reads the facts again and adds nobody.
+  const third = await lease({ status: "pending_signature", esign: "sent" });
+  const late = await during(async c => {
+    await c.query("SELECT 1 FROM leases WHERE id=$1 FOR UPDATE", [third.id]);
+    const made = (await c.query("INSERT INTO esign_cases(org_id,lease_id,created_by,retention_until) VALUES($1,$2,$3,'infinity') RETURNING id", [ORG_ID, third.id, staff.userId])).rows[0].id;
+    await c.query("INSERT INTO esign_versions(id,case_id,body,pdf_bytes,content_digest,state,retention_until) VALUES($1,$2,'Fixture',$3,repeat('a',64),$4::jsonb,'infinity')",
+      [randomUUID(), made, Buffer.from("Fixture"), JSON.stringify({ body: "Fixture", documentDigest: "a".repeat(64), status: "draft" })]);
+  }, () => addCoTenant(staff, input(third, fresh())));
+  assert.equal(late.state, "unfinished");
+  assert.equal((await people(third.id)).length, 1);
+});
+
+test("MGT-204-AC10: removing while the person joins, or writes: they keep the lease; removed first, the link is dead", async () => {
+  const l = await lease();
+  for (let i = 0; i < 4; i++) {
+    const typed = await contact(false);
+    await add(l, { contactId: typed.contact });
+    const sent = await issue({ contact: typed.contact, lease: l.id, kind: "tenant" } as Fixture);
+    assert.ok(!sent.activated);
+    const [join, out] = await Promise.all([web({ token: sent.token } as Fixture).catch(() => ({ ok: false })), remove(l, typed.contact)]);
+    const on = (await people(l.id)).some(x => x.c === typed.contact), used = (await one("SELECT status::text FROM invitations WHERE contact_id=$1", [typed.contact])).status;
+    assert.deepEqual([out.state, on, used], join.ok ? ["joined", true, "accepted"] : ["saved", false, "revoked"], `round ${i}`);
+  }
+  const p = await contact(true), thread = await id("INSERT INTO message_threads(org_id,kind,lease_id,property_id) VALUES($1,'lease',$2,$3) RETURNING id::text", [ORG_ID, l.id, l.property]);
+  await add(l, { contactId: p.contact, confirmedJoined: true });
+  const out = await during(c => c.query("INSERT INTO messages(org_id,thread_id,sender_user_id,sender_contact_id,body) VALUES($1,$2,$3,$4,'Fixture')", [ORG_ID, thread, p.s!.userId, p.contact]), () => remove(l, p.contact));
+  assert.equal(out.state, "joined", "a message being written counts");
+});
+
+test("MGT-204: once a renewal was made from a lease, its people stay as they are and the page offers nothing", async () => {
+  const l = await lease(), on = await add(l, fresh());
+  await query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,previous_lease_id)
+    SELECT org_id,property_id,unit_id,target_unit_id,'draft',end_date+1,end_date+365,currency,rent_amount_minor,id FROM leases WHERE id=$1`, [l.id]);
+  assert.equal((await card(l.id)).coTenants, undefined);
+  await assert.rejects(addCoTenant(staff, input(l, fresh())), flowError("errors.notFound"));
+  assert.deepEqual(await remove(l, on), { state: "stale" });
+});
+
+test("MGT-204, an imported lease from start to end: import, add, the person joins, both are asked about a vendor's visit", async () => {
+  const mark = randomUUID().slice(0, 8);
+  const saved = await commitImportBatch(staff, { fileName: `${mark}.csv`, rows: [{ line: 2, propertyName: `合成${mark}`, address: `台北市合成路${mark}號`, ownerName: `屋主${mark}`, ownerEmail: "", rentalMode: "整層", unitLabel: "5F", roomLabel: "",
+    roomType: "", area: "", rent: "20000", tenantName: `租客${mark}`, tenantPhone: "0912345678", tenantEmail: "", startDate: "2026-06-01", endDate: "2033-05-31", deposit: "0", dueDay: "5", electricity: "", rate: "", billKwh: "", billAmount: "",
+    opening: "", depositReason: "", rateReason: "", notes: "" }] });
+  assert.deepEqual([saved.errors.filter(e => e.severity === "error"), saved.created.leases], [[], 1]);
+  const l = await one("SELECT l.id::text, l.property_id::text AS property, lp.contact_id::text AS main FROM leases l JOIN properties p ON p.id=l.property_id JOIN lease_parties lp ON lp.lease_id=l.id WHERE p.name=$1", [`合成${mark}`]);
+  const join = async (contactId: string) => {
+    const sent = await issue({ contact: contactId, lease: l.id, kind: "tenant" } as Fixture);
+    assert.ok(!sent.activated);
+    assert.equal((await web({ token: sent.token } as Fixture)).ok, true);
+    return portalPerson(contactId, l.id);
+  };
+  const main = await join(l.main), typed = fresh(), added = await add(l.id, typed), other = await join(added);
+  for (const who of [main, other]) assert.ok((await tenantHomeLeases(who, true)).leases.some(x => x.lease_id === l.id));
+  assert.equal((await tx(staff.userId, async c => (await c.query("SELECT count(*)::int AS n FROM lease_parties WHERE lease_id=$1 AND role IN ('primary','co_tenant')", [l.id])).rows[0].n, requireOrgScope(staff))), 2);
+  // MGT-204-AC9b: each repair is its own person's. The question about a visit itself comes with #749.
+  const ticket = await createTicket(main, { leaseId: l.id, category: "plumbing", title: "Fixture", description: "Private description" }, { choice: "authorised_entry", slots: [], requestId: randomUUID() });
+  assert.equal((await tenantRepairView(main, l.id, ticket)).state, "progress");
+  const theirs = await tenantRepairView(other, l.id, ticket);
+  assert.equal(theirs.state, "list");
+  assert.ok(!JSON.stringify(theirs).includes("Private description"));
+});

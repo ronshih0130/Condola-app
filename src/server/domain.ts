@@ -855,6 +855,12 @@ async function linkTenant(
   return { contactId: contact.id, tenantUserId };
 }
 
+/** MGT-204-AC3: the same for somebody who is added to a lease that already exists. */
+export async function linkLeaseTenant(client: Client, session: Session, input: Parameters<typeof linkTenant>[2]) {
+  await assertCustomAuthorityOn(client, session, "leases.edit");
+  return linkTenant(client, session, input);
+}
+
 /**
  * A 租客 row with no portal login yet keeps that row and gains a new user.
  * Sandbox firms, and any email that already has a login, get a synthetic
