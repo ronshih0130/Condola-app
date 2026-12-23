@@ -1,2 +1,3 @@
 tsx --test --test-force-exit
 src/server/ended-lease-bills.test.tsx
+src/server/rent-mail-lease-link.test.ts

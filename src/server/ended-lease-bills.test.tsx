@@ -4,9 +4,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { endedBillRow, endedBillsToPay, type EndedLeaseBill } from "./ended-lease-bills-rules";
 import { EndedBillList, EndedBillsFailed, EndedBillsLine } from "../components/v3/tenant/ended-bills";
-import { renderB136RentMail, type B136MailContext } from "./b136-rent-mail";
 
-// TEN-64: the open bills of leases that have ended, on 繳款 and 首頁, and the lease in the reminder Email's link.
+// TEN-64: the open bills of leases that have ended, on 繳款 and 首頁.
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
 const A = "00000000-0000-4000-8000-0000000000a1", B = "00000000-0000-4000-8000-0000000000b2";
 const bill = (over: Partial<EndedLeaseBill> = {}): EndedLeaseBill => ({ leaseId: A, place: "示範大樓 2F A", company: "示範物業", currency: "TWD", balanceMinor: 600_000, pendingMinor: 0, signs: true, ...over });
@@ -49,18 +48,4 @@ test("TEN-64-AC6: what can't be read says so, with a way to try again", () => {
   for (const node of [<EndedBillsFailed key="a" locale="zh-TW" href="/t/pay" />, <EndedBillsLine key="b" result={{ state: "unavailable" }} locale="zh-TW" />]) {
     assert.equal(text(node), "|目前無法載入，請再試一次。|再試一次|"); assert.match(renderToStaticMarkup(node), /href="\/t\/pay"/);
   }
-});
-
-test("TEN-64-AC7: the reminder Email's link names the lease; the text is the same", () => {
-  const context: B136MailContext = { kind: "rent_overdue", email: "tenant@example.test", locale: "zh-TW", name: "示範租客", company: "示範物業", companyEmail: "office@example.test", companyPhone: null,
-    dueDate: "2026-12-05", periodStart: "2026-12-01", balanceMinor: "600000", currency: "TWD", address: "示範大樓", unitLabel: "2F", roomLabel: "A" };
-  for (const locale of ["zh-TW", "en"]) for (const kind of ["rent_due", "rent_overdue"]) {
-    const before = renderB136RentMail({ ...context, locale, kind }, "https://example.test")!, after = renderB136RentMail({ ...context, locale, kind, leaseId: A }, "https://example.test")!;
-    const url = `https://example.test/t/pay?lease=${A}&via=n`;
-    assert.equal(after.path, `/t/pay?lease=${A}&via=n`); assert.ok(after.text.includes(url)); assert.ok(after.html.includes(url.replace("&", "&amp;")));
-    assert.equal(after.text.replace(url, "https://example.test/t/pay"), before.text);
-    assert.equal(after.html.replaceAll(url.replace("&", "&amp;"), "https://example.test/t/pay"), before.html);
-    assert.equal(after.subject, before.subject);
-  }
-  assert.equal(renderB136RentMail({ ...context, leaseId: "not an id" }, "https://example.test")!.path, "/t/pay");
 });
