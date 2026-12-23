@@ -18,7 +18,9 @@ export async function actionAcceptReconsent(formData: FormData) {
   }
   const identity = await readSignupIdentity();
   if (!identity) redirect("/login");
-  const session = await guardEffectiveSession(await readSession(), null);
+  // People accept the terms for themselves, so no work permission is asked, also not of a custom role. The session only
+  // chooses the page that follows; whose acceptance is written down comes from the sign-in.
+  const session = await readSession();
   const raw = text(formData.get("next"));
   // The brand lookup runs only when `next` gives no usable destination (flag OFF adds no query otherwise).
   const next = consentNextPath(raw, "") || (session ? await roleHomeForSession(session) : "/signup/firm");
