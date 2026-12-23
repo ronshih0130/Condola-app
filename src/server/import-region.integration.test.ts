@@ -41,7 +41,7 @@ test("server selects regional profile on each operation and rejects mismatched t
     await db.query("UPDATE organizations SET jurisdiction_id=NULL WHERE id=$1",[ORG_ID]);
     assert.equal((await tx(USERS.admin,c => loadImportRegion(c,ORG_ID),{orgId:ORG_ID,environment:"live"}))?.jurisdictionId,tw);
     await db.query("UPDATE organizations SET jurisdiction_id=$2 WHERE id=$1",[ORG_ID,tw]);
-    const row = {line:7,propertyName:name,address:`台北測試路${suffix}號`,ownerName:"測試屋主",ownerEmail:"",
+    const row = {line:7,propertyName:name,address:`台北測試路${suffix}號`,ownerName:`測試屋主${suffix}`,ownerEmail:"",
       rentalMode:"整層",unitLabel:"5F",roomLabel:"",roomType:"",area:"12",rent:"10000",tenantName:"測試租客",
       tenantPhone:"0912777555",tenantEmail:"",startDate:"2027-11-01",endDate:"2028-10-31",deposit:"20000",
       dueDay:"5",electricity:"",rate:"",billKwh:"",billAmount:"",opening:"",depositReason:"",rateReason:"",notes:""};
@@ -92,7 +92,7 @@ test("server selects regional profile on each operation and rejects mismatched t
     await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"import_error_details":false}'::jsonb WHERE id=$1`,[ORG_ID]);
     assert.equal(await tx(USERS.admin,c => loadImportRegion(c,ORG_ID),{orgId:ORG_ID,environment:"live"}),null);
     await assert.doesNotReject(previewImport(session,{fileName:"legacy.csv",rows:[{...row,propertyName:badName}]}));
-    const legacy = await commitImportBatch(session,{fileName:"legacy.csv",rows:[{...row,propertyName:badName,address:`台北舊路${suffix}號`,tenantPhone:"0912777557"}]});
+    const legacy = await commitImportBatch(session,{fileName:"legacy.csv",rows:[{...row,propertyName:badName,ownerName:`舊屋主${suffix}`,address:`台北舊路${suffix}號`,tenantPhone:"0912777557"}]});
     assert.equal(legacy.created.leases,1);
     const oldProperty = (await db.query<{id:string;country_code:string;currency:string;timezone:string}>(`SELECT id::text,country_code,currency,timezone
       FROM properties WHERE org_id=$1 AND name=$2`,[ORG_ID,badName])).rows[0];
