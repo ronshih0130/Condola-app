@@ -10,7 +10,7 @@
 --   app.b088_current_slots, app.b088_record_visit: 20261121150000_b088_ten_visit.sql
 --   app.rm_reopen_tenant_pending: 20261231090000_rm_reopen.sql
 --   app.b088_time_state, app.b095_blocker, app.b095_vendor_visit, app.b095_staff_visit, app.b088_tenant_visits:
---     20261231235040_visit_time_no_estimate.sql
+--     20261231235320_visit_time_no_estimate.sql
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
