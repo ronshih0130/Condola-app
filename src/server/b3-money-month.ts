@@ -665,6 +665,19 @@ SELECT i.id::text AS invoice_id
 }
 
 /**
+ * MGT-200-AC6: the month row (YYYY-MM) of the oldest pending report dated before the end of the closing month, as THIS
+ * page attaches it, so the 月結 link opens a page that shows it. NULL when no bill row holds it: 「待你處理」 lists such
+ * a report in every month. $1 org, $2 first day of the closing month, $3 the captured instant.
+ */
+export function oldestReportMonthSql(leaseEnd: boolean): string {
+  return `${leaseEnd ? B124_POPULATION_SQL : POPULATION_SQL}
+SELECT (SELECT to_char(min(a.month), 'YYYY-MM') FROM attachments a WHERE a.report_id = p.id) AS month
+  FROM pending_reports p
+ WHERE p.paid_on < $2::date + interval '1 month'
+ ORDER BY p.paid_on, p.submitted_at, p.id LIMIT 1`;
+}
+
+/**
  * MGT-180-AC4 (the lease page 繳款 tab): EVERY month of ONE lease, newest first, from the same effective population as
  * the money month page (the TENANT_MONTHS projection above without its six-month window), so a row's status word is
  * exactly the money page's. The caller applies moneyMonthStatus to counted rows and the same lease_end_invoices decision as the
