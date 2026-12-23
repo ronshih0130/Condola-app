@@ -656,6 +656,16 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
         // Spec-Change: MGT-198-AC1 — 試算 also sends who pays the Taipower bill; nothing else in the shared action changes.
         .replace('    overrideReason: text(formData.get("overrideReason")),\n', '$&    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n')
+        // Spec-Change: a billed electricity reading (CoS 2026-12-22) — under 3.0 a refused 試算 keeps the typed readings and price; without it the address is the same.
+        .replace('import { meterUsageKwh } from "./utility-post";\n', '$&import { brandV3ReadForOrg } from "./brand-v3";\nimport { typedReadingParams } from "../lib/typed-readings";\n')
+        .replace("function utilityBack(formData: FormData) {\n", "/** `keep` (3.0): the readings and the price too, so a refused registration isn't typed again. */\nfunction utilityBack(formData: FormData, keep = false) {\n")
+        .replace('  if (kwh) params.set("kwh", kwh);\n', `$&  if (keep) {
+    params.set("rate", text(formData.get("rate")).trim().slice(0, 16));
+    for (const row of typedReadingParams(formData.getAll("spaceId").map((space, index) => ({ space: String(space), prev: fieldAt(formData, "prevKwh", index) ?? "", curr: fieldAt(formData, "currKwh", index) ?? "" })))) params.append("typed", row);
+  }
+`)
+        .replace('  const back = utilityBack(formData);\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n', '  let keep = false;\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n    keep = await brandV3ReadForOrg(session.orgId);\n')
+        .replace(/(await prepareUtilityRun\(session, utilityInput\(formData\)\);\n[^\n]*\n  \} catch \(error\) \{\n    bounce\()back, error/, "$1utilityBack(formData, keep), error")
         // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
         .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
           ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>

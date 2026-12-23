@@ -140,7 +140,6 @@
   "src/server/bank-matching.ts#bankMatchingEnabled": "bank.reconcile",
   "src/server/bank-matching.ts#importBankFile": "bank.reconcile",
   "src/server/bank-matching.ts#decideBankMatch": "bank.reconcile",
-  "src/server/consent-actions.ts#actionAcceptReconsent": null,
   "src/server/consent-actions.ts#actionAcceptPortalConsent": null,
   "src/server/deposit-rules-actions.ts#actionDepositPolicy": "leases.edit",
   "src/server/deposit-settlement.ts#isDepositSettlementEnabled": "pay.record",

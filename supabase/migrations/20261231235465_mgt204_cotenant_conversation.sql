@@ -161,8 +161,12 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION app.mgt204_party_changed() FROM PUBLIC, anon, authenticated, service_role;
 -- Named to run before mgt185a_party, which takes the unit's lock: the lease comes first.
-CREATE TRIGGER aa_mgt204_party_changed AFTER INSERT OR DELETE OR UPDATE OF lease_id, contact_id, role ON public.lease_parties
+CREATE TRIGGER aa_mgt204_party_changed AFTER INSERT OR DELETE ON public.lease_parties
   FOR EACH ROW EXECUTE FUNCTION app.mgt204_party_changed();
+-- Lease, person and role are all that count here. An update that leaves the three as they are locks nothing.
+CREATE TRIGGER aa_mgt204_party_updated AFTER UPDATE ON public.lease_parties
+  FOR EACH ROW WHEN ((OLD.lease_id, OLD.contact_id, OLD.role) IS DISTINCT FROM (NEW.lease_id, NEW.contact_id, NEW.role))
+  EXECUTE FUNCTION app.mgt204_party_changed();
 
 -- ---------- What the others on the lease see of a repair (PLT-60-AC14f-4) ----------
 

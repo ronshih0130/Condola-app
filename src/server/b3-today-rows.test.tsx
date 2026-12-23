@@ -51,7 +51,7 @@ const today = compile(source("src/components/v3/m/today/today.tsx"), {
   "./row-link": requireHere("../components/v3/m/today/row-link"),
   "@/components/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
   "../../../../server/perms": perms,
-  "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format, "../../../../server/time": time,
+  "../../../../lib/b3-today": model, "../../../../lib/esign-signer-v3": {}, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format, "../../../../server/time": time,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": compile(source("src/components/v3/m/today/clear-drawing.tsx"), {}),
   "./signup-notice": compile(source("src/components/v3/m/today/signup-notice.tsx"), { "../../../../i18n": i18n }),

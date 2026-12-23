@@ -198,8 +198,8 @@ function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" |
   const { turns, monthly, interim, failed, signings } = load;
   return { turns, interim, failed, signings, urgent,
     monthly: monthly && { month: monthly.month, currency: monthly.defaultCurrency, noBills: monthly.noBills, totals: monthlyBillTotals(monthly.rows, monthly.defaultCurrency) },
-    html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={turns} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
-      setupFailed={signings.state === "unavailable"} signing={signings.state === "ready" && signings.rows.length ? <p>{signings.rows.length}</p> : undefined} /></AppRouterContext.Provider>) };
+    html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={signings.state === "ready" ? { ...turns, signings } : turns} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
+      setupFailed={signings.state === "unavailable"} /></AppRouterContext.Provider>) };
 }
 /** The page before this change: every reader for itself, as in the old src/app/m/page.tsx. */
 const separate = (session: Session) => inRequest(async () => {
@@ -240,7 +240,8 @@ test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資�
     assert.ok(turns.reply?.state === "ready" && turns.reply.threads > 0);
     assert.ok(turns.inviteFailures?.state === "ready" && turns.inviteFailures.rows.length > 0);
     assert.ok(turns.snoozes?.state === "ready" && turns.snoozes.today);
-    if (role === "admin") assert.ok((load.value.today.props as { signing?: unknown }).signing, "the signing card");
+    // MGT-210: the administrator has to sign; the manager who sent it sees whom it waits for.
+    assert.deepEqual(turns.signings?.rows.map(row => [row.mine, row.companySigner !== null, row.missing.length]), [[role === "admin", role !== "admin", 2]]);
   }
 });
 
@@ -443,8 +444,8 @@ test("只剩一條連線時，整頁照樣很快讀完，每張清單都有", as
   const load = await pooled(1, () => open(staff.admin));
   const took = Date.now() - started;
   console.log(`one connection: ${load.statements.length} statements, ${took} ms`);
-  const { turns, monthly, interim, signing } = load.value.today.props as unknown as { turns: Turns; monthly: unknown; interim: unknown; signing: unknown };
-  assert.ok(allRead(turns)); assert.ok(monthly && interim && signing);
+  const { turns, monthly, interim } = load.value.today.props as unknown as { turns: Turns; monthly: unknown; interim: unknown };
+  assert.ok(allRead(turns)); assert.ok(monthly && interim && turns.signings?.rows.length);
   assert.ok(load.statements.length <= LIMIT, `${load.statements.length} statements`);
   assert.ok(took < 3_000, `${took} ms`);
   for (const role of ["manager", "accountant"] as const) {

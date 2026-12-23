@@ -96,7 +96,7 @@ function withMgt207Edits(text: string) {
 }
 // Spec-Change: MGT-200 — the import for the roster line above.
 const withLatePaymentImport = once("MGT-200 import", [
-  ['import { requireOrgScope } from "./org-guard";\n', 'import { requireOrgScope } from "./org-guard";\nimport { latePaymentOwnerSql } from "./payment-report-month";\n'],
+  ['import { requireOrgScope } from "./org-guard";\n', 'import { requireOrgScope } from "./org-guard";\nimport { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";\n'],
 ]);
 
 export const withQueriesEdits = (baseline: string) => [
@@ -119,13 +119,14 @@ export const withB117UiEdits = once("ui.tsx", B117_UI_EDITS);
 // parity test. Both sides of each statement-only replacement are pinned.
 // Spec-Change: MGT-197 — the roster names the fee rule in force on the month's last day (feeRuleInForceSql), like the report itself, in the report's currency.
 // Spec-Change: MGT-200 — the roster also lists the former owner a late payment counts for (latePaymentOwnerSql).
+// Spec-Change: MGT-200-AC7 — the roster asks app.owned_in_month, the function the rule of the first report asks too; the same owners as before.
 // R3 / D8: only the roster and detail/property blocks gain per-row refusal.
 function withStatementVersionEdits(text: string) {
   const current = readFileSync("src/server/queries.ts", "utf8");
   const hash = (s: string) => createHash("sha256").update(s).digest("hex");
   for (const [start, end, before, after] of [
     ["import { ownerPropertyScope", "import { effectiveReadOptions", "61f3b1630ddb8229fd5368be80ded85ebdf046927d1237e65d8c4d5ea302cde5", "d522d43b53f97152997c48e74e4196a8c62de8c84f1a852253e7560618d77208"],
-    ["export async function listStatements", "export async function rentRoll", "7b2c0204bebc4fd78dcb55a145b6ec3f5bbfb2d6a863ce1f61c3994fa363246b", "62372183cf8445513264b16a8621bc7b074c4d3737d3baef8674486e890b08ef"],
+    ["export async function listStatements", "export async function rentRoll", "7b2c0204bebc4fd78dcb55a145b6ec3f5bbfb2d6a863ce1f61c3994fa363246b", "b733e54a0275044c19c82680f6ed5a6035847746e185d0561b8342e380dd72f5"],
     ["export async function statementDetail", "export async function listTicketProperties", "58af93c30a099a5522f12f88c594e6a71fa2c65dc83e498cb36c7d89c6034653", "e64321b28c1356c6c21d02a3bd4efa8b1540ef8a9be2d7ad6275414d14f26097"],
     ["export async function statementPdfSource", "export async function counts", "5c7ea7c2f4ddc9b31994f94e3d62a771bbac43c2d8280c7f14856a3b210b5fc5", "38e95ce4ca6b2f8ed75129f867e48e458e32986cc32e38c51ad1f622e03341bc"],
   ]) {

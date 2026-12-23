@@ -29,7 +29,7 @@ import {
   tenantSignedPdfOn,
 } from "./tenant-signed-pdf-rules";
 import { requireOrgScope } from "./org-guard";
-import { latePaymentOwnerSql } from "./payment-report-month";
+import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
 import { readTenantLeaseDueOrNull } from "./tenant-lease-due";
 
 /** Layouts and pages render concurrently; every reader owns its admission. */
@@ -942,7 +942,7 @@ export async function statementRoster(session: Session, month: string): Promise<
            SELECT p.currency, string_agg(DISTINCT p.name, '、' ORDER BY p.name) AS properties
              FROM property_owners po JOIN properties p ON p.org_id=po.org_id AND p.id=po.property_id
             WHERE po.org_id=c.org_id AND po.owner_contact_id=c.id
-              AND ((po.effective_from < $2::date + interval '1 month' AND (po.effective_to IS NULL OR po.effective_to > $2::date))
+              AND (${ownedInMonthSql("po", "$2::date")}
                 OR ${latePaymentOwnerSql("po", "$2::date")})
             GROUP BY p.currency
          ) scope ON true
