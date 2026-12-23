@@ -144,8 +144,9 @@ function HistoryReport({ r, locale, actions, showReason }: { r: PayReport; local
 }
 
 /** TEN-52-AC3: one line per bill month, newest first; the line opens that month's payments. */
-export function TenantPayHistory({ lines, today, locale, older = false, actions, anchorMonth }: { lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
-  if (!lines.length) return null;
+export function TenantPayHistory({ lines, today, locale, older = false, ownOnly = false, actions, anchorMonth }: { lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; ownOnly?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
+  // The line about other payments always shows where it applies: appearing only with a gap would say that somebody else has paid.
+  if (!lines.length && !ownOnly) return null;
   const copy = brandV3TenantPayCopy(locale), bill = tenantPaymentHistoryCopy(locale);
   // Only the most recent months are listed (complete totals each). Older months exist when `older`; there is no approved
   // wording or tenant page for them yet, so no link is shown (reported for Ron).
@@ -160,6 +161,7 @@ export function TenantPayHistory({ lines, today, locale, older = false, actions,
         <ul aria-label={copy.reportsIn.replace("{month}", month)}>{line.reports.map((r, i) => <HistoryReport key={r.id ?? `r${i}`} r={r} locale={locale} actions={actions} showReason={r.by !== undefined && line.status !== "rejected"} />)}</ul>
       </details>;
     })}
+    {ownOnly ? <p className="t-pay-reason" data-testid="tenant-pay-own-only">{copy.ownOnly}</p> : null}
   </div>;
 }
 
@@ -191,7 +193,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
     </div>
     {view.noticeMonth && view.account?.kind==="account" ? <p className="t-pay-card" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p>:null}
     {view.account ? <TenantPayAccountCard account={view.account} locale={locale} brand={brand} /> : null}
-    <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} actions={actions} anchorMonth={anchorMonth} />
+    <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} />
     <ReportDraftSweep />
   </section>;
 }

@@ -49,8 +49,10 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
         args.slice(0, 5));
       if (!controls.rows[0]) return unavailable;
       if (!historyFlagEnabled(controls.rows[0].global, controls.rows[0].flags, s.orgId)) return off;
-      const context = await c.query<{ status: string; currency: string; timezone: string; due_day: number | null; consent: StoredConsent | null }>(
+      const context = await c.query<{ status: string; currency: string; timezone: string; due_day: number | null; signs: boolean; consent: StoredConsent | null }>(
         `SELECT l.status::text,l.currency::text,pr.timezone,l.due_day,
+          EXISTS (SELECT 1 FROM public.lease_parties sp JOIN public.contacts sc ON sc.org_id=sp.org_id AND sc.id=sp.contact_id WHERE sp.org_id=l.org_id AND sp.lease_id=l.id
+            AND sp.role IN ('primary','co_tenant') AND sc.user_id=$2::uuid AND sc.is_tenant AND sc.archived_at IS NULL) AS signs,
           (SELECT jsonb_build_object('accepted_at',z.accepted_at,'terms_version',z.terms_version,'privacy_version',z.privacy_version,'source',z.source) FROM public.consents z WHERE z.user_id=$2::uuid ORDER BY z.recorded_at DESC,z.id DESC LIMIT 1) consent
          FROM public.leases l JOIN public.organizations o ON o.id=l.org_id JOIN public.properties pr ON pr.org_id=l.org_id AND pr.id=l.property_id
          WHERE ${ctx} AND l.org_id=$1::uuid AND l.id=$6::uuid AND ${party}`, args);
@@ -108,7 +110,7 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
         [s.orgId, s.userId, leaseId]) : { rows: [] };
       return {
         state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts,
-        pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, olderMonths: months.rows.length > PAY_HISTORY_MONTHS,
+        pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, ownOnly: !lease.signs, olderMonths: months.rows.length > PAY_HISTORY_MONTHS,
           ownPending: pending.rows.map(r => ({ id: r.id, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on, last5: r.last5, reference: r.reference })),
           billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today),
           redoReason: refused.rows[0]?.reason ?? null },

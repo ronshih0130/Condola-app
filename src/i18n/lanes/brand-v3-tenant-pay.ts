@@ -39,6 +39,8 @@ const copy = {
     history: { confirmed: "已確認", submitted: "等待確認", rejected: "未通過", reversed: "確認已撤銷", withdrawn: "已撤回", replaced: "已修改" },
     billOverdue: "逾期未繳",
     by: { own: "你回報的", company: "由{company}記錄", bank: "銀行對帳" },
+    // TEN-52-AC3, adopted 2026-12-22 (tier 2).
+    ownOnly: "此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。",
     edit: "修改",
     withdraw: "撤回",
     withdrawnLine: "已撤回，不計入已繳。",
@@ -90,6 +92,7 @@ const copy = {
     history: { confirmed: "Confirmed", submitted: "Waiting to be confirmed", rejected: "Not accepted", reversed: "Confirmation reversed", withdrawn: "Withdrawn", replaced: "Edited" },
     billOverdue: "Overdue",
     by: { own: "Reported by you", company: "Recorded by {company}", bank: "Matched from the bank" },
+    ownOnly: "Only payments recorded under your name are listed here. Other payments on this lease aren't listed, but they count toward what the bill shows as paid.",
     edit: "Edit",
     withdraw: "Withdraw",
     withdrawnLine: "Withdrawn, so it does not count as paid.",

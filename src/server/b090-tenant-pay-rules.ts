@@ -15,6 +15,8 @@ export type TenantPayFacts = {
   today: string;
   /** TEN-52-AC3: the newest PAY_HISTORY_MONTHS bill months with a payment that counts or an own report, aggregated in SQL. */
   months: PayMonthFacts[];
+  /** TEN-52-AC3: the list holds only the caller's own payments (an occupant's always does), so the page says so. */
+  ownOnly?: boolean;
   /** Older months exist beyond the ones listed. */
   olderMonths: boolean;
   /** B-117 TEN-53-AC8: the caller's own still-waiting reports (修改／撤回 and the edit prefill), newest first. */

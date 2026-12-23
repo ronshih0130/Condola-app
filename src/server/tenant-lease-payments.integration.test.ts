@@ -114,8 +114,8 @@ test("the page reads this list: one line per bill month, whoever paid", async ()
   await db.query(`INSERT INTO platform_settings(key,value) VALUES('tenant_payment_history',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
     ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [org]);
   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"tenant_payment_history":true}'::jsonb WHERE id=$1`, [org]);
-  const consent = buildStoredConsent("signup"), read: Record<string, unknown[]> = {};
-  for (const [name, one] of [["first", first], ["second", second]] as const) {
+  const consent = buildStoredConsent("signup"), read: Record<string, unknown[]> = {}, ownOnly: Record<string, boolean | undefined> = {};
+  for (const [name, one] of [["first", first], ["second", second], ["occupant", occupant]] as const) {
     await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",
       [one.user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
     const sessionId = randomUUID();
@@ -125,8 +125,11 @@ test("the page reads this list: one line per bill month, whoever paid", async ()
     assert.equal(page.state, "ready");
     if (page.state !== "ready") return;
     assert.equal(page.bill.balanceMinor, 8500);
+    ownOnly[name] = page.pay.ownOnly;
     read[name] = payHistoryLines(page.pay.months, page.pay.billMonths).map(line => [line.month, line.status, line.amountMinor, line.reports.map(r => r.by)]);
   }
+  assert.deepEqual(ownOnly, { first: false, second: false, occupant: true });
+  assert.deepEqual(read.occupant, []);
   assert.deepEqual(read.first, [["2027-02", "submitted", 2100, ["own", "bank", "own", "roommate"]], ["2027-01", "confirmed", 10000, ["bank", "own", "company", "own", "own"]]]);
   assert.deepEqual(read.second, [["2027-02", "submitted", 1900, ["own", "own", "bank"]], ["2027-01", "confirmed", 10000, ["bank", "company", "roommate"]]]);
 });

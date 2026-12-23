@@ -219,6 +219,15 @@ test("TEN-52-AC3 (W11): each payment says how it was recorded; a roommate's is a
     assert.equal(payMonthFacts([month], [bad]), null, JSON.stringify(bad));
 });
 
+test("TEN-52-AC3: an occupant's list says that other payments aren't in it, also when it is empty; nobody else sees the line", async () => {
+  const line = "此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。";
+  const lines = payHistoryLines([month("2026-10", [rep("a", "confirmed", "2026-10-03", 100)])]);
+  assert.ok(text(payHtml(ready(state(), { history: lines, ownOnly: true }))).includes(line));
+  assert.ok(text(payHtml(ready(state(), { history: [], ownOnly: true }))).includes(`之前的繳款${line}`));
+  assert.ok(!payHtml(ready(state(), { history: lines })).includes("tenant-pay-own-only"));
+  assert.match(payHtml(ready(state(), { ownOnly: true }), "en"), /Only payments recorded under your name are listed here/);
+});
+
 test("TEN-52-AC4: never 收款 or 入帳 on the tenant pay files or rendered page", () => {
   for (const file of ["src/i18n/lanes/brand-v3-tenant-pay.ts", "src/components/v3/tenant/pay.tsx", "src/components/v3/tenant/pay-client.tsx",
     "src/components/v3/tenant/pay-route.tsx", "src/server/b090-tenant-pay.ts", "src/server/b090-tenant-pay-rules.ts", "src/server/b090-tenant-pay-form.ts", "public/brand/v3/tenant.css"]) {
