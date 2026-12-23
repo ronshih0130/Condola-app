@@ -15,7 +15,7 @@ import { tenantRecordedAnswer } from "./b088-visit";
 import { conversationMessages } from "./conversations";
 import { addCoTenant, coTenantOptions, removeCoTenant, type AddCoTenant } from "./cotenants";
 import { query, svc, tx, withClient } from "./db";
-import { createTicket, postMessage } from "./domain";
+import { confirmPayment, createTicket, postMessage, recordPayment } from "./domain";
 import { testMailCatalog } from "./esign/mail-v3-fixture";
 import { EsignFlow } from "./esign/flow";
 import { EsignFlowV3 } from "./esign/v3";
@@ -612,6 +612,53 @@ test("MGT-204-AC10: removing while the person joins, or writes: they keep the le
   await add(l, { contactId: p.contact, confirmedJoined: true });
   const out = await during(c => c.query("INSERT INTO messages(org_id,thread_id,sender_user_id,sender_contact_id,body) VALUES($1,$2,$3,$4,'Fixture')", [ORG_ID, thread, p.s!.userId, p.contact]), () => remove(l, p.contact));
   assert.equal(out.state, "joined", "a message being written counts");
+});
+
+test("MGT-204-AC10: sent in the instant of the removal: a payment still counts, a message still arrives, a repair is refused, and the person can open none of it", async () => {
+  const l = await lease(), p = await contact(true), c = new Client({ connectionString: clone.url });
+  await add(l, { contactId: p.contact, confirmedJoined: true });
+  p.s!.leaseId = l.id;
+  const invoice = await id(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,source)
+    VALUES($1,$2,$3,$4,'TWD',current_date+3,'2026-04-01','2026-04-30','open','one_off') RETURNING id::text`, [ORG_ID, l.property, l.id, randomUUID()]);
+  await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Rent',1850000,1850000)", [ORG_ID, invoice]);
+  const thread = await id("INSERT INTO message_threads(org_id,kind,lease_id,property_id) VALUES($1,'lease',$2,$3) RETURNING id::text", [ORG_ID, l.id, l.property]);
+  await query("INSERT INTO thread_participants(org_id,thread_id,contact_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [ORG_ID, thread, p.contact]);
+  const day = (await one("SELECT (now() AT TIME ZONE 'Asia/Taipei')::date::text AS day")).day;
+  await c.connect();
+  let results: PromiseSettledResult<unknown>[];
+  try {
+    // The removal holds the lease and stops at the person's row; the three are past their first check and wait for the lease.
+    await c.query("BEGIN");
+    await c.query("SELECT 1 FROM lease_parties WHERE lease_id=$1 AND contact_id=$2 FOR SHARE", [l.id, p.contact]);
+    const removing = remove(l, p.contact);
+    removing.catch(() => {});
+    await waiting(c);
+    const sent = Promise.allSettled([
+      recordPayment(p.s!, { leaseId: l.id, amountMajor: 18500, paidOn: day, last5: "12345", reference: "" }), postMessage(p.s!, thread, "Fixture"),
+      createTicket(p.s!, { leaseId: l.id, category: "other", title: "Fixture", description: "Fixture" }),
+    ]);
+    for (let i = 0, blocked = 0; blocked < 4; i++) {
+      assert.ok(i < 200, `${blocked} of 4 wait`);
+      blocked = (await one("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid))>0")).n;
+      await new Promise(done => setTimeout(done, 25));
+    }
+    await c.query("COMMIT");
+    assert.equal((await removing).state, "saved");
+    results = await sent;
+  } finally { await c.end(); }
+  assert.deepEqual(results.map(x => x.status), ["fulfilled", "fulfilled", "rejected"], JSON.stringify(results.map(x => x.status === "rejected" ? String(x.reason?.key ?? x.reason) : "")));
+  assert.equal((results[2] as PromiseRejectedResult).reason.key, "errors.forbidden");
+  assert.equal((await one("SELECT count(*)::int AS n FROM maintenance_tickets WHERE lease_id=$1", [l.id])).n, 0);
+
+  // The payment is a report like any other: staff see it on this lease and confirm it, and the bill is paid.
+  const payment = (results[0] as PromiseFulfilledResult<{ paymentId: string }>).value.paymentId;
+  assert.deepEqual(await rows(staff, "SELECT id::text FROM payments WHERE lease_id=$1 AND status='submitted'", [l.id]), [{ id: payment }]);
+  await confirmPayment(staff, payment);
+  assert.equal((await one("SELECT status::text FROM payments WHERE id=$1", [payment])).status, "confirmed");
+  assert.equal((await one("SELECT status::text FROM invoices WHERE id=$1", [invoice])).status, "paid");
+  assert.equal((await rows(staff, "SELECT id FROM messages WHERE thread_id=$1", [thread])).length, 1);
+  assert.deepEqual(await rows(p.s!, "SELECT id FROM payments WHERE lease_id=$1 UNION ALL SELECT id FROM messages WHERE thread_id=$2 UNION ALL SELECT id FROM invoices WHERE lease_id=$1", [l.id, thread]), []);
+  assert.equal((await tenantLeaseView(p.s!, l.id)).state, "empty");
 });
 
 test("MGT-204-AC10: the person opens the handover page, which takes the locks in the other order: staff are asked to try again, and then it works", async () => {

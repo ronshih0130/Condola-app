@@ -3082,6 +3082,8 @@ export async function createTicket(
         `SELECT id FROM maintenance_tickets WHERE org_id = $1 AND ticket_number = $2`,
         [lease.org_id, ticketNumber],
       );
+      // MGT-204-AC10: the insert waits while staff take this person off the lease. Whoever reported a repair can open it, so ask again.
+      if (!(await one<{ ok: boolean }>(client, `SELECT app.is_lease_tenant($1) AS ok`, [input.leaseId])).ok) throw new FlowError("errors.forbidden");
       await client.query(`SELECT app.note_ticket_opened($1::uuid)`, [ticket.id]);
       if (visit) await recordInitialVisitOn(client, session, ticket.id, visit);
       await assertCurrentArchiveCaller(client,session);
