@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231235420_mgt202_move_out_date.sql": {
+    addOnly: false,
+    reason: "MGT-202 (CoS 2026-12-22): one new private table (RLS on, no client grants) for the changes of a lease's move-out date, three new SECURITY DEFINER functions for service_role and one internal one, and a nullable source column on app.b028_center_events. The two checks there and the five center functions each gain one branch for the new in-app notice, added to the definition in the database by a counted single match; owner, grants and search_path stay. No bill planner, data or flag change.",
+  },
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,
     reason: "PLT-42-AC1 (Ron 2026-12-22, one staging test): one new private table (RLS on, no client grants) with time, tokens, cost and a result code per AI call, and two SECURITY DEFINER gateways for service_role that enforce the US$1 cap. No existing object, grant, policy, trigger or data changes.",

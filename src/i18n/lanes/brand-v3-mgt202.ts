@@ -1,0 +1,56 @@
+import type { MoveOutFacts, MoveOutLine } from "../../lib/move-out-date";
+import type { Locale } from "../index";
+import { leaseEndCopy } from "./b124-lease-end";
+
+/**
+ * MGT-202: every string adopted by the CoS (stories.md, 2026-12-22). The lease page is zh-TW only (MGT-180), so its strings are too;
+ * the tenant's notice has both languages. 「此處」 is 「這裡」 by the tone rules (r16); the button in the later-months line is quoted from its own copy.
+ */
+export const mgt202 = {
+  label: "搬離日", none: "尚未登記", record: "登記搬離日", correct: "更正",
+  intro: "填寫租客實際搬離或預定搬離的日期。此處不會結算押金。",
+  note: "備註（選填）", reason: "更正原因（必填）", save: "儲存搬離日", saved: "已儲存搬離日。",
+  stayed: "租客沒有搬離", remove: "移除搬離日", removeAsk: "移除搬離日？", removeAfter: "之後的月份會繼續開立帳單。",
+  beforeStart: "搬離日不能早於起租日。",
+  settlement: "退租結算已送出，因此無法更改搬離日。",
+  renewal: "此租約已建立續約租約，因此無法登記搬離日。請先處理續約租約。", viewRenewal: "查看續約租約",
+  notice: (day: string) => `已有退租通知，預定 ${day} 搬離。請填寫實際搬離的日期。`,
+  stale: "這份租約或帳單剛才有變動，因此尚未儲存。請確認目前的內容後，再重新修改。",
+};
+
+export const recordMoveOutLabel = (locale: Locale) => locale === "zh-TW" ? mgt202.record : "Record move-out date";
+
+/** 「11、12」, or 「2026 年 11、12 月、1」 when a month is in another year than today's. */
+export function monthList(months: string[], thisYear: string): string {
+  const years = [...new Set(months.map(month => month.slice(0, 4)))];
+  return years.map(year => (year === thisYear ? "" : `${year} 年 `)
+    + months.filter(month => month.startsWith(year)).map(month => Number(month.slice(5, 7))).join("、")).join(" 月、");
+}
+
+export function moveOutLineText(line: MoveOutLine, facts: Pick<MoveOutFacts, "today" | "place">): string {
+  const month = (value: string) => monthList([value], facts.today.slice(0, 4));
+  switch (line.key) {
+    case "runs": return `${month(line.month)} 月的帳單會計算到 ${line.day}，之後不再開立帳單。`;
+    case "electricity": return `${month(line.month)} 月的電費不會列入這張帳單，目前也無法另外開立帳單。請自行與租客結清。`;
+    case "whole": return `${month(line.month)} 月的帳單已以整月開立，不會更動。之後不再開立帳單。`;
+    case "refund": return "如需退還差額，請自行與租客結清，目前無法在租多啦記錄。";
+    case "earlierDay": return `${month(line.month)} 月的帳單已依原本的搬離日計算，不會更動。`;
+    case "gap": return `${line.from} 至 ${line.to} 的租金不會另外開立帳單，請自行與租客結清。`;
+    case "later": return `${monthList(line.months, facts.today.slice(0, 4))} 月的帳單也已開立，不會自動取消。${line.stop ? `搬離日過後，可到「繳款」對這幾張帳單選「${leaseEndCopy("zh-TW").stop}」。` : ""}`;
+    case "unpaid": return `租客還有 ${line.count} 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。${line.reminders ? "搬離日過後，系統不會再自動提醒。" : ""}`;
+    case "told": return "儲存後，已加入的租客會在租多啦收到通知。";
+    case "ends": return "儲存後，租約會在隔天結束。之後仍可更正日期，但不能移除。";
+    case "taken": return `這個${facts.place === "room" ? "房間" : "單位"}到 ${line.until} 為止仍算已出租，新租約的起租日須在這一天之後。`;
+  }
+}
+
+/** AC6: the tenant's in-app notice. day is null when the date was removed; runs is false when that month was billed before. */
+export type MoveOutNotice = { company: string; place: string; day: string | null; runs: boolean };
+export function moveOutNoticeText({ company, place, day, runs }: MoveOutNotice, locale: Locale): { title: string; line: string } {
+  if (locale === "zh-TW") return day === null
+    ? { title: "搬離日已取消", line: `${company}已取消你在${place}的搬離日，租約照常進行。如有疑問，請聯絡${company}。` }
+    : { title: `搬離日：${day}`, line: `${company}已登記你在${place}的搬離日${runs ? "，最後一期租金會計算到這一天" : ""}。如日期有誤，請聯絡${company}。` };
+  return day === null
+    ? { title: "Move-out date removed", line: `${company} removed your move-out date for ${place}. Your lease continues as before. If you have questions, please contact ${company}.` }
+    : { title: `Move-out date: ${day}`, line: `${company} recorded your move-out date for ${place}.${runs ? " Your last rent runs up to this day." : ""} If the date is wrong, please contact ${company}.` };
+}

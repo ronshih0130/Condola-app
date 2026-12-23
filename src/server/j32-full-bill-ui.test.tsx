@@ -54,7 +54,8 @@ test("copy: the approved R36 strings and the 13 strings Ron approved 12/06 (hub 
   assert.deepEqual([c.rentPart, c.rentFormula, c.depositMonths, c.depositNote, c.roundNote, c.noReading, c.collapse],
     ["租金・{start}–{end}，{n} 天", "{monthly} ÷ 30 × {n}", "押金・{n} 個月租金", "押金只列在第一期帳單。", "金額四捨五入到元。", "{date} 起租，本期沒有度數", "收起"]);
   assert.deepEqual([c.electricityPeriod, c.electricityFormula, c.shared], ["電費・{start}–{end}", "{amount}・{kwh} 度 × {unit}", "分攤"]);
-  assert.deepEqual([c.pastEnd, c.electricityChanged, c.depositPending, c.rentFull], ["{date} 到期・尚未記錄退租", "電費資料已更改，待確認", "押金待確認", "租金・{start}–{end}"]);
+  // Spec-Change: MGT-202-AC1 (CoS 2026-12-22) replaces 「尚未記錄退租」 with 「尚未登記搬離日」.
+  assert.deepEqual([c.pastEnd, c.electricityChanged, c.depositPending, c.rentFull], ["{date} 到期・尚未登記搬離日", "電費資料已更改，待確認", "押金待確認", "租金・{start}–{end}"]);
   assert.equal(c.reasons.voided_month, "本月帳單已作廢或轉呆帳，此次不會重新產生。");
   assert.equal(c.reasons.unsupported_currency, "目前僅支援新台幣帳單。");
   assert.equal(Object.keys(c.reasons).length, Object.keys(j32Copy("en").reasons).length);
@@ -133,7 +134,8 @@ test("refused leases: their reason and 「—」, outside every count and total;
   const text = strip(renderToStaticMarkup(<FullBillsPage view={v} locale="zh-TW" />));
   assert.match(text, /本月帳單已作廢或轉呆帳，此次不會重新產生。/);
   assert.match(text, /此租約沒有指定帳單對象。/);
-  assert.match(text, /10\/31 到期・尚未記錄退租/);
+  // Spec-Change: MGT-202-AC1 (CoS 2026-12-22) replaces 「尚未記錄退租」 with 「尚未登記搬離日」.
+  assert.match(text, /10\/31 到期・尚未登記搬離日/);
   assert.doesNotMatch(text, /NT\$0/);
 });
 

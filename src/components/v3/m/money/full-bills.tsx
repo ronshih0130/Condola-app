@@ -8,6 +8,7 @@ import type { Locale } from "../../../../i18n";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { j32Copy, type J32Copy } from "../../../../i18n/lanes/brand-v3-j32";
+import { recordMoveOutLabel } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { monthlyRentCopy } from "../../../../i18n/monthly-rent-preview";
 import { moneyLabel } from "../../../../server/format";
 import { applyFullBillResult, fullBillCell, fullBillRequest, type FullBillActionResult, type FullBillRequest, type ExcludedItem, type FullBillPart, type FullBillRow, type FullBillView, type PartKind } from "../../../../server/j32-full-bill-view";
@@ -99,8 +100,8 @@ export async function submitFullBillView(view: FullBillView, action: (request: F
   return applyFullBillResult(view, result);
 }
 
-export function FullBillsPage({ view: initialView, locale, addLease = false, action }: {
-  view: FullBillView; locale: Locale; addLease?: boolean;
+export function FullBillsPage({ view: initialView, locale, addLease = false, recordMoveOut = false, action }: {
+  view: FullBillView; locale: Locale; addLease?: boolean; /** MGT-202-AC1: this viewer can record the day. */ recordMoveOut?: boolean;
   action?: (input: FullBillRequest) => Promise<FullBillActionResult>;
 }) {
   const [view, submit, pending] = useActionState(async (previous: FullBillView | null) => {
@@ -179,6 +180,8 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
             {failed ? <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{m.notGenerated}</ManagerStatusTag></span> : null}
             {failed ? <span className="v3-money-sub" data-testid="bills-reason">{fullBillFailureMessage(view.failures[row.leaseId], locale)}</span> : null}
             {refused ? <span className="v3-money-sub" data-testid="bills-reason">{reasonText(row.reason, locale)}</span> : null}
+            {recordMoveOut && ((row.pastEndDate && row.endDate) || (refused && row.reason === "move_out_unconfirmed"))
+              ? <Link className="v3-j32-move-out" href={`/m/leases/${encodeURIComponent(row.leaseId)}?edit=moveout#lease-terms`} data-testid="bills-record-move-out">{recordMoveOutLabel(locale)}</Link> : null}
             {row.reason!=="deducted_from_deposit"&&row.parts.some(p=>p.state==="deducted_from_deposit")?<span className="v3-money-sub">{c.reasons.deducted_from_deposit}</span>:null}
             {phone ? <span className="v3-money-sub v3-j32-line" data-testid="bills-parts-line">{phone}</span> : null}
           </>;
