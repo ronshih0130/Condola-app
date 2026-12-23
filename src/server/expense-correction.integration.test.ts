@@ -13,12 +13,10 @@ import { incomeExpenseExportData, type IncomeReportInput } from "./b3-income-rep
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { saveOwnerFee } from "./owner-fee";
 import { recordStatementVersion } from "./owner-net-ledger";
-import { correctionRow } from "./correction-notes";
 import { calculateStatement } from "./statement-calculation";
 import { resolveStatements } from "./statement-current";
 import { statementLines } from "./statement-groups";
-import { correctionText } from "./expense-correction-view";
-import { correctReportedExpense, correctUnpaidBill, ownerReportMarks, previewBillCorrection, previewExpenseCorrection, readExpenseCorrections, settleExpenseCorrections, unpaidBillFor, type ExpensePayer } from "./statement-corrections";
+import type { ExpensePayer } from "./statement-corrections";
 import { taipowerView } from "./taipower-bill";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -27,12 +25,20 @@ import { confirmUtilityRun, prepareUtilityRun } from "./utility-posting";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+type Corrections = typeof import("./statement-corrections");
+// Loaded in the first hook, so that on a version without them every case says what is missing.
+let correctReportedExpense: Corrections["correctReportedExpense"], correctUnpaidBill: Corrections["correctUnpaidBill"], ownerReportMarks: Corrections["ownerReportMarks"], previewBillCorrection: Corrections["previewBillCorrection"], previewExpenseCorrection: Corrections["previewExpenseCorrection"], readExpenseCorrections: Corrections["readExpenseCorrections"], settleExpenseCorrections: Corrections["settleExpenseCorrections"], unpaidBillFor: Corrections["unpaidBillFor"];
+let correctionRow: typeof import("./correction-notes").correctionRow, correctionText: typeof import("./expense-correction-view").correctionText;
 let db: Client, admin: Session, accountant: Session;
 // Five months that have ended, the oldest first. The names are only names.
 let sep: string, oct: string, nov: string, dec: string, jan: string;
 const text = async (sql: string, values: unknown[] = []) => (await db.query<{ v: string }>(sql, values)).rows[0]?.v;
 
 test.before(async () => {
+  const missing = () => assert.fail("an expense on an issued owner report can't be put right");
+  ({ correctReportedExpense, correctUnpaidBill, ownerReportMarks, previewBillCorrection, previewExpenseCorrection, readExpenseCorrections, settleExpenseCorrections, unpaidBillFor } = await import("./statement-corrections").catch(missing));
+  ({ correctionRow } = await import("./correction-notes").catch(missing));
+  ({ correctionText } = await import("./expense-correction-view").catch(missing));
   clone = await cloneTestDatabase();
   db = new Client({ connectionString: process.env.DATABASE_URL });
   await db.connect();
