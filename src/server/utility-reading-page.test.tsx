@@ -71,6 +71,16 @@ test("another 上期度數 stays allowed and says that the bill doesn't continue
   assert.doesNotMatch(await page(view(), {}, { status: "posted", previousKwh: 1080 }), /reading-differs/);
 });
 
+test("a later month that was only reviewed: the field stays blank, the last figure and the warning stay", async () => {
+  const last = { [ROOM]: { kwh: 1100, month: "2026-11", sameTenant: true, blank: true as const } };
+  const html = await page(view({ last }));
+  assert.equal(field(html, "kwh-prev-A"), "");
+  assert.match(text(html), /上次登記：2026 年 11 月，1100 度/);
+  assert.doesNotMatch(html, /已帶入|上期度數與上次登記不同/);
+  assert.match(text(await page(view({ last, typed: { [ROOM]: { prev: "1080", curr: "1170" } } }))), /上期度數與上次登記不同/);
+  assert.match(await page(view({ last }), {}, { status: "draft", previousKwh: 1080 }), /reading-differs/);
+});
+
 test("a billed registration: next month where that is true, support where it isn't, never 已經作廢", async () => {
   const next = await page(view({ billed: { kind: "next", month: "2027-01", runId: null }, rate: "5" }), { error: "errors.utilityBilled" });
   assert.match(text(next), /此筆電費已列入帳單，不能再修改。請在下個月的電費登記更正：上期度數沿用本次登記的本期度數，多收或少收的電費會在下期帳單補正。\|前往下個月的電費登記\|/);

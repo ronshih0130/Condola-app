@@ -207,7 +207,7 @@ export default async function UtilityPostingPage({
                 const saved = correctionDetail ? correctionDetail.correctionSpaces.find((item) => item.space_id === space.space_id) : undefined;
                 const typed = reading?.typed[space.space_id];
                 const last = reading?.last[space.space_id];
-                const prevValue = typed?.prev ?? readingValue(saved?.previousKwh ?? prior?.previousKwh ?? (detail ? null : last?.kwh));
+                const prevValue = typed?.prev ?? readingValue(saved?.previousKwh ?? prior?.previousKwh ?? (detail || last?.blank ? null : last?.kwh));
                 return (
                   <div className="fg" key={space.space_id}>
                     <label className="f">
@@ -218,7 +218,7 @@ export default async function UtilityPostingPage({
                     <div className="grid2">
                       {last ? (
                         <PrevReading name="prevKwh" testId={`kwh-prev-${space.space_label}`} label={`${space.space_label} ${t("i_utility_prev_kwh")}`} placeholder={t("i_utility_prev_kwh")} value={prevValue} last={last.kwh}
-                          source={fill(rc.source, { month: readingMonth(last.month, session.locale), kwh: String(last.kwh) })} filled={correctionDetail ? null : last.sameTenant ? rc.filled : rc.filledOther} differs={rc.differs} />
+                          source={fill(rc.source, { month: readingMonth(last.month, session.locale), kwh: String(last.kwh) })} filled={correctionDetail || last.blank ? null : last.sameTenant ? rc.filled : rc.filledOther} differs={rc.differs} />
                       ) : <input
                         className="inp"
                         name="prevKwh"

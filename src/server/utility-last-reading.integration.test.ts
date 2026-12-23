@@ -203,7 +203,7 @@ test("the last registered reading: per room, none yet, a skipped month, a void, 
   await voidUtilityRun(admin, second, "synthetic");
   assert.deepEqual((await page(x, M3))!.last, expected, "a void one never counts");
   await prepare(x, M2, [[150, 180], [25, 25]]);
-  assert.deepEqual((await page(x, M3))!.last, {}, "a review nobody confirmed yet starts from the same figures");
+  assert.deepEqual((await page(x, M3))!.last, { [a]: { ...expected[a], blank: true }, [b]: { ...expected[b], blank: true } }, "a review nobody confirmed yet may start from the same figures");
   assert.deepEqual((await page(x, M2))!.last, expected, "its own month still shows them");
   await prepare(x, M1, [[100, 160], [20, 25]], null, { sourceRunId: first });
   assert.deepEqual((await page(x, M2))!.last, {}, "a correction not registered yet");
@@ -263,7 +263,7 @@ test("a month registered out of order gets no figure to continue from", async ()
   await register(x, M1, [[1000, 1080]]);
   assert.equal((await page(x, M3))!.last[x.unit].kwh, 1080);
   const { runId } = await prepare(x, M3, [[1080, 1260]]);
-  assert.deepEqual((await page(x, M2))!.last, {}, "M3 reviewed: it starts from 1080");
+  assert.deepEqual((await page(x, M2))!.last[x.unit], { kwh: 1080, month: M1, sameTenant: true, blank: true }, "M3 only reviewed: shown and compared, not filled in");
   await confirmUtilityRun(admin, runId);
   assert.deepEqual((await page(x, M2))!.last, {}, "M3 registered: 1080 to 1170 here would charge 90 kWh twice");
   assert.deepEqual((await page(x, M1))!.last, {});

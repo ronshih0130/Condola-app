@@ -12,8 +12,9 @@ import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 import { rateMajorFromStored } from "./utility-post";
 
-/** The last registered 本期度數 of a room (or whole unit): its month, and whether the same tenant is there in the month being registered. */
-export type LastReading = { kwh: number; month: string; sameTenant: boolean };
+/** The last registered 本期度數 of a room (or whole unit): its month, and whether the same tenant is there in the month being registered.
+ *  blank: a review nobody confirmed yet may start from it too, so it is shown and compared but not filled in. */
+export type LastReading = { kwh: number; month: string; sameTenant: boolean; blank?: true };
 /** A billed registration can't change. next: keeping its 本期度數 as the next 上期度數 makes up the difference. contact: it wouldn't. */
 export type BilledHelp = { kind: "next"; month: string; runId: string | null } | { kind: "contact" };
 export type ReadingView = { last: Record<string, LastReading>; billed: BilledHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
@@ -88,16 +89,16 @@ export async function readingView(session: Session, request: Request): Promise<R
 
     const now = await tenants(client, session.orgId, request.unitId, request.month);
     const last: ReadingView["last"] = {};
-    // Out of order: a later month, registered or reviewed, already starts from a figure. Continuing from the same one would charge the same kWh twice.
-    const later = all.some(run => run.month > request.month);
+    // Out of order: a later registered month already starts from a figure. Continuing from the same one would charge the same kWh twice.
+    const later = runs.some(run => run.month > request.month);
     for (const id of later ? [] : request.spaceIds) {
       const run = runs.find(run => run.month < request.month && readings(run.inputs).some(row => row.spaceId === id));
       const kwh = run && readings(run.inputs).find(row => row.spaceId === id)!.currentKwh;
       // Nothing certain to continue from: a correction that isn't registered yet replaced the figures, or that month was 平均分攤.
       if (run?.status !== "posted" || kwh == null) continue;
-      // The same for a month between that was reviewed but not confirmed yet.
-      if (all.some(other => other.status === "draft" && other.month > run.month && other.month < request.month)) continue;
-      last[id] = { kwh, month: run.month, sameTenant: same(were(run, id), now.who(id)) };
+      // A later or in-between month that was only reviewed: leave the field to the person, and still say what the last figure was.
+      const reviewed = all.some(other => other.status === "draft" && other.month > run.month && other.month !== request.month);
+      last[id] = { kwh, month: run.month, sameTenant: same(were(run, id), now.who(id)), ...(reviewed && { blank: true as const }) };
     }
 
     const help = async (): Promise<BilledHelp> => {
