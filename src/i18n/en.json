@@ -33,7 +33,6 @@
  "im_done_toast": "Imported {n} leases",
  "im_dry_h": "Dry run: nothing has been saved yet",
  "im_dry_skip": "{n} rows are skipped and will not be imported.",
- "im_dry_sub": "Check the totals before importing. You can undo the whole batch within 24 hours.",
  "im_dry_warn": "Warnings ({n} rows, can import)",
  "im_dup_some": "{n} rows already exist and were not added again.",
  "im_e_cap": "NT${rate}/kWh is above the Taipower average NT${a}: add a reason",

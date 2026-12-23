@@ -103,7 +103,7 @@ test("MGT-185a-AC5: a file with amounts under 期初欠款 says before and after
   const { page, expect, script } = opened;
   const cells: Record<string, string> = { "物件名稱": "合成物件", "地址": "台北市大安區合成路1號", "屋主姓名": "合成屋主", "出租型態": "整層", "月租": "20000",
     "租客姓名": "合成租客", "起租日": "2025-01-01", "到期日": "2032-12-31", "押金": "20000", "繳租日": "5" };
-  const row = (floor: string, amount: string) => [...templateHeaders("zh-TW").map(header => header.startsWith("戶別") ? floor : header === "租客電話" ? `09120001${floor.padStart(3, "0").slice(0, 2)}` : cells[header] ?? ""), amount];
+  const row = (floor: string, amount: string) => [...templateHeaders("zh-TW").map(header => header === "起租日" && floor === "4F" ? "2031-05-15" : header.startsWith("戶別") ? floor : header === "租客電話" ? `09120001${floor.padStart(3, "0").slice(0, 2)}` : cells[header] ?? ""), amount];
   const file = (amounts: string[]) => ({ name: "a.csv", mimeType: "text/csv", buffer: Buffer.from(csvDocument([[...templateHeaders("zh-TW"), "期初欠款"], ...amounts.map((amount, index) => row(`${index + 1}F`, amount))])) });
   const sent: { mode: string; rows: Record<string, string>[] }[] = [];
   await page.route("**/*", async route => {
@@ -117,17 +117,18 @@ test("MGT-185a-AC5: a file with amounts under 期初欠款 says before and after
   await page.goto("http://127.0.0.1/m/import");
   await page.addScriptTag({ content: script });
   await page.getByTestId("import-to-upload").click();
-  const notice = page.getByTestId("import-opening-notice"), deposits = page.getByTestId("import-deposit-notice"), run = page.getByTestId("import-run");
+  const notice = page.getByTestId("import-opening-notice"), deposits = page.getByTestId("import-lease-note"), run = page.getByTestId("import-run");
+  const notes = (rest: string) => ["3 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。", `1 份租約不是從 1 日起租，第一個月會收整月租金。${rest}`];
   const words = (verb: string) => `2 列的「期初欠款」${verb}匯入。欠款不會出現在租多啦，請另外追蹤。`;
   await page.getByTestId("import-file").setInputFiles(file(["0", "3,500", "", "NT$800"]));
   await expect(run).toBeEnabled();
   await expect(notice).toHaveText(words("不會"));
-  await expect(deposits).toHaveText("4 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。");
+  await expect(deposits).toHaveText(notes("在檔案的第 5 列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並勾選「首月未滿月時按日計算租金」。匯入後無法更改。"));
   await expect(page.getByTestId("import-ok-count")).toHaveText("4");
   await run.click();
   await expect(page.getByTestId("import-result")).toBeVisible();
   await expect(notice).toHaveText(words("未"));
-  await expect(deposits).toHaveText("4 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。");
+  await expect(deposits).toHaveText(notes("匯入後無法改為按天數計算。"));
   assert.deepEqual(sent.map(body => [body.mode, body.rows.length]), [["preview", 4], ["commit", 4]]);
   assert.doesNotMatch(JSON.stringify(sent), /opening|3,?500|800/);
   // A file with the column, but without an amount: nothing to say.
@@ -161,11 +162,11 @@ test("MGT-185a-AC5: the 3.0 import table says the same, in the table and on its 
   await page.locator("input[type=file]").first().setInputFiles({ name: "a.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
   const notice = page.getByTestId("imp-notice"), words = (verb: string) => `1 列的「期初欠款」${verb}匯入。欠款不會出現在租多啦，請另外追蹤。`;
   await expect(notice).toHaveText(words("不會"));
-  await expect(page.getByTestId("imp-deposit-note")).toHaveText("1 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。");
+  await expect(page.getByTestId("imp-lease-note")).toHaveText("1 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。");
   await page.getByTestId("imp-confirm").click();
   await expect(page.getByTestId("imp-done")).toBeVisible();
   await expect(notice).toHaveText(words("未"));
-  await expect(page.getByTestId("imp-deposit-note")).toHaveText("1 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。");
+  await expect(page.getByTestId("imp-lease-note")).toHaveText("1 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。");
   assert.equal(sent.length, 2);
   assert.doesNotMatch(sent.join(), /3500|"opening/);
 });

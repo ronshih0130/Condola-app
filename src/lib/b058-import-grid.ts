@@ -2,6 +2,7 @@ import {
   IMPORT_FIELDS,
   REQUIRED_FIELDS,
   fieldAliases,
+  hasFullFirstMonth,
   hasOpenDeposit,
   ignoredNationalIdHeaders,
   isDebtHeader,
@@ -68,6 +69,8 @@ export type GridRow = {
   notices: ImportIssue[];
   /** A lease that began before today, with a deposit (MGT-186-AC8). */
   openDeposit: boolean;
+  /** A lease whose part first month is billed in full (MGT-185a-AC5). */
+  fullFirstMonth: boolean;
 };
 export type ParsedGrid = { rows: GridRow[]; missing: ImportField[]; ignored: number[] };
 
@@ -248,7 +251,7 @@ export function parseImportTable(input: GridInput): ParsedGrid {
     });
   });
   const requests = tableToRows(shown, columnMap, input.rowNumbers);
-  const parsed = validateImportRows(requests, today, input.region);
+  const parsed = validateImportRows(requests, today, input.region), day = input.region?.today ?? today;
   const fieldColumns = new Map<ImportField, number[]>();
   safeMapping.forEach((field, col) => { if (field) fieldColumns.set(field, [...(fieldColumns.get(field) ?? []), col]); });
   const rows: GridRow[] = requests.map((request, index) => {
@@ -267,7 +270,8 @@ export function parseImportTable(input: GridInput): ParsedGrid {
     return {
       index, line: request.line, cells, rowIssues, request, key, checked: verdict !== undefined,
       exists: Boolean(verdict?.some(issue => issue.key === "im_row_exists")),
-      openDeposit: Boolean(parsed[index] && hasOpenDeposit(parsed[index], input.region?.today ?? today)),
+      openDeposit: Boolean(parsed[index] && hasOpenDeposit(parsed[index], day)),
+      fullFirstMonth: Boolean(parsed[index] && hasFullFirstMonth(parsed[index], day)),
       notices: (verdict ?? []).filter(issue => issue.key === IMPORT_NOTICE),
     };
   });
@@ -523,5 +527,5 @@ export function commitOutcome(sent: readonly GridRow[], gridSkipped: readonly Gr
   const skipped = [...gridSkipped, ...already].sort((a, b) => a.index - b.index);
   // duplicateRows counts the same rows; a mismatch means the lines could not be matched, so do not over-report imports.
   const unmatched = Math.max(0, result.duplicateRows - already.length);
-  return { imported: imported.length - Math.min(unmatched, imported.length), openDeposits: imported.filter(row => row.openDeposit).length, skipped, skippedCount: skipped.length + unmatched };
+  return { imported: imported.length - Math.min(unmatched, imported.length), added: imported, skipped, skippedCount: skipped.length + unmatched };
 }

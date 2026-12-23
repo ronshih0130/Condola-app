@@ -215,20 +215,23 @@ function isNationalIdHeader(key: string) {
 }
 
 /** A column about debts from before Condola (MGT-185a-AC5): never read, and never taken for another field. */
-export const isDebtHeader = (header: string) => /欠款|openingbalance|arrears/.test(normHeader(header));
+export const isDebtHeader = (header: string) => /欠款|openingbalance|(?<!in)arrears/.test(normHeader(header));
 
 /** The rows that have something other than 0 in such a column, readable or not, so the page can say so. */
 export function openingBalanceRows(table: string[][]): number {
-  const columns = (table[0] ?? []).flatMap((header, at) => (isDebtHeader(header) && !/備註|說明|原因|日期|note|reason|date/.test(normHeader(header)) ? [at] : []));
+  const columns = (table[0] ?? []).flatMap((header, at) => (isDebtHeader(header) && !/(?:備註|說明|原因|日期|notes?|reason|(?<!to|asof)date)$/.test(normHeader(header).replace(/\(.*?\)/g, "")) ? [at] : []));
   return table.slice(1).filter((cells) => columns.some((at) => {
     const text = String(cells[at] ?? "").normalize("NFKC").replace(/[\s()]/g, "");
-    return /[1-9]/.test(text) || (!text.includes("0") && !/^(?:[-–—/]*|[無零]|[無没沒]有?欠款|沒有|已?(?:結|繳|付)清|none|n\/?a)$/i.test(text));
+    return /[1-9]/.test(text) || (!text.includes("0") && !/^(?:[-–—/]*|[無零否]|零元|[無没沒未]有?欠款?|沒有|已?(?:結|繳|付)清|none?|n\/?a)$/i.test(text));
   })).length;
 }
 
 /** Leases a file adds that began before today and have a deposit: it stays unconfirmed and off every bill (MGT-186-AC8). */
 export const hasOpenDeposit = (row: ParsedImportRow, today: string) => row.lease && row.startDate !== null && row.startDate < today && row.depositMinor > 0;
-export const leasesWithOpenDeposit = (rows: ParsedImportRow[], today: string) => rows.filter((row) => hasOpenDeposit(row, today)).length;
+
+/** Leases that start in this month or later, on another day than the 1st: an import bills that month in full. */
+export const hasFullFirstMonth = (row: ParsedImportRow, today: string) =>
+  row.lease && row.startDate !== null && row.startDate >= `${today.slice(0, 7)}-01` && !row.startDate.endsWith("-01") && row.rentMinor > 0;
 
 export function missingRequired(mapping: ColumnMapping) {
   return REQUIRED_FIELDS.filter((field) => mapping[field] === null);

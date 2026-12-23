@@ -656,4 +656,5 @@ test("MGT-185a-AC5: a column about debts is never taken for another field", () =
   for (const header of ["期初欠款", "期初欠款（含電費）", "押金欠款", "租客欠款", "電費欠款", "期初欠款備註", "Opening balance notes", "Deposit arrears"]) {
     assert.deepEqual(proposeMapping(["物件名稱", header]), { mapping: ["propertyName", null], pending: [false, false] }, header);
   }
+  assert.deepEqual(proposeMapping(["Rent (paid in arrears)"]).mapping, ["rent"]);
 });

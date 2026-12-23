@@ -2,7 +2,7 @@ import { importErrorDetailsEnabled } from "./import-feature";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { depositNote, openingNote } from "../i18n/lanes/import-notes";
+import { depositNote, firstMonthNote, openingNote } from "../i18n/lanes/import-notes";
 import { buildXlsx, csvDocument, decodeBytes, readSpreadsheet, SpreadsheetError } from "../lib/spreadsheet";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { FlowError } from "./errors";
@@ -27,7 +27,8 @@ import {
   indexTenantPhone,
   issuePreviewColumns,
   matchColumns,
-  leasesWithOpenDeposit,
+  hasFullFirstMonth,
+  hasOpenDeposit,
   openingBalanceRows,
   phoneMatchKeys,
   planOne,
@@ -368,8 +369,8 @@ test("ROC year 115 is 2026-01-05 for era text, separators, and full-width digits
 
 test("MGT-185a-AC5: 期初欠款 is no column of the template, and a file that has it is counted, never read or refused", () => {
   for (const locale of ["zh-TW", "en"] as const) assert.equal(templateHeaders(locale).some((header) => /欠款|opening|arrears/i.test(header)), false, locale);
-  const amounts = ["5000", "３，５００", "NT$ 1,200", "-500", "約五千", "0", "0.00", "NT$0", " ", "無", "-", "（無）", "無欠款", "已繳清", "結清", "零", "/", "NA"];
-  for (const header of ["期初欠款", "期初欠款（元）", "欠款", "Opening balance", "opening arrears", "期初欠款（含電費）", "累計欠款：", "期初欠款*", "租客欠款", "Opening balances NT$"]) {
+  const amounts = ["5000", "３，５００", "NT$ 1,200", "-500", "約五千", "0", "0.00", "NT$0", " ", "無", "-", "（無）", "無欠款", "已繳清", "結清", "未欠", "零元", "/", "NA"];
+  for (const header of ["期初欠款", "期初欠款（元）", "欠款", "Opening balance", "opening arrears", "期初欠款（含電費）", "累計欠款：", "期初欠款*", "租客欠款", "Opening balances NT$", "Arrears to date", "期初欠款（截至日期 10/1）"]) {
     const table = [[...templateHeaders("zh-TW"), header], ...amounts.map((amount, index) => [...IMPORT_FIELDS.map((field) => lease({ unitLabel: `${index + 1}F` })[field]), amount])];
     assert.equal(openingBalanceRows(table), 5, header);
     const rows = tableToRows(table, matchColumns(table[0]));
@@ -383,11 +384,23 @@ test("MGT-185a-AC5: 期初欠款 is no column of the template, and a file that h
 });
 
 test("MGT-186-AC8: the note about deposits counts the leases that began before today and have one", () => {
-  const started = (over: Partial<ImportRequestRow>) => leasesWithOpenDeposit(validateImportRows([lease({ startDate: "2026-01-01", endDate: "2027-12-31", ...over })], "2026-10-21"), "2026-10-21");
+  const started = (over: Partial<ImportRequestRow>) => Number(hasOpenDeposit(validateImportRows([lease({ startDate: "2026-01-01", endDate: "2027-12-31", ...over })], "2026-10-21")[0], "2026-10-21"));
   assert.deepEqual([started({}), started({ startDate: "2026-10-20" }), started({ startDate: "2026-10-21" }), started({ startDate: "2026-11-01" }), started({ deposit: "0" }),
     started({ tenantName: "", tenantPhone: "", tenantEmail: "", startDate: "", endDate: "", deposit: "", dueDay: "" })], [1, 1, 0, 0, 0, 0]);
   assert.deepEqual([depositNote("zh-TW", 2), depositNote("en", 0)], ["2 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。", ""]);
-  assert.match(depositNote("en", 1), /^1 lease has already started\. .* check this lease in the bill preview\.$/);
+  assert.match(depositNote("en", 1), /^1 lease has already started\. .* please check this lease in the bill preview\.$/);
+});
+
+test("MGT-185a-AC5: the note about a full first month names the leases that start in the import month or later, not on the 1st", () => {
+  const full = (startDate: string, rent = "20000") => Number(hasFullFirstMonth(validateImportRows([lease({ startDate, endDate: "2027-12-31", rent, deposit: "0" })], "2026-10-21")[0], "2026-10-21"));
+  assert.deepEqual(["2026-09-30", "2026-10-01", "2026-10-02", "2026-10-21", "2026-11-01", "2026-11-15", "2027-01-31"].map((day) => full(day)), [0, 0, 1, 1, 0, 1, 1]);
+  assert.equal(full("2026-10-02", "0"), 0);
+  assert.equal(firstMonthNote("zh-TW", [3, 7], false), "2 份租約不是從 1 日起租，第一個月會收整月租金。在檔案的第 3、7 列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並勾選「首月未滿月時按日計算租金」。匯入後無法更改。");
+  assert.match(firstMonthNote("zh-TW", Array.from({ length: 12 }, (_, at) => at + 2), false), /^12 份.*第 2、3、4、5、6、7、8、9、10、11 等列。/);
+  assert.equal(firstMonthNote("zh-TW", [3], true), "1 份租約不是從 1 日起租，第一個月會收整月租金。匯入後無法改為按天數計算。");
+  assert.match(firstMonthNote("en", [3], false), /^1 lease doesn't start on the 1st\. Its first month is billed as a full month\. Row 3 of the file\./);
+  assert.equal(firstMonthNote("en", [3, 4], true), "2 leases don't start on the 1st. Their first month is billed as a full month. This can't be changed to charging by day after the import.");
+  assert.equal(firstMonthNote("zh-TW", [], false), "");
 });
 
 test("MGT-185a-AC5: the note names the rows, before and after the import, and says nothing without any", () => {
