@@ -405,6 +405,15 @@ flags:
     org_override: "organizations.feature_flags.monthly_report_delivery must be boolean true"
     activation: "local synthetic validation only; no hosted activation or network delivery"
 
+  statement_money_check:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.statement_money_check requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
+    org_override: "organizations.feature_flags.statement_money_check must be boolean true"
+    activation: "MGT-182-AC6/AC9: owner reports that are missing or no longer fit hold up 月結; reads only, so it can be switched off at any time without a release; per-org admission stays default OFF"
+
   shared_meter:
     owner: Ron
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"

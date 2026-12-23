@@ -1523,6 +1523,7 @@
  "i_close_hint": "月結後，這個月份的沖銷會記入下一個未結月份。產生報表、沖銷與月結只有管理員和會計可以做。",
  "i_month_close_retry": "目前有其他資料正在更新，請稍後再試一次。",
  "i_month_close_pending": "本月尚有未完成的項目，請重新整理後確認。",
+ "i_reports_unread": "請先勾選，再月結。",
  "i_month_closed": "這個月份已月結。",
  "i_last_close": "最近月結：{month}",
  "i_nav_owners": "屋主",

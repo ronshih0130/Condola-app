@@ -52,6 +52,13 @@ html[data-brand="v2"][data-brand-v3] .v3-close .close-note input {
   font: inherit; font-size: max(16px, 1rem);
 }
 html[data-brand="v2"][data-brand-v3] .v3-close .close-note input:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px; }
+/* MGT-182: one line per owner report, with its own button; the box about unread reports stands above 「完成月結」. */
+html[data-brand="v2"][data-brand-v3] .v3-close li .close-report { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-block-start: 8px; }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-report p { flex: 1 1 260px; margin: 0; }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-report strong { color: var(--c-text); }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-unread { flex: 1 1 100%; display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding-block: 10px; box-sizing: border-box; font-size: .9rem; line-height: 1.6; color: var(--c-text); cursor: pointer; }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-unread input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--c-primary); }
+html[data-brand="v2"][data-brand-v3] .v3-close .close-tick-first { flex: 1 1 100%; margin: 0; color: var(--c-danger); }
 @media (max-width: 600px) {
   html[data-brand="v2"][data-brand-v3] .v3-close li { padding: 16px 12px; gap: 10px; }
   html[data-brand="v2"][data-brand-v3] .v3-close header .btn { width: 100%; }
