@@ -483,11 +483,12 @@ export async function signInWithLine(meta: RequestMeta): Promise<SignInResult> {
   return continueSignIn(person.id, person.email, true, meta, { lineage: { method: "none" } });
 }
 
-export async function peekChallenge(id: string) {
+/** With `userId`, only that person's own challenge is read. */
+export async function peekChallenge(id: string, userId?: string) {
   const ref = challengeReference(id);
   if (!ref) return null;
   const row = await loadChallenge(ref.id);
-  if (!row) return null;
+  if (!row || (userId !== undefined && row.user_id !== userId)) return null;
   if (row.purpose === "enroll" && row.totp_secret) {
     return { purpose: row.purpose, secret: row.totp_secret, otpauth: otpauthUrl(row.totp_secret, row.email) };
   }
@@ -877,7 +878,7 @@ export async function resetPassword(token: string, password: string, confirm: st
   }
   await setUserPassword(reset.user_id, password);
   await query(`UPDATE auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, [reset.user_id]);
-  await query(`UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [reset.user_id]);
+  await inTx((client) => endSessionsOn(client, reset.user_id));
   const account = await query<{ email: string }>(`SELECT email FROM auth.users WHERE id = $1`, [reset.user_id]);
   if (account.rows[0]?.email) await clearFailures(account.rows[0].email);
   await writeAudit(await primaryOrg(reset.user_id), reset.user_id, "password_reset", {});
@@ -1804,21 +1805,11 @@ export async function listSessions(userId: string) {
   return result.rows;
 }
 
-export async function revokeSession(userId: string, sessionId: string) {
-  await query(
-    `UPDATE auth_sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`,
-    [sessionId, userId],
-  );
-  await writeAudit(await primaryOrg(userId), userId, "sign_out", { sessionId });
-}
-
-/** Signing out never keeps the person waiting: a statement that takes longer than this is given up. */
-const SIGN_OUT_LIMIT = "2s";
-async function signOutTx<T>(run: (client: Client) => Promise<T>): Promise<T> {
+async function inTx<T>(run: (client: Client) => Promise<T>, statementLimit?: typeof SIGN_OUT_LIMIT): Promise<T> {
   return withClient(async (client) => {
     await client.query("BEGIN");
     try {
-      await client.query(`SET LOCAL statement_timeout = '${SIGN_OUT_LIMIT}'`);
+      if (statementLimit) await client.query(`SET LOCAL statement_timeout = '${statementLimit}'`);
       const result = await run(client);
       await client.query("COMMIT");
       return result;
@@ -1829,11 +1820,41 @@ async function signOutTx<T>(run: (client: Client) => Promise<T>): Promise<T> {
   });
 }
 
+const dropSetUpsOn = (client: Client, userId: string) =>
+  client.query(`DELETE FROM auth_challenges WHERE user_id = $1 AND purpose = 'enroll'`, [userId]);
+
+/**
+ * Ends the person's sessions (all, or all but `keep`) together with their open two-step set-ups, in the caller's
+ * transaction. The set-ups go first: one that is being finished at this moment is waited for, and the session it
+ * opened ends with the others. They go once more at the end: beginMfa holds its session while it opens a set-up.
+ */
+async function endSessionsOn(client: Client, userId: string, keep: string | null = null) {
+  await dropSetUpsOn(client, userId);
+  await client.query(
+    `UPDATE auth_sessions SET revoked_at = now()
+      WHERE user_id = $1 AND revoked_at IS NULL AND ($2::uuid IS NULL OR id <> $2::uuid)`,
+    [userId, keep],
+  );
+  await dropSetUpsOn(client, userId);
+}
+
+export async function revokeSession(userId: string, sessionId: string) {
+  await inTx(async (client) => {
+    const own = await client.query(
+      `UPDATE auth_sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`,
+      [sessionId, userId],
+    );
+    if (own.rowCount) await dropSetUpsOn(client, userId);
+  });
+  await writeAudit(await primaryOrg(userId), userId, "sign_out", { sessionId });
+}
+
+/** Signing out never keeps the person waiting: a statement that takes longer than this is given up. */
+const SIGN_OUT_LIMIT = "2s";
+const signOutTx = <T>(run: (client: Client) => Promise<T>) => inTx(run, SIGN_OUT_LIMIT);
+
 export async function revokeAllSessions(userId: string) {
-  await signOutTx((client) => client.query(
-    `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
-    [userId],
-  ));
+  await signOutTx((client) => endSessionsOn(client, userId));
   try {
     await signOutTx((client) => client.query(`SELECT app.end_auth_sessions($1::uuid)`, [userId]));
   } catch (error) {
@@ -1862,23 +1883,23 @@ export async function revokeAllSessions(userId: string) {
 export async function endSession(token: string | undefined): Promise<void> {
   if (!token) return;
   try {
-    const own = await signOutTx((client) => client.query<{ user_id: string; valid: boolean }>(
-      `UPDATE auth_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL
-       RETURNING user_id::text, expires_at > now() AS valid`,
-      [sha256(token)],
-    ));
-    if (own.rows[0]?.valid) await revokeAllSessions(own.rows[0].user_id);
+    const own = await signOutTx(async (client) => {
+      const ended = (await client.query<{ user_id: string; valid: boolean }>(
+        `UPDATE auth_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL
+         RETURNING user_id::text, expires_at > now() AS valid`,
+        [sha256(token)],
+      )).rows[0];
+      if (ended?.valid) await dropSetUpsOn(client, ended.user_id);
+      return ended;
+    });
+    if (own?.valid) await revokeAllSessions(own.user_id);
   } catch (error) {
     console.error("sign out", error);
   }
 }
 
 export async function revokeOtherSessions(userId: string, currentSessionId: string) {
-  await query(
-    `UPDATE auth_sessions SET revoked_at = now()
-      WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
-    [userId, currentSessionId],
-  );
+  await inTx((client) => endSessionsOn(client, userId, currentSessionId));
   await writeAudit(await primaryOrg(userId), userId, "sign_out_others", {});
 }
 
@@ -1889,10 +1910,7 @@ export async function changePassword(session: Session, current: string, password
   const userId = await verifyPassword(email, current);
   if (userId !== session.userId) throw new FlowError("errors.authInvalid");
   await setUserPassword(session.userId, password);
-  await query(
-    `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
-    [session.userId, session.sessionId],
-  );
+  await inTx((client) => endSessionsOn(client, session.userId, session.sessionId));
   await writeAudit(session.orgId, session.userId, "password_change", {});
 }
 
@@ -1901,8 +1919,18 @@ export async function beginMfa(session: Session) {
   const factor = await mfaRow(session.userId);
   if (factor?.enabled && required) throw new FlowError("errors.mfaRequired");
   const secret = randomBase32();
-  const challengeId = await openChallenge(session.userId, "enroll", true, secret);
-  return { challengeId, secret, otpauth: otpauthUrl(secret, session.email) };
+  // Opened only while this session is valid; its row is held, so ending the session and this cannot pass each other.
+  const opened = await query<{ id: string }>(
+    `INSERT INTO auth_challenges (user_id, purpose, remember, totp_secret, expires_at)
+     SELECT s.user_id, 'enroll', true, $3, now() + interval '10 minutes'
+       FROM auth_sessions s
+      WHERE s.id = $1 AND s.user_id = $2 AND s.revoked_at IS NULL AND s.expires_at > now()
+        FOR SHARE OF s
+     RETURNING id::text`,
+    [session.sessionId, session.userId, secret],
+  );
+  if (!opened.rows[0]) throw new FlowError("errors.authInvalid");
+  return { challengeId: opened.rows[0].id, secret, otpauth: otpauthUrl(secret, session.email) };
 }
 
 export async function confirmMfa(session: Session, handle: string, code: string) {
@@ -1915,15 +1943,19 @@ export async function confirmMfa(session: Session, handle: string, code: string)
   if (!await withClient(client => reserveSecondStep(client, session.userId, "enroll"))) throw new FlowError("errors.secondStepWait");
   if (!acceptSecondFactor(challenge.totp_secret, code)) throw new FlowError("errors.authInvalid");
   const codes = backupCodes();
-  await query(
-    `INSERT INTO user_mfa (user_id, totp_secret, enabled, backup_code_hashes, confirmed_at)
-     VALUES ($1, $2, true, $3, now())
+  // One statement: the set-up is used up and switched on together, so one that has just been removed changes nothing.
+  const enabled = await query(
+    `WITH used AS (
+       DELETE FROM public.auth_challenges WHERE id = $1 AND user_id = $2 AND purpose = 'enroll' RETURNING user_id, totp_secret
+     )
+     INSERT INTO user_mfa (user_id, totp_secret, enabled, backup_code_hashes, confirmed_at)
+     SELECT user_id, totp_secret, true, $3, now() FROM used
      ON CONFLICT (user_id) DO UPDATE
        SET totp_secret = EXCLUDED.totp_secret, enabled = true, backup_code_hashes = EXCLUDED.backup_code_hashes,
            confirmed_at = now(), updated_at = now()`,
-    [session.userId, challenge.totp_secret, codes.map((item) => sha256(item))],
+    [challengeId, session.userId, codes.map((item) => sha256(item))],
   );
-  await query(`DELETE FROM auth_challenges WHERE id = $1`, [challengeId]);
+  if (enabled.rowCount === 0) throw new FlowError("errors.authInvalid");
   // The step is on and the codes must reach the person, so a failed clean-up is not an error here.
   await withClient(client => clearSecondStep(client, session.userId, "enroll")).catch(() => {});
   await writeAudit(session.orgId, session.userId, "mfa_enabled", {});

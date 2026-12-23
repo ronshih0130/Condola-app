@@ -636,7 +636,7 @@ export async function actionMemberActive(formData: FormData) {
 export async function actionChangePassword(formData: FormData) {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
+    const session = await getSession();
     await changePassword(session, text(formData.get("current")), text(formData.get("password")), text(formData.get("confirm")));
     redirect("/m/account?saved=1");
   } catch (error) {
@@ -647,7 +647,7 @@ export async function actionChangePassword(formData: FormData) {
 export async function actionBeginMfa() {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
+    const session = await getSession();
     const started = await beginMfa(session);
     const jar = await cookies();
     const cookie = challengeCookie(started.challengeId);
@@ -661,7 +661,7 @@ export async function actionBeginMfa() {
 export async function actionConfirmMfa(formData: FormData) {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
+    const session = await getSession();
     const jar = await cookies();
     const codes = await confirmMfa(session, jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "", text(formData.get("code")));
     jar.delete(cookieName(CHALLENGE_COOKIE));
@@ -675,7 +675,7 @@ export async function actionConfirmMfa(formData: FormData) {
 export async function actionDisableMfa() {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
+    const session = await getSession();
     await disableMfa(session);
     redirect("/m/account?saved=1");
   } catch (error) {
@@ -709,7 +709,7 @@ export async function actionOwnerPrivacy(formData: FormData) {
 }
 
 export async function actionRevokeSession(formData: FormData, clientHandlesLogout = false) {
-  const session = await guardEffectiveSession(await getSession(), null);
+  const session = await getSession();
   const id = text(formData.get("sessionId"));
   await revokeSession(session.userId, id);
   if (id === session.sessionId) {
@@ -722,7 +722,7 @@ export async function actionRevokeSession(formData: FormData, clientHandlesLogou
 }
 
 export async function actionRevokeOthers() {
-  const session = await guardEffectiveSession(await getSession(), null);
+  const session = await getSession();
   await revokeOtherSessions(session.userId, session.sessionId);
   redirect("/m/account?saved=1");
 }

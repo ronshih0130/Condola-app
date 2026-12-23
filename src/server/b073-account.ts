@@ -1,4 +1,3 @@
-import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { logServerError } from "./errors";
 import type { StaffProfileView } from "./staff-profile";
 import type { Session } from "./types";
@@ -13,7 +12,7 @@ import type { Session } from "./types";
  *   in a production-like env. Elsewhere the row is omitted. Google: the app has no staff Google sign-in, so the row
  *   is always omitted;
  * - two-step verification: `mfaStatus`; signed-in devices: `listSessions` (the same rows today's page lists);
- * - the display-name form state: `staffProfileView`; an enrollment in progress: `peekChallenge` (as today).
+ * - the display-name form state: `staffProfileView`; an enrollment in progress: `peekChallenge`, the caller's own.
  * The password's last-change date is not stored anywhere, so it is not read.
  */
 export type AccountDevice = { id: string; userAgent: string | null; ip: string | null };
@@ -61,8 +60,8 @@ async function readProfile(session: Session): Promise<StaffProfileView> {
   if (session.kind !== "staff" || session.environment !== "live") return { state: "unavailable" };
   return (await import("./staff-profile")).staffProfileView(session);
 }
-async function readChallenge(id: string): Promise<AccountChallenge | null> {
-  const challenge = await (await import("./auth")).peekChallenge(id);
+async function readChallenge(id: string, userId: string): Promise<AccountChallenge | null> {
+  const challenge = await (await import("./auth")).peekChallenge(id, userId);
   return challenge ? { secret: challenge.secret, otpauth: challenge.otpauth } : null;
 }
 async function lineSupported(session: Session) {
@@ -81,13 +80,12 @@ type Deps = {
  */
 export async function accountRead(session: Session, options: { challengeId?: string } = {}, deps: Deps = {}): Promise<AccountRead> {
   try {
-    session = await guardEffectiveSession(session, null);
     const [own, mfa, devices, profile, challenge, line] = await Promise.all([
       (deps.readOwn ?? readOwn)(session.userId),
       (deps.readMfa ?? readMfa)(session.userId),
       (deps.readDevices ?? readDevices)(session.userId),
       (deps.readProfile ?? readProfile)(session),
-      options.challengeId !== undefined ? (deps.readChallenge ?? readChallenge)(options.challengeId) : Promise.resolve(null),
+      options.challengeId !== undefined ? (deps.readChallenge ?? readChallenge)(options.challengeId, session.userId) : Promise.resolve(null),
       (deps.lineSupported ?? lineSupported)(session),
     ]);
     if (own.phone !== null && !ACCOUNT_PHONE_MASK.test(own.phone)) throw new Error("Unmasked phone");
