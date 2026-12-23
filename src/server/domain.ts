@@ -26,6 +26,8 @@ import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
 import { validateWizardSigning, WIZARD_TENANT } from "./esign/send-preflight";
+import { holdWizardNotices3 } from "./esign/wizard-mail";
+import { mailLimited, releaseMail, type MailHold } from "./mail";
 import { signingTermsOn, TERMS_CORRECTED } from "./esign/lease-terms";
 import { runLeaseCreateSigning, validateLeaseCreateSigning, leaseCreateSigningDigest, type LeaseCreateSigningInput } from "./esign/create-signing";
 import { createSigningReceiptOn, type CreateSigningResult } from "./esign/create-signing-state";
@@ -957,6 +959,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   const signing = roomInvite ? input.signing : undefined;
   let preparedTerms: string | undefined;
   let mappedSigningForeign: readonly string[] | undefined;
+  let signingMail: MailHold | undefined;
   let result;
   try {
     result = await leaseWrite(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
@@ -1046,10 +1049,13 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     );
     if (clash) throw new FlowError("errors.roomLease", { start: clash.start_date, end: clash.end_date });
     let carryRoomInvite = false;
+    // Test environments only: with too few of today's Emails left for this signing, nothing below is written.
+    const mailTarget = {propertyId: space.property_id, tenantContactId, coTenants, newTenantEmail: email};
     if (roomInvite) {
       await client.query("SET LOCAL ROLE service_role");
       carryRoomInvite = await lockRoomInviteFlagOn(client,session.orgId);
       if (carryRoomInvite && signing && !coTenants.length) await validateWizardSigning(client, session, signing, {propertyId: space.property_id, tenantContactId, coTenants, targetId: space.id, targetKind: space.kind === "room" ? "room" : "whole_unit"});
+      if (carryRoomInvite && signing && !coTenants.length && mailLimited()) signingMail = await holdWizardNotices3(client, session, signing, mailTarget);
       await client.query("SET LOCAL ROLE authenticated");
       if (!carryRoomInvite && signing) throw new FlowError("errors.required");
     }
@@ -1060,6 +1066,8 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
         const coTenantAllowed = await lockPortalCotenantFlagOn(client, session.orgId);
         if (coTenantAllowed && signing && !(tenantContactId && coTenants.includes(tenantContactId.toLowerCase())))
           await validateWizardSigning(client, session, signing, {propertyId: space.property_id, tenantContactId, coTenants, targetId: space.id, targetKind: space.kind === "room" ? "room" : "whole_unit"});
+        if (coTenantAllowed && signing && !(tenantContactId && coTenants.includes(tenantContactId.toLowerCase())) && mailLimited())
+          signingMail = await holdWizardNotices3(client, session, signing, mailTarget);
         await client.query("SET LOCAL ROLE authenticated");
         if (!coTenantAllowed || (tenantContactId && coTenants.includes(tenantContactId.toLowerCase()))) throw new FlowError("errors.portalMismatch");
       }
@@ -1446,6 +1454,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     return saved;
   }), { orgId: session.orgId, environment: session.environment }));
   } catch (error) {
+    await releaseMail(signingMail);
     if (error instanceof FlowError && error.key === "errors.generic") throw new FlowError("errors.leaseFailed");
     throw error;
   }
@@ -1456,10 +1465,12 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   if (signing && idempotencyKey.value) {
     let signingResult: CreateSigningResult;
     try {
-      signingResult = await runLeaseCreateSigning(session,result.leaseId,idempotencyKey.value,{ ...signing, preparedTerms },result.reused,{}, mappedSigningForeign);
+      signingResult = await runLeaseCreateSigning(session,result.leaseId,idempotencyKey.value,{ ...signing, preparedTerms },result.reused,{held: signingMail}, mappedSigningForeign);
     } catch {
       // No provider details, recipient addresses or bearer links in logs.
       signingResult = { state: "unavailable" };
+    } finally {
+      await releaseMail(signingMail);
     }
     return { ...result, signing: signingResult };
   }

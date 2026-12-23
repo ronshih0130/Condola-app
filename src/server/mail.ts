@@ -1,3 +1,5 @@
+import { formatTaipeiDate } from "./time";
+
 /** Workers-compatible mail. Cloudflare Email Sending is the default. Brevo and Resend are config-selected backups. */
 
 export type MailProvider = "cloudflare" | "brevo" | "resend";
@@ -80,19 +82,92 @@ export function testMailWithheld(to: string, kind: MailKind): boolean {
   return STAGING.includes(process.env.CONDOLA_ENV?.trim().toLowerCase() ?? "") && !mailRecipientListed(to, kind);
 }
 
-// Messages whose slot is already spent by reserveMailRecipients. Each counts for one send.
-const reserved = new WeakSet<MailMessage>();
-/** One send to several people: every address and every slot, or nothing, before the first Email leaves. */
-export async function reserveMailRecipients(messages: MailMessage[], kind: MailKind): Promise<"ok" | "recipient" | "limit"> {
+/** Only the explicit production Worker sends without a list and a daily limit. */
+export function mailLimited(): boolean {
+  return process.env.CONDOLA_ENV !== "production";
+}
+
+/** "limit": today's slots are used up. "over": more Emails at once than a whole day allows. "failed": the counter could
+ * not answer. None of them sends anything. */
+export type MailRefusal = "recipient" | "limit" | "over" | "failed";
+/** Slots taken before the Emails are written, one address each. `due`: slots of written Emails that no provider has yet.
+ * Whoever takes a hold ends with releaseMail, unless the send follows at once. */
+export type MailHold = { day: string; addresses: string[]; due: number; closed?: true };
+const today = () => formatTaipeiDate(new Date(Date.now()));
+
+/** Every address and every slot, or nothing. */
+async function takeSlots(addresses: string[], kind: MailKind): Promise<"ok" | MailRefusal> {
   const environment = process.env.CONDOLA_ENV;
-  if (environment === "production" || !messages.length) return "ok";
-  const ends = messages.map(message => listedUntil(message.to, kind, environment));
+  if (environment === "production" || !addresses.length) return "ok";
+  const ends = addresses.map(to => listedUntil(to, kind, environment));
   if (ends.some(until => !until)) { refuse(); return "recipient"; }
   try {
-    const { reserveMailSlot } = await import("./mail-limit");
-    if (!await reserveMailSlot(Math.min(...ends), messages.length)) { refuse(); return "limit"; }
-  } catch { refuse(); return "limit"; }
-  for (const message of messages) reserved.add(message);
+    const { takeMailSlots } = await import("./mail-limit");
+    const taken = await takeMailSlots(Math.min(...ends), addresses.length);
+    if (taken === "ok") return "ok";
+    refuse();
+    return taken === "full" ? "limit" : taken;
+  } catch { refuse(); return "failed"; }
+}
+
+/** The addresses that `hold` does not cover today. Each held slot covers one Email. */
+function uncovered(addresses: string[], hold: MailHold | undefined): string[] {
+  const left = hold && !hold.closed && hold.day === today() ? [...hold.addresses] : [];
+  return addresses.filter(to => {
+    const at = left.indexOf(mailbox(to) ?? "");
+    if (at >= 0) left.splice(at, 1);
+    return at < 0;
+  });
+}
+
+/** Take one slot for each address before anything is created: all or none. Adds only what `prior` does not cover. */
+export async function holdMail(addresses: string[], kind: MailKind, prior?: MailHold): Promise<MailHold | MailRefusal> {
+  const missing = uncovered(addresses, prior);
+  const taken = await takeSlots(missing, kind);
+  if (taken !== "ok") return taken;
+  const day = today(), added = missing.flatMap(to => mailbox(to) ?? []);
+  if (!prior || prior.closed || prior.day !== day) return { day, addresses: added, due: 0 };
+  prior.addresses.push(...added);
+  return prior;
+}
+
+/** Give back every slot whose Email never reached a provider. Never throws: a slot that cannot be given back stays spent. */
+export async function releaseMail(...holds: (MailHold | undefined)[]): Promise<void> {
+  for (const hold of holds) {
+    if (!hold || hold.closed) continue;
+    hold.closed = true; // A send that is still waiting has no slot any more.
+    const count = hold.addresses.length + hold.due;
+    if (!count) continue;
+    try { await (await import("./mail-limit")).returnMailSlots(hold.day, count); }
+    catch { console.warn("mail slots not returned"); }
+  }
+}
+
+/** The Auth provider mails on request: its slot is spent when the request leaves. */
+export function spendHeldAddress(to: string, hold: MailHold | undefined): boolean {
+  if (!hold || uncovered([to], hold).length) return false;
+  hold.addresses.splice(hold.addresses.indexOf(mailbox(to)!), 1);
+  return true;
+}
+
+// Messages that have a slot. Each counts for one send.
+const reserved = new WeakMap<MailMessage, MailHold>();
+/** Pay for this message with a held slot, if there is one for its address. */
+export function spendHeldSlot(message: MailMessage, hold: MailHold | undefined): boolean {
+  if (reserved.has(message)) return true;
+  if (!hold || !spendHeldAddress(message.to, hold)) return false;
+  hold.due++;
+  reserved.set(message, hold);
+  return true;
+}
+
+/** One send to several people: every address and every slot, or nothing, before the first Email leaves. */
+export async function reserveMailRecipients(messages: MailMessage[], kind: MailKind, hold?: MailHold): Promise<"ok" | MailRefusal> {
+  if (!mailLimited()) return "ok";
+  const missing = messages.filter(message => !spendHeldSlot(message, hold));
+  const taken = await holdMail(missing.map(message => message.to), kind, hold);
+  if (typeof taken === "string") return taken;
+  for (const message of missing) spendHeldSlot(message, taken);
   return "ok";
 }
 
@@ -264,7 +339,8 @@ async function sendResend(message: MailMessage, apiKey: string, fetchImpl: typeo
 export async function sendMail(message: MailMessage, kind: MailKind, fetchImpl: typeof fetch = fetch): Promise<MailResult> {
   // Pin the recipient across binding resolution and the independent counter write.
   const checked = { ...message };
-  const held = reserved.delete(message);
+  const held = reserved.get(message);
+  reserved.delete(message);
   const transport = await resolveTransport();
   if (!(held ? mailRecipientListed(checked.to, kind) : await mailRecipientAllowed(checked.to, kind, transport.ok))) {
     return { ok: false, skipped: true, reason: MAIL_RECIPIENT_REFUSED, outcome: "rejected" };
@@ -272,6 +348,10 @@ export async function sendMail(message: MailMessage, kind: MailKind, fetchImpl: 
   if (!transport.ok) {
     console.warn("mail skipped: " + transport.reason);
     return { ok: false, skipped: true, reason: transport.reason };
+  }
+  if (held) {
+    if (held.closed) { refuse(); return { ok: false, skipped: true, reason: MAIL_RECIPIENT_REFUSED, outcome: "rejected" }; }
+    held.due--; // From here the provider has it: spent, whatever it answers.
   }
   // Staging mail reaches real inboxes, so its subject says that it is a test.
   if (STAGING.includes(process.env.CONDOLA_ENV?.trim().toLowerCase() ?? "")) checked.subject = "[測試] " + checked.subject;

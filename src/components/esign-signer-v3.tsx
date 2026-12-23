@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { makeT, type Locale } from "../i18n";
 import { signedHomeCopy3, signerCopy3 as c } from "../i18n/lanes/brand-v3-signer";
+import { esignCopy } from "../i18n/lanes/brand-v3-esign";
 import { canResend3, resendSeconds3, signerState3, signerCanAct3, signerHasFrame3, signingDate3, type SignerView3 } from "../lib/esign-signer-v3";
 import type { Stroke } from "../server/esign/rules";
 import EsignSignatureCanvas from "./esign-signature-canvas";
@@ -65,15 +66,16 @@ export function SignerV3({ view, party, actions }: { view: SignerView3; party: "
   async function issue(data: FormData) {
     data.set("step", "email");
     const at = Date.now();
-    let outcome: "sent" | "failed" | "unknown" | "paused";
+    let outcome: "sent" | "failed" | "unknown" | "paused", limited = false;
     try {
       const result = await actions.email(data);
       if (!result.ok && result.error === "errors.idDocRequired") return;
+      limited = !result.ok && result.reason === "mail_limit";
       outcome = result.ok ? (result.emailOutcome ?? "sent") :
         result.emailOutcome === "paused" || result.error === "esign.email.paused" ? "paused" : result.emailOutcome === "unknown" || result.error === "esign.email.unknown" ? "unknown" : "failed";
     } catch { outcome = "unknown"; }
     setEmailAttempt({ outcome, at });
-    if (outcome === "failed") { setError(c.sendFailed); setSeconds(0); }
+    if (outcome === "failed") { setError(limited ? esignCopy().mailLimitFailure : c.sendFailed); setSeconds(0); }
     if (outcome === "sent" || outcome === "unknown") {
       setSeconds(60); setResentChallenge(view.challenge?.issuedAt ?? null);
     }

@@ -2,7 +2,9 @@ import { svc } from "./db";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
-export type VendorTokenBrand = { name: string; company: string; property: string; status: string };
+export type VendorTokenBrand = { name: string; company: string; property: string; status: string;
+  /** Vendor accounts are on for this company. Off: the link has no tabs (MGT-206-AC5). */
+  accounts: boolean };
 
 /** Independently admits the bearer via app.open_vendor_job. No member session or list reader. */
 export async function vendorTokenBrand(token: string, sharingApproved: boolean, requireVendorAccounts = false): Promise<VendorTokenBrand | null> {
@@ -20,7 +22,8 @@ export async function vendorTokenBrand(token: string, sharingApproved: boolean, 
       // respect the loader's sharing decision. Never select another job or its history.
       const context = await client.query<VendorTokenBrand>(
         `SELECT j.vendor_name AS name, o.name AS company,
-                CASE WHEN $5::boolean THEN p.name ELSE '' END AS property, t.status::text AS status
+                CASE WHEN $5::boolean THEN p.name ELSE '' END AS property, t.status::text AS status,
+                app.b026_accounts_enabled(j.org_id) AS accounts
            FROM app.open_vendor_job($1) j
            JOIN organizations o ON o.id = j.org_id
            JOIN maintenance_tickets t ON t.id = j.ticket_id AND t.org_id = j.org_id
