@@ -26,6 +26,14 @@ type Props = {
   data: CardData; requestId: string; locale: Locale;
 };
 
+/** PLT-77-AC9: inviting this contact again is refused, so there is a sentence and nothing to press. */
+function InviteClosed({ title, inline, locale }: Pick<Props, "title" | "inline" | "locale">) {
+  return <section className={inline ? "v3-invite-inline" : "v3-invite"} data-testid="v3-invite-closed">
+    {!inline && <h2>{title}</h2>}
+    <p className="v3-invite-line">{makeT(locale)("i_join_invite_closed")}</p>
+  </section>;
+}
+
 /** MGT-160-AC9 (R20-INVITE-ELSEWHERE-L / -O): only the line and the link; no action that could revoke the other one. */
 function InviteElsewhere({ title, name, data, locale, inline }: { inline?: boolean; title: string; name: string; data: Extract<CardData, { state: "elsewhere" }>; locale: Locale }) {
   const c = inviteCardCopy(locale);
@@ -47,6 +55,7 @@ function InviteElsewhere({ title, name, data, locale, inline }: { inline?: boole
  */
 export function InviteCardV3(props: Props) {
   if (props.data.state === "elsewhere") return <InviteElsewhere inline={props.inline} title={props.title} name={props.name} data={props.data} locale={props.locale} />;
+  if (props.data.state === "none" && props.data.closed) return <InviteClosed title={props.title} inline={props.inline} locale={props.locale} />;
   return <InviteActions {...props} data={props.data} />;
 }
 

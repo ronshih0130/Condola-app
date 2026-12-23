@@ -3,6 +3,7 @@ import React from "react";
 import { PropertyCreatedToast } from "./created-toast";
 import Link from "@/components/link";
 import { makeT, type Locale } from "../../../../i18n";
+import { plt77 } from "../../../../i18n/lanes/brand-v3-plt77";
 import { mgt173Copy } from "../../../../i18n/lanes/brand-v3-mgt173";
 import { propertyCopy } from "../../../../i18n/lanes/brand-v3-property";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
@@ -22,10 +23,10 @@ import { missingPropertyItems, propertySummary, propertyUrgency, type RoomUrgenc
 import { UrgentLine } from "./urgent-line";
 import { sharedMeterCopy } from "../../../../i18n/lanes/brand-v3-shared-meter";
 
-export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing=false,rooms,repairHistoryAllowed,advancedMeter=false,electricity}:{
+export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing=false,payeeAgain=false,rooms,repairHistoryAllowed,advancedMeter=false,electricity}:{
   data:PropertyReady;locale:Locale;id:string;legacy:LegacyPropertyControls;query:PropertyQuery;
   auditHistory?:React.ReactNode;settingsLinks:{href:string;label:string}[];roomRows?:Mgt172Rooms;
-  urgencyFacts:RoomUrgency[];moneyMissing:boolean;payeeMissing?:boolean;rooms:React.ReactNode;repairHistoryAllowed?:boolean;
+  urgencyFacts:RoomUrgency[];moneyMissing:boolean;payeeMissing?:boolean;payeeAgain?:boolean;rooms:React.ReactNode;repairHistoryAllowed?:boolean;
   /** MGT-173-AC5/AC6 (audit P-2): 「進階設定 · 公用電表」 links to ADV-METER, and the inline 公用電表 form leaves this page. */
   advancedMeter?:boolean;
   /** MGT-198-AC2: 電費 › 台電帳單由誰繳. */
@@ -42,7 +43,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
   const owner=data.ownerContactId && data.ownerName ? {contact_id:data.ownerContactId,name:data.ownerName} : null;
   const addressDisplay=data.addressDisplay ?? detail.property.address_display;
   const missing=missingPropertyItems(data.rows,id,moneyMissing,!owner,!!addressDisplay);
-  const missingCount=missing.length+Number(payeeMissing);
+  const missingCount=missing.length+Number(payeeMissing||payeeAgain);
   const settingCount=settingsLinks.length+Number(advancedMeter);
   const summary=propertySummary(data.rows,roomRows);
   const urgency=propertyUrgency(data.rows,roomRows,urgencyFacts,missingCount);
@@ -81,6 +82,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
       {missingCount>0 && <section className="v3-property-card v3-property-overview-card" id="property-missing">
         <h2>{leasesCopy(locale).gap} <span className="v3-property-missing-count">{missingCount}</span></h2>
         {payeeMissing && <div className="v3-property-overview-row"><Link href={base+"/financial"}>{coownedMissing}</Link></div>}
+        {payeeAgain && !payeeMissing && <div className="v3-property-overview-row"><Link href={base+"/financial"}>{plt77.payee}</Link></div>}
         {missing.map(item=><div className="v3-property-overview-row" key={item.key}>{editable || item.key==="money" ? <Link href={item.href}>{c.tasks[item.key]}</Link> : c.tasks[item.key]}</div>)}
       </section>}
       <section className="v3-property-card v3-property-overview-card">

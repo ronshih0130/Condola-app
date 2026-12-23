@@ -58,6 +58,11 @@ export async function signerTasksUI3(session: Session, leaseId?: string, deps: S
   } catch (error) { logServerError("esign.signer.tasks", error); return []; }
 }
 
+/** The leases in the open company that wait for this person's own signature. A failed read marks none. */
+export async function leasesToSign3(session: Session, deps: SignerReadDeps = defaults): Promise<string[]> {
+  return (await signerTasksUI3(session, undefined, deps)).map(view => view.leaseId);
+}
+
 export async function signerLeaseUI3(session: Session, leaseId: string, deps: SignerReadDeps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
   return view && "versionId" in view && signerHasFrame3(view) ? view : null;
