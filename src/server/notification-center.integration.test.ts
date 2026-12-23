@@ -203,7 +203,8 @@ test("synthetic events isolate four personas, first-read markers, gates and exac
   const replacement=(await c.query<{id:string}>(`INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'Synthetic replacement') RETURNING id::text`,[ORG_ID,lease.tenant_user])).rows[0].id;
   await c.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')`,[ORG_ID,lease.lease_id,replacement]);
   await c.query('BEGIN');
-  const replacementSource=(await c.query<{id:string;created_at:string}>(`INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date) VALUES($1,$2,$3,'rent_due',$4,current_date) RETURNING id::text,created_at::text`,[ORG_ID,lease.lease_id,lease.invoice_id,randomUUID()])).rows[0];
+  // Spec-Change: PLT-43-AC9, the newest stands first, so the one readable entry is older than the five hundred that aren't.
+  const replacementSource=(await c.query<{id:string;created_at:string}>(`INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date,created_at) VALUES($1,$2,$3,'rent_due',$4,current_date,now()-interval '1 day') RETURNING id::text,created_at::text`,[ORG_ID,lease.lease_id,lease.invoice_id,randomUUID()])).rows[0];
   const replacementEvent=(await c.query<{id:string}>(`INSERT INTO app.b028_center_events(org_id,kind,b010_event_id,occurred_at) VALUES($1,'rent_due',$2,$3) RETURNING id::text`,[ORG_ID,replacementSource.id,replacementSource.created_at])).rows[0].id;
   await c.query(`INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,contact_id) VALUES($1,$2,'tenant',$3,$4)`,[ORG_ID,replacementEvent,lease.tenant_user,replacement]);
   await c.query('COMMIT');
