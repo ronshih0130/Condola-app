@@ -819,3 +819,15 @@ test("MGT-136-AC1: future and non-actionable ended rows suppress the new link in
     assert.doesNotMatch(marked, /billLog=/);
   }
 });
+
+test("MGT-200-AC6: a visit from 月結 keeps its month in every link and offers 「前往月結」", () => {
+  const from = render({ tab: "yours", close: "2025-12" });
+  assert.match(from, /<a href="\/m\/close\?month=2025-12" data-testid="money-to-close">前往月結<\/a>/);
+  const links = [...from.matchAll(/href="(\/m\/payments\?[^"]*)"/g)].map(found => found[1]);
+  assert.ok(links.length > 5);
+  for (const link of links) assert.match(link, /&amp;close=2025-12(&amp;|$)/, link);
+  assert.match(from, /<input type="hidden" name="close" value="2025-12"\/>/, "the summary buttons keep it too");
+  for (const value of [...from.matchAll(/name="returnTo" value="([^"]*)"/g)]) assert.match(value[1], /&amp;close=2025-12$/);
+  assert.doesNotMatch(render({ tab: "yours" }), /前往月結|close=/, "without a visit from 月結 the page is unchanged");
+  assert.doesNotMatch(render({ close: "2025-12", session: { ...session, role: "manager" } }), /前往月結/, "a manager can't close a month");
+});

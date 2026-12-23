@@ -148,6 +148,14 @@ test("PR-043: tenant-payment-history.ts equals the F20 legacy reference plus its
 
 // Spec-Change: docs/STAGING.md, Session cookies. Apply only these name lookups to the pinned sources.
 // All SQL, arguments, control flow and cookie options must still match byte for byte.
+// Spec-Change: one brand read per page (CoS 2026-12-22). brand-v2 and brand-v3 share one organization read; only the default lookup's body differs.
+function withOneBrandRead(file: string, source: string) {
+  const v = file === "src/server/brand-v2.ts" ? "v2" : file === "src/server/brand-v3.ts" ? "v3" : null;
+  if (!v) return source;
+  const own = `  const { query } = await import("./db");\n  const { rows } = await query<{ flag: unknown }>(\n    "SELECT feature_flags -> 'brand_${v}' AS flag FROM public.organizations WHERE id = $1",\n    [orgId],\n  );\n  return rows[0]?.flag;\n`;
+  assert.equal(source.split(own).length, 2, `${file}: the one replaced read`);
+  return source.split(own).join(`  const { readBrandSwitches } = await import("./brand-switches");\n  return (await readBrandSwitches(orgId))?.${v};\n`);
+}
 function withCookieNames(file: string, source: string) {
   if (file === "src/server/payee.ts") return 'import { cookieName } from "@/lib/cookie-names";\n' +
     source.replace(".get(SESSION_COOKIE)", ".get(cookieName(SESSION_COOKIE))");
@@ -303,7 +311,7 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';") : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, expected), `${file} is origin/main's`);
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
 });
 
@@ -599,7 +607,7 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, expected), `${file} is origin/main's`);
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
   // B-089 exact-once reviewed edits contain the prior/current JSX as inert strings, not runtime callers.
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file) && file !== "src/server/b089-tenant-reviewed-edits.ts");
