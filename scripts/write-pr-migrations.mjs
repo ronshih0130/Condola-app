@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231235430_rent_reminder_mail.sql": {
+    addOnly: false,
+    reason: "Rent reminder mail (Ron 2026-12-22): one setting seeded off, a planner and a claim for service_role only, a trigger that keeps the older tenant mail from following a planned one, and three B-037/B-136 functions, checked by hash, that also accept the new setting. No backfill; rent_reminders_v2 unchanged.",
+  },
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,
     reason: "PLT-42-AC1 (Ron 2026-12-22, one staging test): one new private table (RLS on, no client grants) with time, tokens, cost and a result code per AI call, and two SECURITY DEFINER gateways for service_role that enforce the US$1 cap. No existing object, grant, policy, trigger or data changes.",

@@ -1,6 +1,7 @@
 // B-124 S1 tripwire (design note r5 §5.5, OQ-5): the automatic dunning paths B-124 reviewed are the
-// only ones wired. The cron route runs exactly the two runners; no delivery or LINE rent-push
-// runner has a runtime caller; legacy email_log claims come only from reminders.ts (and auth.ts for
+// only ones wired. The cron route runs exactly the three runners; the delivery runner has one runtime
+// caller, limited to the two rent reminders (its move-out check is app.b037_event_reason); no LINE rent-push
+// runner has one; legacy email_log claims come only from reminders.ts (and auth.ts for
 // password resets). Wiring a new runner fails here, so it must add its own move-out check and say
 // so with a `Spec-Change:` line.
 import assert from "node:assert/strict";
@@ -23,13 +24,17 @@ const sources = [...files(join(root, "src")), ...files(join(root, "scripts")), j
 const callers = (name: string, definedIn: string) =>
   sources.filter((s) => s.path !== definedIn && new RegExp(`\\b${name}\\s*\\(`).test(s.text)).map((s) => s.path);
 
-test("B-124 tripwire: the reminders cron route runs exactly the two reviewed runners", () => {
+test("B-124 tripwire: the reminders cron route runs exactly the three reviewed runners, the tenant mail before the older ones", () => {
   const route = readFileSync(join(root, "src/app/api/cron/reminders/route.ts"), "utf8");
-  assert.deepEqual([...route.matchAll(/await\s+(run\w+)\(/g)].map((m) => m[1]), ["runLocalRentReminders", "runDueReminders"]);
+  assert.deepEqual([...route.matchAll(/await\s+(run\w+)\(/g)].map((m) => m[1]), ["runLocalRentReminders", "runRentReminderMail", "runDueReminders"]);
 });
 
-test("B-124 tripwire: no runtime caller of the delivery runner or the LINE rent-push runners", () => {
-  assert.deepEqual(callers("runDeliveryAttempts", "src/server/notification-delivery.ts"), []);
+test("B-124 tripwire: one limited runtime caller of the delivery runner and none of the LINE rent-push runners", () => {
+  // Spec-Change: rent reminder mail (Ron 2026-12-22). Before: no caller at all.
+  assert.deepEqual(callers("runDeliveryAttempts", "src/server/notification-delivery.ts"), ["src/server/rent-reminder-mail.ts"]);
+  const caller = readFileSync(join(root, "src/server/rent-reminder-mail.ts"), "utf8");
+  assert.deepEqual([...caller.matchAll(/runDeliveryAttempts\((.*)\);/g)].map((m) => m[1]), ['org, counted, RUN_LIMIT, { only: "b136_rent" }']);
+  assert.deepEqual(callers("runRentReminderMail", "src/server/rent-reminder-mail.ts"), ["src/app/api/cron/reminders/route.ts"]);
   for (const name of ["runLineRentPushes", "claimRentPushes", "dispatchRentPush"]) {
     assert.deepEqual(callers(name, "src/server/line/rent-pushes.ts"), [], name);
   }

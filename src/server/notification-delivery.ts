@@ -17,12 +17,15 @@ export type DeliveryResult = {
   providerRef?: string;
   failureCode?: string;
 };
+export type RentMailKind = "rent_due" | "rent_overdue";
 export type DeliveryRequest = {
   attemptId: string;
   sourceKind: string;
   sourceId: string;
   recipientKey: string;
   attempt: number;
+  /** Set for source kind b136_rent only: which of the two rent reminders this is. */
+  rentKind?: RentMailKind;
   /** B-120 renderer output, never persisted/logged; the adapter sends this exact approved text. */
   message?: { to: string; text: string; path: string; subject?: string; html?: string; replyTo?: string };
 };
@@ -106,14 +109,15 @@ async function boundedDeliver(adapter: DeliveryAdapter, req: DeliveryRequest, ti
  * as their idempotency key. A timed-out adapter is recorded as `unknown` and is never
  * automatically retried (the provider may still accept it); it needs reconciliation first.
  * Never pass claim tokens to adapters or log invitation links.
+ * `only` claims that one kind and leaves every other row alone. The real mail connection always sets it.
  */
 export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapter, limit: number,
-  options: { adapterTimeoutMs?: number; env?: LineEnv; origin?: string } = {}): Promise<number> {
+  options: { adapterTimeoutMs?: number; env?: LineEnv; origin?: string; only?: "b136_rent" } = {}): Promise<number> {
   const timeoutMs = Math.min(options.adapterTimeoutMs ?? DELIVERY_ADAPTER_TIMEOUT_MS, DELIVERY_ADAPTER_TIMEOUT_MS);
   // OFF keeps the original B-028 query sequence. Maintenance has its own bounded
   // transaction: a failure rolls it back, leaves deadlines retryable, and never
   // prevents unrelated Email claims. Log only a classified SQLSTATE, never DB text.
-  if (adapter.channel === "email" && readLineConfig().platformEnabled) {
+  if (adapter.channel === "email" && !options.only && readLineConfig().platformEnabled) {
     let maintenanceCode: string | undefined;
     // Each pass gets a separate bounded transaction so expiry contention cannot
     // undo a committed suppression batch. Both passes fail closed independently.
@@ -146,10 +150,13 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
   for (let i = 0; i < limit; i++) {
     const claim = (await deliverySvc(orgId, async (client) => {
       if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
+      if (options.only) return (await client.query<Claim>(
+        "SELECT * FROM app.rent_reminder_mail_claim($1,$2)", [orgId, DELIVERY_CLAIM_TTL_SECONDS])).rows;
       return (await client.query<Claim>(
       "SELECT * FROM app.b028_delivery_claim($1,$2,1,$3)", [orgId, adapter.channel, DELIVERY_CLAIM_TTL_SECONDS],
     )).rows; }))[0];
     if (!claim) break;
+    if (options.only && claim.source_kind !== options.only) throw new Error("Delivery kind refused");
     // Generic adapter claims lack a verified notification kind and recipient persona.
     // Approved LINE events use the dedicated push workers and shared dispatcher.
     if (adapter.channel === "line" && !isFirstReleaseLineEvent(claim.source_kind, null)) {
@@ -191,6 +198,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       }
     }
     let message: DeliveryRequest["message"];
+    let rentKind: RentMailKind | undefined;
     if (claim.source_kind === "b120_handoff") {
       const ctx = await deliverySvc(orgId, async c => enrichHandoffContext(c, orgId, (await c.query<{ context: HandoffContext | null }>(
         "SELECT app.b120_email_start($1,$2,$3,$4) AS context", [orgId, claim.attempt_id, claim.token, (options.env ?? process.env).BRAND_V2 === "true"],
@@ -218,6 +226,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
         continue;
       }
       message = prepared;
+      rentKind = ctx?.kind === "rent_due" ? "rent_due" : "rent_overdue"; // The renderer refuses every other kind.
     }
     let invitationFailure: string | undefined;
     if (adapter.channel === "email" && ["invitation", "b028_event"].includes(claim.source_kind)) {
@@ -232,7 +241,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
     // B001-S3a-mail: a signing email replaces the generic invitation email (runs after B-120's legacy-email gate).
     const suppressed = adapter.channel === "email" && ["b028_event", "invitation"].includes(claim.source_kind)
       && await deliverySvc(orgId, client => genericSigningInviteSuppressed(client, orgId, adapter.channel, claim.source_kind, claim.source_id));
-    const outcome: DeliveryResult = invitationFailure ? { result: "failed", failureCode: invitationFailure } : suppressed ? { result: "failed", failureCode: "signing_invitation" } : await boundedDeliver(adapter, { ...(message ? { message } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,
+    const outcome: DeliveryResult = invitationFailure ? { result: "failed", failureCode: invitationFailure } : suppressed ? { result: "failed", failureCode: "signing_invitation" } : await boundedDeliver(adapter, { ...(message ? { message } : {}), ...(rentKind ? { rentKind } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,
       sourceId: claim.source_id, recipientKey: claim.recipient_key, attempt: claim.attempt }, timeoutMs);
     await deliverySvc(orgId, (client) => client.query(
       "SELECT app.b028_delivery_complete($1,$2,$3,$4,$5)",
