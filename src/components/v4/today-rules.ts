@@ -53,8 +53,10 @@ export function todayLine(item: TodayRow, { session, roomUnits, today, year, wai
     if (!step) throw new Error("Unapproved repair step");
     const why = row.why === "declined" ? old.whyDeclined : row.why === "link" ? old.whyLink : row.why === "unshared" ? old.whyUnshared : "";
     const day = row.dayNumber !== null ? translate(old, "repairDay", { days: row.dayNumber }) : "";
-    return { ...base, kind: `repair-${row.step}`, title, detail: say(row.title, why, mine && day),
-      ...(mine ? { action: row.why === "declined" && row.step === "dispatch" ? copy.again : row.step === "in_progress" ? repairsOpsCopy(locale).actProgress : button(step), heading: row.title, facts: facts([copy.room, title], [copy.status, say(why, day)]) }
+    // 「尚未把連結傳給廠商。請先確認分享內容。」 is two sentences of its own: it stands last, never inside the list.
+    const full = /[。.]$/.test(why), end = (text: string) => full ? `${text}${text ? locale === "en" ? ". " : "。" : ""}${why}` : text;
+    return { ...base, kind: `repair-${row.step}`, title, detail: end(say(row.title, !full && why, mine && day)),
+      ...(mine ? { action: row.why === "declined" && row.step === "dispatch" ? copy.again : row.step === "in_progress" ? repairsOpsCopy(locale).actProgress : button(step), heading: row.title, facts: facts([copy.room, title], [copy.status, end(say(!full && why, day))]) }
         : { wait: translate(old, row.holder === "owner" ? "waitOwner" : row.holder === "vendor" ? "waitVendor" : "waitManager", { step }) }) };
   }
   if (item.type === "signing" || item.type === "leaseStep") {
@@ -71,17 +73,21 @@ export function todayLine(item: TodayRow, { session, roomUnits, today, year, wai
       ...(mine ? { action: copy.confirm, facts: facts([copy.tenant, name], [copy.amount, amount]) } : { wait: translate(old, "reReport", { name: spaced }) }) };
   }
   if (item.type === "overdue") {
-    const amount = moneyLabel(item.row.amountMinor, item.row.currency, locale), late = translate(old, "overdue", { days: item.row.dayNumber }), lease = encodeURIComponent(item.row.leaseId);
+    const amount = moneyLabel(item.row.amountMinor, item.row.currency, locale), late = translate(old, "overdue", { days: item.row.dayNumber });
     // The drawing says 「提醒租客」. A reminder by hand is only recorded so far, never sent (/m/rent/remind), so the row opens the lease.
-    return { ...base, kind: "overdue", title, detail: say(name, amount), comma, late, href: `/m/leases/${lease}`,
-      action: copy.lease, facts: facts([copy.tenant, name], [copy.amount, amount]) };
+    const row = { ...base, kind: "overdue", title, detail: say(name, amount), comma, late };
+    // Who may not open leases keeps the 3.0 row: a plain link to the bill.
+    if (!can(session, "props.view")) return row;
+    return { ...row, href: `/m/leases/${encodeURIComponent(item.row.leaseId)}`, action: copy.lease, facts: facts([copy.tenant, name], [copy.amount, amount]) };
   }
   const row = item.row, date = row.date ? formatDate(row.date, locale, session.calendar, dictionary(locale)) : "";
-  const detail = row.kind === "vacant" ? say(old.vacantBadge, row.dayNumber !== null && translate(old, "vacantDays", { days: row.dayNumber }))
-    : row.kind === "renewal_ask" ? say(name, date && translate(old, "renewalDate", { date }))
-      : say(row.reason === "declined" && name ? translate(old, "declined", { name }) : name, date && translate(old, "departureDate", { date }));
+  const days = row.kind === "vacant" && row.dayNumber !== null ? translate(old, "vacantDays", { days: row.dayNumber }) : "";
+  const declined = row.kind === "early_vacancy" && row.reason === "declined" && name ? translate(old, "declined", { name }) : "";
+  // The English 「空了 n 天」 says 「待出租」 already.
+  const status = row.kind === "vacant" ? say(!(locale === "en" && days) && old.vacantBadge, days) : date && translate(old, row.kind === "renewal_ask" ? "renewalDate" : "departureDate", { date });
+  const detail = row.kind === "vacant" ? status : say(declined || name, status);
   return { ...base, kind: row.kind, title, detail, action: row.kind === "renewal_ask" ? copy.intent : row.kind === "vacant" ? copy.find : button(old.early),
-    facts: facts([copy.tenant, name], [copy.status, detail.replace(`${name}${comma}`, "")]) };
+    facts: facts([copy.tenant, name], [copy.status, status || declined]) };
 }
 
 /**
@@ -101,17 +107,21 @@ export function todayGroups(turns: TodayTurns, input: Omit<Parameters<typeof tod
   const mine = [...todayMineRows(turns).filter(item => !hidden.has(rowKey(item))), ...overdue], links: Record<GroupKey, string[]> = { money: ["overdue", "payments"], repairs: ["repairs"], messages: [], leasing: ["renewal_ask", "vacant", "early_vacancy"] };
   // The names are the 3.0 page's own (T-MORE).
   const old = brandV3TodayCopy(input.session.locale), nav = brandV3NavigationCopy(input.session.locale);
-  const lists = [{ kind: "overdue", name: nav.money, href: "/m/rent", count: late }, { kind: "payments", name: old.confirm, href: "/m/payments", count: counts.payments }, { kind: "repairs", name: nav.maintenance, href: "/m/tickets", count: total.repairs },
-    { kind: "renewal_ask", name: old.renewal, href: "/m/leases", count: counts.renewal }, { kind: "vacant", name: old.vacant, href: "/m/units", count: counts.vacant }, { kind: "early_vacancy", name: old.early, href: "/m/units", count: counts.early }];
+  // What each linked list holds: every matter of its kind, put away or not (B-077).
+  const rented = turns.rentals.state === "ready" ? turns.rentals.counts : { renewalAsk: 0, vacant: 0, earlyVacancy: 0 };
+  const lists = [{ kind: "overdue", name: nav.money, href: "/m/rent", count: late }, { kind: "payments", name: old.confirm, href: "/m/payments", count: counts.payments }, { kind: "repairs", name: nav.maintenance, href: "/m/tickets", count: turns.repairs?.state === "ready" ? turns.repairs.yourTurn : 0 },
+    { kind: "renewal_ask", name: old.renewal, href: "/m/leases", count: rented.renewalAsk }, { kind: "vacant", name: old.vacant, href: "/m/units", count: rented.vacant }, { kind: "early_vacancy", name: old.early, href: "/m/units", count: rented.earlyVacancy }];
   const listOf = (item: TodayRow) => item.type === "payment" ? "payments" : item.type === "repair" ? "repairs" : item.type === "rental" ? item.row.kind : item.type;
   const groups: TodayGroup[] = GROUPS.map(key => {
     // Each reader stops at its own limit; no second cut here, or one long list would push another out of the group.
     const items = oldestFirst(mine.filter(item => groupOf(item) === key), Infinity).sort((a, b) => rank(a) - rank(b)), rows = items.map(line);
-    const shown = (kind: string) => items.filter(item => listOf(item) === kind).length;
+    const shown = (kind: string) => items.filter(item => listOf(item) === kind).length + overview.collapsed.filter(entry => listOf(entry.item) === kind).length;
     return { key, count: total[key], rows, missing: overview.missing.filter(source => SOURCE_GROUP[source] === key),
       // When not every matter of a kind is here, its whole list is one link away.
       all: lists.filter(entry => links[key].includes(entry.kind) && entry.count > shown(entry.kind)).map(({ href, name, count }) => ({ href, name, count })) };
   }).filter(group => group.count > 0 || group.missing.length > 0);
-  const others = overview.others.filter(item => item.type !== "overdue").map(line);
-  return { state: "ready" as const, groups, mineCount: overview.mineCount + late, others, othersCount: overview.othersCount - late, missing: overview.missing, collapsed: overview.collapsed, today: overview.snoozeToday };
+  // 3.0 cuts this list at 50 with the late bills in it, which would push out the rows that stay: ask for it without them.
+  const rest = todayOverview(late ? { ...turns, overdue: { state: "ready", count: 0, others: [] } } : turns), left = rest.state === "ready" ? rest : overview;
+  const others = left.others.map(line), othersAll = left.othersMore.map(({ kind, href, count }) => ({ href, name: kind === "repairs" ? nav.maintenance : nav.money, count }));
+  return { state: "ready" as const, groups, mineCount: overview.mineCount + late, others, othersAll, othersCount: overview.othersCount - late, missing: overview.missing, collapsed: overview.collapsed, today: overview.snoozeToday };
 }

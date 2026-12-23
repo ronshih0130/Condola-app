@@ -44,6 +44,7 @@ export function TodayV4({ session, turns, monthly, query, urgent, monthlyFailed 
   const headline = partial || (!view.mineCount && view.collapsed.length) ? hello : view.mineCount ? translate(copy, "headline", { count: view.mineCount }) : old.waitingHeadline;
   const noBills = monthly?.noBills ? { month: monthly.month, preview: monthly.noBills.preview } : null;
   const { groups } = view, first = groups.find(group => group.rows.length)?.key, collapsed = snoozedRows(view.collapsed, view.today, locale);
+  const whole = (lists: { href: string; name: string; count: number }[]) => lists.map(entry => <Link key={entry.href + entry.name} className="b4-lk b4-more" href={entry.href}>{lists.length > 1 ? `${entry.name}${old.separatorDot}` : null}{translate(old, "more", { count: entry.count })}</Link>);
   return <div className="b4"><div className="b4-region"><div className="b4-today" data-testid="today-v4">
     <SignupNotice query={query} locale={locale} />
     <header><p className="b4-m b4-today-date">{todayDate(now, locale)}</p><h1 className="b4-h1" data-testid="today-headline">{headline}</h1>
@@ -51,12 +52,12 @@ export function TodayV4({ session, turns, monthly, query, urgent, monthlyFailed 
     {urgent ? <div className="b4-keep">{urgent}</div> : null}
     {groups.map(group => <TodayGroupV4 key={group.key} id={group.key} title={copy[group.key]} rows={group.rows} first={group.key === first} close={t("i_close")} snooze={snoozeOn ? snooze : null}
       more={translate(copy, "more", { count: group.rows.length - 3 })}>
-      {group.all.map(entry => <Link key={entry.href + entry.count} className="b4-lk b4-more" href={entry.href}>{group.all.length > 1 ? `${entry.name}${old.separatorDot}` : null}{translate(old, "more", { count: entry.count })}</Link>)}
+      {whole(group.all)}
       {group.missing.map(source => <Retry key={source} source={source} text={translate(old, "sourceFailed", { item: old[SOURCE[source]] })} label={old.retry} />)}
     </TodayGroupV4>)}
     {unread ? <Retry source="setup" text={old.setupFailed} label={old.retry} /> : null}
     {view.othersCount ? <details className="b4-fold" data-testid="b4-today-others"><summary>{copy.waiting}{partial ? null : <> <span className="b4-m num">{translate(copy, "items", { count: view.othersCount })}</span></>}</summary>
-      <ul className="b4-list">{view.others.map(line => <li key={line.key} data-turn-kind={line.kind}><Link className="b4-today-row" href={line.href}><b>{line.title}</b>{line.detail ? <><br /><span className="b4-m">{line.detail}</span></> : null}</Link><span className="b4-m">{line.wait}</span></li>)}</ul></details> : null}
+      <ul className="b4-list">{view.others.map(line => <li key={line.key} data-turn-kind={line.kind}><Link className="b4-today-row" href={line.href}><b>{line.title}</b>{line.detail ? <><br /><span className="b4-m">{line.detail}</span></> : null}</Link><span className="b4-m">{line.wait}</span></li>)}</ul>{whole(view.othersAll)}</details> : null}
     {hasMonthlyFigure(monthly) ? monthlyBillTotals(monthly.rows, monthly.defaultCurrency).map(([currency, sum]) => <Link key={currency} className="b4-month" href="/m/rent" data-testid="confirmed-bills" data-currency={currency}>
         <span>{translate(copy, "confirmed", { month: monthly.month })} {sum.received === BigInt(0) ? old.noConfirmed : <b className="num">{moneyLabel(sum.received.toString(), currency, locale)}</b>}</span>
         <span className="b4-m num">{translate(copy, "due", { amount: moneyLabel(sum.due.toString(), currency, locale) })}</span></Link>)

@@ -8,7 +8,7 @@ import { todayGroups } from "../components/v4/today-rules";
 import { readFileSync } from "node:fs";
 import type { LeaseStepRow, TodayTurns } from "../lib/b3-today";
 import type { OpenSigningRow } from "./esign/v3";
-import { todayRowHref } from "../lib/b3-today";
+import { rowKey, todayRowHref } from "../lib/b3-today";
 import { can } from "./perms";
 import { todayDate } from "../i18n/lanes/brand-v4-today";
 import type { Session } from "./types";
@@ -141,6 +141,39 @@ test("more than the page reads: the rest is one link away; nothing to do is said
   const page = html(none);
   assert.match(page, /今天沒有待你處理的事項。/);
   assert.equal(count(page, "b4-btn"), 0);
+});
+
+test("等待他人 keeps every row that was read when many bills are late, and links to the whole lists", () => {
+  const owners = (n: number) => ({ state: "ready", counts: [{ holder: "owner", step: "approve_estimate", canAct: false, count: n }], yourTurn: 0, mine: [], others: Array.from({ length: Math.min(n, 50) }, (_, i) => repair(300 + i, "owner", "approve_estimate")) });
+  const lates = { state: "ready", count: 50, others: Array.from({ length: 50 }, (_, i) => late(100 + i)) }, off = { state: "off" };
+  const few = groups(ready({ payments: off, overdue: lates, repairs: owners(3) }));
+  assert.deepEqual([few.othersCount, few.others.length, few.othersAll], [3, 3, []]);
+  const many = ready({ payments: off, overdue: lates, repairs: owners(60) }), view = groups(many);
+  assert.deepEqual([view.othersCount, view.others.length, view.othersAll], [60, 50, [{ href: "/m/tickets", name: "維修", count: 60 }]]);
+  assert.match(html(many), />看全部 60 件<\/a><\/details>/);
+});
+
+test("a role that may not open leases keeps the 3.0 link to the bill", () => {
+  const first = (...keys: string[]) => { const who = { ...session, customRole: { nativeRole: "admin", orgId: "org", userId: "user", sessionId: "session", keys: ["dash.view", "pay.record", ...keys] } } as unknown as Session;
+    const view = todayGroups(ready(), { session: who, year: "2026", wait: () => "" }); assert.ok(view.state === "ready"); return view.groups[0].rows[0]; };
+  assert.equal(first("props.view").href, `/m/leases/${uuid(21)}`);
+  const row = first();
+  assert.deepEqual([row.kind, row.href, row.action, row.facts], ["overdue", todayRowHref({ type: "overdue", row: late(21) } as never, {}), undefined, undefined]);
+});
+
+test("the panel's words: whole sentences, nothing said twice, and the linked list's own number after a snooze", () => {
+  const status = (turns: TodayTurns, kind: string, locale = "zh-TW") => { const view = todayGroups(turns, { session: { ...session, locale } as Session, year: "2026", wait: () => "" }); assert.ok(view.state === "ready");
+    const row = view.groups.flatMap(group => group.rows).find(entry => entry.kind === kind)!; return [row.detail, row.facts!.at(-1)![1]]; };
+  assert.deepEqual(status(ready(), "vacant"), ["待出租，空了 21 天", "待出租，空了 21 天"]);
+  assert.deepEqual(status(ready(), "vacant", "en"), ["Vacant for 21 days", "Vacant for 21 days"]);
+  assert.match(status(ready(), "renewal_ask")[0], /^鄭俊宏，租約 .* 到期$/);
+  assert.doesNotMatch(status(ready(), "renewal_ask")[1], /鄭俊宏/);
+  const unshared = ready({ repairs: { state: "ready", counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 1 }], yourTurn: 1, mine: [repair(31, "manager", "dispatch", { why: "unshared" })], others: [] } });
+  const [detail, panel] = status(unshared, "repair-dispatch");
+  assert.match(detail, /^冷氣不冷，第 2 天。[^，]+。$/); assert.match(panel, /^第 2 天。[^，]+。$/);
+  const cut = ready({ rentals: { state: "ready", counts: { vacant: 0, renewalAsk: 70, earlyVacancy: 0 }, mine: [rental(41, "renewal_ask"), rental(42, "renewal_ask")] }, snoozes: { state: "ready", today: "2026-12-22", matched: [{ key: rowKey({ type: "rental", row: rental(42, "renewal_ask") } as never), until: "2026-12-23" }] } });
+  const leasing = groups(cut).groups.find(group => group.key === "leasing")!;
+  assert.deepEqual([leasing.count, leasing.rows.length, leasing.all.map(entry => entry.count)], [69, 1, [70]]);
 });
 
 test("the month: confirmed and due, and no NT$0 as an achievement", () => {
