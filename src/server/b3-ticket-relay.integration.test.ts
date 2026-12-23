@@ -256,7 +256,8 @@ test("TK-RELAY-END real: R8 處理中; closed, resolved and cancelled end pills 
   await db.query("UPDATE public.maintenance_tickets SET status='closed',closed_at=clock_timestamp() WHERE id=$1", [h.ticket]);
   const closed = estimate(await loadTicketRelay(admin, h.ticket));
   assert.equal(closed.end, "closed"); assert.equal(closed.now, null); assert.equal(closed.why, null);
-  assert.ok(closed.nodes?.every(n => n.state === "done"));
+  // Spec-Change: MGT-218-AC4, the reported cost can still be confirmed on a closed repair, so 核對費用 isn't done yet.
+  assert.deepEqual(closed.nodes?.filter(n => n.state !== "done").map(n => `${n.step}:${n.state}`), ["confirm_cost:next"]);
 });
 
 test("TK-RELAY-MNT-STATES real: every status, and hidden state never changes any of them", async () => {
