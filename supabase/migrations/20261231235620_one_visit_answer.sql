@@ -20,7 +20,7 @@
 --   app.b118_slot_match: 20261203130000_b118_auto_slot_agreement.sql
 --   app.rm_reopen_tenant_pending: 20261231090000_rm_reopen.sql
 --   app.b088_time_state: 20261231235408_plt77_time_state.sql
---   app.helper_group_reporter: 20261231235210_helper_repair_drafts.sql
+--   app.helper_group_reporter: 20261231235550_helper_one_tap.sql
 --   app.b095_blocker, app.b095_vendor_visit, app.b095_staff_visit, app.b088_tenant_visits:
 --     20261231235320_visit_time_no_estimate.sql
 BEGIN;
@@ -523,12 +523,12 @@ $q$),
 
  fn:='app.helper_group_reporter(uuid,text,text)'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
- IF md5(body)<>'fb2eb38cf5c40285caf2c17952c95130' THEN RAISE EXCEPTION 'one answer: helper_group_reporter changed' USING ERRCODE='23514'; END IF;
+ IF md5(body)<>'4e6944dcadd85e19e7d7bf8b32e1c5fa' THEN RAISE EXCEPTION 'one answer: helper_group_reporter changed' USING ERRCODE='23514'; END IF;
  amended:=replace(body,
    $q$AND t.contact IS NOT NULL$q$,
    $q$AND t.contact IS NOT NULL
   AND app.b088_lives_there(s.org_id,s.lease_id,t.contact)$q$);
- IF md5(amended)<>'ea2bf321e6cce4c978c01fa4753606d4' THEN RAISE EXCEPTION 'one answer: helper_group_reporter patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'f34d348d952e3b1cc5c5035e7bac2e20' THEN RAISE EXCEPTION 'one answer: helper_group_reporter patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b088_respond_time(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,text[])'::regprocedure;

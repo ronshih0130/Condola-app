@@ -137,10 +137,10 @@ test("VEN-29-AC6: the vendor's time page offers no time and no phone while a reo
   };
   for (const [value, tel] of [[visit, phone], [visit, null], [null, phone]] as const) {
     const html = await show(true, value, tel);
-    assert.match(html, /<p role="status">本案已重開，請等候租客重新選擇到場時間。<\/p>/);
+    assert.match(html, /<p role="status">本案已重開。租客確認方便的時段後，即可再約時間。<\/p>/);
     assert.doesNotMatch(html, /<i>/);
   }
-  assert.match(await show(true, visit, null, "en"), /This repair was reopened\. Please wait for the tenant to choose a time again\./);
+  assert.match(await show(true, visit, null, "en"), /This repair was reopened\. You can offer a time once the tenant has confirmed new times\./);
   // An answer that arrived between the two reads, and a case that doesn't wait, work as before.
   assert.match(await show(true, { ...visit, choice: "home", slots: ["weekend"], blocker: null }), /<\/div><i>picker<\/i>/);
   assert.match(await show(false, visit), /<\/div><i>phone number<\/i>/);

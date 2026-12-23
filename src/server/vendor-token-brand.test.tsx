@@ -139,15 +139,15 @@ test("VEN-29-AC6: after a reopen the vendor's page offers no time until the tena
   const shown = (over: Partial<Scenario>) => page(pageSource, { enabled: true, job: fixture, vendorPhone: { phone: "0900000000" }, visitWaits: true, visit: none,
     vendorCase: { state: "ready", value: { decision: "accepted", company: "安居物業", scheduledOn: null, ownerWaitVersion: null, estimates: false } },
     reopenFacts: { date: "2026-12-01T23:30:00Z", reason: "仍漏水", timezone: "Asia/Taipei" }, ...over }).html();
-  const waits = "本案已重開，請等候租客重新選擇到場時間。";
+  const waits = "本案已重開。租客確認方便的時段後，即可再約時間。";
   // Also while an estimate comes first, and when the visit can't be read because the work is not allowed yet.
   for (const visit of [none, { ...none, blocker: "no_version" as const }, undefined]) {
     const html = await shown({ visit });
     assert.match(html, /<h1>安居物業已於 12\/2 重開本案：仍漏水<\/h1>/);
     assert.ok(html.includes(`<p role="status">${waits}</p>`));
-    assert.doesNotMatch(html, /b095-case-visit|\/time"|約時間/);
+    assert.doesNotMatch(html.replace(waits, ""), /b095-case-visit|\/time"|約時間/);
   }
-  assert.ok((await shown({ locale: "en" })).includes("This repair was reopened. Please wait for the tenant to choose a time again."));
+  assert.ok((await shown({ locale: "en" })).includes("This repair was reopened. You can offer a time once the tenant has confirmed new times."));
   // The tenant answered: the button is back and the sentence is gone. An answer between the two reads counts too.
   for (const visitWaits of [false, true]) {
     const html = await shown({ visitWaits, visit: { ...none, choice: "home", slots: ["weekend"], blocker: null } });

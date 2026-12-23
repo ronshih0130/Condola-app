@@ -710,7 +710,7 @@ test("staff read who has to answer; the tenant's page asks, then shows the answe
 
 // Spec-Change: CoS review of #676 (2026-12-22): every copied reopen asks again. Before, one with any later visit row was exempt.
 test("the copy of earlier reopens: the tenant is asked again, whatever happened after the reopen", async () => {
-  const sql = readFileSync(new URL("../../supabase/migrations/20261231235470_one_visit_answer.sql", import.meta.url), "utf8");
+  const sql = readFileSync(new URL("../../supabase/migrations/20261231235620_one_visit_answer.sql", import.meta.url), "utf8");
   const copy = /INSERT INTO app\.b088_visit_reopens\(org_id,ticket_id,reopened_at\)\n SELECT[^;]+;/.exec(sql)?.[0];
   assert.ok(copy, "the migration's own statement");
   /** A repair reopened while the database did not note it, as before the migration. */

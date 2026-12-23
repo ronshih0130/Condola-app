@@ -12,7 +12,7 @@ import type { Session } from "./types";
 
 /**
  * MGT-205-AC1 to AC5 and AC8: staff write down when the tenant is home, on the new-repair form and on the repair page. The
- * service-only gateways (supabase/migrations/20261231235470_one_visit_answer.sql) repeat the admission, both
+ * service-only gateways (supabase/migrations/20261231235620_one_visit_answer.sql) repeat the admission, both
  * flags and every rule; this module shapes input and maps results. 授權進入 is never one of the inputs (AC7).
  */
 

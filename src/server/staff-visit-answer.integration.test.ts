@@ -737,7 +737,7 @@ test("after a cancelled join there is no answer: staff record a new one, also af
   assert.deepEqual(both.sort(), ["recorded", "rejected_conflict"], "two at once leave one");
 });
 
-// ---------- The tenancy: who still lives there (the rule of 20261231235470, for staff) ----------
+// ---------- The tenancy: who still lives there (the rule of 20261231235620, for staff) ----------
 
 const day = (n: number) => `(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date${n < 0 ? n : `+${n}`}`;
 const setLease = (set: string, id = lease.id) => db.query(`UPDATE public.leases SET ${set} WHERE id=$1`, [id]);

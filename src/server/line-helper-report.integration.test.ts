@@ -485,6 +485,25 @@ test("PLT-60 「送出報修」 is refused when the person, the lease, the switc
   assert.match(await send(say(text)), /報修已送出/, "unchanged again: the draft still works");
 });
 
+test("one visit answer: the group takes a repair only from a tenant who lives there; after the recorded move-out nobody of that lease can report", async () => {
+  // The rule stands in the newest body, beside the pause of 20261231235550.
+  const body = (await db.query("SELECT prosrc FROM pg_proc WHERE oid='app.helper_group_reporter(uuid,text,text)'::regprocedure")).rows[0].prosrc as string;
+  for (const rule of ["app.b088_lives_there(s.org_id,s.lease_id,t.contact)", "NOT app.helper_group_paused(s.id)"]) assert.ok(body.includes(rule), rule);
+  await roommate();
+  const moveOut = (days: number | null) => db.query(`UPDATE leases l SET moved_out_on=(clock_timestamp() AT TIME ZONE p.timezone)::date+$2::int
+    FROM properties p WHERE p.id=l.property_id AND l.id=$1`, [lease, days]);
+  const send = harness(), never = harness(async () => assert.fail("read after the move-out")), drafts = () => count("app.helper_drafts");
+  const text = sendIn(await send(say(words))), before = await drafts();
+  await moveOut(-1);
+  assert.doesNotMatch(await never(say(text)), /報修已送出/, "the card from before the move-out");
+  assert.doesNotMatch(await never(tap(await oldCard())), /報修已送出/, "a button of the earlier app version");
+  for (const who of [ron, mate]) assert.doesNotMatch(await never(say("廚房水龍頭漏水", who)), /要為你建立此筆報修嗎？|報修已送出/);
+  assert.deepEqual([await made(), await drafts()], [0, before]);
+  // The last day still counts as living there.
+  await moveOut(0);
+  assert.match(await send(say(text)), /報修已送出/); assert.equal(await made(), 1);
+});
+
 test("PLT-69-AC3 unsend and edit: the old button stops, our copy goes, and a finished repair stays", async () => {
   const send = harness(async text => ({ status: "ok", fields: { ...NO_FIELDS, item: "冷氣", symptom: text.includes("怪聲") ? "有怪聲" : "不冷", slots: ["weekend"] } }));
   const gone = sendIn(await send(say(words, ron, group, "m-first")));
