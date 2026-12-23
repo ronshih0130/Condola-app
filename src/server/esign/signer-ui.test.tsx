@@ -555,6 +555,14 @@ test("TEN-60-AC12: definite failure retries immediately; unknown keeps code/coun
   }
 });
 
+test("TEN-60-AC12: a used-up day of test Emails is named instead of asking for another try", async () => {
+  const h = interactive({ status: "pending_identity" }, { email: async () => ({ ok: false, error: "errors.generic", emailOutcome: "rejected", reason: "mail_limit" }) });
+  await h.draw().find(n => n.props.children === "寄送驗證碼")!.props.onClick();
+  const html = h.draw().map(n => typeof n.props.children === "string" ? n.props.children : "").join(" ");
+  assert.match(html, /今天的測試信已達上限，這次沒有寄出。請明天再試。/);
+  assert.doesNotMatch(html, /請再試一次/);
+});
+
 test("TEN-60-AC3: own signature shows approved personal or global completion until navigation", async () => {
   for (const completion of ["done", "complete"] as const) {
     const h = interactive({ status: "pending_signature" }, { sign: async () => ({ ok: true, leaseId: base.leaseId, completion }) });

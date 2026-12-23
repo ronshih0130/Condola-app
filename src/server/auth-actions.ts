@@ -184,9 +184,9 @@ async function requestOrigin() {
 export async function actionForgot(formData: FormData) {
   const email = text(formData.get("email"));
   const info = await meta();
-  await requestPasswordReset(email, await requestOrigin(), info);
+  const asked = await requestPasswordReset(email, await requestOrigin(), info);
   const jar = await cookies();
-  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"));
+  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"), "limited" in asked);
   jar.set(cookie.name, cookie.value, cookie.options);
   redirect(forgotSentLocation());
 }
@@ -325,7 +325,7 @@ export async function actionAcceptInviteV3(formData: FormData) {
       const name = phoneCookieNames(slot).recovery;
       const opened = openPhoneReturn(slot, jar.get(name)?.value);
       if (opened && opened.token === text(formData.get("token")).trim()) {
-        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
+        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created, opened.trip), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
       }
     }
     redirect(outcome.to);

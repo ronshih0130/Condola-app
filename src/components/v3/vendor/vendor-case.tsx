@@ -18,7 +18,7 @@ import { ticketRelayCopy } from "../../../i18n/lanes/brand-v3-ticket-relay";
 import { vendorRelayDrawn, type VendorRelayKind } from "../../../lib/b3-party-relay";
 import { VendorCaseRelay } from "../party-relay";
 import type { CaseRevision } from "../../../server/b105-vendor-case";
-import type { CaseEstimateView } from "../../../server/b066-estimate-versions";
+import type { CaseCompletion, CaseEstimateView } from "../../../server/b066-estimate-versions";
 import { estimateStateCopy, vendorEstimateCopy } from "../../../i18n/lanes/brand-v3-vendor-estimate";
 
 /**
@@ -46,6 +46,8 @@ export type VendorCaseViewProps = {
   estimates: boolean;
   /** B-097: the 回報完工 stage (accepted, open, a 處理前 photo exists) gets its solid primary to RV-DONE. */
   report?: boolean;
+  /** MGT-206-AC1: 「回報完工」 under 其他 and what it still needs; null: not an accepted open job. */
+  completion?: CaseCompletion | null;
   /** PLT-52-AC9/AC10: the admitted one-snapshot projection for an open case; null draws no relay. */
   relay?: VendorRelayKind | null;
   /** B-066 (VEN-19-AC1, AC8, AC11): this job's estimate lead and primary; null keeps today's. */
@@ -148,6 +150,15 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   if (visit?.state === "question") others.push({ href: `${path}/time`, label: visitCopy.phoneTitle });
   if (props.stage !== "accept") others.push({ href: `${path}/photos`, label: copy.photos });
   if (revision === "other") others.push({ href: estPath, label: est.sendAgain });
+  // MGT-206-AC1: whatever the visit or the 處理前 photo say. A cost can be reported before completion and closes nothing, so
+  // the row stays then; only a vendor who has turned the job down (the company dispatches again) doesn't get it. RV-DONE takes the 處理後 photo, so only an
+  // estimate that doesn't allow the work leaves the row without a link.
+  const close = vendorCloseCopy(props.locale), need = props.completion?.need ?? null;
+  const missing = need === null ? null : need === "photo" ? `${close.afterPhotos}　${close.atLeastOne}`
+    : need === "pending_approval" ? estimateStateCopy(props.locale).pendingLine : estimateStateCopy(props.locale)[need];
+  const completion = props.completion && relay !== "dispatch" ? <li className="v-case-completion" data-testid="vendor-case-completion">
+    {need === null || need === "photo" ? <a href={`${path}/done`}>{close.report}</a> : <span>{close.report}</span>}
+    {missing ? <p className="v-case-help">{missing}</p> : null}</li> : null;
   return <>
     <CaseStyles />
     {lead || proxyLead ? <div className="v-token-lead">{lead ? <h1>{lead}</h1> : null}
@@ -191,9 +202,10 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       {!reopened && props.stage === "open" && props.report && !noPrimary && !props.visitUnavailable && (!visit || visit.state === "agreed") ? <a className="v-token-primary v-case-block" href={`${path}/done`}
         data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null}
     </section>
-    {others.length ? <section className="v-token-card v-case-other" aria-labelledby={`${id}-other`}>
+    {others.length || completion ? <section className="v-token-card v-case-other" aria-labelledby={`${id}-other`}>
       <h2 id={`${id}-other`}>{copy.other}</h2>
       <ul className="v-case-list">{others.map(item => <li key={item.href}><a href={item.href}>{item.label}</a></li>)}
+        {completion}
         {/* B-110 ven-copy-link: only after close, only when the case has an issued or voided document (VEN-25-AC1). */}
         {props.stage === "closed" ? <li><CaseShareEntry locale={props.locale} token={props.token} /></li> : null}</ul>
     </section> : null}

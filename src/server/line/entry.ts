@@ -12,7 +12,7 @@ import { brandV2Enabled } from "../brand-v2";
 import { hashVendorToken } from "../vendor-repair-rules";
 import { readLineConfig } from "./config";
 import { channelOn, createLineFlow, flowOn, inviteJoinViewOn, lineTransaction, randomProof, sessionOn, type BrowserProof } from "./login-link";
-import { body, browserProof, cookie, csrfCheck, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, joinRecoveryCookie, lineResponse, privateHeaders } from "./login-routes";
+import { body, browserProof, cookie, csrfCheck, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, lineCookie, joinRecoveryCookie, lineResponse, phoneTicks, privateHeaders } from "./login-routes";
 import { rejectLine, verifyLoginToken, type LinePersona } from "./login-token";
 import { unifiedChannelOn, parseLiffSelectors, type LiffSelectors } from "./liff-url";
 import { resolveLocalLineSecret } from "./secrets";
@@ -196,7 +196,9 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
     const result = await resolve({ selectors: { kind: "flow", portal: "tenant", flow }, admission, proof });
     if (result.kind !== "portal" || result.config.purpose !== "invite" || !result.config.lineJoin
      || !result.config.verified || result.config.joinExpired || result.config.joinDead) rejectLine(404, "not_found");
-    const config = { ...result.config, flow: "line-" + slot };
+    // PLT-76-AC11: both boxes were ticked in this window on the way to LINE, so the page finishes the join itself.
+    const joinTicked = result.config.joinWithoutCredentials === true && phoneTicks(request, slot) !== null;
+    const config = { ...result.config, flow: "line-" + slot, ...(joinTicked ? { joinTicked: true as const } : {}) };
     const panel = lineEntryPanel(config, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW");
     return NextResponse.json({ kind: "portal", config, panel }, { headers: privateHeaders });
    }

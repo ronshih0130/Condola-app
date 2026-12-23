@@ -1,6 +1,6 @@
 import { query } from "./db";
 import type { SignupConsentMetadata } from "./legal-versions";
-import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL } from "./mail";
+import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, spendHeldSlot, type MailHold } from "./mail";
 import { accountMail } from "./b129-email-copy";
 import { accountBrandV3 } from "./b129-account-brand";
 import { consumeMailAttempt, signupSendBlock } from "./reset-limit";
@@ -106,16 +106,18 @@ export async function createSignupLink(input: {
   }
 }
 
-export async function deliverSignupMail(email: string, hashedToken: string, origin: string, userId?: string, v3 = false) {
+export async function deliverSignupMail(email: string, hashedToken: string, origin: string, userId?: string, v3 = false, held?: MailHold) {
   const rendered = accountMail("signup", signupConfirmLink(origin, hashedToken, v3), userId ? await accountBrandV3(userId) : false);
   if (!rendered) return false;
-  const sent = await sendMail({
+  const message = {
     to: email,
     subject: rendered.subject,
     text: rendered.text,
     html: rendered.html,
     replyTo: SERVICE_EMAIL,
-  }, "signup_verification");
+  };
+  spendHeldSlot(message, held);
+  const sent = await sendMail(message, "signup_verification");
   if (!sent.ok && sent.reason !== MAIL_RECIPIENT_REFUSED) console.warn(`signup mail failed ${sent.reason}`);
   return sent.ok;
 }
