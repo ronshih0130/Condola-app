@@ -10,7 +10,6 @@ import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
-import { removeVendorPhoto, sweepVendorPhotos } from "./b097-vendor-photos";
 import { completeVendorCase, loadVendorDone, staffReopenRepair } from "./b097-vendor-close";
 import { vendorTenantPhone } from "./b098-vendor-phone";
 import { loadVendorCase } from "./b105-vendor-case";
@@ -18,6 +17,11 @@ import { ticketDetail } from "./queries";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { loadVendorJob, streamVendorPhoto } from "./vendor-repair";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
+
+type Photos = typeof import("./b097-vendor-photos");
+// Loaded where it is used, so that every test here also runs (and fails for its own reason) on code without it.
+const removeVendorPhoto = async (...args: Parameters<Photos["removeVendorPhoto"]>) => (await import("./b097-vendor-photos")).removeVendorPhoto(...args);
+const sweepVendorPhotos = async (...args: Parameters<Photos["sweepVendorPhotos"]>) => (await import("./b097-vendor-photos")).sweepVendorPhotos(...args);
 
 // VEN-29-AC4a and VEN-01: a photo of the finished work is the vendor's alone until the report is sent, the photos on the vendor's
 // page end with the job, and the tenant's phone is there while that tenant lives in the home.
