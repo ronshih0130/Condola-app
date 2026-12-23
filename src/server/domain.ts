@@ -19,7 +19,9 @@ import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { assertMonthCloseReadyOn, monthCloseError } from "./b3-month-close";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
+import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
+import { assertPaidOn } from "./paid-date";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
@@ -2207,6 +2209,7 @@ export async function recordPayment(
           session.userId,
         ],
       );
+      await assertPaidOn(client, lease.org_id, input.paidOn);
       // B-117 (PR-058 a): the capture trigger decides from database facts only. Where only the server's BRAND_V2 makes
       // Brand 3 effective, the server captures the report itself, in this transaction, through the service-only function.
       if (brandV2Enabled()) {
@@ -2284,6 +2287,7 @@ export async function recordPayment(
         newPaymentId,
       ],
     );
+    await assertPaidOn(client, session.orgId, input.paidOn);
     if (enabled) {
       // B-010 CAP-M-35: staff entry of an owner-collected payment would be an
       // unacknowledged proxy confirmation; use the confirmation flow instead.
@@ -2842,8 +2846,10 @@ export async function generateStatement(session: Session, input: { ownerContactI
   assertPerm(session, "stmt.generate");
   if (!/^\d{4}-\d{2}$/.test(input.month)) throw new FlowError("errors.required");
   const bounds = monthBounds(input.month);
-  const statementId = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.generate", async () => {
+  const issue = () => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "stmt.generate", async () => {
     await assertCustomAuthorityOn(client, session, "stmt.generate");
+    // Before anything is read: an item placed in this month meanwhile must be in the report (owner-open-month.ts).
+    await lockOwnerMonths(client, session.orgId);
     const previewEnabled = await billingPreviewsEnabled(client, session.orgId);
     if (previewEnabled && !input.previewFingerprint) throw new FlowError("errors.statementPreviewChanged");
     const properties = await many<{ property_id: string; currency: string; name: string }>(
@@ -2917,12 +2923,17 @@ export async function generateStatement(session: Session, input: { ownerContactI
     await appendStatementDetail(client, statement.id, null, calculation, buildStatementDetail(statement.id, calculation));
     await linkStatementInvoices(client, session.orgId, propertyIds);
     return { id: statement.id, earned: rent + other > BigInt(0) };
-  }), { orgId: session.orgId, environment: session.environment }, input.previewFingerprint ? { isolation: "serializable" } : undefined).catch((error: unknown) => {
-    if (input.previewFingerprint && error instanceof Error && (error.cause as { code?: string } | undefined)?.code === "40001") {
-      throw new FlowError("errors.statementPreviewChanged");
+  }), { orgId: session.orgId, environment: session.environment }, input.previewFingerprint ? { isolation: "serializable" } : undefined);
+  // Another report or item of the same company went first. Calculate again: only a different amount means a changed preview.
+  let statementId: Awaited<ReturnType<typeof issue>>;
+  for (let attempt = 1; ; attempt++) {
+    try { statementId = await issue(); break; } catch (error) {
+      const code = error instanceof Error ? (error.cause as { code?: string } | undefined)?.code : undefined;
+      if (code === "55P03") throw new FlowError("errors.monthCloseRetry");
+      if (code !== "40001" || !input.previewFingerprint) throw error;
+      if (attempt === 3) throw new FlowError("errors.monthCloseRetry");
     }
-    throw error;
-  });
+  }
   if (statementId.earned) await markTryout(session.orgId, "statement");
   return { statementId: statementId.id };
 }
@@ -3211,6 +3222,7 @@ export async function closeMonth(session: Session, month: string, note: string) 
     await assertCustomAuthorityOn(client, session, "month.close");
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
     await lockOwnerTransferPeriod(client, session.orgId);
+    await lockOwnerMonths(client, session.orgId);
     const existing = await maybe<{ id: string }>(
       client,
       `SELECT id::text FROM month_closes WHERE org_id = $1 AND period_month = $2::date`,
