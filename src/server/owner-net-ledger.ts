@@ -6,6 +6,7 @@ import { isUuid } from "./repair-rules";
 import { monetarySnapshot, resolveStatements, statementHistory, type StatementLine } from "./statement-current";
 import { calculateStatement, type FeeTerms } from "./statement-calculation";
 import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
+import { lockOwnerMonths } from "./owner-open-month";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { produceNotificationEvent } from "./notification-event-producers";
 import { type OwnerNetSnapshot } from "./owner-net-ledger-rules";
@@ -130,6 +131,8 @@ export async function recordStatementVersion(session: Session, input: RecordStat
           [statement.id,input.requestId])).rows[0];
         if (prior) return prior.statement_id === statement.id && prior.reason === input.reason && prior.actor_user_id === session.userId
           ? {state:"recorded" as const,versionId:prior.id} : unavailable;
+        // MGT-200-AC8: an item can't move to another month while this correction reads them (owner-open-month.ts).
+        await lockOwnerMonths(client, session.orgId);
         const { detail, calc } = await calculateSnapshot(client,session,statement);
         // MGT-27 / RD-02: a recategorized expense can change the offset base
         // after issue. Check any pending preview before admitting a new version.

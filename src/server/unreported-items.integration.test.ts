@@ -8,6 +8,8 @@ import { tx } from "./db";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { approveExpense, createExpense } from "./expenses";
 import { ORG_ID, USERS } from "./ids";
+import { lockOwnerMonths } from "./owner-open-month";
+import { recordStatementVersion } from "./owner-net-ledger";
 import { calculateStatement } from "./statement-calculation";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -88,7 +90,7 @@ test("money saved while the property had no owner: listed once the owner is adde
   assert.deepEqual([await sums(owner, nov), await sums(owner, dec), await sums(owner, jan)], [[0, 0], [4000, 300], [0, 0]]);
   await assert.rejects(count("payment", paid, dec), /statementPreviewChanged/, "a second press changes nothing");
   const record = (await db.query("SELECT actor_user_id::text AS who, reason, changed_cols FROM audit_log WHERE table_name='payments' AND row_id=$1 AND action='update' ORDER BY id DESC LIMIT 1", [paid])).rows[0];
-  assert.deepEqual([record.who, record.reason, [...record.changed_cols].sort()], [USERS.accountant, "Synthetic choice", ["report_month", "report_month_placed"]]);
+  assert.deepEqual([record.who, record.reason, [...record.changed_cols].sort()], [USERS.accountant, "Synthetic choice", ["bill_turn_on", "report_month"]]);
   await issue(owner, dec);
   assert.deepEqual(await list(f.property), [], "in the issued report");
   assert.deepEqual(await sums(owner, jan), [0, 0]);
@@ -158,6 +160,58 @@ test("one bill paid in two parts, the second already reported: the first keeps i
   const january = (await sums(owner, jan))[0];
   assert.equal(december + january, 10000, "the whole rent, and none of the deposit");
   assert.equal((await sums(owner, dec))[0], december, "the issued report still adds up the same");
+});
+
+test("saved under the old rule after its month was reported: it takes what that report left of the bill, not the same rent again", async () => {
+  const f = await home(6000), owner = await ownerContact();
+  await owns(f.property, owner, `${nov}-01`);
+  await pay(f.lease, 8000, `${nov}-20`);
+  await issue(owner, nov);
+  const november = (await sums(owner, nov))[0];
+  // Dated before the reported one, confirmed after the report. The code before MGT-200 stored no month.
+  const late = await pay(f.lease, 8000, `${nov}-10`);
+  await db.query("UPDATE payments SET report_month=NULL WHERE id=$1", [late]);
+  assert.deepEqual(await list(f.property), [["payment", late, 10000 - november, dec]], "the list says what the report will gain");
+  await count("payment", late, dec);
+  assert.deepEqual([(await sums(owner, nov))[0], (await sums(owner, dec))[0]], [november, 10000 - november]);
+});
+
+test("a payment that also covers a deposit: the list shows only what the owner's report gains; a deposit alone isn't listed", async () => {
+  const f = await home(20000), paid = await pay(f.lease, 30000, `${nov}-28`), owner = await ownerContact();
+  await owns(f.property, owner, `${dec}-20`);
+  assert.deepEqual(await list(f.property), [["payment", paid, 10000, dec]]);
+  await count("payment", paid, dec);
+  assert.deepEqual(await sums(owner, dec), [10000, 0]);
+  const g = await home(5000);
+  await db.query("DELETE FROM invoice_lines WHERE charge_type='rent' AND invoice_id IN (SELECT id FROM invoices WHERE lease_id=$1)", [g.lease]);
+  await pay(g.lease, 5000, `${nov}-28`);
+  await owns(g.property, owner, `${dec}-20`);
+  assert.deepEqual(await list(g.property), []);
+});
+
+test("a correction of the old month and 「計入」 at the same time: the item is in one report", async () => {
+  const f = await home(), owner = await ownerContact();
+  await owns(f.property, owner, `${nov}-01`);
+  await issue(owner, nov);
+  const draft = await text(`INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status)
+    VALUES($1,$2,'repair','Synthetic draft','TWD',30000,$3,'manager_firm','owner','draft') RETURNING id::text AS v`, [ORG_ID, f.property, `${nov}-12`]);
+  await approveExpense(admin, draft);
+  const statement = await text("SELECT id::text AS v FROM owner_statements WHERE owner_contact_id=$1", [owner]);
+  await db.query("INSERT INTO platform_settings(key,value) VALUES('owner_net_ledger',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [ORG_ID]);
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags || '{"owner_net_ledger":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  let correction: Promise<{ state: string }> | undefined;
+  // 「計入」 holds the owner months and has moved the expense, but isn't saved yet when the correction starts.
+  await tx(admin.userId, async (c) => {
+    await lockOwnerMonths(c, ORG_ID);
+    await c.query("UPDATE expenses SET report_month=$2 WHERE id=$1", [draft, `${dec}-01`]);
+    correction = recordStatementVersion(admin, { statementId: statement, requestId: randomUUID(), reason: "Synthetic correction" });
+    await new Promise((done) => setTimeout(done, 700));
+  }, { orgId: ORG_ID, environment: "live" });
+  assert.equal((await correction!).state, "recorded");
+  const held = await text(`SELECT count(*)::int AS v FROM app.owner_statement_details d WHERE d.statement_id=$1 AND d.detail->'lines' @> jsonb_build_array(jsonb_build_object('expense_id',$2::text))`, [statement, draft]);
+  assert.equal(Number(held), 0, "the corrected November leaves it to December");
+  assert.deepEqual(await sums(owner, dec), [0, 300]);
+  await db.query("UPDATE organizations SET feature_flags=feature_flags-'owner_net_ledger' WHERE id=$1", [ORG_ID]);
 });
 
 test("two owners: the item is on the list until it is in a report, then counts in the month open for both", async () => {

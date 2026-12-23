@@ -32,6 +32,8 @@ export function CountUnreported({ item, label, text, cancel, stale, failed, acti
     }
     sent.current = false;
     setBusy(false);
+    // A second Escape closes a dialog whatever the page says; the answer must still be read.
+    if (!dialog.current?.open) dialog.current?.showModal();
     setError(result === "stale" ? stale : failed);
   }
 

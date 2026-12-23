@@ -15,8 +15,8 @@ const source = `
 `;
 type W = { calls: { input: unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void }[]; mount: (props: unknown) => void };
 const items: UnreportedItem[] = [
-  { kind: "payment", id: "p1", day: "2026-11-28", currency: "TWD", amount: "1200000", month: "2026-12", property: "測試大樓", unit: "3F-2", owners: "測試屋主", text: null, category: null },
-  { kind: "expense", id: "e1", day: "2026-11-30", currency: "TWD", amount: "150000", month: "2027-01", property: "測試大樓", unit: null, owners: "測試屋主、第二屋主", text: null, category: "repair" },
+  { kind: "payment", id: "p1", day: "2026-11-28", currency: "TWD", amount: "1200000", month: "2026-12", property: "測試大樓", unit: "3F-2", owners: ["測試屋主"], text: null, category: null },
+  { kind: "expense", id: "e1", day: "2026-11-30", currency: "TWD", amount: "150000", month: "2027-01", property: "測試大樓", unit: null, owners: ["測試屋主", "第二屋主"], text: null, category: "repair" },
 ];
 
 test("MGT-200-AC8 mounted: what each item is, one question, one save, and a refusal beside it", { timeout: 180000 }, async t => {
@@ -63,8 +63,9 @@ test("MGT-200-AC8 mounted: what each item is, one question, one save, and a refu
   await dialog.getByTestId("unreported-confirm").dblclick();
   const calls = () => page.evaluate(() => (window as unknown as W).calls.map(c => c.input));
   assert.deepEqual(await calls(), [{ kind: "expense", id: "e1", month: "2027-01" }], "two presses, one save");
+  // While it saves, Escape can close the dialog (the browser allows the second one); a refusal brings it back.
   await page.keyboard.press("Escape");
-  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.evaluate(() => (window as unknown as W).calls[0].resolve("stale"));
   await expect(dialog.getByRole("alert")).toHaveText("狀態已變更，請重新整理。");
   await dialog.getByTestId("unreported-confirm").click();

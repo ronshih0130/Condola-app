@@ -32,7 +32,8 @@ export function UnreportedList({ items, locale, canChoose, action }: {
         <tbody>
           {items.map((item) => {
             const amount = signedMoney(BigInt(item.amount), item.currency, locale, true);
-            const month = monthName(locale, item.month, item.month.slice(0, 4) !== item.day.slice(0, 4));
+            const owners = item.owners.map(displaySampleName).join(locale === "en" ? ", " : "、");
+              const month = monthName(locale, item.month, item.month.slice(0, 4) !== item.day.slice(0, 4));
             const category = item.category ? expenseCategoryKey(item.category) : null;
             const what = item.kind === "payment" ? t("i_audit_rec_payment") : item.text || (category ? t(category) : item.category);
             return (
@@ -40,12 +41,12 @@ export function UnreportedList({ items, locale, canChoose, action }: {
                 <Cell>{item.day}</Cell>
                 <Cell label={t("i_col_property")}>{displaySampleName(item.property)}</Cell>
                 <Cell label={t("i_expense_unit")}>{item.unit ? displaySampleName(item.unit) : "—"}</Cell>
-                <Cell label={t("i_owner")}>{item.owners}</Cell>
+                <Cell label={t("i_owner")}>{owners}</Cell>
                 <Cell label={t("i_description")}>{what}</Cell>
                 <Cell label={t("i_amount_label")} className="num">{amount}</Cell>
                 {canChoose && <Cell action>
                   <CountUnreported item={{ kind: item.kind, id: item.id, month: item.month }} label={copy.count.replace("{month}", month)}
-                    text={copy.confirm.replace("{month}", month).replace("{amount}", () => amount).replace("{owner}", () => item.owners)}
+                    text={copy.confirm.replace("{month}", month).replace("{amount}", () => amount).replace("{owner}", () => owners)}
                     cancel={t("i_cancel")} stale={retry.stale} failed={retry.saveFailed} action={action} />
                 </Cell>}
               </tr>

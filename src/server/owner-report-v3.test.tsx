@@ -13,6 +13,7 @@ import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as billingPreview from "../i18n/billing-preview";
 import * as ownerFee from "../i18n/lanes/brand-v3-owner-fee";
+import * as unreportedWords from "../i18n/lanes/brand-v3-unreported";
 import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
 import { reportRepliesCopy } from "../i18n/owner-finance-replies";
 import { repliesPanelView } from "./owner-finance-replies-presentation";
@@ -819,8 +820,10 @@ const listMocks = {
 };
 type StatementPage = { default: (props: unknown) => Promise<React.ReactNode> };
 
-async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false, expense = false) {
+async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false, expense = false, unreported: unknown[] | null = []) {
   const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
+    "@/i18n/lanes/brand-v3-unreported": unreportedWords, "@/server/unreported-items": { listUnreportedItems: async () => unreported ?? Promise.reject(new Error("synthetic")) },
+    "@/server/errors": { logServerError: () => {} },
     ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
     "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
     "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
@@ -848,6 +851,16 @@ test("MGT-193-AC5: under 3.0 屋主報表 has the 支出紀錄 link and no secon
   assert.doesNotMatch(v3, /data-testid="expense-form"|範例檔名|name="receipt"/);
   const v2 = await renderManagerRoster([row], "zh-TW", true, false, true);
   assert.match(v2, /data-testid="open-expenses"/); assert.match(v2, /data-testid="expense-form"/);
+});
+
+test("MGT-200-AC8: the line stands above the list under 3.0 while an item is in no report, and is gone without one", async () => {
+  const html = await renderManagerRoster([row], "zh-TW", true, true, false, [{}, {}]);
+  assert.match(html, /有 2 筆款項或支出尚未列入任何屋主報表 <a href="\/m\/statements\/unreported"[^>]*>查看<\/a>/);
+  assert.ok(html.indexOf("unreported-line") < html.indexOf("statement-list"));
+  assert.match(await renderManagerRoster([row], "en", true, true, false, [{}]), /1 payments or expenses aren(&#x27;|')t in any owner report/);
+  assert.doesNotMatch(await renderManagerRoster([row], "zh-TW", true, true), /unreported/);
+  assert.doesNotMatch(await renderManagerRoster([row], "zh-TW", true, false, false, [{}]), /unreported/, "2.0 is unchanged");
+  assert.match(await renderManagerRoster([row], "zh-TW", true, true, false, null), /data-testid="statement-list"/, "the reports are still there when the line can't be worked out");
 });
 
 test("V1B-R5 / MGT-27: R1-STMT marks only issued corrections in a mixed roster", async () => {

@@ -18,6 +18,7 @@ import { moneyLabel, ownerSettlementBig, signedMoney } from "@/server/statement-
 import { taipeiToday } from "@/server/money";
 import { can, rolesFor } from "@/server/perms";
 import { listOwners, listProperties, listStatements, statementRoster } from "@/server/queries";
+import { logServerError } from "@/server/errors";
 import { getSession } from "@/server/session";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { unreportedCopy } from "@/i18n/lanes/brand-v3-unreported";
@@ -40,7 +41,8 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
     // Only the v2 expense form below needs the properties (MGT-193-AC5).
     !v3 && (!session.customRole || can(session, "props.view")) ? listProperties(session) : Promise.resolve([]),
     // MGT-200-AC8: money already saved that no owner report holds.
-    v3 ? listUnreportedItems(session) : Promise.resolve([]),
+    // Without an answer the line is left out; the reports themselves must not wait for it.
+    v3 ? listUnreportedItems(session).catch(error => { logServerError("mgt200_unreported_line", error); return []; }) : Promise.resolve([]),
   ]).catch(() => null);
   if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const [owners, statements, roster, properties, unreported] = data;

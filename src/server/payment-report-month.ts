@@ -10,8 +10,8 @@ import { lockOwnerMonths } from "./owner-open-month";
 /** The day by which reports choose and order a payment. What people see is always `paid_on`. */
 export const paymentMonthDaySql = (payment: string) => `coalesce(${payment}.report_month, ${payment}.paid_on)`;
 
-/** The day that decides a payment's turn on its bill. One that staff placed later (MGT-200-AC8) keeps the turn earlier reports already counted with. */
-export const paymentTurnDaySql = (payment: string) => `CASE WHEN ${payment}.report_month_placed THEN ${payment}.paid_on ELSE ${paymentMonthDaySql(payment)} END`;
+/** The day that decides a payment's turn on its bill. One that staff placed later (MGT-200-AC8) stands where the issued reports had it. */
+export const paymentTurnDaySql = (payment: string) => `coalesce(${payment}.bill_turn_on, ${payment}.report_month, ${payment}.paid_on)`;
 
 /** Written with `status='confirmed'`, in the same statement. */
 export const paymentReportMonthSql = (org: string, property: string, currency: string, day: string) =>
