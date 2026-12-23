@@ -23,7 +23,7 @@ const zh = {
   orderSame: "如果這兩個月是同一位租客，請將{this}的本期度數改為與上期度數相同，讓{this}的電費為 0，再重新試算並確認登記電費。",
   orderOther: "如果租客不同，請勿修改，請聯絡租多啦。",
   // AC3.
-  orderEarlier: "{this}試算後，{other}的電費已從相同的上期度數登記，再確認會重複收費。",
+  orderEarlier: "{this}試算後，{other}的電費已登記，兩個月的度數重疊，再確認會重複收費。",
   orderEarlierDo: "請將{this}的上期度數改為{other}的本期度數，再重新試算並確認登記電費。",
 };
 const en: typeof zh = {
@@ -43,7 +43,7 @@ const en: typeof zh = {
   orderBilled: "The {other} bill already charges electricity from the same previous reading. Confirming would charge it twice.",
   orderSame: "If both months have the same tenant, change {this}'s current reading to the same number as its previous reading, so {this}'s electricity is 0. Then review and confirm again.",
   orderOther: "If the tenants are different, don't change anything and contact Condola support.",
-  orderEarlier: "After {this} was reviewed, {other} was registered from the same previous reading. Confirming would charge the same electricity twice.",
+  orderEarlier: "After {this} was reviewed, {other} was registered. The readings of the two months overlap, so confirming would charge the same electricity twice.",
   orderEarlierDo: "Change {this}'s previous reading to {other}'s current reading. Then review and confirm again.",
 };
 
