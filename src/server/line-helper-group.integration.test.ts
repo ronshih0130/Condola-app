@@ -2,12 +2,14 @@
 // real signed webhook; the transport is a local capture. All ids are made up.
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { tx } from "./db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { helperGroupTestEnabledForOrg } from "./helper-urgent";
+import { DANGER_WORDS } from "./line/helper/danger";
 import { groupHash, phraseHash } from "./line/helper/hashes";
 import { createHelperResponder } from "./line/helper/respond";
 import { createCapturedLineTransport } from "./line/transport";
@@ -205,7 +207,7 @@ test("danger: one item however often it arrives, for everyone, and silence once 
   const h = harness(); await h.send([say(phrase)]);
   const gas = say("廚房有瓦斯味", other);
   const first = await h.send([gas]);
-  assert.match(first.replies[0], /請勿開關任何電器/); assert.match(first.replies[0], /02-2700-1234/); assert.match(first.replies[0], /急件已建立/);
+  assert.match(first.replies[0], /急件已建立，等待管理方接手。/); assert.doesNotMatch(first.replies[0], /119|02-2700-1234/); // Spec-Change: PLT-65-AC1, amended 2026-12-23
   assert.deepEqual((await h.send([gas])).replies, []);
   await Promise.all([h.send([say("還是有瓦斯味", null)]), h.send([say("瓦斯")])]);
   assert.deepEqual(await items(), [{ word: "瓦斯", lease_id: lease, taken: false }]);
@@ -226,18 +228,18 @@ test("danger: one item however often it arrives, for everyone, and silence once 
 test("one delivery with the phrase, talk and danger: every message is answered once, danger as soon as the group is linked", async () => {
   await prepare();
   const h = harness(), first = (await h.send([say(phrase), say("瓦斯味")])).replies;
-  assert.equal(first.length, 2); assert.match(first[0], /此群組已完成設定/); assert.match(first[1], /請勿開關任何電器/);
+  assert.equal(first.length, 2); assert.match(first[0], /此群組已完成設定/); assert.match(first[1], /急件已建立/);
   const next = (await h.send([say("大家好"), say("@租多啦小幫手"), say("有人受傷", other)])).replies;
-  assert.match(next[0], /請立即撥打 119/, "before the message that came first");
-  assert.equal(next.filter(reply => reply.includes("119")).length, 1);
+  assert.match(next[0], /急件已建立/, "before the message that came first");
+  assert.equal(next.filter(reply => reply.includes("急件")).length, 1);
 });
 
 test("managers of this company see and take an item once; nobody else can", async () => {
   await prepare();
-  const h = harness(); await h.send([say(phrase)]); await h.send([say("漏水了")]);
+  const h = harness(); await h.send([say(phrase)]); await h.send([say("淹水了")]);
   const list = async (user: string, org = ORG_ID) => manager(user, org, async c => (await c.query("SELECT app.helper_urgent_list($1) v", [ORG_ID])).rows[0].v);
   const [item] = await list(USERS.admin);
-  assert.deepEqual([item.leaseId, item.word, item.taken], [lease, "漏水", false]);
+  assert.deepEqual([item.leaseId, item.word, item.taken], [lease, "淹水", false]);
   assert.deepEqual(Object.keys(item).sort(), ["id", "leaseId", "place", "since", "taken", "word"], "no name, no message");
   for (const [user, org] of [[USERS.tenant, ORG_ID], [USERS.admin, ORG2_ID]] as const) await assert.rejects(list(user, org));
   const take = (user: string, id = item.id) => manager(user, ORG_ID, async c => (await c.query("SELECT app.helper_urgent_take($1,$2) v", [ORG_ID, id])).rows[0].v);
@@ -245,23 +247,39 @@ test("managers of this company see and take an item once; nobody else can", asyn
   assert.equal(await take(USERS.admin, randomUUID()), "missing");
   assert.deepEqual((await Promise.all([take(USERS.admin), take(USERS.admin)])).sort(), ["already", "taken"]);
   assert.equal((await list(USERS.admin))[0].taken, true);
-  await h.send([say("又漏水了")]);
+  await h.send([say("又淹水了")]);
   assert.deepEqual((await items()).map(row => row.taken), [true, false], "after a take-over a new report is a new item");
   assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE event_type='helper_urgent_taken'")).rows[0].n, 1);
 });
 
 test("purge removes old links and replay keys, never an urgent item", async () => {
   await prepare();
-  const h = harness(); await h.send([say(phrase)]); await h.send([say("漏水了")]);
+  const h = harness(); await h.send([say(phrase)]); await h.send([say("淹水了")]);
   await db.query("UPDATE app.helper_group_setups SET created_at=now()-interval '20 days',expires_at=now()-interval '8 days'");
   await db.query("UPDATE app.helper_urgent_events SET created_at=now()-interval '32 days'");
   assert.equal(await service(async c => (await c.query("SELECT app.helper_purge() n")).rows[0].n), 2);
   assert.equal((await items()).length, 1);
 });
 
+test("PLT-65-AC1 the database takes every word the helper can save and no other, and its migration refuses an unexpected list", async () => {
+  await prepare();
+  const h = harness(); await h.send([say(phrase)]);
+  for (const word of DANGER_WORDS) assert.equal(await service(async c => (await c.query("SELECT app.helper_urgent_save($1,$2,$3,$4) v",
+    [channel, (await db.query("SELECT group_hash h FROM app.helper_group_setups")).rows[0].h, randomBytes(32).toString("hex"), word])).rows[0].v), true, word);
+  assert.deepEqual((await items()).map(row => row.word).sort(), [...DANGER_WORDS].sort());
+  for (const [text, word] of [["家裡淹水了", "淹水"], ["有人困在電梯裡", "受困"], ["好像食物中毒", "中毒"], ["天花板掉下來", "掉落危險"]]) {
+    await db.query("DELETE FROM app.helper_urgent_items"); assert.match((await h.send([say(text)])).replies[0], /急件已建立/, text);
+    assert.deepEqual((await items()).map(row => row.word), [word]);
+  }
+  await assert.rejects(db.query("UPDATE app.helper_urgent_items SET word='掉落'"), /helper_urgent_items_word_check/);
+  const read = async () => (await db.query("SELECT pg_get_constraintdef(oid) d FROM pg_constraint WHERE conname='helper_urgent_items_word_check'")).rows, before = await read();
+  await assert.rejects(db.query(readFileSync("supabase/migrations/20261231235710_helper_urgent_words.sql", "utf8")), /the list is not the one of/);
+  await db.query("ROLLBACK"); assert.deepEqual(await read(), before);
+});
+
 test("LINE's event log and danger records go after 90 days: what is counted is what is deleted, at 89, 90 and 91 days", async () => {
   await prepare();
-  const h = harness(); await h.send([say(phrase)]); await h.send([say("漏水了")]);
+  const h = harness(); await h.send([say(phrase)]); await h.send([say("淹水了")]);
   const expire = (limit: number, role = "service_role") => role === "service_role"
     ? service(async c => (await c.query("SELECT app.line_records_expire($1) v", [limit])).rows[0].v) : manager(USERS.admin, ORG_ID, c => c.query("SELECT app.line_records_expire($1)", [limit]));
   await assert.rejects(expire(0, "manager"), /forbidden/); await assert.rejects(expire(1001)); await assert.rejects(expire(-1));
@@ -298,7 +316,7 @@ test("LINE's event log and danger records go after 90 days: what is counted is w
 
 test("the nightly job deletes nothing at 91 days without its setting, and counts right; with it, the rows go", async () => {
   await prepare();
-  const h = harness(); await h.send([say(phrase)]); await h.send([say("漏水了")]);
+  const h = harness(); await h.send([say(phrase)]); await h.send([say("淹水了")]);
   await db.query("DELETE FROM app.b033_webhook_events");
   await db.query("INSERT INTO app.b033_webhook_events(line_channel_id,webhook_event_id,event_type,event_ts,received_at) VALUES($1,'old','message',now(),now()-interval '91 days')", [channel]);
   await db.query("UPDATE app.helper_urgent_items SET last_reported_at=now()-interval '91 days'");
@@ -315,7 +333,7 @@ test("the nightly job deletes nothing at 91 days without its setting, and counts
 
 test("a danger reported again while the 90-day clean-up runs stays", async () => {
   await prepare();
-  const h = harness(); await h.send([say(phrase)]); await h.send([say("漏水了")]);
+  const h = harness(); await h.send([say(phrase)]); await h.send([say("淹水了")]);
   const old = () => db.query("UPDATE app.helper_urgent_items SET last_reported_at=now()-interval '91 days'");
   const gone = () => service(async c => (await c.query("SELECT app.line_records_expire(500) v")).rows[0].v.gone.dangers);
   await old();
@@ -324,5 +342,5 @@ test("a danger reported again while the 90-day clean-up runs stays", async () =>
   try { assert.equal(await gone(), 0); } finally { await db.query("COMMIT"); }
   assert.equal(await gone(), 0); assert.equal((await items()).length, 1);
   await old(); assert.equal(await gone(), 1);
-  await h.send([say("又漏水了")]); assert.deepEqual((await items()).map(row => row.taken), [false], "a later report is a new danger");
+  await h.send([say("又淹水了")]); assert.deepEqual((await items()).map(row => row.taken), [false], "a later report is a new danger");
 });

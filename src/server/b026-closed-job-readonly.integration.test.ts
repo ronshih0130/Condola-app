@@ -304,7 +304,7 @@ test("B-026 closed enhanced jobs are read-only with explicitly shared photos; le
       await approvals(false);
     });
 
-    await t.test("open enhanced report and upload remain mutable; OFF and org-OFF views retain legacy bytes", async () => {
+    await t.test("open enhanced report and upload remain mutable; without vendor_link the link is the waiting page", async () => {
       await approvals(false);
       const job = await issue();
       await approveVendorSharing(admin, job.ticketId, job.jobId, { description: "Approved", attachmentIds: [] });
@@ -324,15 +324,15 @@ test("B-026 closed enhanced jobs are read-only with explicitly shared photos; le
       await withClient(client => client.query("UPDATE maintenance_tickets SET status='closed' WHERE id=$1", [legacy.ticketId]));
       __setVendorLinkKillSwitchForTests(false);
       const off = await loadVendorJob(legacy.token);
-      assert.ok(off && !("vendorLink" in off));
-      assert.equal(off.title, "B026 private title");
-      assert.equal(off.description, "B026 private description");
-      assert.deepEqual(off.issuePhotos, [{ id: visible.id, name: visible.name }]);
-      assert.equal((await getPhoto(legacy, visible.id)).status, 302);
+      // Spec-Change: VEN-01, by either switch the link shows nothing of the repair and delivers no photo.
+      assert.ok(off);
+      assert.deepEqual(off.vendorLink, { capability: "read_only", sharingApproved: false, typeFields: [] });
+      assert.deepEqual([off.title, off.description, off.address, off.window, off.issuePhotos, off.donePhotos], ["", "", "", "", [], []]);
+      assert.equal((await getPhoto(legacy, visible.id)).status, 404);
       await withClient(client => client.query("UPDATE organizations SET feature_flags=feature_flags||'{\"vendor_link\":false}'::jsonb WHERE id=$1", [ORG_ID]));
       __setVendorLinkKillSwitchForTests(true);
       assert.equal(JSON.stringify(await loadVendorJob(legacy.token)), JSON.stringify(off));
-      assert.equal((await getPhoto(legacy, visible.id)).status, 302);
+      assert.equal((await getPhoto(legacy, visible.id)).status, 404);
       await withClient(client => client.query("UPDATE organizations SET feature_flags=feature_flags||'{\"vendor_link\":true}'::jsonb WHERE id=$1", [ORG_ID]));
     });
 

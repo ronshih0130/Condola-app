@@ -219,8 +219,9 @@ test("J5 /v: dispatch push opens only the shared job, reschedule and cancel foll
  const f = await json("vendor job flow", flows(req("/api/line/flows",{ purpose:"login",persona:"vendor",orgId:ORG_ID,jobToken:link })),201);
  const exchanged = await call("vendor job exchange", session(req("/api/line/session",{ flow:f.flow,idToken:jwt(subs.vendor) })));
  const claim = cookieValue(exchanged,LINE_JOB_COOKIE)!; assert.ok(claim); assert.ok(!cookieValue(exchanged,"condola_session"));
- await call("vendor job page", vendorJobPage(req("/v/liff/job",undefined,{ claim })));
- const view = await json("vendor job read", vendorJob(req("/api/line/vendor-job",undefined,{ claim })));
+ // Spec-Change: VEN-01, the job page shows what was shared only while vendor_link is on.
+ await kill(() => call("vendor job page", vendorJobPage(req("/v/liff/job",undefined,{ claim }))));
+ const view = await kill(() => json("vendor job read", vendorJob(req("/api/line/vendor-job",undefined,{ claim }))));
  assert.equal(view.description,"Approved scoped repair"); assert.ok(!JSON.stringify(view).includes("PRIVATE"));
  await json("vendor job without claim", vendorJob(req("/api/line/vendor-job")),401);
  // Same-vendor re-dispatch: rescheduled push with the new link; the old link and old claim are denied.
@@ -229,7 +230,7 @@ test("J5 /v: dispatch push opens only the shared job, reschedule and cancel foll
  assert.deepEqual((await dispatchWorker(second)).map(r => [r.kind,r.status]),[["rescheduled","sent"]]);
  assert.equal(linkIn(pushedTo(second)[0].messages[0].text),again.token);
  await json("old link entry", vendorEntryProof(req("/v/liff",{ jobToken:link },{ bodyOnly:true })),404);
- await json("old claim read", vendorJob(req("/api/line/vendor-job",undefined,{ claim })),404);
+ await kill(() => json("old claim read", vendorJob(req("/api/line/vendor-job",undefined,{ claim })),404));
  // The current job's report goes through the existing writer.
  await json("new link entry", vendorEntryProof(req("/v/liff",{ jobToken:again.token },{ bodyOnly:true })));
  const f2 = await json("new job flow", flows(req("/api/line/flows",{ purpose:"login",persona:"vendor",orgId:ORG_ID,jobToken:again.token })),201);
