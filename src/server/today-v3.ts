@@ -56,21 +56,29 @@ type MonthlyDeps = { context: typeof monthlyContext; rows: typeof rentRoll;
   /** MGT-169-AC5 (R35-TODAY-NOBILL, billing_previews): only the default deps read it, so callers passing their own deps
    * get exactly today's result. */
   bills?: typeof todayBillsNotice };
-export async function readTodayMonthly(session: Session, deps: MonthlyDeps = { context: monthlyContext, rows: rentRoll, bills: todayBillsNotice }): Promise<TodayMonthly | undefined> {
-  if (!can(session, "stmt.view")) return undefined;
+export type TodayFigure<T> = { state: "ready"; data: T } | { state: "off" } | { state: "unavailable" };
+const MONTHLY_READS: MonthlyDeps = { context: monthlyContext, rows: rentRoll, bills: todayBillsNotice };
+export async function readTodayMonthly(session: Session, deps: MonthlyDeps = MONTHLY_READS): Promise<TodayMonthly | undefined> {
+  const read = await readTodayMonthlyTurn(session, deps);
+  return read.state === "ready" ? read.data : undefined;
+}
+/** The same read with a failure kept apart from "not for this person", so 今天 can say it in place (MGT-193-AC1). */
+export async function readTodayMonthlyTurn(session: Session, deps: MonthlyDeps = MONTHLY_READS): Promise<TodayFigure<TodayMonthly>> {
+  if (!can(session, "stmt.view")) return { state: "off" };
   try {
     // Bracket the unchanged rentRoll call with the DB calendar; omit across month rollover.
     const before = await deps.context(session);
     const rows = await deps.rows(session);
     const after = await deps.context(session);
-    if (before.period !== after.period || before.currency !== after.currency) return undefined;
+    if (before.period !== after.period || before.currency !== after.currency) return { state: "off" };
     const monthly: TodayMonthly = { rows, month: Number(before.period.slice(5)), defaultCurrency: before.currency };
     // A failed flag lookup is OFF inside todayBillsNotice; any other failure only drops the sentence.
     const noBills = deps.bills ? await deps.bills(session, monthly).catch(() => undefined) : undefined;
-    return noBills ? { ...monthly, noBills } : monthly;
+    return { state: "ready", data: noBills ? { ...monthly, noBills } : monthly };
   } catch (error) {
-    if (!(error instanceof FlowError && error.key === "errors.forbidden")) logServerError("b3_today_monthly", error);
-    return undefined;
+    if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "off" };
+    logServerError("b3_today_monthly", error);
+    return { state: "unavailable" };
   }
 }
 /** Configuration-only service helper; today_dash includes today_home and allowlist admission. */

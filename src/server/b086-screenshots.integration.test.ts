@@ -256,8 +256,9 @@ test('MGT-156-AC5 / MGT-27: equal-money correction replaces confirmed screenshot
  const visible=(p:string)=>screenshotListed(reader,p,{},id);
  assert.equal(await visible(first.p),true);
  const next=await attached();
- await mandate(next.property);
+ // Confirmed before the property had an owner, so it stays in its own month. With an owner whose report is issued it would count in the next one (MGT-200).
  await confirmPayment(staff,next.p);
+ await mandate(next.property);
  // Still authorized today for BOTH properties. Only the second is in the corrected period.
  await db.query("UPDATE property_owners SET effective_to='2089-12-31' WHERE property_id=$1",[first.property]);
  assert.equal(await visible(first.p),true);
