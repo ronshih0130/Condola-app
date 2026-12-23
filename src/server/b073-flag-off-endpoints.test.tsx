@@ -93,14 +93,11 @@ const cases = [
   { path: "src/app/m/tickets/new/photo/page.tsx" },
   // MGT-200-AC8, money in no owner's report: brand_v3 OFF or a failed lookup 404s before the list is read.
   { path: "src/app/m/statements/unreported/page.tsx" },
-<<<<<<< HEAD
   // MGT-229-AC3, reminders that weren't sent: brand_v3 OFF or a failed lookup 404s before the list is read.
   { path: "src/app/m/payments/reminders/page.tsx" },
-=======
   // MGT-198-AC8, 更正: brand_v3 OFF or a failed lookup 404s before the expense or the registration is read.
   { path: "src/app/m/expenses/[id]/correct/page.tsx" },
   { path: "src/app/m/expenses/bill/page.tsx" },
->>>>>>> feat/mac/rent-mail-claim-once
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
