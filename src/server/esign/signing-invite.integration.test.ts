@@ -7,6 +7,7 @@ import test from "node:test";
 import { PDFDocument } from "pdf-lib";
 import { acceptInvite, completeSecondFactor, describeInviteForPage, upsertInvitedUser } from "../auth";
 import { fixture, line, meta, password, setup, staff, v3, type Fixture } from "../b005-s2b-test-fixture";
+import { brandV3ReadForOrg } from "../brand-v3";
 import { buildStoredConsent } from "../consent";
 import { query, svc, withClient } from "../db";
 import { ORG_ID } from "../ids";
@@ -21,13 +22,15 @@ import { cloneTestDatabase } from "../test-database-clone";
 import { disposableDbUrl } from "../test-disposable-db";
 import { randomBase32, totpCode } from "../totp";
 import type { Session } from "../types";
+import { esignAvailableFor } from "./access";
 import { signingFailure } from "./failure-v3";
+import { testMailCatalog } from "./mail-v3-fixture";
 import { sendSigning3 } from "./send3";
 import { signerLeaseUI3, signerVoidedUI3 } from "./signer-ui";
 import { EsignFlowV3 } from "./v3";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-const savedEsign = process.env.ESIGN_ENABLED;
+const savedEsign = process.env.ESIGN_ENABLED, savedMail = process.env.ESIGN_V3_MAIL_ENABLED;
 const origin = "http://127.0.0.1:43123", enabled = () => true;
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, restore: () => Promise<void>;
 const flow = new EsignFlowV3({ enabled, secret: randomUUID(),
@@ -36,7 +39,7 @@ const flow = new EsignFlowV3({ enabled, secret: randomUUID(),
 test.before(async () => {
   clone = await cloneTestDatabase();
   restore = await setup();
-  process.env.ESIGN_ENABLED = "true";
+  process.env.ESIGN_ENABLED = "true"; process.env.ESIGN_V3_MAIL_ENABLED = "true";
   staff.consent = buildStoredConsent("reconsent");
   await query(`UPDATE organizations SET feature_flags=feature_flags || '{"esign":true,"brand_v2":true,"brand_v3":true}'::jsonb,
     settings=coalesce(settings,'{}') || '{"collect_id":false,"require_id_before_sign":false}'::jsonb WHERE id=$1`, [ORG_ID]);
@@ -44,6 +47,7 @@ test.before(async () => {
 test.after(async () => {
   await restore?.(); await clone?.cleanup();
   if (savedEsign === undefined) delete process.env.ESIGN_ENABLED; else process.env.ESIGN_ENABLED = savedEsign;
+  if (savedMail === undefined) delete process.env.ESIGN_V3_MAIL_ENABLED; else process.env.ESIGN_V3_MAIL_ENABLED = savedMail;
 });
 
 type Party = Fixture & { property: string; name: string; caseId: string; versionId: string };
@@ -51,8 +55,8 @@ async function unsent(tenant?: string) {
   const property = randomUUID(), unit = randomUUID(), lease = randomUUID(), name = `物件${property.slice(0, 6)}`;
   await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,$3,'TW','TWD','Asia/Taipei')", [property, ORG_ID, name]);
   await query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'2 樓')", [unit, ORG_ID, property]);
-  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
-    VALUES($1,$2,$3,$4,$4,current_date,current_date+365,'TWD',1234500,0)`, [lease, ORG_ID, property, unit]);
+  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
+    VALUES($1,$2,$3,$4,$4,'pending_signature',current_date,current_date+365,'TWD',1234500,0)`, [lease, ORG_ID, property, unit]);
   const contact = async (kind: "owner" | "tenant") => (await query<{ id: string }>(`INSERT INTO contacts(org_id,display_name,email,is_owner,is_tenant)
     VALUES($1,$2,$3,$4,$5) RETURNING id::text`, [ORG_ID, kind === "owner" ? "屋主甲" : "租客乙", `${randomUUID()}@example.invalid`, kind === "owner", kind === "tenant"])).rows[0].id;
   const ids = { owner: await contact("owner"), tenant: tenant ?? await contact("tenant") };
@@ -97,8 +101,11 @@ async function joined(f: Fixture): Promise<Session> {
   return { userId: user.id, email: user.email, sessionId: await withClient(c => insertTestAuthSession(c, user.id)), orgId: ORG_ID, liveOrgId: ORG_ID,
     environment: "live", name: "", locale: "zh-TW", calendar: "gregorian", leaseId: null, kind: f.kind, role: null, consent: buildStoredConsent("portal") };
 }
+/** The page's own reads with an Email code on offer (step 1 needs one); only the header that carries a mail's version is replaced. */
+const reader = new EsignFlowV3({ enabled, secret: randomUUID(), catalog: { code: testMailCatalog.code, signing: null }, mail: () => assert.fail("reading sends nothing") });
+const page = (link: string | null = null) => ({ enabled, brand: brandV3ReadForOrg, available: esignAvailableFor, flow: reader, link: async () => link });
 const atStepOne = async (f: Party) => {
-  const view = await signerLeaseUI3(await joined(f), f.lease);
+  const view = await signerLeaseUI3(await joined(f), f.lease, page());
   assert.deepEqual([view?.versionId, view?.status], [f.versionId, "pending_consent"], `${f.kind}: the landing page shows step 1`);
 };
 
@@ -148,7 +155,7 @@ for (const kind of ["owner", "tenant"] as const) {
     assert.deepEqual((await describeInviteForPage(f.token, meta)).view, { state: "revoked", kind });
     // Also when only the signing changed and the invitation is still open.
     const g = (await signing())[kind];
-    await withoutTriggers("UPDATE esign_versions SET status='voided' WHERE id=$1", [g.versionId]);
+    await withoutTriggers("UPDATE esign_versions SET status='voided',void_reason='Fixture',voided_by=$2,voided_at=now() WHERE id=$1", [g.versionId, staff.userId]);
     assert.equal(await read(g), null);
   });
 
@@ -222,7 +229,7 @@ test("TEN-63-AC3 / TEN-60-AC14 the mail of a voided signing still opens that lea
   const reader = await joined(f);
   await flow.step(staff, { type: "void", caseId: f.caseId, versionId: f.versionId, reason: "Fixture" });
   assert.equal(await signingMailLease(reader, f), f.lease);
-  const view = await signerVoidedUI3(reader, f.lease, { enabled, brand: async () => true, available: async () => true, flow, link: async () => `${f.caseId}/${f.versionId}` });
+  const view = await signerVoidedUI3(reader, f.lease, page(`${f.caseId}/${f.versionId}`));
   assert.equal(view?.versionStatus, "voided");
 });
 
@@ -244,12 +251,18 @@ test("MGT-160-AC9 / MGT-158-AC24 a signer with an open invitation for another le
 });
 
 test("MGT-160-AC9 another company's open invitation for the same person is never looked up or named", async () => {
-  const theirs = (await signing()).tenant;
-  const org = (await query<{ id: string }>("SELECT id::text FROM organizations WHERE id<>$1 AND environment='live' ORDER BY id LIMIT 1", [ORG_ID])).rows[0].id;
-  // The same person (same Email) is a tenant of this company with no invitation here; the other company has one open.
-  const mine = await unsent();
-  await query("UPDATE contacts SET email=$2 WHERE id=$1", [mine.ids.tenant, theirs.email]);
-  await withoutTriggers("UPDATE invitations SET org_id=$2 WHERE id=$1", [theirs.id, org]);
+  const mine = await unsent(), email = `${randomUUID()}@example.invalid`, org = randomUUID(), property = randomUUID(), unit = randomUUID(), lease = randomUUID();
+  await query("UPDATE contacts SET email=$2 WHERE id=$1", [mine.ids.tenant, email]);
+  // The same Email is a tenant of another company, which has an open invitation for them.
+  await query("INSERT INTO organizations(id,name,country_code,default_currency) VALUES($1,'其他公司','TW','TWD')", [org]);
+  await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'其他物件','TW','TWD','Asia/Taipei')", [property, org]);
+  await query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'9 樓')", [unit, org, property]);
+  await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
+    VALUES($1,$2,$3,$4,$4,'pending_signature',current_date,current_date+365,'TWD',0,0)`, [lease, org, property, unit]);
+  const contact = (await query<{ id: string }>("INSERT INTO contacts(org_id,display_name,email,is_tenant) VALUES($1,'租客乙',$2,true) RETURNING id::text", [org, email])).rows[0].id;
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, contact]);
+  await query("INSERT INTO invitations(org_id,kind,contact_id,lease_id,email,code_hash,expires_at,invited_by) VALUES($1,'tenant',$2,$3,$4,$5,now()+interval '1 day',$6)",
+    [org, contact, lease, email, randomUUID(), staff.userId]);
   assert.equal(await signingInviteElsewhere(staff, mine.lease, true), null);
-  assert.equal(await signingInviteElsewhere(staff, theirs.lease, true), null, "nor through this company's own contact");
+  assert.equal(await signingInviteElsewhere(staff, lease, true), null, "nor by the other company's lease");
 });
