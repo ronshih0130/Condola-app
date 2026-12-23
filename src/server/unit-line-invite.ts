@@ -3,9 +3,10 @@ import { brandV3ReadForOrg } from "./brand-v3";
 import type { Client } from "pg";
 import { makeT, type Locale } from "@/i18n";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
-import { svc } from "./db";
+import { svc, type SvcOptions } from "./db";
 import { FlowError } from "./errors";
 import { lockActive, nextFailure } from "./lockout";
+import { lockPersonOn } from "./person-lock";
 import type { Session } from "./types";
 
 export const UNIT_LINE_TOKEN_ATTEMPT_LIMIT = 8;
@@ -111,14 +112,14 @@ export function mapSqlError(err: unknown): never {
   throw err;
 }
 
-async function withSql<T>(userId: string | null, fn: (client: Client) => Promise<T>): Promise<T> {
+async function withSql<T>(userId: string | null, fn: (client: Client) => Promise<T>, options?: SvcOptions): Promise<T> {
   return svc(userId, async (client) => {
     try {
       return await fn(client);
     } catch (err) {
       mapSqlError(err);
     }
-  });
+  }, options);
 }
 
 function tokenAttemptKey(token: string): string {
@@ -435,7 +436,12 @@ export async function removeBinding(session: Session, bindingId: string): Promis
         );
       }
       await audit(client, session.orgId, session.userId, session.role, "unit_bindings", bindingId, "update", "unit_line_remove");
-    }));
+    }), { first: async (client) => {
+      // Removing the last room of a person signs them out, so the person comes first (person-lock.ts).
+      const bound = (await client.query<{ user_id: string | null }>(
+        "SELECT user_id FROM app.unit_bindings WHERE id = $1 AND org_id = $2", [bindingId, session.orgId])).rows[0]?.user_id;
+      if (bound) await lockPersonOn(client, bound);
+    } });
   } catch (err) {
     mapSqlError(err);
   }
