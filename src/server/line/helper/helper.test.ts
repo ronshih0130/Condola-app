@@ -78,31 +78,26 @@ test("PLT-60-AC5 join: the approved sentences and the AI notice, no button, only
   assert.deepEqual(await setup({ joinReady: async () => false }).run(event("join")), []);
 });
 
-test("PLT-69 told, not asked: the group counts as told only once LINE took the notice, on joining or on linking", async () => {
+test("PLT-69 told, not asked: the reply to the phrase always says it, and counts only once LINE took it", async () => {
   const told = (s: ReturnType<typeof setup>) => s.calls.filter(call => call[0] === "told");
   const joining = setup(), join = await joining.respond.answer(event("join"), channel, true);
-  assert.deepEqual(told(joining), [], "not before LINE took it");
-  await join.accepted!();
-  assert.equal(told(joining).length, 1); assert.match(String(told(joining)[0][2]), /^[0-9a-f]{64}$/);
-  // Told on joining: the link reply does not repeat it. Not told, or not known: it is part of it.
-  const knows = setup({ turn: async () => ({ place: "範例公寓 3A", reads: false, tell: false, draft: null }) }), once = await knows.respond.answer(say(phrase), channel, true);
-  assert.doesNotMatch(texts(once.messages), /外部 AI/); assert.equal(once.accepted, undefined);
-  for (const turn of [async () => ({ place: "範例公寓 3A", reads: false, tell: true, draft: null }), async () => { throw new Error("private"); }]) {
-    const s = setup({ turn }), answer = await s.respond.answer(say(phrase), channel, true);
-    assert.ok(texts(answer.messages).includes(NOTICE)); assert.equal(answer.messages.length, 1);
-    assert.deepEqual(told(s), []); await answer.accepted!(); assert.equal(told(s).length, 1);
-  }
+  assert.ok(texts(join.messages).includes(NOTICE));
+  assert.equal(join.accepted, undefined, "the tenant may join the group later, so the joining message does not count");
+  const s = setup(), answer = await s.respond.answer(say(phrase), channel, true);
+  assert.ok(texts(answer.messages).includes(NOTICE)); assert.equal(answer.messages.length, 1);
+  assert.deepEqual(told(s), []); await answer.accepted!();
+  assert.equal(told(s).length, 1); assert.match(String(told(s)[0][2]), /^[0-9a-f]{64}$/);
   // Not noted, even at the second try: a code, no error. The group is then told again before anything is read.
   let tries = 0;
   const down = setup({ told: async () => { tries++; throw new Error("private"); } });
-  await (await down.respond.answer(event("join"), channel, true)).accepted!();
+  await (await down.respond.answer(say(phrase), channel, true)).accepted!();
   assert.deepEqual([tries, down.logs], [2, ["notice_not_saved"]]);
 });
 test("PLT-60 phrase: only the right result is answered; every other result is silence and a code without any id", async () => {
-  const ok = setup({ turn: async () => ({ place: "範例公寓 3A", reads: true, tell: false, draft: null }) });
+  const ok = setup();
   const reply = await ok.run(say(` ${phrase.toUpperCase()} `));
   assert.equal(reply.length, 1);
-  assert.ok(texts(reply).includes(`此群組已完成設定。\\n東西壞了，直接在這裡說就可以。例如：「冷氣不冷，平日晚上在家」。\\n${VISIBLE}`), texts(reply));
+  assert.ok(texts(reply).includes(`此群組已完成設定。需要協助時，請 @租多啦小幫手。\\n東西壞了，直接在這裡說就可以。例如：「冷氣不冷，平日晚上在家」。\\n${NOTICE}\\n${VISIBLE}`), texts(reply));
   assert.match(texts(reply), /"label":"小幫手可以幫你做什麼","uri":"https:\/\/liff\.line\.me\/1234567890-local\?portal=tenant&org=[0-9a-f-]+&next=%2Ft%2Fhelper"/);
   assert.doesNotMatch(JSON.stringify(ok.calls), new RegExp(`${phrase}|${person}|${groupId}`), "only hashes reach the store");
   for (const code of ["wrong", "used", "expired", "locked", "other_identity", "already_linked", "lease_not_ready", "tenant_not_joined"]) {
@@ -301,16 +296,21 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
   assert.doesNotMatch(route, /selectLineTransport|createLiveLineTransport/);
 });
 
-test("PLT-60 the daily purge runs on staging only and never breaks the cron request", async () => {
-  let runs = 0;
-  await purgeHelper({ CONDOLA_ENV: "production" }, async () => { runs++; });
-  await purgeHelper({ CONDOLA_ENV: "staging" }, async () => { runs++; });
-  assert.equal(runs, 1);
+test("PLT-60 the purge runs on staging only, twice a day, words first, each step tried twice, and never breaks the cron request", async () => {
+  const ran: string[] = [], step = (name: string, fail = false) => async () => { ran.push(name); if (fail) throw new Error("down"); };
+  await purgeHelper({ CONDOLA_ENV: "production" }, [step("words"), step("rows")]);
+  assert.deepEqual(ran, []);
+  await purgeHelper({ CONDOLA_ENV: "staging" }, [step("words"), step("rows")]);
+  assert.deepEqual(ran.splice(0), ["words", "rows"]);
   const { error } = console; console.error = () => {};
-  try { await purgeHelper({ CONDOLA_ENV: "staging" }, async () => { throw new Error("down"); }); } finally { console.error = error; }
+  try { await purgeHelper({ CONDOLA_ENV: "staging" }, [step("words", true), step("rows")]); } finally { console.error = error; }
+  assert.deepEqual(ran, ["words", "words", "rows"], "the rest still runs");
+  assert.match(readFileSync("src/server/line/helper/purge.ts", "utf8"), /helper_words_expire\(\)"\), sql\("SELECT app\.helper_purge\(\)/);
   const route = readFileSync("src/app/api/cron/purge-id-documents/route.ts", "utf8");
   // On its own and first: a failing lease expiry or ID purge cannot skip it, because both only start after it.
   const at = route.indexOf('  if (!dryRun && params.get("maintenance") === "1") await purgeHelper();\n  try {');
   assert.ok(at > route.indexOf("if (!cronAuthorized(") && at < route.indexOf("await expireLeases()") && at < route.indexOf("await runDueIdDocuments("));
   assert.equal(route.split("await purgeHelper()").length, 2);
+  const morning = readFileSync("src/app/api/cron/reminders/route.ts", "utf8"), second = morning.indexOf("  await purgeHelper();\n  try {");
+  assert.ok(second > morning.indexOf("if (!cronAuthorized(") && second < morning.indexOf("await runLocalRentReminders()"));
 });

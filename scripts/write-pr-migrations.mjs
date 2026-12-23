@@ -21,7 +21,7 @@ const added = {
   },
   "supabase/migrations/20261231235540_helper_group_told.sql": {
     addOnly: false,
-    reason: "PLT-60 / PLT-69 (Ron 2026-12-22, staging test): three nullable columns and a CHECK on app.helper_group_setups, three private functions, one service-only gateway, and new bodies for app.helper_turn, app.helper_draft_begin and app.helper_purge (same signature, SECURITY DEFINER, search path, owner and grants): words are read once the group was told about AI, no longer by a saved choice; the nightly purge ends every open draft, so its words live at most a day. The Worker before it keeps working by consent. No row is changed.",
+    reason: "PLT-60 / PLT-69 / PLT-78 (Ron 2026-12-22, staging test): two nullable columns and a CHECK on app.helper_group_setups, three private functions, two service-only gateways, and new bodies for app.helper_turn and app.helper_draft_begin (same signature, SECURITY DEFINER, search path, owner and grants): words are read once the group was told about AI, no longer by a saved choice; helper_words_expire ends drafts so that their words live at most a day. The Worker before it keeps working by consent. No row is changed.",
   },
   "supabase/migrations/20261231235210_helper_repair_drafts.sql": {
     addOnly: false,

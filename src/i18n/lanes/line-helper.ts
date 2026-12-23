@@ -3,14 +3,14 @@
  * Fixed sentences only; {…} is filled by the server. LINE replies are Chinese only: the script has no English version.
  */
 export const helperGroupCopy = {
-  // PLT-78 (Design 2026-12-22, PROPOSED: Ron has not approved these words yet). Joining: joined + aiNotice.
+  // PLT-78 (Design 2026-12-22, PROPOSED: Ron has not approved these words yet). Joining: joined + aiNotice; set-up: with aiNotice again.
   joined: "我是租多啦小幫手。此群組完成設定後，在這裡說哪裡壞了，我會幫你整理成報修單。",
   // Said before anything is read (Ron 2026-12-22: told, not asked).
   aiNotice: "我會讀取此群組的訊息，並把報修內容交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。",
   // In a group that is already set up: hello + aiNotice + setUpVisible.
   hello: "我是租多啦小幫手。在這裡說哪裡壞了，我會幫你整理成報修單。",
   // Section 0: the reply to the one-time phrase.
-  setUpDone: "此群組已完成設定。",
+  setUpDone: "此群組已完成設定。需要協助時，請 @租多啦小幫手。",
   setUpExample: "東西壞了，直接在這裡說就可以。例如：「冷氣不冷，平日晚上在家」。",
   setUpVisible: "報修內容和你方便的時段，群組裡的人都看得到。",
   // Section 3: danger.

@@ -18,7 +18,7 @@ export interface HelperStore {
   context(channelId: string, group: string, identity: string | null): Promise<HelperContext | null>;
   saveUrgent(channelId: string, group: string, event: string, word: string): Promise<boolean>;
   left(channelId: string, group: string): Promise<void>;
-  /** LINE accepted a reply with the AI notice in this group. */
+  /** LINE accepted a reply with the AI notice in this linked group. */
   told(channelId: string, group: string): Promise<void>;
   /** null = not the group's own tenant. */
   turn(channelId: string, group: string, identity: string, message: string, at: Date): Promise<HelperTurn | null>;

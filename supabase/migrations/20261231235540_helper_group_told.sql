@@ -1,18 +1,18 @@
--- PLT-60/PLT-69 (Ron 2026-12-22): tenants are not asked to choose between AI and the form any more. Instead the group is told,
--- before the helper reads anything, that an outside AI service handles its messages. Told = LINE accepted a reply with the
--- notice in exactly this group. Only words sent after that are read.
--- Additive: three columns, four functions, and new bodies for app.helper_turn, app.helper_draft_begin and app.helper_purge (same
--- signature, owner and grants). The app version before this one passes its consent version and keeps working by consent. No row is changed;
+-- PLT-60/PLT-69/PLT-78 (Ron 2026-12-22): tenants are not asked to choose between AI and the form any more. Instead the group is
+-- told, before the helper reads anything, that an outside AI service handles its messages. Told = LINE accepted a reply with the
+-- notice in the linked group; the joining message says it too, but the tenant may join the group later, so it does not count.
+-- Only words sent after that are read. A draft's words are really gone within a day, also in a silent group.
+-- Additive: two columns, five functions, and new bodies for app.helper_turn and app.helper_draft_begin (same signature, owner and
+-- grants). The app version before this one passes its consent version and keeps working by consent. No row is changed;
 -- app.helper_consents stays, and an earlier 「改用自行填寫」 is still respected.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 
 ALTER TABLE app.helper_group_setups
- ADD COLUMN ai_told_group text CHECK (ai_told_group ~ '^[0-9a-f]{64}$'),
  ADD COLUMN ai_told_version text CHECK (ai_told_version ~ '^[a-z0-9.-]{1,40}$'),
  ADD COLUMN ai_told_at timestamptz,
- ADD CONSTRAINT helper_group_setups_ai_told CHECK (num_nulls(ai_told_group,ai_told_version,ai_told_at) IN (0,3));
+ ADD CONSTRAINT helper_group_setups_ai_told CHECK ((ai_told_version IS NULL)=(ai_told_at IS NULL));
 
 -- Private. The newest choice of the time when there was one is 「改用自行填寫」: this person's words are not read.
 CREATE FUNCTION app.helper_declined(p_org uuid,p_user uuid) RETURNS boolean
@@ -25,7 +25,7 @@ $$;
 CREATE FUNCTION app.helper_reads_from(p_setup uuid,p_user uuid,p_version text) RETURNS timestamptz
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT CASE WHEN app.helper_declined(s.org_id,p_user) THEN NULL
-   WHEN s.ai_told_group=s.group_hash AND s.ai_told_version=p_version THEN s.ai_told_at
+   WHEN s.ai_told_version=p_version THEN s.ai_told_at
    ELSE app.helper_consented_at(s.org_id,p_user,p_version) END
  FROM app.helper_group_setups s WHERE s.id=p_setup
 $$;
@@ -37,16 +37,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   FROM app.helper_group_setups s WHERE s.id=p_setup),false)
 $$;
 
--- LINE accepted a reply with the notice in this group: the linked group, or the one that was just greeted and is not linked yet.
--- The first time counts. A phrase redeemed in another group than the greeted one does not count as told.
+-- LINE accepted a reply with the notice in this linked group. The first time counts.
 CREATE FUNCTION app.helper_group_told(p_channel uuid,p_group_hash text,p_version text) RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE r record;
 BEGIN
- UPDATE app.helper_group_setups s SET ai_told_group=p_group_hash,ai_told_version=p_version,ai_told_at=clock_timestamp()
-  WHERE s.line_channel_id=p_channel AND s.ended_at IS NULL AND s.expires_at>clock_timestamp()
-   AND (s.group_hash=p_group_hash OR (s.used_at IS NULL AND s.greeted_at IS NOT NULL))
-   AND (s.ai_told_group,s.ai_told_version) IS DISTINCT FROM (p_group_hash,p_version)
+ UPDATE app.helper_group_setups s SET ai_told_version=p_version,ai_told_at=clock_timestamp()
+  WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash AND s.used_at IS NOT NULL AND s.ended_at IS NULL AND s.expires_at>clock_timestamp()
+   AND s.ai_told_version IS DISTINCT FROM p_version
   RETURNING s.id,s.org_id INTO r;
  IF r.id IS NULL THEN RETURN false; END IF;
  INSERT INTO public.audit_log(org_id,actor_role,table_name,row_id,action,event_type,new_row)
@@ -86,7 +84,15 @@ BEGIN
  IF r.setup_id IS NULL THEN RETURN NULL; END IF;
  -- The setup row serializes the drafts and unsends of one group. Lock order everywhere: setup, then draft.
  PERFORM 1 FROM app.helper_group_setups s WHERE s.id=r.setup_id AND s.ended_at IS NULL FOR NO KEY UPDATE;
- IF NOT FOUND OR coalesce(app.helper_reads_from(r.setup_id,r.user_id,p_version)<=p_at,false) IS NOT TRUE THEN RETURN NULL; END IF;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ IF coalesce(app.helper_reads_from(r.setup_id,r.user_id,p_version)<=p_at,false) IS NOT TRUE THEN
+  -- An edit that may not be read still ends the draft made from the words before it.
+  IF p_edit THEN
+   PERFORM app.helper_draft_close(x.id,'replaced') FROM app.helper_drafts x WHERE x.setup_id=r.setup_id AND x.user_id=r.user_id AND x.closed_at IS NULL
+    AND EXISTS (SELECT 1 FROM app.helper_draft_sources s WHERE s.draft_id=x.id AND s.message_hash=p_message_hash AND s.said_at<=p_at);
+  END IF;
+  RETURN NULL;
+ END IF;
  IF EXISTS (SELECT 1 FROM app.helper_gone_messages g WHERE g.setup_id=r.setup_id AND g.message_hash=p_message_hash) THEN RETURN NULL; END IF;
  SELECT x.* INTO prev FROM app.helper_drafts x WHERE x.setup_id=r.setup_id AND x.user_id=r.user_id AND x.closed_at IS NULL FOR UPDATE;
  IF p_edit THEN
@@ -105,25 +111,22 @@ BEGIN
  RETURN jsonb_build_object('id',v_id,'version',1,'text',v_text);
 END $$;
 
--- A draft's words live at most a day, also in a group where nobody writes again. This runs once a night (03:00 in Taiwan), so it
--- ends every open draft: one left for the next night would be older than 24 hours by then.
-CREATE OR REPLACE FUNCTION app.helper_purge() RETURNS integer
+-- A draft's words live at most a day, also in a group where nobody writes again. It runs at 03:00 and 09:00 in Taiwan, up to 18
+-- hours apart, so a draft older than 5.5 hours ends now: by the next run it could be a day old. A question waits one hour, so no
+-- conversation is cut off. On its own, so that nothing else can undo it.
+CREATE FUNCTION app.helper_words_expire() RETURNS integer
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
-DECLARE r record; n integer; total integer;
+DECLARE r record; n integer;
 BEGIN
- total:=app.helper_drafts_expire();
- FOR r IN SELECT d.id FROM app.helper_drafts d WHERE d.closed_at IS NULL ORDER BY d.id FOR UPDATE SKIP LOCKED LOOP
-  PERFORM app.helper_draft_close(r.id,'expired'); total:=total+1;
+ n:=app.helper_drafts_expire();
+ FOR r IN SELECT d.id FROM app.helper_drafts d WHERE d.closed_at IS NULL AND d.created_at<=clock_timestamp()-interval '5 hours 30 minutes'
+  ORDER BY d.id FOR UPDATE SKIP LOCKED LOOP
+  PERFORM app.helper_draft_close(r.id,'expired'); n:=n+1;
  END LOOP;
- DELETE FROM app.helper_quiet q WHERE q.until<now(); GET DIAGNOSTICS n=ROW_COUNT; total:=total+n;
- DELETE FROM app.helper_gone_messages g WHERE g.created_at<now()-interval '2 days'; GET DIAGNOSTICS n=ROW_COUNT; total:=total+n;
- DELETE FROM app.helper_drafts d WHERE d.closed_at<now()-interval '7 days'; GET DIAGNOSTICS n=ROW_COUNT; total:=total+n;
- DELETE FROM app.helper_group_setups s WHERE s.expires_at<now()-interval '7 days'; GET DIAGNOSTICS n=ROW_COUNT; total:=total+n;
- DELETE FROM app.helper_urgent_events e WHERE e.created_at<now()-interval '31 days'; GET DIAGNOSTICS n=ROW_COUNT;
- RETURN total+n;
+ RETURN n;
 END $$;
 
 REVOKE ALL ON FUNCTION app.helper_declined(uuid,uuid), app.helper_reads_from(uuid,uuid,text), app.helper_must_tell(uuid,uuid,text),
- app.helper_group_told(uuid,text,text) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.helper_group_told(uuid,text,text) TO service_role;
+ app.helper_group_told(uuid,text,text), app.helper_words_expire() FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.helper_group_told(uuid,text,text), app.helper_words_expire() TO service_role;
 COMMIT;

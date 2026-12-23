@@ -1,4 +1,5 @@
 import { cronAuthorized } from "@/server/cron-auth";
+import { purgeHelper } from "@/server/line/helper/purge";
 import { runDueReminders } from "@/server/reminders";
 import { runLocalRentReminders } from "@/server/local-rent-reminders";
 
@@ -22,6 +23,8 @@ export async function POST(request: Request) {
   if (!cronAuthorized(request.headers.get("x-cron-secret"), expected)) {
     return new Response("unauthorized", { status: 401 });
   }
+  // The group helper's second clean-up of the day (staging only). It never throws, and nothing below can skip it.
+  await purgeHelper();
   try {
     const local = await runLocalRentReminders();
     const result = await runDueReminders();

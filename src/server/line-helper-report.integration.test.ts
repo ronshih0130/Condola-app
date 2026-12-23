@@ -2,6 +2,7 @@
 // gateways and the real signed webhook. A made-up reader stands in for AI; the transport is a local capture. All ids are made up.
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { tx } from "./db";
@@ -114,12 +115,12 @@ test("tables: RLS on, no direct access; only the tenant's own four gateways are 
   assert.equal(await count("pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace", "n.nspname='app' AND p.proname LIKE 'helper\\_%' AND (has_function_privilege('anon',p.oid,'EXECUTE') OR NOT p.prosecdef)"), 0);
 });
 
-const told = async () => (await db.query(`SELECT ai_told_group IS NOT NULL told,ai_told_group=group_hash here,ai_told_version version,ai_told_at at
-  FROM app.helper_group_setups WHERE ended_at IS NULL`)).rows[0] as { told: boolean; here: boolean | null; version: string | null; at: Date | null };
-const forget = () => db.query("UPDATE app.helper_group_setups SET ai_told_group=NULL,ai_told_version=NULL,ai_told_at=NULL");
+const told = async () => (await db.query(`SELECT ai_told_version version,ai_told_at at FROM app.helper_group_setups
+  WHERE ended_at IS NULL`)).rows[0] as { version: string | null; at: Date | null };
+const forget = () => db.query("UPDATE app.helper_group_setups SET ai_told_version=NULL,ai_told_at=NULL");
 
 test("PLT-69 told, not asked: linking told the group, so a tenant who never chose anything is answered", async () => {
-  assert.deepEqual([(await told()).here, (await told()).version, await count("app.helper_consents")], [true, HELPER_NOTICE_VERSION, 0]);
+  assert.deepEqual([(await told()).version, await count("app.helper_consents")], [HELPER_NOTICE_VERSION, 0]);
   assert.equal(await count("audit_log", "event_type='helper_group_ai_told'"), 1);
   assert.match(await harness()(say(words)), /要為你建立此筆報修嗎？/);
 });
@@ -130,10 +131,10 @@ test("PLT-69 a group from before the notice is told first; nothing is kept or re
   const early = say(words);
   for (const mode of ["failed", "timeout"] as const) {
     await harness(never, mode)(say(words));
-    assert.equal((await told()).told, false, `${mode}: LINE did not take the notice`);
+    assert.equal((await told()).at, null, `${mode}: LINE did not take the notice`);
   }
   assert.match(await harness(never)(say(words)), /外部 AI 服務整理，資料可能傳到美國.*要建立報修嗎？/);
-  assert.equal((await told()).here, true);
+  assert.equal((await told()).version, HELPER_NOTICE_VERSION);
   assert.doesNotMatch(await harness(never)(early), /外部 AI/, "sent before the notice, delivered after it: not read, and not told twice");
   assert.deepEqual([await count("app.helper_drafts"), await count("app.helper_draft_sources")], [0, 0]);
   const at = (await told()).at, reply = await harness()(say(words));
@@ -141,38 +142,41 @@ test("PLT-69 a group from before the notice is told first; nothing is kept or re
   assert.deepEqual((await told()).at, at, "the first time counts");
 });
 
-test("PLT-69 the nightly purge ends every open draft, so words never outlive a day in a silent group", async () => {
-  const send = harness();
+test("PLT-69 words never outlive a day in a silent group: each run ends what could be a day old before the next one, and leaves a fresh draft", async () => {
+  const send = harness(), expire = () => service(async c => (await c.query("SELECT app.helper_words_expire() n")).rows[0].n as number);
   const handle = handleIn(await send(say(words)));
-  assert.equal(await count("app.helper_draft_sources"), 1);
-  await service(c => c.query("SELECT app.helper_purge()"));
-  assert.equal(await count("app.helper_draft_sources"), 0);
+  const age = (interval: string) => db.query(`UPDATE app.helper_drafts SET created_at=now()-interval '${interval}',expires_at=now()-interval '${interval}'+interval '24 hours' WHERE closed_at IS NULL`);
+  await age("5 hours 20 minutes");
+  assert.deepEqual([await expire(), await count("app.helper_draft_sources")], [0, 1]);
+  await age("5 hours 31 minutes");
+  assert.deepEqual([await expire(), await count("app.helper_draft_sources")], [1, 0]);
   assert.equal(await count("app.helper_drafts", "state='expired' AND item IS NULL AND symptom IS NULL AND started IS NULL AND slots='{}'"), 1);
   assert.doesNotMatch(await send(tap(handle)), /報修已送出/);
   assert.equal(await made(), 0);
   assert.match(await send(say(words)), /要為你建立此筆報修嗎？/, "saying it again starts a new one");
+  // The two runs are 6 and 18 hours apart: what a run leaves is younger than a day at the next one.
+  const custom = readFileSync("custom-worker.mjs", "utf8"), config = readFileSync("wrangler.jsonc", "utf8");
+  assert.match(custom, /REMINDER_CRON\)[\s\S]*\/api\/cron\/reminders/); assert.match(config, /"crons": \["0 1 \* \* \*", "0 19 \* \* \*"\]/);
 });
 
-test("PLT-69 a new version of the notice, or a notice in another group, does not count as told", async () => {
-  const never: ExtractRepair = async () => assert.fail("read before the group was told");
+test("PLT-69 the joining message and an older notice do not count as told; the reply to the phrase does", async () => {
   await db.query("UPDATE app.helper_group_setups SET ai_told_version='older'");
-  assert.match(await harness(never)(say(words)), /外部 AI/);
-  await db.query("UPDATE app.helper_group_setups SET ai_told_group=repeat('0',64)");
-  assert.match(await harness(never)(say(words)), /外部 AI/);
-  // Greeted in one group, linked in another: the link reply tells the second one.
+  assert.match(await harness(async () => assert.fail("read before the group was told"))(say(words)), /外部 AI/);
   const send = harness();
   await send(event("leave", {}, null));
   await prepare(otherLease, theirs, "f0123456789abcdef0123456");
-  assert.match(await send(event("join", {}, null, group)), /外部 AI/);
-  assert.deepEqual([(await told()).told, (await told()).here], [true, null]);
-  assert.match(await send(say("f0123456789abcdef0123456", other, group2)), /此群組已完成設定.*外部 AI/);
-  assert.equal((await told()).here, true);
-  // Greeted and linked in the same group: told once.
-  await send(event("leave", {}, null, group2));
-  await prepare(otherLease, theirs, "e0123456789abcdef0123456");
   assert.match(await send(event("join", {}, null, group2)), /外部 AI/);
-  const linked = await send(say("e0123456789abcdef0123456", other, group2));
-  assert.match(linked, /此群組已完成設定/); assert.doesNotMatch(linked, /外部 AI/);
+  assert.equal((await told()).at, null, "the tenant may join the group after the helper");
+  assert.match(await send(say("f0123456789abcdef0123456", other, group2)), /此群組已完成設定.*外部 AI/);
+  assert.equal((await told()).version, HELPER_NOTICE_VERSION);
+});
+
+test("PLT-69 an edit that may not be read ends the draft made from the words before it", async () => {
+  const send = harness(), first = say(words);
+  await send(first); await forget();
+  const id = (first.message as { id: string }).id;
+  assert.equal(await harness(async () => assert.fail("read before the group was told"))(event("messageEdited", { message: { id, type: "text", text: "冷氣很吵" } })), "");
+  assert.deepEqual([await count("app.helper_drafts", "closed_at IS NULL"), await count("app.helper_draft_sources")], [0, 0]);
 });
 
 test("PLT-69 an earlier 「改用自行填寫」 is still respected: the form, never the words; and the app version before this one keeps working by consent", async () => {
@@ -194,7 +198,6 @@ test("PLT-69 an earlier 「改用自行填寫」 is still respected: the form, n
   assert.equal((await begin("c"))?.text, words);
   assert.equal(((await turn(OLD_CONSENT)).draft as { state: string }).state, "reading");
   assert.equal(await service(async c => typeof (await c.query("SELECT app.helper_purge() n")).rows[0].n), "number");
-  assert.equal((await turn(OLD_CONSENT)).draft, null);
   assert.deepEqual([(await turn(HELPER_NOTICE_VERSION)).reads, (await turn(HELPER_NOTICE_VERSION)).tell], [false, true], "this version needs the notice");
 });
 

@@ -9,7 +9,7 @@ import { createAiExtract } from "./ai-extract";
 import type { ExtractRepair } from "./extract";
 import { readHelperEvent, type HelperEvent } from "./events";
 import { groupHash, helperEventHash, normalizePhrase, phraseHash } from "./hashes";
-import { dangerMessages, HELPER_REPLY_MAX } from "./messages";
+import { dangerMessages, HELPER_REPLY_MAX, joinMessages } from "./messages";
 import { createRepairReport, type Where } from "./report";
 import { helperStore, type HelperContext, type HelperStore } from "./store";
 
@@ -91,13 +91,13 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
       }
     }
     if (!fresh) return [];
-    if (event.kind === "join") return await store.joinReady(channel.channelId) ? report.joined(at) : [];
+    if (event.kind === "join") return await store.joinReady(channel.channelId) ? joinMessages() : [];
     if (event.kind === "postback") return report.tap(event.data, event.at, at);
     if (event.kind === "message") {
       const phrase = normalizePhrase(event.text);
       if (phrase) {
         const code = person ? await store.redeem(channel.channelId, group, person, phraseHash(phrase)) : "no_user_id";
-        if (person && code === "linked") return report.linked({ ...at, person }, event);
+        if (code === "linked") return report.linked(at);
         log(`phrase_${code}`);
         return [];
       }

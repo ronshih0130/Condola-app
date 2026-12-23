@@ -245,6 +245,11 @@ test("PLT-69 a group that was not told yet is told first; the words that caused 
   assert.match(json(await g.run(say("冷氣不冷"))), /你什麼時候在家/);
   assert.deepEqual(g.read, ["冷氣不冷"]);
 });
+test("PLT-69 the same words right after the notice are always answered, also when AI cannot help", async () => {
+  const g = group({ told: false, extract: async () => ({ status: "unavailable" }) });
+  assert.match(json(await g.run(say("冷氣不冷"))), /外部 AI 服務整理.*要建立報修嗎？/);
+  assert.match(json(await g.run(say("冷氣不冷"))), /要建立報修嗎？/);
+});
 test("PLT-69 a draft from before the notice: neither the answer nor an edit is read until the group was told", async () => {
   let reads = true, asked = 0;
   const g = group({ extract: async () => { asked++; return { status: "ok", fields: fields({ item: "冷氣", symptom: "不冷" }) }; } });
@@ -253,8 +258,8 @@ test("PLT-69 a draft from before the notice: neither the answer nor an edit is r
   const turn = g.store.turn; g.store.turn = async (...args) => { const now = await turn(...args); return now && { ...now, reads, tell: !reads }; };
   reads = false;
   assert.match(json(await g.run(say("週末在家"))), /外部 AI 服務整理.*要建立報修嗎？/);
+  g.store.begin = async () => null; // The database refuses an edit it may not read, and ends the draft.
   assert.deepEqual(await g.run(edit("冷氣很吵", "m-old")), []);
-  assert.equal(g.draft(), null, "the old words are gone too");
   assert.equal(asked, 1);
 });
 test("PLT-69 before the group was told, after an earlier 「改用自行填寫」, and for a message without a person, the words are never read", async () => {
