@@ -14,7 +14,7 @@ flags:
     expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "platform_settings.owner_payment_reminders strict enabled, UUID allowlist, valid future expires_at; hard expiry; missing or malformed is OFF"
+    global_kill: "platform_settings.owner_payment_reminders strict enabled, UUID allowlist, valid future expires_at; missing or malformed is OFF"
     org_override: "owner_payment_reminders boolean true; missing or malformed is OFF"
     activation: "OPR 3A schedule only; Ron exact-SHA GO required; delivery and scheduler separate"
 
@@ -23,7 +23,7 @@ flags:
     expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "platform_settings.owner_proxy_confirm strict enabled, UUID allowlist, valid future expires_at; hard expiry; missing or malformed is OFF"
+    global_kill: "platform_settings.owner_proxy_confirm strict enabled, UUID allowlist, valid future expires_at; missing or malformed is OFF"
     org_override: "owner_proxy_confirm boolean true; missing or malformed is OFF"
     activation: "OWN-38; CoS exact-SHA GO required; no activation in this round"
 
@@ -32,7 +32,7 @@ flags:
     expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "platform_settings.mgt176_payee_s1 strict enabled, UUID allowlist, valid future expires_at; hard expiry; missing or malformed is OFF; confirmed attribution reads remain independent of this flag"
+    global_kill: "platform_settings.mgt176_payee_s1 strict enabled, UUID allowlist, valid future expires_at; missing or malformed is OFF; confirmed attribution reads remain independent of this flag"
     org_override: "mgt176_payee_s1 boolean true; missing or malformed is OFF"
     activation: "MGT-176 Round 46; CoS exact-SHA GO required; no activation in this PR"
 
@@ -41,7 +41,7 @@ flags:
     expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "platform_settings.room_invite_v1 strict enabled, allowed_org_ids; hard expiry; missing or malformed is OFF"
+    global_kill: "platform_settings.room_invite_v1 strict enabled, allowed_org_ids; no end date in the code; missing or malformed is OFF"
     org_override: "room_invite_v1 boolean true; missing or malformed is OFF"
     activation: "MGT-172; CoS exact-SHA GO required; no activation in this round"
 

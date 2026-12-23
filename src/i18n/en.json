@@ -65,6 +65,7 @@
  "im_e_owner_email": "One email has two owner names. For one person, use one name. For different people, give each their own email or leave it blank.",
  "im_e_owner_email_saved": "Owner \"{name}\" already uses this email. For the same person, use that name. For someone else, use another email or leave it blank.",
  "im_e_owner_property": "This property has different owners. If they own it together, enter just one of them for now. If they own different units, put those units in separate properties.",
+ "im_e_owner_several": "Enter one owner per cell. If they own it together, enter just one of them for now. If this is a company name, add it under Owners first, then import.",
  "im_e_owner_saved": "First confirm above whether \"{name}\" is the owner already in Condola.",
  "im_e_owner_which": "More than one owner is named \"{name}\". Add an email to tell them apart.",
  "im_e_owner_which_none": "More than one owner is named \"{name}\", so we can't tell which one this is. Remove this row from the file, import the rest, then add the property by hand and choose the owner.",

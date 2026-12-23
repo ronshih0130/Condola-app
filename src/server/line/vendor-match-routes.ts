@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { SESSION_COOKIE, sessionCookie } from "../auth";
 import { ORG_COOKIE } from "../org-scope";
 import { PORTAL_ROLE_COOKIE } from "../portal-role";
+import { appCookieOptions, orgCookieOptions } from "../public-origin";
 import { vendorLineMatchCopy as copy } from "../../i18n/lanes/brand-v3-vendor-line-match";
 import { consentNextOn, createLineFlow, credentialsOn, lineSessionOn, lineTransaction, sessionOn } from "./login-link";
 import { body, browserProof, cookie, csrfCheck, envGate, LINE_FLOW_COOKIE, lineCookie, lineResponse, privateHeaders } from "./login-routes";
@@ -78,8 +79,8 @@ export const vendorMatchPOST = (request: Request) => lineResponse(async () => {
  if ("token" in result && result.token) {
   const co = sessionCookie(result.token, false); res.cookies.set(co.name, co.value, { ...co.options, secure: true });
   const opts = { secure: true, httpOnly: true, sameSite: "lax" as const, path: "/" };
-  res.cookies.set(cookieName(ORG_COOKIE), result.orgId!, opts); res.cookies.set(cookieName(PORTAL_ROLE_COOKIE), "vendor", opts);
-  res.cookies.set(cookieName(LEASE_COOKIE), "", { ...opts, maxAge: 0 });
+  res.cookies.set(cookieName(ORG_COOKIE), result.orgId!, { ...orgCookieOptions(), secure: true }); res.cookies.set(cookieName(PORTAL_ROLE_COOKIE), "vendor", opts);
+  res.cookies.set(cookieName(LEASE_COOKIE), "", { ...appCookieOptions({ maxAge: 0 }), secure: true });
  }
  return res;
 });

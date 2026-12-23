@@ -486,12 +486,14 @@ test("B-062 composed /o/overview (owner layout + page): brand_v3 or owner_home_v
     if ("on" in sc) {
       // ON keeps the normal layout: it goes on to its data reads (here recording stubs), proving the branch is the gate.
       await Layout({ children: child }).catch(() => undefined);
-      assert.deepEqual(calls.slice(0, 6), ["session", "v2", "headers", "consent", "flag", "item-flag"], label);
+      // Spec-Change: OWN-37-AC1 — the layout reads the request's headers first, so a signed-out owner keeps the mail's target; no other order changes.
+      assert.deepEqual(calls.slice(0, 6), ["headers", "session", "v2", "consent", "flag", "item-flag"], label);
       assert.ok(calls.includes("read:@/server/queries.ownerPropertyNames"), label);
       continue;
     }
     assert.equal(await Layout({ children: child }), child, `${label}: the layout returns the page alone`);
-    assert.deepEqual(calls, ["session", "v2", "headers", "consent", "flag", ...(brandOff ? [] : ["item-flag"])], `${label}: ${calls.join(",")}`);
+    // Spec-Change: OWN-37-AC1 — as above.
+    assert.deepEqual(calls, ["headers", "session", "v2", "consent", "flag", ...(brandOff ? [] : ["item-flag"])], `${label}: ${calls.join(",")}`);
     calls.length = 0;
     await assert.rejects(() => Page({ params: trackPageInput("params", {}, calls), searchParams: trackPageInput("searchParams", { via: "n" }, calls) }),
       /^Error: NEXT_NOT_FOUND$/, label);
@@ -794,7 +796,7 @@ const mgt176GatePaths = { api: "src/app/api/mgt176-payee/route.ts", page: "src/a
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, signingMailRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
+  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, signingMailRoute, ownerSigningMailRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
@@ -2045,6 +2047,28 @@ test('TEN-63-AC3 signing mail route: flag OFF for the company of the signing set
     });
     const answer = await (mod.GET as (r: Request) => Promise<Response>)(new Request(`https://app.test/t/lease/signing?caseId=${UNIT}&versionId=${UNIT}`));
     assert.equal(answer.headers.get('location'), `/t/lease?caseId=${UNIT}&versionId=${UNIT}&opened=1`);
+    assert.equal(answer.headers.has('set-cookie'), mode === 'on');
+    assert.deepEqual(calls, ['session', 'consent', 'guard', 'lease', 'flag:' + TICKET]);
+  }
+});
+
+// OWN-37-AC1: the same for an owner's signing mail; what it writes is the remembered company.
+const ownerSigningMailRoute = 'src/app/o/leases/signing/route.ts';
+test('OWN-37-AC1 owner signing mail route: flag OFF for the company of the signing sets no cookie', async () => {
+  for (const mode of ['off', 'on']) {
+    const calls: string[] = [];
+    const mod = compile(read(ownerSigningMailRoute), {
+      'next/navigation': { redirect: () => assert.fail('signed in') }, '@/lib/signing-mail': requireHere('../lib/signing-mail'),
+      '@/server/session': { readSession: async () => { calls.push('session'); return { orgId: ORG, kind: 'owner' }; } },
+      '@/server/consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); return null; } },
+      '@/server/brand-v3': { brandV3EnabledForOrg: async (org: string) => { calls.push('flag:' + org); return mode === 'on'; } },
+      '@/server/b017-custom-role-governance': { guardEffectiveSession: async (s: unknown) => { calls.push('guard'); return s; } },
+      '@/server/signing-mail': { signingMailOwnerLease: async () => { calls.push('lease'); return { leaseId: UNIT, orgId: TICKET }; } },
+      '@/server/errors': { logServerError: () => assert.fail('no failure') },
+      '@/server/b064-notification-landing': requireHere('./b064-notification-landing'),
+    });
+    const answer = await (mod.GET as (r: Request) => Promise<Response>)(new Request(`https://app.test/o/leases/signing?caseId=${UNIT}&versionId=${UNIT}`));
+    assert.equal(answer.headers.get('location'), `/o/leases/${UNIT}/esign?caseId=${UNIT}&versionId=${UNIT}&opened=1`);
     assert.equal(answer.headers.has('set-cookie'), mode === 'on');
     assert.deepEqual(calls, ['session', 'consent', 'guard', 'lease', 'flag:' + TICKET]);
   }
@@ -3329,7 +3353,8 @@ test("MGT-176 new API and owner page fail closed before input or business reads"
       calls.length=0;
       const child=<i data-page=""/>;
       assert.equal(await Layout({children:child}),child,condition+" "+path);
-      assert.deepEqual(calls,["session","brand_v2","path","consent",`brand_v3:${session.orgId}`,...itemCalls]);
+      // Spec-Change: OWN-37-AC1 — the layout reads the request's headers first, so a signed-out owner keeps the mail's target; no other order changes.
+      assert.deepEqual(calls,["path","session","brand_v2","consent",`brand_v3:${session.orgId}`,...itemCalls]);
     }
   }
 });

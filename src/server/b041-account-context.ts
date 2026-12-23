@@ -11,7 +11,7 @@ import { logServerError } from "./errors";
 import { FLAG_GATE } from "./flag-gate";
 import { ENV_COOKIE, ORG_COOKIE } from "./org-scope";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
-import { appCookieOptions } from "./public-origin";
+import { appCookieOptions, orgCookieOptions } from "./public-origin";
 import { readCappedJson } from "./read-capped-json";
 import { ipLiteralOrNull } from "./sms/guards";
 
@@ -257,7 +257,7 @@ function switchedResponse(choice: ContextChoice, token: string, remember: boolea
   const session = sessionCookie(token, remember);
   response.cookies.set(session.name, session.value, session.options);
   // Persona-specific browser preferences follow the new context; they never grant anything.
-  response.cookies.set(cookieName(ORG_COOKIE), choice.orgId, appCookieOptions({ httpOnly: false }));
+  response.cookies.set(cookieName(ORG_COOKIE), choice.orgId, orgCookieOptions({ httpOnly: false }));
   response.cookies.set(cookieName(ENV_COOKIE), "", appCookieOptions({ httpOnly: false, maxAge: 0 }));
   if (choice.role === "tenant" || choice.role === "owner") response.cookies.set(cookieName(PORTAL_ROLE_COOKIE), choice.role, appCookieOptions());
   else response.cookies.set(cookieName(PORTAL_ROLE_COOKIE), "", appCookieOptions({ maxAge: 0 }));
