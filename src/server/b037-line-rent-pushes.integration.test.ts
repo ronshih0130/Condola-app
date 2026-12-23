@@ -203,7 +203,8 @@ test("A1 committed unpaid rent_due event claims exactly one recipient/version/of
  assert.equal(transport.calls.length, 1);
  const call = transport.calls[0];
  assert.equal(call.to, l.to); assert.equal(call.headers["X-Line-Retry-Key"], rows[0].claim_id);
- assert.match(call.messages[0].text, /租金提醒/); assert.match(call.messages[0].text, /應繳日/);
+ // Spec-Change: PLT-55 / PLT-57 — the rent reminder is the mails' sentence.
+ assert.match(call.messages[0].text, /提醒你：\d{1,2} 月帳單尚欠 NT\$[0-9,]+，將於 \d{4}年\d{1,2}月\d{1,2}日 到期。\n開啟租多啦\nhttps:/);
  assertLiffOnly(call.messages[0].text);
  // Replays and a second worker run never claim or push the same occurrence again.
  const again = await runLineRentPushes(at(0), transport, resolver, env);
@@ -714,8 +715,21 @@ for (const locale of ["zh-TW", "en"] as const) test(`evidence: captured ${locale
   assert.equal(call.headers["X-Line-Retry-Key"], rows[i].claim_id);
   evidence.payloads[locale][kinds[i]] = call.messages[0].text;
  }
- if (locale === "en") assert.match(transport.calls[0].messages[0].text, /^\[.+\] Rent reminder: NT\$[0-9,]+ is due on \d{4}-\d{2}-\d{2}\./);
- else assert.match(transport.calls[0].messages[0].text, /^【.+】租金提醒：本期租金 NT\$[0-9,]+，應繳日為 \d{4}年\d{1,2}月\d{1,2}日。/);
+ // Spec-Change: PLT-55 / PLT-57 — before and after the due date the message is the mails' sentence, with the bill's own month.
+ const bill = (await db.query(`SELECT o.name company,i.due_date::text due,coalesce(i.period_start,i.due_date)::text period,
+  round(i.balance_minor/100.0)::int amount FROM app.b037_rent_push_claims c JOIN app.b010_source_events e ON e.id=c.event_id
+  JOIN invoices i ON i.id=e.invoice_id JOIN organizations o ON o.id=i.org_id WHERE c.kind='rent_due'`)).rows[0];
+ const amount = `NT$${bill.amount.toLocaleString("en-US")}`, [y, m, d] = bill.due.split("-").map(Number), month = Number(bill.period.slice(5, 7));
+ const name = (at: number) => new Date(Date.UTC(2026, at - 1, 1)).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
+ const expected = locale === "en" ? [
+  `A reminder from ${bill.company}: ${amount} of your ${name(month)} bill is still unpaid. It is due on ${name(m)} ${d}, ${y}.`,
+  `A reminder from ${bill.company}: ${amount} of your ${name(month)} bill is still unpaid. It was due on ${name(m)} ${d}, ${y}.`,
+ ] : [`${bill.company}提醒你：${month} 月帳單尚欠 ${amount}，將於 ${y}年${m}月${d}日 到期。`, `${bill.company}提醒你：${month} 月帳單尚欠 ${amount}，已過繳款日 ${y}年${m}月${d}日。`];
+ for (const [i, sentence] of expected.entries()) {
+  const lines = transport.calls[i].messages[0].text.split("\n");
+  assert.deepEqual(lines.slice(0, 2), [sentence, locale === "en" ? "Open Condola" : "開啟租多啦"]);
+  assert.equal(lines.length, 3); assert.match(lines[2], /^https:\/\/liff\.line\.me\//);
+ }
 });
 
 for (const kind of ["payment", "rent"] as const) test(`no usable OA (${kind}): terminal line_unavailable with exactly one Email for the recipient`, async () => {

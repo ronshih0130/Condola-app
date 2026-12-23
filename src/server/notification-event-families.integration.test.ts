@@ -905,7 +905,7 @@ test("F14 / PLT-55-AC8/14: skip locked rent, deliver two verified Emails and den
     [ORG_ID, rent.recipient_contact_id]);
   const tenant = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'F14 other tenant') RETURNING id", [ORG_ID])).rows[0].id;
   const notices = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
-    SELECT $1,$2,'ticket_status','fixture','en' FROM generate_series(1,2) RETURNING id`, [ORG_ID, tenant])).rows;
+    SELECT $1,$2,'visit_proposed','fixture','en' FROM generate_series(1,2) RETURNING id`, [ORG_ID, tenant])).rows;
   const enqueue = async (id: string, key: string) => (await db.query(
     "SELECT app.b028_delivery_enqueue($1,'line_notification',$2,$3,'email') id", [ORG_ID, id, key])).rows[0].id;
   const locked = await enqueue(rent.id, `contact:${rent.recipient_contact_id}`);

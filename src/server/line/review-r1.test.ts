@@ -9,6 +9,7 @@ import type { Client } from "pg";
 import { providerUserHash } from "./webhook";
 import { chooseBoundContext, type BoundContext } from "./entry";
 import { LineError } from "./login-token";
+import { ticketStatusPolicy } from "./test-first-release-events"; // Spec-Change: PLT-55 — the B-038 sender is tested with `ticket_status` still admitted.
 const requireHere = createRequire(import.meta.url);
 function load<T>(path: string, mocks: Record<string, unknown> = {}, globals: Record<string, unknown> = {}): T {
  const exports = {};
@@ -26,7 +27,8 @@ for (const unified of [false, true]) for (const missing of ["portal off", "chann
   let dispatched: import("./quota").LinePush | undefined, configReads = 0;
   const query = async (sql: string) => {
    if (sql.startsWith("SET LOCAL")) return fromRows([]);
-   if (sql.includes("b037_prepare")) return fromRows([{ state: "eligible", channel_id: "channel", notification_id: "notice", link_id: "link", recipient_contact_id: "contact", liff_id: "legacy tenant", kind: "rent_due", locale: "en" }]);
+   if (sql.includes("b037_prepare")) return fromRows([{ state: "eligible", channel_id: "channel", notification_id: "notice", link_id: "link", recipient_contact_id: "contact", liff_id: "legacy tenant", kind: "rent_due", locale: "en", due_date: "2026-12-05" }]);
+   if (sql.includes("line_rent_period")) return fromRows([{ period: null }]);
    if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: unified }]);
    if (sql.includes("b033_liff_entry_config")) { configReads++; return fromRows([]); }
    if (sql.includes("b037_mark")) return fromRows([{ state: unified ? "fallback" : "sent" }]);
@@ -61,6 +63,7 @@ for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON"
   throw new Error(`unexpected query: ${sql}`);
  };
  const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+  "./first-release-events": ticketStatusPolicy,
   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query }) }, "./handoff-policy": { legacyLineAllowed: async () => true },
   "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async (req: import("./quota").LinePush) => {
    dispatches++; const text = (req.messages[0] as { text: string }).text;
@@ -183,6 +186,7 @@ test("PLT-34-AC4 L6 staff counts toward first-open two identities; valid prefere
 for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON" : "OFF"}: unselected channel keeps immediate withhold`, async () => {
  let withheld = 0, dispatches = 0;
  const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+  "./first-release-events": ticketStatusPolicy,
   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => {
    if (sql.startsWith("SET LOCAL") || sql.includes("set_config")) return fromRows([]);
    if (sql.includes("b038_repair_enqueue")) return fromRows([{ n: 1 }]);
@@ -399,6 +403,7 @@ for (const { restricted, resolved } of [
   };
  };
  const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+  "./first-release-events": ticketStatusPolicy,
   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: transaction() }) },
   "./handoff-policy": { legacyLineAllowed: async () => true },
   "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async () => {
@@ -473,6 +478,7 @@ for (const denial of ["source", "context", "write failure", "dispatcher"]) {
    throw new Error("unexpected query");
   };
   const mod = load<typeof import("./repair-push")>("src/server/line/repair-push.ts", {
+  "./first-release-events": ticketStatusPolicy,
    "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query }) },
    "./handoff-policy": { legacyLineAllowed: async () => true },
    "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async () => {

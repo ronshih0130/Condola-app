@@ -7,7 +7,6 @@ export const SHARED_FIRST_RELEASE_LINE_EVENTS = Object.freeze({
   rent_overdue: "tenant", // B-037 TEN-09 / PLT-05, B-136 G4
   payment_confirmed: "tenant", // B-037, PLT-55-AC1 / TEN-53, RD-08 #461
   payment_rejected: "tenant", // B-037, PLT-55-AC1 / TEN-53, RD-08 #461
-  ticket_status: "tenant", // B-038 TEN-09 / PLT-05, RD-08
   visit_proposed: "tenant", // PLT-55-AC1 / TEN-56-AC8
   visit_agreed_in_slots: "tenant", // PLT-55-AC1 / TEN-56-AC8
   visit_agreed: "tenant", // PLT-55-AC1 / TEN-56-AC8

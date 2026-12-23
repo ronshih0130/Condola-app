@@ -8,15 +8,17 @@ import { insertTestAuthSession } from "./test-auth-session";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { svc } from "./db";
-import { bindFirstReleaseLinePolicy } from "./line/first-release-events";
 import { addTicketComment, saveRepairRecord, type RepairInput } from "./repairs";
 import { createCapturedLineTransport, type PushOutcome, type PushRequest } from "./line/transport";
 import { providerUserHash } from "./line/webhook";
-import { runLineRepairPushes, type RepairTargetResolver } from "./line/repair-push";
+import { runLineRepairPushes as runWithRealPolicy, type RepairTargetResolver } from "./line/repair-push";
+import { loadRepairPushes, ticketStatusPolicy } from "./line/test-first-release-events";
 import { FIRST_RELEASE_LINE_DENIED } from "./line/first-release-events";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+// Spec-Change: PLT-55 — `ticket_status` left the first-release list; the sender is tested with a list that still has it.
+const { runLineRepairPushes } = loadRepairPushes(), { bindFirstReleaseLinePolicy } = ticketStatusPolicy;
 const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
 const pepper = "b038-local-pepper", TENANT_LIFF = "b038-tenant-liff", OWNER_LIFF = "b038-owner-liff";
 const FLAGS = ["line_platform", "line_push", "notification_delivery_v2", "line_repair_push"] as const;
@@ -236,6 +238,16 @@ test("tenant-visible repair change: tenant receives only the authorized summary 
   const en = transport(); await run(en);
   assert.equal(pushes(en).length, 1);
   assert.equal(pushes(en)[0].messages[0].text, `Repair update: request #1001 is now "Done". Sign in to view details: https://liff.line.me/${TENANT_LIFF}?org=${ORG_ID}`);
+});
+
+test("PLT-55 repair progress closes without LINE or Email: `ticket_status` isn't in the first-release list", async () => {
+  await saveRepairRecord(admin, ticket, repair("in_progress"));
+  const t = transport();
+  const real = () => runWithRealPolicy(ORG_ID, { transport: t, resolveTarget, env });
+  assert.deepEqual((await real()).results.map(r => [r.status, r.reason]), [["suppressed", FIRST_RELEASE_LINE_DENIED]]);
+  assert.deepEqual((await real()).results, []);
+  assert.equal(t.calls.length, 0);
+  await assertSuppressed(await only("ticket_status"));
 });
 
 test("F14 owner approval: designated recipient is selected but LINE is suppressed", async () => {

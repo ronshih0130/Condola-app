@@ -2,7 +2,10 @@ import { buildLiffUrl, linePushEntryOn, type LiffMode } from "./liff-url";
 import { realEmailLaneEnabled } from "../real-email-lane";
 import { handoffTransaction, legacyLineAllowed } from "./handoff-policy";
 import { svc } from "../db";
-import { lineRentPushStatusLabel, lineRentPushText, type RentPushKind } from "@/i18n/line-rent-push";
+import { lineRentPushStatusLabel, linePaymentPushText, type RentPushKind } from "@/i18n/line-rent-push";
+import { b120OpenCopy } from "@/i18n/b120-handoff";
+import { RENT_REMINDER_SENTENCES } from "../b129-reminder-copy";
+import { rentReminderDates } from "../b136-rent-mail";
 import type { Locale } from "@/i18n";
 import { readLineConfig, type LineEnv } from "./config";
 import { dispatchLinePush } from "./quota";
@@ -21,7 +24,7 @@ export type LineRecipientResolver = (input: { orgId: string; channelId: string; 
  => Promise<{ to: string; identityPepper: string } | null>;
 type Prepared = { liffMode?: LiffMode; state: string; reason: string | null; notification_id: string | null; channel_id: string | null;
  link_id: string | null; recipient_contact_id: string | null; kind: RentPushKind | null; locale: string | null; company: string | null;
- amount_minor: string | null; currency: string | null; due_date: string | null; liff_id: string | null; line_reason: string | null };
+ amount_minor: string | null; currency: string | null; due_date: string | null; period_start?: string | null; liff_id: string | null; line_reason: string | null };
 export type RentPushResult = { claimId: string; outcome: "sent" | "fallback" | "suppressed" | "retry" | "busy" | "disabled" | "unavailable" | "no_recipient"; reason?: string };
 /** B-137: `skipWithoutRecipient` (runLinePushes only) leaves a claim with no resolvable recipient
  * untouched by the dispatcher: no reservation, no LINE call and no fallback row. Default callers are unchanged. */
@@ -38,11 +41,6 @@ export function rentPushAmount(minor: string | null, currency: string | null, lo
  if (code === "TWD") return `NT$${group.format((value + HALF) / HUNDRED)}`;
  return `${code} ${group.format(value / HUNDRED)}.${(value % HUNDRED).toString().padStart(2, "0")}`;
 }
-function date(iso: string | null, locale: Locale) {
- if (!iso) return null;
- const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
- return locale === "en" ? `${iso.slice(0, 10)}` : `${y}年${m}月${d}日`;
-}
 /** LIFF deep link only: no invite/flow/session token, contact or claim id. /t/liff re-authenticates
  * and the tenant portal rechecks bill/lease permission after login. */
 export function rentPushLiffUrl(liffId: string, orgId: string, mode: LiffMode = "legacy") {
@@ -51,10 +49,20 @@ export function rentPushLiffUrl(liffId: string, orgId: string, mode: LiffMode = 
  }
  return `https://liff.line.me/${encodeURIComponent(liffId)}?org=${encodeURIComponent(orgId)}`;
 }
-export function rentPushMessage(p: Pick<Prepared, "kind" | "locale" | "company" | "amount_minor" | "currency" | "due_date" | "liff_id" | "liffMode">, orgId: string) {
+export function rentPushMessage(p: Pick<Prepared, "kind" | "locale" | "company" | "amount_minor" | "currency" | "due_date" | "period_start" | "liff_id" | "liffMode">, orgId: string) {
  const locale: Locale = p.locale === "en" ? "en" : "zh-TW";
- return lineRentPushText(p.kind!, locale, { company: p.company ?? "", amount: rentPushAmount(p.amount_minor, p.currency, locale),
-  dueDate: date(p.due_date, locale), url: rentPushLiffUrl(p.liff_id ?? "", orgId, p.liffMode) });
+ const company = p.company ?? "", amount = rentPushAmount(p.amount_minor, p.currency, locale), url = rentPushLiffUrl(p.liff_id ?? "", orgId, p.liffMode);
+ if (p.kind !== "rent_due" && p.kind !== "rent_overdue") return linePaymentPushText(p.kind!, locale, { company, amount, url });
+ if (!p.due_date) throw new Error("Rent reminder facts unavailable");
+ const vars: Record<string, string> = { "{company}": company, "NT${amount}": amount, ...Object.fromEntries(
+  Object.entries(rentReminderDates(locale, p.period_start ?? null, p.due_date)).map(([key, value]) => [`{${key}}`, value])) };
+ // One pass, so that a company name with braces adds nothing.
+ const sentence = RENT_REMINDER_SENTENCES[locale][p.kind].replace(/NT\$\{amount\}|\{(?:company|month|due)\}/g, key => vars[key]);
+ return rentPushLink(sentence, locale, url);
+}
+/** The last lines of the message, as in the other LINE messages. */
+function rentPushLink(sentence: string, locale: Locale, url: string) {
+ return `${sentence}\n${b120OpenCopy(locale)}\n${url}`;
 }
 
 function limitOf(value: number | undefined) {
@@ -105,6 +113,8 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
   if (row?.state === "eligible" && isFirstReleaseLineEvent(row.kind, "tenant")) {
    const entry = await linePushEntryOn(c, orgId, "tenant", row.channel_id, row.liff_id);
    row.liffMode = entry.mode; row.liff_id = entry.liffId;
+   if (row.kind === "rent_due" || row.kind === "rent_overdue") row.period_start = (await c.query<{ period: string | null }>(
+    "SELECT app.line_rent_period($1,$2) AS period", [orgId, claimId])).rows[0]?.period ?? null;
   }
   return row;
  });
