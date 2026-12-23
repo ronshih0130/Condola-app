@@ -58,7 +58,7 @@ export function propertyFitsV4({ data, roomRows, legacy }: View) {
 }
 
 /** Brand 4.0 物件頁 (hub first-wave.md 「物件頁」; kit.html 「樓層圖」). */
-export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory, settingsLinks = [], roomRows, urgencyFacts = [], moneyMissing = false, payeeMissing = false, repairHistoryAllowed, advancedMeter = false, now = new Date() }: View & { now?: Date }) {
+export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory, settingsLinks = [], roomRows, urgencyFacts = [], moneyMissing = false, payeeMissing = false, repairHistoryAllowed, advancedMeter = false, electricity, now = new Date() }: View & { now?: Date }) {
   const c = propertyCopy(locale), t = makeT(locale), c4 = brandV4PropertyCopy(locale), m = moneyPageCopy(locale);
   const base = `/m/properties/${encodeURIComponent(id)}`;
   if (data.state !== "ready" || !roomRows || !legacy) return <Frame><h1 className="b4-h1">{c.title}</h1>
@@ -120,6 +120,7 @@ export function PropertyV4({ data, locale, id, legacy, query = {}, auditHistory,
       {address ? null : <div><dt>{t("i_address")}</dt><dd>{c4.empty}</dd></div>}
       <div><dt>{t("s_d2c40b1")}</dt><dd>{t(detail.property.rental_mode === "whole_unit" ? "i_whole_unit" : "i_by_room")}</dd></div>
     </dl></section>
+    {electricity ? <div className="b4-keep">{electricity}</div> : null}
     {forms ? <details className="b4-fold" data-testid="property-settings-forms"><summary>{c.settings}</summary><div className="b4-keep">{PropertyLegacyForms(legacy, advancedMeter)}</div></details> : null}
     {canSeeAudit ? <details className="b4-fold" id="property-history" open={query.audit ? true : undefined}><summary>{mgt169Copy(locale).history}</summary><div className="b4-keep">{auditHistory}</div></details> : null}
   </Frame>;

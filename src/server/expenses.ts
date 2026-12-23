@@ -158,6 +158,8 @@ export type ExpenseListRow = {
 export type ExpenseDetail = ExpenseListRow & {
   on_issued: boolean;
   month_closed: boolean;
+  /** MGT-198-AC4: first day of the later month it counts in; null: its own month. */
+  report_month?: string | null;
 };
 
 type ChoiceProperty = { id: string; name: string; archiveState: "active" | "archived" };
@@ -297,7 +299,7 @@ const LIST_SQL = `SELECT e.id::text, e.property_id::text, p.name AS property_nam
               ELSE coalesce(u.label, rm.label)
             END AS unit_label,
             e.category, coalesce(e.description, '') AS description,
-            e.currency, e.amount_minor::text, e.incurred_on::text, e.status::text, e.bill_to::text,
+            e.currency, e.amount_minor::text, e.incurred_on::text, e.report_month::text, e.status::text, e.bill_to::text,
             c.display_name AS vendor_name, f.file_name AS receipt_name,
             e.ticket_id::text, t.ticket_number::text AS ticket_number, t.status::text AS ticket_status
        FROM expenses e
@@ -396,7 +398,7 @@ export async function getExpense(session: Session, expenseId: string): Promise<E
     return {
       ...mapped,
       on_issued: await onIssuedStatement(client, session.orgId, expenseId),
-      month_closed: monthIsClosed(mapped.incurred_on, closed),
+      month_closed: monthIsClosed(countsIn(mapped), closed),
     };
   }), requireOrgScope(session));
 }
@@ -489,13 +491,20 @@ type StoredExpense = {
   currency: string;
   description: string | null;
   ticket_id: string | null;
+  /** Set only on a Taipower bill. */
+  period_start: string | null;
+  report_month: string | null;
 };
+
+/** The month a row counts in: a late Taipower bill keeps its real date and counts later (MGT-198-AC4). */
+const countsIn = (row: { incurred_on: string; report_month?: string | null }) => row.report_month ?? row.incurred_on;
 
 async function loadStored(client: Client, orgId: string, expenseId: string) {
   const row = await maybe<StoredExpense>(
     client,
     `SELECT id::text, property_id::text, unit_id::text, status::text, amount_minor::text, incurred_on::text,
-            ledger_transaction_id::text, category, bill_to::text, currency, description, ticket_id::text
+            ledger_transaction_id::text, category, bill_to::text, currency, description, ticket_id::text, report_month::text,
+            period_start::text
        FROM expenses WHERE id = $1 AND org_id = $2
        FOR UPDATE`,
     [expenseId, orgId],
@@ -514,9 +523,15 @@ export async function updateExpense(session: Session, expenseId: string, input: 
     const fields = normalizeExpense(input, current.category);
     await setReason(client, "expense_update");
     const closed = await closedThrough(client, session.orgId);
-    if (monthIsClosed(current.incurred_on, closed)) throw new FlowError("errors.monthClosed");
+    if (monthIsClosed(countsIn(current), closed)) throw new FlowError("errors.monthClosed");
     const incurred = fields.incurredOn ?? current.incurred_on;
-    if (monthIsClosed(incurred, closed)) throw new FlowError("errors.monthClosed");
+    // MGT-198-AC4: unit and period say which bill this is, and its date gave it the month it counts in.
+    if (current.period_start && (incurred !== current.incurred_on || fields.propertyId !== current.property_id || (fields.unitId || null) !== current.unit_id)) {
+      throw new FlowError("errors.taipowerBillFixed");
+    }
+    // A new date is that date's own month; the same date keeps the month it was given.
+    const reportMonth = incurred === current.incurred_on ? current.report_month : null;
+    if (monthIsClosed(reportMonth ?? incurred, closed)) throw new FlowError("errors.monthClosed");
     const sameProperty = fields.propertyId === current.property_id;
     const sameTarget = sameProperty && (fields.unitId || null) === current.unit_id;
     const property = await loadProperty(client, session.orgId, fields.propertyId, sameTarget);
@@ -550,6 +565,7 @@ export async function updateExpense(session: Session, expenseId: string, input: 
          currency = $7,
          amount_minor = $8,
          incurred_on = $9,
+         report_month = $12::date,
          receipt_file_id = COALESCE($10::uuid, receipt_file_id)
        WHERE id = $1 AND org_id = $11 AND status <> 'void'`,
       [
@@ -564,6 +580,7 @@ export async function updateExpense(session: Session, expenseId: string, input: 
         incurred,
         receiptId,
         session.orgId,
+        reportMonth,
       ],
     );
     if (updated.rowCount !== 1) throw new FlowError("errors.expenseVoid");
@@ -572,7 +589,7 @@ export async function updateExpense(session: Session, expenseId: string, input: 
         expenseId,
         propertyId: fields.propertyId,
         currency: property.currency,
-        incurred,
+        incurred: reportMonth ?? incurred,
         memo: fields.description || fields.category,
         amount: fields.amount,
       });
@@ -592,7 +609,7 @@ export async function voidExpense(session: Session, expenseId: string, reason: s
     if (current.status === "void") throw new FlowError("errors.expenseVoid");
     if (await onIssuedStatement(client, session.orgId, expenseId)) throw new FlowError("errors.expenseLocked");
     const closed = await closedThrough(client, session.orgId);
-    if (monthIsClosed(current.incurred_on, closed)) throw new FlowError("errors.monthClosed");
+    if (monthIsClosed(countsIn(current), closed)) throw new FlowError("errors.monthClosed");
     await setReason(client, note);
     if (current.bill_to === "owner" && current.ledger_transaction_id) {
       const reversed = await maybe<{ id: string }>(
@@ -715,7 +732,7 @@ export async function approveExpense(session: Session, expenseId: string) {
     if (current.status === "void") throw new FlowError("errors.expenseVoid");
     if (!expenseCanBeApproved(current.status)) throw new FlowError("errors.expenseState");
     const closed = await closedThrough(client, session.orgId);
-    if (monthIsClosed(current.incurred_on, closed)) throw new FlowError("errors.monthClosed");
+    if (monthIsClosed(countsIn(current), closed)) throw new FlowError("errors.monthClosed");
     // Until approval the payer is the one now chosen on the repair, whoever changed it there.
     current.bill_to = (await maybe<{ payer: string }>(client,
       `SELECT cost_bearer::text AS payer FROM maintenance_tickets WHERE org_id = $1 AND expense_id = $2`, [session.orgId, expenseId]))?.payer ?? current.bill_to;
@@ -734,7 +751,7 @@ export async function approveExpense(session: Session, expenseId: string) {
         expenseId,
         propertyId: current.property_id,
         currency: current.currency.trim(),
-        incurred: current.incurred_on,
+        incurred: countsIn(current),
         memo: current.description?.trim() || current.category,
         amount: Number(current.amount_minor),
       });

@@ -1,0 +1,20 @@
+/* MGT-198: 台電帳單由誰繳 on 電費登記 and 物件. Loaded only in the brand_v3 branch. */
+html[data-brand-v3] .v3-taipower-choice { border:0; padding:0; margin:12px 0; display:grid; gap:4px; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-esign-dialog fieldset.v3-taipower-choice { border:0; padding:0; margin:0; }
+html[data-brand-v3] .v3-taipower-choice legend { padding:0; font-weight:600; }
+html[data-brand-v3] .v3-taipower-choice label { display:flex; gap:12px; align-items:flex-start; min-height:44px; padding:10px 0; cursor:pointer; }
+html[data-brand-v3] .v3-taipower-choice label input { margin-top:4px; flex:none; width:20px; height:20px; }
+html[data-brand-v3] .v3-taipower-choice label span span { display:block; font-weight:400; }
+html[data-brand-v3] .v3-taipower-missing { margin:0; color:var(--c-danger); }
+html[data-brand-v3] .v3-taipower-missing:empty { display:none; }
+html[data-brand-v3] .v3-taipower-panel { padding:16px; border-top:1px solid var(--c-border); display:grid; gap:12px; }
+html[data-brand-v3] .v3-taipower-panel :is(h3,p,dl,dd) { margin:0; }
+html[data-brand-v3] .v3-taipower-panel :is(h3,p) { overflow-wrap:anywhere; }
+html[data-brand-v3] .v3-taipower-panel dl div { display:flex; justify-content:space-between; gap:16px; padding:8px 0; border-bottom:1px solid var(--c-divider); }
+html[data-brand-v3] .v3-taipower-panel dd { text-align:right; font-variant-numeric:tabular-nums; }
+html[data-brand-v3] .v3-taipower-bill summary { display:inline-flex; align-items:center; min-height:44px; list-style:none; cursor:pointer; }
+html[data-brand-v3] .v3-taipower-bill summary::-webkit-details-marker { display:none; }
+html[data-brand-v3] .v3-taipower-bill form { display:grid; gap:12px; margin-top:12px; max-width:360px; }
+html[data-brand-v3] .v3-taipower-bill label { display:grid; gap:4px; }
+html[data-brand-v3] .v3-property-electricity { padding:16px 24px; display:grid; gap:8px; justify-items:start; }
+html[data-brand-v3] .v3-property-electricity h3 { margin:0; }

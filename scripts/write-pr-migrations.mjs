@@ -14,10 +14,6 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
-  "supabase/migrations/20261231235350_mgt204_cotenant_conversation.sql": {
-    addOnly: false,
-    reason: "MGT-204-AC9 and AC9b (CoS 2026-12-22): every tenant on a lease is in its one conversation and reads what is written after they were added; on a lease with two or more people a repair that names no tenant is recorded as the main tenant's. Five private helpers and trigger functions on lease_parties, message_threads, thread_participants and maintenance_tickets, two functions for authenticated (message reading rule, short repair list), two policies narrowed. MGT-207: one private helper that masks a name and two functions for authenticated (who wrote each readable message, whether the lease is shared). Backfill: missing participants join now, unnamed repairs on leases with two or more people get a contact. No flag change; the previous app version keeps working.",
-  },
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,
     reason: "PLT-42-AC1 (Ron 2026-12-22, one staging test): one new private table (RLS on, no client grants) with time, tokens, cost and a result code per AI call, and two SECURITY DEFINER gateways for service_role that enforce the US$1 cap. No existing object, grant, policy, trigger or data changes.",
@@ -53,6 +49,10 @@ const added = {
   "supabase/migrations/20261231234500_b3_vendor_direct_decline.sql": {
     addOnly: false,
     reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
+  },
+  "supabase/migrations/20261231235300_electricity_stays.sql": {
+    addOnly: false,
+    reason: "Electricity after a lease's end date (CoS 12/22): one new STABLE SECURITY DEFINER reader app.electricity_stays, bound to the caller through app.has_role; EXECUTE for authenticated/service_role only. It writes nothing and changes no existing object.",
   },
   "supabase/migrations/20261231234970_first_open_month.sql": {
     addOnly: false,
@@ -1226,6 +1226,22 @@ const added = {
   "supabase/migrations/20261106020000_b010_payment_result_events.sql": {
     addOnly: true,
     reason: "Adds private lease collector reserve and append-only one-per-payment confirmation audit (CAP-M-35 proxy-owner confirm), nullable source-event dedupe/source metadata, and context-checked SECURITY DEFINER collector/record/audit functions; no table grants, backfill or flag seed; payment_results_v2 stays OFF.",
+  },
+  "supabase/migrations/20261231235320_visit_time_no_estimate.sql": {
+    addOnly: false,
+    reason: "VEN-27 / TEN-56-AC3 / MGT-146: five tables may hold a visit time without an estimate version (one CHECK, one unique key, four version-free foreign keys). Replaces two private functions and patches six; owner, grants and settings stay. Function review required. No backfill or flag change.",
+  },
+  "supabase/migrations/20261231235310_mgt203_late_bill_due.sql": {
+    addOnly: false,
+    reason: "MGT-203-AC1: one line in each full-bill planner: a bill planned after its payment day is due 7 days after today; the owner reminder orders equal due dates by rent month. Fingerprint-checked patches; same signatures, owners, privileges and search paths. No stored bill changes.",
+  },
+  "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": {
+    addOnly: false,
+    reason: "MGT-198 / Ron and CoS 2026-12-22: one private table for who pays each property's Taipower bill with a role-checked reader and writer; three nullable columns on expenses (the bill's days and the later month it counts in); fn_expense_locks checks the month an expense counts in. Function and privilege review required. No backfill or flag change.",
+  },
+  "supabase/migrations/20261231235380_mgt204_cotenant_conversation.sql": {
+    addOnly: false,
+    reason: "MGT-204-AC9 and AC9b (CoS 2026-12-22): every tenant on a lease is in its one conversation and reads what is written after they were added; on a lease with two or more people a repair that names no tenant is recorded as the main tenant's. Five private helpers and trigger functions on lease_parties, message_threads, thread_participants and maintenance_tickets, two functions for authenticated (message reading rule, short repair list), two policies narrowed. MGT-207: one private helper that masks a name and two functions for authenticated (who wrote each readable message, whether the lease is shared). Backfill: missing participants join now, unnamed repairs on leases with two or more people get a contact. No flag change; the previous app version keeps working.",
   },
 };
 
