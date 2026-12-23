@@ -2,7 +2,9 @@ import {
   IMPORT_FIELDS,
   REQUIRED_FIELDS,
   fieldAliases,
+  hasOpenDeposit,
   ignoredNationalIdHeaders,
+  isDebtHeader,
   importDateIso,
   issueFields,
   matchColumns,
@@ -64,6 +66,8 @@ export type GridRow = {
   exists: boolean;
   /** What the server wants said beside a row that can be imported (MGT-222-AC5). */
   notices: ImportIssue[];
+  /** A lease that began before today, with a deposit (MGT-186-AC8). */
+  openDeposit: boolean;
 };
 export type ParsedGrid = { rows: GridRow[]; missing: ImportField[]; ignored: number[] };
 
@@ -96,7 +100,7 @@ export function proposeMapping(headers: string[]): { mapping: GridMapping; pendi
   const ignored = new Set(nationalIdColumns(headers));
   const used = new Set(mapping.filter((field): field is ImportField => field !== null));
   headers.forEach((header, col) => {
-    if (mapping[col] !== null || ignored.has(col)) return;
+    if (mapping[col] !== null || ignored.has(col) || isDebtHeader(header)) return;
     const key = normHeader(header);
     if (key.length < 2) return;
     let best: { field: ImportField; length: number } | null = null;
@@ -263,6 +267,7 @@ export function parseImportTable(input: GridInput): ParsedGrid {
     return {
       index, line: request.line, cells, rowIssues, request, key, checked: verdict !== undefined,
       exists: Boolean(verdict?.some(issue => issue.key === "im_row_exists")),
+      openDeposit: Boolean(parsed[index] && hasOpenDeposit(parsed[index], input.region?.today ?? today)),
       notices: (verdict ?? []).filter(issue => issue.key === IMPORT_NOTICE),
     };
   });
@@ -518,5 +523,5 @@ export function commitOutcome(sent: readonly GridRow[], gridSkipped: readonly Gr
   const skipped = [...gridSkipped, ...already].sort((a, b) => a.index - b.index);
   // duplicateRows counts the same rows; a mismatch means the lines could not be matched, so do not over-report imports.
   const unmatched = Math.max(0, result.duplicateRows - already.length);
-  return { imported: imported.length - Math.min(unmatched, imported.length), skipped, skippedCount: skipped.length + unmatched };
+  return { imported: imported.length - Math.min(unmatched, imported.length), openDeposits: imported.filter(row => row.openDeposit).length, skipped, skippedCount: skipped.length + unmatched };
 }

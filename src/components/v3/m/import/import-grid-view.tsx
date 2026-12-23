@@ -98,12 +98,13 @@ export function ImportErrorView({ locale, fileName, notice, picker, onRetry }: {
 }
 
 /** imp-done (AC14). */
-export function ImportDoneView({ locale, imported, skipped, notice, onDownload }: { locale: Locale; imported: number; skipped: number; notice?: string; onDownload?: () => void }) {
+export function ImportDoneView({ locale, imported, skipped, notice, note, onDownload }: { locale: Locale; imported: number; skipped: number; notice?: string; note?: string; onDownload?: () => void }) {
   const c = brandV3ImportGridCopy(locale);
   return <section className="v3-imp" data-testid="imp-done">
     <ImportSteps locale={locale} at={4} />
     <p className="v3-imp-alert" role="status" data-testid="imp-done-line">{fillImportGrid(c.done, { x: imported, y: skipped })}</p>
     {notice ? <p className="v3-imp-alert" data-testid="imp-notice">{notice}</p> : null}
+    {note ? <p className="v3-imp-alert" data-testid="imp-deposit-note">{note}</p> : null}
     <div className="v3-imp-actions">
       {skipped > 0 ? <button className="btn" type="button" data-testid="imp-done-download" onClick={onDownload}>{c.downloadSkipped}</button> : null}
       <a className="btn pri" href={IMPORT_DONE_HREF} data-testid="imp-finish">{c.finish}</a>
@@ -131,6 +132,8 @@ export type GridViewProps = {
   draft: string;
   dialog: ColumnDialog | null;
   notices: string[];
+  /** What happens to deposits and rent (MGT-186-AC8). */
+  note?: string;
   fieldName: (field: ImportField) => string;
   reason: (issue: ImportIssue) => string;
   on?: {
@@ -184,6 +187,7 @@ export function ImportGridView(props: GridViewProps) {
     <Privacy c={c} />
     <p className="v3-imp-help" data-testid="imp-no-write">{c.noWrite}</p>
     {props.notices.map(notice => <p className="v3-imp-alert bad" role="alert" key={notice} data-testid="imp-notice">{notice}</p>)}
+    {props.note ? <p className="v3-imp-alert" data-testid="imp-deposit-note">{props.note}</p> : null}
     <div className="v3-imp-toolbar">
       <div className="v3-imp-seg" role="group" aria-label={c.viewAria}>
         <button type="button" aria-pressed={mode === "fix"} data-testid="imp-view-fix" onClick={() => on?.mode?.("fix")}>{fillImportGrid(c.fix, { n: counts.needsWork })}</button>

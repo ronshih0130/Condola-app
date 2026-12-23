@@ -214,16 +214,21 @@ function isNationalIdHeader(key: string) {
   return key.includes("身分證") || key.includes("nationalid") || key.includes("idnumber") || key === "tenantid";
 }
 
-/** Debts from before Condola (MGT-185a-AC5) are never read into a row. This counts the rows that have something other than 0 there, readable or not, so the page can say so. */
+/** A column about debts from before Condola (MGT-185a-AC5): never read, and never taken for another field. */
+export const isDebtHeader = (header: string) => /欠款|openingbalance|arrears/.test(normHeader(header));
+
+/** The rows that have something other than 0 in such a column, readable or not, so the page can say so. */
 export function openingBalanceRows(table: string[][]): number {
-  const columns = (table[0] ?? []).flatMap((header, at) => (OPENING_HEADERS.has(normHeader(header).replace(/\(.*$/, "")) ? [at] : []));
+  const columns = (table[0] ?? []).flatMap((header, at) => (isDebtHeader(header) && !/備註|說明|原因|日期|note|reason|date/.test(normHeader(header)) ? [at] : []));
   return table.slice(1).filter((cells) => columns.some((at) => {
-    const text = String(cells[at] ?? "").normalize("NFKC").trim();
-    return /[1-9]/.test(text) || (!text.includes("0") && !/^(?:[-–—]*|無|沒有|none|n\/a)$/i.test(text));
+    const text = String(cells[at] ?? "").normalize("NFKC").replace(/[\s()]/g, "");
+    return /[1-9]/.test(text) || (!text.includes("0") && !/^(?:[-–—/]*|[無零]|[無没沒]有?欠款|沒有|已?(?:結|繳|付)清|none|n\/?a)$/i.test(text));
   })).length;
 }
 
-const OPENING_HEADERS = new Set(["期初欠款", "期初欠款金額", "前期欠款", "欠款", "欠款金額", "openingbalance", "openingarrears", "arrears"]);
+/** Leases a file adds that began before today and have a deposit: it stays unconfirmed and off every bill (MGT-186-AC8). */
+export const hasOpenDeposit = (row: ParsedImportRow, today: string) => row.lease && row.startDate !== null && row.startDate < today && row.depositMinor > 0;
+export const leasesWithOpenDeposit = (rows: ParsedImportRow[], today: string) => rows.filter((row) => hasOpenDeposit(row, today)).length;
 
 export function missingRequired(mapping: ColumnMapping) {
   return REQUIRED_FIELDS.filter((field) => mapping[field] === null);

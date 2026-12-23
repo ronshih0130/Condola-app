@@ -2,7 +2,7 @@ import { importErrorDetailsEnabled } from "./import-feature";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { openingNote } from "../i18n/lanes/import-notes";
+import { depositNote, openingNote } from "../i18n/lanes/import-notes";
 import { buildXlsx, csvDocument, decodeBytes, readSpreadsheet, SpreadsheetError } from "../lib/spreadsheet";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { FlowError } from "./errors";
@@ -27,6 +27,7 @@ import {
   indexTenantPhone,
   issuePreviewColumns,
   matchColumns,
+  leasesWithOpenDeposit,
   openingBalanceRows,
   phoneMatchKeys,
   planOne,
@@ -367,8 +368,8 @@ test("ROC year 115 is 2026-01-05 for era text, separators, and full-width digits
 
 test("MGT-185a-AC5: 期初欠款 is no column of the template, and a file that has it is counted, never read or refused", () => {
   for (const locale of ["zh-TW", "en"] as const) assert.equal(templateHeaders(locale).some((header) => /欠款|opening|arrears/i.test(header)), false, locale);
-  const amounts = ["5000", "３，５００", "NT$ 1,200", "-500", "約五千", "0", "0.00", "NT$0", " ", "無", "-"];
-  for (const header of ["期初欠款", "期初欠款（元）", "欠款", "Opening balance", "opening arrears"]) {
+  const amounts = ["5000", "３，５００", "NT$ 1,200", "-500", "約五千", "0", "0.00", "NT$0", " ", "無", "-", "（無）", "無欠款", "已繳清", "結清", "零", "/", "NA"];
+  for (const header of ["期初欠款", "期初欠款（元）", "欠款", "Opening balance", "opening arrears", "期初欠款（含電費）", "累計欠款：", "期初欠款*", "租客欠款", "Opening balances NT$"]) {
     const table = [[...templateHeaders("zh-TW"), header], ...amounts.map((amount, index) => [...IMPORT_FIELDS.map((field) => lease({ unitLabel: `${index + 1}F` })[field]), amount])];
     assert.equal(openingBalanceRows(table), 5, header);
     const rows = tableToRows(table, matchColumns(table[0]));
@@ -376,8 +377,17 @@ test("MGT-185a-AC5: 期初欠款 is no column of the template, and a file that h
     assert.deepEqual(validateImportRows(rows, "2026-10-21").flatMap((row) => row.issues.filter((issue) => issue.severity === "error")).filter((issue) => issue.key !== "im_e_phone_dup"), [], header);
   }
   assert.equal(openingBalanceRows([[...templateHeaders("zh-TW")], IMPORT_FIELDS.map((field) => lease()[field])]), 0, "without the column");
+  assert.equal(openingBalanceRows([["期初欠款備註", "欠款日期"], ["一月份", "2026-01-01"]]), 0, "a note or a date about a debt is no amount");
   assert.equal(openingBalanceRows([]), 0);
   assert.equal("openingMinor" in totalsFromPlans([], "a.csv", true), false);
+});
+
+test("MGT-186-AC8: the note about deposits counts the leases that began before today and have one", () => {
+  const started = (over: Partial<ImportRequestRow>) => leasesWithOpenDeposit(validateImportRows([lease({ startDate: "2026-01-01", endDate: "2027-12-31", ...over })], "2026-10-21"), "2026-10-21");
+  assert.deepEqual([started({}), started({ startDate: "2026-10-20" }), started({ startDate: "2026-10-21" }), started({ startDate: "2026-11-01" }), started({ deposit: "0" }),
+    started({ tenantName: "", tenantPhone: "", tenantEmail: "", startDate: "", endDate: "", deposit: "", dueDay: "" })], [1, 1, 0, 0, 0, 0]);
+  assert.deepEqual([depositNote("zh-TW", 2), depositNote("en", 0)], ["2 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。", ""]);
+  assert.match(depositNote("en", 1), /^1 lease has already started\. .* check this lease in the bill preview\.$/);
 });
 
 test("MGT-185a-AC5: the note names the rows, before and after the import, and says nothing without any", () => {

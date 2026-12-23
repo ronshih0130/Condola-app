@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useLocale, useT } from "../../../locale";
 import { claimFormSubmit, releaseFormSubmit } from "../../../submit-once";
 import { brandV3ImportGridCopy } from "../../../../i18n/lanes/brand-v3-import-grid";
-import { openingNote } from "../../../../i18n/lanes/import-notes";
+import { depositNote, openingNote } from "../../../../i18n/lanes/import-notes";
 import { csvDocument, readSpreadsheet } from "../../../../lib/spreadsheet";
 import { desktopStore, gateMode, type GateMode } from "../../../../lib/b058-desktop-gate";
 import {
@@ -81,6 +81,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [doneRows, setDoneRows] = useState<GridRow[]>([]);
+  const [openDeposits, setOpenDeposits] = useState(0);
   const guard = useRef(false);
   const tableRef = useRef<HTMLDivElement>(null);
   // The current file load; aborted by a newer load and when the gate unmounts the grid (Codex r1 SHOULD 3).
@@ -287,6 +288,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
       // X, Y and the download come from the commit response (B-006: a row already stored is skipped, not imported).
       const outcome = commitOutcome(rows, summary.skipped, result);
       setDoneRows(outcome.skipped);
+      setOpenDeposits(outcome.openDeposits);
       setNotice("");
       setPhase({ kind: "done", imported: outcome.imported, skipped: outcome.skippedCount });
     } catch {
@@ -307,7 +309,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   }
   const openingNotice = openingNote(locale, openingBalanceRows(table), phase.kind === "done");
   if (phase.kind === "done") {
-    return <ImportDoneView locale={locale} notice={openingNotice} imported={phase.imported} skipped={phase.skipped} onDownload={() => downloadSkipped(doneRows)} />;
+    return <ImportDoneView locale={locale} notice={openingNotice} note={depositNote(locale, openDeposits)} imported={phase.imported} skipped={phase.skipped} onDownload={() => downloadSkipped(doneRows)} />;
   }
 
   const ignoredHeaders = ignoredNationalIdHeaders(headers);
@@ -321,6 +323,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   return <div ref={tableRef}>
     <ImportGridView locale={locale} headers={headers} mapping={grid.mapping} pending={grid.pending} ignored={parsed.ignored}
       rows={parsed.rows} reviewed={grid.reviewed} mode={mode} focus={cursor.focus} peek={peek} draft={cursor.draft} dialog={dialog} notices={notices}
+      note={depositNote(locale, summary.importable.filter(row => row.openDeposit).length)}
       counts={{ total: summary.total, needsWork: summary.needsWork.length, importable: summary.importable.length, skipped: summary.skipped.length }}
       canConfirm={!busy && summary.importable.length > 0 && summary.waiting === 0}
       fieldName={fieldName} reason={reason}

@@ -4,7 +4,7 @@ import Link from "@/components/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { claimFormSubmit, releaseFormSubmit } from "./submit-once";
 import { useLocale, useT } from "./locale";
-import { openingNote } from "@/i18n/lanes/import-notes";
+import { depositNote, openingNote } from "@/i18n/lanes/import-notes";
 import { csvDocument, buildXlsx, readSpreadsheet, SpreadsheetError } from "@/lib/spreadsheet";
 import {
   IMPORT_FIELDS,
@@ -17,6 +17,7 @@ import {
   mergeImportErrors,
   importProblemRows,
   ignoredNationalIdHeaders,
+  leasesWithOpenDeposit,
   matchColumns,
   openingBalanceRows,
   missingRequired,
@@ -34,6 +35,7 @@ import {
   type SameOwners,
 } from "@/server/owner-import";
 
+import { taipeiToday } from "@/server/money";
 import type { ImportRegion } from "@/server/import-region";
 
 const PREVIEW_ROWS = 5;
@@ -104,6 +106,9 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   const sendable = viewed.filter((row) => !rowHasError(row));
   const importable = sendable.filter((row) => !row.issues.some((issue) => issue.key === "im_row_exists"));
   const importableCount = importable.length;
+  // On the result page a row that turned out to be in Condola already added no lease.
+  const existing = new Set((step === 3 ? done.warnings : []).filter((issue) => issue.key === "im_row_exists").map((issue) => issue.line));
+  const deposits = depositNote(locale, previewDone ? leasesWithOpenDeposit(importable.filter((row) => !existing.has(row.line)), region?.today ?? taipeiToday()) : 0);
   // Rows refused only when saving can be anywhere in the file: all of them are shown, with the reason, in place of the first five.
   const refusedLines = new Set(serverErrors.map((issue) => issue.line));
   const refused = viewed.filter((row) => refusedLines.has(row.line));
@@ -494,6 +499,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             <span data-testid="import-encoding-value">{detected}</span> {t("im_rows_n", { n: Math.max(0, table.length - 1) })}
           </p>
           {openingRows ? <p className="alert warn" data-testid="import-opening-notice">{openingNote(locale, openingRows, false)}</p> : null}
+          {deposits ? <p className="alert" data-testid="import-deposit-notice">{deposits}</p> : null}
           {ignoredIds.length ? (
             <p className="alert" data-testid="import-ignored-id">
               {t("im_ignored", { cols: ignoredIds.join("、") })}
@@ -573,6 +579,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
         <div className="card pad" data-testid="import-result">
           <h2>{t("im_res_h")}</h2>
           {openingRows ? <p className="alert warn" data-testid="import-opening-notice">{openingNote(locale, openingRows, true)}</p> : null}
+          {deposits ? <p className="alert" data-testid="import-deposit-notice">{deposits}</p> : null}
           {ignoredIds.length ? (
             <p className="alert" data-testid="import-ignored-id">
               {t("im_ignored", { cols: ignoredIds.join("、") })}

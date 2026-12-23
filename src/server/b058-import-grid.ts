@@ -62,6 +62,12 @@ export function isGridMapping(value: unknown): value is (ImportField | null)[] {
   return true;
 }
 
+/** A page or a remembered mapping from before MGT-185a-AC5 can still name 期初欠款: only that column is dropped. */
+function gridMapping(value: unknown): (ImportField | null)[] | null {
+  const mapping: unknown = Array.isArray(value) ? value.map(item => item === "opening" ? null : item) : value;
+  return isGridMapping(mapping) ? mapping : null;
+}
+
 /**
  * The commit body's optional grid fields (PLT-42-AC4, design note §7): gridSkipped is an integer 0…10,000,
  * headerSignature a SHA-256 hex, mapping a field per column. Anything malformed is rejected (im_body). Only called
@@ -81,8 +87,9 @@ export function parseGridAudit(raw: unknown): GridAudit {
     out.headerSignature = record.headerSignature;
   }
   if (record.mapping !== undefined) {
-    if (!isGridMapping(record.mapping)) throw new FlowError("im_body");
-    out.mapping = [...record.mapping];
+    const mapping = gridMapping(record.mapping);
+    if (!mapping) throw new FlowError("im_body");
+    out.mapping = mapping;
   }
   return out;
 }
@@ -120,5 +127,5 @@ export async function rememberedImportMapping(session: Session, signature: strin
     );
     return rows[0]?.mapping;
   }), requireOrgScope(session), { readOnly: true });
-  return isGridMapping(found) ? found : null;
+  return gridMapping(found);
 }

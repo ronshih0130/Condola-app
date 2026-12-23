@@ -450,6 +450,8 @@ test("MGT-117-AC9/AC12: the commit body's grid fields are strict, and only admin
     assert.throws(() => parseGridAudit(bad), (error: unknown) => error instanceof FlowError && error.key === "im_body", JSON.stringify(bad));
   }
   assert.equal(isGridMapping([null, "notes"]), true);
+  // MGT-185a-AC5: a page or a remembered mapping from before still names 期初欠款. Only that column is dropped.
+  assert.deepEqual(parseGridAudit({ mapping: ["rent", "opening", null] }), { mapping: ["rent", null, null] });
 });
 
 test("import body: grid fields are carried raw only on a commit; without them the body keys are exactly today's", async () => {
@@ -650,3 +652,8 @@ test("POST /api/import/mapping: props.edit (403), JSON only (415), a valid signa
   assert.deepEqual((await runMappingRoute({})).body, { mapping: null });
 });
 
+test("MGT-185a-AC5: a column about debts is never taken for another field", () => {
+  for (const header of ["期初欠款", "期初欠款（含電費）", "押金欠款", "租客欠款", "電費欠款", "期初欠款備註", "Opening balance notes", "Deposit arrears"]) {
+    assert.deepEqual(proposeMapping(["物件名稱", header]), { mapping: ["propertyName", null], pending: [false, false] }, header);
+  }
+});
