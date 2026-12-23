@@ -1,6 +1,6 @@
 "use server";
 
-import { cookieName } from "@/lib/cookie-names";
+import { cookieName, LEASE_COOKIE, ORG_COOKIE } from "@/lib/cookie-names";
 import { paymentReturnTo } from "./payment-return-to";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
@@ -55,7 +55,8 @@ import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneReturnSeconds, seal
 import { acceptInviteV3Core } from "./invite-accept-v3";
 import { clearStoredEnvChoice } from "./org-scope";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
-import { appCookieOptions, sameAppPath } from "./public-origin";
+import { staysAtStaffCompany } from "./joined-company";
+import { appCookieOptions, orgCookieOptions, sameAppPath } from "./public-origin";
 import { clearAuthCookies, sessionEntryPath } from "./sign-out";
 import { getSession, readSession } from "./session";
 import { assertTeamInvitesAllowed, teamInvitesAllowedForOrg } from "./team-invites";
@@ -100,6 +101,21 @@ function bounce(path: string, error: unknown): never {
 async function rememberBackup(codes: string[]) {
   const jar = await cookies();
   jar.set(cookieName(BACKUP_COOKIE), codes.join(" "), appCookieOptions({ maxAge: 300 }));
+}
+
+/**
+ * OWN-37-AC4 / TEN-60-AC8: after an Email join the next pages open the company that invited, as after a LINE join
+ * (portalCookies). `orgId` is only ever the company of the invitation the server just accepted for this person. The lease
+ * chosen before goes too: it would open its own company instead. Someone who works at the remembered company keeps both;
+ * the company is written again, so that a browser with two copies ends with the one it opens.
+ */
+async function openJoinedCompany(jar: Awaited<ReturnType<typeof cookies>>, orgId: string | undefined, sessionToken: string) {
+  if (!orgId) return;
+  const remembered = jar.get(cookieName(ORG_COOKIE))?.value;
+  const stays = !!remembered && remembered !== orgId && await staysAtStaffCompany(sessionToken, remembered);
+  jar.set(cookieName(ORG_COOKIE), stays ? remembered : orgId, orgCookieOptions({ httpOnly: false }));
+  if (stays) return;
+  jar.set(cookieName(LEASE_COOKIE), "", appCookieOptions({ httpOnly: false, maxAge: 0 }));
 }
 
 export async function actionSignIn(formData: FormData) {
@@ -162,6 +178,7 @@ export async function actionSecondFactor(formData: FormData) {
   jar.delete(cookieName(CHALLENGE_COOKIE));
   clearStoredEnvChoice(jar);
   jar.delete(cookieName(PORTAL_ROLE_COOKIE));
+  await openJoinedCompany(jar, result.inviteOrgId, result.token);
   // Match direct acceptance, including the 3.0 consent card for the accepted portal.
   const home = result.inviteDestination;
   const portal = home && home !== "/auth/continue";
@@ -184,9 +201,9 @@ async function requestOrigin() {
 export async function actionForgot(formData: FormData) {
   const email = text(formData.get("email"));
   const info = await meta();
-  await requestPasswordReset(email, await requestOrigin(), info);
+  const asked = await requestPasswordReset(email, await requestOrigin(), info);
   const jar = await cookies();
-  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"));
+  const cookie = resetFlashCookie(testMailWithheld(email, "password_reset"), "limited" in asked);
   jar.set(cookie.name, cookie.value, cookie.options);
   redirect(forgotSentLocation());
 }
@@ -288,6 +305,7 @@ export async function actionAccept(formData: FormData) {
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
   jar.delete(cookieName(PORTAL_ROLE_COOKIE));
+  await openJoinedCompany(jar, "orgId" in result ? result.orgId : undefined, result.token);
   if ("destination" in result && result.destination) redirect(result.destination);
   redirect(sessionEntryPath("/auth/continue"));
 }
@@ -325,7 +343,7 @@ export async function actionAcceptInviteV3(formData: FormData) {
       const name = phoneCookieNames(slot).recovery;
       const opened = openPhoneReturn(slot, jar.get(name)?.value);
       if (opened && opened.token === text(formData.get("token")).trim()) {
-        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
+        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created, opened.trip), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
       }
     }
     redirect(outcome.to);
@@ -335,6 +353,7 @@ export async function actionAcceptInviteV3(formData: FormData) {
   jar.set(cookie.name, cookie.value, cookie.options);
   clearStoredEnvChoice(jar);
   jar.delete(cookieName(PORTAL_ROLE_COOKIE));
+  await openJoinedCompany(jar, outcome.orgId, outcome.token);
   const next = outcome.destination || sessionEntryPath("/auth/continue");
   redirect(`/consent/portal?next=${encodeURIComponent(next)}&v=3`);
 }
@@ -470,9 +489,13 @@ export async function actionIssuePortalInvite(input: {
   contactId: string;
   pageId: string;
   leaseId?: string;
+  /** The owner's signer row sits on this lease's page (MGT-158-AC19). */
+  hostLeaseId?: string;
   targetId?: string;
   qrInviteId?: string;
   rotate?: boolean;
+  // Only the legacy copy notice still displays the recipient address.
+  legacyCopyNotice?: true;
 }) {
   await requireCurrentConsent();
   try {
@@ -504,7 +527,8 @@ export async function actionIssuePortalInvite(input: {
       }
     }
     const page = portalPageTarget(path);
-    if (!tenantPage && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
+    const signingHost = kind === "owner" && page?.kind === "tenant" && sameId(page.pageId, input.hostLeaseId ?? "") ? page.pageId : undefined;
+    if (!tenantPage && !signingHost && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
       return { ok: false as const, error: "errors.portalMismatch" };
     }
     if (kind === "owner" && !sameId(input.pageId, input.contactId)) {
@@ -521,6 +545,7 @@ export async function actionIssuePortalInvite(input: {
         pageId: tenantPage ? (input.leaseId || input.targetId || "") : input.pageId,
         leaseId: input.leaseId || undefined,
         ...(tenantPage ? {tenantPage:true, targetId:input.leaseId ? undefined : input.targetId} : {}),
+        ...(signingHost ? { signingLeaseId: signingHost } : {}),
         rotate: input.rotate === true,
         ...(input.qrInviteId !== undefined ? { qrInviteId: input.qrInviteId } : {}),
       },
@@ -533,7 +558,7 @@ export async function actionIssuePortalInvite(input: {
       url: issued.url,
       contactId: issued.contactId,
       name: issued.name,
-      email: issued.email,
+      ...(input.legacyCopyNotice === true ? { email: issued.email } : {}),
     };
   } catch (error) {
     if (isRedirect(error)) throw error;
@@ -742,6 +767,7 @@ export async function actionAddExpense(formData: FormData) {
       description: text(formData.get("description")),
       amountText: text(formData.get("amount")),
       receiptName: text(formData.get("receipt")),
+      requestId: text(formData.get("requestId")),
     });
     redirect("/m/statements?saved=1");
   } catch (error) {
@@ -753,7 +779,7 @@ export async function actionCreateExpense(formData: FormData) {
   await requireCurrentConsent();
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    const created = await createExpense(session, expenseFields(formData));
+    const created = await createExpense(session, { ...expenseFields(formData), requestId: text(formData.get("requestId")) });
     redirect(`/m/expenses/${created.expenseId}?saved=1`);
   } catch (error) {
     bounce("/m/expenses/new", error);

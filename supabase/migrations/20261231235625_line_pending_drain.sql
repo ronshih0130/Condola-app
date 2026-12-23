@@ -248,6 +248,10 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
       AND x.provider_message_id IS NULL AND x.counts_toward_quota IS FALSE) IS TRUE failed_evidence,
    (x.status IN ('sent','delivered','read') AND x.sent_at IS NOT NULL AND x.counts_toward_quota
      AND x.error IS NULL) IS TRUE success_evidence,
+   -- app.plt77_drop_notices: the join was cancelled while LINE still owed an answer. It cancels the notice and skips the
+   -- delivery, and leaves the reservation to its deadline.
+   (o.lane IN ('handoff','v3Rent') AND NOT o.active AND n.status='cancelled' AND x.status='skipped'
+     AND x.error='join_cancelled') IS TRUE join_cancelled,
    jsonb_build_array(o.version,n.xmin,n.status,n.created_at,r.xmin,r.id,r.status,r.notification_deadline,r.retry_until,
      r.attempt_count,r.started_at,r.completed_at,r.has_unknown,r.owner_token,r.fallback_claim_id,
      x.xmin,x.id,x.status,x.error,f.xmin,f.reason,a.xmin) facts
@@ -283,7 +287,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
     CASE
      WHEN e.rs='settled' AND (e.st NOT IN ('sent','done') OR NOT e.success_evidence) THEN 'conflict'
      WHEN e.rs='expired' AND (
-       (e.traced_email AND e.failed_evidence AND e.ds='failed' AND e.err='operator_settle')
+       (e.join_cancelled AND e.failed_evidence)
+       OR (e.traced_email AND e.failed_evidence AND e.ds='failed' AND e.err='operator_settle')
        OR (e.clean_links AND e.st IN ('suppressed','withheld','done','superseded','uncertain','fallback') AND
         ((e.err='operator_settle' AND e.ds='failed' AND e.failed_evidence AND e.st IN ('suppressed','withheld'))
          OR (e.err='line_unknown_suppressed' AND e.ds='failed' AND e.failed_evidence
@@ -298,7 +303,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
      ELSE 'terminal' END
    WHEN e.lane NOT IN ('handoff','v3Rent') THEN 'deferred'
    WHEN e.notice IS NOT NULL AND e.ns<>'queued'
-     AND NOT (e.ns='cancelled' AND e.lane='v3Rent' AND e.st='suppressed') THEN 'conflict'
+     AND NOT (e.ns='cancelled' AND e.lane='v3Rent' AND e.st='suppressed')
+     AND NOT (e.join_cancelled AND e.rs IN ('dispatching','unknown')) THEN 'conflict'
    WHEN (e.attempted IS NOT NULL AND (NOT isfinite(e.attempted) OR e.attempted>=p_quiet))
      OR (e.modified IS NOT NULL AND (NOT isfinite(e.modified) OR e.modified>=p_quiet))
      OR (e.notice_at IS NOT NULL AND (NOT isfinite(e.notice_at) OR e.notice_at>=p_quiet)) THEN 'recent'
@@ -319,7 +325,8 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp SET timezone='UTC' AS 
    WHEN (e.rs='dispatching' AND e.token IS NULL) OR (e.rs<>'dispatching' AND e.token IS NOT NULL)
      OR (e.rs='unknown' AND NOT e.uncertain) THEN 'reservation'
    WHEN NOT e.failed_evidence OR (e.ds='queued' AND e.err IN ('line_dispatching','line_unknown')
-      OR e.ds='failed' AND e.err IN ('line_unknown_possible_duplicate','line_unknown_suppressed','line_failed')) IS NOT TRUE
+      OR e.ds='failed' AND e.err IN ('line_unknown_possible_duplicate','line_unknown_suppressed','line_failed')
+      OR e.join_cancelled) IS NOT TRUE
      THEN 'delivery'
    WHEN e.traced_email AND e.rs IN ('released','expired') THEN 'settle'
    WHEN e.clean_links AND (e.active OR e.st IN ('suppressed','withheld'))

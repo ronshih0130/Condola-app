@@ -1,10 +1,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { finishAfterResponse } from "../after-response";
 import { svc } from "../db";
+import type { HelperChannel, HelperResponder } from "./helper/respond";
 import { providerUserHash } from "./identity-hash";
 import { rememberVerifiedRecipientOn } from "./recipient";
 export { providerUserHash } from "./identity-hash";
 import { readLineConfig, type LineEnv } from "./config";
-import type { LineMessage, LineTransport } from "./transport";
+import type { LineMessage, LineReplyMessage, LineTransport } from "./transport";
 
 export function verifyLineSignature(raw: Uint8Array, signature: string | null, secret: string): boolean {
   const expected = createHmac("sha256", secret).update(raw).digest();
@@ -16,7 +18,8 @@ export function verifyLineSignature(raw: Uint8Array, signature: string | null, s
 // destination is the OA bot user id, not messaging_channel_id or oa_basic_id.
 export type WebhookSecrets = { secret: string; identityPepper: string; destination: string };
 export type SecretResolver = (messagingChannelSecretRef: string) => Promise<WebhookSecrets | null>;
-type Event = { webhookEventId: string; type: string; timestamp: number; source?: { userId?: string }; replyToken?: string };
+type Event = { webhookEventId: string; type: string; timestamp: number; source?: { type?: string; userId?: string }; replyToken?: string };
+export type WebhookEvent = Event;
 function parseEvents(value: unknown, destination: string): Event[] | null {
   if (!value || typeof value !== "object") return null;
   const body = value as { destination?: unknown; events?: unknown };
@@ -35,15 +38,53 @@ function parseEvents(value: unknown, destination: string): Event[] | null {
   }
   return events;
 }
+/** A LINE group or multi-person chat, never a person's own chat with the official account. */
+const shared = (e: Event) => e.source?.type === "group" || e.source?.type === "room";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const response = (status: number) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
-/** Server-owned channel/org URL configuration; never trust the body's destination to select a secret. */
-export function createWebhookPost(deps: {
-  resolveSecret: SecretResolver;
+type Recorded = { e: Event; fresh: boolean };
+type Answering = {
   transport: Pick<LineTransport, "reply">;
   replyMessages?: (eventType: "message" | "postback") => readonly LineMessage[];
-  env?: LineEnv;
-}) {
+  /** Group events only. It returns messages; it cannot send. */
+  helper?: HelperResponder;
+};
+/** Workers gives the work after a response about 30 seconds. Reading by all events of one delivery together stops at half of that. */
+const DELIVERY_READ_MS = 15_000;
+/** Answers the events of one delivery, each at most once. Group danger messages and unsends go before everything else. */
+export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, deps: Answering): Promise<void> {
+  const readBy = performance.now() + DELIVERY_READ_MS;
+  /** true = nothing more may be said to this event: LINE repeated it, or its one reply token was used. */
+  const answer = async ({ e, fresh }: Recorded): Promise<boolean> => {
+    let messages: readonly LineReplyMessage[] = [], accepted: (() => Promise<void>) | undefined;
+    if (shared(e)) {
+      // An event LINE sends twice is never answered twice; the helper only makes sure an urgent item was saved.
+      try {
+        const said = await deps.helper?.answer(e, channel, fresh, readBy);
+        if (said) ({ messages, accepted } = said);
+      } catch { console.warn("helper_group", "event_failed"); } // Coded only.
+    } else if (fresh && (e.type === "message" || e.type === "postback")) {
+      // B-039 AC16: fresh user-initiated replies are independent of push policy.
+      messages = deps.replyMessages?.(e.type) ?? [];
+    }
+    if (!fresh) return true;
+    if (!e.replyToken || !messages.length) return false;
+    // Expired/used tokens or unknown outcomes terminate here. No push capability in this call chain.
+    try {
+      const sent = await deps.transport.reply(e.replyToken, messages, channel.channelId);
+      if (sent.status === "accepted") await accepted?.();
+    } catch { /* No retry or push. */ }
+    return true;
+  };
+  // LINE reports an unsend once, so it does not wait behind slow answers. The helper remembers it, whichever is handled first.
+  const unsent = ({ e }: Recorded) => shared(e) && e.type === "unsend", finished = new Set<Recorded>();
+  const first = recorded.filter(one => unsent(one) || shared(one.e) && deps.helper?.urgent(one.e, channel));
+  await Promise.all(first.map(async one => { if (await answer(one) || unsent(one)) finished.add(one); }));
+  // A danger message nobody answered yet gets its turn again: an earlier event of this delivery may link the group.
+  for (const one of recorded) if (!finished.has(one)) await answer(one);
+}
+/** Server-owned channel/org URL configuration; never trust the body's destination to select a secret. */
+export function createWebhookPost(deps: Answering & { resolveSecret: SecretResolver; env?: LineEnv }) {
   return async function post(request: Request): Promise<Response> {
     if (request.method !== "POST") return response(405);
     if (!readLineConfig(deps.env).platformEnabled) return response(404);
@@ -65,7 +106,7 @@ export function createWebhookPost(deps: {
       // Recheck flags and hold their locks through the entire persistence transaction.
       const applied = await svc(null, async c => {
         if ((await c.query("SELECT app.b033_selected_channel($1) AS id", [org])).rows[0].id !== channel) return null;
-        const fresh: Event[] = [];
+        const recorded: Recorded[] = [];
         const hashedEvents = events.map(e => ({
           e, hash: e.source?.userId ? providerUserHash(context.line_provider_id, e.source.userId, secrets.identityPepper) : null,
         }));
@@ -79,28 +120,23 @@ export function createWebhookPost(deps: {
           const r = await c.query("SELECT app.b033_webhook_record($1,$2,$3,$4,$5,$6) AS applied",
             [channel, e.webhookEventId, eventType, new Date(e.timestamp), hash, friend]);
           if (r.rows[0].applied) {
-            if (friend !== false && e.source?.userId) {
+            // Speaking in a group is not a one-to-one contact with the official account.
+            if (friend !== false && e.source?.userId && !shared(e)) {
               await rememberVerifiedRecipientOn(c, {
                 orgId: org, channelId: channel, providerId: context.line_provider_id,
                 subject: e.source.userId, identityPepper: secrets.identityPepper, eventAt: new Date(e.timestamp),
               });
             }
-            fresh.push(e);
           }
+          const entry = { e, fresh: r.rows[0].applied === true };
+          recorded.push(entry);
         }
-        return fresh;
+        return recorded;
       });
       if (!applied) return response(404);
-      for (const e of applied) {
-        // B-039 AC16: fresh user-initiated replies are independent of push policy.
-        if ((e.type === "message" || e.type === "postback") && e.replyToken) {
-          const messages = deps.replyMessages?.(e.type) ?? [];
-          if (messages.length) {
-            // Expired/used tokens or unknown outcomes terminate here. No push capability in this call chain.
-            try { await deps.transport.reply(e.replyToken, messages); } catch { /* No retry or push. */ }
-          }
-        }
-      }
+      // On Workers this goes on after the 200, so a slow answer never makes LINE send the events again.
+      await finishAfterResponse(answerEvents(applied, { channelId: channel, providerId: context.line_provider_id,
+        identityPepper: secrets.identityPepper, destination: secrets.destination }, deps));
       return response(200);
     } catch { return response(503); } // Never log raw DB/provider errors or private webhook material.
   };

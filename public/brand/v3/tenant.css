@@ -61,6 +61,13 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary { displa
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary::-webkit-details-marker { display:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow ul { margin:0 0 8px; padding:0; list-style:none; display:grid; gap:4px; color:var(--c-text-2); font-size:.875rem; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li { display:flex; justify-content:space-between; gap:12px; overflow-wrap:anywhere; }
+/* TEN-52-AC3: how it was recorded moves to the next line as a whole; the status never breaks. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li [data-by] { display:inline-block; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li > span + span { flex:none; }
+/* A refused row's reason stands on its own line under the payment. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li:has(> .t-pay-reason) { flex-wrap:wrap; row-gap:2px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li:has(> .t-pay-reason) > span:first-child { flex:1 1 0; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li > .t-pay-reason { flex:1 0 100%; margin:0; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-reason { color:var(--c-text-2); font-size:.875rem; overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-form { gap:14px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-field { display:grid; gap:4px; font-weight:600; font-size:var(--fs-small); min-width:0; }
@@ -96,6 +103,7 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dl > div:last
 
 html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dd,
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dd { margin:0; overflow-wrap:anywhere; }
+
 
 /* ===== B-090 slice 3: RT-REPAIR 報修 list + progress (TEN-56-AC4/AC5, read part) and RT-LEASE 我的租約 (TEN-57-AC1,
    read part). Frames 「報修・進度（師傅想約時間）」 and 「更多・我的租約（快到期）」 (tenant round, approved 2026-11-15).
@@ -151,3 +159,7 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-category { border:0
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-category-chip { font:inherit; color:var(--c-text); background:var(--c-surface); border:1px solid var(--c-border-strong); border-radius:var(--r-pill); padding:8px 16px; min-height:44px; cursor:pointer; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-category-chip[aria-pressed="true"] { background:var(--c-primary); color:var(--c-on-primary); }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-category-chip:focus-visible { outline:2px solid var(--c-focus); outline-offset:3px; }
+
+/* PLT-78-AC6: 「小幫手可以幫你做什麼」, opened from LINE without the app's navigation. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair-frame { box-sizing:border-box; width:100%; max-width:640px; margin:0 auto; padding:16px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair-frame h1.t-rp-lead { padding:0; background:none; }

@@ -3,6 +3,8 @@ import { CreateInviteBanner, type CreateInviteBannerData } from "@/components/v3
 import { mgt172Copy } from "@/i18n/lanes/brand-v3-mgt172";
 import { roomInviteEnabledForOrg } from "@/server/room-invite";
 import { readCreateSigningBannerState } from "@/server/esign/create-signing-state";
+import { realEmailLaneEnabled } from "@/server/real-email-lane";
+import { createInviteBannerData } from "@/components/v3/m/leases/create-invite-banner-rules";
 import { SettlementEntry } from "@/components/v3/settlement-r3mo/entry";
 import { receiptsEnabled } from "@/server/b011-receipts";
 import { EsignPanelV3 } from "@/components/v3/m/leases/esign-panel";
@@ -54,6 +56,8 @@ import { billingPreviewsEnabled } from "@/server/billing-preview-rules";
 import { paymentRequestEnabled } from "@/server/payment-request-status";
 import { paymentRequestCopy } from "@/i18n/lanes/reminders";
 import { leaseEndOwing } from "@/server/b124-lease-end";
+import { tenantsWithoutRentReminder } from "@/server/rent-reminder-left-out";
+import { rentReminderLines } from "@/i18n/lanes/rent-reminder-left-out";
 import { leaseEndCopy } from "@/i18n/lanes/b124-lease-end";
 
 export const dynamic = "force-dynamic";
@@ -86,6 +90,8 @@ export default async function LeasePage({
   const paymentRequestScoped = tab === "ledger" && detail.dueMinor > 0 && await paymentRequestEnabled(session);
   // B-124 MGT-157-AC7: 「已退租・待收」 on the 帳單 tab while lease_end_invoices is ON (and only then).
   const leaseEndBadge = tab === "ledger" && await leaseEndOwing(session, id);
+  // MGT-216: Brand 3.0 companies only, as the reminders. An English session keeps this page.
+  const noReminder = tab === "ledger" && detail.dueMinor > 0 ? rentReminderLines(await tenantsWithoutRentReminder(session, id), session.locale) : [];
   const canInvite = session.role === "admin" || session.role === "manager";
   // MGT-110-AC8: no deposit entry while either presentation or deposit flag is OFF.
   const depositEntry = tab === "summary" && session.kind === "staff" && can(session, "pay.record")
@@ -99,13 +105,9 @@ export default async function LeasePage({
     ? await leaseInviteCardsV3(session, id).catch(() => null)
     : null;
   let createInviteBanner: CreateInviteBannerData | undefined;
-  if (query.created === "1" && tenantCards && signingV3) {
-    const outcome = await readCreateSigningBannerState(session,id);
-    const accepted = tenantCards.find(card=>card.data.state==="pending" && card.data.delivery==="accepted" && card.data.channel==="email");
-    const link = tenantCards.find(card=>card.data.state==="pending" && card.data.delivery==="link");
-    if(outcome==="email" && accepted?.data.state==="pending") createInviteBanner={state:"email",email:accepted.data.to};
-    else if(outcome==="link" && link) createInviteBanner={state:"link",contactId:link.contactId};
-    else if(outcome==="notified") createInviteBanner={state:"notified"};
+  if (query.created === "1" && tenantCards) {
+    const outcome = signingV3 ? await readCreateSigningBannerState(session,id) : null;
+    createInviteBanner = createInviteBannerData({ signing: signingV3, outcome, cards: tenantCards, emailLive: realEmailLaneEnabled(session.orgId, process.env) });
   }
   // Audit LP-4 and PLT-58-AC7, Brand 3.0 only: no signing gate on a signed lease; an absent phone is 「—」.
   const v3Gaps = await brandV3EnabledForOrg(session.orgId).catch(() => false);
@@ -162,7 +164,7 @@ export default async function LeasePage({
       {tab === "summary" ? <RenewalEntry session={session} leaseId={id} /> : null}
       {createInviteBanner ? <CreateInviteBanner data={createInviteBanner} leaseId={id} locale={session.locale}/> : query.created === "1" ? (
         <div className="alert ok" data-testid="lease-created">
-          {signingV3 && await roomInviteEnabledForOrg(session.orgId) ? mgt172Copy(session.locale).leaseCreated : t("i_lease_created")}
+          {v3Gaps || (signingV3 && await roomInviteEnabledForOrg(session.orgId)) ? mgt172Copy(session.locale).leaseCreated : t("i_lease_created")}
         </div>
       ) : null}
       {query.saved === "rent" ? (
@@ -367,6 +369,7 @@ export default async function LeasePage({
             </table>
           )}
           <div className="bd">
+            {noReminder.map((line, index) => <p className="small" key={index} data-testid="bill-no-reminder" data-reason={line.reason}>{line.text}{line.fill && <> <Link href={line.fill.href}>{line.fill.label}</Link></>}</p>)}
             <p className="small">{t("i_money_note", { brand: t("i_brand") })}</p>
           </div>
         </div>

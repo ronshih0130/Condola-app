@@ -11,6 +11,16 @@ import type { Session } from "./types";
 import type { PayeeAccount, PayeeInput, TenantPayeeView } from "./payee-rules";
 import { tenantPayeeDecision, validUuid } from "./payee-rules";
 
+/** The gateway read the request and refused what was entered. Every other failure stays the general one. */
+export class PayeeInputRefused extends Error {
+  constructor() { super("Payee input refused"); }
+}
+
+/** The error for a staff write that wasn't saved. */
+function writeFailure(result: Result<unknown>) {
+  return result.reason === "invalid_input" ? new PayeeInputRefused() : new Error("Payee access unavailable");
+}
+
 type Result<T> = { ok: boolean; reason: string; data: T | null };
 type Settings = { country: string; accounts: PayeeAccount[]; owners: { id: string; display_name: string }[]; leases: { id: string; payee_bank_account_id: string | null; label?: string }[] };
 type PayeeContext = Pick<Session, "sessionId" | "userId"> & { orgId: string | null; environment: "live" | "sandbox" | null };
@@ -85,7 +95,7 @@ export async function savePayee(session: Session | null, input: PayeeInput) {
   const valid = !input.id || validUuid(input.id);
   const target = valid ? input.id || null : null;
   const result = await gateway<{ accountId: string }>(session, "save", target, { ...input, invalid: !valid });
-  if (!result.ok || !result.data) throw new Error("Payee access unavailable");
+  if (!result.ok || !result.data) throw writeFailure(result);
   return result.data.accountId;
 }
 
@@ -93,7 +103,7 @@ export async function setLeasePayee(session: Session | null, leaseId: string | n
   session = await guardEffectiveSession(session, "settings.edit");
   const valid = !!leaseId && validUuid(leaseId) && (accountId === null || validUuid(accountId));
   const result = await gateway<{ leaseId: string; accountId: string | null }>(session, "assign", valid ? leaseId : null, { accountId, invalid: !valid });
-  if (!result.ok || !result.data) throw new Error("Payee access unavailable");
+  if (!result.ok || !result.data) throw writeFailure(result);
   return result.data;
 }
 

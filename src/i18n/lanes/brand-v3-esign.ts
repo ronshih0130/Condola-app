@@ -2,6 +2,7 @@ import type { Locale } from "../index";
 // Approved: brand-3.0-1113 stories Round 15 wording / Round 22 / Round 25, frames R3/R14/R15/R18/R19/R25;
 // tone-formal-r16. MGT-191-AC5 supplies the unsigned lease card. Other labels still fall back to zh-TW.
 const zh = {
+  held: "此租約已經開始，或租客可能有較早的租約，目前無法使用電子簽署。請上傳已簽署的紙本租約。",
   title: "簽約", send: "送出簽署", checkTitle: "送出前請先確認租客資料", method: "方式", pair: "簽約方式",
   companyPair: "管理公司與租客簽署", ownerPair: "屋主與租客簽署", selfPair: "出租人與租客簽署",
   selfHelp: "由你以出租人身分簽署。", companyHelp: "由{company}指定人員代表公司簽署。", ownerHelp: "由屋主{name}本人簽署。",
@@ -40,6 +41,10 @@ const zh = {
   saveFailure: "沒有存成功，請再試一次。",
   // Test environments only: production never limits recipients. Wording adopted 2026-12-22.
   recipientFailure: "測試環境只能寄信到指定的信箱，這次沒有送出，也沒有寄出任何通知。請確認每位簽署人的 Email 都在測試名單內。",
+  // The new-lease form: a refusal by the daily limit saves nothing, so this comes first.
+  leaseNotCreated: "租約尚未建立。",
+  mailSignersFailure: "簽署人數超過測試環境每天可寄的 Email 數量，請減少簽署人。",
+  mailLimitFailure: "今天的測試信已達上限，這次沒有寄出。請明天再試。",
   tenantData: "租客資料", precheck: "送簽前檢查", incomplete: "還有項目未完成", missing: "待補", unconfirmed: "尚未確認",
   missingTenant: "還要先指定至少一位租客，才能送出簽署。", addTenant: "加租客",
   // Round 25 frame 「租約・既有租約（匯入）」 (MGT-158-AC26, B-126).
@@ -50,6 +55,12 @@ const en = {
   title: "Signing", send: "Send for signing", paper: "Switch to paper: Upload the signed lease",
   unsigned: "Not signed yet.", uploadPaper: "Upload the signed paper lease",
   readFailure: "We couldn't load this. Please try again.", retry: "Try again",
+  // English drafted by the builder 2026-12-22, not yet reviewed.
+  leaseNotCreated: "The lease was not created.",
+  mailSignersFailure: "There are more signers than test Emails allowed per day. Use fewer signers.",
+  mailLimitFailure: "Today's limit for test emails has been reached. Nothing was sent this time. Please try again tomorrow.",
+  // MGT-185: drafted by Dev, to be adopted with the story.
+  held: "This lease has already started, or the tenant may have an earlier lease, so it can’t be signed online yet. Upload the signed paper lease.",
 } as const;
 export function esignCopy(locale: Locale = "zh-TW") {
   return locale === "en" ? en : zh;

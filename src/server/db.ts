@@ -266,14 +266,39 @@ async function pinOrg(client: Client, orgId: string, environment: OrgEnvironment
   await client.query(`SELECT set_config('app.env', $1, true)`, [environment]);
 }
 
+// app.mgt185a_enabled is private. Read the same two unique settings in one
+// snapshot under the caller's current role. SQL guards recheck on write.
+export async function depositHoldEnabled(orgId: string, client: Pick<Client, "query">): Promise<boolean> {
+  const { rows } = await client.query<{ enabled: boolean }>(`
+    SELECT count(*) = 2 AS enabled
+    FROM public.organizations o JOIN public.platform_settings f ON f.key IN ('full_bill_v1','billing_previews')
+    WHERE o.id=$1 AND o.feature_flags->f.key='true'::jsonb AND f.value->'enabled'='true'::jsonb
+      AND jsonb_typeof(f.value->'allowed_org_ids')='array'
+      AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)`, [orgId]);
+  return rows[0].enabled;
+}
+
+const STATEMENT_LIMIT_MS = { min: 100, max: 30_000 };
+/**
+ * tx()'s optional time limit for each statement, set together with the caller's id, so every later statement has it and no
+ * extra one is sent. Whole milliseconds in a fixed range, bound as a number; 0 would mean "no limit" and is refused.
+ * set_config(..., true) ends with the transaction. Without the option nothing is added.
+ */
+function statementLimit(ms: number | undefined): { sql: string; values: number[] } {
+  if (ms === undefined) return { sql: "", values: [] };
+  if (!Number.isInteger(ms) || ms < STATEMENT_LIMIT_MS.min || ms > STATEMENT_LIMIT_MS.max) throw new RangeError("Statement limit out of range");
+  return { sql: ", set_config('statement_timeout', $2::int::text, true)", values: [ms] };
+}
+
 /** Run as the signed-in persona so Postgres RLS applies. */
-export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, scope?: TxScope, options?: { isolation?: "repeatable read" | "serializable"; readOnly?: boolean }): Promise<T> {
+export async function tx<T>(userId: string, fn: (client: Client, holds?: boolean) => Promise<T>, scope?: TxScope, options?: { isolation?: "repeatable read" | "serializable"; readOnly?: boolean; depositHold?: boolean; statementLimitMs?: number }): Promise<T> {
+  const limit = statementLimit(options?.statementLimitMs);
   return withClient(async (client) => {
     try {
       const isolation = options?.isolation === "serializable" ? " ISOLATION LEVEL SERIALIZABLE" : options?.isolation === "repeatable read" ? " ISOLATION LEVEL REPEATABLE READ" : "";
       await client.query(`BEGIN${isolation}${options?.readOnly ? " READ ONLY" : ""}`);
       // The projection reads auth.uid(), so the sub must already be visible.
-      await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [userId]);
+      await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)${limit.sql}`, [userId, ...limit.values]);
       const bearer = await requestSessionTokenHash();
       const project = bearer && UUID_TEXT.test(userId);
       const unpinned = scope && "pin" in scope;
@@ -298,8 +323,10 @@ export async function tx<T>(userId: string, fn: (client: Client) => Promise<T>, 
       }
       // PostgreSQL does not guarantee SELECT target evaluation order. Await
       // all projection and pin work before switching roles transaction-locally.
+      const holds = options?.depositHold && scope && "orgId" in scope
+        ? await depositHoldEnabled(scope.orgId, client) : undefined;
       await client.query("SET LOCAL ROLE authenticated");
-      const result = await withUsageTransaction(client, () => fn(client));
+      const result = await withUsageTransaction(client, () => fn(client, holds));
       await client.query("COMMIT");
       return result;
     } catch (error) {

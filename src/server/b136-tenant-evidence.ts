@@ -28,7 +28,8 @@ export async function readOwnedReminderInvoicesOn(
        AND current_setting('transaction_read_only')='on'
        AND current_setting('app.active_org_id',true)=$1 AS allowed`, [orgId])).rows[0];
   if (!context?.allowed) return [];
-  // Bound by six whole calendar months, including every eligible bill in each.
+  // The months the 繳款 rows cover (TENANT_MONTHS_START in b3-money-month.ts): five back, this one, and any later month
+  // that has a bill, including every eligible bill in each.
   return (await client.query<OwnedInvoice>(`
     WITH calendar AS (
       SELECT (now() AT TIME ZONE timezone)::date AS today
@@ -45,8 +46,7 @@ export async function readOwnedReminderInvoicesOn(
       AND lp.role IN ('primary','co_tenant')
       AND (i.bill_to_contact_id=$2 OR (i.bill_to_contact_id IS NULL AND lp.role='primary'))
       AND i.status IN ('open','partially_paid') AND i.balance_minor>0
-      AND date_trunc('month', i.period_start)::date BETWEEN
-        date_trunc('month', c_today.today)::date - interval '5 months' AND date_trunc('month', c_today.today)::date
+      AND date_trunc('month', i.period_start)::date >= date_trunc('month', c_today.today)::date - interval '5 months'
     ORDER BY month DESC, "invoiceId"`, [orgId, contactId])).rows;
 }
 

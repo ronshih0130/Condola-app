@@ -117,6 +117,11 @@ async function linkedOwner(o: Org) {
   await query(`INSERT INTO property_owners (org_id, property_id, owner_contact_id) VALUES ($1, $2, $3)`, [o.orgId, o.property, c]);
   return c;
 }
+// Spec-Change: MGT-193-AC2, 月結 asks only for a month with money recorded in it.
+async function october(o: Org) {
+  await query(`INSERT INTO expenses (org_id, property_id, category, currency, amount_minor, incurred_on, paid_by, bill_to, status)
+    VALUES ($1, $2, 'other', 'TWD', 1000, '2026-10-15', 'manager_firm', 'owner', 'posted')`, [o.orgId, o.property]);
+}
 async function lease(o: Org) {
   const unit = (await query<{ id: string }>(`INSERT INTO units (org_id, property_id, label) VALUES ($1, $2, $3) RETURNING id::text`, [o.orgId, o.property, randomUUID().slice(0, 8)])).rows[0].id;
   const id = (await query<{ id: string }>(`INSERT INTO leases (org_id, property_id, unit_id, target_unit_id, status, start_date, end_date, currency, rent_amount_minor)
@@ -324,6 +329,7 @@ test("MGT-142-AC8 changes between two renders: increase → decrease and decreas
 test("MGT-142-AC8 月結: a new owner link returns it; a statement issued (count down) stays collapsed", async () => {
   const o = await makeOrg(), s = o.staff.admin;
   for (let i = 0; i < 3; i++) await linkedOwner(o);
+  await october(o);
   const key = "month-close:2026-10";
   assert.ok((await view(s)).mine.includes(key));
   await snooze(s, key);
@@ -338,14 +344,18 @@ test("MGT-142-AC8 月結 link → unlink between renders (r2 BLOCKING 1, the Cod
   const { updateOwner } = await import("./portfolio");
   const o = await makeOrg(), s = o.staff.admin;
   for (let i = 0; i < 5; i++) await linkedOwner(o);
+  await october(o);
   const key = "month-close:2026-10";
   await snooze(s, key);
   assert.ok((await view(s)).collapsed.includes(key));
   const extra = await ownerContact(o);
   const email = (await query<{ email: string }>("SELECT email FROM contacts WHERE id=$1", [extra])).rows[0].email;
+  // A property without an owner: a second current owner is refused (errors.ownerReplace).
+  const free = (await query<{ id: string }>(`INSERT INTO properties (org_id, name, country_code, currency, timezone, address)
+    VALUES ($1, 'Synthetic free', 'TW', 'TWD', 'Asia/Taipei', '{}'::jsonb) RETURNING id::text`, [o.orgId])).rows[0].id;
   // No render in between: link an existing active unlinked owner, then remove the link (counts 5 → 6 → 5).
-  await updateOwner(s, extra, { name: "Synthetic owner", email, phone: "", propertyIds: [o.property] });
-  await updateOwner(s, extra, { name: "Synthetic owner", email, phone: "", propertyIds: [] });
+  await updateOwner(s, extra, { name: "Synthetic owner", email, phone: "", propertyIds: [free] });
+  await updateOwner(s, extra, { name: "Synthetic owner", email, phone: "", propertyIds: [], shownPropertyIds: [free] });
   const after = await view(s);
   assert.ok(!after.collapsed.includes(key) && after.mine.includes(key), "the rise is not lost");
   assert.notEqual((await row(o, s, key)).invalidated_at, null);
@@ -385,6 +395,7 @@ test("B-077 owner-link events: one per row on link columns only; other orgs unto
 test("B-077 late commit with a lower event id is still seen (count next to max(id))", async () => {
   const o = await makeOrg(), s = o.staff.admin;
   for (let i = 0; i < 2; i++) await linkedOwner(o);
+  await october(o);
   const a = new Client({ connectionString: process.env.DATABASE_URL });
   await a.connect();
   try {

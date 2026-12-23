@@ -6,7 +6,9 @@ import { brandV2Enabled } from "@/server/brand-v2";
 import { ClearResetFlash } from "@/components/clear-reset-flash";
 import { actionForgot } from "@/server/auth-actions";
 import { RESET_FLASH_COOKIE, resetFlashDisplay } from "@/server/reset-flash";
-import { requestPrefs } from "@/server/session";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { ForgotV4 } from "@/components/v4/forgot";
+import { readSession, requestPrefs } from "@/server/session";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +17,7 @@ export default async function ForgotPage() {
   const t = makeT(prefs.locale);
   const jar = await cookies();
   const flash = resetFlashDisplay(jar.get(cookieName(RESET_FLASH_COOKIE))?.value);
+  if (await pageBrandV4((await readSession())?.orgId)) return <ForgotV4 locale={prefs.locale} flash={flash} action={actionForgot} />;
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />
@@ -24,6 +27,8 @@ export default async function ForgotPage() {
           <>
             {flash.withheld ? (
               <div className="alert bad" data-testid="forgot-withheld">{t("i_test_mail_withheld")}</div>
+            ) : flash.limited ? (
+              <div className="alert bad" data-testid="forgot-limit">{t("i_test_mail_limit")}</div>
             ) : (
               <div className="alert info" data-testid="forgot-sent">
                 {t("i_forgot_sent")}

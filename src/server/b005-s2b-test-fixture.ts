@@ -83,7 +83,8 @@ export async function line(f: Fixture) {
     return `${raw}.${createHmac("sha256",secret).update(raw).digest("base64url")}`;
   };
   const resolve=async()=>({secret,identityPepper:"local-identity-pepper",destination:"local-bot"});
-  return {flow:created.flow, proof,
+  let landed: string|undefined;
+  return {flow:created.flow, proof, landed:()=>landed, jwt, resolve,
     start:()=>startLineLogin(created.flow,proof,"https://app.condola.app"),
     callback:async(started:{url:string;verifier:string})=>{
       const url=new URL(started.url);
@@ -93,7 +94,7 @@ export async function line(f: Fixture) {
     },
     // portalConsent mirrors the join panel's portal-consent checkbox (PLT-59 PR 3: required when joining without credentials).
     run:async(verified=false,portalConsent?:"true")=> {
-      try { await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),password,consentTextKey:"line.binding.v1",...(portalConsent?{portalConsent}:{})},proof,resolve,meta,"invite"); return 200; }
+      try { landed=(await acceptLineLink({flow:created.flow,...(verified?{}:{idToken:jwt()}),password,consentTextKey:"line.binding.v1",...(portalConsent?{portalConsent}:{})},proof,resolve,meta,"invite")).next; return 200; }
       catch(e) { if(e instanceof LineError) return e.status; throw e; }
     }
   };

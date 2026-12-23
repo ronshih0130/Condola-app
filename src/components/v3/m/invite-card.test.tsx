@@ -45,10 +45,13 @@ const cardMocks = {
 };
 const card = compile(source("src/components/v3/m/invite-card.tsx"), cardMocks) as { InviteCardV3: (props: Record<string, unknown>) => React.ReactElement };
 type Data = Exclude<InviteCardData, { state: "joined" }>;
+// Spec-Change: MGT-160-AC11 — these approved texts (寄到, 再寄一次…) hold once an invitation can really be sent, so the
+// fixture says so (`sendLive`). `notSent` is today: no sender.
 const pending = (patch: Partial<Extract<Data, { state: "pending" }>> = {}): Data => ({
-  state: "pending", inviteId: "i1", sentAt: "11/20 10:12", to: "c***@gmail.com", channel: "email",
+  state: "pending", inviteId: "i1", sentAt: "11/20 10:12", to: "c***@gmail.com", channel: "email", sendLive: true,
   resend: { sourceId: "i1", company: "安居物業", used: false }, ...patch,
 });
+const notSent = (patch: Partial<Extract<Data, { state: "pending" }>> = {}) => pending({ sendLive: undefined, ...patch });
 function html(data: Data, kind: "owner" | "tenant" = "owner", partyRole: "primary" | "co_tenant" = "primary", name = "陳怡君") {
   const title = kind === "owner" ? "邀請" : lane.inviteCardCopy("zh-TW").tenantTitle.replace("{name}", name);
   return renderToStaticMarkup(<card.InviteCardV3 kind={kind} contactId="c1" leaseId={kind === "tenant" ? "l1" : undefined} title={title}
@@ -125,12 +128,27 @@ test("MGT-160-AC9: a pending invitation elsewhere shows only the line and 「前
   assert.ok(owner.includes("陳志豪已有一份待接受的邀請（租客・民生東路 3 樓）。"));
 });
 
-test("S2A-R01 / R02: the link rejection is always observed; the recipient survives a manual retry", () => {
+test("S2A-R01 / MGT-160-AC11: the link rejection is always observed; the copy notice does not use the address", () => {
   const file = source("src/components/v3/m/invite-card.tsx");
   assert.ok(file.indexOf("void link.catch(() => undefined);") < file.indexOf("const copyPromise = clipboard ?"));
-  assert.match(file, /setRecipient\(\{ name: result\.name, email: result\.email \}\);/);
-  assert.match(file, /i_portal_copied_for", \{ name: recipient\.name, email: recipient\.email \}/);
+  // Spec-Change: MGT-160-AC11 — the notice names the person and says to pass the link on; it never has the address.
+  assert.doesNotMatch(file, /result\.email|i_portal_copied_for/);
+  assert.match(file, /c\.copied\.replace\("\{name\}", \(\) => name\)/);
 });
+
+for (const kind of ["owner", "tenant"] as const) for (const channel of ["email", "phone"] as const)
+  test(`MGT-160-AC11 ${kind} ${channel}: until sending is live the card says who it is for, and nothing says it was sent`, () => {
+    const to = channel === "email" ? "c***@gmail.com" : "09**-***-112";
+    for (const used of [false, true]) for (const delivery of [undefined, "link", "accepted", "paused"] as const) {
+      const visible = text(html(notSent({ to, channel, delivery, resend: { sourceId: "i1", company: "安居物業", used } }), kind));
+      for (const s of ["邀請對象", to, "邀請時間", "複製連結", "顯示 QR", "重新產生連結", "重新產生後，舊連結即失效。"]) assert.ok(visible.includes(s), `${s} ${delivery} ${used}`);
+      assert.doesNotMatch(visible, /寄/, `${delivery} ${used}`);
+    }
+    const en = text(renderToStaticMarkup(<card.InviteCardV3 kind={kind} contactId="c1" leaseId="l1" title="Invitation" name="Synthetic" data={notSent({ to, channel })} requestId="r1" locale="en" />));
+    assert.match(en, /\bFor\b/);
+    assert.doesNotMatch(en, /sent|resend/i);
+    assert.doesNotMatch(text(html(notSent({ to: "", channel: null }), kind)), /邀請對象/, "no contact, no row");
+  });
 
 test("MGT-160-AC6: owner page keeps OwnerForm below the card and puts the crumb in the page head", () => {
   const page = source("src/app/m/owners/[id]/page.tsx");
@@ -183,7 +201,7 @@ test("MGT-158-AC17 inline controls do not duplicate the tenant card or its dialo
   assert.doesNotMatch(visible, /再寄一次 Email|重新產生連結/);
 });
 
-for (const copied of [true, false]) test(`UX 12/07 MGT-160: server-issued link changes status while refresh is stale, clipboard ${copied ? "succeeds" : "fails"}`, async () => {
+for (const locale of ["zh-TW", "en"] as const) for (const copied of [true, false]) test(`UX 12/07 MGT-160 ${locale}: server-issued link changes status while refresh is stale, clipboard ${copied ? "succeeds" : "fails"}`, async () => {
   const descriptors = ["window", "navigator"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   try {
     {
@@ -204,11 +222,11 @@ for (const copied of [true, false]) test(`UX 12/07 MGT-160: server-issued link c
           return refs[i] ?? (refs[i] = { current: initial });
         } },
         "next/navigation": { usePathname: () => "/m/leases/l1", useRouter: () => ({ refresh: () => { refreshes++; } }) },
-        "../../../server/auth-actions": { actionIssuePortalInvite: async () => ({ ok: true, activated: false, contactId: "c1", url: "https://example.test/invite", name: "Synthetic", email: "" }) },
+        "../../../server/auth-actions": { actionIssuePortalInvite: async () => ({ ok: true, activated: false, contactId: "c1", url: "https://example.test/invite", name: "Synthetic", email: "fixture@example.invalid" }) },
       }) as typeof card;
       function render() {
         index = refIndex = 0;
-        const el = InviteCardV3({ kind: "tenant", contactId: "c1", leaseId: "l1", title: "邀請", name: "Synthetic", data: { state: "none" }, requestId: "r", locale: "zh-TW" });
+        const el = InviteCardV3({ kind: "tenant", contactId: "c1", leaseId: "l1", title: "邀請", name: "Synthetic", data: { state: "none" }, requestId: "r", locale });
         return (el.type as (p: unknown) => React.ReactElement)(el.props);
       }
       function find(el: unknown): React.ReactElement<{ onClick: () => void }> | undefined {
@@ -219,12 +237,20 @@ for (const copied of [true, false]) test(`UX 12/07 MGT-160: server-issued link c
         }
       }
       const initial = render();
-      assert.match(renderToStaticMarkup(initial), /尚未邀請/);
+      if (locale === "zh-TW") assert.match(renderToStaticMarkup(initial), /尚未邀請/);
+      else assert.ok(renderToStaticMarkup(initial).includes(lane.inviteCardCopy(locale).none));
       const button = find(initial); assert.ok(button); button.props.onClick();
       await new Promise(resolve => setImmediate(resolve));
       const out = renderToStaticMarkup(render());
-      assert.doesNotMatch(out, /尚未邀請/);
-      assert.match(out, /已邀請/);
+      if (locale === "zh-TW") {
+        assert.doesNotMatch(out, /尚未邀請/);
+        assert.match(out, /已邀請/);
+      } else {
+        assert.ok(!out.includes(lane.inviteCardCopy(locale).none));
+        assert.ok(out.includes(i18n.makeT(locale)("i_status_invited")));
+      }
+      assert.doesNotMatch(out, /fixture@example\.invalid/);
+      if (copied) assert.ok(out.includes(locale === "zh-TW" ? "已複製Synthetic的邀請連結，請自行傳給對方。" : "Copied Synthetic&#x27;s invitation link. Please send it to them yourself."));
       assert.equal(out.includes('data-testid="v3-invite-copied"'), copied);
       assert.equal(out.includes('data-testid="v3-invite-fallback"'), !copied);
       assert.equal(refreshes, 1);
@@ -283,4 +309,16 @@ test("MGT-172 repeated retry failure leaves only the existing parent alert",asyn
     assert.equal(refreshes,reject?0:1);
     assert.equal((html(pending({delivery:"rejected"}),"tenant").match(/寄送失敗，請確認 Email 後再寄一次。/g)??[]).length,1);
   }
+});
+
+test("MGT-191-AC1: where a tenant can't be invited again, their lease says first that they have not joined", () => {
+  const closed: Data = { state: "none", closed: true };
+  const onLease = html(closed, "tenant");
+  assert.match(text(onLease), /陳怡君尚未加入租多啦。\s+前一次加入留下了訊息、報修、證件或繳款資料等，目前無法重新邀請。/);
+  assert.doesNotMatch(onLease, /<button/);
+  assert.doesNotMatch(html(closed, "owner"), /尚未加入租多啦/, "the owner's page says it in its own heading");
+  const tenantPage = renderToStaticMarkup(<card.InviteCardV3 tenantPage kind="tenant" contactId="c1" leaseId="l1" title="邀請" name="陳怡君" data={closed} requestId="r1" locale="zh-TW" />);
+  assert.doesNotMatch(tenantPage, /尚未加入租多啦/);
+  const english = renderToStaticMarkup(<card.InviteCardV3 kind="tenant" contactId="c1" leaseId="l1" title="Invite" name="陳怡君" data={closed} requestId="r1" locale="en" />).replaceAll("&#x27;", "'");
+  assert.match(text(english), /陳怡君 has not joined Condola yet\.\s+The earlier join left messages, .* so this person can't be invited again for now\./);
 });

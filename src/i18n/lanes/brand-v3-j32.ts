@@ -8,6 +8,11 @@ import type { Locale } from "../index";
 // reasons below, the row note pastEnd, the fragments electricityChanged and depositPending, rentFull and electricityPeriod.
 // English is dev-drafted and unreviewed, as in the MGT-169 lane.
 const zh = {
+  heldTitle: "{n} 份租約的押金或租金可能先前已收取，請先核對。",
+  heldEarlier: "如果租客先前已在此居住，請查看較早的租約，確認押金是否已收。",
+  checkRent: "請確認本期租金是否已在租多啦以外收取。已收取的，產生帳單後請記錄收到的錢。",
+  heldRow: "{lease}：{date} 起租。",
+  heldDeposit: "押金尚未確認，未列入。收到押金後，請到租約的「押金」記錄。",
   hint: "產生前請先核對。電費依上一期度數計算，破月依天數計算（月租 ÷ 30 × 天數）。",
   electricity: "電費",
   deposit: "押金",
@@ -20,6 +25,8 @@ const zh = {
   firstBill: "{date} 起租・第一期",
   moveOut: "{date} 退租",
   pastEnd: "{date} 到期・尚未記錄退租",
+  // MGT-203-AC1
+  lateDue: "繳租日已過，這張帳單的期限為 {date}（開立後 7 天）。",
   // 「景興路套房 黃小姐：電費度數尚未登記，下期列入；網路費金額待確認。」
   excludedLine: "{lease}：{items}。",
   itemSep: "；",
@@ -53,6 +60,11 @@ const zh = {
   },
 };
 const en: typeof zh = {
+  heldTitle: "The security deposit or rent for {n} leases may already have been collected. Check them first.",
+  heldEarlier: "If the tenant already lived here, check their earlier lease to see whether the security deposit was collected.",
+  checkRent: "Check whether this period’s rent was collected outside Condola. If so, record the payment after generating the bill.",
+  heldRow: "{lease}: Lease started on {date}.",
+  heldDeposit: " Security deposit unconfirmed and excluded. Once it has been collected, record it on the lease's security deposit tab.",
   hint: "Check before generating. Electricity uses the previous period's readings; part months are charged by day (monthly rent ÷ 30 × days).",
   electricity: "Electricity",
   deposit: "Security deposit",
@@ -65,6 +77,7 @@ const en: typeof zh = {
   firstBill: "Starts {date} · first bill",
   moveOut: "Moves out {date}",
   pastEnd: "Ended {date} · move-out not recorded",
+  lateDue: "The payment day has passed. This bill is due {date}, 7 days after it is issued.",
   excludedLine: "{lease}: {items}.",
   itemSep: "; ",
   electricityNext: "electricity readings not registered yet, on the next bill",

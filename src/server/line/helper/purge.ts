@@ -1,0 +1,15 @@
+import { svc } from "../../db";
+import { logServerError } from "../../errors";
+
+const sql = (text: string) => () => svc(null, c => c.query(text));
+/**
+ * Twice a day (03:00 and 09:00 in Taiwan). First, and on their own, the words of drafts that would be a day old before the next
+ * run; then expired group links and replay keys. Only staging has such rows. Each is tried twice. Never throws.
+ */
+export async function purgeHelper(env: Record<string, string | undefined> = process.env,
+  steps: readonly (() => Promise<unknown>)[] = [sql("SELECT app.helper_words_expire()"), sql("SELECT app.helper_purge()")]): Promise<void> {
+  if (env.CONDOLA_ENV !== "staging") return;
+  for (const run of steps) {
+    try { await run().catch(run); } catch (error) { logServerError("helper_purge", error); }
+  }
+}

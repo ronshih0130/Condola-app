@@ -5,11 +5,12 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { writeConsent } from "./consent";
+import { isJoinGateRefusal } from "./join-records";
 import { teamInviteBlocked } from "./consent-gate";
 import { query, withClient } from "./db";
 import { insertLineSessionOn, insertMintContextOn, pickMintContextOn, type MintContext, type MintPick } from "./b041-session-context";
 import { recordFunnel } from "./funnel";
-import { SERVICE_EMAIL, sendMail } from "./mail";
+import { holdMail, mailLimited, mailReady, SERVICE_EMAIL, sendMail, spendHeldSlot, type MailHold } from "./mail";
 import { accountMail } from "./b129-email-copy";
 import { accountBrandV3 } from "./b129-account-brand";
 import { consumePasswordReset } from "./reset-limit";
@@ -36,6 +37,7 @@ import {
 import { assertSeatAvailableOn, lockSeatOrganization } from "./seats";
 import { clearSecondStep, releaseSecondStep, reserveSecondStep } from "./second-step-limit";
 import { inviteBrandV3 } from "./invite-brand";
+import { acceptedInviteLanding } from "./signing-invite";
 import { assertTeamInvitesAllowed, teamInvitesAllowedForOrg } from "./team-invites";
 
 export { hashInviteToken } from "./portal-invite";
@@ -553,7 +555,6 @@ const flowProvesChallenge = (c: ChallengeRow) =>
   && c.flow_owner_id === c.owner_id && c.flow_owner_generation === c.owner_generation;
 
 const inviteHome = { tenant: "/t", owner: "/o/statements", team_member: "/auth/continue" } as const;
-type InviteHome = typeof inviteHome[keyof typeof inviteHome];
 
 /**
  * B-041 S-a2.5 (DESIGN-r3 §4 "MFA lineage", §10 MFA/session; the B-075 S2 gate). One transaction: lock the challenge
@@ -569,7 +570,7 @@ type InviteHome = typeof inviteHome[keyof typeof inviteHome];
  * wait, no code is read, right or wrong: the answer is "locked", and the challenge and backup codes stay as they are.
  */
 export async function completeSecondFactor(handle: string, code: string, meta: RequestMeta):
-  Promise<SignInResult & { backupCodes?: string[]; inviteDestination?: InviteHome }> {
+  Promise<SignInResult & { backupCodes?: string[]; inviteDestination?: string; inviteOrgId?: string }> {
   const ref = challengeReference(handle);
   if (!ref) return { ok: false, error: "invalid" };
   const challengeId = ref.id;
@@ -593,7 +594,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
       const challenge = await challengeOn(client, challengeId, true);
       if (!challenge || !sameLineage(peek, challenge)) return refuse();
       const userId = challenge.user_id;
-      let inviteDestination: InviteHome | undefined;
+      let inviteDestination: string | undefined, inviteOrgId: string | undefined;
       let context: MintContext = { lineage: { method: "none" } };
       if (challenge.method === "email") context = {};
       if (ref.invitationId) {
@@ -604,6 +605,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
         )).rows[0];
         if (!invite) return refuse();
         inviteDestination = inviteHome[invite.kind];
+        if (invite.kind !== "team_member") inviteOrgId = invite.org_id;
         context.hint = { role: invite.kind === "team_member" ? "staff" : invite.kind, orgId: invite.org_id };
       }
       if (challenge.method === "line") {
@@ -674,7 +676,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
       await writeAudit(await primaryOrg(userId, client), userId, "sign_in", { remember: challenge.remember }, client);
       await clearSecondStep(client, userId, challenge.purpose);
       await client.query("COMMIT");
-      return { token, remember: challenge.remember, codes, inviteDestination };
+      return { token, remember: challenge.remember, codes, inviteDestination, inviteOrgId, userId };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw error;
@@ -682,8 +684,11 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
   });
   if (done === "locked") return { ok: false, error: "locked" };
   if (!done) return { ok: false, error: "invalid" };
+  // OWN-37-AC4: worked out again from the accepted invitation, so a signing that closed meanwhile is not the landing.
+  const inviteDestination = (done.inviteDestination && ref.invitationId
+    && await acceptedInviteLanding(ref.invitationId, done.userId)) || done.inviteDestination;
   return { ok: true, token: done.token, remember: done.remember, backupCodes: done.codes,
-    ...(done.inviteDestination ? { inviteDestination: done.inviteDestination } : {}) };
+    ...(inviteDestination ? { inviteDestination } : {}), ...(done.inviteOrgId ? { inviteOrgId: done.inviteOrgId } : {}) };
 }
 
 async function sandboxOnlyAccount(email: string) {
@@ -730,16 +735,18 @@ async function logPasswordReset(email: string, userId: string, messageId: string
   }
 }
 
-async function deliverResetLink(email: string, link: string, userId: string) {
+async function deliverResetLink(email: string, link: string, userId: string, held?: MailHold) {
   const rendered = accountMail("reset", link, await accountBrandV3(userId));
   if (!rendered) return;
-  const sent = await sendMail({
+  const message = {
     to: email,
     subject: rendered.subject,
     text: rendered.text,
     html: rendered.html,
     replyTo: SERVICE_EMAIL,
-  }, "password_reset");
+  };
+  spendHeldSlot(message, held);
+  const sent = await sendMail(message, "password_reset");
   if (sent.ok) await logPasswordReset(email, userId, sent.messageId);
 }
 
@@ -772,6 +779,14 @@ export async function requestPasswordReset(emailRaw: string, requestOrigin = "",
     console.warn("password reset rate limited");
     return { token: null };
   }
+  // Where a daily limit applies, take the slot before any account is looked up. An address without an account costs
+  // one too, and nothing is given back: otherwise the answer after the last slot would tell whether the account exists.
+  let held: MailHold | undefined;
+  if (mailLimited() && (await mailReady()).ok) {
+    const slot = await holdMail([email], "password_reset");
+    if (slot === "limit") return { token: null, limited: true as const };
+    if (typeof slot === "object") held = slot;
+  }
   if (await sandboxOnlyAccount(email)) {
     console.warn("password reset skipped: sandbox org");
     return { token: null };
@@ -800,7 +815,7 @@ export async function requestPasswordReset(emailRaw: string, requestOrigin = "",
         const landing = new URL(passwordResetUrl(requestOrigin));
         landing.searchParams.set("token_hash", link.hashedToken);
         landing.searchParams.set("type", "recovery");
-        await deliverResetLink(email, landing.toString(), link.userId);
+        await deliverResetLink(email, landing.toString(), link.userId, held);
       }
     } catch (error) {
       console.error("password reset", error instanceof Error ? error.message : "failed");
@@ -820,7 +835,7 @@ export async function requestPasswordReset(emailRaw: string, requestOrigin = "",
   await writeAudit(await primaryOrg(user.rows[0].id), user.rows[0].id, "password_reset_requested", {});
   const link = `${passwordResetUrl(requestOrigin)}/${encodeURIComponent(token)}`;
   try {
-    await deliverResetLink(email, link, user.rows[0].id);
+    await deliverResetLink(email, link, user.rows[0].id, held);
   } catch (error) {
     console.error("password reset", error instanceof Error ? error.message : "failed");
   }
@@ -1579,6 +1594,7 @@ async function acceptPortalInvite(
       return { ok: false as const, error: bind, kind };
     }
     if (bind === "bound") return { ok: false as const, error: "bound" as const, kind };
+    if (isJoinGateRefusal(error)) return { ok: false as const, error: "invalid" as const, kind };
     console.error("portal accept failed", error);
     return { ok: false as const, error: "failed" as const, kind };
   }
@@ -1604,7 +1620,8 @@ async function acceptPortalInvite(
     }
   }
   // B-041 S-a2.4: the accepted invitation is the server-verified evidence for this session's context.
-  const destination = inviteHome[kind];
+  // OWN-37-AC4 / TEN-60-AC8: an invitation to sign goes straight to that signing.
+  const destination = await acceptedInviteLanding(row.id, saved.userId) ?? inviteHome[kind];
   const challenge = await signInChallenge(saved.userId, target, true, { invitationId: row.id });
   if (challenge) return { ...challenge, kind, destination };
   const sessionToken = await createSession(saved.userId, true, meta, { hint: { role: kind, orgId: row.org_id } });
@@ -1614,6 +1631,7 @@ async function acceptPortalInvite(
     role: null,
     kind,
     destination,
+    orgId: row.org_id,
   };
 }
 

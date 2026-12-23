@@ -1,5 +1,6 @@
 "use client";
 
+import { HeldLeases } from "./held-leases";
 import React, { useActionState } from "react";
 import Link from "@/components/link";
 import { unstable_rethrow } from "next/navigation";
@@ -7,6 +8,7 @@ import type { Locale } from "../../../../i18n";
 import { brandV3NavigationCopy } from "../../../../i18n/lanes/brand-v3";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { j32Copy, type J32Copy } from "../../../../i18n/lanes/brand-v3-j32";
+import { moveOutBillWords, recordMoveOutLabel } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { monthlyRentCopy } from "../../../../i18n/monthly-rent-preview";
 import { moneyLabel } from "../../../../server/format";
 import { applyFullBillResult, fullBillCell, fullBillRequest, type FullBillActionResult, type FullBillRequest, type ExcludedItem, type FullBillPart, type FullBillRow, type FullBillView, type PartKind } from "../../../../server/j32-full-bill-view";
@@ -98,8 +100,8 @@ export async function submitFullBillView(view: FullBillView, action: (request: F
   return applyFullBillResult(view, result);
 }
 
-export function FullBillsPage({ view: initialView, locale, addLease = false, action }: {
-  view: FullBillView; locale: Locale; addLease?: boolean;
+export function FullBillsPage({ view: initialView, locale, addLease = false, moveOut = null, action }: {
+  view: FullBillView; locale: Locale; addLease?: boolean; /** MGT-202-AC1: null while a move-out date can't be recorded on the lease page; act: this viewer may record it. */ moveOut?: { act: boolean } | null;
   action?: (input: FullBillRequest) => Promise<FullBillActionResult>;
 }) {
   const [view, submit, pending] = useActionState(async (previous: FullBillView | null) => {
@@ -107,6 +109,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
     return submitFullBillView(previous, action);
   }, initialView);
   const c = j32Copy(locale), m = mgt169Copy(locale);
+  const words = moveOut && moveOutBillWords(locale);
   const month = Number(initialView.month.slice(5));
   const title = <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money} › {m.billsTitle}</span></div>;
   if (!view) return <div className="v3-money v3-r169-bills" data-testid="bills-failed">
@@ -115,6 +118,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
   </div>;
   if (view.mode === "empty") return <div className="v3-money v3-r169-bills v3-j32-bills" data-testid="bills-v3" data-full="true" data-mode="empty" data-month={view.month}>
     {title}
+    <HeldLeases held={view.held} count={view.heldCount} locale={locale} />
     <section className="card v3-r169-empty" data-testid="bills-empty">
       <EmptyIllustration name="doc" />
       <h1>{fill(m.emptyTitle, { month })}</h1>
@@ -122,6 +126,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
       {addLease && <Link className="btn pri" href="/m/leases/new" data-testid="bills-add-lease">{m.addLease}</Link>}
     </section>
   </div>;
+  const pendingDeposits = new Set(view.held?.filter(h => h.pending).map(h => h.leaseId));
   const hasFailures = Object.keys(view.failures).length > 0;
   const kinds: PartKind[] = view.showDeposit ? ["rent", "electricity", "deposit", "other"] : ["rent", "electricity", "other"];
   const head: Record<PartKind, string> = { rent: m.rent, electricity: c.electricity, deposit: c.deposit, other: c.other };
@@ -143,6 +148,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
           <button type="submit" className="btn pri" disabled={pending} data-testid="bills-generate">{hasFailures ? m.retry : fill(m.generate, { month })}</button>
         </form> : null}
     </header>
+    <HeldLeases held={view.held} count={view.heldCount} locale={locale} />
     {view.excluded.length > 0 ? <section className="card v3-j32-excluded" data-testid="bills-excluded">
       <p><strong>{fill(c.excludedLead, { n: view.excluded.length })}</strong></p>
       <ul>{view.excluded.map(e => <li key={e.leaseId} data-testid="bills-excluded-line">{fill(c.excludedLine, { lease: name(e), items: excludedText(e.items, c) })}</li>)}</ul>
@@ -158,8 +164,9 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
           const refused = row.state === "unsupported";
           const failed = Object.hasOwn(view.failures, row.leaseId);
           const noReady = row.state === "ready" && !row.parts.some(p => p.state === "ready");
-          const cells = kinds.map(k => ({ kind: k, cell: fullBillCell(row, k) }));
-          const shown = (cell: ReturnType<typeof fullBillCell>) => refused ? "—" : cell.display === "amount" ? money(cell.amountMinor, row.currency)
+          const cells = kinds.map(k => ({ kind: k, cell: k === "deposit" && pendingDeposits.has(row.leaseId)
+            ? { display: "pending" as const, amountMinor: null } : refused ? { display: "none" as const, amountMinor: null } : fullBillCell(row, k) }));
+          const shown = (cell: ReturnType<typeof fullBillCell>) => cell.display === "amount" ? money(cell.amountMinor, row.currency)
             : cell.display === "next" ? c.next : cell.display === "pending" ? c.pending : cell.display === "deducted" ? c.reasons.deducted_from_deposit : "—";
           const notes = [
             row.firstBill && row.moveInDate ? fill(c.firstBill, { date: md(row.moveInDate) }) : null,
@@ -170,15 +177,18 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, act
           const place = <>
             <strong>{displaySampleName(row.place)}</strong>{row.tenant && <span className="v3-money-sub">{displaySampleName(row.tenant)}</span>}
             {notes.map(n => <span key={n} className="v3-money-sub v3-j32-note" data-testid="bills-note">{n}</span>)}
-            {row.pastEndDate && row.endDate ? <span className="v3-money-sub v3-j32-note" data-testid="bills-past-end">{fill(c.pastEnd, { date: md(row.endDate) })}</span> : null}
+            {row.pastEndDate && row.endDate ? <span className="v3-money-sub v3-j32-note" data-testid="bills-past-end">{fill(words?.pastEnd ?? c.pastEnd, { date: md(row.endDate) })}</span> : null}
             {failed ? <span className="v3-r169-tag"><ManagerStatusTag status="未產生" data-testid="bills-not-generated">{m.notGenerated}</ManagerStatusTag></span> : null}
+            {row.state === "ready" && row.lateDue ? <span className="v3-money-sub v3-j32-note" data-testid="bills-late-due">{fill(c.lateDue, { date: md(row.lateDue) })}</span> : null}
             {failed ? <span className="v3-money-sub" data-testid="bills-reason">{fullBillFailureMessage(view.failures[row.leaseId], locale)}</span> : null}
-            {refused ? <span className="v3-money-sub" data-testid="bills-reason">{reasonText(row.reason, locale)}</span> : null}
+            {refused ? <span className="v3-money-sub" data-testid="bills-reason">{row.reason === "move_out_unconfirmed" && words ? words.unconfirmed : reasonText(row.reason, locale)}</span> : null}
+            {moveOut?.act && ((row.pastEndDate && row.endDate) || (refused && row.reason === "move_out_unconfirmed"))
+              ? <Link className="v3-j32-move-out" href={`/m/leases/${encodeURIComponent(row.leaseId)}?edit=moveout#lease-terms`} data-testid="bills-record-move-out">{recordMoveOutLabel(locale)}</Link> : null}
             {row.reason!=="deducted_from_deposit"&&row.parts.some(p=>p.state==="deducted_from_deposit")?<span className="v3-money-sub">{c.reasons.deducted_from_deposit}</span>:null}
             {phone ? <span className="v3-money-sub v3-j32-line" data-testid="bills-parts-line">{phone}</span> : null}
           </>;
           const tds = <>
-            {cells.map(x => <td key={x.kind} data-label={head[x.kind]} data-kind={x.kind} data-cell={refused ? "none" : x.cell.display}
+            {cells.map(x => <td key={x.kind} data-label={head[x.kind]} data-kind={x.kind} data-cell={x.cell.display}
               className="v3-money-amount v3-j32-col">{shown(x.cell)}</td>)}
             <td data-label={m.total} className="v3-money-amount" data-testid="bills-row-total">{refused || failed || noReady ? "—" : money(row.totalMinor, row.currency)}</td>
           </>;

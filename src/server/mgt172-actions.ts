@@ -13,6 +13,7 @@ import { normalizePhone } from "./lease-rules";
 import { FlowError } from "./errors";
 import { maskInviteEmail } from "../lib/invite-mask";
 import { retryCreateSigningMail } from "./esign/create-signing-state";
+import { realEmailLaneEnabled } from "./real-email-lane";
 
 // Spec-Change: MGT-172. Consent/session and flag precede all form fields.
 async function admitted() {
@@ -38,9 +39,11 @@ export async function actionMgt172RoomInvite(form: FormData) {
       roomContact: {name: String(form.get("tenantName") ?? ""), phone, email} }, origin);
     if (issued.activated) return { state: "joined" as const };
     // AC2: the approved toast means enqueued, not provider acceptance.
+    // MGT-160-AC11: until invitations can really be sent, an Email changes nothing: the manager gets the link sheet.
+    const live = realEmailLaneEnabled(session.orgId, process.env);
     const maskedEmail = maskInviteEmail(issued.email);
-    if (issued.emailQueued && maskedEmail) return { state: "queued" as const, maskedEmail };
-    return email ? { state: "created" as const } : { state: "link" as const, url: issued.url, name: issued.name };
+    if (live && issued.emailQueued && maskedEmail) return { state: "queued" as const, maskedEmail };
+    return live && email ? { state: "created" as const } : { state: "link" as const, url: issued.url, name: issued.name };
   } catch (error) {
     return { state: "error" as const, error: error instanceof FlowError ? error.key : "errors.generic" };
   }

@@ -17,12 +17,14 @@ export type TenantPayeeView = {
   last5: string | null | undefined;
   account: PayeeAccount | null;
   noticeMonth?: number;
+  /** The gateway refused this person: the account isn't theirs to see. Not the same as an account nobody has set. */
+  denied?: true;
 };
 
-/** Only an audited access denial becomes the ordinary missing-data state. */
+/** Only an audited access denial becomes a view: the page then leaves the account out. */
 export function tenantPayeeDecision(result: { ok: boolean; reason: string; data: TenantPayeeView | null }, unavailableOnDenied: boolean): TenantPayeeView {
   if (!result.ok && unavailableOnDenied && (result.reason === "forbidden" || result.reason === "not_found")) {
-    return { enabled: true, last5: null, account: null };
+    return { enabled: true, last5: null, account: null, denied: true };
   }
   if (!result.ok || !result.data) throw new Error("Payee access unavailable");
   return result.data;
@@ -31,7 +33,8 @@ export function tenantPayeeDecision(result: { ok: boolean; reason: string; data:
 export type PayeeDisplay =
   | { kind: "legacy"; last5: string }
   | { kind: "account"; account: PayeeAccount; number: string }
-  | { kind: "none" };
+  | { kind: "none" }
+  | { kind: "denied" };
 
 /** The SQL reader knows the original digit count. Never derive a suffix from a full number in the UI. */
 export function payeeSuffix(projected: string | null | undefined): string | null {
@@ -39,6 +42,7 @@ export function payeeSuffix(projected: string | null | undefined): string | null
 }
 
 export function tenantPayeeDisplay(view: TenantPayeeView): PayeeDisplay {
+  if (view.denied) return { kind: "denied" };
   if (!view.enabled) {
     const last5 = payeeSuffix(view.last5);
     return last5 ? { kind: "legacy", last5 } : { kind: "none" };
@@ -47,6 +51,9 @@ export function tenantPayeeDisplay(view: TenantPayeeView): PayeeDisplay {
   const number = account ? payeeAccount(account.account_number, account.account_last5) : "";
   return account && number ? { kind: "account", account, number } : { kind: "none" };
 }
+/** A payee save that didn't go through: the entered values were refused, or something else failed. */
+export type PayeeSaveRefusal = { error: "invalid" | "failed" };
+
 export type PayeeInput = {
   id?: string;
   holderName: string;

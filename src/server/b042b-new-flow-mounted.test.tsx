@@ -14,7 +14,10 @@ const source = `
   window.calls = []; window.pushed = [];
   window.submit = input => new Promise((resolve, reject) => window.calls.push({ input, resolve, reject }));
   window.mount = () => {
-    const owners = [{ id: "owner-1", name: "林美華" }, { id: "owner-2", name: "王大同" }];
+    const owners = [{ id: "owner-1", name: "林美華", phoneTail: "678", properties: ["中山路 8 號"], propertyCount: 1 },
+      { id: "owner-2", name: "王大同", phoneTail: null, properties: [], propertyCount: 0 },
+      { id: "owner-3", name: "王大同", phoneTail: "321", properties: ["和平東路 1 號", "復興南路 2 號"], propertyCount: 5 },
+      { id: "owner-4", name: "李小美", properties: [], propertyCount: 0 }];
     const properties = [{ id: "prop-1", name: "信義路二段 100 號", ownerName: "陳美玲" }, { id: "prop-2", name: "復興南路一段 88 號", ownerName: null }];
     createRoot(document.getElementById("root")).render(
       <PropertyNewFlow owners={owners} properties={properties} submit={input => window.submit(input)} newToken={() => "token-" + window.calls.length} />);
@@ -80,12 +83,17 @@ test("B-042b 新增物件 mounted: step 1 validation, rooms, owner step, saving,
     ["房間 A", "房間 B", "房間 C", "房間 D", "房間 E"], "B042B_NEW_FLOW_V3 chips");
   await page.fill('[data-testid="b042b-room-chips"] input >> nth=0', "主臥");
   assert.match(await summary() ?? "", /民生東路三段 25 號.*3F.*分房出租.*5 間/, "B042B_NEW_FLOW_V3 將建立");
+  // MGT-79-AC7 (walk finding W13): left blank, the summary says 「整戶」 as the field's help does, in both modes.
+  await page.fill("#b042b-unit", " ");
+  assert.match(await summary() ?? "", /單位號碼整戶出租方式分房出租/, "W13 分房");
+  await page.fill("#b042b-unit", "3F");
   assert.doesNotMatch((await page.textContent("body") ?? "").replace("這只是用來辨認各單位的代號，不是地址，也不是樓層。", ""), /電|月租|地址|還有必填/, "B042B_NEW_FLOW_V3 MGT-90-AC1, errors cleared");
 
   // u-owner: three options and the skip link; no 我自己就是屋主.
   await page.click('[data-testid="b042b-next"]');
   const body = await page.textContent("body") ?? "";
-  for (const text of ["屋主之後也能補。想快點開始，直接選第一項或先跳過。", "選現有屋主", "從已建立的屋主挑一位", "新增屋主（只要姓名）", "只填姓名，手機、Email 選填", "先跳過，之後再補"])
+  // Spec-Change: MGT-54 set-up list (adopted 2026-12-22) — the skip button says what it does.
+  for (const text of ["屋主之後也能補。想快點開始，直接選第一項或先跳過。", "選現有屋主", "從已建立的屋主挑一位", "新增屋主（只要姓名）", "只填姓名，手機、Email 選填", "先跳過屋主，建立物件"])
     assert.ok(body.includes(text), `B042B_NEW_FLOW_V3 u-owner ${text}`);
   assert.ok(!body.includes("我自己就是屋主"), "B042B_NEW_FLOW_V3 「我自己就是屋主」 is out of B-042b");
   // 建立物件 with no option chosen asks for one; nothing sent.
@@ -143,6 +151,15 @@ test("B-042b 新增物件 mounted: step 1 validation, rooms, owner step, saving,
   await second.waitForFunction(() => (window as unknown as W).calls.length === 1);
   const inherit = (await second.evaluate(() => (window as unknown as W).calls.map(c => c.input)))[0];
   assert.deepEqual([inherit.existingPropertyId, inherit.owner], ["prop-1", { mode: "skip" }], "B042B_INHERIT_OWNER_UI payload");
+
+  // Two owners with one name differ in the line under the name.
+  const pick = await open();
+  await pick.fill("#b042b-name", "復興南路一段 88 號");
+  await pick.click('[data-kit-field="b042b-mode"] [data-value="whole_unit"]');
+  await pick.click('[data-testid="b042b-next"]');
+  await pick.click('[data-kit-field="b042b-owner"] [data-value="existing"]');
+  assert.deepEqual(await pick.locator(".v3-property-new-picks button small").allTextContents(),
+    ["電話末三碼 678，物件：中山路 8 號", "尚未填寫電話，尚無物件", "電話末三碼 321，物件：和平東路 1 號、復興南路 2 號 等 5 個", "尚無物件"]);
 
   // B042B_OWNER_SKIP_UI: a property without an owner still asks step 2; 先跳過 sends owner skip.
   const third = await open();

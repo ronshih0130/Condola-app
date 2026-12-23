@@ -35,7 +35,7 @@ async function lineFixture(c:Client, coTenant=false) {
   await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Synthetic LINE','TW','TWD','Asia/Taipei')`,[property,ORG_ID]);
   await c.query(`INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'Synthetic LINE')`,[unit,ORG_ID,property]);
   await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
-    VALUES($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0,0)`,[lease,ORG_ID,property,unit]);
+    VALUES($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0,0)`,[lease,ORG_ID,property,unit]);
   const session=async(userId:string,kind:Session['kind'],role:Session['role']=null):Promise<Session>=>{
     const consent=buildStoredConsent('reconsent');
     await c.query(`INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)`,[userId,consent.accepted_at,consent.terms_version,consent.privacy_version,consent.source]);
@@ -46,7 +46,7 @@ async function lineFixture(c:Client, coTenant=false) {
   const identities:string[]=[];
   for(const [index,kind] of (coTenant?['owner','tenant','tenant']:['owner','tenant']).entries()){
     const user=randomUUID(),contact=randomUUID();
-    await c.query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,role,aud) VALUES($1,$2,'{}',now(),'authenticated','authenticated')`,[user,`${user}@example.test`]);
+    await c.query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,last_sign_in_at,role,aud) VALUES($1,$2,'{}',now(),now(),'authenticated','authenticated')`,[user,`${user}@example.test`]);
     await c.query(`INSERT INTO contacts(id,org_id,display_name,email,user_id,is_owner,is_tenant) VALUES($1,$2,'Synthetic',$3,$4,$5,$6)`,[contact,ORG_ID,`${user}@example.test`,user,kind==='owner',kind==='tenant']);
     if(kind==='owner')await c.query(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2026-01-01')`,[ORG_ID,property,contact]);
     else await c.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4::lease_party_role)`,[ORG_ID,lease,contact,index===1?'primary':'co_tenant']);

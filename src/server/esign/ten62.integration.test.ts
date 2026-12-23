@@ -60,8 +60,8 @@ async function fixture(pair: "company_tenant" | "owner_tenant", withCo = false) 
     VALUES($1,$2,$3,$4,$4,'pending_signature',current_date,current_date+365,'TWD',0,0)`, [leaseId, ORG_ID, property, unit]);
   async function party(role: "company" | "owner" | "primary" | "co_tenant") {
     const userId = randomUUID(), contactId = randomUUID(), email = userId + "@example.invalid";
-    await query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,role,aud)
-      VALUES($1,$2,'{}',now(),'authenticated','authenticated')`, [userId, email]);
+    await query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,last_sign_in_at,role,aud)
+      VALUES($1,$2,'{}',now(),now(),'authenticated','authenticated')`, [userId, email]);
     await query("INSERT INTO profiles(id,display_name) VALUES($1,'Fixture') ON CONFLICT(id) DO NOTHING", [userId]);
     if (role === "company") {
       await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')", [ORG_ID, userId]);
@@ -212,4 +212,34 @@ test("TEN-62: collection without a signing requirement allows activation without
   await f.sign(f.other);
   await f.prepare(f.tenant);
   assert.equal((await f.sign(f.tenant)).completion, "complete");
+});
+
+test("photos switched off (gate on, both company settings off): nobody is asked for one and signing completes", async () => {
+  await policy(true, false);
+  await query("UPDATE organizations SET settings=settings||'{\"collect_id\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  const f = await fixture("owner_tenant");
+  await f.prepare(f.other);
+  await f.sign(f.other);
+  const asked = await f.view(f.tenant);
+  assert.equal(asked.needsIdPhotos ?? false, false);
+  assert.equal(asked.waitingForId ?? false, false);
+  await f.prepare(f.tenant);
+  assert.equal((await f.sign(f.tenant)).completion, "complete");
+});
+
+test("TEN-60-AC3: a tenant who has signed learns only which side is left; staff and owners aren't told", async () => {
+  await policy(true, false);
+  for (const [pair, side] of [["owner_tenant", "owner"], ["company_tenant", "company"]] as const) {
+    const f = await fixture(pair, true);
+    assert.equal((await f.view(f.tenant)).waitingFor, undefined, "nothing before they sign");
+    await f.prepare(f.tenant); await f.sign(f.tenant);
+    assert.equal((await f.view(f.tenant)).waitingFor, "others", "another tenant and one other side");
+    await f.prepare(f.co!); await f.sign(f.co!);
+    assert.equal((await f.view(f.tenant)).waitingFor, side);
+    assert.equal((await f.view(f.co!)).waitingFor, side);
+    if (pair === "owner_tenant") assert.equal((await f.view(f.other)).waitingFor, undefined);
+  }
+  const f = await fixture("owner_tenant", true);
+  await f.prepare(f.tenant); await f.sign(f.tenant); await f.prepare(f.other); await f.sign(f.other);
+  assert.equal((await f.view(f.tenant)).waitingFor, "others", "only another tenant is left");
 });

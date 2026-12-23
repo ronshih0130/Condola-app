@@ -161,7 +161,7 @@ test("financial SQL contract classifies after cumulative allocation, retaining o
   assert.match(INCOME_REPORT_SUMMARY_SQL, /pay\.status = 'confirmed'\s*\)/);
   assert.match(INCOME_REPORT_SUMMARY_SQL, /FROM recognized_portions/);
   assert.match(INCOME_REPORT_SUMMARY_SQL, /e\.status IN \('approved','posted'\) AND e\.bill_to IN \('owner','manager'\)/);
-  assert.match(INCOME_REPORT_SUMMARY_SQL, /e\.incurred_on BETWEEN \$2::date AND \$3::date/);
+  assert.match(INCOME_REPORT_SUMMARY_SQL, /coalesce\(e\.report_month, e\.incurred_on\) BETWEEN \$2::date AND \$3::date/);
   assert.ok(!INCOME_REPORT_SUMMARY_SQL.includes("repair_cost_on_statement"));
   assert.ok(!INCOME_REPORT_SUMMARY_SQL.includes("paid_by"));
   assert.match(INCOME_REPORT_SUMMARY_SQL, /WHEN charge_type = 'deposit' THEN 'deposit' ELSE 'income'/);

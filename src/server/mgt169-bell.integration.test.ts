@@ -162,7 +162,7 @@ async function lease(orgId = ORG_ID) {
   await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',100000,100000)", [orgId, inv]);
   return { payer, co, lease: l };
 }
-const report = async (s: Session, leaseId: string) => (await recordPayment(s, { leaseId, amountMajor: 500, paidOn: "2090-04-03", last5: "12345", reference: "" })).paymentId;
+const report = async (s: Session, leaseId: string) => (await recordPayment(s, { leaseId, amountMajor: 500, paidOn: "2026-04-03", last5: "12345", reference: "" })).paymentId;
 /** The persona's bell rows, 3.0 list and legacy list. The bell must admit the session (a refusal would prove nothing). */
 async function bell(s: Session) {
   return { v3: (await centerSessionPage(s)).items, legacy: (await centerSessionItems(s)).items };
@@ -465,7 +465,7 @@ test("OWN-38-AC6: all send flags ON, collecting owner confirms with zero outboun
       const property=(await db.query<{id:string}>("SELECT property_id::text AS id FROM public.leases WHERE id=$1",[f.lease])).rows[0].id;
       await db.query("INSERT INTO public.property_owners(org_id,property_id,owner_contact_id,ownership_bp,is_primary,effective_from) VALUES($1,$2,$3,5000,true,current_date-365),($1,$2,$4,5000,false,current_date-365)",[ORG_ID,property,owner.contact,coOwner.contact]);
       await selectOwnerAccount(db,ORG_ID,property,f.lease,owner.contact);
-      const id=(await recordPayment(f.payer.s,{leaseId:f.lease,amountMajor:1000,paidOn:"2090-04-03",last5:"12345",reference:""})).paymentId;
+      const id=(await recordPayment(f.payer.s,{leaseId:f.lease,amountMajor:1000,paidOn:"2026-04-03",last5:"12345",reference:""})).paymentId;
       const listed=await ownerPendingPayments(owner.session,id);
       assert.equal(listed.state,"ready");
       if(listed.state!=="ready")throw Error("preview unavailable");
@@ -487,11 +487,12 @@ test("OWN-38-AC6: all send flags ON, collecting owner confirms with zero outboun
       await assertRemindersClosed();
       const after=await fingerprint(),diff=changed(before,after);
       t.diagnostic(`OWN-38 AC6 tables changed: ${diff.join(", ")}`);
+      // app.owner_month_guards is the lock row that keeps an owner's report from being issued meanwhile (MGT-200).
       // Only financial records, immutable attribution, audit, OPR closure, quiet source
       // and payer's in-app bell may change. The two B010 tables are not queues:
       // verify their exact owner-direct receipt and in-app-only source below.
       const confirmationRecords=["app.b010_payment_confirmations","app.b010_source_events"];
-      const allowed=[...BELL_WRITES,...confirmationRecords,"app.b017_old_source_transactions","app.m176_payment_attributions","app.owner_payment_reminders",
+      const allowed=[...BELL_WRITES,...confirmationRecords,"app.b017_old_source_transactions","app.m176_payment_attributions","app.owner_month_guards","app.owner_payment_reminders",
         "public.invoices","public.payment_allocations","public.ledger_transactions","public.ledger_entries"];
       for(const table of OUTBOUND)assert.ok(before.has(table),`${table} exists`);
       assert.deepEqual(diff.filter(table=>!allowed.includes(table)),[]);
@@ -538,7 +539,7 @@ test("OWN-38-AC9 P56: owner rejects an ended-lease report with all send flags ON
 
       // A genuine earlier confirmed report supplies a non-vacuous history row
       // and a partially paid bill. The second report is submitted while active.
-      const prior = (await recordPayment(f.payer.s, { leaseId: f.lease, amountMajor: 200, paidOn: "2090-04-02", last5: "12345", reference: "" })).paymentId;
+      const prior = (await recordPayment(f.payer.s, { leaseId: f.lease, amountMajor: 200, paidOn: "2026-04-02", last5: "12345", reference: "" })).paymentId;
       const listed = await ownerPendingPayments(owner.session, prior);
       assert.equal(listed.state, "ready");
       if (listed.state !== "ready") throw Error("preview unavailable");
@@ -563,7 +564,7 @@ test("OWN-38-AC9 P56: owner rejects an ended-lease report with all send flags ON
       const submitted = beforeHistory.reports.find(r => r.id === id);
       assert.ok(submitted);
       assert.equal(submitted.status, "submitted");
-      assert.deepEqual(submitted.current, { amountMinor: 50000, currency: "TWD", paidOn: "2090-04-03" });
+      assert.deepEqual(submitted.current, { amountMinor: 50000, currency: "TWD", paidOn: "2026-04-03" });
       assert.deepEqual(submitted.original, { state: "available", ...submitted.current });
       assert.ok(submitted.submittedAt);
       const beforeDetail = await history(id);

@@ -1,6 +1,6 @@
 import { renewalV3Copy } from "../../../../i18n/lanes/brand-v3-renewal";
 import { esignCopy, esignText } from "../../../../i18n/lanes/brand-v3-esign";
-import type { Locale } from "../../../../i18n";
+import { makeT, type Locale } from "../../../../i18n";
 import type { CalendarMode } from "../../../../server/types";
 import type { SigningFailureReason } from "../../../../server/esign/failure-v3";
 import { paperSignedDay, paperTime } from "../../paper-contract/dates";
@@ -43,16 +43,25 @@ export type Refusal = SigningFailureReason;
 export function refusalSentence(reason: string | undefined, name = "", company = "", seconds?: number, locale: Locale = "zh-TW"): string {
   const c = esignCopy(locale);
   switch (reason) {
+    case "held": return c.held;
     case "stale": return renewalV3Copy(locale).stale;
     case "open": return c.openFailure;
     case "tenant": case "owner": return esignText(c.partyFailure, { role: reason === "tenant" ? c.tenant : c.owner });
     case "company": return name && company ? esignText(c.companyFailure, { name, company }) : c.saveFailure;
     case "deadline": return c.deadlineFailure;
     case "resend_too_soon": return seconds && seconds > 0 ? esignText(c.resendSoon, { n: Math.ceil(seconds) }) : c.saveFailure;
+    case "join_closed": return makeT(locale)("i_join_invite_closed");
     case "resend_limit": return company ? esignText(c.resendLimit, { company }) : c.saveFailure;
     case "recipient": return c.recipientFailure;
+    case "mail_limit": return c.mailLimitFailure;
+    case "mail_signers": return c.mailSignersFailure;
     default: return c.saveFailure;
   }
+}
+/** The new-lease form: a refusal by the daily limit of test Emails saves no lease, and says so first. */
+export function createRefusalSentence(reason: string | undefined, name = "", company = "", locale: Locale = "zh-TW"): string {
+  const sentence = refusalSentence(reason, name, company, undefined, locale);
+  return reason === "mail_limit" || reason === "mail_signers" ? esignCopy(locale).leaseNotCreated + (locale === "en" ? " " : "") + sentence : sentence;
 }
 export function sendRefusal(form: SendForm, pair: string, signer: string, date: string, view: SigningView): Refusal | null {
   if (view.mode === "online" && ["open", "halted"].includes(view.state)) return "open";

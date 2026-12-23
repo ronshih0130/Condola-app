@@ -3,13 +3,17 @@
     "reason": "Internal: S3a MGT-159-AC6 self-managing-owner rule helper; reads only organizations and org_members scoped to session.orgId. send3 preflight and v3 lease-locked send call it after existing e-sign/session/org admission and staff authorization (leases.edit); request callers remain scanned through this body. Requires company_tenant signing by the organization's creator with active admin membership for self-managed organizations; grants no entry authority.",
     "sha256": "f633c7eff3f9c19e4f93b30ff1bb6ec6052b73e612f19888f602357e000bd124"
   },
+  "src/app/api/cron/helper-ai-check/route.ts#POST": {
+    "reason": "PLT-42 check 6 (2026-12-22): cron secret, staging and the helper test window only, otherwise 404; reads a fixed made-up list through the capped model reader, no member session, no tenant data, no LINE message.",
+    "sha256": "bb7d10da8a1830237d15f503a646cdf3ce85f8a84203ddbd8e20ff307222ded8"
+  },
   "src/app/api/cron/purge-id-documents/route.ts#POST": {
-    "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts.",
-    "sha256": "e607d9711b8e6c5940f2024410d2e56ab82dbb9a88af137775ff0c2e7fe41080"
+    "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts. PLT-60 (2026-12-22): the same daily maintenance request first removes the LINE group helper's expired rows in a step of its own that never throws, on staging only.",
+    "sha256": "b1088c80d06a0b1d415e51d92c3ae128b30872dcf896000556678a65f6f95862"
   },
   "src/app/api/cron/reminders/route.ts#POST": {
-    "reason": "Cron secret; scheduled operation without member session",
-    "sha256": "4c1398e268822005ea9153fefc3a255b70f7745dcc954f23974b518cf860b9ac"
+    "reason": "Cron secret; scheduled operation without member session. PLT-69 (2026-12-22): after cron admission it first removes the LINE group helper's old draft words and expired rows, in a step of its own that never throws, on staging only. Since 2026-12-22 (Ron) it also sends the two rent reminders to tenants, before the older mails: only for companies listed in platform_settings.rent_reminder_mail (seeded off), one kind of delivery, never throws.",
+    "sha256": "976cbcd63467f863aae82a3f643bb12985c70e73c3e3128954beea4075f68642"
   },
   "src/app/api/cron/line-push/route.ts#POST": {
     "reason": "The 09:00 Taipei cron calls B-137 after reminders with a cron secret, no demo fallback and no member session. All six lanes require B137_LINE_PUSH_ENABLED (default off), live transport, platform, quota, allowlists and per-org flags. Owner reminders prepare credentials before reservation and recheck readiness before HTTP.",
@@ -56,12 +60,12 @@
     "sha256": "7a473f66fedbf075fa0f956d172b694649955b80e406a5a6631adf6e30b550c9"
   },
   "src/server/auth-actions.ts#actionSecondFactor": {
-    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority",
-    "sha256": "67829befd2edfdfd60c512590325e4d16b3f71d80033d06baa159174d9266537"
+    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it",
+    "sha256": "d5affc6b68753e7ba9dbd6c8101387d7b7e3616eeb0944976eb09e461cdc4c21"
   },
   "src/server/auth-actions.ts#actionForgot": {
-    "reason": "Recover identity",
-    "sha256": "de62e39bda9933e3edc6085fbb6fbac9f8c5cf897598a548083b19c97bdeb5d2"
+    "reason": "Recover identity; re-reviewed 2026-12-22: only adds the used-up test-mail answer, which does not depend on an account, no new authority",
+    "sha256": "9949f4f87d4d1595a83f49cf5743f5dcbe601fedb6b1f8298af0b10bda996141"
   },
   "src/server/auth-actions.ts#actionReset": {
     "reason": "Recover identity",
@@ -136,8 +140,8 @@
     "sha256": "394d941dd1fae3132804e7821df6624049429886ab10bc601be3659431f08ca9"
   },
   "src/app/v/[token]/done/page.tsx#VendorCaseDonePage": {
-    "reason": "B-097 vendor bearer page RV-DONE: the same token gateways as /v/[token] (loadVendorJob, vendorTokenBrand, app.b105_vendor_case) plus the service-only app.b097_vendor_done_view read; 404 unless vendor_job_v3 admits this token on an accepted open case; no staff role or session",
-    "sha256": "56c669a62e607787b0d4cdea34657e20e05337972d5d7dc95c2e5130161719ca"
+    "reason": "B-097 vendor bearer page RV-DONE: the same token gateways as /v/[token] (loadVendorJob, vendorTokenBrand, app.b105_vendor_case) plus the service-only app.b097_vendor_done_view read; 404 unless vendor_job_v3 admits this token on an accepted open case; no staff role or session. MGT-206-AC1: an admitted token whose estimate waits for the owner is sent to its own job page instead of 404; no new read",
+    "sha256": "80a057668feed920f7a41e61f9f61bbc829b4ae06101d1484dd40408d77f5fe5"
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
     "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved.",
@@ -208,16 +212,16 @@
     "sha256": "1903558b4dd28a448b087c23aac2c0eff94fd6bb74ac4cf1b5aba98ada416497"
   },
   "src/server/signup-actions.ts#actionCreateFirm": {
-    "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "63455ce21a19b28efe2c1a8b8326e48f2be175b21b21c0baa97850d26944ef71"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22 (PLT-34): only the scope of the remembered-company cookie changed, to this host",
+    "sha256": "2fba122e0d81d3e6e8f554538faae77680dbb430ed107340408bcf8fca65a8cd"
   },
   "src/server/auth-actions.ts#actionAccept": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "99990c7665103e2b2ab25ed20e81f1256ab5748f7d694822a53faf6900927edd"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it",
+    "sha256": "09efdee9bd94a7436918b7d79765fc7309b720245d0b72fc386072ddba401be3"
   },
   "src/server/auth-actions.ts#actionAcceptInviteV3": {
-    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "b1f0309b630a4c8a9a8f4fd42b06539ae1674a9a3d868abbeae5c65202ff9f2e"
+    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority ; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it",
+    "sha256": "ee397baf58170ce61b69adf809de561c5ca3775a0bfdcdb4d389d82d881f92eb"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
@@ -228,24 +232,24 @@
     "sha256": "511c1f939a172054f87461ae7874ba1abdd55d89516aaa3681bac38e94b8b4e7"
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady; re-reviewed 2026-12-22 for PLT-75: a line-<slot> address opens the sealed invitation from this browser's own HttpOnly cookie, the sign-out link keeps that address, and without the cookie it goes to login): no new authority, read or write. PLT-75 re-reviewed 2026-12-22, the sealed cookie alone resolves an alias, the fixed failure hint only changes retry presentation, and legacy sign-out and form errors preserve the alias. AC7 adds a display-only prompt on a recovered invitation and generic guidance without an invitation lookup if recovery is lost. The account mismatch guard is unchanged.",
-    "sha256": "69c29309f4da3b38ac295b0477a72e28a8534842e49c7ced5365abb6e3e25f18"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady; re-reviewed 2026-12-22 for PLT-75: a line-<slot> address opens the sealed invitation from this browser's own HttpOnly cookie, the sign-out link keeps that address, and without the cookie it goes to login): no new authority, read or write. PLT-75 re-reviewed 2026-12-22, the sealed cookie alone resolves an alias, the fixed failure hint only changes retry presentation, and legacy sign-out and form errors preserve the alias. AC7 adds a display-only prompt on a recovered invitation and generic guidance without an invitation lookup if recovery is lost. The account mismatch guard is unchanged. OWN-37-AC4 re-reviewed 2026-12-22: a ready 3.0 invitation that was sent with a signing that is still open also shows that signing's property and deadline to the holder of the link (describeInviteSigning, server/signing-invite.ts), read only from the signing the server bound to it; no name, rent, lease date, file or other signer, no write and no staff authority.",
+    "sha256": "aa62e92e3279dc332b54b54983d25efebffcc386cc8895c11e5826ea53eb6f8b"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
-    "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
-    "sha256": "f37ef3e0ab428143ab99529d09c300b2a3cedd9f95a21bd922d784ac1d735730"
+    "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority; Brand 4.0 (2026-12-22) reads the same organization's brand switches after the existing redirects, with or without the marker, and only draws the same form in the 4.0 look",
+    "sha256": "4152f5054dba942b80ac918a2f2f5b666778bd62d55fa0ffaf4a4d1cb3cdc0c6"
   },
   "src/server/consent-actions.ts#actionAcceptReconsent": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
-    "sha256": "eef0f079b06180a1e8f1841693196aa329fcd022856cb6cb1349b9cb4a857d1c"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; re-reviewed 2026-12-22: staff with an assigned custom role accept their own terms too, the account comes from the sign-in only, the session only chooses the next page, no business data and no new authority",
+    "sha256": "1421c168a92e4beeebde6277dc991dbaa863781037fbb38efc3dd18ad23d0837"
   },
   "src/app/consent/page.tsx#ReconsentPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
-    "sha256": "c1d0448122fa2c292e24014aab2e23be426510a0d553faf0034c6e3f4878c993"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; Brand 4.0 (2026-12-22) only draws the same form in the 4.0 look, chosen after every redirect; no new read of business data, no new authority",
+    "sha256": "7f7c6fa41e7fa55c89670294e73c7ff571c28aec1386e1a876e48538756e67fb"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step",
-    "sha256": "539b8beed47979ea261f2ddde6eaf743f21faebdb54edf7c71b69f5061982104"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority; re-reviewed 2026-12-22 for PLT-77-AC5: a signed-in account without a session, whose last access was a cancelled join, is sent from a bare /login to /no-access; the read takes only the caller's own signed-in account, grants nothing and fails open to the sign-in form; Brand 4.0 (2026-12-22) also draws the second step and its set-up, after that check: same action and fields; the backup codes use the same action to clear their cookie and now stay on screen until the person leaves; no new authority",
+    "sha256": "1074040f0a03abc08544e65e9422c805d07726aba98a526e45ae6c03ed843f62"
   },
   "src/app/m/account/page.tsx#AccountPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first); F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
@@ -256,12 +260,12 @@
     "sha256": "47fa9872f5a068810e82612ff8a2e16cdb1e61cda210d405a26170ab555ca7e7"
   },
   "src/app/reset/[token]/page.tsx#ResetPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "58a8b00643b80af59d67897b4344aa6df510a246bea9455ac7e99acf713ab778"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization and its brand switches, or the site-wide switch without a session, only to choose the look; same check of the link, fields and action",
+    "sha256": "2128d51842f3184bf6d5d1358834974d7c92fe16f0f52b813650b9a1cb26168b"
   },
   "src/app/reset/page.tsx#ResetLinkPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "ad9b067dd030ca781024a6b5e466a1bf22534091436e51f773765b4d360dadc0"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization and its brand switches, or the site-wide switch without a session, only to choose the look; same check of the link, fields and action",
+    "sha256": "2446825051fcbb25b25d505f8cefc6a78eed4889efa56a693d2970df75cdda6a"
   },
   "src/server/auth.ts#changePassword": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
@@ -582,8 +586,8 @@
   },
   "src/app/api/line/webhook/route.ts#POST": {
     "classification": "webhook",
-    "reason": "LINE Messaging webhook authenticated by channel signature; no member session",
-    "sha256": "8376dcc3f0118854fd3f9a78c56575a13c653c4d20893f4bb953661023dbe2a5"
+    "reason": "LINE Messaging webhook authenticated by channel signature; no member session. PLT-60 (2026-12-22): group events go to the staging-only helper, which reads and writes through service gateways that check the company flag, channel, lease and end date; the transport can only reply.",
+    "sha256": "c0105ec811cc0d81450b1f68174ae45a78517cbd99ac48082551e53c5567d96b"
   },
   "src/server/upload-recovery.ts#uploadRecoveryEnabled": {
     "reason": "Feature-flag admission read only (boolean b031_upload_recovery_on for the session org); no business data; every caller guards tickets.update before its first business query",
@@ -612,6 +616,10 @@
   "src/server/brand-v3.ts#brandV3EnabledForOrg": {
     "reason": "Presentation-only organization brand flag reader: exact JSON opt-in plus effective v2; fails closed, reads no business records, grants no permission and performs no mutation.",
     "sha256": "d0f24ea47ac673125dbda63c4be7c71d514775b96df2d011ab4b70327d3b4faf"
+  },
+  "src/server/brand-v4.ts#brandV4EnabledForOrg": {
+    "reason": "Presentation-only organization brand flag reader: reads only organizations.feature_flags.brand_v4 for one organization, on top of effective v3; returns only on or off, fails closed, reads no business records, gives nobody access and performs no mutation.",
+    "sha256": "1ad57f4c5e96cf5b7e2b9c0c537e030b1ddb7566e0934834d98358a47c0479e5"
   },
   "src/server/b3-vendor-repair-turn.ts#loadVendorRepairTurns": {
     "reason": "Vendor token boundary: full loader/capability/sharing admission and one writable repeatable-read projection; OFF delegates to existing loaders.",
@@ -708,8 +716,8 @@
     "sha256": "2b5a4d64434052e185ccca3e1ba3686fff770554227452dc260e6be6cd929df6"
   },
   "src/app/signup/verify/page.tsx#VerifyPage": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "cb9e34db68bfdf5b7fd48ad19ac9a573e00cc2c73a7da05cba69c7ce64354b9c"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only adds the sentence for a refused test mail, no new authority",
+    "sha256": "10f58c576ad0b3fdce2f1ea8a7a1095040f4faaa96a3dd7c78ed585603f16a5b"
   },
   "src/app/signup/waiting/page.tsx#WaitingPage": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
@@ -728,12 +736,12 @@
     "sha256": "d5dab17e28323de4a78733c814b2cee79a948a1dfce65acbbddae5694770dffa"
   },
   "src/server/signup-v3.ts#changeSignupEmailV3": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "79da983aa71e11b7cc48f768611280ae5f7c8078c13cf8d8ccd95302335dd55e"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only passes on the two test-mail refusals, no new authority",
+    "sha256": "0122a878862df81b007eae0514de1932d8a092a07ba1a96269912e095a253da4"
   },
   "src/server/signup-v3.ts#createFirmV3": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "bfaeb5823fd4b6e0385913de227aeff093563f5c081cb910cce2e4247376d415"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22 (PLT-34): only the scope of the remembered-company cookie changed, to this host",
+    "sha256": "a8a8a6678380231aff821b54265766622638e1f6970a4aa324068415844efed3"
   },
   "src/server/signup-admission.ts#brandV3SignupEnabled": {
     "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
@@ -782,6 +790,10 @@
   "src/server/b071-renewal.ts#readRenewal": {
     "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
     "sha256": "671c22734a037d3106e1e0aa2fc87f35f3555d1144e576b7a8b60c4f5335a239"
+  },
+  "src/server/b071-renewal.ts#readRenewals": {
+    "reason": "Brand 4.0 property page: the same requireRenewalAdmission as readRenewal before any business read; one statement calls app.b071_read_renewal per lease, which repeats b071_admission and refuses other organizations' leases. Read only.",
+    "sha256": "c8e0af6924bf334ab2003d5ffaa325870892e8a762b1fcd77ea5ba30a8ce58b9"
   },
   "src/server/b071-renewal.ts#recordPartyIntent": {
     "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
@@ -859,7 +871,7 @@
   },
   "src/server/room-invite.ts#roomInviteEnabledForOrg": {
     "reason": "Spec-Change: MGT-172. Feature-flag metadata predicate only, before current leases.edit authority and any business reads. Returns one org-scoped boolean; lookup failures fail closed. No business data, writes, or authority.",
-    "sha256": "1fca00ca56a03a3fd7b96b8d7c2c223ffcf99410736562e46c625c40965fc3ea"
+    "sha256": "0ad1ee68993b3b879560d35a06c27ac53d642e73c7ee1e144c3ea5af1bf3f4bb"
   },
   "src/server/esign/create-signing.ts#settleCreateSigning": {
     "reason": "Spec-Change: MGT-172. Internal system completion only after the original authorized lease create commits its start receipt; exact org/lease/request/digest and unsettled started row. Records one existing result enum even after permission/flag denial. No business reads, no invitation or version writes, no provider call, no request entry.",

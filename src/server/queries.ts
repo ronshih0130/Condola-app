@@ -1,5 +1,6 @@
 import { CURRENT_PRIMARY_OWNER_SQL, propertyOccupancySql } from "./property-occupancy";
 import { ownerPropertyScope } from "./owner-scope";
+import { feeRuleInForceSql } from "./owner-fee-rules";
 import { resolveStatements } from "./statement-current";
 import { ownerRentAttribution } from "./owner-rent-payments";
 import { effectiveReadOptions, guardEffectiveSession, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
@@ -28,6 +29,7 @@ import {
   tenantSignedPdfOn,
 } from "./tenant-signed-pdf-rules";
 import { requireOrgScope } from "./org-guard";
+import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
 import { readTenantLeaseDueOrNull } from "./tenant-lease-due";
 
 /** Layouts and pages render concurrently; every reader owns its admission. */
@@ -931,11 +933,7 @@ export async function statementRoster(session: Session, month: string): Promise<
               ($2::date)::text AS period_start,
               scope.currency, scope.properties,
               (
-                SELECT fr.name FROM management_agreements ma
-                  JOIN fee_rules fr ON fr.id = ma.fee_rule_id
-                 WHERE ma.owner_contact_id = c.id
-                 ORDER BY ma.property_id NULLS LAST
-                 LIMIT 1
+                SELECT fr.name ${feeRuleInForceSql("c.org_id", "c.id", "($2::date + interval '1 month - 1 day')::date", "scope.currency")}
               ) AS fee_rule,
               NULL::text AS rent, NULL::text AS other, NULL::text AS fee, NULL::text AS expenses,
               NULL::text AS opening, NULL::text AS payouts, NULL::text AS closing, false AS generated
@@ -944,8 +942,8 @@ export async function statementRoster(session: Session, month: string): Promise<
            SELECT p.currency, string_agg(DISTINCT p.name, '、' ORDER BY p.name) AS properties
              FROM property_owners po JOIN properties p ON p.org_id=po.org_id AND p.id=po.property_id
             WHERE po.org_id=c.org_id AND po.owner_contact_id=c.id
-              AND po.effective_from < $2::date + interval '1 month'
-              AND (po.effective_to IS NULL OR po.effective_to > $2::date)
+              AND (${ownedInMonthSql("po", "$2::date")}
+                OR ${latePaymentOwnerSql("po", "$2::date")})
             GROUP BY p.currency
          ) scope ON true
         WHERE c.org_id = $1 AND c.is_owner AND c.archived_at IS NULL

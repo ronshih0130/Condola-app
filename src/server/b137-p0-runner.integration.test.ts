@@ -889,6 +889,51 @@ test("G4 H2 payment closes discovery during an uncertain B-136 attempt",async()=
   assert.deepEqual([state,status],["suppressed","expired"]);
 });
 
+/** PLT-77-AC3 as the staff page does it, without its session checks: the join record, its cancellation, then the notices. */
+async function cancelJoin() {
+  await db.query("BEGIN");
+  try {
+    await db.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
+    const join=(await db.query("SELECT coalesce(app.plt77_current_join($1,$2),app.plt77_record_join($1,$2,$3,'unknown','legacy',NULL,NULL)) id",
+      [ORG_ID,rent.contact,rent.user])).rows[0].id;
+    const cancelled=(await db.query(`INSERT INTO app.plt77_join_cancellations(org_id,contact_id,join_id,user_id,cancelled_by,reason,request_id,
+      left_kinds,tenant_lease_ids,owner_lease_ids) VALUES($1,$2,$3,$4,$5,'Fixture',gen_random_uuid(),app.plt77_left_data($1,$2,$4,'infinity'),'{}','{}')
+      RETURNING id`,[ORG_ID,rent.contact,join,rent.user,USERS.admin])).rows[0].id;
+    await db.query("SELECT app.plt77_drop_notices($1,$2,$3,$4)",[ORG_ID,rent.contact,rent.user,cancelled]);
+    await db.query("COMMIT");
+  } catch (error) { await db.query("ROLLBACK"); throw error; }
+}
+for (const lane of ["handoff","v3Rent"] as const) test(`PLT-77-AC3 / PLT-55 H2 a join cancelled while LINE owes an answer can be settled, ${lane}`, async () => {
+  if (lane==="handoff") await capturedHandoff("timeout",true);
+  else {
+    const v3=await v3Setup(true), transport=createCapturedLineTransport({mode:"timeout"});
+    await runLinePushes({env:v3Env,transport,origin,now:at(-3),resolver:mapResolver(new Map([[rent.contact,v3.target]]))});
+    assert.equal(transport.calls.length,1);
+  }
+  await cancelJoin();
+  const state=async()=> (await db.query(`SELECT coalesce(d.status,c.state) owner,r.status reservation,x.status delivery,x.error,n.status notice
+    FROM app.b033_push_reservations r JOIN public.deliveries x ON x.org_id=r.org_id AND x.b033_claim_id=r.claim_id AND x.channel='line'
+    JOIN public.notifications n ON n.id=r.notification_id LEFT JOIN app.b120_handoff_deliveries d ON d.claim_id=r.claim_id
+    LEFT JOIN app.b037_rent_push_claims c ON c.claim_id=r.claim_id WHERE r.org_id=$1`,[ORG_ID])).rows;
+  const before={owner:"suppressed",reservation:"unknown",delivery:"skipped",error:"join_cancelled",notice:"cancelled"};
+  assert.deepEqual(await state(),[before]);
+  const quiet=await quietGate();
+  assert.equal((await census(quiet)).lanes[lane].held,1);
+  await proveApply(settle,quiet,["b033_push_reservations"],{lane});
+  assert.deepEqual(await state(),[{...before,reservation:"expired"}]);
+  assert.equal((await census(quiet)).lanes[lane].pending_total,0);
+});
+for (const email of [false,true]) test(`PLT-77-AC3 / PLT-55 an expired attempt stays closed after the join is cancelled, ${email?"with":"without"} an Email`, async () => {
+  await capturedHandoff("timeout",!email);
+  await expireCapturedHandoff();
+  assert.equal((await durableAttempt())[0].owner,email?"email":"pending");
+  await cancelJoin();
+  assert.deepEqual(await durableAttempt(),[{owner:"suppressed",reservation:"expired",delivery:"skipped",cleared:true,has_unknown:true}]);
+  const report=await census(await quietGate());
+  assert.equal(report.lanes.handoff.pending_total,0,JSON.stringify(report.blockers));
+  assert.equal(report.unattributed,0);
+});
+
 test("PLT-55 H2 dispatching waits for the deadline, expires once and rejects late success", async () => {
   const d = await capturedHandoff("timeout", true);
   const worker = randomUUID(), run = randomUUID();

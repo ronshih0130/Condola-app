@@ -28,7 +28,7 @@ test("ROC dates follow the configured TW jurisdiction; a US profile refuses the 
     const tw = j.rows.find((r) => r.code === "TW")!.id, ca = j.rows.find((r) => r.code === "US-CA")!.id;
     await db.query(`UPDATE organizations SET country_code='TW',jurisdiction_id=$2,default_currency='TWD',timezone='Asia/Taipei',
       feature_flags=feature_flags || '{"import_error_details":true}'::jsonb WHERE id=$1`, [ORG_ID, tw]);
-    const row = { line: 4, propertyName: name, address: `台北民國路${suffix}號`, ownerName: "測試屋主", ownerEmail: "",
+    const row = { line: 4, propertyName: name, address: `台北民國路${suffix}號`, ownerName: `測試屋主${suffix}`, ownerEmail: "",
       rentalMode: "整層", unitLabel: "3F", roomLabel: "", roomType: "", area: "10", rent: "12000", tenantName: "測試租客",
       tenantPhone: "0912777600", tenantEmail: "", startDate: "116/01/05", endDate: "117/01/05", deposit: "24000",
       dueDay: "5", electricity: "", rate: "", billKwh: "", billAmount: "", opening: "", depositReason: "", rateReason: "", notes: "" };

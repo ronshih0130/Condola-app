@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { inviteAcceptCopy } from "../../../i18n/lanes/brand-v3-invite-accept";
 import { lineTenantCopy } from "../../../i18n/line-tenant";
 import { LegalConsentCheckbox } from "../../consent-check";
-import { createInviteHandoff, mintLineInvite, phoneOutsideLine, preparePhoneInvite, runLineInvite, startLineInvite, type HandoffAnchorState } from "../../line-invite-entry";
+import { agreePhoneInvite, createInviteHandoff, mintLineInvite, phoneOutsideLine, preparePhoneInvite, runLineInvite, startLineInvite, type HandoffAnchorState, type LegalVersions } from "../../line-invite-entry";
 import { useT } from "../../locale";
 import { PendingSubmit } from "../../pending-submit";
 
@@ -56,6 +56,70 @@ function CardHandoff({ token, orgId, locale, onUnavailable, retry }: { retry: bo
   </>;
 }
 
+/** PLT-76-AC11: the one card in the window LINE moved to. 「同意並加入」 is itself the link to LINE. It leads there only
+ * once the server holds both ticks for exactly this link, and new boxes come with every new trip. */
+function CardJoinHere({ token, from, shown, locale, onUnavailable, retry }: { token: string; from: string; shown: LegalVersions; retry: boolean; locale: Locale; onUnavailable: (down: boolean) => void }) {
+  const [handoff, setHandoff] = useState<HandoffAnchorState>({ href: null, failed: false });
+  const [line, setLine] = useState(false), [portal, setPortal] = useState(false);
+  const [missing, setMissing] = useState(false), [refused, setRefused] = useState(false);
+  const [kept, setKept] = useState<string | null>(null);
+  const controller = useRef<ReturnType<typeof createInviteHandoff> | null>(null);
+  const queue = useRef<Promise<unknown>>(Promise.resolve()), had = useRef(false), pressed = useRef<string | null>(null);
+  const copy = inviteAcceptCopy(locale), lineCopy = lineTenantCopy(locale);
+  const { href } = handoff, both = line && portal, down = lineHandoffUnavailable(handoff);
+  const { terms, privacy } = shown;
+  useEffect(() => { onUnavailable(down); }, [down, onUnavailable]);
+  useEffect(() => {
+    controller.current ??= createInviteHandoff(() => preparePhoneInvite(token, retry, from));
+    return controller.current.connect(document, setHandoff);
+  }, [token, from, retry]);
+  // Ticks belong to one trip. A used or expired link takes them with it.
+  useEffect(() => {
+    if (!href && had.current) { setLine(false); setPortal(false); }
+    had.current = !!href;
+  }, [href]);
+  const tell = useCallback((url: string, agreed: boolean) =>
+    queue.current = queue.current.catch(() => {}).then(() => agreePhoneInvite(url, agreed, { terms, privacy })), [terms, privacy]);
+  useEffect(() => {
+    if (!href || !both) return;
+    let live = true;
+    tell(href, true).then(() => { if (live) { setKept(href); setRefused(false); } },
+      () => { if (live) { setRefused(true); setLine(false); setPortal(false); } });
+    return () => { live = false; setKept(null); };
+  }, [href, both, tell]);
+  function press(url: string | null) {
+    if (url) {
+      const goes = controller.current?.activate(url) ?? false;
+      if (goes) pressed.current = url;
+      return goes;
+    }
+    if (!both) setMissing(true);
+    controller.current?.activate(null);
+    return false;
+  }
+  const tick = (set: (on: boolean) => void, other: boolean) => (on: boolean) => {
+    set(on);
+    if (on && other) setMissing(false);
+    // Only a person takes a tick back, and only before pressing: LINE may answer in a new tab that still needs both.
+    if (!on && both && href && pressed.current !== href) tell(href, false).catch(() => {});
+  };
+  if (down) return <p role="status" data-testid="invite-v3-line-failed">{handoff.paused ? lineCopy.paused : lineCopy.unavailable}</p>;
+  const go = both && kept === href ? href : null;
+  return <>
+    <div className="inv-v3-next" role="status">{lineCopy.joinHere}</div>
+    <label className="radio" data-testid="invite-v3-line-consent-label">
+      <input type="checkbox" checked={line} onChange={event => tick(setLine, portal)(event.target.checked)} data-testid="invite-v3-line-consent" />
+      <span>{lineCopy.consent}</span>
+    </label>
+    <LegalConsentCheckbox variant="portal" checked={portal} onChange={tick(setPortal, line)} showError={false}
+      labelTestId="invite-v3-consent-label" inputTestId="invite-v3-consent" termsTestId="invite-v3-terms"
+      privacyTestId="invite-v3-privacy" errorTestId="invite-v3-consent-error" />
+    {missing && !both ? <p className="inv-v3-missing" role="alert" data-testid="invite-v3-consent-missing">{copy.agreeMissing}</p> : null}
+    <HandoffAnchor href={go} needsRefresh={!go && (!both || handoff.needsRefresh)} label={copy.agree} onActivate={press} />
+    {refused || handoff.failed ? <p role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
+  </>;
+}
+
 export type InviteAcceptMode = "create" | "signin";
 
 /**
@@ -67,10 +131,14 @@ export type InviteAcceptMode = "create" | "signin";
  *   actionAcceptInviteV3. Labels, hints and errors are today's approved portal-accept keys.
  * The token is rendered only in the form's hidden input and handed to the LINE helper in a POST body.
  */
-export function InviteAcceptV3({ locale, token, action, lead, identity, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false }: {
+export function InviteAcceptV3({ locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false, joinHere }: {
+  /** PLT-76-AC11: show the one card, with the document versions its boxes point to. */
+  joinHere?: LegalVersions;
   lineReturn?: string; lineIncomplete?: boolean; lineAgain?: boolean;
   locale: Locale; token: string; action: (formData: FormData) => unknown | Promise<unknown>;
   lead: string; identity: string | null;
+  /** OWN-37-AC4: the invitation also asks for a signature. */
+  signing?: { label: string; deadline: string; next: string } | null;
   line: { orgId: string; persona: "tenant" | "owner"; handoff?: boolean } | null;
   email: string; collectEmail: boolean; initialMode: InviteAcceptMode | null; error: string;
 }) {
@@ -88,11 +156,21 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, line, em
   const head = <>
     <h2 className="inv-v3-lead" data-testid="invite-v3-lead">{lead}</h2>
     {identity ? <p className="inv-v3-kv" data-testid="invite-v3-identity"><span>{copy.identity}</span><b>{identity}</b></p> : null}
+    {signing ? <><p className="inv-v3-kv" data-testid="invite-v3-sign-by"><span>{signing.label}</span><b>{signing.deadline}</b></p>
+      <p data-testid="invite-v3-sign-next">{signing.next}</p></> : null}
   </>;
+  if (!mode && line && lineReturn && joinHere) {
+    return <div className="inv-v3-stack" data-testid="invite-v3-join-here">
+      {head}
+      <CardJoinHere key={lineReturn} token={token} from={lineReturn} shown={joinHere} retry={lineIncomplete} locale={locale} onUnavailable={setLineDown} />
+      <button className={`inv-v3-btn ${lineDown ? "pri" : "txt"}`} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button>
+    </div>;
+  }
   if (!mode) {
     return <div className="inv-v3-stack">
       {head}
-      {lineIncomplete || (lineAgain && !lineDown) ? <div className="inv-v3-alert" role="alert">{lineAgain ? lineCopy.again : lineCopy.incomplete}</div> : null}
+      {lineAgain ? (lineDown ? null : <div className="inv-v3-next" role="status">{lineCopy.again}</div>)
+        : lineIncomplete ? <div className="inv-v3-alert" role="alert">{lineCopy.incomplete}</div> : null}
       {line?.handoff ? <CardHandoff retry={lineIncomplete} key={line.orgId + ":" + token + (lineReturn ?? "") + lineIncomplete} token={token} orgId={line.orgId} locale={locale} onUnavailable={setLineDown} /> : line ? <button className="inv-v3-btn pri" type="button" disabled={busy} onClick={joinWithLine} data-testid="invite-v3-line">{copy.line}</button> : null}
       {!line?.handoff && failed ? <p role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
       <button className={`inv-v3-btn ${line && !lineDown ? "sec" : "pri"}`} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button>

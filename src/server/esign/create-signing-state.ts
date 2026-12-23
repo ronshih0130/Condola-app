@@ -15,7 +15,7 @@ import { maskInviteEmail } from "../../lib/invite-mask";
 import { inviteStoredEmail, portalInviteUrl, readPortalTokenForSigning } from "../portal-invite";
 import { deliveryPlan, SANDBOX_NOT_SENT } from "../outbound";
 import { writeAudit } from "../audit";
-import { FlowError } from "../errors";
+import { FlowError, logServerError } from "../errors";
 import { management, esignEnabled, EsignDenied, EsignUnavailable, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { dispatchMail3, renderMail3, signingMailDeadline3, MailDispatchError3, type MailOptions3 } from "./mail-v3";
 import type { MailMessage } from "../mail";
@@ -33,18 +33,10 @@ export function joinedContactSql(c: string) {
   return `app.mgt172_contact_joined(${c}.org_id,${c}.id)`;
 }
 
-// MGT-188-AC4. A wizard login can still be awaiting activation after a void.
-// Use the same decision in the form, invitation preflight and lease-locked send.
-// Outside create and previously bound invitees, preserve the legacy user-id rule.
-export function signingJoinedSql(onCreate: boolean) {
-  if (onCreate) return joinedContactSql("c");
-  return `(c.user_id IS NOT NULL AND (NOT EXISTS (
-    SELECT 1 FROM invitations i JOIN esign_versions v ON v.id=i.signing_version_id
-      JOIN esign_cases ec ON ec.id=v.case_id
-    WHERE i.org_id=c.org_id AND i.contact_id=c.id AND i.status='revoked'
-      AND ec.org_id=c.org_id AND ec.lease_id=$2 AND v.status='voided'
-  ) OR ${joinedContactSql("c")}))`;
-}
+// MGT-158-AC17 / MGT-188-AC4: a signer has joined only when there is a sign-in for that person. A lease gives its tenant
+// a login before they join, so a login alone would send them a link they can't open. The form, the invitation
+// preflight and the lease-locked send all use this same decision.
+export const signingJoinedSql = joinedContactSql("c");
 
 export async function createSigningReceiptOn(c: Connection, orgId: string, leaseId: string, requestId: string, inputDigest:string) {
   await c.query(`INSERT INTO app.mgt172_create_signing(org_id,lease_id,request_id,input_digest,started_at) VALUES($1,$2,$3,$4,clock_timestamp())`, [orgId,leaseId,requestId,inputDigest]);
@@ -130,9 +122,10 @@ type Claim = { message: MailMessage; email: string; locale: string; leaseId: str
 async function claimDelivery(session: Session, invitationId: string, requestId: string, retry: boolean, options: MailOptions3): Promise<Claim | null> {
   return staffOperation(session, async c => {
     const row = (await c.query<{ lease_id: string; version_id: string; state: CreateDeliveryState; email: string|null; contact_email: string|null;
-      locale: string; company: string; property: string; deadline: string }>(`
+      locale: string; company: string; property: string; place: string; deadline: string }>(`
       SELECT d.lease_id::text,s.version_id::text,d.state,i.email::text AS email,ct.email::text AS contact_email,
         ct.locale::text,o.name AS company,p.name AS property,
+        concat_ws(' ',p.name,(SELECT r.label FROM public.rooms r WHERE r.id=l.target_room_id AND r.org_id=l.org_id)) AS place,
         ((v.sign_by-interval '1 microsecond') AT TIME ZONE o.timezone)::date::text AS deadline
       FROM ${deliverySourceSql}
       WHERE d.org_id=$1 AND d.invitation_id=$2
@@ -149,7 +142,7 @@ async function claimDelivery(session: Session, invitationId: string, requestId: 
     const token = await readPortalTokenForSigning(c,session.orgId,invitationId);
     if (!token) return null;
     const message = { to: email, ...renderMail3("signing", {
-      company: row.company, property: row.property, deadline: signingMailDeadline3(row.deadline),
+      company: row.company, property: row.property, place: row.place, deadline: signingMailDeadline3(row.deadline),
       url: portalInviteUrl("",token),
     }, { ...options, locale: row.locale, pending: true }) };
     const claimed = await c.query(`UPDATE app.mgt172_invite_delivery SET state='sending',updated_at=clock_timestamp(),attempt_id=$3,attempt_ids=array_append(attempt_ids,$3::uuid)
@@ -250,23 +243,30 @@ export async function readCreateSigningDelivery(session: Session, invitationId: 
 
 export type InviteFailureTurn = { invitationId:string; leaseId:string; name:string; failedAt:string; kind:"invite_send_failed" };
 export type InviteFailureTurns = {state:"ready"; rows:InviteFailureTurn[]} | {state:"off"|"unavailable"};
+type InviteFailureRow={invitationId:string;leaseId:string;name:string;failedAt:Date};
+export const inviteFailureTurn=(row:InviteFailureRow):InviteFailureTurn=>({...row,failedAt:row.failedAt.toISOString(),kind:"invite_send_failed"});
 export async function readInviteFailureTurns(session:Session, propertyId?:string):Promise<InviteFailureTurns> {
   // Spec-Change: MGT-172 — OFF and local permission denial precede authority/business reads.
-  if (!management(session) || !esignEnabled() || !await roomInviteEnabledForOrg(session.orgId)) return {state:"off"};
+  if (!management(session) || !esignEnabled()) return {state:"off"};
   try {
+    if (!await roomInviteEnabledForOrg(session.orgId, "throw")) return {state:"off"}; // MGT-193-AC1: a failed lookup is not "off"
     return await staffOperation(session,async c=>{
-      const {rows}=await c.query<{invitationId:string;leaseId:string;name:string;failedAt:Date}>(`
+      const {rows}=await c.query<InviteFailureRow>(inviteFailuresSql(!!propertyId),propertyId ? [session.orgId,propertyId] : [session.orgId]);
+      return {state:"ready" as const,rows:rows.map(inviteFailureTurn)};
+    });
+  } catch(error) {
+    if (error instanceof EsignDenied || error instanceof EsignUnavailable ||
+      (error instanceof FlowError && ["errors.forbidden","errors.notFound"].includes(error.key))) return {state:"off"};
+    logServerError("mgt172_invite_failure_turns", error); // MGT-193-AC1: this failure was silent
+    return {state:"unavailable"};
+  }
+}
+/** $1 org, and $2 the property for one property's list. */
+export const inviteFailuresSql=(propertyId=false)=>`
         SELECT d.invitation_id::text AS "invitationId",d.lease_id::text AS "leaseId",ct.display_name AS name,d.updated_at AS "failedAt"
         FROM ${deliverySourceSql}${propertyId ? ` JOIN (${propertyTargetsSql("$1","$2::uuid")}) t ON ${propertyLeaseStatusSql("$1","$2::uuid","id")}=l.id::text` : ""}
         WHERE d.org_id=$1 AND ${retryableDeliverySql}${propertyId ? " AND l.property_id=$2::uuid AND d.state='rejected'" : ""}
-        ORDER BY d.updated_at,${propertyId ? "t.unit_label,t.label,t.id," : ""}d.invitation_id LIMIT 50`,propertyId ? [session.orgId,propertyId] : [session.orgId]);
-      return {state:"ready" as const,rows:rows.map(row=>({...row,failedAt:row.failedAt.toISOString(),kind:"invite_send_failed" as const}))};
-    });
-  } catch(error) {
-    return error instanceof EsignDenied || error instanceof EsignUnavailable ||
-      (error instanceof FlowError && ["errors.forbidden","errors.notFound"].includes(error.key)) ? {state:"off"} : {state:"unavailable"};
-  }
-}
+        ORDER BY d.updated_at,${propertyId ? "t.unit_label,t.label,t.id," : ""}d.invitation_id LIMIT 50`;
 
 /** The existing lease_to_sign LINE capture/skip plan (domain.ts queueDemoNotice),
  * now tied to the joined signer and version rather than a pre-signing lease.

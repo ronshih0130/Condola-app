@@ -176,13 +176,13 @@ test('MGT-156-AC5 owner only through complete confirmed issued-statement provena
  assert.equal(await screenshotListed(session,f.p,{},unrelated.id),false);
  const {recordPayment}=await import('./domain');
  const tenant={userId:USERS.tenant,sessionId:sid.tenant,email:'',name:'Synthetic',kind:'tenant',role:null,orgId:ORG_ID,liveOrgId:ORG_ID,environment:'live',locale:'en',calendar:'gregorian',leaseId:f.lease} as const;
- const bare=await recordPayment(tenant,{leaseId:f.lease,amountMajor:2,paidOn:'2090-05-04',last5:'12345',reference:''});
+ const bare=await recordPayment(tenant,{leaseId:f.lease,amountMajor:2,paidOn:'2026-05-04',last5:'12345',reference:''});
  await confirmPayment(staff,bare.paymentId);
  const bareLedger=(await db.query("SELECT ledger_transaction_id FROM payments WHERE id=$1",[bare.paymentId])).rows[0].ledger_transaction_id;
- const bareStatement=(await db.query("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,rent_received_minor,closing_balance_minor,issued_at) VALUES($1,$2,'TWD','2090-05-01','2090-05-31','issued',200,200,clock_timestamp()) RETURNING id",[ORG_ID,owner])).rows[0].id;
+ const bareStatement=(await db.query("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,rent_received_minor,closing_balance_minor,issued_at) VALUES($1,$2,'TWD','2026-05-01','2026-05-31','issued',200,200,clock_timestamp()) RETURNING id",[ORG_ID,owner])).rows[0].id;
  await db.query("INSERT INTO owner_statement_lines(org_id,statement_id,property_id,line_type,description,amount_minor,ledger_transaction_id) VALUES($1,$2,$3,'rent','Synthetic',200,$4)",[ORG_ID,bareStatement,f.property,bareLedger]);
  const {ownerStatementRentPayments}=await import('./owner-rent-payments');
- assert.deepEqual(await ownerStatementRentPayments(session,bareStatement),[{paymentId:bare.paymentId,date:'2090-05-04',amountMinor:'200',currency:'TWD',fromTenantReport:true}]);
+ assert.deepEqual(await ownerStatementRentPayments(session,bareStatement),[{paymentId:bare.paymentId,date:'2026-05-04',amountMinor:'200',currency:'TWD',fromTenantReport:true}]);
  assert.equal(await screenshotListed(session,bare.paymentId,{},bareStatement),false);
  assert.equal(await screenshotListed(session,f.p,{},bareStatement),false);
 
@@ -248,13 +248,21 @@ test('MGT-156-AC5 / MGT-27: equal-money correction replaces confirmed screenshot
  await mandate(first.property);
  await confirmPayment(staff,first.p);
  const month='2090-04';
+ // MGT-197: under 3.0 a report needs the owner's management fee.
+ const fee=(await db.query("INSERT INTO fee_rules(org_id,name,purpose,kind,currency,fixed_amount_minor) VALUES($1,'Synthetic','management_fee','fixed','TWD',0) RETURNING id",[ORG_ID])).rows[0].id;
+ await db.query("INSERT INTO management_agreements(org_id,owner_contact_id,fee_rule_id,effective_from) VALUES($1,$2,$3,'2020-01-01')",[ORG_ID,owner,fee]);
  const preview=await statementPreview(staff,owner,month);
  const {statementId:id}=await generateStatement(staff,{ownerContactId:owner,month,previewFingerprint:preview?.fingerprint});
  const visible=(p:string)=>screenshotListed(reader,p,{},id);
  assert.equal(await visible(first.p),true);
  const next=await attached();
- await mandate(next.property);
+ // Confirmed before the property had an owner, so it stays in its own month. With an owner whose report is issued it would count in the next one (MGT-200).
  await confirmPayment(staff,next.p);
+ await mandate(next.property);
+ // Forgotten until April's report was issued: it counts in May, and correcting April for another reason doesn't pull it in (MGT-200).
+ const forgotten=await attached();
+ await mandate(forgotten.property);
+ await confirmPayment(staff,forgotten.p);
  // Still authorized today for BOTH properties. Only the second is in the corrected period.
  await db.query("UPDATE property_owners SET effective_to='2089-12-31' WHERE property_id=$1",[first.property]);
  assert.equal(await visible(first.p),true);
@@ -274,6 +282,8 @@ test('MGT-156-AC5 / MGT-27: equal-money correction replaces confirmed screenshot
  }
  assert.equal(correction.state,'recorded');
  assert.equal((await db.query("SELECT id FROM payments WHERE status='confirmed' AND id=ANY($1::uuid[])",[[first.p,next.p]])).rowCount,2);
+ assert.deepEqual((await db.query("SELECT paid_on::text,report_month::text FROM payments WHERE id=ANY($1::uuid[]) ORDER BY report_month NULLS FIRST",[[next.p,forgotten.p]])).rows.map(r=>[r.paid_on.slice(0,7),r.report_month]),[[month,null],[month,'2090-05-01']]);
+ assert.equal(await visible(forgotten.p),false);
  assert.equal(await visible(first.p),false);
  assert.equal(await visible(next.p),true);
  assert.deepEqual((await ownerStatementRentPayments(reader,id,correction.versionId))?.map(p=>p.paymentId),[next.p]);
@@ -306,14 +316,28 @@ test('TEN-53/MGT-156 real DB adapter roundtrip and revocation after byte read',a
  let stored:Uint8Array|undefined;
  const seal=async(_path:string,b:Uint8Array)=>{stored=new Uint8Array(b);};
  await uploadScreenshot(session,intent,async()=>png,{seal});
- const result=await recordPayment(session,{leaseId:f.lease,screenshotIntentId:intent,amountMajor:1,paidOn:'2090-04-03',last5:'12345',reference:''});
- assert.equal((await recordPayment(session,{leaseId:f.lease,screenshotIntentId:intent,amountMajor:1,paidOn:'2090-04-03',last5:'12345',reference:''})).paymentId,result.paymentId);
+ const result=await recordPayment(session,{leaseId:f.lease,screenshotIntentId:intent,amountMajor:1,paidOn:'2026-04-03',last5:'12345',reference:''});
+ assert.equal((await recordPayment(session,{leaseId:f.lease,screenshotIntentId:intent,amountMajor:1,paidOn:'2026-04-03',last5:'12345',reference:''})).paymentId,result.paymentId);
  assert.deepEqual((await openScreenshot(session,{paymentId:result.paymentId,view:'own'},{read:async()=>stored!}))?.bytes,new Uint8Array(png));
  try {
   await assert.rejects(openScreenshot(session,{paymentId:result.paymentId,view:'own'},{read:async()=>{
    await db.query('UPDATE auth_sessions SET revoked_at=clock_timestamp() WHERE id=$1',[sid.tenant]);return stored!;
   }}));
  }finally{await db.query('UPDATE auth_sessions SET revoked_at=NULL WHERE id=$1',[sid.tenant]);}
+});
+
+test('a screenshot report dated after today saves nothing, and its screenshot can be sent again',async()=>{
+ const {submitScreenshotReport}=await import('./b086-screenshots');
+ const f=await fixture(),i=await prepare(f.lease);await verify(i);
+ const session={userId:USERS.tenant,sessionId:sid.tenant,email:'',name:'Synthetic',kind:'tenant',role:null,orgId:ORG_ID,liveOrgId:ORG_ID,environment:'live',locale:'en',calendar:'gregorian',leaseId:f.lease} as const;
+ const send=(paidOn:string,intent=i)=>submitScreenshotReport(session,{leaseId:f.lease,screenshotIntentId:intent,amountMinor:100,paidOn,last5:'12345',reference:''});
+ const refused=(name:string)=>(error:unknown)=>(error as {key?:string}).key===name;
+ await assert.rejects(send('2099-01-01'),refused('errors.paidFuture'));
+ assert.equal((await db.query('SELECT count(*)::int n FROM payments WHERE lease_id=$1',[f.lease])).rows[0].n,0);
+ assert.equal((await db.query('SELECT status FROM app.b086_upload_intents WHERE id=$1',[i])).rows[0].status,'verified');
+ assert.equal((await db.query('SELECT count(*)::int n FROM app.b086_report_screenshots WHERE intent_id=$1',[i])).rows[0].n,0);
+ const saved=await send('2026-03-31');
+ assert.equal((await send('2026-03-31')).paymentId,saved.paymentId);
 });
 
 test('MGT-156-AC6 rejected evidence persists and is absent from accountant history',async()=>{

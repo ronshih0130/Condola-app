@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 import { useT } from "./locale";
+import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
+import type { Locale } from "../i18n";
+import { OnceSubmit } from "./once-submit";
 
 type Option = { id: string; name: string };
 type UnitOption = { id: string; propertyId: string; label: string };
@@ -16,6 +19,8 @@ export function ExpenseForm({
   defaults,
   lockFinancial,
   submitLabel,
+  locale,
+  monthNote = "always",
 }: {
   action: (formData: FormData) => void | Promise<void>;
   properties: Option[];
@@ -34,10 +39,14 @@ export function ExpenseForm({
   };
   lockFinancial: boolean;
   submitLabel: string;
+  locale: Locale;
+  /** "changed": a saved expense keeps its month until its date or property changes. "off": it isn't placed by its date, or the owner doesn't pay it. */
+  monthNote?: "always" | "changed" | "off";
 }) {
   const t = useT();
   const [propertyId, setPropertyId] = useState(defaults.propertyId);
   const [unitId, setUnitId] = useState(defaults.unitId);
+  const [incurredOn, setIncurredOn] = useState(defaults.incurredOn);
   const visibleUnits = units.filter((unit) => unit.propertyId === propertyId);
   return (
     <form className="card pad" action={action} data-testid="expense-form" style={{ maxWidth: 640 }}>
@@ -114,10 +123,12 @@ export function ExpenseForm({
           type="date"
           name={lockFinancial ? undefined : "incurredOn"}
           data-testid="expense-date"
-          defaultValue={defaults.incurredOn}
+          value={incurredOn}
+          onChange={(event) => setIncurredOn(event.target.value)}
           required
           disabled={lockFinancial}
         />
+        {lockFinancial || monthNote === "off" || (monthNote === "changed" && propertyId === defaults.propertyId && incurredOn === defaults.incurredOn) ? null : <PaymentMonthNote locale={locale} of={{ propertyId }} day={incurredOn} />}
       </div>
       <div className="fg">
         <label className="f">{t("i_expense_vendor")}</label>
@@ -138,9 +149,7 @@ export function ExpenseForm({
         <label className="f">{t("i_note")}</label>
         <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />
       </div>
-      <button className="btn pri" type="submit" data-testid="expense-save">
-        {submitLabel}
-      </button>
+      <OnceSubmit className="btn pri" testId="expense-save" label={submitLabel} />
     </form>
   );
 }

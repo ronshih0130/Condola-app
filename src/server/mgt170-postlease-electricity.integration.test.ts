@@ -37,17 +37,19 @@ async function view(f:Fixture,who:Who="admin"){
  return await call("b011_view",["staff",f.lease],who) as unknown as {postLeaseElectricity?:{registrationId:string;state:string;amountMinor:string}[];draft:{snapshot:{lines:{lineId:string;sourceElectricityRegistrationId:string;amountMinor:string;note:string;category:string}[]}}};
 }
 async function fixture(opts: {
-  name?: string; rent?: number; start?: string; end?: string | null; moved?: string | null;
+  name?: string; rent?: number; start?: string; end?: string | null; moved?: string | null; payerId?: string;
   status?: string; deposit?: number; months?: number | null; org?: string; method?: string; target?: Fixture; byRoom?: boolean; sameRoom?: boolean; currency?: string;
 } = {}): Promise<Fixture> {
   const org = opts.org ?? ORG_ID;
   const property = opts.target?.property ?? (await h.db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW',$3,'Asia/Taipei') RETURNING id", [org, opts.name ?? "J32 synthetic",opts.currency??"TWD"])).rows[0].id as string;
+  // MGT-198-AC1: under 3.0 the first registration asks who pays 台電. Answered here; these cases are about the tenant's side.
+  await h.db.query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,'owner',$3) ON CONFLICT DO NOTHING", [org, property, USERS.admin]);
   const unit = opts.target?.unit ?? (await h.db.query("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) VALUES($1,$2,'A',$4,$3) RETURNING id", [org, property, opts.method ?? "by_reading",opts.byRoom?"by_room":"whole_unit"])).rows[0].id as string;
   const room=opts.sameRoom?opts.target!.room:opts.byRoom?(await h.db.query("INSERT INTO rooms(org_id,unit_id,label,electricity_method) VALUES($1,$2,$3,'by_reading') RETURNING id",[org,unit,randomUUID()])).rows[0].id as string:null;
   const lease = (await h.db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor,deposit_amount_minor,deposit_months)
     VALUES($1,$2,$3,CASE WHEN $11::uuid IS NULL THEN $3::uuid ELSE NULL END,$11,$4,'imported',$5,$6,$7,$12,$8,$9,$10) RETURNING id`,
     [org, property, unit, opts.status ?? "active", opts.start ?? "2030-01-01", opts.end ?? null, opts.moved ?? null, opts.rent ?? 3000000, opts.deposit ?? 0, opts.months ?? null,room,opts.currency??"TWD"])).rows[0].id as string;
-  const payer = (await h.db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant LIMIT 1", [org, USERS.tenant])).rows[0]?.id as string;
+  const payer = opts.payerId ?? (await h.db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant LIMIT 1", [org, USERS.tenant])).rows[0]?.id as string;
   if(payer)await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, payer]);
   return { org, property, unit, lease, payer,room };
 }
@@ -632,8 +634,12 @@ test("MGT-170 A1 cross-lease deducted registration cannot be withdrawn until cor
 test("MGT-170 C1 first invoice preview and writer omit an equivalent deducted allocation",async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861);
  await deduct(f,o,g);
- const next=await fixture({target:f,status:"draft",start:"2030-11-16"});
+ // MGT-185a D: reusing the primary tenant the next day makes this a renewal, which has no move-in bill.
+ const payerId=(await h.db.query("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'New tenant',true) RETURNING id",[f.org])).rows[0].id;
+ const next=await fixture({target:f,status:"draft",start:"2030-11-16",payerId});
+ assert.notEqual(next.payer,f.payer);
  await h.db.query("UPDATE leases SET esign_status='not_sent' WHERE id=$1",[next.lease]);
+ assert.equal((await h.db.query("SELECT deposit_hold FROM leases WHERE id=$1",[next.lease])).rows[0].deposit_hold,null);
  const n=await registrationOnRun(next,g,861);
  const ordinary=await registration(next,333,"2030-12-01","2030-12-31");
  const consent=buildStoredConsent("signup");

@@ -4,6 +4,7 @@ export const ERRORS: Record<string, string> = {
   "errors.forbidden": "i_forbidden",
   "errors.customRoleNativeCeiling": "i_custom_role_native_ceiling",
   "errors.required": "i_required",
+  "errors.ownerFeeMissing": "i_owner_fee_missing",
   "errors.generic": "i_generic",
   "errors.firstBillCustodianMissing": "i_first_bill_custodian_missing",
   "errors.firstBillDepositReversalRefused": "i_first_bill_deposit_reversal_refused",
@@ -19,6 +20,7 @@ export const ERRORS: Record<string, string> = {
   "errors.leaseSigningOpen": "i_lease_signing_open",
   "errors.leaseSigningOpenAskAdmin": "i_lease_signing_open_ask_admin",
   "errors.staleLease": "lease_terms_stale",
+  "errors.helperDraftChanged": "i_helper_draft_changed",
   "errors.lineId": "lease_line_invalid",
   "errors.pdf": "lease_pdf_invalid",
   "errors.ledger": "i_ledger",
@@ -31,8 +33,11 @@ export const ERRORS: Record<string, string> = {
   "errors.monthClosed": "i_month_locked",
   "errors.monthCloseRetry": "i_month_close_retry",
   "errors.monthClosePending": "i_month_close_pending",
+  "errors.expensePayer": "i_expense_payer",
+  "errors.expensePayerApprove": "i_expense_payer_approve",
   "errors.expenseVoid": "i_expense_void_done",
   "errors.expenseLocked": "i_expense_locked",
+  "errors.ownerReplace": "i_owner_replace",
   "errors.expenseState": "i_expense_state",
   "errors.reportRange": "i_report_range",
   "errors.last5": "s_da160ee",
@@ -42,9 +47,11 @@ export const ERRORS: Record<string, string> = {
   "errors.paymentState": "i_pay_state",
   // B-117 Round 10 batch 2 Q39 (staff, confirm and reject) and TEN-53-AC8 (tenant); Ron 2026-11-21 ~18:45 PT 「all choose A」.
   "errors.paymentChangedByTenant": "i_pay_changed_by_tenant",
+  // MGT-195-AC1: the bills changed while the 確認已繳款 panel was open. The owner page's approved sentence for the same case (OWN-38).
+  "errors.paymentPlanChanged": "i_pay_plan_changed",
   // MGT-169-AC2 (Ron 2026-11-29, Round 35 「A 全部核准 (Recommended)」): a 不通過 reason over 500 characters.
   "errors.reasonTooLong": "i_reject_reason_too_long",
-  // MGT-169 quiet rejection under payment_results_v2: no approved sentence; the generic text (the panel hides 不通過 there).
+  // MGT-169 quiet rejection under payment_results_v2: no approved sentence; the generic text, for a rejection that skips the quiet path (the money page panel does offer 不通過 there).
   "errors.paymentResultsActive": "i_generic",
   "errors.reportConfirmed": "i_report_confirmed",
   "errors.proxyOwnerConfirmRequired": "i_forbidden",
@@ -65,6 +72,8 @@ export const ERRORS: Record<string, string> = {
   "errors.phone": "i_phone",
   "errors.meter": "i_meter",
   "errors.utilityMethod": "i_utility_method_skip",
+  "errors.leaseEndUnknown": "i_lease_end_unknown",
+  "errors.moveOutUnconfirmed": "i_move_out_unconfirmed",
   // B-109b posting blocks (a config spanning units / a whole unit; missing or estimated readings; an archived or
   // missing selected room; 平均分攤 under a revision). No approved
   // sentence yet: the generic text until P52 copy exists; the key itself is the status.
@@ -75,6 +84,12 @@ export const ERRORS: Record<string, string> = {
   "errors.utilityState": "i_utility_state",
   "errors.utilityOverlap": "i_utility_overlap",
   "errors.utilityPeriod": "i_utility_period",
+  "errors.taipowerPayer": "i_taipower_missing",
+  "errors.taipowerAnswered": "i_taipower_answered",
+  "errors.taipowerOwnerPays": "i_taipower_owner_pays",
+  "errors.taipowerBillExists": "i_taipower_bill_exists",
+  "errors.taipowerOldShare": "i_taipower_old_share",
+  "errors.taipowerBillFixed": "i_taipower_bill_fixed",
   "errors.billExists": "i_bill_exists",
   "errors.offboardingBillingAndRepairs": "i_offboarding_billing_and_repairs",
   "errors.lastAdmin": "i_last_admin",
@@ -94,6 +109,7 @@ export const ERRORS: Record<string, string> = {
   "errors.photoStorage": "i_photo_storage",
   "errors.photoLimit": "i_photo_limit",
   "errors.date": "i_date_invalid",
+  "errors.paidFuture": "i_paid_future",
   "errors.idNumber": "i_idv_bad_number",
   "errors.idPhoto": "i_idv_bad_photo",
   "errors.idPhotoType": "i_id_photo_type",
@@ -104,6 +120,8 @@ export const ERRORS: Record<string, string> = {
   "errors.portalMismatch": "i_portal_link_mismatch",
   "errors.portalTimeout": "i_portal_timeout",
   "errors.portalRenew": "i_portal_renew",
+  "errors.joinChanged": "i_join_changed", // PLT-77-AC8
+  "errors.joinInviteClosed": "i_join_invite_closed", // PLT-77-AC9
   "errors.rateLimited": "i_uli_rate_limited",
 };
 

@@ -146,7 +146,7 @@ test("e-sign schema, service adapter, permissions and retained evidence", async 
         await client.query(
           `INSERT INTO leases
            (id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
-           VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',10000,5000)`,
+           VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',10000,5000)`,
           [leaseId, org, propertyId, unitId],
         );
 
@@ -329,7 +329,7 @@ test("e-sign schema, service adapter, permissions and retained evidence", async 
 
         const retryUnit=randomUUID(), retryLease=randomUUID();
         await client.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'Retry unit')`,[retryUnit,org,propertyId]);
-        await client.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0,0)`,[retryLease,org,propertyId,retryUnit]);
+        await client.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0,0)`,[retryLease,org,propertyId,retryUnit]);
         await client.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary')`,[org,retryLease,contact]);
         const retryDoc=(await client.query<{id:string}>(`INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,number_masked,storage_path,encryption_key_ref,review_status,created_by) VALUES ($1,$2,$3,'passport','A**789',$4,'fixture-key','pending_review',$5) RETURNING id::text`,[org,contact,retryLease,`${org}/${retryLease}/doc`,adminId])).rows[0].id;
         for (const slot of ["front","selfie"]) await client.query(`INSERT INTO identity_document_photos(org_id,document_id,slot,storage_path,mime_type,size_bytes,sha256) VALUES ($1,$2,$3,$4,'image/jpeg',4,'abc')`,[org,retryDoc,slot,`${org}/${retryLease}/${slot}`]);
@@ -357,7 +357,7 @@ test("e-sign schema, service adapter, permissions and retained evidence", async 
         assert.equal((await client.query(`SELECT 1 FROM invoices WHERE lease_id=$1`,[retryLease])).rowCount,0);
         const retryMeter=randomUUID(), retryRun=randomUUID();
         await client.query(`INSERT INTO meters(id,org_id,property_id,unit_id,utility,rate_minor_per_unit) VALUES ($1,$2,$3,$4,'water',10000)`,[retryMeter,org,propertyId,retryUnit]);
-        await client.query(`INSERT INTO utility_allocation_runs(id,org_id,meter_id,period_start,period_end,split_method,rate_source,currency,total_usage,rate_minor_per_unit,total_amount_minor) VALUES ($1,$2,$3,'2026-01-01','2026-01-31','none','fixed_rate','TWD',1,10000,10000)`,[retryRun,org,retryMeter]);
+        await client.query(`INSERT INTO utility_allocation_runs(id,org_id,meter_id,period_start,period_end,split_method,rate_source,currency,total_usage,rate_minor_per_unit,total_amount_minor) VALUES ($1,$2,$3,'2032-01-01','2032-01-31','none','fixed_rate','TWD',1,10000,10000)`,[retryRun,org,retryMeter]);
         await client.query(`INSERT INTO utility_allocation_lines(org_id,run_id,lease_id,share_ratio,allocated_usage,amount_minor) VALUES ($1,$2,$3,1,1,10000)`,[org,retryRun,retryLease]);
         await assert.rejects(asService(() => client.query(`UPDATE leases SET deposit_amount_minor=5000 WHERE id=$1`,[retryLease])),
           (error:unknown)=>(error as {code?:string}).code==="23514");
@@ -371,7 +371,7 @@ test("e-sign schema, service adapter, permissions and retained evidence", async 
         await client.query("SET CONSTRAINTS app.b001_completion_financials DEFERRED");
         await client.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'Zero unit')`,[zeroUnit,org,propertyId]);
         await client.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
-          VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0,0)`,[zeroLease,org,propertyId,zeroUnit]);
+          VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0,0)`,[zeroLease,org,propertyId,zeroUnit]);
         await client.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary')`,[org,zeroLease,contact]);
         const zeroDoc=(await client.query<{id:string}>(`INSERT INTO identity_documents(org_id,contact_id,lease_id,doc_type,number_masked,storage_path,encryption_key_ref,review_status,created_by)
           VALUES ($1,$2,$3,'passport','A**789',$4,'fixture-key','pending_review',$5) RETURNING id::text`,[org,contact,zeroLease,`${org}/${zeroLease}/doc`,adminId])).rows[0].id;
@@ -553,7 +553,7 @@ test("mounted action service on PG: Email replay, permissions, atomic replacemen
         );
         await client.query("INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'Synthetic mounted unit')", [unitId, ORG_ID, propertyId]);
         await client.query(
-          "INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',10000)",
+          "INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',10000)",
           [leaseId, ORG_ID, propertyId, unitId],
         );
         const contacts = await client.query<{ id: string; user_id: string }>(

@@ -6,6 +6,7 @@ import { withClient } from "./db";
 import { FlowError } from "./errors";
 import { can, PERMS, type PermKey } from "./perms";
 import { canInvite, firstIncompleteStep, readCompletedAt, setupChecklist, type SetupDone } from "./onboarding-progress-rules";
+import { SETUP_STEPS_V3_SQL, setupStepsV3, type SetupFactsV3 } from "./setup-steps-v3";
 import type { Session } from "./types";
 
 type Counts = { units: number; only_unit: string | null; has_units: boolean; invitations: number; bindings: number; bound_tenants: number; tenant_ready: number; leases: number; unjoined_leases: string[]; current_leases: string[] };
@@ -159,10 +160,12 @@ async function readSetupSnapshotOn(client: Client, session: Session, readPermiss
   const targetLeases = org.invite_on ? counts.current_leases : counts.unjoined_leases;
   const inviteHref = inviteMode === "no_lease" ? unmappedEntryOk ? "/m/leases/new" : "/m/leases"
     : (org.invite_on ? targetLeases.length > 0 : targetLeases.length === 1) ? `/m/leases/${targetLeases[0]}` : "/m/leases";
-  return { step: firstIncompleteStep(done), checklistOn, hasUnits: counts.has_units, unmappedEntryOk, customAuthority: !!session.customRole,
+  const progress: SetupProgress = { step: firstIncompleteStep(done), checklistOn, hasUnits: counts.has_units, unmappedEntryOk, customAuthority: !!session.customRole,
     tenantJoined, inviteMode, inviteHref: canInvite(key => can(session, key)) ? inviteHref : "/m/leases",
     permissions: PERMS.flatMap(([key]) => can(session, key) ? [key] : []),
     checklist: checklistOn ? setupChecklist(done, completedAt, key => can(session, key)) : null };
+  if (!checklistOn) return progress;
+  return setupStepsV3(session, progress, (await client.query<SetupFactsV3>(SETUP_STEPS_V3_SQL, [session.orgId, completedAt !== null])).rows[0]);
 }
 
 export async function readSetupStep(session: Session): Promise<SetupProgress> {

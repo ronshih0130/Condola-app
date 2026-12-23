@@ -2,22 +2,48 @@ import React from "react";
 import type {StaffVisit} from "../../../../server/b095-vendor-visit";
 import {visitDisplay,visitSelection} from "../../../../lib/b095-visit-time";
 import {PhoneAgreementDialog} from "../../vendor/vendor-visit-phone";
+import {ticketRelayCopy} from "../../../../i18n/lanes/brand-v3-ticket-relay";
 import {vendorVisitCopy as copy} from "../../../../i18n/lanes/brand-v3-vendor-visit";
+import {plt77} from "../../../../i18n/lanes/brand-v3-plt77";
+
+/** PLT-77-AC11: the tenant's join was cancelled, so the permission and the times it gave are gone. Until a new time is
+ * agreed this replaces the visit's own line. A time agreed by phone can be recorded here as before. */
+function TicketVisitEnded({visit,ticketId,subject,vendor,nowIso,notice}:{
+ visit:StaffVisit|null;ticketId:string;subject:string;vendor:string|null;nowIso:string;notice:"vendor"|"none";
+}){
+ return <section className="card pad b095-manager-visit" data-testid="join-visit-ended">
+  <p role="status">{notice==="vendor"?plt77.visitVendor:plt77.visitNone}</p>
+  <dl className="row wrap"><dt>{plt77.vendor}</dt><dd>{vendor??plt77.noVendor}</dd>
+   <dt>{plt77.arrival}</dt><dd>{plt77.noTime}</dd></dl>
+  {visit&&visit.blocker===null&&vendor?<PhoneAgreementDialog scope={{type:"staff",ticketId}} timezone={visit.timezone} slots={visit.currentSlots}
+    nowIso={nowIso} subject={`${subject}・${vendor}`} prefill={null}/>:null}
+ </section>;
+}
+
+/** The lead while no time stands. 「等師傅提時間」 only when nothing stops the assigned vendor from offering one (MGT-146-AC7,
+ * AC11). An ended repair, an estimate that is not approved and a missing answer from the tenant have no line here. */
+function noTimeLead(visit:StaffVisit,vendor:string|null){
+ if(visit.blocker==="closed"||visit.blocker==="work_not_allowed"||visit.blocker==="no_choice")return null;
+ if(visit.blocker==="authorised_entry")return "授權進入";
+ if(!vendor)return ticketRelayCopy("zh-TW").mntStatus.awaiting_dispatch;
+ return visit.blocker==="no_version"?copy.estimateFirst:"等師傅提時間";
+}
 
 /** R13-RV-MGR, rendered only after the authorized B095 reader returned the
  * current ticket's visit. B096 owns the opener: we do not invent its value. */
-export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso}:{
- visit:StaffVisit;ticketId:string;subject:string;vendor:string|null;nowIso:string;
+export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso,notice}:{
+ visit:StaffVisit|null;ticketId:string;subject:string;vendor:string|null;nowIso:string;notice?:"vendor"|"none"|null;
 }){
- if(!visit.choice)return null;
+ if(notice)return <TicketVisitEnded visit={visit} ticketId={ticketId} subject={subject} vendor={vendor} nowIso={nowIso} notice={notice}/>;
+ if(!visit?.choice)return null;
  const when=visitDisplay(visit.start,visit.timezone);
  const recorder=visit.recordedByName??(visit.recordedBy==="vendor"?"廠商":visit.recordedBy==="staff"?"管理方":null);
  const lead=visit.state==="question"? "等租客確認":
   visit.state==="agreed"&&when?(visit.phoneAgreed&&recorder?`${when} 到場・電話約定（${recorder}記下）`:`${when} 到場・已確認`):
-  visit.state==="informed"&&when?`${when} 進屋・授權進入`:"等師傅提時間";
+  visit.state==="informed"&&when?`${when} 進屋・授權進入`:noTimeLead(visit,vendor);
  const canPhone=visit.choice==="home"&&visit.blocker===null&&["none","question","waiting"].includes(visit.state)&&Boolean(vendor);
  return <section className="card pad b095-manager-visit" data-testid="b095-manager-visit">
-  <h2>來訪</h2><p className="b095-visit-lead">{lead}</p>
+  <h2>來訪</h2>{lead?<p className="b095-visit-lead">{lead}</p>:null}
   {visit.state==="question"&&when?<p>師傅提出 {when}</p>:null}
   {visit.state==="waiting"&&visit.priorStart?<p>師傅提出 <s>{visitDisplay(visit.priorStart,visit.timezone)}</s></p>:null}
   {visit.proposalReason&&["question","waiting"].includes(visit.state)?<p>師傅說明：{visit.proposalReason}</p>:null}

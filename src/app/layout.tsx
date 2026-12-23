@@ -14,8 +14,10 @@ import { brandV2EnabledForOrg, brandMetadata, BRAND_V2_THEME_COLOR, LEGACY_THEME
 import { sandboxChrome } from "@/server/sandbox";
 import { readSession, requestPrefs } from "@/server/session";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
-import { brandRoot } from "@/lib/brand-root";
+import { BRAND_V4_THEME_COLOR, brandV4ForRequest } from "@/server/brand-v4";
+import { attachBrandV4, brandRoot } from "@/lib/brand-root";
 import { RoleAvatar } from "@/components/v3/role-avatar";
+import { headerName } from "@/server/header-name";
 import { vendorWorkbenchBrandOrg } from "@/server/vendor-workbench";
 import "./globals.css";
 import "./ui-targets.css";
@@ -25,7 +27,9 @@ export const dynamic = "force-dynamic";
 export async function generateViewport(): Promise<Viewport> {
   const session = await readSession();
   const brandOrg = session?.orgId ?? await vendorWorkbenchBrandOrg();
-  return { themeColor: (await brandV2EnabledForOrg(brandOrg)) ? BRAND_V2_THEME_COLOR : LEGACY_THEME_COLOR };
+  const v2 = await brandV2EnabledForOrg(brandOrg);
+  if (v2 && await brandV4ForRequest(brandOrg)) return { themeColor: BRAND_V4_THEME_COLOR };
+  return { themeColor: v2 ? BRAND_V2_THEME_COLOR : LEGACY_THEME_COLOR };
 }
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -36,6 +40,7 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const prefs = await requestPrefs();
   const session = await readSession();
+  const name = session ? await headerName(session.name) : null;
   const chrome = await sandboxChrome(session);
   const t = makeT(prefs.locale);
   const showReset = demoModeEnabled() && session?.kind === "staff" && session.role === "admin";
@@ -44,6 +49,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const v2 = await brandV2EnabledForOrg(brandOrg);
   const v3 = await brandV3EnabledForOrg(brandOrg);
   const root = brandRoot({ v2, v3 });
+  // Brand 4.0 step 0: brand_v4 for a known organization, BRAND_V4_PUBLIC on the sign-in pages. Both default OFF.
+  if (v2 && await brandV4ForRequest(brandOrg)) attachBrandV4(root);
   const pageStylesheets = root.stylesheets.slice(1);
   const body = (
     <body data-line-csrf-cookie={stagingCsrfCookieName()}>
@@ -58,7 +65,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           </label>
           {v2 ? <BrandLink v2 /> : <BrandLink />}
           <span className="top-extra">
-            {session ? <span className="small">{v3 ? <RoleAvatar role={session.kind === "staff" ? "m" : session.kind === "owner" ? "o" : "t"} locale={prefs.locale} name={session.name} decorative /> : null}{session.name}</span> : <a href="/login">{t("i_sign_in")}</a>}
+            {session ? <span className="small">{v3 && name !== null ? <RoleAvatar role={session.kind === "staff" ? "m" : session.kind === "owner" ? "o" : "t"} locale={prefs.locale} name={name} decorative /> : null}{name}</span> : <a href="/login">{t("i_sign_in")}</a>}
           </span>
           <span className="locale-slot">
             <LocaleLinks />

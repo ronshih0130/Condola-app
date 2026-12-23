@@ -1,6 +1,5 @@
 import { readOwnerContactNotificationOff } from "@/server/contact-notification-state";
 import { contactNotificationCopy } from "@/i18n/lanes/notification-center";
-import { m176Enabled } from "@/server/mgt176-payee";
 import { randomUUID } from "node:crypto";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
@@ -13,9 +12,11 @@ import { PortalResendEntry } from "@/components/portal-resend-entry";
 import { PortalInviteButton } from "@/components/portal-invite-button";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { InviteCardV3 } from "@/components/v3/m/invite-card";
+import { JoinCardV3 } from "@/components/v3/m/join-card";
 import { inviteCardCopy } from "@/i18n/lanes/brand-v3-invite-card";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { inviteCardV3, type InviteCardData } from "@/server/invite-card";
+import { joinCard } from "@/server/join-card";
 import { actionCorrectOwner } from "@/server/owner-contact-actions";
 import { portalLoginReady } from "@/server/portal-invite";
 import { ownerInviteState } from "@/server/owner-invite-state";
@@ -23,7 +24,6 @@ import { listProperties, ownerEditor } from "@/server/queries";
 import { isUuid } from "@/server/repair-rules";
 import { getSession } from "@/server/session";
 import Link from "@/components/link";
-import { custodianSettingsEnabled } from "@/server/b135b-custodian";
 import { brandV3CustodianCopy } from "@/i18n/lanes/brand-v3-custodian";
 
 export const dynamic = "force-dynamic";
@@ -47,9 +47,9 @@ export default async function EditOwnerPage({
   const notificationOff = await readOwnerContactNotificationOff(session, owner.id);
   const notificationLabel = notificationOff ? contactNotificationCopy[session.locale].off : "";
   const staffInviter = session.role === "admin" || session.role === "manager";
-  // B-135(b) PR 4 (S2-custodian): 「帳務設定」 entry, only under Brand 3.0 with the custodian flag on, for roles that can read it.
+  // 「帳務設定」 entry under Brand 3.0, for roles that can read it: 「管理費」 is always there (MGT-197), the other cards by their flags.
   const billing = session.kind === "staff" && ["admin", "manager", "accountant"].includes(session.role ?? "")
-    && await brandV3EnabledForOrg(session.orgId).catch(() => false) && (await custodianSettingsEnabled(session) || await m176Enabled(session))
+    && await brandV3EnabledForOrg(session.orgId).catch(() => false)
     ? <nav className="card" aria-label={brandV3CustodianCopy(session.locale).billingEntry} data-testid="owner-billing-entry">
         <Link className="btn" href={`/m/owners/${encodeURIComponent(owner.id)}/billing`}>{brandV3CustodianCopy(session.locale).billingEntry} ›</Link>
       </nav>
@@ -61,6 +61,8 @@ export default async function EditOwnerPage({
     : null;
   // R20-INVITE-ELSEWHERE-O (MGT-160-AC9): a pending invitation elsewhere also gets the 3.0 page, without actions.
   const cardData = card && card.state !== "joined" ? card : null;
+  // PLT-74-AC7 / PLT-77: 「已加入」 replaces 「邀請」, and a cancelled join stays on the page. zh-TW only.
+  const join = card && session.locale === "zh-TW" ? await joinCard(session, owner.id).catch(() => null) : null;
   const inviteArea = {
     name: owner.name, phone: owner.phone, email: owner.email,
     withdrawn: invite.withdrawn && (!card || card.state === "none"),
@@ -79,8 +81,11 @@ export default async function EditOwnerPage({
         <ErrorBanner t={t} error={query.error} />
         <div key={`${owner.id}:${invite.revision}:${query.try ?? ""}`} data-owner-page={owner.id} className="v3-invite-page">
           <OwnerInviteArea {...inviteArea}>
-            <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} name={owner.name} data={cardData}
-              requestId={randomUUID()} locale={session.locale} />
+            {join && !join.joined ? <JoinCardV3 card={join} kind="owner" contactId={owner.id} name={owner.name} live={cardData.state !== "none"}>
+              <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} name={owner.name} data={cardData}
+                requestId={randomUUID()} locale={session.locale} />
+            </JoinCardV3> : <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} name={owner.name} data={cardData}
+              requestId={randomUUID()} locale={session.locale} />}
           </OwnerInviteArea>
           <OwnerForm
             key={owner.id}
@@ -108,7 +113,9 @@ export default async function EditOwnerPage({
       <ErrorBanner t={t} error={query.error} />
       <div key={`${owner.id}:${invite.revision}:${query.try ?? ""}`} data-owner-page={owner.id}>
         <OwnerInviteArea {...inviteArea}>
-          {staffInviter ? (
+          {join?.joined ? (
+            <JoinCardV3 card={join} kind="owner" contactId={owner.id} name={owner.name} />
+          ) : staffInviter ? (
             <PortalInviteButton key={owner.id} kind="owner" contactId={owner.id} activated={activated} reinviting={inviteArea.withdrawn} />
           ) : null}
           <PortalResendEntry session={session} kind="owner" contactId={owner.id} />

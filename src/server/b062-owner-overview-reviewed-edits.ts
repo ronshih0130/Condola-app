@@ -23,6 +23,29 @@ export function withoutM176OwnerLayoutEdits(text: string): string {
   }, text);
 }
 
+// Spec-Change: OWN-37-AC1 — reverse the exact edits that keep an earlier signing mail's target, before the same proof.
+export const OWNER_MAIL_LAYOUT_EDITS = [
+  ["import { getSession } from \"@/server/session\";\n",
+    "import { getSession, readSession } from \"@/server/session\";\nimport { OWNER_SIGNING_MAIL_PATH, signingMailTarget } from \"@/lib/signing-mail\";\n"],
+  ["", `  // OWN-37-AC1: a signing mail sent earlier (/o/leases/<lease>/esign?caseId&versionId) keeps its target through sign-in and consent.
+  const request = await headers();
+  const mail = signingMailTarget(request.get("x-signing-mail"), OWNER_SIGNING_MAIL_PATH);
+  if (mail && !await readSession()) redirect(\`/login?next=\${encodeURIComponent(mail)}\`);
+`],
+  ["  const path = (await headers()).get(\"x-pathname\") || \"\";\n  await requireCurrentConsent(session, \"page\", path || \"/o\");\n",
+    `  const path = request.get("x-pathname") || "";
+  await requireCurrentConsent(session, "page", mail || path || "/o");
+  // Whichever company is open: the route finds the signing's own company and asks that one's setting.
+  if (mail) redirect(mail);
+`],
+] as const;
+export function withoutOwnerMailLayoutEdits(text: string): string {
+  return OWNER_MAIL_LAYOUT_EDITS.reduce((out, [before, after]) => {
+    if (out.split(after).length - 1 !== 1) throw new Error("OWN-37 host edit must apply exactly once");
+    return out.replace(after, () => before);
+  }, text);
+}
+
 export const B062_HOST_BASE = "135bb2ea8da6cdfb2a2e280b0e9f440f070bbdda";
 export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
   "src/app/o/layout.tsx": [
@@ -44,6 +67,13 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ]
   ],
   "src/app/o/page.tsx": [
+    // Spec-Change: OWN-39-AC1: a next lease's state on 首頁, also while 總覽 holds 「我的物件」, in the owner's calendar.
+    ["import { OwnerUnitsView } from", "import { OwnerUnitsView, shownNext } from"],
+    ["", '  const listed = overview && state.status === "ready" ? await ownerUnits(session) : undefined;\n  const upcoming = listed?.state === "ready" ? listed.rows.filter(shownNext) : [];\n'],
+    ["", '    {/* OWN-39-AC1: while 總覽 holds 「我的物件」, 首頁 still says how far a lease has come, for exactly those spaces. */}\n    {upcoming.length ? <OwnerUnitsView result={{ state: "ready", rows: upcoming }} locale={session.locale} calendar={session.calendar} /> : null}\n'],
+    ["", " calendar={session.calendar}"],
+    // Spec-Change: MGT-203-AC5: the signing cards come with their count, for the first line of 首頁.
+    ['import { SigningHome3 } from', 'import { OwnerSigningHome3 } from'],
     // OWN-38-AC1…AC9: exact additional owner-payment host edits.
     ["", 'import { PaymentRecords } from "@/components/v3/owner/payment-records";\nimport { ownerPaymentRecords } from "@/server/b062-owner-payments";\nimport { ownerPaymentsEnabled, isOwnerPaymentPersona } from "@/server/b062-owner-payment-context";\nimport { ownerPendingPaymentsAction } from "@/server/b062-owner-payment-actions";\n'],
     ["", '  const paymentEnabled = isOwnerPaymentPersona(session) && await ownerPaymentsEnabled(session);\n  if (paymentEnabled && params.paymentRecords === "1") return <PaymentRecords locale={session.locale} rows={await ownerPaymentRecords(session)} />;\n  const payments = paymentEnabled ? await ownerPendingPaymentsAction() : undefined;\n'],
@@ -92,7 +122,7 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ],
     [
       "firm={privacy.name} signing={await SigningHome3({ session })} />",
-      "firm={privacy.name} signing={await SigningHome3({ session })} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}\n      summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} /></Suspense> : undefined} />"
+      "firm={privacy.name} {...await OwnerSigningHome3(session)} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}\n      summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} units={listed} /></Suspense> : undefined} />"
     ],
     [
       "",

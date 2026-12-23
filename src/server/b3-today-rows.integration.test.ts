@@ -4,6 +4,7 @@ import test from "node:test";
 import { staffRepairTodayTurns, staffRepairTurns } from "./b3-repair-turns";
 import { todayRepairRows } from "./b3-today-repairs";
 import { TODAY_KIND_FLAGS, todayBankTurn, todayMonthCloseTurn, todayReplyTurn } from "./b3-today-kinds";
+import { monthCloseReadiness } from "./b3-month-close";
 import { query } from "./db";
 import { FlowError } from "./errors";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -97,11 +98,18 @@ async function owner(o: Org, statement: string | null, period = "2026-10") {
   if (statement) await query(`INSERT INTO owner_statements (org_id, owner_contact_id, currency, period_start, period_end, status)
     VALUES ($1, $2, 'TWD', $3::date, ($3::date + interval '1 month - 1 day')::date, $4::statement_status)`, [o.orgId, c, `${period}-01`, statement]);
 }
+async function spent(o: Org, day: string) {
+  await query(`INSERT INTO expenses (org_id, property_id, category, currency, amount_minor, incurred_on, paid_by, bill_to, status)
+    VALUES ($1, $2, 'other', 'TWD', 1000, $3, 'manager_firm', 'owner', 'posted')`, [o.orgId, o.property, day]);
+}
 test("月結: after the 5th (org-local) last month not closed, counting owners still without a statement; closing clears it", async () => {
   // Another org's owners and closes never leak into this org's row (cross-org isolation).
   const other = await makeOrg(); await owner(other, null); await owner(other, null); await owner(other, null); await owner(other, null);
   const o = await makeOrg();
   await owner(o, null); await owner(o, null); await owner(o, "issued"); await owner(o, "void");
+  // Spec-Change: MGT-193-AC2, one definition with 月結: a month without money is never asked for, and the row stays until the close.
+  assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, AFTER_5TH), { state: "ready", row: null }, "nothing recorded in October");
+  await spent(o, "2026-10-31"); await spent(other, "2026-10-01");
   const row = { period: "2026-10", month: 10, owners: 3, since: "2026-11-01" };
   assert.deepEqual(await todayMonthCloseTurn(o.staff.accountant, AFTER_5TH), { state: "ready", row });
   assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, LOCAL_6TH), { state: "ready", row });
@@ -113,9 +121,39 @@ test("月結: after the 5th (org-local) last month not closed, counting owners s
   await query(`INSERT INTO month_closes (org_id, period_month, closed_by) VALUES ($1, '2026-10-01'::date, $2)`, [o.orgId, o.staff.admin.userId]);
   assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, AFTER_5TH), { state: "ready", row: null });
   for (const role of ["manager", "maintenance"] as const) await assert.rejects(todayMonthCloseTurn(o.staff[role], AFTER_5TH), denied);
-  // No owner waiting: the approved line needs {k} > 0, so that case has no row (GS-44).
-  assert.deepEqual(await todayMonthCloseTurn((await makeOrg()).staff.admin, AFTER_5TH), { state: "ready", row: null });
+  // Spec-Change: MGT-193-AC2, every owner has a report but the month is still open (this case had no row).
+  const done = await makeOrg(); await spent(done, "2026-10-15"); await owner(done, "issued");
+  assert.deepEqual(await todayMonthCloseTurn(done.staff.admin, AFTER_5TH), { state: "ready", row: { ...row, owners: 0 } });
+  await query(`INSERT INTO month_closes (org_id, period_month, closed_by) VALUES ($1, '2026-11-01'::date, $2)`, [done.orgId, done.staff.admin.userId]);
+  assert.deepEqual(await todayMonthCloseTurn(done.staff.admin, AFTER_5TH), { state: "ready", row: null }, "a later close covers October");
+  // An older open month is the one 月結 asks for first, so it is the row's month, also before the 6th and with nothing in October.
+  const older = await makeOrg(); await spent(older, "2026-08-15"); await owner(older, null);
+  const august = { period: "2026-08", month: 8, owners: 1, since: "2026-09-01" };
+  for (const when of [ON_5TH, AFTER_5TH]) assert.deepEqual(await todayMonthCloseTurn(older.staff.admin, when), { state: "ready", row: august });
+  await spent(older, "2026-10-15");
+  assert.deepEqual(await todayMonthCloseTurn(older.staff.admin, AFTER_5TH), { state: "ready", row: august });
+  await query(`INSERT INTO month_closes (org_id, period_month, closed_by) VALUES ($1, '2026-08-01'::date, $2)`, [older.orgId, older.staff.admin.userId]);
+  assert.deepEqual(await todayMonthCloseTurn(older.staff.admin, ON_5TH), { state: "ready", row: null });
+  assert.deepEqual(await todayMonthCloseTurn(older.staff.admin, AFTER_5TH), { state: "ready", row: { ...row, owners: 1 } });
   assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, { v3: async () => false }), { state: "off" });
+});
+
+// MGT-193-AC2: only months with money recorded here are asked for. A lease's own dates never are.
+test("月結: a company that joined mid-year with older leases starts at its first recorded money", async () => {
+  const o = await makeOrg({ brand_v2: true, brand_v3: true }); await owner(o, null);
+  const unit = (await query<{ id: string }>(`INSERT INTO units (org_id, property_id, label) VALUES ($1, $2, 'A') RETURNING id::text`, [o.orgId, o.property])).rows[0].id;
+  const lease = (await query<{ id: string }>(`INSERT INTO leases (org_id, property_id, unit_id, target_unit_id, status, start_date, currency, rent_amount_minor)
+    VALUES ($1, $2, $3, $3, 'active', '2024-03-01', 'TWD', 100) RETURNING id::text`, [o.orgId, o.property, unit])).rows[0].id;
+  const bill = async (from: string, status: string) => query(`INSERT INTO invoices (org_id, property_id, lease_id, invoice_number, currency, status, period_start, due_date, void_reason)
+    VALUES ($1, $2, $3, $4, 'TWD', $5::invoice_status, $6::date, $6::date, 'synthetic')`, [o.orgId, o.property, lease, randomUUID().slice(0, 12), status, from]);
+  assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, AFTER_5TH), { state: "ready", row: null }, "an old lease alone asks for nothing");
+  await bill("2026-03-01", "void"); await bill("2026-04-01", "written_off");
+  assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, AFTER_5TH), { state: "ready", row: null }, "a voided or written-off bill leaves nothing to close");
+  await bill("2026-09-01", "open");
+  const row = { period: "2026-09", month: 9, owners: 1, since: "2026-10-01" };
+  assert.deepEqual(await todayMonthCloseTurn(o.staff.admin, AFTER_5TH), { state: "ready", row });
+  assert.equal((await monthCloseReadiness(o.staff.admin, "2026-10"))?.earlier, "2026-09");
+  assert.equal((await monthCloseReadiness(o.staff.admin, "2026-09"))?.earlier, null, "nothing before the first recorded month");
 });
 
 async function thread(o: Org, messages: ("tenant" | "staff" | "system" | "deleted-staff" | "stranger" | "guarantor")[]) {

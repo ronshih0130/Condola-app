@@ -110,11 +110,18 @@ test("T-S1-5 the token appears only in the expanded form's hidden input, never i
 // Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
 // The former PLT-56-AC1 R10-JOIN-DEAD component test is replaced by the #490 regression below.
 
-test("PLT-56-AC7 another signed-in account shows today's content inside the 3.0 card", () => {
-  const html = renderToStaticMarkup(<InviteOtherAccountV3 locale="zh-TW" company="安居物業" inviteEmail="a@example.com"
-    currentEmail="b@example.com" signOutAction="/api/auth/sign-out?next=%2Faccept%2Fx" />);
-  for (const id of ["portal-invite-title", "portal-email", "portal-other-account", "portal-sign-out-continue"]) assert.ok(html.includes(`data-testid="${id}"`), id);
-  assert.ok(html.includes('class="inv-v3"'));
+// Spec-Change: 20-build/specs/B-033.md:34 — the page says the approved sentence and names no account at all: no Email field, no name.
+test("PLT-56-AC7 / PLT-76-AC11 another signed-in account: the approved sentence, the sign-out button, and nobody's name or Email", () => {
+  for (const [locale, sentence, button] of [
+    ["zh-TW", "你目前登入的是另一個帳號。請先登出，再繼續加入安居物業。", "登出並繼續"],
+    ["en", "You are signed in to a different account. Please sign out first, then continue joining 安居物業.", "Sign out and continue"],
+  ] as const) {
+    const html = renderToStaticMarkup(<InviteOtherAccountV3 locale={locale} company="安居物業" signOutAction="/api/auth/sign-out?next=%2Faccept%2Fx" />);
+    assert.ok(html.includes(`data-testid="portal-other-account">${sentence}<`), locale);
+    assert.ok(html.includes(`data-testid="portal-sign-out-continue">${button}<`), locale);
+    assert.ok(html.includes('data-testid="portal-invite-title"') && html.includes('class="inv-v3"'));
+    assert.doesNotMatch(html, /portal-email|<input|@/);
+  }
 });
 
 test("Round 16 tone: S1's new strings use the approved formal versions and 你, never 您", () => {
@@ -880,7 +887,8 @@ test("PLT-59 accept page: card ON + secret missing renders no LINE button and a 
 
 // CoS staging E2E 12/09: the wrong-account screen showed the invitee's full email to whoever was signed in, and
 // used 您. Another person's address is masked (maskInviteEmail, as on the staff side) in both lanes; tone keeps 你.
-test("accept page, signed in as another account: the invitee's email is masked and the line uses 你", async () => {
+// Spec-Change: 20-build/specs/B-033.md:34 — the 3.0 page now shows neither Email, not even masked; the older page is unchanged.
+test("accept page, signed in as another account: neither person's email is on the page and the line uses 你", async () => {
   const source = readFileSync("src/app/accept/[token]/page.tsx", "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
   const zh = JSON.parse(readFileSync("src/i18n/zh-TW.json", "utf8")) as Record<string, string>;
@@ -905,9 +913,8 @@ test("accept page, signed in as another account: the invitee's email is masked a
   new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
   const html = renderToStaticMarkup(await exports.default!({ params: Promise.resolve({ token: TOKEN }), searchParams: Promise.resolve({}) }));
   assert.match(html, /data-testid="portal-other-account"/);
-  assert.doesNotMatch(html, /invitee-person@example\.test/, "full invitee email must not reach another signed-in account");
-  assert.match(html, /i\*\*\*@example\.test/);
-  assert.match(html, /你目前登入的是/);
+  assert.doesNotMatch(html, /invitee-person|someone\.else|example\.test/, "no email, masked or not");
+  assert.match(html, /你目前登入的是另一個帳號。請先登出，再繼續加入安居物業。/);
   assert.doesNotMatch(html, /您/);
   // The legacy (non-3.0) lane renders the same masked value in both places.
   const legacy = source.slice(source.indexOf('data-testid="portal-invite-title"'), source.indexOf("<AcceptForm"));
@@ -1011,10 +1018,34 @@ test("PLT-59 login OFF byte pin: only the new gated outline link is added", () =
   const liveLine = emailForm ? await loginLineEntry(prefs.locale) : null;
 `, "")
   .replace('            {liveLine}\n', "")
+  // Spec-Change: PLT-77-AC5 (stories.md) — remove only the account whose join was cancelled, before both original pins.
+  .replace('import { removedCompany } from "@/server/join-removed";\n', "")
+  .replace('searchParams: Promise<{ other?: string; error?: string;', 'searchParams: Promise<{ error?: string;')
+  .replace(`  // PLT-77-AC5: signed in, but the last access was a cancelled join. Any answer of a sign-in attempt still shows here.
+  if (!session && !params.other && !params.error && !params.step && !params.email && !params.reset
+    && await removedCompany().catch(() => null)) redirect("/no-access");
+`, "")
   // Spec-Change: PLT-34 — remove only the second-step wait message before checking both original pins.
   .replace('params.error === "wait" ? t("i_portal_invite_locked") :\n              ', "")
   // Spec-Change: PLT-75-AC3 — remove only the missing-invitation message before checking both original pins.
   .replace('params.error === "line-invite" ? lineTenantCopy(prefs.locale).openInvite :\n              ', "")
+  // Spec-Change: Brand 4.0 (CoS 2026-12-22) — remove only the 4.0 branch, which is off by default, before checking both original pins.
+  .replace(`import { pageBrandV4 } from "@/server/brand-v4";
+import { LoginV4 } from "@/components/v4/login";
+`, "")
+  .replace(`  if (emailForm && await pageBrandV4(session?.orgId)) {
+    return <LoginV4 locale={prefs.locale} line={liveLine?.props.href ?? null} demoLine={demoLine && lineLoginEnabled()} next={next}
+      footer={{ text: loginFooter, demo: footerHasProductLine(loginFooter) }} params={params} errorKey={errorKey}
+      signIn={actionSignIn} lineLogin={actionLineLogin} resend={actionResendSignup} />;
+  }
+`, "")
+  .replace('import { LoginStepV4 } from "@/components/v4/login-step";\n', "")
+  .replace(`  if (!emailForm && await pageBrandV4(session?.orgId)) {
+    return <LoginStepV4 locale={prefs.locale} codes={params.step === "backup" ? backup?.codes ?? [] : null} after={sameAppPath(next) || "/auth/continue"}
+      setup={params.step === "enroll" && challenge?.secret && challenge.otpauth ? { secret: challenge.secret, otpauth: challenge.otpauth } : null} next={next}
+      enroll={params.step === "enroll"} wrong={Boolean(params.error)} demo={demoModeEnabled()} action={actionSecondFactor} />;
+  }
+`, "")
   .replace('            {!liveLine && demoLine && lineLoginEnabled() ? (\n', '            {demoLine && lineLoginEnabled() ? (\n');
  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
  // Spec-Change: PLT-75 AC3. Pin the new source and prove all other bytes still match the old pin.
@@ -1026,7 +1057,7 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
   const source = readFileSync("src/app/login/page.tsx", "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
   const { lineTenantCopy } = await import("../i18n/line-tenant");
-  type Opts = { fail?: "gate" | "admission" | "shape"; params?: object; session?: boolean; reads?: string[]; backupCodes?: boolean };
+  type Opts = { fail?: "gate" | "admission" | "shape"; params?: object; session?: boolean; reads?: string[]; backupCodes?: boolean; removed?: string | Error };
   const offOn = async (enabled: boolean, liffId: string | null = "1234567890-Configured", demo = false, demoLogin = true, opts: Opts = {}) => {
     const noop = () => null;
     const mocks: Record<string, unknown> = {
@@ -1056,9 +1087,11 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       "@/components/auth-hash": { AuthHashForward: noop },
       "@/components/brand": { AuthBrand: noop },
       "@/server/brand-v2": { brandV2Enabled: () => false },
+      "@/server/brand-v4": { pageBrandV4: async () => false },
       "@/line-copy": { appFooterText: (value: string) => value, footerHasProductLine: () => false },
       "@/server/demo": { showDemoLineCopy: () => demo, lineLoginEnabled: () => demoLogin, demoModeEnabled: () => demo },
       "@/server/session": { readSession: async () => (opts.session ? { userId: "u" } : null), requestPrefs: async () => ({ locale: "zh-TW" }) },
+      "@/server/join-removed": { removedCompany: async () => { if (opts.removed instanceof Error) throw opts.removed; return opts.removed ?? null; } },
     };
     const exports: { default?: (props: { searchParams: Promise<object> }) => Promise<React.ReactNode> } = {};
     new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
@@ -1086,6 +1119,13 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
     assert.match(lost, /請打開管理公司傳給你的邀請連結。找不到時，請向管理公司索取。/);
   }
   await assert.rejects(offOn(true, undefined, false, true, { session: true, params: { error: "line-invite" } }), /REDIRECT \/t/);
+  // PLT-77-AC5: only a bare /login sends the removed account on; "use another account" and every sign-in answer stay.
+  await assert.rejects(offOn(true, undefined, false, true, { removed: "Fixture" }), /REDIRECT \/no-access/);
+  await assert.rejects(offOn(true, undefined, false, true, { removed: "Fixture", session: true }), /REDIRECT \/t/);
+  assert.equal(await offOn(true, undefined, false, true, { removed: "Fixture", params: { other: "1" } }), on);
+  assert.equal(await offOn(true, undefined, false, true, { removed: new Error("unavailable") }), on);
+  for (const params of [{ error: "wrong" }, { email: "a@example.com" }, { reset: "1" }])
+    assert.equal(await offOn(true, undefined, false, true, { removed: "Fixture", params }), await offOn(true, undefined, false, true, { params }));
   assert.equal(await offOn(true, null), off);
   assert.equal(await offOn(true, ""), off);
   assert.equal(await offOn(true, "invalid-id"), off);
@@ -1480,14 +1520,14 @@ test("PLT-75 AC7 localized invitation, other account guard and neutral fallback 
   const accept = page.default as typeof import("../app/accept/[token]/page").default;
   const show = async (token: string) => renderToStaticMarkup(await accept({ params: Promise.resolve({ token }), searchParams: Promise.resolve({ line: "again" }) }));
   for (const [lang, again, title, detail, guidance] of [
-    ["zh-TW", "還差一步，請在這裡再按一次「用 LINE 加入」。", "登入尚未完成", "LINE 開啟了另一個視窗，無法在這裡繼續。", "請重新打開原本的連結，或再掃描一次 QR Code。"],
-    ["en", 'One more step: tap "Join with LINE" again here.', "Sign-in isn't finished yet", "LINE opened a different window, and you can't continue here.", "Open the original link again, or scan the QR code again."],
+    ["zh-TW", "LINE 打開了另一個瀏覽器視窗。請在這裡再按一次「用 LINE 加入」，就會繼續。", "登入尚未完成", "LINE 開啟了另一個視窗，無法在這裡繼續。", "請重新打開原本的連結，或再掃描一次 QR Code。"],
+    ["en", 'LINE opened a different browser window. Tap "Join with LINE" again here to continue.', "Sign-in isn't finished yet", "LINE opened a different window, and you can't continue here.", "Open the original link again, or scan the QR code again."],
   ]) {
     locale = lang;
     const normalize = (html: string) => html.replaceAll("&quot;", '"').replaceAll("&#x27;", "'");
     for (let i = 0; i < 2; i++) {
       const html = normalize(await show(alias));
-      assert.ok(html.includes('role="alert">' + again) && html.indexOf(again) < html.indexOf("invite-v3-line"));
+      assert.ok(html.includes('class="inv-v3-next" role="status">' + again) && html.indexOf(again) < html.indexOf("invite-v3-line"));
       assert.ok(html.includes("invite-v3-email") && (locale === "en" || html.includes("用 Email 加入")));
     }
     assert.ok(!normalize(await show(TOKEN)).includes(again));
@@ -1504,4 +1544,59 @@ test("PLT-75 AC7 localized invitation, other account guard and neutral fallback 
     await assert.rejects(show(alias), /\/accept\/line-return$/);
     recovery = true;
   }
+});
+
+test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never brings it back by itself", async () => {
+  const real = createRequire(import.meta.url);
+  const alias = "line-" + "a".repeat(24), phone = "iPhone Mobile Safari";
+  let trip = 1, session: { userId: string; email: string } | null = null, elsewhere = false, agent = phone, email = "fixture";
+  const page = compileInviteReader("../app/accept/[token]/page.tsx", {
+    "next/headers": { headers: async () => new Headers({ "user-agent": agent }), cookies: async () => ({ get: () => undefined }) },
+    "next/navigation": { redirect: (path: string) => { throw Error(path); } },
+    "@/server/line/phone-return": { ...await import("./line/phone-return"), openPhoneReturn: () => ({ token: TOKEN, created: 0, trip }) },
+    "@/server/auth": { describeInviteForPage: async () => ({ view: { state: "ready", kind: "tenant", email, collectEmail: !email }, page: { brandV3: true, firm: "Example" } }) },
+    "@/server/session": { readSession: async () => session, requestPrefs: async () => ({ locale: "zh-TW" }) },
+    "@/server/invite-identity": { describeInviteIdentity: async () => ({ places: ["Room 1"] }) },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => ({ persona: "tenant", orgId: "fixture" }), signedInElsewhere: async () => elsewhere },
+    "@/server/line/card-gate": { lineCardEnabled: async () => true },
+    "@/server/line/invite-handoff": { handoffSecretReady: () => true },
+    "@/server/auth-actions": { actionAcceptInviteV3: noop },
+  }, name => real(name.startsWith("@/") ? fileURLToPath(new URL("../" + name.slice(2), import.meta.url)) : name));
+  const accept = page.default as typeof import("../app/accept/[token]/page").default;
+  const show = async (query: Record<string, string>, token = alias) => renderToStaticMarkup(await accept({ params: Promise.resolve({ token }), searchParams: Promise.resolve(query) }));
+  const inOrder = ["Example邀請你加入租多啦", "租客・Room 1", "LINE 換了一個瀏覽器視窗，請在這裡完成加入。按「同意並加入」後，會再短暫開啟 LINE 一次。",
+    "我同意將 LINE 帳號綁定至此公司的聯絡人並接收通知。", 'data-testid="invite-v3-consent"', ">同意並加入<", ">用 Email 加入<"];
+  const isCard = (html: string) => {
+    const at = inOrder.map(part => html.indexOf(part));
+    assert.ok(at.every((n, i) => n >= 0 && (!i || n > at[i - 1])), at.join());
+    assert.equal(html.match(/type="checkbox"/g)?.length, 2);
+    assert.doesNotMatch(html, /checked=""|已確認|其他 LINE|用 LINE 加入|已有帳號|href="https/);
+  };
+  isCard(await show({ line: "again" }));
+  // The first page is unchanged.
+  const first = await show({}, TOKEN);
+  assert.ok(first.includes("用 LINE 加入") && !first.includes("checkbox") && !first.includes("同意並加入"));
+  // Inside LINE or on a computer there is no such trip: today's page.
+  agent = "iPhone Mobile Line/14.0";
+  assert.ok((await show({ line: "again" })).includes("請在這裡再按一次「用 LINE 加入」"));
+  agent = phone;
+  trip = 2;
+  isCard(await show({ line: "incomplete" }));
+  for (const query of [{}, { line: "again" }] as Record<string, string>[]) await assert.rejects(show(query), /\/accept\/line-return$/);
+  assert.ok((await show({ mode: "create", error: "weak" })).includes("invite-v3-form-create"), "the Email form keeps its errors");
+  // Signed in as someone else: said before anybody ticks, and signing out returns to the same card.
+  session = { userId: "other", email: "other@example.test" }; elsewhere = true; email = "";
+  for (const [n, line] of [[1, "again"], [2, "incomplete"]] as const) {
+    trip = n;
+    const html = await show({ line });
+    assert.ok(html.includes(encodeURIComponent("/accept/" + alias + "?line=" + line)) && !html.includes("checkbox") && !html.includes("portal-email"));
+    assert.ok(html.includes("你目前登入的是另一個帳號。請先登出，再繼續加入Example。"), "said also when the invitation has no Email");
+  }
+  // The same after LINE came back to the window that started, where there is no card.
+  trip = 0;
+  const same = await show({ line: "incomplete" });
+  assert.ok(same.includes("你目前登入的是另一個帳號。請先登出，再繼續加入Example。") && same.includes(encodeURIComponent("/accept/" + alias)) && !same.includes("other@example.test"));
+  trip = 2;
+  elsewhere = false; email = session.email;
+  isCard(await show({ line: "incomplete" }));
 });

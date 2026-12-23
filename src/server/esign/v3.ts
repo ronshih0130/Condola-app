@@ -11,16 +11,17 @@ import { brandV3ReadForOrg } from "../brand-v3";
 import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
-import { svc } from "../db";
+import { depositHoldEnabled, svc } from "../db";
 import { roomInviteEnabledOn } from "../portal-tenant-gate";
 import { admitFreshLeaseAncestry } from "../record-archive-admission";
 import { paperContractAvailableFor, paperContractView3 } from "../paper-contract-v3";
 import { portalInviteOrigin, portalInviteUrl, readPortalTokenForSigning, bindPortalInviteForSigning } from "../portal-invite";
-import { dispatchMail3, reserveNotices3, mailAvailable3, mailEnabled3, mailCopy3, renderMail3, codeMailOutcome3, MailDispatchError3, signingMailDeadline3, type MailOptions3 } from "./mail-v3";
+import { dispatchMail3, holdNotices3, reserveNotices3, mailAvailable3, mailEnabled3, mailCopy3, renderMail3, codeMailOutcome3, MailDispatchError3, signingMailDeadline3, type MailOptions3 } from "./mail-v3";
 import type { Session } from "../types";
-import type { MailMessage } from "../mail";
+import { mailLimited, type MailHold, type MailMessage } from "../mail";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { preserveSigningFailure } from "./failure-v3";
+import { OWNER_SIGNING_MAIL_PATH, SIGNING_MAIL_PATH } from "../../lib/signing-mail";
 import { requireSelfManagingSigner } from "./self-signer3";
 import { SIGNING_TERMS_SQL, checkSigningTerms, signingTermsOn, TERMS_CORRECTED } from "./lease-terms";
 import { signingDeadline3 } from "./deadline3";
@@ -31,7 +32,7 @@ import { defaultFont } from "./flow";
 import { currentSigningPartySql, lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate } from "./lock";
 import { EsignRepo, requireSigningPhotos, signingPhotoGate, type Connection, type TransactionRunner } from "./repo";
 import { requireReviewDelivery } from "./review";
-import type { PendingSigner, SigningPair, Stroke, Version } from "./rules";
+import { waitingForAfter, type PendingSigner, type SigningPair, type Stroke, type Version } from "./rules";
 import { stampSignature } from "./stamp";
 
 export type SendInput3 = {
@@ -85,6 +86,44 @@ function lastSigner(state: Version, signerId: string) {
   return !state.pendingSigners?.length && state.signers.every(s => s.id === signerId || s.status === "completed");
 }
 
+/** Shared by the reads and commands below and by 今天's one read (today-reads.ts). Arguments are SQL parameters. */
+export const liveSessionSql = (id: string, user: string) =>
+  `SELECT 1 FROM auth_sessions WHERE id=${id}::uuid AND user_id=${user}::uuid AND revoked_at IS NULL AND expires_at > clock_timestamp()`;
+export const signingMemberSql = (org: string, user: string) =>
+  `SELECT m.role::text, app.b056_member_paused(m.org_id, m.user_id) AS paused FROM org_members m
+        WHERE m.org_id=${org} AND m.user_id=${user} AND m.status='active'`;
+export const SIGNING_AUTHORIZE_SQL = "SELECT public.b017_authorize($1::uuid,$2::uuid,$3::uuid,'leases.edit',false)";
+/** MGT-210: one open signing on 今天. `mine` = the viewer has to sign for the company; `companySigner` = a colleague has to;
+ * `missing` = the tenants and owners who have not signed, joined or not. */
+export type OpenSigningRow = { leaseId: string; versionId: string; place: string; tenantName: string | null; signBy: string; timezone: string;
+  mine: boolean; companySigner: string | null; missing: { role: "tenant" | "owner"; name: string | null }[] };
+/** A signing (alias v) that people can still sign now. */
+export const OPEN_VERSION_SQL = `v.state->>'v3'='true' AND v.status IN ('sent','partially_signed')
+            AND v.sign_by > clock_timestamp() AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb`;
+/** $1 org, $2 the viewer: every signing of the company that somebody still has to sign, the viewer's own first. */
+export const OPEN_SIGNINGS_SQL = `SELECT ec.lease_id::text AS "leaseId", v.id::text AS "versionId", concat_ws(' ', p.name, u.label, r.label) AS place,
+                (SELECT string_agg(tc.display_name, '、' ORDER BY lp.role, tc.id) FROM lease_parties lp
+                   JOIN contacts tc ON tc.id=lp.contact_id AND tc.org_id=lp.org_id
+                  WHERE lp.lease_id=l.id AND lp.org_id=l.org_id AND lp.role IN ('primary','co_tenant') AND tc.archived_at IS NULL) AS "tenantName",
+                v.state->>'signBy' AS "signBy", o.timezone, coalesce(company.id=$2, false) AS mine,
+                CASE WHEN company.id<>$2 THEN company.name END AS "companySigner", others.missing
+           FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id JOIN organizations o ON o.id=ec.org_id
+           JOIN leases l ON l.id=ec.lease_id AND l.org_id=ec.org_id
+           JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
+           JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
+           LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id
+           LEFT JOIN LATERAL (SELECT s.id, coalesce(btrim(pr.display_name),'') AS name FROM esign_signers s JOIN profiles pr ON pr.id=s.id
+             WHERE s.version_id=v.id AND s.party_role='company' AND s.signed_at IS NULL ORDER BY s.id LIMIT 1) company ON true
+           CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(jsonb_build_object('role', w.role, 'name', c.display_name) ORDER BY w.role DESC, c.display_name, c.id), '[]'::jsonb) AS missing
+             FROM (SELECT s.party_role AS role, s.state->>'contactId' AS contact FROM esign_signers s
+                    WHERE s.version_id=v.id AND s.party_role IN ('tenant','owner') AND s.signed_at IS NULL
+                   UNION SELECT w->>'role', w->>'contactId'
+                     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.state->'pendingSigners')='array' THEN v.state->'pendingSigners' ELSE '[]'::jsonb END) w) w
+             LEFT JOIN contacts c ON c.id=CASE WHEN w.contact ~ '^[0-9a-f-]{36}$' THEN w.contact::uuid END AND c.org_id=ec.org_id) others
+          WHERE ec.org_id=$1 AND ${OPEN_VERSION_SQL}
+            AND (company.id IS NOT NULL OR jsonb_array_length(others.missing)>0)
+          ORDER BY mine DESC, v.sign_by, v.id LIMIT 200`;
+
 export class EsignFlowV3 {
   private run: TransactionRunner;
   constructor(private deps: Dependencies = {}) {
@@ -107,7 +146,7 @@ export class EsignFlowV3 {
    * reader, so a revoked or expired session neither acts nor reads. Staff sessions also pass b017_authorize. */
   private async liveSession(c: Connection, session: Session) {
     const row = await c.query(
-      `SELECT 1 FROM auth_sessions WHERE id=$1::uuid AND user_id=$2::uuid AND revoked_at IS NULL AND expires_at > clock_timestamp()`,
+      liveSessionSql("$1", "$2"),
       [uuid(session.sessionId), session.userId]);
     ensure(row.rowCount === 1, "Session ended");
   }
@@ -115,10 +154,9 @@ export class EsignFlowV3 {
   private async staff(c: Connection, session: Session, admin = false) {
     requireManagement(session, admin);
     const row = await c.query<{ role: string; paused: boolean }>(
-      `SELECT m.role::text, app.b056_member_paused(m.org_id, m.user_id) AS paused FROM org_members m
-        WHERE m.org_id=$1 AND m.user_id=$2 AND m.status='active'`, [session.orgId, session.userId]);
+      signingMemberSql("$1", "$2"), [session.orgId, session.userId]);
     ensure(row.rows[0]?.role === session.role && !row.rows[0].paused, "Membership changed");
-    await c.query("SELECT public.b017_authorize($1::uuid,$2::uuid,$3::uuid,'leases.edit',false)",
+    await c.query(SIGNING_AUTHORIZE_SQL,
       [session.orgId, session.userId, uuid(session.sessionId)]);
   }
   private repo(c: Connection, at: string) {
@@ -139,8 +177,8 @@ export class EsignFlowV3 {
     return { loginEmail: row.rows[0]?.login_email ?? null, lineLinked: row.rows[0]?.line_linked === true };
   }
   /** Current tenant contacts (MGT-158-AC18) or current owner contacts (S3-R17), as DB facts. */
-  private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner", onCreate = false): Promise<Party[]> {
-    const user = `CASE WHEN ${signingJoinedSql(onCreate)} THEN c.user_id::text END`;
+  private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner"): Promise<Party[]> {
+    const user = `CASE WHEN ${signingJoinedSql} THEN c.user_id::text END`;
     const sql = role === "tenant"
       ? `SELECT DISTINCT c.id::text AS contact_id, ${user} AS user_id, c.display_name AS name, c.email::text AS email
            FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
@@ -164,18 +202,38 @@ export class EsignFlowV3 {
     return out;
   }
 
+  // Eligibility is independent of provider readiness: an unavailable enabled transport
+  // must fail inside phase 2, not silently convert the send into in-app-only delivery.
+  private noticesAdmitted(session: Session) {
+    return mailEnabled3(session) && !!mailCopy3("signing", this.deps)
+      && new URL(portalInviteOrigin("")).protocol === "https:";
+  }
+
+  /** Where a daily limit applies: a slot for everyone phase 2 will mail, or a refusal, before phase 1 creates an
+   * invitation. `unjoined` comes from phase 0. Phase 2 pays with these slots and reserves again for anyone new. */
+  async holdNotices(session: Session, input: SendInput3, unjoined: string[]): Promise<MailHold | undefined> {
+    if (!mailLimited() || this.deps.mail || !this.noticesAdmitted(session)) return undefined;
+    const joined = await this.run(session.userId, async (c) => {
+      const out: (string | null)[] = [];
+      for (const role of input.pair === "owner_tenant" ? ["tenant", "owner"] as const : ["tenant"] as const)
+        for (const p of await this.parties(c, session.orgId, uuid(input.leaseId), role))
+          if (p.userId && p.userId !== session.userId) out.push(realEmail(p.email ?? p.loginEmail));
+      const company = input.pair === "company_tenant" ? uuid(input.companySignerId ?? session.userId) : session.userId;
+      if (company !== session.userId) out.push(realEmail((await this.facts(c, session.orgId, company)).loginEmail));
+      return out.flatMap(email => email ?? []);
+    });
+    return holdNotices3(session, [...unjoined, ...joined], this.deps);
+  }
+
   /**
    * Phase 2 of the send (design r1 §4): one svc transaction in the global order (archive → lease → case →
    * version). Phase 1 (`sendSigning3` in send3.ts) has already created or reused each unjoined party's
    * MGT-160 invitation through issuePortalInvite.
    */
-  async send(session: Session, input: SendInput3, createRequestId?: string, createInputDigest?: string) {
+  async send(session: Session, input: SendInput3, createRequestId?: string, createInputDigest?: string, held?: MailHold) {
     requireEsign(session, this.enabled());
     requireManagement(session);
-    // Eligibility is independent of provider readiness: an unavailable enabled transport
-    // must fail inside phase 2, not silently convert the send into in-app-only delivery.
-    const noticesAdmitted = mailEnabled3(session) && !!mailCopy3("signing", this.deps)
-      && new URL(portalInviteOrigin("")).protocol === "https:";
+    const noticesAdmitted = this.noticesAdmitted(session);
     const notices: { message: MailMessage; options: MailOptions3 }[] = [];
     return this.run(session.userId, async (c) => {
       const leaseId = uuid(input.leaseId);
@@ -204,7 +262,7 @@ export class EsignFlowV3 {
       const pending: PendingSigner[] = [];
       const roles: ("tenant" | "owner")[] = input.pair === "owner_tenant" ? ["tenant", "owner"] : ["tenant"];
       for (const role of roles) {
-        const parties = await this.parties(c, session.orgId, leaseId, role, Boolean(createRequestId));
+        const parties = await this.parties(c, session.orgId, leaseId, role);
         ensure(parties.length > 0, role === "tenant" ? "Tenant required" : "Owner required");
         for (const p of parties) {
           if (p.userId) {
@@ -265,10 +323,12 @@ export class EsignFlowV3 {
       }
       // PR-081 / amendment 1: validate all recipients, then dispatch synchronously inside phase 2.
       if (noticesAdmitted) {
-        const labels = (await c.query<{ company: string; property: string; deadline: string }>(
-          `SELECT o.name AS company, p.name AS property,
+        // TEN-60-AC11 subject: {place} is the property and, for a room lease, the room. A whole unit has no room part.
+        const labels = (await c.query<{ company: string; property: string; place: string; deadline: string }>(
+          `SELECT o.name AS company, p.name AS property, concat_ws(' ', p.name, r.label) AS place,
             (($3::timestamptz - interval '1 microsecond') AT TIME ZONE o.timezone)::date::text AS deadline FROM leases l JOIN organizations o ON o.id=l.org_id
-            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id WHERE l.id=$1 AND l.org_id=$2`,
+            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
+            LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id WHERE l.id=$1 AND l.org_id=$2`,
           [leaseId, session.orgId, signBy])).rows[0];
         ensure(labels, "Email unavailable");
         const notice = async (to: string, url: string, locale: string, pending = false) => {
@@ -278,7 +338,7 @@ export class EsignFlowV3 {
         for (const s of signers) {
           if (!s.email || s.id === session.userId) continue;
           const email = await this.signerEmail(c, session, versionId, s);
-          const path = s.role === "owner" ? "/o/leases/" + leaseId + "/esign" : s.role === "tenant" ? "/t/lease" : "/m/leases/" + leaseId;
+          const path = s.role === "tenant" ? SIGNING_MAIL_PATH : s.role === "owner" ? OWNER_SIGNING_MAIL_PATH : "/m/leases/" + leaseId + "/esign";
           const url = new URL(path, portalInviteOrigin(""));
           url.searchParams.set("caseId", caseId);
           url.searchParams.set("versionId", versionId);
@@ -290,7 +350,7 @@ export class EsignFlowV3 {
           const recipient = (await c.query<{ contact_email: string | null; invitation_email: string | null; locale: string }>(
             `SELECT c.email::text AS contact_email, i.email::text AS invitation_email, c.locale
                FROM contacts c JOIN invitations i ON i.contact_id=c.id AND i.org_id=c.org_id
-              WHERE c.org_id=$1 AND c.id=$3 AND c.archived_at IS NULL AND NOT ${signingJoinedSql(false)}
+              WHERE c.org_id=$1 AND c.id=$3 AND c.archived_at IS NULL AND NOT ${signingJoinedSql}
                 AND i.id=$4 AND i.kind::text=$5 AND i.status='pending' AND i.expires_at > clock_timestamp()
                 AND ($5='owner' OR i.lease_id=$2)`,
             [session.orgId, leaseId, p.contactId, p.invitationId, p.role])).rows[0];
@@ -304,7 +364,7 @@ export class EsignFlowV3 {
         }
       }
       // Failure (including an unknown provider outcome) escapes the transaction and rolls it back.
-      await reserveNotices3(session, notices.map(n => n.message), this.deps);
+      await reserveNotices3(session, notices.map(n => n.message), { ...this.deps, held });
       for (const { message, options } of notices) await dispatchMail3(session, "signing", message, options);
       return { leaseId, caseId, versionId };
     });
@@ -661,9 +721,9 @@ export class EsignFlowV3 {
       const owners = await this.parties(c, session.orgId, leaseId, "owner");
       const company = await this.sendFormCompany(c, session);
       // AC11/14: only an online send eligibility bit; paper display belongs to the paper UI slice.
-      const recorded = (await c.query<{ blocked: boolean; terms: string }>(
+      const recorded = (await c.query<{ blocked: boolean; held: boolean; terms: string }>(
         `SELECT (l.esign_status='fully_signed'
-          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked, ${SIGNING_TERMS_SQL} AS terms
+          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked, l.deposit_hold IS NOT NULL AS held, ${SIGNING_TERMS_SQL} AS terms
          FROM leases l WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0];
       ensure(recorded);
       let onlineSendBlocked = recorded.blocked === true;
@@ -675,7 +735,7 @@ export class EsignFlowV3 {
       }
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
-        ...company, onlineSendBlocked, preparedTerms: recorded.terms,
+        ...company, onlineSendBlocked, ...(recorded.held && await depositHoldEnabled(session.orgId, c) ? { depositHeld: true } : {}), preparedTerms: recorded.terms,
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
       };
     });
@@ -730,6 +790,19 @@ export class EsignFlowV3 {
     });
   }
 
+  /** MGT-210: the company's open signings for 今天: whose turn it is and who still has to sign. One read; the signing page
+   * re-checks everything. */
+  async openSignings(session: Session) {
+    requireEsign(session, this.enabled());
+    return this.run(session.userId, async (c) => {
+      await requireEsignOrganization(c, session, false, this.enabled());
+      await this.liveSession(c, session);
+      await this.v3Org(c, session);
+      await this.staff(c, session);
+      return (await c.query<OpenSigningRow>(OPEN_SIGNINGS_SQL, [session.orgId, session.userId])).rows;
+    });
+  }
+
   /** Select the lease's latest version BEFORE party filtering, never an owner's stale version. */
   async signerLeaseVersion(session: Session, leaseId: string, link?: string | null) {
     requireEsign(session, this.enabled());
@@ -737,7 +810,9 @@ export class EsignFlowV3 {
       await requireEsignOrganization(c, session, false, this.enabled());
       await this.liveSession(c, session);
       await this.v3Org(c, session);
-      ensure(session.kind === "tenant" || session.kind === "owner");
+      // MGT-158-AC6: a staff session reads as the company, only while its live membership may still sign.
+      const company = session.kind === "staff";
+      if (company) await this.staff(c, session);
       // Only an explicitly linked void can take precedence over latest. Return
       // company-only notices, including for accepted parties awaiting consent.
       // Never broaden the document or command lock.
@@ -753,7 +828,8 @@ export class EsignFlowV3 {
            FROM latest v
            JOIN organizations o ON o.id=$1
            JOIN leases l ON l.org_id=o.id AND l.id=$2
-          WHERE (EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$3 AND s.party_role=$4
+          WHERE ${company ? `v.state->>'v3'='true' AND EXISTS (SELECT 1 FROM esign_signers s
+              WHERE s.version_id=v.id AND s.id=$3 AND s.party_role=$4)` : `(EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$3 AND s.party_role=$4
                       AND ${currentSigningPartySql("s.state->>'contactId'", "lease")})
               OR (v.state->>'v3'='true' AND EXISTS (
                 SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.state->'pendingSigners')='array' THEN v.state->'pendingSigners' ELSE '[]'::jsonb END) p
@@ -768,8 +844,8 @@ export class EsignFlowV3 {
               )
             )
             AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=$1 AND m.user_id=$3
-              AND m.status='active' AND m.role IN ('admin','manager'))`,
-        [session.orgId, uuid(leaseId), session.userId, session.kind, ...(link ? [link] : [])]);
+              AND m.status='active' AND m.role IN ('admin','manager'))`}`,
+        [session.orgId, uuid(leaseId), session.userId, company ? "company" : session.kind, ...(link ? [link] : [])]);
       const row = rows.rows[0];
       return row?.v3 === true ? { caseId: row.case_id, versionId: row.id,
         ...(row.voided_company ? { voidedCompany: row.voided_company } : {}),
@@ -833,6 +909,7 @@ export class EsignFlowV3 {
         challenge: s?.emailChallenge ? { issuedAt: s.emailChallenge.issuedAt, expiresAt: s.emailChallenge.expiresAt } : null,
         identityAvailable: { email: s?.status === "pending_identity" ? emailAvailable : await this.emailAvailable(session), line: false },
         identityFailed: s?.identity?.result === "failed" && (!s.emailChallenge || Date.parse(s.identity.at) >= Date.parse(s.emailChallenge.issuedAt)),
+        ...(session.kind === "tenant" && s?.status === "completed" ? { waitingFor: waitingForAfter(loaded.state, s.id) } : {}),
         status: s?.status ?? "pending_consent", identityMethods: s?.identityMethods ?? methods(ownEmail ?? null, pendingFacts?.lineLinked ?? false), signBy: loaded.state.signBy ?? null,
         halted: loaded.state.halted ?? null, expired: !!loaded.sign_by && loaded.sign_by.getTime() <= at,
         pages: (await PDFDocument.load(loaded.pdf_bytes)).getPageCount(),
@@ -856,10 +933,16 @@ export class EsignFlowV3 {
       const showTenantNames = (await ownerPrivacy(session.orgId)).showName;
       const byLease = "leaseId" in target;
       const row = (await c.query<{ lease_id: string; case_id: string | null; version_id: string | null; completed: boolean; v3: boolean; tenant_names: string | null;
-        start_date: string; end_date: string; signed_date: string | null; final_pdf_bytes: Buffer | null }>(
+        start_date: string; end_date: string; signed_date: string | null; final_pdf_bytes: Buffer | null; waiting: boolean }>(
         `SELECT l.id::text AS lease_id, v.case_id::text, v.id::text AS version_id,
                 coalesce(v.state->>'v3'='true' AND v.status IN ('fully_signed','superseded'), false) AS completed,
                 coalesce(v.state->>'v3'='true', false) AS v3,
+                -- OWN-39-AC3: this owner has signed and others haven't, on a lease that isn't running.
+                coalesce(v.state->>'v3'='true' AND v.status IN ('sent','partially_signed') AND v.sign_by > clock_timestamp()
+                  AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
+                  AND l.status IN ('draft','active','pending_signature')
+                  AND NOT (l.status='active' AND l.start_date <= (clock_timestamp() AT TIME ZONE p.timezone)::date)
+                  AND EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$2 AND s.party_role='owner' AND s.signed_at IS NOT NULL), false) AS waiting,
                 l.start_date::text, l.end_date::text,
                 to_char(v.completed_at AT TIME ZONE o.timezone, 'MM/DD') AS signed_date,
                 CASE WHEN v.status IN ('fully_signed','superseded') THEN v.final_pdf_bytes END AS final_pdf_bytes,
@@ -884,7 +967,7 @@ export class EsignFlowV3 {
         [session.orgId, session.userId, byLease ? uuid(target.leaseId) : null,
           byLease ? null : uuid(target.unitId), byLease || target.roomId === null ? null : uuid(target.roomId)])).rows[0];
       return row ? { leaseId: row.lease_id, completed: row.completed,
-        caseId: row.case_id, versionId: row.version_id, v3: row.v3, tenantName: row.tenant_names,
+        caseId: row.case_id, versionId: row.version_id, v3: row.v3, waiting: row.waiting, tenantName: row.tenant_names,
         startDate: row.start_date, endDate: row.end_date, signedDate: row.signed_date,
         pages: row.completed && row.final_pdf_bytes ? (await PDFDocument.load(row.final_pdf_bytes)).getPageCount() : null } : null;
     });

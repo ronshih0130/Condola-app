@@ -1,3 +1,6 @@
+import { createInviteBannerData } from "../components/v3/m/leases/create-invite-banner-rules";
+import type { TenantInviteCard } from "./invite-card";
+import type { CreateSigningState } from "./esign/create-signing-state";
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
@@ -76,12 +79,36 @@ test("MGT-172 AC2 actual panel has the approved fields and one send action",()=>
 test("MGT-172 AC7–9 approved banner copy and link button",()=>{
   for(const [data,word] of [
     [{state:"email",email:"a***@example.invalid"},"租約已建立。邀請已寄到 a***@example.invalid，租客點開即可加入並簽署。"],
-    [{state:"link",contactId:"contact"},"租約已建立。請複製連結，用 LINE 傳給租客。"],
-    [{state:"notified"},"租約已建立，已通知租客簽署。"],
+    // Spec-Change: MGT-172-AC8 (Ron 12/19) — share or copy, not only LINE.
+    [{state:"link",contactId:"contact"},"租約已建立。請分享或複製連結，傳給租客。"],
+    // Spec-Change: MGT-172-AC9 12/22 correction — the approved sentence is for the day the signing Email goes out.
+    [{state:"notified",emailLive:true},"租約已建立，已通知租客簽署。"],
+    [{state:"notified"},"租約已建立。請提醒租客登入簽署。"],
   ] as const){
     const html=renderToStaticMarkup(<CreateInviteBanner data={data} leaseId="lease" locale="zh-TW"/>);
     assert.ok(html.includes(word));assert.equal(html.includes("mgt172-banner-copy"),data.state==="link");
   }
+});
+
+test("MGT-160-AC11 / W8 banner choice: an Email is named only when one can be sent and was accepted",()=>{
+  const card=(data:Record<string,unknown>,contactId="c1")=>({contactId,data:data as TenantInviteCard["data"]});
+  const pending=(delivery?:string)=>card({state:"pending",delivery,channel:"email",to:"a***@example.invalid"});
+  const pick=(signing:boolean,outcome:CreateSigningState|null,cards:ReturnType<typeof card>[],emailLive=false)=>createInviteBannerData({signing,outcome,cards,emailLive});
+  const link={state:"link",contactId:"c1"};
+  // Online signing off: no signing link exists; the invitation is what can be passed on.
+  for(const c of [card({state:"none"}),pending(),pending("link")])assert.deepEqual(pick(false,null,[c]),link);
+  for(const cards of [[],[card({state:"elsewhere"})]])assert.equal(pick(false,null,cards),undefined);
+  // On, no sender: every invitation that exists is handed over by link.
+  for(const [outcome,delivery] of [["email","accepted"],["link","link"],["unavailable","paused"],["unavailable","queued"]] as const)
+    assert.deepEqual(pick(true,outcome,[pending(delivery)]),link,outcome+delivery);
+  // On, with a sender: only the accepted address is named; nothing is claimed for a paused one.
+  assert.deepEqual(pick(true,"email",[pending("accepted")],true),{state:"email",email:"a***@example.invalid"});
+  assert.equal(pick(true,"unavailable",[pending("paused")],true),undefined);
+  // No contract file, or a failed send: 「租約已建立。」 alone (the card shows the failure).
+  assert.equal(pick(true,null,[pending()]),undefined);
+  assert.equal(pick(true,"unavailable",[card({state:"none"})]),undefined);
+  assert.equal(pick(true,"send_failed",[pending("rejected")]),undefined);
+  assert.deepEqual(pick(true,"notified",[]),{state:"notified",emailLive:false});
 });
 
 // Spec-Change: MGT-172 — strict, exact source reversals against the user's base SHA.
@@ -91,7 +118,7 @@ test("MGT-172 host OFF byte pin to cd3708b2; guidance retires only ON",()=>{
     const actual=readFileSync(file,"utf8");
     // Spec-Change: MGT-176 — undo the exact payee additions before the MGT-173 and MGT-172 reversals.
     // Spec-Change: MGT-178 — undo the exact room-page branch before the R-2, vendor-display and MGT-172 reversals.
-    let source=file==="src/components/v3/m/properties/page.tsx" ? withoutMgt173PropertyHostEdits(withoutMgt176PropertyHostEdits(actual)) : withoutMgt178HostEdits(file,actual);
+    let source=file==="src/components/v3/m/properties/page.tsx" ? withoutMgt173PropertyHostEdits(withoutMgt176PropertyHostEdits(withoutMgt198PropertyHostEdits(actual))) : withoutMgt178HostEdits(file,actual);
     // Spec-Change: reverse only the v3 vendor-display wiring before comparing against the original pin.
     const spaceTarget = file === "src/app/m/units/room/[id]/page.tsx" ? "roomId" : file === "src/app/m/units/whole/[id]/page.tsx" ? "unitId" : null;
     const vendorDisplayEdits = spaceTarget ? [
@@ -128,14 +155,19 @@ test("MGT-172 read adapter OFF omits the entire projection before property or mo
 
 test("MGT-172 AC6 approved step-8 selection (not mounted until create has reviewed signing input)",async()=>{
   const {mgt172Step8Sentence}=await import("../i18n/lanes/brand-v3-mgt172");
-  assert.equal(mgt172Step8Sentence("zh-TW",{joined:false,hasEmail:true}),"建立後，系統會寄邀請給租客，租客點開即可加入並簽署。");
-  assert.equal(mgt172Step8Sentence("zh-TW",{joined:false,hasEmail:false}),"建立後，請在租約頁複製連結，用 LINE 傳給租客。");
-  for(const hasEmail of [true,false])assert.equal(mgt172Step8Sentence("zh-TW",{joined:true,hasEmail}),"建立後，系統會通知租客簽署。");
+  // Spec-Change: MGT-160-AC11 — both "the system sends" sentences need a real sender (`emailLive`).
+  assert.equal(mgt172Step8Sentence("zh-TW",{joined:false,hasEmail:true,emailLive:true}),"建立後，系統會寄邀請給租客，租客點開即可加入並簽署。");
+  for(const hasEmail of [true,false])assert.equal(mgt172Step8Sentence("zh-TW",{joined:true,hasEmail,emailLive:true}),"建立後，系統會通知租客簽署。");
+  // Spec-Change: MGT-172-AC6 (Ron 12/19; joined tenant corrected 12/22).
+  for(const [hasEmail,emailLive] of [[true,false],[false,false],[false,true]])
+    assert.equal(mgt172Step8Sentence("zh-TW",{joined:false,hasEmail,emailLive}),"建立後，請在租約頁分享或複製連結，傳給租客。");
+  for(const hasEmail of [true,false])assert.equal(mgt172Step8Sentence("zh-TW",{joined:true,hasEmail}),"建立後，租客登入後即可在首頁簽署。系統不會寄出 Email 或 LINE，請提醒租客。");
 });
 
 test("MGT-172 panel action uses scoped portal writer and distinguishes queued email from a link",async()=>{
   const calls:unknown[]=[];
-  let emailQueued=true;
+  // Spec-Change: MGT-160-AC11 — the queued toast needs a real sender; without one the same Email gives the link sheet.
+  let emailQueued=true,live=true;
   const {actionMgt172RoomInvite}=compile("src/server/mgt172-actions.ts",{
     "next/headers":{headers:async()=>new Headers({host:"localhost:43163"})},
     "next/navigation":{notFound:()=>assert.fail("unexpected 404")},
@@ -143,6 +175,7 @@ test("MGT-172 panel action uses scoped portal writer and distinguishes queued em
     "./consent-gate":{requireCurrentConsent:async()=>{}},
     "./room-invite":{roomInviteEnabledForOrg:async()=>true},
     "./brand-v3":{brandV3EnabledForOrg:async()=>true},
+    "./real-email-lane":{realEmailLaneEnabled:(org:string)=>{assert.equal(org,session.orgId);return live;}},
     "./b017-custom-role-governance":{guardEffectiveSession:async(s:Session)=>s},
     "./portal-invite":{issuePortalInvite:async(s:Session,input:unknown)=>{assert.equal(s,session);calls.push(input);return {activated:false,name:"Synthetic",url:"https://example.invalid/link",email:(input as {roomContact:{email:string}}).roomContact.email,emailQueued};}},
   }) as typeof import("./mgt172-actions");
@@ -158,6 +191,8 @@ test("MGT-172 panel action uses scoped portal writer and distinguishes queued em
   const f=new FormData();
   f.set("targetId","fixture-room");f.set("tenantName","Synthetic");f.set("tenantPhone","0912000001");f.set("tenantEmail","fixture@example.invalid");
   assert.deepEqual(await actionMgt172RoomInvite(f),{state:"created"});
+  live=false;
+  for(emailQueued of [true,false]) assert.deepEqual(await actionMgt172RoomInvite(f),{state:"link",url:"https://example.invalid/link",name:"Synthetic"});
 });
 
 test("MGT-172 AC2 queued action shows masked toast in persistent room rows; failed action does not", async()=>{
@@ -213,9 +248,22 @@ function withoutMgt173PropertyHostEdits(source:string) {
   },source);
 }
 
+// Spec-Change: MGT-198-AC2 — the property page's 「電費」 section: one import and one prop.
+function withoutMgt198PropertyHostEdits(source:string) {
+  return ["import { propertyElectricity } from \"../utilities/property-electricity\";\n",
+    "    electricity={await propertyElectricity(session,id,data.state===\"ready\" && !data.archived)}\n"].reduce((text,added)=>{
+    assert.equal(text.split(added).length-1,1);
+    return text.replace(added,"");
+  },source);
+}
+
 // Spec-Change: MGT-176 — exact property host reversals; each must occur once before the older byte pins.
 function withoutMgt176PropertyHostEdits(source:string) {
   const edits = [
+    // Spec-Change: PLT-77-AC3 — reverse only 「請重新選擇匯款帳戶」 on this page before the same byte pins.
+    ["", "import { payeeToChoose } from \"../../../../server/mgt176-copy\";\n"],
+    ["", "  const payeeAgain=payee?.status===\"ok\" && payeeToChoose(payee as unknown as M176StaffView);\n"],
+    ["", " payeeAgain={payeeAgain}"],
     ["", "import {m176Call,m176Enabled,type M176StaffView} from \"../../../../server/mgt176-payee\";\n"],
     ["  const settingsLinks=data.state===\"ready\" && session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role ?? \"\") && await custodianSettingsEnabled(session)\n", "  const payeeOn=data.state===\"ready\" && session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role??\"\") && await m176Enabled(session);\n  const payee=payeeOn ? await m176Call(session,\"read\",\"property\",id):null;\n  const payeeMissing=payee?.status===\"ok\" && (payee as unknown as M176StaffView).missing;\n  const custodyOn=data.state===\"ready\" && session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role ?? \"\") && await custodianSettingsEnabled(session);\n  const settingsLinks=(custodyOn || payeeOn)\n"],
     ["readPropertyOverview(session,data,roomRows,settingsLinks.length>0)", "readPropertyOverview(session,data,roomRows,custodyOn)"],

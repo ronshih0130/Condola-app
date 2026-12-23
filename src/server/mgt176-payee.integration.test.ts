@@ -282,10 +282,18 @@ test("MGT-176 AC1–AC10: disposable DB current account, tenant scope, role admi
      assert.equal((await gateway(USERS.tenant,"tenant","tenant","",lease)).status,"disabled");
      assert.deepEqual((await bankGate()).data,{enabled:false,last5:"54321",account:null},"payee_details OFF masks only this lease account under M176");
      await payeeFlag(true);
+     // Spec-Change: MGT-176 (CoS 2026-12-22): this lease has an open bill, so it keeps its account after it has ended.
+     await q("SAVEPOINT m176_ended_open_bill");
+     try{
+       await q("UPDATE leases SET status='ended' WHERE id=$1",[lease]);
+       assert.equal((await bankGate()).data.account.id,accountA,"ended with an open bill");
+       assert.equal((await gateway(USERS.tenant,"tenant","tenant","",lease)).account.id,accountA);
+     }finally{await q("ROLLBACK TO SAVEPOINT m176_ended_open_bill");await q("RELEASE SAVEPOINT m176_ended_open_bill");}
      for(const status of ["pending_signature","ended"]){
        await q("SAVEPOINT m176_lease_status");
        try{
          await q("UPDATE leases SET status=$2::lease_status WHERE id=$1",[lease,status]);
+         if(status==="ended") await q("UPDATE invoices SET status='paid',paid_minor=total_minor WHERE lease_id=$1 AND status IN ('open','partially_paid')",[lease]);
          assert.equal((await bankGate()).ok,false,status);
          assert.equal((await gateway(USERS.tenant,"tenant","tenant","",lease)).status,"forbidden",status);
        }finally{await q("ROLLBACK TO SAVEPOINT m176_lease_status");await q("RELEASE SAVEPOINT m176_lease_status");}
@@ -293,7 +301,8 @@ test("MGT-176 AC1–AC10: disposable DB current account, tenant scope, role admi
      await q("SAVEPOINT m176_date_window");
      try{
        await q("UPDATE leases SET end_date=current_date-1 WHERE id=$1",[lease]);
-       assert.equal((await bankGate()).ok,false,"active but outside date window");
+       // Spec-Change: MGT-176 (CoS 2026-12-22): an active lease shows the account after its last day too.
+       assert.equal((await bankGate()).data.account.id,accountA,"active after its last day");
      }finally{await q("ROLLBACK TO SAVEPOINT m176_date_window");await q("RELEASE SAVEPOINT m176_date_window");}
 
    });
@@ -532,7 +541,7 @@ test("MGT-176 AC5 immediate: actual confirmation/rejection, no period binding, p
    await q("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')",[managerSession,USERS.manager,id()]);
    const manager:Session={...admin,role:"manager",userId:USERS.manager,sessionId:managerSession};
    await bill(p,l,"2027-01-01");
-   const input={leaseId:l,amountMajor:10,paidOn:"2027-01-01",last5:"12345",reference:"",requestId:id()};
+   const input={leaseId:l,amountMajor:10,paidOn:"2026-11-01",last5:"12345",reference:"",requestId:id()};
    // Confirm these legacy reports before M176 has ever been enabled for
    // this org; no historical evidence is invented by the migration.
    // A report confirmed before B-010 v2 has no confirmation receipt either.

@@ -12,6 +12,7 @@ import ts from "typescript";
 import postcss from "postcss";
 import * as i18n from "../i18n";
 import * as billingPreview from "../i18n/billing-preview";
+import * as ownerFee from "../i18n/lanes/brand-v3-owner-fee";
 import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
 import { reportRepliesCopy } from "../i18n/owner-finance-replies";
 import { repliesPanelView } from "./owner-finance-replies-presentation";
@@ -24,9 +25,11 @@ import * as statementFormat from "./statement-format";
 import * as moneyCopy from "../i18n/lanes/brand-v3-money";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
+import * as lateCopy from "../i18n/lanes/brand-v3-late-payment";
 import { MonthSwitch } from "../components/v3/month-switch";
 import * as privacy from "./privacy";
 import { resolveStatements } from "./statement-current";
+import { firstReportLines } from "./owner-first-report-items";
 import type { Session } from "./types";
 import type { OwnerReportData } from "./owner-report-v3";
 
@@ -76,7 +79,7 @@ function ui(loader: unknown = async () => { throw new Error("unavailable"); }, p
     ...panels,
     "@/server/owner-report-v3": { loadOwnerReport: loader },
     "@/components/v3/illustrations": { Illustration },
-    "@/i18n/lanes/brand-v3-money": moneyCopy, "@/server/format": format, "../../m/money/screenshot": { ConfirmScreenshot }, "../../m/wide-list-format": listFormat,
+    "@/i18n/lanes/brand-v3-late-payment": lateCopy, "@/i18n/lanes/brand-v3-money": moneyCopy, "@/server/format": format, "../../m/money/screenshot": { ConfirmScreenshot }, "../../m/wide-list-format": listFormat,
   });
 }
 function model(overrides: Record<string, unknown> = {}) {
@@ -91,7 +94,8 @@ function model(overrides: Record<string, unknown> = {}) {
     selectReportMonth: (rows: typeof row[], month: unknown) => { month?: string; previous?: string; next?: string; rows: typeof row[] };
     loadOwnerReport: (session: Session, month: unknown) => Promise<OwnerReportData>;
   }>(source("src/server/owner-report-v3.ts"), {
-    "./queries": queryMocks, "./owner-rent-payments": { ownerStatementRentPayments: queryMocks.ownerStatementRentPayments }, "@/i18n": i18n, "./privacy": privacy,
+    "./queries": queryMocks, "./owner-rent-payments": { ownerStatementRentPayments: queryMocks.ownerStatementRentPayments },
+    "./owner-first-report-items": { firstReportLines, ownerFirstReportItems: async () => [], ...overrides }, "@/i18n": i18n, "./privacy": privacy,
     "./b086-screenshots": { screenshotsEnabledForOrg: async () => false, screenshotListed: async () => false, ...overrides },
     "./auth": { ownerPrivacy: async () => ({ showName: false }), tenantDisplayNames: async () => ["Private Tenant"] },
     "./owner-net-ledger": { ownerNetLedgerView: async () => null },
@@ -390,6 +394,32 @@ test("MGT-156-AC5 / R10-OWN-SHOT: confirmed lines; only eligible screenshots, fl
   }
 });
 
+test("MGT-200-AC2: a payment of a settled month keeps its date and says why it is in this report", async () => {
+  const { OwnerReportView } = ui();
+  const payment = { amountMinor: "100000", currency: "TWD", fromTenantReport: false };
+  const show = async (days: string[], locale: i18n.Locale) => renderToStaticMarkup(<OwnerReportView locale={locale} data={await model({
+    ownerStatementRentPayments: async () => days.map((date, n) => ({ ...payment, paymentId: `p${n}`, date })) }).loadOwnerReport(actor, undefined)} />);
+  const lines = (html: string) => [...html.matchAll(/data-testid="report-late-payment">([^<]*)</g)].map(m => m[1]);
+  const html = await show(["2026-09-30", "2026-10-01", "2025-12-31"], "zh-TW");
+  assert.match(html, /9\/30・<span class="num">NT\$1,000<\/span>/);
+  assert.deepEqual(lines(html), ["9 月已結算，因此計入本月報表。", "2025 年 12 月已結算，因此計入本月報表。"]);
+  assert.deepEqual(lines(await show(["2026-09-30"], "en")), ["September was already settled, so it is included in this report."]);
+});
+
+test("MGT-200-AC7: what is dated before the first report says so, for a payment and an expense; without the answer the report still stands", async () => {
+  const { OwnerReportView } = ui();
+  const expense = { line_type: "expense", description: "Synthetic repair", amount: "30000" };
+  const show = async (ownerFirstReportItems: () => Promise<unknown>) => renderToStaticMarkup(<OwnerReportView locale="zh-TW" data={await model({ ownerFirstReportItems,
+    statementDetail: async () => ({ statement: row, lines: [...lines, expense] }),
+    ownerStatementRentPayments: async () => [{ paymentId: "p0", date: "2026-09-28", amountMinor: "100000", currency: "TWD", fromTenantReport: false }] }).loadOwnerReport(actor, undefined)} />);
+  const html = await show(async () => [{ payment: "p0", text: null, amount: "100000" }, { payment: null, text: "Synthetic repair", amount: "30000" }]);
+  assert.match(html, /data-testid="report-late-payment">此筆日期早於第一份報表，因此計入本月報表。</);
+  assert.match(html, /data-testid="statement-line">Synthetic repair<p class="small muted" data-testid="statement-line-under">此筆日期早於第一份報表，因此計入本月報表。</);
+  assert.equal(html.match(/statement-line-under/g)?.length, 1);
+  const plain = await show(async () => { throw new Error("Synthetic"); });
+  assert.match(plain, /Synthetic repair/); assert.doesNotMatch(plain, /第一份報表/);
+});
+
 test("MGT-156-AC5: screenshot presence capped at 50 per statement, one warning; no provenance means no lookup", async t => {
   const logs = t.mock.method(console, "warn", () => {});
   const payments = Array.from({ length: 53 }, (_, i) => ({
@@ -483,6 +513,7 @@ test("MGT-156-AC5: screenshot metadata gateway uses owner statement pin; tenant 
     "./errors": { FlowError: Error },
     "./repair-rules": { isUuid: (v: string) => v === uuid || v === statement },
     "./b086-storage": { screenshotMeta: () => {} },
+    "./paid-date": { assertPaidOn: () => assert.fail("metadata reads never check a payment date") },
   });
   assert.equal(await screenshotListed(session, uuid), false);
   assert.deepEqual(calls, []);
@@ -498,7 +529,7 @@ async function renderPreview(input: typeof row & { directRent: string }, locale:
   const code = baseline ? execFileSync("git", ["show", `092dbc28:${path}`], { encoding: "utf8" }) : source(path);
   const Preview = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(code, {
     "@/components/link": link, "next/navigation": { redirect: () => assert.fail("unexpected redirect") },
-    "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/i18n/billing-preview": billingPreview,
+    "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/i18n/billing-preview": billingPreview, "@/i18n/lanes/brand-v3-owner-fee": ownerFee,
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
     "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "@/server/session": { getSession: async () => ({...actor, locale}) },
@@ -703,7 +734,7 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
   const { default: Page } = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(
     source("src/app/m/statements/[id]/page.tsx"), {
       "@/components/link": link, "next/navigation": { notFound: () => assert.fail("unexpected 404") },
-      "@/components/statement-changed-chip": { StatementChangedChip },
+      "@/components/statement-changed-chip": { StatementChangedChip }, "@/components/once-submit": { OnceSubmit: () => null },
       "@/components/ui": pageHeader,
       "@/components/statement-document": document, "@/components/pdf-download-button": pdf,
       "@/components/owner-net-ledger-panel": ledgerPanel, "@/components/owner-report-replies": repliesPanel,
@@ -776,8 +807,9 @@ test("MGT-27 / OWN-02: PDF GET accepts a current pin or no pin, rejects stale an
 const unavailableRow = { id: "legacy", owner_id: "other", owner_name: "Legacy", period_start: row.period_start,
   period_end: row.period_end, status: "issued", currency: "USD", unavailable: true };
 const listMocks = {
+  "@/i18n/lanes/brand-v3-owner-fee": ownerFee,
   "@/components/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
-  "@/components/statement-changed-chip": { StatementChangedChip },
+  "@/components/statement-changed-chip": { StatementChangedChip }, "@/components/once-submit": { OnceSubmit: () => null },
   "@/server/consent-gate": { requireCurrentConsent: async () => {} },
   "@/server/session": { getSession: async () => actor },
   "@/server/brand-v2": { brandV2EnabledForOrg: async () => false },
@@ -787,14 +819,14 @@ const listMocks = {
 };
 type StatementPage = { default: (props: unknown) => Promise<React.ReactNode> };
 
-async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false) {
+async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false, expense = false) {
   const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
     ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
     "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
     "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager", locale }) },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
-    "@/server/perms": { can: (_s: Session, permission: string) => generate && permission === "stmt.generate", rolesFor: () => [] },
+    "@/server/perms": { can: (_s: Session, permission: string) => (generate && permission === "stmt.generate") || (expense && permission === "exp.add"), rolesFor: () => [] },
     "@/server/queries": { ...listMocks["@/server/queries"], listOwners: async () => [], listProperties: async () => [],
       statementRoster: async () => roster },
   }).default;
@@ -808,6 +840,14 @@ test("V1B-R3 / MGT-27: manager roster keeps good money and links a refused row t
   assert.match(bad, /href="\/m\/statements\/legacy"/);
   assert.doesNotMatch(bad, /\$|data-version|chip|<form|已交付/);
   assert.match(good, /NT\$15,000/);
+});
+
+test("MGT-193-AC5: under 3.0 屋主報表 has the 支出紀錄 link and no second expense form; v2 is unchanged", async () => {
+  const v3 = await renderManagerRoster([row], "zh-TW", true, true, true);
+  assert.match(v3, /href="\/m\/expenses"[^>]*data-testid="open-expenses"/);
+  assert.doesNotMatch(v3, /data-testid="expense-form"|範例檔名|name="receipt"/);
+  const v2 = await renderManagerRoster([row], "zh-TW", true, false, true);
+  assert.match(v2, /data-testid="open-expenses"/); assert.match(v2, /data-testid="expense-form"/);
 });
 
 test("V1B-R5 / MGT-27: R1-STMT marks only issued corrections in a mixed roster", async () => {
@@ -869,19 +909,50 @@ test("V1B-R3 / MGT-25: another owner or currency's unavailable statement cannot 
   const owner = "00000000-0000-4000-8000-000000000011";
   const Page = compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
     ...listMocks, "next/navigation": { redirect: () => assert.fail("unrelated redirect") },
-    "@/i18n/billing-preview": billingPreview, "@/server/perms": { can: () => true },
+    "@/i18n/billing-preview": billingPreview, "@/i18n/lanes/brand-v3-owner-fee": ownerFee, "@/server/perms": { can: () => true },
     "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
     "@/server/queries": { statementRoster: async () => [unavailableRow, { ...unavailableRow, owner_id: owner },
       { ...row, id: null, owner_id: owner, generated: false }] },
     "@/server/statement-preview": { statementPreview: async (_s: Session, id: string) => {
       assert.equal(id, owner);
       return { ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
-        netInput: { prepayDraws: "0" }, propertyAmounts: [], payments: [] };
+        netInput: { prepayDraws: "0" }, propertyAmounts: [], payments: [], rule: { name: "Synthetic" } };
     } },
   }).default;
   const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
   assert.match(html, /statement-amount-preview/);
   assert.match(html, /data-testid="issue"/);
+});
+
+test("MGT-197-AC5: a report without a fee setting is refused on the preview; only an administrator gets the link", async () => {
+  const owner = "00000000-0000-4000-8000-000000000011";
+  const show = async (role: string, rule: unknown, v3 = true, customRole?: { assigned: boolean }) => renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+    ...listMocks, "@/i18n/billing-preview": billingPreview, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role, customRole }) }, "@/server/perms": { can: () => role !== "manager" },
+    "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
+    "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
+    "@/server/statement-preview": { statementPreview: async () => ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
+      netInput: { prepayDraws: "0" }, propertyAmounts: [], payments: [], rule }) },
+  }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
+  const admin = await show("admin", null);
+  assert.match(admin, /尚未設定王屋主的管理費，無法產生報表。/);
+  assert.match(admin, new RegExp(`href="/m/owners/${owner}/billing\\?report=2026-10#management-fee"[^>]*>設定管理費<`));
+  assert.doesNotMatch(admin, /data-testid="issue"/);
+  assert.match(await show("admin", null, true, { assigned: false }), /設定管理費<\/a>/, "custom roles on, none assigned: still an administrator");
+  assert.doesNotMatch(await show("admin", null, true, { assigned: true }), /設定管理費<\/a>/);
+  for (const role of ["accountant", "manager"]) {
+    const html = await show(role, null);
+    assert.match(html, /無法產生報表。/); assert.match(html, /請由管理員設定管理費。/);
+    assert.doesNotMatch(html, /設定管理費<\/a>|data-testid="issue"/);
+  }
+  assert.match(await show("accountant", { name: "不收管理費" }), /data-testid="issue"/, "「不收管理費」 is a choice");
+  assert.match(await show("admin", null, false), /data-testid="issue"/, "2.0 has no page to set it and keeps today's behaviour");
+});
+
+test("MGT-197-AC7: 「尚未設定」 is only for a report that isn't made yet; an issued one without a rule shows 「—」", async () => {
+  const list = async (id: string | null) => renderManagerRoster([{ ...row, id, owner_id: "o1", fee_rule: null, generated: Boolean(id) }], "zh-TW", false, true);
+  assert.match(await list(null), /尚未設定/);
+  assert.doesNotMatch(await list("s1"), /尚未設定/);
 });
 
 test("V1B-R3 / MGT-27: refused manager detail offers only the admitted correction form", async () => {
@@ -1030,7 +1101,7 @@ test("J7 self-test #7: preview prices use bill currency and service periods end 
   assert.match(html, /服務期間：2024-02-29 – 2024-02-29/);
   assert.match(html, /單價：NT\$3\.455/);
   assert.ok(html.includes(billingPreview.billingPreviewCopy("zh-TW").pending));
-  assert.match(html, /代管費規則：—/);
+  assert.match(html, /管理費：尚未設定/); // Spec-Change: MGT-197-AC7 — 「管理費」 and 「尚未設定」 under Brand 3.0
   assert.doesNotMatch(html, /800000\.000000|\[2026-12-01,2027-01-01\)/);
   const en = await renderPreview({ ...input, currency: "USD" }, "en", "0", payments, true);
   assert.match(en, /Unit amount: \$8,000\.00/);

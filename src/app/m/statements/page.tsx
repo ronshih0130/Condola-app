@@ -9,6 +9,7 @@ import { StatementForm } from "@/components/dialogs";
 import { StatementChangedChip } from "@/components/statement-changed-chip";
 import { Cell, RfTable } from "@/components/rf";
 import { ErrorBanner, PageHeader } from "@/components/ui";
+import { OnceSubmit } from "@/components/once-submit";
 import { actionAddExpense } from "@/server/auth-actions";
 import { actionStatement } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
@@ -18,6 +19,7 @@ import { taipeiToday } from "@/server/money";
 import { can, rolesFor } from "@/server/perms";
 import { listOwners, listProperties, listStatements, statementRoster } from "@/server/queries";
 import { getSession } from "@/server/session";
+import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 
 export const dynamic = "force-dynamic";
 
@@ -33,7 +35,8 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
     !session.customRole || can(session, "props.view") ? listOwners(session) : Promise.resolve([]),
     listStatements(session),
     statementRoster(session, month),
-    !session.customRole || can(session, "props.view") ? listProperties(session) : Promise.resolve([]),
+    // Only the v2 expense form below needs the properties (MGT-193-AC5).
+    !v3 && (!session.customRole || can(session, "props.view")) ? listProperties(session) : Promise.resolve([]),
   ]).catch(() => null);
   if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const [owners, statements, roster, properties] = data;
@@ -52,6 +55,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
       .join(t("i_list_sep")),
   });
   const dash = "—";
+  const feeTitle = v3 ? ownerFeeCopy(session.locale).title : t("i_fee_rule"), feeUnset = v3 ? ownerFeeCopy(session.locale).listUnset : dash;
   return (
     <>
       <PageHeader title={t("s_423eca6")} />
@@ -87,7 +91,8 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
             {t("i_nav_expenses")}
           </Link>
         </p>
-        <form className="card pad" action={actionAddExpense} style={{ marginTop: 16, maxWidth: 640 }} data-testid="expense-form">
+        {/* MGT-193-AC5: under 3.0 expenses are recorded in one place, 支出紀錄; no form and no 「收據（範例檔名）」 here. */}
+        {!v3 && <form className="card pad" action={actionAddExpense} style={{ marginTop: 16, maxWidth: 640 }} data-testid="expense-form">
           <h3>{t("i_add_expense")}</h3>
           <div className="fg">
             <label className="f">{t("i_col_property")}</label>
@@ -112,10 +117,8 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
             <label className="f">{t("i_receipt")}</label>
             <input className="inp" name="receipt" data-testid="expense-receipt" required />
           </div>
-          <button className={roster.length ? "btn pri" : "btn"} type="submit">
-            {t("i_add_expense")}
-          </button>
-        </form>
+          <OnceSubmit className={roster.length ? "btn pri" : "btn"} label={t("i_add_expense")} />
+        </form>}
         </>
       ) : null}
       <div className="card" style={{ marginTop: 16 }}>
@@ -130,7 +133,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
               <tr>
                 <th>{t("i_owner")}</th>
                 <th>{t("i_col_property")}</th>
-                <th>{t("i_fee_rule")}</th>
+                <th>{feeTitle}</th>
                 <th>{t("i_rent_this_month")}</th>
                 <th>{t("i_stmt_payable_closing")}</th>
                 <th>{t("i_status")}</th>
@@ -174,7 +177,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                       <div className="small muted">{period}</div>
                     </Cell>
                     <Cell label={t("i_col_property")}>{row.properties || dash}</Cell>
-                    <Cell label={t("i_fee_rule")}>{row.fee_rule || dash}</Cell>
+                    <Cell label={feeTitle}>{row.fee_rule || (row.id ? dash : feeUnset)}</Cell>
                     <Cell label={t("i_rent_this_month")}>{figures ? label(figures.rent) : dash}</Cell>
                     <Cell label={t("i_stmt_payable_closing")}>
                       {figures && closing < 0 ? (

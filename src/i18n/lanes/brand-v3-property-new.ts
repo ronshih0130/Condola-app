@@ -50,7 +50,13 @@ export const propertyNewCopy = {
   newOwner: "新增屋主（只要姓名）",
   newOwnerDescription: "只填姓名，手機、Email 選填",
   ownerSearch: "搜尋屋主姓名",
-  skip: "先跳過，之後再補",
+  // Under each owner, so two with one name can be told apart.
+  ownerPhoneTail: "電話末三碼 {digits}",
+  ownerNoPhone: "尚未填寫電話",
+  ownerProperties: "物件：{names}",
+  ownerPropertiesMore: "物件：{names} 等 {n} 個",
+  ownerNoProperty: "尚無物件",
+  skip: "先跳過屋主，建立物件", // adopted 2026-12-22
   ownerName: "屋主姓名",
   moreContact: "加上手機或 Email（選填）",
   phone: "手機",

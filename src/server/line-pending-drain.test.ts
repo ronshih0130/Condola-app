@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const path = "supabase/migrations/20261231235000_line_pending_drain.sql";
+const path = "supabase/migrations/20261231235625_line_pending_drain.sql";
 const sql = () => readFileSync(path, "utf8").replace(/--.*$/gm, "");
 
 test("G4 / PLT-55 the operator pin covers the exact drain migration", () => {

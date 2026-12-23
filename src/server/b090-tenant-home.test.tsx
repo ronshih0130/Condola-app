@@ -16,7 +16,7 @@ import { ShellIcon } from "../components/v3/shell/icon";
 import { Illustration } from "../components/v3/illustrations";
 import { TenantHomeError, TenantHomeLoading, TenantHomeState, TenantHomeV3, tenantHomeSentence } from "../components/v3/tenant/home";
 import { tenantShellContext, tenantShellCurrent } from "../components/v3/tenant/shell";
-import { homeRepairStep, homeRepairs, tenantHomeFacts, tenantHomeHeadline, tenantHomeWaiting, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
+import { lateBillDay, lateBillNote, homeRepairStep, homeRepairs, tenantHomeFacts, tenantHomeHeadline, tenantHomeWaiting, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
 import { tenantHomeView, type TenantHomeView } from "./b090-tenant-home";
 import { tenantPayState } from "./b090-tenant-pay-rules";
 import * as leaseDue from "./tenant-lease-due";
@@ -38,6 +38,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
+    if (name === "@/lib/signing-mail") return requireHere("../lib/signing-mail");
     if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
     // PLT-34-AC4: these existing shell cases exercise the unified rollout OFF.
@@ -197,7 +198,7 @@ test("F20: a currency mismatch hides invoice money but keeps admitted legacy lea
     withEffectiveReadAuthority: async (_c: unknown, _s: Session, _p: unknown, read: () => unknown) => read(),
   };
   const read = compile(source("src/server/queries.ts"), {
-    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-scope": {}, "./statement-current": {}, "./owner-rent-payments": {},
+    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-scope": {}, "./owner-fee-rules": {}, "./payment-report-month": {}, "./statement-current": {}, "./owner-rent-payments": {},
     "./perms": {}, "./signed-pdf-http": {}, "./list-search": requireHere("./list-search"), "./money": {}, "./errors": {},
     "./tenant-signed-pdf-rules": {}, "./org-guard": { requireOrgScope: () => ({ orgId }) },
     "./b017-custom-role-governance": scope, "@/server/b017-custom-role-governance": scope,
@@ -227,6 +228,12 @@ test("TEN-54-AC1: facts come from the property's own date; months follow period_
   assert.equal(tenantHomeFacts([{ status: "open", balance: 1, dueOn: "2026-11-08", periodStart: null }], "2026-11-08", 0).overdue, null, "due today is not overdue");
   assert.throws(() => tenantHomeFacts([], "11/8", 0));
   assert.throws(() => tenantHomeFacts([], "2026-11-08", -1));
+});
+
+test("MGT-203-AC1: a December bill issued late is due after January's; the month paid is still the latest rent month", () => {
+  const paid = (dueOn: string, periodStart: string) => ({ status: "paid", balance: 0, dueOn, periodStart });
+  const f = tenantHomeFacts([paid("2027-01-06", "2026-12-01"), paid("2027-01-05", "2027-01-01")], "2027-01-05", 0);
+  assert.equal(f.paidMonth, "2027-01");
 });
 
 test("PLT-51 / TEN-54-AC1: the tick only when the manager confirmed; the clock when a report is waiting", () => {
@@ -393,7 +400,7 @@ test("TEN-52-AC4 rule on this slice: no 收款 or 入帳 in the tenant lane, the
 
 // ---------- flag OFF parity: /t and the tenant layout render exactly what origin/main rendered, with the same reads ----------
 const stub = (testid: string) => function Stub() { return <i data-stub={testid} />; };
-type PageState = { account?: boolean; v3: boolean; leases: unknown[]; leaseId: string | null; history: unknown; money: unknown; idReady: boolean };
+type PageState = { toSign?: string[]; account?: boolean; v3: boolean; leases: unknown[]; leaseId: string | null; history: unknown; money: unknown; idReady: boolean };
 function pageMocks(state: PageState, calls: unknown[] = []) {
   const read = <T,>(name: string, value: T) => async (...args: unknown[]) => { calls.push([name, ...args.map(a => typeof a === "object" && a && "orgId" in a ? "session" : a)]); return value; };
   return {
@@ -414,6 +421,7 @@ function pageMocks(state: PageState, calls: unknown[] = []) {
       accountAllowed: await read("account_gate", state.account ?? false)(session),
     }) },
     "@/i18n/tenant-account": { tenantAccountCopy: () => ({homeLink:"帳號與資料"}) },
+    "@/server/esign/signer-ui": { leasesToSign3: read("to_sign", state.toSign ?? []) },
     "@/server/format": { moneyLabel: (m: unknown, c: string) => `${c}:${m}` },
     "@/server/id-docs": { loadLeaseIdCheck: read("id_check", { ready: state.idReady }) },
     "@/server/id-sign-gate": { identityRequiredForSigningFor: read("id_required", true) },
@@ -460,6 +468,12 @@ test("TEN-54 / PLT-46: brand_v3 OFF, /t renders byte-for-byte what origin/main r
   assert.match(await on(cases[2], onCalls), /^<i data-stub="tenant-home-v3"><\/i>$/);
   assert.ok(!onCalls.some(call => (call as unknown[])[0] === "payment_history"), "ON: the legacy body's readers run only if the v3 reader says off");
   assert.match(await on(cases[0]), /data-testid="lease-picker"/);
+  // TEN-60: the chooser marks the lease that waits for this person's signature, and no other. OFF reads nothing for it.
+  assert.doesNotMatch(await on(cases[0]), /lease-to-sign/);
+  const waiting = { ...cases[0], toSign: ["b"] };
+  const chooser = await on(waiting);
+  assert.equal(chooser.match(/data-testid="lease-to-sign"/g)?.length, 1);
+  assert.match(chooser.split("<form")[2], /name="leaseId" value="b".*lease-to-sign">i_pick_to_sign</);
   assert.equal(await on(cases[1]), '<p data-v2-page="t-home">i_empty</p>');
   // B047 link on admitted account settings, even with no selected lease; same existing home body retained.
   for (const v3 of [true,false]) for (const c of [cases[0],cases[1],cases[2]]) {
@@ -510,4 +524,24 @@ test("TEN-55-AC1 / PLT-46: brand_v3 OFF, the tenant layout is unchanged; ON wrap
   }
   // P-TEN only: anyone else is still sent to /m first, flag ON or OFF.
   for (const v3 of [false, true]) await assert.rejects(render(source("src/app/t/layout.tsx"), layoutMocks({ v3, path: "/t", line: false, kind: "owner" })), /REDIRECT:\/m/);
+});
+
+test("MGT-203-AC1: a bill issued after its payment day tells the tenant why the date differs, and when to pay later on", () => {
+  const issued = (over: Partial<Parameters<typeof lateBillDay>[0]> = {}) => ({ status: "open", balance: 100, dueOn: "2027-01-06", periodStart: "2026-12-01", issuedOn: "2026-12-30", dueDay: 5, ...over });
+  assert.equal(lateBillDay(issued()), 5);
+  assert.equal(lateBillDay(issued({ issuedOn: "2026-12-05", dueOn: "2026-12-05" })), undefined, "issued on the payment day");
+  assert.equal(lateBillDay(issued({ issuedOn: "2026-11-28", dueOn: "2026-12-05" })), undefined, "issued exactly 7 days before the payment day");
+  assert.equal(lateBillDay(issued({ dueOn: "2027-01-05" })), undefined, "another date than 7 days");
+  assert.equal(lateBillDay(issued({ dueDay: 31, issuedOn: "2027-03-01", dueOn: "2027-03-08", periodStart: "2027-02-01" })), 31);
+  assert.equal(lateBillDay(issued({ dueDay: 31, issuedOn: "2026-12-24", dueOn: "2026-12-31" })), undefined);
+  for (const missing of [{ issuedOn: null }, { periodStart: null }, { dueDay: null }]) assert.equal(lateBillDay(issued(missing)), undefined);
+  const f = tenantHomeFacts([issued()], "2026-12-31", 0);
+  assert.deepEqual(f.nextDue, { month: "2026-12", dueOn: "2027-01-06", lateDay: 5 });
+  const headline = tenantHomeHeadline(bill(), f);
+  assert.equal(lateBillNote(headline, f), 5);
+  assert.equal(lateBillNote(tenantHomeHeadline(bill(), { ...f, pendingMinor: 1_850_000 }), { ...f, pendingMinor: 1_850_000 }), undefined, "a waiting report needs no date");
+  assert.match(html(ready(headline, { lateDay: 5 })), /這張帳單的期限是開立後 7 天。之後每月 5 日前繳。/);
+  assert.match(html(ready(headline, { lateDay: 31 })), /之後每月最後一天前繳。/);
+  assert.match(html(ready(headline, { lateDay: 5 }), "en"), /This bill is due 7 days after it was issued\. After that, pay by day 5 of each month\./);
+  assert.doesNotMatch(html(ready(headline)), /tenant-bill-late/);
 });

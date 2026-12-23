@@ -72,7 +72,7 @@ test("Gate b PLT-55 the migration removes inherited API grants", async()=>{
     assert.ok(body,name);
     return body[0].replace(/^CREATE (OR REPLACE )?/,"CREATE OR REPLACE ");
   };
-  const migration=read("20261231235000_line_pending_drain.sql");
+  const migration=read("20261231235625_line_pending_drain.sql");
   const body=migration.replace(/^BEGIN;$/m,"").replace(/^COMMIT;\s*$/m,"");
   assert.doesNotMatch(body,/^(BEGIN|COMMIT);/m);
   await db.query("BEGIN");
@@ -141,7 +141,7 @@ test("PLT-55 every apply checks the global send gate and brand before looking up
 });
 
 test("PLT-55 H3 preflight aborts on a changed or missing predecessor",async()=>{
-  const sql=readFileSync("supabase/migrations/20261231235000_line_pending_drain.sql","utf8");
+  const sql=readFileSync("supabase/migrations/20261231235625_line_pending_drain.sql","utf8");
   const check=sql.match(/DO \$preflight\$[\s\S]+?END \$preflight\$;/)![0];
   for(const missing of [false,true]) {
     await db.query("BEGIN");

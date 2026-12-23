@@ -1,8 +1,9 @@
+import { depositHoldEnabled } from "../db";
 import type { Connection } from "./repo";
 import type { OrgRole } from "../types";
 import { brandV2Enabled } from "../brand-v2";
 import { brandV3ReadForOrg } from "../brand-v3";
-import { EsignUnavailable, esignEnabled, requireEsignOrganization } from "./access";
+import { EsignDenied, EsignUnavailable, esignEnabled, requireEsignOrganization } from "./access";
 import { admitLeaseArchiveAncestry } from "../record-archive-admission";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
 
@@ -72,7 +73,7 @@ async function authorized(c: Connection, actor: SigningActor, caseId?: string, v
         )) OR ($4 IN ('owner','tenant') AND $5::text IS NULL AND $6::uuid IS NOT NULL AND EXISTS (
           SELECT 1 FROM esign_versions v JOIN esign_signers s ON s.version_id=v.id
            WHERE v.case_id=ec.id AND ($8::uuid IS NULL OR v.id=$8::uuid) AND s.id=$7::uuid AND s.party_role=$4
-             AND (v.state->>'v3' IS DISTINCT FROM 'true' OR (${brand3} AND ${currentSigningPartySql("s.state->>'contactId'")}))
+             AND ((v.state->>'v3' IS DISTINCT FROM 'true' AND NOT app.plt77_lease_lost(ec.org_id,ec.lease_id,s.id,s.party_role)) OR (${brand3} AND ${currentSigningPartySql("s.state->>'contactId'")}))
           ${pending}
         ) AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=o.id AND m.user_id=$7::uuid AND m.status='active' AND m.role IN ('admin','manager'))))`,
     [actor.orgId, actor.environment, actor.liveOrgId, actor.kind, actor.role, caseId ?? null, actor.userId, versionId ?? null],
@@ -140,4 +141,6 @@ export async function lockSigningLeaseForCreate(c: Connection, actor: SigningAct
   await assertCurrentArchiveCaller(c,actor);
   await requireEsignOrganization(c, actor, true, enabled);
   await authorized(c,actor);
+  const held = await c.query("SELECT 1 FROM leases WHERE org_id=$1 AND id=$2 AND deposit_hold IS NOT NULL", [actor.orgId,leaseId]);
+  if (held.rowCount && await depositHoldEnabled(actor.orgId, c)) throw new EsignDenied("Held lease requires paper");
 }

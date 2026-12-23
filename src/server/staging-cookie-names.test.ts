@@ -32,15 +32,16 @@ function environment(t: TestContext, value?: string) {
 
 const cleared = ["session", "challenge", "env", "org", "tenant_focus", "backup", "portal_role"];
 const all = [...cleared, "lease", "persona", "reset_flash", "notice", "unit_qr", "line_browser", "line_csrf",
-  "line_flow", "line_pkce", "line_job", "line_external", "line_join_recovery", "line_joined",
+  "line_flow", "line_pkce", "line_ticks", "line_job", "line_external", "line_join_recovery", "line_joined",
   "esign_line_flow", "esign_line_browser", "esign_line_csrf", "esign_line_pkce"].map(key => "condola_" + key);
 
 // The exported constants are keys, not wire names. A key may only be handed to a function that resolves it at request time.
 const resolvers = new Set(["cookieName", "cookieFrom", "cookie", "lineCookie"]);
 const isKey = (name: string) => /^(?:[A-Z_]+_COOKIE(?:_NAME)?|ESIGN_LINE_COOKIES)$/.test(name);
 // Each of these passes its keys on to a resolver.
+// Spec-Change: PLT-34 — sign-out also asks which key is the company's, to clear that one for this host.
 const reviewedKeyUses: Record<string, number> = {
-  "server/sign-out.ts": 8, "server/esign/line-routes.ts": 3,
+  "server/sign-out.ts": 9, "server/esign/line-routes.ts": 3,
 };
 function bareKeys(source: string) {
   const found: string[] = [];
@@ -138,7 +139,8 @@ for (const env of [undefined, "production", "development", "STAGING", "staging "
     clearAuthCookies({ getAll: () => [{ name: "sb-example" }], set(name, value, options) {
       writes.push(name + value + (options.domain ?? ""));
     } });
-    assert.deepEqual(writes, names.map(name => name + (prod ? ".condola.app" : "")));
+    // Spec-Change: PLT-34 — the company cookie is host-only; custom-worker.mjs expires a wide copy (org-cookie-scope.test.ts).
+    assert.deepEqual(writes, names.map(name => name + (prod && name !== prefix + "org" ? ".condola.app" : "")));
   });
 }
 
@@ -233,6 +235,25 @@ test("PLT-34 the same loaded readers handle changing request bindings", async pa
     assert.equal(cookie(current, SESSION_COOKIE), undefined);
     assert.equal((await photo.GET(current)).status, 404);
   });
+});
+
+test("PLT-76-AC11 signing out on an invitation page goes back to the same invitation and keeps its cookies", async t => {
+  const { phoneCookieNames } = await import("./line/phone-return");
+  const slot = "a".repeat(24), next = "/accept/line-" + slot + "?line=incomplete";
+  for (const runtime of ["staging", "production"] as const) {
+    environment(t, runtime);
+    const names = Object.values(phoneCookieNames(slot));
+    const req = new NextRequest("https://example.test/api/auth/sign-out?next=" + encodeURIComponent(next), { headers: { cookie: names.map(name => name + "=x").join("; ") } });
+    t.mock.method(nextHeaders, "cookies", async () => req.cookies);
+    const route = load<typeof import("../app/api/auth/sign-out/route")>("src/app/api/auth/sign-out/route.ts", {
+      "@/server/session": { readSession: async () => null },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
+    });
+    const res = await route.POST(req);
+    assert.deepEqual([res.status, res.headers.get("location")], [303, next], runtime);
+    const cleared = res.headers.getSetCookie().map(line => line.split("=")[0]);
+    assert.ok(cleared.length > 0 && names.every(name => !cleared.includes(name)), runtime);
+  }
 });
 
 test("PLT-02 staging sign-out and both enter routes never clear the parent domain or unowned names", async t => {

@@ -72,12 +72,23 @@ const todayCopy = {
     title: "今天", greeting: "{name}，", greetingOnly: "{name}早。", headline: "今天有 {count} 件待你處理。",
     waitingHeadline: "今天沒有待你處理的事項。", clearHeadline: "今天的事項皆已處理完成。", clear: "今天的事項皆已處理完成",
     failure: "待辦暫時讀不到。", failureDetail: "你的資料均已保留，請稍後再試。", retry: "再試一次",
+    // MGT-193-AC1 (adopted 2026-12-22): one line per source that couldn't be read. The group titles are the approved
+    // 「待你處理・{count} 件」／「等待他人・{count} 件」 without the count, which isn't known then.
+    sourceFailed: "{item}目前無法載入，請再試一次。", setupFailed: "目前無法載入，請再試一次。", minePartial: "待你處理", othersPartial: "等待他人",
+    sourcePayments: "繳款", sourceRentals: "租約", sourceOverdue: "逾期", sourceRepairs: "維修", sourceBank: "銀行對帳",
+    sourceMonthClose: "月結", sourceReply: "訊息", sourceInvites: "邀請",
     sandbox: "此處的人名、地址和金額皆為範例。", mine: "待你處理・{count} 件", others: "等待他人・{count} 件",
     paymentSummary: "確認 {count} 筆繳款", vacantSummary: "找新租客 {count} 件",
     renewalSummary: "詢問 {count} 份續約", earlySummary: "提早找租客 {count} 件",
     waitingSummary: "另外 {count} 件在等{parties}。", summaryEnd: "。", separator: "、", separatorDot: "・",
     partyTenant: "租客", partyOwner: "屋主", partyVendor: "廠商", partyManager: "管理方", partyLast: "和",
     rentals: "出租與租約", checked: "{areas}都看過了，沒有要處理的事。",
+    // MGT-210 (hub stories.md, 2026-12-22), verbatim.
+    signCompany: "代表公司簽署", signLine: "{name}・簽署期限 {date}", signBy: "簽署期限 {date}", waitCompanySign: "等待{name}代表公司簽署", colleague: "同事",
+    waitSign: "等待{name}簽署", waitSignMany: "等待 {count} 位簽署",
+    // MGT-191-AC1 (hub stories.md, 2026-12-22), verbatim.
+    stepCreate: "建立租約", stepInvite: "邀請租客", stepSign: "簽約", stepJoin: "待{name}加入",
+    stepCreateLine: "{name}已加入・{room}", stepInviteLine: "租約已建立，尚未邀請{name}", stepLapsed: "{name}的邀請已失效", stepSignLine: "{name}已加入・尚未簽約",
     confirm: "確認已繳款", vacant: "找新租客", renewal: "詢問續約意願", early: "提早找租客",
     yourStep: "待你處理・{step}", reReport: "等租客{name}重新回報", overdueTurn: "等租客{name}繳款",
     reported: "已回報・待確認", vacantBadge: "待出租", earlyBadge: "即將空出",
@@ -93,14 +104,19 @@ const todayCopy = {
     repairApprove: "核准估價", repairDo: "到場維修", repairReport: "回報費用",
     waitManager: "等管理方{step}", waitOwner: "等屋主{step}", waitVendor: "等廠商{step}", repairDay: "第 {days} 天",
     whyDeclined: "廠商沒有接", whyLink: "廠商的連結已失效",
+    whyUnshared: "尚未把連結傳給廠商。請先確認分享內容。",
     reply: "回覆", replyTitle: "待你回覆", replyLine: "{count} 則・最久 {wait}", waitHours: "{count} 小時", waitDays: "{count} 天",
     bank: "開始對帳", bankTitle: "銀行對帳", bankLine: "{count} 筆銀行明細尚未對帳",
-    monthClose: "開始月結", monthCloseTitle: "月結", monthCloseLine: "{month} 月尚未月結・{count} 位屋主待收報表",
+    monthClose: "開始月結", monthCloseTitle: "月結", monthCloseLine: "{month} 月尚未月結・{count} 位屋主待收報表", monthCloseOnlyLine: "{month} 月尚未月結",
     // Supporting-line entries as drawn in the Round 7 batch 2 manager frame 「今天・全部種類的列都在（經理）」 (the
     // accountant frame drops the 對帳／月結 numbers; the manager frame wins). T-HEAD-VAR (Round 7 batch 4, approved
     // 2026-11-16 by standing delegation) adds 「處理中 {n} 件」 and 管理方 as the last waiting party, verbatim.
     confirmCostSummary: "核對 {count} 筆費用", dispatchSummary: "派工 {count} 件", reEstimateSummary: "重新估價 {count} 件",
     inProgressSummary: "處理中 {count} 件",
+    // MGT-191-AC4: the phrases for the leases' rows, each at the place its row has.
+    companySignSummary: "代表公司簽署 {count} 份", leaseCreateSummary: "建立 {count} 份租約", leaseInviteSummary: "邀請租客 {count} 件", leaseSignSummary: "簽約 {count} 份",
+    companySignSummaryOne: "代表公司簽署 1 份", leaseCreateSummaryOne: "建立 1 份租約", leaseInviteSummaryOne: "邀請租客 1 件", leaseSignSummaryOne: "簽約 1 份",
+    inviteResendSummary: "再寄 {count} 份邀請", inviteResendSummaryOne: "再寄 1 份邀請",
     replySummary: "回覆 {count} 則", bankSummary: "對帳 {count} 筆", monthCloseSummary: "月結 {count} 個月",
     // T-SETUP (Round 7 batch 3, GS-47; approved 2026-11-16 by standing delegation): new words verbatim from screens.md.
     setupHeadline: "{name}，還有 {k} 個設定步驟尚未完成。", setupHeadlineNoName: "還有 {k} 個設定步驟尚未完成。",
@@ -109,12 +125,20 @@ const todayCopy = {
     title: "Today", greeting: "Good morning, {name}. ", greetingOnly: "Good morning, {name}.", headline: "It's your turn on {count} items today.",
     waitingHeadline: "Nothing needs your action today.", clearHeadline: "Everything is handled today.", clear: "Everything is handled today",
     failure: "Your tasks are temporarily unavailable.", failureDetail: "Your data is still here. Check again shortly.", retry: "Try again",
+    sourceFailed: "{item}: temporarily unavailable. Please try again.", setupFailed: "This is temporarily unavailable. Please try again.",
+    minePartial: "Your turn", othersPartial: "Waiting on others",
+    sourcePayments: "Payments", sourceRentals: "Leases", sourceOverdue: "Overdue", sourceRepairs: "Maintenance", sourceBank: "Bank reconciliation",
+    sourceMonthClose: "Month close", sourceReply: "Messages", sourceInvites: "Invitations",
     sandbox: "The names, addresses and amounts here are examples.", mine: "Your turn · {count} items", others: "Waiting on others · {count} items",
     paymentSummary: "Confirm {count} payments", vacantSummary: "Find new tenants: {count} items",
     renewalSummary: "Ask about renewal: {count} items", earlySummary: "Find tenants early: {count} items",
     waitingSummary: "Another {count} items are waiting on {parties}.", summaryEnd: ". ", separator: ", ", separatorDot: " · ",
     partyTenant: "tenants", partyOwner: "owners", partyVendor: "vendors", partyManager: "the management team", partyLast: " and ",
     rentals: "Rentals and leases", checked: "{areas} have been checked. Nothing needs action.",
+    signCompany: "sign for the company", signLine: "{name}, sign by {date}", signBy: "Sign by {date}", waitCompanySign: "Waiting for {name} to sign for the company", colleague: "a colleague",
+    waitSign: "Waiting for {name} to sign", waitSignMany: "Waiting for {count} people to sign",
+    stepCreate: "create the lease", stepInvite: "invite the tenant", stepSign: "get the lease signed", stepJoin: "Waiting for {name} to join",
+    stepCreateLine: "{name} has joined · {room}", stepInviteLine: "Lease created. {name} hasn't been invited yet", stepLapsed: "{name}'s invitation is no longer valid", stepSignLine: "{name} has joined · lease not yet signed",
     confirm: "Confirm payment", vacant: "Find a new tenant", renewal: "Ask about renewal", early: "Find a tenant early",
     yourStep: "Your turn · {step}", reReport: "Waiting for the tenant{name} to submit payment details again", overdueTurn: "Waiting for the tenant{name} to pay",
     reported: "Payment details submitted · awaiting confirmation", vacantBadge: "Vacant", earlyBadge: "Available soon",
@@ -128,11 +152,15 @@ const todayCopy = {
     repairApprove: "approve the estimate", repairDo: "do the repair", repairReport: "report the cost",
     waitManager: "Waiting for the management team to {step}", waitOwner: "Waiting for the owner to {step}", waitVendor: "Waiting for the vendor to {step}", repairDay: "day {days}",
     whyDeclined: "The vendor declined", whyLink: "The vendor's link no longer works",
+    whyUnshared: "The link hasn't been sent to the vendor yet. First confirm what to share.",
     reply: "Reply", replyTitle: "Waiting for your reply", replyLine: "{count} messages · longest {wait}", waitHours: "{count} hours", waitDays: "{count} days",
     bank: "Reconcile", bankTitle: "Bank reconciliation", bankLine: "{count} bank lines not matched yet",
-    monthClose: "Close the month", monthCloseTitle: "Month-close", monthCloseLine: "Month {month} not closed yet · {count} owners waiting for owner statements",
+    monthClose: "Close the month", monthCloseTitle: "Month-close", monthCloseLine: "Month {month} not closed yet · {count} owners waiting for owner statements", monthCloseOnlyLine: "Month {month} not closed yet",
     confirmCostSummary: "Check {count} costs", dispatchSummary: "Dispatch {count} items", reEstimateSummary: "Re-estimate {count} items",
     inProgressSummary: "In progress: {count} items",
+    companySignSummary: "Sign {count} leases for the company", leaseCreateSummary: "Create {count} leases", leaseInviteSummary: "Invite tenants: {count} leases", leaseSignSummary: "Get {count} leases signed",
+    companySignSummaryOne: "Sign 1 lease for the company", leaseCreateSummaryOne: "Create 1 lease", leaseInviteSummaryOne: "Invite tenants: 1 lease", leaseSignSummaryOne: "Get 1 lease signed",
+    inviteResendSummary: "Resend {count} invitations", inviteResendSummaryOne: "Resend 1 invitation",
     replySummary: "Reply to {count} messages", bankSummary: "Reconcile {count} lines", monthCloseSummary: "Close {count} month",
     setupHeadline: "Good morning, {name}. Steps left before setup is done: {k}.", setupHeadlineNoName: "Steps left before setup is done: {k}.",
   },
@@ -189,6 +217,7 @@ export function brandV3OwnerHomeCopy(locale: Locale) {
     lead: "{name}, {count} items need your attention.", leadNoName: "{count} items need your attention.",
     leadEmpty: "{name}, nothing needs you right now.", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
     leadEmptyNoName: "Nothing needs you right now.", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
+    leadSign: "{name}, {n} leases are waiting for your signature.", leadSignNoName: "{n} leases are waiting for your signature.", // MGT-203-AC5
     tasks: "Needs your attention", estimate: "Estimate", pending: "Awaiting approval", approve: "Approve estimate",
     empty: "Nothing needs your attention", emptyDetail: "Nothing needs your attention right now. Rest easy.", overview: "See overview",
     failure: "This is temporarily unavailable. Please try again.", title: "Approve this estimate",
@@ -202,6 +231,7 @@ export function brandV3OwnerHomeCopy(locale: Locale) {
     lead: "{name}，有 {count} 件事項待你處理。", leadNoName: "有 {count} 件事項待你處理。",
     leadEmpty: "{name}，目前沒有待你處理的事項。", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
     leadEmptyNoName: "目前沒有待你處理的事項。", // P52 approved by Ron 2026-11-15 20:44 PT (PENDING-RON PR-023)
+    leadSign: "{name}，有 {n} 份租約待你簽署。", leadSignNoName: "有 {n} 份租約待你簽署。", // MGT-203-AC5
     tasks: "待你處理", estimate: "估價", pending: "待核准", approve: "核准估價",
     empty: "目前沒有待你處理的事項", emptyDetail: "目前沒有待你處理的事項。", overview: "看總覽",
     failure: "目前無法載入，請再試一次。", title: "核准此筆估價",

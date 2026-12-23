@@ -52,8 +52,24 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
   for (const [before, after] of [
     ['  const brandV3 = await brandV3EnabledForOrg(session.orgId);\n  const detail = await ticketDetail(session, id, brandV3);', '  const detail = await ticketDetail(session, id);'],
     ['const relay = brandV3 ?', 'const relay = await brandV3EnabledForOrg(session.orgId) ?'],
+    // Spec-Change: PLT-77-AC11 (stories.md). The visit card also shows when a cancelled join ended the visit; v3 only.
+    ['{visit||visitNotice?<>', '{visit?<>'],
+    [' nowIso={new Date().toISOString()} notice={visitNotice}/>', ' nowIso={new Date().toISOString()}/>'],
+    // Spec-Change: PLT-77 (review 2026-12-22): the sentence about a removed approver comes from the same v3 file.
+    ['import { EstimateApproverRemoved, TicketEstimatesV3 } from', 'import { TicketEstimatesV3 } from'],
     ['async function TicketDetailBody({\n', 'export default async function TicketDetailPage({\n'],
     ['vendor={dispatch?.job?.vendorName??assignedVendorName}', 'vendor={dispatch?.job?.vendorName??ticket.vendor_name??null}'],
+    // Spec-Change: CoS 2026-12-22 repair costs need a payer: the same checkbox, now stopped in the browser when none is chosen.
+    // Spec-Change: MGT-215 (stories.md, 2026-12-22): the missing payer is named under 「費用負擔」 and a save says so by its button.
+    ['import { RepairPayerNote, RepairPostExpense } from "@/components/repair-post-expense";\nimport { RepairSaved } from "@/components/repair-saved";\n', ''],
+    ['import { moneyLabel } from "@/server/format";\n', ''],
+    [' vendor?: string; saved?: string; expense?: string }>;', ' vendor?: string }>;'],
+    [' aria-describedby="repair-payer-note" data-testid="repair-bearer">', ' data-testid="repair-bearer">'],
+    ['            <RepairPayerNote message={t("i_expense_payer")} />\n', ''],
+    ['  // MGT-215-AC1: only the expense this repair is linked to, with the cost it was made from.\n  const savedExpense = canPost && query.expense && query.expense === ticket.expense_id && ticket.final_cost ? ticket.expense_id : null;\n', ''],
+    ['            <RepairSaved stamp={canWrite && query.saved ? query.saved : null}>\n              {savedExpense ? <>\n                {t("i_repair_saved_expense", { amount: moneyLabel(ticket.final_cost!, currency, session.locale) })}{" "}\n                <Link href={`/m/expenses/${savedExpense}`} data-testid="repair-saved-expense">{t("i_repair_saved_view")}</Link>\n              </> : t("i_saved")}\n            </RepairSaved>\n', ''],
+    ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} />\n',
+      '            <label className="small">\n              <input type="checkbox" name="postExpense" data-testid="repair-post-expense" /> {t("i_repair_post_expense")}\n              <div className="tiny muted">{t("i_repair_expense_hint", { amount: draftAmount })}</div>\n            </label>\n'],
     [vendorDisplay.join('\n'), vendorDisplay.slice(6, 10).map(line => line.slice(2)).join('\n')],
   ]) {
     assert.equal(page.split(before).length, 2, 'exact v3 change occurs once');
@@ -62,6 +78,12 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
   // Spec-Change: screens.md row 989 (RM-REOPEN, MGT-146-AC5, CoS 2026-12-10): exact v3-only reopen entry.
   // Every other byte must still match the original baseline; the exact added reader short-circuits on OFF.
   for (const addition of [
+    // Spec-Change: PLT-77-AC11 (stories.md). One v3-only read of the ended permission; null with brand_v3 OFF.
+    // Spec-Change: PLT-77 (review 2026-12-22): one more v3-only read, who approved the estimate before the join was cancelled.
+    'import { joinEstimateAnswer, joinVisitNotice } from "@/server/join-card";\n',
+    '  // PLT-77: the person who approved the current estimate may have had the join cancelled since.\n  const estimateAnswer = relay ? await joinEstimateAnswer(session, ticket.id) : null;\n',
+    '        {estimateAnswer?.confirm ? <EstimateApproverRemoved locale={session.locale} /> : null}\n',
+    '  // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.\n  const visitNotice = brandV3 && canWrite && session.kind==="staff" ? await joinVisitNotice(session,ticket.id).catch(()=>null) : null;\n',
     'import { loadStaffReopenOffer } from "@/server/b097-vendor-close";\nimport { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";\n',
     '  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, session, ticketId: ticket.id, status: ticket.status }) : null;\n',
     '        {reopenOffer ? <TicketReopenV3 key={ticket.id} ticketId={ticket.id} locale={session.locale} offer={reopenOffer} /> : null}\n',

@@ -42,14 +42,20 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
   if (intentEnabled && (closed || (intent?.noLease && !future && money.lease.status !== "pending_signature"))) {
     return <TenantLeaseHandoverOnly session={session} leaseId={leaseId} />;
   }
+  const signedOnline = await signerCompletedUI3(session, leaseId);
+  // MGT-203-AC6: once a signed copy is on this page, the unsigned file this app would make isn't offered beside it. No copy to
+  // offer (tenant_signed_pdf off, a paper or imported lease without a file, a failed read) keeps the download. An earlier
+  // scan counts only on a lease in force or closed, with no signing that is open or was voided.
+  const scanned = signedPdfs.length > 0 && !task && !voided && (money.lease.status === "active" || closed);
+  const signed = Boolean(signedOnline || paper || scanned);
   const lease = <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
     before={<>{intent?.noLease ? null : intent?.node}{task?.needsIdPhotos ? <SignerRoute3 view={task} party="t" /> : null}</>}
     after={<>
       {paper}
-      <TenantSignedFile3 view={await signerCompletedUI3(session, leaseId)} />
       <FirstPeriodSummary basis={money.lease.first_period_basis} locale={session.locale} />
-      <div className="t-ls-card t-ls-docs">
-        <p><PdfDownloadButton href={`/api/pdf/leases/${leaseId}`} label={t("s_874a842")} failed={t("pdf_failed")} fontFailed={t("pdf_font_missing")} testId="download-lease-pdf" /></p>
+      {!signed || signedOnline || signedPdfs.length > 0 ? <div className="t-ls-card t-ls-docs">
+        <TenantSignedFile3 view={signedOnline} />
+        {signed ? null : <p><PdfDownloadButton href={`/api/pdf/leases/${leaseId}`} label={t("s_874a842")} failed={t("pdf_failed")} fontFailed={t("pdf_font_missing")} testId="download-lease-pdf" /></p>}
         {signedPdfs.length > 0 ? <section aria-label={signedCopy.title}>
           <h3>{signedCopy.title}</h3>
           <p>{signedCopy.notice}</p>
@@ -65,7 +71,7 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
             </li>)}
           </ul>
         </section> : null}
-      </div>
+      </div> : null}
       <TenantHandoverLeaseEntry session={session} leaseId={leaseId} />
       <p className="fn">{t("i_firm_uses", { firm: money.lease.firm, brand: t("i_brand") })}</p>
     </>} />;

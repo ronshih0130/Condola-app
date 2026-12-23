@@ -84,8 +84,8 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
     await query(`INSERT INTO organizations(id,name,country_code,default_currency,timezone,live_enabled,feature_flags)
       VALUES($1,'Mail fixture','TW','TWD','Asia/Taipei',true,'{"esign":true,"brand_v2":true,"brand_v3":true}')`, [org]);
     for (const user of users) {
-      await query(`INSERT INTO auth.users(id,email,email_confirmed_at,raw_user_meta_data,role,aud)
-        VALUES($1,$2,now(),'{}','authenticated','authenticated')`, [user, `${user}@example.invalid`]);
+      await query(`INSERT INTO auth.users(id,email,email_confirmed_at,last_sign_in_at,raw_user_meta_data,role,aud)
+        VALUES($1,$2,now(),now(),'{}','authenticated','authenticated')`, [user, `${user}@example.invalid`]);
       await query(`INSERT INTO profiles(id,display_name) VALUES($1,'Mail fixture') ON CONFLICT(id) DO NOTHING`, [user]);
     }
     await query(`INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')`, [org, admin]);
@@ -101,7 +101,7 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Mail property','TW','TWD','Asia/Taipei')`, [property, org]);
       await query(`INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'Mail unit')`, [unit, org, property]);
       await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor)
-        VALUES($1,$2,$3,$4,$4,'2026-01-01','2027-12-31','TWD',0)`, [id, org, property, unit]);
+        VALUES($1,$2,$3,$4,$4,'2032-01-01','2033-12-31','TWD',0)`, [id, org, property, unit]);
       await query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')`, [org, id, party]);
       return id;
     };
@@ -148,7 +148,7 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       users.push(second);
       // The same mailbox name with two tags is two people. Only the first tag is on the list.
       const tagged = `${second}+two@example.invalid`;
-      await query(`INSERT INTO auth.users(id,email,email_confirmed_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),'{}','authenticated','authenticated')`, [second, tagged]);
+      await query(`INSERT INTO auth.users(id,email,email_confirmed_at,last_sign_in_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),now(),'{}','authenticated','authenticated')`, [second, tagged]);
       await query(`INSERT INTO profiles(id,display_name) VALUES($1,'Mail fixture') ON CONFLICT(id) DO NOTHING`, [second]);
       await query(`INSERT INTO contacts(id,org_id,display_name,email,user_id,is_tenant) VALUES($1,$2,'Second tenant',$3,$4,true)`, [other, org, tagged, second]);
       const leaseId = await newLease();
@@ -233,7 +233,8 @@ test('B001-S3a-mail production composition, rollback and recipient binding', asy
       assert.equal(captured.length, start + 1);
       const joinedNotices = captured.slice(start);
       assert.deepEqual(joinedNotices.map(m => m.to).sort(), [`${tenant}@example.invalid`]);
-      assert.ok(joinedNotices.find(m => m.to === `${tenant}@example.invalid`)!.text.includes('https://staging.condola.app/t/lease?'));
+      // Spec-Change: TEN-63-AC3, the tenant's link opens the signing's own lease through its route instead of /t/lease.
+      assert.ok(joinedNotices.find(m => m.to === `${tenant}@example.invalid`)!.text.includes('https://staging.condola.app/t/lease/signing?'));
       assert.equal(joinedNotices.some(m => m.to === `${admin}@example.invalid`), false);
       const pending = randomUUID(), invitation = randomUUID(), token = randomUUID().replaceAll('-', '');
       await query(`INSERT INTO contacts(id,org_id,display_name,email,is_tenant) VALUES($1,$2,'Pending','pending@example.invalid',true)`, [pending, org]);

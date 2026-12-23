@@ -1139,6 +1139,14 @@ test("B-011 S1a/S1b gateways and helpers are in the function-privilege probe; th
   assert.doesNotMatch(sql.replace(/--[^\n]*/g, ""), /CREATE OR REPLACE FUNCTION app\.mf3_|GRANT[^;]*TO (anon|authenticated)|\bCASCADE\b/);
 });
 
+test("TEN-52-AC3: the replaced top-up reader stays service-only and differs from the first one only in the tenant's role", () => {
+  const body = (sql: string) => /FUNCTION app\.b011_topup_view\([\s\S]*?\nEND \$\$;/.exec(sql)![0];
+  const next = read("supabase/migrations/20261231235485_ten52_topup_signers.sql");
+  assert.equal(body(next).replace("AND lp.role IN ('primary','co_tenant') ", ""), body(read("supabase/migrations/20261123180000_b011_s1b_refund_topup.sql")));
+  assert.match(next, /REVOKE ALL ON FUNCTION app\.b011_topup_view\(uuid,uuid,text,uuid,text,uuid\) FROM PUBLIC, anon, authenticated;/);
+  assert.match(next, /GRANT EXECUTE ON FUNCTION app\.b011_topup_view\(uuid,uuid,text,uuid,text,uuid\) TO service_role;/);
+});
+
 // TEN-57 AC6 / design r3.1: all new callable SQL is service-only; phase0 baselines remain frozen.
 test("B-089 gateways and private tables are included in the catalog privilege probe", () => {
   const sql = read("supabase/migrations/20261127130000_b089_tenant_intent.sql");
@@ -1412,4 +1420,17 @@ REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION ${signature} TO service_role;
 COMMIT;`);
   for (const file of ["scripts/check-function-privileges.sh", "supabase/rpc-allowlist.txt"]) assert.ok(read(file).includes(signature));
+});
+
+test("MGT-185a AC12 private hold functions are pinned, revoked and checked in the database", () => {
+  const sql = read("supabase/migrations/20261231234960_mgt185a_deposit_hold.sql");
+  const signatures = ["enabled(uuid)", "bill(public.leases)", "unanswered(public.leases,boolean)", "renewal(public.leases)", "due(public.leases)", "evidence()", "coverage(public.leases)", "stamp()", "refresh()", "guard_bill()", "signing()"];
+  assert.equal(sql.match(/CREATE FUNCTION app\.mgt185a_/g)?.length, signatures.length);
+  assert.equal(sql.match(/SECURITY DEFINER SET search_path = pg_catalog, pg_temp/g)?.length, signatures.length + 1);
+  for (const suffix of signatures) {
+    const signature = "app.mgt185a_" + suffix;
+    assert.ok(sql.includes(`REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC, anon, authenticated, service_role;`));
+    assert.ok(read("src/server/mgt185a.integration.test.ts").includes(`"mgt185a_${suffix}"`));
+  }
+  assert.doesNotMatch(sql, /\bGRANT\b/i);
 });

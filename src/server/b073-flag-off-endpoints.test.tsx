@@ -39,6 +39,7 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
+    if (name === "@/lib/signing-mail") return requireHere("../lib/signing-mail");
     // Lauren 2b: migrated routes import the real wrapper, compiled with the same mocks (consent, session, errors).
     if (name === "@/server/flag-gate" && (typeof mocks === "function" || !(name in mocks))) return compile(read("src/server/flag-gate.ts"), mocks);
     // Lauren 2d: migrated gate pages import the real page wrapper, compiled with the same mocks (consent, session, notFound).
@@ -485,12 +486,14 @@ test("B-062 composed /o/overview (owner layout + page): brand_v3 or owner_home_v
     if ("on" in sc) {
       // ON keeps the normal layout: it goes on to its data reads (here recording stubs), proving the branch is the gate.
       await Layout({ children: child }).catch(() => undefined);
-      assert.deepEqual(calls.slice(0, 6), ["session", "v2", "headers", "consent", "flag", "item-flag"], label);
+      // Spec-Change: OWN-37-AC1 — the layout reads the request's headers first, so a signed-out owner keeps the mail's target; no other order changes.
+      assert.deepEqual(calls.slice(0, 6), ["headers", "session", "v2", "consent", "flag", "item-flag"], label);
       assert.ok(calls.includes("read:@/server/queries.ownerPropertyNames"), label);
       continue;
     }
     assert.equal(await Layout({ children: child }), child, `${label}: the layout returns the page alone`);
-    assert.deepEqual(calls, ["session", "v2", "headers", "consent", "flag", ...(brandOff ? [] : ["item-flag"])], `${label}: ${calls.join(",")}`);
+    // Spec-Change: OWN-37-AC1 — as above.
+    assert.deepEqual(calls, ["headers", "session", "v2", "consent", "flag", ...(brandOff ? [] : ["item-flag"])], `${label}: ${calls.join(",")}`);
     calls.length = 0;
     await assert.rejects(() => Page({ params: trackPageInput("params", {}, calls), searchParams: trackPageInput("searchParams", { via: "n" }, calls) }),
       /^Error: NEXT_NOT_FOUND$/, label);
@@ -518,6 +521,8 @@ const tenantCases = [
   // B-090 slice 3 (RT-REPAIR / RT-LEASE, read parts): 報修 list, one repair's progress (and its cancel step), 我的租約.
   { path: "src/app/t/repair/page.tsx", kind: "page", at: ["/t/repair", `/t/repair?id=${TICKET}`, `/t/repair?id=${TICKET}&cancel=1`, "/t/repair?done=1"] },
   { path: "src/app/t/lease/page.tsx", kind: "page", at: ["/t/lease"] },
+  // WALK-1222 E11: the e-sign section under 我的租約. A nested layout that reads in a page's order; OFF keeps the section, also empty.
+  { path: "src/app/t/lease/layout.tsx", kind: "page", at: ["/t/lease"] },
   // B-114 (TEN-58, TEN-58-AC10): the tenant handover page, with and without the phase parameter (OFF ignores it).
   { path: "src/app/t/handover/[leaseId]/page.tsx", kind: "page", at: [`/t/handover/${UNIT}`, `/t/handover/${UNIT}?phase=move_in`, `/t/handover/${UNIT}?phase=move_out`] },
   // B-064 (N-TEN, PLT-43-AC8): the 3.0 list branch; and the notification-landing context on 繳款 / 報修 is ignored OFF.
@@ -571,6 +576,9 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/upload-recovery": { ticketPhotoRecovery: read("photo_recovery", null) },
     "@/server/repair-rules": { isUuid: (v: string) => /^[0-9a-f-]{36}$/.test(v) },
     "@/lib/repair-labels": { REPAIR_CAT_KEY: { plumbing: "i_cat_plumbing" } },
+    "@/server/esign/access": { EsignDenied: class extends Error {}, EsignUnavailable: class extends Error {}, esignEnabled: () => true, esignAvailableFor: read("esign_available", true) },
+    "@/server/esign/flow": { esignFlow: { list: read("esign_list", { versions: [] }) } },
+    "@/components/esign-section": { EsignSection: stub("esign-section") },
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
@@ -602,6 +610,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/pay-note": { tenantPayeeVisible: () => true, unsignedRentNoteKey: () => null },
     "@/server/format": { moneyLabel: () => "NT$1", electricityMonthLabel: () => "m", signedMoney: () => "NT$1", formatDate: () => "d" },
     "@/server/sandbox-data": { displaySampleName: (x: string) => x },
+    "@/server/esign/signer-ui": { leasesToSign3: async () => [] },
     "@/i18n": { makeT: () => (key: string) => key, dictionary: () => ({}) },
     "@/i18n/lanes/reminders": { reminderCopy: () => ({ tenantTitle: "x" }) },
     "@/i18n/tenant-payment-history": { tenantPaymentHistoryCopy: () => ({ unavailable: "x" }) },
@@ -666,6 +675,7 @@ async function runB117Action(name: (typeof B117_ACTIONS)[number], gate: "v3_off"
     "@/server/session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "tenant", role: null }; } },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
     "@/server/errors": { FlowError: class extends Error { constructor(public key: string) { super(key); } } },
+    "@/lib/tenant-pay-home": { tenantPayHome: (form: FormData) => { form.get("endedLease"); return "/t/pay"; } },
     "@/server/b117-report-change": {
       changeTenantReport: async () => { calls.push("write"); return { state: "changed" }; },
       tenantReportEditEnabledForOrg: (orgId: string) => tenantReportEditEnabledForOrg(orgId,
@@ -788,7 +798,7 @@ const mgt176GatePaths = { api: "src/app/api/mgt176-payee/route.ts", page: "src/a
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
+  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, signingMailRoute, ownerSigningMailRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
@@ -1382,6 +1392,7 @@ test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed 
       "./b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: (org: string) => { calls.push("flag"); return dailyOpsPayConfirmEnabledForOrg(org, { v3, item: async () => item(org, "daily_ops_pay_confirm") }); } },
       "./brand-v3": { brandV3EnabledForOrg: () => { calls.push("flag"); return brandOn(); } },
       "./b169-bills": {
+        billWarningsAvailable: async () => true,
         billPostingEnabledForOrg: (org: string) => { calls.push("item-flag"); return bills.billPostingEnabledForOrg(org, item); },
         generateBills: async () => { calls.push("command"); return { month: "2026-12", outcomes: [] }; },
         readBillPreview: async () => { calls.push("readback"); return { state: "ready", month: "2026-12", rows: [] }; },
@@ -1443,6 +1454,7 @@ test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused rol
       "@/server/demo": { demoModeEnabled: () => false },
       "@/server/perms": { ...perms, noPermHref: (...args: Parameters<typeof perms.noPermHref>) => { calls.push("permission"); return perms.noPermHref(...args); } },
       "@/server/queries": { loadManagerChrome: async () => { calls.push("chrome"); return { flags: {}, firm: { name: "x" }, badge: {} }; } },
+      "@/server/company-switches": { loadShellV3: async () => { calls.push("chrome"); return { flags: {}, firm: { name: "x" }, badge: {} }; } },
       "@/server/session": { getSession: async () => { calls.push("session"); return session; } },
       "@/server/b056-trial": { trialBannerFor: async () => { calls.push("trial"); return null; } }, "@/components/b056-trial-banner": { TrialBanner: stub },
       "@/server/b169-bills": { billsRouteEnabledForOrg: (org: string) => { calls.push("flag"); return bills.billsRouteEnabledForOrg(org, { v3: sc.v3, lookup: sc.item }); } },
@@ -1494,6 +1506,36 @@ test("paper UI page registry: OFF or failed admission reads no input/data and wr
     calls.length = 0;
     await assert.rejects(() => Page({ params: trackPageInput("params", { unitId: UNIT }, calls), searchParams: trackPageInput("searchParams", {}, calls) }), /^Error: NEXT_NOT_FOUND$/);
     assert.deepEqual(calls, ["consent", "session", "paper-admission", "notFound"]);
+  }
+});
+
+// MGT-158-AC6: the company signer's page. companySigningAvailable3 = e-sign switch + brand_v3 + the company's
+// e-sign rollout. A lookup that fails is an error, so the named signer never meets a 404 while signing waits for them.
+test("company signing page: OFF or a refused role is a 404, a failed lookup an error, all before input, signing or lease reads", async () => {
+  const { companySigningAvailable3 } = await import("./esign/signer-ui");
+  const boom = async () => { throw new Error("lookup failed"); };
+  const path = "src/app/m/leases/[id]/esign/page.tsx";
+  for (const [label, kind, role, enabled, brand, available] of [
+    ["e-sign off", "staff", "admin", false, async () => true, async () => true], ["brand_v3 off", "staff", "admin", true, async () => false, async () => true],
+    ["brand_v3 lookup fails", "staff", "admin", true, boom, async () => true], ["not rolled out", "staff", "admin", true, async () => true, async () => false],
+    ["rollout lookup fails", "staff", "admin", true, async () => true, boom], ["accountant", "staff", "accountant", true, async () => true, async () => true],
+    ["tenant", "tenant", null, true, async () => true, async () => true],
+  ] as const) {
+    const calls: string[] = [];
+    const allowed = new Map<string, Record<string, unknown>>([
+      ["@/server/consent-gate", { requireCurrentConsent: async () => { calls.push("consent"); } }],
+      ["@/server/session", { getSession: async () => { calls.push("session"); return { orgId: ORG, kind, role, customRole: null }; } }],
+      ["@/server/flag-gate", { FLAG_GATE }],
+      ["@/server/esign/signer-ui", { companySigningAvailable3: (s: Parameters<typeof companySigningAvailable3>[0]) => companySigningAvailable3(s,
+        { enabled: () => enabled, brand, available }) }],
+      ["next/navigation", { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } }],
+    ]);
+    const Page = compile(read(path), (name: string) => recordingDependency(name, calls, allowed.get(name))).default as ((props: unknown) => Promise<unknown>) & Record<symbol, unknown>;
+    assert.equal(Page[FLAG_GATE], "brand_v3");
+    calls.length = 0;
+    const failed = label.endsWith("lookup fails");
+    await assert.rejects(() => Page({ params: trackPageInput("params", { id: UNIT }, calls), searchParams: trackPageInput("searchParams", {}, calls) }), failed ? /^Error: lookup failed$/ : /^Error: NEXT_NOT_FOUND$/, label);
+    assert.deepEqual(calls, failed ? ["consent", "session"] : ["consent", "session", "notFound"], label);
   }
 });
 
@@ -1989,6 +2031,51 @@ test('B-089 S2 admitted tenant routes preserve shown revision, fingerprint and r
   assert.equal(seen.length,5);
 });
 
+// TEN-63-AC3: the signing mail's route. The flag that counts is the signing's company's, so the reader's own signing is
+// found first. OFF, or a failed lookup, hands on to today's page and writes nothing.
+const signingMailRoute = 'src/app/t/lease/signing/route.ts';
+test('TEN-63-AC3 signing mail route: flag OFF for the company of the signing sets no cookie', async () => {
+  for (const mode of ['off', 'on']) {
+    const calls: string[] = [];
+    const mod = compile(read(signingMailRoute), {
+      'next/navigation': { redirect: () => assert.fail('signed in') }, '@/lib/signing-mail': requireHere('../lib/signing-mail'),
+      '@/server/session': { readSession: async () => { calls.push('session'); return { orgId: ORG, kind: 'tenant' }; } },
+      '@/server/consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); return null; } },
+      '@/server/brand-v3': { brandV3EnabledForOrg: async (org: string) => { calls.push('flag:' + org); return mode === 'on'; } },
+      '@/server/b017-custom-role-governance': { guardEffectiveSession: async (s: unknown) => { calls.push('guard'); return s; } },
+      '@/server/signing-mail': { signingMailLease: async () => { calls.push('lease'); return { leaseId: UNIT, orgId: TICKET }; } },
+      '@/server/errors': { logServerError: () => assert.fail('no failure') },
+      '@/server/b064-notification-landing': requireHere('./b064-notification-landing'),
+    });
+    const answer = await (mod.GET as (r: Request) => Promise<Response>)(new Request(`https://app.test/t/lease/signing?caseId=${UNIT}&versionId=${UNIT}`));
+    assert.equal(answer.headers.get('location'), `/t/lease?caseId=${UNIT}&versionId=${UNIT}&opened=1`);
+    assert.equal(answer.headers.has('set-cookie'), mode === 'on');
+    assert.deepEqual(calls, ['session', 'consent', 'guard', 'lease', 'flag:' + TICKET]);
+  }
+});
+
+// OWN-37-AC1: the same for an owner's signing mail; what it writes is the remembered company.
+const ownerSigningMailRoute = 'src/app/o/leases/signing/route.ts';
+test('OWN-37-AC1 owner signing mail route: flag OFF for the company of the signing sets no cookie', async () => {
+  for (const mode of ['off', 'on']) {
+    const calls: string[] = [];
+    const mod = compile(read(ownerSigningMailRoute), {
+      'next/navigation': { redirect: () => assert.fail('signed in') }, '@/lib/signing-mail': requireHere('../lib/signing-mail'),
+      '@/server/session': { readSession: async () => { calls.push('session'); return { orgId: ORG, kind: 'owner' }; } },
+      '@/server/consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); return null; } },
+      '@/server/brand-v3': { brandV3EnabledForOrg: async (org: string) => { calls.push('flag:' + org); return mode === 'on'; } },
+      '@/server/b017-custom-role-governance': { guardEffectiveSession: async (s: unknown) => { calls.push('guard'); return s; } },
+      '@/server/signing-mail': { signingMailOwnerLease: async () => { calls.push('lease'); return { leaseId: UNIT, orgId: TICKET }; } },
+      '@/server/errors': { logServerError: () => assert.fail('no failure') },
+      '@/server/b064-notification-landing': requireHere('./b064-notification-landing'),
+    });
+    const answer = await (mod.GET as (r: Request) => Promise<Response>)(new Request(`https://app.test/o/leases/signing?caseId=${UNIT}&versionId=${UNIT}`));
+    assert.equal(answer.headers.get('location'), `/o/leases/${UNIT}/esign?caseId=${UNIT}&versionId=${UNIT}&opened=1`);
+    assert.equal(answer.headers.has('set-cookie'), mode === 'on');
+    assert.deepEqual(calls, ['session', 'consent', 'guard', 'lease', 'flag:' + TICKET]);
+  }
+});
+
 // TEN-58-AC1/AC2, Ron review r1: selecting a closed lease is a server-only GET transition.
 const closedHandoverRoute = 'src/app/t/lease/closed-handover/route.ts';
 function closedHandoverHarness(mode: string) {
@@ -2283,6 +2370,7 @@ async function runManagerLayout(source: string, path: string, session: Record<st
     }, async () => true) }],
     ["@/server/perms", { can: () => true, hasPersonalReminders: () => false, noPermHref: () => { calls.push("BUSINESS:permission"); return null; } }],
     ["@/server/queries", { loadManagerChrome: async () => { calls.push("BUSINESS:loadManagerChrome"); return { flags: {}, firm: { name: "fixture" }, badge: { pending: 0, tickets: 0 } }; } }],
+    ["@/server/company-switches", { loadShellV3: async () => { calls.push("BUSINESS:loadShellV3"); return { flags: {}, firm: { name: "fixture" }, badge: { pending: 0, tickets: 0 } }; } }],
     ["@/server/b056-trial", { trialBannerFor: async () => { calls.push("BUSINESS:trialBannerFor"); return null; } }],
     ["@/server/b059-maint-unit-assign", { maintUnitAssignEnabledForOrg: async () => { calls.push("BUSINESS:maintUnitAssign"); return false; } }],
     ["@/server/demo", { demoModeEnabled: () => false }],
@@ -2321,7 +2409,8 @@ test("components gallery (inherited /m layout branch): brand_v3 OFF, a failed lo
     const admitted = await runManagerLayout(layout, path, staffSession("admin"), "on");
     assert.equal(admitted.outcome, "rendered");
     assert.deepEqual(admitted.calls.slice(0, 4), ["session", "headers", "consent", "flag"]);
-    assert.ok(admitted.calls.includes("BUSINESS:loadManagerChrome"));
+    // Spec-Change: MGT-193 — the 3.0 shell reads the company's name with its switches, not the older menu's counts.
+    assert.ok(admitted.calls.includes("BUSINESS:loadShellV3"));
   }
   // Every other path (including neighbours of the gallery) never takes the branch: same calls and outcome as the layout
   // without the reviewed edit, for every flag state and role.
@@ -2725,7 +2814,7 @@ test("J3.2 complete bill action registry: OFF and failed lookups are 404 before 
         "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
         "./session": { getSession: async () => { calls.push("session"); return { orgId: ORG }; } },
         "./brand-v3": { brandV3EnabledForOrg: async () => { try { return await lookup("brand_v3"); } catch { return false; } } },
-        "./b169-bills": { billPostingEnabledForOrg: (org: string) => bills.billPostingEnabledForOrg(org, (_org, key) => lookup(key)) },
+        "./b169-bills": { billWarningsAvailable: async () => true, billPostingEnabledForOrg: (org: string) => bills.billPostingEnabledForOrg(org, (_org, key) => lookup(key)) },
         "./j32-full-bill-preview": { fullBillEnabledForOrg: (org: string) => full.fullBillEnabledForOrg(org, () => lookup("full_bill_v1")),
           readFullBillPreview: async () => assert.fail("preview read") },
         "./j32-full-bill-generate": { generateFullBills: async () => { calls.push("writer"); return { outcomes: [], totals: { generated: 0, failed: 0 } }; } },
@@ -2779,7 +2868,7 @@ test("J3.2 complete bill action: already-issued reconciliation returns stored ro
       "./consent-gate": { requireCurrentConsent: async () => {} },
       "./session": { getSession: async () => session },
       "./brand-v3": { brandV3EnabledForOrg: async () => true },
-      "./b169-bills": { billPostingEnabledForOrg: async () => true },
+      "./b169-bills": { billWarningsAvailable: async () => true, billPostingEnabledForOrg: async () => true },
       "./j32-full-bill-preview": { fullBillEnabledForOrg: async () => true,
         readFullBillPreview: async (s: unknown, m: string) => { assert.equal(s, session); assert.equal(m, input.month); calls.push("preview"); return preview; } },
       "./j32-full-bill-generate": { generateFullBills: async (s: unknown, r: unknown) => { assert.equal(s, session); assert.equal(r, input); calls.push("writer"); return result; } },
@@ -2803,7 +2892,7 @@ test("J3.2 complete bill action: forbidden generation redirects, any other error
       "./consent-gate": { requireCurrentConsent: async () => {} },
       "./session": { getSession: async () => ({ orgId: ORG }) },
       "./brand-v3": { brandV3EnabledForOrg: async () => true },
-      "./b169-bills": { billPostingEnabledForOrg: async () => true },
+      "./b169-bills": { billWarningsAvailable: async () => true, billPostingEnabledForOrg: async () => true },
       "./j32-full-bill-preview": { fullBillEnabledForOrg: async () => true, readFullBillPreview: async () => assert.fail("preview after throw") },
       "./j32-full-bill-generate": { generateFullBills: async () => { throw error; } },
       "./errors": { FlowError },
@@ -2839,6 +2928,7 @@ test("Design hub #332 rent-only action: authoritative readback keeps failed subm
     "./b057-daily-ops-flags": {},
     "./brand-v3": { brandV3EnabledForOrg: async () => true },
     "./b169-bills": {
+      billWarningsAvailable: async () => true,
       billPostingEnabledForOrg: async () => true, billsView: bills.billsView,
       generateBills: async (s: unknown, input: unknown) => {
         assert.equal(s, session);
@@ -2882,6 +2972,7 @@ test("MGT-169-AC7/AC8 S2c r3: readback forbidden redirects, unavailable returns 
     "./b057-daily-ops-flags": {},
     "./brand-v3": { brandV3EnabledForOrg: async () => true },
     "./b169-bills": {
+      billWarningsAvailable: async () => true,
       billPostingEnabledForOrg: async () => true, billsView: bills.billsView,
       generateBills: async () => ({ month, outcomes }),
       readBillPreview: async () => preview,
@@ -3031,13 +3122,14 @@ test("MGT-172 AC7 wizard create parses exact signing fields ON, never reads sign
 
 // Spec-Change: MGT-172 — Today is an optional reader, not a new HTTP route.
 // Its OFF result is omission of the extra source, not an unavailable Today.
+// Spec-Change: MGT-193-AC1 — a failed lookup is no longer read as OFF; 今天 names 邀請 and the log says so.
 test("MGT-172 Today room-invite OFF and failed flag probe precede guard and business reads", async () => {
   const { management, EsignDenied, EsignUnavailable } = await import("./esign/access");
   const { can } = await import("./perms");
   const viewer = { kind: "staff", role: "admin", orgId: ORG } as import("./types").Session;
   const off = { state: "off" } as const;
   for (const failed of [false, true]) {
-    const calls: string[] = [];
+    const calls: string[] = [], logged: string[] = [];
     const {roomInviteEnabledForOrg} = compile(read("src/server/room-invite.ts"), name => {
       if (name === "./db") return {query: async () => { calls.push("flag"); if (failed) throw new Error("fixture lookup failure"); return {rows:[{enabled:false}]}; }};
       if (name === "./portal-tenant-gate") return {roomInviteFlagSql: () => "false", roomInviteTargetSql: () => "false"};
@@ -3045,12 +3137,16 @@ test("MGT-172 Today room-invite OFF and failed flag probe precede guard and busi
     }) as typeof import("./room-invite");
     const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
       if (name === "./access") return {management, esignEnabled: () => true, EsignDenied, EsignUnavailable};
+      if (name === "../errors") return {FlowError, logServerError: (tag: string) => { logged.push(tag); }};
       if (name === "../room-invite") return {roomInviteEnabledForOrg};
       if (name === "../b017-custom-role-governance") return {guardEffectiveSession: () => assert.fail("OFF authority guard")};
       if (name === "../db") return {svc: () => assert.fail("OFF business read")};
       return {};
     }) as typeof import("./esign/create-signing-state");
-    assert.deepEqual(await reader.readInviteFailureTurns(viewer), off);
+    const expected = { state: failed ? "unavailable" : "off" } as const;
+    assert.deepEqual(await reader.readInviteFailureTurns(viewer), expected);
+    assert.deepEqual(logged, failed ? ["mgt172_invite_failure_turns"] : []);
+    assert.equal(await roomInviteEnabledForOrg(ORG), false, "every other caller still reads a failure as OFF"); calls.pop();
     const today = compile(read("src/server/today-v3.ts"), name => {
       if (name === "./perms") return {can};
       if (name === "./errors") return {FlowError, logServerError: () => undefined};
@@ -3060,7 +3156,7 @@ test("MGT-172 Today room-invite OFF and failed flag probe precede guard and busi
       overdue: async () => off, repairs: async () => off, bank: async () => off, monthClose: async () => off,
       reply: async () => off, roomUnits: async () => ({})};
     const baseline = await today.readTodayTurns(viewer,deps);
-    assert.deepEqual(await today.readTodayTurns(viewer,{...deps,inviteFailures:reader.readInviteFailureTurns}),baseline);
+    assert.deepEqual(await today.readTodayTurns(viewer,{...deps,inviteFailures:reader.readInviteFailureTurns}),failed ? {...baseline,inviteFailures:expected} : baseline);
     assert.deepEqual(calls,["flag","flag"]);
     assert.equal("inviteFailures" in baseline,false);
   }
@@ -3073,11 +3169,12 @@ test("MGT-172 Today invite failure reader distinguishes permission/esign OFF fro
   const viewer = { kind: "staff", role: "admin", orgId: ORG } as import("./types").Session;
   for (const scenario of ["native-denied", "esign-global-off", "permission-denied", "esign-org-off", "read-failed"] as const) {
     const calls: string[] = [];
+    const logged: string[] = [];
     const reader = compile(read("src/server/esign/create-signing-state.ts"), name => {
       if (name === "./access") return { management, esignEnabled: () => scenario !== "esign-global-off", EsignDenied, EsignUnavailable,
         requireManagement: () => undefined, requireEsign: () => undefined,
         requireEsignOrganization: async () => { if (scenario === "esign-org-off") throw new EsignUnavailable("fixture"); } };
-      if (name === "../errors") return {FlowError};
+      if (name === "../errors") return {FlowError, logServerError: (tag: string) => { logged.push(tag); }};
       if (name === "../room-invite") return {roomInviteEnabledForOrg: async () => { calls.push("flag"); return true; }};
       if (name === "../b017-custom-role-governance") return {
         guardEffectiveSession: async () => { calls.push("guard"); if (scenario === "permission-denied") throw new FlowError("errors.forbidden"); return viewer; },
@@ -3092,6 +3189,8 @@ test("MGT-172 Today invite failure reader distinguishes permission/esign OFF fro
     }) as typeof import("./esign/create-signing-state");
     const subject = scenario === "native-denied" ? {...viewer,role:"accountant" as const} : viewer;
     assert.deepEqual(await reader.readInviteFailureTurns(subject),{state:scenario === "read-failed" ? "unavailable" : "off"},scenario);
+    // MGT-193-AC1: only a real failure is logged, so the staging log can name it.
+    assert.deepEqual(logged, scenario === "read-failed" ? ["mgt172_invite_failure_turns"] : [], scenario);
     assert.deepEqual(calls, scenario === "native-denied" || scenario === "esign-global-off" ? [] :
       scenario === "permission-denied" ? ["flag","guard"] :
       scenario === "esign-org-off" ? ["flag","guard","svc"] : ["flag","guard","svc","read"],scenario);
@@ -3138,6 +3237,13 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},
    "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,
    "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
+   // MGT-198 is 3.0 only: outside it the reader gives null and the page shows nothing new.
+   "@/components/v3/m/utilities/taipower-form":{TaipowerChoice:noop},"@/components/v3/m/utilities/taipower-panel":{TaipowerPanel:noop},
+   "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
+   // 3.0 only too: the last registered reading.
+   "@/server/brand-v3":{brandV3ReadForOrg:async()=>false},
+   "@/components/v3/m/utilities/prev-reading":{PrevReading:noop},"@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
+   "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},
    "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
   });
   const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11"})});
@@ -3253,7 +3359,8 @@ test("MGT-176 new API and owner page fail closed before input or business reads"
       calls.length=0;
       const child=<i data-page=""/>;
       assert.equal(await Layout({children:child}),child,condition+" "+path);
-      assert.deepEqual(calls,["session","brand_v2","path","consent",`brand_v3:${session.orgId}`,...itemCalls]);
+      // Spec-Change: OWN-37-AC1 — the layout reads the request's headers first, so a signed-out owner keeps the mail's target; no other order changes.
+      assert.deepEqual(calls,["path","session","brand_v2","consent",`brand_v3:${session.orgId}`,...itemCalls]);
     }
   }
 });
@@ -3400,4 +3507,64 @@ test("MGT178_ACTION_RESULTS: ON saves the form's fields; field errors pass throu
   const crashCalls: string[] = [];
   assert.deepEqual(await mgt178Action(true, async () => { throw new Error("db"); }, crashCalls).actionMgt178SaveRoom(form), { state: "failed" }, "MGT178_ACTION_RESULTS crash");
   assert.ok(crashCalls.includes("logged"), "MGT178_ACTION_RESULTS crash logged");
+});
+
+// PLT-65 (staging test, helper_group_test): 「接手急件」 joins the flag-OFF inventory. Not staging, not a manager, or the
+// company flag OFF / failing → 404 after consent, session and the custom-role guard, before the form or any write.
+function urgentAction(on: { audience?: boolean; flag?: boolean }, take: (...args: unknown[]) => unknown, calls: string[]) {
+  return compile(read("src/server/helper-urgent-actions.ts"), {
+    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+    "next/cache": { revalidatePath: (path: string) => { calls.push(path); } },
+    "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+    "./b017-custom-role-governance": { guardEffectiveSession: async (session: unknown, key: string) => { calls.push(key); return session; } },
+    "./session": { getSession: async () => { calls.push("session"); return { kind: "staff", role: "admin", orgId: ORG }; } },
+    "./errors": { FlowError, logServerError: () => calls.push("logged") },
+    "./helper-urgent": { helperUrgentAudience: () => on.audience ?? true, takeUrgentItem: take,
+      helperGroupTestEnabledForOrg: async () => { calls.push("flag"); return on.flag ?? true; } },
+  }) as typeof import("./helper-urgent-actions");
+}
+test("HELPER_URGENT_FLAG_OFF: actionTakeUrgent is 404 off staging, for another role, and with the company flag OFF", async () => {
+  for (const [on, order] of [[{ audience: false }, ["consent", "session", "tickets.update"]], [{ flag: false }, ["consent", "session", "tickets.update", "flag"]]] as const) {
+    const calls: string[] = [];
+    const input = new Proxy(new FormData(), { get() { assert.fail("HELPER_URGENT_FLAG_OFF: form read"); } });
+    await assert.rejects(() => urgentAction(on, () => assert.fail("HELPER_URGENT_FLAG_OFF: writer reached"), calls).actionTakeUrgent({ failed: false }, input), /NEXT_NOT_FOUND/);
+    assert.deepEqual(calls, order);
+  }
+});
+test("HELPER_URGENT_RESULTS: a take refreshes 今天 and 通知; a failure says so and refreshes nothing", async () => {
+  const form = new FormData(); form.set("itemId", UNIT); form.set("orgId", "ignored");
+  const calls: string[] = []; let seen: unknown[] = [];
+  assert.deepEqual(await urgentAction({}, async (...args) => { seen = args; return "taken"; }, calls).actionTakeUrgent({ failed: false }, form), { failed: false });
+  assert.deepEqual(seen.slice(1), [UNIT]); assert.deepEqual(calls.slice(-2), ["/m", "/m/notifications"]);
+  const broken: string[] = [];
+  assert.deepEqual(await urgentAction({}, async () => { throw new Error("db"); }, broken).actionTakeUrgent({ failed: false }, form), { failed: true });
+  assert.equal(broken.at(-1), "logged");
+});
+
+// 「小幫手可以幫你做什麼」 (staging test, helper_group_test) only explains. Not a tenant on staging inside the test window, or the
+// company flag OFF / failing → 404 before any read. It has no action: nothing on it can be saved.
+function helperExplain(on: { audience?: boolean; flag?: boolean }, hasHelperGroup: () => unknown) {
+  const all: Record<string, unknown> = {
+    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (session: unknown) => session },
+    "@/server/session": { getSession: async () => ({ kind: "tenant", role: null, orgId: ORG, locale: "zh-TW" }) },
+    "@/server/errors": { FlowError, logServerError: () => {} },
+    "@/server/helper-report": { helperTenantAudience: () => on.audience ?? true, hasHelperGroup },
+    "@/server/helper-urgent": { helperGroupTestEnabledForOrg: async () => on.flag ?? true },
+    "@/components/v3/tenant/helper-explain": { HelperExplainPage: () => null },
+    "@/server/flag-gate": { FLAG_GATE },
+  };
+  const mocks = { ...all, ...Object.fromEntries(Object.entries(all).filter(([name]) => name.startsWith("@/server/")).map(([name, value]) => [name.replace("@/server/", "./"), value])) };
+  return compile(read("src/app/t/helper/page.tsx"), (name: string) => {
+    if (name === "@/server/page-flag-gate") return compile(read("src/server/page-flag-gate.ts"), mocks);
+    if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
+    return (mocks as Record<string, unknown>)[name] ?? assert.fail(`Unmocked dependency: ${name}`);
+  }) as { default: (props: object) => Promise<unknown> };
+}
+test("HELPER_EXPLAIN_FLAG_OFF: the page is 404 outside the test, with the flag OFF, and without a linked group", async () => {
+  for (const on of [{ audience: false }, { flag: false }])
+    await assert.rejects(() => helperExplain(on, () => assert.fail("HELPER_EXPLAIN_FLAG_OFF: read")).default({}), /NEXT_NOT_FOUND/);
+  await assert.rejects(() => helperExplain({}, async () => false).default({}), /NEXT_NOT_FOUND/);
+  assert.ok(await helperExplain({}, async () => true).default({}));
 });

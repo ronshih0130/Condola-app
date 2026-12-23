@@ -105,6 +105,12 @@ test("TEN-53-AC3 / AC4: the clock line 「已回報 …・等待{company}確認�
   assert.doesNotMatch(payHtml(ready(state())), /tenant-pay-wait/);
 });
 
+test("TEN-62: before signing, 繳款 says the same as 首頁", () => {
+  const unsigned = ready(state({ state: "unsigned", balanceMinor: 0 }, 0, { nextDue: null }, false), { account: null });
+  assert.match(payHtml(unsigned), /<h1 class="t-home-lead">安居物業正在準備租約，會與你確認簽約方式。<\/h1><p>簽約完成後，帳單會顯示在這裡。<\/p>/);
+  assert.doesNotMatch(payHtml(unsigned, "en"), /[一-鿿]正在準備租約/);
+});
+
 test("TEN-53-AC5: a refused latest report shows 「待你處理・重新回報」 and its reason", () => {
   const html = payHtml(ready(state(), { redo: { reason: "金額不符" } }));
   // Spec-Change: copy audit Ruling 3, Z15
@@ -138,11 +144,11 @@ const rep = (id: string, status: PayReport["status"], paidOn: string, amountMino
   ({ id, status, paidOn, amountMinor, currency: "TWD", rejectionReason: reason });
 /** What the reader's SQL aggregate yields for one month (over every report), with the month's shown rows. */
 function month(ym: string, all: PayReport[], shown = all): PayMonthFacts {
-  const newest = [...all].sort((a, b) => b.paidOn.localeCompare(a.paidOn))[0];
+  const newest = [...all].sort((a, b) => (b.paidOn ?? "").localeCompare(a.paidOn ?? ""))[0];
   const counted = all.filter(r => r.status === "submitted" || r.status === "confirmed");
   return { month: ym, count: all.length, countedMinor: counted.reduce((n, r) => n + r.amountMinor, 0), anySubmitted: all.some(r => r.status === "submitted"),
     anyConfirmed: all.some(r => r.status === "confirmed"), newestStatus: newest.status, newestAmountMinor: newest.amountMinor, currency: "TWD",
-    newestRejectedReason: [...all].sort((a, b) => b.paidOn.localeCompare(a.paidOn)).find(r => r.status === "rejected")?.rejectionReason ?? null, reports: shown };
+    newestRejectedReason: [...all].sort((a, b) => (b.paidOn ?? "").localeCompare(a.paidOn ?? "")).find(r => r.status === "rejected")?.rejectionReason ?? null, reports: shown };
 }
 
 test("TEN-52-AC3: 「之前的繳款」 one line per month, newest first, in tenant words; the line opens that month's reports", () => {
@@ -193,6 +199,33 @@ test("TEN-52-AC3: the reader's SQL rows are shaped strictly; mixed currencies or
     assert.equal(out, null, JSON.stringify(bad));
   }
   assert.equal(payMonthFacts([row()], [{ ...r, currency: "USD" }]), null);
+});
+
+test("TEN-52-AC3 (W11): each payment says how it was recorded; a roommate's is an amount only", () => {
+  const month: PayMonthRow = { ym: "2027-01", n: 4, currencies: 1, counted: "1000000", any_submitted: false, any_confirmed: true, newest_status: "confirmed", newest_amount: "450000", currency: "TWD", newest_reason: null };
+  const r = { status: "confirmed", currency: "TWD", rejected_reason: null, ym: "2027-01" };
+  const rows = [{ ...r, id: null, kind: "bank", amount: "450000", paid_on: "2027-01-04" }, { ...r, id: "o", kind: "own", amount: "150000", paid_on: "2026-12-30" },
+    { ...r, id: null, kind: "company", amount: "300000", paid_on: "2026-12-28" }, { ...r, id: null, kind: "roommate", amount: "100000", paid_on: null }];
+  const facts = payMonthFacts([month], rows);
+  assert.deepEqual(facts![0].reports.map(x => [x.by, x.paidOn]), [["bank", "2027-01-04"], ["own", "2026-12-30"], ["company", "2026-12-28"], ["roommate", null]]);
+  const html = renderToStaticMarkup(<TenantPayHistory lines={payHistoryLines(facts!)} today="2027-01-15" locale="zh-TW" actions={{ enabled: true, pending: new Set(), company: "安居物業" }} />);
+  assert.deepEqual([...html.matchAll(/<li>(.*?)<\/li>/g)].map(m => text(m[1])), [
+    "2027-01-04　NT$4,500　銀行對帳已確認", "2026-12-30　NT$1,500　你回報的已確認已確認。如需更正，請傳訊息給安居物業。", "2026-12-28　NT$3,000　由安居物業記錄已確認", "NT$1,000已確認"]);
+  assert.match(html, /1 月　<span class="num">NT\$10,000</, "a January bill paid in December stands under January");
+  const refused = payMonthFacts([month], [{ ...r, id: "o", kind: "own", status: "rejected", rejected_reason: "金額不符", amount: "80000", paid_on: "2026-12-20" }, rows[2]]);
+  assert.match(text(renderToStaticMarkup(<TenantPayHistory lines={payHistoryLines(refused!)} today="2027-01-15" locale="zh-TW" />)), /你回報的未通過未通過原因：金額不符/, "the reason stays when somebody else's payment is confirmed that month");
+  // the server must never send more than that, and anything unknown is refused
+  for (const bad of [{ ...rows[3], id: "x" }, { ...rows[3], paid_on: "2027-01-01" }, { ...rows[0], kind: "owner" }, { ...rows[0], id: "x" }, { ...rows[1], id: null }, { ...rows[0], paid_on: null }])
+    assert.equal(payMonthFacts([month], [bad]), null, JSON.stringify(bad));
+});
+
+test("TEN-52-AC3: an occupant's list says that other payments aren't in it, also when it is empty; nobody else sees the line", async () => {
+  const line = "此處只列出記在你名下的繳款。同一租約的其他繳款不在此列出，但會算在帳單的已繳金額內。";
+  const lines = payHistoryLines([month("2026-10", [rep("a", "confirmed", "2026-10-03", 100)])]);
+  assert.ok(text(payHtml(ready(state(), { history: lines, ownOnly: true }))).includes(line));
+  assert.ok(text(payHtml(ready(state(), { history: [], ownOnly: true }))).includes(`之前的繳款${line}`));
+  assert.ok(!payHtml(ready(state(), { history: lines })).includes("tenant-pay-own-only"));
+  assert.match(payHtml(ready(state(), { ownOnly: true }), "en"), /Only payments recorded under your name are listed here/);
 });
 
 test("TEN-52-AC4: never 收款 or 入帳 on the tenant pay files or rendered page", () => {
@@ -470,4 +503,9 @@ test("TEN-52 / PLT-46: brand_v3 OFF, /t/pay renders byte-for-byte what origin/ma
   // Spec-Change (B-117, TEN-53-AC8 / Round 10 batch 2 Q36): the v3 route also receives the 修改／撤回 targets and actions.
   assert.equal(await on(cases[2], { report: "1" }), `<i data-stub="tenant-pay-v3" data-props="${JSON.stringify(["action", "brand", "change", "company", "edit", "errorKey", "leaseId", "legacy", "place", "report", "session", "withdraw"]).replace(/"/g, "&quot;")}"></i>`);
   assert.equal(await on(cases[0], {}), "<p>i_empty</p>");
+});
+
+test("MGT-203-AC1: the payment page shows the same sentence as the home page", () => {
+  assert.match(payHtml(ready(state(), { lateDay: 5 })), /data-testid="tenant-bill-late">這張帳單的期限是開立後 7 天。之後每月 5 日前繳。</);
+  assert.doesNotMatch(payHtml(ready(state())), /tenant-bill-late/);
 });

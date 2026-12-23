@@ -27,6 +27,8 @@ function compile(source: string, mocks: Record<string, unknown>) {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
     if (name === "next/link") name = "@/components/link"; // Historical source uses the original module.
     if (name in mocks) return mocks[name];
+    // PLT-76-AC11: the real rule for which pages leave the signed-in name out, with the same mocked address.
+    if (name === "@/server/header-name") return compile(readFileSync("src/server/header-name.ts", "utf8"), mocks);
     // PLT-34-AC4: these existing shell cases exercise the unified rollout OFF.
     if (name === "./global-search") return { useGlobalSearch: () => undefined };
     if (name === "./line-switch") return { useLineSwitch: () => ({ view: null, close: () => {}, load: async () => {} }), LineSwitchRows: () => null };
@@ -54,6 +56,27 @@ async function renderLayout(text: string, mocks: Record<string, unknown>) {
   return renderToStaticMarkup(await layout({ children: <main data-testid="content">fixture</main> }));
 }
 
+test("PLT-76-AC11: an invitation page never carries the signed-in person's name; every other page keeps it", async () => {
+  for (const kind of ["staff", "tenant", "owner"] as const) for (const v3 of [false, true]) for (const path of ["/accept/line-" + "a".repeat(24), "/accept/fixture", "/t", "/privacy", "/acceptable"]) {
+    const actor = { ...session, kind };
+    const html = await renderLayout(source("src/app/layout.tsx"), {
+      "next/headers": { headers: async () => ({ get: (name: string) => name === "x-pathname" ? path : null }) }, "@/components/link": link, "@/i18n": i18n,
+      "@/components/auth-hash": { AuthHashForward: stub }, "@/components/chunk-reload": { ChunkReloadListener: stub },
+      "@/components/chrome": { BrandLink: stub, LocaleLinks: stub, ResetButton: stub, SignOutButton: () => <button data-testid="sign-out" /> },
+      "@/components/report-draft-lifecycle": { ReportDraftLifecycle: () => null },
+      "@/components/required-validity": { RequiredValidity: stub }, "@/components/env-mode": { EnvBanner: stub },
+      "@/components/locale": { LocaleProvider: stub }, "@/server/demo": { demoModeEnabled: () => false },
+      "@/server/brand-v2": { brandV2EnabledForOrg: async () => true }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+      "@/server/sandbox": { sandboxChrome: async () => ({ environment: "live" }) },
+      "@/server/session": { requestPrefs: async () => ({ locale: "zh-TW" }), readSession: async () => actor },
+      "@/lib/brand-root": { brandRoot }, "@/components/v3/role-avatar": { RoleAvatar }, "@/server/vendor-workbench": { vendorWorkbenchBrandOrg: async () => null },
+    });
+    const at = [kind, v3, path].join();
+    assert.equal(html.includes(actor.name), !path.startsWith("/accept/"), at);
+    assert.ok(!html.includes(actor.email) && html.includes('data-testid="sign-out"'), at);
+  }
+});
+
 test("PLT-46-AC1 / MGT-47-AC1: SH-SANDBOX root OFF is byte-identical to 529b4fa, ON retains root controls regardless of first-load path", async () => {
   const old = execFileSync("git", ["show", "529b4fa:src/app/layout.tsx"], { encoding: "utf8" });
   for (const locale of ["zh-TW", "en"] as const) for (const kind of ["staff", "tenant", "owner"] as const) for (const environment of ["live", "sandbox"] as const) for (const path of ["/m", "/m/payments", "/o", "/o/statements", "/privacy", "/terms", "/other", "/t", "/consent"]) {
@@ -67,7 +90,7 @@ test("PLT-46-AC1 / MGT-47-AC1: SH-SANDBOX root OFF is byte-identical to 529b4fa,
       "@/components/report-draft-lifecycle": { ReportDraftLifecycle: () => null },
       "@/components/required-validity": { RequiredValidity: stub }, "@/components/env-mode": compile(source("src/components/env-mode.tsx"), chromeMocks(locale, path)),
       "@/components/locale": compile(source("src/components/locale.tsx"), { "@/i18n": i18n }), "@/server/demo": { demoModeEnabled: () => true },
-      "@/server/brand-v2": { brandV2EnabledForOrg: async () => true }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => on },
+      "@/server/brand-v2": { brandV2EnabledForOrg: async () => true }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => on },
       "@/server/sandbox": { sandboxChrome: async () => ({ environment }) },
       "@/server/session": { requestPrefs: async () => ({ locale }), readSession: async () => actor },
       "@/lib/brand-root": { brandRoot }, "@/components/v3/role-avatar": { RoleAvatar },
@@ -100,9 +123,11 @@ test("PLT-46-AC1 / PLT-44-AC8: SH-ME/SH-ORG/SH-TRIAL manager OFF preserves marku
       "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
       "@/server/demo": { demoModeEnabled: () => demo }, "@/server/perms": { can, noPermHref: (p: string, s: Session) => { calls.push("permission"); return noPermHref(p, s); } },
       "@/server/queries": { loadManagerChrome: async () => { calls.push("chrome"); return { flags: { property: true }, firm: { name: "fixture" }, badge: { pending: 2, tickets: 3 } }; } },
+      // The 3.0 shell's own read of the company, at the same place in the order; never with brand_v3 OFF.
+      "@/server/company-switches": { loadShellV3: async () => { assert.ok(on); calls.push("chrome"); return { flags: {}, firm: { name: "fixture" }, badge: { pending: 0, tickets: 0 } }; } },
       "@/server/session": { getSession: async () => actor },
       "@/server/b056-trial": { trialBannerFor: async () => { calls.push("trial"); return { kind: "fixture" }; } },
-      "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => on },
+      "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => on },
       "@/i18n/lanes/brand-v3": copy, "@/server/nav-v3": nav, "@/components/v3/shell/manager-shell": { ManagerShellV3: (props: Record<string, unknown>) => { shellProps = props; return stub(props); } },
     };
     const baseline = await renderLayout(old, mocks); const baselineCalls = calls;
@@ -142,8 +167,9 @@ test("B-059 GS-46 nav row: 「單位分派」 needs brand_v3 AND maint_unit_assi
       "@/components/chrome": { Sidebar: stub, TaskPanel: stub }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/demo": { demoModeEnabled: () => false }, "@/server/perms": { can, noPermHref, hasPersonalReminders },
       "@/server/queries": { loadManagerChrome: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
+      "@/server/company-switches": { loadShellV3: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
       "@/server/session": { getSession: async () => ({ ...session, role }) }, "@/server/b056-trial": { trialBannerFor: async () => null },
-      "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { reads.push("brand"); return brand; } },
+      "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { reads.push("brand"); return brand; } },
       // maint_unit_assign is ON for this organization in every case.
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => { reads.push("item"); return true; } },
       "@/i18n/lanes/brand-v3": copy, "@/server/nav-v3": nav,
@@ -176,9 +202,10 @@ test("SH-ORG / PLT-44-AC13: layout uses existing env eligibility, including miss
       "@/components/chrome": { Sidebar: stub, TaskPanel: stub }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/demo": { demoModeEnabled: () => false }, "@/server/perms": { can, noPermHref },
       "@/server/queries": { loadManagerChrome: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
+      "@/server/company-switches": { loadShellV3: async () => ({ flags: {}, firm: { name: "fixture" }, badge: {} }) },
       "@/server/session": { getSession: async () => actor }, "@/server/b056-trial": { trialBannerFor: async () => null },
       "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => false },
-      "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+      "@/components/b056-trial-banner": { TrialBanner: stub }, "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
       "@/i18n/lanes/brand-v3": copy, "@/server/nav-v3": nav,
       "@/components/v3/shell/manager-shell": { ManagerShellV3: (value: Record<string, unknown>) => { props = value; return stub(value); } },
     };
@@ -352,7 +379,7 @@ test("SH-MORE / MGT-47-AC3: More is staff-only, navigation-only, admits custom r
     "next/navigation": { notFound: () => { throw new Error("404"); } }, "@/components/link": link,
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => actor },
-    "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("flag"); return on; } },
+    "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("flag"); return on; } },
     "@/server/nav-v3": nav, "@/i18n/lanes/brand-v3": copy, "@/components/v3/shell/icon": { ShellIcon },
     // B-059 (GS-46): read after the brand flag, admin/manager only; OFF here, so the links below are unchanged.
     "@/server/b059-maint-unit-assign": { maintUnitAssignEnabledForOrg: async () => { calls.push("item-flag"); return false; } },
@@ -413,7 +440,7 @@ test("MGT-49-AC5: / keeps hash forwarding and OFF reset target, v3 staff goes to
   let on = false;
   const mocks = {
     "@/components/auth-hash": { HashOrRedirect: stub }, "@/server/session": { readSession: async () => ({ ...session, role: "accountant" }) },
-    "@/server/brand-v3": { brandV3EnabledForOrg: async () => on }, "@/server/nav-v3": nav,
+    "@/server/brand-v4": { brandV4ForRequest: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => on }, "@/server/nav-v3": nav,
   };
   const Page = compile(source("src/app/page.tsx"), mocks).default as (p: { searchParams: Promise<{ reset?: string }> }) => Promise<React.ReactElement<{ next: string }>>;
   assert.equal((await Page({ searchParams: Promise.resolve({ reset: "1" }) })).props.next, "/m?demoReset=1");

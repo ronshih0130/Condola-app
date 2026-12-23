@@ -6,7 +6,11 @@ import type { BillState } from "./tenant-payment-history-rules";
  */
 
 /** Invoice facts the v3 reader loads, reduced to what the headline needs. */
-export type HomeInvoice = { status: string; balance: number; dueOn: string; periodStart: string | null };
+export type HomeInvoice = {
+  status: string; balance: number; dueOn: string; periodStart: string | null;
+  /** MGT-203-AC1: the day the bill was issued and the lease's payment day (31 = last day of the month). */
+  issuedOn?: string | null; dueDay?: number | null;
+};
 export type TenantHomeFacts = {
   /** F20: addressed invoices hidden by RLS mean only the lease total is known. */
   leaseTotalOnly?: true;
@@ -16,7 +20,7 @@ export type TenantHomeFacts = {
    */
   pendingMinor: number;
   /** Earliest invoice with an open balance: its billing month and due date. */
-  nextDue: { month: string; dueOn: string } | null;
+  nextDue: { month: string; dueOn: string; /** The lease's payment day, only for a bill issued after it. */ lateDay?: number } | null;
   /** Earliest open invoice already past its due date (property's own date): its billing month and days past. */
   overdue: { month: string; days: number } | null;
   /** Billing month of the latest fully paid invoice (staff-confirmed), if any. */
@@ -27,16 +31,31 @@ const month = (i: HomeInvoice) => (i.periodStart ?? i.dueOn).slice(0, 7);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const dayNumber = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
 
+/**
+ * MGT-203-AC1: a bill issued after its month's payment day is due 7 days after the issue day. Returns the lease's payment
+ * day for such a bill, otherwise nothing.
+ */
+export function lateBillDay(i: HomeInvoice): number | undefined {
+  if (!i.issuedOn || !DATE.test(i.issuedOn) || !DATE.test(i.dueOn) || !i.periodStart || !DATE.test(i.periodStart) || !i.dueDay) return;
+  if (dayNumber(i.dueOn) - dayNumber(i.issuedOn) !== 7) return;
+  const [year, monthNo] = i.periodStart.split("-").map(Number);
+  const last = new Date(Date.UTC(year, monthNo, 0)).getUTCDate();
+  const day = i.dueDay === 31 ? last : i.dueDay;
+  if (day > last) return;
+  return i.issuedOn > `${i.periodStart.slice(0, 7)}-${String(day).padStart(2, "0")}` ? i.dueDay : undefined;
+}
+
 /** `today` is the property's local date (YYYY-MM-DD), as used for the bill's own overdue flag. */
 export function tenantHomeFacts(invoices: HomeInvoice[], today: string, pendingMinor: number): TenantHomeFacts {
   if (!DATE.test(today) || !Number.isSafeInteger(pendingMinor) || pendingMinor < 0) throw new Error("Invalid home facts");
   const open = invoices.filter(i => (i.status === "open" || i.status === "partially_paid") && i.balance > 0)
     .sort((a, b) => a.dueOn.localeCompare(b.dueOn));
   const late = open.find(i => i.dueOn < today);
-  const paid = invoices.filter(i => i.status === "paid").sort((a, b) => b.dueOn.localeCompare(a.dueOn))[0];
+  const lateDay = open[0] && lateBillDay(open[0]);
+  const paid = invoices.filter(i => i.status === "paid").sort((a, b) => month(b).localeCompare(month(a)) || b.dueOn.localeCompare(a.dueOn))[0];
   return {
     pendingMinor,
-    nextDue: open[0] ? { month: month(open[0]), dueOn: open[0].dueOn } : null,
+    nextDue: open[0] ? { month: month(open[0]), dueOn: open[0].dueOn, ...(lateDay && { lateDay }) } : null,
     overdue: late ? { month: month(late), days: dayNumber(today) - dayNumber(late.dueOn) } : null,
     paidMonth: paid ? month(paid) : null,
   };
@@ -53,6 +72,11 @@ export type TenantHomeHeadline =
   /** Nothing to pay and nothing confirmed to celebrate: the bill's own state label shows, never a tick. */
   | { kind: "none"; state: BillState };
 
+/** Only beside a sentence about that one bill: nothing to add while a report waits, or when only a total is known. */
+export function lateBillNote(headline: TenantHomeHeadline, facts: TenantHomeFacts): number | undefined {
+  return ["due", "overdue", "partial"].includes(headline.kind) ? facts.nextDue?.lateDay : undefined;
+}
+
 /**
  * TEN-54-AC1, first match wins:
  *  1. a zero balance on a bill settled by confirmed payments: 已繳清 with the tick (PLT-51); nothing owed otherwise: none;
@@ -66,7 +90,8 @@ export function tenantHomeHeadline(bill: TenantHomeBill, facts: TenantHomeFacts)
   // 已繳清 (and its tick) needs an explicit zero balance on a settled bill; inconsistent input never claims it.
   if (bill.balanceMinor === 0 && bill.state === "paid" && facts.paidMonth) return { kind: "paid", month: facts.paidMonth };
   if (bill.balanceMinor <= 0) return { kind: "none", state: bill.state };
-  if (facts.leaseTotalOnly) return { kind: "total_due", amountMinor: bill.balanceMinor };
+  // Somebody who sees only the lease's total also sees how much of it waits, never whose, so that nobody pays twice (TEN-52-AC3).
+  if (facts.leaseTotalOnly) return facts.pendingMinor >= bill.balanceMinor ? { kind: "reported", amountMinor: facts.pendingMinor } : { kind: "total_due", amountMinor: bill.balanceMinor };
   if (!facts.nextDue) return { kind: "none", state: bill.state === "paid" ? "due" : bill.state };
   if (facts.pendingMinor >= bill.balanceMinor) return { kind: "reported", amountMinor: facts.pendingMinor };
   if (bill.overdue && facts.overdue && facts.pendingMinor === 0 && bill.paidMinor === 0) {

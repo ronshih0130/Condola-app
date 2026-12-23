@@ -14,6 +14,7 @@ import { KIT_GALLERY_ROUTE, KIT_LAYOUT_ANCHOR, KIT_LAYOUT_BASE, KIT_LAYOUT_EDIT,
 import { launchMountedBrowser } from "./mounted-browser";
 import { B169_BILLS_ROUTE, B169_LAYOUT_ANCHOR, B169_LAYOUT_EDIT, withoutB169LayoutEdit } from "./b169-reviewed-edits";
 import { withoutB074LayoutEdit } from "./b074-reviewed-edits";
+import { withoutMgt193LayoutEdit } from "./mgt193-reviewed-edits";
 import { kitGalleryAdmitted } from "../components/v3/kit/admission";
 
 // Brand 3.0 basic components (hub 07-brand/brand-3.0-1113/components-basic-spec.md, PROPOSED until Ron approves the
@@ -32,7 +33,9 @@ const ADOPTERS = new Set(["src/components/v3/m/photo-repair/form.tsx", "public/b
   // Spec-Change: MGT-179 物件頁「新增房間」 (room-1214 frame 6): its dialog links the kit stylesheet for its fields and buttons.
   "src/components/v3/m/properties/room-new.tsx",
   // MGT-178 room page (Round 49).
-  "src/components/v3/m/properties/room-host.tsx", "public/brand/v3/room.css"]);
+  "src/components/v3/m/properties/room-host.tsx", "public/brand/v3/room.css",
+  // Spec-Change: Brand 4.0 property page keeps 「新增房間」 as it is and gives its buttons the 4.0 look.
+  "public/brand/v4/shell.css"]);
 const requireHere = createRequire(import.meta.url);
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
   ["node_modules", ".next"].includes(entry.name) ? [] : entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
@@ -455,10 +458,13 @@ test("§6.2 mounted keyboard: Tab and other focus moves never close the 復原 t
 
 // Spec-Change: MGT-169 R1-BILL (hub stories.md § MGT-169, b169-reviewed-edits.ts) adds a second reviewed /m layout
 // edit; the base is restored by reversing exactly both reviewed edits, each exactly once.
-test("§8 inherited /m layout: minus exactly the reviewed gallery, MGT-169 bills and B-074 quick-action edits, the layout is byte-identical to its base", () => {
+// Spec-Change: MGT-193 adds a fourth reviewed edit (mgt193-reviewed-edits.ts): the v3 shell reads the company once.
+test("§8 inherited /m layout: minus exactly the reviewed gallery, MGT-169 bills, B-074 quick-action and MGT-193 lighter-load edits, the layout is byte-identical to its base", () => {
   const current = read(KIT_LAYOUT_PATH);
   const base = execFileSync("git", ["show", `${KIT_LAYOUT_BASE}:${KIT_LAYOUT_PATH}`], { encoding: "utf8" });
-  assert.equal(withoutKitGalleryLayoutEdit(withoutB169LayoutEdit(withoutB074LayoutEdit(current))), base);
+  assert.equal(withoutKitGalleryLayoutEdit(withoutB169LayoutEdit(withoutB074LayoutEdit(withoutMgt193LayoutEdit(current)))), base);
+  assert.throws(() => withoutMgt193LayoutEdit(base), /exactly once/);
+  assert.throws(() => withoutMgt193LayoutEdit(withoutMgt193LayoutEdit(current)), /exactly once/);
   assert.throws(() => withoutB074LayoutEdit(base), /exactly once/);
   assert.throws(() => withoutKitGalleryLayoutEdit(base), /exactly once/);
   assert.throws(() => withoutKitGalleryLayoutEdit(current + KIT_LAYOUT_ANCHOR + KIT_LAYOUT_EDIT), /exactly once/);

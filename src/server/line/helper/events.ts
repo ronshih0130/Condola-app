@@ -1,0 +1,69 @@
+import type { WebhookEvent } from "../webhook";
+
+type Common = { eventId: string; at: Date; groupId: string; userId: string | null };
+export type HelperEvent = Common & (
+  | { kind: "join" } | { kind: "leave" }
+  /** People, not the helper, joined or left. */
+  | { kind: "joined"; people: string[] } | { kind: "parted"; people: string[] }
+  /** `mentioned` = the helper itself was called; `others` = somebody else was. `text` has the @ names removed. */
+  | { kind: "message" | "edit"; messageId: string; text: string; raw: string; mentioned: boolean; others: boolean }
+  /** A photo, a sticker, …: only who sent it matters. */
+  | { kind: "seen" }
+  | { kind: "postback"; data: string }
+  | { kind: "unsend"; messageId: string });
+
+export const HELPER_NAME = "租多啦小幫手";
+const GROUP_ID = /^C[0-9a-f]{32}$/, USER_ID = /^U[0-9a-f]{32}$/;
+const record = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const id = (value: unknown): string | null => typeof value === "string" && value.length >= 1 && value.length <= 200 ? value : null;
+
+function mentions(message: Record<string, unknown>, raw: string, destination: string) {
+  const list = record(message.mention)?.mentionees;
+  let text = raw, mentioned = false, others = false;
+  const cuts: { index: number; length: number }[] = [];
+  for (const value of Array.isArray(list) ? list.slice(0, 100) : []) {
+    const one = record(value);
+    if (!one) continue;
+    if (one.isSelf === true || one.userId === destination) mentioned = true; else others = true;
+    const { index, length } = one as { index?: unknown; length?: unknown };
+    if (Number.isSafeInteger(index) && Number.isSafeInteger(length) && (index as number) >= 0 && (length as number) > 0
+      && (index as number) + (length as number) <= raw.length) cuts.push({ index: index as number, length: length as number });
+  }
+  for (const cut of cuts.sort((a, b) => b.index - a.index)) text = `${text.slice(0, cut.index)} ${text.slice(cut.index + cut.length)}`;
+  // Typed by hand instead of picked from LINE's list.
+  const typed = new RegExp(`[@\uff20]${HELPER_NAME}`, "g");
+  if (typed.test(text)) { mentioned = true; text = text.replace(typed, " "); }
+  return { text: text.trim(), mentioned, others };
+}
+
+/** A group event the helper knows, or null. A malformed or unknown event is ignored, never an error. */
+export function readHelperEvent(event: WebhookEvent, destination: string): HelperEvent | null {
+  const source = record(event.source), groupId = source?.groupId;
+  if (source?.type !== "group" || typeof groupId !== "string" || !GROUP_ID.test(groupId)) return null;
+  const common: Common = { eventId: event.webhookEventId, at: new Date(event.timestamp), groupId, userId: event.source?.userId ?? null };
+  const body = event as unknown as Record<string, unknown>;
+  if (event.type === "join" || event.type === "leave") return { ...common, kind: event.type };
+  if (event.type === "memberJoined" || event.type === "memberLeft") {
+    const joined = event.type === "memberJoined", members = record(joined ? body.joined : body.left)?.members;
+    const people = (Array.isArray(members) ? members.slice(0, 100) : []).map(one => record(one)?.userId).filter((one): one is string => typeof one === "string" && USER_ID.test(one));
+    return joined ? { ...common, kind: "joined", people } : { ...common, kind: "parted", people };
+  }
+  if (event.type === "postback") {
+    const data = record(body.postback)?.data;
+    return typeof data === "string" && data.length <= 300 ? { ...common, kind: "postback", data } : null;
+  }
+  if (event.type === "unsend") {
+    const messageId = id(record(body.unsend)?.messageId);
+    return messageId ? { ...common, kind: "unsend", messageId } : null;
+  }
+  // LINE's reference (read 2026-12-22): an edit is "messageEdited" and carries the same message id as the original.
+  const edit = event.type === "messageEdited";
+  if (event.type !== "message" && !edit) return null;
+  const message = record(body.message);
+  if (typeof message?.type === "string" && message.type !== "text" && !edit) return { ...common, kind: "seen" };
+  if (message?.type !== "text" || typeof message.text !== "string") return null;
+  const messageId = id(message.id);
+  if (!messageId || message.text.length > 10_000) return null;
+  return { ...common, kind: edit ? "edit" : "message", messageId, raw: message.text, ...mentions(message, message.text, destination) };
+}

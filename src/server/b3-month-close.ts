@@ -2,6 +2,9 @@ import type { Client } from "pg";
 import { BANK_ADMISSION_SQL_FOR_TEST, BANK_SUMMARY_SQL_FOR_TEST } from "./b3-bank-month";
 import { assertCustomAuthorityOn, customAuthorityAllowsOn, guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { asService } from "./b109b-run-split";
+import { leaseEndEnabledForOrg } from "./b124-lease-end";
+import { oldestReportMonthSql } from "./b3-money-month";
+import { PENDING_TENANT_REPORT_SQL } from "./b3-payment-eligibility";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { one, tx } from "./db";
 import { FlowError, logServerError, sqlStateForLog } from "./errors";
@@ -10,6 +13,7 @@ import { requireOrgScope } from "./org-guard";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { assertPerm, can, type PermKey } from "./perms";
+import { latePaymentOwnerSql, ownedInMonthSql, paymentMonthDaySql } from "./payment-report-month";
 import type { Session } from "./types";
 
 type Total = { currency: string; billed: string; confirmed: string; open: string; issues: string[] };
@@ -21,10 +25,16 @@ export type CloseChecks = {
   statements: FeatureCheck;
   changed: number;
   expenses: number | null;
+  // MGT-200-AC6: payments tenants reported, dated in this month or earlier, that nobody has confirmed or refused.
+  reports: number | null;
+  // The money page month (YYYY-MM) that shows the oldest of them. Page only; absent → the closing month.
+  reportsMonth?: string | null;
   totals: Total[] | null;
   closedAt: string | null;
-  // R1-CLOSE (CoS 12/21): the month has not started in the org timezone; the close refuses it server-side too.
-  future?: boolean;
+  // MGT-193-AC2: the month has not ended on the organization's calendar.
+  notEnded?: boolean;
+  // MGT-193-AC2: the earliest earlier month (YYYY-MM) with money that is still open. It has to be closed first.
+  earlier?: string | null;
 };
 
 export function reconciles(t: Total) {
@@ -36,23 +46,41 @@ export function closeStatus(checks: CloseChecks) {
     bank: checks.bank === "off" || checks.bank === 0,
     statements: checks.statements === "off" || (checks.statements === 0 && checks.changed === 0),
     expenses: checks.expenses === 0,
+    reports: checks.reports === 0,
     totals: checks.totals !== null && checks.totals.every(reconciles),
   };
   const pending = Object.values(passed).filter(ok => !ok).length;
-  return { passed, pending, enabled: pending === 0 && checks.closedAt === null && checks.future !== true };
+  return { passed, pending, enabled: pending === 0 && checks.closedAt === null && !checks.notEnded && !checks.earlier };
 }
+
+/**
+ * MGT-193-AC2: one definition of a closed month for 今天 and 月結, the same one expenses and transfers follow:
+ * a month is closed once it, or any later month, has been closed.
+ */
+export const monthClosedSql = (org: string, period: string) =>
+  `EXISTS (SELECT 1 FROM public.month_closes mc WHERE mc.org_id=${org} AND mc.period_month >= ${period})`;
+/** Months with money recorded here: bills and expenses, dated the way the close itself reads them, and the receipts and
+ * owner payouts an owner report counts in that month. A voided or written-off bill (B-124) leaves nothing to close.
+ * A deposit received is not rent and can date from years before the company joined, so it opens no month. */
+export const moneyMonthsSql = (org: string) => `SELECT date_trunc('month', i.period_start)::date AS period
+    FROM public.invoices i WHERE i.org_id=${org} AND i.status NOT IN ('void','written_off') AND i.period_start IS NOT NULL
+  UNION SELECT date_trunc('month', coalesce(e.report_month, e.incurred_on))::date
+    FROM public.expenses e WHERE e.org_id=${org} AND e.status NOT IN ('void','rejected')
+  UNION SELECT date_trunc('month', ${paymentMonthDaySql("p")})::date
+    FROM public.payments p WHERE p.org_id=${org} AND p.status='confirmed' AND NOT p.is_deposit AND p.paid_on IS NOT NULL
+  UNION SELECT date_trunc('month', t.effective_date)::date
+    FROM public.ledger_transactions t WHERE t.org_id=${org} AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')`;
 
 // MGT-26. Use the same authenticated current document as the statement list.
 // An implicit first version has a NULL id. Pick its event only when still current.
+// MGT-197: the owners come from who had a property that month, like the report list (statementRoster). An owner
+// without a fee setting has no report yet, so the month waits for it.
 const STATEMENTS = `WITH roster AS (
-  SELECT DISTINCT a.owner_contact_id, p.currency
-    FROM public.management_agreements a
-    JOIN public.property_owners po ON po.org_id=a.org_id AND po.owner_contact_id=a.owner_contact_id
-      AND (a.property_id IS NULL OR a.property_id=po.property_id)
+  SELECT DISTINCT po.owner_contact_id, p.currency
+    FROM public.property_owners po
+    JOIN public.contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id AND c.is_owner AND c.archived_at IS NULL
     JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id
-   WHERE a.org_id=$1
-     AND greatest(a.effective_from,po.effective_from,$2::date)
-       < least(a.effective_to,po.effective_to,($2::date + interval '1 month')::date)
+   WHERE po.org_id=$1 AND (${ownedInMonthSql("po", "$2::date")} OR ${latePaymentOwnerSql("po", "$2::date")})
 ), documents AS MATERIALIZED (
   SELECT s.id, prev.id AS prior_id, app.statement_document(s.id,'staff',$3,'list') AS doc,
          app.statement_document(prev.id,'staff',$3,'list') AS prior
@@ -117,7 +145,8 @@ SELECT currency::text, sum(billed)::text AS billed, sum(confirmed)::text AS conf
        coalesce(array_agg(issue ORDER BY issue) FILTER (WHERE issue IS NOT NULL), '{}'::text[]) AS issues
   FROM reviewed GROUP BY currency ORDER BY currency`;
 
-async function effectiveBrand(client: Client, orgId: string) {
+/** Brand 3.0, read inside the caller's transaction. */
+export async function effectiveBrand(client: Client, orgId: string) {
   return brandV3ReadForOrg(orgId, process.env, id => one<{ v2: unknown; v3: unknown }>(client,
     `SELECT feature_flags->'brand_v2' AS v2, feature_flags->'brand_v3' AS v3
        FROM public.organizations WHERE id=$1`, [id]));
@@ -153,13 +182,15 @@ async function featureCheck(client: Client, read: () => Promise<FeatureCheck>): 
 async function checksOn(client: Client, s: Session, month: string): Promise<CloseChecks> {
   const period = [s.orgId, month + "-01"];
   const allowed = async (key: PermKey) => can(s, key) && await customAuthorityAllowsOn(client, s, key);
-  const { closedAt, future } = await one<{ closedAt: string | null; future: boolean }>(client,
+  const { closedAt, notEnded, earlier } = await one<{ closedAt: string | null; notEnded: boolean; earlier: string | null }>(client,
     `SELECT to_char((SELECT min(created_at) FROM public.month_closes
                        WHERE org_id=o.id AND period_month >= $2::date)
                     AT TIME ZONE o.timezone, 'YYYY-MM-DD HH24:MI') AS "closedAt",
-            $2::date > (CURRENT_TIMESTAMP AT TIME ZONE o.timezone)::date AS future
+            ($2::date + interval '1 month')::date > (CURRENT_TIMESTAMP AT TIME ZONE o.timezone)::date AS "notEnded",
+            (SELECT to_char(min(m.period), 'YYYY-MM') FROM (${moneyMonthsSql("o.id")}) m
+              WHERE m.period < $2::date AND NOT ${monthClosedSql("o.id", "m.period")}) AS earlier
        FROM public.organizations o WHERE o.id=$1`, period);
-  const checks: CloseChecks = { bank: null, statements: null, changed: 0, expenses: null, totals: null, closedAt, future };
+  const checks: CloseChecks = { bank: null, statements: null, changed: 0, expenses: null, reports: null, totals: null, closedAt, notEnded, earlier };
   if (closedAt !== null) return checks;
   if (await allowed("bank.reconcile")) {
     checks.bank = await featureCheck(client, async () => {
@@ -173,8 +204,13 @@ async function checksOn(client: Client, s: Session, month: string): Promise<Clos
   if (await allowed("exp.add")) {
     checks.expenses = (await one<{ count: number }>(client,
       `SELECT count(*)::int AS count FROM public.expenses
-        WHERE org_id=$1 AND incurred_on >= $2::date AND incurred_on < $2::date + interval '1 month'
+        WHERE org_id=$1 AND coalesce(report_month,incurred_on) >= $2::date AND coalesce(report_month,incurred_on) < $2::date + interval '1 month'
           AND status = ANY($3::expense_status[])`, [...period, APPROVABLE_EXPENSE_STATUSES])).count;
+  }
+  if (await allowed("pay.record")) {
+    checks.reports = (await one<{ count: number }>(client,
+      `SELECT count(*)::int AS count FROM public.payments p
+        WHERE ${PENDING_TENANT_REPORT_SQL} AND p.paid_on < $2::date + interval '1 month'`, period)).count;
   }
   if (await allowed("stmt.view")) {
     checks.statements = await featureCheck(client, async () => {
@@ -189,12 +225,34 @@ async function checksOn(client: Client, s: Session, month: string): Promise<Clos
   return checks;
 }
 
+/** MGT-200-AC6: the money page groups by the bill's month, so 「去確認」 opens the month the oldest counted report is on, not the
+ * closing month. Only the link depends on it: a failed read keeps the closing month and the row still blocks. */
+async function oldestReportMonth(client: Client, orgId: string, month: string, leaseEnd: boolean): Promise<string | null> {
+  await client.query("SAVEPOINT close_report_month");
+  try {
+    // The population's measured setting (see moneyMonthReports). The rollback below also undoes it.
+    await client.query("SET LOCAL enable_seqscan = off");
+    const row = (await client.query<{ month: string | null }>(oldestReportMonthSql(leaseEnd),
+      [orgId, month + "-01", new Date().toISOString()])).rows[0];
+    return row?.month ?? null;
+  } catch (error) {
+    logServerError("month_close_report_month", error);
+    return null;
+  } finally {
+    await client.query("ROLLBACK TO SAVEPOINT close_report_month");
+    await client.query("RELEASE SAVEPOINT close_report_month");
+  }
+}
+
 /** Only a confirmed v3 read can select the checklist. */
-export async function monthCloseReadiness(session: Session, month: string, transaction: typeof tx = tx): Promise<CloseChecks | null> {
+export async function monthCloseReadiness(session: Session, month: string, transaction: typeof tx = tx,
+  leaseEnds: (orgId: string) => Promise<boolean> = leaseEndEnabledForOrg): Promise<CloseChecks | null> {
   const s = await guardEffectiveSession(session, "month.close");
   assertPerm(s, "month.close");
   let v3 = false;
   try {
+    // The same lease_end_invoices decision the money page makes, so both read one population (a failed lookup is OFF).
+    const leaseEnd = await leaseEnds(s.orgId).catch(() => false) === true;
     return await transaction(s.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, s, "month.close", async () => {
@@ -202,14 +260,16 @@ export async function monthCloseReadiness(session: Session, month: string, trans
         if (!v3) return null;
         if (!await currentOwnerTransferStaff(client, s)) throw new FlowError("errors.forbidden");
         if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
-        return checksOn(client, s, month);
+        const checks = await checksOn(client, s, month);
+        if (checks.reports) checks.reportsMonth = await oldestReportMonth(client, s.orgId, month, leaseEnd);
+        return checks;
       });
     }, requireOrgScope(s), { isolation: "repeatable read", readOnly: true });
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") throw error;
     logServerError("month_close_readiness", error);
     if (!v3) return null;
-    return { bank: "retry", statements: "retry", changed: 0, expenses: null, totals: null, closedAt: null };
+    return { bank: "retry", statements: "retry", changed: 0, expenses: null, reports: null, totals: null, closedAt: null };
   }
 }
 
@@ -251,14 +311,10 @@ export async function assertMonthCloseReadyOn(client: Client, session: Session, 
   // The org is locked and v3 is confirmed. Map contention here without a
   // second brand lookup against the busy database.
   try {
-    const { future } = await one<{ future: boolean }>(client,
-      `SELECT $2::date > (CURRENT_TIMESTAMP AT TIME ZONE timezone)::date AS future
-         FROM public.organizations WHERE id=$1`, [session.orgId, month + "-01"]);
-    if (future) throw new FlowError("errors.required");
-
     await assertCustomAuthorityOn(client, session, "bank.reconcile");
     await assertCustomAuthorityOn(client, session, "stmt.view");
     await assertCustomAuthorityOn(client, session, "exp.add");
+    await assertCustomAuthorityOn(client, session, "pay.record");
     await client.query("SET LOCAL statement_timeout = '2s'");
     await asService(client, async () => {
       await client.query("SELECT 1 FROM public.organizations WHERE id=$1 FOR UPDATE NOWAIT", org);

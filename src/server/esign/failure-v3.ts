@@ -1,14 +1,19 @@
 import { EmailResendCooldownError } from "./rules";
 import { EsignDenied } from "./access";
 
-export type SigningFailureReason = "stale" | "open" | "tenant" | "owner" | "company" | "deadline" | "resend_too_soon" | "resend_limit" | "recipient" | "generic";
+export type SigningFailureReason = "held" | "stale" | "open" | "tenant" | "owner" | "company" | "deadline" | "resend_too_soon" | "resend_limit" | "recipient" | "join_closed" | "invitation" | "mail_limit" | "mail_signers" | "generic";
 export type SigningFailure = { ok: false; reason: SigningFailureReason; retryAfterSeconds?: number };
 export type SigningResult = { ok: true; leaseId: string } | SigningFailure;
 const reasons: Readonly<Record<string, SigningFailureReason>> = {
   "Lease terms changed": "stale",
+  "Held lease requires paper": "held",
   "Online signing already open": "open", "Tenant required": "tenant", "Owner required": "owner",
   "Signer not eligible: company": "company", "Signing deadline over 30 days": "deadline",
+  "Invitation unavailable: errors.joinInviteClosed": "join_closed", // PLT-77-AC9
   "Resend too soon": "resend_too_soon", "Resend limit": "resend_limit",
+  // MGT-160-AC9: the signer still has an open invitation for another page. Every other invitation refusal stays generic.
+  "Invitation unavailable: errors.portalRenew": "invitation",
+  "Daily mail limit": "mail_limit", "Signers over daily mail limit": "mail_signers",
 };
 /** Only allowlisted refusal reasons cross the action boundary; never expose internal exception text. */
 export function signingFailure(error: unknown): SigningFailure {

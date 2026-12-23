@@ -447,9 +447,11 @@ test("MGT-172 frame 4: lease page renders leaseCreated and today's send form, ne
   const lease = { archiveState: "active", tenant: "測試租客", place: "測試單位", status: "pending_signature", esign: "sent", currency: "TWD", rent_frequency: "monthly", rent: 9000, deposit: 18000 };
   const never = async () => { throw Error("No send on page render"); };
   const receiptReads: string[] = [];
+  let outcome = "unavailable", emailEnabled = false, signingOn = true;
   const i18n = await import("../../../../i18n");
   const { mgt172Copy } = await import("../../../../i18n/lanes/brand-v3-mgt172");
   const { CreateInviteBanner } = await import("./create-invite-banner");
+  const { createInviteBannerData } = await import("./create-invite-banner-rules");
   const { InviteCardV3 } = await import("../invite-card");
   const { inviteCardCopy } = await import("../../../../i18n/lanes/brand-v3-invite-card");
   const { AppRouterContext } = requireHere("next/dist/shared/lib/app-router-context.shared-runtime");
@@ -473,20 +475,22 @@ test("MGT-172 frame 4: lease page renders leaseCreated and today's send form, ne
     // MGT-180: this test drives the shipped host below the 3.0 page (which yields null here), as before.
     "@/components/v3/m/leases/mgt180-page": { mgt180LeasePage: async () => null },
     "@/components/v3/m/leases/create-invite-banner": { CreateInviteBanner },
+    "@/components/v3/m/leases/create-invite-banner-rules": { createInviteBannerData },
     "@/i18n/lanes/brand-v3-mgt172": { mgt172Copy },
     "@/server/room-invite": { roomInviteEnabledForOrg: async () => true },
-    "@/server/esign/create-signing-state": { readCreateSigningBannerState: async (_session: unknown, leaseId: string) => { receiptReads.push(leaseId); return "unavailable"; } },
+    "@/server/esign/create-signing-state": { readCreateSigningBannerState: async (_session: unknown, leaseId: string) => { receiptReads.push(leaseId); return outcome; } },
+    "@/server/real-email-lane": { realEmailLaneEnabled: (orgId: string) => { assert.equal(orgId, session.orgId); return emailEnabled; } },
     "@/components/v3/settlement-r3mo/entry": { SettlementEntry: empty },
     "@/server/b011-receipts": { receiptsEnabled: off },
     "@/components/v3/m/leases/esign-panel": { EsignPanelV3: () => signingPanel },
-    "@/server/esign/ui-v3": { esignV3PresentationFor: async () => true },
+    "@/server/esign/ui-v3": { esignV3PresentationFor: async () => signingOn },
     "@/components/v3/paper-contract/entry": { PaperContractEntry: empty },
     "@/server/paper-contract-v3": { paperContractAvailableFor: off },
     "node:crypto": { randomUUID: () => "request" },
     "@/i18n/record-archive": {}, "@/components/v3/m/invite-card": { InviteCardV3 },
     "@/i18n/lanes/brand-v3-invite-card": { inviteCardCopy },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
-    "@/server/invite-card": { leaseInviteCardsV3: async () => [{ contactId: "tenant-contact", name: lease.tenant, role: "primary", data: { state: "none" } }] },
+    "@/server/invite-card": { leaseInviteCardsV3: async () => [{ contactId: "tenant-contact", name: lease.tenant, role: "primary", data: outcome === "email" ? { state: "pending", inviteId: "invite", sentAt: "12/22 12:00", to: "s***@example.invalid", channel: "email", resend: null, delivery: "accepted" } : { state: "none" } }] },
     "@/components/handover-entry": { HandoverEntry: empty },
     "@/components/v3/m/renewal/entry": { RenewalEntry: empty },
     "@/server/consent-gate": { requireCurrentConsent: async () => {} },
@@ -514,6 +518,7 @@ test("MGT-172 frame 4: lease page renders leaseCreated and today's send form, ne
     "@/server/session": { getSession: async () => session },
     "@/server/billing-preview-rules": {}, "@/server/payment-request-status": {}, "@/i18n/lanes/reminders": {},
     "@/server/b124-lease-end": {}, "@/i18n/lanes/b124-lease-end": {},
+    "@/server/rent-reminder-left-out": {}, "@/i18n/lanes/rent-reminder-left-out": {},
     "@/server/paper-lease-versions-panel": { paperLeaseVersionPanel: async () => <div /> },
   });
   for (const tab of ["summary", "sign"]) {
@@ -527,6 +532,27 @@ test("MGT-172 frame 4: lease page renders leaseCreated and today's send form, ne
     assert.doesNotMatch(html, /data-testid="mgt172-lease-created"/);
   }
   assert.deepEqual(receiptReads, [id]); // Summary reads the receipt; signing tab has no invite banner.
+  outcome = "email";
+  for (const language of ["zh-TW", "en"] as const) {
+    session.locale = language;
+    for (const enabled of [false, true]) {
+      emailEnabled = enabled;
+      const element = await page.default({ params: Promise.resolve({ id }), searchParams: Promise.resolve({ created: "1", tab: "summary" }) });
+      const html = render(<AppRouterContext.Provider value={{}}>{element}</AppRouterContext.Provider>);
+      const c = mgt172Copy(language);
+      assert.ok(html.includes(enabled ? c.emailCreated.replace("{email}", "s***@example.invalid") : c.linkCreated));
+      assert.equal(html.includes('data-testid="mgt172-banner-copy"'), !enabled);
+    }
+  }
+  // MGT-172-AC8, walk finding W8: online signing off. There is no signing link, so the page asks for the invitation link.
+  signingOn = emailEnabled = false;
+  for (const language of ["zh-TW", "en"] as const) for (outcome of ["email", "unavailable"]) {
+    session.locale = language;
+    const element = await page.default({ params: Promise.resolve({ id }), searchParams: Promise.resolve({ created: "1", tab: "summary" }) });
+    const html = render(<AppRouterContext.Provider value={{}}>{element}</AppRouterContext.Provider>);
+    assert.ok(html.includes(mgt172Copy(language).linkCreated));
+    assert.doesNotMatch(html, /簽署連結|signing link/);
+  }
 });
 
 test("MGT-172: lease-page SigningSendForm byte-identical to pre-round-4 source", () => {

@@ -12,9 +12,11 @@ For one independently approved Brand 3 test org, retire idle B-136 claims and B-
 - **PLT-55 H1 late Email.** A rejection or expiry with no address can later take `b120_email(...,'line_unavailable')` directly. Require a released or expired reservation, no fallback row or reservation Email pointer and the exact owner-linked B-028 Email attempt for this org, recipient and recipient key. Fail only the leftover queued LINE delivery. Retain the Email and count it separately. Partial links or mismatches block.
 - **PLT-55 H2 uncertainty.** After the earlier B-033 deadline, expire dispatching/unknown with `has_unknown`, clear the token, retain both counters, suppress an open owner and fail the queued delivery. Preserve a prior expiry with `has_unknown=true`. Only a definitive rejection releases the hold and requires `has_unknown=false`. Do not re-evaluate current send eligibility or invent success from age.
 
+- **PLT-77-AC3 cancelled join.** `app.plt77_drop_notices` (20261231235402) ends the owner row, cancels the notice and marks the queued LINE delivery `skipped / join_cancelled`, but leaves a dispatching or unknown reservation alone. For a handoff, `b033_push_expire` never closes that reservation, because the recipient is no longer authorized. After the deadline, settle expires the reservation only. An attempt that had already expired is terminal with this delivery evidence; the Email that belonged to it was stopped by the same cancellation. An acceptance that arrives after the cancellation stays a conflict for a person.
+
 ## Operator contract
 
-1. **Apply the migration** `20261231235000_line_pending_drain.sql` from the approved manifest. Verify both predecessor pins, service ACLs and catalog. Keep both global switches closed and pause producers, cron, manual dispatchers and the report-time kick. No drain yet.
+1. **Apply the migration** `20261231235625_line_pending_drain.sql` from the approved manifest. Verify both predecessor pins, service ACLs and catalog. Keep both global switches closed and pause producers, cron, manual dispatchers and the report-time kick. No drain yet.
 2. **Deploy the Worker** with both pending-claim hooks. Verify the approved version at 100% across routes and scheduled entry points, including any manual runner. Keep old versions and queued retries from starting more work.
 3. [ ] **Old Workers are gone.** Confirm old invocations have ended. Retain the cutover time and version IDs. Reconcile the complete invocation log by version and invocation ID against terminal outcomes, including deferred work. Check manual job completion and outstanding retries and check that no pre-cutover dispatcher transaction remains. If the records are sampled or incomplete, require a proven upper bound for the full invocation and all deferred work measured from the last possible old start, plus confirmation there is no old transaction. Otherwise stop. Ten seconds bounds transport only. Record the proof with the run outside the repo. Choose quiet start after shutdown and all gate changes.
 4. **Then drain.** Pin target, org, run UUID and quiet start. Bind `app.active_org_id` transaction-locally for every call. In a REPEATABLE READ READ ONLY transaction run `app.line_pending_readout(org, quiet)` over the entire org roster. Check all seven lanes, raw counts, source hazards and brand. Require zero unattributed evidence and empty deferred lanes. Recheck after changes and in a new snapshot after the last commit. `clear` covers database evidence only. `worker_verification` is always external. SQL cannot see Worker versions, queued retries, or whether old invocations ended.
@@ -83,6 +85,8 @@ Sources are `b136_claim_line`, `b037_prepare` and `b037_push_fallback` (20261231
 | `(suppressed, settled, failed, cancelled)` | Payment fails the delivery, then provider acceptance settles the reservation. The dispatcher can update only queued deliveries. | **None automatically.** Conflict. Preserve both records and request audited reconciliation. |
 | `(suppressed, settled, sent, cancelled)` | Cancellation wins before the reservation becomes visible, then acceptance commits | **None automatically.** Conflict. Escalate as accepted rent, never resend. |
 | `(suppressed, settled, sent, queued)` | A competing preference refusal suppresses before acceptance or the rent mark | **None automatically.** Same rent conflict. |
+| `(suppressed, {dispatching,unknown}, skipped, cancelled)` | Join cancelled while LINE owed an answer (`join_cancelled`) | Settle to expired, keep the skipped delivery |
+| `(suppressed, expired, skipped, cancelled)` | That settlement, or a join cancelled after expiry | Terminal |
 
 One `accepted_rent_conflict` keeps `clear` false for the entire org until a person corrects it. The manager's B-136 status reads settled quota as LINE acceptance (20261231189000). Keep the gate closed, compare reservation completion, provider receipt and cancellation times under restricted access and obtain a separately reviewed correction. Never manufacture a delivery or discard acceptance.
 
@@ -126,6 +130,9 @@ Sources are `b120_context/withhold` (20261231207000), `b120_email` (202611241600
 | `(suppressed, expired, failed, queued)` | Settle with pending or suppressed owner | Terminal with verified failure |
 | `(withheld, expired, failed, queued)` | Settle with withheld owner | Terminal with verified failure |
 | `(suppressed, expired, failed, cancelled)` | F14 closes an out-of-policy attempt | Terminal with matching denial |
+| `(suppressed, {dispatching,unknown}, skipped, cancelled)` | Join cancelled while LINE owed an answer (`join_cancelled`) | Settle to expired, keep the skipped delivery |
+| `(suppressed, expired, skipped, cancelled)` | That settlement, or a join cancelled after expiry | Terminal |
+| `(suppressed, settled, skipped, cancelled)` | LINE accepted after the join was cancelled | **None automatically.** Conflict. Never resend. |
 
 ### Other lanes, transitional states and exceptions
 
@@ -137,7 +144,7 @@ These rows use braces for alternatives in one position. Each alternative has the
 | `({claimed,pending}, dispatching, -, queued)` | Start before delivery insert in that transaction | Commit publishes queued or rollback restores prior state. Investigate any durable partial transaction. |
 | `({claimed,pending}, settled, queued, queued)` | Settle before sent upsert in the same transaction | Commit publishes sent or rollback restores dispatching. Refuse a durable mismatch. |
 | `(claimed, released, queued, queued)` | Rent rejection between release and fallback recording within one transaction | Commit publishes failed, or rollback restores dispatching. |
-| Handoff `(suppressed, {dispatching,unknown,released,expired}, queued, cancelled)`, `(suppressed, settled, sent, cancelled)` | Evidence of a guard failure. The old recipient-only check cannot bypass the new cancellation guard | Incident. Keep the operator mark, investigate the invocation and reconcile separately. No automatic exit. |
+| Handoff, not `join_cancelled`: `(suppressed, {dispatching,unknown,released,expired}, queued, cancelled)`, `(suppressed, settled, sent, cancelled)` | Evidence of a guard failure. The old recipient-only check cannot bypass the new cancellation guard | Incident. Keep the operator mark, investigate the invocation and reconcile separately. No automatic exit. |
 | Handoff `(email, {dispatching,unknown}, queued, queued)`, `(email, settled, sent, queued)` | An old invocation with resolved context starts after direct Email admission | Incident. Do not treat a live hold or success as a late Email failure. No automatic exit. |
 | `(-, -, -, -)` | Unclaimed legacy source or discoverable repair | Exclude only with same-snapshot effective v3 and legacy denial, else wait for age-out. Repair history is capped at 24 hours and restarts after a 15-minute gap. |
 | Legacy rent `(claimed, -, {-,skipped}, queued)`, `(claimed, {dispatching,unknown}, queued, queued)`, `(claimed, settled, sent, queued)`, `(claimed, {released,expired}, failed, queued)` | Same B-037 phases as G4, with legacy Email ownership | Deferred. Verify the B-010 or B-028 owner before resolving under legacy rules. |
@@ -156,7 +163,7 @@ These rows use braces for alternatives in one position. Each alternative has the
 
 ## Baseline and verification
 
-Verify the raw SHA-256 of `20261231235000_line_pending_drain.sql` against `825ec97d70c4a9a8f7a28e817b488a96475045591825f0b5b260072343b4e696`. The G4 fix changes classification, readout and apply locks. Function signatures, privileges and predecessor pins are unchanged.
+Verify the raw SHA-256 of `20261231235625_line_pending_drain.sql` against `9c89c0022f2d16b6100cd5600d04b41acb87842c03ae0b2b8b9a8a107801f1da`. The number follows the migrations that reached main first; no later one changes the two replaced functions.
 
 Base `5b2d6ccf`, review base `a21a7e3d`. Expect hosted owner `postgres`, search path `pg_catalog, pg_temp`, service_role only and owner-only helpers. The two replacements are `b120_sent(uuid,uuid)` and `b033_push_reserve(uuid,uuid,uuid,uuid,integer)`. The latter retains its original `pg_catalog, public, app` search path, two-second lock timeout, owner and grants from 20261107000000. LINE uses a dedicated pending check because 20261231225000 b028_delivery_claim and b120_email_start need shared authorization after Email admission. That migration also owns completion, repair token checks and Email start/cancel. The OPR kick uses 20261231230000 owner_payment_reminder_reported_due.
 

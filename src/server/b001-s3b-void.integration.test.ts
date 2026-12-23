@@ -82,7 +82,7 @@ async function makeLease(status: "draft" | "pending_signature" | "active" = "act
   await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,$3,'TW','TWD','Asia/Taipei')`, [property, org, place]);
   await c.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'1F')`, [unit, org, property]);
   await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor,status)
-    VALUES ($1,$2,$3,$4,$4,current_date,current_date+365,'TWD',$6,$6,$5)`, [lease, org, property, unit, status, rent]);
+    VALUES ($1,$2,$3,$4,$4,current_date+1,current_date+365,'TWD',$6,$6,$5)`, [lease, org, property, unit, status, rent]);
   const party = async (role: string, tag: string) => {
     const u = await user(tag);
     const contact = (await c.query<{ id: string }>(`INSERT INTO contacts(org_id,is_tenant,display_name,user_id) VALUES($1,true,$2,$3) RETURNING id::text`, [org, `S3b ${tag}`, u])).rows[0].id;
@@ -306,9 +306,10 @@ test("V2/V4 attribution: pre-paper click-signed row and latest event by id refus
   }
 });
 
-test("V4 imported, ended, archived ancestry and wrong signing summary refuse without mutation", async () => {
+// Spec-Change: MGT-158-AC25 (CoS 2026-12-22): an imported lease is voidable now; its own test follows.
+test("V4 ended, archived ancestry and wrong signing summary refuse without mutation", async () => {
   const admin = await member("admin");
-  for (const sql of ["UPDATE leases SET esign_status='imported' WHERE id=$1", "UPDATE leases SET status='ended' WHERE id=$1", "UPDATE leases SET status='terminated' WHERE id=$1", "UPDATE leases SET status='cancelled' WHERE id=$1",
+  for (const sql of ["UPDATE leases SET status='ended' WHERE id=$1", "UPDATE leases SET status='terminated' WHERE id=$1", "UPDATE leases SET status='cancelled' WHERE id=$1",
     "UPDATE leases SET esign_status='not_sent' WHERE id=$1", "UPDATE properties SET archived_at=now() WHERE id=(SELECT property_id FROM leases WHERE id=$1)",
     "UPDATE units SET archived_at=now() WHERE id=(SELECT unit_id FROM leases WHERE id=$1)"]) {
     const l = await makeLease(), old = await recorded(admin, l); await c.query(sql, [l.lease]);
@@ -316,6 +317,44 @@ test("V4 imported, ended, archived ancestry and wrong signing summary refuse wit
     assert.deepEqual(await voidPaperContract3(admin, voidForm(l, old.contractId)), { ok: false, reason: "state_conflict" });
     assert.deepEqual(await leaseState(l), before);
   }
+});
+
+test("AC25 imported: an admin voids a wrong file, the lease stays imported, and tenant and owner get nothing", async () => {
+  const admin = await member("admin"), manager = await member("manager"), l = await makeLease();
+  await c.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [l.lease]);
+  const row = async () => (await c.query("SELECT to_jsonb(l) AS row FROM leases l WHERE id=$1", [l.lease])).rows[0].row;
+  const sig = await signature(l), old = await recorded(admin, l), before = await leaseState(l), whole = await row(), out = await outbound();
+  assert.equal(before.esign_status, "imported");
+  const portals = [await session(l.tenant, "tenant", null), await session(l.owner, "owner", null)];
+  for (const portal of portals) assert.ok(await paperContractFile3(portal, l.lease, old.fileId), "readable before the void");
+  assert.deepEqual(await voidPaperContract3(manager, voidForm(l, old.contractId)), { ok: false, reason: "forbidden" });
+  assert.deepEqual(await voidPaperContract3(admin, voidForm(l, old.contractId, " ")), { ok: false, reason: "invalid" });
+  const form = voidForm(l, old.contractId), result = await voidPaperContract3(admin, form);
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.deepEqual(await row(), whole, "still an imported, active lease; rent, dates and deposit are as they were");
+  for (const portal of portals) {
+    assert.equal((await paperContractView3(portal, l.lease))?.contract, null, "the page shows no file");
+    assert.equal(await paperContractFile3(portal, l.lease, old.fileId), null, "the old address gives nothing");
+    assert.equal(await paperVoidHistory3(portal, l.lease), null);
+  }
+  assert.ok((await paperContractFile3(admin, l.lease, old.fileId))?.bytes.equals(PDF()), "staff keep the file");
+  assert.equal((await paperVoidHistory3(manager, l.lease))?.items[0].reason, form.reason);
+  assert.equal((await c.query("SELECT status FROM lease_signatures WHERE id=$1", [sig])).rows[0].status, "pending");
+  assert.equal((await c.query("SELECT count(*)::int n FROM invoices WHERE lease_id=$1", [l.lease])).rows[0].n, 0);
+  assert.deepEqual(await outbound(), out);
+  assert.deepEqual(await voidPaperContract3(admin, form), { ...result, replayed: true });
+  const right = await recorded(admin, l);
+  assert.equal((await paperContractView3(portals[0], l.lease))?.contract?.id, right.contractId, "the right file takes its place");
+  assert.deepEqual(await leaseState(l), before);
+});
+
+test("AC25 imported: a signature from elsewhere on an imported lease refuses the void", async () => {
+  const admin = await member("admin"), l = await makeLease();
+  await c.query("UPDATE leases SET esign_status='imported' WHERE id=$1", [l.lease]);
+  await signature(l, true);
+  const old = await recorded(admin, l), before = await leaseState(l);
+  assert.deepEqual(await voidPaperContract3(admin, voidForm(l, old.contractId)), { ok: false, reason: "state_conflict" });
+  assert.deepEqual(await leaseState(l), before);
 });
 
 test("B1 V3: void → tenant legacy signLease refused, no invoice or delivery", async () => {
@@ -735,4 +774,25 @@ test("AC9 reader scopes: old URLs before/after commit, wrong lease/org/persona, 
   const forged = await gw("SELECT * FROM app.b001s3b_paper_file($1,$1,'live',$2,'staff',$3,$4)", [ORG_ID, tenant.sessionId, l.lease, old.fileId], tenant);
   assert.equal(forged.status, "not_found"); assert.equal(forged.content, null); assert.equal(forged.file_name, null);
   assert.ok(await paperContractFile3(admin, l.lease, old.fileId));
+});
+
+// CoS, 2026-12-22: voiding the paper contract doesn't end the lease. It stays active, so its tenants still have a bill to pay and
+// still see the payment account (app.payee_account_readable), before the first day too. This is intended.
+test("TEN-52 / MGT-158: a voided paper contract leaves the lease active, and its tenants keep the payment account", async () => {
+  const admin = await member("admin"), l = await makeLease("draft"), old = await recorded(admin, l), account = randomUUID(), number = "1234509876";
+  await c.query("UPDATE bank_accounts SET is_default_payee=false WHERE org_id=$1", [ORG_ID]);
+  await c.query(`INSERT INTO bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,show_to_tenants,is_default_payee)
+    VALUES($1,$2,'Synthetic','Synthetic holder','Example','123','456','TW','TWD',true,true)`, [account, ORG_ID]);
+  await c.query("INSERT INTO payee_account_numbers(bank_account_id,org_id,account_number) VALUES($1,$2,$3)", [account, ORG_ID, number]);
+  await c.query("UPDATE organizations SET feature_flags=feature_flags || '{\"payee_details\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  await c.query("INSERT INTO platform_settings(key,value) VALUES('payee_details',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  const people = [await session(l.tenant, "tenant", null), await session(l.coTenant, "tenant", null)];
+  const seen = async (label: string) => { for (const s of people) {
+    const value = (await c.query("SELECT app.payee_gateway($1,$2,$3,'live',$4,'tenant',$5,'{}') AS value", [s.sessionId, s.userId, ORG_ID, randomUUID(), l.lease])).rows[0].value;
+    assert.equal(value.data?.account?.account_number, number, label);
+  } };
+  await seen("with the contract");
+  const result = await voidPaperContract3(admin, voidForm(l, old.contractId)); assert.ok(result.ok, JSON.stringify(result));
+  assert.equal((await c.query("SELECT status::text FROM leases WHERE id=$1", [l.lease])).rows[0].status, "active");
+  await seen("after the contract is voided");
 });

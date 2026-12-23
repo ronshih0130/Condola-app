@@ -1,6 +1,7 @@
 import { cookieName } from "@/lib/cookie-names";
 import { NextResponse, type NextRequest } from "next/server";
 import { MAX_PHOTO_BYTES } from "@/lib/jpeg-size";
+import { oldSigningMailTarget } from "@/lib/signing-mail";
 import { idUploadTooLarge } from "@/server/id-upload-guard";
 import { PORTAL_ROLE_COOKIE } from "@/server/portal-role";
 import { expiredEnvChoiceCookies } from "@/server/sign-out";
@@ -19,7 +20,7 @@ export function middleware(request: NextRequest) {
   // MGT-188. A mail link can select a void notice only. Never forward a
   // caller-supplied header, the whole query string or a requested signing step.
   headers.delete("x-esign-link");
-  if (path === "/t/lease" || /^\/o\/leases\/[^/]+\/esign$/.test(path)) {
+  if (path === "/t/lease" || /^\/[mo]\/leases\/[^/]+\/esign$/.test(path)) {
     const id = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
     const caseId = request.nextUrl.searchParams.get("caseId");
     const versionId = request.nextUrl.searchParams.get("versionId");
@@ -27,6 +28,10 @@ export function middleware(request: NextRequest) {
       headers.set("x-esign-link", (caseId + "/" + versionId).toLowerCase());
     }
   }
+  // TEN-63-AC3 / OWN-37-AC1. A layout can't read the query, so a signing mail sent earlier passes its route address on.
+  headers.delete("x-signing-mail");
+  const mail = oldSigningMailTarget(path, request.nextUrl.searchParams);
+  if (mail) headers.set("x-signing-mail", mail);
   const response = NextResponse.next({ request: { headers } });
   if (path === "/auth/enter") {
     for (const line of expiredEnvChoiceCookies()) response.headers.append("Set-Cookie", line);

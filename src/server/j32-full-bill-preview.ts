@@ -1,3 +1,4 @@
+import { heldLeases } from "./held-leases";
 import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { DAILY_OPS_FLAG_SQL } from "./b057-daily-ops-flags";
 import { validBillMonth } from "./b169-paths";
@@ -85,6 +86,10 @@ const GATEWAY_SQL = "SELECT app.j32_full_bill_preview($1, $2, $3, $4, $5::date) 
 export const FULL_BILL_PREVIEW_STATEMENT_TIMEOUT = "15s";
 /** $1 org, $2 lease ids: the contractual end date of the holdover rows only (same snapshot as the gateway). */
 const END_SQL = "SELECT id::text AS id, end_date::text AS end FROM public.leases WHERE org_id = $1 AND id = ANY($2::uuid[])";
+/** $1 org, $2 lease ids, $3 month, $4 the gateway's day: the leases whose payment day in that month has passed. The date
+ * itself comes from the planner; this only tells which bills need the sentence (day 31 = last day of the month). */
+const LATE_SQL = `SELECT id::text AS id FROM public.leases WHERE org_id = $1 AND id = ANY($2::uuid[])
+  AND least($3::date + (due_day - 1), ($3::date + interval '1 month')::date - 1) < $4::date`;
 type Deps = { transaction?: typeof svc };
 const denied = (error: unknown) => (error as { code?: string }).code === "42501" || (error as { cause?: { code?: string } }).cause?.code === "42501"
   || (error instanceof FlowError && error.key === "errors.forbidden");
@@ -107,7 +112,7 @@ export async function readFullBillPreview(input: Session, month: string | undefi
       await client.query("SELECT set_config('app.active_org_id', $1, true), set_config('app.env', $2, true)", [s.orgId, s.environment]);
       const selected = validBillMonth(month) ? month : (await client.query<{ month: string }>(MONTH_SQL, [s.orgId])).rows[0]?.month;
       if (!validBillMonth(selected)) return null;
-      const r = (await client.query<{ r: { status?: string; rows?: unknown } }>(GATEWAY_SQL,
+      const r = (await client.query<{ r: { status?: string; rows?: unknown; today?: unknown } }>(GATEWAY_SQL,
         [s.orgId, s.liveOrgId, s.environment, s.sessionId, `${selected}-01`])).rows[0]?.r;
       if (r?.status !== "ready" || !Array.isArray(r.rows)) return null;
       const rows = r.rows.map(parseFullBillRow);
@@ -116,10 +121,19 @@ export async function readFullBillPreview(input: Session, month: string | undefi
         const ends = new Map((await client.query<{ id: string; end: string | null }>(END_SQL, [s.orgId, holdover])).rows.map(e => [e.id, e.end]));
         for (const row of rows) if (row.pastEndDate) row.endDate = date(ends.get(row.leaseId));
       }
-      return { month: selected, rows };
+      // MGT-203-AC1: only a planned bill due exactly 7 days from today can be a late one.
+      const today = date(r.today);
+      const dues = new Map((r.rows as Record<string, unknown>[]).map(x => [String(x.leaseId).toLowerCase(), date(x.dueDate)]));
+      const weekOn = today && new Date(Date.parse(`${today}T00:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
+      const maybe = rows.filter(row => row.state === "ready" && weekOn && dues.get(row.leaseId) === weekOn).map(row => row.leaseId);
+      if (maybe.length) {
+        const late = new Set((await client.query<{ id: string }>(LATE_SQL, [s.orgId, maybe, `${selected}-01`, today])).rows.map(e => e.id));
+        for (const row of rows) if (late.has(row.leaseId)) row.lateDue = dues.get(row.leaseId);
+      }
+      return { month: selected, rows, ...await heldLeases(client, s.orgId) };
     }, { isolation: "repeatable read", readOnly: true });
     if (!read) return { state: "unavailable" };
-    return { state: "ready", month: read.month, rows: read.rows };
+    return { state: "ready", ...read };
   } catch (error) {
     if (denied(error)) return { state: "forbidden" };
     logServerError("j32_full_bill_preview", error);

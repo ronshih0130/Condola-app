@@ -20,7 +20,10 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ci-shadow-linux-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  # Pushes to main share one group, as in ci-shadow.yml (Ron 2026-12-02 D2): the running main run
+  # finishes, and only the newest waits. For another SHA, start the
+  # workflow by hand on a branch or tag at that SHA.
+  group: ci-shadow-linux-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'main-push' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -191,13 +194,16 @@ jobs:
         timeout-minutes: 15
 
       # Mounted (Playwright) unit tests need a browser; hosted images have no Playwright Chromium.
+      # Only machines 1 and 2 run such tests. The download of its system fonts sometimes takes 3 to 5 minutes.
       - name: Install Playwright Chromium on Ubuntu
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && matrix.shard <= 2
         timeout-minutes: 10
         run: npx playwright install --with-deps chromium
 
-      - name: PR context for gate:pr
-        if: matrix.shard == 1
+      # Machine 1 runs the unit tests. Machine 2 runs every other check outside test:rls.
+      # Together they run what `npm run gate:pr` runs; scripts/merge-gate.test.mjs compares the two.
+      - name: PR context for the PR gate
+        if: matrix.shard == 2
         timeout-minutes: 5
         env:
           GH_API_TOKEN: ${{ github.token }}
@@ -210,16 +216,25 @@ jobs:
             git rev-parse --verify "$PR_BASE_SHA^{commit}" > "$RUNNER_TEMP/pr-context/base"
           fi
 
-      - name: PR gate
+      - name: PR gate (typecheck, lint, PR rules)
+        if: matrix.shard == 2
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/pr-context"
+          npm run -s typecheck
+          npm run -s lint
+          node scripts/check-pr-rules.mjs --base "$(cat "$ctx/base")" --head HEAD --no-r3 --pr-body-file "$ctx/body.md" --pr-title "$(cat "$ctx/title")"
+
+      - name: PR gate (unit tests)
         if: matrix.shard == 1
         timeout-minutes: 25
         run: |
           set -euo pipefail
-          ctx="$RUNNER_TEMP/pr-context"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
           fi
-          PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" npm run gate:pr -- --base "$(cat "$ctx/base")"
+          npm run -s test:unit
 
       - run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
@@ -301,7 +316,7 @@ jobs:
           npm run db:reset
 
       - name: Check function execute privileges
-        if: matrix.shard == 1
+        if: matrix.shard == 2
         timeout-minutes: 10
         run: |
           bash scripts/check-function-privileges.sh || {
@@ -313,24 +328,25 @@ jobs:
           }
 
       - name: Re-run proofs
-        if: matrix.shard == 1
+        if: matrix.shard == 2
         timeout-minutes: 10
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/pr-context"
           PR_TITLE="$(cat "$ctx/title")" PR_BODY_FILE="$ctx/body.md" npm run gate:proofs -- --base "$(cat "$ctx/base")"
 
-      # Balance by file count, keeping each ordered manifest segment intact.
+      # Cut the ordered test list by measured time (ci/rls-timings.json). The seconds are what each
+      # machine spends outside this step, machine 1 first.
       - name: Run test:rls (shard ${{ matrix.shard }}/6)
         timeout-minutes: 45
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
           fi
-          node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/6" --run
+          node scripts/ci-shard-rls.mjs --shard "${{ matrix.shard }}/6" --other-seconds 580,390,95,95,95,95 --run
 
       - run: npm run cf:build
-        if: matrix.shard == 1
+        if: matrix.shard == 2
         timeout-minutes: 15
 
       - run: |
@@ -338,7 +354,7 @@ jobs:
             exec > >(tee -p >(node scripts/ci-select-compare.mjs collect)) 2>&1
           fi
           npm run test:worker
-        if: matrix.shard == 1
+        if: matrix.shard == 2
         timeout-minutes: 15
 
       - uses: actions/upload-artifact@v4
@@ -372,21 +388,3 @@ jobs:
             fi
           fi
           rm -rf -- "$pg_root"
-
-  # merge-gate.mjs still requires both /2 names. Each reports the entire
-  # hosted matrix so neither can go green with a failed shard.
-  merge-gate-compat:
-    name: check (shard ${{ matrix.shard }}/2)
-    needs: check
-    if: ${{ !cancelled() && !inputs.runner_label && needs.check.result != 'skipped' }}
-    runs-on: ubuntu-24.04
-    permissions: {}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    steps:
-      - name: Require all six Linux shards to pass
-        env:
-          RESULT: ${{ needs.check.result }}
-        run: test "$RESULT" = success

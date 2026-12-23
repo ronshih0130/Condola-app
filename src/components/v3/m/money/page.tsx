@@ -1,7 +1,8 @@
 import { openScreenshot, screenshotsEnabledForOrg } from "../../../../server/b086-screenshots";
 import { ConfirmScreenshot } from "./screenshot";
 import React, { Suspense } from "react";
-import { readMoneyPage, moneyHref, moneyTab, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
+import { redirect } from "next/navigation";
+import { readMoneyPage, moneyHref as monthHref, validMoneyMonth, moneyTab, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
 import { canReadStops, canStopBills, leaseEndEnabledForOrg, stopHistory } from "../../../../server/b124-lease-end";
 import { manualRemindersEnabled } from "../../../../server/manual-reminders";
 import { isUuid } from "../../../../server/repair-rules";
@@ -20,9 +21,11 @@ import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import { quietRejectAvailable } from "../../../../server/b169-reject";
 import { rejectedReportHistory, type RejectedHistory } from "../../../../server/b169-history";
 import { MoneyRejectFeedback } from "./reject-feedback";
+import { confirmedPayment } from "../../../../server/mgt195-after-confirm";
+import { ConfirmedLine } from "./confirmed-line";
 
 export const MONEY_SUSPENSE_KEY_PARAMS = [
-  "month", "tab", "cursor", "confirm", "error", "rlog", "log", "billLog", "billAfter", "bill", "via", "nk", "nt", "nz",
+  "month", "tab", "close", "cursor", "confirm", "error", "rlog", "log", "billLog", "billAfter", "bill", "confirmed", "via", "nk", "nt", "nz",
 ] as const;
 // One-shot toasts remove these flags in place, so the list must keep its current boundary.
 export const MONEY_SUSPENSE_KEY_EXCLUDED_PARAMS = ["done", "proxyDone"] as const;
@@ -56,11 +59,15 @@ export async function MoneyMonthPage({ session, params }: { session: Session; pa
 }
 
 async function MoneyMonthBody({ session, params, payConfirm }: { session: Session; params: Params; payConfirm: boolean }) {
+  // MGT-200-AC6: every link here keeps the month 月結 sent staff from.
+  const close = params.close !== undefined && validMoneyMonth(params.close) ? params.close : undefined;
+  const moneyHref = (month: string, tab: Parameters<typeof monthHref>[1], cursor?: string) => monthHref(month, tab, cursor, close);
   // B-124 (lease_end_invoices): ONE flag decision per request (a failed lookup is OFF). Both readers and the renderer
   // use it, so ON-shaped rows never meet an OFF renderer (payment review 2 SHOULD: an unlabeled NT$0 stopped row).
   const flag = await leaseEndEnabledForOrg(session.orgId).catch(() => false) === true;
   // MGT-169-AC3 (with daily_ops_pay_confirm): the 來源 line 「回報未通過・{日期}」 needs the rejected-report read.
   const data = await readMoneyPage(session, params, payConfirm ? { leaseEnd: flag, rejected: true } : { leaseEnd: flag });
+  if (data.elsewhere) redirect(data.elsewhere);
   // B-064 PLT-43-AC8 (via=n only): the money-month parent of a staff payment or rent notification: the line and the
   // bill row (lease) highlighted. Without via=n nothing changes.
   const query = params as MoneyParams & Record<string, string | string[] | undefined>;
@@ -78,7 +85,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   } : undefined;
   // B-057 S4 (daily_ops_pay_confirm ON only): the 確認已繳款 panel for ?confirm=, and the empty-month line.
   let bannerError = moneyConfirmBannerError(session, undefined, params.error);
-  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; rejectedToast: boolean; rejectedRetryHref?: string;
+  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; confirmed?: React.ReactNode; rejectedToast: boolean; rejectedRetryHref?: string;
     rejectedHistory: { leaseId: string; data: RejectedHistory } | null; proxyAudit?: ProxyMoneyAudit } | null = null;
   if (payConfirm) {
     let panel: React.ReactNode = null;
@@ -92,7 +99,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
         const attached = await openScreenshot(session, { paymentId: confirmedPanel.id, view: "confirm" }).then(file => file !== null).catch(() => true);
         if (attached) screenshot = <ConfirmScreenshot key={confirmedPanel.id} paymentId={confirmedPanel.id} />;
       }
-      // MGT-169 (P56): 「不通過」 only where the quiet rejection can succeed (payment_results_v2 OFF; a failed lookup hides it).
+      // MGT-169 (P56): 「不通過」 only where the quiet rejection can succeed (also with payment_results_v2 ON; a failed lookup hides it).
       const rejectable = confirmedPanel.state === "ready" && confirmedPanel.status === "submitted" && await quietRejectAvailable(session.orgId);
       panel = <PayConfirmDrawer error={params.error} screenshot={screenshot} session={session} panel={confirmedPanel} closeHref={closeHref}
         retryHref={`${closeHref}&confirm=${encodeURIComponent(params.confirm)}`} returnTo={moneyHref(data.month, data.tab)} action={actionConfirmPayment}
@@ -101,7 +108,11 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     const proxyDone = params.proxyDone && isUuid(params.proxyDone) ? params.proxyDone : undefined;
     const leases = data.bills.state === "ready" ? data.bills.rows.map(row => row.leaseId) : [];
     const proxyAudit = leases.length || proxyDone ? await proxyMoneyAudit(session, leases, data.month, proxyDone) : undefined;
-    ops = { ...(proxyAudit ? { proxyAudit } : {}), payConfirm: true, panel, emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
+    // MGT-195-AC2/AC3: the payment this person has just confirmed.
+    const confirmedId = params.confirmed ?? proxyDone;
+    const confirmed = confirmedId ? await confirmedPayment(session, confirmedId) : null;
+    ops = { ...(proxyAudit ? { proxyAudit } : {}), payConfirm: true, panel,
+      ...(confirmed ? { confirmed: <ConfirmedLine payment={confirmed} locale={session.locale} proxied={params.confirmed === undefined} /> } : {}), emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
       rejectedToast: params.done === "rejected",
       // An unavailable reports read can fall back to the all tab. Retry the requested view instead.
       ...(params.done === "rejected" ? { rejectedRetryHref: moneyHref(data.month, moneyTab(params.tab), params.cursor) } : {}),
@@ -140,8 +151,8 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   const { markedInvoices: _markedInvoices, ...pageData } = data;
   void _markedInvoices;
   const page = ops
-    ? <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
-    : <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
+    ? <MoneyPage session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
+    : <MoneyPage session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
   // One top-level shape whether or not lease-end rows are present.
   // eslint-disable-next-line @next/next/no-css-tags
   return <>{leaseEnd ? <link rel="stylesheet" href="/brand/v3/lease-end.css" /> : null}{page}</>;

@@ -188,8 +188,8 @@ function validDate(value: unknown): value is string {
 
 /**
  * MGT-158-AC5 「上傳」: record the paper contract from the caller's staged files and activate the lease, in one
- * transaction. Order: archive advisory locks → gateway (lease row lock, admission after it) → activation → post-wait
- * target recheck. Any refusal after the gateway rolls the whole record back.
+ * transaction. Order: organization → archive advisory locks → gateway (lease row lock, admission after it) → activation → post-wait
+ * target recheck. Any refusal after the gateway (ID gate, archive move) rolls the whole record back.
  */
 export async function recordPaperContract3(input: Session, form: { requestId: string; leaseId: string; signedOn: string; stagedIds: string[] }, deps: Deps = {}): Promise<PaperRecordResult> {
   const guard = guardEffectiveSession(input, "leases.edit");
@@ -201,6 +201,9 @@ export async function recordPaperContract3(input: Session, form: { requestId: st
   try {
     return await (deps.transaction ?? svc)(session.userId, async (client) => {
       await pin(client, session);
+      // Pin the same rollout row as the record gateway before ancestry,
+      // in the same order as e-signing. The gateway repeats admission.
+      await client.query("SELECT id FROM public.organizations WHERE id=$1 FOR SHARE", [session.orgId]);
       let target: Awaited<ReturnType<typeof admitLeaseArchiveAncestry>>;
       try {
         target = await admitLeaseArchiveAncestry(client, session.orgId, form.leaseId);

@@ -13,6 +13,8 @@ import { lineAuthorizationUrl } from "./oauth-authorize";
 const origin = "https://example.test";
 const redirectUri = origin + "/api/line/login/callback";
 const input = () => ({ channelId: "fixture", redirectUri, state: "p75_" + randomProof(), nonce: randomProof(), verifier: randomProof() });
+// LINE returns a person by opening the address as a page.
+const page = { accept: "text/html,application/xhtml+xml" };
 const prepared = (expiresIn = 900) => ({ url: lineAuthorizationUrl(input()), expiresIn });
 
 test("PLT-75 AC1/5 only phone browsers outside LINE change destination", () => {
@@ -375,7 +377,7 @@ test("PLT-75 AC7 only one invitation-only cookie, same-window double load and a 
   issue(state);
   const url = new URL(redirectUri);
   url.search = new URLSearchParams({ state, code: randomProof(), next: "/other" }).toString();
-  const get = (cookie: string) => handlers.callback(new Request(url, { headers: { cookie } }));
+  const get = (cookie: string) => handlers.callback(new Request(url, { headers: { ...page, cookie } }));
   const response = await get(jar);
   assert.equal(response.status, 303);
   assert.equal(response.headers.get("cache-control"), "no-store");
@@ -420,12 +422,50 @@ test("PLT-75 AC7 ambiguous, missing and guessed states cannot spend a mint or re
  assert.deepEqual(calls, { lookups: 2, exchanges: 0, callbacks: 0, mints: 0 });
 });
 
+test("PLT-75 AC7 only a page visit continues the invitation; other requests change nothing", async t => {
+ const { handlers, calls, live, issue, statements } = phoneFixture(t);
+ const { phoneSlot } = await import("./phone-return");
+ const state = input().state;
+ issue(state);
+ const url = redirectUri + "?state=" + state + "&code=" + randomProof();
+ const visit = { ...page, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+ const others: RequestInit[] = [
+  {}, { headers: { accept: "*/*" } }, { method: "HEAD", headers: visit },
+  { headers: { accept: "image/avif,image/webp,*/*", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" } },
+  { headers: { ...visit, "sec-fetch-dest": "iframe" } }, { headers: { ...visit, "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" } },
+  ...[["sec-purpose", "prefetch"], ["sec-purpose", "prefetch;prerender"], ["purpose", "prefetch"], ["x-purpose", "preview"], ["x-moz", "prefetch"]]
+   .map(([name, value]) => ({ headers: { ...visit, [name]: value } })),
+ ];
+ for (const init of others) {
+  const r = await handlers.callback(new Request(url, init));
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get("location"), origin + "/accept/line-return");
+  assert.equal(r.headers.has("set-cookie"), false);
+ }
+ assert.deepEqual(statements, []);
+ assert.equal(live.size, 1);
+ const r = await handlers.callback(new Request(url, { headers: visit }));
+ assert.equal(r.headers.get("location"), origin + "/accept/line-" + phoneSlot(state) + "?line=again");
+ assert.deepEqual(calls, { lookups: 1, callbacks: 0, exchanges: 0, mints: 0 });
+});
+
+test("PLT-75 AC7 the earlier attempt closes in the statement that opens the seal", async t => {
+ const { handlers, issue, statements } = phoneFixture(t);
+ const state = input().state;
+ issue(state);
+ await handlers.callback(new Request(redirectUri + "?state=" + state, { headers: page }));
+ const writes = statements.filter(sql => /UPDATE app\./.test(sql));
+ assert.equal(writes.length, 1);
+ assert.match(writes[0], /SET return_seal=NULL,\s*consumed_at=clock_timestamp\(\)/);
+ assert.equal(statements.at(-1), "COMMIT");
+});
+
 test("PLT-75 AC7 partial, malformed or duplicate slot cookies never authorize a transfer", async t => {
  const { phoneCookieNames, phoneSlot, sealPhoneReturn, phoneLoginFailure } = await import("./phone-return");
  const { handlers, calls, live, issue } = phoneFixture(t);
  const state = input().state, slot = phoneSlot(state), names = phoneCookieNames(slot);
  issue(state);
- const get = (cookie: string) => handlers.callback(new Request(redirectUri + "?state=" + state, { headers: { cookie } }));
+ const get = (cookie: string) => handlers.callback(new Request(redirectUri + "?state=" + state, { headers: { ...page, cookie } }));
  for (const key of Object.values(names)) for (const value of ["", "%", randomProof(), "x; " + key + "=x"]) {
   const r = await get(key + "=" + value);
   assert.equal(r.headers.get("location"), origin + phoneLoginFailure);
@@ -466,7 +506,7 @@ test("PLT-75 AC7 failed eligibility checks never issue a cookie or charge admiss
   Object.assign(invite, initial, invitation);
   const state = input().state;
   issue(state);
-  const response = await handlers.callback(new Request(redirectUri + "?state=" + state + (label === "cancelled" ? "&error=access_denied" : "")));
+  const response = await handlers.callback(new Request(redirectUri + "?state=" + state + (label === "cancelled" ? "&error=access_denied" : ""), { headers: page }));
   assert.ok(response.headers.get("location") === origin + "/accept/line-return", label);
   assert.equal(response.headers.has("set-cookie"), false, label);
  }
@@ -546,7 +586,7 @@ test("PLT-75 AC7 ordinary flow reads and recovery eligibility never project the 
  const { handlers, issue, statements } = phoneFixture(t);
  const state = input().state;
  issue(state);
- await handlers.callback(new Request(redirectUri + "?state=" + state));
+ await handlers.callback(new Request(redirectUri + "?state=" + state, { headers: page }));
  const peek = statements.find(sql => sql.includes("FOR UPDATE OF i"))!;
  assert.ok(peek && !/\*|return_seal/.test(peek.split("FROM")[0]));
  for (const file of ["login-link", "vendor-match"]) {

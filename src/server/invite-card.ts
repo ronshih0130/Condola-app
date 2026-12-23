@@ -1,6 +1,8 @@
 import type { Client } from "pg";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
+import { asService } from "./b109b-run-split";
 import { svc, tx } from "./db";
+import { reinviteClosedOn } from "./join-records";
 import { can } from "./perms";
 import { mintedLoginEmail, portalLoginReady } from "./portal-invite";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
@@ -9,8 +11,10 @@ import { roomInviteTargetSql } from "./portal-tenant-gate";
 import { roomInviteEnabledForOrg } from "./room-invite";
 import { readCreateSigningCardFacts, type CreateDeliveryState } from "./esign/create-signing-state";
 import { portalResendControl, portalResendEnabled } from "./portal-resend";
+import { realEmailLaneEnabled } from "./real-email-lane";
 import { inviteSentAt, maskInviteEmail, maskInvitePhone } from "../lib/invite-mask";
 import { sameId } from "../lib/portal-page";
+import { displaySampleName } from "./sandbox-data";
 import type { Session } from "./types";
 
 /**
@@ -22,12 +26,13 @@ import type { Session } from "./types";
  * - elsewhere (MGT-160-AC9): the person's pending invitation belongs to another role or lease; the card only says so
  *   and links to that page. Nothing here can revoke it.
  * - none / pending: the card with its actions (MGT-160-AC1…AC5, AC8 email first).
- * Raw email and phone never leave this module; only the masked 寄到 does.
+ * Raw email and phone never leave this module; only the masked contact does (「邀請對象」; 「寄到」 once sending is live).
  */
 export type InviteCardData =
   | { state: "joined" }
   | { state: "elsewhere"; role: "owner" | "tenant"; place: string; href: string }
-  | { state: "none" }
+  /** closed: PLT-77-AC9, a cancelled join left data on this contact. */
+  | { state: "none"; closed?: true }
   | {
       state: "pending";
       inviteId: string;
@@ -36,13 +41,15 @@ export type InviteCardData =
       channel: "email" | "phone" | null;
       resend: { sourceId: string; company: string; used: boolean } | null;
       delivery?: CreateDeliveryState;
+      /** MGT-160-AC11: an invitation can really be sent. Absent = no text may say or offer it. */
+      sendLive?: true;
     };
 export type TenantInviteCard = { contactId: string; name: string; role: "primary" | "co_tenant"; data: Exclude<InviteCardData, { state: "joined" }> };
 
 type Pending = {
   id: string; kind: string; lease_id: string | null; target_room_id:string|null; target_unit_id:string|null; email: string | null; phone_e164: string | null; created_at: Date; company: string; place: string | null;
 };
-type Read = { userId: string | null; pending: Pending | null; used: boolean | null; joined?:boolean; delivery?:CreateDeliveryState };
+type Read = { userId: string | null; pending: Pending | null; used: boolean | null; joined?:boolean; closed?:boolean; delivery?:CreateDeliveryState };
 
 function allowed(session: Session) {
   return session.kind === "staff" && ["admin", "manager"].includes(session.role ?? "") && can(session, "leases.edit");
@@ -80,13 +87,15 @@ async function readOn(client: Client, session: Session, contact: { id: string; u
   }
   const facts = tenantCard
     ? await readCreateSigningCardFacts(session,contact.id,pending?.id) : null;
-  return { userId: contact.user_id, pending, used,
+  const closed = !pending && await asService(client, () => reinviteClosedOn(client, session.orgId, contact.id));
+  return { userId: contact.user_id, pending, used, ...(closed ? {closed} : {}),
     ...(facts ? {joined:facts.joined,...(facts.delivery?{delivery:facts.delivery}:{})} : {}) };
 }
 
-async function decide(read: Read, kind: "owner" | "tenant", contactId: string, leaseId?: string, targetId?: string): Promise<InviteCardData> {
+async function decide(read: Read, orgId: string, kind: "owner" | "tenant", contactId: string, leaseId?: string, targetId?: string): Promise<InviteCardData> {
   const { pending, used } = read;
-  if (!pending) return (read.joined ?? await portalLoginReady(read.userId)) ? { state: "joined" } : { state: "none" };
+  if (!pending) return (read.joined ?? await portalLoginReady(read.userId)) ? { state: "joined" }
+    : { state: "none", ...(read.closed ? { closed: true as const } : {}) };
   const mine = pending.kind === kind && (kind === "owner" || (targetId ? !pending.lease_id && sameId(pending.target_room_id ?? pending.target_unit_id ?? "", targetId) : !!leaseId && sameId(pending.lease_id ?? "", leaseId)));
   if (!mine) {
     const role = pending.kind === "owner" ? "owner" : "tenant";
@@ -109,6 +118,7 @@ async function decide(read: Read, kind: "owner" | "tenant", contactId: string, l
     channel,
     resend: used === null ? null : { sourceId: pending.id, company: pending.company, used },
     ...(read.delivery ? {delivery:read.delivery} : {}),
+    ...(realEmailLaneEnabled(orgId, process.env) ? {sendLive:true as const} : {}),
   };
 }
 
@@ -124,7 +134,7 @@ export async function inviteCardV3(session: Session, input: { kind: "owner"; con
     )).rows[0];
     return contact ? readOn(client, session, contact) : null;
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
-  return read ? decide(read, "owner", input.contactId) : null;
+  return read ? decide(read, session.orgId, "owner", input.contactId) : null;
 }
 
 /**
@@ -151,10 +161,47 @@ export async function leaseInviteCardsV3(session: Session, leaseId: string): Pro
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
   const cards: TenantInviteCard[] = [];
   for (const { party, read } of reads) {
-    const data = await decide(read, "tenant", party.id, leaseId);
+    const data = await decide(read, session.orgId, "tenant", party.id, leaseId);
     if (data.state !== "joined") cards.push({ contactId: party.id, name: party.name, role: party.role, data });
   }
   return cards;
+}
+
+export type SigningInviteElsewhere = { name: string; role: "owner" | "tenant"; place: string; href: string };
+/**
+ * MGT-160-AC9 for a refused 送出簽署: which signer of this lease still has an open invitation from this company for another
+ * page, and where it is. Same staff, same organization and same reader as the invitation card. `null` when there is
+ * none or its place can't be read by this person; an invitation from another company is never looked for.
+ */
+export async function signingInviteElsewhere(session: Session, leaseId: string, owners: boolean): Promise<SigningInviteElsewhere | null> {
+  if (!allowed(session)) return null;
+  session = await guardEffectiveSession(session, "leases.edit");
+  const reads = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    const signers = (await client.query<{ id: string; user_id: string | null; name: string; kind: "owner" | "tenant" }>(
+      `SELECT c.id::text, c.user_id::text AS user_id, c.display_name AS name, 'tenant' AS kind
+         FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+        WHERE lp.org_id = $1 AND lp.lease_id = $2 AND lp.role IN ('primary', 'co_tenant') AND c.archived_at IS NULL
+       UNION
+       SELECT c.id::text, c.user_id::text, c.display_name, 'owner'
+         FROM leases l JOIN organizations o ON o.id = l.org_id
+         JOIN property_owners po ON po.property_id = l.property_id AND po.org_id = l.org_id
+         JOIN contacts c ON c.id = po.owner_contact_id AND c.org_id = po.org_id
+        WHERE $3 AND l.org_id = $1 AND l.id = $2 AND c.archived_at IS NULL
+          AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
+          AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)
+        ORDER BY 4 DESC, 1`,
+      [session.orgId, leaseId, owners],
+    )).rows;
+    const out: Array<{ signer: (typeof signers)[number]; read: Read }> = [];
+    for (const signer of signers) out.push({ signer, read: await readOn(client, session, signer, true) });
+    return out;
+  }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
+  for (const { signer, read } of reads) {
+    if (read.joined) continue;
+    const data = await decide(read, session.orgId, signer.kind, signer.id, leaseId);
+    if (data.state === "elsewhere" && data.place) return { name: displaySampleName(signer.name), role: data.role, place: data.place, href: data.href };
+  }
+  return null;
 }
 
 export type TenantPageInvite = {data: InviteCardData; leaseId?: string; targetId?: string; place?: string; associationDate?: string | null};
@@ -171,7 +218,7 @@ export const tenantRoomAssociationSql = (directory: boolean) => `
         WHERE l.org_id=$1 AND lp.contact_id=$2 AND ${tenantHistoryPartySql(directory)} AND l.status IN ('ended','terminated')
       ), targets AS (
         SELECT coalesce(r.id,u.id) AS id, u.id AS unit_id, r.id AS room_id,
-          concat_ws(' ',p.name,u.label,r.label) AS place
+          concat_ws(' ',p.name,u.label,r.label) AS place, p.timezone
         FROM units u JOIN properties p ON p.org_id=u.org_id AND p.id=u.property_id
         LEFT JOIN rooms r ON r.org_id=u.org_id AND r.unit_id=u.id AND r.archived_at IS NULL AND u.rental_mode='by_room'
         WHERE u.org_id=$1 AND u.archived_at IS NULL AND p.archived_at IS NULL
@@ -179,24 +226,24 @@ export const tenantRoomAssociationSql = (directory: boolean) => `
           AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.org_id=u.org_id AND l.status NOT IN ('ended','terminated','cancelled')
             AND (l.target_room_id=r.id OR l.target_unit_id=u.id OR (r.id IS NULL AND l.unit_id=u.id)))
       ), associations AS (
-        SELECT t.id,t.place,i.created_at AS at
+        SELECT t.id,t.place,t.timezone,i.created_at AS at
         FROM invitations i JOIN targets t ON t.id=coalesce(i.target_room_id,i.target_unit_id)
         WHERE i.org_id=$1 AND i.contact_id=$2 AND i.kind='tenant' AND ${roomInviteTargetSql("i")}
         UNION ALL
-        SELECT t.id,t.place,b.bound_at FROM app.unit_bindings b
+        SELECT t.id,t.place,t.timezone,b.bound_at FROM app.unit_bindings b
         JOIN targets t ON t.unit_id=b.unit_id AND (b.room_id=t.room_id OR (b.room_id IS NULL AND t.room_id IS NULL))
         JOIN contacts c ON c.org_id=b.org_id AND c.id=b.contact_id AND c.user_id=b.user_id
         WHERE b.org_id=$1 AND b.contact_id=$2 AND b.status='pending'
         UNION ALL
-        SELECT t.id,t.place,NULL::timestamptz FROM targets t
+        SELECT t.id,t.place,t.timezone,NULL::timestamptz FROM targets t
         CROSS JOIN LATERAL app.mgt172_unit_qr_joined($1,t.unit_id) a
         WHERE t.room_id IS NULL AND a.contact_id=$2
       )
-      SELECT id::text AS "targetId",place,(at AT TIME ZONE 'Asia/Taipei')::date::text AS "associationDate"
+      SELECT id::text AS "targetId",place,(at AT TIME ZONE timezone)::date::text AS "associationDate"
       FROM associations CROSS JOIN former
       -- The QR helper exposes no timestamp; it cannot prove a new association
       -- after a known move-out. Preserve it only when no former lease exists.
-      WHERE ended_on IS NULL OR (at AT TIME ZONE 'Asia/Taipei')::date > ended_on
+      WHERE ended_on IS NULL OR (at AT TIME ZONE timezone)::date > ended_on
       ORDER BY at DESC NULLS LAST,id LIMIT 1`;
 
 /** MGT-174: a lease card is a selection of the existing MGT-160 list, never
@@ -228,7 +275,7 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
     return contact ? readOn(c,session,contact,true) : null;
   }),{orgId:session.orgId,environment:session.environment},{readOnly:true});
   if (!read) return null;
-  const data = await decide(read,"tenant",contactId,undefined,scope.targetId);
+  const data = await decide(read,session.orgId,"tenant",contactId,undefined,scope.targetId);
   if (data.state === "pending" && data.resend) {
     // Use the existing room/unit resend adapter and keep the card's contact-wide
     // invitation selection. A concurrent rotation must not switch its source.

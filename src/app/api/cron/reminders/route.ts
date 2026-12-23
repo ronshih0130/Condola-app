@@ -1,6 +1,8 @@
 import { cronAuthorized } from "@/server/cron-auth";
+import { purgeHelper } from "@/server/line/helper/purge";
 import { runDueReminders } from "@/server/reminders";
 import { runLocalRentReminders } from "@/server/local-rent-reminders";
+import { runRentReminderMail } from "@/server/rent-reminder-mail";
 
 export const dynamic = "force-dynamic";
 
@@ -22,10 +24,14 @@ export async function POST(request: Request) {
   if (!cronAuthorized(request.headers.get("x-cron-secret"), expected)) {
     return new Response("unauthorized", { status: 401 });
   }
+  // The group helper's second clean-up of the day (staging only). It never throws, and nothing below can skip it.
+  await purgeHelper();
   try {
     const local = await runLocalRentReminders();
+    // Before the older mails: once staff got theirs for a bill, that bill's tenant reminder is no longer planned.
+    const rentMail = await runRentReminderMail();
     const result = await runDueReminders();
-    return Response.json({ ...result, local });
+    return Response.json({ ...result, local, rentMail });
   } catch (error) {
     console.error("reminders", error instanceof Error ? error.message : "failed");
     return new Response("failed", { status: 500 });

@@ -15,6 +15,7 @@ import * as paths from "./b169-paths";
 import * as model from "../lib/b3-today";
 import * as emptyCta from "../lib/empty-cta";
 import * as format from "./format";
+import * as time from "./time";
 import * as perms from "./perms";
 import { FlowError } from "./errors";
 import { compareRepairMine, staffRepairTodayTurns, REPAIR_TODAY_MAX_PAGES, type RepairMatter, type StaffRepairTurns } from "./b3-repair-turns";
@@ -49,13 +50,15 @@ const onboarding = compile(source("src/components/onboarding-progress.tsx"), { "
 const today = compile(source("src/components/v3/m/today/today.tsx"), {
   "./row-link": requireHere("../components/v3/m/today/row-link"),
   "@/components/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
-  "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format,
+  "../../../../server/perms": perms,
+  "../../../../lib/b3-today": model, "../../../../lib/esign-signer-v3": {}, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format, "../../../../server/time": time,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": compile(source("src/components/v3/m/today/clear-drawing.tsx"), {}),
   "./signup-notice": compile(source("src/components/v3/m/today/signup-notice.tsx"), { "../../../../i18n": i18n }),
   // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
   // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
+  "../../../../i18n/lanes/brand-v3-setup": requireHere("../i18n/lanes/brand-v3-setup"),
   "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = today.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
@@ -157,7 +160,9 @@ test("T-ROWS-2 / T-REPAIR full frame: kind order, one avatar and sentence per ro
   // 等別人: payment and rental rows first, then repairs by date only.
   assert.deepEqual(turnTexts(html, "others"), ["等租客陳先生重新回報", "等租客林小姐繳款", "等管理方核對費用", "等屋主核准估價", "等廠商到場維修"]);
   for (const text of ["浴室天花板滴水・廠商沒有接", "冷氣不冷・廠商的連結已失效", "1 筆銀行明細尚未對帳", "10 月尚未月結・2 位屋主待收報表", "3 則・最久 26 小時"]) assert.ok(html.includes(text), text);
-  for (const href of mineRepairs.map(r => `/m/tickets/${r.ticketId}`).concat(["/m/bank?month=2026-10", "/m/close", "/m/messages"])) assert.ok(html.includes(`href="${href}"`), href);
+  for (const href of mineRepairs.map(r => `/m/tickets/${r.ticketId}`).concat(["/m/bank?month=2026-10",
+    // Spec-Change: MGT-193-AC2 — the row opens the month it names.
+    "/m/close?month=2026-10", "/m/messages"])) assert.ok(html.includes(`href="${href}"`), href);
   assert.equal((html.match(/<li data-turn-kind=/g) ?? []).length, 16);
   assert.equal((html.match(/class="party party-/g) ?? []).length, 16, "one holder avatar per row");
   assert.equal((html.match(/class="party party-o"/g) ?? []).length, 1); assert.equal((html.match(/class="party party-v"/g) ?? []).length, 1);
@@ -192,7 +197,8 @@ test("repair why: R6 declined; R8-blocked link only for expired, unshared (enhan
   const facts = { activeJob: true, expired: false, unshared: false, lastRevoked: false };
   assert.equal(repairWhy({ rule: "R6" }, facts, false), "declined");
   assert.equal(repairWhy({ rule: "R8-blocked" }, { ...facts, expired: true }, false), "link");
-  assert.equal(repairWhy({ rule: "R8-blocked" }, { ...facts, unshared: true }, true), "link");
+  assert.equal(repairWhy({ rule: "R8-blocked" }, { ...facts, unshared: true }, true), "unshared", "MGT-206-AC4: not sent yet isn't expired");
+  assert.equal(repairWhy({ rule: "R8-blocked" }, { ...facts, unshared: true, expired: true }, true), "link", "expired before it was sent");
   assert.equal(repairWhy({ rule: "R8-blocked" }, { ...facts, unshared: true }, false), null, "legacy links need no sharing");
   assert.equal(repairWhy({ rule: "R8-blocked" }, facts, true), null, "authorisation/cost guard causes get no clause");
   assert.equal(repairWhy({ rule: "R8-blocked" }, { ...facts, activeJob: false, lastRevoked: true }, false), "link");
@@ -307,16 +313,19 @@ test("roles: the accountant reads money rows only; P-MNT reads nothing; manager 
   assert.deepEqual(calls, ["repairs"], "repair-only custom manager still loads repair work");
 });
 
-test("T-FAIL: any new source failing hides the whole turn section and the count; forbidden is absent", async () => {
+// Spec-Change: MGT-193-AC1 (changes MGT-148-AC4) — only the count and the missing source are hidden; the other rows stay.
+test("a new source failing hides the count and its own rows only; forbidden is absent", async () => {
   for (const key of ["repairs", "bank", "monthClose", "reply"] as const) {
     const html = render({ payments, rentals, overdue, roomUnits: {}, ...kinds, repairs: repairs([repair("manager", "dispatch")]), [key]: { state: "unavailable" } });
-    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /待辦暫時讀不到。/);
-    assert.doesNotMatch(html, /\d+ 件|data-testid="today-(mine|others)"/);
+    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, new RegExp(`data-missing-source="${key}"`));
+    assert.match(html, /data-testid="today-mine"/); assert.match(html, /data-testid="today-others"/);
+    assert.doesNotMatch(html, /\d+ 件|待辦暫時讀不到。/);
   }
   const api = readers();
   const result = await api.readTodayTurns({ ...session, role: "admin" }, { ...deps([]), bank: async () => { throw new FlowError("errors.forbidden"); }, reply: async () => { throw new Error("timeout"); } });
   assert.equal(result.bank?.state, "off"); assert.equal(result.reply?.state, "unavailable");
-  assert.equal(model.todayOverview(result).state, "unavailable");
+  const view = model.todayOverview(result);
+  assert.equal(view.state, "ready"); assert.deepEqual(view.state === "ready" && view.missing, ["reply"]);
 });
 
 test("MGT-148-AC5: a kind whose flag is OFF has no row and no count; only kinds with rows are named", () => {
@@ -343,6 +352,15 @@ test("T-MORE: more than 50 rows keeps the group's own order; 維修 links its li
     /href="\/m\/tickets">看全部 51 件/);
 });
 
+test("MGT-193-AC2: the month-close row names the year only when it is a different one, and stays when no owner is waiting", () => {
+  const row = (period: string, owners: number, locale: "zh-TW" | "en" = "zh-TW") => render({ ...empty,
+    monthClose: { state: "ready", row: { period, month: Number(period.slice(5)), owners, since: "2026-01-01" } } }, { session: { ...session, locale } });
+  assert.match(row("2026-10", 2), />[^<]*10 月尚未月結・2 位屋主待收報表/); assert.doesNotMatch(row("2026-10", 2), /2026 年/);
+  assert.match(row("2025-03", 0), /2025 年 3 月尚未月結</); assert.doesNotMatch(row("2025-03", 0), /位屋主待收報表/);
+  assert.match(row("2025-03", 0, "en"), /Month 2025-03 not closed yet</);
+  assert.match(row("2025-03", 0), /href="\/m\/close\?month=2025-03"/);
+});
+
 test("待你回覆 wait label and bank link month; English copy has no raw placeholders", () => {
   const c = copy.brandV3TodayCopy("zh-TW");
   const label = today.waitLabel as (copy: unknown, since: string | null, now: Date) => string;
@@ -359,7 +377,7 @@ test("待你回覆 wait label and bank link month; English copy has no raw place
 
 test("approved new words are used verbatim (screens.md § Round 7 batch 2)", () => {
   const zh = copy.brandV3TodayCopy("zh-TW");
-  assert.equal(zh.whyDeclined, "廠商沒有接"); assert.equal(zh.whyLink, "廠商的連結已失效");
+  assert.equal(zh.whyDeclined, "廠商沒有接"); assert.equal(zh.whyLink, "廠商的連結已失效"); assert.equal(zh.whyUnshared, "尚未把連結傳給廠商。請先確認分享內容。");
   assert.equal(zh.bankLine, "{count} 筆銀行明細尚未對帳"); assert.equal(zh.monthCloseLine, "{month} 月尚未月結・{count} 位屋主待收報表");
   assert.equal(zh.replyLine, "{count} 則・最久 {wait}"); assert.equal(zh.waitManager, "等管理方{step}");
   for (const word of ["核對費用", "派工", "重新估價", "處理中", "核准估價", "到場維修", "回報費用"]) assert.ok(Object.values(zh).includes(word), word);

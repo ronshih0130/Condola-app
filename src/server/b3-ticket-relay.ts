@@ -3,12 +3,14 @@ import { staffRepairTurns, type StaffRepairTurns } from "./b3-repair-turns";
 import type { RepairStatus } from "./b3-repair-turn-rules";
 import { maybe, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
+import { joinEstimateAnswer, type EstimateAnswerRemoved } from "./join-card";
 import { requireOrgScope } from "./org-guard";
 import { assertPerm } from "./perms";
 import { managerApprovalView, type ManagerApprovalRow } from "./repair-approval";
 import { isUuid } from "./repair-rules";
 import { displaySampleName } from "./sandbox-data";
 import type { Session } from "./types";
+import { vendorLinkOn } from "./vendor-link-rules";
 import { estimateRelay, maintenanceRelay, type Decision, type EstimateRelay, type MaintenanceRelay } from "../lib/b3-ticket-relay";
 
 export type TicketRelay =
@@ -18,12 +20,13 @@ export type TicketRelay =
 
 type PublicFacts = { tenant: string | null; vendor: string | null };
 type EstimateRead = PublicFacts & { status: RepairStatus; pendingCost: boolean; owner: string | null;
-  currentJobId?: string | null; currentJobCreatedAt?: string | null; anyJob?: boolean; latestRevoked?: boolean; jobReported?: boolean; jobConfirmed?: boolean };
+  currentJobId?: string | null; currentJobCreatedAt?: string | null; currentUnshared?: boolean; anyJob?: boolean; latestRevoked?: boolean; jobReported?: boolean; jobConfirmed?: boolean };
 type Deps = {
   turns?: (session: Session, options: { ticketId: string }) => Promise<StaffRepairTurns>;
   approvals?: (session: Session, input: { ticketId: string }) => Promise<ManagerApprovalRow[]>;
   publicFacts?: (session: Session, ticketId: string) => Promise<PublicFacts | null>;
   estimateFacts?: (session: Session, ticketId: string, decidedBy: string | null) => Promise<EstimateRead | null>;
+  answerRemoved?: (session: Session, ticketId: string) => Promise<EstimateAnswerRemoved | null>;
 };
 const STATUSES: RepairStatus[] = ["open", "triaged", "assigned", "in_progress", "on_hold", "resolved", "closed", "cancelled"];
 const DECISIONS: Decision[] = ["approved", "rejected", "more_information"];
@@ -54,10 +57,13 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
   // Estimate facts are for native admin/manager only (the b013_manager_view ceiling), never maintenance.
   const native = session.customRole?.nativeRole ?? session.role;
   if (session.kind !== "staff" || !native || !["admin", "manager"].includes(native)) throw new FlowError("errors.forbidden");
-  return tx(session.userId, client => withEffectiveReadAuthority(client, session, "tickets.update", () =>
-    maybe<EstimateRead>(client, `SELECT t.status::text AS status, vc.display_name AS vendor,
+  return tx(session.userId, client => withEffectiveReadAuthority(client, session, "tickets.update", async () => {
+    const row = await maybe<EstimateRead & { waiting: boolean; featureFlags: unknown; vendorLink: unknown }>(client, `SELECT t.status::text AS status, vc.display_name AS vendor,
          rc.display_name AS tenant,
          j.id AS "currentJobId", to_jsonb(j.created_at) #>> '{}' AS "currentJobCreatedAt",
+         coalesce(j.sharing_approved_at IS NULL AND j.expires_at > now(), false) AS waiting,
+         (SELECT feature_flags FROM organizations WHERE id = t.org_id) AS "featureFlags",
+         (SELECT value FROM platform_settings WHERE key = 'vendor_link') AS "vendorLink",
          lj.id IS NOT NULL AS "anyJob",
          coalesce(NOT lj.active OR lj.revoked_at IS NOT NULL, false) AS "latestRevoked",
          coalesce(lj.reported_at IS NOT NULL, false) AS "jobReported",
@@ -84,7 +90,12 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
        LEFT JOIN LATERAL (SELECT h.id, h.active, h.revoked_at, h.reported_at, h.confirmed_at
            FROM repair_vendor_jobs h WHERE h.org_id = t.org_id AND h.ticket_id = t.id
           ORDER BY h.created_at DESC, h.id DESC LIMIT 1) lj ON true
-      WHERE t.org_id = $1 AND t.id = $2`, [session.orgId, ticketId, decidedBy])),
+      WHERE t.org_id = $1 AND t.id = $2`, [session.orgId, ticketId, decidedBy]);
+    if (!row) return null;
+    const { waiting, featureFlags, vendorLink, ...facts } = row;
+    // Older links need no sharing step, as on 今天.
+    return { ...facts, currentUnshared: waiting && vendorLinkOn(vendorLink, featureFlags, session.orgId) };
+  }),
   requireOrgScope(session), effectiveReadOptions(session));
 }
 
@@ -120,6 +131,9 @@ export async function loadTicketRelay(session: Session, ticketId: string, deps: 
     const facts = await (deps.estimateFacts ?? readEstimateFacts)(session, ticketId,
       current?.decision && current.decided_by && isUuid(current.decided_by) ? current.decided_by : null);
     if (!facts) return { state: "forbidden" };
+    // PLT-77: a cancelled join takes the account off the contact, but the answer keeps the name it was given under.
+    const removed = current?.decision && !facts.owner
+      ? await (deps.answerRemoved ?? joinEstimateAnswer)(session, ticketId) : null;
     if (!STATUSES.includes(facts.status)) return { state: "unavailable" };
     // Re-dispatch can commit between the staff snapshot and this name lookup.
     if (detail.jobDeclined && (!detail.declinedJobId || detail.declinedJobId !== facts.currentJobId))
@@ -132,9 +146,9 @@ export async function loadTicketRelay(session: Session, ticketId: string, deps: 
         emergency: current.emergency_category !== null && current.emergency_category !== undefined,
         eventKind: current.appointment_event_kind ?? null, eventAt: current.appointment_occurred_at ?? null } : null,
       pendingCost: facts.pendingCost === true,
-      jobs: { currentCreatedAt: facts.currentJobCreatedAt ?? null, any: facts.anyJob === true, latestRevoked: facts.latestRevoked === true,
+      jobs: { currentCreatedAt: facts.currentJobCreatedAt ?? null, currentUnshared: facts.currentUnshared === true, any: facts.anyJob === true, latestRevoked: facts.latestRevoked === true,
         reported: facts.jobReported === true, confirmed: facts.jobConfirmed === true },
-      names: { tenant: clean(facts.tenant), vendor: clean(facts.vendor), owner: clean(facts.owner) },
+      names: { tenant: clean(facts.tenant), vendor: clean(facts.vendor), owner: clean(facts.owner ?? removed?.name) },
     }) };
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };

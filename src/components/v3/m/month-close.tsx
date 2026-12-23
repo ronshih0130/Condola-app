@@ -5,8 +5,9 @@ import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { closeStatus, reconciles, type CloseChecks } from "@/server/b3-month-close";
-import { adjacentMoneyMonth } from "@/server/money-page";
+import { adjacentMoneyMonth, moneyHref } from "@/server/money-page";
 import { statementSignedMoney } from "@/server/statement-format";
+import { MonthCloseConfirm } from "./month-close-confirm";
 
 // The statement formatter rounds TWD to whole dollars. Show any fractional
 // amount here so even a one-minor-unit mismatch is visible.
@@ -17,16 +18,22 @@ function amount(value: string, currency: string, locale: Locale) {
   return `${minor < 0 ? "−" : ""}NT$${(abs / BigInt(100)).toLocaleString(locale)}.${String(abs % BigInt(100)).padStart(2,"0")}`;
 }
 
+/** MGT-203-AC2: 「11」, or 「2025 年 1」 when the month is not in the year of `near`. English keeps YYYY-MM. */
+const monthLabel = (month: string, near: string, locale: Locale) => locale === "en" ? month
+  : (month.slice(0, 4) === near.slice(0, 4) ? "" : `${month.slice(0, 4)} 年 `) + Number(month.slice(5));
+
 type Props = {
   locale: Locale;
   month: string;
+  /** The current month (YYYY-MM): a month of another year is named with its year. */
+  today: string;
   checks: CloseChecks;
   action: (form: FormData) => Promise<void>;
 };
 
-export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
+export function MonthCloseChecklist({ locale, month, today, checks, action }: Props) {
   const t = makeT(locale), copy = monthCloseCopy(locale), money = moneyPageCopy(locale);
-  const period = locale === "en" ? month : Number(month.slice(5));
+  const period = monthLabel(month, today, locale);
   const text = (key: keyof typeof copy, n = 0) => translate(copy, key, { month: period, n });
   if (checks.closedAt !== null) {
     return <section className="v3-close" data-closed-at={checks.closedAt}>
@@ -34,6 +41,11 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
     </section>;
   }
   const { passed, pending, enabled } = closeStatus(checks);
+  // Another year is named: 「請先完成 2025 年 3 月月結。」 Another year is one other than this page's month or the current one.
+  const earlier = checks.earlier ? { month: monthLabel(checks.earlier, checks.earlier.slice(0, 4) === month.slice(0, 4) ? today : month, locale) } : null;
+  // MGT-203-AC4: a month that hasn't ended is never done, so its lead gives the reason instead; nothing is said twice.
+  const waits = pending === 0 && checks.notEnded;
+  const lead = !waits ? pending === 0 ? text("leadDone") : text("lead", pending) : earlier ? translate(copy, "earlier", earlier) : text("notEnded");
   const unavailable = brandV3OwnerStateCopy(locale).error;
   function row(key: keyof typeof passed, label: string, link: string | null, href: string | null, detail?: React.ReactNode) {
     const value = checks[key];
@@ -51,14 +63,18 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
       </div>
       {/* Design 12/21: a feature that is off keeps its row title and shows 未啟用 where the 「去…」 button sits. */}
       {value === "off" ? <span className="close-status" data-status="off">{copy.off}</span> :
-        href && !missing && !passed[key] && <Link className="btn" href={`${href}?month=${month}`}>{link}</Link>}
+        href && !missing && !passed[key] && <Link className="btn" href={href.includes("?") ? href : `${href}?month=${month}`}>{link}</Link>}
     </li>;
   }
   return <form className="v3-close" action={action} key={month}>
     <input type="hidden" name="month" value={month} data-testid="close-month" />
     <header>
-      <div><h1>{pending === 0 ? text("leadDone") : text("lead", pending)}</h1><p>{text("hint")}</p>{checks.future ? <p role="note" data-testid="close-month-future">{text("future")}</p> : null}</div>
-      <button type="submit" data-testid="close-month-submit" className="btn pri" disabled={!enabled}>{text("submit")}</button>
+      <div><h1>{lead}</h1><p>{text("hint")}</p>{earlier ? <p role="note" data-testid="close-month-earlier">{waits ? null : <>{translate(copy, "earlier", earlier)}{" "}</>}
+        <Link href={`/m/close?month=${checks.earlier}`}>{translate(copy, "goEarlier", earlier)}</Link></p>
+        : checks.notEnded && !waits ? <p role="note" data-testid="close-month-not-ended">{text("notEnded")}</p> : null}</div>
+      <MonthCloseConfirm label={text("submit")} disabled={!enabled} title={translate(copy, "confirmTitle", { year: month.slice(0, 4),
+        month: locale === "en" ? new Date(`${month}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", timeZone: "UTC" }) : Number(month.slice(5)) })}
+        text={copy.confirmText} confirm={copy.confirmClose} cancel={copy.cancel} />
     </header>
     <ul className="card">
       {row("bank", checks.bank === 0 ? copy.bankDone : typeof checks.bank === "number" ? text("bank", checks.bank) : money.bank, copy.review, "/m/bank",
@@ -67,6 +83,8 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
         checks.changed ? copy.correct : copy.prepare, "/m/statements", checks.changed > 0 && <p>{text("changed")}</p>)}
       {row("expenses", checks.expenses === null ? t("i_nav_expenses") : checks.expenses === 0 ? copy.expensesDone : text("expenses", checks.expenses), copy.confirm, "/m/expenses",
         !passed.expenses && <p>{copy.expenseNote}</p>)}
+      {row("reports", checks.reports === null ? copy.reportsTitle : checks.reports === 0 ? copy.reportsDone : text("reports", checks.reports), copy.reviewReports,
+        moneyHref(checks.reportsMonth ?? month, "yours", undefined, month), !passed.reports && <p>{copy.reportsNote}</p>)}
       {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : copy.unbalanced, copy.review, "/m/bank",
         checks.totals?.map(total => {
           const format = (value: string) => amount(value, total.currency, locale);
@@ -84,7 +102,7 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
 
 /** Brand 3.0 title row: the same 「‹ {月} ›」 switch as /m/payments (Design/CoS 12/21), replacing the native month input.
  * An arrow shows only when that month exists: next is offered up to the current month (a typed later ?month= still
- * opens and reads 尚未開始); the hidden side keeps its 44px place so the label never shifts. */
+ * opens and reads 尚未結束); the hidden side keeps its 44px place so the label never shifts. */
 export function CloseMonthSwitch({ month, today, title, locale }: { month: string; today: string; title: string; locale: Locale }) {
   const prev = month !== "0001-01" ? adjacentMoneyMonth(month, -1) : null;
   const after = adjacentMoneyMonth(month, 1);
@@ -94,7 +112,7 @@ export function CloseMonthSwitch({ month, today, title, locale }: { month: strin
   return <div className="v3-close-title"><span>{title}</span>
     <nav className="v3-close-month" aria-label={month}>
       {prev ? <Link href={href(prev)} aria-label={prev}>‹</Link> : gap}
-      <span>{translate(moneyPageCopy(locale), "month", { month: locale === "en" ? month : Number(month.slice(5)) })}</span>
+      <span>{translate(moneyPageCopy(locale), "month", { month: monthLabel(month, today, locale) })}</span>
       {next ? <Link href={href(next)} aria-label={next}>›</Link> : gap}
     </nav>
   </div>;

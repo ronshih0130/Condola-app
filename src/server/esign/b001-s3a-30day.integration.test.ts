@@ -26,7 +26,7 @@ async function setup(c: import("pg").Client) {
   await c.query(`UPDATE organizations SET timezone='Asia/Taipei', feature_flags=feature_flags || '{"esign":true,"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   const user = async (name: string) => {
     const id = randomUUID(), email = `${id}@example.com`;
-    await c.query(`INSERT INTO auth.users(id,email,email_confirmed_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),'{}','authenticated','authenticated')`, [id, email]);
+    await c.query(`INSERT INTO auth.users(id,email,email_confirmed_at,last_sign_in_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),now(),'{}','authenticated','authenticated')`, [id, email]);
     await c.query(`INSERT INTO profiles(id,display_name) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name`, [id, name]);
     return { id, email };
   };
@@ -45,7 +45,7 @@ async function setup(c: import("pg").Client) {
     const property = randomUUID(), unit = randomUUID(), id = randomUUID();
     await c.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'30d','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
     await c.query(`INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'30d')`, [unit, ORG_ID, property]);
-    await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,$4,'2026-01-01','2027-01-31','TWD',0)`, [id, ORG_ID, property, unit]);
+    await c.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0)`, [id, ORG_ID, property, unit]);
     await c.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')`, [ORG_ID, id, contact]);
     return { id, contact };
   };

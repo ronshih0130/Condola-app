@@ -21,6 +21,7 @@ function handoffReturnPath(persona, value) {
  if (persona === "tenant" && path === "/t/pay" && exact(["lease", "payment", "month"]) && id("lease") && id("payment") && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.get("month"))) return value;
  if (persona === "tenant" && new RegExp(`^/t/handover/${uuid}$`, "i").test(path) && exact(["phase", "version"]) && id("version") && ["move_in", "move_out"].includes(params.get("phase"))) return value;
  if (persona === "tenant" && path === "/t/repair" && exact(["id"]) && id("id")) return value;
+ if (persona === "tenant" && ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list"].includes(value)) return value;
  if (persona === "owner" && path === "/o" && exact(["property", "ticket", "version"]) && id("property") && id("ticket") && id("version")) return value;
  return null;
 }
@@ -255,7 +256,10 @@ function startOAuth(flow) { location.assign("/api/line/login/start?flow=" + enco
 
 // On private pages use an empty Referer and retain Origin for CSRF validation.
 function recoverPhoneJoin(flow, error) {
- if (!/^line-[a-f0-9]{24}$/.test(flow) || !["csrf", "flow_expired", "not_found", "already_consumed", "invite_expired"].includes(error?.message)) return false;
+ if (!/^line-[a-f0-9]{24}$/.test(flow)) return false;
+ // PLT-76-AC11: someone else is signed in here. Their invitation page says so and offers to sign out.
+ if (error?.message === "account_mismatch") { location.replace("/accept/" + flow + "?line=incomplete"); return true; }
+ if (!["csrf", "flow_expired", "not_found", "already_consumed", "invite_expired"].includes(error?.message)) return false;
  location.replace("/accept/" + flow);
  return true;
 }
@@ -287,9 +291,9 @@ async function runLinePortal(config, sdk) {
       if (!response.ok) throw new Error("cookie_unavailable");
     }
     function next(path) {
-      if (config.unified) { if (lineLandingAllowed(config.persona, path)) location.assign(path); else showError(); return; }
+      if (config.unified) { location.assign(signedInLanding(config.persona, path)); return; }
       // The server picks the landing route; guard navigation even against a malformed response.
-      if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || handoffReturnPath(config.persona, path)) location.assign(path);
+      if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || signingLanding(config.persona, path) || handoffReturnPath(config.persona, path)) location.assign(path);
       else showError();
     }
     async function verifyPassword(form) {
@@ -302,6 +306,22 @@ async function runLinePortal(config, sdk) {
       if (busy) return;
       busy = true;
       try { await work(); } catch (error) { if (!recoverPhoneJoin(config.flow, error)) showError(error); } finally { busy = false; }
+    }
+    async function finishTicked() {
+      const waiting = document.getElementById("line-finishing");
+      let joined = false;
+      try {
+        const result = await post("/api/line/invites/accept", { flow: config.flow, ticked: "true" });
+        joined = true;
+        await confirmSession();
+        next(result.next || "/t");
+      } catch (error) {
+        if (recoverPhoneJoin(config.flow, error)) return;
+        if (waiting) waiting.hidden = true;
+        showError(error);
+        // Another person's LINE cannot be helped by asking again. Anything else can: show the last step.
+        if (!joined && !["identity_conflict", "contact_company"].includes(error?.message)) form.hidden = false;
+      }
     }
     // Recovery management remains usable without a LINE SDK or live provider availability.
     if (config.purpose === "manage") {
@@ -323,10 +343,14 @@ async function runLinePortal(config, sdk) {
       // No LIFF SDK: drive the LINE Login v2.1 WEB OAuth redirect instead.
       if ((config.purpose === "invite" || config.purpose === "bind") && config.verified) {
         // The OAuth callback already verified the LINE identity; bind without an id_token.
+        const missing = document.getElementById("line-consent-missing");
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
-            if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) return;
+            if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) {
+              if (missing) missing.hidden = false;
+              return;
+            }
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: config.flow, password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
@@ -341,14 +365,18 @@ async function runLinePortal(config, sdk) {
         const submit = document.getElementById("line-submit");
         if (submit) {
           if (config.purpose === "invite" && config.joinWithoutCredentials) {
-            // R38-LINE-NEW / hub #324: tapping join is never consent.
+            // R38-LINE-NEW / hub #324: tapping join is never consent. PLT-76-AC2: the button can always be pressed,
+            // and an empty box gets our sentence instead of the browser's own bubble.
+            form.noValidate = true;
             const consent = form.elements.consent;
-            const syncConsent = () => { submit.disabled = !consent.checked || (config.lineJoin && !form.elements.portalConsent?.checked); };
+            const syncConsent = () => { if (missing && consent.checked && (!config.lineJoin || form.elements.portalConsent?.checked)) missing.hidden = true; };
             consent.onchange = syncConsent;
             if (form.elements.portalConsent) form.elements.portalConsent.onchange = syncConsent;
-            syncConsent();
-          } else submit.disabled = false;
+          }
+          submit.disabled = false;
         }
+        // PLT-76-AC11: both boxes were ticked in this window before LINE. The server holds them; finish without a card.
+        if (config.joinTicked === true && config.purpose === "invite" && config.joinWithoutCredentials) await finishTicked();
         return;
       }
       if (config.flow) { startOAuth(config.flow); return; }
@@ -473,6 +501,8 @@ async function runLinePortal(config, sdk) {
       if (landings.includes(result.next) || handoffReturnPath(config.persona, result.next)) {
         if (config.unified && result.next !== "/v/liff/job" && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
         location.assign(result.next);
+      } else if (config.unified && result.next && (await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) {
+        location.assign(signedInLanding(config.persona, result.next));
       }
     } catch { /* Existing Email entry remains available; no tokens enter URLs/storage/logs. */ }
   }
@@ -486,7 +516,7 @@ async function runLinePortal(config, sdk) {
         return response.json();
       };
       const navigate = function (result) {
-        if (config.unified) { if (lineLandingAllowed(config.persona, result?.next)) location.assign(result.next); return; }
+        if (config.unified) { if (result?.next) location.assign(signedInLanding(config.persona, result.next)); return; }
         if (result && typeof result.next === "string" &&
             (/^\/(t|o\/statements|vendor-account)$/.test(result.next) ||
              /^\/consent(?:\/portal)?\?next=%2F(?:t|o%2Fstatements|vendor-account)$/.test(result.next) || handoffReturnPath(config.persona, result.next))) {
@@ -534,12 +564,27 @@ async function runLinePortal(config, sdk) {
   }
 }
 
+/** OWN-37-AC4 / TEN-60-AC8: a join that came with a pending signing lands on that signing, with or without the consent page. */
+function signingLanding(persona, value) {
+ const own = path => persona === "tenant" ? new RegExp(`^/t/lease/signing\\?caseId=${uuid}&versionId=${uuid}$`).test(path) : persona === "owner" && new RegExp(`^/o/leases/${uuid}/esign$`).test(path);
+ if (typeof value !== "string") return false;
+ if (own(value)) return true;
+ const inner = /^\/consent\/portal\?next=([^&]+)(?:&v=3)?$/.exec(value)?.[1];
+ try { return !!inner && own(decodeURIComponent(inner)); } catch { return false; }
+}
 /** No cross-portal landing, even if a malformed server response reaches the adapter. */
 function lineLandingAllowed(persona, value) {
  const landings = persona === "tenant" ? ["/t", "/t/liff"] : persona === "owner" ? ["/o/statements", "/o/liff"] : persona === "vendor" ? ["/vendor-account", "/v/liff", "/v/liff/job"] : [];
- if (value === "/login" || landings.includes(value) || handoffReturnPath(persona, value)) return true;
+ if (value === "/login" || landings.includes(value) || signingLanding(persona, value) || handoffReturnPath(persona, value)) return true;
  const prefix = persona === "vendor" ? "/consent?next=" : "/consent/portal?next=";
  return landings.some(path => value === prefix + encodeURIComponent(path) || (persona !== "vendor" && value === prefix + encodeURIComponent(path) + "&v=3"));
+}
+/** The person IS signed in here. An address this page does not know leads to their own start page, never to
+ * "sign in again" and never to that address. Tenant and owner start pages check the session and the terms
+ * themselves; the vendor's does not ask for the terms, so a vendor goes through the terms page, which forwards when they are current. */
+function signedInLanding(persona, value) {
+ if (lineLandingAllowed(persona, value)) return value;
+ return persona === "tenant" ? "/t" : persona === "owner" ? "/o/statements" : "/consent?next=%2Fvendor-account";
 }
 /** A known flow can retain the existing web OAuth path when the SDK is unavailable.
  * Pending SDK state and bare discovery must not resume as web OAuth. */
@@ -618,9 +663,9 @@ function runInviteEmailCode(config) {
    return work(async () => {
     const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true" });
     form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
-    if (!lineLandingAllowed("tenant", result.next)) throw new Error("line_unavailable");
+    if (!result.next) throw new Error("line_unavailable");
     if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");
-    location.assign(result.next);
+    location.assign(signedInLanding("tenant", result.next));
    });
   };
  }
@@ -630,6 +675,7 @@ function runInviteEmailCode(config) {
 function lineResponseError(result) {
  const error = new Error(result?.error || "line_unavailable");
  if (result?.error === "contact_company" && typeof result.company === "string") error.company = result.company;
+ if (result?.linked === true) error.linked = true;
  return error;
 }
 function showLineStatus(status, error) {
@@ -637,6 +683,10 @@ function showLineStatus(status, error) {
  const copy = status.dataset;
  if (error?.message === "contact_company" && error.company?.trim() && copy?.contactCompany) {
   status.textContent = copy.contactCompany.replace("{company}", () => error.company);
+ } else if (error?.message === "identity_conflict" && error.linked && copy?.linked) {
+  status.textContent = copy.linked;
+  // Nothing else on this card can help: only the sentence and the way to Email stay.
+  for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = part.id !== "line-email-way";
  } else if (error?.message === "rate_limited" && copy?.wait) status.textContent = copy.wait;
  else if (copy?.unavailable) status.textContent = copy.unavailable;
  status.hidden = false;

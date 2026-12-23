@@ -53,7 +53,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   return exports;
 }
 const model = compile(source("src/server/money-page.ts"), {
-  "./b3-money-month": {}, "./errors": { FlowError, logServerError: () => {} }, "./perms": perms,
+  "./b3-money-month": {}, "./errors": { FlowError, logServerError: () => {} }, "./perms": perms, "./repair-rules": requireHere("./repair-rules"),
   // B-117: the change-line reader is only the default dependency; these tests pass their own readers.
   "./b117-money-lines": { moneyMonthChangeLines: async () => assert.fail("tests pass explicit readers") },
 }) as typeof Model;
@@ -327,6 +327,9 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
     const mocks = {
       "react": React, "@/components/link": { __esModule: true, default: "a" }, "@/i18n": i18n,
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+      // Harness only: daily_ops_pay_confirm is OFF here; ON is in payment-list-panel.test.tsx.
+      "@/server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => v3 ? false : assert.fail("2.0 must not read the switch") },
+      "@/server/payment-panel-links": { paymentPanelLinks: () => assert.fail("OFF must not look for the panel") },
       "@/components/v3/m/money/page": { MoneyMonthPage: ({ params }: { params: Model.MoneyParams }) => <div data-month={params.month} data-tab={params.tab}>money</div> },
       "@/components/v3/completion-check": { CompletionCheck }, "@/components/management-empty-state": { ManagementEmptyState: () => <div>empty</div> },
       "@/server/consent-gate": { requireCurrentConsent: async () => {} },
@@ -400,6 +403,7 @@ test("v3 layout admits either reader only on the two exact money routes; OFF/nes
         "@/components/chrome": { Sidebar: stub, TaskPanel: stub }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
         "@/server/demo": { demoModeEnabled: () => false }, "@/server/perms": perms,
         "@/server/queries": { loadManagerChrome: async () => ({ flags: {}, firm: { name: "Company" }, badge: {} }) },
+        "@/server/company-switches": { loadShellV3: async () => ({ flags: {}, firm: { name: "Company" }, badge: {} }) },
         "@/server/session": { getSession: async () => limited }, "@/server/b056-trial": { trialBannerFor: async () => null }, "@/components/b056-trial-banner": { TrialBanner: stub },
       }).default as Layout;
       const oldDenied = perms.noPermHref(path, limited);
@@ -681,7 +685,9 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   let readerDeps: Parameters<typeof model.readMoneyPage>[2] = viewDeps;
   let leaseEndOn = false;
   const page = compile(source("src/components/v3/m/money/page.tsx"), {
+    "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": {}, "./screenshot": {}, "./money": { MoneyPage: view },
+    "../../../../server/mgt195-after-confirm": {}, "./confirmed-line": {},
     "./reject-feedback": { MoneyRejectFeedback },
     "../../../../server/money-page": { ...model, readMoneyPage: (s: Session, p: Model.MoneyParams) => model.readMoneyPage(s, p, readerDeps) },
     "../../../../server/b124-lease-end": { leaseEndEnabledForOrg: async () => leaseEndOn, canStopBills: () => false, canReadStops: () => true },
@@ -818,4 +824,16 @@ test("MGT-136-AC1: future and non-actionable ended rows suppress the new link in
     assert.equal(marked, before, "existing content in either layout blocks the link in both");
     assert.doesNotMatch(marked, /billLog=/);
   }
+});
+
+test("MGT-200-AC6: a visit from 月結 keeps its month in every link and offers 「前往月結」", () => {
+  const from = render({ tab: "yours", close: "2025-12" });
+  assert.match(from, /<a href="\/m\/close\?month=2025-12" data-testid="money-to-close">前往月結<\/a>/);
+  const links = [...from.matchAll(/href="(\/m\/payments\?[^"]*)"/g)].map(found => found[1]);
+  assert.ok(links.length > 5);
+  for (const link of links) assert.match(link, /&amp;close=2025-12(&amp;|$)/, link);
+  assert.match(from, /<input type="hidden" name="close" value="2025-12"\/>/, "the summary buttons keep it too");
+  for (const value of [...from.matchAll(/name="returnTo" value="([^"]*)"/g)]) assert.match(value[1], /&amp;close=2025-12$/);
+  assert.doesNotMatch(render({ tab: "yours" }), /前往月結|close=/, "without a visit from 月結 the page is unchanged");
+  assert.doesNotMatch(render({ close: "2025-12", session: { ...session, role: "manager" } }), /前往月結/, "a manager can't close a month");
 });

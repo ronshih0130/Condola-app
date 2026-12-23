@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { mgt202 } from "../../../../i18n/lanes/brand-v3-mgt202";
+import { fullBillView, parseFullBillRow } from "../../../../server/j32-full-bill-preview";
+import type { Mgt180Lease } from "../../../../server/mgt180-lease-page";
+import type { CenterPageV3 } from "../../../../server/notification-center";
+import { NotificationListV3 } from "../../notifications/notifications";
+import { FullBillsPage } from "../money/full-bills";
+import { mgt180LineOne, mgt180MoveOutHref } from "./mgt180-rules";
+import { Mgt180Header, Mgt180TermsCard } from "./mgt180-view";
+
+// MGT-202: what the lease page, the bill list and the tenant's notifications show. The form itself is in move-out-form-mounted.
+const LEASE = "11111111-1111-4111-8111-111111111111", room = { label: "A 房", href: "/m/units/room/r" }, open = `/m/leases/${LEASE}?edit=moveout#lease-terms`;
+const strip = (html: string) => html.replace(/<[^>]+>/g, "");
+const lease = (over: Partial<Mgt180Lease>) => ({ id: LEASE, status: "active", esign: "imported", currency: "TWD", rentMinor: "1200000", depositMinor: "2400000", rentFrequency: "monthly", dueDay: 5,
+  startDate: "2026-01-01", endDate: "2026-12-01", movedOutOn: null, terminatedOn: null, propertyToday: "2026-12-22", ...over }) as Mgt180Lease;
+const row = (over: Partial<Mgt180Lease>) => renderToStaticMarkup(<Mgt180TermsCard id={LEASE} lease={lease(over)} lessor="安和管理" room={room} edit={false} locked depositTab={false} />);
+
+test("MGT-202-AC1: the row says none or the day, and only someone who may save gets the link", () => {
+  assert.equal(mgt180MoveOutHref(LEASE), open);
+  assert.doesNotMatch(row({}), /搬離日/, "switch off");
+  assert.match(strip(row({ moveOut: { act: true } })), /搬離日尚未登記\s*登記搬離日/);
+  assert.match(row({ moveOut: { act: true } }), new RegExp(`href="${open.replace("?", "\\?")}"`));
+  assert.match(strip(row({ moveOut: { act: true }, movedOutOn: "2026-12-10" })), /搬離日2026-12-10\s*更正/);
+  const readOnly = row({ moveOut: { act: false } });
+  assert.match(strip(readOnly), /搬離日尚未登記/);
+  assert.doesNotMatch(readOnly, /edit=moveout/);
+});
+
+test("MGT-202-AC1: the first line of a lease past its end date carries the link", () => {
+  const line = mgt180LineOne({ lease: lease({}), tenants: [{ name: "陳小姐" }], signingLead: null, notJoined: [] });
+  const header = (link?: { href: string; text: string }) => renderToStaticMarkup(<Mgt180Header id={LEASE} crumb="租約 › 合成物件・陳小姐" title="合成物件 A 房" line={line} lineLink={link} urgent={null}
+    tenant={{ name: "陳小姐", href: "/m/tenants/t" }} room={room} menu={[]} tabs={["summary"]} current="summary" />);
+  assert.match(strip(header({ href: open, text: mgt202.record })), /陳小姐住A 房，租約已於 2026-12-01 到期。 登記搬離日/);
+  assert.doesNotMatch(header(), /登記搬離日/);
+});
+
+test("MGT-202-AC1: the bill list says the move-out date isn't recorded and links to the form for whoever may record it", () => {
+  const part = (kind: string) => ({ kind, state: kind === "rent" ? "ready" : "not_applicable", amountMinor: kind === "rent" ? "1200000" : null, reasonCode: null, periodStart: null, periodEnd: null, calculation: null });
+  const raw = (over: Record<string, unknown>) => parseFullBillRow({ leaseId: LEASE, place: "合成物件 A 房", tenant: "陳小姐", state: "ready", reason: null, currency: "TWD", periodStart: "2026-12-01", periodEnd: "2026-12-31",
+    firstBill: false, moveInDate: null, moveOutDate: null, pastEndDate: false, parts: ["rent", "electricity", "deposit", "other"].map(part), totalMinor: "1200000", digest: "a".repeat(64), ...over });
+  const view = fullBillView({ state: "ready", month: "2026-12", rows: [raw({ pastEndDate: true }), raw({ leaseId: LEASE.replace("1", "2"), state: "unsupported", reason: "move_out_unconfirmed", parts: [], totalMinor: null, digest: null }),
+    raw({ leaseId: LEASE.replace("1", "3") })] });
+  view.rows.find(r => r.pastEndDate)!.endDate = "2026-12-01";
+  const html = renderToStaticMarkup(<FullBillsPage view={view} locale="zh-TW" moveOut={{ act: true }} />);
+  assert.match(strip(html), /12\/1 到期・尚未登記搬離日/);
+  assert.match(strip(html), /預定搬離日已過，尚未登記搬離日。請先在租約登記。/);
+  assert.equal(html.match(/data-testid="bills-record-move-out"/g)?.length, 2);
+  assert.ok(html.includes(`href="${open}"`));
+  const without = renderToStaticMarkup(<FullBillsPage view={view} locale="zh-TW" moveOut={{ act: false }} />);
+  assert.match(strip(without), /尚未登記搬離日/);
+  assert.doesNotMatch(without, /edit=moveout/);
+  const en = strip(renderToStaticMarkup(<FullBillsPage view={view} locale="en" moveOut={{ act: true }} />));
+  assert.match(en, /Record move-out date/);
+  assert.match(en, /Ended .{3,8} · Move-out date not recorded/);
+  assert.match(en, /The planned move-out date has passed and no move-out date is recorded\. Please record it on the lease first\./);
+  // Switch off: nobody can record a day on the lease, so the words stay as they were.
+  const off = strip(renderToStaticMarkup(<FullBillsPage view={view} locale="zh-TW" />));
+  assert.match(off, /12\/1 到期・尚未記錄退租/);
+  assert.match(off, /預定退租日已過，尚未確認退租。請先在租約確認。/);
+  assert.doesNotMatch(off, /搬離日/);
+});
+
+test("MGT-202-AC6: the tenant's list shows the day as the title and the sentence under it", () => {
+  const page: CenterPageV3 = { continuation: null, items: [{ recipient_id: LEASE, kind: "move_out_date_changed", occurred_at: "2026-12-22T01:00:00Z", read_at: null, place: "合成物件", unit_label: null, org_timezone: "Asia/Taipei",
+    title: "搬離日：2026-12-10", lines: ["安和管理已登記你在合成物件的搬離日。如日期有誤，請聯絡安和管理。"] }] };
+  const html = renderToStaticMarkup(<NotificationListV3 page={page} locale="zh-TW" party="t" action="/x" now={new Date("2026-12-22T02:00:00Z")} empty={null} />);
+  assert.match(html, /noti-title">搬離日：2026-12-10<\/span><span class="noti-line">安和管理已登記你在合成物件的搬離日。如日期有誤，請聯絡安和管理。<\/span>/);
+});

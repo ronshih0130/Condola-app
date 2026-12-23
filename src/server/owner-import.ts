@@ -1,4 +1,5 @@
 import type { Locale } from "@/i18n";
+import { depositMonthsShown } from "../lib/deposit-months";
 import { FlowError } from "./errors";
 import { DEPOSIT_CAP_MONTHS, depositExceedsCap, depositReasonOk, normalizePhone } from "./lease-rules";
 import { taipeiToday, toMinor } from "./money";
@@ -276,6 +277,9 @@ export function issueFields(issue: ImportIssue): ImportField[] {
     im_e_exists: ["propertyName", "address"], im_e_occupied: ["unitLabel", "roomLabel", "startDate", "endDate"],
     im_e_terms: ["rent", "deposit", "dueDay", "startDate", "endDate"],
     im_e_tenant: ["tenantPhone"],
+    im_e_owner_property: ["propertyName", "ownerName"], im_e_owner_several: ["ownerName"], im_e_owner_current: ["propertyName", "ownerName"], im_e_owner_current_email: ["ownerEmail"],
+    im_e_owner_email: ["ownerName", "ownerEmail"], im_e_owner_email_saved: ["ownerName", "ownerEmail"],
+    im_e_owner_ask: ["ownerName", "ownerEmail"], im_e_owner_saved: ["ownerName", "ownerEmail"], im_e_owner_which: ["ownerEmail"], im_e_owner_which_none: ["ownerName"],
   };
   return byKey[issue.key] ?? [];
 }
@@ -362,7 +366,85 @@ export function unitKey(address: string, label: string) {
   return `${addressKey(address)}\n${label.normalize("NFKC").trim()}`;
 }
 
-export function validateImportRows(rows: ImportRequestRow[], today = taipeiToday(), region?: ImportRegion | null): ParsedImportRow[] {
+/**
+ * What the person importing said about owners who share a name. `file`: rows of this file with this name are one person.
+ * `saved` and `other` (savedAnswer): the row's owner is, or is not, this contact already in Condola. Nothing is assumed.
+ */
+export type SameOwners = { file: string[]; saved: string[]; other: string[] };
+
+/** An answer holds for one saved owner and the Email the file gives, so a second Email with that name is asked again. */
+export function savedAnswer(id: string, email: string | null) {
+  return email ? `${id} ${email}` : id;
+}
+
+/** One person written with other spacing, width or case is the same name. */
+export function ownerKey(name: string) {
+  return name.normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+}
+
+/** MGT-209-AC12: 「王一、王二」 is two people in one cell. Only the planner can tell it from a saved company with such a name. */
+function severalNames(name: string) {
+  return /[、,/\r\n]/.test(name.normalize("NFKC"));
+}
+
+/** Spacing, width and case don't matter, as in ownerKey, but a line break is not part of a saved name. */
+function sameCell(name: string, saved: string) {
+  const plain = (value: string) => value.normalize("NFKC").trim().replace(/[^\S\r\n]+/g, "").toLowerCase();
+  return plain(name) === plain(saved);
+}
+
+/**
+ * A property has one owner, or co-owners who share all of it, so its rows name one owner. Two names on one Email, or one
+ * name that may be two people, are never merged by the import: the row waits for a correction or an answer.
+ */
+function checkOwners(rows: ParsedImportRow[], answers: SameOwners | undefined) {
+  const named = rows.filter((row) => row.ownerName);
+  const flag = (row: ParsedImportRow, key: string, vars?: ImportIssue["vars"]) =>
+    row.issues.push({ line: row.line, severity: "error", key, ...(vars ? { vars } : {}) });
+  const emailsOf = (list: ParsedImportRow[]) => [...new Set(list.flatMap((row) => row.ownerEmail ?? []))];
+  const oneEmail = (list: ParsedImportRow[]) => {
+    const emails = emailsOf(list);
+    if (emails.length === 1) for (const row of list) row.ownerEmail = emails[0];
+  };
+  for (const list of groupRows(named, (row) => row.ownerEmail ?? "")) {
+    if (list[0].ownerEmail && new Set(list.map((row) => ownerKey(row.ownerName))).size > 1) for (const row of list) flag(row, "im_e_owner_email");
+  }
+  // The same name on the same property is one person.
+  for (const list of groupRows(named, (row) => row.propertyName && `${row.propertyName}\n${ownerKey(row.ownerName)}`)) oneEmail(list);
+  const confirmed = new Set(answers?.file.map(ownerKey));
+  for (const list of groupRows(named, (row) => ownerKey(row.ownerName))) {
+    const open = list.filter((row) => !row.ownerEmail);
+    if (!open.length) continue;
+    const emails = emailsOf(list).length;
+    if (emails > 1) for (const row of open) flag(row, "im_e_owner_which", { name: row.ownerName });
+    else if (emails + new Set(open.map((row) => row.propertyName)).size < 2) continue;
+    else if (confirmed.has(ownerKey(list[0].ownerName))) oneEmail(list);
+    // Not asked whether two names are one person: the planner refuses the cell, or asks about the saved owner.
+    else if (list.every((row) => severalNames(row.ownerName))) continue;
+    else for (const row of list) flag(row, "im_e_owner_ask", { name: list[0].ownerName });
+  }
+  // Rows at one address and unit are one property too, whatever each row calls it.
+  const flagged = new Set<ParsedImportRow>();
+  for (const list of [...groupRows(named, (row) => row.propertyName), ...groupRows(named, (row) => row.addressKey && row.unitLabel && `${row.addressKey}\n${row.unitLabel}`)]) {
+    if (new Set(list.map((row) => `${ownerKey(row.ownerName)}\n${row.ownerEmail ?? ""}`)).size > 1) for (const row of list) flagged.add(row);
+  }
+  for (const row of flagged) flag(row, "im_e_owner_property");
+}
+
+function groupRows(rows: ParsedImportRow[], key: (row: ParsedImportRow) => string) {
+  const groups = new Map<string, ParsedImportRow[]>();
+  for (const row of rows) {
+    const id = key(row);
+    const list = groups.get(id);
+    if (list) list.push(row);
+    else if (id) groups.set(id, [row]);
+  }
+  return [...groups.values()];
+}
+
+export function validateImportRows(
+  rows: ImportRequestRow[], today = taipeiToday(), region?: ImportRegion | null, sameOwners?: SameOwners,
+): ParsedImportRow[] {
   if (region) today = region.today;
   const parsed: ParsedImportRow[] = [];
   const seenSpace = new Map<string, number>();
@@ -421,8 +503,11 @@ export function validateImportRows(rows: ImportRequestRow[], today = taipeiToday
       if (startDate && endDate && endDate < startDate) issues.push({ line: raw.line, severity: "error", key: "im_e_order" });
       if (endDate && endDate < today) issues.push({ line: raw.line, severity: "error", key: "im_e_ended" });
       dueDay = dueField(raw.line, raw.dueDay, issues);
-      depositMonths = rentMinor > 0 ? Math.round((depositMinor / rentMinor) * 100) / 100 : depositMinor > 0 ? 99 : 0;
-      if (depositMonths > DEPOSIT_MONTHS_MAX) {
+      depositMonths = rentMinor > 0 ? depositMonthsShown(depositMinor, rentMinor) : 0;
+      // The database refuses a deposit without rent, and Taiwan dollars have no cents. Say so here, or the whole file fails.
+      const cents = (minor: number) => (region?.currency ?? "TWD") === "TWD" && minor % 100 !== 0;
+      if (cents(rentMinor)) issues.push({ line: raw.line, severity: "error", key: "im_e_bound", vars: { f: ZH_HEADERS.rent } });
+      if (depositMonths > DEPOSIT_MONTHS_MAX || cents(depositMinor) || (rent !== null && rentMinor === 0 && depositMinor > 0)) {
         issues.push({ line: raw.line, severity: "error", key: "im_e_bound", vars: { f: ZH_HEADERS.deposit } });
       }
       const reason = raw.depositReason.trim();
@@ -495,6 +580,7 @@ export function validateImportRows(rows: ImportRequestRow[], today = taipeiToday
       issues,
     });
   }
+  checkOwners(parsed, sameOwners);
   return parsed;
 }
 
@@ -535,6 +621,9 @@ export function issuePreviewColumns(issue: ImportIssue): PreviewColumn[] {
     case "im_e_id_dup":
       return ["tenant"];
     case "im_e_exists":
+    case "im_e_owner_property":
+    case "im_e_owner_several":
+    case "im_e_owner_current":
       return ["property"];
     default:
       return [];
@@ -554,12 +643,28 @@ export type ExistingIndex = {
   properties: Map<string, { id: string; addressKey: string }>;
   units: Map<string, { id: string; propertyId: string; mode: SpaceKind }>;
   rooms: Map<string, { id: string; unitId: string }>;
-  ownersByEmail: Map<string, string>;
-  ownersByName: Map<string, string>;
+  /** Owners in Condola, then the ones this file creates (addOwner). By name: the ownerKey. */
+  ownersByEmail: Map<string, SavedOwner[]>;
+  ownersByName: Map<string, SavedOwner[]>;
+  /** Property id → its owners today. */
+  propertyOwners: Map<string, SavedOwner[]>;
   tenantsByPhone: Map<string, TenantRef[]>;
   tenantsByHash: Map<string, TenantRef[]>;
   leases: IndexedLease[];
+  /** MGT-202: days a recorded move-out date takes besides the leases above; roomLabel is null for a whole unit. */
+  taken: { unitId: string; roomLabel: string | null; from: string; to: string }[];
 };
+
+/** `properties` are the names of what the owner owns today. */
+export type SavedOwner = { id: string; name: string; email: string | null; properties: string[] };
+
+export function addOwner(index: ExistingIndex, owner: SavedOwner) {
+  const add = (map: Map<string, SavedOwner[]>, key: string | null) => {
+    if (key) map.set(key, [...(map.get(key) ?? []).filter((item) => item.id !== owner.id), owner]);
+  };
+  add(index.ownersByEmail, owner.email);
+  add(index.ownersByName, ownerKey(owner.name));
+}
 
 export type TenantRef = { id: string; name: string };
 
@@ -582,9 +687,11 @@ export function emptyIndex(): ExistingIndex {
     rooms: new Map(),
     ownersByEmail: new Map(),
     ownersByName: new Map(),
+    propertyOwners: new Map(),
     tenantsByPhone: new Map(),
     tenantsByHash: new Map(),
     leases: [],
+    taken: [],
   };
 }
 
@@ -609,25 +716,58 @@ export type RowPlan = {
   tenantId: string | null;
 };
 
-export function planRows(rows: ParsedImportRow[], index: ExistingIndex): RowPlan[] {
+export function planRows(rows: ParsedImportRow[], index: ExistingIndex, sameOwners?: SameOwners): RowPlan[] {
   const plans: RowPlan[] = [];
   for (const row of rows) {
-    const plan = planOne(row, index);
+    const plan = planOne(row, index, sameOwners);
     if (!plan.blocked) rememberPlan(index, plan);
     plans.push(plan);
   }
   return plans;
 }
 
-export function planOne(row: ParsedImportRow, index: ExistingIndex): RowPlan {
-  return planRow(row, index);
+export function planOne(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOwners): RowPlan {
+  return planRow(row, index, sameOwners);
 }
 
 export function rememberPlan(index: ExistingIndex, plan: RowPlan) {
   remember(index, plan);
 }
 
-function planRow(row: ParsedImportRow, index: ExistingIndex): RowPlan {
+/** The row's owner: a saved id, null to create one, or the reason the import must not choose. */
+function matchOwner(row: ParsedImportRow, propertyId: string | null, index: ExistingIndex, answers: SameOwners | undefined): string | null | Omit<ImportIssue, "line" | "severity"> {
+  const sameName = index.ownersByName.get(ownerKey(row.ownerName)) ?? [];
+  if (severalNames(row.ownerName) && !sameName.some((owner) => !owner.id.startsWith("new-") && sameCell(row.ownerName, owner.name))) return { key: "im_e_owner_several" };
+  const sameEmail = (row.ownerEmail && index.ownersByEmail.get(row.ownerEmail)) || [];
+  const byEmail = sameEmail.find((owner) => sameName.some((item) => item.id === owner.id));
+  if (sameEmail.length && !byEmail) return { key: "im_e_owner_email_saved", vars: { name: sameEmail[0].name } };
+  const current = (propertyId && index.propertyOwners.get(propertyId)) || [];
+  if (current.length) {
+    const own = sameName.find((owner) => current.some((item) => item.id === owner.id) && (!row.ownerEmail || !owner.email || owner.email === row.ownerEmail));
+    if (own) return own.id;
+    const named = current.find((owner) => ownerKey(owner.name) === ownerKey(row.ownerName));
+    return named ? { key: "im_e_owner_current_email", vars: { name: named.name } } : { key: "im_e_owner_current", vars: { name: current.map((owner) => owner.name).join("、") } };
+  }
+  if (byEmail) return byEmail.id;
+  const ask = (owner: SavedOwner) => ({
+    key: "im_e_owner_saved", vars: { name: owner.name, id: owner.id, props: owner.properties.slice(0, 3).join("、"), count: owner.properties.length, email: row.ownerEmail ?? "" },
+  });
+  if (row.ownerEmail) {
+    // A saved owner with this name and no Email may be the same person, now with an Email.
+    const maybe = sameName.filter((owner) => !owner.id.startsWith("new-") && !owner.email);
+    const same = maybe.find((owner) => answers?.saved.includes(savedAnswer(owner.id, row.ownerEmail)));
+    const open = maybe.find((owner) => !answers?.other.includes(savedAnswer(owner.id, row.ownerEmail)));
+    return same ? same.id : open ? ask(open) : null;
+  }
+  // An Email in the file can only tell them apart when one of them has an Email.
+  if (sameName.length > 1) return { key: sameName.some((owner) => owner.email) ? "im_e_owner_which" : "im_e_owner_which_none", vars: { name: row.ownerName } };
+  const [only] = sameName;
+  // checkOwners has already asked about names repeated inside the file.
+  if (!only || only.id.startsWith("new-") || answers?.saved.includes(savedAnswer(only.id, null))) return only?.id ?? null;
+  return ask(only);
+}
+
+function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOwners): RowPlan {
   const issues = [...row.issues];
   const blockedByFile = rowHasError(row);
   const base: RowPlan = {
@@ -679,9 +819,14 @@ function planRow(row: ParsedImportRow, index: ExistingIndex): RowPlan {
     if (room) base.roomId = room.id;
     else base.createRoom = true;
   }
-  if (row.ownerEmail && index.ownersByEmail.has(row.ownerEmail)) base.ownerId = index.ownersByEmail.get(row.ownerEmail) ?? null;
-  else if (!row.ownerEmail && index.ownersByName.has(row.ownerName)) base.ownerId = index.ownersByName.get(row.ownerName) ?? null;
-  else base.createOwner = true;
+  const owner = matchOwner(row, base.propertyId, index, sameOwners);
+  if (owner && typeof owner === "object") {
+    issues.push({ line: row.line, severity: "error", ...owner });
+    base.blocked = true;
+    return base;
+  }
+  base.ownerId = owner;
+  base.createOwner = owner === null;
   if (row.lease) {
     const matched = matchTenant(row, index, issues);
     if (matched === "blocked") {
@@ -698,6 +843,11 @@ function planRow(row: ParsedImportRow, index: ExistingIndex): RowPlan {
     else if (overlaps.length > 0) {
       const samePerson = Boolean(base.tenantId) && overlaps.some((lease) => lease.tenantId === base.tenantId);
       issues.push({ line: row.line, severity: "error", key: samePerson ? "im_e_terms" : "im_e_occupied" });
+      base.blocked = true;
+      return base;
+    } else if (index.taken.some((days) => days.unitId === base.unitId && (row.kind !== "room" || days.roomLabel === null || days.roomLabel === row.roomLabel)
+      && rangesOverlap(days.from, days.to, row.startDate, row.endDate))) {
+      issues.push({ line: row.line, severity: "error", key: "im_e_occupied" });
       base.blocked = true;
       return base;
     } else base.createLease = true;
@@ -769,10 +919,12 @@ function remember(index: ExistingIndex, plan: RowPlan) {
     index.rooms.set(`${unitId}\n${row.roomLabel}`, { id, unitId });
   }
   if (plan.createOwner) {
-    const id = plan.ownerId ?? `new-owner:${row.ownerEmail ?? row.ownerName}`;
+    const id = plan.ownerId ?? (row.ownerEmail ? `new-owner:email:${row.ownerEmail}` : `new-owner:name:${ownerKey(row.ownerName)}`);
     plan.ownerId = id;
-    if (row.ownerEmail) index.ownersByEmail.set(row.ownerEmail, id);
-    index.ownersByName.set(row.ownerName, id);
+    addOwner(index, { id, name: row.ownerName, email: row.ownerEmail, properties: [] });
+  }
+  if (propertyId && plan.ownerId && !index.propertyOwners.get(propertyId)?.length) {
+    index.propertyOwners.set(propertyId, [{ id: plan.ownerId, name: row.ownerName, email: row.ownerEmail, properties: [] }]);
   }
   if (plan.createTenant) {
     const id = plan.tenantId ?? `new-tenant:${row.phoneE164 ?? row.line}`;

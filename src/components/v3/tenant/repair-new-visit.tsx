@@ -2,7 +2,7 @@
 
 import { RepairCategoryField } from "./repair-category";
 import React, { useActionState } from "react";
-import type { RepairCreateState } from "../../../server/b088-visit-rules";
+import type { RepairCreateState, RepairDraft } from "../../../server/b088-visit-rules";
 
 /**
  * B-088 RT-REPAIR-NEW (TEN-56-AC1), used only with brand_v3 and tenant_visit ON.
@@ -19,14 +19,22 @@ export type NewRepairLabels = {
 };
 type Action = (state: RepairCreateState, formData: FormData) => Promise<RepairCreateState>;
 
-export function NewRepairVisitForm({ leaseId, requestId, action, labels, initial = null }: {
+export function NewRepairVisitForm({ leaseId, requestId, action, labels, initial = null, prefill, helperDraft, fromHelper }: {
   leaseId: string; requestId: string; action: Action; labels: NewRepairLabels; initial?: RepairCreateState;
+  /** PLT-60 「修改」: the open LINE group draft. A failed save shows what was typed instead. */
+  prefill?: RepairDraft;
+  /** That draft's id: the server refuses the form when the draft is already confirmed or closed. */
+  helperDraft?: string;
+  /** Opened from the LINE group: afterwards it stays with the group's lease. */
+  fromHelper?: boolean;
 }) {
   const [state, formAction, pending] = useActionState(action, initial);
-  const draft = state?.draft;
+  const draft = state?.draft ?? prefill;
   // A new attempt remounts the fields so their defaults are the kept draft.
   return <form action={formAction} key={state?.attempt ?? 0} data-testid="repair-new-visit">
     <input type="hidden" name="leaseId" value={leaseId} />
+    {fromHelper ? <input type="hidden" name="from" value="helper" /> : null}
+    {helperDraft ? <input type="hidden" name="helperDraft" value={helperDraft} /> : null}
     <h3>{labels.heading}</h3>
     {state ? <div className="alert bad" role="alert" data-testid={state.error === "errors.required" ? "repair-visit-required" : "repair-visit-failed"}>
       <p>{state.error === "errors.required" ? labels.required : labels.saveFailed}</p>

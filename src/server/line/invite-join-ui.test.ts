@@ -13,7 +13,9 @@ import { lineEntryPanel } from "./entry";
 const script = readFileSync("public/line-bootstrap.js", "utf8");
 test("PLT-59 AC7: approved R38 card has identity, consent and solid LINE join, no password/code", () => {
  const html = inviteJoinPanel({ verified: true, joinWithoutCredentials: true, company: "安居物業", joinIdentity: "信義路 2 樓" }, "zh-TW")!;
- for (const copy of ["安居物業邀請你加入租多啦", "身分", "租客・信義路 2 樓", "加入後用這個 LINE 登入，通知也會傳到這個 LINE。", "用 LINE 加入"]) assert.ok(html.includes(copy), copy);
+ for (const copy of ["LINE 已確認，最後一步", "安居物業邀請你加入租多啦。", "身分", "租客・信義路 2 樓", "加入後用這個 LINE 登入，通知也會傳到這個 LINE。", "同意並加入"]) assert.ok(html.includes(copy), copy);
+ assert.doesNotMatch(html, /用 LINE 加入/, "PLT-76-AC1: not the start again");
+ assert.match(html, /id="line-consent-missing"[^>]*role="alert" hidden>請先勾選兩項，才能加入。</);
  assert.match(html, /type="checkbox" name="consent" required/);
  assert.match(html, /type="checkbox" name="portalConsent" required/);
  assert.match(html, /class="inv-v3-btn pri"/);
@@ -69,7 +71,7 @@ test("PLT-59 AC0: LIFF verifies flow before reloading a branch; token never ente
  assert.deepEqual(next, ["/t/liff?flow=opaque"]);
 });
 
-test("PLT-59 AC7 hub #324: R38 consent enables join only while ticked, for legacy and unified entry", async () => {
+test("PLT-59 AC7 hub #324: R38 consent is required to join, and PLT-76-AC2 an empty box says so, for legacy and unified entry", async () => {
  const html = inviteJoinPanel({ verified: true, joinWithoutCredentials: true }, "zh-TW")!;
  assert.doesNotMatch(html.match(/<input[^>]*name="consent"[^>]*>/)![0], /\bchecked\b/);
  assert.match(html, /<button[^>]*id="line-submit"[^>]*\bdisabled\b/);
@@ -77,24 +79,29 @@ test("PLT-59 AC7 hub #324: R38 consent enables join only while ticked, for legac
   const calls: string[] = [];
   const consent = { checked: false, onchange: undefined as undefined | (() => void) };
   const portalConsent = { checked: false, onchange: undefined as undefined | (() => void) };
-  const form = { elements: { consent, portalConsent }, onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
-  const submit = { disabled: true };
-  const nodes: Record<string, unknown> = { "line-confirm": form, "line-submit": submit, "line-status": { hidden: true } };
+  const form = { noValidate: false, elements: { consent, portalConsent }, onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
+  const submit = { disabled: true }, missing = { hidden: true };
+  const nodes: Record<string, unknown> = { "line-confirm": form, "line-submit": submit, "line-status": { hidden: true }, "line-consent-missing": missing };
   const context = { document: { getElementById: (id: string) => nodes[id] }, window: {},
    location: { assign() {} }, fetch: async (path: string) => { calls.push(path); return { ok: true, json: async () => ({ next: "/t" }) }; } };
   // Both entry renderers invoke this shared portal handler after installing the server card.
   await runInNewContext(script + `\nrunLinePortal(${JSON.stringify({ persona: "tenant", purpose: "invite", verified: true, lineJoin: true, joinWithoutCredentials: true, unified, flow: "opaque", csrf: "proof" })}, null);`, context);
-  assert.equal(submit.disabled, true, "initial unchecked card must stay disabled");
+  assert.equal(submit.disabled, false, "PLT-76-AC2: the button can always be pressed");
+  assert.equal(form.noValidate, true, "our sentence, not the browser's bubble");
+  assert.equal(missing.hidden, true);
   await form.onsubmit!({ preventDefault() {} });
   assert.equal(consent.checked, false, "submitting is not consent");
+  assert.equal(missing.hidden, false, "an empty box shows the sentence");
   assert.deepEqual(calls, []);
   consent.checked = true; consent.onchange!();
-  assert.equal(submit.disabled, true);
-  portalConsent.checked = true; portalConsent.onchange!();
-  assert.equal(submit.disabled, false);
-  consent.checked = false; consent.onchange!();
-  assert.equal(submit.disabled, true, "revoking consent disables join again");
+  assert.equal(missing.hidden, false, "one box is not enough");
   await form.onsubmit!({ preventDefault() {} });
+  assert.deepEqual(calls, []);
+  portalConsent.checked = true; portalConsent.onchange!();
+  assert.equal(missing.hidden, true, "both boxes clear the sentence");
+  consent.checked = false; consent.onchange!();
+  await form.onsubmit!({ preventDefault() {} });
+  assert.equal(missing.hidden, false, "revoking consent stops the join again");
   assert.deepEqual(calls, []);
   consent.checked = true; consent.onchange!();
   await form.onsubmit!({ preventDefault() {} });
@@ -148,5 +155,95 @@ test("PLT-59 AC8 legacy invitation shows G3 via textContent, otherwise generic",
   await form.onsubmit!({ preventDefault() {} });
   assert.equal(status.textContent, expected);
   assert.equal(status.hidden, false);
+ }
+});
+
+test("PLT-76 AC11: boxes ticked before LINE finish the join with no further card; a refusal never offers a button that cannot work", async () => {
+ const slot = "a".repeat(24), flow = "line-" + slot;
+ const view = { lineJoin: true as const, verified: true, joinWithoutCredentials: true, company: "Example" };
+ const plain = inviteJoinPanel(view, "zh-TW")!, ticked = inviteJoinPanel({ ...view, joinTicked: true }, "zh-TW")!;
+ assert.doesNotMatch(plain, /line-finishing|<form id="line-confirm"[^>]* hidden/);
+ assert.match(ticked, /id="line-finishing" aria-busy="true"/);
+ assert.match(ticked, /<form id="line-confirm"[^>]* hidden>/);
+ for (const [error, expected] of [
+  [null, { calls: 2, to: "/t", form: true, status: true }],
+  ["consent_required", { calls: 1, to: "", form: false, status: false }],
+  ["line_unavailable", { calls: 1, to: "", form: false, status: false }],
+  ["identity_conflict", { calls: 1, to: "", form: true, status: false }],
+  ["contact_company", { calls: 1, to: "", form: true, status: false }],
+  ["account_mismatch", { calls: 1, to: "/accept/" + flow + "?line=incomplete", form: true, status: true }],
+  ["flow_expired", { calls: 1, to: "/accept/" + flow, form: true, status: true }],
+  ["already_consumed", { calls: 1, to: "/accept/" + flow, form: true, status: true }],
+ ] as const) {
+  const calls: { path: string; body?: unknown }[] = [];
+  let to = "";
+  const form = { hidden: true, elements: { consent: {}, portalConsent: {} } }, waiting = { hidden: false };
+  const status = { hidden: true, textContent: "", dataset: { unavailable: "請重新登入或開啟邀請。" } };
+  const nodes: Record<string, unknown> = { "line-confirm": form, "line-finishing": waiting, "line-status": status, "line-submit": { disabled: true } };
+  const go = (path: string) => { to = path; };
+  await runInNewContext(script + `\nrunLinePortal(${JSON.stringify({ persona: "tenant", purpose: "invite", unified: true, flow, csrf: "proof", ...view, joinTicked: true })}, null);`, {
+   document: { getElementById: (id: string) => nodes[id] }, window: {}, location: { assign: go, replace: go },
+   fetch: async (path: string, init: RequestInit) => {
+    calls.push({ path, body: init.body && JSON.parse(String(init.body)) });
+    return error ? { ok: false, json: async () => ({ error }) } : { ok: true, json: async () => ({ next: "/t" }) };
+   },
+  });
+  assert.deepEqual(calls[0], { path: "/api/line/invites/accept", body: { flow, ticked: "true", csrf: "proof" } });
+  assert.deepEqual({ calls: calls.length, to, form: form.hidden, status: status.hidden }, expected, String(error));
+ }
+});
+
+const linkedText = {
+ "zh-TW": "這個 LINE 帳號已連結另一個租多啦帳號。請改用你自己的 LINE，或用 Email 加入。",
+ en: "This LINE account is already linked to another Condola account. Please use your own LINE account, or join with email.",
+};
+const slotFlow = "line-" + "a".repeat(24);
+const lastSteps = {
+ consent: { lineJoin: true as const, verified: true, joinWithoutCredentials: true, company: "Example" },
+ ticked: { lineJoin: true as const, verified: true, joinWithoutCredentials: true, joinTicked: true as const, company: "Example" },
+ emailCode: { lineJoin: true as const, verified: true, company: "Example", emailCode: { state: "code" as const, maskedEmail: "m***@example.test", requiresTotp: false } },
+};
+/** The rendered last step, with just enough of a document for the script: the card's own children, in order. */
+async function refusedLastStep(kind: keyof typeof lastSteps, flow: string, refusal: Record<string, unknown>) {
+ const config = { ...lastSteps[kind], persona: "tenant", purpose: "invite", unified: true, flow, csrf: "proof" };
+ const html = inviteJoinPanel(config as Parameters<typeof inviteJoinPanel>[0], "zh-TW")!;
+ const data = Object.fromEntries([...html.match(/<p id="line-status"[^>]*>/)![0].matchAll(/data-([a-z-]+)="([^"]*)"/g)].map(m => [m[1].replace(/-(.)/g, (_, c: string) => c.toUpperCase()), m[2]]));
+ const box = () => ({ checked: true });
+ const form = { id: "line-confirm", hidden: kind === "ticked", elements: { consent: box(), portalConsent: box(), emailCode: { value: "123456" } },
+  onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
+ const waiting = { id: "line-finishing", hidden: false }, extra = { id: "", hidden: false }, email = { id: "line-email-way", hidden: true };
+ const status = { id: "line-status", hidden: true, textContent: "", dataset: data, parentElement: { children: [] as unknown[] } };
+ status.parentElement.children = [extra, ...(kind === "ticked" ? [waiting] : []), form, status, ...(html.includes('id="line-email-way"') ? [email] : [])];
+ const nodes: Record<string, unknown> = { "line-confirm": form, "line-status": status, "line-submit": { disabled: false }, ...(kind === "ticked" ? { "line-finishing": waiting } : {}) };
+ const went: string[] = [];
+ await runInNewContext(script + `\nrunLinePortal(${JSON.stringify(config)}, null);`, {
+  document: { getElementById: (id: string) => nodes[id] }, window: {}, location: { assign: (to: string) => went.push(to), replace: (to: string) => went.push(to) },
+  setInterval: () => 0, clearInterval() {}, fetch: async () => ({ ok: false, json: async () => refusal }),
+ });
+ if (kind !== "ticked") await form.onsubmit!({ preventDefault() {} });
+ return { html, went, status, form, waiting, extra, email };
+}
+test("PLT-76 AC11: a LINE account linked to another login says so, with the way to Email beside it and nothing else to press", async () => {
+ for (const kind of ["consent", "ticked", "emailCode"] as const) {
+  const r = await refusedLastStep(kind, slotFlow, { error: "identity_conflict", linked: true });
+  assert.equal(r.status.hidden, false, kind);
+  assert.equal(r.status.textContent, linkedText["zh-TW"], kind);
+  assert.deepEqual([r.form.hidden, r.extra.hidden, r.email.hidden, r.went], [true, true, false, []], kind);
+  assert.ok(r.html.includes(`<a id="line-email-way" class="inv-v3-btn pri" href="/accept/${slotFlow}?mode=create" hidden>用 Email 加入</a>`), kind);
+  // Any other conflict keeps the general sentence: it may not be about another login.
+  const other = await refusedLastStep(kind, slotFlow, { error: "identity_conflict" });
+  assert.equal(other.status.textContent, "請重新登入或開啟邀請。", kind);
+  assert.equal(other.email.hidden, true, kind);
+  // Without an invitation address of its own there is no link to offer.
+  const inLine = await refusedLastStep(kind, "opaque", { error: "identity_conflict", linked: true });
+  assert.equal(inLine.status.textContent, linkedText["zh-TW"], kind);
+  assert.doesNotMatch(inLine.html, /line-email-way/, kind);
+ }
+ assert.ok(inviteJoinPanel(lastSteps.consent, "en")!.includes(`data-linked="${linkedText.en}"`));
+});
+test("PLT-76 AC11: signed in as another person, every last step goes to the page with the sign-out button", async () => {
+ for (const kind of ["consent", "ticked", "emailCode"] as const) {
+  const r = await refusedLastStep(kind, slotFlow, { error: "account_mismatch" });
+  assert.deepEqual([r.went, r.status.hidden], [["/accept/" + slotFlow + "?line=incomplete"], true], kind);
  }
 });

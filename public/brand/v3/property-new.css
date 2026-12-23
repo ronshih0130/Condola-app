@@ -32,6 +32,7 @@ html[data-brand="v2"][data-brand-v3] .v3-property-new-list { position:absolute; 
 html[data-brand="v2"][data-brand-v3] :is(.v3-property-new-list,.v3-property-new-picks) button { display:block; width:100%; min-height:44px; padding:8px 12px; border:0; border-radius:var(--r-sm); background:none; font:inherit; text-align:start; cursor:pointer; overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] :is(.v3-property-new-list,.v3-property-new-picks) button:hover { background:var(--c-surface-2); }
 html[data-brand="v2"][data-brand-v3] .v3-property-new-picks { display:grid; gap:2px; max-height:18em; overflow:auto; }
+html[data-brand="v2"][data-brand-v3] .v3-property-new-picks small { display:block; color:var(--c-text-2); font-size:var(--fs-small); font-weight:400; }
 html[data-brand="v2"][data-brand-v3] .v3-property-new-picks [aria-checked="true"] { background:var(--c-brand-soft); font-weight:700; }
 html[data-brand="v2"][data-brand-v3] .v3-property-new-more summary { min-height:44px; display:flex; align-items:center; cursor:pointer; font-size:var(--fs-small); font-weight:600; color:var(--c-brand-ink); }
 html[data-brand="v2"][data-brand-v3] .v3-property-new-more[open] { display:grid; gap:16px; }

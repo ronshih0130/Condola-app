@@ -19,6 +19,7 @@ import {
   missingRequired,
   previewBadColumns,
   rowHasError,
+  savedAnswer,
   tableToRows,
   templateHeaders,
   validateImportRows,
@@ -27,11 +28,14 @@ import {
   type ImportResult,
   type ParsedImportRow,
   type PreviewColumn,
+  type SameOwners,
 } from "@/server/owner-import";
 
 import type { ImportRegion } from "@/server/import-region";
 
 const PREVIEW_ROWS = 5;
+
+const NO_ANSWERS: SameOwners = { file: [], saved: [], other: [] };
 
 const EMPTY: ImportResult = {
   dryRun: true,
@@ -65,23 +69,24 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   const [done, setDone] = useState<ImportResult>(EMPTY);
   const [serverIssues, setServerIssues] = useState<ImportIssue[]>([]);
   const [serverErrors, setServerErrors] = useState<ImportIssue[]>([]);
+  const [sameOwners, setSameOwners] = useState<SameOwners>(NO_ANSWERS);
   const submitGuard = useRef(false);
   const tRef = useRef(t);
   tRef.current = t;
 
   const mapping = useMemo(() => (table[0] ? matchColumns(table[0]) : null), [table]);
   const ignoredIds = useMemo(() => ignoredNationalIdHeaders(table[0] ?? []), [table]);
-  const parsed = useMemo(() => (mapping ? validateImportRows(tableToRows(table, mapping, detailsEnabled ? rowNumbers : undefined), undefined, region) : []), [mapping, table, rowNumbers, detailsEnabled, region]);
+  const parsed = useMemo(() => (mapping ? validateImportRows(tableToRows(table, mapping, detailsEnabled ? rowNumbers : undefined), undefined, region, sameOwners) : []), [mapping, table, rowNumbers, detailsEnabled, region, sameOwners]);
   const missing = mapping ? missingRequired(mapping) : [];
   const serverByLine = useMemo(() => {
     const map = new Map<number, ImportIssue[]>();
-    for (const issue of [...serverIssues, ...(detailsEnabled ? serverErrors : [])]) {
+    for (const issue of [...serverIssues, ...serverErrors]) {
       const list = map.get(issue.line) ?? [];
       list.push(issue);
       map.set(issue.line, list);
     }
     return map;
-  }, [serverIssues, serverErrors, detailsEnabled]);
+  }, [serverIssues, serverErrors]);
   const viewed = useMemo(
     () =>
       parsed.map((row) => {
@@ -91,13 +96,20 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       }),
     [parsed, serverByLine],
   );
+  const ownerQuestions = useMemo(() => ownerQuestionsOf(viewed), [viewed]);
   const problemRows = viewed.filter((row) => rowHasError(row));
   const sendable = viewed.filter((row) => !rowHasError(row));
   const importable = sendable.filter((row) => !row.issues.some((issue) => issue.key === "im_row_exists"));
   const importableCount = importable.length;
-  const preview = viewed.slice(0, PREVIEW_ROWS);
+  // Rows refused only when saving can be anywhere in the file: all of them are shown, with the reason, in place of the first five.
+  const refusedLines = new Set(serverErrors.map((issue) => issue.line));
+  const refused = viewed.filter((row) => refusedLines.has(row.line));
+  const preview = refused.length ? refused : viewed.slice(0, PREVIEW_ROWS);
+  const reasons = detailsEnabled || refused.length > 0;
+  // Without error details `line` counts the rows that were read; the file can have empty lines between them.
+  const fileLine = (line: number) => (detailsEnabled ? line : rowNumbers[line - 1] ?? line);
   const stepperAt = step >= 2 ? 3 : step + 1;
-  const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0;
+  const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0 && ownerQuestions.length === 0;
 
   useEffect(() => {
     if (step !== 2) return;
@@ -105,12 +117,13 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     if (!headers) return;
     const matched = matchColumns(headers);
     if (missingRequired(matched).length) return;
-    const rows = validateImportRows(tableToRows(table, matched, detailsEnabled ? rowNumbers : undefined), undefined, region).filter((row) => !rowHasError(row));
+    const rows = validateImportRows(tableToRows(table, matched, detailsEnabled ? rowNumbers : undefined), undefined, region, sameOwners).filter((row) => !rowHasError(row));
     let cancelled = false;
     setPreviewing(true);
     setPreviewDone(false);
     setPreviewFailed(false);
     setServerIssues([]);
+    setServerErrors([]);
     if (rows.length === 0) {
       setPreviewing(false);
       setPreviewDone(true);
@@ -119,7 +132,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     void (async () => {
       const found: ImportIssue[] = [];
       for (let offset = 0; offset < rows.length; offset += IMPORT_PREVIEW_BATCH) {
-        const issues = await postPreview(fileName, requestRows(rows.slice(offset, offset + IMPORT_PREVIEW_BATCH)));
+        const issues = await postPreview(fileName, requestRows(rows.slice(offset, offset + IMPORT_PREVIEW_BATCH)), sameOwners);
         found.push(...issues);
       }
       if (!cancelled) {
@@ -138,7 +151,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     return () => {
       cancelled = true;
     };
-  }, [step, table, rowNumbers, fileName, detailsEnabled, region]);
+  }, [step, table, rowNumbers, fileName, detailsEnabled, region, sameOwners]);
 
   async function loadFile(file: File, choice: "auto" | "utf-8" | "big5") {
     setNotice("");
@@ -148,6 +161,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     setProgress("");
     setServerIssues([]);
     setServerErrors([]);
+    setSameOwners(NO_ANSWERS);
     const buffer = new Uint8Array(await file.arrayBuffer());
     setBytes(buffer);
     setFileName(file.name);
@@ -212,11 +226,13 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     setNotice("");
     setProgress(t("im_progress_n", { done: 0, total: rows.length }));
     try {
-      const result = await postImport("commit", fileName, rows, (doneRows, total) => {
+      const result = await postImport("commit", fileName, rows, sameOwners, (doneRows, total) => {
         setProgress(t("im_progress_n", { done: doneRows, total }));
       });
       const errors = result.errors.filter((issue) => issue.severity === "error");
-      setServerErrors(errors);
+      // Rows refused before weren't sent again: they stay named on the result page and in the download.
+      const sent = new Set(rows.map((row) => row.line));
+      setServerErrors((before) => [...before.filter((issue) => !sent.has(issue.line)), ...errors]);
       const created =
         result.created.properties +
         result.created.units +
@@ -243,12 +259,24 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     }
   }
 
+  /** An answer checks the rows again, so what the last save said no longer holds. */
+  function answer(change: (previous: SameOwners) => SameOwners) {
+    setFailed(false);
+    setNotice("");
+    setSameOwners(change);
+  }
+
+  function reasonOf(issue: ImportIssue) {
+    // These two sentences name a row: the same number as in the list.
+    return t(issue.key, (issue.key === "im_e_phone_name" || issue.key === "im_e_dup") && issue.vars?.n ? { ...issue.vars, n: fileLine(Number(issue.vars.n)) } : issue.vars);
+  }
+
   function describeIssue(issue: ImportIssue) {
     const fields = issueFields(issue).map((field) => {
       const index = mapping?.[field];
       return index === null || index === undefined ? fieldLabel(field, locale) : table[0]?.[index] || fieldLabel(field, locale);
     });
-    const reason = t(issue.key, issue.vars);
+    const reason = reasonOf(issue);
     const guidance = issue.key === "im_e_date" ? ` ${t("im_date_format_help")}` : "";
     return `${fields.length ? `${fields.join(" / ")}: ` : ""}${reason}${guidance}`;
   }
@@ -263,7 +291,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     const extra = new Map<number, string>();
     for (const issue of [...serverIssues, ...serverErrors]) {
       if (issue.severity !== "error") continue;
-      const text = t(issue.key, issue.vars);
+      const text = reasonOf(issue);
       extra.set(issue.line, extra.has(issue.line) ? `${extra.get(issue.line)}；${text}` : text);
     }
     const lines: string[][] = [[...(table[0] ?? []), t("im_problem_col")]];
@@ -272,7 +300,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       seen.add(row.line);
       const reason = row.issues
         .filter((issue) => issue.severity === "error")
-        .map((issue) => t(issue.key, issue.vars))
+        .map(reasonOf)
         .join("；");
       lines.push([...(table[row.line - 1] ?? []), reason]);
     }
@@ -301,7 +329,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       {notice ? (
         <div className="alert bad" data-testid="import-notice" style={{ margin: "12px 0" }}>
           {notice}
-          {failed && !busy ? (
+          {failed && !busy && !refused.length ? (
             <button className="btn" type="button" data-testid="import-retry" style={{ marginLeft: 12 }} onClick={() => void runCommit()}>
               {t("im_retry")}
             </button>
@@ -402,7 +430,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
         <div className="card pad" data-testid="import-preview">
           <div className="import-preview-hd">
             <b>{fileName}</b>
-            <button className="btn sm" type="button" data-testid="import-restart" onClick={() => setStep(1)}>
+            <button className="btn sm" type="button" data-testid="import-restart" disabled={busy} onClick={() => setStep(1)}>
               {t("im_restart")}
             </button>
             <span>
@@ -425,13 +453,41 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
               {t("im_unit")}
             </span>
           </div>
+          {ownerQuestions.map((question) => (
+            <div className="alert" key={`${question.kind}-${question.value}`} data-testid="import-owner-question" role="group" aria-label={question.name}>
+              <p>
+                {t(question.key, { name: question.name, props: question.count > 3 ? t("im_owner_q_props", { props: question.props, n: question.count }) : question.props, email: question.email })}
+              </p>
+              <p className="small">{t(question.email ? "im_owner_q_email_note" : "im_owner_q_no")}</p>
+              <button
+                className="btn sm"
+                type="button"
+                data-testid="import-owner-same"
+                disabled={busy || previewing}
+                onClick={() => answer((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] }))}
+              >
+                {t("im_owner_q_yes")}
+              </button>
+              {question.email ? (
+                <button
+                  className="btn sm"
+                  type="button"
+                  data-testid="import-owner-other"
+                  disabled={busy || previewing}
+                  onClick={() => answer((previous) => ({ ...previous, other: [...previous.other, question.value] }))}
+                >
+                  {t("im_owner_q_other")}
+                </button>
+              ) : null}
+            </div>
+          ))}
           {previewDone && importableCount === 0 ? (
             <p className="alert" data-testid="import-nothing" role="status">
               {t("im_nothing")}
             </p>
           ) : null}
           <p className="small muted" data-testid="import-row-count">
-            {t("im_preview_help")}{" "}
+            {refused.length ? null : <>{t("im_preview_help")}{" "}</>}
             <span data-testid="import-encoding-value">{detected}</span> {t("im_rows_n", { n: Math.max(0, table.length - 1) })}
           </p>
           {ignoredIds.length ? (
@@ -443,7 +499,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             <table className="t" data-testid="import-preview-table">
               <thead>
                 <tr>
-                  {detailsEnabled ? <th>{t("im_source_line")}</th> : null}
+                  {reasons ? <th>{t("im_source_line")}</th> : null}
                   <th>{t("im_col_status")}</th>
                   <th>{t("im_col_property")}</th>
                   <th>{t("im_col_space")}</th>
@@ -457,10 +513,10 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
                   const status = rowStatus(row, t, previewDone);
                   return (
                     <tr key={row.line} data-testid="import-issue-row" data-line={row.line}>
-                      {detailsEnabled ? <td>{row.line}</td> : null}
-                      <td className={status.ok ? "import-ok" : "import-warn"} style={detailsEnabled ? { whiteSpace: "normal", minWidth: 180, maxWidth: 440, overflowWrap: "anywhere" } : undefined}>
-                        {status.text}
-                        {detailsEnabled ? mergeImportErrors(row.issues).map((issue, index) => (
+                      {reasons ? <td>{fileLine(row.line)}</td> : null}
+                      <td className={status.ok ? "import-ok" : "import-warn"} style={reasons ? { whiteSpace: "normal", minWidth: 180, maxWidth: 440, overflowWrap: "anywhere" } : undefined}>
+                        {reasons && !detailsEnabled ? null : status.text}
+                        {reasons ? mergeImportErrors(row.issues).map((issue, index) => (
                           <div key={`${issue.key}-${index}`}>{describeIssue(issue)}</div>
                         )) : null}
                       </td>
@@ -496,9 +552,12 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             </p>
           ) : null}
           <div className="import-foot">
-            <button className="btn" type="button" data-testid="import-errors-csv" disabled={problemRows.length === 0 && (!detailsEnabled || serverErrors.length === 0)} onClick={downloadProblems}>
+            <button className="btn" type="button" data-testid="import-errors-csv" disabled={problemRows.length === 0} onClick={downloadProblems}>
               {t("im_dl_problems")}
             </button>
+            {previewDone && ownerQuestions.length ? (
+              <p className="small" data-testid="import-owner-left" role="status">{t("im_owner_q_left", { n: ownerQuestions.length })}</p>
+            ) : null}
             <button className="btn pri" type="button" data-testid="import-run" disabled={busy || !canRun} onClick={() => void runCommit()}>
               {importableCount > 0 ? t("im_run", { n: importableCount }) : t("im_run_empty")}
             </button>
@@ -551,6 +610,23 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       ) : null}
     </div>
   );
+}
+
+/** One question per name in the file, and one per owner already in Condola and Email in the file. */
+export function ownerQuestionsOf(rows: ParsedImportRow[]) {
+  const questions = new Map<string, { kind: "file" | "saved"; value: string; key: string; name: string; props: string; count: number; email: string }>();
+  for (const issue of rows.flatMap((row) => row.issues)) {
+    const name = String(issue.vars?.name ?? "");
+    if (issue.key === "im_e_owner_ask") questions.set(`file:${name}`, { kind: "file", value: name, key: "im_owner_q_file", name, props: "", count: 0, email: "" });
+    if (issue.key === "im_e_owner_saved") {
+      const props = String(issue.vars?.props ?? "");
+      const email = String(issue.vars?.email ?? "");
+      const value = savedAnswer(String(issue.vars?.id ?? ""), email);
+      const key = `im_owner_q_saved${email ? "_email" : ""}${props ? "" : "_none"}`;
+      questions.set(`saved:${value}`, { kind: "saved", value, key, name, props, count: Number(issue.vars?.count ?? 0), email });
+    }
+  }
+  return [...questions.values()];
 }
 
 function PreviewCell({ bad, title, text }: { bad: boolean; title: string; text: string }) {
@@ -663,11 +739,11 @@ function requestRows(rows: ParsedImportRow[]): ImportRequestRow[] {
   }));
 }
 
-async function postPreview(fileName: string, rows: ImportRequestRow[]) {
+async function postPreview(fileName: string, rows: ImportRequestRow[], sameOwners: SameOwners) {
   const response = await fetch("/api/import", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ mode: "preview", fileName, rows }),
+    body: JSON.stringify({ mode: "preview", fileName, rows, sameOwners }),
   });
   const body = (await response.json()) as { issues?: ImportIssue[]; error?: string; vars?: Record<string, string | number> };
   if (!response.ok) throw body;
@@ -678,12 +754,13 @@ async function postImport(
   mode: "commit",
   fileName: string,
   rows: ImportRequestRow[],
+  sameOwners: SameOwners,
   onProgress: (done: number, total: number) => void,
 ): Promise<ImportResult> {
   const response = await fetch("/api/import", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ mode, fileName, rows }),
+    body: JSON.stringify({ mode, fileName, rows, sameOwners }),
   });
   if (!response.ok || !response.body) {
     const body = await response.json().catch(() => ({ error: "im_none" }));
