@@ -64,7 +64,7 @@ export function FilterTabs({kind,locale,tab,q,counts,onlyAll=false}:{kind:ListKi
     {tabs.map(key=><Link key={key} href={mgt175Href(kind,{q,tab:key})} aria-current={key===tab?"page":undefined}>{labels[key]} <span className="num">{counts[key]}</span></Link>)}
   </nav>;
 }
-function status(row:ListRow,locale:Locale) {
+export function status(row:ListRow,locale:Locale) {
   const t=makeT(locale),l=leasesCopy(locale),p=propertyCopy(locale),m=moneyPageCopy(locale),c=tenantsCopy(locale),today=brandV3TodayCopy(locale);
   if(row.room) return mgt172RoomStatus(row.room,locale);
   const words:Record<string,[string,string]> = {

@@ -68,7 +68,7 @@ async function reportLease() {
   }
   return { a, lease: l };
 }
-const report = async (s: Session, leaseId: string) => (await recordPayment(s, { leaseId, amountMajor: 500, paidOn: "2090-04-03", last5: "12345", reference: "" })).paymentId;
+const report = async (s: Session, leaseId: string) => (await recordPayment(s, { leaseId, amountMajor: 500, paidOn: "2026-04-03", last5: "12345", reference: "" })).paymentId;
 const payment = async (id: string) => (await db.query<{ status: string; reason: string | null }>("SELECT status::text, rejected_reason AS reason FROM payments WHERE id=$1", [id])).rows[0];
 const OUTBOUND = ["app.b028_notification_events", "app.b028_notification_event_recipients", "app.b028_delivery_attempt_events", "app.b028_recipient_claims", "app.b033_push_fallbacks", "app.b010_payment_requirements", "app.b028_delivery_attempts", "app.b028_center_events", "app.b028_center_recipients", "app.b033_push_reservations",
   "app.b010_source_events", "app.b017_occurrences", "public.line_push_usage", "public.notifications", "public.deliveries", "public.email_log"];
@@ -151,7 +151,7 @@ test("MGT-169-AC2: an empty or over-500-character reason writes nothing; 500 cha
 test("MGT-169-AC4 (Q39): a report the tenant just withdrew or edited is refused with the race result and stays as the tenant left it", async () => {
   await flags({ report: true });
   const f = await reportLease();
-  const change = (kind: "edit" | "withdraw", paymentId: string) => changeTenantReport(f.a.s, { requestId: randomUUID(), paidOn: "2090-04-04", last5: "54321", reference: "", kind, paymentId,
+  const change = (kind: "edit" | "withdraw", paymentId: string) => changeTenantReport(f.a.s, { requestId: randomUUID(), paidOn: "2026-04-04", last5: "54321", reference: "", kind, paymentId,
     ...(kind === "edit" ? { amountMajor: 400 } : {}) }, { waits: [20, 40] });
   const withdrawn = await report(f.a.s, f.lease);
   assert.equal((await change("withdraw", withdrawn)).state, "changed");
@@ -361,7 +361,7 @@ test("Codex r2 #1 + Design Session (MGT-169-AC3): the row's 看紀錄 keeps its 
   assert.equal(april.rejected?.[f.lease], undefined);
   assert.ok(april.rejectedLog?.includes(f.lease));
   // Staff record a payment that settles April; April keeps its log.
-  await recordPayment(staff.admin, { leaseId: f.lease, amountMajor: 1000, paidOn: "2090-04-05", last5: "11111", reference: "" });
+  await recordPayment(staff.admin, { leaseId: f.lease, amountMajor: 1000, paidOn: "2026-04-05", last5: "11111", reference: "" });
   assert.ok((await lines("2090-04")).rejectedLog?.includes(f.lease));
   // The next report now belongs to May; rejecting it puts it on May's row only.
   const pending = (await db.query<{ id: string }>("SELECT id::text FROM payments WHERE lease_id=$1 AND status='submitted' ORDER BY created_at", [f.lease])).rows.map(r => r.id);
