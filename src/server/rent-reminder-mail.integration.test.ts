@@ -302,12 +302,111 @@ async function coTenant(email: string | null, role = "co_tenant") {
   return id;
 }
 
-test("a lease with two tenants: each gets one, at their own address", async () => {
+test("a lease with two tenants: only the main tenant gets it", async () => {
   await coTenant(SECOND);
-  await coTenant("not-a-tenant@example.test", "occupant");
+  await coTenant("occupant@example.test", "occupant");
   await run();
   await run();
-  assert.deepEqual(mails.map(mail => mail.to).sort(), [TENANT, SECOND].sort());
+  assert.deepEqual(mails.map(mail => mail.to), [TENANT]);
+  // A second person marked as main tenant doesn't add a mail.
+  await coTenant("second-primary@example.test", "primary");
+  await due(bill.invoice, -1);
+  await run();
+  assert.deepEqual(mails.map(mail => mail.to), [TENANT, TENANT]);
+});
+
+test("the other answer, with the one marked line changed: each tenant gets their own", async () => {
+  const definition = (await db.query<{ d: string }>("SELECT pg_get_functiondef('app.rent_reminder_mail_tenants(uuid,uuid)'::regprocedure) AS d")).rows[0].d;
+  const marked = /AND lp\.role='primary' ORDER BY .* -- who gets it/;
+  assert.match(definition, marked);
+  await db.query(definition.replace(marked, "AND lp.role IN ('primary','co_tenant')"));
+  try {
+    await coTenant(SECOND);
+    await coTenant("occupant@example.test", "occupant");
+    await run();
+    await run();
+    assert.deepEqual(mails.map(mail => mail.to).sort(), [TENANT, SECOND].sort());
+  } finally { await db.query(definition); }
+});
+
+test("at most two mails for one bill, also when the main tenant changes and the due date moves", async () => {
+  await run();
+  await due(bill.invoice, -1);
+  await run();
+  const next = await coTenant(SECOND);
+  await db.query("UPDATE lease_parties SET role=CASE WHEN contact_id=$2 THEN 'primary' ELSE 'co_tenant' END::lease_party_role WHERE lease_id=$1", [bill.lease, next]);
+  for (const days of [3, -1]) { await due(bill.invoice, days); await run(); }
+  assert.deepEqual(mails.map(mail => mail.to), [TENANT, TENANT]);
+});
+
+/** A tenant's payment report: 1,000 of a bill of 18,500 unless given. */
+async function report(contactId: string, amount = 100_000) {
+  return (await db.query<{ id: string }>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
+    SELECT org_id,property_id,id,$2,'TWD',$3,now()::date,'bank_transfer','12345','submitted','tenant_portal',$4 FROM leases WHERE id=$1 RETURNING id::text`,
+  [bill.lease, contactId, amount, USERS.tenant2])).rows[0].id;
+}
+const refuse = (id: string) => db.query("UPDATE payments SET status='rejected',rejected_reason='Synthetic' WHERE id=$1", [id]);
+/** The same rows as if the plan had been made the day before. */
+async function nextDay() {
+  await db.query("SET session_replication_role=replica");
+  await db.query("UPDATE app.b010_source_events SET local_date=local_date-1");
+  await db.query("UPDATE invoices SET due_date=due_date-1 WHERE id=$1", [bill.invoice]);
+  await db.query("SET session_replication_role=origin");
+}
+
+test("a payment report waiting before planning: nothing is planned, for either tenant's report and any amount", async () => {
+  const second = await coTenant(SECOND);
+  for (const [who, amount] of [[contact, 100], [second, 100], [contact, 1_850_000]] as const) {
+    const id = await report(who, amount);
+    for (const days of [3, -1]) {
+      await due(bill.invoice, days);
+      await run();
+      assert.equal(mails.length, 0);
+      assert.deepEqual(await written(), nothing);
+    }
+    await db.query("DELETE FROM payments WHERE id=$1", [id]).catch(() => refuse(id));
+  }
+  await run();
+  assert.equal(mails.length, 1, "no report is waiting any more");
+});
+
+test("a payment report that arrives between planning and sending stops the mail", async () => {
+  await newBill(bill.lease, 3);
+  onSend = async () => { await report(contact); };
+  assert.equal((await run()).planned, 2);
+  assert.equal(mails.length, 1, "the report came in while the first mail went out");
+  await run();
+  assert.equal(mails.length, 1);
+  assert.deepEqual((await attempts()).map(a => a.status).sort(), ["accepted", "queued"]);
+});
+
+test("a payment report that arrives after a mail was claimed stops it too", async () => {
+  await db.query("SELECT app.rent_reminder_mail_schedule($1,$2,now())", [ORG_ID, bill.invoice]);
+  const claim = (await db.query<{ attempt_id: string; token: string }>("SELECT * FROM app.rent_reminder_mail_claim($1,120)", [ORG_ID])).rows[0];
+  const id = await report(contact);
+  await db.query("SELECT set_config('app.active_org_id',$1,false)", [ORG_ID]);
+  const start = async () => (await db.query("SELECT app.b136_email_start($1,$2,$3) AS context", [ORG_ID, claim.attempt_id, claim.token])).rows[0].context;
+  assert.equal(await start(), null);
+  await refuse(id);
+  assert.equal((await start())?.email, TENANT, "only the report held it back");
+});
+
+test("a report refused after the day has passed brings no late mail; the overdue mail follows its own date", async () => {
+  // One bill was planned before the report came, the other was not planned at all.
+  await db.query("SELECT app.rent_reminder_mail_schedule($1,$2,now())", [ORG_ID, bill.invoice]);
+  const other = await newBill(bill.lease, 3);
+  const id = await report(contact);
+  await run();
+  await nextDay();
+  await due(other.invoice, 2);
+  await refuse(id);
+  await run();
+  assert.equal(mails.length, 0);
+  assert.deepEqual((await attempts()).map(a => a.status), ["queued"]);
+  await due(bill.invoice, -1);
+  await due(other.invoice, -1);
+  await run();
+  assert.deepEqual(mails.map(mail => mail.subject), Array(2).fill("[測試] 租多啦｜4 月帳單已過繳款日"));
 });
 
 test("no Email, an archived contact, a tenant who turned reminders off, and an English-language contact get nothing", async () => {
@@ -382,7 +481,9 @@ test("this setting opens Email only, and only the service can plan or claim", as
     has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('authenticated',p.oid,'EXECUTE') AS others
     FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'rent_reminder_mail%' ORDER BY 1`)).rows;
   assert.deepEqual(rights, [
+    { name: "rent_reminder_mail_allows", service: false, others: false },
     { name: "rent_reminder_mail_claim", service: true, others: false }, { name: "rent_reminder_mail_fence", service: false, others: false },
-    { name: "rent_reminder_mail_on", service: false, others: false }, { name: "rent_reminder_mail_schedule", service: true, others: false },
+    { name: "rent_reminder_mail_on", service: false, others: false }, { name: "rent_reminder_mail_report_waiting", service: false, others: false },
+    { name: "rent_reminder_mail_schedule", service: true, others: false }, { name: "rent_reminder_mail_tenants", service: false, others: false },
   ]);
 });
