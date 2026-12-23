@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { ContextError, FALLBACK_MAX_PAGES, RETRY_DELAYS_MS, makeGetJson, parseRetryDelaysEnv, resolveContext } from "./ci-pr-context.mjs";
 
@@ -557,6 +557,54 @@ test("the CLI writes body, title and base from the API, sends the token only as 
         [fallback(1), "Bearer secret-token-value"],
       ]);
     });
+  } finally {
+    server.close();
+  }
+});
+
+test("the CLI on a tag asks git whether the commit is on the default branch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ci-pr-context-tag-")), script = resolve("scripts/ci-pr-context.mjs");
+  const git = (...args) => {
+    const r = spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "1");
+  const before = git("rev-parse", "HEAD");
+  git("checkout", "-q", "-b", "feat/1");
+  git("commit", "-q", "--allow-empty", "-m", "2");
+  git("checkout", "-q", "main");
+  git("merge", "-q", "--no-ff", "-m", "merge", "feat/1");
+  const merge = git("rev-parse", "HEAD");
+  git("commit", "-q", "--allow-empty", "-m", "main moved on");
+  const newest = git("rev-parse", "HEAD");
+  git("checkout", "-q", "--detach", merge);
+  const eventFile = join(dir, "event.json");
+  writeFileSync(eventFile, JSON.stringify({ repository: { default_branch: "main" } }));
+  const server = createServer((req, res) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify([mergedAs(7, merge)])); });
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  const env = { ...process.env, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_EVENT_PATH: eventFile, GITHUB_REF_NAME: "rel-1", GITHUB_REPOSITORY: REPO,
+    GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GH_API_TOKEN: "" };
+  const run = out => new Promise(done => {
+    const child = spawn("node", [script, out], { env, cwd: dir });
+    let text = "";
+    child.stdout.on("data", c => { text += c; });
+    child.stderr.on("data", c => { text += c; });
+    child.on("close", status => done({ status, text }));
+  });
+  try {
+    git("update-ref", "refs/remotes/origin/main", newest);
+    let r = await run(join(dir, "on-main"));
+    assert.equal(r.status, 0, r.text);
+    assert.equal(readFileSync(join(dir, "on-main", "base"), "utf8"), before);
+    // origin/main without this commit, or no origin/main at all: no guess
+    git("update-ref", "refs/remotes/origin/main", before);
+    r = await run(join(dir, "off-main"));
+    assert.equal(r.status, 1);
+    assert.match(r.text, /expected one PR with head branch rel-1/);
+    git("update-ref", "-d", "refs/remotes/origin/main");
+    assert.equal((await run(join(dir, "unknown"))).status, 1);
   } finally {
     server.close();
   }

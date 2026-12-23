@@ -25,7 +25,8 @@
 //     moved on still finds it). Base = origin/<PR base branch>.
 //     Without such a PR, a HEAD that is already on the default branch (a release
 //     tag, or a branch made at an older merge) is handled like a dispatch on
-//     the default branch: the PR merged as HEAD, base HEAD^1.
+//     the default branch: the PR merged as HEAD, base HEAD^1. GitHub runs the
+//     tag's own copy of this file, so tags made before 2026-12-23 still fail.
 //   - anything else (e.g. a direct push that no PR merged): an error. The PR
 //     rules (R2 Spec-Change, R4 Verification) need a PR body.
 //
