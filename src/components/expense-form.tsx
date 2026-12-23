@@ -94,13 +94,14 @@ export function ExpenseForm({
       </div>
       <div className="fg">
         <label className="f">{t("i_category")}</label>
-        <select className="inp" name="category" data-testid="expense-category" defaultValue={defaults.category} required>
+        <select className="inp" name="category" data-testid="expense-category" defaultValue={defaults.category} required aria-describedby={lockFinancial ? "expense-category-hint" : undefined}>
           {categories.map((category) => (
             <option key={category.value} value={category.value}>
               {category.label}
             </option>
           ))}
         </select>
+        {lockFinancial ? <p className="small muted" id="expense-category-hint" data-testid="expense-category-hint">{t("i_expense_category_locked")}</p> : null}
       </div>
       <div className="fg">
         <label className="f">{t("i_amount_label")}</label>

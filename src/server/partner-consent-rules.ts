@@ -33,6 +33,33 @@ export type PartnerEvidence = {
 
 export const partnerDocumentConfig = rawConfig as PartnerDocumentConfig;
 
+/**
+ * The oldest privacy document a company's acceptance may be of. A company is asked again only when this is raised.
+ * Only Ron raises it, and he decides each time what is a major change. A major change gives the document a new number
+ * and raises this minimum in the same change; for any other change of the text both stay as they are.
+ */
+export const PARTNER_PRIVACY_MIN_VERSION = "v3.0";
+
+const DOCUMENT_NUMBER = /^v(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/;
+
+/** "v3.0" as numbers. Null for any other form. */
+export function partnerDocumentNumber(version: unknown): readonly [number, number] | null {
+  const parts = typeof version === "string" ? DOCUMENT_NUMBER.exec(version) : null;
+  return parts && [Number(parts[1]), Number(parts[2])];
+}
+
+/**
+ * Whether a stored version ("v3.0@2099-12-31") is at least this document number. The date behind the @ is not compared:
+ * it can be a placeholder that is later than the real date.
+ */
+export function partnerVersionAtLeast(stored: unknown, minimum: string): boolean {
+  if (typeof stored !== "string") return false;
+  const [version, date, ...more] = stored.split("@");
+  const own = partnerDocumentNumber(version), least = partnerDocumentNumber(minimum);
+  if (!own || !least || more.length || !partnerISODate(date)) return false;
+  return own[0] !== least[0] ? own[0] > least[0] : own[1] >= least[1];
+}
+
 export function partnerFlag(value: unknown): PartnerFlag {
   return value === "on" || value === "org" ? value : "off";
 }
@@ -115,6 +142,7 @@ export function resolvePartnerDocument(
   if (!version?.trim() || `${version}@${privacyVersion}` !== entry.version) {
     throw new Error("privacy: 版本 header mismatch");
   }
+  if (!partnerDocumentNumber(version)) throw new Error("privacy: 版本 must be a number like v3.0");
   if (entry.effective_date !== privacyVersion || partnerDocumentHeader(text, "生效日期") !== privacyVersion) {
     throw new Error(`privacy: 生效日期 header must equal PRIVACY_VERSION ${privacyVersion}`);
   }
@@ -124,12 +152,14 @@ export function resolvePartnerDocument(
 // Privacy v3.0 only (no partner agreement). B-027's separate DB check
 // app.b027_require_partner_consent still demands an agreement row, so its
 // partner_consent_gate flag must stay OFF until a privacy-only migration.
+/** An acceptance counts from the minimum version on. It doesn't have to be of the text that is served now. */
 export function partnerConsentCovered(
   docs: readonly SelectedPartnerDocument[],
   rows: readonly PartnerEvidence[],
+  minimum: string = PARTNER_PRIVACY_MIN_VERSION,
 ): boolean {
   const [privacy] = docs;
   return docs.length === 1 && privacy.doc_type === "privacy" && /^[0-9a-f]{64}$/.test(privacy.sha256)
-    && rows.some(row => row.doc_type === "privacy" && row.version === privacy.version
-      && row.locale === privacy.locale && row.document_sha256 === privacy.sha256 && row.attested === true);
+    && rows.some(row => row.doc_type === "privacy" && partnerVersionAtLeast(row.version, minimum)
+      && row.locale === privacy.locale && /^[0-9a-f]{64}$/.test(row.document_sha256) && row.attested === true);
 }

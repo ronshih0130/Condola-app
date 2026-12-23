@@ -250,7 +250,7 @@ function writeFailure(result: Result<unknown>) {
 const show = (rev: string, path: string) => execFileSync("git", ["show", `${rev}:${path}`], { encoding: "utf8" });
 type PayCase = { leases: unknown[]; leaseId: string | null; history: unknown; money: unknown };
 // B-117: the 修改／撤回 actions are passed to the v3 body only (recorded like the report action).
-const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions"]; // B-064: the notification landing (via=n) is v3-only
+const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions", "@/server/ended-lease-bills", "@/components/v3/tenant/ended-bills"]; // TEN-64: Brand 3.0 only; B-064: the notification landing (via=n) is v3-only
 
 async function runPayPage(pageSource: string, libSource: string, c: PayCase, params: Record<string, unknown>) {
   const log: unknown[][] = [];
@@ -278,7 +278,8 @@ async function runPayPage(pageSource: string, libSource: string, c: PayCase, par
   const lib = jsx(libSource, name => { if (name in shared) return shared[name]; throw new Error(`Unmocked lib dependency: ${name}`); });
   const mocks: Record<string, unknown> = {
     ...shared,
-    "@/lib/tenant-lease": lib,
+    "@/lib/tenant-lease": lib, "@/lib/tenant-pay-home": {},
+    "@/lib/lease-open": { openLeaseCompany: () => assert.fail("TEN-64-AC7 is Brand 3.0 only") },
     "@/server/brand-v3": { brandV3EnabledForOrg: async (orgId: string) => { log.push(["flag", orgId]); return false; } },
     "@/server/consent-gate": { requireCurrentConsent: record("consent", undefined) },
     "@/server/brand-v2": { brandV2EnabledForOrg: record("brand_v2", true) },
@@ -352,6 +353,12 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';")
+        // Spec-Change: TEN-64 (CoS, 2026-12-23) — on an ended lease somebody who didn't sign reads their own reports without the balance's note, with 撤回 beside one that waits.
+        .replace("allowReport = true, v3 = false }:", "allowReport = true, balance = true, withdraw = false, v3 = false }:")
+        .replace("allowReport?: boolean; v3?: boolean }", "allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; /** TEN-64: 撤回 beside each report that waits. */ withdraw?: boolean; v3?: boolean }")
+        .replace('    <p className="small">{t.currentBillNote}</p>\n', '    {balance ? <p className="small">{t.currentBillNote}</p> : null}\n')
+        .replace("import { makeT, type Locale } from '@/i18n';\n", "$&import { brandV3TenantPayCopy } from '@/i18n/lanes/brand-v3-tenant-pay';\n")
+        .replace("{t.reportDetails}</Link></p>\n", `$&      {withdraw && report.status === 'submitted' ? <p><Link href={{ pathname, query: { withdraw: report.id } }} data-testid="tenant-report-withdraw">{brandV3TenantPayCopy(locale).withdraw}</Link></p> : null}\n`)
       : file === "src/server/payee.ts" ? withRefusedPayeeSave(show(PAY_BASE, file))
       : file === "src/components/dialogs.tsx" ? withEndedLeaseDialog(show(PAY_BASE, file))
       // Spec-Change: TEN-59-AC1 — nothing about the account for somebody who may not see it (one edit).
@@ -416,6 +423,7 @@ async function runS3Page(pageSource: string, libSource: string, c: S3Case, param
   const mocks: Record<string, unknown> = {
     ...shared,
     "@/lib/tenant-lease": lib,
+    "@/lib/lease-open": { openLeaseCompany: () => assert.fail("TEN-64-AC7 is Brand 3.0 only") },
     "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => { throw new Error("B089 gate while brand_v3 OFF"); } },
     "@/server/tenant-lease-history": { tenantLatestClosedLeaseForHandover: async () => { assert.fail("closed handover history while brand_v3 OFF"); }, tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
     "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },

@@ -9,6 +9,7 @@ import * as names from "../lib/cookie-names";
 import type * as auth from "./auth";
 import { FlowError } from "./errors";
 import { LOCKOUT_LIMIT, LOCKOUT_MS } from "./lockout";
+import * as person from "./person-lock";
 import * as limit from "./second-step-limit";
 import * as totp from "./totp";
 import type { Session } from "./types";
@@ -44,7 +45,7 @@ function core(open: boolean, purpose: "2fa" | "enroll" = "2fa", invite = true) {
     return { rows: [] };
   };
   const loaded = load<typeof auth>("./auth.ts", {
-    "node:crypto": crypto, "./totp": totp, "./second-step-limit": limit, "./errors": { FlowError },
+    "node:crypto": crypto, "./totp": totp, "./second-step-limit": limit, "./person-lock": person, "./errors": { FlowError },
     "./db": { query: run, withClient: (fn: (client: unknown) => unknown) => fn({ query: run }) },
     "./b041-session-context": { pickMintContextOn: async () => null, insertMintContextOn: async () => {} },
     "./audit": { writeAudit: async () => {} },
@@ -101,7 +102,36 @@ test("PLT-34 switching the step on in settings follows the same limit", async ()
   assert.deepEqual(kept.steps, ["reserve"]);
   const enabled = core(true, "enroll");
   assert.equal((await enabled.confirmMfa(session, handle, totp.totpCode(secret))).length, 6);
-  assert.deepEqual(enabled.steps, ["reserve", "enable", "clear"]);
+  // Spec-Change: person-lock.ts. Switching the step on holds the person's row, so it runs in a transaction.
+  assert.deepEqual(enabled.steps, ["reserve", "BEGIN", "enable", "COMMIT", "clear"]);
+});
+
+test("PLT-34 inside a transaction: the attempt is counted between two runs, and the answer is for that person and step only", async () => {
+  const steps: string[] = [];
+  const count = async (id: string, step: limit.SecondStep) => { steps.push(`count ${id === user ? "user" : "other"} ${step}`); return id === user; };
+  const run = (work: (db: never) => unknown) => limit.countingSecondStep(async use => {
+    const db = {} as never;
+    use(db); steps.push("run");
+    return work(db);
+  }, count);
+  assert.equal(await run(db => limit.secondStepCounted(db, user, "2fa")), true);
+  assert.deepEqual(steps.splice(0), ["run", "count user 2fa", "run"]);
+  // Between the runs the sign-in can turn out to be somebody else's: their attempt is counted on its own.
+  let runs = 0;
+  assert.equal(await run(db => limit.secondStepCounted(db, runs++ === 0 ? user : handle, "2fa")), false);
+  assert.deepEqual(steps.splice(0), ["run", "count user 2fa", "run", "count other 2fa", "run"]);
+  assert.equal(await run(db => [limit.secondStepCounted(db, user, "2fa"), limit.secondStepCounted(db, user, "enroll")].every(Boolean)), true);
+  assert.deepEqual(steps.splice(0), ["run", "count user 2fa", "run", "count user enroll", "run"]);
+});
+
+test("PLT-34 inside a transaction: when counting fails the code is not read, and without a count nothing answers", async () => {
+  let read = false;
+  await assert.rejects(limit.countingSecondStep(async use => {
+    const db = {} as never;
+    use(db); limit.secondStepCounted(db, user, "2fa"); read = true;
+  }, async () => { throw new Error("no connection"); }), { message: "no connection" });
+  assert.equal(read, false);
+  assert.throws(() => limit.secondStepCounted({} as never, user, "2fa"), limit.SecondStepUncounted);
 });
 
 test("PLT-34 the person is told to wait, keeps the return path, and sees no remaining count", async () => {

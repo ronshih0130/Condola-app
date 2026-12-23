@@ -41,6 +41,7 @@ import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { FlowError, isDbTimeout, logServerError } from "./errors";
 import { assertWithinUnreported, b087Enabled } from "./b087-report-guard";
 import { readTenantLeaseDue } from "./tenant-lease-due";
+import { endedLeaseSigner } from "./ended-lease-signer";
 import { brandV2Enabled } from "./brand-v2";
 import { assertRecordLast5, assertRecordMethodAllowed, parseRecordMethod, recordDigestPayload, resolveRecordMethod, type RecordMethod } from "./b078-record-method";
 import { deliveryPlan, outboundNote, SANDBOX_NOT_SENT } from "./outbound";
@@ -71,7 +72,7 @@ import { addressKey } from "./owner-import";
 import { assertPerm } from "./perms";
 import { leaseIdentityReady } from "./id-docs";
 import { identityRequiredForSigning } from "./id-sign-gate";
-import { recordInitialVisitOn } from "./b088-visit";
+import { recordInitialVisitOn, recordStaffReporterOn, type StaffReporter } from "./b088-visit";
 import type { VisitInput } from "./b088-visit-rules";
 import { authEmailTaken, mintPortalLoginEmail, portalLoginEmail } from "./portal-login";
 import { leaseTermsFactsOn } from "./lease-terms";
@@ -2197,13 +2198,14 @@ export async function recordPayment(
   if (session.kind === "tenant") {
     const paymentId = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
     await assertCustomAuthorityOn(client, session, "pay.record");
-      const lease = await one<{ property_id: string; currency: string; org_id: string; status: string }>(
+      const lease = await one<{ property_id: string; currency: string; org_id: string; status: string; signs: boolean }>(
         client,
-        `SELECT property_id::text, currency, org_id::text, status::text FROM leases WHERE id = $1`,
-        [input.leaseId],
+        `SELECT property_id::text, currency, org_id::text, status::text, ${endedLeaseSigner("leases", "$2")} AS signs FROM leases WHERE id = $1`,
+        [input.leaseId, session.userId],
       );
-      // TEN-59-AC1: as for a report with a screenshot (app.tenant_lease_reportable); the open bill is checked below.
-      if (!["active", "pending_signature", "ended", "terminated"].includes(lease.status)) throw new FlowError("errors.forbidden");
+      // TEN-59-AC1, TEN-64: as for a report with a screenshot (app.tenant_lease_reportable). After the end only somebody who
+      // signed reports, and this is decided before anything about a bill is read; the open bill is checked below.
+      if (!(["ended", "terminated"].includes(lease.status) ? lease.signs : ["active", "pending_signature"].includes(lease.status))) throw new FlowError("errors.forbidden");
       if (lease.currency === "TWD" && !/^\d{5}$/.test(input.last5)) throw new FlowError("errors.last5");
       const balance = await openBalance(client, input.leaseId, lease.org_id);
       if (balance <= 0) throw new FlowError("errors.noInvoice");
@@ -3002,11 +3004,14 @@ export async function createTicket(
   input: { leaseId: string; category: string; title: string; description: string; priority?: string; repairCategory?: unknown; helperDraft?: string },
   visit?: VisitInput & { requestId: string },
   receipt?: { requestId: string; digest: string },
+  reporter?: StaffReporter,
 ) {
   // B-088 (TEN-56-AC1): only the tenant 3.0 form passes a visit choice; without one, every statement below is unchanged.
   if (visit && session.kind !== "tenant") throw new FlowError("errors.forbidden");
   // B-074 A3 (MGT-143-AC3): only the staff photo-first repair passes a request receipt; without one, nothing changes.
   if (receipt && session.kind !== "staff") throw new FlowError("errors.forbidden");
+  // MGT-205 (AC1, AC5): only the staff 3.0 forms say whose repair it is and when that tenant is home; without it, nothing changes.
+  if (reporter && session.kind !== "staff") throw new FlowError("errors.forbidden");
   session = await guardEffectiveSession(session, "tickets.update");
   const repairCategory = parseRepairCategory(input.repairCategory);
   if (repairCategory !== undefined && (session.kind !== "tenant" || !(await brandV3EnabledForOrg(session.orgId)))) throw new FlowError("errors.notFound");
@@ -3026,6 +3031,8 @@ export async function createTicket(
         [input.leaseId, session.userId],
       );
       if (!contact) throw new FlowError("errors.forbidden");
+      // Somebody who has moved out reports nothing new; the insert policy says the same. First: after a terminated lease they can't read the home either.
+      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) throw new FlowError("errors.repairMovedOut");
       const target = await admitLeaseArchiveAncestry(client, lease.org_id, input.leaseId);
       await assertCurrentArchiveCaller(client, session);
       if (target.property_id !== lease.property_id || target.unit_id !== lease.unit_id || target.target_room_id !== lease.target_room_id) throw new FlowError("errors.notFound");
@@ -3084,6 +3091,8 @@ export async function createTicket(
       const prior = await one<{ id: string | null }>(client, `SELECT app.b074_photo_repair_lookup($1,$2,$3)::text AS id`, [session.orgId, receipt.requestId, receipt.digest]);
       if (prior.id) return { ticketId: prior.id, tryoutOrgId: null };
     }
+    // The tenant's form and the helper wait at this lock too: without it, two repairs saved at the same moment read the same number and the later one is refused.
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`tickets:${session.orgId}`]);
     const number = await one<{ n: string }>(
       client,
       `SELECT (coalesce(max(ticket_number), 1000) + 1)::text AS n FROM maintenance_tickets WHERE org_id = $1`,
@@ -3110,6 +3119,7 @@ export async function createTicket(
     );
     await client.query(`SELECT app.note_ticket_opened($1::uuid)`, [ticket.id]);
     if (receipt) await client.query(`SELECT app.b074_photo_repair_store($1,$2,$3,$4)`, [session.orgId, receipt.requestId, receipt.digest, ticket.id]);
+    if (reporter) await recordStaffReporterOn(client, session, ticket.id, reporter);
     await assertCurrentArchiveCaller(client,session);
     return { ticketId: ticket.id, tryoutOrgId: null };
   }), requireOrgScope(session));

@@ -272,10 +272,11 @@ test("mint: session and context are atomic; a failing context write rolls the se
   assert.equal(await count("SELECT count(*)::int n FROM app.session_contexts WHERE user_id=$1", [USERS.tenant2]), 1);
 });
 
-test("mint lock order: a staff mint waits on the member row (before the principal), so a concurrent suspension cannot deadlock it", async () => {
-  // Suspension order is member -> principal (S-a2.1). The mint locks the member row FOR SHARE before its
-  // auth_sessions INSERT takes the principal's KEY SHARE, so it queues behind the suspension instead of holding
-  // the principal; afterwards the suspended grant yields no context and the sign-in itself still succeeds.
+// Spec-Change: person-lock.ts. The person's own row is the first lock of every sign-in and every ending; the member row
+// comes after it. The suspension's trigger holds the person, so the mint queues there (before: on the member row).
+test("mint lock order: a staff mint waits on the person's row (before the member row), so a concurrent suspension cannot deadlock it", async () => {
+  // The suspension's own UPDATE takes the principal in its trigger (S-a2.1), so the mint queues behind it and holds
+  // nothing meanwhile; afterwards the suspended grant yields no context and the sign-in itself still succeeds.
   const suspender = new Client({ connectionString: clone!.url });
   await suspender.connect();
   try {
@@ -290,7 +291,7 @@ test("mint lock order: a staff mint waits on the member row (before the principa
       if (!waiting) await new Promise(resolve => setTimeout(resolve, 10));
     }
     assert.equal(settled, false, "the mint waits for the suspension");
-    assert.match(waiting ?? "", /FROM public\.org_members WHERE id=\$1::uuid FOR SHARE/, "queued on the member row before any session INSERT");
+    assert.match(waiting ?? "", /FROM auth\.users WHERE id = \$1::uuid FOR NO KEY UPDATE$/, "queued on the person's row before any session INSERT");
     await suspender.query("COMMIT");
     const token = await minting;
     const sid = (await db.query("SELECT id FROM auth_sessions WHERE token_hash=$1", [sessionTokenHash(token)])).rows[0].id;

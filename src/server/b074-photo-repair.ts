@@ -8,6 +8,7 @@ import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { can, canTicketPhotos } from "./perms";
 import { isUuid } from "./repair-rules";
+import { staffAnswerFormOn } from "./staff-visit-answer";
 import type { Session } from "./types";
 
 /**
@@ -161,7 +162,9 @@ export async function createPhotoRepair(input: Session, body: unknown, deps: Dep
     if (found.leases.length > 1) return { ok: false, error: "multiple" };
     const ticketId = await createTicket(session,
       { leaseId: found.leases[0], category: "other", title: description || PHOTO_REPAIR_DEFAULT_TITLE, description },
-      undefined, { requestId, digest });
+      undefined, { requestId, digest },
+      // MGT-205-AC5: the lease's one tenant is whose repair it is. Nobody is asked here, so with two or more the repair page asks.
+      ...(await staffAnswerFormOn(session) ? [{ requestId, contactId: null, slots: null, asked: false }] : []));
     return { ok: true, ticketId };
   } catch (error) {
     if (error instanceof FlowError && (error.key === "errors.forbidden" || error.key === "errors.notFound")) return { ok: false, error: error.key };

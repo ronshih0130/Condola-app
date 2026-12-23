@@ -18,6 +18,7 @@ import { PendingSubmit } from "@/components/pending-submit";
 import { BACKUP_COOKIE, backupDisplay } from "@/server/backup";
 import { actionLineLogin, actionSecondFactor, actionSignIn } from "@/server/auth-actions";
 import { actionResendSignup } from "@/server/signup-actions";
+import { passwordOtherDevicesCopy } from "@/i18n/lanes/password-other-devices";
 import { CHALLENGE_COOKIE, peekChallenge } from "@/server/auth";
 import { appFooterText, footerHasProductLine } from "@/line-copy";
 import { demoModeEnabled, lineLoginEnabled, showDemoLineCopy } from "@/server/demo";
@@ -109,6 +110,7 @@ export default async function LoginPage({
           </div>
         ) : null}
         {params.reset === "1" ? <div className="alert ok">{t("i_password_updated")}</div> : null}
+        {params.reset === "devices" ? <div className="alert warn" role="status">{passwordOtherDevicesCopy(prefs.locale).login}</div> : null}
         {errorKey ? (
           <div className="alert bad" data-testid="login-error">
             {params.error === "wait" ? t("i_portal_invite_locked") :
