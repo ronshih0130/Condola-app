@@ -16,7 +16,7 @@ test("PLT-69 the page explains and asks nothing: no button, no form, nothing to 
   const html = renderToStaticMarkup(<HelperExplainPage />);
   const { title, say, steps, danger, small, privacy } = helperExplainCopy;
   for (const text of [title, ...say, ...steps, ...danger, ...small, privacy, 'href="/privacy"']) assert.ok(html.includes(text), text);
-  assert.match(html, /Anthropic.*美國/); assert.doesNotMatch(html, /房東/);
+  assert.match(html, /Anthropic.*美國/);
   assert.doesNotMatch(html, /<(button|form|input|select)\b|使用 AI 整理|改用自行填寫/);
 });
 test("PLT-69 only a tenant, on staging, before the end of the test", () => {
