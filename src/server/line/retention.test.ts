@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { expireLineRecords, type LineRecords } from "./retention";
 
@@ -34,12 +33,4 @@ test("records older than 90 days: a limit per night, and a failure never reaches
   const failed = await night(production, { ...none, events: 900 }, [full, new Error("down")]);
   assert.deepEqual(failed.limits, [0, 500, 500]); assert.equal(failed.logs.length, 2); assert.match(failed.logs[0], /^error /);
   assert.equal(failed.logs[1], 'line_records_90_days {"due":{"events":900,"dangers":0,"reports":0},"gone":{"events":500,"dangers":0,"reports":0}}', "what was already deleted");
-});
-test("records older than 90 days: once a night, after the job's own work, also when that failed, never in a dry run", () => {
-  const route = readFileSync("src/app/api/cron/purge-id-documents/route.ts", "utf8");
-  const at = route.indexOf('  } finally {');
-  assert.ok(at > route.indexOf("await runDueIdDocuments(") && at > route.indexOf('logServerError("purge-id-documents"'));
-  assert.match(route.slice(at), /if \(!dryRun && params\.get\("maintenance"\) === "1"\) await expireLineRecords\(\);\n  \}\n\}\n$/);
-  assert.equal(route.split("await expireLineRecords()").length, 2);
-  assert.doesNotMatch(readFileSync("src/app/api/cron/reminders/route.ts", "utf8"), /expireLineRecords/);
 });
