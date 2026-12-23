@@ -12,6 +12,7 @@ import { can } from "@/server/perms";
 import { s3StatementRows, statementServicePeriod, statementSignedMoney, statementUnitPrice } from "@/server/statement-format";
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
 import { statementPreview } from "@/server/statement-preview";
+import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +58,8 @@ export default async function StatementPreviewPage({
   if (preview === undefined) return failure;
   const v3 = await brandV3EnabledForOrg(session.orgId);
   const copy = billingPreviewCopy(session.locale);
+  // MGT-197-AC5: without a fee setting the refusal stands where 「產生報表」 would be. The server refuses too.
+  const fee = ownerFeeCopy(session.locale), unset = v3 && (preview ? !preview.rule : !row.fee_rule);
   return (
     <>
       <PageHeader title={row.owner_name} crumb={<Link href="/m/statements">{t("i_nav_stmt")}</Link>} />
@@ -67,12 +70,16 @@ export default async function StatementPreviewPage({
             {t("i_col_property")}：{row.properties || "—"}
           </p>
           <p>
-            {t("i_fee_rule")}：{row.fee_rule || "—"}
+            {v3 ? fee.title : t("i_fee_rule")}：{row.fee_rule || (v3 ? fee.listUnset : "—")}
           </p>
           {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
           {preview ? <StatementAmounts preview={preview} locale={session.locale} v3={v3} />
             : <p className="small">{t("i_preview_pending")}</p>}
-          {can(session,"stmt.generate") ? <PreviewGenerateForm ownerId={row.owner_id} month={month} label={t("s_705a524")} fingerprint={preview?.fingerprint} /> : null}
+          {unset ? <div className="alert warn" role="status" data-testid="owner-fee-missing"><p>{fee.refused.replace("{owner}", row.owner_name)}</p>
+            {session.role === "admin" && session.customRole?.assigned !== true
+              ? <Link className="btn pri" href={`/m/owners/${encodeURIComponent(owner)}/billing?report=${month}#management-fee`}>{fee.link}</Link>
+              : <p>{fee.askAdmin}</p>}</div>
+            : can(session,"stmt.generate") ? <PreviewGenerateForm ownerId={row.owner_id} month={month} label={t("s_705a524")} fingerprint={preview?.fingerprint} /> : null}
         </div>
       </div>
     </>

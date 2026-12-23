@@ -415,6 +415,20 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");
   }
+  // Spec-Change: PLT-60 (Ron 2026-12-22, one staging test). Remove only the statement that ends the tenant's own LINE group draft. It runs
+  // only inside the staging window (helperWindow) or for a form opened from a draft; b128-repair-category.test.tsx proves no extra statement otherwise.
+  for (const line of [
+    "; helperDraft?: string",
+    "      // PLT-60 (staging test): the form ends this tenant's open LINE group draft, so 「確認」 cannot make a second repair. A form\n" +
+      "      // opened from a draft is refused when that draft was already confirmed or closed.\n",
+    "      if (input.helperDraft !== undefined && !isUuid(input.helperDraft)) throw new FlowError(\"errors.notFound\");\n",
+    "      if (input.helperDraft !== undefined || helperWindow(process.env, new Date())) {\n" +
+      "        const { open } = await one<{ open: boolean }>(client, \"SELECT app.helper_form_sent($1,$2) AS open\", [input.leaseId, input.helperDraft ?? null]);\n" +
+      "        if (!open) throw new FlowError(\"errors.helperDraftChanged\");\n      }\n",
+  ]) {
+    assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
+    stripped = stripped.replace(line, "");
+  }
   assert.equal(stripped, base, "every other character of createTicket (all SQL text and parameters) equals the baseline");
   assert.ok(head.indexOf("if (visit) await recordInitialVisitOn") > head.indexOf("app.note_ticket_opened") && head.indexOf("if (visit) await recordInitialVisitOn") < head.indexOf("tryoutOrgId: lease.org_id"),
     "the visit write sits only in the tenant branch, after the opening comment");

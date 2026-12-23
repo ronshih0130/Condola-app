@@ -1,6 +1,5 @@
 import { readOwnerContactNotificationOff } from "@/server/contact-notification-state";
 import { contactNotificationCopy } from "@/i18n/lanes/notification-center";
-import { m176Enabled } from "@/server/mgt176-payee";
 import { randomUUID } from "node:crypto";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
@@ -23,7 +22,6 @@ import { listProperties, ownerEditor } from "@/server/queries";
 import { isUuid } from "@/server/repair-rules";
 import { getSession } from "@/server/session";
 import Link from "@/components/link";
-import { custodianSettingsEnabled } from "@/server/b135b-custodian";
 import { brandV3CustodianCopy } from "@/i18n/lanes/brand-v3-custodian";
 
 export const dynamic = "force-dynamic";
@@ -47,9 +45,9 @@ export default async function EditOwnerPage({
   const notificationOff = await readOwnerContactNotificationOff(session, owner.id);
   const notificationLabel = notificationOff ? contactNotificationCopy[session.locale].off : "";
   const staffInviter = session.role === "admin" || session.role === "manager";
-  // B-135(b) PR 4 (S2-custodian): 「帳務設定」 entry, only under Brand 3.0 with the custodian flag on, for roles that can read it.
+  // 「帳務設定」 entry under Brand 3.0, for roles that can read it: 「管理費」 is always there (MGT-197), the other cards by their flags.
   const billing = session.kind === "staff" && ["admin", "manager", "accountant"].includes(session.role ?? "")
-    && await brandV3EnabledForOrg(session.orgId).catch(() => false) && (await custodianSettingsEnabled(session) || await m176Enabled(session))
+    && await brandV3EnabledForOrg(session.orgId).catch(() => false)
     ? <nav className="card" aria-label={brandV3CustodianCopy(session.locale).billingEntry} data-testid="owner-billing-entry">
         <Link className="btn" href={`/m/owners/${encodeURIComponent(owner.id)}/billing`}>{brandV3CustodianCopy(session.locale).billingEntry} ›</Link>
       </nav>

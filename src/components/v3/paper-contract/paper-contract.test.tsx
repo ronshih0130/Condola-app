@@ -148,7 +148,7 @@ test("MGT-158-AC5/AC10/AC11/AC25 admitted entry: current state determines upload
   for (const scenario of [
     { view: live, status: "active", esign: "fully_signed", role: "admin", upload: false, void: true },
     { view: live, status: "active", esign: "fully_signed", role: "manager", upload: false, void: false },
-    { view: live, status: "active", esign: "imported", role: "admin", upload: false, void: false },
+    { view: live, status: "active", esign: "imported", role: "admin", upload: false, void: true },
     { view: live, status: "ended", esign: "fully_signed", role: "admin", upload: false, void: false },
     { view: { ...empty, voidedCount: 1 }, status: "active", esign: "not_sent", role: "admin", upload: true, void: false },
     { view: empty, status: "active", esign: "fully_signed", role: "admin", upload: false, void: false },
