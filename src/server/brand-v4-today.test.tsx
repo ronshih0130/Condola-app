@@ -37,7 +37,7 @@ const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {},
 const html = (turns: TodayTurns, extra: Partial<Parameters<typeof TodayV4>[0]> = {}) =>
   renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayV4 session={session} turns={turns} query={{}} now={NOW} {...extra} /></AppRouterContext.Provider>).replaceAll("<!-- -->", "");
 const count = (text: string, part: string) => text.split(part).length - 1;
-const groups = (turns: TodayTurns) => { const view = todayGroups(turns, { session, year: "2026", wait: () => "2 天" }); assert.ok(view.state === "ready"); return view; };
+const groups = (turns: TodayTurns, locale: "zh-TW" | "en" = "zh-TW") => { const view = todayGroups(turns, { session: { ...session, locale }, year: "2026", wait: () => "2 天" }); assert.ok(view.state === "ready"); return view; };
 
 test("four groups in the approved order; a late bill counts as the manager's, everything else keeps its count", () => {
   const view = groups(ready());
@@ -46,7 +46,7 @@ test("four groups in the approved order; a late bill counts as the manager's, ev
     ["messages", 1, ["reply"]], ["leasing", 3, ["renewal_ask", "vacant", "early_vacancy"]]]);
   assert.equal(view.mineCount, 11);
   assert.equal(view.othersCount, 2);
-  assert.deepEqual(view.others.map(line => [line.kind, line.wait]), [["P2", "等租客張志明重新回報"], ["repair-approve_estimate", "等屋主核准估價"]]);
+  assert.deepEqual(view.others.map(line => [line.kind, line.wait]), [["P2", "等租客張志明重新回報"], ["repair-approve_estimate", "等屋主核准估價，第\u00a02\u00a0天"]]);
 });
 
 test("the page: the date, one headline, three rows a group, one solid button, and no number that isn't known", () => {
@@ -66,7 +66,7 @@ test("each button goes where that work is done today, and a declined repair says
   assert.deepEqual(go("overdue")[0], ["看租約", `/m/leases/${uuid(21)}`, "林家豪，NT$9,500"], "no reminder is offered while the app cannot send one by hand");
   assert.deepEqual(go("P1")[0], ["去確認", "/m/payments?tab=yours", "張志明，已回報 NT$9,800"]);
   assert.deepEqual(go("bank")[0].slice(0, 2), ["去對帳", "/m/bank?month=2026-11"]);
-  assert.deepEqual(go("repair-dispatch"), [["派工", `/m/tickets/${uuid(31)}`, "冷氣不冷，第 2 天"], ["重新派工", `/m/tickets/${uuid(32)}`, "冷氣不冷，廠商沒有接，第 2 天"]]);
+  assert.deepEqual(go("repair-dispatch"), [["派工", `/m/tickets/${uuid(31)}`, "冷氣不冷，待派工，第\u00a02\u00a0天"], ["重新派工", `/m/tickets/${uuid(32)}`, "冷氣不冷，廠商未接此案，第\u00a02\u00a0天"]]);
   assert.deepEqual(go("renewal_ask")[0].slice(0, 2), ["記下意向", `/m/leases/${uuid(541)}/renewal`]);
   assert.deepEqual(go("vacant")[0], ["找新租客", `/m/units/${uuid(43)}/invite`, "待出租，空了 21 天"]);
 });
@@ -90,7 +90,7 @@ test("the steps to a signed lease stand in 出租與租約, the company's own si
   assert.deepEqual(row("lease-create"), ["永和中正路公寓 63", "黃冠宇已加入，6A", "建立租約", `/m/leases/new?roomId=${uuid(853)}&tenantId=${uuid(873)}`]);
   assert.deepEqual(row("lease-invite"), ["永和中正路公寓 62", "黃冠宇的邀請已失效", "邀請租客", `/m/leases/${uuid(802)}#tenant-invite`]);
   assert.deepEqual(row("lease-sign"), ["永和中正路公寓 61", "黃冠宇已加入，尚未簽約", "簽約", `/m/leases/${uuid(801)}#lease-signing`]);
-  assert.deepEqual(view.others.map(line => [line.kind, line.wait]).slice(-3), [["lease-join", "待黃冠宇加入"], ["signing", "等待陳怡君簽署"], ["repair-approve_estimate", "等屋主核准估價"]]);
+  assert.deepEqual(view.others.map(line => [line.kind, line.wait]).slice(-3), [["lease-join", "待黃冠宇加入"], ["signing", "等待陳怡君簽署"], ["repair-approve_estimate", "等屋主核准估價，第\u00a02\u00a0天"]]);
   assert.equal(view.othersCount, 4);
 });
 
@@ -170,10 +170,42 @@ test("the panel's words: whole sentences, nothing said twice, and the linked lis
   assert.doesNotMatch(status(ready(), "renewal_ask")[1], /鄭俊宏/);
   const unshared = ready({ repairs: { state: "ready", counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 1 }], yourTurn: 1, mine: [repair(31, "manager", "dispatch", { why: "unshared" })], others: [] } });
   const [detail, panel] = status(unshared, "repair-dispatch");
-  assert.match(detail, /^冷氣不冷，第 2 天。[^，]+。$/); assert.match(panel, /^第 2 天。[^，]+。$/);
+  assert.match(detail, /^冷氣不冷，第\u00a02\u00a0天。[^，]+。$/); assert.match(panel, /^第\u00a02\u00a0天。[^，]+。$/);
   const cut = ready({ rentals: { state: "ready", counts: { vacant: 0, renewalAsk: 70, earlyVacancy: 0 }, mine: [rental(41, "renewal_ask"), rental(42, "renewal_ask")] }, snoozes: { state: "ready", today: "2026-12-22", matched: [{ key: rowKey({ type: "rental", row: rental(42, "renewal_ask") } as never), until: "2026-12-23" }] } });
   const leasing = groups(cut).groups.find(group => group.key === "leasing")!;
   assert.deepEqual([leasing.count, leasing.rows.length, leasing.all.map(entry => entry.count)], [69, 1, [70]]);
+});
+
+test("a repair says where it stands, in the row and in its panel, and how long it waits on somebody else", () => {
+  const one = (holder: "manager" | "owner" | "vendor", step: string, extra: object = {}, locale: "zh-TW" | "en" = "zh-TW") => {
+    const row = repair(31, holder, step, extra), mine = row.viewerCanAct;
+    const view = groups(ready({ repairs: { state: "ready", counts: [{ holder, step, canAct: mine, count: 1 }], yourTurn: mine ? 1 : 0, mine: mine ? [row] : [], others: mine ? [] : [row] } }), locale);
+    const line = mine ? view.groups.find(group => group.key === "repairs")!.rows[0] : view.others.find(entry => entry.kind.startsWith("repair-"))!;
+    return [line.detail, line.wait ?? line.facts!.at(-1)![1]];
+  };
+  assert.deepEqual(one("manager", "dispatch"), ["冷氣不冷，待派工，第\u00a02\u00a0天", "待派工，第\u00a02\u00a0天"]);
+  assert.deepEqual(one("manager", "dispatch", { dayNumber: null }), ["冷氣不冷，待派工", "待派工"], "no start that is certain: no number of days, but still a state");
+  assert.deepEqual(one("manager", "in_progress", { dayNumber: null }), ["冷氣不冷，處理中", "處理中"]);
+  assert.deepEqual(one("manager", "confirm_cost"), ["冷氣不冷，費用待核對，第\u00a02\u00a0天", "費用待核對，第\u00a02\u00a0天"]);
+  assert.deepEqual(one("manager", "re_estimate"), ["冷氣不冷，待重新估價，第\u00a02\u00a0天", "待重新估價，第\u00a02\u00a0天"]);
+  assert.deepEqual(one("manager", "dispatch", { why: "declined" }), ["冷氣不冷，廠商未接此案，第\u00a02\u00a0天", "廠商未接此案，第\u00a02\u00a0天"], "the reason is the state");
+  assert.deepEqual(one("vendor", "do_repair", { dayNumber: 3 }), ["冷氣不冷", "等廠商到場維修，第\u00a03\u00a0天"]);
+  assert.deepEqual(one("vendor", "do_repair", { dayNumber: null }), ["冷氣不冷", "等廠商到場維修"]);
+  assert.deepEqual(one("owner", "approve_estimate", {}, "en"), ["冷氣不冷", "Waiting for the owner to approve the estimate, day\u00a02"]);
+});
+
+test("the panel of a repair names its tenant, when there is one", () => {
+  const panel = (extra: object) => {
+    const view = groups(ready({ repairs: { state: "ready", counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 1 }], yourTurn: 1, mine: [repair(31, "manager", "dispatch", extra)], others: [] } }));
+    const row = view.groups.find(group => group.key === "repairs")!.rows[0];
+    return [row.detail, row.facts!.map(([name, value]) => `${name} ${value}`)];
+  };
+  const line = "冷氣不冷，待派工，第\u00a02\u00a0天", state = "狀態 待派工，第\u00a02\u00a0天";
+  assert.deepEqual(panel({ tenant: "王小明" }), [line, ["房間 中和景平路套房 406", "租客 王小明", state]], "in the panel only, never in the row");
+  assert.deepEqual(panel({}), [line, ["房間 中和景平路套房 406", state]]);
+  const waiting = ready({ repairs: { state: "ready", counts: [{ holder: "vendor", step: "do_repair", canAct: false, count: 1 }], yourTurn: 0, mine: [], others: [repair(33, "vendor", "do_repair", { tenant: "王小明" })] } });
+  assert.match(html(waiting), /等廠商到場維修/); assert.doesNotMatch(html(waiting), /王小明/, "a row that waits for somebody else names no tenant");
+  assert.doesNotMatch(JSON.stringify(groups(waiting)), /王小明/, "and doesn't send the name to the browser");
 });
 
 test("the month: confirmed and due, and no NT$0 as an achievement", () => {

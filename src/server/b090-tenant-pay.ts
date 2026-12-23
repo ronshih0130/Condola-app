@@ -7,7 +7,7 @@ import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
 import { lateBillNote, tenantReportRedo } from "./b090-tenant-home-rules";
 import { tenantReportEditEnabledForOrg } from "./b117-report-change";
-import { payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type TenantPayState } from "./b090-tenant-pay-rules";
+import { payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type StoppedBill, type TenantPayState } from "./b090-tenant-pay-rules";
 import { endedLeaseHome } from "../lib/tenant-pay-home";
 import type { Session } from "./types";
 
@@ -39,6 +39,8 @@ export type TenantPayView =
     noticeMonth?: number;
     /** TEN-59-AC1: the ended lease's own page; its links and forms lead back there. Absent on 繳款. */
     home?: string;
+    /** TEN-59-AC2: bills no longer asked for; only when there are any. */
+    stopped?: StoppedBill[];
   };
 
 type Deps = { depositRest?: typeof tenantDepositRest; read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; editEnabled?: (orgId: string) => Promise<boolean> };
@@ -97,6 +99,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
       state: "ready", currency: facts.bill.currency, pay, ...(detail && { detail }), ...(lateDay && { lateDay }), today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
       // TEN-52-AC3: complete month totals from the v3 reader's SQL aggregate, never from the paged report list.
       history: payHistoryLines(facts.pay.months, facts.pay.billMonths), ...(facts.pay.ownOnly && { ownOnly: true }), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
+      ...(facts.pay.stopped?.length && { stopped: facts.pay.stopped }),
       editEnabled, ...(noticeMonth ? {noticeMonth}:{}), ...home,
     };
   } catch (error) {
