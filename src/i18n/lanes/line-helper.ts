@@ -1,12 +1,12 @@
-/** What goes to the AI service, in every notice and on the page. Ron decides on 「看起來像報修的訊息」 (2026-12-22). A change here needs a new HELPER_NOTICE_VERSION. */
-const TO_AI = "報修訊息";
+/** What goes to the AI service, in every notice and on the page (Ron, 2026-12-22, 23:45 PT). Once a group has been told, a change here needs a new HELPER_NOTICE_VERSION. */
+const TO_AI = "看起來像報修的訊息";
 
 /**
  * The LINE group helper (10-product/ai-group-helper-1222, script.md of 2026-12-22, adopted for one staging test).
  * Fixed sentences only; {…} is filled by the server. LINE replies are Chinese only: the script has no English version.
  */
 export const helperGroupCopy = {
-  // PLT-78 (approved by Ron, 2026-12-22, unless marked). Joining: joined + aiNotice; set-up: with aiNotice again.
+  // PLT-78 (approved by Ron, 2026-12-22). Joining: joined + aiNotice; set-up: with aiNotice again.
   joined: "我是租多啦小幫手。此群組完成設定後，在這裡說哪裡壞了，我會幫你整理成報修單。",
   // Said before anything is read (Ron 2026-12-22: told, not asked).
   aiNotice: `我會讀取此群組的訊息，並把${TO_AI}和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。`,
