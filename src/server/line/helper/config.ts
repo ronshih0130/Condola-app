@@ -1,8 +1,8 @@
 import type { LineEnv } from "../config";
 
 export const HELPER_WINDOW_MAX_MS = 31 * 24 * 60 * 60 * 1000;
-/** PLT-69-AC1: a new purpose or wording gets a new version, and everyone is asked again. */
-export const HELPER_CONSENT_VERSION = "plt69-2026-12-19";
+/** The notice that an outside AI service handles the group's messages (Ron 2026-12-22: told, not asked). New meaning = new version, and every group is told again before anything is read. */
+export const HELPER_NOTICE_VERSION = "helper-ai-notice-1";
 const ISO_WITH_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 /**

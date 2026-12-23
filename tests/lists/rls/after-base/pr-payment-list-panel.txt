@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/payment-list-panel.integration.test.ts

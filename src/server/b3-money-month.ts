@@ -732,10 +732,29 @@ const LIVE_REPORT_SQL = `WITH RECURSIVE versions AS (
   SELECT p.id, p.lease_id, p.status FROM payments p JOIN versions v ON p.replaces_payment_id = v.id WHERE p.org_id = $1
 )
 SELECT id::text, lease_id::text AS lease FROM versions WHERE status = 'submitted'`;
+/** The months of several pending reports, as this page lists them; a report without a bill is left out. Same admission as moneyMonthReports. */
+export async function moneyReportMonths(session: Session, reportIds: string[], deps: Deps = {}): Promise<Map<string, string>> {
+  const ids = reportIds.filter(id => uuid.test(id));
+  if (!ids.length || !(await (deps.v3 ?? brandV3ReadForOrg)(session.orgId))) return new Map();
+  return reportSnapshot(session, deps, async (client, orgId, leaseEnd, now) => {
+    const reports = (await client.query<{ id: string; lease: string }>(
+      `SELECT p.id::text, p.lease_id::text AS lease FROM payments p WHERE ${PENDING_TENANT_REPORT_SQL} AND p.id = ANY($2::uuid[])`, [orgId, ids])).rows;
+    return new Map([...await reportBillsOn(client, orgId, reports, leaseEnd, now)].map(([id, bill]) => [id, bill.month]));
+  });
+}
 /** The bell's 「租客已修改回報」: the lease and bill month of the report as it stands now, or null when it is no longer
  * pending or belongs to no bill. Same admission as moneyMonthReports. */
 export async function moneyReportBill(session: Session, reportId: string, deps: Deps = {}): Promise<{ lease: string; month: string } | null> {
   if (!uuid.test(reportId) || !(await (deps.v3 ?? brandV3ReadForOrg)(session.orgId))) return null;
+  return reportSnapshot(session, deps, async (client, orgId, leaseEnd, now) => {
+    const live = (await client.query<{ id: string; lease: string }>(LIVE_REPORT_SQL, [orgId, reportId])).rows[0];
+    if (!live) return null;
+    const bill = (await reportBillsOn(client, orgId, [live], leaseEnd, now)).get(live.id);
+    return bill ? { lease: live.lease, month: bill.month } : null;
+  });
+}
+/** One pay.record snapshot of an admin, manager or accountant. */
+async function reportSnapshot<T>(session: Session, deps: Deps, read: (client: Client, orgId: string, leaseEnd: boolean, now: Date) => Promise<T>): Promise<T> {
   const admitted = await guardEffectiveSession(session, "pay.record");
   assertPerm(admitted, "pay.record");
   const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
@@ -746,10 +765,7 @@ export async function moneyReportBill(session: Session, reportId: string, deps: 
       const staff = await client.query<{ ok: boolean | null }>(
         "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
       if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
-      const live = (await client.query<{ id: string; lease: string }>(LIVE_REPORT_SQL, [admitted.orgId, reportId])).rows[0];
-      if (!live) return null;
-      const bill = (await reportBillsOn(client, admitted.orgId, [live], leaseEnd, (deps.now ?? (() => new Date()))())).get(live.id);
-      return bill ? { lease: live.lease, month: bill.month } : null;
+      return read(client, admitted.orgId, leaseEnd, (deps.now ?? (() => new Date()))());
     });
   }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
 }

@@ -805,7 +805,8 @@ test("MGT-185a D corrected dates, status and unit are fresh evidence", async () 
   await flags({ brand_v3: false });
   await bothOn();
   for (const [initial, correction] of [
-    ["moved_out_on='2031-10-01'", "moved_out_on=NULL"],
+    // Spec-Change: MGT-202, a recorded day can't be removed while the next lease follows (refused below), so the day is corrected instead.
+    ["moved_out_on='2031-10-01'", "moved_out_on='2031-12-05'"],
     ["end_date='2031-10-01'", "end_date='2031-12-31'"],
     ["status='cancelled'", "status='ended'"],
     ["status='ended',start_date='2032-01-01',end_date='2032-01-31'", "start_date='2031-12-01'"],
@@ -813,6 +814,7 @@ test("MGT-185a D corrected dates, status and unit are fresh evidence", async () 
     const { a, b } = await pair();
     await h.db.query(`UPDATE leases SET signed_at=now(),${initial} WHERE id=$1`, [a]);
     assert.equal(await stamp(b), null);
+    if (initial.startsWith("moved_out_on")) await assert.rejects(h.db.query("UPDATE leases SET moved_out_on=NULL WHERE id=$1", [a]), { code: "23P01" });
     await h.db.query(`UPDATE leases SET ${correction} WHERE id=$1`, [a]);
     assert.equal(await stamp(b), "pending", correction);
   }

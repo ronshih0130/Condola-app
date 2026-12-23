@@ -5,24 +5,26 @@ import type { Session } from "../../../server/types";
 import { TenantPayLoading, TenantPayState, type ChangeActions, type TenantPayMode } from "./pay";
 import type { ReportAction } from "./pay-client";
 import { pageBrandV4 } from "../../../server/brand-v4";
-import { TenantPayV4, tenantPayFitsV4 } from "../../v4/tenant-pay";
+import { TenantPayV4 } from "../../v4/tenant-pay";
 import { TenantLandingNotice, newestRejectedPayment, tenantLanding, type TenantLandingParams } from "../notifications/tenant-landing";
 
 type Props = { session: Session; leaseId: string; place: string; company: string; brand: string; report: boolean; errorKey: string | undefined; action: ReportAction; legacy: () => Promise<ReactNode>;
   /** B-064: a notification landing's query (via=n only). */
   landing?: TenantLandingParams;
   /** B-117: ?edit= / ?withdraw= target and the two change actions (used only when the view's gate is ON). */
-  edit?: string; withdraw?: string; change?: ChangeActions };
+  edit?: string; withdraw?: string; change?: ChangeActions;
+  /** TEN-59-AC1: the lease has ended; the page is /t/history/[leaseId]. */
+  ended?: boolean };
 
 /** RT-PAY / RT-REPORT data in its own boundary so the skeleton shows while the readers run (TEN-52-AC5). */
-async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, company, brand, report, errorKey, action, legacy, landing, edit, withdraw, change }: Props) {
+async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, company, brand, report, errorKey, action, legacy, landing, edit, withdraw, change, ended }: Props) {
   // B-064 (via=n only): the page already resolved the notification's lease before its picker fallback
   // (tenantNotificationScope), so this lease — and the legacy fallback's captured lease — is that lease. The route
   // re-checks that it is still held (N-DEEP otherwise) and never shows another lease.
   const landed = landing ? await tenantLanding(session, { ...landing, lease: pageLease }, pageLease) : null;
   if (landed?.state === "denied") return <>{landed.page}</>;
   const leaseId = pageLease, place = pagePlace;
-  const view = await tenantPayView(session, leaseId);
+  const view = await (ended ? tenantPayView(session, leaseId, {}, true) : tenantPayView(session, leaseId));
   // PLT-43-AC8: 繳款 is the parent of every payment and rent notification (line + month anchor); a rejected report that
   // is still the newest one with a redo is its own page (no line).
   const payment = landing && typeof landing.payment === "string" ? landing.payment.toLowerCase() : null;
@@ -41,7 +43,8 @@ async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, co
   const existingScreenshot = screenshots && editTarget ? await screenshotListed(session, editTarget.id).catch(() => false) : false;
   const notice = landed?.state === "ok" ? <TenantLandingNotice session={session} landing={landed} line={Boolean(landed.context) && !own} /> : null;
   const owner = { userId: session.userId, orgId: session.orgId, leaseId };
-  if (tenantPayFitsV4(view, mode) && await pageBrandV4(session.orgId)) return <>{notice}<TenantPayV4 view={view} locale={session.locale} company={company} brand={brand} owner={owner} mode={mode} action={action} screenshots={screenshots} anchorMonth={anchor} /></>;
+  if (view.state === "ready" && await pageBrandV4(session.orgId)) return <>{notice}<TenantPayV4 view={view} locale={session.locale} company={company} brand={brand} owner={owner} mode={mode} action={action} change={change}
+    screenshots={screenshots} existingScreenshot={existingScreenshot} anchorMonth={anchor} /></>;
   return <>{notice}<TenantPayState view={view} locale={session.locale} place={place} company={company} brand={brand} owner={owner} mode={mode} action={action} change={change}
     screenshots={screenshots} existingScreenshot={existingScreenshot}
     legacy={view.state === "off" ? await legacy() : null} anchorMonth={anchor} /></>;

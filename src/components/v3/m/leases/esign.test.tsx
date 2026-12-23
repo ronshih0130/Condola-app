@@ -518,6 +518,7 @@ test("MGT-172 frame 4: lease page renders leaseCreated and today's send form, ne
     "@/server/session": { getSession: async () => session },
     "@/server/billing-preview-rules": {}, "@/server/payment-request-status": {}, "@/i18n/lanes/reminders": {},
     "@/server/b124-lease-end": {}, "@/i18n/lanes/b124-lease-end": {},
+    "@/server/rent-reminder-left-out": {}, "@/i18n/lanes/rent-reminder-left-out": {},
     "@/server/paper-lease-versions-panel": { paperLeaseVersionPanel: async () => <div /> },
   });
   for (const tab of ["summary", "sign"]) {

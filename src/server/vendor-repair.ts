@@ -7,6 +7,7 @@ import { repairApprovalsEnabled } from "./repair-approval";
 import { assertIdentifiers } from "./repair-approval-rules";
 import { maybe, svc, tx } from "./db";
 import { insertPostedRepairExpense } from "./expenses";
+import { lockOwnerMonths } from "./owner-open-month";
 import { FlowError } from "./errors";
 import { loadOrgCountry } from "./org-country";
 import { assertPerm, can, canTicketPhotos } from "./perms";
@@ -979,6 +980,8 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
   if (!isUuid(ticketId) || !isUuid(jobId)) throw new FlowError("errors.notFound");
   if (!(await orgVendorDispatchEnabled(session.orgId))) throw new FlowError("errors.forbidden");
   await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
+    // The owner's month before the repair (lock order: owner-open-month.ts). Booking the cost takes it again.
+    await lockOwnerMonths(client, session.orgId);
     await assertDispatchFlag(client, session.orgId);
     if (await vendorLinkEnabledOn(client, session.orgId)) {
       await lockTicketThenJobs(client, session.orgId, ticketId);

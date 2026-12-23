@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { Client } from "pg";
 import { completeVendorCase, staffReopenRepair } from "./b097-vendor-close";
 import { query } from "./db";
 import { ORG_ID, USERS } from "./ids";
@@ -97,6 +98,28 @@ test("MGT-218-AC4: two people at once, and once more later, book it once", async
   const results = await Promise.allSettled([confirmVendorCost(staff, f.ticket, f.job), confirmVendorCost(staff, f.ticket, f.job)]);
   assert.deepEqual(results.map(result => result.status).sort(), ["fulfilled", "rejected"]);
   await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), refused("errors.notFound"));
+  await bookedOnce(f);
+});
+
+test("MGT-218-AC4: while an owner's month is being worked on, confirming waits for it before it locks the repair", async () => {
+  const f = await reported();
+  await done(f);
+  const other = new Client({ connectionString: clone!.url });
+  await other.connect();
+  try {
+    await other.query("BEGIN");
+    await other.query("INSERT INTO app.owner_month_guards AS g (org_id) VALUES ($1) ON CONFLICT (org_id) DO UPDATE SET seq=g.seq+1", [ORG_ID]);
+    const confirming = confirmVendorCost(staff, f.ticket, f.job);
+    confirming.catch(() => {});
+    for (let i = 0; ; i++) {
+      if ((await query<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity a WHERE a.datname=current_database() AND $1=ANY(pg_blocking_pids(a.pid))",
+        [(other as unknown as { processID: number }).processID])).rows[0].n) break;
+      assert.ok(i < 100, "the confirmation never waited"); await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    await assert.doesNotReject(other.query("SELECT 1 FROM maintenance_tickets WHERE id=$1 FOR UPDATE NOWAIT", [f.ticket]), "the repair is already locked");
+    await other.query("COMMIT");
+    await confirming;
+  } finally { await other.end(); }
   await bookedOnce(f);
 });
 

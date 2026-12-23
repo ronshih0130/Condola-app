@@ -136,6 +136,9 @@ export function mgt180CanMessage(input: { status: string; threadId: string | nul
   return input.messagesSend && input.status !== "cancelled" && (input.anyJoined || !!input.threadId);
 }
 
+/** MGT-202: where the 搬離日 form opens, from the row, line 1 and the bill list. */
+export const mgt180MoveOutHref = (leaseId: string) => `/m/leases/${encodeURIComponent(leaseId)}?edit=moveout#lease-terms`;
+
 /** Summary placement only. The reader supplies an editor only after the MGT-188 checks, a correction after the MGT-201 ones. */
 export function mgt180TermsEdit(lease: Pick<Mgt180Lease, "status" | "signed" | "esign" | "editor" | "correction">): { edit: boolean; locked: boolean } {
   if (lease.status === "draft" || lease.editor || lease.correction) return { edit: true, locked: false };

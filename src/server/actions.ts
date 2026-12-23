@@ -2,8 +2,9 @@
 
 import { cookieName, LEASE_COOKIE, TENANT_FOCUS_COOKIE } from "@/lib/cookie-names";
 import { repairCategoryInput } from "./b128-repair-category";
-import { helperDraftInput } from "./b088-visit-rules";
+import { helperDraftInput, repairReturn } from "./b088-visit-rules";
 import { paymentReturnTo } from "./payment-return-to";
+import { tenantPayHome } from "../lib/tenant-pay-home";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 
@@ -336,7 +337,7 @@ export async function actionRecordPayment(formData: FormData) {
   await requireCurrentConsent();
   const leaseId = text(formData.get("leaseId"));
   const staff = text(formData.get("returnTo")) !== "tenant";
-  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay";
+  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : tenantPayHome(formData);
   try {
     const session = await guardEffectiveSession(await getSession(), "pay.record");
     await recordPayment(session, {
@@ -348,7 +349,7 @@ export async function actionRecordPayment(formData: FormData) {
       requestId: text(formData.get("requestId")) || undefined,
       ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),
     });
-    redirect(staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay?done=1");
+    redirect(staff ? back : `${back}?done=1`);
   } catch (error) {
     bounce(back, error);
   }
@@ -356,6 +357,7 @@ export async function actionRecordPayment(formData: FormData) {
 
 import { ERRORS } from "../i18n/errors";
 import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";
+import { confirmedHref } from "./mgt195-after-confirm";
 
 export async function actionConfirmPayment(formData: FormData) {
   await requireCurrentConsent();
@@ -366,20 +368,22 @@ export async function actionConfirmPayment(formData: FormData) {
   const reopen = `${returnTo}&confirm=${encodeURIComponent(id)}`;
   const proxy = readProxyOwnerConfirmed(formData.get("proxyOwnerConfirmed"));
   const shownOwner = text(formData.get("proxyOwnerContactId"));
+  const confirmPlan = formData.has("confirmPlan") ? text(formData.get("confirmPlan")) : undefined;
   const proxyOwnerContactId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(shownOwner) ? shownOwner.toLowerCase() : undefined;
   try {
     const session = await guardEffectiveSession(await getSession(), "pay.record");
     const result = await confirmPayment(session, id, {
       proxyOwnerConfirmed: proxy,
       source: "staff_ui",
+      ...(confirmPlan === undefined ? {} : { confirmPlan }),
       ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),
     });
-    redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);
+    redirect(panel ? await confirmedHref(session, returnTo, id, result.proxied === true) : returnTo);
   } catch (error) {
     if (isRedirect(error)) throw error;
     const key = error instanceof FlowError ? error.key : "errors.generic";
     if (panel && (key === "errors.proxyOwnerConfirmRequired" || key === "errors.proxyCollectorChanged")) redirect(reopen);
-    if (panel && (key === "errors.proxyAlreadyConfirmed" || key === "errors.firstBillCustodianMissing" || proxy && key === "errors.paymentChangedByTenant")) {
+    if (panel && (key === "errors.proxyAlreadyConfirmed" || key === "errors.firstBillCustodianMissing" || key === "errors.paymentPlanChanged" || proxy && key === "errors.paymentChangedByTenant")) {
       bounce(reopen, error);
     }
     if (panel && proxy && (key === "errors.generic" || !Object.hasOwn(ERRORS, key))) {
@@ -450,7 +454,7 @@ export async function actionStatement(formData: FormData) {
 export async function actionTicket(formData: FormData) {
   await requireCurrentConsent();
   const leaseId = text(formData.get("leaseId"));
-  const back = text(formData.get("returnTo")) === "staff" ? "/m/tickets" : "/t/repair";
+  const back = text(formData.get("returnTo")) === "staff" ? "/m/tickets" : repairReturn(formData);
   try {
     const session = await guardEffectiveSession(await getSession(), "tickets.update");
     const id = await createTicket(session, {
@@ -462,7 +466,7 @@ export async function actionTicket(formData: FormData) {
       description: text(formData.get("description")),
       priority: text(formData.get("priority")) || "normal",
     });
-    redirect(back === "/m/tickets" ? `/m/tickets/${id}` : `/t/repair?done=1&id=${id}`);
+    redirect(back === "/m/tickets" ? `/m/tickets/${id}` : repairReturn(formData, id));
   } catch (error) {
     bounce(back, error);
   }
@@ -474,7 +478,7 @@ export async function actionSaveRepair(formData: FormData) {
   const back = `/m/tickets/${ticketId}`;
   try {
     const session = await guardEffectiveSession(await getSession(), "tickets.update");
-    await saveRepairRecord(session, ticketId, {
+    const expense = await saveRepairRecord(session, ticketId, {
       status: text(formData.get("status")),
       note: text(formData.get("note")),
       internal: formData.get("internal") === "on",
@@ -486,7 +490,8 @@ export async function actionSaveRepair(formData: FormData) {
       completedOn: text(formData.get("completedOn")),
       postExpense: formData.get("postExpense") === "on",
     });
-    redirect(back);
+    // A new value each time, so a second save says so again.
+    redirect(`${back}?saved=${Date.now()}${expense ? `&expense=${expense}` : ""}`);
   } catch (error) {
     bounce(back, error);
   }

@@ -5,12 +5,14 @@ import { makeT, type Locale } from "@/i18n";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { PageHeader } from "@/components/ui";
 import { PreviewGenerateForm } from "@/components/dialogs";
+import { StatementGroups } from "@/components/statement-document";
 import { statementRoster } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { can } from "@/server/perms";
 import { s3StatementRows, statementServicePeriod, statementSignedMoney, statementUnitPrice } from "@/server/statement-format";
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
+import { chargeName, statementLines } from "@/server/statement-groups";
 import { statementPreview } from "@/server/statement-preview";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 
@@ -106,7 +108,7 @@ function StatementAmounts({ preview, locale, v3 }: {
     { key: "residual", label: exceptions.residual, amount: statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.unallocated+p.allocations.reduce((subtotal,a) => subtotal+a.residual,BigInt(0)),BigInt(0)),preview.currency,locale) },
   ];
   const charges = preview.payments.flatMap(p => p.allocations.flatMap(a => a.lines.map(line => ({
-    key: `${a.id}:${line.id}`, description: line.description, quantity: line.quantity,
+    key: `${a.id}:${line.id}`, description: v3 ? chargeName(line, locale) : line.description, quantity: line.quantity,
     period: (v3 ? statementServicePeriod(line.service_period) : line.service_period) ?? copy.pending,
     unit: v3 ? statementUnitPrice(line.unit_amount_minor, preview.currency, locale) : line.unit_amount_minor,
     amount: statementSignedMoney(line.amount_minor, preview.currency, locale),
@@ -118,8 +120,13 @@ function StatementAmounts({ preview, locale, v3 }: {
         <dt>{line.label}</dt><dd>{line.amount}</dd>
       </div>
     ))}</dl>}
-    <h3>{copy.property}</h3>
-    {v3 ? <PreviewTable rows={[...properties, ...excluded]} /> : <>
+    {v3 ? <>
+      {/* MGT-213-AC2: what the owner will see. The two rows below it are for staff only and count in no group. */}
+      <StatementGroups v2 lines={statementLines(preview)} currency={preview.currency} year={preview.start} locale={locale}
+        terms={{ calculationPolicy: preview.calculationPolicy, feeKind: preview.rule?.kind, feePercentBp: preview.rule?.percent_bp?.toString() }} />
+      <PreviewTable rows={excluded.map(line => ({ ...line, affectsBalance: false }))} />
+    </> : <>
+      <h3>{copy.property}</h3>
       <ul>{properties.map(p => <li key={p.key}>{p.label}{sep}{p.amount}</li>)}</ul>
       {excluded.map(p => <p key={p.key}>{p.label}{sep}{p.amount}</p>)}
     </>}

@@ -26,6 +26,8 @@ export type TenantPayFacts = {
   /** B-117 (PR-061 a): the TEN-51 redo reason (the lease's newest refused report, if it is the caller's own), read
    * directly so a history page full of withdrawn reports can never hide it. */
   redoReason?: string | null;
+  /** TEN-59-AC1, ended lease only: the lease's newest report was refused, is the caller's own, and nothing is waiting. */
+  canReReport?: boolean;
 };
 
 export type OwnPendingReport = { id: string; amountMinor: number; currency: string; paidOn: string; last5: string | null; reference: string | null };

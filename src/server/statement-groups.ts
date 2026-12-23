@@ -1,0 +1,74 @@
+import { chargeKey, expenseCategoryKey } from "@/components/ui";
+import { makeT, type Locale } from "@/i18n";
+import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
+import { percentText } from "./owner-fee-rules";
+import type { StatementCalculation } from "./statement-calculation";
+import { isS3Statement } from "./statement-format";
+
+/** A charge's own name. Rent, deposit and electricity have one name each; a line stored with only its type takes the type's name. */
+export function chargeName(line: { charge_type?: string; description: string }, locale: Locale) {
+  const type = line.charge_type ?? "";
+  return ["rent", "deposit", "utility"].includes(type) || type && (!line.description.trim() || line.description === type)
+    ? makeT(locale)(chargeKey(type)) : line.description;
+}
+
+/** One row below the total. `date` is the day of a cost, `under` a sentence that explains the row. */
+export type StatementRow = { line_type: string; description: string | null; amount: string; date?: string | null; under?: string };
+/** How the report's own fee was set: as stored for an issued report, as calculated for a preview. */
+export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null };
+type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" | "expenses">;
+
+/** The rows a report is issued with. The preview takes them from here too, so staff check what the owner will see. */
+export function statementLines(calc: Calculated) {
+  const lines: Array<{ line_type: "rent" | "other_income" | "management_fee" | "expense"; description: string; amount: string;
+    property_id: string | null; expense_id?: string; receipt_file_id?: string | null; date?: string }> = [];
+  for (const b of calc.propertyAmounts) {
+    if (b.rent) lines.push({ line_type: "rent", property_id: b.propertyId, description: b.name, amount: String(b.rent) });
+    if (b.utility) lines.push({ line_type: "other_income", property_id: b.propertyId, description: "電費", amount: String(b.utility) });
+    if (b.other) lines.push({ line_type: "other_income", property_id: b.propertyId, description: b.name, amount: String(b.other) });
+  }
+  if (calc.fee) lines.push({ line_type: "management_fee", property_id: null, description: calc.rule?.name ?? "fee", amount: String(calc.fee) });
+  for (const e of calc.expenses) {
+    lines.push({ line_type: "expense", description: e.description?.trim() || e.category, amount: String(e.applied),
+      property_id: e.property_id, expense_id: e.id, receipt_file_id: e.receipt_file_id, date: e.incurred_on });
+  }
+  return lines;
+}
+
+/** The older calculations call two lines of the sum something else than the headings below it. With headings both have the same name. */
+export const sumName = <K extends string>(key: K) => key === "i_rent_received" ? "i_charge_rent" : key === "i_expenses" ? "i_stmt_advances" : key;
+
+const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+
+/**
+ * MGT-213-AC1/AC2: the rows under headings, in the order of the sum above them. Preview, finished report and PDF all read this.
+ * Electricity and other charges fit none of the three adopted headings: they keep the name of their own line in the sum.
+ */
+export function statementGroups(lines: readonly StatementRow[], terms: StatementTerms, locale: Locale) {
+  const t = makeT(locale), fee = ownerFeeCopy(locale);
+  const label = ({ line_type, description }: StatementRow) => {
+    const text = description?.trim() ?? "";
+    if (line_type === "management_fee") {
+      if (terms.feeKind === "percent" && /^\d+$/.test(terms.feePercentBp ?? "")) return fee.ofRent.replace("{n}", percentText(Number(terms.feePercentBp)));
+      if (terms.feeKind === "fixed") return fee.fixed;
+      // A minimum or a mixed fee has no adopted words: it keeps the name of its rule.
+      return text && text !== "fee" ? text : t("i_fee");
+    }
+    // A cost without a description was stored with its category.
+    if (line_type === "expense") return text ? expenseCategoryKey(text) ? t(expenseCategoryKey(text)) : text : t("i_expenses");
+    if (line_type === "other_income" && text === "電費") return t(chargeKey("utility"));
+    return text || t("i_expenses");
+  };
+  const groups = [
+    ["rent", t("i_charge_rent")],
+    ["other_income", t(isS3Statement(terms.calculationPolicy) ? "i_stmt_collected_charges" : "i_other_income")],
+    ["management_fee", t("i_fee")],
+    ["expense", t("i_stmt_advances")],
+  ] as const;
+  return groups.flatMap(([key, heading]) => {
+    const rows = lines.filter(line => line.line_type === key && (key !== "expense" || BigInt(line.amount) !== BigInt(0)))
+      .map(line => ({ label: label(line), date: key === "expense" ? line.date ?? null : null, amount: line.amount, ...(line.under ? { under: line.under } : {}) }))
+      .sort((a, b) => compare(a.date ?? "9", b.date ?? "9") || compare(a.label, b.label) || compare(a.amount, b.amount));
+    return rows.length ? [{ key, heading, rows }] : [];
+  });
+}

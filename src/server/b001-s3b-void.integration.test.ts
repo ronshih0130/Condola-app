@@ -775,3 +775,24 @@ test("AC9 reader scopes: old URLs before/after commit, wrong lease/org/persona, 
   assert.equal(forged.status, "not_found"); assert.equal(forged.content, null); assert.equal(forged.file_name, null);
   assert.ok(await paperContractFile3(admin, l.lease, old.fileId));
 });
+
+// CoS, 2026-12-22: voiding the paper contract doesn't end the lease. It stays active, so its tenants still have a bill to pay and
+// still see the payment account (app.payee_account_readable), before the first day too. This is intended.
+test("TEN-52 / MGT-158: a voided paper contract leaves the lease active, and its tenants keep the payment account", async () => {
+  const admin = await member("admin"), l = await makeLease("draft"), old = await recorded(admin, l), account = randomUUID(), number = "1234509876";
+  await c.query("UPDATE bank_accounts SET is_default_payee=false WHERE org_id=$1", [ORG_ID]);
+  await c.query(`INSERT INTO bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,show_to_tenants,is_default_payee)
+    VALUES($1,$2,'Synthetic','Synthetic holder','Example','123','456','TW','TWD',true,true)`, [account, ORG_ID]);
+  await c.query("INSERT INTO payee_account_numbers(bank_account_id,org_id,account_number) VALUES($1,$2,$3)", [account, ORG_ID, number]);
+  await c.query("UPDATE organizations SET feature_flags=feature_flags || '{\"payee_details\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  await c.query("INSERT INTO platform_settings(key,value) VALUES('payee_details',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  const people = [await session(l.tenant, "tenant", null), await session(l.coTenant, "tenant", null)];
+  const seen = async (label: string) => { for (const s of people) {
+    const value = (await c.query("SELECT app.payee_gateway($1,$2,$3,'live',$4,'tenant',$5,'{}') AS value", [s.sessionId, s.userId, ORG_ID, randomUUID(), l.lease])).rows[0].value;
+    assert.equal(value.data?.account?.account_number, number, label);
+  } };
+  await seen("with the contract");
+  const result = await voidPaperContract3(admin, voidForm(l, old.contractId)); assert.ok(result.ok, JSON.stringify(result));
+  assert.equal((await c.query("SELECT status::text FROM leases WHERE id=$1", [l.lease])).rows[0].status, "active");
+  await seen("after the contract is voided");
+});

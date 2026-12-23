@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { coldStart } from "../../../cold-start.mjs";
 import { disposalMode, runEsignDisposal } from "./disposal-cron";
 
 test("privacy E cron defaults to preview even when OFF and requires a secret", async () => {
@@ -40,7 +41,7 @@ test("privacy E daily Worker invokes the independent retention job", async () =>
   } };
   const globals = globalThis as typeof globalThis & { __CONDOLA_FONTS?: unknown };
   const originalFonts = globals.__CONDOLA_FONTS;
-  const worker = new Function("handler", "cjkFont", "latinFont", source)(handler, null, null);
+  const worker = new Function("handler", "cjkFont", "latinFont", "coldStart", source)(handler, null, null, coldStart);
   globals.__CONDOLA_FONTS = originalFonts;
   const pending: Promise<unknown>[] = [];
   const ctx = { waitUntil: (work: Promise<unknown>) => pending.push(work) };
