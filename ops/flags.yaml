@@ -276,7 +276,7 @@ flags:
     default: false
     ring: internal
     global_kill: "platform_settings.rent_reminder_mail enabled must be boolean true and allowed_org_ids must be an array of company ids; missing, malformed or unreadable is OFF"
-    org_override: "none; the company must be in allowed_org_ids and also have Brand 3.0, handoff_notifications_v3 and notification_delivery_v2 on. rent_reminders_v2 is not needed and stays OFF"
+    org_override: "none; the company must be in allowed_org_ids and also have Brand 3.0, handoff_notifications_v3, notification_delivery_v2 and the bell (notification_center_v2) on. rent_reminders_v2 is not needed and stays OFF"
     activation: "real Email to tenants, exactly two kinds: rent due (3 days before) and rent overdue (first day). Each company needs Ron's own yes. Staging sends only to the addresses, daily total and end date of the test mail settings"
 
   payment_results_v2:

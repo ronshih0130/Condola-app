@@ -26,7 +26,7 @@ test("PLT-75 AC7 / PLT-76 AC11 " + engine + " joins in a second cookie store wit
  const bundle = await build({ stdin: { contents: `
   import {createRoot} from "react-dom/client";
   import {InviteAcceptV3} from "./src/components/v3/invite/invite-accept";
-  createRoot(document.querySelector("main")).render(<InviteAcceptV3 locale="zh-TW" token={document.body.dataset.invite}
+  createRoot(document.querySelector("main")).render(<InviteAcceptV3 shown="" locale="zh-TW" token={document.body.dataset.invite}
    lead="Example" line={{orgId:"fixture", persona:"tenant", handoff:true}} lineAgain={location.search==="?line=again"}
    lineReturn={location.pathname.split("/")[2]} lineIncomplete={location.search==="?line=incomplete"}
    joinHere={location.search ? ${JSON.stringify({ terms: TERMS_VERSION, privacy: PRIVACY_VERSION })} : undefined}/>);

@@ -10,7 +10,7 @@ import { svc } from "./db";
 import { PRIVACY_VERSION } from "./legal-versions";
 import { readPartnerStateOn, recordPartnerConsentOn, type PartnerRuntime } from "./partner-consent";
 import { PARTNER_PRIVACY_MIN_VERSION } from "./partner-consent-rules";
-import { partnerTestRuntime } from "./partner-consent-test-fixture";
+import { partnerTestRuntime, shownBy } from "./partner-consent-test-fixture";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -60,7 +60,7 @@ const stored = (of: Company, version: string, sha: string, more: { doc?: string;
   `INSERT INTO partner_agreement_consents(company_id,user_id,doc_type,version,locale,document_sha256,authority_attested,actor_role,consenter_name)
    VALUES($1,$2,$3,$4,$5,$6,true,'admin','Signer')`, [of.id, of.staff.admin.userId, more.doc ?? "privacy", version, more.locale ?? "zh-TW", sha]);
 const accept = (session: Session, runtime: PartnerRuntime) =>
-  svc(session.userId, (client) => recordPartnerConsentOn(client, session, true, true, { ip: null, ua: null }, "Signer", runtime));
+  svc(session.userId, (client) => recordPartnerConsentOn(client, session, true, true, { ip: null, ua: null }, "Signer", shownBy(runtime), runtime));
 
 /** Who of the company is asked. Through the state and through the gate that every request passes. */
 async function asked(of: Company, runtime: PartnerRuntime = today) {

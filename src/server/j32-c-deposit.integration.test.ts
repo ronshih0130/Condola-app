@@ -378,15 +378,16 @@ test("MGT-169-AC6 B1: earlier partial reversal refused, sibling reversal allowed
  assert.equal(paid.decision.decision,"created");
  await assert.rejects(reversePayment(staff(),p1,"Synthetic reversal"),code("J3203"));
  assert.deepEqual(await state(f),paid);
- const other=await sibling(f);
- const pOther=await submitted(other,10000);
+ // Another amount than the first bill's payments, so that none is asked about as the same money (MGT-226).
+ const other=await sibling(f,9000);
+ const pOther=await submitted(other,9000);
  await confirmPayment(staff(),pOther);
  assert.equal((await state(other)).status,"paid");
  await reversePayment(staff(),pOther,"Synthetic sibling reversal");
  assert.equal((await state(other)).status,"open");
  assert.equal((await state(f)).status,"paid");
  // Pay the sibling again so it does not consume the first bill's repayment.
- await confirmPayment(staff(),await submitted(other,10000));
+ await confirmPayment(staff(),await submitted(other,9000));
  await voidReceipt(f,paid.decision.receipt_id);
  await reversePayment(staff(),p1,"Synthetic reversal after void");
  assert.equal((await state(f)).status,"partially_paid");

@@ -102,7 +102,8 @@ test("3.0 sign-up and change-Email forms name the limit and the address list", (
   const account = (error: string) => {
     const react = { ...React, useActionState: () => [error, () => {}, false] };
     const { AccountV3 } = compile("src/components/v3/signup/account.tsx", { react, "@/i18n/lanes/brand-v3-signup": { signupV3Copy },
-      "@/components/form-enter": formEnter, "./signup-shell": shell, "@/components/consent-check": { LegalConsentCheckbox: Plain } });
+      "@/components/form-enter": formEnter, "./signup-shell": shell, "@/components/consent-check": { LegalConsentCheckbox: Plain },
+      "@/components/shown-terms": { useShownTerms: () => ({ refusal: null }) } });
     return renderToStaticMarkup(<AccountV3 />);
   };
   assert.ok(account("mail_limit").includes(LIMIT));

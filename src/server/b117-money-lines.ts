@@ -6,7 +6,8 @@ import { requireOrgScope } from "./org-guard";
 import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
-import { REJECTED_LINES_SQL, REJECTED_LOG_LEASES_SQL } from "./b3-money-month";
+import { asService } from "./b109b-run-split";
+import { REJECTED_LINES_SQL, REJECTED_LOG_LEASES_SQL, SAME_LOG_LEASES_SQL } from "./b3-money-month";
 
 /**
  * B-117 staff money-page row lines (not flag-gated: readers show B-117 states truthfully whatever the flag, PR-061 a) (TEN-53-AC9b R10-PAY-WD-ROW; TEN-53-AC8 Q35 R10-PAY-EDITED), read for the bills and reports the
@@ -49,6 +50,7 @@ export async function moneyMonthChangeLines(session: Session, input: { month: st
     if (input.rejected !== true) return lines;
     const rejected = await client.query<{ lease_id: string; at: string }>(REJECTED_LINES_SQL, [admitted.orgId, `${input.month}-01`]);
     const logs = await client.query<{ lease_id: string }>(REJECTED_LOG_LEASES_SQL, [admitted.orgId, `${input.month}-01`]);
-    return { ...lines, rejected: Object.fromEntries(rejected.rows.map(r => [r.lease_id, r.at])), rejectedLog: logs.rows.map(r => r.lease_id) };
+    const same = await asService(client, async () => (await client.query<{ lease_id: string }>(SAME_LOG_LEASES_SQL, [admitted.orgId, `${input.month}-01`])).rows);
+    return { ...lines, rejected: Object.fromEntries(rejected.rows.map(r => [r.lease_id, r.at])), rejectedLog: [...new Set([...logs.rows, ...same].map(r => r.lease_id))] };
   }), requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
 }

@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import { FlowError } from "./errors";
+import { newestRejectedIsSame } from "./same-payment-reader";
 import { safeMinor, type BillState } from "./tenant-payment-history-rules";
 
 export type TenantLeaseDue = {
@@ -25,7 +26,9 @@ export async function readTenantLeaseDueOrNull(client: Client, orgId: string, le
   const row = result.rows[0];
   const pendingMinor = safeMinor(row.pending);
   if (pendingMinor < 0) throw new FlowError("errors.generic");
-  return { balanceMinor: safeMinor(row.balance), pendingMinor, canReReport: row.can_re_report === true };
+  // MGT-226-AC6: a report closed as a payment that was already recorded isn't refused, so nobody has to report again.
+  const canReReport = row.can_re_report === true && !(await newestRejectedIsSame(client, orgId, leaseId));
+  return { balanceMinor: safeMinor(row.balance), pendingMinor, canReReport };
 }
 
 type BillSummary = { state: BillState; balanceMinor: number; paidMinor: number; overdue: boolean };

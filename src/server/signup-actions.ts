@@ -24,6 +24,8 @@ import { FREE_UNITS } from "./billing";
 import { orgCookieOptions } from "./public-origin";
 import { getSession, requestPrefs } from "./session";
 import { partnerRequestMeta } from "./partner-consent";
+import { refuseOtherTerms } from "./shown-terms";
+import { SHOWN_PRIVACY_FIELD, TERMS_CHANGED } from "../lib/shown-terms";
 import { sessionEntryPath } from "./sign-out";
 import { signupVerifyType } from "./signup-gotrue";
 import {
@@ -84,6 +86,8 @@ export async function actionPreviewCode(code: string) {
 
 export async function actionStartSignup(formData: FormData) {
   if (await brandV3SignupEnabled()) notFound();
+  const refused = await refuseOtherTerms(formData, () => redirect(`/signup?error=${TERMS_CHANGED}`));
+  if (refused) return refused;
   const result = await startSignup({
     entryCheck: SIGNUP_ENTRY_CHECKED,
     email: text(formData.get("email")),
@@ -185,10 +189,14 @@ export async function actionCreateFirm(formData: FormData) {
       partnerCode: text(formData.get("partnerCode")) || identity.partner_code || "",
       partnerConsent: formData.get("partnerConsent") === "on",
       partnerAuthority: formData.get("partnerAuthority") === "on",
+      partnerShown: formData.get(SHOWN_PRIVACY_FIELD),
       partnerLocale: (await requestPrefs()).locale,
       partnerMeta: partnerRequestMeta(await headers()),
-      consent: formData.get("consent") === "on",
     });
+    if (!created.ok && created.refused) {
+      if (created.refused === "unknown") redirect(`/signup/firm?error=${TERMS_CHANGED}`);
+      return created.refused;
+    }
     if (!created.ok) redirect(`/signup/firm?error=${created.error}`);
     const jar = await cookies();
     const persisted = orgCookieOptions({ httpOnly: false, maxAge: ENV_COOKIE_MAX_AGE });

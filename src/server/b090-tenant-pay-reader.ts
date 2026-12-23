@@ -5,6 +5,7 @@ import { consentCoversCurrent, type StoredConsent } from "./consent";
 import { logServerError } from "./errors";
 import { localReminderDate } from "./reminder-foundation";
 import { isUuid } from "./repair-rules";
+import { sameReportsOf } from "./same-payment-reader";
 import { historyFlagEnabled, safeMinor, summarizeBill } from "./tenant-payment-history-rules";
 import {
   TENANT_HISTORY_CONTEXT_SQL as ctx, TENANT_HISTORY_OWN_REPORT_SQL as personal, TENANT_HISTORY_PARTY_SQL as party, tenantHistorySessionValid,
@@ -77,29 +78,33 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
       const last = await c.query<{ last5: string }>(
         `SELECT p.payer_account_last5::text last5 FROM public.payments p WHERE ${personal} AND p.payer_account_last5 ~ '^[0-9]{5}$' ORDER BY p.submitted_at DESC,p.id DESC LIMIT 1`,
         [s.orgId, s.userId, leaseId]);
-      const listed = `WITH listed AS (SELECT t.payment_id AS id,t.kind,t.status,t.amount_minor,t.currency,t.paid_on,t.submitted_at,t.reason AS rejected_reason,to_char(t.month,'YYYY-MM') AS ym FROM app.tenant_lease_payments($1::uuid,$2::uuid) t)`;
+      // MGT-226-AC6: a report closed as a payment that was already recorded reads as 'recorded', and as 'reversed' once that
+      // payment was taken back. Neither has a reason.
+      const same = await sameReportsOf(c, s.orgId, leaseId, s.userId), sameIds = (undone: boolean) => same.filter(r => r.undone === undone).map(r => r.id);
+      const listed = (closed: string, undone: string) => `WITH listed AS (SELECT t.payment_id AS id,t.kind,CASE WHEN t.payment_id=ANY(${closed}::uuid[]) THEN 'recorded' WHEN t.payment_id=ANY(${undone}::uuid[]) THEN 'reversed' ELSE t.status END AS status,
+        t.amount_minor,t.currency,t.paid_on,t.submitted_at,CASE WHEN t.payment_id=ANY(${closed}::uuid[]||${undone}::uuid[]) THEN NULL ELSE t.reason END AS rejected_reason,to_char(t.month,'YYYY-MM') AS ym FROM app.tenant_lease_payments($1::uuid,$2::uuid) t)`;
       // A roommate's payment has no day: last in its month.
       const order = "o.paid_on DESC NULLS LAST,o.submitted_at DESC NULLS LAST,o.id DESC NULLS LAST,o.amount_minor DESC";
       const most = ended ? PAY_ENDED_MONTHS : PAY_HISTORY_MONTHS;
       // One month more than shown is read only to know that older months exist.
       const months = await c.query<PayMonthRow>(
-        `${listed},months AS (SELECT ym FROM listed GROUP BY ym ORDER BY ym DESC LIMIT $3)
+        `${listed("$4", "$5")},months AS (SELECT ym FROM listed GROUP BY ym ORDER BY ym DESC LIMIT $3)
          SELECT o.ym,count(*)::int AS n,count(DISTINCT o.currency)::int AS currencies,coalesce(sum(o.amount_minor) FILTER (WHERE o.status IN ('submitted','confirmed')),0)::text AS counted,
           bool_or(o.status='submitted') AS any_submitted,bool_or(o.status='confirmed') AS any_confirmed,(array_agg(o.status ORDER BY ${order}))[1] AS newest_status,
           (array_agg(o.amount_minor::text ORDER BY ${order}))[1] AS newest_amount,(array_agg(o.currency ORDER BY ${order}))[1] AS currency,
           (array_agg(o.rejected_reason ORDER BY ${order}) FILTER (WHERE o.status='rejected'))[1] AS newest_reason,
-          (array_agg(o.status ORDER BY ${order}) FILTER (WHERE o.status NOT IN ('withdrawn','replaced')))[1] AS newest_live_status,
-          (array_agg(o.amount_minor::text ORDER BY ${order}) FILTER (WHERE o.status NOT IN ('withdrawn','replaced')))[1] AS newest_live_amount
+          (array_agg(o.status ORDER BY ${order}) FILTER (WHERE o.status NOT IN ('withdrawn','replaced','recorded')))[1] AS newest_live_status,
+          (array_agg(o.amount_minor::text ORDER BY ${order}) FILTER (WHERE o.status NOT IN ('withdrawn','replaced','recorded')))[1] AS newest_live_amount
          FROM listed o JOIN months m ON m.ym=o.ym GROUP BY o.ym ORDER BY o.ym DESC`,
-        [s.orgId, leaseId, most + 1]);
+        [s.orgId, leaseId, most + 1, sameIds(false), sameIds(true)]);
       const shown = months.rows.slice(0, most);
       // Waiting reports are never the ones left out: 修改／撤回 stands on them.
       const rows = shown.length ? await c.query<PayMonthReportRow>(
-        `${listed} SELECT x.id::text,x.kind,x.status,x.amount_minor::text AS amount,x.currency,x.paid_on::text AS paid_on,x.rejected_reason,x.ym
+        `${listed("$5", "$6")} SELECT x.id::text,x.kind,x.status,x.amount_minor::text AS amount,x.currency,x.paid_on::text AS paid_on,x.rejected_reason,x.ym
          FROM (SELECT o.*,row_number() OVER (PARTITION BY o.ym ORDER BY ${order}) AS rn,row_number() OVER (PARTITION BY o.ym ORDER BY o.status='submitted' DESC,${order}) AS keep
                FROM listed o WHERE o.ym=ANY($3::text[])) x WHERE x.keep<=$4 ORDER BY x.ym DESC,x.rn`,
-        [s.orgId, leaseId, shown.map(m => m.ym), PAY_MONTH_REPORTS]) : { rows: [] as PayMonthReportRow[] };
-      const history = payMonthFacts(shown, rows.rows);
+        [s.orgId, leaseId, shown.map(m => m.ym), PAY_MONTH_REPORTS, sameIds(false), sameIds(true)]) : { rows: [] as PayMonthReportRow[] };
+      const history = payMonthFacts(shown, rows.rows, new Map(same.map(r => [r.id, r.amountMinor])));
       if (!history) return unavailable;
       // B-117 TEN-53-AC8: the caller's own waiting reports, for 修改／撤回 and the edit prefill (the actions are gated).
       const pending = await c.query<{ id: string; amount: string; currency: string; paid_on: string; last5: string | null; reference: string | null }>(

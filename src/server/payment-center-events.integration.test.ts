@@ -28,7 +28,9 @@ async function setup(c:Client,results:boolean,center=true) {
   await c.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')`,[ORG_ID,lease.id,lease.payer]);
   const invoice=(await c.query<{id:string}>(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status,total_minor) VALUES($1,$2,$3,$4,'TWD','2026-11-01','open',100000) RETURNING id::text`,[ORG_ID,property,lease.id,`B010-${randomUUID()}`])).rows[0].id;
   await c.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',1,100000,100000)`,[ORG_ID,invoice]);
-  const submitted=async(payer:string|null=lease.payer)=>(await c.query<{id:string}>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,$5,100,'2026-11-01','bank_transfer','submitted','tenant_portal',$6) RETURNING id::text`,[ORG_ID,lease.property,lease.id,payer,lease.currency,lease.principal])).rows[0].id;
+  // MGT-226: two equal payments within a week are asked about, so each report has its own date, nine days before the last.
+  let reports=0;
+  const submitted=async(payer:string|null=lease.payer)=>(await c.query<{id:string}>(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,$5,100,'2026-11-01'::date-$7::int,'bank_transfer','submitted','tenant_portal',$6) RETURNING id::text`,[ORG_ID,lease.property,lease.id,payer,lease.currency,lease.principal,9*++reports])).rows[0].id;
   const pair=async(existing?:string)=>{
     const payment=existing ?? await submitted();
     const account=(await c.query<{id:string}>(`INSERT INTO bank_accounts(org_id,nickname,bank_name,currency) VALUES($1,'Synthetic','Synthetic',$2) RETURNING id::text`,[ORG_ID,lease.currency])).rows[0].id;

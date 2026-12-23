@@ -413,6 +413,7 @@ test("PLT-46-AC1: consent actions read the brand flag only when `next` gives no 
     "./role-home-v3": { roleHomeForSession: async () => { reads++; return "/m/payments"; } },
     "./signup": { readSignupIdentity: async () => ({ user_id: "user" }) },
     "./session": { readSession: async () => actor },
+    "./shown-terms": { refuseOtherTerms: async () => null }, "../lib/shown-terms": {},
   };
   const mod = compile(source("src/server/consent-actions.ts"), mocks) as Record<string, (f: FormData) => Promise<void>>;
   const form = (next: string) => { const f = new FormData(); f.set("next", next); f.set("consent", "on"); return f; };

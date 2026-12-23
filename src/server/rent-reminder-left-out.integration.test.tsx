@@ -65,8 +65,9 @@ test.beforeEach(async () => { await reminders(true); await deliveries(true); awa
 const setting = (key: string, on: boolean) => sql("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value",
   [key, JSON.stringify({ enabled: on, allowed_org_ids: on ? [ORG_ID] : [] })]);
 async function reminders(on: boolean) {
-  await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true,\"brand_v4\":false,\"handoff_notifications_v3\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true,\"brand_v4\":false,\"handoff_notifications_v3\":true,\"notification_center_v2\":true}'::jsonb WHERE id=$1", [ORG_ID]);
   await setting("handoff_notifications_v3", true);
+  await setting("notification_center_v2", true);
   await setting("rent_reminder_mail", on);
 }
 async function deliveries(on: boolean) {
@@ -124,9 +125,10 @@ async function page(role: Role, id: string, tab: string, locale: "zh-TW" | "en" 
 const lines = (html: string) => [...html.matchAll(/data-testid="bill-no-reminder"[^>]*>([^<]*)</g)].map(m => m[1].trim().replaceAll("&#x27;", "'"));
 const zh = (names: string) => `${names}尚未加入租多啦，不會收到繳款提醒 Email。如需提醒，請直接聯絡。`;
 const en = (name: string) => `${name} hasn't joined Condola and won't get payment reminders by Email. If a reminder is needed, contact them directly.`;
-const leftOut = (id: string, role: Role = "admin") => tenantsWithoutRentReminder(staff[role].session, id);
+// Spec-Change: MGT-216-AC5 — the answer also has the months it is about. They have their own test; here it is who is named.
+const leftOut = async (id: string, role: Role = "admin") => ({ ...await tenantsWithoutRentReminder(staff[role].session, id), months: [] as string[] });
 const names = async (id: string, role: Role = "admin") => (await leftOut(id, role)).notJoined;
-const nobody = { notJoined: [], turnedOff: [], noEmail: [], fillHref: null };
+const nobody = { notJoined: [], turnedOff: [], noEmail: [], fillHref: null, months: [] };
 
 test("MGT-216: administrator, manager and accountant read who gets no reminder under each unpaid bill, until they join", async () => {
   const one = await person("王一"), two = await person("陳二"), child = await person("林三"), guarantor = await person("張四");
@@ -192,10 +194,11 @@ test("MGT-216-AC3: turned off by the tenant; each person stands once: not joined
   const off = await person("王一"), older = await person("陳二"), never = await person("林三"), l = await lease([[off, "primary"], [older, "co_tenant"], [never, "co_tenant"]]);
   await join(off, false); const user = await join(older); await turnOff(off); await turnOff(never);
   await turnOffBeforeDue(user);
-  assert.deepEqual(await leftOut(l.id), { ...nobody, notJoined: ["林三"], turnedOff: ["王一"] }, "MGT216_OLDER_SWITCH_ONLY: the overdue reminder still reaches 陳二");
+  assert.deepEqual(await leftOut(l.id), { ...nobody, notJoined: ["林三"], turnedOff: ["王一"] }, "MGT216_OLDER_SWITCH_ONLY: the reminders still reach 陳二");
   await rule("rent_overdue", [1], false);
-  assert.deepEqual((await leftOut(l.id)).turnedOff, ["王一", "陳二"], "MGT216_OLDER_SWITCH_NO_OVERDUE");
-  assert.deepEqual(lines(await page("manager", l.id, "pay")), [zh("林三"), "王一、陳二已關閉通知，不會收到繳款提醒。"]);
+  // Spec-Change: TEN-65-AC1 — only 「輪到我」 decides, so the older choice names nobody, with or without an overdue reminder.
+  assert.deepEqual((await leftOut(l.id)).turnedOff, ["王一"], "MGT216_OLDER_SWITCH_NO_OVERDUE");
+  assert.deepEqual(lines(await page("manager", l.id, "pay")), [zh("林三"), "王一已關閉通知，不會收到繳款提醒。"]);
   await rule("rent_overdue", [1]); await turnOff(older);
   assert.deepEqual((await leftOut(l.id)).turnedOff, ["王一", "陳二"], "MGT216_BOTH_OFF");
   assert.deepEqual(lines(await page("accountant", l.id, "pay")), [zh("林三"), "王一、陳二已關閉通知，不會收到繳款提醒。"], "MGT216_OFF accountant");
@@ -235,7 +238,7 @@ test("MGT-216-AC4: stmt.view and props.view decide; maintenance, a custom role w
     assert.equal(lines(await page("accountant", l.id, "pay")).length, 3, "MGT216_SHOWN accountant");
     // The two rights are enough, without tenants.contact.
     await as(["dash.view", "stmt.view", "props.view"]);
-    assert.deepEqual(await leftOut(l.id, "custom"), { notJoined: ["未加入甲"], turnedOff: ["關閉乙"], noEmail: ["無信箱丙"], fillHref: null }, "MGT216_BOTH_RIGHTS");
+    assert.deepEqual(await leftOut(l.id, "custom"), { notJoined: ["未加入甲"], turnedOff: ["關閉乙"], noEmail: ["無信箱丙"], fillHref: null, months: [] }, "MGT216_BOTH_RIGHTS");
     for (const [who, grants] of [["maintenance", null], ["custom", [...base, "props.view", "props.edit", "leases.edit"]], ["custom", [...base, "stmt.view"]]] as const) {
       if (grants) await as([...grants]);
       reads = 0; assert.deepEqual(await leftOut(l.id, who), nobody, `MGT216_RIGHTS ${who} ${grants}`); assert.equal(reads, 0);
@@ -264,6 +267,24 @@ test("MGT-216-AC4: stmt.view and props.view decide; maintenance, a custom role w
   }
 });
 
+test("MGT-216-AC5: nobody is named under a bill without rent, also when its month has a paid rent bill", async () => {
+  const one = await person("王一"), l = await lease([[one, "primary"]], ["2026-01", "2026-02", "2026-03"]);
+  await sql("UPDATE invoice_lines SET charge_type='utility',description='Synthetic electricity' WHERE invoice_id=$1", [l.bills[1]]);
+  // 2026-03: the rent is paid, a second bill for electricity isn't.
+  await money(l, "manager_entry", "confirmed", l.bills[2]);
+  const second = (await sql("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD','2026-03-20','2026-03-01','open') RETURNING id::text",
+    [ORG_ID, l.property, l.id, randomUUID()])).rows[0].id;
+  await sql("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'utility','Synthetic electricity',5000,5000)", [ORG_ID, second]);
+  const html = await page("admin", l.id, "pay"), rows = html.split(/ id="bill-(?=\d)/).slice(1);
+  assert.deepEqual(rows.map(row => [row.slice(0, 7), row.includes('data-testid="bill-no-reminder"')]), [["2026-03", false], ["2026-02", false], ["2026-01", true]], "MGT216_ONLY_RENT");
+  assert.ok(rows.every(row => !/data-status="paid"/.test(row)), "each of the three still has something to pay");
+  assert.deepEqual((await tenantsWithoutRentReminder(staff.admin.session, l.id)).months, ["2026-01"]);
+  assert.equal(lines(await page("admin", l.id, "ledger", "en")).length, 1);
+  await money(l, "manager_entry", "confirmed", l.bills[0]);
+  assert.deepEqual(lines(await page("admin", l.id, "pay")), [], "MGT216_NO_RENT_LEFT");
+  assert.deepEqual(lines(await page("admin", l.id, "ledger", "en")), [], "MGT216_NO_RENT_LEFT in English");
+});
+
 test("MGT-216: an English session reads the adopted English sentence", async () => {
   const one = await person("Ana Example"), two = await person("Ben Example");
   const l = await lease([[one, "primary"], [two, "co_tenant"]]);
@@ -279,7 +300,7 @@ test("MGT-216: nobody else reads the names, and the database function is for the
   assert.deepEqual(await tenantsWithoutRentReminder({ ...staff.admin.session, kind: "owner", role: null }, l.id), nobody);
   assert.deepEqual(await tenantsWithoutRentReminder({ ...staff.admin.session, orgId: randomUUID() }, l.id), nobody, "another company");
   for (const role of ["anon", "authenticated"]) {
-    for (const fn of ["app.rent_reminder_mail_left_out(uuid,uuid)", "app.rent_reminder_mail_days(uuid)", "app.rent_reminder_line_reaches(uuid,uuid)"]) {
+    for (const fn of ["app.rent_reminder_mail_left_out(uuid,uuid)", "app.rent_reminder_mail_days(uuid)", "app.rent_reminder_mail_months(uuid,uuid)", "app.rent_reminder_mail_on(uuid)", "app.rent_reminder_line_reaches(uuid,uuid)"]) {
       assert.equal((await sql("SELECT has_function_privilege($1,$2,'execute') AS ok", [role, fn])).rows[0].ok, false, `${role} ${fn}`);
     }
   }

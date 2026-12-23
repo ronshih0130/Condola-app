@@ -41,3 +41,6 @@ html[data-brand="v2"][data-brand-v3] .v3-proxy-note { padding: 12px; background:
 html[data-brand="v2"][data-brand-v3] .v3-ops-drawer:has(.v3-proxy-note) .v3-ops-kv dd { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 html[data-brand="v2"][data-brand-v3] .v3-ops-drawer:has(.v3-proxy-note) .v3-ops-drawer-foot:not(.v3-r169-foot) { flex-direction: row-reverse; justify-content: flex-start; }
 html[data-brand="v2"][data-brand-v3] .v3-proxy-confirmed { color: var(--c-success); }
+/* MGT-226-AC4: 「是同一筆」 and 「是另一筆」, equally wide, because the page can't know which. */
+html[data-brand="v2"][data-brand-v3] .v3-ops-pair { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px; }
+html[data-brand="v2"][data-brand-v3] .v3-ops-drawer h2:focus-visible { outline:none; }
