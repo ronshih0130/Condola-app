@@ -79,6 +79,7 @@ const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
   // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
   // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
+  "../../../../i18n/lanes/brand-v3-setup": requireHere("../i18n/lanes/brand-v3-setup"),
   "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = todayModule.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
@@ -430,7 +431,11 @@ test("Today CSS is wholly v3-scoped and reuses tokens; original readers stay byt
   const targetLeases = org.invite_on ? counts.current_leases : counts.unjoined_leases;
   const inviteHref = inviteMode === "no_lease" ? unmappedEntryOk ? "/m/leases/new" : "/m/leases"
     : (org.invite_on ? targetLeases.length > 0 : targetLeases.length === 1) ? \`/m/leases/\${targetLeases[0]}\` : "/m/leases";
-`);
+`)
+    // Spec-Change: MGT-54-AC8/AC10 — a Brand 3.0 company's steps come from setup-steps-v3.ts; this reader only hands over.
+    .replace('import type { Session } from "./types";\n', 'import { setupStepsV3On } from "./setup-steps-v3";\nimport type { Session } from "./types";\n')
+    .replace('  return { step: firstIncompleteStep(done), checklistOn,', '  const progress: SetupProgress = { step: firstIncompleteStep(done), checklistOn,')
+    .replace('checklist: checklistOn ? setupChecklist(done, completedAt, key => can(session, key)) : null };\n', 'checklist: checklistOn ? setupChecklist(done, completedAt, key => can(session, key)) : null };\n  return checklistOn ? setupStepsV3On(client, session, progress) : progress;\n');
   assert.equal(source("src/server/onboarding-progress.ts"), onboardingBase);
 });
 

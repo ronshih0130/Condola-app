@@ -58,6 +58,7 @@ const today = compile(source("src/components/v3/m/today/today.tsx"), {
   // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
   // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
+  "../../../../i18n/lanes/brand-v3-setup": requireHere("../i18n/lanes/brand-v3-setup"),
   "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = today.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;

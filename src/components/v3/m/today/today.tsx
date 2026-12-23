@@ -4,7 +4,8 @@ import Link from "@/components/link";
 import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
 import { brandV3TodayCopy, brandV3NavigationCopy, brandV3SnoozeCopy } from "../../../../i18n/lanes/brand-v3";
 import { hasMonthlyFigure, monthlyBillTotals, returnLabel, rowKey, snoozeChoices, todayOverview, todayRowHref, type SnoozeChoice, type TodayCollapsed, type TodayMonthly, type TodayTurns, type TodayRow, type TodayMore, type TodaySource, type WaitingParty } from "../../../../lib/b3-today";
-import { EMPTY_ACTIONS, emptyActionAllowed, resolveEmptyCta } from "../../../../lib/empty-cta";
+import { setupCopy } from "../../../../i18n/lanes/brand-v3-setup";
+import { EMPTY_ACTIONS, emptyActionAllowed, resolveEmptyCta, type EmptyAction } from "../../../../lib/empty-cta";
 import { formatDate, moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { formatTaipeiDate } from "../../../../server/time";
@@ -204,14 +205,31 @@ export function NoBills({ month, preview, locale }: { month: number; preview: bo
         {preview && <Link className="btn txt" href={BILLS_PATH} data-testid="today-preview-bills">{copy.previewLink}</Link>}</div>
     </section></>;
 }
-/** T-SETUP (GS-47 = A): while the next visible setup step is 邀請租客 or 租客加入 (2–3 of 4), 今天 shows only the
+/** T-SETUP (GS-47 = A, R19-SETUP-0): Brand 3.0 steps show only the checklist from 0／4 on. Before those steps: while the next visible setup step is 邀請租客 or 租客加入 (2–3 of 4), 今天 shows only the
  * checklist. Returns the steps still left, or null when normal 今天 applies (flag OFF, 0–1 steps, done, other roles). */
 export function setupOnlyRemaining(setup: SetupProgress | undefined, role: Session["role"]): number | null {
   if (!setup || (role !== "admin" && role !== "manager")) return null;
   const list = setup.checklist;
-  if (!setup.checklistOn || !list || list.completedAt || !setup.hasUnits) return null;
+  if (!setup.checklistOn || !list || list.completedAt || (!setup.hasUnits && !setup.v3)) return null;
   const next = list.steps.find(step => !step.done);
-  return next && next.index >= 2 ? list.total - list.completed : null;
+  return next && (setup.v3 || next.index >= 2) ? list.total - list.completed : null;
+}
+/** MGT-54-AC9, R19-SETUP-0 and R19-SETUP-0-PH: the first step. A computer imports many at once; a phone adds one property. */
+function SetupStart({ setup, locale }: { setup: SetupProgress; locale: Locale }) {
+  const allowed = (action: EmptyAction) => emptyActionAllowed(action, setup, key => setup.permissions.includes(key));
+  const t = makeT(locale), copy = setupCopy[locale];
+  if (!allowed(EMPTY_ACTIONS.property)) return null;
+  return <>
+    <div className="v3-today-setup-wide" data-testid="setup-start-wide">
+      <div className="es-primary"><Link className="btn pri" href={EMPTY_ACTIONS.import.href}>{copy.importAll}</Link></div>
+      <div className="es-links"><Link href={EMPTY_ACTIONS.property.href}>{t(EMPTY_ACTIONS.manual.key)}</Link>
+        {allowed(EMPTY_ACTIONS.sample) && <Link href={EMPTY_ACTIONS.sample.href}>{t(EMPTY_ACTIONS.sample.key)}</Link>}</div>
+    </div>
+    <div className="v3-today-setup-phone" data-testid="setup-start-phone">
+      <EmptyPrimary action={EMPTY_ACTIONS.property} locale={locale} />
+      {copy.phoneImport && <p>{copy.phoneImport}</p>}
+    </div>
+  </>;
 }
 function SetupCard({ setup, locale, only = false }: { setup: SetupProgress; locale: Locale; only?: boolean }) {
   const permitted = (key: PermKey) => setup.permissions.includes(key);
@@ -224,6 +242,13 @@ function SetupCard({ setup, locale, only = false }: { setup: SetupProgress; loca
   const next = setup.checklist.steps.find(step => !step.done);
   const visibleSetup = { ...setup, step: (next?.index ?? 4) as SetupProgress["step"] };
   const cta = resolveEmptyCta({ page: "DASH", setup: visibleSetup, can: permitted });
+  if (setup.v3 && !setup.checklist.completedAt) {
+    // On a phone only 「邀請租客」 is pinned above the tab bar.
+    return <div className={`card v3-today-setup${visibleSetup.step >= 2 ? " v3-today-setup-only" : ""}`}><OnboardingProgress progress={visibleSetup} locale={locale} cta={cta} />
+      {visibleSetup.step === 0 ? <SetupStart setup={visibleSetup} locale={locale} />
+        : visibleSetup.step === 1 && cta.primary ? <EmptyPrimary action={cta.primary} locale={locale} /> : null}
+    </div>;
+  }
   if (!setup.checklist.completedAt && setup.hasUnits && visibleSetup.step < 2) {
     const action = next?.id === "company" ? EMPTY_ACTIONS.company : next?.id === "unit" ? EMPTY_ACTIONS.unit : null;
     if (emptyActionAllowed(action, setup, permitted)) cta.primary = action;

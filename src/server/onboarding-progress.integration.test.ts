@@ -208,3 +208,46 @@ test("MGT-54-AC2/AC5: manager can record first completion; sandbox never receive
     VALUES($1,'B046 sample','TW','TWD','sandbox',$2,'{"onboarding_progress":true}')`, [sandbox, f.org]);
   assert.equal((await f.read({ ...f.admin, orgId: sandbox, environment: "sandbox" })).checklist, null);
 });
+
+// MGT-54-AC8 to AC10: a Brand 3.0 company.
+async function brand3() {
+  const f = await fixture(); await f.allow();
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}' WHERE id=$1`, [f.org]);
+  return f;
+}
+const v3Steps = (p: Awaited<ReturnType<typeof readSetupStepOn>>) => p.checklist?.steps.map(s => [s.id, s.done]);
+
+test("MGT-54-AC8/AC10 Brand 3.0: property, lease, invitation, joined; company details are no step; 邀請租客 opens the first tenant to invite", async () => {
+  const f = await brand3();
+  const manager = await f.staff("manager");
+  let p = await f.read();
+  assert.deepEqual(v3Steps(p), [["property", false], ["lease", false], ["invite", false], ["joined", false]], "SETUP_V3_STEPS"); assert.equal(p.step, 0);
+  assert.equal((await f.read(manager)).checklist?.total, 4, "SETUP_V3_MANAGER");
+  const space = await f.unit(); p = await f.read(); assert.equal(p.step, 1); assert.equal(p.inviteHref, "/m/leases/new");
+  // A draft and a cancelled lease are not the first lease.
+  const draft = await f.tenant(space, "draft"); p = await f.read(); assert.equal(p.step, 1, "SETUP_V3_DRAFT");
+  await db.query(`UPDATE leases SET status='cancelled' WHERE id=$1`, [draft.lease]); assert.equal((await f.read()).step, 1);
+  const first = await f.tenant(await f.unit(), "pending_signature"), second = await f.tenant(await f.unit(), "active");
+  await db.query(`UPDATE leases SET created_at=now()-interval '1 day' WHERE id=$1`, [first.lease]);
+  await db.query(`DELETE FROM invitations WHERE org_id=$1`, [f.org]);
+  p = await f.read(); assert.equal(p.step, 2); assert.equal(p.inviteHref, `/m/leases/${first.lease}#tenant-invite`, "SETUP_V3_FIRST_LEASE");
+  await db.query(`INSERT INTO invitations(org_id,kind,contact_id,lease_id,code_hash,expires_at) VALUES($1,'tenant',$2,$3,$4,now()+interval '1 day')`, [f.org, second.contact, second.lease, randomUUID()]);
+  p = await f.read(); assert.equal(p.step, 3); assert.equal(p.checklist?.completedAt, null);
+});
+
+test("MGT-54-AC8 Brand 3.0: a tenant who joined without a password completes the list; one who only scanned a unit code doesn't", async () => {
+  const f = await brand3(), space = await f.unit(), tenant = await f.tenant(space);
+  await db.query(`INSERT INTO app.unit_bindings(id,org_id,unit_id,user_id,contact_id,line_identity_hash,status) VALUES($1,$2,$3,$4,$5,'synthetic','pending')`, [randomUUID(), f.org, space.unit, tenant.user, tenant.contact]);
+  let p = await f.read(); assert.equal(p.step, 3, "SETUP_V3_BINDING"); assert.equal(p.tenantJoined, false);
+  await db.query(`UPDATE auth.users SET last_sign_in_at=now() WHERE id=$1`, [tenant.user]);
+  p = await f.read(); assert.equal(p.step, 4, "SETUP_V3_JOINED"); assert.ok(p.checklist?.completedAt);
+});
+
+test("MGT-54-AC2 Brand 3.0: sample data never counts; without a tenant the lease itself opens", async () => {
+  const f = await brand3(), space = await f.unit(), tenant = await f.tenant(space); await tenant.join();
+  await db.query(`INSERT INTO sample_marks(org_id,entity_table,entity_id) VALUES($1,'properties',$2)`, [f.org, space.property]);
+  let p = await f.read(); assert.deepEqual(v3Steps(p)?.map(s => s[1]), [false, false, false, false]); assert.equal(p.checklist?.completedAt, null);
+  const own = await f.unit(), lease = randomUUID();
+  await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,$4,'pending_signature','2026-01-01','TWD',100)`, [lease, f.org, own.property, own.unit]);
+  p = await f.read(); assert.equal(p.step, 2); assert.equal(p.inviteHref, `/m/leases/${lease}`);
+});

@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/setup-list-v3.test.tsx
