@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/electricity-again-page.test.tsx

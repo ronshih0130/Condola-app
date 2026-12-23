@@ -43,6 +43,12 @@ function NewRepairForm({ t, leaseId, action, prefill, helperDraft, fromHelper }:
   </form>;
 }
 
+/** createTicket's two refusals that name the company: somebody who has moved out, and somebody who never lived there. */
+function repairRefused(locale: Session["locale"], company: string): Record<string, string> {
+  const v = brandV3TenantVisitCopy(locale), named = (text: string) => text.replaceAll("{company}", () => company);
+  return { "errors.repairMovedOut": named(v.movedOut), "errors.repairNotLiving": named(v.notLiving) };
+}
+
 /**
  * B-088 (tenant_visit ON): the words for the 3.0 新增報修 with the visit section (TEN-56-AC1), built on the server. Today's
  * field words are the same keys as the form above; the visit words are the B-088 lane's (P52); the GS-02 pair is the
@@ -54,7 +60,7 @@ export function newRepairLabels(t: T, locale: Session["locale"], company: string
     heading: t("i_repair_new"),
     short: t("i_repair_short"), titlePlaceholder: t("i_ph_title"), detail: t("i_repair_detail_optional"), submit: t("i_submit_repair"),
     required: t("i_required"), visitLabel: v.visitLabel, home: v.home, nobodyHome: v.nobodyHome.replace("{company}", () => company), slotsLabel: v.slotsLabel,
-    slots: SLOT_KINDS.map(value => ({ value, label: v.slots[value] })), saveFailed: v.saveFailed, retry: v.retry, movedOut: v.movedOut.replaceAll("{company}", () => company),
+    slots: SLOT_KINDS.map(value => ({ value, label: v.slots[value] })), saveFailed: v.saveFailed, retry: v.retry, refused: repairRefused(locale, company),
   };
 }
 
@@ -89,10 +95,10 @@ async function groupLease(session: Session, prefilled: boolean, repair?: string)
   } catch (error) { logServerError("helper_form", error); return { state: "failed" }; }
 }
 
-/** The error of the forms that come back with `?error=`: this one names the company. */
+/** The error of the forms that come back with `?error=`: these two name the company. */
 export function NewRepairError({ t, error, locale, company }: { t: T; error?: string; locale: Session["locale"]; company: string }) {
-  return error === "errors.repairMovedOut" ? <div className="alert bad" data-testid="error-banner" style={{ marginBottom: 12 }}>
-    {brandV3TenantVisitCopy(locale).movedOut.replaceAll("{company}", () => company)}</div> : <ErrorBanner t={t} error={error} />;
+  const refused = error && repairRefused(locale, company)[error];
+  return refused ? <div className="alert bad" data-testid="error-banner" style={{ marginBottom: 12 }}>{refused}</div> : <ErrorBanner t={t} error={error} />;
 }
 
 /** Today's cancel confirmation (only while the repair is open), posting to the existing cancel action. */

@@ -30,8 +30,11 @@ export function UtilityConfirmForm({
   unitId,
   label,
   pendingLabel,
+  review,
 }: {
   runId: string;
+  /** MGT-220 (3.0): the 試算 that this confirms, and no later one. */
+  review?: string;
   month: string;
   unitId: string;
   label: string;
@@ -42,6 +45,7 @@ export function UtilityConfirmForm({
       <input type="hidden" name="runId" value={runId} />
       <input type="hidden" name="month" value={month} />
       <input type="hidden" name="unitId" value={unitId} />
+      {review && <input type="hidden" name="review" value={review} />}
       <PendingSubmit label={label} pendingLabel={pendingLabel} testId="utility-confirm" className="btn pri" />
     </form>
   );

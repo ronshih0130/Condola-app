@@ -1,21 +1,20 @@
-"use client";
+import React, { useId } from "react";
 
-import React, { useId, useState } from "react";
-
-type Props = { name: string; testId: string; label: string; placeholder: string; value: string; last: number; source: string; filled: string | null; differs: string };
+/** sums: of two meters (MGT-220). */
+export type LastFigure = { kwh: number; sums: boolean; source: string; filled: string | null; differs: string };
+type Props = { testId: string; label: string; placeholder: string; value: string; onChange: (value: string) => void; last: LastFigure | null };
 
 /** 上期度數 with the last registered 本期度數 beside it. That figure is a proposal: staff may type another one, and are told what it does. */
-export function PrevReading({ name, testId, label, placeholder, value, last, source, filled, differs }: Props) {
-  const [typed, setTyped] = useState(value);
+export function PrevReading({ testId, label, placeholder, value, onChange, last }: Props) {
   const id = useId();
-  const same = typed.trim() !== "" && Number(typed) === last;
+  const same = last && value.trim() !== "" && Number(value) === last.kwh;
   return <div>
-    <input className="inp" name={name} data-testid={testId} inputMode="decimal" value={typed} onChange={event => setTyped(event.target.value)}
-      placeholder={placeholder} aria-label={label} aria-describedby={id} />
-    <div id={id} className="small">
-      <p className="v3-reading-hint" data-testid="reading-source">{source}</p>
+    <input className="inp" name="prevKwh" data-testid={testId} inputMode="decimal" value={value} onChange={event => onChange(event.target.value)}
+      placeholder={placeholder} aria-label={label} aria-describedby={last ? id : undefined} />
+    {last && <div id={id} className="small">
+      <p className="v3-reading-hint" data-testid="reading-source">{last.source}</p>
       {/* An empty field is not a different reading yet. */}
-      <p className="v3-reading-hint" role="status" data-testid="reading-hint">{same ? filled : typed.trim() ? differs : null}</p>
-    </div>
+      <p className="v3-reading-hint" role="status" data-testid="reading-hint">{same ? last.filled : value.trim() ? last.differs : null}</p>
+    </div>}
   </div>;
 }
