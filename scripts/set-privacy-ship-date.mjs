@@ -52,8 +52,8 @@ function run(args) {
     assert.equal(config.privacy_version_provisional, false, "Privacy date is still provisional");
     assert.equal(old, date, "Privacy date does not match the production release day");
   } else if (!config.privacy_version_provisional && old !== date) {
-    // A released v3.0 keeps its date: moving it changes the partner evidence key
-    // (v3.0@<date>) and would ask every partner to consent again. A new date needs a new version.
+    // A released v3.0 keeps its date: it is part of what partners accepted
+    // (v3.0@<date>). A new date needs a new version.
     throw new Error(`Privacy v3.0 was already released on ${old}; refusing to re-date it`);
   } else if (old !== date || config.privacy_version_provisional) {
     entry.effective_date = entry.min_privacy_version = date;
