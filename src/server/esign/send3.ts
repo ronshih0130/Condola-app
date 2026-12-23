@@ -15,6 +15,7 @@ import { validateSigningEligibility, validateForeignKeys } from "./send-prefligh
 import { signingJoinedSql, readCreateSigningOn } from "./create-signing-state";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
 import { holdNotices3, requireListedSigners3, type MailOptions3 } from "./mail-v3";
+import { releaseMail } from "../mail";
 import { esignFlowV3, realEmail, type EsignFlowV3, type SendInput3 } from "./v3";
 
 type Invite = typeof issuePortalInvite;
@@ -115,25 +116,31 @@ export async function sendSigning3(
   if (deps.createMail) deps.createMail.held = await holdNotices3(session, unjoined, deps.createMail);
   const held = deps.flow || deps.createRequestId ? undefined : await esignFlowV3.holdNotices(session, input, unjoined);
 
-  // Phase 1: create or reuse each unjoined party's MGT-160 invitation (the signing entry, MGT-158-AC17 / AC19).
-  const invite = deps.invite ?? issuePortalInvite;
-  for (const party of preflight.unjoined) {
-    try {
-      await invite(session, party.role === "tenant"
-        ? { kind: "tenant", contactId: party.contact_id, pageId: input.leaseId, leaseId: input.leaseId, signing: true }
-        : { kind: "owner", contactId: party.contact_id, pageId: party.contact_id, signing: true, signingLeaseId: input.leaseId }, requestOrigin);
-    } catch (error) {
-      // MGT-160-AC9 (pending elsewhere), timeouts and other refusals stop the send before phase 2.
-      if (error instanceof FlowError) throw new EsignDenied("Invitation unavailable: " + error.key);
-      throw error;
+  try {
+    // Phase 1: create or reuse each unjoined party's MGT-160 invitation (the signing entry, MGT-158-AC17 / AC19).
+    const invite = deps.invite ?? issuePortalInvite;
+    for (const party of preflight.unjoined) {
+      try {
+        await invite(session, party.role === "tenant"
+          ? { kind: "tenant", contactId: party.contact_id, pageId: input.leaseId, leaseId: input.leaseId, signing: true }
+          : { kind: "owner", contactId: party.contact_id, pageId: party.contact_id, signing: true, signingLeaseId: input.leaseId }, requestOrigin);
+      } catch (error) {
+        // MGT-160-AC9 (pending elsewhere), timeouts and other refusals stop the send before phase 2.
+        if (error instanceof FlowError) throw new EsignDenied("Invitation unavailable: " + error.key);
+        throw error;
+      }
     }
-  }
 
-  // Phase 2: the send itself.
-  // MGT-188-AC3: always pinned to what phase 0 read, and compared again under the lease lock.
-  const pinned = { ...input, preparedTerms: preflight.preparedTerms };
-  return deps.createRequestId
-    ? (deps.flow ?? esignFlowV3).send(session,pinned,deps.createRequestId,deps.createInputDigest)
-    : held ? esignFlowV3.send(session, pinned, undefined, undefined, held)
-    : (deps.flow ?? esignFlowV3).send(session, pinned);
+    // Phase 2: the send itself.
+    // MGT-188-AC3: always pinned to what phase 0 read, and compared again under the lease lock.
+    const pinned = { ...input, preparedTerms: preflight.preparedTerms };
+    // Awaited here: the slots may go back only when the send has ended.
+    return await (deps.createRequestId
+      ? (deps.flow ?? esignFlowV3).send(session,pinned,deps.createRequestId,deps.createInputDigest)
+      : held ? esignFlowV3.send(session, pinned, undefined, undefined, held)
+      : (deps.flow ?? esignFlowV3).send(session, pinned));
+  } finally {
+    // Whatever did not reach the provider goes back to today's count. The new-lease form gives back its own.
+    await releaseMail(held);
+  }
 }

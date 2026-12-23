@@ -17,7 +17,7 @@ import { signingFailure } from "./esign/failure-v3";
 import { signingTermsOn } from "./esign/lease-terms";
 import { esignFlowV3 } from "./esign/v3";
 import { ORG_ID } from "./ids";
-import { useEmailBinding as setEmailBinding } from "./mail";
+import { useEmailBinding as setEmailBinding, type EmailSender } from "./mail";
 import { MAIL_DAILY_KEY } from "./mail-limit";
 import { changeSignupEmail, startSignup } from "./signup";
 import { SIGNUP_ENTRY_CHECKED } from "./signup-admission";
@@ -122,7 +122,8 @@ test("today's test Emails are used up", { timeout: 600_000 }, async t => {
   Object.assign(process.env, { CONDOLA_ENV: "staging", MAIL_PROVIDER: "cloudflare", CONDOLA_SITE_URL: origin, ESIGN_ENABLED: "true",
     ESIGN_V3_MAIL_ENABLED: "true", MAIL_ALLOWED_UNTIL: new Date(Date.now() + 3_600_000).toISOString(), MAIL_DAILY_LIMIT: String(LIMIT) });
   for (const key of ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SIGNUP_MAIL_VIA"]) delete process.env[key];
-  setEmailBinding({ async send({ to }) { sent.push(to); return { messageId: "capture" }; } });
+  const capture: EmailSender = { async send({ to }) { sent.push(to); return { messageId: "capture" }; } };
+  setEmailBinding(capture);
   staff.consent = buildStoredConsent("reconsent");
   await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"esign":true,"cotenant_portal_invite":true,"room_invite_v1":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   await query("UPDATE platform_settings SET value=$1 WHERE key='room_invite_v1'", [{ enabled: true, allowed_org_ids: [ORG_ID] }]);
@@ -219,6 +220,62 @@ test("today's test Emails are used up", { timeout: 600_000 }, async t => {
     assert.deepEqual([sent.length, await left()], [2, 1]);
   });
 
+  await t.test("new lease: a refusal after the slots are taken gives them back", async () => {
+    const known = await contact(), other = await contact(), target = await unit();
+    const input = await leaseInput(target.id, { email: known.email }, [other.id]);
+    await leave(8); sent.length = 0;
+    const before = await orgRows();
+    for (let i = 0; i < 2; i++) await assert.rejects(createLease(staff, { ...input, idempotencyKey: randomUUID() }), { key: "errors.tenantExists" });
+    assert.deepEqual([await left(), sent.length, await orgRows()], [8, 0, before], "new lease: a refused form costs no slot");
+  });
+
+  await t.test("existing lease: a refusal before any Email gives the slots back", async () => {
+    const elsewhere = await contact(), other = await contact();
+    await leave(5);
+    assert.equal((await send(await existingLease([elsewhere.id]))).ok, true); // Leaves a pending invitation on another lease.
+    const lease = await existingLease([elsewhere.id, other.id]);
+    await leave(8); sent.length = 0;
+    for (let i = 0; i < 2; i++) assert.equal((await send(lease)).ok, false);
+    assert.deepEqual([await left(), sent.length, await signings(lease)], [8, 0, 0], "existing lease: a refused send costs no slot");
+    // Also when nobody else has used today's Emails.
+    await leave(LIMIT);
+    assert.equal((await send(lease)).ok, false);
+    assert.equal(await left(), LIMIT);
+    assert.equal((await send(await existingLease([(await contact()).id]))).ok, true, "a day given back in full is still open");
+    assert.equal(await left(), LIMIT - 1);
+  });
+
+  await t.test("an Email that reached the provider stays spent, with a refusal or an unknown result", async () => {
+    try {
+      for (const answer of ["rejected", "unknown"]) {
+        const people = [await contact(), await contact()], ids = people.map(p => p.id);
+        let asked = 0;
+        setEmailBinding({ async send() { asked++; if (answer === "unknown") throw new Error("lost"); return { rejected: true }; } });
+        await leave(5);
+        const lease = await existingLease(ids);
+        assert.equal((await send(lease)).ok, false);
+        assert.deepEqual([asked, await left(), await signings(lease)], [1, 4, 0], "the first is spent, the second was never sent");
+        await leave(5); asked = 0;
+        const more = [await contact(), await contact()];
+        await createLease(staff, await leaseInput((await unit()).id, more[0], [more[1].id]));
+        assert.deepEqual([asked, await left()], [2, 3], "the new-lease form asks the provider for each person");
+      }
+    } finally { setEmailBinding(capture); }
+  });
+
+  await t.test("more signers than a whole day allows is not called a used-up day", async () => {
+    const people = [await contact(), await contact()], ids = people.map(p => p.id), lease = await existingLease(ids);
+    const input = await leaseInput((await unit()).id, people[0], [ids[1]]);
+    await leave(LIMIT); sent.length = 0;
+    const before = await orgRows();
+    process.env.MAIL_DAILY_LIMIT = "1";
+    try {
+      assert.deepEqual(await send(lease), { ...refused, reason: "mail_signers" });
+      await assert.rejects(createLease(staff, input), error => signingFailure(error).reason === "mail_signers");
+    } finally { process.env.MAIL_DAILY_LIMIT = String(LIMIT); }
+    assert.deepEqual([await left(), sent.length, await orgRows()], [LIMIT, 0, before]);
+  });
+
   await t.test("new lease without a signing file needs no slot", async () => {
     await leave(0); sent.length = 0;
     const made = await createLease(staff, { ...await leaseInput((await unit()).id, await contact(), []), signing: undefined });
@@ -274,6 +331,29 @@ test("today's test Emails are used up", { timeout: 600_000 }, async t => {
     }
   });
 
+  await t.test("password reset through the Auth provider answers and costs the same with and without an account", async () => {
+    const known = (await contact({ joined: true })).email, unknown = mailbox();
+    let asked = 0;
+    globalThis.fetch = async (_input, init) => {
+      asked++;
+      return JSON.parse(String(init?.body)).email === known
+        ? Response.json({ id: randomUUID(), hashed_token: "h".repeat(40), verification_type: "recovery" }) : Response.json({}, { status: 404 });
+    };
+    Object.assign(process.env, { SUPABASE_URL: "https://auth.example.test", SUPABASE_SERVICE_ROLE_KEY: "synthetic" });
+    try {
+      for (const email of [known, unknown]) {
+        await leave(1); sent.length = 0; asked = 0;
+        assert.deepEqual(await requestPasswordReset(email, origin), { token: null });
+        assert.equal(await left(), 0);
+        assert.deepEqual(await requestPasswordReset(email, origin), { token: null, limited: true });
+        assert.deepEqual([asked, sent], [1, email === known ? [known] : []]);
+      }
+    } finally {
+      globalThis.fetch = blockedFetch;
+      delete process.env.SUPABASE_URL; delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    }
+  });
+
   const provider: string[] = [];
   const signup = (email: string) => startSignup({ email, password: "Fresh1234", confirm: "Fresh1234", partnerCode: "", origin,
     meta: { ip: null, ua: null }, consent: true, v3: true, entryCheck: SIGNUP_ENTRY_CHECKED });
@@ -288,10 +368,10 @@ test("today's test Emails are used up", { timeout: 600_000 }, async t => {
         assert.deepEqual(await signup(email), { ok: false, error: "mail_limit" }, "sign-up: the limit is named");
         assert.deepEqual(provider, []);
         assert.equal(await count("FROM auth.users WHERE email=$1", [email]), 0);
-        // With a slot left the provider is asked, and one slot is spent.
+        // With a slot left the provider is asked. Only a request that itself sends the Email (via supabase) spends the slot.
         await leave(2);
         await signup(email);
-        assert.deepEqual([provider, await left()], [[via === "app" ? "/auth/v1/admin/generate_link" : "/auth/v1/signup"], 1]);
+        assert.deepEqual([provider, await left()], via === "app" ? [["/auth/v1/admin/generate_link"], 2] : [["/auth/v1/signup"], 1]);
       }
     } finally { globalThis.fetch = blockedFetch; }
   });
@@ -321,6 +401,9 @@ test("today's test Emails are used up", { timeout: 600_000 }, async t => {
         await leave(0);
         assert.deepEqual(await change(mailbox()), { ok: false, error: "mail_limit" });
         assert.deepEqual([await state(), provider, sent], [before, [], []]);
+        await leave(3);
+        assert.deepEqual(await change(mailbox()), { ok: false, error: "required" });
+        assert.deepEqual([await state(), await left(), sent], [before, 3, []], "change: a provider refusal gives the slot back");
       }
     } finally { globalThis.fetch = blockedFetch; }
   });

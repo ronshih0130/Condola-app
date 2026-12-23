@@ -32,10 +32,12 @@ test("unknown errors and missing interpolation evidence never expose internals o
   }
   for (const code of ["company", "resend_limit", "resend_too_soon", "unknown"]) assert.equal(refusalSentence(code), esignCopy().saveFailure);
   // MGT-191-AC5 adds English for the signing card. Untranslated messages still fall back to zh-TW.
-  // Spec-Change: MGT-158 — the used-up daily limit of test Emails also has an English sentence (task of 2026-12-22).
+  // Spec-Change: MGT-158 / MGT-172 — the refusals by the daily limit of test Emails also have English sentences (task of 2026-12-22).
   assert.deepEqual(esignCopy("en"), { ...esignCopy("zh-TW"), title: "Signing", send: "Send for signing",
     paper: "Switch to paper: Upload the signed lease", unsigned: "Not signed yet.", uploadPaper: "Upload the signed paper lease",
     readFailure: "We couldn't load this. Please try again.", retry: "Try again",
+    leaseNotCreated: "The lease was not created.",
+    mailSignersFailure: "There are more signers than test Emails allowed per day. Use fewer signers.",
     mailLimitFailure: "Today's limit for test emails has been reached. Nothing was sent this time. Please try again tomorrow." });
 });
 

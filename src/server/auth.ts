@@ -775,7 +775,7 @@ export async function requestPasswordReset(emailRaw: string, requestOrigin = "",
     return { token: null };
   }
   // Where a daily limit applies, take the slot before any account is looked up. An address without an account costs
-  // one too: otherwise the answer after the last slot would tell whether the account exists.
+  // one too, and nothing is given back: otherwise the answer after the last slot would tell whether the account exists.
   let held: MailHold | undefined;
   if (mailLimited() && (await mailReady()).ok) {
     const slot = await holdMail([email], "password_reset");

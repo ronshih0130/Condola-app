@@ -6,14 +6,14 @@ import { Client } from "pg";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { refusalSentence } from "../components/v3/m/leases/esign-model";
+import { createRefusalSentence, refusalSentence } from "../components/v3/m/leases/esign-model";
 import * as enterKey from "../components/enter-key";
 import { makeT } from "../i18n";
 import { signupV3Copy } from "../i18n/lanes/brand-v3-signup";
-import { EsignDenied } from "./esign/access";
+import { EsignDenied, EsignUnavailable } from "./esign/access";
 import { signingFailure } from "./esign/failure-v3";
 import { dispatchMail3, holdNotices3, MailDispatchError3, reserveNotices3 } from "./esign/mail-v3";
-import { sendMail, useEmailBinding as setBinding } from "./mail";
+import { releaseMail, sendMail, useEmailBinding as setBinding, type MailHold } from "./mail";
 import * as resetFlash from "./reset-flash";
 
 const LIMIT = "今天的測試信已達上限，這次沒有寄出。請明天再試。";
@@ -32,6 +32,47 @@ test("signing form: a used-up day is named, by either form's refusal", () => {
   assert.equal(signingFailure(new EsignDenied("Daily mail limit")).reason, "mail_limit");
   assert.equal(refusalSentence("mail_limit"), LIMIT);
   assert.match(refusalSentence("mail_limit", "", "", 0, "en"), /^Today's limit for test emails has been reached\./);
+});
+
+test("new-lease form: a mail refusal first says that no lease was made, in both languages", () => {
+  const TOO_MANY = "簽署人數超過測試環境每天可寄的 Email 數量，請減少簽署人。";
+  assert.equal(signingFailure(new EsignDenied("Signers over daily mail limit")).reason, "mail_signers");
+  assert.equal(refusalSentence("mail_signers"), TOO_MANY);
+  assert.equal(createRefusalSentence("mail_limit"), "租約尚未建立。" + LIMIT);
+  assert.equal(createRefusalSentence("mail_signers"), "租約尚未建立。" + TOO_MANY);
+  assert.equal(createRefusalSentence("mail_limit", "", "", "en"),
+    "The lease was not created. Today's limit for test emails has been reached. Nothing was sent this time. Please try again tomorrow.");
+  assert.equal(createRefusalSentence("mail_signers", "", "", "en"),
+    "The lease was not created. There are more signers than test Emails allowed per day. Use fewer signers.");
+  assert.equal(createRefusalSentence("owner"), refusalSentence("owner"), "other refusals keep their sentence");
+});
+
+test("the signer's code action passes the used-up day on", async () => {
+  const session = {}, mocks = (error: unknown) => ({
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => session }, "../session": { getSession: async () => session },
+    "../brand-v3": { brandV3ReadForOrg: async () => true }, "../consent-gate": { requireCurrentConsent: async () => {} },
+    "./access": { EsignUnavailable, esignEnabled: () => true, esignAvailableFor: async () => true }, "./mail-v3": { MailDispatchError3 },
+    "./failure-v3": { signingFailure }, "./send-form-input": { signingFormText: () => "" },
+    "./v3": { esignFlowV3: { emailAvailable: async () => true, step: async () => { throw error; } } },
+  });
+  const ask = (error: unknown) => compile("src/server/esign/actions-v3.ts", mocks(error)).actionEsignEmail3(new FormData());
+  assert.deepEqual(await ask(new MailDispatchError3("rejected", false, "day")), { ok: false, error: "errors.generic", emailOutcome: "rejected", reason: "mail_limit" });
+  assert.deepEqual(await ask(new MailDispatchError3("rejected")), { ok: false, error: "errors.generic", emailOutcome: "rejected" });
+});
+
+test("reset action: the page is told of the limit only when the request was limited", async () => {
+  const cookie = async (asked: unknown) => {
+    const set: unknown[][] = [];
+    const { actionForgot } = compile("src/server/auth-actions.ts", {
+      "next/headers": { cookies: async () => ({ set: (...args: unknown[]) => set.push(args) }), headers: async () => new Headers() },
+      "next/navigation": { redirect: (to: string) => { throw new Error(to); } }, "./auth": { requestPasswordReset: async () => asked },
+      "./mail": { testMailWithheld: () => false }, "./reset-flash": resetFlash,
+    });
+    await assert.rejects(actionForgot(new FormData()), { message: "/forgot" });
+    return set.map(args => args[1]);
+  };
+  assert.deepEqual(await cookie({ token: null, limited: true }), ["limit"]);
+  assert.deepEqual(await cookie({ token: null }), ["1"]);
 });
 
 test("reset page: the limit replaces the usual confirmation, in both languages", async () => {
@@ -91,7 +132,7 @@ test("held slots: all or none, one Email each, only their own address, only toda
   const saved = process.env;
   const one = "one@example.test", two = "two@example.test";
   let clock = Date.parse("2028-02-20T12:00:00Z"), free = 0;
-  const taken: number[] = [], sent: string[] = [];
+  const taken: number[] = [], sent: string[] = [], returned: unknown[][] = [];
   process.env = { ...saved, CONDOLA_ENV: "staging", MAIL_PROVIDER: "cloudflare", ESIGN_V3_MAIL_ENABLED: "true", MAIL_ALLOWED_RECIPIENTS: `${one},${two}`,
     MAIL_ALLOWED_UNTIL: new Date(clock + 3 * 86_400_000).toISOString(), MAIL_DAILY_LIMIT: "9", HYPERDRIVE_ENABLED: "false", DATABASE_URL: "mock" };
   t.after(() => { process.env = saved; setBinding(undefined); });
@@ -99,6 +140,7 @@ test("held slots: all or none, one Email each, only their own address, only toda
   t.mock.method(console, "warn", () => {});
   for (const name of ["connect", "end"] as const) t.mock.method(Client.prototype, name, async () => {});
   t.mock.method(Client.prototype, "query", async (sql: string, values: unknown[]) => {
+    if (sql.includes("UPDATE app.b033_line_limits")) { free += Number(values[2]); returned.push([values[1], values[2]]); }
     if (!sql.includes("INSERT INTO app.b033_line_limits")) return { rows: [] };
     const count = Number(values[4]);
     if (count > free) return { rows: [] };
@@ -129,6 +171,29 @@ test("held slots: all or none, one Email each, only their own address, only toda
   clock += 86_400_000;
   await dispatchMail3(session, "signing", mail(one), { held });
   assert.deepEqual(taken.splice(0), [1], "yesterday's slot does not pay for today");
+
+  // What never reached the provider is given back once; an Email that comes later has no slot any more.
+  free = 9;
+  held = await holdNotices3(session, [one, two, two]) as MailHold;
+  const [first, late] = [mail(one), mail(two)];
+  await reserveNotices3(session, [first, late], { held });
+  await dispatchMail3(session, "signing", first, { held });
+  await releaseMail(held, held, undefined);
+  await releaseMail(held);
+  assert.deepEqual([returned.splice(0), free, sent.splice(0)], [[["2028-02-21", 2]], 8, [one, one]]);
+  assert.equal((await sendMail(late, "signing_notice")).ok, false);
+  assert.deepEqual([sent, free], [[], 8]);
+  taken.length = 0;
+
+  // The signer's code names a used-up day too, and a code that is refused before the provider costs nothing.
+  const code = { secret: "k".repeat(64) };
+  free = 0;
+  await assert.rejects(dispatchMail3(session, "code", mail(one), code), e => e instanceof MailDispatchError3 && e.limit === "day");
+  free = 1;
+  await dispatchMail3(session, "code", mail(one), code);
+  assert.deepEqual([sent.splice(0), taken.splice(0), returned, free], [[one], [1], [], 0]);
+  process.env.MAIL_DAILY_LIMIT = "1";
+  await assert.rejects(holdNotices3(session, [one, two]), e => e instanceof MailDispatchError3 && e.limit === "people");
 
   // A counter that cannot answer is not called a used-up day.
   process.env.MAIL_DAILY_LIMIT = "invalid";

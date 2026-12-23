@@ -12,6 +12,7 @@ import { sendSigning3 } from "./send3";
 import type { SendInput3 } from "./v3";
 import { deliverCreateSigning, type CreateSigningResult } from "./create-signing-state";
 import type { MailOptions3 } from "./mail-v3";
+import { releaseMail } from "../mail";
 
 export type LeaseCreateSigningInput = Omit<SendInput3, "leaseId"> & { coTenantContactIds?: string[] };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -67,8 +68,12 @@ export async function runLeaseCreateSigning(session: Session, leaseId: string, r
   try {
     session = await guardEffectiveSession(session, "leases.edit");
     requireManagement(session);
-    await sendSigning3(session,{...signing,foreign:mappedForeign ?? signing.foreign,leaseId},"",{createRequestId:requestId,createInputDigest:digest,createMail});
-    result = await deliverCreateSigning(session,leaseId,requestId,digest,false,createMail);
+    try {
+      await sendSigning3(session,{...signing,foreign:mappedForeign ?? signing.foreign,leaseId},"",{createRequestId:requestId,createInputDigest:digest,createMail});
+      result = await deliverCreateSigning(session,leaseId,requestId,digest,false,createMail);
+    } finally {
+      await releaseMail(createMail.held);
+    }
   } catch {
     // Refusals and failures already map to unavailable in createLease.
     // Only settle the private receipt; never retry a business phase here.

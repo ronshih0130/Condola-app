@@ -21,7 +21,7 @@ import { callSubmitAction, claimFormSubmit, ensureIdempotencyKey, releaseFormSub
 import { calculateFirstPeriod } from "@/server/first-period-calculation";
 import { leasesCopy } from "@/i18n/lanes/brand-v3-leases";
 import { WizardSigningFields } from "./v3/m/leases/esign-views";
-import { refusalSentence, sendRefusal, writeWizardSigningFields, type SendForm } from "./v3/m/leases/esign-model";
+import { createRefusalSentence, sendRefusal, writeWizardSigningFields, type SendForm } from "./v3/m/leases/esign-model";
 import { esignCopy } from "@/i18n/lanes/brand-v3-esign";
 import { mgt172Copy, mgt172Step8Sentence } from "@/i18n/lanes/brand-v3-mgt172";
 import { actionMgt172SigningOptions } from "@/server/mgt172-actions";
@@ -415,7 +415,7 @@ export function LeaseWizard({
             {signingOn ? <button className="btn sec" type="button" onClick={goBack} disabled={creating}>{t("s_5bf6faa")}</button> : null}
             {signingOn && signingFile && signingOptionsFailed ? <p className="v3-esign-alert" role="alert">{signingCopy.readFailure}</p> : null}
             {signingOn && signingFile && signingData && !signingPair ? <p className="v3-esign-note">{signingCopy.choosePair}</p> : null}
-            {signingOn && signingRefusal ? <p role="alert" data-testid="lease-error" className="v3-esign-alert">{refusalSentence(signingRefusal, signingData?.companySigners.find(s => s.id === signingCompany)?.name, signingData?.organization.name, undefined, locale)}</p> : null}
+            {signingOn && signingRefusal ? <p role="alert" data-testid="lease-error" className="v3-esign-alert">{createRefusalSentence(signingRefusal, signingData?.companySigners.find(s => s.id === signingCompany)?.name, signingData?.organization.name, locale)}</p> : null}
           </div>
   );
 

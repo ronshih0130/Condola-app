@@ -25,7 +25,7 @@ import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
 import { validateWizardSigning, WIZARD_TENANT } from "./esign/send-preflight";
 import { holdWizardNotices3 } from "./esign/wizard-mail";
-import { mailLimited, type MailHold } from "./mail";
+import { mailLimited, releaseMail, type MailHold } from "./mail";
 import { signingTermsOn, TERMS_CORRECTED } from "./esign/lease-terms";
 import { runLeaseCreateSigning, validateLeaseCreateSigning, leaseCreateSigningDigest, type LeaseCreateSigningInput } from "./esign/create-signing";
 import { createSigningReceiptOn, type CreateSigningResult } from "./esign/create-signing-state";
@@ -1450,6 +1450,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     return saved;
   }), { orgId: session.orgId, environment: session.environment }));
   } catch (error) {
+    await releaseMail(signingMail);
     if (error instanceof FlowError && error.key === "errors.generic") throw new FlowError("errors.leaseFailed");
     throw error;
   }
@@ -1464,6 +1465,8 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
     } catch {
       // No provider details, recipient addresses or bearer links in logs.
       signingResult = { state: "unavailable" };
+    } finally {
+      await releaseMail(signingMail);
     }
     return { ...result, signing: signingResult };
   }

@@ -10,7 +10,7 @@ import { lockPortalContact } from "../portal-invite";
 import { realEmail } from "./v3";
 
 /** MGT-158 / MGT-172 on a test environment with a daily limit: before the new-lease form writes anything, take a slot
- * for every person its signing will mail, or refuse the whole create. The caller asks only where a limit applies, in the
+ * for every person its signing will mail, or refuse the whole create. The caller gives back what is not sent (releaseMail). The caller asks only where a limit applies, in the
  * service_role step right before it locks these contacts; the same locks are taken here first, in the same order.
  * Same people as phase 0 of the send: tenants and, for an owner signing, current owners who have not joined.
  * Any other refusal keeps the lease, as before: the send itself stops before it creates an invitation. */
@@ -36,6 +36,6 @@ export async function holdWizardNotices3(c: Client, session: Session, signing: L
   try { return await holdNotices3(session, addresses); }
   catch (error) {
     if (error instanceof MailDispatchError3 && !error.limit) return undefined;
-    throw error instanceof MailDispatchError3 ? new EsignDenied("Daily mail limit") : error;
+    throw error instanceof MailDispatchError3 ? new EsignDenied(error.limit === "people" ? "Signers over daily mail limit" : "Daily mail limit") : error;
   }
 }
