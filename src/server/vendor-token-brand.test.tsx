@@ -44,7 +44,7 @@ const pageSource = source("src/app/v/[token]/page.tsx");
 const legacyNotificationSource = execFileSync("git", ["show", "3e87c93:src/components/notification-center-entry.tsx"], { encoding: "utf8" });
 const baseline = execFileSync("git", ["show", "3e87c93:src/app/v/[token]/page.tsx"], { encoding: "utf8" });
 
-type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; visit?: VendorVisit; reopenFacts?: VendorReopenFacts; renderCase?: boolean };
+type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; visit?: VendorVisit; visitWaits?: boolean; vendorPhone?: { phone: string } | null; reopenFacts?: VendorReopenFacts; renderCase?: boolean };
 function page(text: string, scenario: Scenario) {
   const locale = scenario.locale ?? "zh-TW";
   const v2 = scenario.v2 ?? false;
@@ -103,12 +103,12 @@ function page(text: string, scenario: Scenario) {
     // B095 OFF for these parity scenarios; do not hit a real database.
     "@/server/b095-vendor-visit": { loadVendorVisit: async (value:string) => {
       assert.equal(value,token); return scenario.visit ?? null;
-    } },
+    }, vendorVisitWaits: async (value: string) => { assert.equal(value, token); return scenario.visitWaits ?? false; } },
     "@/server/b097-vendor-close": { loadVendorReopenFacts: async (value: string) => {
       assert.equal(value, token); calls.push("reopen-facts"); return scenario.reopenFacts ?? null;
     } },
     "@/server/b098-vendor-phone": { vendorTenantPhone: async (value: string) => {
-      assert.equal(value, token); calls.push("reopen-phone"); return null;
+      assert.equal(value, token); calls.push("reopen-phone"); return scenario.vendorPhone ?? null;
     } },
     // B-066: the estimate props from the same case read; these scenarios add none.
     "@/server/b066-estimate-versions": { b066CaseProps: () => ({}) },
@@ -131,6 +131,29 @@ test("RM-REOPEN: 07:30 Asia/Taipei renders the property-local M/D when the visit
   reopenFacts: { date: "2026-12-01T23:30:00Z", reason: "仍漏水", timezone: "Asia/Taipei" } });
   assert.match(await current.html(), /<h1>安居物業已於 12\/2 重開本案：仍漏水<\/h1>/);
   assert.ok(current.calls.includes("reopen-facts"));
+});
+
+test("VEN-29-AC6: after a reopen the vendor's page offers no time until the tenant has chosen again", async () => {
+  const fixture: VendorJobPage = { ...job, vendorLink: { capability: "write", sharingApproved: true, typeFields: [] } };
+  const none: VendorVisit = { choice: null, state: "none", start: null, slots: [], phoneAgreed: false, timezone: "Asia/Taipei", blocker: "no_choice" };
+  const shown = (over: Partial<Scenario>) => page(pageSource, { enabled: true, job: fixture, vendorPhone: { phone: "0900000000" }, visitWaits: true, visit: none,
+    vendorCase: { state: "ready", value: { decision: "accepted", company: "安居物業", scheduledOn: null, ownerWaitVersion: null, estimates: false } },
+    reopenFacts: { date: "2026-12-01T23:30:00Z", reason: "仍漏水", timezone: "Asia/Taipei" }, ...over }).html();
+  const waits = "本案已重開。租客確認方便的時段後，即可再約時間。";
+  // Also while an estimate comes first, and when the visit can't be read because the work is not allowed yet.
+  for (const visit of [none, { ...none, blocker: "no_version" as const }, undefined]) {
+    const html = await shown({ visit });
+    assert.match(html, /<h1>安居物業已於 12\/2 重開本案：仍漏水<\/h1>/);
+    assert.ok(html.includes(`<p role="status">${waits}</p>`));
+    assert.doesNotMatch(html.replace(waits, ""), /b095-case-visit|\/time"|約時間/);
+  }
+  assert.ok((await shown({ locale: "en" })).includes("This repair was reopened. You can offer a time once the tenant has confirmed new times."));
+  // The tenant answered: the button is back and the sentence is gone. An answer between the two reads counts too.
+  for (const visitWaits of [false, true]) {
+    const html = await shown({ visitWaits, visit: { ...none, choice: "home", slots: ["weekend"], blocker: null } });
+    assert.match(html, /data-testid="b095-case-visit">約時間<\/a>/);
+    assert.ok(!html.includes(waits));
+  }
 });
 
 test("OFF parity: actual page serialization is byte-identical to 3e87c93, including photo useId and all existing states", async () => {
@@ -325,7 +348,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(source(file)))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(source(file))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
   }
@@ -353,6 +376,27 @@ function withoutContactMatch(text: string) {
   ]) {
     assert.equal(text.split(from).length, 2, from);
     text = text.replace(from, to);
+  }
+  return text;
+}
+
+// Spec-Change: MGT-218-AC4, a reported cost can be confirmed after the repair was closed or reopened, and the owner's month is locked first.
+function withoutClosedCost(text: string) {
+  for (const [from, to] of [
+    ["import { lockOwnerMonths } from \"./owner-open-month\";\n", ""],
+    ["  confirmableTicket,\n  openAgainAfterReport,\n", ""],
+    ["/**\n * Confirming a cost normally closes the repair, and the database (app.b026_work_guard) refuses that while the vendor's\n * current estimate isn't approved. A repair that stays open never changes status, so the same check is asked here by\n * closing it inside a savepoint that is always rolled back. A refusal reads the same as for a repair that closes.\n */\nasync function assertEstimateLetsClose(client: Client, orgId: string, ticketId: string) {\n  await client.query(\"SAVEPOINT vendor_cost_estimate\");\n  try {\n    await client.query(\"UPDATE maintenance_tickets SET status = 'closed'::ticket_status WHERE id = $1 AND org_id = $2\", [ticketId, orgId]);\n  } finally { await client.query(\"ROLLBACK TO SAVEPOINT vendor_cost_estimate\"); }\n}\n\n", ""],
+    ["    // The owner's month before the repair (lock order: owner-open-month.ts). Booking the cost takes it again.\n    await lockOwnerMonths(client, session.orgId);\n", ""],
+    ["    // MGT-218-AC4: a reported cost can be confirmed until it is booked, also after the repair was closed. Never on a cancelled one.\n    if (!ticket || !confirmableTicket(ticket.status))", "    if (!ticket || !reportableTicket(ticket.status))"],
+    ["    // A repair that staff took up again stays open: only the cost is booked, its status and dates are left alone.\n    const openAgain = openAgainAfterReport(ticket.status), nextStatus = openAgain ? ticket.status : \"closed\";\n    if (openAgain) await assertEstimateLetsClose(client, session.orgId, ticket.id);\n", ""],
+    ["      incurredOn,\n    });\n    await client.query(\n      `UPDATE maintenance_tickets\n          SET expense_id", "      incurredOn,\n    });\n    const nextStatus = \"closed\";\n    await client.query(\n      `UPDATE maintenance_tickets\n          SET expense_id"],
+    ["CASE WHEN $8 THEN completed_on ELSE COALESCE(completed_on, $7::date) END", "COALESCE(completed_on, $7::date)"],
+    ["CASE WHEN $8 THEN resolved_at ELSE coalesce(resolved_at, now()) END", "coalesce(resolved_at, now())"],
+    ["CASE WHEN $8 THEN closed_at ELSE coalesce(closed_at, now()) END", "coalesce(closed_at, now())"],
+    ["nextStatus, posted.incurred, openAgain]", "nextStatus, posted.incurred]"],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
   }
   return text;
 }

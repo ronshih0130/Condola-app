@@ -16,6 +16,9 @@ import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { dailyOpsPanelEnabledForOrg } from "@/server/b057-daily-ops-flags";
 import { RepairsV3Page } from "@/components/v3/m/tickets/ops-page";
 import { RepairsLoading } from "@/components/v3/m/tickets/ops";
+import { StaffRepairForm } from "@/components/v3/m/tickets/new-repair-form";
+import { actionStaffRepair } from "@/server/staff-visit-actions";
+import { leaseTenants, staffAnswerFormOn } from "@/server/staff-visit-answer";
 
 export const dynamic = "force-dynamic";
 
@@ -59,6 +62,8 @@ export default async function TicketsPage({
   }, brandV3);
   const canWrite = can(session, "tickets.update");
   const readonly = t("i_repair_readonly_role");
+  // MGT-205: with tenant_visit ON too, the form asks whose repair it is and whether the tenant will be home.
+  const tenants = brandV3 && canWrite && await staffAnswerFormOn(session) ? await leaseTenants(session) : null;
   return (
     <>
       <PageHeader title={t("i_repair_page")} />
@@ -155,7 +160,12 @@ export default async function TicketsPage({
             </tbody>
           </table>
         </div>
-        <form id="new-ticket" className="card pad" action={canWrite ? actionTicket : undefined}>
+        {tenants ? <>
+          {/* eslint-disable-next-line @next/next/no-css-tags */}
+          <link rel="stylesheet" href="/brand/v3/ticket-visit.css" />
+          <StaffRepairForm requestId={globalThis.crypto.randomUUID()} locale={session.locale} action={actionStaffRepair} outline={tickets.length === 0}
+            leases={leases.map((lease) => ({ id: lease.id, label: `${displaySampleName(lease.tenant)} · ${displaySampleName(lease.place)}`, tenants: tenants[lease.id] ?? [] }))} />
+        </> : <form id="new-ticket" className="card pad" action={canWrite ? actionTicket : undefined}>
           <input type="hidden" name="returnTo" value="staff" />
           <div className="fg">
             <label className="f">{t("i_select_lease")}</label>
@@ -198,7 +208,7 @@ export default async function TicketsPage({
             {t("i_repair_file_for_tenant")}
           </button>
           {canWrite ? null : <p className="tiny muted">{readonly}</p>}
-        </form>
+        </form>}
       </div>
     </>
   );

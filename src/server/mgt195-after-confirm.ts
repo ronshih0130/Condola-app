@@ -1,4 +1,4 @@
-import { readReceipts } from "./b011-receipts";
+import { readReceipts, type BillDepositState } from "./b011-receipts";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { moneyMonthBills, moneyMonthReports } from "./b3-money-month";
 import { depositRecordable } from "../lib/deposit-topup";
@@ -40,8 +40,9 @@ export async function confirmedHref(session: Session, returnTo: string, paymentI
 export type ConfirmedPayment = { leaseId: string; tenant: string | null; amountMinor: string; currency: string;
   /** The bill's month, or null when the payment went to several bills. */
   month: string | null;
-  /** AC3: the deposit of the bills this payment completed, while less than it is recorded as received. */
-  deposit: { amountMinor: string; recordedMinor: string; canRecord: boolean } | null };
+  /** AC3: the deposit of the bills this payment completed, while less than it is recorded as received since. `rest`: part of
+   * the agreed deposit was recorded before the signing, so the bill has only the rest (MGT-224-AC3). */
+  deposit: { amountMinor: string; recordedMinor: string; rest?: true; canRecord: boolean } | null };
 type ReadDeps = { transaction?: typeof tx; receipts?: typeof readReceipts };
 
 /** $1 org, $2 payment, $3 the person who confirmed it. A bill counts as completed by its last confirmed payment only. */
@@ -82,8 +83,7 @@ export async function confirmedPayment(input: Session, paymentId: string, deps: 
 /** The 押金 tab's own reader says what is recorded. Without that tab (its item is off) or its answer, nothing is claimed. */
 async function openDeposit(session: Session, leaseId: string, amountMinor: string, read: typeof readReceipts): Promise<ConfirmedPayment["deposit"]> {
   const answer = await read(session, async () => leaseId);
-  const lease = answer.lease as { state?: unknown } | undefined;
-  if (answer.status !== "ready" || typeof answer.amountMinor !== "string" || !/^\d+$/.test(answer.amountMinor)) return null;
-  if (BigInt(answer.amountMinor) >= BigInt(amountMinor)) return null;
-  return { amountMinor, recordedMinor: answer.amountMinor, canRecord: typeof lease?.state === "string" && depositRecordable(lease.state) };
+  const lease = answer.lease as { state?: unknown } | undefined, bill = answer.billDeposit as BillDepositState | undefined;
+  if (answer.status !== "ready" || !bill || BigInt(bill.unrecordedMinor) <= BigInt(0)) return null;
+  return { amountMinor, recordedMinor: bill.recordedMinor, ...(bill.rest ? { rest: true as const } : {}), canRecord: typeof lease?.state === "string" && depositRecordable(lease.state) };
 }
