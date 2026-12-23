@@ -196,7 +196,16 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
   const paymentIdLine = "  if (isUuid(input.paymentId)) input = {...input,paymentId:input.paymentId.toLowerCase()};\n";
   assert.equal(j32.split(paymentIdLine).length - 1, 1, "B-009 lowercase anchor");
   const b009 = j32.replace(paymentIdLine, paymentIdLine + "  if (isUuid(input.suggestionId)) input = {...input,suggestionId:input.suggestionId.toLowerCase()};\n");
-  assert.equal(source("src/server/bank-matching.ts"), b009);
+  // Spec-Change: MGT-200 — a match that confirms a payment first takes the owner-month lock and then stores the month it
+  // counts in. The database knows who is acting, and
+  // where, also without payment results. Exactly these four edits, each once.
+  const mgt200 = ([
+    ['import { bankMatchBasis } from "../lib/bank-match-basis";\n', 'import { bankMatchBasis } from "../lib/bank-match-basis";\nimport { lockOwnerMonths } from "./owner-open-month";\nimport { paymentReportMonthSql } from "./payment-report-month";\n'],
+    ["      resultEnabled=flag && await lockPaymentResultContext(client,session,initialPayment.lease_id);\n", "      // MGT-200: before any payment or invoice row is locked (owner-open-month.ts).\n      await lockOwnerMonths(client,session.orgId);\n      resultEnabled=flag && await lockPaymentResultContext(client,session,initialPayment.lease_id);\n"],
+    ["      if (flag) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`,[session.userId]);\n", "      // Also without payment results: the owner-month functions (MGT-200) check who is asking, and for a sandbox where.\n      await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)`,[session.userId,session.orgId,session.environment]);\n"],
+    ["confirmed_at=now(),bank_transaction_id=$3 WHERE", 'confirmed_at=now(),bank_transaction_id=$3,report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE'],
+  ] as const).reduce((out, [from, to]) => { assert.equal(out.split(from).length - 1, 1, from); return out.replace(from, () => to); }, b009);
+  assert.equal(source("src/server/bank-matching.ts"), mgt200);
   // B009 requestId forwarding and the approved J3.2 C refusal keys only.
   assert.equal(source("src/app/api/bank/matching/route.ts"), ('import { FlowError } from "@/server/errors";\n' + baseline("src/app/api/bank/matching/route.ts")).replace(
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined});',

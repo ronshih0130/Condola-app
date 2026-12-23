@@ -4,7 +4,9 @@ import { brandV2Enabled } from "@/server/brand-v2";
 import { PasswordFields } from "@/components/password-field";
 import { actionReset } from "@/server/auth-actions";
 import { describeReset } from "@/server/auth";
-import { requestPrefs } from "@/server/session";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { ResetV4 } from "@/components/v4/forgot";
+import { readSession, requestPrefs } from "@/server/session";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +24,7 @@ export default async function ResetPage({
   const state = query.error === "expired" ? "expired" : await describeReset(token);
   const error =
     query.error === "weak" ? t("i_pw_weak") : query.error === "mismatch" ? t("i_pw_mismatch") : query.error === "expired" ? t("i_reset_expired") : "";
+  if (await pageBrandV4((await readSession())?.orgId)) return <ResetV4 locale={prefs.locale} dead={state === "expired"} error={error} fields={{ token }} action={actionReset} />;
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />

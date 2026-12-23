@@ -9,7 +9,7 @@ SET LOCAL statement_timeout='60s';
 
 DO $pin$
 BEGIN
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid='app.statement_document(uuid,text,uuid,text,uuid)'::regprocedure) IS DISTINCT FROM '74b070f6126f932e8f43979fbf593e0b' THEN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid='app.statement_document(uuid,text,uuid,text,uuid)'::regprocedure) IS DISTINCT FROM 'cbeee4e4d61e3688a2df4c706c5f8bf1' THEN
     RAISE EXCEPTION 'statement_document preimage mismatch';
   END IF;
 END $pin$;
@@ -123,7 +123,7 @@ BEGIN
       FROM sources sl LEFT JOIN public.payments p ON p.org_id=s.org_id AND p.property_id=sl.property_id
         AND ((d IS NULL AND p.ledger_transaction_id=sl.ledger_transaction_id) OR (d IS NOT NULL AND p.id=sl.payment_id))
         AND p.currency=s.currency AND p.status='confirmed' AND NOT p.is_deposit
-        AND p.paid_on BETWEEN s.period_start AND s.period_end AND p.confirmed_at<=cutoff AND p.updated_at<=cutoff
+        AND coalesce(p.report_month,p.paid_on) BETWEEN s.period_start AND s.period_end AND p.confirmed_at<=cutoff AND p.updated_at<=cutoff
         AND EXISTS (SELECT 1 FROM public.property_owners po WHERE po.org_id=s.org_id AND po.owner_contact_id=s.owner_contact_id
           AND po.property_id=p.property_id AND po.effective_from<=scope_day
           AND (po.effective_to IS NULL OR po.effective_to>scope_day))
@@ -176,7 +176,7 @@ END $$;
 
 DO $pin$
 BEGIN
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid='app.statement_document(uuid,text,uuid,text,uuid)'::regprocedure) IS DISTINCT FROM '08b58e001d7f3cd17c42a7e9b7f839bf' THEN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid='app.statement_document(uuid,text,uuid,text,uuid)'::regprocedure) IS DISTINCT FROM '801920b916389f4613cac93676ff07e9' THEN
     RAISE EXCEPTION 'statement_document result mismatch';
   END IF;
 END $pin$;

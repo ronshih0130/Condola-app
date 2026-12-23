@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "Rent reminder mail (Ron 2026-12-22): one setting seeded off, a planner, a claim and a give-back for service_role only, one function that names who gets the mail (each tenant who has joined), a check for a waiting payment report, a trigger that keeps the older tenant mail from following a planned one, and three B-037/B-136 functions, checked by hash, that also accept the new setting. No backfill; rent_reminders_v2 unchanged."
+}

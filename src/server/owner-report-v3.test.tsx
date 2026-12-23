@@ -26,9 +26,11 @@ import * as statementGroupsModule from "./statement-groups";
 import * as moneyCopy from "../i18n/lanes/brand-v3-money";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
+import * as lateCopy from "../i18n/lanes/brand-v3-late-payment";
 import { MonthSwitch } from "../components/v3/month-switch";
 import * as privacy from "./privacy";
 import { resolveStatements } from "./statement-current";
+import { firstReportLines } from "./owner-first-report-items";
 import type { Session } from "./types";
 import type { OwnerReportData } from "./owner-report-v3";
 
@@ -80,7 +82,7 @@ function ui(loader: unknown = async () => { throw new Error("unavailable"); }, p
     ...panels,
     "@/server/owner-report-v3": { loadOwnerReport: loader },
     "@/components/v3/illustrations": { Illustration },
-    "@/i18n/lanes/brand-v3-money": moneyCopy, "@/server/format": format, "../../m/money/screenshot": { ConfirmScreenshot }, "../../m/wide-list-format": listFormat,
+    "@/i18n/lanes/brand-v3-late-payment": lateCopy, "@/i18n/lanes/brand-v3-money": moneyCopy, "@/server/format": format, "../../m/money/screenshot": { ConfirmScreenshot }, "../../m/wide-list-format": listFormat,
   });
 }
 function model(overrides: Record<string, unknown> = {}) {
@@ -95,7 +97,8 @@ function model(overrides: Record<string, unknown> = {}) {
     selectReportMonth: (rows: typeof row[], month: unknown) => { month?: string; previous?: string; next?: string; rows: typeof row[] };
     loadOwnerReport: (session: Session, month: unknown) => Promise<OwnerReportData>;
   }>(source("src/server/owner-report-v3.ts"), {
-    "./queries": queryMocks, "./owner-rent-payments": { ownerStatementRentPayments: queryMocks.ownerStatementRentPayments }, "@/i18n": i18n, "./privacy": privacy,
+    "./queries": queryMocks, "./owner-rent-payments": { ownerStatementRentPayments: queryMocks.ownerStatementRentPayments },
+    "./owner-first-report-items": { firstReportLines, ownerFirstReportItems: async () => [], ...overrides }, "@/i18n": i18n, "./privacy": privacy,
     "./b086-screenshots": { screenshotsEnabledForOrg: async () => false, screenshotListed: async () => false, ...overrides },
     "./auth": { ownerPrivacy: async () => ({ showName: false }), tenantDisplayNames: async () => ["Private Tenant"] },
     "./owner-net-ledger": { ownerNetLedgerView: async () => null },
@@ -212,7 +215,8 @@ test("O-RPT-SRC / D14: disclosure only within rent; hidden on unavailable or inc
     const html = renderToStaticMarkup(<OwnerReportView data={data} locale="zh-TW" />);
     if (data.reports[0].source) {
       assert.equal((html.match(/查來源/g) ?? []).length, 1);
-      assert.match(html, /<td>租金收入<details[^>]*data-testid="report-rent-source"/);
+      // Spec-Change: MGT-213-AC1 (adopted 2026-12-22) — the sum's line has the name of the heading below it, 「租金」.
+      assert.match(html, /<td>租金<details[^>]*data-testid="report-rent-source"/);
       assert.match(html, /2 筆已確認的繳款・2026-10-05/);
     } else assert.doesNotMatch(html, /查來源|report-rent-source/);
     assert.match(html, /statement-rent/);
@@ -392,6 +396,32 @@ test("MGT-156-AC5 / R10-OWN-SHOT: confirmed lines; only eligible screenshots, fl
     assert.deepEqual(data.reports[0].rentPayments.map(p => p.hasScreenshot), [on, false, false, false]);
     assert.doesNotMatch(html, /<img[^>]*payment-report-screenshots/);
   }
+});
+
+test("MGT-200-AC2: a payment of a settled month keeps its date and says why it is in this report", async () => {
+  const { OwnerReportView } = ui();
+  const payment = { amountMinor: "100000", currency: "TWD", fromTenantReport: false };
+  const show = async (days: string[], locale: i18n.Locale) => renderToStaticMarkup(<OwnerReportView locale={locale} data={await model({
+    ownerStatementRentPayments: async () => days.map((date, n) => ({ ...payment, paymentId: `p${n}`, date })) }).loadOwnerReport(actor, undefined)} />);
+  const lines = (html: string) => [...html.matchAll(/data-testid="report-late-payment">([^<]*)</g)].map(m => m[1]);
+  const html = await show(["2026-09-30", "2026-10-01", "2025-12-31"], "zh-TW");
+  assert.match(html, /9\/30・<span class="num">NT\$1,000<\/span>/);
+  assert.deepEqual(lines(html), ["9 月已結算，因此計入本月報表。", "2025 年 12 月已結算，因此計入本月報表。"]);
+  assert.deepEqual(lines(await show(["2026-09-30"], "en")), ["September was already settled, so it is included in this report."]);
+});
+
+test("MGT-200-AC7: what is dated before the first report says so, for a payment and an expense; without the answer the report still stands", async () => {
+  const { OwnerReportView } = ui();
+  const expense = { line_type: "expense", description: "Synthetic repair", amount: "30000" };
+  const show = async (ownerFirstReportItems: () => Promise<unknown>) => renderToStaticMarkup(<OwnerReportView locale="zh-TW" data={await model({ ownerFirstReportItems,
+    statementDetail: async () => ({ statement: row, lines: [...lines, expense] }),
+    ownerStatementRentPayments: async () => [{ paymentId: "p0", date: "2026-09-28", amountMinor: "100000", currency: "TWD", fromTenantReport: false }] }).loadOwnerReport(actor, undefined)} />);
+  const html = await show(async () => [{ payment: "p0", text: null, amount: "100000" }, { payment: null, text: "Synthetic repair", amount: "30000" }]);
+  assert.match(html, /data-testid="report-late-payment">此筆日期早於第一份報表，因此計入本月報表。</);
+  assert.match(html, /data-testid="statement-line">Synthetic repair<p class="small muted" data-testid="statement-line-under">此筆日期早於第一份報表，因此計入本月報表。</);
+  assert.equal(html.match(/statement-line-under/g)?.length, 1);
+  const plain = await show(async () => { throw new Error("Synthetic"); });
+  assert.match(plain, /Synthetic repair/); assert.doesNotMatch(plain, /第一份報表/);
 });
 
 test("MGT-156-AC5: screenshot presence capped at 50 per statement, one warning; no provenance means no lookup", async t => {
@@ -943,12 +973,29 @@ test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and 
     // Each group adds up to its line in the sum.
     const total = (text: string) => Number(text.split("NT$").at(-1)!.replaceAll(",", "")), sum = tableRows(finished);
     for (const [heading, ...rows] of groupsOf(finished)) assert.equal(rows.reduce((n, text) => n + total(text), 0), total(sum.find(([label]) => label === heading)![1]), heading);
-    const pdf = buildStatementPdf({ ...report, orgId: "org", ownerName: "Owner", audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+    const pdf = buildStatementPdf({ ...report, orgId: "org", ownerName: "Owner", headings: true, audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
       lines: stored.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, locale, "gregorian", i18n.makeT(locale));
     assert.deepEqual(pdf.blocks.filter(block => block.kind === "rows" && block.heading).map(block => [block.heading, ...block.kind === "rows" ? block.rows.map(item => item.value) : []]),
       expected[locale].map(([heading, ...rows]) => [heading, ...rows.map(text => text.split("｜").at(-1))]));
     assert.match(JSON.stringify(pdf.blocks), /更換水龍頭 · [^"]*20/);
   }
+});
+
+test("MGT-213-AC1: an older report's sum has the names of the headings; without Brand 3.0 page and PDF keep their words, order and one list", () => {
+  const t = i18n.makeT("zh-TW"), older = { ...row, opening: "0", rent: "1500000", other: "0", fee: "150000", expenses: "200000", payouts: "0", closing: "1150000", calculationPolicy: null, feeKind: "percent", feePercentBp: "1000" };
+  const stored = [{ line_type: "expense", description: "更換水龍頭", amount: "200000", date: "2026-10-20" }, { line_type: "management_fee", description: "租金百分比 10%", amount: "150000", date: null },
+    { line_type: "rent", description: "測試物件", amount: "1500000", date: null }];
+  const page = (headings: boolean) => renderToStaticMarkup(<document.StatementDocument v2 headings={headings} t={t} locale="zh-TW" row={older} lines={stored} />);
+  const pdf = (headings: boolean) => buildStatementPdf({ ...older, headings, orgId: "org", ownerName: "Owner", audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+    lines: stored.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, "zh-TW", "gregorian", t).blocks.flatMap(block => block.kind === "rows" ? [[block.heading, ...block.rows.map(item => item.label)]] : []);
+  const sum = (html: string) => tableRows(html).map(([label]) => label).filter(label => ["租金", "已繳租金", "代墊", "支出"].includes(label));
+  assert.deepEqual(sum(page(true)), ["租金", "代墊"]);
+  assert.deepEqual(sum(page(false)), ["已繳租金", "支出"]);
+  assert.deepEqual(groupsOf(page(true)).map(([heading]) => heading), ["租金", "管理費", "代墊"]);
+  assert.deepEqual(pdf(true).slice(1).map(([heading]) => heading), ["租金", "管理費", "代墊"]);
+  assert.ok(pdf(true)[0].includes("租金") && pdf(true)[0].includes("代墊"));
+  assert.ok(pdf(false)[0].includes("已繳租金") && pdf(false)[0].includes("支出"));
+  assert.deepEqual(pdf(false).slice(1), [[t("pdf_lines"), "更換水龍頭", "租金百分比 10%", "測試物件"]]);
 });
 
 test("MGT-213-AC1: the fee's row by how that report was charged; a report without the new fields keeps its stored words", () => {

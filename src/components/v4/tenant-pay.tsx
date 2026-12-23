@@ -67,7 +67,7 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
     <AccountV4 account={account} locale={locale} brand={brand} />
     {pay.canReport ? <Link className="b4-btn pri wide" href="/t/pay?report=1" data-testid="tenant-pay-report">{copy.report}</Link> : null}
     {detail ? <details><summary className="b4-lk">{home.details}</summary><BillFacts detail={detail} currency={currency} locale={locale} /></details> : null}
-    <div className="v3-tenant-pay b4-keep"><TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} actions={actions} anchorMonth={anchorMonth} /></div>
+    <div className="v3-tenant-pay b4-keep"><TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} /></div>
     {reporting ? null : <ReportDraftSweep />}
   </section>
   {reporting ? <SheetV4 title={copy.formTitle} close={t("i_close")} back="/t/pay"><div className="v3-tenant-pay b4-keep">

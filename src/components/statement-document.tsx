@@ -2,7 +2,7 @@ import React, { type ReactNode } from "react";
 import type { Locale, T } from "@/i18n";
 import { BrandImage } from "@/components/brand";
 import { listDate } from "@/components/v3/m/wide-list-format";
-import { statementGroups, type StatementRow, type StatementTerms } from "@/server/statement-groups";
+import { statementGroups, sumName, type StatementRow, type StatementTerms } from "@/server/statement-groups";
 import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 
 /** A negative amount has its own style once the brand is on. */
@@ -21,7 +21,8 @@ export function StatementGroups({ lines, terms, currency, year, locale, v2 }: {
   return statementGroups(lines, terms, locale).map(group => <table className="t" key={group.key} data-testid="statement-group" data-group={group.key}>
     <caption style={{ textAlign: "left", fontWeight: 600, padding: "16px 10px 4px" }}>{group.heading}</caption>
     <tbody>{group.rows.map((line, index) => <tr key={index}>
-      <td data-testid="statement-line">{line.label}{line.date && <div className="small muted">{listDate(line.date, year)}</div>}</td>
+      <td data-testid="statement-line">{line.label}{line.date && <div className="small muted">{listDate(line.date, year)}</div>}
+        {line.under ? <p className="small muted" data-testid="statement-line-under">{line.under}</p> : null}</td>
       <td className="num" data-testid="statement-line-amount">{amount(signed(BigInt(line.amount)))}</td>
     </tr>)}</tbody>
   </table>);
@@ -35,7 +36,6 @@ export function StatementDocument({
   note,
   v2,
   rentSource,
-  rentLabel,
   headings,
 }: {
   t: T;
@@ -63,8 +63,7 @@ export function StatementDocument({
   note?: ReactNode;
   v2?: boolean;
   rentSource?: ReactNode;
-  rentLabel?: string;
-  /** MGT-213-AC1: Brand 3.0 puts the rows under headings. */
+  /** MGT-213-AC1: Brand 3.0 puts the rows under headings, and the sum uses the headings' names. */
   headings?: boolean;
 }) {
   const signed = (minor: bigint) => statementSignedMoney(minor, row.currency, locale);
@@ -89,7 +88,7 @@ export function StatementDocument({
           <tbody>
             {summary.map(([key, value, testid]) => (
               <tr key={key}>
-                <td>{key === "i_rent_received" && rentLabel ? rentLabel : t(key)}{key === "i_rent_received" && rentSource}</td>
+                <td>{t(headings ? sumName(key) : key)}{key === "i_rent_received" && rentSource}</td>
                 <td className="num" data-testid={testid || undefined}>
                   {amount(value)}
                 </td>
@@ -165,7 +164,7 @@ export function StatementDocument({
           <tbody>
             {lines.map((line, index) => (
               <tr key={`${line.line_type}-${index}`}>
-                <td data-testid="statement-line">{line.description || t("i_expenses")}</td>
+                <td data-testid="statement-line">{line.description || t("i_expenses")}{line.under ? <p className="small muted" data-testid="statement-line-under">{line.under}</p> : null}</td>
                 <td className="num" data-testid="statement-line-amount">{amount(signed(BigInt(line.amount)))}</td>
               </tr>
             ))}

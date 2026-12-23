@@ -3,7 +3,7 @@ import type { PdfBlock, PdfDocument, PdfRow } from "@/lib/pdf-document";
 import { formatDate } from "@/server/format";
 import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
 import { CALC_S1_POLICY } from "./statement-offsets";
-import { statementGroups } from "./statement-groups";
+import { statementGroups, sumName } from "./statement-groups";
 import { renderOfficialLease } from "@/server/official-lease";
 import { can } from "@/server/perms";
 import type { CalendarMode, Session } from "@/server/types";
@@ -63,6 +63,8 @@ export type StatementPdfSource<T = number> = {
   calculationPolicy?: string | null;
   feeKind?: string | null;
   feePercentBp?: string | null;
+  /** Brand 3.0: the rows stand under headings. */
+  headings?: boolean;
   other: T;
   fee: T;
   expenses: T;
@@ -115,7 +117,7 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
   const dict = dictionary(locale);
   const money = (minor: bigint) => moneyLabel(minor, source.currency, locale);
   const signed = (minor: bigint) => statementSignedMoney(minor, source.currency, locale);
-  const s3 = isS3Statement(source.calculationPolicy);
+  const s3 = isS3Statement(source.calculationPolicy), headings = source.headings === true;
   const expenseMoney = s3 || source.calculationPolicy === CALC_S1_POLICY ? signed : money;
   const blocks: PdfBlock[] = [];
   const addresses = source.addresses.map((address) => address.trim()).filter(Boolean);
@@ -131,11 +133,11 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
     const directRent = BigInt(source.directRent ?? 0);
     const rows: PdfRow[] = [
       { label: t("i_stmt_opening"), value: signed(figures.opening) },
-      { label: t("i_rent_received"), value: money(figures.rent) },
+      { label: t(headings ? sumName("i_rent_received") : "i_rent_received"), value: money(figures.rent) },
       ...(directRent !== BigInt(0) ? [{ label: t("i_stmt_direct_rent"), value: signed(directRent) }] : []),
       { label: t("i_other_income"), value: money(figures.other) },
       { label: t("i_fee"), value: money(figures.fee) },
-      { label: t("i_expenses"), value: expenseMoney(figures.expenses) },
+      { label: t(headings ? sumName("i_expenses") : "i_expenses"), value: expenseMoney(figures.expenses) },
     ];
     if (figures.payouts !== BigInt(0)) {
       rows.push({ label: t("i_payouts"), value: signed(figures.payouts) });
@@ -169,14 +171,24 @@ export function buildStatementPdf(source: StatementPdfSource<number | string | b
   if (source.deposit && BigInt(source.deposit) !== BigInt(0)) {
     blocks.push({ kind: "text", heading: "", lines: [t("i_deposit_separate", { amount: signed(BigInt(source.deposit)) })] });
   }
-  // MGT-213-AC1: the same headings and rows as the report on screen.
-  for (const group of statementGroups(source.lines.map(line => ({ ...line, line_type: line.lineType, amount: String(line.amount) })), source, locale)) {
+  // MGT-213-AC1: Brand 3.0 has the headings and rows of the report on screen; 2.0 keeps its one list.
+  const visibleLines = source.lines.filter(line => line.lineType !== "expense" || BigInt(line.amount) !== BigInt(0));
+  if (headings) for (const group of statementGroups(source.lines.map(line => ({ ...line, line_type: line.lineType, amount: String(line.amount) })), source, locale)) {
     blocks.push({
       kind: "rows",
       heading: group.heading,
       rows: group.rows.map(row => ({
         label: row.date ? `${row.label} · ${formatDate(row.date, locale, calendar, dict)}` : row.label,
         value: group.key === "expense" ? expenseMoney(BigInt(row.amount)) : money(BigInt(row.amount)),
+      })),
+    });
+  } else if (visibleLines.length) {
+    blocks.push({
+      kind: "rows",
+      heading: t("pdf_lines"),
+      rows: visibleLines.map((line) => ({
+        label: line.description || t("i_expenses"),
+        value: line.lineType === "expense" ? expenseMoney(BigInt(line.amount)) : money(BigInt(line.amount)),
       })),
     });
   }

@@ -12,8 +12,8 @@ export function chargeName(line: { charge_type?: string; description: string }, 
     ? makeT(locale)(chargeKey(type)) : line.description;
 }
 
-/** One row below the total. `date` is the day of a cost. */
-export type StatementRow = { line_type: string; description: string | null; amount: string; date?: string | null };
+/** One row below the total. `date` is the day of a cost, `under` a sentence that explains the row. */
+export type StatementRow = { line_type: string; description: string | null; amount: string; date?: string | null; under?: string };
 /** How the report's own fee was set: as stored for an issued report, as calculated for a preview. */
 export type StatementTerms = { calculationPolicy?: string | null; feeKind?: string | null; feePercentBp?: string | null };
 type Calculated = Pick<StatementCalculation, "propertyAmounts" | "fee" | "rule" | "expenses">;
@@ -34,6 +34,9 @@ export function statementLines(calc: Calculated) {
   }
   return lines;
 }
+
+/** The older calculations call two lines of the sum something else than the headings below it. With headings both have the same name. */
+export const sumName = <K extends string>(key: K) => key === "i_rent_received" ? "i_charge_rent" : key === "i_expenses" ? "i_stmt_advances" : key;
 
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
@@ -64,7 +67,7 @@ export function statementGroups(lines: readonly StatementRow[], terms: Statement
   ] as const;
   return groups.flatMap(([key, heading]) => {
     const rows = lines.filter(line => line.line_type === key && (key !== "expense" || BigInt(line.amount) !== BigInt(0)))
-      .map(line => ({ label: label(line), date: key === "expense" ? line.date ?? null : null, amount: line.amount }))
+      .map(line => ({ label: label(line), date: key === "expense" ? line.date ?? null : null, amount: line.amount, ...(line.under ? { under: line.under } : {}) }))
       .sort((a, b) => compare(a.date ?? "9", b.date ?? "9") || compare(a.label, b.label) || compare(a.amount, b.amount));
     return rows.length ? [{ key, heading, rows }] : [];
   });
