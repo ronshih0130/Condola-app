@@ -6,7 +6,7 @@ import { FlowError } from "./errors";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { feeRuleInForceSql } from "./owner-fee-rules";
 import { monthBounds } from "./money";
-import { latePaymentOwnerSql, paymentMonthDaySql } from "./payment-report-month";
+import { latePaymentOwnerSql, paymentTurnDaySql } from "./payment-report-month";
 import { attributePaymentBig, managementFeeBig, computeOwnerNet, type OwnerNetInput } from "./owner-net-ledger-rules";
 import { allocateStatementOffsets, CALC_S3_POLICY, type AdvanceOffset, type Offset } from "./statement-offsets";
 import { selectStatementAccountingFacts, type PreviousStatementClosing } from "./statement-opening";
@@ -52,7 +52,7 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
     ), inputs AS (
       SELECT a.org_id, a.id AS allocation_id, a.xmin::text AS version, a.amount_minor,
              a.invoice_id, i.xmin::text AS invoice_version, i.status::text AS invoice_status,
-             a.payment_id, p.paid_on, ${paymentMonthDaySql("p")} AS month_day, p.confirmed_at, p.is_deposit, p.xmin::text AS payment_version
+             a.payment_id, p.paid_on, ${paymentTurnDaySql("p")} AS month_day, p.confirmed_at, p.is_deposit, p.xmin::text AS payment_version
       FROM payment_allocations a
       JOIN invoices i ON i.org_id = $1 AND i.id = a.invoice_id
       JOIN payments p ON p.org_id = $1 AND p.id = a.payment_id AND p.status = 'confirmed'

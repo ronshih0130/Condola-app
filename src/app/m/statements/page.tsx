@@ -20,6 +20,8 @@ import { can, rolesFor } from "@/server/perms";
 import { listOwners, listProperties, listStatements, statementRoster } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
+import { unreportedCopy } from "@/i18n/lanes/brand-v3-unreported";
+import { listUnreportedItems } from "@/server/unreported-items";
 
 export const dynamic = "force-dynamic";
 
@@ -37,9 +39,11 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
     statementRoster(session, month),
     // Only the v2 expense form below needs the properties (MGT-193-AC5).
     !v3 && (!session.customRole || can(session, "props.view")) ? listProperties(session) : Promise.resolve([]),
+    // MGT-200-AC8: money already saved that no owner report holds.
+    v3 ? listUnreportedItems(session) : Promise.resolve([]),
   ]).catch(() => null);
   if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
-  const [owners, statements, roster, properties] = data;
+  const [owners, statements, roster, properties, unreported] = data;
   const transferView = can(session, "month.close") ? await ownerTransferView(session) : null;
   const canGenerate = can(session, "stmt.generate");
   const canExpense = can(session, "exp.add");
@@ -121,6 +125,10 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
         </form>}
         </>
       ) : null}
+      {unreported.length > 0 && <p style={{ marginTop: 16 }} data-testid="unreported-line">
+        {unreportedCopy(session.locale).line.replace("{n}", String(unreported.length))}{" "}
+        <Link href="/m/statements/unreported" data-testid="unreported-open">{unreportedCopy(session.locale).view}</Link>
+      </p>}
       <div className="card" style={{ marginTop: 16 }}>
         <div className="hd">
           <h3>{t("i_statement_list")}</h3>
