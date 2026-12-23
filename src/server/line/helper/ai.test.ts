@@ -231,7 +231,7 @@ const SPENT: [Reply, number][] = [
   [{ status: 402, error: { type: "billing_error", message: "private detail" } }, 1],
 ];
 test("PLT-42-AC1 the money at the API is used up: the approved button at once, no draft, nothing about money, danger words still answered", async () => {
-  const asked: HelperDraft = { id: "d", version: 2, state: "ask_time", fields: { ...NO_FIELDS, item: "冷氣", symptom: "不冷" }, presented: false, hasMessage: true };
+  const asked: HelperDraft = { id: "33333333-3333-4333-8333-333333333333", version: 2, state: "ask_time", fields: { ...NO_FIELDS, item: "冷氣", symptom: "不冷" }, presented: false, hasMessage: true };
   for (const [reply, calls] of SPENT) for (const [draft, text] of [[null, "冷氣不冷"], [asked, "看你們方便"]] as const) {
     const logs: string[] = [], m = model(reply), g = group(m, counter().spend, draft, code => { logs.push(code); });
     const said = await g.run(say(text));
