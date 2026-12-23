@@ -3,7 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { OwnerFeeCard } from "../components/v3/m/owner-fee/card";
+import { afterSave, OwnerFeeCard, type LastSave } from "../components/v3/m/owner-fee/card";
 import type { OwnerFeeView } from "./owner-fee";
 import { amountText, feeMonths, parseOwnerFee, percentText } from "./owner-fee-rules";
 
@@ -47,12 +47,28 @@ test("MGT-197-AC1/AC3/AC4: nothing chosen at first, staff without the right only
   assert.match(html({ setting: { kind: null, percent: "", amount: "", label: "舊規則" } }), /舊規則/);
 });
 
-test("MGT-197-AC1: nothing in the product gives an owner a rule by itself; one place reads the rule of a month", () => {
-  for (const path of ["src/server/domain.ts", "src/server/b042b-property-new.ts", "src/server/owner-import.ts"]) {
-    let source = ""; try { source = readFileSync(path, "utf8"); } catch { continue; }
-    assert.doesNotMatch(source, /INSERT INTO (?:public\.)?management_agreements/, path);
-  }
-  for (const path of ["src/server/statement-calculation.ts", "src/server/queries.ts"]) {
+test("MGT-197-AC4: the chosen month stays after saving, and a list that changed meanwhile is read again without losing the input", () => {
+  const months = ["2026-12", "2027-01"], setting = { kind: "percent" as const, percent: "8", amount: "", label: "" };
+  const show = (last: LastSave, change: Partial<OwnerFeeView> = {}) =>
+    renderToStaticMarkup(<OwnerFeeCard locale="zh-TW" ownerId="o" view={{ ...view, months, setting, ...change }} last={last} save={async () => ({ ok: true })} />);
+  const input = { ownerId: "o", kind: "fixed", percent: "", amount: "1,000", month: "2026-12" };
+  const saved = show({ input, reason: null });
+  assert.match(saved, /<option value="2026-12" selected="">/); assert.match(saved, /已儲存管理費設定。/); assert.match(saved, /name="percent"[^>]*value="8"/);
+  // Someone else issued December's report: January is what's left, and what was typed is still there.
+  const stale = show({ input, reason: "month" }, { months: ["2027-01"] });
+  assert.match(stale, /<option value="2027-01" selected="">/); assert.match(stale, /name="amount"[^>]*value="1,000"/);
+  assert.match(stale, /沒有存成功，請再試一次。/); assert.doesNotMatch(stale, /已儲存管理費設定。/);
+  assert.deepEqual([afterSave({ ok: true }), afterSave({ ok: true }, "2026-12"), afterSave({ ok: false, reason: "month" }, "2026-12"), afterSave({ ok: false, reason: "amount" })],
+    ["refresh", "report", "refresh", "stay"]);
+});
+
+test("MGT-197-AC1: under 3.0 nothing gives an owner a rule by itself; one place reads the rule of a month", () => {
+  assert.doesNotMatch(readFileSync("src/server/b042b-property-new.ts", "utf8"), /INSERT INTO (?:public\.)?management_agreements/);
+  // Spec-Change: MGT-197-AC1 — the one link left is 2.0's, behind the brand check (both sides run in owner-fee.integration.test.ts).
+  const domain = readFileSync("src/server/domain.ts", "utf8");
+  assert.equal(domain.split("INSERT INTO management_agreements").length, 2);
+  assert.match(domain, /const rule = await effectiveBrand\(client, session\.orgId\) \? null : await maybe/);
+  for (const path of ["src/server/statement-calculation.ts", "src/server/queries.ts", "src/server/owner-fee.ts"]) {
     const source = readFileSync(path, "utf8");
     assert.match(source, /feeRuleInForceSql\(/); assert.doesNotMatch(source, /JOIN fee_rules/);
   }

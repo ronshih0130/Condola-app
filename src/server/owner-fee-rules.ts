@@ -48,9 +48,15 @@ export function amountText(minor: string, minorUnit: number): string {
   return trim(digits.slice(0, cut).replace(/\B(?=(\d{3})+$)/g, ","), digits.slice(cut));
 }
 
-/** The rule a month's report uses: in force on the last day of that month. The report itself, the list and the settings page read it here. */
-export const feeRuleInForceSql = (org: string, owner: string, lastDay: string, properties?: string) => `FROM management_agreements ma
+/**
+ * The rule a month's report uses: in force on the last day of that month. The report itself, the list and the settings page read it here.
+ * A rule for one property counts while the owner has that property, and an amount only in its own currency: it is never converted.
+ */
+export const feeRuleInForceSql = (org: string, owner: string, lastDay: string, currency: string) => `FROM management_agreements ma
   JOIN fee_rules fr ON fr.org_id=ma.org_id AND fr.id=ma.fee_rule_id
- WHERE ma.org_id=${org} AND ma.owner_contact_id=${owner}${properties ? ` AND (ma.property_id IS NULL OR ma.property_id=ANY(${properties}))` : ""}
+ WHERE ma.org_id=${org} AND ma.owner_contact_id=${owner}
    AND ma.effective_from <= ${lastDay} AND (ma.effective_to IS NULL OR ma.effective_to > ${lastDay})
+   AND (ma.property_id IS NULL OR EXISTS (SELECT 1 FROM property_owners held WHERE held.org_id=ma.org_id AND held.owner_contact_id=ma.owner_contact_id
+     AND held.property_id=ma.property_id AND (held.effective_to IS NULL OR held.effective_to >= date_trunc('month', ${lastDay})::date)))
+   AND (fr.currency=${currency} OR fr.kind='percent' OR (coalesce(fr.fixed_amount_minor,0)=0 AND coalesce(fr.minimum_minor,0)=0))
  ORDER BY ma.property_id NULLS LAST LIMIT 1`;

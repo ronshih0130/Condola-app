@@ -491,6 +491,33 @@ export async function createProperty(session: Session, input: PropertyInput) {
       [session.orgId, property.id, ownerContactId, input.canViewTenantPhone],
     );
 
+    // MGT-197-AC1: 2.0 links the company's first rule as before. Under 3.0 an administrator chooses; nothing is guessed.
+    const rule = await effectiveBrand(client, session.orgId) ? null : await maybe<{ id: string }>(
+      client,
+      `SELECT id FROM fee_rules
+        WHERE org_id = $1 AND purpose = 'management_fee' AND currency = $2 AND archived_at IS NULL
+        ORDER BY created_at LIMIT 1`,
+      [session.orgId, input.currency],
+    );
+    if (rule) {
+      const agreement = await maybe<{ id: string }>(
+        client,
+        `SELECT id FROM management_agreements
+          WHERE org_id = $1 AND owner_contact_id = $2
+            AND (property_id IS NULL OR property_id = $3)
+            AND (effective_to IS NULL OR effective_to > current_date)
+          LIMIT 1`,
+        [session.orgId, ownerContactId, property.id],
+      );
+      if (!agreement) {
+        await client.query(
+          `INSERT INTO management_agreements (org_id, owner_contact_id, property_id, fee_rule_id, effective_from)
+           VALUES ($1,$2,$3,$4,current_date)`,
+          [session.orgId, ownerContactId, property.id, rule.id],
+        );
+      }
+    }
+
     const areaUnit = country === "TW" ? "ping" : "sqft";
     const usedLabels = new Set<string>();
     const importAddressKey = addressKey(display);

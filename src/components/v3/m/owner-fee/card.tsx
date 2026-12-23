@@ -9,24 +9,32 @@ import type { OwnerFeeKind } from "../../../../server/owner-fee-rules";
 import { CustodianStyles } from "../custodian/loading";
 
 type Input = { ownerId: string; kind: string; percent: string; amount: string; month: string };
-type Props = { locale: Locale; ownerId: string; view: OwnerFeeView; report?: string; save: (input: Input) => Promise<OwnerFeeResult>; onSaved?: () => void; justSaved?: boolean };
+type Props = { locale: Locale; ownerId: string; view: OwnerFeeView; report?: string; save: (input: Input) => Promise<OwnerFeeResult>; onResult?: (input: Input, result: OwnerFeeResult) => void; last?: LastSave };
 type Problem = Exclude<OwnerFeeResult, { ok: true }>["reason"];
+/** The previous save of this visit: `reason` null when it was stored. */
+export type LastSave = { input: Input; reason: Problem | null };
+
+/** Back to the report that asked for the setting (MGT-197-AC5); this page again when something is stored or the months changed; else nothing. */
+export const afterSave = (result: OwnerFeeResult, report?: string) => result.ok ? (report ? "report" : "refresh") : result.reason === "month" ? "refresh" : "stay";
 
 /** MGT-197-AC1…AC4: the owner's one fee setting. Nothing is chosen for them. */
-export function OwnerFeeCard({ locale, ownerId, view, report, save, onSaved, justSaved = false }: Props) {
+export function OwnerFeeCard({ locale, ownerId, view, report, save, onResult, last }: Props) {
   const c = ownerFeeCopy(locale), id = useId(), busyRef = useRef(false);
-  const [kind, setKind] = useState<OwnerFeeKind | "">(view.setting?.kind ?? "");
-  const [percent, setPercent] = useState(view.setting?.percent ?? ""), [amount, setAmount] = useState(view.setting?.amount ?? "");
-  const [month, setMonth] = useState(view.months ? view.months.find(value => value === report) ?? view.months.at(-1)! : "");
-  const [busy, setBusy] = useState(false), [problem, setProblem] = useState<Problem | null>(null), [saved, setSaved] = useState(justSaved);
+  // What wasn't stored stays in the form; after a save the form shows what is stored. The chosen month stays either way.
+  const kept = last?.reason ? last.input : view.setting;
+  const [kind, setKind] = useState<OwnerFeeKind | "">((kept?.kind ?? "") as OwnerFeeKind | "");
+  const [percent, setPercent] = useState(kept?.percent ?? ""), [amount, setAmount] = useState(kept?.amount ?? "");
+  const [month, setMonth] = useState(view.months ? [last?.input.month, report].find(value => value && view.months!.includes(value)) ?? view.months.at(-1)! : "");
+  const [busy, setBusy] = useState(false), [problem, setProblem] = useState<Problem | null>(last?.reason ?? null), [saved, setSaved] = useState(last?.reason === null);
   const edit = (change: () => void) => { change(); setProblem(null); setSaved(false); };
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (busyRef.current) return;
     busyRef.current = true; setBusy(true); setProblem(null); setSaved(false);
     try {
-      const result = await save({ ownerId, kind, percent, amount, month });
-      if (result.ok) { setSaved(true); onSaved?.(); } else setProblem(result.reason);
+      const input = { ownerId, kind, percent, amount, month }, result = await save(input);
+      if (result.ok) setSaved(true); else setProblem(result.reason);
+      onResult?.(input, result);
     } catch { setProblem("failed"); } finally { busyRef.current = false; setBusy(false); }
   }
   const error = problem === "choose" ? c.choose : problem === "percent" ? c.percentError : problem === "amount" ? c.amountError : problem ? c.failed : "";

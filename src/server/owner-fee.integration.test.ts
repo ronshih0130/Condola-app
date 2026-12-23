@@ -2,11 +2,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { governCustomRole } from "./b017-custom-role-governance";
 import { query } from "./db";
-import { generateStatement } from "./domain";
+import { createProperty, generateStatement } from "./domain";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { readOwnerFee, saveOwnerFee } from "./owner-fee";
 import { addMonth } from "./owner-fee-rules";
+import { recordStatementVersion } from "./owner-net-ledger";
 import { statementRoster } from "./queries";
 import { statementPreview } from "./statement-preview";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -93,4 +95,154 @@ test("AC4: after a report was issued with it, a change starts with a month after
   assert.equal((await ready()).setting?.kind, "none"); assert.equal((await ready()).startsLater, null);
   assert.deepEqual(await stored(), before, "the issued report didn't change");
   assert.ok((await issue(thisMonth)).statementId, "「不收管理費」 is a choice, so the report can be made");
+});
+
+const flags = (values: Record<string, boolean>) => query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(values)]);
+/** An owner of one property, by itself in every test below. */
+async function ownerOf(currency = "TWD", from = "2020-01-01") {
+  const id = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic other owner',true)", [ORG_ID]);
+  return { id, property: await give(id, currency, from) };
+}
+async function give(ownerId: string, currency: string, from: string, to: string | null = null) {
+  const id = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,$3,$4,$5)",
+    [ORG_ID, `Synthetic ${randomUUID()}`, currency === "TWD" ? "TW" : "US", currency, currency === "TWD" ? "Asia/Taipei" : "America/Los_Angeles"]);
+  await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from,effective_to) VALUES($1,$2,$3,$4,$5)", [ORG_ID, id, ownerId, from, to]);
+  return id;
+}
+/** Confirmed rent the company received on the 10th. */
+async function rent(propertyId: string, month: string, minor: number, currency = "TWD") {
+  const unit = await insert("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,$3)", [ORG_ID, propertyId, randomUUID()]);
+  const lease = await insert("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor,due_day) VALUES($1,$2,$3,$3,'active','2020-01-01',$4,$5,1)", [ORG_ID, propertyId, unit, currency, minor]);
+  const invoice = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$5,$6,$7,'open')`,
+    [ORG_ID, propertyId, lease, randomUUID(), currency, `${month}-05`, `${month}-01`]);
+  await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',1,$3::numeric,$3::bigint)", [ORG_ID, invoice, minor]);
+  const payment = await insert(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at)
+    VALUES($1,$2,$3,$4,$5,$6,'bank_transfer','confirmed','manager_entry',$7,$7,now())`, [ORG_ID, propertyId, lease, currency, minor, `${month}-10`, USERS.admin]);
+  await query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor,created_by) VALUES($1,$2,$3,$4,$5)", [ORG_ID, payment, invoice, minor, USERS.admin]);
+}
+const agree = async (ownerId: string, rule: { kind: "percent" | "fixed"; value: number; currency?: string }, from: string, propertyId: string | null = null) => {
+  const id = await insert(`INSERT INTO fee_rules(org_id,name,purpose,kind,currency,percent_bp,fixed_amount_minor) VALUES($1,$2,'management_fee',$3::fee_rule_kind,$4,$5,$6)`,
+    [ORG_ID, `Synthetic ${rule.kind} ${rule.value}`, rule.kind, rule.currency ?? "TWD", rule.kind === "percent" ? rule.value : null, rule.kind === "fixed" ? rule.value : null]);
+  await query("INSERT INTO management_agreements(org_id,owner_contact_id,property_id,fee_rule_id,effective_from) VALUES($1,$2,$3,$4,$5)", [ORG_ID, ownerId, propertyId, id, from]);
+};
+const preview = async (ownerId: string, month: string) => { const read = await statementPreview(admin, ownerId, month); assert.ok(read); return read; };
+const issueFor = async (ownerId: string, month: string) => (await generateStatement(admin, { ownerContactId: ownerId, month, previewFingerprint: (await preview(ownerId, month)).fingerprint })).statementId;
+const listed = async (ownerId: string, month: string) => { const row = (await statementRoster(admin, month)).find((item) => item.owner_id === ownerId); assert.ok(row && !row.unavailable); return row.fee_rule; };
+
+test("AC4: a correction keeps the fee of the report it corrects, none included, whatever was set later", async () => {
+  await query(`INSERT INTO platform_settings(key,value) VALUES('owner_net_ledger',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [ORG_ID]);
+  await flags({ owner_net_ledger: true });
+  const month = addMonth(thisMonth, -2);
+  const correct = async (statementId: string, previewFingerprint?: string) => {
+    const result = await recordStatementVersion(admin, { statementId, requestId: randomUUID(), reason: "Synthetic", previewFingerprint });
+    assert.equal(result.state, "recorded");
+    const detail = (await query<{ fee: string; name: string | null }>(`SELECT v.snapshot->>'management_fee_minor' AS fee, d.detail#>>'{fee_rule,name}' AS name
+      FROM app.b014_statement_versions v JOIN app.owner_statement_details d ON d.version_id=v.id WHERE v.id=$1`, [result.state === "recorded" ? result.versionId : null])).rows[0];
+    return [detail.fee, detail.name];
+  };
+  // Issued under 2.0 with no rule at all.
+  const none = await ownerOf(); await rent(none.property, month, 3000000);
+  await flags({ brand_v3: false });
+  const bare = await issueFor(none.id, month).finally(() => flags({ brand_v3: true }));
+  assert.deepEqual(await saveOwnerFee(admin, { ownerId: none.id, kind: "percent", percent: "10" }), { ok: true });
+  assert.equal((await preview(none.id, month)).fee, BigInt(300000), "the setting itself covers that month");
+  assert.deepEqual(await correct(bare), ["0", null]);
+  // Issued with 10%, and the rule in force for that month is another one by now.
+  const ten = await ownerOf(); await rent(ten.property, month, 3000000);
+  await agree(ten.id, { kind: "percent", value: 1000 }, "2020-01-01");
+  const issued = await issueFor(ten.id, month);
+  assert.deepEqual(await correct(issued, (await preview(ten.id, month)).fingerprint), ["300000", "Synthetic percent 1000"], "an unchanged rule still matches its preview");
+  await query("DELETE FROM management_agreements WHERE owner_contact_id=$1", [ten.id]);
+  assert.deepEqual(await correct(issued), ["300000", "Synthetic percent 1000"], "no rule in force");
+  await agree(ten.id, { kind: "fixed", value: 500 }, "2020-01-01");
+  assert.deepEqual(await correct(issued), ["300000", "Synthetic percent 1000"], "another rule in force");
+  // 「不收管理費」 stays free.
+  const free = await ownerOf(); await rent(free.property, month, 3000000);
+  assert.deepEqual(await saveOwnerFee(admin, { ownerId: free.id, kind: "none" }), { ok: true });
+  const zero = await issueFor(free.id, month);
+  await query("DELETE FROM management_agreements WHERE owner_contact_id=$1", [free.id]);
+  await agree(free.id, { kind: "percent", value: 1000 }, "2020-01-01");
+  assert.deepEqual(await correct(zero), ["0", "不收管理費"]);
+});
+
+test("AC1: a new property links the company's first rule under 2.0 as before, and nothing under 3.0", async () => {
+  const create = async (name: string) => {
+    const { propertyId } = await createProperty(admin, { name, city: "台北市", district: "大安區", street: "測試路1號", currency: "TWD", ownerMode: owner, ownerName: "", ownerEmail: "", ownerPhone: "",
+      canViewTenantPhone: false, unitLabel: "1F", floor: "1", rentalMode: "by_room", rooms: [{ label: "A", roomType: "suite", baseRentMajor: 10000 }] });
+    return (await query<{ rule: string; owner: string }>("SELECT fee_rule_id::text AS rule, owner_contact_id::text AS owner FROM management_agreements WHERE property_id=$1", [propertyId])).rows;
+  };
+  await query("DELETE FROM management_agreements WHERE owner_contact_id=$1", [owner]);
+  const first = (await query<{ id: string }>("SELECT id::text FROM fee_rules WHERE org_id=$1 AND purpose='management_fee' AND currency='TWD' AND archived_at IS NULL ORDER BY created_at LIMIT 1", [ORG_ID])).rows[0].id;
+  await flags({ brand_v3: false });
+  try { assert.deepEqual(await create("Synthetic 2.0 home"), [{ rule: first, owner }]); } finally { await flags({ brand_v3: true }); }
+  await query("DELETE FROM management_agreements WHERE owner_contact_id=$1", [owner]);
+  assert.deepEqual(await create("Synthetic 3.0 home"), []);
+});
+
+test("AC3: with custom roles on, an administrator without an assigned one still sets the fee; one with a role doesn't", async () => {
+  const second: Session = { ...admin, userId: randomUUID(), sessionId: randomUUID() };
+  await query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [second.userId, `${second.userId}@example.test`]);
+  await query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [second.sessionId, second.userId, randomUUID()]);
+  const memberId = await insert("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')", [ORG_ID, second.userId]);
+  const { id } = await ownerOf(), allow = process.env.CUSTOM_ROLES_ORG_ALLOWLIST;
+  process.env.CUSTOM_ROLES_ORG_ALLOWLIST = JSON.stringify([ORG_ID]);
+  try {
+    await query(`INSERT INTO platform_settings(key,value) VALUES('custom_roles',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+      ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [ORG_ID]);
+    await flags({ custom_roles: true });
+    for (const native of [admin, second]) assert.equal((await ready(native, id)).canEdit, true);
+    assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "none" }), { ok: true });
+    const { roleId } = await governCustomRole(admin, { operation: "create", grants: ["stmt.view", "settings.edit"], requestId: randomUUID() });
+    await governCustomRole(admin, { operation: "assign", roleId: roleId!, memberId, requestId: randomUUID() });
+    await query("UPDATE auth_sessions SET revoked_at=NULL WHERE id=$1", [second.sessionId]);
+    assert.equal((await ready(second, id)).canEdit, false);
+    await assert.rejects(saveOwnerFee(second, { ownerId: id, kind: "percent", percent: "10" }), { key: "errors.forbidden" });
+    assert.equal((await ready(admin, id)).setting?.kind, "none");
+  } finally {
+    await flags({ custom_roles: false });
+    await query("UPDATE platform_settings SET value='{\"enabled\":false,\"allowed_org_ids\":[]}'::jsonb WHERE key='custom_roles'");
+    if (allow === undefined) delete process.env.CUSTOM_ROLES_ORG_ALLOWLIST; else process.env.CUSTOM_ROLES_ORG_ALLOWLIST = allow;
+  }
+});
+
+test("AC7: a rule for a property the owner no longer has counts nowhere: list, settings page and report agree", async () => {
+  const { id } = await ownerOf(), sold = await give(id, "TWD", "2020-01-01", `${addMonth(thisMonth, -3)}-15`);
+  await agree(id, { kind: "percent", value: 800 }, "2020-01-01", sold);
+  for (const [month, name] of [[addMonth(thisMonth, -3), "Synthetic percent 800"], [thisMonth, null]] as const) {
+    assert.equal((await preview(id, month)).rule?.name ?? null, name, month); assert.equal(await listed(id, month), name, month);
+  }
+  assert.equal((await ready(admin, id)).setting, null);
+});
+
+test("AC4/AC5: an earlier month without a rule can be chosen; it fills only the gap", async () => {
+  const start = addMonth(thisMonth, -5), legacy = addMonth(thisMonth, -2), issuedMonth = addMonth(thisMonth, -1);
+  const { id } = await ownerOf("TWD", `${start}-20`);
+  await agree(id, { kind: "percent", value: 800 }, `${legacy}-15`);
+  await issueFor(id, issuedMonth);
+  await assert.rejects(issueFor(id, start), { key: "errors.ownerFeeMissing" });
+  const gap = [start, addMonth(start), addMonth(start, 2)];
+  assert.deepEqual((await ready(admin, id)).months, [...gap, thisMonth, addMonth(thisMonth)], "not before the owner had a property, and not the month that has a rule");
+  for (const month of [addMonth(start, -1), legacy, issuedMonth]) assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "none", month }), { ok: false, reason: "month" }, month);
+  assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "percent", percent: "5", month: gap[1] }), { ok: true });
+  const bp = async (month: string) => (await preview(id, month)).rule?.percent_bp;
+  assert.deepEqual([await bp(gap[0]), await bp(gap[1]), await bp(gap[2]), await bp(legacy), await bp(issuedMonth), await bp(addMonth(thisMonth))], [undefined, 500, 500, 800, 800, 800]);
+  assert.deepEqual((await ready(admin, id)).months, [gap[0], thisMonth, addMonth(thisMonth)]);
+  assert.equal((await ready(admin, id)).setting?.percent, "8");
+  assert.ok(await issueFor(id, gap[1]));
+});
+
+test("AC2/AC5: a fixed amount counts only in its own currency; a report in another one is refused, not converted", async () => {
+  const id = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic later owner',true)", [ORG_ID]);
+  assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "fixed", amount: "1,000" }), { ok: true });
+  const home = await give(id, "USD", "2020-01-01"); await rent(home, thisMonth, 500000, "USD");
+  await assert.rejects(issueFor(id, thisMonth), { key: "errors.ownerFeeMissing" });
+  assert.equal((await query("SELECT 1 FROM owner_statements WHERE owner_contact_id=$1", [id])).rowCount, 0);
+  assert.equal((await preview(id, thisMonth)).fee, BigInt(0)); assert.equal(await listed(id, thisMonth), null);
+  const view = await ready(admin, id);
+  assert.deepEqual([view.currency.trim(), view.setting], ["USD", null], "TWD 1,000 is never shown as USD 1,000");
+  assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "none" }), { ok: true });
+  assert.equal(await listed(id, thisMonth), "不收管理費");
+  assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "fixed", amount: "30" }), { ok: true });
+  assert.equal((await preview(id, thisMonth)).fee, BigInt(3000));
 });

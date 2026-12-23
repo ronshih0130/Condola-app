@@ -888,9 +888,9 @@ test("V1B-R3 / MGT-25: another owner or currency's unavailable statement cannot 
 
 test("MGT-197-AC5: a report without a fee setting is refused on the preview; only an administrator gets the link", async () => {
   const owner = "00000000-0000-4000-8000-000000000011";
-  const show = async (role: string, rule: unknown, v3 = true) => renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+  const show = async (role: string, rule: unknown, v3 = true, customRole?: { assigned: boolean }) => renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
     ...listMocks, "@/i18n/billing-preview": billingPreview, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
-    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role }) }, "@/server/perms": { can: () => role !== "manager" },
+    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role, customRole }) }, "@/server/perms": { can: () => role !== "manager" },
     "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
     "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
     "@/server/statement-preview": { statementPreview: async () => ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
@@ -900,6 +900,8 @@ test("MGT-197-AC5: a report without a fee setting is refused on the preview; onl
   assert.match(admin, /尚未設定王屋主的管理費，無法產生報表。/);
   assert.match(admin, new RegExp(`href="/m/owners/${owner}/billing\\?report=2026-10#management-fee"[^>]*>設定管理費<`));
   assert.doesNotMatch(admin, /data-testid="issue"/);
+  assert.match(await show("admin", null, true, { assigned: false }), /設定管理費<\/a>/, "custom roles on, none assigned: still an administrator");
+  assert.doesNotMatch(await show("admin", null, true, { assigned: true }), /設定管理費<\/a>/);
   for (const role of ["accountant", "manager"]) {
     const html = await show(role, null);
     assert.match(html, /無法產生報表。/); assert.match(html, /請由管理員設定管理費。/);

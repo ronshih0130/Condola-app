@@ -932,7 +932,7 @@ export async function statementRoster(session: Session, month: string): Promise<
               ($2::date)::text AS period_start,
               scope.currency, scope.properties,
               (
-                SELECT fr.name ${feeRuleInForceSql("c.org_id", "c.id", "($2::date + interval '1 month - 1 day')::date")}
+                SELECT fr.name ${feeRuleInForceSql("c.org_id", "c.id", "($2::date + interval '1 month - 1 day')::date", "scope.currency")}
               ) AS fee_rule,
               NULL::text AS rent, NULL::text AS other, NULL::text AS fee, NULL::text AS expenses,
               NULL::text AS opening, NULL::text AS payouts, NULL::text AS closing, false AS generated

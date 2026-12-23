@@ -76,7 +76,7 @@ export default async function StatementPreviewPage({
           {preview ? <StatementAmounts preview={preview} locale={session.locale} v3={v3} />
             : <p className="small">{t("i_preview_pending")}</p>}
           {unset ? <div className="alert warn" role="status" data-testid="owner-fee-missing"><p>{fee.refused.replace("{owner}", row.owner_name)}</p>
-            {session.role === "admin" && !session.customRole
+            {session.role === "admin" && session.customRole?.assigned !== true
               ? <Link className="btn pri" href={`/m/owners/${encodeURIComponent(owner)}/billing?report=${month}#management-fee`}>{fee.link}</Link>
               : <p>{fee.askAdmin}</p>}</div>
             : can(session,"stmt.generate") ? <PreviewGenerateForm ownerId={row.owner_id} month={month} label={t("s_705a524")} fingerprint={preview?.fingerprint} /> : null}
