@@ -31,7 +31,10 @@ export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, h
     else rows.push({ month: p.periodYm, key, amountMinor: safeMinor(amountMinor) });
   }
   // Review MEDIUM: only a rent-only bill keeps 「{month} 月租金」; any other kind (deposit alone, utility alone) is a 帳單.
-  if (!rows.length || rows.every(row => row.key === "rent")) return;
+  // Its sentence says only what is left once part of it is paid or reported, so then the due date and the total come from here.
+  // Nothing to add while all of what is left is reported on time: a date to pay by could make them pay twice.
+  const told = facts.pendingMinor >= bill.balanceMinor ? !facts.overdue : bill.paidMinor === 0 && facts.pendingMinor === 0;
+  if (!rows.length || (told && rows.every(row => row.key === "rent"))) return;
   const totalMinor = sumMinor(rows.map(row => row.amountMinor));
   if (sumMinor(periods.map(p => safeMinor(p.paidMinor))) !== bill.paidMinor || totalMinor - bill.paidMinor !== bill.balanceMinor) return;
   // The lease balance can span months. Only attach a month to the lead when it covers the full balance.

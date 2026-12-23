@@ -16,7 +16,7 @@ export function ConfirmedLine({ payment, locale, proxied = false }: { payment: C
   return <div className="v3-money-notice" role="status" data-testid="money-confirmed">
     {!proxied && <p>{payment.month ? c.confirmedOne(tenant, Number(payment.month.slice(5)), money(payment.amountMinor)) : c.confirmed(tenant, money(payment.amountMinor))}</p>}
     {deposit && <p data-testid="money-confirmed-deposit">{BigInt(deposit.recordedMinor) > BigInt(0)
-      ? c.depositPart(money(deposit.amountMinor), money(deposit.recordedMinor)) 
+      ? c.depositPart(money(deposit.amountMinor), money(deposit.recordedMinor))
       : deposit.rest ? mgt224Copy(locale).unrecorded(money(deposit.amountMinor)) : c.deposit(money(deposit.amountMinor))}</p>}
     {deposit?.canRecord && <p><Link className="btn sec" href={`/m/leases/${encodeURIComponent(payment.leaseId)}/deposit`}>{c.record}</Link></p>}
   </div>;
