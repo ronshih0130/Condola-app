@@ -7,6 +7,7 @@ import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { cancellationOn, cancelOfferOn, type CancelBlocked, type Cancellation, type CancelOffer } from "./mgt190";
 import { leaseTermsFactsOn } from "./lease-terms";
+import { leaseMoveOutOn, type LeaseMoveOut } from "./move-out-date";
 import { importedLeaseFormOn } from "./imported-lease-terms";
 import type { ImportedLeaseForm } from "../lib/imported-lease-terms";
 import { leaseTermsEditable } from "./lease-rules";
@@ -32,6 +33,8 @@ export type Mgt180Lease = {
   cancel?: CancelOffer | CancelBlocked; cancellation?: Cancellation;
   /** open means the 3.0 edit needs an admin void, including unfinished evidence. */
   editor?: { open: boolean; version: string; preparedTerms: string; offer?: { signing: string; invited: boolean } };
+  /** MGT-202: the 搬離日 row; absent while its switch is off. */
+  moveOut?: LeaseMoveOut;
   /** MGT-201: an active imported lease, for a company admin only. */
   correction?: ImportedLeaseForm;
   updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown; savedProrate: boolean | null;
@@ -85,7 +88,7 @@ function admissible(session: Session) {
   return session.kind === "staff" && !session.needsSandbox && isUuid(session.orgId) && isUuid(session.liveOrgId)
     && isUuid(session.sessionId) && isUuid(session.userId) && ["live", "sandbox"].includes(session.environment);
 }
-type Deps = { transaction?: typeof tx; leaseEnd?: (orgId: string) => Promise<boolean>; now?: () => Date };
+type Deps = { transaction?: typeof tx; leaseEnd?: (orgId: string) => Promise<boolean>; now?: () => Date; moveOutForm?: boolean };
 
 /** The lease header, 概要 facts and tenants. Forbidden is thrown to the page as its own state (B1-NOPERM). */
 export async function readMgt180Lease(session: Session, leaseId: string, deps: Deps = {}): Promise<Mgt180LeaseRead> {
@@ -121,6 +124,17 @@ export async function readMgt180Lease(session: Session, leaseId: string, deps: D
             lease.editor = { open: !!facts.offer, preparedTerms: facts.preparedTerms, version: `${lease.updatedAt}|${facts.signatures}`,
               ...(admin && facts.offer ? { offer: facts.offer } : {}) };
           }
+        }
+        // Its own savepoint: without this read the page still shows the lease, only without the row.
+        await client.query("SAVEPOINT mgt202_move_out");
+        try {
+          const act = role !== "accountant" && money && lease.archiveState === "active" && can(admitted, "leases.edit") && await customAuthorityAllowsOn(client, admitted, "leases.edit");
+          const moveOut = await leaseMoveOutOn(client, admitted.orgId, lease, { act, open: deps.moveOutForm === true });
+          await client.query("RELEASE SAVEPOINT mgt202_move_out");
+          if (moveOut) lease.moveOut = moveOut;
+        } catch (error) {
+          await client.query("ROLLBACK TO SAVEPOINT mgt202_move_out");
+          logServerError("mgt202_move_out", error);
         }
         if (money && role === "admin" && lease.status === "active" && lease.esign === "imported" && lease.archiveState === "active" && can(admitted, "leases.edit")
           && await customAuthorityAllowsOn(client, admitted, "leases.edit") && await customAuthorityAllowsOn(client, admitted, null)) {

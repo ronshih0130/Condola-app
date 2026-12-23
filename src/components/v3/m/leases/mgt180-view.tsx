@@ -2,6 +2,7 @@ import React from "react";
 import Link from "@/components/link";
 import { makeT } from "../../../../i18n";
 import { mgt180Copy } from "../../../../i18n/lanes/brand-v3-mgt180";
+import { mgt202 } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { brandV3NavigationCopy, brandV3OwnerStateCopy } from "../../../../i18n/lanes/brand-v3";
 import { brandV3TenantPayCopy } from "../../../../i18n/lanes/brand-v3-tenant-pay";
 import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
@@ -14,7 +15,7 @@ import { displaySampleName } from "../../../../server/sandbox-data";
 import type { Mgt180Bill, Mgt180Lease, Mgt180Tenant } from "../../../../server/mgt180-lease-page";
 import { ManagerStatusTag } from "../status-tag";
 import { LeaseEndChip, leaseEndAmount, leaseEndStatus } from "../money/lease-end";
-import { mgt180BillHref, mgt180BillOrder, type Mgt180LineOne, type Mgt180Tab, type Mgt180Urgent } from "./mgt180-rules";
+import { mgt180BillHref, mgt180BillOrder, mgt180MoveOutHref, type Mgt180LineOne, type Mgt180Tab, type Mgt180Urgent } from "./mgt180-rules";
 
 /** MGT-180 presentation only (no reads). zh-TW: the copy card and every reused string are approved in zh-TW only. */
 const t = makeT("zh-TW");
@@ -31,18 +32,18 @@ export function Mgt180Styles() {
 }
 
 /** AC1 line 1: {姓名} links to the tenant page and {房間} to the room page; every other part is text. */
-export function Mgt180LineOneText({ line, tenant, room }: { line: Mgt180LineOne; tenant?: { name: string; href: string }; room: { label: string; href: string } }) {
+export function Mgt180LineOneText({ line, tenant, room, link }: { line: Mgt180LineOne; tenant?: { name: string; href: string }; room: { label: string; href: string }; link?: { href: string; text: string } }) {
   const parts = line.text.split(/(\{姓名\}|\{房間\})/);
   if (line.who) tenant = { name: line.who.name, href: `/m/tenants/${encodeURIComponent(line.who.contactId)}` };
   return <p className="v3-lease-line1" data-line={line.kind}>{parts.map((part, n) =>
     part === "{姓名}" ? tenant ? <Link key={n} href={tenant.href}>{tenant.name}</Link> : null
       : part === "{房間}" ? <Link key={n} href={room.href}>{room.label}</Link>
-      : <React.Fragment key={n}>{part}</React.Fragment>)}</p>;
+      : <React.Fragment key={n}>{part}</React.Fragment>)}{link && <> <Link href={link.href} data-testid="mgt180-line-link">{link.text}</Link></>}</p>;
 }
 
 /** AC1 header and AC2 tab row. No page-level solid button: 「更多」 is outline and hidden when empty. */
-export function Mgt180Header({ id, crumb, title, line, urgent, tenant, room, menu, tabs, current }: {
-  id: string; crumb: string; title: string; line: Mgt180LineOne | null; urgent: Mgt180Urgent | null;
+export function Mgt180Header({ id, crumb, title, line, lineLink, urgent, tenant, room, menu, tabs, current }: {
+  id: string; crumb: string; title: string; line: Mgt180LineOne | null; lineLink?: { href: string; text: string }; urgent: Mgt180Urgent | null;
   tenant?: { name: string; href: string }; room: { label: string; href: string };
   menu: React.ReactNode[]; tabs: Mgt180Tab[]; current: Mgt180Tab;
 }) {
@@ -56,7 +57,7 @@ export function Mgt180Header({ id, crumb, title, line, urgent, tenant, room, men
         <summary className="btn">{brandV3NavigationCopy(L).more}</summary>
         <div className="v3-lease-menu">{menu}</div>
       </details>}
-      {line && <Mgt180LineOneText line={line} tenant={tenant} room={room} />}
+      {line && <Mgt180LineOneText line={line} tenant={tenant} room={room} link={lineLink} />}
       {urgent && <p className="v3-lease-urgent" data-tone={urgent.tone} data-urgent={urgent.kind}><Link href={urgent.href}>{urgent.text}</Link></p>}
     </header>
     <nav className="v3-lease-tabs" aria-labelledby="mgt180-title" data-testid="mgt180-tabs">
@@ -101,6 +102,8 @@ export function Mgt180TermsCard({ id, lease, lessor, room, edit, locked, deposit
       {row(mgt180Copy.place, <Link href={room.href}>{room.label}</Link>, "place")}
       {row(esignCopy(L).lessor, lessor, "lessor")}
       {row(t("i_period"), <span className="num">{lease.startDate ?? "—"} – {lease.endDate ?? "—"}</span>, "period")}
+      {lease.moveOut && row(mgt202.label, <span className="v3-lease-move-out">{lease.movedOutOn ? <span className="num">{lease.movedOutOn}</span> : <span>{mgt202.none}</span>}
+        {lease.moveOut.act && <Link className="v3-lease-text" href={mgt180MoveOutHref(id)} data-testid="mgt202-open">{lease.movedOutOn ? mgt202.correct : mgt202.record}</Link>}</span>, "moveOut")}
       {lease.rentMinor && row(t("i_rent_label"), <span className="num">{mgt180Rent(lease)}</span>, "rent")}
       {row(t("i_due_day_label"), lease.dueDay ? renewalV3Copy(L).dueDayValue.replace("{n}", String(lease.dueDay)) : "—", "due")}
       {deposit && row(t("i_deposit_label"), depositTab ? <Link href={`/m/leases/${encodeURIComponent(id)}?tab=deposit`}>{deposit}</Link> : deposit, "deposit")}

@@ -57,7 +57,7 @@ test("S4 reader: the tenant report as reported, for P-ADM / P-MGR / P-ACC; P-MNT
   const before = await counts(f.org);
   for (const role of ["admin", "manager", "accountant"] as const) {
     const r = await brandPayConfirm(f.staff[role], p);
-    assert.deepEqual(r, { state: "ready", id: p, status: "submitted", amountMinor: "1200000", currency: "TWD", paidOn: "2026-11-12", reportMonth: null, last5: "54321",
+    assert.deepEqual(r, { state: "ready", id: p, status: "submitted", amountMinor: "1200000", currency: "TWD", paidOn: "2026-11-12", reportMonth: null, reportStart: null, last5: "54321",
       note: "Synthetic memo", place: "Road 3F", tenant: "Synthetic A" }, role);
   }
   await assert.rejects(brandPayConfirm(f.staff.maintenance, p), (e: unknown) => e instanceof FlowError && e.key === "errors.forbidden");

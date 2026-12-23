@@ -41,7 +41,8 @@ test("S4 panel (R10-PAY-SHOT-PANEL, D2 = A): title, read-only 金額 / 繳款日
   assert.match(html, /NT\$12,000/);
   assert.equal((html.match(/class="btn pri"/g) ?? []).length, 1);
   const inputs = [...html.matchAll(/<input [^>]*>/g)].map(m => m[0]);
-  assert.deepEqual(inputs.map(i => i.match(/name="([^"]+)"/)?.[1]), ["paymentId", "confirmPanel", "returnTo"], "no editable field and no proxyOwnerConfirmed (D2/D3)");
+  // Spec-Change: MGT-195-AC1 — the panel always says which bills it showed, or that it showed none.
+  assert.deepEqual(inputs.map(i => i.match(/name="([^"]+)"/)?.[1]), ["paymentId", "confirmPanel", "returnTo", "confirmPlan"], "no editable field and no proxyOwnerConfirmed (D2/D3)");
   assert.ok(inputs.every(i => /type="hidden"/.test(i)));
   assert.match(html, /name="confirmPanel" value="1"/); // Spec-Change: MGT-169-AC6 Deposit Q6, refusal stays in drawer.
   assert.match(html, /name="returnTo" value="\/m\/payments\?month=2026-11&amp;tab=yours"/);
@@ -123,6 +124,7 @@ async function renderMonth(source: string, flag: boolean, params: Record<string,
     // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
+    "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => null }, "./confirmed-line": { ConfirmedLine: () => null },
     ...mocks,
   });
   const element = await (mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>)({ session, params: { month: "2026-11", tab: "yours", ...params } });
@@ -198,7 +200,7 @@ test("money Suspense identity covers each body query parameter", async t => {
   const listKey = await key(list);
   for (const [param, value] of Object.entries({
     month: "2026-12", tab: "yours", cursor: "page-2+/=", confirm: id(7), error: "errors.generic",
-    rlog: id(8), log: id(8), billLog: id(9), billAfter: "123", bill: id(8),
+    rlog: id(8), log: id(8), billLog: id(9), billAfter: "123", bill: id(8), confirmed: id(7),
     via: "n", nk: "rent_due", nt: "2026-11-12T02:00:00Z", nz: "Asia/Taipei",
   })) {
     await t.test(`changing ${param} resets the key`, async () => {

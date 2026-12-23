@@ -4,7 +4,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TenantPayState, type TenantPayMode } from "../components/v3/tenant/pay";
-import { TenantPayV4, tenantPayFitsV4 } from "../components/v4/tenant-pay";
+import { TenantPayV4 } from "../components/v4/tenant-pay";
 import { endedLeaseHome, tenantPayHome } from "../lib/tenant-pay-home";
 import { tenantPayView, type TenantPayView } from "./b090-tenant-pay";
 import type { TenantHomeBill } from "./b090-tenant-home-rules";
@@ -72,13 +72,14 @@ test("TEN-59-AC1 every link and form of the ended lease's page stays with it", a
   for (const [name, markup] of Object.entries(pages)) { assert.ok(!markup.includes("/t/pay"), name); assert.ok(markup.includes(HOME), name); }
   for (const name of ["form", "edit", "withdraw"] as const) assert.ok(pages[name].includes(back), name);
   assert.ok(pages.waiting.includes(`${HOME}?edit=${REPORT}`) && pages.waiting.includes(`${HOME}?withdraw=${REPORT}`));
-  // The newer design.
-  for (const m of [mode(), mode({ report: true })]) {
-    if (!tenantPayFitsV4(due, m)) { assert.fail("the newer design shows this state"); }
-    const markup = html(<TenantPayV4 view={due} locale="zh-TW" company="示範物業" brand="租多啦" owner={owner} mode={m} action={async () => {}} screenshots={false} />);
-    assert.ok(!markup.includes("/t/pay") && markup.includes(HOME)); assert.equal(markup.includes(back), m.report);
-  }
+  // Brand 4.0: the same page, with its own sheets for the report, 「修改」 and 「撤回」.
+  const v4 = (v: Ready, m = mode()) => html(<TenantPayV4 view={v} locale="zh-TW" company="示範物業" brand="租多啦" owner={owner} mode={m} action={async () => {}} change={change} screenshots={false} />);
+  const newer = { page: v4(due), form: v4(due, mode({ report: true })), waiting: v4(waiting), edit: v4(waiting, mode({ edit: REPORT })), withdraw: v4(waiting, mode({ withdraw: REPORT })),
+    failed: v4(waiting, mode({ withdraw: REPORT, errorKey: "errors.generic" })), account: v4({ ...due, account: { kind: "error" } } as never) };
+  for (const [name, markup] of Object.entries(newer)) { assert.ok(!markup.includes("/t/pay"), `4.0 ${name}`); assert.ok(markup.includes(HOME), `4.0 ${name}`); assert.equal(markup.includes(back), ["form", "edit", "withdraw", "failed"].includes(name), `4.0 ${name}`); }
+  assert.ok(newer.waiting.includes(`${HOME}?edit=${REPORT}`) && newer.waiting.includes(`${HOME}?withdraw=${REPORT}`));
   // 繳款 names no ended lease.
   const current = (await view(false)).view;
   for (const m of [mode(), mode({ report: true })]) { const markup = v3(current, m); assert.ok(markup.includes("/t/pay") && !markup.includes("endedLease") && !markup.includes("/t/history")); }
+  for (const m of [mode(), mode({ report: true })]) { const markup = v4(current, m); assert.ok(markup.includes("/t/pay") && !markup.includes("endedLease") && !markup.includes("/t/history")); }
 });

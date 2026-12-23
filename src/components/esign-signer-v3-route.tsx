@@ -2,10 +2,9 @@ import { logServerError } from "../server/errors";
 import React from "react";
 import type { Session } from "../server/types";
 import Link from "./link";
-import { displaySampleName } from "../server/sandbox-data";
-import { signerCanAct3, signerState3, signingDate3, type SignerView3 } from "../lib/esign-signer-v3";
+import { signerCanAct3, signerState3, type SignerView3 } from "../lib/esign-signer-v3";
 import { actionEsignEmail3, actionEsignSign3, actionEsignStep3 } from "../server/esign/actions-v3";
-import { signerTasksUI3, signerLeaseUI3, ownerLeaseFilesUI3, type CompanyAssignment3 } from "../server/esign/signer-ui";
+import { signerTasksUI3, signerLeaseUI3, ownerLeaseFilesUI3 } from "../server/esign/signer-ui";
 import { SignerV3, SigningTaskV3 } from "./esign-signer-v3";
 import { signerCopy3, type SignedWait3 } from "../i18n/lanes/brand-v3-signer";
 
@@ -42,16 +41,6 @@ export async function TenantSigningHome3(session: Session, leaseId: string): Pro
   if (!tasks.length) return { signing: null };
   return { signed: tasks.every(view => signerState3(view) === "done") ? tasks[0].waitingFor ?? "others" : undefined,
     signing: <><SignerStyle3 />{tasks.map(view => <SigningTaskV3 key={view.versionId} view={view} party="t" locale={session.locale} />)}</> };
-}
-
-/** R15-TODAY-SIGN: one card per signing someone else named this user for; a text link, never a solid button on 今天. */
-export function CompanySigningCards3({ rows }: { rows: CompanyAssignment3[] }) {
-  return <>{rows.map(row => <section className="card v3-today-message" data-testid="company-signing" key={row.versionId}>
-    <h2>{signerCopy3.title}</h2>
-    <p>{[displaySampleName(row.place), row.tenantName && displaySampleName(row.tenantName), `${signerCopy3.deadline} ${signingDate3(row.signBy, row.timezone)}`].filter(Boolean).join("・")}</p>
-    <p>{signerCopy3.assigned(row.assignedBy, row.company)}</p>
-    <Link className="btn txt" href={`/m/leases/${encodeURIComponent(row.leaseId)}/esign`}>{signerCopy3.entry}</Link>
-  </section>)}</>;
 }
 
 /** TEN-60-AC4/AC9 and OWN-37-AC2: the S3b reader omits voided files; no local history fallback. */
