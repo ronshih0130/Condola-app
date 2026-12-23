@@ -11,6 +11,7 @@ import { actionRecordPayment } from "./actions";
 import { actionEditTenantReport, actionWithdrawTenantReport } from "./b117-report-actions";
 import { prepareScreenshot, uploadScreenshot } from "./b086-screenshots";
 import { payeeStrings } from "../i18n/payee";
+import { stopLeaseEndBill } from "./b124-lease-end";
 import { buildStoredConsent } from "./consent";
 import { withClient } from "./db";
 import { confirmPayment, recordPayment, rejectPayment } from "./domain";
@@ -330,12 +331,13 @@ for (const look of ["3.0", "4.0"] as const) {
     const t = await tenant(), old = await lease(t, "ended", [300000, 124000, 50000]), others = await tenant(), theirs = await lease(others, "ended", [77700]);
     as(t);
     assert.ok(!(await history(old)).includes("tenant-pay-stopped"), "nothing is stopped yet");
-    // Fixture only: the company's own path (B-124) is tested in b124-bill-stop.integration.test.ts.
-    const stop = (leaseId: string, month: string, status: string) => withClient(async client => {
-      await client.query("BEGIN"); await client.query("SET LOCAL session_replication_role=replica");
-      const done = await client.query("UPDATE invoices SET status=$3::invoice_status, void_reason=CASE WHEN $3='void' THEN 'Synthetic secret reason' END WHERE lease_id=$1 AND period_start=$2::date", [leaseId, `${month}-01`, status]);
-      await client.query("COMMIT"); assert.equal(done.rowCount, 1);
-    });
+    // The company's own 「不再收這筆」, with its reason.
+    await sql("INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"lease_end_invoices\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+    const stop = async (leaseId: string, month: string, kind: string) => {
+      const bill = (await sql("SELECT id::text FROM invoices WHERE lease_id=$1 AND period_start=$2::date", [leaseId, `${month}-01`])).rows[0].id;
+      assert.deepEqual(await stopLeaseEndBill(admin, { leaseId, month, kind, reason: "Synthetic secret reason", requestId: randomUUID(), invoiceIds: [bill] }), { ok: true, status: "stopped", replayed: false });
+    };
     await stop(old, "2025-03", "written_off"); await stop(old, "2025-04", "void"); await stop(theirs, "2025-03", "void");
     const lines = (html: string) => [...html.matchAll(/data-testid="tenant-pay-stopped"[^>]*data-status="([a-z_]+)"/g)].map(m => m[1]);
     const open = await history(old);
