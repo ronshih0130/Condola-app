@@ -1,6 +1,7 @@
 import { cookieName, LINE_EXTERNAL_COOKIE } from "@/lib/cookie-names";
 import { phoneCookieNames, phoneCsrfPrefix } from "./phone-return";
 import { inviteJoinPanel } from "./invite-join-panel";
+import { lineTermsRefusal } from "./line-terms";
 import { lineJoinEnabledOn, type JoinView } from "./invite-join";
 import { lineStaffContexts, sortSwitchContexts } from "./context-order";
 import { NextResponse } from "next/server";
@@ -206,8 +207,10 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
     if (result.kind !== "portal" || result.config.purpose !== "invite" || !result.config.lineJoin
      || !result.config.verified || result.config.joinExpired || result.config.joinDead) rejectLine(404, "not_found");
     // PLT-76-AC11: both boxes were ticked in this window on the way to LINE, so the page finishes the join itself.
-    const joinTicked = result.config.joinWithoutCredentials === true && phoneTicks(request, slot) !== null;
-    const config = { ...result.config, flow: "line-" + slot, ...(joinTicked ? { joinTicked: true as const } : {}) };
+    const ticks = result.config.joinWithoutCredentials === true ? phoneTicks(request, slot) : null;
+    // Ticked for another text than the one served now: the page says so and asks again. LINE's answer stays valid.
+    const other = ticks ? await lineTermsRefusal(ticks.shown) : null;
+    const config = { ...result.config, flow: "line-" + slot, ...(other ? { termsChange: other.change } : ticks ? { joinTicked: true as const } : {}) };
     const panel = lineEntryPanel(config, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW");
     return NextResponse.json({ kind: "portal", config, panel }, { headers: privateHeaders });
    }

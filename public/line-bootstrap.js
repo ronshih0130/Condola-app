@@ -343,7 +343,7 @@ async function runLinePortal(config, sdk) {
     async function once(work) {
       if (busy) return;
       busy = true;
-      try { await work(); } catch (error) { if (!recoverPhoneJoin(config.flow, error)) showError(error); } finally { busy = false; }
+      try { await work(); } catch (error) { if (!askTermsAgain(config, form, error?.terms) && !recoverPhoneJoin(config.flow, error)) showError(error); } finally { busy = false; }
     }
     async function finishTicked() {
       const waiting = document.getElementById("line-finishing");
@@ -356,6 +356,7 @@ async function runLinePortal(config, sdk) {
       } catch (error) {
         if (recoverPhoneJoin(config.flow, error)) return;
         if (waiting) waiting.hidden = true;
+        if (askTermsAgain(config, form, error?.terms)) { form.hidden = false; return; }
         showError(error);
         // Another person's LINE cannot be helped by asking again. Anything else can: show the last step.
         if (!joined && !["identity_conflict", "contact_company"].includes(error?.message)) form.hidden = false;
@@ -381,18 +382,19 @@ async function runLinePortal(config, sdk) {
       // No LIFF SDK: drive the LINE Login v2.1 WEB OAuth redirect instead.
       if ((config.purpose === "invite" || config.purpose === "bind") && config.verified) {
         // The OAuth callback already verified the LINE identity; bind without an id_token.
-        const missing = document.getElementById("line-consent-missing");
+        const missing = document.getElementById("line-consent-missing"), changed = document.getElementById("line-terms-changed");
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
             if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) {
               if (missing) missing.hidden = false;
+              if (changed) changed.hidden = true; // Only the newest sentence.
               return;
             }
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: config.flow, password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
-              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
+              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true", shownTerms: form.elements.shownTerms?.value } : {}),
             });
             if (form.elements.password) form.elements.password.value = "";
             if (form.elements.secondFactor) form.elements.secondFactor.value = "";
@@ -413,6 +415,7 @@ async function runLinePortal(config, sdk) {
           }
           submit.disabled = false;
         }
+        if (config.termsChange && changed) sayTermsChanged(form, changed, config.termsChange);
         // PLT-76-AC11: both boxes were ticked in this window before LINE. The server holds them; finish without a card.
         if (config.joinTicked === true && config.purpose === "invite" && config.joinWithoutCredentials) await finishTicked();
         return;
@@ -465,7 +468,7 @@ async function runLinePortal(config, sdk) {
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: handle, idToken: liff.getIDToken(), password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
-              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
+              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true", shownTerms: form.elements.shownTerms?.value } : {}),
             });
             reportFriendship(handle);
             if (form.elements.password) form.elements.password.value = "";
@@ -682,7 +685,7 @@ function runInviteEmailCode(config) {
   busy = true; sync();
   try { await task(); }
   catch (error) {
-   if (recoverPhoneJoin(config.flow, error)) return;
+   if (askTermsAgain(config, form, error.terms) || recoverPhoneJoin(config.flow, error)) return;
    if (error.message === "flow_expired") { reload(); return; }
    if (["code_locked", "send_locked", "code_expired", "resend_wait"].includes(error.message)) {
     try { install(await post({ emailAction: "view", emailError: error.message })); } catch (error) {
@@ -705,7 +708,7 @@ function runInviteEmailCode(config) {
   form.onsubmit = event => {
    event.preventDefault(); sync(); if (submit.disabled) return;
    return work(async () => {
-    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true" });
+    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: form.elements.shownTerms?.value });
     form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
     if (!result.next) throw new Error("line_unavailable");
     if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");
@@ -716,10 +719,31 @@ function runInviteEmailCode(config) {
  sync(); if (send) timer = setInterval(sync, 1000);
 }
 
+/** Nothing was saved: the texts are other ones now, or the page didn't say which it showed. Everything stays in place but
+ * the tick, and the next click names the current texts. A panel of an earlier release has no room for that: load it anew. */
+function askTermsAgain(config, form, terms) {
+ if (!terms) return false;
+ const { portalConsent, shownTerms } = form?.elements ?? {}, sentence = document.getElementById("line-terms-changed");
+ if (!portalConsent || !shownTerms || !sentence) { location.reload(); return true; }
+ shownTerms.value = terms.shown;
+ portalConsent.checked = false;
+ portalConsent.onchange?.();
+ sayTermsChanged(form, sentence, terms.change);
+ return true;
+}
+function sayTermsChanged(form, sentence, change) {
+ for (const id of ["line-consent-missing", "line-status", "plt59-code-error"]) { const other = document.getElementById(id); if (other) other.hidden = true; }
+ // Screen readers read an alert when its text is put in.
+ sentence.textContent = sentence.dataset[change] ?? sentence.dataset.unknown;
+ sentence.hidden = false;
+ form.elements.portalConsent.addEventListener("change", () => { sentence.hidden = true; }, { once: true });
+}
+
 function lineResponseError(result) {
  const error = new Error(result?.error || "line_unavailable");
  if (result?.error === "contact_company" && typeof result.company === "string") error.company = result.company;
  if (result?.linked === true) error.linked = true;
+ if (result?.error === "terms_changed" && /^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(result.terms?.shown)) error.terms = result.terms;
  return error;
 }
 function showLineStatus(status, error) {

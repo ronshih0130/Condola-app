@@ -415,12 +415,13 @@ export async function resetAndSeed() {
       );
       await client.query(`UPDATE invoices SET ledger_transaction_id = $2 WHERE id = $1`, [invoiceId, txn.rows[0].id]);
       if (!spec.paid) return;
+      // Over a week ago: a report that is confirmed right after a reset isn't asked about (MGT-226-AC3a).
       const payment = await client.query<{ id: string }>(
         `INSERT INTO payments (
            org_id, property_id, lease_id, payer_contact_id, currency, amount_minor, paid_on, method,
            payer_account_last5, status, source, submitted_by, confirmed_by, confirmed_at
          ) VALUES (
-           $1,$2,$3,$4,$5,$6, current_date - 3, 'bank_transfer', '13579', 'confirmed', 'manager_entry', $7, $7, now()
+           $1,$2,$3,$4,$5,$6, current_date - 9, 'bank_transfer', '13579', 'confirmed', 'manager_entry', $7, $7, now() - interval '9 days'
          ) RETURNING id`,
         [spec.org, spec.property, spec.lease, spec.contact, spec.currency, spec.amount, spec.user],
       );
@@ -431,7 +432,7 @@ export async function resetAndSeed() {
       );
       const payTxn = await client.query<{ id: string }>(
         `INSERT INTO ledger_transactions (org_id, property_id, lease_id, kind, currency, effective_date, description, source_table, source_id, created_by)
-         VALUES ($1,$2,$3,'payment',$4, current_date - 3, $5, 'payments', $6, $7) RETURNING id`,
+         VALUES ($1,$2,$3,'payment',$4, current_date - 9, $5, 'payments', $6, $7) RETURNING id`,
         [spec.org, spec.property, spec.lease, spec.currency, spec.number, payment.rows[0].id, spec.user],
       );
       await client.query(
