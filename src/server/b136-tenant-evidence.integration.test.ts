@@ -211,6 +211,14 @@ test("MGT-181 RED-B136-TENANT-EVIDENCE authorized tenant reminder evidence", asy
       assert.equal(evidence[51].invoiceId, olderRow.id);
       assert.equal(evidence[51].month, olderRow.month);
     });
+
+    await t.test("MGT-140-AC1 / MGT-181 a later month's bill keeps its reminder, like its 繳款 row", async () => {
+      const later = { ...local }, row = await unpaidInvoice(later, ORG_ID, -1);
+      await admit(db, ORG_ID, later, "rent_due", true);
+      const evidence = await reader.tenantReminderEvidence(admin, local.contact);
+      assert.deepEqual(evidence.filter(item => item.month === row.month).map(item => [item.invoiceId, item.kind, item.outcome]), [[later.invoice, "rent_due", "sent"]]);
+      assert.equal(evidence.length, 53);
+    });
   } finally {
     loader._resolveFilename = original;
     await db.end();
