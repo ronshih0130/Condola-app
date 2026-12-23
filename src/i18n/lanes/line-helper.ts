@@ -1,14 +1,19 @@
+/** What goes to the AI service, in every notice and on the page. Ron decides on 「看起來像報修的訊息」 (2026-12-22). A change here needs a new HELPER_NOTICE_VERSION. */
+const TO_AI = "報修訊息";
+
 /**
  * The LINE group helper (10-product/ai-group-helper-1222, script.md of 2026-12-22, adopted for one staging test).
  * Fixed sentences only; {…} is filled by the server. LINE replies are Chinese only: the script has no English version.
  */
 export const helperGroupCopy = {
-  // PLT-78 (Design 2026-12-22, PROPOSED: Ron has not approved these words yet). Joining: joined + aiNotice; set-up: with aiNotice again.
+  // PLT-78 (approved by Ron, 2026-12-22, unless marked). Joining: joined + aiNotice; set-up: with aiNotice again.
   joined: "我是租多啦小幫手。此群組完成設定後，在這裡說哪裡壞了，我會幫你整理成報修單。",
   // Said before anything is read (Ron 2026-12-22: told, not asked).
-  aiNotice: "我會讀取此群組的訊息，並把報修訊息和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。",
+  aiNotice: `我會讀取此群組的訊息，並把${TO_AI}和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。`,
   // In a group that is already set up: hello + aiNotice + setUpVisible.
   hello: "我是租多啦小幫手。在這裡說哪裡壞了，我會幫你整理成報修單。",
+  // A person joined a group that is set up: welcome + aiNotice + setUpVisible, every time.
+  welcome: "歡迎加入。我是租多啦小幫手，在這裡說哪裡壞了，我會幫你整理成報修單。",
   // Section 0: the reply to the one-time phrase.
   setUpDone: "此群組已完成設定。需要協助時，請 @租多啦小幫手。",
   setUpExample: "東西壞了，直接在這裡說就可以。例如：「冷氣不冷，平日晚上在家」。",
@@ -31,25 +36,30 @@ export const helperGroupCopy = {
   hintsDrain: "不通、塞住，或是有怪聲",
   hintsOther: "不會動、有怪聲，或是打不開",
   weekdayDay: "平日白天", weekdayEvening: "平日晚上", weekend: "週末",
-  enterWhileAway: "我不在也可以進來（授權進入）",
   noRepair: "先不用報修",
   noRepairDone: "好，需要時再跟我說。",
   draftTitle: "要為你建立此筆報修嗎？",
   arranged: "（小幫手整理）",
   times: "方便的時段：{slots}",
-  check: "AI 僅協助整理，請核對後再確認。",
-  confirm: "確認",
-  change: "修改",
+  check: "AI 僅協助整理，請核對後再送出。",
+  send: "送出報修",
+  change: "修改或加照片",
+  replaced: "上一筆報修尚未送出，已由這一筆取代。",
+  // What a button posts in the tenant's name: always which repair it is about. saySlot and sayNoRepair: adopted by the Chief of Staff, 2026-12-22.
+  saySend: "{slots}，送出報修：{matter}",
+  saySlot: "{slot}：{matter}",
+  sayNoRepair: "先不用報修：{matter}",
   sent: "報修已送出，你可以在「報修」查看進度。",
   sentMatter: "{place}・報修：{item}（已回報）",
   view: "查看報修",
-  notReporter: "請由報修的租客確認。",
-  typeConfirm: "請報修的租客輸入「確認」。",
-  already: "此筆已確認，無法重複操作。",
-  stale: "狀態已變更，請重新整理。",
-  // 「確認」 could not be saved twice in a row: the approved sentence of PLT-66's copy card, item 15 (Ron 2026-12-19).
+  notReporter: "請由報修的租客送出。",
+  already: "此筆已送出，無法重複操作。",
+  lost: "這張卡片已失效，請再說一次哪裡壞了。",
+  // Adopted by the Chief of Staff, 2026-12-22: somebody else chose a time; an older card of the same repair.
+  notChooser: "請由報修的租客選擇時段。",
+  newer: "這張卡片已失效，請使用最新的卡片。",
+  // 「送出報修」 could not be saved twice in a row: the approved sentence of PLT-66's copy card, item 15 (Ron 2026-12-19).
   saveFailed: "無法儲存，請再試一次。",
-  unsent: "訊息已收回，這筆報修沒有建立。需要時再跟我說。",
   offer: "要建立報修嗎？",
   create: "建立報修",
   // Sections 4 and 5.
@@ -60,14 +70,14 @@ export const helperGroupCopy = {
 
 /**
  * The page 「小幫手可以幫你做什麼」 (PLT-78-AC6): it only explains (Ron 2026-12-22: no choice, no buttons). Design changes the words
- * here and nothing else. PROPOSED until Ron approves them. `small` names the only provider the code allows (ai.ts).
+ * here and nothing else. Approved by Ron, 2026-12-22. `small` names the only provider the code allows (ai.ts).
  */
 export const helperExplainCopy = {
   title: helperGroupCopy.explain,
   say: ["在群組直接說就可以，例如「冷氣不冷，平日晚上在家」。"],
-  steps: ["小幫手幫你整理成報修單", "你看過、按「確認」，才會送出", "之後在「報修」查看進度"],
+  steps: ["小幫手幫你整理成報修單", "你看過、按送出，才會建立報修", "之後在「報修」查看進度"],
   danger: ["聞到瓦斯味，請勿開關任何電器，先到戶外，再撥打 119。", "有人受傷，請立即撥打 119。如果是觸電，請先切斷電源，請勿直接碰觸傷者。"],
-  small: ["小幫手會讀取這個群組的訊息，並把報修訊息和後續回覆交給外部 AI 服務（目前為 Anthropic）整理，資料可能傳到美國。供應商保存副本的時間依其政策而定。租多啦只保存處理事項需要的內容。報修內容和你方便的時段，群組裡的人都看得到。"],
+  small: [`小幫手會讀取這個群組的訊息，並把${TO_AI}和後續回覆交給外部 AI 服務（目前為 Anthropic）整理，資料可能傳到美國。供應商保存副本的時間依其政策而定。租多啦只保存處理事項需要的內容。報修內容和你方便的時段，群組裡的人都看得到。`],
   privacy: "隱私權政策",
 } as const;
 

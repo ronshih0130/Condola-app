@@ -333,6 +333,7 @@ function repairRouteMocks(state: RepairState) {
     get "../../../i18n/lanes/brand-v3-tenant-visit"() { return requireHere("../i18n/lanes/brand-v3-tenant-visit"); },
     get "../../../server/b088-visit-rules"() { return requireHere("./b088-visit-rules"); },
     "../../../server/helper-report": { helperTenantAudience: () => false, readHelperForm: () => assert.fail("PLT-60: no draft is read outside the helper test") },
+    "../../../server/queries": { tenantLeases: () => assert.fail("PLT-78: only a link from the LINE group reads the leases here") },
     "../../../server/errors": { logServerError: () => {} },
     "../../../server/b088-visit-actions": { actionTenantRepairV3: "/ticket-v3", actionRespondTime: "/respond", actionWithdrawEntry: "/withdraw" },
     get "./repair-category"() { return requireHere("../components/v3/tenant/repair-category"); },
@@ -547,7 +548,8 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     "@/server/sandbox-data": { displaySampleName: (s: string) => s },
     "@/i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({}) },
     "@/server/paper-lease-history-time": { signedPdfUploadedAt: () => null },
-    "@/components/v3/tenant/repair-route": { TenantRepairV3Route: (p: Record<string, unknown>) => { routeProps = p; return <i data-route="repair" />; } },
+    // Spec-Change: PLT-78-AC4: a link to one repair asks whether it is of the LINE group's lease. Nobody here has a group.
+    "@/components/v3/tenant/repair-route": { helperLink: async () => null, TenantRepairV3Route: (p: Record<string, unknown>) => { routeProps = p; return <i data-route="repair" />; } },
     "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => !!options.intentEnabled },
     "@/server/tenant-lease-history": { tenantLatestClosedLeaseForHandover: async (s: Session) => {
       assert.equal(s, currentSession);
@@ -562,6 +564,59 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
   const html = await prerender(await page({ searchParams: Promise.resolve(params) }));
   return { calls, html, routeProps: routeProps as Record<string, unknown> | null };
 }
+
+const GROUP_LEASE = { leaseId: "lease-b", draftId: ID.open, draft: { category: "", title: "冷氣：不冷", description: "", visit: "" as const, slots: [], requestId: "" } };
+test("PLT-78-AC4 a tenant with two leases: whatever the app has selected, the group's links open the group's lease, and never another one", async () => {
+  const leases = [{ lease_id: "lease-a", firm_name: "安居物業" }, { lease_id: "lease-b", firm_name: "範例物業" }];
+  const page = async (params: Record<string, string>, form: () => Promise<unknown>, audience = true) => {
+    const calls: string[] = [], seen: string[] = [], base = repairRouteMocks({});
+    const route = compile(source("src/components/v3/tenant/repair-route.tsx"), { ...base,
+      // Its own markup: helper-explain.test.tsx.
+      "./repair-new-visit": { NewRepairVisitForm: (p: { leaseId: string; helperDraft?: string; fromHelper?: boolean; prefill?: { title: string } }) =>
+        <form><input name="leaseId" value={p.leaseId} readOnly /><input name="helperDraft" value={p.helperDraft} readOnly />{p.fromHelper ? <input name="from" value="helper" readOnly /> : null}{p.prefill?.title}</form> },
+      "../../../server/queries": { tenantLeases: async () => leases, tenantRepairs: async (_s: Session, lease: string) => lease === "lease-b" ? [{ id: ID.open }] : [] },
+      "../../../server/helper-report": { helperTenantAudience: () => audience, readHelperForm: () => { calls.push("form"); return form(); } },
+      "../../../server/b090-tenant-lease-repair": { tenantRepairView: async (_s: Session, lease: string) => { seen.push(lease); return { state: "list", repairs: [], visitsOn: params.visits === "1" }; } } });
+    const Page = compile(source("src/app/t/repair/page.tsx"), {
+      ...Object.fromEntries(["illustrations", "@/i18n", "@/components/repair-thread", "@/components/ui", "@/lib/repair-labels", "@/server/queries", "@/server/upload-recovery"].map(name => [name, {}])),
+      "@/components/v3/illustrations": {}, "@/i18n": { makeT: tFn }, "@/components/link": link, "@/server/repair-rules": repairRules, "@/server/actions": { actionTicket: "/ticket", actionCancelRepair: "/cancel" },
+      "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => ({ ...session, leaseId: "lease-a" }) },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async () => true }, "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
+      "@/lib/tenant-lease": { selectedLease: async (s: Session) => { calls.push("selected"); return { session: s, lease: leases[0] }; } }, "@/components/v3/tenant/repair-route": route }).default as (p: unknown) => Promise<React.ReactElement>;
+    const html = await prerender(await Page({ searchParams: Promise.resolve(params) }));
+    return { calls, seen, html, lease: html.match(/name="leaseId" value="([^"]+)"/)?.[1] ?? null };
+  };
+  const ok = async () => GROUP_LEASE;
+  for (const visits of ["0", "1"]) {
+    const form = await page({ new: "helper", visits }, ok);
+    assert.deepEqual([form.lease, form.seen, form.calls], ["lease-b", ["lease-b"], ["form"]], "the picker is not asked");
+    assert.match(form.html, new RegExp(`name="helperDraft" value="${ID.open}"`)); assert.match(form.html, /name="from" value="helper"/); assert.match(form.html, /冷氣：不冷/);
+  }
+  const empty = await page({ new: "helper" }, async () => ({ leaseId: "lease-b", draft: null }));
+  assert.equal(empty.lease, "lease-b"); assert.match(empty.html, /name="from" value="helper"/, "a roommate's empty form too");
+  // Not a tenant of the group's lease (any more), or the test is over: no form at all.
+  for (const none of [await page({ new: "helper" }, async () => null), await page({ new: "helper" }, async () => ({ leaseId: "lease-x", draft: null })), await page({ new: "helper" }, ok, false)]) {
+    assert.equal(none.lease, null); assert.doesNotMatch(none.html, /id="new-repair"/); assert.match(none.html, /errors\.notFound/);
+  }
+  await quietly(async () => {
+    const failed = await page({ new: "helper" }, async () => { throw new Error("db"); });
+    assert.equal(failed.lease, null); assert.match(failed.html, /tenant-repair-error/);
+  });
+  // 「查看報修」, the page after sending, and every link from there: 查看進度, 取消報修, a comment, a time.
+  for (const params of [{ view: "list" }, { new: "helper", done: "1", id: ID.open }, { id: ID.open }, { id: ID.open, cancel: "1" }, { id: ID.open, change: "1" }] as Record<string, string>[]) {
+    const seen = await page(params, ok); assert.deepEqual(seen.seen, ["lease-b"]);
+    assert.doesNotMatch(seen.html, /冷氣：不冷/);
+    assert.deepEqual((await page(params, async () => null)).seen, ["lease-a"], "no group: the ordinary page");
+    await quietly(async () => { const down = await page(params, async () => { throw new Error("db"); }); assert.deepEqual([down.seen, down.lease], [[], null], "never the other lease's list and form"); });
+  }
+  assert.deepEqual((await page({ id: "00000000-0000-4000-8000-000000000001" }, ok)).seen, ["lease-a"], "a repair of the other lease");
+  const plain = await page({}, () => assert.fail("read without a helper link"));
+  assert.deepEqual([plain.lease, plain.calls], ["lease-a", ["selected"]]); assert.doesNotMatch(plain.html, /name="from"/);
+  // A refused save and the page after sending stay with the group's lease.
+  const { repairReturn } = await import("./b088-visit-rules"), sent = new FormData();
+  assert.deepEqual([repairReturn(sent), repairReturn(sent, "x")], ["/t/repair", "/t/repair?done=1&id=x"]);
+  sent.set("from", "helper"); assert.deepEqual([repairReturn(sent), repairReturn(sent, "x")], ["/t/repair?new=helper", "/t/repair?done=1&id=x&new=helper"]);
+});
 
 test("TEN-56 / TEN-57 ON pages: consent → session → flag → lease, then the v3 route with the page's lease and actions; no legacy read", async () => {
   const lease = { lease_id: "lease-a", firm_name: "安居物業" };

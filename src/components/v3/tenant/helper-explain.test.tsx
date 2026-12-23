@@ -19,6 +19,12 @@ test("PLT-69 the page explains and asks nothing: no button, no form, nothing to 
   assert.match(html, /Anthropic.*美國/);
   assert.doesNotMatch(html, /<(button|form|input|select)\b|使用 AI 整理|改用自行填寫/);
 });
+test("PLT-78-AC6 the page has no app navigation, and its frame asks for none of the shell's data", () => {
+  const layout = readFileSync("src/app/t/layout.tsx", "utf8"), bare = layout.indexOf('if (path === "/t/helper")');
+  for (const before of ["await requireCurrentConsent(", "await guardEffectiveSession(", "await brandV3EnabledForOrg("]) assert.ok(layout.indexOf(before) > 0 && layout.indexOf(before) < bare, before);
+  for (const after of ["await tenantLineEntryEnabled(", "<TenantShellV3"]) assert.ok(layout.indexOf(after) > bare, after);
+  assert.doesNotMatch(layout.slice(bare, layout.indexOf("</>;", bare)), /Link|nav|Shell/);
+});
 test("PLT-69 only a tenant, on staging, before the end of the test", () => {
   const now = new Date("2026-12-22T04:00:00Z"), env = { CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: "2026-12-29T00:00:00Z" };
   const person = (kind: string) => ({ kind }) as unknown as Session;
@@ -56,7 +62,8 @@ test("PLT-60 one repair per draft: both forms carry the draft they were opened f
   assert.match(renderToStaticMarkup(<NewRepairVisitForm leaseId="l" requestId="r" action={action} labels={labels} helperDraft={id} />), new RegExp(`type="hidden" name="helperDraft" value="${id}"`));
   const failed = { error: "errors.required", attempt: 1, draft: { category: "", title: "x", description: "", visit: "", slots: [], requestId: "r" } };
   assert.match(renderToStaticMarkup(<NewRepairVisitForm leaseId="l" requestId="r" action={action} labels={labels} helperDraft={id} initial={failed} />), /name="helperDraft"/, "also after a failed save");
-  assert.doesNotMatch(renderToStaticMarkup(<NewRepairVisitForm leaseId="l" requestId="r" action={action} labels={labels} />), /helperDraft/);
+  assert.doesNotMatch(renderToStaticMarkup(<NewRepairVisitForm leaseId="l" requestId="r" action={action} labels={labels} />), /helperDraft|name="from"/);
+  assert.match(renderToStaticMarkup(<NewRepairVisitForm leaseId="l" requestId="r" action={action} labels={labels} fromHelper initial={failed} />), /name="from" value="helper"/);
   const form = new FormData(); assert.deepEqual(helperDraftInput(form), {});
   form.set("helperDraft", id); assert.deepEqual(helperDraftInput(form), { helperDraft: id });
   for (const [file, name] of [["src/server/actions.ts", "actionTicket"], ["src/server/b088-visit-actions.ts", "actionTenantRepairV3"]]) {

@@ -469,6 +469,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235408_plt77_time_state.sql", // PLT-77-AC11: a time agreed before the join was cancelled no longer stands
     "20261231235460_feature_end_dates.sql", // MGT-172, MGT-176, OWN-38, OPR: no fixed end date in the functions (CoS 12/22)
     "20261231235540_helper_group_told.sql", // PLT-60 / PLT-69: the group is told about AI, nobody is asked (Ron 12/22)
+    "20261231235550_helper_one_tap.sql", // PLT-78: buttons that name their repair, every linked tenant, newcomers told (Ron 12/22)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.deepEqual(applied.filter((name) => !later.includes(name)), []);

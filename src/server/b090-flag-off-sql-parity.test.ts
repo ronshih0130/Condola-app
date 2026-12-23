@@ -640,6 +640,10 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         // Spec-Change: PLT-60 (Ron 2026-12-22, one staging test) — forward the LINE group draft a tenant's form was opened from; absent on every other form.
         .replace('import { repairCategoryInput } from "./b128-repair-category";\n', '$&import { helperDraftInput } from "./b088-visit-rules";\n')
         .replace('      ...repairCategoryInput(formData),\n', '$&      ...helperDraftInput(formData),\n')
+        // Spec-Change: PLT-78-AC4 a form opened from the LINE group returns to the group's lease; every other form as before.
+        .replace('import { helperDraftInput } from', 'import { helperDraftInput, repairReturn } from')
+        .replace('"staff" ? "/m/tickets" : "/t/repair";\n  try {\n    const session = await guardEffectiveSession(await getSession(), "tickets.update");\n    const id = await createTicket(', '"staff" ? "/m/tickets" : repairReturn(formData);\n  try {\n    const session = await guardEffectiveSession(await getSession(), "tickets.update");\n    const id = await createTicket(')
+        .replace('`/m/tickets/${id}` : `/t/repair?done=1&id=${id}`', '`/m/tickets/${id}` : repairReturn(formData, id)')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
         // Spec-Change: CoS 12/22 owner links — the owner page also sends which properties it showed
