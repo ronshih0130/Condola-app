@@ -171,15 +171,23 @@ test("part paid or part reported: both pages still say when it is due, or that i
     const soon = both({ months: n, ...o }), late = both({ months: n, late: true, ...o });
     assert.equal(soon.state.headline.kind, "partial");
     for (const html of [soon.home, soon.pay]) { assert.equal(at(html), "12/5 前繳。"); assert.equal(solids(html), 1); }
-    for (const html of [late.home, late.pay]) assert.equal(at(html), "逾期未繳 · 12/5");
+    // The days are said once: in the heading of one part-paid bill, else on the line below it.
+    for (const html of [late.home, late.pay]) {
+      assert.equal(count(html, "已逾期 17 天"), 1); assert.equal(at(html), n === 1 && !("pending" in o) ? "12/5 前繳。" : "12 月已逾期 17 天");
+    }
     assert.match(soon.home, /<dt>合計<\/dt>/, "the charges add up to a named total"); assert.doesNotMatch(soon.home + soon.pay, /tenant-bill-months/);
   }
   assert.match(both({ pending: 600000 }).home, /已回報 NT\$6,000，還差 NT\$3,960.*合計<\/dt><dd class="num b4-st">NT\$9,960/);
   for (const n of [1, 2] as const) {
     const all = { months: n, pending: 996000 * n, own: [{ ...own, amountMinor: 996000 * n }] };
-    for (const html of [both({ ...all, late: true }).home, both({ ...all, late: true }).pay]) assert.equal(at(html), "逾期未繳 · 12/5");
+    for (const html of [both({ ...all, late: true }).home, both({ ...all, late: true }).pay]) assert.equal(at(html), n === 1 ? "12 月已逾期 17 天" : "逾期未繳", "several months: no fact says which one is late");
     for (const html of [both(all).home, both(all).pay]) assert.equal(at(html), undefined, "all reported and in time: nothing left to do");
   }
+});
+
+test("a late bill with nothing paid says the days in its heading and the due date below, on both pages", () => {
+  const late = both({ late: true });
+  for (const html of [late.home, late.pay]) { assert.match(html, /12 月帳單已逾期 17 天，應繳<.*NT\$9,960<\/span><\/h1><p class="b4-m">12\/5 前繳。<\/p>/); assert.doesNotMatch(html, /逾期未繳/); }
 });
 
 test("pay: nothing is owed any more but own reports still wait: each can still be changed", () => {

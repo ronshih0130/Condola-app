@@ -163,7 +163,7 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
     {say ? <p className="b4-note" role="alert" data-testid="tenant-pay-notice">{say}</p> : null}
     {view.redo ? <div className="b4-note warn" role="status" data-testid="tenant-pay-redo"><b>{copy4.redo}</b><br />
       {view.redo.reason ? copy4.reason.replace("{reason}", view.redo.reason) : tenantPaymentHistoryCopy(locale).rejectionReasonUnavailable}</div> : null}
-    {reported ? <ReportedLead words={reported} rest={Boolean(pay.waiting?.restMinor)} detail={detail} locale={locale} />
+    {reported ? <ReportedLead words={reported} rest={Boolean(pay.waiting?.restMinor)} headline={pay.headline} detail={detail} locale={locale} />
       : <BillLead headline={pay.headline} detail={detail} currency={currency} locale={locale} company={party} preparing={company} />}
     {own.length ? <PendingV4 reports={own} today={view.today} editable={view.editEnabled === true && Boolean(change)} locale={locale} /> : null}
     {wait ? <p data-testid="tenant-pay-wait">{wait}</p> : null}

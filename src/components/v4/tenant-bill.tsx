@@ -9,17 +9,26 @@ import type { TenantBillDetail } from "@/server/b090-tenant-bill-detail";
 import type { TenantHomeHeadline } from "@/server/b090-tenant-home-rules";
 import { tenantHomeSentence } from "../v3/tenant/home";
 
-/** When the rest is due, or since when it is late, under a heading that does not say so. Fully reported and not late: nothing more to do. */
-function BillWhen({ detail, open, locale }: { detail: TenantBillDetail | undefined; open: boolean; locale: Locale }) {
+const lateDays = (month: string, days: number, locale: Locale) => {
+  const copy = brandV3TenantHomeCopy(locale);
+  return brandV4TenantCopy(locale).lateDays.replace("{month}", copy.month(month)).replace("{days}", copy.days(days));
+};
+
+/**
+ * When the rest is due, or how late it is, under a heading that does not say so. Fully reported and not late: nothing more
+ * to do. The late month is named only where it is known: with several months all reported, no fact says which one it is.
+ */
+function BillWhen({ headline, detail, open, saidLate, locale }: { headline: TenantHomeHeadline; detail: TenantBillDetail | undefined; open: boolean; saidLate: boolean; locale: Locale }) {
   if (!detail || (!open && detail.overdueDays <= 0)) return null;
-  const copy = brandV3TenantHomeCopy(locale), by = copy.date(detail.dueOn);
-  return detail.overdueDays > 0 ? <p className="b4-st danger" data-testid="tenant-bill-when">{brandV3TenantPayCopy(locale).billOverdue} · {by}</p>
-    : <p className="b4-m" data-testid="tenant-bill-when">{copy.dueBy.replace("{date}", by)}</p>;
+  const copy = brandV3TenantHomeCopy(locale), month = detail.month ?? (headline.kind === "partial" ? headline.month : null);
+  return detail.overdueDays > 0 && !saidLate
+    ? <p className="b4-st danger" data-testid="tenant-bill-when">{month ? lateDays(month, detail.overdueDays, locale) : brandV3TenantPayCopy(locale).billOverdue}</p>
+    : <p className="b4-m" data-testid="tenant-bill-when">{copy.dueBy.replace("{date}", copy.date(detail.dueOn))}</p>;
 }
 
-/** 「1 月帳單已回報」 or 「已回報…，還差…」, with the date the rest is due. */
-export function ReportedLead({ words, rest, detail, locale }: { words: string; rest: boolean; detail: TenantBillDetail | undefined; locale: Locale }) {
-  return <header><h1 className="b4-h1">{words}</h1><BillWhen detail={detail} open={rest} locale={locale} /></header>;
+/** 「1 月帳單已回報」 or 「已回報…，還差…」, with when the rest is due. `saidLate`: the words already count the late days. */
+export function ReportedLead({ words, rest, headline, detail, saidLate = false, locale }: { words: string; rest: boolean; headline: TenantHomeHeadline; detail: TenantBillDetail | undefined; saidLate?: boolean; locale: Locale }) {
+  return <header><h1 className="b4-h1">{words}</h1><BillWhen headline={headline} detail={detail} open={rest} saidLate={saidLate} locale={locale} /></header>;
 }
 
 export function reportedRest(pendingMinor: number, restMinor: number, currency: string, locale: Locale) {
@@ -36,10 +45,10 @@ export function BillLead({ headline, detail, currency, locale, company, preparin
 }) {
   const copy = brandV3TenantHomeCopy(locale), copy4 = brandV4TenantCopy(locale), money = (minor: number) => moneyLabel(minor, currency, locale), late = headline.kind === "overdue";
   if (headline.kind === "reported") {
-    return <ReportedLead rest={false} detail={detail} locale={locale} words={(company ? copy.reported.replace("{company}", company) : copy.reportedHome).replace("{amount}", money(headline.amountMinor))} />;
+    return <ReportedLead rest={false} headline={headline} detail={detail} locale={locale} words={(company ? copy.reported.replace("{company}", company) : copy.reportedHome).replace("{amount}", money(headline.amountMinor))} />;
   }
   if (headline.kind === "partial" && detail) {
-    return <ReportedLead rest detail={detail} locale={locale} words={detail.pendingMinor > 0 ? reportedRest(detail.pendingMinor, headline.restMinor, currency, locale)
+    return <ReportedLead rest headline={headline} detail={detail} saidLate={Boolean(detail.month) && detail.pendingMinor === 0} locale={locale} words={detail.pendingMinor > 0 ? reportedRest(detail.pendingMinor, headline.restMinor, currency, locale)
       : tenantHomeSentence(headline, currency, locale, "", "", detail)} />;
   }
   if (headline.kind === "paid") {
@@ -51,11 +60,10 @@ export function BillLead({ headline, detail, currency, locale, company, preparin
   if (headline.kind === "total_due") return <Lead words={`${copy4.total} {amount}`} amount={money(headline.amountMinor)} />;
   if (detail && !detail.month && (headline.kind === "due" || late)) {
     return <Lead words={`${copy4.total} {amount}`} amount={money(detail.balanceMinor)}
-      note={late ? <span className="b4-st danger">{copy4.lateDays.replace("{month}", copy.month(headline.month)).replace("{days}", copy.days(headline.days))}</span> : copy.dueBy.replace("{date}", copy.date(detail.dueOn))} />;
+      note={late ? <span className="b4-st danger">{lateDays(headline.month, headline.days, locale)}</span> : copy.dueBy.replace("{date}", copy.date(detail.dueOn))} />;
   }
   if (detail?.month && (headline.kind === "due" || late)) {
-    const by = copy.date(detail.dueOn);
-    return <Lead late={late} amount={money(detail.balanceMinor)} note={late ? `${brandV3TenantPayCopy(locale).billOverdue} · ${by}` : copy.dueBy.replace("{date}", by)}
+    return <Lead late={late} amount={money(detail.balanceMinor)} note={copy.dueBy.replace("{date}", copy.date(detail.dueOn))}
       words={(late ? copy.billOverdue : copy.billDue).replace("{month}", copy.month(detail.month)).replace("{days}", copy.days(late ? headline.days : 0))} />;
   }
   if (headline.kind === "due") return <Lead amount={money(headline.amountMinor)} words={copy.dueNoName.replace("{month}", copy.month(headline.month)).replace("{date}", copy.date(headline.dueOn))} />;
