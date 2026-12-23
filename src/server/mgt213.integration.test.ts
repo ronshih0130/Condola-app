@@ -17,7 +17,7 @@ disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const originalUrl = process.env.DATABASE_URL!;
 const staff: Session = { userId: USERS.admin, sessionId: randomUUID(), email: "admin@example.invalid", name: "Synthetic", kind: "staff", role: "admin", orgId: ORG_ID,
   liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
-const ownerSession: Session = { ...staff, userId: USERS.owner, sessionId: randomUUID(), kind: "owner", role: null };
+const ownerSession: Session = { ...staff, userId: randomUUID(), sessionId: randomUUID(), kind: "owner", role: null };
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let owner: string;
 const month = "2098-10";
@@ -25,11 +25,12 @@ const insert = async (sql: string, values: unknown[]) => (await query<{ id: stri
 
 test.before(async () => {
   clone = await cloneTestDatabase(); process.env.DATABASE_URL = clone.url;
+  await query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [ownerSession.userId, `${ownerSession.userId}@example.invalid`]);
   for (const session of [staff, ownerSession]) await query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [session.sessionId, session.userId, randomUUID()]);
   await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"billing_previews":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   await query(`INSERT INTO platform_settings(key,value) VALUES('billing_previews',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
     ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [ORG_ID]);
-  owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner,user_id) VALUES($1,'Synthetic owner',true,$2)", [ORG_ID, USERS.owner]);
+  owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner,user_id) VALUES($1,'Synthetic owner',true,$2)", [ORG_ID, ownerSession.userId]);
   const rule = await insert("INSERT INTO fee_rules(org_id,name,purpose,kind,currency,percent_bp) VALUES($1,'Synthetic rule','management_fee','percent','TWD',1000)", [ORG_ID]);
   await query("INSERT INTO management_agreements(org_id,owner_contact_id,fee_rule_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, owner, rule]);
   // Two homes: the first with rent, deposit and electricity in one bill, the second with rent only.
