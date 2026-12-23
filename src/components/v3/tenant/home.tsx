@@ -2,7 +2,7 @@ import React, { type ReactNode } from "react";
 import Link from "@/components/link";
 import type { Locale } from "../../../i18n";
 import { brandV3TenantPayCopy } from "../../../i18n/lanes/brand-v3-tenant-pay";
-import { signerCopy3 } from "../../../i18n/lanes/brand-v3-signer";
+import { signedHomeCopy3, signerCopy3, type SignedWait3 } from "../../../i18n/lanes/brand-v3-signer";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
@@ -24,7 +24,9 @@ function billDueText(detail: TenantBillDetail, currency: string, locale: Locale)
 }
 
 /** TEN-62: when a task is present its own card supplies the next step. */
-export function UnsignedLease({ company, signing }: { company: string; signing?: ReactNode }) {
+export function UnsignedLease({ company, signing, signed, locale = "zh-TW" }: { company: string; locale?: Locale; signing?: ReactNode; signed?: SignedWait3 }) {
+  // TEN-60-AC3: the tenant has signed, others have not.
+  if (signed) return <header className="v3-lead" data-testid="tenant-home-signed"><h1 className="t-home-lead">{signedHomeCopy3(locale)[signed]}</h1><p>{signedHomeCopy3(locale).next}</p></header>;
   return <header className="v3-lead">
     <h1 className="t-home-lead">{signing ? signerCopy3.afterSigning : signerCopy3.preparing(company)}</h1>
     {!signing ? <p>{signerCopy3.afterSigning}</p> : null}
@@ -98,17 +100,17 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
  * RT-HOME. No solid button on this page: cards carry text links only. The tick shows only for 已繳清, which the
  * bill reaches only through staff-confirmed payments (PLT-51); the clock shows beside the waiting line.
  */
-export function TenantHomeV3({ view, locale, name, company, handover = [], leaseId = "", signing, intent }: {
+export function TenantHomeV3({ view, locale, name, company, handover = [], leaseId = "", signing, signed, intent }: {
   view: Ready; locale: Locale; name: string; company: string;
   /** B-114 TEN-58-AC1 (amends TEN-54-AC2): the phases with a handover record waiting for this tenant. */
-  handover?: readonly ("move_in" | "move_out")[]; leaseId?: string; signing?: ReactNode; intent?: ReactNode;
+  handover?: readonly ("move_in" | "move_out")[]; leaseId?: string; signing?: ReactNode; signed?: SignedWait3; intent?: ReactNode;
 }) {
   const copy = brandV3TenantHomeCopy(locale), visit = brandV3TenantVisitCopy(locale);
-  const { headline } = view;
+  const { headline } = view, unsigned = headline.kind === "none" && headline.state === "unsigned";
   // TEN-54-AC3: drawing 07 only when nothing is due AND no card applies (an open repair's card replaces it).
   const nothingToDo = (headline.kind === "paid" || headline.kind === "none") && view.repairs.length === 0 && handover.length === 0 && !signing && !intent && !view.redo;
   return <section className="v3-tenant-home" data-testid="tenant-home-v3" data-headline={headline.kind}>
-    {headline.kind === "none" && headline.state === "unsigned" ? <UnsignedLease company={company} signing={signing} /> :
+    {unsigned ? <UnsignedLease company={company} signing={signing} signed={signed} locale={locale} /> :
     <header className="v3-lead"><h1 className="t-home-lead">{headline.kind === "reported"
       ? copy.reportedHome.replace("{amount}", moneyLabel(headline.amountMinor, view.currency, locale))
       : tenantHomeSentence(headline, view.currency, locale, name, company, view.detail)}
@@ -116,7 +118,7 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
     </h1></header>}
     {view.detail ? <TenantBillDetails detail={view.detail} currency={view.currency} locale={locale} /> : null}
     {view.lateDay ? <p className="t-bill-detail" data-testid="tenant-bill-late">{copy.lateBill(view.lateDay)}</p> : null}
-    {signing}
+    {unsigned && signed ? null : signing}
     {intent}
     {view.waiting ? <p className="t-home-wait" data-testid="tenant-home-wait"><WaitMark />{copy.waiting}</p> : null}
     {view.redo ? <div className="t-home-card" data-testid="tenant-home-redo">
@@ -154,11 +156,11 @@ export function TenantHomeError({ locale }: { locale: Locale }) {
   </section>;
 }
 
-export function TenantHomeState({ view, locale, name, company, legacy, handover, leaseId, signing, intent }: {
+export function TenantHomeState({ view, locale, name, company, legacy, handover, leaseId, signing, signed, intent }: {
   view: TenantHomeView; locale: Locale; name: string; company: string; legacy: ReactNode;
-  handover?: readonly ("move_in" | "move_out")[]; leaseId?: string; signing?: ReactNode; intent?: ReactNode;
+  handover?: readonly ("move_in" | "move_out")[]; leaseId?: string; signing?: ReactNode; signed?: SignedWait3; intent?: ReactNode;
 }) {
   if (view.state === "off") return <>{legacy}{intent}</>;
   if (view.state === "error") return <TenantHomeError locale={locale} />;
-  return <TenantHomeV3 view={view} locale={locale} name={name} company={company} handover={handover} leaseId={leaseId} signing={signing} intent={intent} />;
+  return <TenantHomeV3 view={view} locale={locale} name={name} company={company} handover={handover} leaseId={leaseId} signing={signing} signed={signed} intent={intent} />;
 }

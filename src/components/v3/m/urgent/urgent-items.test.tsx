@@ -30,6 +30,7 @@ test("PLT-65 the section reads nothing off staging or for anyone but an administ
   assert.equal(await UrgentItemsSection({ session: session({ role: "maintenance" }) }), null);
 });
 test("PLT-65 both v3 pages show the section above their list", () => {
-  assert.match(readFileSync("src/app/m/page.tsx", "utf8"), /<UrgentItemsSection session=\{session\} \/><TodayPage/);
+  // Spec-Change: MGT-193 — 今天 hands the section the list it already read in the page's shared transaction.
+  assert.match(readFileSync("src/app/m/page.tsx", "utf8"), /<UrgentItemsSection session=\{session\} read=\{urgent\} \/><TodayPage/);
   assert.match(readFileSync("src/app/m/notifications/page.tsx", "utf8"), /<UrgentItemsSection session=\{session\} \/><NotificationsV3Route/);
 });

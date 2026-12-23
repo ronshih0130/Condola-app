@@ -115,6 +115,31 @@ test("PLT-56 owner and tenant actions set only a challenge before continuing", a
   }
 });
 
+test("OWN-37-AC4 an Email join opens the invitation's company, also after the second step; a refusal changes no choice", async () => {
+  const company = names.cookieName(names.ORG_COOKIE), lease = names.cookieName(names.LEASE_COOKIE);
+  const joined = crypto.randomUUID(), other = crypto.randomUUID();
+  for (const kind of ["tenant", "owner"] as const) for (const entry of ["actionAccept", "actionAcceptInviteV3", "actionSecondFactor"] as const) for (const accepted of [true, false]) {
+    const { actions, mocks, jar } = request(kind);
+    const destination = kind === "tenant" ? "/t" : "/o/statements";
+    Object.assign(mocks["./auth"], {
+      acceptInvite: async () => accepted ? { ok: true, token: "t", role: null, kind, destination, orgId: joined } : { ok: false, error: "auth", kind },
+      completeSecondFactor: async () => accepted ? { ok: true, token: "t", remember: true, inviteDestination: destination, inviteOrgId: joined } : { ok: false, error: "invalid" },
+    });
+    jar.set(company, other); jar.set(lease, "their-other-lease");
+    const form = new FormData();
+    // A company in the request is never read.
+    for (const [key, value] of Object.entries({ mode: "signin", orgId: other, org: other, inviteOrgId: other })) form.set(key, value);
+    await assert.rejects(actions[entry](form), { digest: "NEXT_REDIRECT" });
+    assert.deepEqual([jar.get(company), jar.get(lease)], accepted ? [joined, undefined] : [other, "their-other-lease"], `${kind} ${entry} ${accepted}`);
+  }
+  // An ordinary second step is not a join: the last chosen company stays.
+  const { actions, mocks, jar } = request();
+  Object.assign(mocks["./auth"], { completeSecondFactor: async () => ({ ok: true, token: "t", remember: true }) });
+  jar.set(company, other);
+  await assert.rejects(actions.actionSecondFactor(new FormData()), { digest: "NEXT_REDIRECT" });
+  assert.equal(jar.get(company), other);
+});
+
 test("PLT-34 staff join opens enrolment before staff entry", async () => {
   const { actions, expectStep } = request("team_member", "enroll");
   await expectStep(actions.actionAcceptTeamJoin({ token: crypto.randomBytes(32).toString("base64url"),
