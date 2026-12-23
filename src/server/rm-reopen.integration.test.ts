@@ -179,9 +179,10 @@ const tenantRead = (f: Fixture, user = lease.user, sid = tenantSession, org = OR
   await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [org]);
   return (await c.query("SELECT app.rm_reopen_tenant_pending($1,$1,'live',$2,false,$3,$4) r", [org,sid,lease.id,f.ticket])).rows[0].r;
 });
-// Spec-Change: VEN-29-AC6 / TEN-56-AC12 (CoS 2026-12-22): after a reopen the tenant chooses the times again before any time is offered.
+// Spec-Change: VEN-29-AC6 / TEN-56-AC12 (CoS 2026-12-22): after a reopen the tenant chooses the times again before any time is offered;
+// the answer to a repair that waits has the reason 'answered'.
 async function chooseAgain(f: Fixture) {
-  const r = await svc(lease.user, async c => (await c.query("SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,'reopened','home',$5::text[]) r",
+  const r = await svc(lease.user, async c => (await c.query("SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,'answered','home',$5::text[]) r",
     [ORG_ID, tenantSession, f.ticket, randomUUID(), ["weekday_day"]])).rows[0].r);
   assert.equal(r.status, "recorded");
 }

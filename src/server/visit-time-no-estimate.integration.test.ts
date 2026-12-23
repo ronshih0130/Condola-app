@@ -395,7 +395,8 @@ test("a reopened repair starts the visit over: the same vendor's earlier time do
   assert.deepEqual(s.blockers, ["no_choice", "no_choice"]);
   assert.equal(await respond(f, old, "change_requested"), "rejected_conflict");
   assert.deepEqual(await propose(f, T2), { status: "rejected_state" });
-  assert.equal((await svc(lease.user, async c => (await c.query("SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,'reopened','home',$5::text[]) r",
+  // Spec-Change: TEN-56-AC12 / MGT-205-AC10: the answer to a repair that waits has the reason 'answered'.
+  assert.equal((await svc(lease.user, async c => (await c.query("SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,'answered','home',$5::text[]) r",
     [ORG_ID, tenantSession, f.ticket, randomUUID(), ["weekday_day"]])).rows[0].r)).status, "recorded");
   const next = recorded(await propose(f, T2));
   await all(f, "question", T2);
