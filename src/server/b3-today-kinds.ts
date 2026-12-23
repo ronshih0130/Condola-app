@@ -102,7 +102,7 @@ export async function todayMonthCloseTurn(session: Session, deps: Deps = {}): Pr
 
 /**
  * 待你回覆 (P-ADM, P-MGR; MGT-105-AC1): lease threads whose last non-deleted, non-system message came from a
- * tenant (primary or co-tenant) of that lease, so no later staff reply exists. Reading a thread does not clear it. One summary row.
+ * person living there (primary tenant, co-tenant or occupant) of that lease, so no later staff reply exists. Reading a thread does not clear it. One summary row.
  */
 export const TODAY_REPLY_SQL_FOR_TEST = `WITH last AS (
   SELECT t.id, t.lease_id, m.sender_contact_id, m.created_at
@@ -118,7 +118,7 @@ SELECT count(*)::int AS threads,
  FROM last
  WHERE sender_contact_id IS NOT NULL
    AND EXISTS (SELECT 1 FROM lease_parties lp WHERE lp.org_id = $1 AND lp.lease_id = last.lease_id AND lp.contact_id = last.sender_contact_id
-     AND lp.role IN ('primary','co_tenant'))`;
+     AND lp.role IN ('primary','co_tenant','occupant'))`;
 export async function todayReplyTurn(session: Session, deps: Deps = {}): Promise<TodayReply> {
   if (!(await v3On(session, deps))) return { state: "off" };
   const viewer = await guardEffectiveSession(session, "messages.send");

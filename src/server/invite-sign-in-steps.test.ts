@@ -73,7 +73,7 @@ function request(kind: "tenant" | "owner" | "team_member" = "tenant", step = "2f
     }) },
     "next/navigation": { redirect: (path: string) => { throw Object.assign(new Error(path), { digest: "NEXT_REDIRECT" }); } },
     "@/lib/cookie-names": names, "./sign-out": entry, "./public-origin": origin, "./backup": names,
-    "./org-scope": { clearStoredEnvChoice: () => {} }, "./portal-role": names,
+    "./org-scope": { clearStoredEnvChoice: () => {} }, "./portal-role": names, "./joined-company": { staysAtStaffCompany: async () => false },
     "./session": { readSession: async () => null },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
     "./invite-accept-v3": card, "./line/phone-return": { phoneAlias },

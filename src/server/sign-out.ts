@@ -2,7 +2,7 @@ import {
   cookieName, isStaging, SESSION_COOKIE, CHALLENGE_COOKIE, ENV_COOKIE, ORG_COOKIE,
   TENANT_FOCUS_COOKIE, BACKUP_COOKIE, PORTAL_ROLE_COOKIE,
 } from "@/lib/cookie-names";
-import { appCookieOptions } from "./public-origin";
+import { appCookieOptions, orgCookieOptions } from "./public-origin";
 
 export const CLEARED_COOKIES: string[] = [
   SESSION_COOKIE, CHALLENGE_COOKIE, ENV_COOKIE, ORG_COOKIE, TENANT_FOCUS_COOKIE, BACKUP_COOKIE, PORTAL_ROLE_COOKIE,
@@ -74,7 +74,8 @@ export function clearAuthCookies(jar: CookieSetter) {
   for (const key of [...CLEARED_COOKIES, ...extras]) {
     const name = cookieName(key);
     try {
-      jar.set(name, "", { ...appCookieOptions({ maxAge: 0 }), expires: new Date(0) });
+      const options = key === ORG_COOKIE ? orgCookieOptions({ maxAge: 0 }) : appCookieOptions({ maxAge: 0 });
+      jar.set(name, "", { ...options, expires: new Date(0) });
     } catch (error) {
       console.error("clear cookie", name, error);
     }
