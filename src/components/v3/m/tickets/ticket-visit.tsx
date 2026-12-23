@@ -31,8 +31,10 @@ function noTimeLead(visit:StaffVisit,vendor:string|null){
 
 /** R13-RV-MGR, rendered only after the authorized B095 reader returned the
  * current ticket's visit. B096 owns the opener: we do not invent its value. */
-export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso,notice}:{
+export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso,notice,lineNote}:{
  visit:StaffVisit|null;ticketId:string;subject:string;vendor:string|null;nowIso:string;notice?:"vendor"|"none"|null;
+ /** PLT-55-AC16: the tenant didn't get the agreed time by LINE. */
+ lineNote?:string;
 }){
  if(notice)return <TicketVisitEnded visit={visit} ticketId={ticketId} subject={subject} vendor={vendor} nowIso={nowIso} notice={notice}/>;
  if(!visit?.choice)return null;
@@ -44,6 +46,7 @@ export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso,notice}:{
  const canPhone=visit.choice==="home"&&visit.blocker===null&&["none","question","waiting"].includes(visit.state)&&Boolean(vendor);
  return <section className="card pad b095-manager-visit" data-testid="b095-manager-visit">
   <h2>來訪</h2>{lead?<p className="b095-visit-lead">{lead}</p>:null}
+  {visit.state==="agreed"&&lineNote?<p className="b095-line-note" data-testid="visit-line-note">{lineNote}</p>:null}
   {visit.state==="question"&&when?<p>師傅提出 {when}</p>:null}
   {visit.state==="waiting"&&visit.priorStart?<p>師傅提出 <s>{visitDisplay(visit.priorStart,visit.timezone)}</s></p>:null}
   {visit.proposalReason&&["question","waiting"].includes(visit.state)?<p>師傅說明：{visit.proposalReason}</p>:null}

@@ -28,6 +28,7 @@ import { EstimateApproverRemoved, TicketEstimatesV3 } from "@/components/v3/m/ti
 import { TicketVisitCard } from "@/components/v3/m/tickets/ticket-visit";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
 import { loadStaffVisit } from "@/server/b095-vendor-visit";
+import { visitLineNote } from "@/server/line/staff-note";
 import { joinEstimateAnswer, joinVisitNotice } from "@/server/join-card";
 import { loadTicketEstimatesV3 } from "@/server/b066-estimate-versions";
 import { loadProxyAcceptanceContext } from "@/server/b119-vendor-acceptance";
@@ -77,6 +78,7 @@ async function TicketDetailBody({
     ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
     : {value:null,failed:false};
   const visit=visitRead.value;
+  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id) : undefined;
   // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.
   const visitNotice = brandV3 && canWrite && session.kind==="staff" ? await joinVisitNotice(session,ticket.id).catch(()=>null) : null;
   // GS-32 DOC-VOID (m-docs): vendor_docs_v3 + brand_v3 + vendor_documents; OFF renders nothing.
@@ -112,7 +114,7 @@ async function TicketDetailBody({
       {visit||visitNotice?<>{/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/ticket-visit.css"/>
         <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}
-          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()} notice={visitNotice}/></>:null}
+          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()} notice={visitNotice} lineNote={lineNote}/></>:null}
       <ErrorBanner t={t} error={query.error} />
       {relay ? null : <h2>
         #{ticket.number} {ticket.title}

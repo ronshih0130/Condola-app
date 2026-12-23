@@ -449,6 +449,67 @@ BEGIN
   ORDER BY e.admitted_at,d.claim_id LIMIT 25;
 END $$;
 
+-- PLT-55-AC16: the payment results or agreed visit times a tenant without an Email address didn't get by LINE ('refused')
+-- or may not have got ('unclear'). 'refused' covers LINE's no as well as a tenant who is connected but can't be written
+-- to: no friend, no answer yet about these messages, no address. Which one it is stays here. Nothing for somebody who
+-- said no or while a switch is off. The caller names payments, or repairs for the visit times, of one company.
+CREATE FUNCTION app.b120_staff_note(p_org uuid,p_env_v2 boolean,p_source text,p_ids uuid[])
+RETURNS TABLE(about_id uuid,state text,tenant text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+#variable_conflict use_column
+DECLARE r record; al public.line_account_links; x app.b033_push_reservations; v_channel uuid; v_flag text;
+BEGIN
+ IF p_source IS NULL OR p_source NOT IN ('payment','visit') OR p_ids IS NULL OR cardinality(p_ids)>50 THEN RETURN; END IF;
+ v_flag:=CASE p_source WHEN 'payment' THEN 'line_rent_push' ELSE 'line_repair_push' END;
+ IF app.b120_enabled(p_org,p_env_v2) IS NOT TRUE OR app.b033_push_enabled(p_org) IS NOT TRUE
+  OR app.b033_portal_enabled(p_org,'tenant') IS NOT TRUE OR app.b120_flag(p_org,v_flag) IS NOT TRUE THEN RETURN; END IF;
+ v_channel:=app.b033_selected_channel(p_org);
+ FOR r IN
+  SELECT CASE p_source WHEN 'payment' THEN e.source_id ELSE e.ticket_id END AS about,h.contact_id,c.display_name,d.claim_id,d.status,d.reason
+  FROM app.b120_handoff_events e JOIN app.b120_handoff_recipients h ON h.org_id=e.org_id AND h.event_id=e.id
+  JOIN app.b120_handoff_deliveries d ON d.org_id=h.org_id AND d.recipient_id=h.id
+  JOIN public.contacts c ON c.org_id=h.org_id AND c.id=h.contact_id
+  WHERE e.org_id=p_org AND h.persona='tenant' AND d.status IN ('pending','withheld','suppressed')
+   AND CASE p_source
+    -- Until the tenant reports again, 14 days at most.
+    WHEN 'payment' THEN e.source_table='payments' AND e.source_id=ANY(p_ids) AND e.kind IN ('payment_confirmed','payment_rejected')
+     AND e.admitted_at>clock_timestamp()-interval '14 days'
+     AND NOT EXISTS(SELECT 1 FROM public.payments p JOIN public.payments n ON n.org_id=p.org_id AND n.lease_id=p.lease_id
+       AND n.id<>p.id
+       AND n.payer_contact_id=p.payer_contact_id AND n.source='tenant_portal' AND n.submitted_at>e.admitted_at
+      WHERE p.org_id=p_org AND p.id=e.source_id)
+    -- Until the visit begins. app.b120_recipient_current ends it when the time changes or is cancelled.
+    ELSE e.ticket_id=ANY(p_ids) AND e.kind IN ('visit_agreed','visit_agreed_in_slots')
+     AND EXISTS(SELECT 1 FROM app.b013_repair_appointments a WHERE a.org_id=p_org AND a.id=app.b120_visit_of(e)
+      AND a.proposed_start>clock_timestamp()) END
+   AND EXISTS(SELECT 1 FROM public.platform_settings f WHERE f.key='line_push' AND f.value->'allowed_contact_ids' @> to_jsonb(h.contact_id::text))
+   AND app.b120_category_allowed(p_org,'tenant',h.contact_id,h.preference_key)
+   AND NOT app.b120_can_email(p_org,h.contact_id)
+   AND app.b120_recipient_current(p_org,h.id,p_env_v2,false)
+  ORDER BY e.admitted_at,d.claim_id
+ LOOP
+  SELECT l.* INTO al FROM public.line_account_links l WHERE l.org_id=p_org AND l.contact_id=r.contact_id AND l.line_channel_id=v_channel
+   AND l.status='linked' AND l.unlinked_at IS NULL AND (l.persona='tenant' OR l.persona IS NULL)
+   ORDER BY (l.persona IS NULL),l.linked_at DESC,l.id LIMIT 1;
+  -- Said no. Without a date of consent the question was never answered.
+  CONTINUE WHEN al.notification_opt_in IS FALSE AND al.consented_at IS NOT NULL;
+  SELECT v.* INTO x FROM app.b033_push_reservations v WHERE v.org_id=p_org AND v.claim_id=r.claim_id;
+  state:=CASE
+   WHEN r.status='withheld' AND r.reason='line_unknown' THEN 'unclear'
+   WHEN r.status='withheld' AND r.reason='line_refused' THEN 'refused'
+   WHEN x.claim_id IS NOT NULL THEN CASE
+    WHEN r.status<>'pending' THEN NULL
+    WHEN x.status='released' THEN 'refused'
+    WHEN x.status IN ('unknown','expired') OR (x.status='dispatching' AND x.started_at<clock_timestamp()-interval '15 seconds') THEN 'unclear' END
+   WHEN al.id IS NOT NULL AND (r.status='pending' OR r.reason IN ('too_old','repair_handoff_stale','b120_context_unavailable'))
+    AND (al.is_friend IS NOT TRUE OR al.notification_opt_in IS NOT TRUE OR al.persona IS NULL
+     OR NOT EXISTS(SELECT 1 FROM app.b137_recipient_get(p_org,v_channel,al.id,r.contact_id))) THEN 'refused' END;
+  CONTINUE WHEN state IS NULL;
+  about_id:=r.about; tenant:=r.display_name;
+  RETURN NEXT;
+ END LOOP;
+END $$;
+
 -- An optional limit for one day, next to the monthly one: platform_settings line_push {"daily_limit": N}. All LINE lanes
 -- take their place in the month through this one row, so all of them count. No setting: no daily limit. A setting that
 -- can't be read refuses everything.
@@ -470,7 +531,8 @@ FOR EACH ROW WHEN (NEW.reserved_count>OLD.reserved_count) EXECUTE FUNCTION app.l
 
 REVOKE ALL ON FUNCTION app.b120_agreed_time(uuid,uuid), app.b120_visit_of(app.b120_handoff_events), app.b120_not_needed(app.b120_handoff_events),
  app.b120_close_not_needed(uuid,text[],jsonb,uuid[]), app.b120_repair_fresh(app.b120_handoff_events), app.b120_time_agreed(),
- app.b120_close_unanswered(uuid,text[],jsonb), app.b120_can_email(uuid,uuid), app.b120_time_known(uuid,uuid,text[]), app.line_push_day_limit(), app.b120_line_of(text,uuid,boolean,text[],jsonb)
+ app.b120_close_unanswered(uuid,text[],jsonb), app.b120_can_email(uuid,uuid), app.b120_time_known(uuid,uuid,text[]), app.line_push_day_limit(), app.b120_line_of(text,uuid,boolean,text[],jsonb),
+ app.b120_staff_note(uuid,boolean,text,uuid[])
  FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.b120_line_of(text,uuid,boolean,text[],jsonb) TO service_role;
+GRANT EXECUTE ON FUNCTION app.b120_line_of(text,uuid,boolean,text[],jsonb), app.b120_staff_note(uuid,boolean,text,uuid[]) TO service_role;
 COMMIT;

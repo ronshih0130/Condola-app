@@ -1,2 +1,3 @@
 tsx --test --test-force-exit
 src/server/line/send-now.test.ts
+src/server/line/staff-note.test.tsx

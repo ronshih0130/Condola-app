@@ -54,7 +54,10 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['const relay = brandV3 ?', 'const relay = await brandV3EnabledForOrg(session.orgId) ?'],
     // Spec-Change: PLT-77-AC11 (stories.md). The visit card also shows when a cancelled join ended the visit; v3 only.
     ['{visit||visitNotice?<>', '{visit?<>'],
-    [' nowIso={new Date().toISOString()} notice={visitNotice}/>', ' nowIso={new Date().toISOString()}/>'],
+    // Spec-Change: PLT-55-AC16. The visit card also says that the agreed time didn't reach the tenant by LINE; v3 only.
+    ['import { visitLineNote } from "@/server/line/staff-note";\n', ''],
+    ['  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id) : undefined;\n', ''],
+    [' nowIso={new Date().toISOString()} notice={visitNotice} lineNote={lineNote}/>', ' nowIso={new Date().toISOString()}/>'],
     // Spec-Change: PLT-77 (review 2026-12-22): the sentence about a removed approver comes from the same v3 file.
     ['import { EstimateApproverRemoved, TicketEstimatesV3 } from', 'import { TicketEstimatesV3 } from'],
     ['async function TicketDetailBody({\n', 'export default async function TicketDetailPage({\n'],

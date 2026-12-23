@@ -7,8 +7,10 @@ import { proposeVendorVisit, recordStaffPhone, recordVendorPhone } from "./b095-
 import { svc } from "./db";
 import { confirmPayment, rejectPayment, reversePayment } from "./domain";
 import { ORG_ID, USERS } from "./ids";
+import { rejectedReportHistory } from "./b169-history";
 import { runLinePushes, runLineSendNow } from "./line/push-runner";
 import { rememberVerifiedRecipientOn } from "./line/recipient";
+import { paymentLineNotes, visitLineNote } from "./line/staff-note";
 import { providerUserHash } from "./line/webhook";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -705,7 +707,159 @@ test("another company's id, an unknown id and a sandbox reach nobody", async (t:
   assert.deepEqual(await now("visit", id), []);
   for (const role of ["anon", "authenticated"]) await t.test(role, async () => {
     assert.equal((await db.query(`SELECT has_function_privilege($1,'app.b120_line_of(text,uuid,boolean,text[],jsonb)','EXECUTE')
-      OR has_function_privilege($1,'app.b120_close_unanswered(uuid,text[],jsonb)','EXECUTE') p`, [role])).rows[0].p, false);
+      OR has_function_privilege($1,'app.b120_close_unanswered(uuid,text[],jsonb)','EXECUTE')
+      OR has_function_privilege($1,'app.b120_staff_note(uuid,boolean,text,uuid[])','EXECUTE') p`, [role])).rows[0].p, false);
   });
   assert.deepEqual(pushes, []);
+});
+
+// PLT-55-AC16: what staff read when a tenant without an Email address didn't get the message.
+const tenantName = async (contact = lease.contact) => (await db.query("SELECT display_name n FROM contacts WHERE id=$1", [contact])).rows[0].n as string;
+const paymentNote = async (id: string, who = admin) => (await paymentLineNotes(who, [id])).get(id);
+const visitNote = (r: Repair, who = admin) => visitLineNote(who, r.ticket);
+const linkIs = (change: string) => db.query(`UPDATE line_account_links SET ${change} WHERE contact_id=$1`, [lease.contact]);
+const linkIsWell = () => linkIs("is_friend=true,notification_opt_in=true,consented_at=now(),consent_text_key='line.binding.v1'");
+
+test("AC16: refused or unclear, staff read it at once; it goes when a later attempt is accepted", async t => {
+  t.mock.method(console, "warn", () => {});
+  const name = await tenantName();
+  const id = await payment();
+  answer = () => 500;
+  await confirmPayment(admin, id);
+  assert.equal(await paymentNote(id), undefined, "nothing while LINE is still being asked");
+  await settled();
+  assert.equal(await paymentNote(id), `無法確認 LINE 通知是否送出，請直接告知${name}繳款結果。`);
+  assert.equal(await paymentNote(id, { ...admin, locale: "en" }),
+    `We can't confirm that the LINE message was sent. Please tell ${name} the payment result directly.`);
+  answer = () => 200;
+  await daily();
+  assert.equal(await paymentNote(id), undefined);
+
+  const r = await repair();
+  answer = () => 400;
+  await staffPhone(r, LATE1);
+  await settled();
+  assert.equal(await visitNote(r), `LINE 通知未送出，請直接告知${name}到場時間。`);
+  answer = () => 200;
+  await staffPhone(r, LATE2);
+  await settled();
+  assert.equal(await visitNote(r), undefined, "the new time arrived");
+});
+
+test("AC16: with an Email address there is no line, nor for the question about a time", async t => {
+  t.mock.method(console, "warn", () => {});
+  answer = () => 400;
+  const id = await payment(), r = await repair();
+  await db.query("UPDATE contacts SET email='payer@example.invalid' WHERE id=$1", [lease.contact]);
+  try {
+    await confirmPayment(admin, id);
+    await settled();
+    assert.equal(await paymentNote(id), undefined);
+  } finally { await db.query("UPDATE contacts SET email=NULL WHERE id=$1", [lease.contact]); }
+  await propose(r, LATE1);
+  await settled();
+  assert.equal(await visitNote(r), undefined);
+});
+
+test("AC16: connected, but not to be reached: the same line. Said no, switched off or not connected: none", async t => {
+  const name = await tenantName(), refused = `LINE 通知未送出，請直接告知${name}繳款結果。`;
+  const cases: [string, string | undefined, () => Promise<unknown>, () => Promise<unknown>][] = [
+    ["not a friend", refused, () => linkIs("is_friend=false"), linkIsWell],
+    ["friendship unknown", refused, () => linkIs("is_friend=NULL"), linkIsWell],
+    ["hasn't answered about these messages yet", refused, () => linkIs("notification_opt_in=false,consented_at=NULL,consent_text_key=NULL"), linkIsWell],
+    ["said no", undefined, () => linkIs("notification_opt_in=false"), linkIsWell],
+    ["turned the messages off", undefined, () => db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_result) VALUES($1,'tenant',$2,false)", [ORG_ID, lease.contact]),
+      () => db.query("DELETE FROM app.b120_handoff_preferences WHERE contact_id=$1", [lease.contact])],
+    ["not connected", undefined, () => linkIs("status='unlinked',unlinked_at=now()"), () => linkIs("status='linked',unlinked_at=NULL")],
+    ["the company's rent messages off", undefined, async () => { await linkIs("is_friend=false"); await orgFlags({ line_rent_push: false }); },
+      async () => { await linkIsWell(); await orgFlags({ line_rent_push: true }); }],
+    ["the platform's LINE messages off", undefined, async () => { await linkIs("is_friend=false"); await setPlatform("line_push", { enabled: false, allowed_org_ids: [ORG_ID] }); },
+      async () => { await linkIsWell(); await allowPeople(); }],
+    ["the Worker's LINE messages off", undefined, async () => { await linkIs("is_friend=false"); process.env.B137_LINE_PUSH_ENABLED = "false"; },
+      async () => { await linkIsWell(); process.env.B137_LINE_PUSH_ENABLED = "true"; }],
+    ["not on the list of allowed people", undefined, async () => { await linkIs("is_friend=false"); await setPlatform("line_push", { ...ON, allowed_contact_ids: [randomUUID()] }); },
+      async () => { await linkIsWell(); await allowPeople(); }],
+  ];
+  for (const [title, expected, off, on] of cases) await t.test(title, async () => {
+    await off();
+    try {
+      const id = await payment();
+      await confirmPayment(admin, id);
+      await settled();
+      assert.deepEqual(pushes, []);
+      assert.equal(await paymentNote(id), expected);
+    } finally { await on(); }
+  });
+});
+
+test("AC16: waiting for a free place in the limit isn't a refusal", async () => {
+  const id = await payment();
+  await db.query("UPDATE platform_settings SET value=value||'{\"daily_limit\":0}' WHERE key='line_push'");
+  try { await confirmPayment(admin, id); await settled(); assert.deepEqual(pushes, []); assert.equal(await paymentNote(id), undefined); }
+  finally { await allowPeople(); }
+});
+
+test("AC16: it ends with a new report, after 14 days, and when the visit begins, changes or is cancelled", async t => {
+  t.mock.method(console, "warn", () => {});
+  answer = () => 400;
+  const reported = await payment();
+  await rejectPayment(admin, reported, "Synthetic reason", { quiet: true, bell: true });
+  await settled();
+  assert.ok(await paymentNote(reported));
+  await payment();
+  assert.equal(await paymentNote(reported), undefined, "the tenant has reported again");
+  const old = await payment();
+  await confirmPayment(admin, old);
+  await settled();
+  await db.query("UPDATE payments SET submitted_at=submitted_at-interval '30 days' WHERE lease_id=$1", [lease.id]);
+  await age(old, 13 * 24);
+  assert.ok(await paymentNote(old));
+  await age(old, 25);
+  assert.equal(await paymentNote(old), undefined);
+
+  const r = await repair(), begun = await repair();
+  await staffPhone(r, LATE1);
+  await settled();
+  assert.ok(await visitNote(r));
+  answer = () => 200;
+  await propose(r, LATE2);
+  await settled();
+  assert.equal(await visitNote(r), undefined, "another time is being asked");
+  answer = () => 400;
+  const id = await staffPhone(begun, LATE1);
+  await settled();
+  assert.ok(await visitNote(begun));
+  await db.query("ALTER TABLE app.b013_repair_appointments DISABLE TRIGGER USER");
+  try { await db.query("UPDATE app.b013_repair_appointments SET proposed_start=clock_timestamp()-interval '1 minute' WHERE id=$1", [id]); }
+  finally { await db.query("ALTER TABLE app.b013_repair_appointments ENABLE TRIGGER USER"); }
+  assert.equal(await visitNote(begun), undefined, "the visit has begun");
+});
+
+test("AC16: on a shared lease only the tenant the message was for is named, and only to this company's staff", async t => {
+  t.mock.method(console, "warn", () => {});
+  const user = randomUUID();
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, user + "@example.invalid"]);
+  const other = (await db.query(`INSERT INTO contacts(org_id,is_tenant,display_name,user_id,locale) VALUES($1,true,'合租人 甲',$2,'zh-TW') RETURNING id::text`, [ORG_ID, user])).rows[0].id as string;
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, lease.id, other]);
+  await link(other, user, "tenant");
+  answer = () => 400;
+  const id = await payment();
+  await db.query("UPDATE payments SET payer_contact_id=$2,submitted_by=$3 WHERE id=$1", [id, other, user]);
+  await rejectPayment(admin, id, "Synthetic reason", { quiet: true, bell: true });
+  await settled();
+  const expected = "LINE 通知未送出，請直接告知合租人 甲繳款結果。";
+  assert.equal(await paymentNote(id), expected);
+  assert.ok(!expected.includes(await tenantName()));
+  const history = await rejectedReportHistory(admin, lease.id, day(0).slice(0, 7));
+  assert.equal(history.state, "ready");
+  const line = history.state === "ready" && history.lines.find(l => l.id === id);
+  assert.ok(line);
+  assert.equal(line.lineNote, expected);
+  // What the database answers has no reason in it, and a page gets only the sentence.
+  assert.deepEqual((await svc(null, c => c.query("SELECT * FROM app.b120_staff_note($1,true,'payment',$2)", [ORG_ID, [id]]))).rows,
+    [{ about_id: id, state: "refused", tenant: "合租人 甲" }]);
+  assert.doesNotMatch(JSON.stringify(history), /line_refused|line_failed|released|is_friend/);
+  for (const [who, session] of Object.entries<Session>({ tenant, owner: { ...admin, kind: "owner", role: null }, vendor: { ...admin, kind: "vendor", role: null } as unknown as Session,
+    maintenance: { ...admin, role: "maintenance" }, sandbox: { ...admin, environment: "sandbox" } })) assert.equal(await paymentNote(id, session), undefined, who);
+  assert.deepEqual((await svc(null, c => c.query("SELECT * FROM app.b120_staff_note($1,true,'payment',$2)", [randomUUID(), [id]]))).rows, [], "another company");
 });

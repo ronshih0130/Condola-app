@@ -98,6 +98,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
             <b>{fill(c169.historyLine, { tenant: displaySampleName(line.tenant ?? ""), amount: moneyLabel(line.amountMinor, line.currency, locale) })}{line.screenshot ? c169.historyShot : ""}</b>{" "}
             <ManagerStatusTag status="未通過" data-testid="money-rejected-tag">{c169.rejectedTag}</ManagerStatusTag>
             <span className="v3-money-sub" data-testid="money-rejected-reason">{line.reason}</span>
+            {line.lineNote && <span className="v3-money-sub" data-testid="money-rejected-line-note">{line.lineNote}</span>}
             <span className="v3-money-sub">{`${t.month}/${t.day} ${t.hour}:${t.minute}`}</span></span>; })}</span> : null}
     </span>;
   };

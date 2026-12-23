@@ -4,6 +4,7 @@ import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
+import { paymentLineNotes } from "./line/staff-note";
 import type { Session } from "./types";
 import { rejectedTargetsCte } from "./b3-money-month";
 import { screenshotListed, screenshotsEnabledForOrg } from "./b086-screenshots";
@@ -18,6 +19,8 @@ import { screenshotListed, screenshotsEnabledForOrg } from "./b086-screenshots";
 export type RejectedHistoryLine = { id: string; tenant: string | null; amountMinor: string; currency: string; at: string; reason: string;
   /** R10-PAY-SHOT-HIST / MGT-156-AC6: this viewer may see the report's screenshot (B-086 'history' rules). */
   screenshot?: boolean;
+  /** PLT-55-AC16: the tenant didn't get this result by LINE. */
+  lineNote?: string;
   /** OWN-38-AC9: role captured at the decision, not the actor's current role. */
   actor?: { role: "admin" | "manager" | "accountant" | "owner"; name: string } };
 export type RejectedHistory = { state: "forbidden" | "unavailable" } | { state: "ready"; lines: RejectedHistoryLine[] };
@@ -35,7 +38,7 @@ SELECT p.id::text, c.display_name AS tenant, p.amount_minor::text AS "amountMino
    AND p.id IN (SELECT t.id FROM rejected_targets t WHERE t.lease_id = $2 AND t.month = $3::date)
  ORDER BY p.updated_at DESC, p.id DESC LIMIT $4`;
 
-type HistoryDeps = { transaction?: typeof tx; shots?: (orgId: string) => Promise<boolean>; listed?: typeof screenshotListed };
+type HistoryDeps = { transaction?: typeof tx; shots?: (orgId: string) => Promise<boolean>; listed?: typeof screenshotListed; notes?: typeof paymentLineNotes };
 export async function rejectedReportHistory(input: Session, leaseId: string, month: string, deps: HistoryDeps = {}): Promise<RejectedHistory> {
   try {
     const session = await guardEffectiveSession(input, "pay.record");
@@ -62,6 +65,8 @@ export async function rejectedReportHistory(input: Session, leaseId: string, mon
     if (lines.length && await (deps.shots ?? screenshotsEnabledForOrg)(session.orgId)) {
       for (const line of lines) line.screenshot = await (deps.listed ?? screenshotListed)(session, line.id).catch(() => false);
     }
+    const notes = await (deps.notes ?? paymentLineNotes)(input, lines.map(line => line.id));
+    for (const line of lines) if (notes.has(line.id)) line.lineNote = notes.get(line.id);
     return { state: "ready", lines };
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };

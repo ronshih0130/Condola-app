@@ -55,6 +55,7 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/server/upload-recovery": { ticketPhotoRecovery: async () => null },
     "@/server/b3-ticket-relay": { loadTicketRelay: async () => ({ state: "unavailable" }) },
     "@/server/b097-vendor-close": { loadStaffReopenOffer: async () => null },
+    "@/server/line/staff-note": { visitLineNote: async () => undefined },
     "@/server/b095-vendor-visit": { loadStaffVisit: async () => null },
     "@/server/join-card": { joinVisitNotice: async () => null, joinEstimateAnswer: async () => null },
     "@/server/gs32-vendor-docs": { loadTicketDocuments: async () => null },

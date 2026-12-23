@@ -49,6 +49,10 @@ Read again right before the first try and when the daily run picks a message up.
 
 A message with a reservation is never closed this way: LINE may already have it.
 
+## What staff read (PLT-55-AC16)
+
+`app.b120_staff_note` names the payment results and agreed visit times that a tenant without an Email address didn't get (`refused`) or may not have got (`unclear`). `refused` also covers a tenant who is connected but can't be written to. The reason stays in the database. The staff pages show the adopted sentence under the payment's result or the agreed time. There is no sentence for somebody who said no: a link with a date of consent and the messages off, or the setting for results turned off. A link without a date of consent was never asked, so it counts as not answered. A message that only waits for a free place in the limit shows nothing.
+
 ## Limits
 
 - **Age.** A payment result is sent for 25 hours at most, then closed as `suppressed / too_old`. So switching LINE on, or linking later, never sends old results. It is one hour more than a day because the daily run isn't exact to the minute: every message meets one run. The repair messages keep their 72 hours.
