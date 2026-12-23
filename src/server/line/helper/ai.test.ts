@@ -191,7 +191,7 @@ function group(m: ReturnType<typeof model>, spend = counter().spend, draft: Help
   let tenant = "", confirms = 0;
   const refuse = async () => assert.fail("not expected");
   const store: HelperStore = { greet: refuse, joined: refuse, parted: refuse, speaker: async () => "staff", redeem: refuse, saveUrgent: async () => true, left: refuse, noticeRound: async () => 0, told: refuse, presented: async () => true, unclear: async () => true, gone: refuse, answer: refuse,
-    context: async () => ({ setupId: "s", orgId: org, company: "範例物業", phone: "", isTenant: false }), entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
+    context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: org, company: "範例物業", phone: "", isTenant: false }), entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
     turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", reads: true, tell: false, draft } : null; },
     begin: async (_c, _g, _p, _m, text) => ({ id: "d", version: 1, text, replaced: false }), show: async () => true, press: async () => null, drop: async () => true, sayOnce: async () => true,
     confirm: async () => { confirms++; return null; } };

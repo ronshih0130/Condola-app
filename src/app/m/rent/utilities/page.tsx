@@ -134,7 +134,8 @@ export default async function UtilityPostingPage({
       <PageHeader title={t("i_utility_title")} crumb={<Link href="/m/rent">{t("i_rentroll_title")}</Link>} />
       {taipower || v3 ? <link rel="stylesheet" href="/brand/v3/taipower.css" /> : null}
       <ErrorBanner t={t} error={unanswered || (v3 && readingRefusal(params.error)) ? undefined : params.error} />
-      {v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} unit={selected ?? null} /> : null}
+      {v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} order={reading?.order} unit={selected ?? null}
+        rooms={formSpaces.filter((space) => space.space_id !== selected?.id && reading?.order?.spaces.includes(space.space_id)).map((space) => space.space_label)} /> : null}
       {params.saved === "posted" && detail?.run.status === "posted" ? <div className="alert ok" data-testid="utility-saved">{t("i_utility_saved")}</div> : null}
       {params.saved === "void" ? <div className="alert ok">{t("i_utility_voided")}</div> : null}
       <p className="small">{t("i_utility_hint")}</p>
@@ -305,7 +306,7 @@ export default async function UtilityPostingPage({
               {detail.lines.filter((line, index, all) => {
                 const id = line.room_id ?? detail.run.unit_id;
                 const last = reading?.last[id];
-                return last && line.previousKwh !== null && line.previousKwh !== last.kwh && all.findIndex((other) => (other.room_id ?? detail.run.unit_id) === id) === index;
+                return ((last && line.previousKwh !== null && line.previousKwh !== last.kwh) || reading?.below?.includes(id)) && all.findIndex((other) => (other.room_id ?? detail.run.unit_id) === id) === index;
               }).map((line) => <p key={line.id} className="alert warn" data-testid="reading-differs">{line.space_label}：{rc.differs}</p>)}
               <UtilityConfirmForm
                 runId={detail.run.id}
