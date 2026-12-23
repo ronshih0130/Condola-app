@@ -1,4 +1,4 @@
-// PLT-60-AC5…AC8, PLT-62-AC1, PLT-69 (staging test 2026-12-22): consent, drafts and the one repair, through the real
+// PLT-60-AC5…AC8, PLT-62-AC1, PLT-69 (staging test 2026-12-22): the AI notice, drafts and the one repair, through the real
 // gateways and the real signed webhook. A made-up reader stands in for AI; the transport is a local capture. All ids are made up.
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -7,10 +7,10 @@ import { Client } from "pg";
 import { tx } from "./db";
 import { createTicket } from "./domain";
 import { asApiRole } from "./esign/line-source-guard.test";
-import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { HELPER_CONSENT_VERSION } from "./line/helper/config";
+import { ORG_ID, USERS } from "./ids";
+import { HELPER_NOTICE_VERSION } from "./line/helper/config";
 import { NO_FIELDS, type ExtractRepair } from "./line/helper/extract";
-import { newHandle, phraseHash } from "./line/helper/hashes";
+import { groupHash, newHandle, phraseHash } from "./line/helper/hashes";
 import { createHelperResponder } from "./line/helper/respond";
 import { createCapturedLineTransport } from "./line/transport";
 import { createWebhookPost, providerUserHash } from "./line/webhook";
@@ -56,8 +56,10 @@ const say = (text: string, who: string | null = ron, where = group, id = `m-${se
 const tap = (data: string, who: string | null = ron, where = group) => event("postback", { postback: { data } }, who, where);
 const handleIn = (reply: string) => reply.match(/helper:[A-Za-z0-9_-]{43}/)?.[0] ?? assert.fail(`no draft: ${reply}`);
 const person = <T,>(user: string, run: (c: Client) => Promise<T>, org = ORG_ID) => tx(user, run, { orgId: org, environment: "live" } as never);
+/** The choice of the version before 2026-12-23. The app no longer offers it; its rows stay. */
+const OLD_CONSENT = "plt69-2026-12-19";
 const choose = (choice: "ai" | "manual", user: string = USERS.tenant, org = ORG_ID) =>
-  person(user, async c => (await c.query("SELECT app.helper_consent_set($1,$2,$3) v", [org, choice, HELPER_CONSENT_VERSION])).rows[0].v as boolean, org);
+  person(user, async c => (await c.query("SELECT app.helper_consent_set($1,$2,$3) v", [org, choice, OLD_CONSENT])).rows[0].v as boolean, org);
 const count = async (table: string, where = "true") => (await db.query(`SELECT count(*)::int n FROM ${table} WHERE ${where}`)).rows[0].n as number;
 const made = () => count("maintenance_tickets", "description LIKE '%小幫手整理%'");
 
@@ -112,22 +114,82 @@ test("tables: RLS on, no direct access; only the tenant's own four gateways are 
   assert.equal(await count("pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace", "n.nspname='app' AND p.proname LIKE 'helper\\_%' AND (has_function_privilege('anon',p.oid,'EXECUTE') OR NOT p.prosecdef)"), 0);
 });
 
-test("PLT-69 nothing is kept or read before consent, nor when it was sent before consent; withdrawing deletes the draft and the words", async () => {
-  const send = harness();
+const told = async () => (await db.query(`SELECT ai_told_group IS NOT NULL told,ai_told_group=group_hash here,ai_told_version version,ai_told_at at
+  FROM app.helper_group_setups WHERE ended_at IS NULL`)).rows[0] as { told: boolean; here: boolean | null; version: string | null; at: Date | null };
+const forget = () => db.query("UPDATE app.helper_group_setups SET ai_told_group=NULL,ai_told_version=NULL,ai_told_at=NULL");
+
+test("PLT-69 told, not asked: linking told the group, so a tenant who never chose anything is answered", async () => {
+  assert.deepEqual([(await told()).here, (await told()).version, await count("app.helper_consents")], [true, HELPER_NOTICE_VERSION, 0]);
+  assert.equal(await count("audit_log", "event_type='helper_group_ai_told'"), 1);
+  assert.match(await harness()(say(words)), /要為你建立此筆報修嗎？/);
+});
+
+test("PLT-69 a group from before the notice is told first; nothing is kept or read until LINE took the notice, nor what was sent before it", async () => {
+  await forget();
+  const never: ExtractRepair = async () => assert.fail("read before the group was told");
   const early = say(words);
-  assert.match(await send(early), /要建立報修嗎？/);
-  assert.equal(await count("app.helper_drafts"), 0);
-  assert.equal(await choose("ai"), true);
-  assert.match(await send(say(words)), /要為你建立此筆報修嗎？/);
+  for (const mode of ["failed", "timeout"] as const) {
+    await harness(never, mode)(say(words));
+    assert.equal((await told()).told, false, `${mode}: LINE did not take the notice`);
+  }
+  assert.match(await harness(never)(say(words)), /第三方 AI 服務處理.*資料可能傳至美國.*要建立報修嗎？/);
+  assert.equal((await told()).here, true);
+  assert.doesNotMatch(await harness(never)(early), /第三方 AI/, "sent before the notice, delivered after it: not read, and not told twice");
+  assert.deepEqual([await count("app.helper_drafts"), await count("app.helper_draft_sources")], [0, 0]);
+  const at = (await told()).at, reply = await harness()(say(words));
+  assert.match(reply, /要為你建立此筆報修嗎？/); assert.doesNotMatch(reply, /第三方 AI/);
+  assert.deepEqual((await told()).at, at, "the first time counts");
+});
+
+test("PLT-69 the nightly purge ends every open draft, so words never outlive a day in a silent group", async () => {
+  const send = harness();
+  const handle = handleIn(await send(say(words)));
   assert.equal(await count("app.helper_draft_sources"), 1);
+  await service(c => c.query("SELECT app.helper_purge()"));
+  assert.equal(await count("app.helper_draft_sources"), 0);
+  assert.equal(await count("app.helper_drafts", "state='expired' AND item IS NULL AND symptom IS NULL AND started IS NULL AND slots='{}'"), 1);
+  assert.doesNotMatch(await send(tap(handle)), /報修已送出/);
+  assert.equal(await made(), 0);
+  assert.match(await send(say(words)), /要為你建立此筆報修嗎？/, "saying it again starts a new one");
+});
+
+test("PLT-69 a new version of the notice, or a notice in another group, does not count as told", async () => {
+  const never: ExtractRepair = async () => assert.fail("read before the group was told");
+  await db.query("UPDATE app.helper_group_setups SET ai_told_version='older'");
+  assert.match(await harness(never)(say(words)), /第三方 AI/);
+  await db.query("UPDATE app.helper_group_setups SET ai_told_group=repeat('0',64)");
+  assert.match(await harness(never)(say(words)), /第三方 AI/);
+  // Greeted in one group, linked in another: the link reply tells the second one.
+  const send = harness();
+  await send(event("leave", {}, null));
+  await prepare(otherLease, theirs, "f0123456789abcdef0123456");
+  assert.match(await send(event("join", {}, null, group)), /第三方 AI/);
+  assert.deepEqual([(await told()).told, (await told()).here], [true, null]);
+  assert.match(await send(say("f0123456789abcdef0123456", other, group2)), /第三方 AI.*此群組已完成設定/);
+  assert.equal((await told()).here, true);
+  // Greeted and linked in the same group: told once.
+  await send(event("leave", {}, null, group2));
+  await prepare(otherLease, theirs, "e0123456789abcdef0123456");
+  assert.match(await send(event("join", {}, null, group2)), /第三方 AI/);
+  const linked = await send(say("e0123456789abcdef0123456", other, group2));
+  assert.match(linked, /此群組已完成設定/); assert.doesNotMatch(linked, /第三方 AI/);
+});
+
+test("PLT-69 an earlier 「改用自行填寫」 is still respected: the form, never the words; and the app version before this one keeps working by consent", async () => {
   assert.equal(await choose("manual"), true);
-  assert.deepEqual([await count("app.helper_draft_sources"), await count("app.helper_drafts", "closed_at IS NULL"), await count("app.helper_consents")], [0, 0, 2]);
-  assert.equal(await choose("ai", USERS.admin), false, "no linked group of one's own");
-  await assert.rejects(async () => { if (!await choose("ai", USERS.tenant, ORG2_ID)) throw new Error("no"); }, "another company");
+  const reply = await harness(async () => assert.fail("read after 「改用自行填寫」"))(say(words));
+  assert.match(reply, /要建立報修嗎？/); assert.doesNotMatch(reply, /第三方 AI/);
+  await forget();
+  const turn = (version: string, at = new Date()) => service(async c => (await c.query("SELECT app.helper_turn($1,$2,$3,$4,$5,$6) v",
+    [channel, groupHash(provider, group, pepper), providerUserHash(provider, ron, pepper), "a".repeat(64), version, at])).rows[0].v as Record<string, unknown>);
+  assert.equal((await turn(OLD_CONSENT)).agreed, false);
+  assert.equal(await choose("ai"), true);
+  assert.equal((await turn(OLD_CONSENT)).agreed, true, "by consent, without a notice");
+  assert.deepEqual([(await turn(HELPER_NOTICE_VERSION)).reads, (await turn(HELPER_NOTICE_VERSION)).tell], [false, true], "this version needs the notice");
 });
 
 test("PLT-60 one repair, whatever happens at once: two taps, a tap with the typed word, the same event again", async () => {
-  const send = harness(); await choose("ai");
+  const send = harness();
   const before = await count("maintenance_tickets");
   const card = await send(say(words)), handle = handleIn(card);
   assert.match(card, /冷氣：不冷，昨天開始（小幫手整理）/);
@@ -145,7 +207,7 @@ test("PLT-60 one repair, whatever happens at once: two taps, a tap with the type
 });
 
 test("PLT-60 only the reporter, in that group, on that draft", async () => {
-  const send = harness(); await choose("ai");
+  const send = harness();
   assert.equal(await choose("ai", USERS.tenant2), false, "no group of theirs");
   const handle = handleIn(await send(say(words)));
   assert.match(await send(tap(handle, other)), /請由報修的租客確認。/);
@@ -164,13 +226,12 @@ test("PLT-60 only the reporter, in that group, on that draft", async () => {
   await send(event("leave", {}, null));
   await prepare(otherLease, theirs, "f0123456789abcdef0123456");
   assert.match(await send(say("f0123456789abcdef0123456", other, group2)), /此群組已完成設定/);
-  await choose("ai", USERS.tenant2);
   assert.equal(await send(tap(last, other, group2), tap(last, ron, group2), tap(last)), "");
   assert.equal(await made(), 1);
 });
 
 test("PLT-60 a draft LINE did not take cannot be confirmed, by tap or by word", async () => {
-  await choose("ai");
+ 
   for (const mode of ["failed", "timeout"] as const) {
     const handle = handleIn(await harness(reader, mode)(say(words)));
     assert.equal(await count("app.helper_drafts", "closed_at IS NULL AND presented_at IS NOT NULL"), 0, mode);
@@ -186,7 +247,7 @@ test("PLT-60 a draft LINE did not take cannot be confirmed, by tap or by word", 
 });
 
 test("PLT-60 「確認」 is refused when the person, the lease, the switch or the place changed meanwhile", async () => {
-  const send = harness(); await choose("ai");
+  const send = harness();
   const changes: [string, string][] = [
     [`UPDATE leases SET status='terminated' WHERE id='${lease}'`, `UPDATE leases SET status='active' WHERE id='${lease}'`],
     [`UPDATE contacts SET archived_at=now() WHERE org_id='${ORG_ID}' AND user_id='${USERS.tenant}'`, `UPDATE contacts SET archived_at=NULL WHERE org_id='${ORG_ID}' AND user_id='${USERS.tenant}'`],
@@ -204,7 +265,7 @@ test("PLT-60 「確認」 is refused when the person, the lease, the switch or t
 });
 
 test("PLT-69-AC3 unsend and edit: the old button stops, our copy goes, and a finished repair stays", async () => {
-  const send = harness(); await choose("ai");
+  const send = harness();
   const gone = handleIn(await send(say(words, ron, group, "m-first")));
   assert.equal(await send(event("unsend", { unsend: { messageId: "m-first" } })), "");
   assert.equal(await count("app.helper_draft_sources"), 0);
@@ -218,7 +279,7 @@ test("PLT-69-AC3 unsend and edit: the old button stops, our copy goes, and a fin
 });
 
 test("PLT-69-AC3 an unsent message never becomes a draft again, whichever arrives first; the unsend of an answer ends the draft too", async () => {
-  const send = harness(); await choose("ai");
+  const send = harness();
   await send(event("unsend", { unsend: { messageId: "m-early" } }));
   assert.equal(await send(say(words, ron, group, "m-early")), "", "the message arrived after its own unsend");
   assert.equal(await count("app.helper_drafts"), 0);
@@ -235,7 +296,7 @@ test("PLT-69-AC3 an unsent message never becomes a draft again, whichever arrive
 });
 
 test("PLT-60 時效: at its limit a draft cannot be read or confirmed, before any purge has run", async () => {
-  const send = harness(); await choose("ai");
+  const send = harness();
   const handle = handleIn(await send(say(words, ron, group, "m-old")));
   await db.query("UPDATE app.helper_drafts SET created_at=now()-interval '24 hours',expires_at=now()-interval '1 millisecond' WHERE closed_at IS NULL");
   const { id, version } = (await db.query("SELECT id,version FROM app.helper_drafts WHERE closed_at IS NULL")).rows[0];
@@ -254,7 +315,7 @@ test("PLT-60 時效: at its limit a draft cannot be read or confirmed, before an
 });
 
 test("PLT-69-AC3 the newest edit wins, in whatever order LINE delivers the edits", async () => {
-  const send = harness(async text => ({ status: "ok", fields: { ...NO_FIELDS, item: "冷氣", symptom: text, slots: ["weekend"] } })); await choose("ai");
+  const send = harness(async text => ({ status: "ok", fields: { ...NO_FIELDS, item: "冷氣", symptom: text, slots: ["weekend"] } }));
   const at = Date.now(), edited = (text: string, later: number) => ({ ...event("messageEdited", { message: { id: "m-edits", type: "text", text } }), timestamp: at + later });
   await send({ ...say("不冷", ron, group, "m-edits"), timestamp: at });
   assert.match(await send(edited("有怪聲", 2)), /冷氣：有怪聲/);
@@ -278,7 +339,7 @@ test("PLT-60-AC5 one offer a day for one matter, and another matter is offered a
 });
 
 test("PLT-60 a draft that ran out loses its words when anyone speaks in the group", async () => {
-  const send = harness(); await choose("ai"); await send(say(words));
+  const send = harness(); await send(say(words));
   await db.query("UPDATE app.helper_drafts SET expires_at=now()-interval '1 second' WHERE closed_at IS NULL");
   assert.equal(await count("app.helper_draft_sources"), 1);
   assert.equal(await send(say("大家好", other)), "");
@@ -290,7 +351,7 @@ test("PLT-60 one repair per draft: the form opened from a draft is refused once 
   await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, USERS.tenant, randomUUID()]);
   const session = { orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", email: "", name: "Synthetic",
     userId: USERS.tenant, sessionId, kind: "tenant", role: null, leaseId: lease } as unknown as Session;
-  const send = harness(); await choose("ai");
+  const send = harness();
   const opened = async () => { const handle = handleIn(await send(say(words)));
     return { handle, helperDraft: (await person(USERS.tenant, async c => (await c.query("SELECT app.helper_form_read($1) v", [ORG_ID])).rows[0].v)).draftId as string }; };
   const submit = (helperDraft?: string) => createTicket(session, { leaseId: lease, category: "other", title: "表單", description: "", ...(helperDraft === undefined ? {} : { helperDraft }) });
@@ -319,7 +380,7 @@ test("PLT-60 one repair per draft: the form opened from a draft is refused once 
 
 test("PLT-60 時效: a question lasts an hour, a draft a day; 「先不用報修」 holds for the day; the purge removes the words", async () => {
   const ask: ExtractRepair = async () => ({ status: "ok", fields: { ...NO_FIELDS, item: "冷氣", symptom: "不冷" } });
-  const send = harness(ask); await choose("ai");
+  const send = harness(ask);
   assert.match(await send(say("冷氣不冷")), /你什麼時候在家/);
   await db.query("UPDATE app.helper_drafts SET question_expires_at=now()-interval '1 second'");
   assert.equal(await send(say("週末")), "", "after an hour it is ordinary talk");
@@ -340,7 +401,7 @@ test("PLT-60 時效: a question lasts an hour, a draft a day; 「先不用報修
 });
 
 test("PLT-60 the form: the person's own draft only, and sending it ends the draft", async () => {
-  const send = harness(); await choose("ai");
+  const send = harness();
   const handle = handleIn(await send(say(words)));
   const form = (user: string) => person(user, async c => (await c.query("SELECT app.helper_form_read($1) v", [ORG_ID])).rows[0].v);
   const draftId = (await db.query("SELECT id FROM app.helper_drafts WHERE closed_at IS NULL")).rows[0].id;

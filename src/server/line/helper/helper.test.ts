@@ -33,6 +33,7 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
     context: record("context", over.context ?? (async () => ({ setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "02-2700-1234", isTenant: false }))),
     saveUrgent: record("saveUrgent", over.saveUrgent ?? (async () => true)),
     left: record("left", over.left ?? (async () => {})),
+    told: record("told", over.told ?? (async () => {})),
     turn: record("turn", over.turn ?? (async () => null)),
     begin: record("begin", over.begin ?? (async (_channel, _group, _person, _message, text) => ({ id: "d", version: 1, text }))),
     answer: record("answer", over.answer ?? (async (_draft, version) => version + 1)),
@@ -48,6 +49,7 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
   const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), keep: work => { kept.push(work); }, ...deps });
   return { calls, logs, kept, respond, run: async (raw: WebhookEvent, fresh = true) => (await respond.answer(raw, channel, fresh)).messages };
 }
+const NOTICE = { type: "text", text: "使用 AI 時，本次提供的訊息、必要的案件摘要或你選擇的轉帳截圖，可能交由第三方 AI 服務處理，以整理欄位或草擬回覆。\n資料可能傳至美國。供應商保存副本的時間依其政策而定。" };
 const texts = (messages: readonly { type: string }[]) => JSON.stringify(messages);
 
 test("PLT-60 the helper runs only on staging, before its end time, at most 31 days ahead", async () => {
@@ -69,14 +71,34 @@ test("PLT-60 the helper runs only on staging, before its end time, at most 31 da
   assert.ok(helperWindow({ ...env, HELPER_GROUP_TEST_UNTIL: at(HELPER_WINDOW_MAX_MS) }, now));
 });
 
-test("PLT-60-AC5 join: the two approved sentences, no button, only while a phrase is waiting", async () => {
+test("PLT-60-AC5 join: the approved sentences and the AI notice, no button, only while a phrase is waiting", async () => {
   assert.deepEqual(await setup().run(event("join")), [{ type: "text",
-    text: "我是租多啦小幫手。此群組完成設定後，我可協助處理租約、繳款與報修等事項。\n我會讀取此群組的訊息，僅保存處理事項所需的內容。" }]);
+    text: "我是租多啦小幫手。此群組完成設定後，我可協助處理租約、繳款與報修等事項。\n我會讀取此群組的訊息，僅保存處理事項所需的內容。" }, NOTICE]);
   assert.deepEqual(await setup({ joinReady: async () => false }).run(event("join")), []);
 });
 
+test("PLT-69 told, not asked: the group counts as told only once LINE took the notice, on joining or on linking", async () => {
+  const told = (s: ReturnType<typeof setup>) => s.calls.filter(call => call[0] === "told");
+  const joining = setup(), join = await joining.respond.answer(event("join"), channel, true);
+  assert.deepEqual(told(joining), [], "not before LINE took it");
+  await join.accepted!();
+  assert.equal(told(joining).length, 1); assert.match(String(told(joining)[0][2]), /^[0-9a-f]{64}$/);
+  // Told on joining: the link reply does not repeat it. Not told, or not known: it comes first.
+  const knows = setup({ turn: async () => ({ place: "範例公寓 3A", reads: false, tell: false, draft: null }) }), once = await knows.respond.answer(say(phrase), channel, true);
+  assert.equal(once.messages.length, 1); assert.equal(once.accepted, undefined);
+  for (const turn of [async () => ({ place: "範例公寓 3A", reads: false, tell: true, draft: null }), async () => { throw new Error("private"); }]) {
+    const s = setup({ turn }), answer = await s.respond.answer(say(phrase), channel, true);
+    assert.deepEqual(answer.messages[0], NOTICE); assert.equal(answer.messages.length, 2);
+    assert.deepEqual(told(s), []); await answer.accepted!(); assert.equal(told(s).length, 1);
+  }
+  // Not noted, even at the second try: a code, no error. The group is then told again before anything is read.
+  let tries = 0;
+  const down = setup({ told: async () => { tries++; throw new Error("private"); } });
+  await (await down.respond.answer(event("join"), channel, true)).accepted!();
+  assert.deepEqual([tries, down.logs], [2, ["notice_not_saved"]]);
+});
 test("PLT-60 phrase: only the right result is answered; every other result is silence and a code without any id", async () => {
-  const ok = setup();
+  const ok = setup({ turn: async () => ({ place: "範例公寓 3A", reads: true, tell: false, draft: null }) });
   const reply = await ok.run(say(` ${phrase.toUpperCase()} `));
   assert.equal(reply.length, 1);
   assert.match(texts(reply), /此群組已完成設定。需要協助時，請 @租多啦小幫手。\\n租客請先看一次說明，之後直接說哪裡壞了就可以。\\n報修內容和你方便的時段，群組裡的人都看得到。/);

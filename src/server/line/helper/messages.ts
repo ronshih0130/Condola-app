@@ -36,7 +36,9 @@ export function dangerMessages(danger: Danger, company: { name: string; phone: s
     ...(urgent === "saved" ? [textMessage(copy.urgentSaved)] : urgent === "failed" ? [textMessage(copy.urgentFailed)] : []),
   ];
 }
-export const joinMessages = () => [textMessage(copy.joined, copy.joinedPrivacy)];
+/** An outside AI service handles the messages, possibly abroad. Whoever sends it must also note that LINE took it (`store.told`). */
+export const aiNoticeMessages = () => [textMessage(copy.aiNotice, copy.aiNoticeAbroad)];
+export const joinMessages = () => [textMessage(copy.joined, copy.joinedPrivacy), ...aiNoticeMessages()];
 const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "");
 const link = (label: string, uri: string | null): LineReplyAction[] => uri ? [{ type: "uri", label, uri }] : [];
 /** Without a working LIFF entry the sentence still goes out, without its button. */

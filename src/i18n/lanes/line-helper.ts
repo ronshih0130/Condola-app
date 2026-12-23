@@ -6,6 +6,9 @@ export const helperGroupCopy = {
   // Join message (PLT-60-AC5): two sentences, no button in the test.
   joined: "我是租多啦小幫手。此群組完成設定後，我可協助處理租約、繳款與報修等事項。",
   joinedPrivacy: "我會讀取此群組的訊息，僅保存處理事項所需的內容。",
+  // Said before anything is read (Ron 2026-12-22: told, not asked). Until Design's new words come: the approved lines of the PLT-69 card.
+  aiNotice: "使用 AI 時，本次提供的訊息、必要的案件摘要或你選擇的轉帳截圖，可能交由第三方 AI 服務處理，以整理欄位或草擬回覆。",
+  aiNoticeAbroad: "資料可能傳至美國。供應商保存副本的時間依其政策而定。",
   // Section 0: the reply to the one-time phrase.
   setUpDone: "此群組已完成設定。需要協助時，請 @租多啦小幫手。",
   setUpReadFirst: "租客請先看一次說明，之後直接說哪裡壞了就可以。",
@@ -55,19 +58,18 @@ export const helperGroupCopy = {
   person: "這要由{company}決定。",
 } as const;
 
-/** PLT-69 copy card (Ron 2026-12-19), word for word: the page behind 「AI 如何協助你」. */
-export const helperConsentCopy = {
+/**
+ * The page behind 「AI 如何協助你」: it only explains (Ron 2026-12-22: no choice, no buttons). Design changes the words here and
+ * nothing else; a section without a heading and any number of lines are fine. Until then: the approved lines of the PLT-69 card.
+ */
+export const helperExplainCopy: { title: string; sections: readonly { heading?: string; lines: readonly string[] }[]; privacy: string } = {
   title: "AI 如何協助你",
-  reads: "我會讀取此群組的訊息，僅保存處理事項所需的內容。",
-  usage: "資料使用說明",
-  keeps: "租多啦僅保存處理事項所需的內容。",
-  third: "使用 AI 時，本次提供的訊息、必要的案件摘要或你選擇的轉帳截圖，可能交由第三方 AI 服務處理，以整理欄位或草擬回覆。",
-  abroad: "資料可能傳至美國。供應商保存副本的時間依其政策而定。",
+  sections: [
+    { lines: ["AI 僅協助整理，請核對後再確認。"] },
+    { heading: "資料使用說明", lines: ["我會讀取此群組的訊息，僅保存處理事項所需的內容。", "租多啦僅保存處理事項所需的內容。", helperGroupCopy.aiNotice, helperGroupCopy.aiNoticeAbroad] },
+  ],
   privacy: "查看隱私權政策",
-  check: "AI 僅協助整理，請核對後再確認。",
-  useAi: "使用 AI 整理",
-  manual: "改用自行填寫",
-} as const;
+};
 
 /** PLT-65: the urgent item in the app (今天 and 通知). */
 export const helperUrgentCopy = {

@@ -1,12 +1,12 @@
 import { svc } from "../../db";
 import { linePushEntryOn, type LiffMode } from "../liff-url";
-import { HELPER_CONSENT_VERSION } from "./config";
+import { HELPER_NOTICE_VERSION } from "./config";
 import type { RepairFields } from "./extract";
 
 export type HelperContext = { setupId: string; orgId: string; company: string; phone: string; isTenant: boolean };
 export type HelperDraft = { id: string; version: number; state: "reading" | "ask_symptom" | "ask_time" | "review"; fields: RepairFields; presented: boolean; hasMessage: boolean };
-/** One message of the group's own tenant. */
-export type HelperTurn = { place: string; agreed: boolean; draft: HelperDraft | null };
+/** One message of the group's own tenant. reads = sent after the group was told about AI; tell = the group must be told first. */
+export type HelperTurn = { place: string; reads: boolean; tell: boolean; draft: HelperDraft | null };
 export type HelperStep = { state: "ask_symptom" | "ask_time" | "review"; fields: RepairFields; handle: string | null; called: boolean };
 export type ConfirmResult = { result: "confirmed"; place: string; item: string }
   | { result: "already" | "changed" | "unsent" | "not_reporter" | "needs_typed" };
@@ -18,6 +18,8 @@ export interface HelperStore {
   context(channelId: string, group: string, identity: string | null): Promise<HelperContext | null>;
   saveUrgent(channelId: string, group: string, event: string, word: string): Promise<boolean>;
   left(channelId: string, group: string): Promise<void>;
+  /** LINE accepted a reply with the AI notice in this group. */
+  told(channelId: string, group: string): Promise<void>;
   /** null = not the group's own tenant. */
   turn(channelId: string, group: string, identity: string, message: string, at: Date): Promise<HelperTurn | null>;
   begin(channelId: string, group: string, identity: string, message: string, text: string, at: Date, edit: boolean): Promise<{ id: string; version: number; text: string } | null>;
@@ -38,17 +40,18 @@ export interface HelperStore {
 const value = <T>(sql: string, params: unknown[]): Promise<T> =>
   svc(null, async c => (await c.query<{ value: T }>(sql, params)).rows[0].value);
 
-/** The database gateways (20261231235200, 20261231235210). Each one checks the company flag, the channel, the lease and the end date itself. */
+/** The database gateways (20261231235200, 20261231235210, 20261231235495). Each one checks the company flag, the channel, the lease and the end date itself. */
 export const helperStore: HelperStore = {
   joinReady: channel => value("SELECT app.helper_group_join_ready($1) AS value", [channel]),
   redeem: (channel, group, identity, phrase) => value("SELECT app.helper_group_redeem($1,$2,$3,$4) AS value", [channel, group, identity, phrase]),
   context: (channel, group, identity) => value("SELECT app.helper_group_context($1,$2,$3) AS value", [channel, group, identity]),
   saveUrgent: (channel, group, event, word) => value("SELECT app.helper_urgent_save($1,$2,$3,$4) AS value", [channel, group, event, word]),
   left: async (channel, group) => { await value("SELECT app.helper_group_left($1,$2) AS value", [channel, group]); },
+  told: async (channel, group) => { await value("SELECT app.helper_group_told($1,$2,$3) AS value", [channel, group, HELPER_NOTICE_VERSION]); },
   turn: (channel, group, identity, message, at) =>
-    value("SELECT app.helper_turn($1,$2,$3,$4,$5,$6) AS value", [channel, group, identity, message, HELPER_CONSENT_VERSION, at]),
+    value("SELECT app.helper_turn($1,$2,$3,$4,$5,$6) AS value", [channel, group, identity, message, HELPER_NOTICE_VERSION, at]),
   begin: (channel, group, identity, message, text, at, edit) =>
-    value("SELECT app.helper_draft_begin($1,$2,$3,$4,$5,$6,$7,$8) AS value", [channel, group, identity, message, text, HELPER_CONSENT_VERSION, at, edit]),
+    value("SELECT app.helper_draft_begin($1,$2,$3,$4,$5,$6,$7,$8) AS value", [channel, group, identity, message, text, HELPER_NOTICE_VERSION, at, edit]),
   answer: (draft, version, message, text, at) => value("SELECT app.helper_draft_answer($1,$2,$3,$4,$5) AS value", [draft, version, message, text, at]),
   advance: (draft, version, step) => value("SELECT app.helper_draft_advance($1,$2,$3,$4,$5,$6,$7,$8,$9) AS value",
     [draft, version, step.state, step.fields.item, step.fields.symptom, step.fields.started, step.fields.slots, step.handle, step.called]),
