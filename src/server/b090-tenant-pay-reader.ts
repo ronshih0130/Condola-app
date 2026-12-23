@@ -110,7 +110,7 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
         [s.orgId, s.userId, leaseId]) : { rows: [] };
       return {
         state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts,
-        pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, ownOnly: !lease.signs, olderMonths: months.rows.length > PAY_HISTORY_MONTHS,
+        pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, ...(!lease.signs && { ownOnly: true }), olderMonths: months.rows.length > PAY_HISTORY_MONTHS,
           ownPending: pending.rows.map(r => ({ id: r.id, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on, last5: r.last5, reference: r.reference })),
           billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today),
           redoReason: refused.rows[0]?.reason ?? null },

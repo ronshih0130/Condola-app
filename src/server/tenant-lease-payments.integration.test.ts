@@ -128,7 +128,7 @@ test("the page reads this list: one line per bill month, whoever paid", async ()
     ownOnly[name] = page.pay.ownOnly;
     read[name] = payHistoryLines(page.pay.months, page.pay.billMonths).map(line => [line.month, line.status, line.amountMinor, line.reports.map(r => r.by)]);
   }
-  assert.deepEqual(ownOnly, { first: false, second: false, occupant: true });
+  assert.deepEqual(ownOnly, { first: undefined, second: undefined, occupant: true });
   assert.deepEqual(read.occupant, []);
   assert.deepEqual(read.first, [["2027-02", "submitted", 2100, ["own", "bank", "own", "roommate"]], ["2027-01", "confirmed", 10000, ["bank", "own", "company", "own", "own"]]]);
   assert.deepEqual(read.second, [["2027-02", "submitted", 1900, ["own", "own", "bank"]], ["2027-01", "confirmed", 10000, ["bank", "company", "roommate"]]]);
