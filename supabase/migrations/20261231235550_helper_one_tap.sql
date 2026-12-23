@@ -329,7 +329,7 @@ BEGIN
  IF s.setup_id IS NULL OR app.helper_group_paused(s.setup_id)
   OR EXISTS (SELECT 1 FROM app.helper_gone_messages g WHERE g.setup_id=s.setup_id AND g.message_hash=p_message_hash) THEN RETURN NULL; END IF;
  SELECT * INTO r FROM app.helper_group_reporter(p_channel,p_group_hash,p_identity_hash);
- IF r.setup_id IS NULL AND p_identity_hash IS NOT NULL AND app.helper_speaker(p_channel,p_group_hash,p_identity_hash,p_at)='outsider' THEN RETURN NULL; END IF;
+ IF r.setup_id IS NULL AND p_identity_hash IS NOT NULL AND app.helper_speaker(p_channel,p_group_hash,p_identity_hash,p_at) IN ('outsider','paused') THEN RETURN NULL; END IF;
  SELECT q.*,coalesce(q.user_id=r.user_id,false) AS mine INTO c FROM (
    SELECT k.act,k.version AS shown,k.handle_hash,x.id,x.user_id,x.state,x.version,x.presented_at,x.created_at,
     x.closed_at IS NULL AND x.expires_at>clock_timestamp() AS live
