@@ -5,6 +5,7 @@ import { runEsignDisposal } from "@/server/esign/disposal-cron";
 import { expireLeases } from "@/server/lease-expiry";
 import { purgeHelper } from "@/server/line/helper/purge";
 import { runDueIdDocuments } from "@/server/id-docs";
+import { sweepVendorPhotos } from "@/server/b097-vendor-photos";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +50,8 @@ export async function POST(request: Request) {
   const dryRun = params.get("dry_run") === "1";
   // PLT-60: the group helper's expired rows go first and on their own. It never throws, and nothing below can skip it.
   if (!dryRun && params.get("maintenance") === "1") await purgeHelper();
+  // VEN-29-AC4a: photos of finished work that no report sent, after the vendor's job has ended. It never throws either.
+  if (!dryRun && params.get("maintenance") === "1") await sweepVendorPhotos();
   try {
     const expiredLeases = !dryRun && params.get("maintenance") === "1" ? await expireLeases() : 0;
     const result = await runDueIdDocuments(500, 40, dryRun);

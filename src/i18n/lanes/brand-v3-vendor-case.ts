@@ -42,6 +42,8 @@ const copy = {
     beforePhoto: "拍處理前照片",
     leadApproved: "估價已核准，下一步：跟租客約時間。",
     photosEmpty: "此組尚無照片。",
+    // VEN-29-AC4a: beside each photo of the finished work that no report has sent.
+    removePhoto: "移除",
   },
   en: {
     leadReopened: "{company} reopened this work order on {date}: {原因}",
@@ -79,6 +81,7 @@ const copy = {
     beforePhoto: "Take before photos",
     leadApproved: "Estimate approved. Next: arrange a time with the tenant.",
     photosEmpty: "This group has no photos yet.",
+    removePhoto: "Remove",
   },
 } as const;
 

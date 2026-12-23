@@ -4,11 +4,12 @@ import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
 import { vendorCaseStage, type CasePhase, type VendorCase } from "../../../server/b105-vendor-case";
 import { CaseStyles } from "./vendor-case";
 import { VendorCasePhotoUpload } from "./vendor-case-photo-upload";
+import { VendorPhotoRemove } from "./vendor-photo-remove";
 
 /**
  * RV-PHOTOS (open: segmented 處理前／處理後, tiles, one solid upload) and RV-PHOTOS-CLOSED (tiles and the
  * GS-51 info line, no button). A tile shows the image only where the existing byte route serves it (own
- * uploads while open; staff-shared photos after close); otherwise the frame's plain tile with the file name.
+ * uploads while open); otherwise the frame's plain tile with the file name.
  */
 export function VendorCasePhotos({ locale, token, heading, phase, value, messages }: {
   locale: Locale; token: string; heading: string; phase: CasePhase; value: VendorCase | null;
@@ -47,7 +48,8 @@ export function VendorCasePhotos({ locale, token, heading, phase, value, message
             ? <img src={`/api/vendor-jobs/${encodeURIComponent(token)}/photos/${photo.id}`} alt="" />
             : <span className="v-case-ph" aria-hidden="true" />}
           {/* The caption names the file once; the image above is not announced a second time (LPQ-26). */}
-          <span>{photo.name}</span>
+          <span id={`vendor-photo-${photo.id}`}>{photo.name}</span>
+          {photo.removable ? <VendorPhotoRemove token={token} photoId={photo.id} nameId={`vendor-photo-${photo.id}`} label={copy.removePhoto} error={copy.saveError} /> : null}
         </li>)}
       </ul> : closed ? null : <p className="v-case-info" data-testid="vendor-case-photos-empty">{copy.photosEmpty}</p>}
       {closed

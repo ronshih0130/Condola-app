@@ -17,7 +17,8 @@ const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?([+-]\d{2}:\d{2}|Z)$/
 /** NUL and the other C0 controls except newline, DEL, C1 controls and the line / paragraph separators. */
 const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/;
 
-export type DonePhoto = { id: string; name: string };
+/** removable: no report has sent it yet, so it is still theirs to remove (VEN-29-AC4a). */
+export type DonePhoto = { id: string; name: string; removable: boolean };
 export type VendorDone = {
   company: string; closed: boolean; accepted: boolean; afterPhotos: DonePhoto[];
   closedAt: string | null; reopenUntil: string | null; closedByThisJob: boolean;
@@ -37,7 +38,7 @@ export function parseVendorDone(raw: unknown): VendorDone {
   const afterPhotos = row.afterPhotos.map((photo: unknown): DonePhoto => {
     const p = (photo ?? {}) as Record<string, unknown>;
     if (typeof p.id !== "string" || !UUID.test(p.id) || typeof p.name !== "string") throw new Error("Malformed vendor done view");
-    return { id: p.id, name: p.name };
+    return { id: p.id, name: p.name, removable: p.removable === true };
   });
   return { company: row.company, closed: row.closed, accepted: row.accepted, afterPhotos,
     closedAt: stamp(row.closedAt), reopenUntil: stamp(row.reopenUntil), closedByThisJob: row.closedByThisJob };

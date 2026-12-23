@@ -7,6 +7,7 @@ import { completionHeldText, vendorCloseCopy } from "../../../i18n/lanes/brand-v
 import type { DonePhoto } from "../../../server/b097-vendor-close";
 import { CaseStyles } from "./vendor-case";
 import { VendorCasePhotoUpload } from "./vendor-case-photo-upload";
+import { VendorPhotoRemove } from "./vendor-photo-remove";
 
 type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 export type CompleteOutcome = "saved" | "failed" | "no_photo" | "estimate" | "closed" | "busy";
@@ -141,7 +142,9 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
           {/* Private ticket photo; the byte route re-checks this bearer, job and case state on every request. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={`/api/vendor-jobs/${encodeURIComponent(token)}/photos/${photo.id}`} alt="" />
-          <span>{photo.name}</span>
+          <span id={`vendor-photo-${photo.id}`}>{photo.name}</span>
+          {photo.removable ? <VendorPhotoRemove token={token} photoId={photo.id} nameId={`vendor-photo-${photo.id}`} label={caseCopy.removePhoto} error={caseCopy.saveError}
+            disabled={state === "pending"} /> : null}
         </li>)}
       </ul> : null}
       <VendorCasePhotoUpload token={token} phase="after" tone="secondary" label={caseCopy.uploadAfter}

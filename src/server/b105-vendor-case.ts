@@ -14,7 +14,8 @@ import { isApproved, isReturned, parseCaseEstimate, type CaseEstimate } from "..
  * the enhanced vendor_link) is on for the job's organization. Nothing here sends anything outside the app.
  */
 export type CasePhase = "before" | "after";
-export type CasePhoto = { id: string; name: string; phase: CasePhase; viewable: boolean };
+export type CasePhoto = { id: string; name: string; phase: CasePhase; viewable: boolean;
+  /** Theirs to remove: a photo of the finished work that no report has sent (VEN-29-AC4a). */ removable: boolean };
 export type VendorCase = {
   company: string;
   closed: boolean;
@@ -64,7 +65,7 @@ export function parseVendorCase(raw: unknown): VendorCase {
     const p = (photo ?? {}) as Record<string, unknown>;
     if (typeof p.id !== "string" || !UUID.test(p.id) || typeof p.name !== "string"
       || (p.phase !== "before" && p.phase !== "after") || typeof p.viewable !== "boolean") throw new Error("Malformed vendor case");
-    return { id: p.id, name: p.name, phase: p.phase, viewable: p.viewable };
+    return { id: p.id, name: p.name, phase: p.phase, viewable: p.viewable, removable: p.removable === true };
   });
   let proxy: VendorCase["proxy"] = null;
   if (row.proxy != null) {
