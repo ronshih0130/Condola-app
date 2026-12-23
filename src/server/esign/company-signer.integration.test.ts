@@ -52,8 +52,8 @@ test.after(async () => { await clone?.cleanup(); });
 
 async function person(name: string) {
   const userId = randomUUID(), email = userId + "@example.invalid";
-  await query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,role,aud)
-    VALUES($1,$2,'{}',now(),'authenticated','authenticated')`, [userId, email]);
+  await query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,last_sign_in_at,role,aud)
+    VALUES($1,$2,'{}',now(),now(),'authenticated','authenticated')`, [userId, email]);
   await query("INSERT INTO profiles(id,display_name) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET display_name=EXCLUDED.display_name", [userId, name]);
   return { userId, email };
 }
