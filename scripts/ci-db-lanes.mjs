@@ -79,6 +79,24 @@ export function lastStarted(lines) {
   return { file: relative, name: path.resolve(name) === path.resolve(file ?? name) ? null : name };
 }
 
+// The lists that run now: how to stop each one, and what it printed so far.
+const running = new Map();
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+let cancelled = false;
+
+/** A cancelled run ends every list at once, also one that ignores the signal, and still shows what they printed. */
+function cancel() {
+  if (cancelled) return;
+  cancelled = true;
+  let text = '';
+  for (const [stop, printed] of running) {
+    stop();
+    text += printed();
+  }
+  // One write for all lists: its callback comes after the last byte.
+  process.stdout.write(text, () => process.exit(1));
+}
+
 /**
  * Runs one list. Its output is kept together, so that two lanes do not mix in the log, or goes straight to the log (live).
  * A list that hangs is stopped at the limit with everything it started, and fails with the name of its last test.
@@ -92,31 +110,31 @@ export function runSegment({ index, tokens: [executable, ...args] }, env, { pati
     if (at) args.splice(at, 0, '--test-reporter=tap', '--test-reporter-destination=stdout', `--test-reporter=${import.meta.url}`, `--test-reporter-destination=${events}`);
     // A process group of its own, so that the limit also ends the test processes.
     const child = spawn(executable, args, { stdio: live ? 'inherit' : ['ignore', 'pipe', 'pipe'], env, detached: true });
-    const stop = signal => { try { process.kill(-child.pid, signal); } catch { /* already gone */ } };
-    // A cancelled run still shows what the list printed. Not at once: the other lane has a list to stop too, and the log must be written.
-    const forward = signal => {
-      stop(signal);
-      if (!live) log(`segment ${index} was cancelled. Output so far:\n${Buffer.concat(output)}`);
+    const stop = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } };
+    if (!running.size) for (const signal of SIGNALS) process.on(signal, cancel);
+    running.set(stop, () => {
       rmSync(notes, { recursive: true, force: true });
-      process.stdout.write('', () => setImmediate(() => process.exit(1)));
-    };
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, forward);
+      return live ? '' : `segment ${index} was cancelled. Output so far:\n${Buffer.concat(output)}\n`;
+    });
     let hung = null;
     const end = setTimeout(() => {
       let last = null;
       try { last = lastStarted(readFileSync(events, 'utf8')); } catch { /* no test has started */ }
-      const where = !last ? 'No test had started.' : last.name === null ? `Last started: ${last.file}, no test in it by name.` : `Last test started: "${last.name}" in ${last.file}.`;
+      const where = !last ? 'No test had started.' : last.name === null ? `It hung in ${last.file}, outside a test with a name.` : `Last test started: "${last.name}" in ${last.file}.`;
       const text = `Segment ${index} took longer than ${limit / 60_000} minutes and was stopped. ${where}`;
       // The first line puts it in the run's summary, the second in the list of failed files.
       hung = `\n::error title=A database test hangs::${text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}\n${last ? `# test-file ${last.file} TIMEOUT\n` : ''}`;
-      stop('SIGKILL');
+      stop();
     }, limit);
     // The longest list takes a few minutes. Show how far a hanging one got, before the step's time limit ends it.
     const slow = live ? undefined : setTimeout(() => log(`segment ${index} is still running. Output so far:\n${Buffer.concat(output)}`), patience);
     const done = status => {
       clearTimeout(slow);
       clearTimeout(end);
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.off(signal, forward);
+      // Its output has been shown, and no further list may start.
+      if (cancelled) return;
+      running.delete(stop);
+      if (!running.size) for (const signal of SIGNALS) process.off(signal, cancel);
       rmSync(notes, { recursive: true, force: true });
       resolve({ status: hung ? status || 1 : status, output: Buffer.concat(output).toString() + (hung ?? '') });
     };
