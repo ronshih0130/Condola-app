@@ -87,6 +87,7 @@ function dbErrorKey(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   const code = (error as { code?: string } | null)?.code;
   if (code === "M1763") return "errors.proxyOwnerConfirmRequired";
+  if (code === "P0077") return "errors.joinInviteClosed";
   if (code === "J3201") return "errors.firstBillCustodianMissing";
   if (code === "J3203") return "errors.firstBillDepositReversalRefused";
   if (code && /^(J3202|J321[1-7])$/.test(code)) return "errors.generic";

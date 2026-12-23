@@ -9,11 +9,13 @@ import { PDFDocument } from "pdf-lib";
 import { Client } from "pg";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { prerenderToNodeStream } from "react-dom/static";
 import ManagerLayout from "@/app/m/layout";
 import DashboardPage from "@/app/m/page";
+import PaymentsPage from "@/app/m/payments/page";
 import { UrgentItemsSection } from "@/components/v3/m/urgent/urgent-items";
 import { TodayPage } from "@/components/v3/m/today/today";
-import { monthlyBillTotals } from "../lib/b3-today";
+import { monthlyBillTotals, withLeaseTurns } from "../lib/b3-today";
 import { SNOOZE_CHOICES } from "../lib/b077-today-snooze";
 import { saveTodaySnooze, snoozeCandidates } from "./b077-today-snooze";
 import { OVERDUE_TURNS_SQL } from "./b3-overdue-turns";
@@ -31,6 +33,7 @@ import { sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { readTodayPage, type TodayPageData } from "./today-page-load";
+import { readLeaseSteps } from "./today-lease-steps";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns } from "./today-v3";
 import type { Session } from "./types";
 
@@ -83,20 +86,25 @@ async function rental(name: string, start: string, end: string, status = "active
   await query("INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1, $2, $3, 'primary')", [org, lease, contact]);
   return { org, property, unit, lease, contact };
 }
-async function bill(at: { org: string; property: string; lease: string }, due: string) {
+async function bill(at: { org: string; property: string; lease: string }, due: string, monthsAgo = 0) {
   const id = (await query<{ id: string }>(`INSERT INTO invoices (org_id, property_id, lease_id, invoice_number, currency, issue_date, due_date, period_start, status)
-    VALUES ($1, $2, $3, $4, 'TWD', current_date, ${due}, date_trunc('month', current_date)::date, 'open') RETURNING id::text`, [at.org, at.property, at.lease, randomUUID()])).rows[0].id;
+    VALUES ($1, $2, $3, $4, 'TWD', current_date, ${due}, (date_trunc('month', current_date) - make_interval(months => ${monthsAgo}))::date, 'open') RETURNING id::text`, [at.org, at.property, at.lease, randomUUID()])).rows[0].id;
   await query(`INSERT INTO invoice_lines (org_id, invoice_id, line_no, charge_type, description, quantity, unit_amount_minor, amount_minor)
     VALUES ($1, $2, 1, 'rent', 'Synthetic rent', 1, 1200000, 1200000)`, [at.org, id]);
 }
+/** A tenant's report that waits for the company. */
+const report = (at: { org: string; property: string; lease: string; contact: string }) => query(`INSERT INTO payments (org_id, property_id, lease_id, payer_contact_id, currency, amount_minor, method, paid_on, source, status, submitted_at)
+  VALUES ($1, $2, $3, $4, 'TWD', 1200000, 'bank_transfer', current_date, 'tenant_portal', 'submitted', now())`, [at.org, at.property, at.lease, at.contact]);
+const monthAgo = async (months: number) => (await query<{ month: string }>("SELECT to_char(date_trunc('month', current_date) - make_interval(months => $1), 'YYYY-MM') AS month", [months])).rows[0].month;
 /** Every list of 今天 has rows: bills late, payment reports, rentals ending, repairs, a message, bank lines, month close,
  * a signing for the administrator and a failed signing invitation. */
 async function fill() {
   const admin = staff.admin.session, manager = staff.manager.session;
   for (let i = 0; i < 3; i++) await bill(await rental(`晴光路 ${i}`, "current_date - 300", "current_date + 200"), "current_date - 9");
   const ending = await rental("民生東路", "current_date - 300", "current_date + 20");
-  await query(`INSERT INTO payments (org_id, property_id, lease_id, payer_contact_id, currency, amount_minor, method, paid_on, source, status, submitted_at)
-    VALUES ($1, $2, $3, $4, 'TWD', 1200000, 'bank_transfer', current_date, 'tenant_portal', 'submitted', now())`, [ORG_ID, ending.property, ending.lease, ending.contact]);
+  // Reported now, for the bill of two months ago.
+  await bill(ending, "current_date - 40", 2);
+  await report(ending);
   for (const status of ["open", "triaged", "in_progress"]) await query(`INSERT INTO maintenance_tickets (org_id, ticket_number, property_id, status, title, created_at)
     VALUES ($1, (SELECT coalesce(max(ticket_number), 0) + 1 FROM maintenance_tickets WHERE org_id = $1), $2, $3::ticket_status, '浴室天花板滴水', now() - interval '3 days')`, [ORG_ID, ending.property, status]);
   const thread = (await query<{ id: string }>("INSERT INTO message_threads (org_id, kind, lease_id, property_id) VALUES ($1, 'lease', $2, $3) RETURNING id::text", [ORG_ID, ending.lease, ending.property])).rows[0].id;
@@ -182,25 +190,25 @@ async function open(as: Actor) {
 
 const LIMIT = 40, AT_ONCE = 4;
 type Turns = TodayPageData["turns"];
-type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; monthly: unknown; failed: TodayPageData["failed"]; urgent: unknown; html: string };
+type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; leaseSteps: unknown; monthly: unknown; failed: TodayPageData["failed"]; urgent: unknown; html: string };
 /** A refusal or a database failure is an answer to compare; anything else is a broken test and is thrown. */
 const outcome = async <T,>(read: () => Promise<T>) => { try { return { value: await read() }; } catch (error) { if (error instanceof FlowError) return { error: error.key }; throw error; } };
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
 /** What the page shows, in one comparable value; the money figure by its totals, because the old reader also returned empty rooms. */
-function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings">, urgent: unknown): Load {
-  const { turns, monthly, interim, failed, signings } = load;
-  return { turns, interim, failed, signings, urgent,
+function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings" | "leaseSteps">, urgent: unknown): Load {
+  const { turns, monthly, interim, failed, signings, leaseSteps } = load;
+  return { turns, interim, failed, signings, leaseSteps, urgent,
     monthly: monthly && { month: monthly.month, currency: monthly.defaultCurrency, noBills: monthly.noBills, totals: monthlyBillTotals(monthly.rows, monthly.defaultCurrency) },
-    html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={turns} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
-      setupFailed={signings.state === "unavailable"} signing={signings.state === "ready" && signings.rows.length ? <p>{signings.rows.length}</p> : undefined} /></AppRouterContext.Provider>) };
+    html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={withLeaseTurns(turns, signings as never, leaseSteps as never)} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
+      setupFailed={signings.state === "unavailable" || leaseSteps.state === "unavailable"} /></AppRouterContext.Provider>) };
 }
 /** The page before this change: every reader for itself, as in the old src/app/m/page.tsx. */
 const separate = (session: Session) => inRequest(async () => {
   const turns = await readTodayTurns(session), monthly = await readTodayMonthlyTurn(session);
   const legacy = await readTodayTurn(async () => ({ state: "ready" as const, data: await dashboard(session) }));
-  const signings = await readTodayTurn(() => companySigningsToday3(session));
+  const signings = await readTodayTurn(() => companySigningsToday3(session)), leaseSteps = await readTodayTurn(() => readLeaseSteps(session));
   const interim = legacy.state === "ready" ? { tickets: legacy.data.tickets, rooms: legacy.data.rooms, occupied: legacy.data.occupied } : undefined;
-  return shown(session, { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, interim, signings,
+  return shown(session, { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, interim, signings, leaseSteps,
     failed: { monthly: monthly.state === "unavailable", interim: legacy.state === "unavailable" } }, await outcome(() => readUrgentItems(session)));
 });
 const together = (session: Session) => inRequest(async () => {
@@ -223,6 +231,8 @@ test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資�
     assert.ok(load.peak <= AT_ONCE, `${role}: ${load.peak} at once`);
     const { turns } = load.value.today.props as { turns: Turns };
     assert.ok(turns.payments.state === "ready" && turns.payments.mine.length > 0);
+    assert.deepEqual(turns.payments.mine[0].bill, { month: await monthAgo(2), only: true }, `${role}: the month its link opens`);
+    assert.equal(load.statements.filter(text => text.includes("report_months")).length, 1);
     assert.ok(turns.overdue.state === "ready" && turns.overdue.others.length > 0);
     if (role !== "manager") assert.ok(turns.bank?.state === "ready" && turns.bank.count > 0 && turns.monthClose?.state === "ready" && turns.monthClose.row);
     if (role === "accountant") continue;
@@ -231,7 +241,9 @@ test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資�
     assert.ok(turns.reply?.state === "ready" && turns.reply.threads > 0);
     assert.ok(turns.inviteFailures?.state === "ready" && turns.inviteFailures.rows.length > 0);
     assert.ok(turns.snoozes?.state === "ready" && turns.snoozes.today);
-    if (role === "admin") assert.ok((load.value.today.props as { signing?: unknown }).signing, "the signing card");
+    assert.ok(turns.leaseSteps?.state === "ready" && turns.leaseSteps.rows.length > 0, `${role}: a lease that needs a step`);
+    // MGT-210: the administrator has to sign; the manager who sent it sees whom it waits for.
+    assert.deepEqual(turns.signings?.rows.map(row => [row.mine, row.companySigner !== null, row.missing.length]), [[role === "admin", role !== "admin", 2]]);
   }
 });
 
@@ -322,6 +334,8 @@ const esignLists = (at: number) => (text: string, values: unknown[]) => text.inc
 /** Each list's own statement, and the only thing that may change on the page when it fails. */
 const FAULTS: Record<string, { match: (text: string, values: unknown[]) => boolean; change: (load: Load) => Partial<Omit<Load, "turns">> & { turns?: Partial<Turns> } }> = {
   payments: { match: text => text.includes("p.counts, p.rows"), change: () => ({ turns: { payments: unavailable as never } }) },
+  bills: { match: text => text.includes("report_months"), change: ({ turns: { payments } }) => ({ turns: { payments: payments.state !== "ready" ? payments
+    : { ...payments, mine: payments.mine.map(row => ({ ...row, bill: null })), others: payments.others.map(row => ({ ...row, bill: null })) } } }) },
   overdue: { match: text => text === OVERDUE_TURNS_SQL, change: () => ({ turns: { overdue: unavailable as never } }) },
   rentals: { match: text => text === RENTAL_TURNS_SQL, change: () => ({ turns: { rentals: unavailable as never, roomUnits: {} } }) },
   bank: { match: number(2), change: () => ({ turns: { bank: unavailable as never } }) },
@@ -331,13 +345,14 @@ const FAULTS: Record<string, { match: (text: string, values: unknown[]) => boole
   monthly: { match: text => text.includes("coalesce(inv.received, 0)::text AS received"), change: () => ({ monthly: undefined, failed: { monthly: true, interim: false } }) },
   repairs: { match: text => text.includes("app.b3_staff_repair_turns("), change: () => ({ turns: { repairs: unavailable as never } }) },
   titles: { match: (text, values) => text.includes(NUMBERS) && values[7] !== null, change: () => ({ turns: { repairs: unavailable as never } }) },
-  signingAdmission: { match: text => text.includes(" AS caller"), change: () => ({ signings: unavailable, turns: { inviteFailures: unavailable as never } }) },
+  signingAdmission: { match: text => text.includes(" AS caller"), change: () => ({ signings: unavailable, leaseSteps: unavailable, turns: { inviteFailures: unavailable as never } }) },
   signings: { match: esignLists(2), change: () => ({ signings: unavailable }) },
   invites: { match: esignLists(3), change: () => ({ turns: { inviteFailures: unavailable as never } }) },
+  steps: { match: esignLists(4), change: () => ({ leaseSteps: unavailable }) },
   snoozes: { match: text => text.includes("app.b077_snooze_list("), change: () => ({ turns: { snoozes: unavailable as never } }) },
   urgent: { match: number(6), change: () => ({ urgent: { error: "errors.generic" } }) },
 };
-const data = ({ turns, interim, failed, signings, monthly, urgent }: Load) => ({ turns, interim, failed, signings, monthly, urgent });
+const data = ({ turns, interim, failed, signings, leaseSteps, monthly, urgent }: Load) => ({ turns, interim, failed, signings, leaseSteps, monthly, urgent });
 async function onlyItself(name: string, instead: string) {
   const healthy = await together(staff.admin.session);
   assert.deepEqual(new Set(Object.values(states(healthy))), new Set(["ready"]));
@@ -360,7 +375,7 @@ test("MGT-193-AC1：一張清單出錯，其他清單照常", async () => {
 });
 test("MGT-193-AC1：一張清單超過時間上限，只有它讀不到，整頁仍在期限內", async () => {
   // One of each way a list is read: a statement of its own, a shared one, the gateway, and the last read.
-  for (const name of ["payments", "bank", "monthly", "interim", "repairs", "signingAdmission", "signings", "snoozes"]) {
+  for (const name of ["payments", "bills", "bank", "monthly", "interim", "repairs", "signingAdmission", "signings", "snoozes"]) {
     const started = Date.now();
     await onlyItself(name, "SELECT pg_sleep(60)");
     const took = Date.now() - started;
@@ -432,8 +447,8 @@ test("只剩一條連線時，整頁照樣很快讀完，每張清單都有", as
   const load = await pooled(1, () => open(staff.admin));
   const took = Date.now() - started;
   console.log(`one connection: ${load.statements.length} statements, ${took} ms`);
-  const { turns, monthly, interim, signing } = load.value.today.props as unknown as { turns: Turns; monthly: unknown; interim: unknown; signing: unknown };
-  assert.ok(allRead(turns)); assert.ok(monthly && interim && signing);
+  const { turns, monthly, interim } = load.value.today.props as unknown as { turns: Turns; monthly: unknown; interim: unknown };
+  assert.ok(allRead(turns)); assert.ok(monthly && interim && turns.signings?.rows.length);
   assert.ok(load.statements.length <= LIMIT, `${load.statements.length} statements`);
   assert.ok(took < 3_000, `${took} ms`);
   for (const role of ["manager", "accountant"] as const) {
@@ -478,6 +493,90 @@ test("住在裡面的同住人傳的訊息，也算待你回覆", async () => {
   await query("INSERT INTO messages (org_id, thread_id, sender_contact_id, body) VALUES ($1, $2, $3, 'Synthetic question')", [ORG_ID, thread, occupant]);
   assert.equal(await count(), before + 1);
   await same(staff.admin.session, "with an occupant's message");
+});
+
+const paid = (load: Load) => load.turns.payments.state === "ready" ? load.turns.payments.mine : assert.fail(load.turns.payments.state);
+test("MGT-125：回報的帳單在較早的月份，連結打開那個月，和原本的讀法一樣；月份讀不到時也一樣", async () => {
+  const { session } = staff.admin, month = await monthAgo(2), link = `href="/m/payments?month=${month}&amp;`;
+  const page = await same(session, "a bill of two months ago");
+  assert.deepEqual(paid(page).map(row => row.bill), [{ month, only: true }]);
+  assert.ok(page.html.includes(link));
+  // The month can't be read: the row and the count stay, and the link opens the list of reports.
+  const before = await broken(FAULTS.bills.match, "SELECT 1/0", () => separate(session)), after = await broken(FAULTS.bills.match, "SELECT 1/0", () => together(session));
+  assert.deepEqual(after, before);
+  assert.deepEqual(paid(after).map(row => row.bill), [null]);
+  assert.ok(!after.html.includes(link) && after.html.includes('href="/m/payments?tab=yours"'));
+});
+test("MGT-125：已結束租約的帳單月份，照 lease_end_invoices 的開關，和原本的讀法一樣", async () => {
+  const { session } = staff.admin, KEY = "lease_end_invoices", month = await monthAgo(3);
+  const ended = await rental("舊約路", "current_date - 400", "current_date - 30", "ended");
+  await bill(ended, "current_date - 70", 3); await report(ended);
+  const ofEnded = (load: Load) => paid(load).find(row => row.leaseId === ended.lease)?.bill;
+  const company = (key: string, on: boolean) => query("UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object($2::text, $3::boolean) WHERE id = $1", [ORG_ID, key, on]);
+  assert.equal(ofEnded(await same(session, "off")), null);
+  await query(`INSERT INTO platform_settings (key, value) VALUES ($1, jsonb_build_object('enabled', true, 'allowed_org_ids', jsonb_build_array($2::text)))
+    ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [KEY, ORG_ID]);
+  assert.equal(ofEnded(await same(session, "platform only")), null);
+  await company(KEY, true);
+  assert.deepEqual(ofEnded(await same(session, "on")), { month, only: true });
+  await query("UPDATE platform_settings SET value = value || '{\"allowed_org_ids\":[]}' WHERE key = $1", [KEY]);
+  assert.equal(ofEnded(await same(session, "not on the allow list")), null);
+  await company(KEY, false);
+});
+/** 收款 at the address a row opens, as the server renders it. An error inside the page fails the test. */
+async function moneyPage(as: Actor, href: string) {
+  token = as.token; process.env.CONDOLA_ENV = "staging";
+  return inRequest(async () => {
+    const page = await PaymentsPage({ searchParams: Promise.resolve(Object.fromEntries(new URL(href, "http://127.0.0.1").searchParams)) });
+    const errors: unknown[] = [];
+    const { prelude } = await prerenderToNodeStream(<AppRouterContext.Provider value={router}>{page}</AppRouterContext.Provider>, { onError: error => { errors.push(error); } });
+    let html = "";
+    for await (const chunk of prelude) html += chunk;
+    if (errors.length) throw errors[0];
+    return html;
+  });
+}
+test("MGT-210-AC3：新租客在十二月回報一月的第一張帳單（租金加押金），今天那一列打開一月的待確認繳款，確認面板已打開", async () => {
+  const org = (await query<{ id: string }>(`INSERT INTO organizations (name, country_code, default_currency, timezone) VALUES ('Synthetic first bill', 'TW', 'TWD', 'Asia/Taipei') RETURNING id::text`)).rows[0].id;
+  await allOn(org);
+  await query("UPDATE organizations SET feature_flags = feature_flags || '{\"daily_ops_pay_confirm\":true}' WHERE id = $1", [org]);
+  await query(`INSERT INTO platform_settings (key, value) VALUES ('daily_ops_pay_confirm', jsonb_build_object('enabled', true, 'allowed_org_ids', jsonb_build_array($1::text)))
+    ON CONFLICT (key) DO UPDATE SET value = excluded.value`, [org]);
+  // Moves in on 1 January 2027; the first bill is January's, due in December, and is reported as paid in December.
+  const home = await rental("新生南路", "'2027-01-01'", "'2027-12-31'", "active", org);
+  const invoice = (await query<{ id: string }>(`INSERT INTO invoices (org_id, property_id, lease_id, invoice_number, currency, issue_date, due_date, period_start, period_end, status)
+    VALUES ($1, $2, $3, $4, 'TWD', '2026-12-20', '2026-12-29', '2027-01-01', '2027-01-31', 'open') RETURNING id::text`, [org, home.property, home.lease, randomUUID()])).rows[0].id;
+  await query(`INSERT INTO invoice_lines (org_id, invoice_id, line_no, charge_type, description, quantity, unit_amount_minor, amount_minor)
+    VALUES ($1, $2, 1, 'rent', 'Synthetic rent', 1, 1200000, 1200000), ($1, $2, 2, 'deposit', 'Synthetic deposit', 1, 2400000, 2400000)`, [org, invoice]);
+  const payment = (await query<{ id: string }>(`INSERT INTO payments (org_id, property_id, lease_id, payer_contact_id, currency, amount_minor, method, paid_on, source, status, submitted_at)
+    VALUES ($1, $2, $3, $4, 'TWD', 3600000, 'bank_transfer', '2026-12-22', 'tenant_portal', 'submitted', '2026-12-22T04:00:00Z') RETURNING id::text`, [org, home.property, home.lease, home.contact])).rows[0].id;
+  const href = `/m/payments?month=2027-01&tab=yours&confirm=${payment}`, row = `id="bill-${home.lease}"`, panel = 'data-testid="pay-confirm-rows"';
+  for (const role of ["admin", "manager", "accountant"] as const) {
+    const viewer = await actor(role, org);
+    const today = await same(viewer.session, role);
+    assert.deepEqual(paid(today).map(item => [item.id, item.bill]), [[payment, { month: "2027-01", only: true }]], role);
+    assert.ok(today.html.includes(`href="${href.replaceAll("&", "&amp;")}"`), `${role}: the row's own link`);
+    const load = await open(viewer);
+    console.log(`first bill, ${role}`, `${load.statements.length} statements, ${load.peak} at once`);
+    assert.ok(load.statements.length <= LIMIT && load.peak <= AT_ONCE, role);
+    const january = await moneyPage(viewer, href);
+    assert.ok(january.includes('data-month="2027-01"') && january.includes(row), `${role}: January lists the bill`);
+    assert.match(january, /aria-current="page"[^>]*data-testid="money-tab-yours"/, role);
+    assert.equal(january.split(panel).length, 2, `${role}: the confirm panel is open`);
+    assert.match(january, new RegExp(`name="paymentId"[^>]*value="${payment}"`), `${role}: it confirms this report`);
+    // Where the row used to lead: December does not list the bill, and no panel is open.
+    const december = await moneyPage(viewer, "/m/payments?month=2026-12&tab=yours");
+    assert.ok(december.includes('data-month="2026-12"') && !december.includes(row) && !december.includes(panel), role);
+  }
+});
+test("沒有任何回報時，不多問帳單月份", async () => {
+  const org = (await query<{ id: string }>(`INSERT INTO organizations (name, country_code, default_currency) VALUES ('Synthetic empty', 'TW', 'TWD') RETURNING id::text`)).rows[0].id;
+  await allOn(org);
+  const { session } = await actor("admin", org);
+  const load = await counted(() => together(session));
+  assert.deepEqual(paid(load.value), []);
+  assert.ok(!load.statements.some(text => text.includes("report_months")));
+  await same(session, "no reports");
 });
 
 test("有自訂角色的公司：仍用原本的讀法，同時最多 4 句", async () => {

@@ -571,6 +571,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
   const ended = { ended: true, endDate: "2026-11-30", stop: null, bills: [RENT], canStop: true, canVoid: true, counted: true };
   const data = { month: "2026-11", tab: "all", bills: { state: "ready", rows: [{ leaseId: LEASE, status: "overdue", leaseEnd: ended }] }, reports: { state: "forbidden" } };
   const pageModule = compile("src/components/v3/m/money/page.tsx", {
+    "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
     "./screenshot": { ConfirmScreenshot: () => null },
     "../../../../server/money-page": { readMoneyPage: async () => data },
@@ -587,6 +588,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     // MGT-169 (harness only): read only for a submitted panel or ?rlog=, which this fixture never has.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
+    "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => assert.fail("OFF") }, "./confirmed-line": {},
     "../../../../server/errors": { FlowError }, "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => null, PayConfirmDrawer: () => null },
     "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "", emptyMonth: "" }) },
   }) as { MoneyMonthPage: (p: { session: Session; params: object }) => Promise<React.ReactElement> };

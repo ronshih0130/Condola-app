@@ -294,6 +294,16 @@ test("live/sandbox rows remain separate, live parent pin is required, sandbox-on
   const staff = { ...o.staff.admin, orgId: sb, environment: "sandbox" as const };
   assert.deepEqual((await read(staff)).rows.map(r => r.id), [sandbox]);
   assert.deepEqual((await read(o.staff.admin)).rows.map(r => r.id), [live]);
+  // MGT-200: confirming a payment by a match asks for the owner's month, in a sandbox too.
+  const property = (await query<{ id: string }>("INSERT INTO properties (org_id,name,country_code,currency,timezone) VALUES ($1,'Synthetic sandbox','TW','TWD','Asia/Taipei') RETURNING id::text", [sb])).rows[0].id;
+  const unit = (await query<{ id: string }>("INSERT INTO units (org_id,property_id,label,rental_mode) VALUES ($1,$2,'Synthetic unit','whole_unit') RETURNING id::text", [sb, property])).rows[0].id;
+  const lease = (await query<{ id: string }>(`INSERT INTO leases (org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES ($1,$2,$3,$3,'active','imported','2029-01-01','2031-01-01','TWD',0) RETURNING id::text`, [sb, property, unit])).rows[0].id;
+  const invoice = (await query<{ id: string }>("INSERT INTO invoices (org_id,property_id,lease_id,invoice_number,currency,due_date,status) VALUES ($1,$2,$3,$4,'TWD','2030-05-10','open') RETURNING id::text", [sb, property, lease, randomUUID()])).rows[0].id;
+  await query("INSERT INTO invoice_lines (org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES ($1,$2,1,'rent','Synthetic',1000,1000)", [sb, invoice]);
+  const reported = await payment({ ...sandboxOrg, property, lease }, { status: "submitted", date: "2026-01-05" });
+  assert.equal(await decideBankMatch(staff, { bankId: sandbox, paymentId: reported, decision: "match", reason: "confirmed_amount" }), true);
+  assert.equal((await query("SELECT status::text FROM payments WHERE id=$1", [reported])).rows[0].status, "confirmed");
   await assert.rejects(bankMonth({ ...staff, liveOrgId: sb }, { month: MONTH }, ON), denied);
   await assert.rejects(bankMonth({ ...staff, environment: "live" }, { month: MONTH }, ON), denied);
   const isolated = await user();

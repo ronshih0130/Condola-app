@@ -1,5 +1,6 @@
 import React from "react";
 import { ownerMoney, ownerOverview, ownerSummary } from "../../../../server/b062-owner-overview";
+import type { OwnerUnits } from "../../../../server/b092-owner-units";
 import type { Session } from "../../../../server/types";
 import { OwnerOverviewError, OwnerOverviewNoPerm, OwnerOverviewView, OwnerSummaryLink } from "../../owner/overview";
 import { OwnerUnitsView } from "../../owner/units";
@@ -22,15 +23,16 @@ export async function OwnerOverviewPage({ session, params = {} }: { session: Ses
   const anchor = asked && result.units.some(row => row.propertyId === asked) ? asked : undefined;
   return <>
     {anchor ? <><NotificationStyles /><NotificationContextLine context={readNotificationContext(params)} locale={session.locale} now={new Date()} /></> : null}
-    <OwnerOverviewView units={result.units} money={result.money} locale={session.locale} />
+    <OwnerOverviewView units={result.units} money={result.money} locale={session.locale} calendar={session.calendar} />
     {/* OWN-33-AC1: 「我的物件」 (RO-UNITS, with the RO-UNIT panel links) below the O-OVW cards. */}
-    <OwnerUnitsView result={{ state: "ready", rows: result.units }} locale={session.locale} anchorProperty={anchor} />
+    <OwnerUnitsView result={{ state: "ready", rows: result.units }} locale={session.locale} calendar={session.calendar} anchorProperty={anchor} />
   </>;
 }
 
-/** O-HOME / O-EMPTY summary row: only with data; a failed or forbidden read shows no row (never a guessed number). */
-export async function OwnerSummaryRow({ session }: { session: Session }) {
-  const money = await ownerMoney(session);
+/** O-HOME / O-EMPTY summary row: only with data; a failed or forbidden read shows no row (never a guessed number).
+ * `units` is this request's own ownerUnits answer when 首頁 has it: the same admission, not read a second time. */
+export async function OwnerSummaryRow({ session, units }: { session: Session; units?: OwnerUnits }) {
+  const money = await ownerMoney(session, units ? { units: async () => units } : {});
   const summary = money.state === "ready" ? ownerSummary(money.money) : null;
   return summary ? <OwnerSummaryLink summary={summary} locale={session.locale} /> : null;
 }

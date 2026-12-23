@@ -9,10 +9,11 @@ import { AI_CHECK_LIST, judge, nextStep } from "./ai-check-list";
 import { aiRequest, createAiExtract, HELPER_AI_KEY, mostNano, type AiDeps } from "./ai-extract";
 import type { AiSpend, AiUsage } from "./ai-spend";
 import { forAi, saidFields, textForAi } from "./ai-text";
-import { DANGER_ROWS } from "./danger";
+import { DANGER_ROWS, findDanger } from "./danger";
 import { NO_FIELDS, type RepairContext } from "./extract";
 import { createHelperResponder } from "./respond";
 import type { HelperDraft, HelperStore } from "./store";
+import { startsRepair } from "./words";
 
 const env = { CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: "2026-12-29T00:00:00+08:00", CRON_SECRET: "local-cron", [HELPER_AI_KEY]: "local-made-up-key" };
 const now = new Date("2026-12-22T04:00:00Z");
@@ -189,10 +190,10 @@ const say = (text: string, userId = ron) => ({ webhookEventId: `e-${++serial}`, 
 function group(m: ReturnType<typeof model>, spend = counter().spend, draft: HelperDraft | null = null, log: (code: string) => void = () => {}) {
   let tenant = "", confirms = 0;
   const refuse = async () => assert.fail("not expected");
-  const store: HelperStore = { joinReady: refuse, redeem: refuse, saveUrgent: async () => true, left: refuse, presented: async () => true, unclear: async () => true, gone: refuse, answer: refuse,
+  const store: HelperStore = { greet: refuse, joined: refuse, parted: refuse, speaker: async () => "staff", redeem: refuse, saveUrgent: async () => true, left: refuse, noticeRound: async () => 0, told: refuse, presented: async () => true, unclear: async () => true, gone: refuse, answer: refuse,
     context: async () => ({ setupId: "s", orgId: org, company: "範例物業", phone: "", isTenant: false }), entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
-    turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", agreed: true, draft } : null; },
-    begin: async (_c, _g, _p, _m, text) => ({ id: "d", version: 1, text }), advance: async () => true, drop: async () => true, sayOnce: async () => true,
+    turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", reads: true, tell: false, draft } : null; },
+    begin: async (_c, _g, _p, _m, text) => ({ id: "d", version: 1, text, replaced: false }), show: async () => true, press: async () => null, drop: async () => true, sayOnce: async () => true,
     confirm: async () => { confirms++; return null; } };
   const helper = createHelperResponder({ env, now: () => now, store, log: () => {}, extract: reader(m, { spend, tryMs: 30, log }) });
   return { helper, confirms: () => confirms, async run(raw: WebhookEvent) {
@@ -267,6 +268,14 @@ test("PLT-42 check 6: at least 30 made-up messages, each with an expected result
   // Even a model that fills everything in cannot turn an unclear message into a draft.
   for (const one of unclear) assert.notEqual(nextStep(one.question, { status: "ok", fields: saidFields({ item: "冷氣", symptom: "不冷", started: "昨天", slots: ["weekday_day", "weekday_evening", "weekend"] }, textForAi(one.text) ?? "", { asked: one.question === "time", entry: forAi(one.text).entry }) }), "draft", one.text);
   assert.deepEqual(judge(AI_CHECK_LIST[1], { status: "ok", fields: { item: "冰箱", symptom: "不冷", started: null, slots: ["weekend"] } }), { invented: ["symptom", "slots"], missed: [], wrong: ["item"] });
+  // PLT-78-AC8: at least ten everyday sentences whose only right answer is silence, and they get here by an added word only.
+  const quiet = AI_CHECK_LIST.filter(one => one.quiet); assert.ok(quiet.length >= 10);
+  for (const one of quiet) {
+    assert.equal(startsRepair(one.text), "maybe", one.text); assert.equal(findDanger(one.text), null, one.text);
+    assert.equal(nextStep(one.question, { status: "ok", fields: { item: "車子", symptom: "卡住", started: null, slots: [] } }, one.text), "silent", one.text);
+    assert.notEqual(nextStep(one.question, { status: "unclear", broken: true }, one.text), "silent", one.text);
+  }
+  for (const text of ["車子卡住了", "他都沒反應", "我手機螢幕破了", "家裡沒水喝了"]) assert.ok(quiet.some(one => one.text === text), text);
   assert.deepEqual(judge(AI_CHECK_LIST[0], { status: "unclear" }), { invented: [], missed: ["item", "symptom", "started"], wrong: [] });
 });
 test("PLT-42 check 6: the list runs only on staging, in the window, with the cron secret, through the same counter", async () => {
@@ -275,10 +284,10 @@ test("PLT-42 check 6: the list runs only on staging, in the window, with the cro
   const deps = { env, now, fetch: m.fetch, log: () => {}, spend: { ...c.spend, reserve: async (purpose: "group" | "check", nano: number) => { purposes.push(purpose); return c.spend.reserve(purpose, nano); } } };
   for (const [request, over] of [[post("1", "wrong"), {}], [post(), { CONDOLA_ENV: "production" }], [post(), { HELPER_GROUP_TEST_UNTIL: undefined }], [post(), { CRON_SECRET: undefined }]] as const)
     assert.equal((await runAiCheck(request, { ...deps, env: { ...env, ...over } })).status, 404);
-  for (const part of ["0", "5", "x", "1.5"]) assert.equal((await runAiCheck(post(part), deps)).status, 400);
+  for (const part of ["0", "7", "x", "1.5"]) assert.equal((await runAiCheck(post(part), deps)).status, 400);
   assert.equal(m.sent.length, 0);
   const seen: number[] = [];
-  for (const part of ["1", "2", "3", "4"]) {
+  for (const part of ["1", "2", "3", "4", "5", "6"]) {
     const response = await runAiCheck(post(part), deps); assert.equal(response.status, 200);
     const { results } = await response.json() as { results: { id: number; status: string; usd: number; invented: string[] }[] };
     seen.push(...results.map(one => one.id));

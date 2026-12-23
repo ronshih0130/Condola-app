@@ -161,6 +161,8 @@ async function runRoute(opts: { v3: boolean; result?: unknown; unitId?: string; 
           return { rows: [{ result: opts.result }] };
         } })) as never });
     } },
+    // OWN-39: no next lease in these renders (own39-next-lease.integration.test.tsx has them).
+    "@/server/own39-next-lease-files": { nextLeaseFiles: async () => assert.fail("no file read without a next lease") },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => { calls.push("v3"); return opts.v3; } },
     "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
     "@/server/session": { getSession: async () => owner },

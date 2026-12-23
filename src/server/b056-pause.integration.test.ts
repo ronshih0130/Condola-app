@@ -275,7 +275,8 @@ const CLASSIFIED: Record<string, Entry> = {
   // RECIPIENT's member row; no pause test, as for every other center kind).
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.
   // Same classification and active counts; fingerprint covers the final combined body and execution context.
-  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "a54602b3f821753318a9e7e9a8c98857" }, // validates the RECIPIENT of a notification row; MGT-176-AC10 center-only owner notice; MGT-201-AC6 adds a tenant/owner branch that reads no membership
+  // Spec-Change: MGT-202-AC6 adds one tenant-only branch (the move-out date notice); it reads no member row, so class and counts stay.
+  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "b36e5933f4661e2d0487582de7edf2fe" }, // validates the RECIPIENT of a notification row; MGT-176-AC10 center-only owner notice; MGT-201-AC6 adds a tenant/owner branch that reads no membership; MGT-202-AC6 adds a tenant one
   "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "f602004a04b778feb545a5f935379207" }, // the predicate itself (kept-member lookup)
   "public.fn_org_bootstrap()": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "6e55553fa6d14401368d74b850b5806f" }, // inserts the creator's own row with the literal 'active'
   // B-059 RLS helpers: they only NARROW ticket visibility for an active maintenance member while maint_unit_assign is
@@ -291,6 +292,10 @@ const CLASSIFIED: Record<string, Entry> = {
   // person who issued that version). It authorises no one: admission is the versions_for predicate (app.is_member /
   // issued + app.is_my_contact), which already applies pause. No 'active' literal.
   "app.b014_statement_actors_for(p_statement uuid)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "422fe2d91dd3dce07e1a710d643c90b3" },
+  // PLT-77-AC9 (20261231235400): which things a joined account left on a contact. The org_members read, status-agnostic by
+  // design, only keeps a login's own staff work (its comments and photos) from counting as something the tenant left. It
+  // authorises no one and no API role may execute it. No 'active' literal.
+  "app.plt77_left_data(p_org uuid, p_contact uuid, p_user uuid, p_until timestamp with time zone)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "102c0305d9eb9e1e11cf743a30586352" },
 };
 // Reachable plpgsql functions that run dynamic SQL. Each was read: the statement is a fixed
 // LOCK TABLE over regclass arguments and can call no function. Pinned, so a change re-opens it.

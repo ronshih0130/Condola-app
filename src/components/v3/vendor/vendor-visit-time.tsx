@@ -62,7 +62,7 @@ export function VendorVisitTimeForm({token,visit,nowIso,autoAgree,phone,locale="
   if(!days.length)return <section className="v-token-card v-case-card" role="alert"><p>{copy.unavailable}</p><button type="button" className="v-token-secondary" onClick={()=>window.location.reload()}>{copy.retry}</button></section>;
   if(visit.blocker!==null||visit.choice!=="home")return null;
   return <section className="v-token-card v-case-card" data-testid="b095-visit-picker">
-    <p className="v-case-help">{copy.tenantSlots}：{visit.slots.map(slot=>copy.slot[slot]).join("、")}</p>
+    {visit.slots.length?<p className="v-case-help">{copy.tenantSlots}：{visit.slots.map(slot=>copy.slot[slot]).join("、")}</p>:null}
     <form onSubmit={event=>{event.preventDefault();void submit();}}>
       <fieldset className="v-visit-group" disabled={blocked}>
         <legend>{copy.day}</legend>

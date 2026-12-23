@@ -4,17 +4,19 @@ import { customRolesAdmitted, guardEffectiveSession } from "./b017-custom-role-g
 import { readTodaySnoozes, snoozeCandidates } from "./b077-today-snooze";
 import { todayBillsNotice } from "./b169-bills";
 import { BANK_ADMISSION_SQL_FOR_TEST } from "./b3-bank-month";
+import { reportBillsFrom, reportBillsParams, reportBillsSql, type ReportBill, type ReportBillRow } from "./b3-money-month";
 import { OVERDUE_TURN_LIST_LIMIT, OVERDUE_TURNS_SQL, overdueTurnsFrom, type OverdueTurnListRow } from "./b3-overdue-turns";
 import { PAYMENT_TURN_LIST_LIMIT, PAYMENT_TURNS_SQL, paymentTurnsFrom, type PaymentTurnCount, type PaymentTurnListRow } from "./b3-payment-turns";
 import { RENTAL_TURN_LIST_LIMIT, RENTAL_TURNS_SQL, rentalToday, rentalTurnsFrom, type RentalTurnCount, type RentalTurnListRow } from "./b3-rental-turns";
 import { staffRepairTodayTurns } from "./b3-repair-turns";
 import { monthCloseFrom, TODAY_BANK_SQL_FOR_TEST, TODAY_KIND_FLAGS, TODAY_MONTH_CLOSE_SQL_FOR_TEST, TODAY_REPLY_SQL_FOR_TEST, type MonthCloseSqlRow } from "./b3-today-kinds";
 import { repairFactsFrom, repairFactsSql, todayRepairRows, type RepairFactRow, type RepairJobFacts } from "./b3-today-repairs";
-import { companySwitchOn, ownSwitch, readCompanySwitches } from "./company-switches";
+import { companySwitchOn, leaseEndSwitchOn, ownSwitch, readCompanySwitches } from "./company-switches";
 import { svc, tx } from "./db";
-import { FlowError } from "./errors";
+import { FlowError, logServerError } from "./errors";
 import { companySigningsToday3 } from "./esign/signer-ui";
 import { readTodaySignings } from "./esign/today-reads";
+import { readLeaseSteps } from "./today-lease-steps";
 import { helperUrgentAudience, URGENT_ITEMS_SQL, type UrgentItem } from "./helper-urgent";
 import { isMoveOutNoticeGloballyEnabled, moveOutNoticeAdmitted } from "./move-out-notice";
 import { requireOrgScope } from "./org-guard";
@@ -47,6 +49,8 @@ export type TodayPageData = {
   /** A figure that could not be read, as opposed to one that is not for this person (MGT-193-AC1). */
   failed: { monthly: boolean; interim: boolean };
   signings: Awaited<ReturnType<typeof companySigningsToday3>> | { state: "off" } | { state: "unavailable" };
+  /** MGT-191: the leases that still need a step before they are signed. */
+  leaseSteps: Awaited<ReturnType<typeof readLeaseSteps>> | { state: "off" } | { state: "unavailable" };
   /** Urgent items read with the rest; undefined = the section reads for itself. */
   urgent?: () => Promise<UrgentItem[] | null>;
 };
@@ -73,7 +77,7 @@ export async function readTodaySeparately(session: Session): Promise<TodayPageDa
     if (free) free -= 1; else await new Promise<void>(resolve => waiting.push(resolve));
     try { return await read(); } finally { const next = waiting.shift(); if (next) next(); else free += 1; }
   };
-  const [turns, monthly, legacy, signings] = await Promise.all([
+  const [turns, monthly, legacy, signings, leaseSteps] = await Promise.all([
     readTodayTurns(session, {
       enabled: s => turn(() => TODAY_READS.enabled(s)), payments: s => turn(() => TODAY_READS.payments(s)),
       rentals: s => turn(() => TODAY_READS.rentals(s)), overdue: s => turn(() => TODAY_READS.overdue(s)),
@@ -86,8 +90,9 @@ export async function readTodaySeparately(session: Session): Promise<TodayPageDa
     readTodayTurn(() => turn(async () => ({ state: "ready" as const, data: await dashboard(session) })), "interim"),
     // MGT-158-AC6: independent of the operations rows; a failed read is T-FAIL, never "all done".
     readTodayTurn(() => turn(() => companySigningsToday3(session)), "signings"),
+    readTodayTurn(() => turn(() => readLeaseSteps(session)), "leaseSteps"),
   ]);
-  return { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, signings,
+  return { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, signings, leaseSteps,
     interim: legacy.state === "ready" ? { tickets: legacy.data.tickets, rooms: legacy.data.rooms, occupied: legacy.data.occupied } : undefined,
     failed: { monthly: monthly.state === "unavailable", interim: legacy.state === "unavailable" } };
 }
@@ -125,7 +130,7 @@ const NUMBERS_SQL = `SELECT
   set_config('statement_timeout', $9::text, true)`;
 type Numbers = {
   bank: { count: number; oldestMonth: string | null; since: string | null } | null; monthClose: MonthCloseSqlRow | null;
-  reply: { threads: number; oldest: string | null } | null; interim: { tickets: number; rooms: number; occupied: number } | null;
+  reply: { threads: number; oldest: string | null; onlyThread: string | null } | null; interim: { tickets: number; rooms: number; occupied: number } | null;
   urgent: UrgentItem[] | null; repairs: RepairFactRow[] | null;
 };
 type NumberKey = keyof Numbers;
@@ -160,9 +165,8 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
 
   let paymentsNext = switches !== null && access.paymentAllowed;
   const person = new SharedRead<{ viewer: Admission; limit: Limit }>(
-    async work => tx(session.userId, work, requireOrgScope(session), { isolation: "repeatable read", readOnly: true }),
+    async work => tx(session.userId, work, requireOrgScope(session), { isolation: "repeatable read", readOnly: true, statementLimitMs: 2_000 }),
     async client => {
-      await client.query("SET LOCAL statement_timeout = '2s'");
       const viewer = (await client.query<Admission>(ADMISSION_SQL,
         [org, session.sessionId, session.userId, session.environment, session.liveOrgId, paymentsNext ? "off" : "on"])).rows[0];
       if (!viewer) throw new Error("Missing Today admission");
@@ -191,12 +195,18 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     }), source) : absent;
 
   async function readLists() {
-    const payments = await list("payments", access.paymentAllowed, viewer => viewer.money, async client => {
+    const reports: { row?: { counts: PaymentTurnCount[]; rows: PaymentTurnListRow[] } } = {};
+    const listed = await list("payments", access.paymentAllowed, viewer => viewer.money, async client => {
       const row = (await client.query<{ counts: PaymentTurnCount[]; rows: PaymentTurnListRow[] }>(
-        `SELECT p.counts, p.rows, set_config('enable_seqscan', 'on', true) FROM (${PAYMENT_TURNS_SQL}) p`, [org, PAYMENT_TURN_LIST_LIMIT])).rows[0];
-      return paymentTurnsFrom(row.counts, row.rows);
+        // The planner hint stays for the bills' months, which end it; with no report it ends here.
+        `SELECT p.counts, p.rows, set_config('enable_seqscan', CASE WHEN jsonb_array_length(p.rows) > 0 THEN 'off' ELSE 'on' END, true)
+           FROM (${PAYMENT_TURNS_SQL}) p`, [org, PAYMENT_TURN_LIST_LIMIT])).rows[0];
+      const turns = paymentTurnsFrom(row.counts, row.rows, new Map());
+      reports.row = row;
+      return turns;
     });
     paymentsNext = false;
+    const payments = reports.row?.rows.length ? await withBills(reports.row) : listed;
     const overdue = await list("overdue", access.paymentAllowed, viewer => viewer.money, async client => {
       const row = (await client.query<{ counts: { count: number }[]; rows: OverdueTurnListRow[] }>(OVERDUE_TURNS_SQL,
         [org, new Date().toISOString(), session.environment, OVERDUE_TURN_LIST_LIMIT])).rows[0];
@@ -213,6 +223,19 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       return rentalTurnsFrom(row.counts, row.rows);
     });
     return { payments, overdue, rentals, roomUnits };
+  }
+
+  /** The month of each report's bill, which only decides where its row's link opens. When it can't be read, the rows and
+   * counts stand without it, as in staffPaymentTurns. */
+  async function withBills({ counts, rows }: { counts: PaymentTurnCount[]; rows: PaymentTurnListRow[] }) {
+    const bills = await person.read(async (client, { viewer }) => {
+      if (viewer.money !== true) throw refused();
+      return reportBillsFrom((await client.query<{ bills: ReportBillRow[] }>(
+        `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS bills, set_config('enable_seqscan', 'on', true)
+           FROM (${reportBillsSql(leaseEndSwitchOn(switches!))}) b`,
+        reportBillsParams(org, rows.map(row => ({ id: row.id, lease: row.lease_id })), new Date()))).rows[0].bills);
+    }).catch(error => { logServerError("b3_today_payment_bills", error); return new Map<string, ReportBill>(); });
+    return paymentTurnsFrom(counts, rows, bills);
   }
 
   /** `repairIds`: the repairs whose titles are still to be read, or null. */
@@ -254,7 +277,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       !switches || !allowed ? absent : !viewer ? { state: admitted.state as "off" | "unavailable" } : wanted(key) ? readTodayTurn(read, key === "monthClose" ? "month_close" : key) : off;
     const bank = await number("bank", access.bankAllowed, async () => { const { count, oldestMonth, since }: NonNullable<Numbers["bank"]> = await one("bank"); return { state: "ready" as const, count, oldestMonth, since }; });
     const monthClose = await number("monthClose", access.monthCloseAllowed, async () => monthCloseFrom(await one("monthClose")));
-    const reply = await number("reply", access.replyAllowed, async () => { const { threads, oldest }: NonNullable<Numbers["reply"]> = await one("reply"); return { state: "ready" as const, threads, oldest }; });
+    const reply = await number("reply", access.replyAllowed, async () => { const { threads, oldest, onlyThread }: NonNullable<Numbers["reply"]> = await one("reply"); return { state: "ready" as const, threads, oldest, ...(onlyThread ? { onlyThread } : {}) }; });
     const interim: TodayFigure<NonNullable<Numbers["interim"]>> = viewer
       ? await readTodayTurn(async () => ({ state: "ready" as const, data: await one("interim") }), "interim") : { state: admitted.state as "off" | "unavailable" };
     const unread = () => new Error("Missing Today admission");
@@ -323,6 +346,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       turns: withSnoozes, monthly: monthly.state === "ready" ? monthly.data : undefined, interim: interim.state === "ready" ? interim.data : undefined,
       failed: { monthly: monthly.state === "unavailable", interim: interim.state === "unavailable" },
       signings: await readTodayTurn(async () => { if (signing.signings.status === "rejected") throw signing.signings.reason; return signing.signings.value; }, "signings"),
+      leaseSteps: await readTodayTurn(async () => { if (signing.leaseSteps.status === "rejected") throw signing.leaseSteps.reason; return signing.leaseSteps.value; }, "leaseSteps"),
       ...(helperUrgentAudience(session) ? { urgent: async () => { if (urgent.status === "rejected") throw urgent.reason; return urgent.value; } } : {}),
     };
   }

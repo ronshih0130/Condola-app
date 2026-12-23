@@ -4,6 +4,7 @@ import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { generateFullBillsAction } from "../../../../server/j32-full-bill-actions";
 import { generateBillsAction } from "../../../../server/b169-actions";
 import { billPostingEnabledForOrg, billsView, readBillPreview } from "../../../../server/b169-bills";
+import { moveOutDateOffered } from "../../../../server/move-out-date";
 import { BILLS_PATH, billsHref, validBillMonth } from "../../../../server/b169-paths";
 import { can } from "../../../../server/perms";
 import type { Session } from "../../../../server/types";
@@ -44,6 +45,7 @@ async function FullBillsBody({ session, month }: { session: Session; month?: str
   if (preview.state === "forbidden") redirect("/m/noperm?need=stmt.generate");
   if (preview.state !== "ready") return <BillsFailed locale={session.locale} retryHref={month ? billsHref(month, false) : BILLS_PATH} />;
   const addLease = session.kind === "staff" && (session.customRole?.nativeRole ?? session.role) === "admin" && can(session, "leases.edit");
+  const moveOut = await moveOutDateOffered(session);
   const posting = await billPostingEnabledForOrg(session.orgId);
-  return <FullBillsPage key={`${session.orgId}:${preview.month}`} view={fullBillView(preview)} locale={session.locale} addLease={addLease} action={posting ? generateFullBillsAction : undefined} />;
+  return <FullBillsPage key={`${session.orgId}:${preview.month}`} view={fullBillView(preview)} locale={session.locale} addLease={addLease} moveOut={moveOut} action={posting ? generateFullBillsAction : undefined} />;
 }

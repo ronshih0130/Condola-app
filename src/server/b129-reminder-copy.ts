@@ -1,16 +1,21 @@
 /** PLT-57-AC1/AC3, Round 26 grill Q2 A. G2 updates Round 26 bill reminders; G3 applies to tenant contact copy. */
 import { MAIL_FOOTER, renderTemplate } from "./mail-copy";
 import type * as legacy from "./mail-copy";
+import { SERVICE_EMAIL } from "./mail";
 
 const STAFF_END = "此信依你的通知設定寄出，可在「設定 › 通知設定」關閉。";
 const TENANT_END = "此信由租多啦代{company}寄出。租多啦是{company}使用的管理軟體，不經手租金與押金；如有疑問，請聯絡{company}。\n\n通知可在租多啦的「通知」頁調整。";
 
-function render(subject: string, body: string, vars: Record<string, string | number>, tenant = false) {
+// English rent reminders, adopted 2026-12-22. The Chinese texts and MAIL_FOOTER are not affected.
+const TENANT_END_EN = "This email was sent by Condola on behalf of {company}. Condola is the software {company} uses to manage rentals; it does not handle rent or deposits. For questions, please contact {company}.\n\nYou can change your notification settings in Condola under \"Notifications\".";
+export const MAIL_FOOTER_EN = `Condola 租多啦 | Operated by 艾隆科技 Airon Tech (owner: 施振榮) | No. 38, Fuhou St., West Dist., Taichung City 403, Taiwan | ${SERVICE_EMAIL} | +886 975-317-990`;
+
+function render(subject: string, body: string, vars: Record<string, string | number>, tenant = false, end?: string) {
   let url: URL;
   try { url = new URL(String(vars.url)); } catch { throw new Error("Reminder destination unavailable"); }
   if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.pathname === "/")
     throw new Error("Reminder destination unavailable");
-  return renderTemplate(subject, `${body}\n\n${tenant ? TENANT_END : STAFF_END}\n\n${MAIL_FOOTER}`,
+  return renderTemplate(subject, `${body}\n\n${end ?? `${tenant ? TENANT_END : STAFF_END}\n\n${MAIL_FOOTER}`}`,
     Object.fromEntries(Object.entries(vars).map(([key, value]) => [key, String(value)])));
 }
 
@@ -76,4 +81,21 @@ export function overdueTenantMail(v: RentTenantVars) {
 如已繳款，請在租多啦回報已繳，方便{company}核對${v.contact ? `；繳款問題請聯絡{company}：{contact}。` : `。請聯絡{company}。`}
 
 [查看繳款]({url})`, v, true);
+}
+
+const greetingEn = (name: string) => name.trim() ? "Hello {name}," : "Hello,";
+const renderEn = (subject: string, body: string, v: RentTenantVars) =>
+  render(subject, `${greetingEn(v.name)}\n\n${body}\n\n[View payment]({url})`, v, true, `${TENANT_END_EN}\n\n${MAIL_FOOTER_EN}`);
+
+/** month is the month's name ("December") and due a full date ("December 5, 2026"). */
+export function dueTenantMailEn(v: RentTenantVars) {
+  return renderEn("Condola | Your {month} bill is due on {due}", `A reminder from {company}: NT\${amount} of your {month} bill is still unpaid. It is due on {due}.
+
+If you've already paid, you can submit your payment details in Condola.`, v);
+}
+
+export function overdueTenantMailEn(v: RentTenantVars) {
+  return renderEn("Condola | Your {month} bill is past due", `A reminder from {company}: NT\${amount} of your {month} bill is still unpaid. It was due on {due}.
+
+If you've already paid, please submit your payment details in Condola so that {company} can check the payment. ${v.contact ? "For questions about the payment, contact {company}: {contact}." : "For questions, please contact {company}."}`, v);
 }

@@ -13,6 +13,7 @@ import { requireOrgScope } from "./org-guard";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { assertPerm, can, type PermKey } from "./perms";
+import { latePaymentOwnerSql, ownedInMonthSql, paymentMonthDaySql } from "./payment-report-month";
 import type { Session } from "./types";
 
 type Total = { currency: string; billed: string; confirmed: string; open: string; issues: string[] };
@@ -65,7 +66,7 @@ export const moneyMonthsSql = (org: string) => `SELECT date_trunc('month', i.per
     FROM public.invoices i WHERE i.org_id=${org} AND i.status NOT IN ('void','written_off') AND i.period_start IS NOT NULL
   UNION SELECT date_trunc('month', coalesce(e.report_month, e.incurred_on))::date
     FROM public.expenses e WHERE e.org_id=${org} AND e.status NOT IN ('void','rejected')
-  UNION SELECT date_trunc('month', p.paid_on)::date
+  UNION SELECT date_trunc('month', ${paymentMonthDaySql("p")})::date
     FROM public.payments p WHERE p.org_id=${org} AND p.status='confirmed' AND NOT p.is_deposit AND p.paid_on IS NOT NULL
   UNION SELECT date_trunc('month', t.effective_date)::date
     FROM public.ledger_transactions t WHERE t.org_id=${org} AND t.source_table='b014_owner_transfer_v1' AND t.kind IN ('owner_payout','reversal')`;
@@ -79,8 +80,7 @@ const STATEMENTS = `WITH roster AS (
     FROM public.property_owners po
     JOIN public.contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id AND c.is_owner AND c.archived_at IS NULL
     JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id
-   WHERE po.org_id=$1 AND po.effective_from < ($2::date + interval '1 month')::date
-     AND (po.effective_to IS NULL OR po.effective_to > $2::date)
+   WHERE po.org_id=$1 AND (${ownedInMonthSql("po", "$2::date")} OR ${latePaymentOwnerSql("po", "$2::date")})
 ), documents AS MATERIALIZED (
   SELECT s.id, prev.id AS prior_id, app.statement_document(s.id,'staff',$3,'list') AS doc,
          app.statement_document(prev.id,'staff',$3,'list') AS prior
