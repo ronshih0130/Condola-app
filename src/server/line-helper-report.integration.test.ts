@@ -221,7 +221,7 @@ test("PLT-69 inside the 2 seconds: a repair sentence gets the form, never silenc
 test("PLT-69 a time typed with the button's words is read without AI, so a new notice does not hold it back; other words wait", async () => {
   const send = harness(noTime); await send(say("冷氣不冷")); await noticeAt(new Date());
   const never = harness(async () => assert.fail("read inside the 2 seconds")), soon = Date.now() + 1_000;
-  await never({ ...say("下班後都可以"), timestamp: soon }); assert.equal(await count("app.helper_drafts", "closed_at IS NULL AND state='ask_time'"), 1);
+  assert.equal(await never({ ...say("下班後都可以"), timestamp: soon }), "", "read, it would end in the form"); assert.equal(await count("app.helper_drafts", "closed_at IS NULL AND state='ask_time'"), 1);
   assert.match(await never({ ...say("週末"), timestamp: soon }), /要為你建立此筆報修嗎？/);
 });
 
