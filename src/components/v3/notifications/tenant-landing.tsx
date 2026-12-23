@@ -52,7 +52,9 @@ export function TenantLandingNotice({ session, landing, line }: { session: Sessi
 /** The newest rejected report on this lease, for the 繳款 own-page check (redo shown for exactly that payment). */
 export async function newestRejectedPayment(session: Session, leaseId: string): Promise<string | null> {
   const history = await tenantPaymentHistory(session, leaseId, { view: "current", turn: true });
-  return history.state === "ready" ? history.reports.find(report => report.status === "rejected")?.id ?? null : null;
+  // MGT-226: with a newer report that was already recorded, nobody has to report again.
+  const newest = history.state === "ready" ? history.reports.find(report => report.status === "rejected" || report.status === "recorded") : undefined;
+  return newest?.status === "rejected" ? newest.id : null;
 }
 
 /**

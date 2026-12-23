@@ -124,8 +124,8 @@
     "sha256": "6aec5c012d5c464a08838ff5106066db39b0d6a087d1e2f813ebf98cb325a518"
   },
   "src/server/tenant-reminder-preferences.ts#tenantDuePreference": {
-    "reason": "Tenant portal only, no staff authority",
-    "sha256": "d52ee9135a6987b1dcb38f34790549c774c6af2a86e22ab721cdcd8bb230aa24"
+    "reason": "Tenant portal only, no staff authority; re-reviewed 2026-12-23 (TEN-65): answers null while the company has the rent reminder mails on, so the older choice is not offered; no more is read or written",
+    "sha256": "57fb2af0bf55bb26177b361cf41e03d5e43e05f71ab19d1a8746350bc1b32db7"
   },
   "src/app/api/notification-center/vendor-mark/route.ts#POST": {
     "reason": "Vendor bearer authority; no member session",
@@ -294,6 +294,10 @@
   "src/app/signup/firm/page.tsx#FirmPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: the form gets the checksums of the texts it links to, nothing else is read",
     "sha256": "8723d883e2838cb9a7eeacce3bcbc5b43c6c038d5b39b1128705395ba295654d"
+  },
+  "src/app/forgot/page.tsx#ForgotPage": {
+    "reason": "Public account recovery request; no role and no company data. PLT-81-AC11 reads only whether the sign-in page offers LINE (loginLineUrl, the configured platform channel; fail closed), the same answer for every visitor and before any address is entered.",
+    "sha256": "c42b8fa5560960c83538b2d128379e2661aa7b300e8edf837a03dc0145f5cb84"
   },
   "src/app/reset/[token]/page.tsx#ResetPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization and its brand switches, or the site-wide switch without a session, only to choose the look; same check of the link, fields and action",

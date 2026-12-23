@@ -92,6 +92,9 @@ const cases = [
   { path: "src/app/m/tickets/new/photo/page.tsx" },
   // MGT-200-AC8, money in no owner's report: brand_v3 OFF or a failed lookup 404s before the list is read.
   { path: "src/app/m/statements/unreported/page.tsx" },
+  // MGT-198-AC8, 更正: brand_v3 OFF or a failed lookup 404s before the expense or the registration is read.
+  { path: "src/app/m/expenses/[id]/correct/page.tsx" },
+  { path: "src/app/m/expenses/bill/page.tsx" },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
@@ -1394,8 +1397,8 @@ test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed 
     ["posting OFF (previews ON)", async () => true, async (_o, k) => k === "billing_previews"],
     ["ON", async () => true, async () => true],
   ];
-  for (const [label, v3, item] of cases) for (const name of ["rejectReportAction", "generateBillsAction"] as const) {
-    if (name === "rejectReportAction" && label.startsWith("posting")) continue;
+  for (const [label, v3, item] of cases) for (const name of ["rejectReportAction", "samePaymentAction", "generateBillsAction"] as const) {
+    if (name !== "generateBillsAction" && label.startsWith("posting")) continue;
     const calls: string[] = [];
     const brandOn = async () => { try { return (await v3()) === true; } catch { return false; } };
     const action = compile(read("src/server/b169-actions.ts"), {
@@ -1415,12 +1418,13 @@ test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed 
       "./b169-paths": await import("./b169-paths"),
       "./errors": { FlowError },
       "./b169-reject": { rejectReport: async () => { calls.push("command"); return { ok: true }; } },
+      "./same-payment": { recordSamePayment: async () => { calls.push("command"); return { ok: true }; } },
     })[name] as (input: unknown) => Promise<unknown>;
     const input = new Proxy({}, { get() { calls.push("input"); throw new Error("input read"); }, ownKeys() { calls.push("input"); return []; } });
     const off = label !== "ON";
-    const gate = name === "rejectReportAction" ? ["flag"] : label.startsWith("brand") ? ["flag"] : ["flag", "item-flag"];
+    const gate = name !== "generateBillsAction" ? ["flag"] : label.startsWith("brand") ? ["flag"] : ["flag", "item-flag"];
     if (!off) {
-      if (name === "rejectReportAction") assert.deepEqual(await action(input), { ok: true });
+      if (name !== "generateBillsAction") assert.deepEqual(await action(input), { ok: true });
       else {
         const form = new FormData(); form.set("month", "2026-12"); form.append("lease", `${UNIT}:${"a".repeat(64)}`);
         // Spec-Change: Design hub #332 — only a row that failed in this visit is a failed row
@@ -2955,6 +2959,7 @@ test("Design hub #332 rent-only action: authoritative readback keeps failed subm
     "./b169-paths": await import("./b169-paths"),
     "./errors": { FlowError },
     "./b169-reject": {},
+    "./same-payment": {},
   }).generateBillsAction as (form: FormData) => Promise<import("./b169-bills").BillsView>;
   const form = new FormData();
   form.set("month", month);
@@ -2995,6 +3000,7 @@ test("MGT-169-AC7/AC8 S2c r3: readback forbidden redirects, unavailable returns 
     "./b169-paths": await import("./b169-paths"),
     "./errors": { FlowError },
     "./b169-reject": {},
+    "./same-payment": {},
   }).generateBillsAction as (form: FormData) => Promise<import("./b169-bills").BillsView | null>;
   await assert.rejects(action(form), { message: "REDIRECT:/m/noperm?need=stmt.generate" });
   preview = { state: "unavailable" };
@@ -3254,7 +3260,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
    // MGT-198 is 3.0 only: outside it the reader gives null and the page shows nothing new.
    "@/components/v3/m/utilities/taipower-form":{TaipowerChoice:noop},"@/components/v3/m/utilities/taipower-panel":{TaipowerPanel:noop},
-   "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
+   "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/i18n/lanes/brand-v3-expense-correct-staff":{expenseCorrectStaffCopy:()=>({})},"@/server/statement-corrections":{},"@/server/expense-correction-view":{},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
    // 3.0 only too: the last registered reading.
    "@/server/brand-v3":{brandV3ReadForOrg:async()=>false},
    "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{registeredMonth:async()=>null,electricityReview:async()=>null},
@@ -3384,7 +3390,7 @@ test("MGT-176 new API and owner page fail closed before input or business reads"
 // OWN-38 AC8 — the complete S1 server-action registry. No UI/route in S1.
 test("B062 O-PAY actions: OFF and lookup failure refuse before input or any business operation", async () => {
   const file="src/server/b062-owner-payment-actions.ts";
-  const entries=["ownerPendingPaymentsAction","ownerConfirmPaymentAction","ownerRejectPaymentAction"];
+  const entries=["ownerPendingPaymentsAction","ownerConfirmPaymentAction","ownerRejectPaymentAction","ownerSamePaymentAction"];
   for (const enabled of [false,"error"]) {
     const calls:string[]=[];
     const compiled=compile(read(file),{
@@ -3397,6 +3403,7 @@ test("B062 O-PAY actions: OFF and lookup failure refuse before input or any busi
         ownerPaymentsEnabled:async()=>{calls.push("flag");if(enabled==="error")throw new Error("lookup");return enabled;},
         isOwnerPaymentPersona:()=>assert.fail("persona before item flag"),
       },
+      "./same-payment":{ownerRecordSamePayment:()=>assert.fail("writer while OFF")},
       "./b062-owner-payments":{decideOwnerPayment:()=>assert.fail("writer while OFF"),ownerPendingPayments:()=>assert.fail("reader while OFF")},
     });
     assert.deepEqual(Object.keys(compiled).sort(),[...entries].sort());

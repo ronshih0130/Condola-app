@@ -5,6 +5,7 @@ import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
 import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
 import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 overdue and icons).
 import { ResponsiveList } from "../components/v3/m/responsive-list";
 import { listSlots } from "./b131-render-fixtures";
@@ -201,7 +202,7 @@ const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null },
   "./reject-feedback": { MoneyRejectReadResult },
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
-  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
+  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../i18n/lanes/brand-v3-mgt226": mgt226, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
 const row = (status: MoneyMonthBill["status"], leaseId: string, leaseEnd?: MoneyLeaseEnd): MoneyMonthBill => ({ leaseId, status, month: "2026-11", place: "和平東路一段 5 樓",
   tenantName: "陳怡君", currency: "TWD", dueDate: "2026-11-05", propertyToday: "2026-12-02", totalMinor: "300000", confirmedMinor: status === "paid" ? "300000" : "0",

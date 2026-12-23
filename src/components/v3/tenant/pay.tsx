@@ -5,6 +5,7 @@ import { makeT, type Locale } from "../../../i18n";
 import { errorText } from "../../../i18n/errors";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantPayCopy } from "../../../i18n/lanes/brand-v3-tenant-pay";
+import { mgt226Copy } from "../../../i18n/lanes/brand-v3-mgt226";
 import { payeeStrings } from "../../../i18n/payee";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
 import { moneyLabel } from "../../../server/format";
@@ -108,7 +109,7 @@ export function TenantPayAccountCard({ account, locale, brand, home: page = "/t/
 }
 
 const historyTone: Record<PayHistoryStatus, "ok" | "warn" | "mute" | "danger"> = {
-  confirmed: "ok", submitted: "warn", rejected: "warn", reversed: "mute", withdrawn: "mute", replaced: "mute",
+  confirmed: "ok", submitted: "warn", rejected: "warn", recorded: "mute", reversed: "mute", withdrawn: "mute", replaced: "mute",
   bill_due: "warn", bill_overdue: "danger", bill_paid: "ok", none: "mute",
 };
 function historyLabel(status: PayHistoryStatus, locale: Locale): string | null {
@@ -124,19 +125,24 @@ function historyLabel(status: PayHistoryStatus, locale: Locale): string | null {
 /** B-117 (TEN-53-AC8/AC9a, Q36/Q37): what the caller may do on a report line. Without the gate: nothing. */
 export type HistoryActions = { enabled: boolean; pending: ReadonlySet<string>; company: string; home?: string };
 
+/** MGT-226 string 8, or 8b with the amount that the company recorded. */
+export const alreadyRecorded = (r: Pick<PayReport, "recordedMinor" | "currency">, company: string, locale: Locale) => r.recordedMinor === undefined
+  ? mgt226Copy(locale).tenant(company) : mgt226Copy(locale).tenantAmount(company, money(r.recordedMinor, r.currency, locale));
+
 /** One report inside an opened month: withdrawn/replaced struck through (AC9a); own waiting ones get 修改／撤回 (Q36);
  * a confirmed one gets the 「已經確認了…」 line in their place (Q37). */
 function HistoryReport({ r, locale, actions, showReason }: { r: PayReport; locale: Locale; actions?: HistoryActions; showReason: boolean }) {
   const copy = brandV3TenantPayCopy(locale), bill = tenantPaymentHistoryCopy(locale);
   const amount = money(r.amountMinor, r.currency, locale);
-  const struck = r.status === "withdrawn" || r.status === "replaced";
+  const struck = r.status === "withdrawn" || r.status === "replaced", mute = struck || r.status === "recorded";
   // TEN-52-AC3: how it was recorded. A roommate's payment has neither a day nor a label: only its amount.
   const recorded = r.by === "own" ? copy.by.own : r.by === "bank" ? copy.by.bank : r.by === "company" && actions?.company ? copy.by.company.replace("{company}", actions.company) : null;
   // The four original statuses render exactly as before; B-117 adds nodes only where they apply.
   return <li>
     <span>{r.paidOn ? <><time dateTime={r.paidOn}>{r.paidOn}</time>　</> : null}{struck ? <s className="num">{amount}</s> : <span className="num">{amount}</span>}{recorded ? <>　<span data-by={r.by}>{recorded}</span></> : null}</span>
-    {struck ? <span className="t-pay-badge t-pay-mute" data-status={r.status}>{copy.history[r.status]}</span> : <span>{copy.history[r.status]}</span>}
+    {mute ? <span className="t-pay-badge t-pay-mute" data-status={r.status}>{copy.history[r.status]}</span> : <span>{copy.history[r.status]}</span>}
     {showReason && r.status === "rejected" ? <p className="t-pay-reason">{r.rejectionReason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${r.rejectionReason}` : bill.rejectionReasonUnavailable}</p> : null}
+    {r.status === "recorded" && actions?.company ? <p className="t-pay-reason" data-testid="tenant-report-recorded">{alreadyRecorded(r, actions.company, locale)}</p> : null}
     {r.status === "withdrawn" ? <p className="t-pay-reason" data-testid="tenant-report-withdrawn">{copy.withdrawnLine}</p> : null}
     {actions?.enabled && r.status === "submitted" && r.id && actions.pending.has(r.id) ? <ReportActions id={r.id} locale={locale} home={actions.home} /> : null}
     {actions?.enabled && r.status === "confirmed" && (!r.by || r.by === "own") ? <p className="t-pay-reason" data-testid="tenant-report-confirmed-line">{copy.confirmedLine.replace("{company}", actions.company)}</p> : null}
@@ -181,6 +187,8 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   const copy = brandV3TenantPayCopy(locale);
   const { pay } = view;
   const badge = badgeOf(pay.badge, view.currency, locale);
+  // MGT-204-AC7: the heading already says that all of it is reported; the line below is then for whoever sent a report.
+  const said = pay.headline.kind === "reported" && view.othersReport;
   // The waiting line carries 修改／撤回 of a single report; once nothing is owed there is no such line and the list carries them.
   const single = pay.waiting ? singleOwnPending(view) : null, stopped = onlyStopped(pay, view.stopped);
   // CoS 12/21: a confirmed report is corrected through the company, which relays to an owner-direct payee.
@@ -191,7 +199,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
       : <header className="v3-lead"><h1 className="t-pay-lead">{stopped ? copy.stopped.nothingDue : tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1></header>}
     {notice ? <p className="t-pay-alert" role="alert" data-testid="tenant-pay-notice">{notice}</p> : null}
     <TenantPayRedo view={view} locale={locale} />
-    <TenantPayWaiting view={view} locale={locale} company={company} />
+    {said ? null : <TenantPayWaiting view={view} locale={locale} company={company} />}
     {stopped ? null : <div className="t-pay-card" data-testid="tenant-pay-bill">
       <p className="t-pay-kv"><span>{copy.place}</span><b>{place}</b></p>
       {pay.owedMinor !== null ? <p className="t-pay-kv"><span>{copy.amount}</span><b className="num" data-testid="tenant-pay-amount">{money(pay.owedMinor, view.currency, locale)}</b></p> : null}

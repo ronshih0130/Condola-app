@@ -7,6 +7,8 @@ import { createRequire } from "node:module";
 import ts from "typescript";
 import { moneyLabel } from "./format";
 import * as paymentCopy from "../i18n/lanes/brand-v3-owner-payment";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
+import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
 import { PaymentRecords } from "../components/v3/owner/payment-records";
 import type { PaymentRow } from "../components/v3/owner/payment";
 
@@ -22,6 +24,8 @@ new Function("require", "exports", code)((name: string) => {
   if (name === "@/components/link") return { default: ({href,children}: React.PropsWithChildren<{href:string}>) => <a href={href}>{children}</a> };
   if (name.includes("b062-owner-payment-actions")) return {};
   if (name.includes("brand-v3-owner-payment")) return paymentCopy;
+  if (name.includes("brand-v3-mgt226")) return mgt226;
+  if (name.includes("brand-v3-mgt169")) return mgt169;
   if (name.includes("server/format")) return {moneyLabel};
   return requireHere(name);
 }, exported);
@@ -107,7 +111,7 @@ test("OWN-38-AC4 AC5 AC9 mounted owner drawer decisions and scope", async t => {
         args.path==="next/navigation" ? "export const useRouter=()=>({replace(){},refresh(){}});" :
         args.path==="next/link" ? "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link(p){return React.createElement('a',p);}" :
         args.path==="renewal" ? "export const answerOwnerRenewalAction=()=>{throw Error('unexpected renewal');};" :
-        "export async function ownerConfirmPaymentAction(body){window.calls.push({kind:'confirm',body});return window.result;} export async function ownerRejectPaymentAction(body){window.calls.push({kind:'reject',body});return window.result;}"
+        "export async function ownerSamePaymentAction(){throw new Error('not asked');} export async function ownerConfirmPaymentAction(body){window.calls.push({kind:'confirm',body});return window.result;} export async function ownerRejectPaymentAction(body){window.calls.push({kind:'reject',body});return window.result;}"
       }));
     }}],
   });
