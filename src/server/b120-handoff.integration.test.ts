@@ -119,6 +119,8 @@ test.beforeEach(async () => {
  for(const key of flags) await flag(key);
  const r=(await db.query("SELECT l.id lease,l.unit_id unit,l.property_id property,c.id contact FROM leases l JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary' JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id WHERE l.org_id=$1 AND c.user_id=$2 AND l.unit_id IS NOT NULL LIMIT 1",[ORG_ID,USERS.tenant])).rows[0];
  assert.ok(r);({lease,unit,property,contact}=r);
+ // The demo data records a payment by hand at the moment it is made; MGT-226-AC3a would ask about it when a new report is confirmed.
+ await db.query("UPDATE payments SET confirmed_at=confirmed_at-interval '30 days' WHERE org_id=$1 AND source='manager_entry'",[ORG_ID]);
  await db.query("UPDATE contacts SET locale='zh-TW',email='synthetic@example.invalid' WHERE id=$1",[contact]);
  channel=(await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active LIMIT 1")).rows[0].id;
 });

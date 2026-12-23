@@ -8,10 +8,12 @@ import type { Session } from "./types";
 /** Marks the query of the date check, so a query trace can tell it apart from the payment itself. */
 export const PAID_DATE_MARK = "/* paid-date */";
 
+/** The day of a moment where the company is, in a query on organizations. */
+export const companyDaySql = (moment: string) => `(${moment} AT TIME ZONE timezone)::date`;
 /** Today where the company is, for staff who record payments. A payment date is judged, and prefilled, on this day. */
 export async function companyToday(input: Session): Promise<string> {
   const session = await guardEffectiveSession(input, "pay.record");
-  const day = (await query<{ today: string }>("SELECT (clock_timestamp() AT TIME ZONE timezone)::date::text AS today FROM organizations WHERE id = $1", [session.orgId])).rows[0]?.today;
+  const day = (await query<{ today: string }>(`SELECT ${companyDaySql("clock_timestamp()")}::text AS today FROM organizations WHERE id = $1`, [session.orgId])).rows[0]?.today;
   if (!day) throw new Error("Missing company date");
   return day;
 }

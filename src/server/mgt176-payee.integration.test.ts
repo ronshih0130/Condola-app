@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import {rejectReport} from "./b169-reject";
 import {brandPayConfirm} from "./b057-pay-confirm";
 import {approveMatch,confirmPayment,recordPayment} from "./domain";
+import {recordingQuestion} from "./recording-question";
 import {decideBankMatch,importBankFile} from "./bank-matching";
 import type {Session} from "./types";
 import {randomUUID} from "node:crypto";
@@ -642,13 +643,15 @@ test("MGT-176 AC5 immediate: actual confirmation/rejection, no period binding, p
    // a rejected entry rolls back its payment AND attribution.
    const entryCount=async()=>(await q("SELECT count(*)::int n FROM app.m176_payment_attributions WHERE org_id=$1",[org])).rows[0].n;
    const entriesBefore=await entryCount();
-   await assert.rejects(recordPayment(manager,{...input,requestId:id()}),e=>(e as {key?:string}).key==="errors.proxyOwnerConfirmRequired");
+   // MGT-226-AC12: the same amount and day as the entry above, so it says that this is another payment.
+   const recordedShown=(await recordingQuestion(manager,input,"zh-TW"))?.shown;
+   await assert.rejects(recordPayment(manager,{...input,recordedShown,requestId:id()}),e=>(e as {key?:string}).key==="errors.proxyOwnerConfirmRequired");
    assert.equal(await entryCount(),entriesBefore);
    // A fresh owner-collected manager entry must not skip this admission when
    // the independent B-010 result flag is off; the trigger maps to same error.
    await q("UPDATE organizations SET feature_flags=feature_flags||'{\"payment_results_v2\":false}'::jsonb WHERE id=$1",[org]);
    try{
-     await assert.rejects(recordPayment(manager,{...input,requestId:id()}),e=>(e as {key?:string}).key==="errors.proxyOwnerConfirmRequired");
+     await assert.rejects(recordPayment(manager,{...input,recordedShown,requestId:id()}),e=>(e as {key?:string}).key==="errors.proxyOwnerConfirmRequired");
      assert.equal(await entryCount(),entriesBefore);
    }finally{await q("UPDATE organizations SET feature_flags=feature_flags||'{\"payment_results_v2\":true}'::jsonb WHERE id=$1",[org]);}
    await q("UPDATE organizations SET feature_flags=feature_flags||'{\"bank_matching\":true}'::jsonb WHERE id=$1",[org]);

@@ -13,6 +13,9 @@ import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { runLocalRentReminders } from "./local-rent-reminders";
 import { recordedPaymentsOn, recordedValue, waitingReportsOn } from "./one-transfer";
+import { brandPayConfirm } from "./b057-pay-confirm";
+import { recordingQuestion, sameAsRecorded } from "./recording-question";
+import { sameReportsOf } from "./same-payment-reader";
 import { ownerRecordSamePayment, recordSamePayment } from "./same-payment";
 import { ALLOCATION_BILLS_SQL, type AllocationInvoice } from "./payment-allocation";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -62,7 +65,7 @@ async function lease() {
   const report = async (offset = -20, amount = 1200000, who = payer, paid = offset) => (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,payer_account_last5,submitted_at)
     VALUES($1,$2,$3,$4,'TWD',$5,$6::date,'bank_transfer','submitted','tenant_portal',$7,'12345',now()+$8::int*interval '1 day') RETURNING id::text`,
     [ORG_ID, property, id, who, amount, day(paid), who === payer ? USERS.tenant : USERS.tenant2, offset])).rows[0].id as string;
-  const record = (amountMajor: number, input: { reportsShown?: unknown; requestId?: string; paidOn?: string } = {}) =>
+  const record = (amountMajor: number, input: { reportsShown?: unknown; recordedShown?: unknown; requestId?: string; paidOn?: string } = {}) =>
     recordPayment(manager, { leaseId: id, amountMajor, paidOn: day(0), last5: "12345", reference: "", requestId: randomUUID(), ...input });
   return { property, id, bill, report, record };
 }
@@ -142,12 +145,12 @@ test("MGT-226-AC3: what is asked about, and what isn't", async t => {
       assert.equal((await asked(report)).length, count, `${days} days`);
     }
   });
-  await t.test("another amount asks only if a bill issued after the report would be paid", async () => {
+  await t.test("another amount asks if a bill issued after the report would be paid, or money would be left over", async () => {
     const f = await lease(); await f.bill(-30); const report = await f.report(-20, 600000);
     await f.record(3000, { reportsShown: [report] });
     assert.deepEqual(await asked(report), [], "a real second part of the same month");
     await f.record(6000, { reportsShown: [report] });
-    assert.deepEqual((await asked(report)).map(p => p.amountMinor), ["600000"]);
+    assert.deepEqual((await asked(report)).map(p => p.amountMinor).sort(), ["300000", "600000"], "3,000 of the bill are open");
     await f.bill(-1);
     assert.deepEqual((await asked(report)).map(p => p.amountMinor).sort(), ["300000", "600000"], "recorded as several payments");
   });
@@ -158,6 +161,7 @@ test("MGT-226-AC3: what is asked about, and what isn't", async t => {
     assert.deepEqual(await asked(mine), []);
     await confirmPayment(manager, mine);
     assert.deepEqual((await asked(again)).map(p => p.id), [mine]);
+    for (const [days, count] of [[7, 1], [8, 0]]) assert.equal((await asked(await f.report(-1, 1200000, payer, -3 + days))).length, count, `the typed dates decide, not that the first one was confirmed late: ${days} days`);
   });
   await t.test("a payment that was taken back doesn't count", async () => {
     const f = await lease(); await f.bill(-30); await f.bill(-29); const report = await f.report();
@@ -248,7 +252,7 @@ test("MGT-226: recording, confirming, reporting and the reminder run at the same
     assert.equal(done.remind, "saved");
     assert.ok(["saved", "errors.amountOverUnreported"].includes(done.report), done.report);
     if (done.record === "saved" && done.confirm === "errors.paymentMaybeRecorded") { recordedFirst++; assert.equal(paid, 1200000); assert.equal(await open(may) + await open(june), 1200000); }
-    else if (done.record === "saved" && done.confirm === "saved") { confirmedFirst++; assert.equal(paid, 2400000); } // The form had shown the report, and it was confirmed first.
+    else if (done.record === "errors.paymentMaybeRecorded" && done.confirm === "saved") { confirmedFirst++; assert.equal(paid, 1200000); assert.equal(await open(may) + await open(june), 1200000); } // AC10
     else if (done.record === "errors.paymentReportWaiting") assert.equal(paid, done.confirm === "saved" ? 1200000 : 0); // The small report arrived first.
     else assert.fail(JSON.stringify(done));
   }
@@ -256,8 +260,342 @@ test("MGT-226: recording, confirming, reporting and the reminder run at the same
   // The order the rounds above may not reach: the report is confirmed while the form that showed it is still open.
   const f = await lease(), may = await f.bill(-30), june = await f.bill(-1), report = await f.report();
   await confirmPayment(manager, report);
-  await f.record(12000, { reportsShown: [report] });
-  assert.equal(await open(may) + await open(june), 0);
+  await assert.rejects(f.record(12000, { reportsShown: [report] }), maybeRecorded);
+  assert.equal(await open(may) + await open(june), 1200000);
+});
+
+// AC3a, AC10 to AC12: the same rule in both orders.
+const refusedWith = async (run: Promise<unknown>) => run.then(() => "saved", (error: unknown) => { if (error instanceof FlowError) return error.key; throw error; });
+const ask = async (f: Awaited<ReturnType<typeof lease>>, amountMajor: number, paidOn = day(0), session = manager) => recordingQuestion(session, { leaseId: f.id, amountMajor, paidOn }, "zh-TW");
+const money = async (f: Awaited<ReturnType<typeof lease>>) => (await db.query("SELECT count(*)::int AS n, coalesce(sum(amount_minor),0)::int AS paid FROM payments WHERE lease_id=$1 AND status='confirmed'", [f.id])).rows[0];
+
+test("MGT-226-AC3a: confirming asks about 11,985 also when the next bill was issued before the report, or it was recorded two days before", async () => {
+  for (const before of [false, true]) for (const way of ways) {
+    const f = await lease(), jan = await f.bill(-30), feb = await f.bill(-25);
+    const hand = async (reportsShown?: string[]) => (await f.record(11985, { paidOn: day(before ? -22 : -19), ...(reportsShown && { reportsShown }) })).paymentId;
+    const first = before ? await hand() : null, report = await f.report(-20);
+    if (first) await db.query("UPDATE payments SET confirmed_at=now()-interval '22 days' WHERE id=$1", [first]);
+    else await hand([report]);
+    const prepared = await way.prepare?.(f, report, 12000);
+    assert.equal(await way.confirm(report, undefined, prepared), true, `${way.name}, recorded ${before ? "before" : "after"} the report`);
+    assert.deepEqual([await open(jan), await open(feb)], [1500, 1200000]);
+    assert.equal(await way.confirm(report, await shownOf(report), prepared), false);
+    assert.equal(await open(jan) + await open(feb), 1500);
+  }
+});
+
+test("MGT-226-AC10: a report is confirmed, then a colleague records the money: it asks, and nothing is counted twice", async () => {
+  for (const [major, words] of [[12000, "此筆款項可能已經記錄過。請對照銀行明細，確認是同一筆，還是另一筆。"], [11985, "此筆款項可能已經記錄過，但金額不同。請對照銀行明細，確認是同一筆，還是另一筆。"]] as const) {
+    const f = await lease(), jan = await f.bill(-30), feb = await f.bill(-1), report = await f.report(-2);
+    await confirmPayment(manager, report);
+    const requestId = randomUUID(), before = await money(f);
+    for (const recordedShown of [undefined, "", "none", "0".repeat(64)]) await assert.rejects(f.record(major, { requestId, recordedShown }), maybeRecorded);
+    assert.deepEqual(await money(f), before, "nothing is saved");
+    const question = await ask(f, major);
+    assert.ok(question); assert.equal(question.ask, words);
+    assert.match(question.typed, new RegExp(`^NT\\$${major.toLocaleString("en-US")}，.+ 收到$`));
+    assert.deepEqual(question.rows.map(row => [row.id, row.report]), [[report, true]]);
+    assert.match(question.rows[0].text, /^NT\$12,000，.+ 匯款，用於 \d+ 月帳單$/);
+    // 「是同一筆」: one payment, February stays unpaid.
+    assert.deepEqual(await sameAsRecorded(manager, { ...question.of, recordedShown: question.shown }), { ok: true });
+    assert.deepEqual([await money(f), await open(jan), await open(feb)], [before, 0, 1200000]);
+    // The answer stands for this lease, amount and date.
+    await assert.rejects(f.record(major - 1, { recordedShown: question.shown }), maybeRecorded);
+    await assert.rejects(f.record(major, { recordedShown: question.shown, paidOn: day(-1) }), maybeRecorded);
+    // 「是另一筆」: both count. A retry is answered with that payment, although the rule would ask now as well.
+    const saved = await f.record(major, { requestId, recordedShown: question.shown });
+    assert.deepEqual(await f.record(major, { requestId }), saved);
+    assert.deepEqual(await money(f), { n: 2, paid: 1200000 + major * 100 });
+    assert.equal(await open(feb), 1200000 - major * 100);
+  }
+});
+
+test("MGT-226-AC10: 「是另一筆」 was about one report; another one confirmed by then is asked about", async () => {
+  const f = await lease(); await f.bill(-30, 6000000);
+  const first = await f.report(-3), second = await f.report(-2);
+  await confirmPayment(manager, first);
+  const question = await ask(f, 12000); assert.ok(question);
+  await confirmPayment(manager, second, { recordedShown: await shownOf(second) });
+  await assert.rejects(f.record(12000, { recordedShown: question.shown }), maybeRecorded);
+  assert.deepEqual(await sameAsRecorded(manager, { ...question.of, recordedShown: question.shown }), { ok: false, reason: "changed" });
+  const again = await ask(f, 12000); assert.ok(again && again.rows.length === 1, "the same amount only: the nearest date");
+  assert.equal(again.rows[0].id, second);
+  await f.record(12000, { recordedShown: again.shown });
+  // A waiting report comes first.
+  const third = await f.report(-1);
+  await assert.rejects(f.record(12000), reportWaiting); await assert.rejects(f.record(12000, { reportsShown: [third] }), maybeRecorded);
+});
+
+test("MGT-226-AC3a: what isn't asked", async t => {
+  await t.test("January by report, February by hand a month later", async () => {
+    const f = await lease(); await f.bill(-40); const report = await f.report(-35);
+    await confirmPayment(manager, report); await db.query("UPDATE payments SET confirmed_at=now()-interval '31 days' WHERE id=$1", [report]);
+    const feb = await f.bill(-5); await f.record(12000); assert.equal(await open(feb), 0);
+  });
+  await t.test("the edge of 7 days", async () => {
+    for (const [days, expected] of [[7, 1], [8, 0]]) {
+      const f = await lease(); await f.bill(-40); await f.bill(-5); const report = await f.report(-days);
+      await confirmPayment(manager, report); await db.query("UPDATE payments SET confirmed_at=now()-interval '8 days' WHERE id=$1", [report]);
+      assert.equal((await ask(f, 12000))?.rows.length ?? 0, expected, `dates ${days} days apart`);
+      await db.query("UPDATE payments SET confirmed_at=now()-interval '6 days 23 hours' WHERE id=$1", [report]);
+      assert.equal((await ask(f, 12000))?.rows.length, 1, "confirmed in the last 7 days");
+    }
+  });
+  await t.test("one bill in two parts of 7,000 and 5,000, in both orders", async () => {
+    for (const handFirst of [true, false]) {
+      const f = await lease(), jan = await f.bill(-30); await f.bill(-1);
+      const report = await f.report(-2, handFirst ? 500000 : 700000);
+      if (handFirst) { await f.record(7000, { reportsShown: [report] }); await confirmPayment(manager, report); } else { await confirmPayment(manager, report); await f.record(5000); }
+      assert.equal(await open(jan), 0);
+    }
+  });
+  await t.test("a waiting report, a reversed one, and one on another lease", async () => {
+    const f = await lease(), g = await lease(); for (const l of [f, g]) { await l.bill(-30); await l.bill(-29); }
+    await confirmPayment(manager, await g.report(-1));
+    const waits = await f.report(-1); assert.equal(await ask(f, 12000), null);
+    await confirmPayment(manager, waits); assert.ok(await ask(f, 12000));
+    await reversePayment(admin, waits, "Synthetic"); assert.equal(await ask(f, 12000), null);
+  });
+});
+
+/** Bills of whole months, all issued before anything was reported or recorded. `extra`: a bill of the first month, after its rent. */
+async function monthly(rent: number, months: number, { extra = 0, dueNextMonth = false, period = true } = {}) {
+  const f = await lease();
+  const add = async (month: number, amount: number, later: number) => {
+    const id = (await db.query(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,issue_date,due_date,period_start,status,created_at)
+      SELECT $1,$2,$3,$4,'TWD',m::date,(CASE WHEN $6 THEN m+interval '1 month' ELSE m END)::date+4+$7::int, CASE WHEN $8 THEN m::date END,'open',now()-interval '40 days'
+        FROM (SELECT date_trunc('month',current_date::timestamp)+($5::int-2)*interval '1 month' AS m) x RETURNING id::text`,
+      [ORG_ID, f.property, f.id, randomUUID(), month, dueNextMonth && month === 0, later, period])).rows[0].id as string;
+    await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',$3::bigint,$3::bigint)", [ORG_ID, id, amount * 100]);
+  };
+  for (let month = 0; month < months; month++) await add(month, rent, month === 1 && dueNextMonth ? 5 : 0);
+  if (extra) await add(0, extra, 3);
+  return f;
+}
+/** H: recorded by hand, R: reported and confirmed, one after the other. Which of them were asked about; each one is then saved as another payment. */
+async function walk(f: Awaited<ReturnType<typeof lease>>, steps: string, paidOn: (step: number) => string = () => day(0)) {
+  const questions: boolean[] = [];
+  for (const [i, step] of steps.split(" ").entries()) {
+    const amount = Number(step.slice(1)), on = paidOn(i);
+    if (step[0] === "R") {
+      const report = await f.report(0, amount * 100); await db.query("UPDATE payments SET paid_on=$2::date WHERE id=$1", [report, on]);
+      const asks = await refused(confirmPayment(manager, report)); questions.push(asks);
+      if (asks) await confirmPayment(manager, report, { recordedShown: await shownOf(report) });
+    } else {
+      const question = await ask(f, amount, on); questions.push(question !== null);
+      if (question) await assert.rejects(f.record(amount, { paidOn: on }), maybeRecorded);
+      await f.record(amount, { paidOn: on, ...(question && { recordedShown: question.shown }) });
+    }
+  }
+  return questions;
+}
+
+test("MGT-226-AC3a, AC12: different amounts of one transfer ask although every bill comes out even, in both orders", async t => {
+  const twenty = () => monthly(20000, 2), twelve = () => monthly(12000, 4);
+  for (const [name, make, steps, expected] of [
+    ["two halves by hand, then the report", twenty, "H10000 H10000 R20000", [false, true, true]],
+    ["two parts by hand, then the report", twenty, "H15000 H5000 R20000", [false, false, true]],
+    ["the same, the first bill is due in the next month", () => monthly(20000, 2, { dueNextMonth: true }), "H15000 H5000 R20000", [false, false, true]],
+    ["the same, bills without a period", () => monthly(20000, 2, { period: false }), "H15000 H5000 R20000", [false, false, true]],
+    ["two reports, then by hand", twenty, "R10000 R10000 H20000", [false, true, true]],
+    ["two months reported one by one, then by hand", twelve, "R12000 R12000 H24000", [false, true, true]],
+    ["two months by hand at once, then reported one by one", twelve, "H24000 R12000 R12000", [false, true, true]],
+    ["two months by hand one by one, then the report", twelve, "H12000 H12000 R24000", [false, true, true]],
+    ["two months reported at once, then by hand one by one", twelve, "R24000 H12000 H12000", [false, true, true]],
+    ["AC12: two halves, then a colleague's whole", twenty, "H10000 H10000 H20000", [false, true, true]],
+    ["AC12: two months one by one, then at once", twelve, "H12000 H12000 H24000", [false, true, true]],
+    ["AC12: two months at once, then one by one", twelve, "H24000 H12000 H12000", [false, true, true]],
+    ["AC12: a colleague after a bank fee", twelve, "H11985 H12000", [false, true]],
+  ] as const) await t.test(name, async () => assert.deepEqual(await walk(await make(), steps), expected));
+  for (const steps of ["H12000 H850", "H12000 R850", "R12000 H850", "R12000 R850"]) await t.test(`rent, then the electricity of the same month: ${steps}`, async () => {
+    assert.deepEqual(await walk(await monthly(12000, 2, { extra: 850 }), steps), [false, false]);
+  });
+});
+
+test("MGT-226-AC12: two payments by hand of the same amount", async () => {
+  const days = (gap: number) => (i: number) => day(i === 0 ? -gap : 0);
+  // The same day; or another day, and the second one would pay a later bill.
+  assert.deepEqual(await walk(await monthly(24000, 1), "H12000 H12000"), [false, true]);
+  assert.deepEqual(await walk(await monthly(24000, 1), "H12000 H12000", days(1)), [false, false], "halves of one bill on two days");
+  assert.deepEqual(await walk(await monthly(12000, 2), "H12000 H12000", days(1)), [false, true]);
+  // Not close in time: the earlier one was saved 8 days ago and is dated 8 days before.
+  for (const [gap, expected] of [[7, true], [8, false]] as const) {
+    const f = await monthly(12000, 2); await f.record(12000, { paidOn: day(-gap) });
+    await db.query("UPDATE payments SET confirmed_at=now()-interval '8 days' WHERE lease_id=$1", [f.id]);
+    assert.equal(await ask(f, 12000) !== null, expected, `${gap} days`);
+  }
+  const f = await monthly(24000, 1); const { paymentId } = await f.record(12000); const question = (await ask(f, 12000))!;
+  assert.deepEqual(question.rows.map(row => [row.id, row.report]), [[paymentId, false]]); assert.match(question.rows[0].text, /收到，用於 \d+ 月帳單$/);
+  assert.deepEqual(await sameAsRecorded(manager, { ...question.of, recordedShown: question.shown }), { ok: true }); assert.equal((await money(f)).n, 1);
+  // Two people at once: one is saved, the other one is asked.
+  for (let round = 0; round < 6; round++) {
+    const g = await monthly(12000, 2), done = await Promise.all([refusedWith(g.record(12000)), refusedWith(g.record(12000))]);
+    assert.deepEqual(done.sort(), ["errors.paymentMaybeRecorded", "saved"]); assert.deepEqual(await money(g), { n: 1, paid: 1200000 });
+  }
+  // A report and a hand entry that both fit stand in one question.
+  const h = await monthly(12000, 4), report = await h.report(-1); await confirmPayment(manager, report);
+  const hand = (await h.record(12000, { recordedShown: (await ask(h, 12000))!.shown })).paymentId;
+  assert.deepEqual((await ask(h, 12000))!.rows.map(row => [row.id, row.report]), [[hand, false], [report, true]]);
+});
+
+test("MGT-226-AC3a, AC12: past months entered one after the other, each with its real date, aren't asked about", async t => {
+  const past = [-180, -150, -120, -90, -60, -30].map(day), months = (n: number) => Array(n).fill("H12000").join(" "), none = (n: number) => Array(n).fill(false);
+  for (const [name, steps, dates, expected] of [
+    ["six past months", months(6), past, none(6)],
+    ["from the newest to the oldest", months(6), [...past].reverse(), none(6)],
+    ["twelve past months", months(12), Array.from({ length: 12 }, (_, i) => day(-30 * (12 - i))), none(12)],
+    ["the last one dated today", months(6), [...past.slice(1), day(0)], [...none(5), true]],
+    ["a payment that came in today first, then six past months", months(7), [day(0), ...past], none(7)],
+    ["a report sent on the day of the transfer and just confirmed, then six past months", `R12000 ${months(6)}`, [day(0), ...past], none(7)],
+    ["the same month twice", months(7), [...past.slice(0, 4), past[3], ...past.slice(4)], [...none(4), true, false, false]],
+    ["the bank's date, then a colleague with today's date", months(2), [day(-20), day(0)], [false, true]],
+    ["today's date, then a colleague with the bank's date", months(2), [day(0), day(-20)], [false, true]],
+    ["the bank's date is over 21 days old: a known limit", months(2), [day(0), day(-22)], [false, false]],
+    ["dates 8 to 20 days apart, neither of them the day of the entry: a known limit", months(2), [day(-20), day(-9)], [false, false]],
+    ["a report sent today, then a colleague with the bank's date", "R12000 H12000", [day(0), day(-20)], [false, true]],
+  ] as const) await t.test(name, async () => assert.deepEqual(await walk(await monthly(12000, 14), steps, i => dates[i]), expected));
+  await t.test("21 days, and the day of the entry where the company is", async () => {
+    // 00:10 in Taipei is still yesterday in UTC, and in Los Angeles.
+    const cases = [["23:50 yesterday", -1, -22, true], ["23:50 yesterday", -1, -23, false], ["00:10 today", 0, -12, true], ["23:50 yesterday", -2, -12, false], ["00:10 today", -1, -12, false]] as const;
+    const asks = async (saved: string, paid: number, typed: number) => {
+      const f = await monthly(12000, 3), { paymentId } = await f.record(12000, { paidOn: day(paid) });
+      await db.query("UPDATE payments SET confirmed_at=($2||' Asia/Taipei')::timestamptz WHERE id=$1", [paymentId, saved === "00:10 today" ? `${day(0)} 00:10` : `${day(-1)} 23:50`]);
+      return await ask(f, 12000, day(typed)) !== null;
+    };
+    for (const [saved, paid, typed, expected] of cases) assert.equal(await asks(saved, paid, typed), expected, `saved ${saved}, dated ${paid}, then ${typed}`);
+    const zone = (await db.query("SELECT timezone FROM organizations WHERE id=$1", [ORG_ID])).rows[0].timezone;
+    await db.query("UPDATE organizations SET timezone='America/Los_Angeles' WHERE id=$1", [ORG_ID]);
+    try { assert.equal(await asks("00:10 today", -1, -12), true); } finally { await db.query("UPDATE organizations SET timezone=$2 WHERE id=$1", [ORG_ID, zone]); }
+  });
+});
+
+test("MGT-226-AC8: the owner whose page was open while staff recorded the money is asked, also when the bills can't take the report any more", async () => {
+  for (const later of [false, true]) {
+    const f = await lease(); await f.bill(-30); const report = await f.report(-2); await ways[2].prepare!(f, report, 12000);
+    const before = await ownerPendingPayments(owner.session, report); assert.ok(before.state === "ready" && before.rows[0].preview && !before.rows[0].recorded);
+    // While the app knows that the owner collects this rent, staff can't record it by hand; so it was recorded with that switched off.
+    await setOwnerPaymentFlags(db, false);
+    try { await f.record(11985, { reportsShown: [report] }); } finally { await setOwnerPaymentFlags(db, true); }
+    if (later) await f.bill(-1);
+    assert.deepEqual(await decideOwnerPayment(owner.session, "confirm", { paymentId: report, version: before.rows[0].preview.version }), { ok: false, reason: "recorded" });
+    assert.deepEqual(await decideOwnerPayment(owner.session, "confirm", { paymentId: report, version: before.rows[0].preview.version, recordedShown: await shownOf(report) }), { ok: false, reason: "changed" });
+    assert.deepEqual(await stored(report), waiting);
+  }
+});
+
+test("MGT-226-AC3a: money that would be left over asks first, and is too much only after 「是另一筆」", async () => {
+  const tooHigh = "errors.amountTooHigh", asks = "errors.paymentMaybeRecorded";
+  const f = await lease(); await f.bill(-30); const report = await f.report(-2); await confirmPayment(manager, report);
+  assert.equal(await refusedWith(f.record(11985)), asks);
+  assert.equal(await refusedWith(f.record(11985, { recordedShown: (await ask(f, 11985))!.shown })), tooHigh);
+  await reversePayment(admin, report, "Synthetic"); assert.equal(await refusedWith(f.record(12001)), tooHigh, "nothing to ask about");
+  for (const way of ways) {
+    const g = await lease(), jan = await g.bill(-30), waits = await g.report(-2);
+    await g.record(11985, { reportsShown: [waits] });
+    const prepared = way.name === "the owner" ? undefined : await way.prepare?.(g, waits, 12000);
+    if (way.name === "the owner") {
+      await way.prepare!(g, waits, 12000);
+      const pending = await ownerPendingPayments(owner.session, waits);
+      assert.ok(pending.state === "ready"); assert.deepEqual([pending.rows[0].preview, Object.keys(pending.rows[0].recorded!).sort()], [null, ["company", "shown"]]);
+      assert.deepEqual(await ownerRecordSamePayment(owner.session, { paymentId: waits, recordedShown: pending.rows[0].recorded!.shown }), { ok: true });
+      continue;
+    }
+    assert.equal(await way.confirm(waits, undefined, prepared), true, way.name);
+    await assert.rejects(way.confirm(waits, await shownOf(waits), prepared), way.name === "a bank line" ? /Bank matching unavailable/ : key(tooHigh), way.name);
+    assert.deepEqual([await stored(waits), await open(jan)], [waiting, 1500]);
+    assert.deepEqual(await recordSamePayment(manager, { paymentId: waits, recordedShown: await shownOf(waits) }), { ok: true });
+  }
+});
+
+test("MGT-226-AC10: 「是同一筆」 after the confirmation was reversed, or at the same moment, never says that the money is recorded while it isn't", async () => {
+  const f = await lease(); await f.bill(-30); await f.bill(-1); const report = await f.report(-2); await confirmPayment(manager, report);
+  const question = (await ask(f, 12000))!, answer = { ...question.of, recordedShown: question.shown };
+  // A reversal that is under way: the answer waits for it.
+  const other = new Client({ connectionString: process.env.DATABASE_URL }); await other.connect();
+  try {
+    await other.query("BEGIN"); await other.query("SELECT 1 FROM payments WHERE id=$1 FOR UPDATE", [report]);
+    const same = sameAsRecorded(manager, answer); await untilBlocked(); await other.query("ROLLBACK");
+    assert.deepEqual(await same, { ok: true });
+  } finally { await other.end(); }
+  let told = 0;
+  for (let round = 0; round < 8; round++) {
+    const g = await lease(); await g.bill(-30); await g.bill(-1); const id = await g.report(-2); await confirmPayment(manager, id);
+    const q = (await ask(g, 12000))!, [same] = await Promise.all([sameAsRecorded(manager, { ...q.of, recordedShown: q.shown }), reversePayment(admin, id, "Synthetic")]);
+    if (same.ok) told++; else assert.equal(same.reason, "changed");
+    assert.deepEqual(await sameAsRecorded(manager, { ...q.of, recordedShown: q.shown }), { ok: false, reason: "changed" });
+  }
+  console.log(`「是同一筆」 before the reversal ${told} of 8`);
+  await reversePayment(admin, report, "Synthetic");
+  assert.deepEqual(await sameAsRecorded(manager, answer), { ok: false, reason: "changed" });
+  assert.equal((await money(f)).n, 0);
+});
+
+test("MGT-226-AC10: only staff who record payments get the question, in their own company", async () => {
+  const f = await lease(); await f.bill(-30); await f.bill(-1); const report = await f.report(-2); await confirmPayment(manager, report);
+  const question = (await ask(f, 12000))!, answer = { ...question.of, recordedShown: question.shown };
+  for (const session of [tenant, owner.session, { ...manager, role: "maintenance" as const }]) {
+    assert.equal(await ask(f, 12000, day(0), session as Session).catch(() => null), null);
+    assert.notDeepEqual(await sameAsRecorded(session as Session, answer).catch(() => null), { ok: true });
+  }
+  const foreign = { ...manager, orgId: ORG2_ID, liveOrgId: ORG2_ID };
+  assert.equal(await ask(f, 12000, day(0), foreign).catch(() => null), null); assert.notDeepEqual(await sameAsRecorded(foreign, answer).catch(() => null), { ok: true });
+  for (const body of [null, {}, { leaseId: f.id }, { ...answer, amountMajor: "12000" }, { ...answer, paidOn: "yesterday" }, { ...answer, recordedShown: "none" }]) assert.deepEqual(await sameAsRecorded(manager, body), { ok: false, reason: "failed" });
+});
+
+test("MGT-226-AC11: string 10 for staff who confirm, never while recording and never for the owner", async () => {
+  await flag("daily_ops_pay_confirm", true);
+  const f = await lease(), jan = await f.bill(-30), first = await f.report(-3), hand = (await f.record(12000, { reportsShown: [first], paidOn: day(-2) })).paymentId;
+  const read = async (id: string) => { const panel = await brandPayConfirm(manager, id); assert.ok(panel.state === "ready" && panel.recorded); return panel.recorded.payments; };
+  const feb = await f.bill(-1);
+  assert.deepEqual((await read(first)).map(row => [row.id, row.matched]), [[hand, undefined]], "no other report");
+  assert.deepEqual(await recordSamePayment(manager, { paymentId: first, recordedShown: await shownOf(first) }), { ok: true });
+  const second = await f.report(-1); assert.deepEqual((await read(second)).map(row => [row.id, row.matched]), [[hand, { amountMinor: "1200000", paidOn: day(-3) }]]);
+  await selectOwnerAccount(db, ORG_ID, f.property, f.id, owner.contact);
+  const pending = await ownerPendingPayments(owner.session, second);
+  assert.ok(pending.state === "ready"); assert.deepEqual(Object.keys(pending.rows[0].recorded!).sort(), ["company", "shown"]); assert.ok(!JSON.stringify(pending).includes("matched"));
+  // Two real transfers: 「是另一筆」, and both months are paid.
+  await ways[2].confirm(second, await shownOf(second));
+  assert.deepEqual([await open(jan), await open(feb)], [0, 0]);
+  // While recording: the confirmed report, and nothing about the other one.
+  assert.doesNotMatch(JSON.stringify(await ask(f, 12000)), /matched|另一筆回報/);
+  // A second report closed with the same payment: the one decided last is named.
+  const g = await lease(); await g.bill(-30); const one = await g.report(-5), two = await g.report(-4, 1100000);
+  const paid = (await g.record(12000, { reportsShown: [one, two] })).paymentId; await g.bill(-1); 
+  for (const id of [one, two]) assert.deepEqual(await recordSamePayment(manager, { paymentId: id, recordedShown: await shownOf(id) }), { ok: true });
+  const three = await g.report(-1); assert.deepEqual((await read(three)).map(row => [row.id, row.matched?.amountMinor]), [[paid, "1100000"]]);
+});
+
+test("MGT-226-AC5: 「確認是同一筆」 at the same moment as a reversal is saved, or answers that something changed", async () => {
+  const answers = new Set<string>();
+  for (let round = 0; round < 12; round++) {
+    const f = await lease(); await f.bill(-30); const report = await f.report();
+    const hand = (await f.record(12000, { reportsShown: [report] })).paymentId, recordedShown = await shownOf(report);
+    const [same] = await Promise.all([recordSamePayment(manager, { paymentId: report, recordedShown }), reversePayment(admin, hand, "Synthetic")]);
+    answers.add(same.ok ? "ok" : same.reason);
+    assert.equal((await reportRow(report)).status, same.ok ? "rejected" : "submitted");
+  }
+  assert.ok(!answers.has("failed"), [...answers].join());
+});
+
+test("MGT-226-AC6: 「確認已撤銷」 stays away while another entry of the same money still counts", async () => {
+  const undone = async (f: Awaited<ReturnType<typeof lease>>, report: string) => (await asService(db, () => sameReportsOf(db, ORG_ID, f.id, USERS.tenant))).find(row => row.id === report)?.undone;
+  // Typed twice; the report was closed as the nearer one, which is taken back.
+  const f = await lease(); await f.bill(-30, 3600000); const report = await f.report(-20);
+  const near = (await f.record(12000, { reportsShown: [report], paidOn: day(-19) })).paymentId, twin = (await f.record(12000, { reportsShown: [report], paidOn: day(-17) })).paymentId;
+  assert.deepEqual(await recordSamePayment(manager, { paymentId: report, recordedShown: await shownOf(report) }), { ok: true });
+  assert.deepEqual((await sameRows(report)).map(row => row.payment), [near]); assert.equal(await undone(f, report), false);
+  await reversePayment(admin, near, "Synthetic"); assert.equal(await undone(f, report), false);
+  await reversePayment(admin, twin, "Synthetic"); assert.equal(await undone(f, report), true);
+  // Two parts of one report, or the same money typed twice, both kept with the report.
+  for (const [reported, each, expected] of [[20000, 10000, true], [12000, 11985, false]] as const) {
+    const g = await lease(); await g.bill(-30, 4000000); const id = await g.report(-20, reported * 100);
+    const hands = [(await g.record(each, { reportsShown: [id] })).paymentId];
+    hands.push((await g.record(each, { reportsShown: [id], recordedShown: (await ask(g, each))!.shown })).paymentId); await g.bill(-1);
+    await db.query("UPDATE invoices SET created_at=now() WHERE lease_id=$1", [g.id]);
+    assert.deepEqual(await recordSamePayment(manager, { paymentId: id, recordedShown: await shownOf(id) }), { ok: true });
+    assert.equal((await sameRows(id)).length, 2);
+    await reversePayment(admin, hands[0], "Synthetic"); assert.equal(await undone(g, id), expected, `${reported} as twice ${each}`);
+  }
 });
 
 // AC5, AC6: 「確認是同一筆」.
@@ -309,7 +647,7 @@ for (const [who, session] of Object.entries(byRole)) for (const results of [true
 test("MGT-226-AC5: nothing is saved when the recorded payment was reversed, another one fits, or the tenant withdrew the report", async () => {
   for (const [name, change] of Object.entries({
     "reversed": async (_: string, hand: string) => { await reversePayment(admin, hand, "synthetic"); },
-    "another one fits": async (report: string, _: string, f: Awaited<ReturnType<typeof lease>>) => { await f.bill(-2); await f.record(12000, { reportsShown: [report] }); },
+    "another one fits": async (report: string, _: string, f: Awaited<ReturnType<typeof lease>>) => { await f.bill(-2); await f.record(12000, { reportsShown: [report], recordedShown: (await ask(f, 12000))!.shown }); },
     "withdrawn": async (report: string, _: string, f: Awaited<ReturnType<typeof lease>>) => {
       const result = await changeTenantReport({ ...tenant, leaseId: f.id }, { kind: "withdraw", paymentId: report, requestId: randomUUID() });
       assert.equal(result.state, "changed", JSON.stringify(result));
@@ -324,7 +662,7 @@ test("MGT-226-AC5: nothing is saved when the recorded payment was reversed, anot
   }
   // Two payments of another amount: both are kept.
   const f = await lease(); await f.bill(-30, 2000000); const report = await f.report(-20, 2000000);
-  await f.record(10000, { reportsShown: [report] }); await f.record(10000, { reportsShown: [report] }); await f.bill(-1, 2000000);
+  await f.record(10000, { reportsShown: [report], paidOn: day(-1) }); await f.record(10000, { reportsShown: [report] }); await f.bill(-1, 2000000);
   assert.deepEqual(await recordSamePayment(manager, { paymentId: report, recordedShown: await shownOf(report) }), { ok: true });
   assert.equal((await sameRows(report)).length, 2);
   for (const body of [null, {}, { paymentId: report }, { paymentId: "x", recordedShown: "0".repeat(64) }]) assert.deepEqual(await recordSamePayment(manager, body), { ok: false, reason: "failed" });

@@ -1,6 +1,9 @@
-import React from "react";
+import React, { useState } from "react";
 import type { Locale } from "@/i18n";
+import { mgt169Copy } from "@/i18n/lanes/brand-v3-mgt169";
 import { mgt226Copy } from "@/i18n/lanes/brand-v3-mgt226";
+import type { RecordingQuestion } from "@/server/recording-question";
+import { sameAsRecordedAction } from "@/server/recording-question-actions";
 import type { WaitingReportRow } from "@/server/waiting-report-rows";
 
 /** MGT-226-AC1, AC2: before money is recorded by hand, the reports of this lease that still wait. */
@@ -18,3 +21,23 @@ export function WaitingReports({ locale, reports, onOther }: { locale: Locale; r
 
 /** String 3, above the button that saves. */
 export const StillWaiting = ({ locale }: { locale: Locale }) => <p data-testid="still-waiting">{mgt226Copy(locale).stillWaiting}</p>;
+
+/** MGT-226-AC10: in place of the button that saves, when money that already counts may be what was typed. */
+export function MaybeRecorded({ locale, question, onSame, onOther }: { locale: Locale; question: RecordingQuestion; onSame: () => void; onOther: () => void }) {
+  const c = mgt226Copy(locale), [busy, setBusy] = useState(false), [failed, setFailed] = useState<"changed" | "failed" | null>(null);
+  async function same() {
+    if (busy) return;
+    setBusy(true); setFailed(null);
+    const result = await sameAsRecordedAction({ ...question.of, recordedShown: question.shown }).catch(() => ({ ok: false, reason: "failed" }) as const);
+    setBusy(false);
+    if (result.ok) onSame(); else setFailed(result.reason);
+  }
+  return <div className="waiting-reports" data-testid="maybe-recorded" role="group" aria-live="polite">
+    <p>{question.ask}</p>
+    <dl><dt>{c.typed}</dt><dd>{question.typed}</dd>
+      {question.rows.map(row => <React.Fragment key={row.id}><dt>{row.report ? c.confirmedReport : c.recorded}</dt><dd>{row.text}</dd></React.Fragment>)}</dl>
+    {failed && <p role="alert">{failed === "changed" ? c.changed : mgt169Copy(locale).saveFailed}</p>}
+    <div className="same-or-other"><button className="btn o" type="button" data-testid="recorded-same" disabled={busy || failed === "changed"} aria-busy={busy || undefined} onClick={same}>{c.same}</button>
+      <button className="btn o" type="button" data-testid="recorded-other" disabled={busy} onClick={onOther}>{c.different}</button></div>
+  </div>;
+}

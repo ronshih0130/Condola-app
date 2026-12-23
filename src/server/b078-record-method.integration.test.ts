@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
+import { recordingQuestion } from "./recording-question";
 import { buildStoredConsent } from "./consent";
 import { recordPayment } from "./domain";
 import { PAID_DATE_MARK } from "./paid-date";
@@ -110,13 +111,15 @@ function withoutReportMonth(name: string, entries: TraceEntry[]): TraceEntry[] {
     ? { ...entry, text: parts.reduce((text, [now, before]) => { assert.equal(text.split(now).length, 2, now); return text.replace(now, before); }, String(entry.text)) } : entry);
 }
 
-/** MGT-226 came after the fixture: the lease's report lock, and the read of the reports that still wait. */
+/** MGT-226 came after the fixture: the lease's report lock, the read of the reports that still wait, and the read of money that already counts. */
 function withoutReportCheck(name: string, entries: TraceEntry[]): TraceEntry[] {
   const lock = "SELECT pg_advisory_xact_lock(hashtextextended('b087:' || $1::uuid::text || ':' || $2::uuid::text, 0))";
   const isRead = (entry: TraceEntry) => /^SELECT p\.id::text, p\.lease_id::text AS "leaseId",[\s\S]* AND p\.source='tenant_portal' AND p\.status='submitted' ORDER BY p\.submitted_at,p\.id$/.test(String(entry.text));
   const recorded = name === "success" || name === "first";
   assert.deepEqual([entries.filter((entry) => entry.text === lock).length, entries.filter(isRead).length], [1, recorded ? 1 : 0], `${name}: one report lock, one read before a new payment`);
-  return entries.filter((entry) => entry.text !== lock && !isRead(entry));
+  const counts = (entry: TraceEntry) => /^WITH RECURSIVE versions AS \([\s\S]* h\.status='confirmed' [\s\S]* ORDER BY x\.days, x\.confirmed_at DESC, x\.id$/.test(String(entry.text));
+  assert.equal(entries.filter(counts).length, recorded ? 1 : 0, `${name}: one read of the money that already counts before a new payment`);
+  return entries.filter((entry) => entry.text !== lock && !isRead(entry) && !counts(entry));
 }
 
 async function tenant() {
@@ -295,7 +298,7 @@ test("MGT-143-AC4: last five stays required for TWD transfers, with or without a
   await refusedWithoutWrites(l.id, () => recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "" }), key("errors.last5"));
   const legacy = await recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "13579", reference: "" });
   assert.deepEqual(await row(legacy.paymentId), { method: "bank_transfer", last5: "13579", status: "confirmed", source: "manager_entry", amount: "100" });
-  const explicit = await recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "24680", reference: "", method: "bank_transfer" });
+  const explicit = await recordPayment(admin, { leaseId: l.id, amountMajor: 2, paidOn: "2026-11-02", last5: "24680", reference: "", method: "bank_transfer" }); // MGT-226-AC12: the same amount on the same day is asked about.
   assert.equal((await row(explicit.paymentId)).method, "bank_transfer");
 });
 
@@ -339,7 +342,7 @@ test("MGT-143-AC4 (Codex SHOULD 3): a missing org row or a failing brand_v3 read
     assert.ok(key("errors.generic")((result as PromiseRejectedResult).reason), `${mode}: ${String((result as PromiseRejectedResult).reason)}`);
     assert.equal(flagReads(seen), 1, `${mode}: the flag read ran once`);
     assert.deepEqual(await writes(l.id), before, `${mode}: nothing written`);
-    const legacy = await spied(mode, () => recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "12345", reference: "" }));
+    const legacy = await spied(mode, () => recordPayment(admin, { leaseId: l.id, amountMajor: mode === "no_row" ? 1 : 2, paidOn: "2026-11-02", last5: "12345", reference: "" }));
     assert.equal(legacy.result.status, "fulfilled", `${mode}: legacy call is not affected`);
     assert.equal(flagReads(legacy.seen), 0);
   }
@@ -358,11 +361,11 @@ test("MGT-143-AC4 (Codex SHOULD 2): USD with no method writes zelle as today, an
   assert.equal(flagReads(seen), 0);
   assert.ok(seen.some((s) => /INSERT INTO payments/.test(s)), "the spy saw the staff insert");
   assert.deepEqual(await row((result as PromiseFulfilledResult<{ paymentId: string }>).value.paymentId), { method: "zelle", last5: null, status: "confirmed", source: "manager_entry", amount: "100" });
-  const cash = await spied("observe", () => recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "", method: "cash" }));
+  const cash = await spied("observe", () => recordPayment(admin, { leaseId: l.id, amountMajor: 2, paidOn: "2026-11-02", last5: "", reference: "", method: "cash" }));
   assert.equal(cash.result.status, "fulfilled");
   assert.equal(flagReads(cash.seen), 1, "positive control: a present method reads the flag once");
   assert.equal((await row((cash.result as PromiseFulfilledResult<{ paymentId: string }>).value.paymentId)).method, "cash");
-  const explicit = await recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "", method: "bank_transfer" });
+  const explicit = await recordPayment(admin, { leaseId: l.id, amountMajor: 3, paidOn: "2026-11-02", last5: "", reference: "", method: "bank_transfer" });
   assert.equal((await row(explicit.paymentId)).method, "zelle");
 });
 
@@ -386,9 +389,9 @@ test("MGT-143-AC4 B-010: retries with payment results ON", async (t) => {
       const r1 = randomUUID();
       await recordPayment(admin, { ...same, requestId: r1, method: "cash" });
       await digestConflictWithoutWrites(l.id, () => recordPayment(admin, { ...same, requestId: r1 }));
-      const r2 = randomUUID();
-      await recordPayment(admin, { ...same, requestId: r2 });
-      await digestConflictWithoutWrites(l.id, () => recordPayment(admin, { ...same, requestId: r2, method: "cash" }));
+      const r2 = randomUUID(), second = { ...same, amountMajor: 2 };
+      await recordPayment(admin, { ...second, requestId: r2 });
+      await digestConflictWithoutWrites(l.id, () => recordPayment(admin, { ...second, requestId: r2, method: "cash" }));
       assert.deepEqual(await writes(l.id), { payments: 2, allocations: 2, ledger: 2, commands: 2 });
     });
 
@@ -403,7 +406,8 @@ test("MGT-143-AC4 B-010: retries with payment results ON", async (t) => {
       assert.deepEqual(await writes(FIXTURE_LEASE), before);
       // The digest head stores for the same omitted-method payload is the pre-extension fixture itself.
       const fresh = randomUUID();
-      const other = await recordPayment(admin, { ...FIXTURE_INPUT, requestId: fresh });
+      // MGT-226-AC10: the answer "another payment" isn't part of the digest.
+      const other = await recordPayment(admin, { ...FIXTURE_INPUT, requestId: fresh, recordedShown: (await recordingQuestion(admin, FIXTURE_INPUT, "en"))!.shown });
       assert.equal((await db.query<{ d: string }>("SELECT payload_digest AS d FROM app.b010_payment_commands WHERE request_id=$1", [fresh])).rows[0].d, FIXTURE_DIGEST);
       assert.notEqual(other.paymentId, first.paymentId);
     });
@@ -425,7 +429,7 @@ test("MGT-143-AC4b: recording cash sends nothing (no fetch; every delivery row i
   await recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "", method: "cash" });
   await results(true);
   try {
-    await recordPayment(admin, { leaseId: l.id, amountMajor: 1, paidOn: "2026-11-02", last5: "", reference: "", method: "cash", requestId: randomUUID() });
+    await recordPayment(admin, { leaseId: l.id, amountMajor: 2, paidOn: "2026-11-02", last5: "", reference: "", method: "cash", requestId: randomUUID() });
   } finally {
     await results(false);
   }
