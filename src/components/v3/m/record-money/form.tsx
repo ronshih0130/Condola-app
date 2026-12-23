@@ -27,9 +27,10 @@ type Payload = { leaseId: string; amountMajor: number; paidOn: string; method: "
 
 /**
  * Refusals that prove a request id never recorded money: errors.amount and errors.last5 depend only on the payload (the
- * first try failed the same way), and errors.amountTooHigh is raised after the B-010 replay lookup in recordPayment.
+ * first try failed the same way). errors.amountTooHigh and the date refusals are raised after the B-010 replay lookup in
+ * recordPayment, and roll the payment back.
  */
-const PROVES_NOT_RECORDED = new Set(["errors.amount", "errors.last5", "errors.amountTooHigh"]);
+const PROVES_NOT_RECORDED = new Set(["errors.amount", "errors.last5", "errors.amountTooHigh", "errors.date", "errors.paidFuture"]);
 
 function errorLine(key: unknown) {
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(c.errors, key)

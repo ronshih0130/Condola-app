@@ -240,9 +240,9 @@ test("amendment 12: real B117 edit/withdraw emits only its result, never replace
  const invoice=(await db.query("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD','2090-04-05','2090-04-01','open') RETURNING id",[ORG_ID,prop,l,randomUUID()])).rows[0].id;
  await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',100000,100000)",[ORG_ID,invoice]);
  const session:Session={userId:user,sessionId:sid,email:'',name:'Synthetic',kind:'tenant',role:null,orgId:ORG_ID,liveOrgId:ORG_ID,environment:'live',locale:'zh-TW',calendar:'gregorian',leaseId:l,consent};
- const payment=await recordPayment(session,{leaseId:l,amountMajor:50,paidOn:'2090-04-03',last5:'12345',reference:''});
+ const payment=await recordPayment(session,{leaseId:l,amountMajor:50,paidOn:'2026-04-03',last5:'12345',reference:''});
  assert.equal((await counts()).events,0,'submitted kind lacks approved outbound copy');
- const edited=await changeTenantReport(session,{paymentId:payment.paymentId,kind:'edit',requestId:randomUUID(),amountMajor:45,paidOn:'2090-04-04',last5:'54321'});
+ const edited=await changeTenantReport(session,{paymentId:payment.paymentId,kind:'edit',requestId:randomUUID(),amountMajor:45,paidOn:'2026-04-04',last5:'54321'});
  assert.equal(edited.state,'changed');if(edited.state!=='changed'||!edited.newPaymentId)throw new Error('B117 edit fixture');
  const req={paymentId:edited.newPaymentId,kind:'withdraw' as const,requestId:randomUUID()};
  await changeTenantReport(session,req);await changeTenantReport(session,req);
