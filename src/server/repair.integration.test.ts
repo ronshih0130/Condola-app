@@ -159,7 +159,11 @@ test("staff and a tenant at the same moment each get their own number, and neith
   try {
     for (const actor of [person, office]) actor.sessionId = await withClient((c) => insertTestAuthSession(c, actor.userId));
     const leaseId = (await leaseFor(person.userId)).id;
-    const report = (session: Session) => createTicket(session, { leaseId, category: "plumbing", title, description: "漏水" });
+    const report = (session: Session) => {
+      const sent = createTicket(session, { leaseId, category: "plumbing", title, description: "漏水" });
+      sent.catch(() => undefined); // looked at below, after the wait
+      return sent;
+    };
     const before = Number((await query<{ n: string }>("SELECT coalesce(max(ticket_number), 1000)::text AS n FROM maintenance_tickets WHERE org_id = $1", [ORG])).rows[0].n);
     const waiting = async (gate: Pick<Client, "query">, wanted: number) => {
       for (let i = 0; i < 200; i++) {
