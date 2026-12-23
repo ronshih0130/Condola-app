@@ -10,6 +10,9 @@ import * as i18n from "../i18n";
 import * as i18nErrors from "../i18n/errors";
 import { FlowError } from "./errors";
 import * as copy from "../i18n/lanes/brand-v3";
+import { withoutMgt226HostEdits } from "./mgt226-reviewed-edits";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
+import * as reportHrefs from "../lib/report-href";
 import * as bankCopy from "../i18n/bank-matching";
 import * as rules from "./bank-matching-rules";
 import * as format from "./format";
@@ -30,6 +33,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   return exports;
 }
 const ui = compile(source("src/components/v3/m/bank/bank.tsx"), {
+  "../../../../i18n/lanes/brand-v3-mgt226": mgt226, "../../../../lib/report-href": reportHrefs,
   "../../../../i18n": i18n, "../../../../i18n/errors": i18nErrors, "../../../../i18n/lanes/brand-v3": copy, "../../../../i18n/bank-matching": bankCopy,
   "../../../../server/bank-matching-rules": rules, "../../../../server/format": format, "../../../empty-state": { EmptyState },
   "@/components/link": { default: ({ children, ...props }: React.PropsWithChildren<{ href: string }>) => <a {...props}>{children}</a> },
@@ -122,7 +126,8 @@ test("v3 submits unchanged decision payloads and file to the existing API; faile
 
 const baseline = (path: string) => execFileSync("git", ["show", `52e290f1219813968331b9294f58c995ff4e3925:${path}`], { encoding: "utf8" });
 test("OFF page is byte-identical after the v3 fork; existing read order and decision checks unchanged", async () => {
-  const path = "src/app/m/bank/page.tsx", old = baseline(path), current = source(path);
+  // Spec-Change: MGT-226-AC7 — minus exactly the sentence on the row of a match that wasn't approved.
+  const path = "src/app/m/bank/page.tsx", old = baseline(path), current = withoutMgt226HostEdits(path, source(path));
   const marker = "  if (await bankMatchingEnabled(session)) {", now = "  if (matching) {";
   // The legacy branches after the matching check are byte-identical; only the condition line now reuses the read value.
   assert.ok(current.includes(now)); assert.equal(current.slice(current.indexOf(now) + now.length), old.slice(old.indexOf(marker) + marker.length));
@@ -132,7 +137,7 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
     'import { decideBankMatch, importBankFile } from "./bank-matching";',
     'import { decideBankMatch, importBankFile } from "./bank-matching";\nimport { FlowError } from "./errors";');
   const decisionStart = legacyActions.indexOf("export async function actionDecideBankMatch");
-  assert.equal(source("src/server/bank-matching-actions.ts"), legacyActions.slice(0, decisionStart) + legacyActions.slice(decisionStart).replace(
+  assert.equal(withoutMgt226HostEdits("src/server/bank-matching-actions.ts", source("src/server/bank-matching-actions.ts")), legacyActions.slice(0, decisionStart) + legacyActions.slice(decisionStart).replace(
     '} catch { redirect("/m/bank?error=errors.generic"); }', [
       "} catch (error) {",
       '    const key = error instanceof FlowError && ["errors.firstBillCustodianMissing", "errors.firstBillDepositReversalRefused"].includes(error.key)',
@@ -205,9 +210,9 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
     ["      if (flag) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`,[session.userId]);\n", "      // Also without payment results: the owner-month functions (MGT-200) check who is asking, and for a sandbox where.\n      await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)`,[session.userId,session.orgId,session.environment]);\n"],
     ["confirmed_at=now(),bank_transaction_id=$3 WHERE", 'confirmed_at=now(),bank_transaction_id=$3,report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE'],
   ] as const).reduce((out, [from, to]) => { assert.equal(out.split(from).length - 1, 1, from); return out.replace(from, () => to); }, b009);
-  assert.equal(source("src/server/bank-matching.ts"), mgt200);
+  assert.equal(withoutMgt226HostEdits("src/server/bank-matching.ts", source("src/server/bank-matching.ts")), mgt200);
   // B009 requestId forwarding and the approved J3.2 C refusal keys only.
-  assert.equal(source("src/app/api/bank/matching/route.ts"), ('import { FlowError } from "@/server/errors";\n' + baseline("src/app/api/bank/matching/route.ts")).replace(
+  assert.equal(withoutMgt226HostEdits("src/app/api/bank/matching/route.ts", source("src/app/api/bank/matching/route.ts")), ('import { FlowError } from "@/server/errors";\n' + baseline("src/app/api/bank/matching/route.ts")).replace(
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined});',
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined,...(typeof body.requestId === "string" ? {requestId:body.requestId} : {})});')
     .replace('} catch { return Response.json({ok:false},{status:400,headers:{"Cache-Control":"private, no-store"}}); }',
@@ -225,6 +230,7 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
       "@/server/queries": { latestUnmatchedPayment: async () => { trace.push("payment"); return null; }, listMatches: async () => { trace.push("matches"); return []; } },
       "@/components/management-empty-state": { ManagementEmptyState: box("empty") }, "@/components/bank-matching": { BankMatching: box("bank") },
       "@/components/dialogs": { ApproveForm: box("approve"), BankImport: box("upload") }, "@/components/ui": { ErrorBanner: box("error"), PageHeader: box("header") },
+      "@/components/recorded-row": {}, "@/server/payment-panel-links": {}, "@/server/waiting-report-rows": { matchReportHref: () => assert.fail("only after a refused approval") },
       "@/server/domain": { sampleCsv: () => "" }, "@/server/format": format, "@/server/sandbox-data": { displaySampleName: (s: string) => s },
     };
     const render = async (text: string) => {
@@ -304,6 +310,7 @@ test("R1-BANK: brand_v3 ON without bank_matching keeps today's import/match page
       "@/server/queries": { latestUnmatchedPayment: async () => null, listMatches: async () => [] },
       "@/components/management-empty-state": { ManagementEmptyState: box("empty") }, "@/components/bank-matching": { BankMatching: box("bank") },
       "@/components/dialogs": { ApproveForm: box("approve"), BankImport: box("upload") }, "@/components/ui": { ErrorBanner: box("error"), PageHeader: box("header") },
+      "@/components/recorded-row": {}, "@/server/payment-panel-links": {}, "@/server/waiting-report-rows": { matchReportHref: () => assert.fail("only after a refused approval") },
       "@/server/domain": { sampleCsv: () => "" }, "@/server/format": format, "@/server/sandbox-data": { displaySampleName: (x: string) => x },
     };
     const page = compile(source("src/app/m/bank/page.tsx"), mocks).default as (props: { searchParams: Promise<Record<string, string>> }) => Promise<React.ReactNode>;
