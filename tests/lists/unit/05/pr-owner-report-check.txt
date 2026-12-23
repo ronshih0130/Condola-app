@@ -1,2 +1,0 @@
-node --import tsx --test --test-concurrency=1 --test-force-exit
-src/server/owner-report-check.test.ts
