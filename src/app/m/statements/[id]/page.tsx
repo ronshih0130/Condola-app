@@ -8,6 +8,7 @@ import { StatementChangedChip } from "@/components/statement-changed-chip";
 import { StatementDocument } from "@/components/statement-document";
 import { PageHeader } from "@/components/ui";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { statementDetail } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { OwnerNetLedgerPanel } from "@/components/owner-net-ledger-panel";
@@ -24,6 +25,7 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
   const { id } = await params;
   const session = await getSession();
   const v2 = await brandV2EnabledForOrg(session.orgId);
+  const v3 = await brandV3EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
   const failure = <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const detail = await statementDetail(session, id).catch(() => undefined);
@@ -63,6 +65,7 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
       </p>
       <StatementDocument
         {...(v2 ? { v2: true } : {})}
+        headings={v3}
         t={t}
         locale={session.locale}
         row={row}

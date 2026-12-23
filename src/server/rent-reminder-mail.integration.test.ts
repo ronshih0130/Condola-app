@@ -298,11 +298,11 @@ async function resetRows() {
   await db.query("ALTER TABLE app.b028_delivery_attempt_events ENABLE TRIGGER USER");
 }
 /** A second person on the lease. `joined` false: given a login when the lease was made, but never joined. */
-async function coTenant(email: string | null, role = "co_tenant", joined = true) {
+async function coTenant(email: string | null, role = "co_tenant", joined = true, adder: Client = db) {
   const user = randomUUID();
   await db.query("INSERT INTO auth.users(id,email,last_sign_in_at) VALUES($1,$2,CASE WHEN $3 THEN now() END)", [user, `${user}@example.test`, joined]);
   const id = (await db.query<{ id: string }>("INSERT INTO contacts(org_id,display_name,is_tenant,email,user_id,phone_e164) VALUES($1,'Synthetic second',true,$2,$3,'+886900000222') RETURNING id::text", [ORG_ID, email, user])).rows[0].id;
-  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, bill.lease, id, role]);
+  await adder.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, bill.lease, id, role]);
   return id;
 }
 const to = () => mails.map(mail => mail.to).sort();
@@ -318,6 +318,45 @@ test("two tenants on a lease: each gets their own, at most two per person for on
   await run();
   for (const days of [3, -1]) { await due(bill.invoice, days); await run(); }
   assert.deepEqual(to(), [...BOTH, ...BOTH].sort());
+});
+
+test("MGT-204: a run while a second tenant is being added waits for that and mails both, also when it takes over 2 seconds", async () => {
+  const adder = new Client({ connectionString: clone.url });
+  await adder.connect();
+  try {
+    await adder.query("BEGIN");
+    await coTenant(SECOND, "co_tenant", true, adder);
+    const running = run();
+    await new Promise(resolve => setTimeout(resolve, 3000)); // The planner waits 2 seconds, then tries again.
+    await adder.query("COMMIT");
+    assert.deepEqual(await running, { planned: 2, processed: 2, accepted: 2, failed: 0, skipped: null });
+    assert.deepEqual(to(), BOTH);
+  } finally { await adder.end(); }
+});
+
+test("MGT-204: a second tenant who is added while the reminder is planned waits for the plan; the first one's mail goes out once", async () => {
+  const planner = new Client({ connectionString: clone.url }), adder = new Client({ connectionString: clone.url });
+  await planner.connect(); await adder.connect();
+  try {
+    await planner.query("BEGIN");
+    const plan = (invoice: string) => planner.query("SELECT app.rent_reminder_mail_schedule($1,$2,now()) AS people", [ORG_ID, invoice]);
+    assert.equal((await plan(bill.invoice)).rows[0].people, 1);
+    let added = false;
+    const adding = coTenant(SECOND, "co_tenant", true, adder).then(() => { added = true; });
+    const pid = (adder as unknown as { processID: number }).processID;
+    for (let i = 0; !(await db.query("SELECT cardinality(pg_blocking_pids($1)) > 0 AS yes", [pid])).rows[0].yes; i++) {
+      assert.ok(i < 200, "not waiting");
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    // Another bill of the same lease in the same transaction asks for nothing that the waiting side holds.
+    const other = await newBill(bill.lease, 3);
+    assert.equal((await plan(other.invoice)).rows[0].people, 1);
+    assert.equal(added, false);
+    await planner.query("COMMIT");
+    await adding;
+  } finally { await planner.end(); await adder.end(); }
+  assert.equal((await run()).accepted, 2);
+  assert.deepEqual(to(), [TENANT, TENANT]);
 });
 
 test("only tenants who are on the lease now and have joined", async () => {
@@ -618,6 +657,36 @@ test("the older tenant mail and the new one never both go, in either order", asy
   assert.equal(mine().length, 2, "Brand 3.0 on the same day");
 });
 
+test("MGT-216: whom the staff lease page names gets no mail, and every other tenant on the lease does", async () => {
+  const named = async () => (await db.query<{ contact_id: string; reason: string }>("SELECT contact_id::text,reason FROM app.rent_reminder_mail_left_out($1,$2)", [ORG_ID, bill.lease])).rows;
+  const rule = (type: string, on: boolean) => db.query("UPDATE reminder_rules SET is_enabled=$3 WHERE org_id=$1 AND event_type=$2", [ORG_ID, type, on]);
+  const second = await coTenant(SECOND);
+  const user = (await db.query<{ id: string }>("SELECT user_id::text AS id FROM contacts WHERE id=$1", [second])).rows[0].id;
+  const off = "INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action) SELECT org_id,'tenant',id,false FROM contacts WHERE id=$1";
+  const older = "INSERT INTO app.b010_tenant_due_preferences(org_id,user_id,due_enabled) SELECT org_id,user_id,false FROM contacts WHERE id=$1";
+  for (const [name, change, overdue, reason, before, after] of [
+    ["nothing", "SELECT $1::uuid", true, null, true, true],
+    ["never joined", "UPDATE auth.users SET last_sign_in_at=NULL WHERE id=(SELECT user_id FROM contacts WHERE id=$1)", true, "not_joined", false, false],
+    ["turned off", off, true, "turned_off", false, false],
+    ["the older switch, with an overdue reminder", older, true, null, false, true],
+    ["the older switch, without an overdue reminder", older, false, "turned_off", false, false],
+    ["no Email", "UPDATE contacts SET email=NULL WHERE id=$1", true, "no_email", false, false],
+  ] as const) {
+    await db.query(change, [second]); await rule("rent_overdue", overdue);
+    assert.deepEqual(await named(), reason ? [{ contact_id: second, reason }] : [], `MGT216_JOB ${name}`);
+    for (const [days, reached] of [[3, before], [-1, after]] as const) {
+      mails = []; await resetRows(); await due(bill.invoice, days); await run();
+      const everybody = days === 3 || overdue ? [TENANT] : [];
+      assert.deepEqual(to(), reached ? [...everybody, SECOND].sort() : everybody, `MGT216_JOB ${name}, ${days} days before the due date`);
+    }
+    await rule("rent_overdue", true);
+    await db.query("DELETE FROM app.b120_handoff_preferences WHERE contact_id=$1", [second]);
+    await db.query("DELETE FROM app.b010_tenant_due_preferences WHERE user_id=$1", [user]);
+    await db.query("UPDATE contacts SET email=$2 WHERE id=$1", [second, SECOND]);
+    await db.query("UPDATE auth.users SET last_sign_in_at=now() WHERE id=$1", [user]);
+  }
+});
+
 test("this setting opens Email only, and only the service can plan or claim", async () => {
   await run();
   assert.deepEqual((await db.query("SELECT line_planned,email_planned FROM app.b136_rent_admissions")).rows, [{ line_planned: false, email_planned: true }]);
@@ -627,7 +696,9 @@ test("this setting opens Email only, and only the service can plan or claim", as
     FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'rent_reminder_mail%' ORDER BY 1`)).rows;
   assert.deepEqual(rights, [
     { name: "rent_reminder_mail_allows", service: false, others: false },
-    { name: "rent_reminder_mail_claim", service: true, others: false }, { name: "rent_reminder_mail_fence", service: false, others: false },
+    // Spec-Change: MGT-216 — two new functions: the reminder days (private) and who is left out (read by the service for the staff lease page).
+    { name: "rent_reminder_mail_claim", service: true, others: false }, { name: "rent_reminder_mail_days", service: false, others: false },
+    { name: "rent_reminder_mail_fence", service: false, others: false }, { name: "rent_reminder_mail_left_out", service: true, others: false },
     { name: "rent_reminder_mail_on", service: false, others: false }, { name: "rent_reminder_mail_release", service: true, others: false },
     { name: "rent_reminder_mail_report_waiting", service: false, others: false },
     { name: "rent_reminder_mail_schedule", service: true, others: false }, { name: "rent_reminder_mail_tenants", service: false, others: false },

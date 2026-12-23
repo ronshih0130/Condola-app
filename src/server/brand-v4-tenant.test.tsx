@@ -155,14 +155,12 @@ function both(o: { months?: 1 | 2; paid?: number; pending?: number; late?: boole
 
 test("a total whose payment is all reported says so, whoever reported it: nobody pays twice (TEN-52-AC3)", () => {
   const roommate = both({ total: true, pending: 996000 });
-  assert.equal(roommate.state.headline.kind, "total_due");
-  assert.match(roommate.pay, /應繳總額<\/span> <span class="b4-amt num">NT\$9,960<.*tenant-pay-wait">已回報 NT\$9,960・等待示範物業確認/);
-  assert.equal(solids(roommate.pay), 0);
-  assert.match(both({ total: true, pending: 996000, own: [own] }).pay, /修改<.*tenant-pay-wait">已回報 NT\$9,960・等待示範物業確認/);
+  assert.equal(roommate.state.headline.kind, "reported");
+  for (const html of [roommate.home, roommate.pay]) { assert.match(html, /<h1[^>]*>已回報 NT\$9,960，等/); assert.doesNotMatch(html, /應繳|前繳|去繳款/); assert.equal(solids(html), 0); }
+  assert.match(both({ total: true, pending: 996000, own: [own] }).pay, /<h1[^>]*>已回報 NT\$9,960，等示範物業確認。.*修改</);
   assert.match(both({ total: true, pending: 600000 }).pay, /已回報 NT\$6,000，還差 NT\$3,960.*等待示範物業確認。/);
   assert.doesNotMatch(both({ total: true }).pay, /tenant-pay-wait/);
-  assert.match(roommate.home, /class="b4-btn wide"[^>]*>去繳款</); assert.equal(solids(roommate.home), 0);
-  assert.equal(solids(both({ total: true }).home), 1);
+  for (const o of [{}, { pending: 600000 }]) assert.equal(solids(both({ total: true, ...o }).home), 1, "part of it is still to be paid");
 });
 
 test("part paid or part reported: both pages still say when it is due, or that it is late", () => {

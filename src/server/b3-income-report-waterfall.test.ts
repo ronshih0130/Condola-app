@@ -4,7 +4,7 @@ import test from "node:test";
 import { INCOME_REPORT_CASH_DATE_SQL, INCOME_REPORT_WATERFALL_SQL, INCOME_REPORT_RECOGNITION_SQL, INCOME_REPORT_UNALLOCATED_SQL } from "./b3-income-report";
 
 type Allocation = { allocation_id: string; source_id: string; invoice_id: string; currency: string;
-  service_month_start: string | null; payment_month_end: string; date: string; paid_on?: string; confirmed_at: string | null; allocated_amount: string };
+  service_month_start: string | null; payment_month_end: string; date: string; paid_on?: string; turn?: string; confirmed_at: string | null; allocated_amount: string };
 type Line = { invoice_id: string; line_id: string; charge_type: string; line_no: number; item: string; line_amount: string };
 type Portion = { allocation: string; line: string; currency: string; amount: string };
 const allocation = (n: number, amount: string, extra: Partial<Allocation> = {}): Allocation => ({
@@ -38,12 +38,12 @@ db.create_function('greatest', -1, max)
 db.create_function('least', -1, min)
 db.executescript('''
 CREATE TABLE allocation_inputs (allocation_id TEXT, source_id TEXT, invoice_id TEXT, currency TEXT,
-  date TEXT, confirmed_at TEXT, allocated_amount INTEGER, service_month_start TEXT, payment_month_end TEXT, paid_on TEXT);
+  date TEXT, confirmed_at TEXT, allocated_amount INTEGER, service_month_start TEXT, payment_month_end TEXT, paid_on TEXT, turn TEXT);
 CREATE TABLE line_inputs (invoice_id TEXT, line_id TEXT, charge_type TEXT, line_no INTEGER, item TEXT, line_amount INTEGER);
 ''')
 for a in data['allocations']:
-    db.execute('INSERT INTO allocation_inputs VALUES (?,?,?,?,?,?,?,?,?,?)',
-      [a[k] for k in ['allocation_id','source_id','invoice_id','currency','date','confirmed_at']] + [int(a['allocated_amount']), a['service_month_start'], a['payment_month_end'], a.get('paid_on', a['date'])])
+    db.execute('INSERT INTO allocation_inputs VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      [a[k] for k in ['allocation_id','source_id','invoice_id','currency','date','confirmed_at']] + [int(a['allocated_amount']), a['service_month_start'], a['payment_month_end'], a.get('paid_on', a['date']), a.get('turn', a['date'])])
 for l in data['lines']:
     db.execute('INSERT INTO line_inputs VALUES (?,?,?,?,?,?)',
       [l[k] for k in ['invoice_id','line_id','charge_type','line_no','item']] + [int(l['line_amount'])])
@@ -53,6 +53,11 @@ db.close()
   assert.equal(run.status, 0, run.error?.message ?? run.stderr);
   return JSON.parse(run.stdout);
 }
+
+test("MGT-200-AC8: a payment staff placed in a later month keeps its turn on the bill, like in the owner reports", () => {
+  const placed = { date: "2030-05-09", paid_on: "2030-04-20", turn: "2030-04-20" };
+  assert.deepEqual(waterfall([allocation(1, "100", placed), allocation(2, "100")]), [portion("a1", "rent", "100"), portion("a2", "deposit", "100")]);
+});
 
 test("MGT-200: late payments that count from the same day keep the order of their real dates", () => {
   const late = { date: "2030-05-01", confirmed_at: "2030-05-09T00:00:00Z" };

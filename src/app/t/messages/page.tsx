@@ -7,7 +7,9 @@ import { tenantThreadCreateEnabled } from "@/server/tenant-thread";
 import { tenantCancelledThreads } from "@/server/tenant-lease-history";
 import { logServerError } from "@/server/errors";
 import { mgt190, mgt190English } from "@/i18n/lanes/brand-v3-mgt190";
-import { threadMessages } from "@/server/queries";
+import { ConversationMessages } from "@/components/conversation";
+import { conversationCopy } from "@/i18n/lanes/brand-v3-messages";
+import { conversationMessages, sharesLease } from "@/server/conversations";
 import { displaySampleName } from "@/server/sandbox-data";
 import { selectedLease } from "@/lib/tenant-lease";
 import { openLeaseCompany } from "@/lib/lease-open";
@@ -26,24 +28,26 @@ export default async function TenantMessagesPage({ searchParams }: { searchParam
   const t = makeT(session.locale);
   const params = await searchParams;
   // Earlier threads are extra. A failed read must not take the current conversation down.
-  const history = await tenantCancelledThreads(session).catch(error => { logServerError("tenant_cancelled_threads", error); return []; });
+  const history = await tenantCancelledThreads(session)
+    .then(threads => Promise.all(threads.map(async thread => ({ ...thread, messages: await conversationMessages(session, thread.id) }))))
+    .catch(error => { logServerError("tenant_cancelled_threads", error); return []; });
   const earlier = history.map(thread => <details key={thread.id} className="card pad">
     <summary>{thread.company} · {thread.start} · {(session.locale === "en" ? mgt190English : mgt190).cancelled}</summary>
-    {thread.messages.map(message => <p key={message.id} className={message.mine ? "b" : ""}>{message.body}</p>)}
+    <ConversationMessages messages={thread.messages} locale={session.locale} />
   </details>);
   if (!lease) return history.length ? <div><h2>{t("i_rich_msg")}</h2>{earlier}</div> : <p>{t("i_empty")}</p>;
-  const messages = lease.thread_id ? await threadMessages(session, lease.thread_id) : [];
+  const messages = lease.thread_id ? await conversationMessages(session, lease.thread_id) : [];
   const canStart = !lease.thread_id && await tenantThreadCreateEnabled(session);
+  // MGT-207-AC2: above the box, whenever there is a box and a roommate who can read along.
+  const shared = (lease.thread_id || canStart) && await sharesLease(session, lease.lease_id)
+    ? <p className="small muted" data-testid="conversation-shared">{conversationCopy(session.locale).shared}</p> : null;
   return (
     <div>
       <h2>{t("i_rich_msg")}</h2>
       <ErrorBanner t={t} error={params.error} />
       <p className="small">{t("i_context", { firm: lease.firm_name, place: displaySampleName(`${lease.property_name} ${lease.room_label ?? ""}`.trim()) })}</p>
-      {messages.map((message) => (
-        <p key={message.id} className={message.mine ? "b" : ""}>
-          {message.body}
-        </p>
-      ))}
+      <ConversationMessages messages={messages} locale={session.locale} />
+      {shared}
       {lease.thread_id ? (
         <form action={actionMessage}>
           <input type="hidden" name="threadId" value={lease.thread_id} />
