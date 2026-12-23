@@ -358,17 +358,20 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
         await execute("ROLLBACK TO SAVEPOINT legacy_partner_name");
         await execute("RELEASE SAVEPOINT legacy_partner_name");
       }
-      // A same-version change must append the new hash once without replacing the original.
-      const bump = partnerTestRuntime((await runtime.text(state.documents[0])) + "\nRevised clause.\n");
-      assert.equal((await withClient((client) => readPartnerStateOn(client, current, bump))).required, true);
+      // Spec-Change: a changed text asks again only when the minimum version is raised. A new acceptance of a changed
+      // text still appends its own hash once, without replacing the original.
+      const changed = partnerTestRuntime((await runtime.text(state.documents[0])) + "\nRevised clause.\n");
+      assert.equal((await withClient((client) => readPartnerStateOn(client, current, changed))).required, false);
+      const raised = { ...changed, minimum: "v3.1" };
+      assert.equal((await withClient((client) => readPartnerStateOn(client, current, raised))).required, true);
 
       await execute("SAVEPOINT revised_privacy");
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
           await svc(person.id, (db) =>
-            recordPartnerConsentOn(db, current, true, true, { ip: null, ua: null }, "Signer", bump));
+            recordPartnerConsentOn(db, current, true, true, { ip: null, ua: null }, "Signer", changed));
         }
-        const renewed = await readPartnerStateOn(client, current, bump);
+        const renewed = await readPartnerStateOn(client, current, changed);
         assert.equal(renewed.required, false);
         const hashes = await query(`SELECT document_sha256 FROM partner_agreement_consents
           WHERE company_id = $1 AND doc_type = 'privacy' AND version = $2`, [created.orgId, state.documents[0].version]);
@@ -382,7 +385,7 @@ test("AC1 AC4 AC5 AC6 AC7 signup requires privacy and authority, rolls back, sna
       await query("UPDATE org_members SET is_billing_owner = false, role = 'manager' WHERE org_id = $1 AND user_id = $2", [created.orgId, person.id]);
       await assert.rejects(svc(person.id, (client) =>
         recordPartnerConsentOn(client, current, true, true, { ip: null, ua: null }, "Signer", runtime)));
-      const nonAdmin = await withClient((client) => readPartnerStateOn(client, current, bump));
+      const nonAdmin = await withClient((client) => readPartnerStateOn(client, current, raised));
       assert.equal(nonAdmin.admin, false);
       assert.equal(nonAdmin.required, true);
     } finally {

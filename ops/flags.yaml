@@ -836,6 +836,15 @@ flags:
     org_override: "organizations.feature_flags.today_dash_vacant must be boolean true; missing or non-boolean is OFF (src/server/b3-rental-turns.ts rentalGates, coalesce false)"
     activation: "Brand 3.0 今天 rental-turn reader (app #156): adds the vacant-unit turn section. Registered doc-only (QA batch re-review 11/15, 低優先); OFF everywhere. Hosted activation only with today_dash, per-flag QA verdict and CEO exact-SHA GO, other organizations Tier 3; 0 real outbound; rollback = org override to OFF. Owner and expiry are assumptions pending Ron"
 
+  today_pipeline:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.today_pipeline enabled must be boolean true and allowed_org_ids an array containing the organization; no row is seeded, so a missing or malformed row is OFF (src/server/company-switches.ts, DAILY_OPS_FLAG_SQL)"
+    org_override: "organizations.feature_flags.today_pipeline must be JSON boolean true; a failed lookup is OFF"
+    activation: "MGT-193: the 3.0 今天 sends the statements of one read transaction together (pg's `pipeline` option) instead of one by one. Same statements, order, roles, row rules and rows; only the waiting differs. OFF: one by one. Read on every page load, so turning it OFF needs no release. First ON = staging, to confirm that Hyperdrive and the Workers socket pass it on. 0 outbound"
+
   today_dash_msg_reply:
     owner: Ron
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
