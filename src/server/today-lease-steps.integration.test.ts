@@ -113,7 +113,7 @@ test("after signing, only the invitation rows stay, for 14 days; cancelled, impo
   assert.deepEqual(await step({ lease: await lease([joined], "active", "not_sent", "20 days") }), ["sign", "已加入", false], "the paper contract was voided");
   // Recorded again after that: signed_at keeps the first day, the contract's own signatures have the new one.
   const again = await lease([out], "active", "fully_signed", "40 days");
-  await query("INSERT INTO lease_signatures(org_id,lease_id,signer_role,contact_id,status,signed_at) VALUES($1,$2,'tenant',$3,'signed',now()-interval '30 days')", [ORG_ID, again, out.id]);
+  await query("INSERT INTO lease_signatures(org_id,lease_id,signer_role,contact_id,status,signed_at,document_sha256) VALUES($1,$2,'tenant',$3,'signed',now()-interval '30 days',$4)", [ORG_ID, again, out.id, "a".repeat(64)]);
   assert.equal(await step({ lease: again }), null);
   await query("UPDATE lease_signatures SET signed_at=now()-interval '1 day' WHERE lease_id=$1", [again]);
   assert.deepEqual(await step({ lease: again }), ["invite", "未加入", false]);
@@ -150,6 +150,9 @@ test("a room somebody has a lease for, and a tenant whose last lease ended after
   // The lease is older than the day they joined the room, and is over.
   await query("UPDATE leases SET status='ended',created_at=now()-interval '60 days',start_date=current_date-400,end_date=current_date-1 WHERE id=$1", [id]);
   assert.equal(await step({ person: first.id }), null, "a former tenant");
+  assert.deepEqual(await step({ person: second.id }), ["create", "另一位", false]);
+  // Changing rooms: their lease elsewhere ends after they joined here; this room still has none.
+  await lease([second], "ended", "fully_signed", "300 days");
   assert.deepEqual(await step({ person: second.id }), ["create", "另一位", false]);
 });
 

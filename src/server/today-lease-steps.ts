@@ -21,13 +21,15 @@ const AFTER_SIGNING_DAYS = 14;
  * - Several tenants: first whoever was never invited, then whoever has not joined; with all of them in, the main tenant.
  * - Nobody who can't be invited again for now (PLT-77-AC9), nor 簽約 while such a tenant is on the lease: that row could
  *   not be finished. The lease page says who has not joined.
- * - A paper contract that was voided makes the lease unsigned again (active, signed_at kept). One recorded after that
- *   counts from its own signatures: signed_at keeps the first day.
+ * - A paper contract that was voided makes the lease unsigned again (active, signed_at kept). One recorded or
+ *   signed after that counts from its own day: signed_at keeps the first.
  * - A joined room counts as on the tenant's page (tenantRoomAssociationSql): no current lease there, joined after their last
- *   lease ended. */
+ *   lease there ended. A lease elsewhere says nothing: a tenant may be changing rooms. */
 export const LEASE_STEPS_SQL = `WITH recorded AS MATERIALIZED (
     SELECT DISTINCT lease_id FROM lease_signatures
      WHERE org_id=$1 AND status='signed' AND signed_at > clock_timestamp() - interval '${AFTER_SIGNING_DAYS} days'
+    UNION SELECT ec.lease_id FROM esign_cases ec JOIN esign_versions v ON v.case_id=ec.id
+     WHERE ec.org_id=$1 AND v.completed_at > clock_timestamp() - interval '${AFTER_SIGNING_DAYS} days'
   ), asked AS MATERIALIZED (
     SELECT DISTINCT contact_id FROM invitations WHERE org_id=$1 AND kind IN ('owner','tenant')
   ), unsigned AS (
@@ -78,7 +80,7 @@ export const LEASE_STEPS_SQL = `WITH recorded AS MATERIALIZED (
        AND NOT EXISTS (SELECT 1 FROM lease_parties lp JOIN leases l ON l.id=lp.lease_id AND l.org_id=lp.org_id
          WHERE lp.org_id=$1 AND lp.contact_id=c.id AND (
            l.unit_id=u.id AND (a.at IS NULL OR l.created_at>=a.at)
-           OR l.status IN ('ended','terminated') AND coalesce((a.at AT TIME ZONE 'Asia/Taipei')::date
+           OR l.unit_id=u.id AND (r.id IS NULL OR l.target_room_id IS NULL OR l.target_room_id=r.id) AND l.status IN ('ended','terminated') AND coalesce((a.at AT TIME ZONE 'Asia/Taipei')::date
              <= coalesce(l.moved_out_on,l.terminated_on,l.end_date), true)))
      ORDER BY a.contact_id, a.unit_id, a.at DESC NULLS LAST)
   SELECT * FROM (
