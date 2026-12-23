@@ -3,6 +3,10 @@
     "reason": "Internal: S3a MGT-159-AC6 self-managing-owner rule helper; reads only organizations and org_members scoped to session.orgId. send3 preflight and v3 lease-locked send call it after existing e-sign/session/org admission and staff authorization (leases.edit); request callers remain scanned through this body. Requires company_tenant signing by the organization's creator with active admin membership for self-managed organizations; grants no entry authority.",
     "sha256": "f633c7eff3f9c19e4f93b30ff1bb6ec6052b73e612f19888f602357e000bd124"
   },
+  "src/app/api/cron/helper-ai-check/route.ts#POST": {
+    "reason": "PLT-42 check 6 (2026-12-22): cron secret, staging and the helper test window only, otherwise 404; reads a fixed made-up list through the capped model reader, no member session, no tenant data, no LINE message.",
+    "sha256": "bb7d10da8a1830237d15f503a646cdf3ce85f8a84203ddbd8e20ff307222ded8"
+  },
   "src/app/api/cron/purge-id-documents/route.ts#POST": {
     "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts. PLT-60 (2026-12-22): the same daily maintenance request first removes the LINE group helper's expired rows in a step of its own that never throws, on staging only.",
     "sha256": "b1088c80d06a0b1d415e51d92c3ae128b30872dcf896000556678a65f6f95862"
@@ -60,8 +64,8 @@
     "sha256": "67829befd2edfdfd60c512590325e4d16b3f71d80033d06baa159174d9266537"
   },
   "src/server/auth-actions.ts#actionForgot": {
-    "reason": "Recover identity",
-    "sha256": "de62e39bda9933e3edc6085fbb6fbac9f8c5cf897598a548083b19c97bdeb5d2"
+    "reason": "Recover identity; re-reviewed 2026-12-22: only adds the used-up test-mail answer, which does not depend on an account, no new authority",
+    "sha256": "9949f4f87d4d1595a83f49cf5743f5dcbe601fedb6b1f8298af0b10bda996141"
   },
   "src/server/auth-actions.ts#actionReset": {
     "reason": "Recover identity",
@@ -712,8 +716,8 @@
     "sha256": "2b5a4d64434052e185ccca3e1ba3686fff770554227452dc260e6be6cd929df6"
   },
   "src/app/signup/verify/page.tsx#VerifyPage": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "cb9e34db68bfdf5b7fd48ad19ac9a573e00cc2c73a7da05cba69c7ce64354b9c"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only adds the sentence for a refused test mail, no new authority",
+    "sha256": "10f58c576ad0b3fdce2f1ea8a7a1095040f4faaa96a3dd7c78ed585603f16a5b"
   },
   "src/app/signup/waiting/page.tsx#WaitingPage": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
@@ -732,8 +736,8 @@
     "sha256": "d5dab17e28323de4a78733c814b2cee79a948a1dfce65acbbddae5694770dffa"
   },
   "src/server/signup-v3.ts#changeSignupEmailV3": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "79da983aa71e11b7cc48f768611280ae5f7c8078c13cf8d8ccd95302335dd55e"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only passes on the two test-mail refusals, no new authority",
+    "sha256": "0122a878862df81b007eae0514de1932d8a092a07ba1a96269912e095a253da4"
   },
   "src/server/signup-v3.ts#createFirmV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",

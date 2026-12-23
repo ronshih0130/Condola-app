@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231235220_helper_ai_spend.sql": {
+    addOnly: false,
+    reason: "PLT-42-AC1 (Ron 2026-12-22, one staging test): one new private table (RLS on, no client grants) with time, tokens, cost and a result code per AI call, and two SECURITY DEFINER gateways for service_role that enforce the US$1 cap. No existing object, grant, policy, trigger or data changes.",
+  },
   "supabase/migrations/20261231235210_helper_repair_drafts.sql": {
     addOnly: false,
     reason: "PLT-60-AC5…AC8 / PLT-62-AC1 / PLT-69 (Ron 2026-12-22, one staging test): six new private tables (RLS on, no client grants) for consent, repair drafts, their short-lived message copies, one-tap handles, quiet times and the hashes of unsent messages; new SECURITY DEFINER gateways, service_role only except four for the signed-in tenant's own row (auth.uid() under the pinned company). Replaces the bodies of app.helper_group_left and app.helper_purge from 20261231235200 with the same signature, owner and grants. No other existing object, grant, policy, trigger or data changes.",

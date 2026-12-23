@@ -1,0 +1,163 @@
+import type { SlotKind } from "../../b088-visit-rules";
+import type { RepairFields } from "./extract";
+import { REPAIR_WORDS } from "./words";
+
+/** Longer reports go to the form: nobody describes one repair in more than this. */
+export const AI_TEXT_MAX = 500;
+const HIDDEN = "〇", HAN = "\\p{Script=Han}", NUMBER = "[0-9一二三四五六七八九十百兩]+";
+const plain = (text: string) => text.normalize("NFKC").replace(/[\u200b-\u200f\u2060\ufeff]/g, "");
+const clauses = (text: string) => text.match(/[^，。,!?！？；;、\n]+[，。,!?！？；;、\n]*/g) ?? [];
+/** The same, also at a space between Chinese words: many people type a space instead of a comma. */
+const pieces = (text: string) => clauses(text).flatMap(clause => clause.split(/(?<=\p{Script=Han}\s+)(?=\p{Script=Han})/u));
+
+// ---- What the words say about time ----
+const WEEKEND = /[週周]末|假日|(?:星期|禮拜|[週周]|拜)(?:六|日|天)|(?<![一二三四五六七八九十])六日/;
+const WEEKDAY = /平日|平常日|(?:星期|禮拜|[週周]|拜)[一二三四五]|上班日/;
+const DAY = /白天|早上|上午|中午|下午/, EVENING = /晚上|傍晚|下班|半夜|夜間|晚一點|[今明]晚/;
+const CLOCK = /[0-9一二三四五六七八九十兩]+\s*點(?!點)|[0-9]{1,2}:[0-9]{2}/;
+const ANY = /隨時|任何時[間候]|什麼時候都|[整全]天|每天|天天|都可|皆可|都行|都在|都有[空人]|都方便|都沒問題|都好|都\s*ok|全部都|其他時[間候]|其餘時[間候]|平常[^，。]{0,3}在/i;
+
+// ---- Permission to enter comes only from the private card, so the model never reads a sentence that could be one ----
+const KEY = "(?:鑰匙|門禁卡|磁扣)", IN = "進(?:來|去|門|屋|房|入|場)";
+const ENTRY = new RegExp([
+  `(?:可以|直接|自己|自行|讓|先|授權|同意|請|就|你們?|妳們?|師傅|廠商|管理員|管理方|屋主|他們?|有人|不用等我?)[^，。]{0,8}${IN}`,
+  "進(?:來|去)(?:就好|就可以|就行|修|看|處理|弄|沒關係|沒差|即可|吧|ok)", "(?:來|去|幫我|自己|自行|直接)開門", "(?:管理員|管理方|管理室|警衛|屋主|師傅|可以|請|叫|讓|找|會|幫)[^，。]{0,6}開門(?!時|的時|後|就(?!好|可以|行))", "留門", "入內", "密碼(?!鎖)",
+  `${KEY}[^，。]{0,6}[給拿借交寄]`, `${KEY}(?:我)?(?:就|都|會|有)?[在放]`, `[給拿用借交]\\S{0,4}${KEY}`, `備[用份]${KEY}`,
+  "(?:沒有?|不會?|別|不用)(?:上)?鎖(?!不|住|起|好)", "門[^，。]{0,3}(?:開著|沒關)",
+  "(?:出門|外出)[^，。]{0,3}[也都]", "(?:不在|沒人|沒有人|不用等|不必等)[我家在]{0,4}(?:的話|時|的時候)?\\s*(?:也|都|可以|沒關係|沒差|無妨|行|就|ok)",
+].join("|"), "i");
+const AWAY = /不在|沒人|沒有人|不用等|不必等/;
+/** Next to any "nobody is home", 「直接來修」 is leave to enter too. */
+const ALONE = /(?:直接|自己|自行)[^，。]{0,3}(?:來|修|處理|弄)/;
+/** 「週末不在」 rules a time out. 「我不在」 without a time is about being let in while nobody is home. */
+const entry = (clause: string) => ENTRY.test(clause) || AWAY.test(clause) && ![WEEKEND, WEEKDAY, DAY, EVENING, CLOCK].some(time => time.test(clause));
+
+// ---- PLT-42-AC2: what a tenant may type but the model never gets ----
+const SURNAME = "(?:歐陽|司馬|上官|諸葛|張簡|范姜|[陳林黃張李王吳劉蔡楊許鄭謝洪郭邱曾廖賴徐周葉蘇莊呂江何蕭羅潘簡朱鍾鐘游彭詹胡施沈余盧梁趙顏柯翁魏孫戴范方宋鄧杜傅侯曹薛丁卓阮馬董唐藍石蔣古紀姚馮程湯黎田康姜汪鄒尤巫涂龔嚴韓袁童陸夏柳邵錢伍倪駱甘])";
+const NICK = `[小阿]${HAN}`, NAME = `${SURNAME}(?!便|法|時)${HAN}{1,2}`, LATIN = "[A-Za-z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)?";
+const HIDE: [RegExp, string][] = ([
+  "https?:\\/\\/\\S+|www\\.\\S+",
+  "[^\\s@，。]+@[^\\s@，。]+\\.[A-Za-z]{2,}", "@\\S+",
+  "(?:line|賴)\\s*(?:id|帳號)?\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}", "(?<![a-z])(?:微信|wechat|ig|instagram|telegram|tg)\\s*(?:id|帳號)?\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}", "(?<![a-z])id\\s*[:是]?\\s*[a-z0-9][\\w.-]{2,}",
+  // Names: before a title, after an introduction, or a surname where a person is named.
+  `(?:歐陽|司馬|上官|諸葛|張簡|范姜)?${HAN}{1,3}(?=先生|小姐|太太|女士)`,
+  `${SURNAME}(?=師傅|老師|阿姨|伯伯|叔叔|大哥|大姐|媽媽|爸爸|經理|室友)`,
+  `(?<=(?:我叫|名叫|姓名|名字)(?:是|叫)?[:是]?\\s*)(?:${LATIN}|(?:歐陽|司馬|上官|諸葛|張簡|范姜)?${HAN}{2,3})`,
+  `(?<=我是\\s*)(?:${LATIN}|${NAME}|${NICK})`, `(?<=[敝我]姓)${HAN}{1,2}`, `(?<=my name is )${LATIN}`, `(?<=叫我)(?:${LATIN}|${HAN}{1,3})(?=就好|即可|就可以)`,
+  `(?<=(?:聯絡人|報修人|承租人|租客|室友|鄰居|屋主|師傅|朋友|同事|男友|女友|老公|老婆|找|聯絡|聯繫|通知)(?:是|叫|:)*\\s*)(?:${NAME}|${NICK})`,
+  // Addresses: a road (not 網路, 電路, 水路…), a city or district, a named building, a floor, a room.
+  `${HAN}{2}[市縣]${HAN}{1,3}[區鄉鎮市]`, `${HAN}{1,2}(?<![社園地衣物廚浴機雜工客分藏廳箱台臺餐休室用])區(?!域|分|塊)`, `${HAN}{2}(?<![城超夜菜都門家冰故老])[市縣鄉鎮](?!場|區|政)`,
+  "(?<![陽窗平])(?:[台臺][北中南東]|新北|桃園|高雄|基隆|新竹|苗栗|彰化|南投|雲林|嘉義|屏東|宜蘭|花蓮)[市縣]?",
+  `${HAN}{1,4}(?:路|街|大道)(?:${NUMBER}段)?(?:${NUMBER}[巷弄號樓](?:之${NUMBER})?)+`,
+  `${HAN}{1,4}(?<![網線電水管迴回馬走上一短通迷道半鐵氣油瓦])(?:路|街|大道)(?!由|燈|邊|人|過|口)(?:${NUMBER}段)?`,
+  `${HAN}{2,4}(?=社區|公寓|大廈|華廈|大樓)`,
+  `(?<!月|[0-9])(?:[0-9]+-)?${NUMBER}\\s*號(?!\\s*(?:開始|起|早上|晚上|下午|中午|那天|之?後|之?前|左右))(?:之${NUMBER})?`, `${NUMBER}\\s*(?:巷|弄|樓|室|棟)(?:之${NUMBER})?`,
+  "(?<![A-Za-z0-9])[0-9]{1,3}[A-Za-z](?![A-Za-z0-9])", "(?<![A-Za-z0-9])[A-Za-z]-?[0-9]{0,4}\\s*[房室棟座戶]",
+  // Amounts and long numbers, also in Chinese digits.
+  "(?:NT|\\$)+\\s*[0-9][0-9,]*", "[0-9][0-9,]*\\s*(?:元|塊錢|萬|千)", "[一二三四五六七八九十百兩千萬]+\\s*(?:元|塊錢)", "[一二三四五六七八九十百兩千萬]{2,}\\s*塊",
+  "[一二三四五六七八九十兩][千萬][一二三四五六七八九十百千兩]*", "[一二三四五六七八九兩]百[一二三四五六七八九十]*",
+  "[0-9](?:[\\s-]?[0-9]){2,}", "[零○〇一二三四五六七八九壹貳參肆伍陸柒捌玖](?:[\\s-]?[零○〇一二三四五六七八九壹貳參肆伍陸柒捌玖]){6,}",
+]).map(source => [new RegExp(source, "giu"), HIDDEN]);
+
+/** The only words that leave our server, and whether a sentence about being let in was kept back. Null = nothing left to read, or too long. */
+export function forAi(text: string): { words: string | null; entry: boolean } {
+  const all = plain(text).replace(/[<>]/g, " ");
+  // Before the rules run: some single characters become six.
+  if ([...all].length > 2 * AI_TEXT_MAX) return { words: null, entry: false };
+  const away = AWAY.test(all), kept: string[] = [];
+  let held = false;
+  for (const clause of clauses(all)) {
+    const parts = pieces(clause), rest = parts.filter(part => !entry(part) && !(away && ALONE.test(part)));
+    // Once more without the spaces, so that 「自己 進來」 is seen as one sentence.
+    const open = ENTRY.test(rest.join("").replace(/\s/g, ""));
+    if (open || rest.length < parts.length) held = true;
+    if (!open) kept.push(rest.join(""));
+  }
+  let value = kept.join("");
+  for (const [pattern, to] of HIDE) value = value.replace(pattern, to);
+  value = value.replace(/[^\S\n]+/g, " ").trim();
+  return { words: /\p{L}/u.test(value.replaceAll(HIDDEN, "")) && [...value].length <= AI_TEXT_MAX ? value : null, entry: held };
+}
+export const textForAi = (text: string) => forAi(text).words;
+
+// ---- What may be kept of the answer ----
+const bare = (text: string) => plain(text).replace(/[\s\p{P}\p{S}]/gu, "").toLowerCase();
+const ASKING = /(?:會不會|是不是|能不能|有沒有)$/, NOT_BEFORE = /(?:不|沒|無|未|(?<!特)別|沒有?(?:聽到|看到|聞到|聽見|什麼|任何)?|不會|不是|不能)$/;
+/** The tenant's own words, in one piece, and not something they said is not so. Anything else is the model's invention. */
+function quoted(value: unknown, text: string, item = false): string | null {
+  if (typeof value !== "string" || value.includes(HIDDEN)) return null;
+  const words = bare(value), parts = pieces(plain(text)).map(bare), from = parts.join("");
+  if (!words) return null;
+  let at = from.indexOf(words);
+  if (at < 0) return null;
+  for (; at >= 0; at = from.indexOf(words, at + 1)) {
+    // A denial counts within its own clause.
+    let start = 0;
+    for (const part of parts) { if (start + part.length > at) break; start += part.length; }
+    const before = from.slice(start, at);
+    if (!ASKING.test(before) && (item ? /不是$/ : NOT_BEFORE).test(before)) return null;
+  }
+  return value.trim().replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, "");
+}
+const WHEN = /[昨今前剛早晚夜天週周月年日號點]|禮拜|星期|中午|下午|凌晨|小時|分鐘|最近|之前|since|yesterday|today|morning|night|week|month|ago/i;
+function saidStart(value: unknown, text: string): string | null {
+  const said = quoted(value, text)?.replace(/^(?:自從|從|自|大概|大約)/, "").replace(/(?:就|都)[^，]*$/, "").replace(/(?:開始|起)的?$/, "").trim();
+  if (!said || !WHEN.test(said) || REPAIR_WORDS.some(word => said.includes(word))) return null;
+  return /\p{Script=Han}$/u.test(said) ? `${said}開始` : said;
+}
+
+const FAULT = new RegExp(`開始|昨|前天|(?<![早晚])上[週周個]|上禮拜|上星期|剛剛|剛才|突然|一直|就不|又|${REPAIR_WORDS.join("|")}`);
+const HOME = /可以(?!用|開|關|動|調|聽|看到)|[都皆也]可|在家|在\p{P}*\s*$|都在|我在|人在|有空|方便|都行|都好|ok|來修|來看|過來|到府/iu;
+const WORK = /加班|上班(?!日)/, EXCEPT = /除了|除外|以外|不是(?=[^，。]{0,2}(?:[週周早晚]|禮拜|星期|假日|平日|白天|下午))/;
+const DENIED = /不行|不在|不方便|不可以|不能|不要|不想|不太|(?<!特)別|勿|沒空|沒有空|沒辦法|沒人|沒有人|有事|出門|外出/;
+const ONE_DAY = /(?<![到至~-]\s*)(?:星期|禮拜|[週周]|拜)[一二三四五](?!\s*[到至~-])/;
+const KINDS: readonly SlotKind[] = ["weekday_day", "weekday_evening", "weekend"];
+/** The times one clause names. 「週六晚上」 is a weekend, not a weekday evening; an hour alone may be either half of the day. */
+function named(clause: string): SlotKind[] {
+  const kept = new Set<SlotKind>();
+  let inWeekend = false;
+  for (const part of clause.split(/或者?|跟|和|與|及|還有/)) {
+    const day = DAY.test(part), evening = EVENING.test(part), clock = !day && !evening && CLOCK.test(part);
+    const weekday = WEEKDAY.test(part), weekend: boolean = WEEKEND.test(part) || inWeekend && !weekday && (day || evening);
+    if (weekday || !weekend && (day || evening || clock)) {
+      if (day || !evening) kept.add("weekday_day");
+      if (evening || !day) kept.add("weekday_evening");
+      if (!weekday && /每天|天天/.test(clause)) kept.add("weekend");
+    }
+    if (weekend) kept.add("weekend");
+    // 「週六早上或晚上」: the evening is still Saturday's.
+    inWeekend = weekend && (day || evening);
+  }
+  return [...kept];
+}
+/** Times at home that the words really give. When the fault began is not one, and a time ruled out anywhere stays out. */
+export function saidSlots(text: string, asked: boolean): Set<SlotKind> {
+  const yes = new Set<SlotKind>(), no = new Set<SlotKind>();
+  const all = plain(text).replace(/非假日/g, "平日").replace(/不用(?:上班|加班)/g, "").replace(/、/g, "跟")
+    .replace(/(?<=[週周]末|[平假]日|(?:星期|禮拜|[週周])[一二三四五六日天]|早上|上午|中午|下午|晚上|白天)\s+(?=\p{Script=Han})/gu, "")
+    .replace(/(?=但|不過|可是|只有|其他|其餘|剩下)/g, "，");
+  for (const clause of pieces(all)) {
+    const kinds = named(clause), except = EXCEPT.test(clause);
+    if (except || DENIED.test(clause) || WORK.test(clause)) {
+      const work = WORK.test(clause) && !except && !DENIED.test(clause) && !EVENING.test(clause);
+      // 「星期三不行」 says nothing about the other weekdays, and work leaves the evening free.
+      const out = ONE_DAY.test(clause) && !/平日/.test(clause) ? kinds.filter(kind => kind === "weekend") : work ? kinds.filter(kind => kind !== "weekday_evening") : kinds;
+      for (const kind of out) no.add(kind);
+      if (except && ANY.test(clause)) for (const kind of KINDS) yes.add(kind);
+    } else if (!FAULT.test(clause) && (asked || HOME.test(clause))) {
+      // 「週末 都可以」 is about the weekend, not about every day.
+      for (const kind of kinds.length ? kinds : ANY.test(clause) && !yes.size ? KINDS : []) yes.add(kind);
+    }
+  }
+  for (const kind of no) yes.delete(kind);
+  return yes;
+}
+
+/** What may be kept of the model's answer: only what `text`, the words it was given, really says. No times next to a sentence about being let in. */
+export function saidFields(answer: Record<keyof RepairFields, unknown>, text: string, { asked = false, entry: letIn = false } = {}): RepairFields {
+  const times = letIn ? new Set<SlotKind>() : saidSlots(text, asked);
+  return {
+    item: quoted(answer.item, text, true), symptom: quoted(answer.symptom, text), started: saidStart(answer.started, text),
+    slots: (Array.isArray(answer.slots) ? answer.slots : []).filter((slot): slot is SlotKind => times.has(slot)),
+  };
+}

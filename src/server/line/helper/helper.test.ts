@@ -262,13 +262,16 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
   const dir = path.dirname(fileURLToPath(import.meta.url));
   const files = readdirSync(dir).filter(file => file.endsWith(".ts") && !file.includes(".test."));
   assert.ok(files.length >= 8);
-  const allowed = new Set(["node:crypto", "@/i18n/lanes/line-helper", "../../after-response", "../../db", "../../errors", "../../b088-visit-rules", "../liff-url", "../config", "../identity-hash", "../secrets"]);
+  const allowed = new Set(["node:crypto", "@/i18n/lanes/line-helper", "../../after-response", "../../db", "../../errors", "../../b088-visit-rules", "../../cron-auth", "../liff-url", "../config", "../identity-hash", "../secrets"]);
   for (const file of files) {
     const source = readFileSync(path.join(dir, file), "utf8");
-    assert.doesNotMatch(source.replace(/\b(?:cuts|items|kept)\.push\(/g, ""), /\bpush\b|multicast|narrowcast|broadcast|preparePush|dispatchLinePush|sendMail|resend/i, file);
+    assert.doesNotMatch(source.replace(/\b(?:cuts|items|kept|calls|results|invented|missed|wrong|extra)\.push\(/g, ""), /\bpush\b|multicast|narrowcast|broadcast|preparePush|dispatchLinePush|sendMail|resend/i, file);
     for (const [, type, from] of source.matchAll(/^import (type )?.*? from "([^"]+)";$/gm))
       assert.ok(type || from.startsWith("./") || allowed.has(from), `${file} imports ${from}`);
-    if (file !== "reply-transport.ts") assert.doesNotMatch(source, /fetch|transport\.reply|https?:\/\//, file);
+    // Two ways out, each with one fixed address: LINE's reply endpoint, and the model (tested in ai.test.ts).
+    if (file === "ai-extract.ts") {
+      assert.deepEqual(source.match(/https?:\/\/[^"]*/g), ["https://api.anthropic.com"]); assert.doesNotMatch(source, /transport|line\.me/);
+    } else if (file !== "reply-transport.ts") assert.doesNotMatch(source, /\bfetch\b|transport\.reply|["'`]https?:\/\//, file);
   }
   const route = readFileSync(path.join(dir, "../../../app/api/line/webhook/route.ts"), "utf8");
   assert.match(route, /transport: createHelperReplyTransport\(\)/);
