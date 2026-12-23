@@ -9,6 +9,7 @@ import { roomInviteTargetSql } from "./portal-tenant-gate";
 import { roomInviteEnabledForOrg } from "./room-invite";
 import { readCreateSigningCardFacts, type CreateDeliveryState } from "./esign/create-signing-state";
 import { portalResendControl, portalResendEnabled } from "./portal-resend";
+import { realEmailLaneEnabled } from "./real-email-lane";
 import { inviteSentAt, maskInviteEmail, maskInvitePhone } from "../lib/invite-mask";
 import { sameId } from "../lib/portal-page";
 import type { Session } from "./types";
@@ -22,7 +23,7 @@ import type { Session } from "./types";
  * - elsewhere (MGT-160-AC9): the person's pending invitation belongs to another role or lease; the card only says so
  *   and links to that page. Nothing here can revoke it.
  * - none / pending: the card with its actions (MGT-160-AC1…AC5, AC8 email first).
- * Raw email and phone never leave this module; only the masked 寄到 does.
+ * Raw email and phone never leave this module; only the masked contact does (「邀請對象」; 「寄到」 once sending is live).
  */
 export type InviteCardData =
   | { state: "joined" }
@@ -36,6 +37,8 @@ export type InviteCardData =
       channel: "email" | "phone" | null;
       resend: { sourceId: string; company: string; used: boolean } | null;
       delivery?: CreateDeliveryState;
+      /** MGT-160-AC11: an invitation can really be sent. Absent = no text may say or offer it. */
+      sendLive?: true;
     };
 export type TenantInviteCard = { contactId: string; name: string; role: "primary" | "co_tenant"; data: Exclude<InviteCardData, { state: "joined" }> };
 
@@ -84,7 +87,7 @@ async function readOn(client: Client, session: Session, contact: { id: string; u
     ...(facts ? {joined:facts.joined,...(facts.delivery?{delivery:facts.delivery}:{})} : {}) };
 }
 
-async function decide(read: Read, kind: "owner" | "tenant", contactId: string, leaseId?: string, targetId?: string): Promise<InviteCardData> {
+async function decide(read: Read, orgId: string, kind: "owner" | "tenant", contactId: string, leaseId?: string, targetId?: string): Promise<InviteCardData> {
   const { pending, used } = read;
   if (!pending) return (read.joined ?? await portalLoginReady(read.userId)) ? { state: "joined" } : { state: "none" };
   const mine = pending.kind === kind && (kind === "owner" || (targetId ? !pending.lease_id && sameId(pending.target_room_id ?? pending.target_unit_id ?? "", targetId) : !!leaseId && sameId(pending.lease_id ?? "", leaseId)));
@@ -109,6 +112,7 @@ async function decide(read: Read, kind: "owner" | "tenant", contactId: string, l
     channel,
     resend: used === null ? null : { sourceId: pending.id, company: pending.company, used },
     ...(read.delivery ? {delivery:read.delivery} : {}),
+    ...(realEmailLaneEnabled(orgId, process.env) ? {sendLive:true as const} : {}),
   };
 }
 
@@ -124,7 +128,7 @@ export async function inviteCardV3(session: Session, input: { kind: "owner"; con
     )).rows[0];
     return contact ? readOn(client, session, contact) : null;
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
-  return read ? decide(read, "owner", input.contactId) : null;
+  return read ? decide(read, session.orgId, "owner", input.contactId) : null;
 }
 
 /**
@@ -151,7 +155,7 @@ export async function leaseInviteCardsV3(session: Session, leaseId: string): Pro
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
   const cards: TenantInviteCard[] = [];
   for (const { party, read } of reads) {
-    const data = await decide(read, "tenant", party.id, leaseId);
+    const data = await decide(read, session.orgId, "tenant", party.id, leaseId);
     if (data.state !== "joined") cards.push({ contactId: party.id, name: party.name, role: party.role, data });
   }
   return cards;
@@ -228,7 +232,7 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
     return contact ? readOn(c,session,contact,true) : null;
   }),{orgId:session.orgId,environment:session.environment},{readOnly:true});
   if (!read) return null;
-  const data = await decide(read,"tenant",contactId,undefined,scope.targetId);
+  const data = await decide(read,session.orgId,"tenant",contactId,undefined,scope.targetId);
   if (data.state === "pending" && data.resend) {
     // Use the existing room/unit resend adapter and keep the card's contact-wide
     // invitation selection. A concurrent rotation must not switch its source.

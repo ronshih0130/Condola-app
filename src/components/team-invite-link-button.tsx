@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { errorText } from "@/i18n/errors";
+import { inviteCardCopy } from "@/i18n/lanes/brand-v3-invite-card";
 import { startPortalCopy } from "@/lib/portal-copy";
-import { actionIssueTeamInviteLink } from "@/server/auth-actions";
-import { useT } from "./locale";
+import { actionIssueTeamInviteLink, actionResendInvite } from "@/server/auth-actions";
+import { useLocale, useT } from "./locale";
 
 export type TeamInviteLink = { url: string; expiresAt: string; email: string };
 
@@ -56,16 +57,29 @@ export function TeamInviteLinkDisplay({ link, initiallyCopied = false }: {
   );
 }
 
-/** `label` / `buttonClassName` let the brand_v3 team page (R5-TEAM) draw this as the text action 「重寄邀請」;
+/** `label` / `buttonClassName` let the brand_v3 team page (R5-TEAM) draw this as the text action 「重新產生連結」;
  * without them it renders exactly as before. The issuing path and its gates are unchanged. */
-export function TeamInviteLinkButton({ invitationId, label, buttonClassName = "btn sm" }: { invitationId: string; label?: string; buttonClassName?: string }) {
+export function TeamInviteLinkButton({ invitationId, label, buttonClassName = "btn sm", legacy = false }: { invitationId: string; label?: string; buttonClassName?: string; legacy?: boolean }) {
   const t = useT();
+  const c = inviteCardCopy(useLocale());
   const pathname = usePathname();
   const [link, setLink] = useState<TeamInviteLink | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  function closeDialog() {
+    dialog.current?.close();
+    trigger.current?.focus();
+  }
+
+  function confirmRegeneration() {
+    closeDialog();
+    void issue();
+  }
 
   useEffect(() => {
     generation.current += 1;
@@ -128,10 +142,22 @@ export function TeamInviteLinkButton({ invitationId, label, buttonClassName = "b
 
   return (
     <div className="col">
-      <button className={buttonClassName} type="button" disabled={busy} aria-busy={busy || undefined} onClick={() => void issue()}>
+      <button ref={trigger} className={buttonClassName} type="button" disabled={busy} aria-busy={busy || undefined} onClick={() => label ? dialog.current?.showModal() : void issue()}>
         {label ?? t("i_team_invite_copy")}
       </button>
-      <p className="small muted">{t("i_team_invite_rotates")}</p>
+      {label && <dialog ref={dialog} className="v3-invite-dialog" aria-labelledby={`team-regen-${invitationId}`}
+        onCancel={event => { event.preventDefault(); closeDialog(); }}>
+        <h2 id={`team-regen-${invitationId}`}>{c.dialogTitle}</h2>
+        <p>{c.dialogBody}</p>
+        <div className="v3-invite-dialog-actions">
+          <button type="button" className="btn txt" onClick={closeDialog}>{c.cancel}</button>
+          {legacy ? <form action={actionResendInvite}>
+            <input type="hidden" name="invitationId" value={invitationId} />
+            <button type="submit" className="btn pri" onClick={closeDialog}>{c.confirm}</button>
+          </form> : <button type="button" className="btn pri" onClick={confirmRegeneration}>{c.confirm}</button>}
+        </div>
+      </dialog>}
+      <p className="small muted">{label ? c.regenLine : t("i_team_invite_rotates")}</p>
       {error ? <p className="small" role="alert">{error}</p> : null}
       {link ? <TeamInviteLinkDisplay link={link} initiallyCopied={copied} /> : null}
     </div>

@@ -58,7 +58,6 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
   const [issuedHere, setIssuedHere] = useState(false);
   const [url, setUrl] = useState("");
   const [copied, setCopied] = useState(false);
-  const [recipient, setRecipient] = useState({ name: "", email: "" });
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"copy" | "qr" | "regenerate" | null>(null);
@@ -71,7 +70,7 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
 
   // A different page target starts clean (portal-invite-button.tsx does the same); a refresh of this one does not.
   useEffect(() => {
-    setIssuedHere(false); setUrl(""); setCopied(false); setRecipient({ name: "", email: "" }); setFailed(false); setError(""); setBusy(null); setQrUrl("");
+    setIssuedHere(false); setUrl(""); setCopied(false); setFailed(false); setError(""); setBusy(null); setQrUrl("");
   }, [pathname, kind, contactId, leaseId, targetId]);
 
   // Once the authoritative pending state is observed, future refreshes can show expiry/revocation normally.
@@ -103,7 +102,8 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
     try {
       const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate,
         ...(!clipboard && data.state === "pending" ? { qrInviteId: data.inviteId } : {}),
-        ...(onTenant ? {targetId:current.targetId} : {}) });
+        ...(onTenant ? {targetId:current.targetId} : {}),
+        ...(live.kind === "owner" && current.leaseId ? {hostLeaseId:current.leaseId} : {}) });
       if (!result.ok) { rejectLink(new Error("issue")); await copyPromise; setError(errorText(t, result.error)); return null; }
       if (!sameId(result.contactId, contact)) { rejectLink(new Error("mismatch")); await copyPromise; setError(t("i_portal_link_mismatch")); return null; }
       if (result.activated) { setIssuedHere(false); rejectLink(new Error("activated")); await copyPromise; router.refresh(); return null; }
@@ -114,7 +114,6 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
       if (copyPromise) {
         const outcome = await copyPromise;
         setUrl(result.url);
-        setRecipient({ name: result.name, email: result.email });
         setCopied(outcome.ok);
         setFailed(!outcome.ok);
       }
@@ -151,7 +150,9 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
   function closeQr() { qrDialog.current?.close(); qrTrigger.current?.focus(); }
 
   const pending = data.state === "pending" ? data : null;
-  const resend = pending && pending.delivery !== "link" && pending.channel && pending.resend ? pending.resend : null;
+  // MGT-160-AC11: without a real sender nothing was sent, so no "sent to", no resend and no "already resent" line.
+  const live = pending?.sendLive === true;
+  const resend = live && pending && pending.delivery !== "link" && pending.channel && pending.resend ? pending.resend : null;
   const sendFailed = pending?.delivery === "rejected";
   return <section className={inline ? "v3-invite-inline" : "v3-invite"} aria-label={inline ? [title, name].filter(Boolean).join("・") : undefined} data-testid={inline ? "v3-signing-invite" : "v3-invite-card"} data-state={pending ? (resend?.used ? "resent" : "pending") : issuedHere ? "pending" : "none"}>
     {!inline && <h2>{title}</h2>}
@@ -160,7 +161,7 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
     </dl> : null}
     {!inline && (pending ? <dl className="v3-invite-kv">
       <div><dt>{c.sentAt}</dt><dd className="num" data-testid="v3-invite-sent-at">{pending.sentAt}</dd></div>
-      {pending.to && pending.delivery !== "link" ? <div><dt>{c.sentTo}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
+      {pending.to && (!live || pending.delivery !== "link") ? <div><dt>{live ? c.sentTo : c.invitedPerson}</dt><dd className="num" data-testid="v3-invite-sent-to">{pending.to}</dd></div> : null}
     </dl> : <p className="v3-invite-line" data-testid={issuedHere ? "v3-invite-issued" : "v3-invite-none"}>{issuedHere ? t("i_status_invited") : c.none}</p>)}
     {sendFailed && <p role="alert" className="v3-invite-error" data-testid="mgt172-mail-failed">{mgt172Copy(locale).sendFailed}</p>}
     {resend?.used ? <p className="v3-invite-line" data-testid="v3-invite-resent">{c.resent}</p> : null}
@@ -174,7 +175,7 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
     </div>
     {pending && !resend?.used && !inline ? <p className="v3-invite-note" data-testid="v3-invite-regen-line">{c.regenLine}</p> : null}
     {copied && url && !failed ? <p className="v3-invite-feedback" role="status" data-testid="v3-invite-copied" data-url={url}>
-      {t("i_portal_copied_for", { name: recipient.name, email: recipient.email })}</p> : null}
+      {c.copied.replace("{name}", () => name)}</p> : null}
     {failed && url ? <div className="v3-invite-fallback" data-testid="v3-invite-fallback">
       <p role="alert">{t("i_portal_copy_failed")}</p>
       <input className="v3-invite-link" readOnly value={url} aria-label={c.copy} data-testid="v3-invite-link" onFocus={event => event.currentTarget.select()} />
