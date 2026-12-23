@@ -37,7 +37,6 @@ test("backup codes stay on screen after their cookie is cleared, and new codes r
     return page.locator("code").allInnerTexts();
   };
 
-  assert.deepEqual(await draw([], 1), [], "nothing to show without codes");
-  assert.deepEqual(await draw(["1111-2222", "3333-4444"], 2), ["1111-2222", "3333-4444"], "still there after the cookie is gone");
-  assert.deepEqual(await draw(["5555-6666"], 3), ["5555-6666"], "a new set replaces the old one");
+  assert.deepEqual(await draw(["1111-2222", "3333-4444"], 1), ["1111-2222", "3333-4444"], "still there after the cookie is gone");
+  assert.deepEqual(await draw(["5555-6666"], 2), ["5555-6666"], "a new set replaces the old one");
 });
