@@ -151,7 +151,7 @@ test("TEN-56-AC11 / GS-02: a failed visit save retains the category, selection a
 function createBody(text: string) {
   return text.slice(text.indexOf("export async function createTicket("), text.indexOf("\nexport async function updateTicket("));
 }
-function domainHarness(text: string, on = true, helperOpen = false, draftOpen = true, livesThere = true) {
+function domainHarness(text: string, on = true, helperOpen = false, draftOpen = true, livesThere = true, lived = true) {
   const statements: { sql: string; args: unknown[] }[] = [];
   let reads = 0, transactions = 0, asked = 0;
   const lease = { property_id: "property", unit_id: "unit", target_room_id: null, org_id: "org" };
@@ -165,7 +165,8 @@ function domainHarness(text: string, on = true, helperOpen = false, draftOpen = 
     withEffectiveAuthority: async (_c: unknown, _s: unknown, _p: unknown, fn: () => unknown) => fn(),
     assertCustomAuthorityOn: async () => {}, assertPerm: () => {}, assertCurrentArchiveCaller: async () => {},
     one: async (_c: unknown, sql: string, args: unknown[] = []) => sql.includes("helper_form_sent") ? (statements.push({ sql, args }), { open: draftOpen })
-      : sql === "SELECT app.tenant_lives_there($1) AS ok" ? (asked++, assert.deepEqual(args, ["lease"]), { ok: livesThere }) : sql.includes("FROM leases") ? lease : { id: "ticket" },
+      : sql === "SELECT app.tenant_lives_there($1) AS ok" ? (asked++, assert.deepEqual(args, ["lease"]), { ok: livesThere })
+      : sql.includes("lp.role IN ('primary','co_tenant','occupant')") ? (assert.deepEqual(args, ["lease", "user"]), { lived }) : sql.includes("FROM leases") ? lease : { id: "ticket" },
     maybe: async () => ({ id: "contact" }), admitLeaseArchiveAncestry: async () => lease,
     nextTicketNumber: async () => 1001, requireOrgScope: () => "org", markTryout: async () => {},
     isUuid: (value: string) => /^[0-9a-f-]{36}$/.test(value),
@@ -216,7 +217,10 @@ test("a tenant who has moved out reports nothing new, on 2.0 and 3.0; staff are 
   for (const on of [true, false]) {
     const gone = domainHarness(head, on, true, true, false);
     await assert.rejects(gone.create(tenant, input), /errors\.repairMovedOut/);
-    assert.ok(!gone.statements.some(s => /INSERT INTO|helper_/.test(s.sql)), "nothing is written, and the open LINE draft stays as it is");
+    const never = domainHarness(head, on, true, true, false, false);
+    await assert.rejects(never.create(tenant, input), /errors\.repairNotLiving/, "a guarantor");
+    for (const h of [gone, never])
+      assert.ok(!h.statements.some(s => /INSERT INTO|helper_/.test(s.sql)), "nothing is written, and the open LINE draft stays as it is");
   }
   const staff = domainHarness(head, true, false, true, false);
   await staff.create({ ...tenant, kind: "staff" }, input);

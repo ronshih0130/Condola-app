@@ -17,6 +17,8 @@ const copy = {
     noneJoined: "此租約的租客尚未加入租多啦，無法自行選擇時段。請打電話詢問，再記下對方的回覆。",
     joinedSilent: "{name}尚未選擇方便的時段。你也可以打電話詢問，再記下對方的回覆。",
     recorded: "{name}會在家・{slots}（{staff}於 {date} 記下）",
+    // Adopted, Design, 2026-12-23: the answer is another tenant's than the one the repair belongs to.
+    recordedForOther: "{name}無法開啟此件報修，也不會收到通知。約好時間後，請直接告知對方。",
     leftLivedIn: "到訪時間仍然有效，但同意此時間的{name}已搬離。請與目前的租客確認。",
     leftEmpty: "到訪時間仍然有效，但同意此時間的{name}已搬離，目前沒有租客居住。請安排人員到場開門。",
     tenantAsked: "{company}已為你建立此筆報修。請選擇你會在家的時段，廠商才能約時間。",
@@ -44,6 +46,7 @@ const copy = {
     noneJoined: "No tenant on this lease has joined Condola, so they can't choose times here. Call them, then record their answer.",
     joinedSilent: "{name} hasn't chosen times yet. You can also call them, then record their answer.",
     recorded: "{name} will be home: {slots} (recorded by {staff} on {date})",
+    recordedForOther: "{name} can't open this maintenance request and gets no notice. Once a time is agreed, please tell them directly.",
     leftLivedIn: "The visit time still stands, but {name}, who agreed to it, has moved out. Check it with the current tenant.",
     leftEmpty: "The visit time still stands, but {name}, who agreed to it, has moved out and nobody lives there now. Arrange for someone to open the door.",
     tenantAsked: "{company} entered this repair for you. Choose times when you'll be home so the vendor can offer a visit.",

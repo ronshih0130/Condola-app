@@ -54,7 +54,7 @@ test("PLT-60 the three button addresses: fixed, for tenants only, and naming nob
 });
 test("PLT-60 「修改」 fills the existing form without its error line, and never chooses how the visit happens", () => {
   const labels = { heading: "h", short: "s", titlePlaceholder: "", detail: "d", submit: "go", required: "r", visitLabel: "v", home: "home", entry: "entry",
-    entryNote: "n", nobodyHome: "h", slotsLabel: "sl", slots: [{ value: "weekend", label: "週末" }, { value: "weekday_day", label: "平日白天" }], saveFailed: "f", retry: "t", movedOut: "m" };
+    entryNote: "n", nobodyHome: "h", slotsLabel: "sl", slots: [{ value: "weekend", label: "週末" }, { value: "weekday_day", label: "平日白天" }], saveFailed: "f", retry: "t", refused: {} };
   const html = renderToStaticMarkup(<NewRepairVisitForm leaseId="l" requestId="request" action={async state => state} labels={labels}
     prefill={{ repairCategory: "冷氣", category: "", title: "冷氣：不冷", description: "冷氣：不冷，昨天", visit: "", slots: ["weekend"], requestId: "" }} />);
   assert.match(html, /value="冷氣：不冷"/); assert.match(html, />冷氣：不冷，昨天<\/textarea>/); assert.match(html, /name="requestId" value="request"/);

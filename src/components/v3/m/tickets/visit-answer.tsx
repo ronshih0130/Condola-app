@@ -53,6 +53,8 @@ export async function VisitAnswer(props: Props) {
     {recorded ? <p data-testid="visit-answer-recorded">{fill(copy.recorded, { name: displaySampleName(recorded.name), slots: recorded.slots.map(s => tenantCopy.slots[s]).join(tenantCopy.slotJoin),
       staff: recorded.by ?? "管理方", date: visitDisplay(recorded.at, visit.timezone)?.split(" ")[0] ?? "" })}</p>
       : visit.choice === "home" && visit.currentSlots.length ? <p>{vendorVisitCopy.tenantSlots}：{visit.currentSlots.map(s => vendorVisitCopy.slot[s]).join("、")}</p> : null}
+    {/* While a time can still be agreed. Somebody who hasn't joined has the line below, which says what to do. */}
+    {recorded && answer?.recordedForOther && visit.blocker !== "closed" && !notice ? <p data-testid="visit-answer-other">{fill(copy.recordedForOther, { name: displaySampleName(recorded.name) })}</p> : null}
     {notice ? <p data-testid="visit-not-joined">{fill(copy[notice.line], { name: notice.name })}</p> : null}
     {/* Also after a cancelled join, which left no answer (PLT-77-AC11): the card says so itself. Without any answer the card
         below asks. */}

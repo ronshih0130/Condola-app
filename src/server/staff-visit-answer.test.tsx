@@ -142,7 +142,7 @@ test("AC2: 「記下租客的回覆」 saves once; a refusal says so; a conflict
 const visit = (over: Partial<StaffVisit> = {}): StaffVisit => ({ choice: "home", slots: ["weekend"], chosenAt: AT, chosenBy: "第一位租客", currentSlots: ["weekend"], state: "none",
   start: null, proposedAt: null, phoneAgreed: false, recordedBy: null, recordedByName: null, recordedAt: null, timezone: "Asia/Taipei", blocker: null, autoSlot: null, ...over });
 const answered = (over: Partial<StaffAnswer> = {}): StaffAnswer => ({ leaseId: LEASE, canRecord: true, reopened: false, reopenId: null, tenants: [one],
-  recorded: { slots: ["weekday_day", "weekend"], at: AT, by: "示範員工", name: "第一位租客" }, joined: [], tenantLeft: false, waits: false, withdrawn: null, agreedByLeft: null, ...over });
+  recorded: { slots: ["weekday_day", "weekend"], at: AT, by: "示範員工", name: "第一位租客" }, joined: [], tenantLeft: false, waits: false, withdrawn: null, agreedByLeft: null, recordedForOther: false, ...over });
 const invite = (contactId: string): TenantInviteCard => ({ contactId, name: "x", role: "primary", data: { state: "none" } });
 async function block(name: "VisitAnswer" | "VisitAnswerCard", answer: StaffAnswer | null | Error, v: StaffVisit, cards: TenantInviteCard[] | null = [], locale: "zh-TW" | "en" = "zh-TW") {
   let asked = 0; const dialogs: unknown[] = [];
@@ -193,6 +193,15 @@ test("AC3, AC4: what staff wrote down is marked with who and when, and can be co
   assert.equal(own.html, "<p>租客方便的時段：週末</p>", "the tenant's own answer stays as it was");
   const broken = await block("VisitAnswer", new Error("db"), visit());
   assert.match(broken.html, /role="alert"/); assert.doesNotMatch(broken.html, /週末/, "never shown as the tenant's own");
+});
+
+test("AC8: staff read what the tenant they spoke with doesn't get, while a time can be agreed", async () => {
+  const other = answered({ recordedForOther: true, tenants: [one, two], recorded: { slots: ["weekend"], at: AT, by: "示範員工", name: "第二位租客" } });
+  const line = "第二位租客無法開啟此件報修，也不會收到通知。約好時間後，請直接告知對方。";
+  assert.ok((await block("VisitAnswer", other, visit())).html.includes(`記下）</p><p data-testid="visit-answer-other">${line}</p>`), "below the recorded answer");
+  assert.ok((await block("VisitAnswer", other, visit(), [], "en")).html.includes("第二位租客 can&#x27;t open this maintenance request and gets no notice. Once a time is agreed, please tell them directly."));
+  for (const [answer, v] of [[{ ...other, recordedForOther: false }, visit()], [{ ...other, recorded: null }, visit()], [other, visit({ blocker: "closed" })]] as [StaffAnswer, StaffVisit][])
+    assert.doesNotMatch((await block("VisitAnswer", answer, v)).html, /visit-answer-other/);
 });
 
 test("AC6: staff are asked to tell or call a tenant who hasn't joined; an agreed phone call needs no line", async () => {
@@ -251,11 +260,11 @@ test("the dialog asks for the times, and for the tenant only when there are seve
 });
 
 test("the reader is decoded strictly", () => {
-  const raw = { leaseId: LEASE, canRecord: true, reopened: false, reopenId: null, tenants: [one], joined: [C1], tenantLeft: false, waits: false,
+  const raw = { leaseId: LEASE, canRecord: true, reopened: false, reopenId: null, tenants: [one], joined: [C1], tenantLeft: false, waits: false, recordedForOther: true,
     recorded: { slots: ["weekend"], at: AT, by: null, name: "第一位租客" }, withdrawn: { at: AT, name: "第二位租客" }, agreedByLeft: { name: "第二位租客", livedIn: true } };
   assert.deepEqual(parseStaffAnswer(raw), raw);
   for (const bad of [null, { ...raw, extra: 1 }, { ...raw, canRecord: 1 }, { ...raw, reopened: null }, { ...raw, reopenId: "x" }, { ...raw, tenants: [{ contactId: C1 }] }, { ...raw, recorded: { ...raw.recorded, slots: [] } },
-    { ...raw, recorded: { ...raw.recorded, slots: ["night"] } }, { ...raw, recorded: { slots: ["weekend"], at: AT, by: null } }, { ...raw, joined: [C2] }, { ...raw, waits: undefined }, { ...raw, tenantLeft: "no" },
+    { ...raw, recorded: { ...raw.recorded, slots: ["night"] } }, { ...raw, recorded: { slots: ["weekend"], at: AT, by: null } }, { ...raw, joined: [C2] }, { ...raw, waits: undefined }, { ...raw, tenantLeft: "no" }, { ...raw, recordedForOther: undefined },
     { ...raw, withdrawn: { at: "x", name: "" } }, { ...raw, agreedByLeft: { name: "", livedIn: 1 } }]) assert.throws(() => parseStaffAnswer(bad), /Malformed/);
 });
 
