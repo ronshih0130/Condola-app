@@ -5,7 +5,7 @@ import { Client } from "pg";
 import { visitInstant } from "../lib/b095-visit-time";
 import { loadStaffVisit, loadStaffVisitAgain, loadVendorRecorded, loadVendorVisit, proposeVendorVisit, recordStaffPhone } from "./b095-vendor-visit";
 import { svc } from "./db";
-import { changeRecordedAnswer, chooseVisitAgain, tenantRecordedAnswer, type StaffReporter } from "./b088-visit";
+import { changeRecordedAnswer, chooseVisitAgain, type StaffReporter, tenantRecordedAnswer, tenantVisitReopen, tenantVisits } from "./b088-visit";
 import type { SlotKind } from "./b088-visit-rules";
 import { createPhotoRepair } from "./b074-photo-repair";
 import { lockPortalContact } from "./portal-invite";
@@ -619,11 +619,12 @@ test("AC8: it needs only the visit choice, not the vendor's case page; and a lea
   const kept = (await db.query("SELECT to_jsonb(l) r FROM public.leases l WHERE id=$1", [lease.id])).rows[0].r;
   await db.query("ALTER TABLE public.leases DISABLE TRIGGER USER"); // the lease's own rules are not under test
   try {
-    await db.query("UPDATE public.leases SET start_date=current_date-400,end_date=current_date-30,renewal_status='none' WHERE id=$1", [lease.id]);
+    // Spec-Change: CoS 2026-12-22 (one answer): a recorded move-out that has passed; before, the end date alone was enough.
+    await db.query("UPDATE public.leases SET start_date=current_date-400,moved_out_on=current_date-3 WHERE id=$1", [lease.id]);
     assert.equal((await loadStaffAnswer(admin, f.ticket))?.canRecord, false);
     assert.equal(await record(f.ticket), "rejected_conflict"); assert.deepEqual(await events(f.ticket), before);
   } finally {
-    await db.query(`UPDATE public.leases l SET start_date=r.start_date,end_date=r.end_date,renewal_status=r.renewal_status
+    await db.query(`UPDATE public.leases l SET start_date=r.start_date,moved_out_on=r.moved_out_on
       FROM jsonb_populate_record(NULL::public.leases,$2::jsonb) r WHERE l.id=$1`, [lease.id, JSON.stringify(kept)]);
     await db.query("ALTER TABLE public.leases ENABLE TRIGGER USER");
   }
@@ -679,6 +680,7 @@ test("after a cancelled join there is no answer: staff record a new one, also af
 
 const day = (n: number) => `(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date${n < 0 ? n : `+${n}`}`;
 const setLease = (set: string, id = lease.id) => db.query(`UPDATE public.leases SET ${set} WHERE id=$1`, [id]);
+const LEFT = `start_date=${day(-400)},moved_out_on=${day(-1)}`;
 const OVER = `start_date=${day(-400)},end_date=${day(-30)},renewal_status='renewed'`;
 /** The seeded lease with other dates, and its renewals; afterwards it is as it was, for the other tests. */
 async function withLease(run: (renew: (previous: string, contacts: string[], from: number, to: number) => Promise<string>, restore: () => Promise<unknown>) => Promise<void>) {
@@ -724,14 +726,12 @@ for (const renewals of [1, 2]) test(`AC5, AC8: a renewed lease (${renewals}): st
   const f = await reopenedFor(), never = await entered(), roommate = await newcomer();
   await withLease(async renew => {
     await setLease(OVER);
-    for (const ticket of [f.ticket, never.ticket]) {
-      assert.deepEqual(await askable(ticket), [false, []], "over and not renewed");
-      assert.equal(await record(ticket, ["weekend"], { contactId: f.tenant }), "rejected_conflict");
-    }
+    // Spec-Change: CoS 2026-12-22 (one answer): until a follow-up lease runs without them, the tenants still live there.
+    assert.deepEqual(await askable(f.ticket), [true, [f.tenant]], "past its end date, not renewed");
     let previous = lease.id;
     if (renewals === 2) {
       previous = await renew(previous, [lease.contact, f.tenant], -29, -2);
-      assert.deepEqual(await askable(f.ticket), [false, []], "the renewal is over too");
+      assert.deepEqual(await askable(f.ticket), [true, [f.tenant]], "the renewal is past its end date too");
     }
     const running = await renew(previous, [lease.contact, f.tenant, roommate], -1, 300);
 
@@ -755,7 +755,8 @@ test("AC1, AC2: staff can't record for a tenant whose lease is over, also on a r
   const f = await entered(), answered = await entered();
   assert.equal(await record(answered.ticket, ["weekday_day"], { contactId: lease.contact }), "recorded");
   await withLease(async (_renew, restore) => {
-    for (const set of [`status='ended',start_date=${day(-400)},end_date=${day(-30)},moved_out_on=${day(-30)}`, OVER]) {
+    // Spec-Change: CoS 2026-12-22 (one answer): a recorded move-out instead of the end date alone.
+    for (const set of [`status='ended',start_date=${day(-400)},end_date=${day(-30)},moved_out_on=${day(-30)}`, LEFT]) {
       await setLease(set);
       assert.deepEqual(await askable(f.ticket), [false, []], set);
       for (const contactId of [lease.contact, null]) assert.equal(await record(f.ticket, ["weekday_day"], { contactId }), "rejected_conflict", set);
@@ -768,8 +769,8 @@ test("AC1, AC2: staff can't record for a tenant whose lease is over, also on a r
       assert.equal(await record(answered.ticket, ["weekend"], { contactId: lease.contact }), "rejected_conflict", set);
       await restore();
     }
-    await setLease(OVER);
-    assert.equal((await tenantRecordedAnswer(asTenant(), lease.id, answered.ticket))?.canChange, false, "nor does the tenant change it");
+    await setLease(LEFT);
+    assert.equal(await tenantRecordedAnswer(asTenant(), lease.id, answered.ticket), null, "it is no answer any more");
     await assert.rejects(change(answered.ticket, ["weekend"]), notFound);
     const before = await repairs();
     await assert.rejects(create({ contactId: lease.contact }));
@@ -777,4 +778,63 @@ test("AC1, AC2: staff can't record for a tenant whose lease is over, also on a r
   });
   assert.equal(await record(f.ticket, ["weekday_day"], { contactId: lease.contact }), "recorded", "the lease runs again");
   assert.equal((await loadVendorVisit(answered.token))?.blocker, null);
+});
+
+test("AC11, AC12: nobody has joined and the repair was never reopened: staff record whom they spoke with, and the visit can be agreed", async () => {
+  const contact = (await db.query(`INSERT INTO public.contacts(org_id,is_tenant,display_name,locale,phone_e164) VALUES($1,true,'Synthetic phone tenant','zh-TW','+886900000096') RETURNING id::text`, [ORG_ID])).rows[0].id as string;
+  await db.query("INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, lease.id, contact]);
+  const ticket = await create({ slots: null, contactId: contact }), f = { ...await fixture({ choice: null }) };
+  await db.query("UPDATE public.maintenance_tickets SET reported_by_contact_id=$2,reported_by_user=$3 WHERE id=$1", [f.ticket, contact, USERS.admin]);
+  for (const id of [ticket, f.ticket]) {
+    const open = (await loadStaffAnswer(admin, id))!;
+    assert.deepEqual([open.waits, open.reopened, open.canRecord], [true, false, true]);
+    assert.equal(open.joined.includes(contact), false);
+  }
+  assert.equal((await loadStaffAnswer(admin, f.ticket))!.joined.includes(lease.contact), true);
+  assert.equal(await record(f.ticket, ["weekday_evening"], { contactId: contact }), "recorded");
+  const recorded = (await loadStaffAnswer(admin, f.ticket))!.recorded;
+  assert.deepEqual([recorded?.name, recorded?.slots], ["Synthetic phone tenant", ["weekday_evening"]]); assert.ok(recorded?.by);
+  assert.equal(await loadVendorRecorded(f.token), true);
+  assert.equal((await propose(f)).status, "recorded");
+  assert.equal((await staffPhone(f)).status, "recorded");
+  assert.equal((await loadStaffVisit(admin, f.ticket))?.state, "agreed");
+});
+
+test("AC7: staff have no way to record 授權進入", async () => {
+  const f = await entered();
+  await assert.rejects(svc(USERS.admin, async c => c.query("SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,'reported','authorised_entry','{}')", [ORG_ID, admin.sessionId, f.ticket, randomUUID()])), sqlRefused, "the tenant's own way");
+  for (const reason of ["staff_recorded", "answered", "changed"])
+    await assert.rejects(db.query(`INSERT INTO app.b088_visit_events(org_id,ticket_id,lease_id,choice,slots,reason,actor_user_id,actor_contact_id,request_id)
+      VALUES($1,$2,$3,'authorised_entry','{}',$4,$5,$6,$7)`, [ORG_ID, f.ticket, lease.id, reason, USERS.admin, lease.contact, randomUUID()]), /b088_visit_events_recorded_home/, reason);
+  assert.deepEqual(await events(f.ticket), []);
+});
+
+test("AC12: the repair's tenant moved out: staff record whom they spoke with, and that person doesn't get to see the repair", async () => {
+  const other = await second(), f = await fixture(), again = await fixture();
+  await save(again, "closed"); await save(again, "in_progress");
+  await withLease(async renew => {
+    await setLease(OVER);
+    await renew(lease.id, [other.contact], -29, 300);
+    for (const g of [f, again]) {
+      assert.deepEqual(await askable(g.ticket), [true, [other.contact]]);
+      assert.equal(await record(g.ticket, ["weekend"], { contactId: lease.contact }), "rejected_invalid", "nobody records for somebody who left");
+      assert.equal(await record(g.ticket, ["weekend"], { contactId: other.contact }), "recorded");
+      assert.equal(await reporter(g.ticket), lease.contact, "the repair stays the first tenant's");
+      assert.equal((await loadStaffAnswer(admin, g.ticket))?.recorded?.name, "Synthetic second tenant");
+      assert.deepEqual([(await loadVendorVisit(g.token))?.blocker, (await loadVendorVisit(g.token))?.slots], [null, ["weekend"]]);
+      assert.equal((await propose(g)).status, "recorded"); assert.equal((await loadStaffVisit(admin, g.ticket))?.state, "question");
+
+      // By address, and through every reader and writer of the visit.
+      const view = await tenantRepairView(asTenant(other), lease.id, g.ticket);
+      assert.ok(view.state !== "progress" && !JSON.stringify(view).includes(g.ticket));
+      assert.equal(await owns(other.user, g.ticket), false);
+      assert.equal((await svc(other.user, async c => { await asApiRole(c, "authenticated"); return (await c.query("SELECT id FROM public.maintenance_tickets WHERE id=$1", [g.ticket])).rowCount; })), 0);
+      assert.deepEqual(await tenantVisits(asTenant(other), lease.id, [g.ticket]), []);
+      assert.equal(await tenantVisitReopen(asTenant(other), lease.id, g.ticket), null);
+      await assert.rejects(tenantRecordedAnswer(asTenant(other), lease.id, g.ticket), sqlRefused);
+      await assert.rejects(change(g.ticket, ["weekend"], other), notFound);
+      assert.equal((await staffPhone(g)).status, "recorded");
+      assert.equal((await loadStaffVisit(admin, g.ticket))?.state, "agreed");
+    }
+  });
 });
