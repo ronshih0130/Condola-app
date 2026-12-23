@@ -128,6 +128,11 @@ test("MGT-206-AC1: 回報完工 stands under 其他 whatever the visit or a repo
   assert.equal(row({ completion: { need: null }, reopened: { date: "12/1", reason: "漏水" } }), link);
   assert.equal(row({ completion: { need: null }, relay: "dispatch" }), null, "the company dispatches again");
   assert.equal(row({ completion: null }), null);
+  // Exactly one 「回報完工」, whether or not the big button is drawn: with `report` it is the button, unless something holds the button back.
+  const places = (over: Partial<Parameters<typeof VendorCaseView>[0]>) => { const html = renderToStaticMarkup(<VendorCaseView {...props} report completion={{ need: "photo" }} {...over} />);
+    assert.equal(html.split(">回報完工<").length - 1, 1); return [html.includes('data-testid="vendor-case-report"'), html.includes('class="v-case-completion"')]; };
+  assert.deepEqual(places({}), [true, false]);
+  for (const over of [{ report: false }, { visitUnavailable: true }, { relay: "confirm_cost" as const }, { reopened: { date: "12/1", reason: "漏水" } }]) assert.deepEqual(places(over), [false, true]);
   for (const [need, text] of [["pending_approval", "金額超過門檻，要等屋主核准才能開工。"], ["rejected", "屋主退回了估價"], ["more_information", "屋主要求補充資料"]] as const) {
     assert.equal(row({ stage: need === "pending_approval" ? "owner_wait" : "open", completion: { need } }), `<span>回報完工</span><p class="v-case-help">${text}</p>`);
   }

@@ -154,12 +154,13 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   if (props.stage !== "accept") others.push({ href: `${path}/photos`, label: copy.photos });
   if (revision === "other") others.push({ href: estPath, label: est.sendAgain });
   // MGT-206-AC1: whatever the visit or the 處理前 photo say. A cost can be reported before completion and closes nothing, so
-  // the row stays then; only a vendor who has turned the job down (the company dispatches again) doesn't get it. RV-DONE takes the 處理後 photo, so only an
+  // the row stays then; only a vendor who has turned the job down (the company dispatches again) doesn't get it. With the big button on the page the row is left out: never both. RV-DONE takes the 處理後 photo, so only an
   // estimate that doesn't allow the work leaves the row without a link.
   const close = vendorCloseCopy(props.locale), need = props.completion?.need ?? null;
   const missing = need === null ? null : need === "photo" ? `${close.afterPhotos}　${close.atLeastOne}`
     : need === "pending_approval" ? estimateStateCopy(props.locale).pendingLine : estimateStateCopy(props.locale)[need];
-  const completion = props.completion && relay !== "dispatch" ? <li className="v-case-completion" data-testid="vendor-case-completion">
+  const reportButton = !reopened && props.stage === "open" && Boolean(props.report) && !noPrimary && !props.visitUnavailable && (!visit || visit.state === "agreed");
+  const completion = props.completion && !reportButton && relay !== "dispatch" ? <li className="v-case-completion" data-testid="vendor-case-completion">
     {need === null || need === "photo" ? <a href={`${path}/done`}>{close.report}</a> : <span>{close.report}</span>}
     {missing ? <p className="v-case-help">{missing}</p> : null}</li> : null;
   return <>
@@ -202,7 +203,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       {(reopened && props.stage === "open" && props.reopenCanSchedule !== false) || visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
       {visitBefore ? <a className="v-token-primary v-case-block" href={`${path}/photos?phase=before`} data-testid="b095-case-before">{visitCopy.beforePhoto}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
-      {!reopened && props.stage === "open" && props.report && !noPrimary && !props.visitUnavailable && (!visit || visit.state === "agreed") ? <a className="v-token-primary v-case-block" href={`${path}/done`}
+      {reportButton ? <a className="v-token-primary v-case-block" href={`${path}/done`}
         data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null}
     </section>
     {others.length || completion ? <section className="v-token-card v-case-other" aria-labelledby={`${id}-other`}>
