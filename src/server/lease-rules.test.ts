@@ -456,6 +456,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235360_mgt198_taipower_payer.sql", // MGT-198
     "20261231235440_mgt200_payment_report_month.sql", // MGT-200, the month a late payment counts in
     "20261231235441_mgt200_first_owner_report.sql", // MGT-200-AC7, money from before an owner's first report
+    "20261231235460_feature_end_dates.sql", // MGT-172, MGT-176, OWN-38, OPR: no fixed end date in the functions (CoS 12/22)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

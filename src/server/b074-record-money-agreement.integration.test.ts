@@ -196,7 +196,8 @@ const pins = {
   "app.b010_payment_collector(uuid)": "1455187dcad83b48eda76234c3e23ced",
   "app.m176_lease_collector(uuid,uuid)": "a5ddca91c3ba5a4ab878405ceb701aba",
   "app.m176_default(uuid)": "456f16538cdbca28f9491fbee5bbd725",
-  "app.m176_enabled(uuid)": "2e732d4d384141018cb31146ea6cf275",
+  // Spec-Change: MGT-176 (CoS 12/22), 20261231235460_feature_end_dates.sql: only the fixed 2027-02-01 end date is gone.
+  "app.m176_enabled(uuid)": "3f2c6370534226a193abc85a310b3575",
   "app.m176_capture_payment_attribution()": "8f19cdda8f251a864ada391e311b9caa",
   "app.m176_payment_collector(uuid,uuid)": "7952adf1214c9a51267a19646d77124d",
   "app.b010_lock_payment_context(uuid,uuid,text,uuid,uuid,text)": "9f8f291bc0084d575bbd537b7a1577fe",

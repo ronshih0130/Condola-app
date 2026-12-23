@@ -42,7 +42,7 @@ import {
 } from "./id-crypto";
 import { burnFixedIdCopy } from "./id-watermark-image";
 import { allowIdUpload } from "./id-upload-guard";
-import { identityCollectedFor } from "./id-sign-gate";
+import { identityCollectionSetting } from "./id-sign-gate";
 import { assertStaff, type Session } from "./types";
 import { recordAudit, svcAuditScope } from "./audit-write";
 
@@ -347,9 +347,11 @@ async function appendIdConsent(
 
 type TenantIdSubmission = IdNoticeAcceptance & { leaseId: string; docType: string; number: string; consent: boolean };
 
-/** MGT-199-AC1b: a company that doesn't collect photos receives none, whichever entry they come through. */
+/** MGT-199-AC1b: a company that doesn't collect photos receives none, whichever entry they come through. Unknown saves nothing either. */
 async function requireIdCollection(session: Session) {
-  if (!await identityCollectedFor(session)) throw new FlowError("errors.forbidden");
+  const collected = await identityCollectionSetting(session);
+  if (collected === null) throw new FlowError("errors.generic");
+  if (!collected) throw new FlowError("errors.forbidden");
 }
 
 async function requireIdUploadAcknowledgementOn(client: Client, session: Session, leaseId: string) {

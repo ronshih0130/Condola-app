@@ -28,7 +28,7 @@ export function middleware(request: NextRequest) {
       headers.set("x-esign-link", (caseId + "/" + versionId).toLowerCase());
     }
   }
-  // TEN-63-AC3. A layout can't read the query, so a signing mail sent earlier passes its route address on.
+  // TEN-63-AC3 / OWN-37-AC1. A layout can't read the query, so a signing mail sent earlier passes its route address on.
   headers.delete("x-signing-mail");
   const mail = oldSigningMailTarget(path, request.nextUrl.searchParams);
   if (mail) headers.set("x-signing-mail", mail);
