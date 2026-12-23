@@ -29,6 +29,7 @@ import * as lateCopy from "../i18n/lanes/brand-v3-late-payment";
 import { MonthSwitch } from "../components/v3/month-switch";
 import * as privacy from "./privacy";
 import { resolveStatements } from "./statement-current";
+import { firstReportLines } from "./owner-first-report-items";
 import type { Session } from "./types";
 import type { OwnerReportData } from "./owner-report-v3";
 
@@ -93,7 +94,8 @@ function model(overrides: Record<string, unknown> = {}) {
     selectReportMonth: (rows: typeof row[], month: unknown) => { month?: string; previous?: string; next?: string; rows: typeof row[] };
     loadOwnerReport: (session: Session, month: unknown) => Promise<OwnerReportData>;
   }>(source("src/server/owner-report-v3.ts"), {
-    "./queries": queryMocks, "./owner-rent-payments": { ownerStatementRentPayments: queryMocks.ownerStatementRentPayments }, "@/i18n": i18n, "./privacy": privacy,
+    "./queries": queryMocks, "./owner-rent-payments": { ownerStatementRentPayments: queryMocks.ownerStatementRentPayments },
+    "./owner-first-report-items": { firstReportLines, ownerFirstReportItems: async () => [], ...overrides }, "@/i18n": i18n, "./privacy": privacy,
     "./b086-screenshots": { screenshotsEnabledForOrg: async () => false, screenshotListed: async () => false, ...overrides },
     "./auth": { ownerPrivacy: async () => ({ showName: false }), tenantDisplayNames: async () => ["Private Tenant"] },
     "./owner-net-ledger": { ownerNetLedgerView: async () => null },
@@ -402,6 +404,20 @@ test("MGT-200-AC2: a payment of a settled month keeps its date and says why it i
   assert.match(html, /9\/30・<span class="num">NT\$1,000<\/span>/);
   assert.deepEqual(lines(html), ["9 月已結算，因此計入本月報表。", "2025 年 12 月已結算，因此計入本月報表。"]);
   assert.deepEqual(lines(await show(["2026-09-30"], "en")), ["September was already settled, so it is included in this report."]);
+});
+
+test("MGT-200-AC7: what is dated before the first report says so, for a payment and an expense; without the answer the report still stands", async () => {
+  const { OwnerReportView } = ui();
+  const expense = { line_type: "expense", description: "Synthetic repair", amount: "30000" };
+  const show = async (ownerFirstReportItems: () => Promise<unknown>) => renderToStaticMarkup(<OwnerReportView locale="zh-TW" data={await model({ ownerFirstReportItems,
+    statementDetail: async () => ({ statement: row, lines: [...lines, expense] }),
+    ownerStatementRentPayments: async () => [{ paymentId: "p0", date: "2026-09-28", amountMinor: "100000", currency: "TWD", fromTenantReport: false }] }).loadOwnerReport(actor, undefined)} />);
+  const html = await show(async () => [{ payment: "p0", text: null, amount: "100000" }, { payment: null, text: "Synthetic repair", amount: "30000" }]);
+  assert.match(html, /data-testid="report-late-payment">此筆日期早於第一份報表，因此計入本月報表。</);
+  assert.match(html, /data-testid="statement-line">Synthetic repair<p class="small muted" data-testid="statement-line-under">此筆日期早於第一份報表，因此計入本月報表。</);
+  assert.equal(html.match(/statement-line-under/g)?.length, 1);
+  const plain = await show(async () => { throw new Error("Synthetic"); });
+  assert.match(plain, /Synthetic repair/); assert.doesNotMatch(plain, /第一份報表/);
 });
 
 test("MGT-156-AC5: screenshot presence capped at 50 per statement, one warning; no provenance means no lookup", async t => {

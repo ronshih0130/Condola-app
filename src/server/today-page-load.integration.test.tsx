@@ -15,7 +15,7 @@ import DashboardPage from "@/app/m/page";
 import PaymentsPage from "@/app/m/payments/page";
 import { UrgentItemsSection } from "@/components/v3/m/urgent/urgent-items";
 import { TodayPage } from "@/components/v3/m/today/today";
-import { monthlyBillTotals } from "../lib/b3-today";
+import { monthlyBillTotals, withLeaseTurns } from "../lib/b3-today";
 import { SNOOZE_CHOICES } from "../lib/b077-today-snooze";
 import { saveTodaySnooze, snoozeCandidates } from "./b077-today-snooze";
 import { OVERDUE_TURNS_SQL } from "./b3-overdue-turns";
@@ -33,6 +33,7 @@ import { sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { readTodayPage, type TodayPageData } from "./today-page-load";
+import { readLeaseSteps } from "./today-lease-steps";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns } from "./today-v3";
 import type { Session } from "./types";
 
@@ -189,25 +190,25 @@ async function open(as: Actor) {
 
 const LIMIT = 40, AT_ONCE = 4;
 type Turns = TodayPageData["turns"];
-type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; monthly: unknown; failed: TodayPageData["failed"]; urgent: unknown; html: string };
+type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; leaseSteps: unknown; monthly: unknown; failed: TodayPageData["failed"]; urgent: unknown; html: string };
 /** A refusal or a database failure is an answer to compare; anything else is a broken test and is thrown. */
 const outcome = async <T,>(read: () => Promise<T>) => { try { return { value: await read() }; } catch (error) { if (error instanceof FlowError) return { error: error.key }; throw error; } };
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
 /** What the page shows, in one comparable value; the money figure by its totals, because the old reader also returned empty rooms. */
-function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings">, urgent: unknown): Load {
-  const { turns, monthly, interim, failed, signings } = load;
-  return { turns, interim, failed, signings, urgent,
+function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings" | "leaseSteps">, urgent: unknown): Load {
+  const { turns, monthly, interim, failed, signings, leaseSteps } = load;
+  return { turns, interim, failed, signings, leaseSteps, urgent,
     monthly: monthly && { month: monthly.month, currency: monthly.defaultCurrency, noBills: monthly.noBills, totals: monthlyBillTotals(monthly.rows, monthly.defaultCurrency) },
-    html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={turns} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
-      setupFailed={signings.state === "unavailable"} signing={signings.state === "ready" && signings.rows.length ? <p>{signings.rows.length}</p> : undefined} /></AppRouterContext.Provider>) };
+    html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={withLeaseTurns(turns, signings as never, leaseSteps as never)} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
+      setupFailed={signings.state === "unavailable" || leaseSteps.state === "unavailable"} /></AppRouterContext.Provider>) };
 }
 /** The page before this change: every reader for itself, as in the old src/app/m/page.tsx. */
 const separate = (session: Session) => inRequest(async () => {
   const turns = await readTodayTurns(session), monthly = await readTodayMonthlyTurn(session);
   const legacy = await readTodayTurn(async () => ({ state: "ready" as const, data: await dashboard(session) }));
-  const signings = await readTodayTurn(() => companySigningsToday3(session));
+  const signings = await readTodayTurn(() => companySigningsToday3(session)), leaseSteps = await readTodayTurn(() => readLeaseSteps(session));
   const interim = legacy.state === "ready" ? { tickets: legacy.data.tickets, rooms: legacy.data.rooms, occupied: legacy.data.occupied } : undefined;
-  return shown(session, { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, interim, signings,
+  return shown(session, { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, interim, signings, leaseSteps,
     failed: { monthly: monthly.state === "unavailable", interim: legacy.state === "unavailable" } }, await outcome(() => readUrgentItems(session)));
 });
 const together = (session: Session) => inRequest(async () => {
@@ -240,7 +241,9 @@ test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資�
     assert.ok(turns.reply?.state === "ready" && turns.reply.threads > 0);
     assert.ok(turns.inviteFailures?.state === "ready" && turns.inviteFailures.rows.length > 0);
     assert.ok(turns.snoozes?.state === "ready" && turns.snoozes.today);
-    if (role === "admin") assert.ok((load.value.today.props as { signing?: unknown }).signing, "the signing card");
+    assert.ok(turns.leaseSteps?.state === "ready" && turns.leaseSteps.rows.length > 0, `${role}: a lease that needs a step`);
+    // MGT-210: the administrator has to sign; the manager who sent it sees whom it waits for.
+    assert.deepEqual(turns.signings?.rows.map(row => [row.mine, row.companySigner !== null, row.missing.length]), [[role === "admin", role !== "admin", 2]]);
   }
 });
 
@@ -342,13 +345,14 @@ const FAULTS: Record<string, { match: (text: string, values: unknown[]) => boole
   monthly: { match: text => text.includes("coalesce(inv.received, 0)::text AS received"), change: () => ({ monthly: undefined, failed: { monthly: true, interim: false } }) },
   repairs: { match: text => text.includes("app.b3_staff_repair_turns("), change: () => ({ turns: { repairs: unavailable as never } }) },
   titles: { match: (text, values) => text.includes(NUMBERS) && values[7] !== null, change: () => ({ turns: { repairs: unavailable as never } }) },
-  signingAdmission: { match: text => text.includes(" AS caller"), change: () => ({ signings: unavailable, turns: { inviteFailures: unavailable as never } }) },
+  signingAdmission: { match: text => text.includes(" AS caller"), change: () => ({ signings: unavailable, leaseSteps: unavailable, turns: { inviteFailures: unavailable as never } }) },
   signings: { match: esignLists(2), change: () => ({ signings: unavailable }) },
   invites: { match: esignLists(3), change: () => ({ turns: { inviteFailures: unavailable as never } }) },
+  steps: { match: esignLists(4), change: () => ({ leaseSteps: unavailable }) },
   snoozes: { match: text => text.includes("app.b077_snooze_list("), change: () => ({ turns: { snoozes: unavailable as never } }) },
   urgent: { match: number(6), change: () => ({ urgent: { error: "errors.generic" } }) },
 };
-const data = ({ turns, interim, failed, signings, monthly, urgent }: Load) => ({ turns, interim, failed, signings, monthly, urgent });
+const data = ({ turns, interim, failed, signings, leaseSteps, monthly, urgent }: Load) => ({ turns, interim, failed, signings, leaseSteps, monthly, urgent });
 async function onlyItself(name: string, instead: string) {
   const healthy = await together(staff.admin.session);
   assert.deepEqual(new Set(Object.values(states(healthy))), new Set(["ready"]));
@@ -443,8 +447,8 @@ test("只剩一條連線時，整頁照樣很快讀完，每張清單都有", as
   const load = await pooled(1, () => open(staff.admin));
   const took = Date.now() - started;
   console.log(`one connection: ${load.statements.length} statements, ${took} ms`);
-  const { turns, monthly, interim, signing } = load.value.today.props as unknown as { turns: Turns; monthly: unknown; interim: unknown; signing: unknown };
-  assert.ok(allRead(turns)); assert.ok(monthly && interim && signing);
+  const { turns, monthly, interim } = load.value.today.props as unknown as { turns: Turns; monthly: unknown; interim: unknown };
+  assert.ok(allRead(turns)); assert.ok(monthly && interim && turns.signings?.rows.length);
   assert.ok(load.statements.length <= LIMIT, `${load.statements.length} statements`);
   assert.ok(took < 3_000, `${took} ms`);
   for (const role of ["manager", "accountant"] as const) {

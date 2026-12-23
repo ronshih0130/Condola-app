@@ -46,7 +46,7 @@ test("staff admission: only management roles, only with e-sign and brand_v3 on; 
     const deps = { enabled: () => patch.enabled !== false, brand: async () => answer(patch.brand), available: async () => answer(patch.available), link: async () => null,
       flow: { signerLeaseVersion: async () => { calls.push("version"); if (patch.read) throw patch.read; return { caseId: CASE, versionId: VERSION }; },
         signerView: async () => { calls.push("view"); return view; }, tasks: async () => [],
-        companyAssignments: async () => { calls.push("today"); if (patch.read) throw patch.read; return []; } } };
+        openSignings: async () => { calls.push("today"); if (patch.read) throw patch.read; return []; } } };
     return { calls, page: () => companySigningUI3(session, LEASE, deps), today: () => companySigningsToday3(session, deps), admitted: await signerAvailableFor3(session, deps), gate: () => companySigningAvailable3(session, deps) };
   };
   const ok = await run(staff);
@@ -64,6 +64,15 @@ test("staff admission: only management roles, only with e-sign and brand_v3 on; 
   for (const read of [new EsignDenied("Membership changed"), new EsignUnavailable("off")]) {
     assert.equal(await (await run(staff, { read })).page(), null); assert.deepEqual(await (await run(staff, { read })).today(), { state: "off" });
   }
+  // MGT-210: a company role that may sign but not open leases learns nothing about other people's signings.
+  const rows = [{ versionId: "a", mine: true }, { versionId: "b", mine: false }];
+  const custom = (keys: string[]) => ({ ...staff, sessionId: "s", customRole: { orgId: "org", userId: "u", sessionId: "s", nativeRole: "manager", keys, photos: false, audit: false } }) as unknown as Session;
+  const listed = async (session: Session) => {
+    const read = await companySigningsToday3(session, { enabled: () => true, brand: async () => true, available: async () => true, flow: { openSignings: async () => rows as never } });
+    return read.state === "ready" ? read.rows.map(row => row.versionId) : read.state;
+  };
+  assert.deepEqual(await listed(staff), ["a", "b"]); assert.deepEqual(await listed(custom(["leases.edit", "props.view"])), ["a", "b"]);
+  assert.deepEqual(await listed(custom(["leases.edit"])), ["a"]);
   // A setting that can't be read is an error on the staff page and 今天, not "off"; the shared helper still fails closed.
   for (const patch of [{ brand: new Error("lookup") }, { available: new Error("lookup") }]) {
     const r = await run(staff, patch);
@@ -141,13 +150,6 @@ test("staff page without the steps: the adopted sentence for why, and the way ba
   const voided = { company: "安居物業", cancelled: false };
   assert.match(notice({ view: voided, home: "/m" }), /此份簽署已由安居物業作廢，你無需再簽署。.*href="\/m"[^>]*>回首頁/);
   assert.doesNotMatch(notice({ view: voided }), /<a /, "a tenant's notice sits above their lease");
-});
-
-test("R15-TODAY-SIGN card: approved copy, the lease's place and tenant, a text link, no solid button", () => {
-  const html = renderToStaticMarkup(React.createElement(route.CompanySigningCards3, { rows: [{ leaseId: LEASE, versionId: VERSION, place: "信義路 2 樓",
-    tenantName: "陳怡君", signBy: view.signBy, timezone: "Asia/Taipei", company: "安居物業", assignedBy: "王怡君" }] }));
-  for (const text of ["待簽署的租約", "信義路 2 樓・陳怡君・簽署期限 12/01（二）", "王怡君指定你代表安居物業簽署。", "前往簽署"]) assert.ok(html.includes(text), text);
-  assert.ok(html.includes(`href="/m/leases/${LEASE}/esign"`)); assert.doesNotMatch(html, /btn pri|<button/);
 });
 
 test("lease card: 「前往簽署」 opens the steps only for the named signer, in the card with and without paper upload", async () => {

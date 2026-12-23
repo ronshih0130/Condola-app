@@ -131,7 +131,8 @@ async function insertTimeline(
   );
 }
 
-export async function saveRepairRecord(session: Session, ticketId: string, input: RepairInput) {
+/** Saves the record. Returns the draft expense this save made, or null. */
+export async function saveRepairRecord(session: Session, ticketId: string, input: RepairInput): Promise<string | null> {
   session = await guardEffectiveSession(session, "tickets.update");
   assertPerm(session, "tickets.update");
   assertTicketStatus(input.status);
@@ -146,7 +147,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
   const note = input.note.trim() || null;
   if (input.postExpense && !can(session, "exp.add")) throw new FlowError("errors.forbidden");
 
-  await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
+  return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
     const prior = await maybe<{ status:string; scheduled_on:string|null; vendor_name:string|null }>(client,
       `SELECT status::text, scheduled_on::text, vendor_name FROM maintenance_tickets WHERE id=$1 AND org_id=$2`,[ticketId,session.orgId]);
     if (!prior) throw new FlowError("errors.notFound");
@@ -279,7 +280,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
       });
     }
 
-    if (link === "skip") { if(admitted)await assertCurrentArchiveCaller(client,session); return; }
+    if (link === "skip") { if(admitted)await assertCurrentArchiveCaller(client,session); return null; }
     if (link === "keep") {
       if (existingExpense && existingExpense !== ticket.expense_id) {
         await client.query(`UPDATE maintenance_tickets SET expense_id = $2 WHERE id = $1 AND org_id = $3`, [
@@ -289,7 +290,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
         ]);
       }
       if(admitted)await assertCurrentArchiveCaller(client,session);
-      return;
+      return null;
     }
 
     const day = incurredOn(completedOn || scheduledOn, await openDay(client, session.orgId));
@@ -325,6 +326,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
       session.orgId,
     ]);
     if(admitted)await assertCurrentArchiveCaller(client,session);
+    return expense.id;
   }), requireOrgScope(session));
 }
 

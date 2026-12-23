@@ -16,6 +16,7 @@ import { svc, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { companySigningsToday3 } from "./esign/signer-ui";
 import { readTodaySignings } from "./esign/today-reads";
+import { readLeaseSteps } from "./today-lease-steps";
 import { helperUrgentAudience, URGENT_ITEMS_SQL, type UrgentItem } from "./helper-urgent";
 import { isMoveOutNoticeGloballyEnabled, moveOutNoticeAdmitted } from "./move-out-notice";
 import { requireOrgScope } from "./org-guard";
@@ -48,6 +49,8 @@ export type TodayPageData = {
   /** A figure that could not be read, as opposed to one that is not for this person (MGT-193-AC1). */
   failed: { monthly: boolean; interim: boolean };
   signings: Awaited<ReturnType<typeof companySigningsToday3>> | { state: "off" } | { state: "unavailable" };
+  /** MGT-191: the leases that still need a step before they are signed. */
+  leaseSteps: Awaited<ReturnType<typeof readLeaseSteps>> | { state: "off" } | { state: "unavailable" };
   /** Urgent items read with the rest; undefined = the section reads for itself. */
   urgent?: () => Promise<UrgentItem[] | null>;
 };
@@ -74,7 +77,7 @@ export async function readTodaySeparately(session: Session): Promise<TodayPageDa
     if (free) free -= 1; else await new Promise<void>(resolve => waiting.push(resolve));
     try { return await read(); } finally { const next = waiting.shift(); if (next) next(); else free += 1; }
   };
-  const [turns, monthly, legacy, signings] = await Promise.all([
+  const [turns, monthly, legacy, signings, leaseSteps] = await Promise.all([
     readTodayTurns(session, {
       enabled: s => turn(() => TODAY_READS.enabled(s)), payments: s => turn(() => TODAY_READS.payments(s)),
       rentals: s => turn(() => TODAY_READS.rentals(s)), overdue: s => turn(() => TODAY_READS.overdue(s)),
@@ -87,8 +90,9 @@ export async function readTodaySeparately(session: Session): Promise<TodayPageDa
     readTodayTurn(() => turn(async () => ({ state: "ready" as const, data: await dashboard(session) })), "interim"),
     // MGT-158-AC6: independent of the operations rows; a failed read is T-FAIL, never "all done".
     readTodayTurn(() => turn(() => companySigningsToday3(session)), "signings"),
+    readTodayTurn(() => turn(() => readLeaseSteps(session)), "leaseSteps"),
   ]);
-  return { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, signings,
+  return { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, signings, leaseSteps,
     interim: legacy.state === "ready" ? { tickets: legacy.data.tickets, rooms: legacy.data.rooms, occupied: legacy.data.occupied } : undefined,
     failed: { monthly: monthly.state === "unavailable", interim: legacy.state === "unavailable" } };
 }
@@ -342,6 +346,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       turns: withSnoozes, monthly: monthly.state === "ready" ? monthly.data : undefined, interim: interim.state === "ready" ? interim.data : undefined,
       failed: { monthly: monthly.state === "unavailable", interim: interim.state === "unavailable" },
       signings: await readTodayTurn(async () => { if (signing.signings.status === "rejected") throw signing.signings.reason; return signing.signings.value; }, "signings"),
+      leaseSteps: await readTodayTurn(async () => { if (signing.leaseSteps.status === "rejected") throw signing.leaseSteps.reason; return signing.leaseSteps.value; }, "leaseSteps"),
       ...(helperUrgentAudience(session) ? { urgent: async () => { if (urgent.status === "rejected") throw urgent.reason; return urgent.value; } } : {}),
     };
   }

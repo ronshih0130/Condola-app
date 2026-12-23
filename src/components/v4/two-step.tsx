@@ -1,21 +1,17 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PendingSubmit } from "@/components/pending-submit";
+import { CopyText } from "./copy-text";
 
 type Action = (formData: FormData) => void | Promise<void>;
 export type TwoStepWords = Record<"title" | "say" | "code" | "wrong" | "go" | "other" | "toBackup" | "toApp" | "backupTitle" | "backupSay" | "backup" | "backupHelp"
-  | "setup" | "setupSay" | "scanSay" | "openApp" | "byHand" | "copy" | "copied" | "demo", string>;
+  | "setup" | "setupSay" | "scanSay" | "openApp" | "byHand" | "copy" | "copied" | "copyFailed" | "demo", string>;
 
 /** 「不打中間的「-」也可以」: the page puts it back, so the sign-in check stays as it is. */
 export function backupCode(text: string) {
   const plain = text.replace(/[^0-9a-z]/gi, "").toUpperCase();
   return plain.length === 8 ? `${plain.slice(0, 4)}-${plain.slice(4)}` : text.trim();
-}
-
-function Copy({ text, words }: { text: string; words: TwoStepWords }) {
-  const [done, setDone] = useState(false);
-  return <button type="button" className="b4-lk" aria-live="polite" onClick={() => void navigator.clipboard?.writeText(text).then(() => setDone(true), () => {})}>{done ? words.copied : words.copy}</button>;
 }
 
 /** The page is built again after a wrong code, so the tab remembers which field it was. Never the code itself. */
@@ -31,6 +27,7 @@ export function TwoStepV4({ setup, enroll, next, wrong, words, action }: {
   next: string; wrong: boolean; words: TwoStepWords; action: Action;
 }) {
   const [backup, setBackup] = useState(false), [failed, setFailed] = useState<"app" | "backup">("app");
+  const key = useRef<HTMLElement>(null);
   const show = wrong && failed === (backup ? "backup" : "app"), way = backup ? "backup" : "app";
   useEffect(() => {
     try { if (wrong && !enroll && sessionStorage.getItem(WAY) === "backup") { setBackup(true); setFailed("backup"); } } catch { /* storage is off: the app field shows */ }
@@ -48,7 +45,7 @@ export function TwoStepV4({ setup, enroll, next, wrong, words, action }: {
       <a className="b4-btn wide b4-two-phone" href={setup.otpauth}>{words.openApp}</a>
       {setup.qr ? <div className="b4-qr b4-two-wide">{setup.qr}</div> : null}
       <p className="b4-m b4-t">{words.byHand}</p>
-      <div className="b4-key"><code>{setup.secret.match(/.{1,4}/g)?.join(" ")}</code><Copy text={setup.secret} words={words} /></div>
+      <div className="b4-key"><code ref={key}>{setup.secret.match(/.{1,4}/g)?.join(" ")}</code><CopyText text={setup.secret} source={key} className="b4-lk" words={words} /></div>
     </div> : null}
     <label className="b4-f" key={way}>{backup ? words.backup : words.code}
       <input className="b4-inp" name="code" data-testid="mfa-code" autoFocus={!setup} aria-invalid={show || undefined} aria-describedby={show ? "two-step-wrong" : undefined}
