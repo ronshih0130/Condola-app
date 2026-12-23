@@ -31,11 +31,13 @@ ALTER TABLE app.helper_group_setups
  ADD COLUMN greeted_hash text CHECK (greeted_hash ~ '^[0-9a-f]{64}$'),
  -- Goes up when somebody joins: a notice composed before that does not count as told, however late LINE's answer is noted.
  ADD COLUMN told_round integer NOT NULL DEFAULT 0;
--- People of another party who are in the group. It is paused as long as one of them still is of another party (app.helper_group_paused).
+-- People of another party: when LINE says they were last seen in the group, and when they last left it. Both are LINE's own times, so the order in
+-- which we handle the two does not matter. The group is paused as long as one of them is in it (app.helper_group_paused).
 CREATE TABLE app.helper_group_outsiders (
  setup_id uuid NOT NULL REFERENCES app.helper_group_setups(id) ON DELETE CASCADE,
  identity_id uuid NOT NULL REFERENCES app.b033_line_identities(id) ON DELETE CASCADE,
- seen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ seen_at timestamptz NOT NULL DEFAULT '-infinity',
+ left_at timestamptz NOT NULL DEFAULT '-infinity',
  PRIMARY KEY (setup_id,identity_id)
 );
 CREATE INDEX helper_group_outsiders_identity ON app.helper_group_outsiders(identity_id);
@@ -80,7 +82,7 @@ $$;
 -- Private. Asked again every time, so the pause ends by itself when nobody of them is of another party any more.
 CREATE FUNCTION app.helper_group_paused(p_setup uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT EXISTS (SELECT 1 FROM app.helper_group_outsiders o WHERE o.setup_id=p_setup AND app.helper_is_outsider(p_setup,o.identity_id))
+ SELECT EXISTS (SELECT 1 FROM app.helper_group_outsiders o WHERE o.setup_id=p_setup AND o.seen_at>o.left_at AND app.helper_is_outsider(p_setup,o.identity_id))
 $$;
 
 -- Private. The live linked group, paused or not.
@@ -114,19 +116,19 @@ $$;
 
 -- Someone who is not a tenant of the lease wrote, or LINE did not say who (p_identity_hash NULL). NULL = not a linked group.
 -- outsider = one more person the group is paused for; paused = it already was; staff; unknown = 「要建立報修嗎？」 is all they get.
-CREATE FUNCTION app.helper_speaker(p_channel uuid,p_group_hash text,p_identity_hash text) RETURNS text
+CREATE FUNCTION app.helper_speaker(p_channel uuid,p_group_hash text,p_identity_hash text,p_at timestamptz) RETURNS text
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
-DECLARE s record; v_identity uuid;
+DECLARE s record; v_identity uuid; v_before boolean; v_now boolean;
 BEGIN
  SELECT * INTO s FROM app.helper_live_setup(p_channel,p_group_hash);
  IF s.setup_id IS NULL THEN RETURN NULL; END IF;
  SELECT i.id INTO v_identity FROM app.b033_line_identities i WHERE i.line_channel_id=p_channel AND i.provider_user_hash=p_identity_hash;
  IF v_identity IS NOT NULL AND app.helper_is_outsider(s.setup_id,v_identity) THEN
-  INSERT INTO app.helper_group_outsiders(setup_id,identity_id) VALUES(s.setup_id,v_identity) ON CONFLICT DO NOTHING;
-  IF NOT FOUND THEN
-   UPDATE app.helper_group_outsiders o SET seen_at=clock_timestamp() WHERE o.setup_id=s.setup_id AND o.identity_id=v_identity;
-   RETURN 'paused';
-  END IF;
+  SELECT o.seen_at>o.left_at INTO v_before FROM app.helper_group_outsiders o WHERE o.setup_id=s.setup_id AND o.identity_id=v_identity;
+  INSERT INTO app.helper_group_outsiders AS o (setup_id,identity_id,seen_at) VALUES(s.setup_id,v_identity,p_at)
+   ON CONFLICT (setup_id,identity_id) DO UPDATE SET seen_at=greatest(o.seen_at,excluded.seen_at) RETURNING o.seen_at>o.left_at INTO v_now;
+  -- Already paused for them, or they have left since they wrote this: silence either way.
+  IF coalesce(v_before,false) OR NOT v_now THEN RETURN 'paused'; END IF;
   INSERT INTO public.audit_log(org_id,actor_role,table_name,row_id,action,event_type)
    VALUES(s.org_id,'app','helper_group_setups',s.setup_id::text,'update','helper_group_paused');
   RETURN 'outsider';
@@ -145,7 +147,7 @@ END $$;
 
 -- People joined. linked = send the welcome: until LINE has taken it, nothing in the group is read. waiting = not set up yet, but this
 -- group got the joining message, so they get it too. NULL = say nothing (another group, or paused, also because of one of them).
-CREATE FUNCTION app.helper_group_joined(p_channel uuid,p_group_hash text,p_identities text[]) RETURNS text
+CREATE FUNCTION app.helper_group_joined(p_channel uuid,p_group_hash text,p_identities text[],p_at timestamptz) RETURNS text
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE s record; v_hash text;
 BEGIN
@@ -154,7 +156,7 @@ BEGIN
   WHERE x.line_channel_id=p_channel AND x.group_hash=p_group_hash AND x.used_at IS NOT NULL AND x.ended_at IS NULL;
  SELECT * INTO s FROM app.helper_live_setup(p_channel,p_group_hash);
  IF s.setup_id IS NOT NULL THEN
-  FOREACH v_hash IN ARRAY coalesce(p_identities,'{}') LOOP PERFORM app.helper_speaker(p_channel,p_group_hash,v_hash); END LOOP;
+  FOREACH v_hash IN ARRAY coalesce(p_identities,'{}') LOOP PERFORM app.helper_speaker(p_channel,p_group_hash,v_hash,p_at); END LOOP;
   RETURN CASE WHEN NOT app.helper_group_paused(s.setup_id) THEN 'linked' END;
  END IF;
  RETURN CASE WHEN EXISTS (SELECT 1 FROM app.helper_group_setups x WHERE x.line_channel_id=p_channel AND x.greeted_hash=p_group_hash AND x.used_at IS NULL
@@ -164,9 +166,11 @@ END $$;
 -- People left. The group goes on when nobody of another party is left in it. LINE may repeat this after they came back: only what was seen before counts.
 CREATE FUNCTION app.helper_group_parted(p_channel uuid,p_group_hash text,p_identities text[],p_at timestamptz) RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
- DELETE FROM app.helper_group_outsiders o USING app.helper_group_setups s,app.b033_line_identities i
-  WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash AND s.ended_at IS NULL AND o.setup_id=s.id AND i.id=o.identity_id AND i.provider_user_hash=ANY(p_identities)
-   AND o.seen_at<p_at
+ INSERT INTO app.helper_group_outsiders AS o (setup_id,identity_id,left_at)
+  SELECT s.id,i.id,p_at FROM app.helper_group_setups s JOIN app.b033_line_identities i ON i.line_channel_id=s.line_channel_id AND i.provider_user_hash=ANY(p_identities)
+  WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash AND s.used_at IS NOT NULL AND s.ended_at IS NULL
+   AND (app.helper_is_outsider(s.id,i.id) OR EXISTS (SELECT 1 FROM app.helper_group_outsiders x WHERE x.setup_id=s.id AND x.identity_id=i.id))
+ ON CONFLICT (setup_id,identity_id) DO UPDATE SET left_at=greatest(o.left_at,excluded.left_at)
 $$;
 
 -- Asked just before a reply with the notice, and given back when LINE has accepted it.
@@ -325,7 +329,7 @@ BEGIN
  IF s.setup_id IS NULL OR app.helper_group_paused(s.setup_id)
   OR EXISTS (SELECT 1 FROM app.helper_gone_messages g WHERE g.setup_id=s.setup_id AND g.message_hash=p_message_hash) THEN RETURN NULL; END IF;
  SELECT * INTO r FROM app.helper_group_reporter(p_channel,p_group_hash,p_identity_hash);
- IF r.setup_id IS NULL AND p_identity_hash IS NOT NULL AND app.helper_speaker(p_channel,p_group_hash,p_identity_hash)='outsider' THEN RETURN NULL; END IF;
+ IF r.setup_id IS NULL AND p_identity_hash IS NOT NULL AND app.helper_speaker(p_channel,p_group_hash,p_identity_hash,p_at)='outsider' THEN RETURN NULL; END IF;
  SELECT q.*,coalesce(q.user_id=r.user_id,false) AS mine INTO c FROM (
    SELECT k.act,k.version AS shown,k.handle_hash,x.id,x.user_id,x.state,x.version,x.presented_at,x.created_at,
     x.closed_at IS NULL AND x.expires_at>clock_timestamp() AS live
@@ -378,10 +382,10 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION app.helper_is_staff(uuid,text), app.helper_is_outsider(uuid,uuid), app.helper_group_paused(uuid), app.helper_live_setup(uuid,text),
- app.helper_speaker(uuid,text,text), app.helper_group_greet(uuid,text), app.helper_group_joined(uuid,text,text[]), app.helper_group_parted(uuid,text,text[],timestamptz),
+ app.helper_speaker(uuid,text,text,timestamptz), app.helper_group_greet(uuid,text), app.helper_group_joined(uuid,text,text[],timestamptz), app.helper_group_parted(uuid,text,text[],timestamptz),
  app.helper_notice_round(uuid,text), app.helper_group_told(uuid,text,text,integer), app.helper_draft_show(uuid,integer,text,text,text,text,text[],text,boolean,jsonb), app.helper_card_press(uuid,text,text,text,text,timestamptz)
  FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.helper_speaker(uuid,text,text), app.helper_group_greet(uuid,text), app.helper_group_joined(uuid,text,text[]),
+GRANT EXECUTE ON FUNCTION app.helper_speaker(uuid,text,text,timestamptz), app.helper_group_greet(uuid,text), app.helper_group_joined(uuid,text,text[],timestamptz),
  app.helper_group_parted(uuid,text,text[],timestamptz), app.helper_notice_round(uuid,text), app.helper_group_told(uuid,text,text,integer),
  app.helper_draft_show(uuid,integer,text,text,text,text,text[],text,boolean,jsonb),
  app.helper_card_press(uuid,text,text,text,text,timestamptz) TO service_role;

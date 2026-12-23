@@ -24,10 +24,10 @@ export interface HelperStore {
   /** The helper joined a group. True = send the joining message. */
   greet(channelId: string, group: string): Promise<boolean>;
   /** People joined. linked = send the welcome, and read nothing until LINE took it. waiting = not set up yet. */
-  joined(channelId: string, group: string, people: string[]): Promise<"linked" | "waiting" | null>;
+  joined(channelId: string, group: string, people: string[], at: Date): Promise<"linked" | "waiting" | null>;
   parted(channelId: string, group: string, people: string[], at: Date): Promise<void>;
   /** Who wrote, if not a tenant of the lease. null = not a linked group. */
-  speaker(channelId: string, group: string, identity: string | null): Promise<"unknown" | "staff" | "outsider" | "paused" | null>;
+  speaker(channelId: string, group: string, identity: string | null, at: Date): Promise<"unknown" | "staff" | "outsider" | "paused" | null>;
   redeem(channelId: string, group: string, identity: string, phrase: string): Promise<string>;
   context(channelId: string, group: string, identity: string | null): Promise<HelperContext | null>;
   saveUrgent(channelId: string, group: string, event: string, word: string): Promise<boolean>;
@@ -63,9 +63,9 @@ const value = <T>(sql: string, params: unknown[]): Promise<T> =>
 /** The database gateways (20261231235200, 20261231235210, 20261231235540, 20261231235550). Each one checks the company flag, the channel, the lease and the end date itself. */
 export const helperStore: HelperStore = {
   greet: (channel, group) => value("SELECT app.helper_group_greet($1,$2) AS value", [channel, group]),
-  joined: (channel, group, people) => value("SELECT app.helper_group_joined($1,$2,$3) AS value", [channel, group, people]),
+  joined: (channel, group, people, at) => value("SELECT app.helper_group_joined($1,$2,$3,$4) AS value", [channel, group, people, at]),
   parted: async (channel, group, people, at) => { await value("SELECT app.helper_group_parted($1,$2,$3,$4) AS value", [channel, group, people, at]); },
-  speaker: (channel, group, identity) => value("SELECT app.helper_speaker($1,$2,$3) AS value", [channel, group, identity]),
+  speaker: (channel, group, identity, at) => value("SELECT app.helper_speaker($1,$2,$3,$4) AS value", [channel, group, identity, at]),
   redeem: (channel, group, identity, phrase) => value("SELECT app.helper_group_redeem($1,$2,$3,$4) AS value", [channel, group, identity, phrase]),
   context: (channel, group, identity) => value("SELECT app.helper_group_context($1,$2,$3) AS value", [channel, group, identity]),
   saveUrgent: (channel, group, event, word) => value("SELECT app.helper_urgent_save($1,$2,$3,$4) AS value", [channel, group, event, word]),

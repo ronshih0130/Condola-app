@@ -43,7 +43,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
   const log = deps.log ?? (code => { console.warn("helper_group", code); });
 
   const report = createRepairReport({ store, extract: deps.extract ?? createAiExtract({ env: deps.env, log: deps.log }), log, waitMs: deps.extractWaitMs,
-    speaker: (at) => keepTrying(() => store.speaker(at.channelId, at.group, at.person), "speaker_not_saved") });
+    speaker: (at, when) => keepTrying(() => store.speaker(at.channelId, at.group, at.person, when), "speaker_not_saved") });
 
   async function danger(found: Danger, event: HelperEvent, channel: HelperChannel, group: string, person: string | null, fresh: boolean) {
     const read = () => store.context(channel.channelId, group, person);
@@ -77,8 +77,8 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
   /** Our copy of an unsent or edited message, and the open draft made from it, go. */
   const forget = (messageId: string, edited: boolean, at: Where) => keepTrying(() => report.gone(messageId, edited, at), edited ? "edit_not_saved" : "unsend_not_saved");
   /** Whoever writes anything: a vendor, an owner or another lease's tenant pauses the group, also with a photo or a danger word. */
-  const seen = async (channel: HelperChannel, group: string, person: string) => {
-    if (await keepTrying(() => store.speaker(channel.channelId, group, person), "speaker_not_saved") === "outsider") log("paused");
+  const seen = async (channel: HelperChannel, group: string, person: string, when: Date) => {
+    if (await keepTrying(() => store.speaker(channel.channelId, group, person, when), "speaker_not_saved") === "outsider") log("paused");
   };
 
   async function answer(event: HelperEvent, channel: HelperChannel, fresh: boolean, readBy: number | undefined, onAccepted: Where["onAccepted"]): Promise<LineReplyMessage[]> {
@@ -95,17 +95,17 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
         const reply = await danger(found, event, channel, group, person, fresh);
         // The edited words are no repair any more: the draft made from the old ones stops. The safety lines do not wait for it.
         if (event.kind === "edit") keep(forget(event.messageId, true, at));
-        if (person && fresh) keep(seen(channel, group, person));
+        if (person && fresh) keep(seen(channel, group, person, event.at));
         return reply;
       }
     }
     const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
     if (event.kind === "parted") { await keepTrying(() => store.parted(channel.channelId, group, people, event.at), "parted_not_saved"); return []; }
     if (!fresh) return [];
-    if (event.kind === "seen") { if (person) await seen(channel, group, person); return []; }
+    if (event.kind === "seen") { if (person) await seen(channel, group, person, event.at); return []; }
     if (event.kind === "join") return await store.greet(channel.channelId, group) ? joinMessages() : [];
     if (event.kind === "joined") {
-      const state = await keepTrying(() => store.joined(channel.channelId, group, people), "joined_not_saved");
+      const state = await keepTrying(() => store.joined(channel.channelId, group, people, event.at), "joined_not_saved");
       return state === "linked" ? report.welcome(at) : state === "waiting" ? joinMessages() : [];
     }
     if (event.kind === "postback") return report.tap(event.data, event.at, at);

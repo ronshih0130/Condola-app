@@ -286,8 +286,8 @@ test("PLT-78 what LINE says once is not lost: who joined or left, and who else w
   assert.deepEqual([join.count(), left.count(), g.logs], [3, 3, []]);
   // A photo or a danger word tells us just as well who is in the group.
   assert.deepEqual(await g.run(event("message", { message: { id: "p", type: "image" } }, roommate)), []); assert.equal(who.count(), 2);
-  const text = fails(1), wrote = group({ deps, store: { turn: async () => null, speaker: async () => { await text.run(); return "outsider"; } } });
-  assert.deepEqual(await wrote.run(say("大家好", roommate)), []); assert.deepEqual([text.count(), wrote.logs], [2, ["paused"]]);
+  const text = fails(1), first = fails(1), wrote = group({ deps, store: { turn: async () => { await first.run(); return null; }, speaker: async () => { await text.run(); return "outsider"; } } });
+  assert.deepEqual(await wrote.run(say("大家好", roommate)), []); assert.deepEqual([first.count(), text.count(), wrote.logs], [2, 2, ["paused"]]);
   assert.match(json(await g.run(say("有瓦斯味", roommate))), /撥打 119/); await Promise.all(g.kept); assert.equal(who.count(), 3);
   assert.deepEqual(g.logs, ["paused", "paused"]);
   const lost = group({ deps, store: { joined: async () => { throw new Error("down"); } } });

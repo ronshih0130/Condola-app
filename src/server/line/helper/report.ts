@@ -14,7 +14,7 @@ import { needsPerson, repairMatter, says, startsRepair } from "./words";
 export const EXTRACT_WAIT_MS = 12_000;
 export type ReportDeps = { store: HelperStore; extract: ExtractRepair; log: (code: string) => void; waitMs?: number;
   /** `store.speaker`, tried again when the connection drops. */
-  speaker: (at: Where) => ReturnType<HelperStore["speaker"]> };
+  speaker: (at: Where, when: Date) => ReturnType<HelperStore["speaker"]> };
 /** Everything is a hash except the ids of our own channel. person = null when LINE did not say who it was. */
 export type Where = { channelId: string; pepper: string; group: string; person: string | null;
   /** The end of the reading time that all events of one delivery share (`performance.now()`). */
@@ -147,12 +147,13 @@ export function createRepairReport({ store, extract, log, speaker, waitMs = EXTR
     const starts = startsRepair(event.text), sure = starts === "sure" || event.mentioned;
     /** The whole message, not what is left after an @name. */
     const sends = event.kind === "message" && !event.others && says(event.raw, copy.send);
-    const turn = at.person ? await store.turn(at.channelId, at.group, at.person, messageHash(at.channelId, event.messageId, at.pepper), event.at) : null;
+    const look = () => store.turn(at.channelId, at.group, at.person!, messageHash(at.channelId, event.messageId, at.pepper), event.at);
+    const turn = at.person ? await look().catch(look) : null;
     if (!turn) {
       // Not a tenant of this lease, a paused group, or LINE did not say who: the words are never read. An edited message still ends its old draft.
       if (event.kind === "edit") await store.gone(at.channelId, at.group, messageHash(at.channelId, event.messageId, at.pepper), true);
       // Asked for everyone LINE names, whatever they write: a vendor, an owner or another lease's tenant pauses the group.
-      const who = at.person || starts ? await speaker(at) : null;
+      const who = at.person || starts ? await speaker(at, event.at) : null;
       if (who === "outsider") log("paused");
       if (who !== "unknown" || event.kind === "edit") return [];
       if (sends) return formMessages("offer", (await links(at)).form);

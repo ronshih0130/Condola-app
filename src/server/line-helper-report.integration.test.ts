@@ -378,7 +378,7 @@ test("PLT-78-AC1/AC2 who else is in the group: a stranger gets the form, staff n
   assert.match(await harness(never)(say("冷氣不冷", stranger)), /建立報修/);
   const send = harness(), card = await send(say(words));
   assert.equal(await send(say("大家好", other)), "", "a tenant of another lease: any word");
-  assert.equal(await count("app.helper_group_outsiders"), 1);
+  assert.equal(await count("app.helper_group_outsiders", "seen_at>left_at"), 1);
   assert.equal(await count("audit_log", "event_type='helper_group_paused'"), 1);
   assert.equal(await harness(never)(say(words)), ""); assert.equal(await send(say(sendIn(card))), ""); assert.equal(await made(), 0);
   assert.match(await send(say("有瓦斯味", stranger)), /撥打 119/);
@@ -394,7 +394,7 @@ test("PLT-78-AC1/AC2 who else is in the group: a stranger gets the form, staff n
   // The company's own people are not another party, also when they own a place.
   const owner = "U" + "e".repeat(32), id = (await db.query(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona) VALUES($1,$2,$3,'owner') RETURNING id`,
     [channel, providerUserHash(provider, owner, pepper), USERS.manager])).rows[0].id;
-  assert.equal(await service(async c => (await c.query("SELECT app.helper_speaker($1,$2,$3) v", [channel, groupHash(provider, group, pepper), providerUserHash(provider, owner, pepper)])).rows[0].v), "staff", id);
+  assert.equal(await service(async c => (await c.query("SELECT app.helper_speaker($1,$2,$3,now()) v", [channel, groupHash(provider, group, pepper), providerUserHash(provider, owner, pepper)])).rows[0].v), "staff", id);
   assert.equal(await harness(never)(say("冷氣不冷", owner)), "");
 });
 
@@ -433,13 +433,18 @@ test("PLT-78-AC1/AC2 two of another party: the group waits until both left; a no
   const second = "U" + "9".repeat(32), hash = groupHash(provider, group, pepper), left = (who: string) => event("memberLeft", { left: { members: [{ type: "user", userId: who }] } }, null);
   await roommate(second, otherLease);
   const send = harness(); await send(event("message", { message: { id: "photo", type: "image" } }, other)); await send(say("大家好", second));
-  assert.equal(await count("app.helper_group_outsiders"), 2);
+  assert.equal(await count("app.helper_group_outsiders", "seen_at>left_at"), 2);
   await send(left(other)); assert.equal(await send(say(words)), "", "one is still there");
   await send({ ...left(second), timestamp: Date.now() - 60_000 }); assert.equal(await send(say(words)), "", "LINE repeats that they left, but they are back");
   await send(left(second)); assert.match(await send(say(words)), /要為你建立此筆報修嗎？/);
+  // 「先退出」 and gone, in one delivery and in either order: LINE's times decide, so the group is not paused for good.
+  for (const turned of [false, true]) {
+    const at = Date.now(), pair = [{ ...say("好了，先退出", other), timestamp: at }, { ...left(other), timestamp: at + 1 }]; await send(...turned ? pair.reverse() : pair);
+    assert.equal(await count("app.helper_group_outsiders", "seen_at>left_at"), 0); assert.match(await send(say(words)), /要為你建立此筆報修嗎？/);
+  }
   const round = () => service(async c => (await c.query("SELECT app.helper_notice_round($1,$2) v", [channel, hash])).rows[0].v as number);
   const before = await round(); await db.query("UPDATE organizations SET feature_flags=feature_flags-'helper_group_test' WHERE id=$1", [ORG_ID]);
-  await service(c => c.query("SELECT app.helper_group_joined($1,$2,$3)", [channel, hash, []])); assert.equal((await told()).version, null, "also while the helper is off");
+  await service(c => c.query("SELECT app.helper_group_joined($1,$2,$3,now())", [channel, hash, []])); assert.equal((await told()).version, null, "also while the helper is off");
   await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"helper_group_test":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   const tell = (n: number) => service(async c => (await c.query("SELECT app.helper_group_told($1,$2,$3,$4) v", [channel, hash, HELPER_NOTICE_VERSION, n])).rows[0].v);
   assert.equal(await tell(before), false); assert.equal((await told()).version, null); assert.equal(await tell(await round()), true);
