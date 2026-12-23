@@ -2,6 +2,7 @@ import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { svc } from "./db";
 import { readOwnerSnapshot } from "./read-retry";
+import { nextLeases, spaceKey, type NextLease } from "./own39-next-lease";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 export { sqlDenied } from "./read-retry";
@@ -17,6 +18,8 @@ export type OwnerUnitRow = {
   propertyId: string; property: string; unitId: string; roomId: string | null; space: string;
   tenant: string | null; rentMinor: string | null; currency: string | null; status: UnitStatus;
   remainingMinor: string | null; vacantDays: number | null;
+  /** OWN-39: added after the gateway's own rows; absent without a next lease. */
+  next?: NextLease;
 };
 export type OwnerUnits = { state: "off" | "forbidden" | "unavailable" } | { state: "ready"; rows: OwnerUnitRow[] };
 export type Deps = { v3?: typeof brandV3ReadForOrg; transaction?: typeof svc };
@@ -65,7 +68,11 @@ export async function ownerUnits(input: Session, deps: Deps = {}): Promise<Owner
       const row = (await client.query<{ result: unknown }>(
         "SELECT app.b092_owner_units($1::uuid,$2::uuid,$3::text,$4::uuid) AS result",
         [session.orgId, session.liveOrgId, session.environment, session.sessionId])).rows[0];
-      return { state: "ready" as const, rows: parseOwnerUnits(row?.result) };
+      const rows = parseOwnerUnits(row?.result), next = await nextLeases(client, session);
+      return { state: "ready" as const, rows: rows.map(unit => {
+        const lease = next.get(spaceKey(unit.unitId, unit.roomId));
+        return lease ? { ...unit, next: lease } : unit;
+      }) };
     }, options);
   });
 }

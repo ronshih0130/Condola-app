@@ -18,3 +18,7 @@ html[data-brand-v3] .v3-taipower-bill form { display:grid; gap:12px; margin-top:
 html[data-brand-v3] .v3-taipower-bill label { display:grid; gap:4px; }
 html[data-brand-v3] .v3-property-electricity { padding:16px 24px; display:grid; gap:8px; justify-items:start; }
 html[data-brand-v3] .v3-property-electricity h3 { margin:0; }
+html[data-brand-v3] :is(.v3-reading-hint,.v3-reading-refusal p) { margin:4px 0 0; overflow-wrap:anywhere; }
+html[data-brand-v3] .v3-reading-hint:empty { display:none; }
+html[data-brand-v3] .v3-reading-refusal { display:block; }
+html[data-brand-v3] .v3-reading-refusal a { display:inline-flex; align-items:center; min-height:44px; }

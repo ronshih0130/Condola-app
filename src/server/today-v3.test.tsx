@@ -28,6 +28,8 @@ import type { PaymentTurnMatter, StaffPaymentTurns } from "./b3-payment-turns";
 import type { RentalTurnRow, StaffRentalTurns } from "./b3-rental-turns";
 import type { OverdueTurnRow, StaffOverdueTurns } from "./b3-overdue-turns";
 import type { TodayMonthly, TodayTurns } from "../lib/b3-today";
+import * as signerView from "../lib/esign-signer-v3";
+import type { OpenSigningRow } from "./esign/v3";
 
 const requireHere = createRequire(import.meta.url);
 const source = (file: string) => readFileSync(file, "utf8");
@@ -73,7 +75,7 @@ const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
   "./row-link": requireHere("../components/v3/m/today/row-link"),
   "@/components/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
   "../../../../server/perms": perms,
-  "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format, "../../../../server/time": time,
+  "../../../../lib/b3-today": model, "../../../../lib/esign-signer-v3": signerView, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format, "../../../../server/time": time,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": drawing, "./signup-notice": notice,
   // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
@@ -346,16 +348,57 @@ test("monthly adapter uses DB month, omits errors/forbidden and rollover instead
   assert.equal(await api.readTodayMonthly(session, { rows, context: async () => ({ period: calls++ ? "2026-12" : "2026-11", currency: "TWD" }) }), undefined);
 });
 
-test("MGT-158-AC6: a lease waiting for this viewer's signature shows after the heading and 今天 never claims all done", () => {
-  const signing = <section data-testid="company-signing" />;
-  for (const input of [{ turns: emptyTurns }, { turns: { ...turns, payments: { ...payments, mine: [], yourTurn: 0, counts: [{ holder: "tenant" as const, step: "re_report" as const, count: 1 }] }, rentals: off } }]) {
-    const html = render({ ...input, signing });
-    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /<\/header><section data-testid="company-signing">/);
-    assert.doesNotMatch(html, /今天的事項皆已處理完成|today-clear|今天沒有待你處理/);
+const signing = (patch: Partial<OpenSigningRow> = {}): OpenSigningRow => ({ leaseId: "00000000-0000-4000-8000-0000000000a1", versionId: "00000000-0000-4000-8000-0000000000b1",
+  place: "信義路 2 樓", tenantName: "陳怡君", signBy: "2026-12-01T16:00:00.000Z", timezone: "Asia/Taipei", mine: false, companySigner: null, missing: [{ role: "tenant", name: "陳怡君" }], ...patch });
+const withSignings = (base: TodayTurns, ...rows: OpenSigningRow[]): TodayTurns => ({ ...base, signings: { state: "ready", rows } });
+const TODAY_SIGN = `/m/leases/${signing().leaseId}`;
+/** Text of one row, tags out. */
+const rowText = (html: string, kind: string) => html.split(`data-turn-kind="${kind}"`)[1]?.split("</li>")[0].replace(/^[^>]*>/, "").replace(/<svg[^]*?<\/svg>/g, "").replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+
+test("MGT-210-AC1: the company's signature is the first row of 待你處理, counts once and opens the signing page", () => {
+  const html = render({ turns: withSignings(turns, signing({ mine: true })) });
+  assert.match(html, /<h1[^>]*>王怡君，今天有 5 件待你處理。/);
+  assert.match(html.split('data-testid="today-mine"')[1], /^[^]*?<ul><li data-turn-kind="sign-company"/, "before the payment rows");
+  assert.match(rowText(html, "sign-company")!, /信義路 2 樓\|陳怡君・簽署期限 12\/01（二）\|.*待你處理・代表公司簽署/);
+  assert.ok(html.includes(`href="${TODAY_SIGN}/esign"`));
+  const alone = render({ turns: withSignings(emptyTurns, signing({ mine: true })) });
+  assert.match(alone, /今天有 1 件待你處理。/); assert.doesNotMatch(alone, /今天的事項皆已處理完成|today-clear/);
+});
+
+test("MGT-210-AC1/AC2: one row under 等待他人 says who is missing, and 今天 never claims all done", () => {
+  const both = [{ role: "tenant" as const, name: "陳怡君" }, { role: "owner" as const, name: "林屋主" }];
+  for (const [row, text, party] of [
+    [signing({ companySigner: "林管理", missing: both }), "等待林管理代表公司簽署", "管理方"], [signing(), "等待陳怡君簽署", "租客"],
+    [signing({ missing: both }), "等待 2 位簽署", "租客"], [signing({ missing: [both[1]] }), "等待林屋主簽署", "屋主"],
+    [signing({ missing: [{ role: "tenant", name: null }] }), "等待 1 位簽署", "租客"],
+  ] as const) {
+    const html = render({ turns: withSignings(emptyTurns, row) });
+    assert.match(rowText(html, "signing")!, new RegExp(`信義路 2 樓\\|簽署期限 12/01（二）\\|.*${text}`));
+    assert.ok(html.includes(`href="${TODAY_SIGN}"`)); assert.match(html, new RegExp(`另外 1 件在等${party}。`));
+    assert.match(html, /今天沒有待你處理的事項。/); assert.doesNotMatch(html, /皆已處理完成|today-clear|稍後再說/);
   }
-  assert.match(render({ signing }), /<h1[^>]*>王怡君，今天有 4 件待你處理。/);
-  assert.match(render({ setup: { ...setup(2), hasUnits: true }, signing }), /company-signing/, "also beside the setup checklist");
-  assert.equal(render({ turns: emptyTurns, signing: undefined }), render({ turns: emptyTurns }));
+  const english = render({ session: { ...session, locale: "en" }, turns: withSignings(emptyTurns, signing({ mine: true }), signing({ versionId: "b2", missing: both })) });
+  assert.match(english, /陳怡君, sign by 12\/01</); assert.match(english, /Your turn · sign for the company/); assert.match(english, /Waiting for 2 people to sign/);
+});
+
+test("MGT-210: during set-up the signing rows stand above the checklist, and nothing else does", () => {
+  const during = { ...setup(2), hasUnits: true };
+  const html = render({ setup: during, turns: withSignings(turns, signing({ mine: true }), signing({ versionId: "b2", place: "和平路 5 樓" })) });
+  assert.match(html, /data-setup-only=""/); assert.match(html, /sign-company[^]*和平路 5 樓[^]*v3-today-setup-only/);
+  assert.deepEqual([...html.matchAll(/data-turn-kind="([^"]+)"/g)].map(m => m[1]), ["sign-company", "signing"]);
+  assert.equal(render({ setup: during, turns: withSignings(turns) }), render({ setup: during, turns }), "no signing, no change");
+  assert.equal(render({ turns: withSignings(emptyTurns) }), render({ turns: emptyTurns }));
+});
+
+test("MGT-210: signings that wait for others are not repairs in 看全部, and no signing row can be snoozed", () => {
+  const many = Array.from({ length: 55 }, (_, i) => signing({ versionId: `b${i}`, companySigner: i % 2 ? "林管理" : null, missing: [{ role: "owner", name: "林屋主" }] }));
+  const view = model.todayOverview(withSignings(emptyTurns, ...many));
+  assert.ok(view.state === "ready");
+  assert.equal(view.othersCount, 55); assert.deepEqual(view.othersMore, []);
+  for (const row of [signing({ mine: true }), signing()]) {
+    assert.equal(model.snoozable({ type: "signing", row }), false);
+    assert.deepEqual(model.snoozeChoices({ type: "signing", row }, "2026-11-20"), []);
+  }
 });
 
 test("signup notices retain existing copy and consume only their two result parameters", () => {
