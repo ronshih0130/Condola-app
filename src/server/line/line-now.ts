@@ -70,7 +70,7 @@ async function prepare(c: Client, claimId: string, envV2: boolean, origin: strin
   if (row.state === "again") return { row: target };
   const context = (await c.query<{ context: HandoffContext | null }>(
     "SELECT app.b120_context($1,$2,$3) AS context", [row.org_id, row.recipient_id, envV2])).rows[0]?.context;
-  const ctx = context && context.claimId === claimId ? await enrichHandoffContext(c, row.org_id, context, envV2) : null;
+  const ctx = context && context.claimId === claimId && context.kind === row.kind && context.persona === row.persona ? await enrichHandoffContext(c, row.org_id, context, envV2) : null;
   const content = ctx && handoffContent(ctx);
   if (!ctx || !content) {
     // No adopted sentence fits, for example a payment over several months. The database writes that end down.

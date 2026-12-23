@@ -198,6 +198,25 @@ test("PLT-55 C10 a stored request that can't be read is never sent again", async
   assert.equal(db.of("line_now_start").length, 0);
 });
 
+test("PLT-55 H3 only go asks LINE", async t => {
+  environment(t, ready);
+  const sealed = await sealRequest(claim, { to, text: "x" }, ready);
+  let state: string | null = null;
+  database(t, sql => sql.includes("line_now_of(") ? [{ claim_id: claim }] : sql.includes("line_now_prepare(")
+    ? [{ state: "again", org_id: "o", recipient_id: "r", kind: "payment_confirmed", persona: "tenant", contact_id: "c", link_id: "l", channel_id: "ch", sealed }]
+    : sql.includes("line_now_start(") ? (state === null ? [] : [{ state }]) : undefined);
+  let asked = 0;
+  const now = () => runLineNowFor("payment", other, { deadline: Date.now() + 8000, transport: { push: async () => { throw new Error("push isn't used"); }, ask: async () => { asked++; return "accepted"; } } });
+  for (const [answer, result] of [[null, "error"], ["ended", "ended"], ["held", "held"], ["busy", "later"], ["later", "later"], ["", "later"], ["GO", "later"], ["budget", "no_place"]] as const) {
+    state = answer;
+    assert.deepEqual(await now(), [result], String(answer));
+  }
+  assert.equal(asked, 0);
+  state = "go";
+  assert.deepEqual(await now(), ["accepted"]);
+  assert.equal(asked, 1);
+});
+
 test("PLT-55 M2 an error of the database never reaches a log", async t => {
   environment(t, ready);
   const logs = [t.mock.method(console, "error", () => {}), t.mock.method(console, "warn", () => {}), t.mock.method(console, "log", () => {})];
