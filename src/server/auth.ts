@@ -3,6 +3,7 @@ import { handoverBeforeDeactivate } from "./b073-offboarding";
 import { guardEffectiveSession, requireEffectivePerm } from "./b017-custom-role-governance";
 import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
+import { finishAfterResponse } from "./after-response";
 import { writeAudit } from "./audit";
 import { writeConsent } from "./consent";
 import { isJoinGateRefusal } from "./join-records";
@@ -1814,6 +1815,8 @@ export async function revokeSession(userId: string, sessionId: string) {
 
 /** Signing out never keeps the person waiting: a statement that takes longer than this is given up. */
 const SIGN_OUT_LIMIT = "2s";
+/** The longest a person waits for the whole of it, whatever the connection does. */
+const SIGN_OUT_WAIT_MS = 4000;
 async function signOutTx<T>(run: (client: Client) => Promise<T>): Promise<T> {
   return withClient(async (client) => {
     await client.query("BEGIN");
@@ -1854,13 +1857,7 @@ export async function revokeAllSessions(userId: string) {
   }
 }
 
-/**
- * Signing out needs the session cookie and nothing else: no role, membership or company is read. The cookie's own
- * session ends first; if it was still valid, the person's other sessions end too. Never throws and never waits long
- * (SIGN_OUT_LIMIT), so the caller can always clear the cookies and go to the sign-in page.
- */
-export async function endSession(token: string | undefined): Promise<void> {
-  if (!token) return;
+async function endSessionOf(token: string): Promise<void> {
   try {
     const own = await signOutTx((client) => client.query<{ user_id: string; valid: boolean }>(
       `UPDATE auth_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL
@@ -1871,6 +1868,24 @@ export async function endSession(token: string | undefined): Promise<void> {
   } catch (error) {
     console.error("sign out", error);
   }
+}
+/**
+ * Signing out needs the session cookie and nothing else: no role, membership or company is read. The cookie's own
+ * session ends first; if it was still valid, the person's other sessions end too. Never throws and never waits long,
+ * so the caller can always clear the cookies and go to the sign-in page: the database gives a statement up after
+ * SIGN_OUT_LIMIT, and a connection that gives no answer at all is waited for SIGN_OUT_WAIT_MS. Work that is not done
+ * by then goes on behind the answer.
+ */
+export async function endSession(token: string | undefined): Promise<void> {
+  if (!token) return;
+  const work = endSessionOf(token);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = await Promise.race([
+    work.then(() => false),
+    new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), SIGN_OUT_WAIT_MS); }),
+  ]);
+  clearTimeout(timer);
+  if (late) void finishAfterResponse(work);
 }
 
 export async function revokeOtherSessions(userId: string, currentSessionId: string) {
