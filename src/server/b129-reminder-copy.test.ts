@@ -143,8 +143,36 @@ test("B136 v3 Email context uses the approved tenant rent copy, never fallback c
   assert.ok(late);
   assert.match(late.subject, /12 月帳單已過繳款日/);
   assert.match(late.text, /請聯絡測試公司。/);
-  for (const invalid of [{ email: null }, { balanceMinor: "0" }, { currency: "USD" }, { locale: "en" }, { kind: "payment_confirmed" }])
+  // Spec-Change: English rent reminders (adopted 2026-12-22). A language without approved text still gets nothing.
+  for (const invalid of [{ email: null }, { balanceMinor: "0" }, { currency: "USD" }, { locale: "ja" }, { kind: "payment_confirmed" }])
     assert.equal(renderB136RentMail({ ...ctx, ...invalid }, "https://example.test"), null);
+});
+
+test("rent reminders fill every field in both languages, with and without contact details", async () => {
+  const { renderB136RentMail } = await import("./b136-rent-mail");
+  const zhFooter = footer;
+  const enEnd = `This email was sent by Condola on behalf of Test Co. Condola is the software Test Co uses to manage rentals; it does not handle rent or deposits. For questions, please contact Test Co.\n\nYou can change your notification settings in Condola under "Notifications".\n\nCondola 租多啦 | Operated by 艾隆科技 Airon Tech (owner: 施振榮) | No. 38, Fuhou St., West Dist., Taichung City 403, Taiwan | service@condola.app | +886 975-317-990`;
+  const url = "https://example.test/t/pay";
+  const english = {
+    rent_due: () => ["Condola | Your December bill is due on December 5, 2026",
+      `A reminder from Test Co: NT$18,000 of your December bill is still unpaid. It is due on December 5, 2026.\n\nIf you've already paid, you can submit your payment details in Condola.`],
+    rent_overdue: (contact: string) => ["Condola | Your December bill is past due",
+      `A reminder from Test Co: NT$18,000 of your December bill is still unpaid. It was due on December 5, 2026.\n\nIf you've already paid, please submit your payment details in Condola so that Test Co can check the payment. ${contact ? `For questions about the payment, contact Test Co: ${contact}.` : "For questions, please contact Test Co."}`],
+  };
+  for (const kind of ["rent_due", "rent_overdue"] as const) for (const name of ["Alex", " ", null]) for (const [companyEmail, companyPhone, contact] of [
+    [null, null, ""], ["office@example.test", null, "office@example.test"], ["office@example.test", "02-1234-5678", "02-1234-5678, office@example.test"],
+  ] as const) {
+    const ctx = { kind, email: "tenant@example.test", name, company: "Test Co", companyEmail, companyPhone, dueDate: "2026-12-05",
+      periodStart: "2026-12-01", balanceMinor: "1800000", currency: "TWD", address: "Test address", unitLabel: null, roomLabel: null };
+    const en = renderB136RentMail({ ...ctx, locale: "en" }, "https://example.test")!;
+    const [subject, body] = english[kind](contact);
+    assert.equal(en.subject, subject);
+    assert.equal(en.text, `${name === "Alex" ? "Hello Alex," : "Hello,"}\n\n${body}\n\n[View payment](${url})\n\n${enEnd}`);
+    const zh = renderB136RentMail({ ...ctx, locale: "zh-TW" }, "https://example.test")!;
+    assert.ok(zh.text.endsWith(zhFooter));
+    for (const mail of [en, zh]) for (const text of [mail.subject, mail.text, mail.html]) assert.doesNotMatch(text, /[{}]|undefined|null|NaN/);
+    assert.ok(en.html.includes(`<a href="${url}">View payment</a>`));
+  }
 });
 
 test("B136 G4 manager status lists only accepted channels; no-channel is actual absence", async () => {

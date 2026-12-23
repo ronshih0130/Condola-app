@@ -239,6 +239,27 @@ test("MGT-151-AC1/AC2/AC4: staff record; tenant, owner and staff read one versio
   assert.equal(after.a, before.a + 2, "only the two audit rows are added");
 });
 
+test("TEN-52-AC3: top-ups are read by the tenants who signed the lease; an occupant gets nothing, from the gateway or the page's reader", async () => {
+  await flag(true);
+  const contact = (await db.query(`SELECT lp.contact_id FROM public.lease_parties lp JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+    WHERE lp.org_id=$1 AND lp.lease_id=$2 AND c.user_id=$3`, [ORG_ID, otherLease, USERS.tenant2])).rows[0].contact_id as string;
+  const signer = await view("tenant", "tenant");
+  assert.ok(signer && signer.entries.length > 0, "there is a top-up to hide");
+  const join = (role: "occupant" | "co_tenant") => db.query("INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, lease, contact, role]);
+  const leave = () => db.query("DELETE FROM public.lease_parties WHERE org_id=$1 AND lease_id=$2 AND contact_id=$3", [ORG_ID, lease, contact]);
+  try {
+    await join("occupant");
+    await assert.rejects(view("tenant2", "tenant"), code("42501"));
+    assert.deepEqual(await depositTopupView(session("tenant2", "tenant"), lease, { v3 }), { state: "forbidden" });
+    // The same person as a second signer reads exactly what the first one does.
+    await leave(); await join("co_tenant");
+    assert.deepEqual(await view("tenant2", "tenant"), signer);
+  } finally {
+    await leave();
+  }
+  await assert.rejects(view("tenant2", "tenant"), code("42501"));
+});
+
 test("MGT-151-AC3: over the amount owed is saved and reports how much over", async () => {
   await flag(true);
   const paid = BigInt((await view("admin", "staff"))!.paidMinor);

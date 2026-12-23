@@ -9,7 +9,9 @@ import { trendMonths, type OwnerMoney, type OwnerSummary } from "../../../server
 import type { OwnerUnitRow } from "../../../server/b092-owner-units";
 import { moneyLabel } from "../../../server/format";
 import { displaySampleName } from "../../../server/sandbox-data";
+import type { CalendarMode } from "../../../server/types";
 import { Illustration } from "../illustrations";
+import { statusText } from "./units";
 
 export const OWNER_OVERVIEW_HREF = "/o/overview";
 /**
@@ -46,9 +48,10 @@ export function OwnerSummaryLoading() {
 }
 
 /** O-OVW (OWN-27-AC2, AC3, AC5, AC6): 空租率, 收入趨勢 and 逾期未繳明細; no solid primary. */
-export function OwnerOverviewView({ units, money, locale }: { units: OwnerUnitRow[]; money: OwnerMoney; locale: Locale }) {
+export function OwnerOverviewView({ units, money, locale, calendar }: { units: OwnerUnitRow[]; money: OwnerMoney; locale: Locale; calendar?: CalendarMode }) {
   const c = brandV3OwnerOverviewCopy(locale), u = brandV3OwnerUnitsCopy(locale);
-  const vacant = units.filter(row => row.status === "vacant");
+  // OWN-39-AC4: a space whose signed lease hasn't started isn't empty.
+  const vacant = units.filter(row => row.status === "vacant" && row.next?.state !== "signed");
   const months = money.month ? trendMonths(money.month) : [];
   // One bar set per currency that has any recorded receipt in the six months; amounts never mix currencies.
   const series = money.currencies.map(currency => ({ currency, values: months.map(month =>
@@ -60,7 +63,7 @@ export function OwnerOverviewView({ units, money, locale }: { units: OwnerUnitRo
       <p className="owner-overview-lead">{fill(c.vacancyLead, { total: units.length, count: vacant.length })}</p>
       {vacant.length > 0 ? <ul className="owner-overview-rows">{vacant.map(row => <li key={`${row.unitId}:${row.roomId ?? ""}`}>
         <span className="owner-overview-place">{displaySampleName(`${row.property} ${row.space}`)}</span>
-        <span className="owner-overview-value">{row.vacantDays === null ? null : u.vacant(row.vacantDays)}</span>
+        <span className="owner-overview-value">{statusText(row, locale, calendar)}</span>
       </li>)}</ul> : null}
     </section> : null}
     <section className="owner-overview-card" data-testid="owner-trend" aria-labelledby="owner-trend-title">
