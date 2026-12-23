@@ -472,7 +472,7 @@ export async function actionSaveRepair(formData: FormData) {
   const back = `/m/tickets/${ticketId}`;
   try {
     const session = await guardEffectiveSession(await getSession(), "tickets.update");
-    await saveRepairRecord(session, ticketId, {
+    const expense = await saveRepairRecord(session, ticketId, {
       status: text(formData.get("status")),
       note: text(formData.get("note")),
       internal: formData.get("internal") === "on",
@@ -484,7 +484,8 @@ export async function actionSaveRepair(formData: FormData) {
       completedOn: text(formData.get("completedOn")),
       postExpense: formData.get("postExpense") === "on",
     });
-    redirect(back);
+    // A new value each time, so a second save says so again.
+    redirect(`${back}?saved=${Date.now()}${expense ? `&expense=${expense}` : ""}`);
   } catch (error) {
     bounce(back, error);
   }
