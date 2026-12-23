@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { chooseBoundContext, createUnifiedLiffHandlers, lineEntryPanel, type BoundContext, type EntryAdmission } from "./entry";
+import { handoffReturnPath } from "./handoff-return";
+import type { LinePersona } from "./login-token";
 import { switchReference, switchReferenceMatches, sortSwitchContexts } from "./switch";
 import { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_JOIN_RECOVERY_COOKIE } from "./login-routes";
 const org = "00000000-0000-4000-8000-000000000001", otherOrg = "00000000-0000-4000-8000-000000000002";
@@ -178,6 +180,37 @@ test("PLT-34-AC4 consent wrappers remain single-layer and persona-specific, incl
  runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
  for (const [persona, path, allowed] of [["tenant", "/consent/portal?next=%2Ft&v=3", true], ["tenant", "/consent/portal?next=%2Fo%2Fstatements", false], ["owner", "/consent/portal?next=%2Fo%2Fstatements", true], ["vendor", "/consent?next=%2Fvendor-account", true], ["tenant", "/consent/portal?next=%2F%2Fevil.test", false], ["tenant", "/consent/portal?next=%2Fconsent%3Fnext%3D%2Ft", false]] as const) {
   assert.equal(runInNewContext(`lineLandingAllowed(${JSON.stringify(persona)},${JSON.stringify(path)})`, sandbox), allowed);
+ }
+});
+test("PLT-60 the browser and the server accept exactly the same return addresses, and a signed-in tenant is taken to each helper page", async () => {
+ const script = readFileSync("public/line-bootstrap.js", "utf8"), id = "11111111-1111-4111-8111-111111111111";
+ const loaded = () => { const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} }; runInNewContext(script, sandbox); return sandbox; };
+ const browser = (persona: string, value: string) => runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, loaded()) as string | null;
+ const helper = ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list"];
+ const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`],
+  ["tenant", `/t/handover/${id}?phase=move_in&version=${id}`], ["owner", `/o?property=${id}&ticket=${id}&version=${id}`]];
+ const bad = ["", "/", "/t", "/t/helper/", "/t/helper/x", "/t/helperx", "/T/helper", "/t/repair", "/t/repair?new=", "/t/repair?new=other", "/t/repair?view=", "/t/repair?view=all", "/t/repair?new=helper&view=list",
+  "/t/repair?id=1", "/t/pay", "/o", "/m", "/login", "https://evil.test/t/helper", "javascript:alert(1)"];
+ const changed = (path: string) => [`${path}${path.includes("?") ? "&" : "?"}x=1`, `${path}#x`, `${path}?`, `${path}&id=${id}`, `/${path}`, ` ${path}`, `${path} `, `${path}\n`, path.replace("/t/", "/t/../m/"), path.replace("e", "%65"), path.replace("/", "\\"), path + "x".repeat(500)];
+ for (const [persona, path] of good) { assert.equal(handoffReturnPath(persona, path), path); assert.equal(browser(persona, path), path); }
+ // One list for both. An address that only one side knows fails here, whichever side it is.
+ for (const persona of ["tenant", "owner", "vendor"] as const) for (const value of [...good.map(one => one[1]), ...bad, ...good.flatMap(one => changed(one[1]))])
+  assert.equal(browser(persona, value), handoffReturnPath(persona, value), `${persona} ${value}`);
+ for (const path of good.flatMap(one => changed(one[1])).concat(bad)) assert.equal(handoffReturnPath("tenant", path), null, path);
+ // After sign-in: `next` is the page, or the terms page with that page inside.
+ const opened = async (persona: string, next: string) => {
+  const navigations: string[] = [];
+  const sandbox = { ...loaded(), location: { href: "https://local.test/liff", pathname: "/liff", origin: "https://local.test", assign: (path: string) => navigations.push(path) }, history: { replaceState() {} },
+   fetch: async () => ({ ok: true, json: async () => ({ next }) }),
+   config: { unified: true, persona, purpose: "login", csrf: "proof", flow: "opaque", liffId: "id" }, sdk: { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "memory-only" } };
+  runInNewContext(script, sandbox);
+  await runInNewContext("runLinePortal(config,sdk)", sandbox);
+  return navigations;
+ };
+ for (const path of helper) {
+  const terms = `/consent/portal?next=${encodeURIComponent(path)}`;
+  for (const next of [path, terms]) { assert.deepEqual(await opened("tenant", next), [next]); for (const persona of ["owner", "vendor"]) assert.deepEqual(await opened(persona, next), [], `${persona} ${next}`); }
+  for (const next of [...changed(path), `${terms}&x=1`, `/consent/portal?next=${encodeURIComponent(terms)}`, `/consent/portal?next=${encodeURIComponent(`${path}#x`)}`]) assert.deepEqual(await opened("tenant", next), [], next);
  }
 });
 test("PLT-34-AC4 missing SDK cannot reinterpret primary state or bare open as web OAuth", async () => {
