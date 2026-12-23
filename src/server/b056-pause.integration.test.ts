@@ -250,7 +250,7 @@ const CLASSIFIED: Record<string, Entry> = {
   // the session, sender and lease party, not membership. A paused staff member must stay refused, so no predicate.
   // Its second 'active' literal is the lease status (active/pending_signature).
   // B-086 (#355): 13-argument overload adds only the screenshot intent; still a tenant-path staff exclusion (non-author code review PASS).
-  "app.b117_change_report(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid, p_payment uuid, p_kind text, p_amount_minor bigint, p_paid_on date, p_last5 text, p_reference text, p_env_v2 boolean, p_intent uuid)": { cls: "staff_exclusion", active: 2, guarded: 0, fp: "bf16f853b420297a42dc70307fe4ac2f" },
+  "app.b117_change_report(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid, p_payment uuid, p_kind text, p_amount_minor bigint, p_paid_on date, p_last5 text, p_reference text, p_env_v2 boolean, p_intent uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "5de32ffcb4581d938f35e6e512ab2cf1" },
   // invariant: raises when no usable native admin would remain; grants nothing. It calls the
   // guarded app.b017_effective, so a paused admin does not count as usable.
   "app.b017_preserve_admin(p_org uuid)": { cls: "invariant", active: 2, guarded: 0, fp: "d79c4ec436784e12e988a94cd5b626e9" },
@@ -296,6 +296,10 @@ const CLASSIFIED: Record<string, Entry> = {
   // design, only keeps a login's own staff work (its comments and photos) from counting as something the tenant left. It
   // authorises no one and no API role may execute it. No 'active' literal.
   "app.plt77_left_data(p_org uuid, p_contact uuid, p_user uuid, p_until timestamp with time zone)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "102c0305d9eb9e1e11cf743a30586352" },
+  // MGT-204-AC5 (20261231235465): whose repair one is. The org_members read only tells a repair entered by staff from one a
+  // tenant filed, so it names the main tenant. The reporter is stored data, not the caller; a paused member entered it as staff
+  // too, so no predicate. It authorises no one and no API role may execute it.
+  "app.mgt204_repair_tenant(p_org uuid, p_lease uuid, p_reporter uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "705fa0a9af633ca946e75f0608bf6d08" },
 };
 // Reachable plpgsql functions that run dynamic SQL. Each was read: the statement is a fixed
 // LOCK TABLE over regclass arguments and can call no function. Pinned, so a change re-opens it.

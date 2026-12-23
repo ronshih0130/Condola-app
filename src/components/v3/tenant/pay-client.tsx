@@ -112,11 +112,13 @@ function SubmitButton({ labels, failed, sending, onSettled }: { labels: Labels; 
  * Errors (client checks, or the server's refusal after a send) go to an assertive live region, and focus moves to the
  * first invalid field after the error markup has committed (effect), never straight after setState.
  */
-export function TenantReportForm({ action, owner, currency, restMinor, defaults, lastUsed, needsLast5, serverError, messages, labels, extra, screenshot }: {
+export function TenantReportForm({ action, owner, currency, restMinor, defaults, lastUsed, needsLast5, serverError, messages, labels, extra, screenshot, home }: {
   action: ReportAction; owner: DraftOwner; currency: string; restMinor: number; defaults: Values; lastUsed: boolean; needsLast5: boolean;
   serverError: { field: ReportField | null; message: string } | null; messages: Record<ReportProblem, string>; labels: Labels;
   /** B-117 edit form: the report being edited and the request id (hidden fields). */
   extra?: Record<string, string>;
+  /** TEN-59-AC1: the ended lease's own page, where 取消 and a sent report lead back. Absent on 繳款. */
+  home?: string;
   screenshot?: { company: string; hasExisting?: boolean };
 }) {
   const shot = useRef<ScreenshotState>({ status: "empty" });
@@ -183,6 +185,7 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
   return <form ref={formRef} className="t-pay-card t-pay-form" action={action} onSubmit={onSubmit} noValidate data-testid="tenant-report-form">
     <input type="hidden" name="leaseId" value={leaseId} />
     <input type="hidden" name="returnTo" value="tenant" />
+    {home ? <input type="hidden" name="endedLease" value={leaseId} /> : null}
     {extra ? Object.entries(extra).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />) : null}
     <input type="hidden" name="amount" value={minor === null ? values.amount : String(minor / 100)} />
     <div className="t-pay-sr" role="alert" aria-live="assertive" aria-atomic="true" data-testid="tenant-report-errors">{announced}</div>
@@ -201,6 +204,6 @@ export function TenantReportForm({ action, owner, currency, restMinor, defaults,
       <input name="reference" maxLength={200} placeholder={labels.notePlaceholder} value={values.note} onChange={set("note")} /></label>
     {shotNotice ? <p className="t-pay-alert" role="alert">{shotNotice}</p> : null}
     <SubmitButton labels={labels} sending={sending} failed={Boolean(serverError && !serverError.field)} onSettled={settled} />
-    <Link className="t-pay-text t-pay-cancel" href="/t/pay">{labels.cancel}</Link>
+    <Link className="t-pay-text t-pay-cancel" href={home ?? "/t/pay"}>{labels.cancel}</Link>
   </form>;
 }

@@ -4,6 +4,7 @@ import { cookieName, LEASE_COOKIE, TENANT_FOCUS_COOKIE } from "@/lib/cookie-name
 import { repairCategoryInput } from "./b128-repair-category";
 import { helperDraftInput, repairReturn } from "./b088-visit-rules";
 import { paymentReturnTo } from "./payment-return-to";
+import { tenantPayHome } from "../lib/tenant-pay-home";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 
@@ -336,7 +337,7 @@ export async function actionRecordPayment(formData: FormData) {
   await requireCurrentConsent();
   const leaseId = text(formData.get("leaseId"));
   const staff = text(formData.get("returnTo")) !== "tenant";
-  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay";
+  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : tenantPayHome(formData);
   try {
     const session = await guardEffectiveSession(await getSession(), "pay.record");
     await recordPayment(session, {
@@ -348,7 +349,7 @@ export async function actionRecordPayment(formData: FormData) {
       requestId: text(formData.get("requestId")) || undefined,
       ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),
     });
-    redirect(staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay?done=1");
+    redirect(staff ? back : `${back}?done=1`);
   } catch (error) {
     bounce(back, error);
   }
@@ -717,10 +718,10 @@ export async function actionUpdateOwner(formData: FormData) {
   }
 }
 
-export async function actionUpdateProperty(formData: FormData) {
+/** A refusal goes back to the open form, which keeps what was typed; a finished save leaves by redirect. */
+export async function actionUpdateProperty(formData: FormData): Promise<ActionState> {
   await requireCurrentConsent();
   const propertyId = text(formData.get("propertyId"));
-  const back = `/m/properties/${propertyId}/edit`;
   try {
     const session = await guardEffectiveSession(await getSession(), "props.edit");
     await updateProperty(session, propertyId, {
@@ -739,7 +740,8 @@ export async function actionUpdateProperty(formData: FormData) {
     });
     redirect(`/m/properties/${propertyId}`);
   } catch (error) {
-    bounce(back, error);
+    if (!(error instanceof FlowError) && !isRedirect(error)) console.error("action failed:", error instanceof Error ? error.message : String(error));
+    return actionError(error);
   }
 }
 
