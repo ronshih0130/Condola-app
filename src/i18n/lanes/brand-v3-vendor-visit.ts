@@ -12,6 +12,8 @@ export const vendorVisitCopy = {
   submit:"送出時間", sent:"已送出時間", retry:"再試一次",
   // MGT-146-AC11 (adopted, CoS 2026-12-22): the company's card while the vendor's estimate is missing.
   estimateFirst:"等師傅送出估價，之後才能約到場時間。",
+  // MGT-146-AC11: the estimate is there and not approved.
+  estimateApproval:"估價核准後才能約到場時間。",
   waiting:"已送出 {when}，待租客確認。", waitingBadge:"等租客確認",
   changed:"租客希望更換時間，方便的時段為 {slots}，請重新挑選。",
   agreed:"{when} 到場。", agreedBadge:"時間已確認", arrival:"到場時間", beforePhoto:"拍處理前照片",

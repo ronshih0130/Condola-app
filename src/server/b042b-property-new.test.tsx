@@ -133,8 +133,7 @@ test("B042B_PAGE_TITLE: the 3.0 page title is 「新增物件」 with the lead s
     "../../../../i18n": { makeT: () => (key: string) => ({ s_aed91da: "新增物件", s_e03a6ec: "物件" } as Record<string, string>)[key] ?? key },
     "../../../../i18n/lanes/brand-v3-property-new": { propertyNewCopy },
     "../../../../server/b042b-actions": { actionCreatePropertyV3: async () => ({ ok: false, error: "errors.generic" }) },
-    "../../../../server/b042b-property-new": { listB042bPropertyChoices: async () => [] },
-    "../../../../server/queries": { listOwners: async () => [] },
+    "../../../../server/b042b-property-new": { listB042bPropertyChoices: async () => [], listB042bOwners: async () => [] },
     "./new-flow": { PropertyNewFlow: Flow },
   };
   const Page = compile("src/components/v3/m/properties/new-page.tsx", mocks).PropertyNewV3Page as (p: { session: unknown }) => Promise<React.ReactElement>;

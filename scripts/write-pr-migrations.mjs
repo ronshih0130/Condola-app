@@ -42,7 +42,7 @@ const added = {
     addOnly: false,
     reason: "VEN-29-AC6 / TEN-56-AC12 / MGT-205-AC8: one private table of reopens written by a trigger on the repair status and filled from recorded reopens, one nullable column with two CHECKs, a foreign key and a unique index on the tenant's visit answers, three private helpers and one staff read. Patches eight functions; owner, grants and settings stay. Function and trigger review required. No flag change.",
   },
-  "supabase/migrations/20261231235040_visit_time_no_estimate.sql": {
+  "supabase/migrations/20261231235320_visit_time_no_estimate.sql": {
     addOnly: false,
     reason: "VEN-27 / TEN-56-AC3 / MGT-146: five tables may hold a visit time without an estimate version (one CHECK, one unique key, four version-free foreign keys). Replaces two private functions and patches six; owner, grants and settings stay. Function review required. No backfill or flag change.",
   },

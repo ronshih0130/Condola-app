@@ -44,6 +44,11 @@ export function signerHasFrame3(view: SignerView3) {
   return signerCanAct3(view) || state === "identity" || state === "method-unavailable";
 }
 
+/** Before step 1 with no way to check who they are: no code mail, or only LINE. There is nothing to do yet but say so. */
+export function signerNoIdentity3(view: SignerView3) {
+  return signerState3(view) === "consent" && !signerCanAct3(view);
+}
+
 export function maskSignerEmail3(email: string | null | undefined) {
   if (!email) return null;
   const at = email.indexOf("@");

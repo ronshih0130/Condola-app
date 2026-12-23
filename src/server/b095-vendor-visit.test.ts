@@ -248,7 +248,7 @@ test("R13 RV-MGR renders current visit status and phone entry only when admitted
  assert.doesNotMatch(off,/b095-phone-trigger/);
 });
 
-test("MGT-146-AC7 AC11: the company's card says 等師傅提時間 only when a vendor can offer a time",async()=>{
+test("MGT-146-AC7 AC11: the company's card says 等師傅提時間 only when nothing stops the assigned vendor from offering one",async()=>{
  const {createElement}=await import("react");const {renderToStaticMarkup}=await import("react-dom/server");
  const {TicketVisitCard}=await import("../components/v3/m/tickets/ticket-visit");
  const none={...parseStaffVisit(staffRow),state:"none" as const,start:null,phoneAgreed:false,recordedBy:null,recordedByName:null,recordedAt:null};
@@ -261,7 +261,11 @@ test("MGT-146-AC7 AC11: the company's card says 等師傅提時間 only when a v
  assert.equal(lead(card({blocker:"no_version"})),"等師傅送出估價，之後才能約到場時間。");
  assert.equal(lead(card({blocker:"no_version"},null)),"待派工");
  assert.equal(lead(card({choice:"authorised_entry",blocker:"authorised_entry"})),"授權進入");
- for(const blocker of ["work_not_allowed","closed"]){
+ // Spec-Change: MGT-146-AC11 (Design 2026-12-22): an estimate that is not approved now has its own sentence.
+ assert.equal(lead(card({blocker:"work_not_allowed"})),"估價核准後才能約到場時間。");
+ assert.equal(lead(card({blocker:"work_not_allowed"},null)),"待派工");
+ assert.doesNotMatch(card({blocker:"work_not_allowed"}),/等師傅提時間|b095-phone-trigger|在等屋主核准估價/);
+ for(const blocker of ["closed","no_choice"]){
   assert.equal(lead(card({blocker})),null,blocker);
   assert.doesNotMatch(card({blocker}),/等師傅提時間|b095-phone-trigger/,blocker);
  }
