@@ -79,6 +79,17 @@ function beforeB136(src: string) {
   assert.equal(createHash("sha256").update(prior).digest("hex"), T[0].post, "B136 retains the complete B124 producer post-image");
   return prior;
 }
+// Spec-Change: rent reminder mail (Ron 2026-12-22, migration 20261231235430) adds its own setting to the first check of
+// b037_event_reason. As with B136, the historical assertions run against the exact body before it.
+const RENT_MAIL_OLD = "IF v_env IS DISTINCT FROM 'live' OR NOT EXISTS(";
+const RENT_MAIL_NEW = "IF v_env IS DISTINCT FROM 'live' OR NOT (e.kind IN ('rent_due','rent_overdue') AND app.rent_reminder_mail_on(p_org)) AND NOT EXISTS(";
+function beforeRentMail(src: string) {
+  assert.equal(src.split(RENT_MAIL_NEW).length - 1, 1, "exact rent reminder mail check");
+  return src.replace(RENT_MAIL_NEW, RENT_MAIL_OLD);
+}
+async function restoreRentMailReason(c: Client) {
+  await redefine(c, T[2].sig, beforeRentMail);
+}
 async function restoreB136Producer(c: Client) {
   const src = (await c.query<{ s:string }>("SELECT prosrc s FROM pg_proc WHERE oid=$1::regprocedure",[T[0].sig])).rows[0].s;
   beforeB136(src);
@@ -92,6 +103,7 @@ test("B-124 M1–M3: hash-pinned preimage rewrite, drift rejection and no double
   try {
     await c.query("BEGIN");
     await restoreB136Producer(c);
+    await restoreRentMailReason(c);
     // Fix-forward 20261123100000 rewrites b028/b037 off the S1 post-image. Roll those two
     // back (same replace as the Fix A drift test) so this test still pins the original S1 patch.
     for (const t of FIX_A_T) {
@@ -178,6 +190,7 @@ test("B-124 S1 fix-forward: live bodies hash to the caller-date post-image and p
            FROM pg_proc WHERE oid=$1::regprocedure`, [t.sig])).rows[0];
       const src = (await c.query<{ s: string }>(`SELECT prosrc s FROM pg_proc WHERE oid=$1::regprocedure`, [t.sig])).rows[0].s;
       if (t.sig === T[0].sig) beforeB136(src);
+      else if (t.sig === T[2].sig) assert.equal(createHash("sha256").update(beforeRentMail(src)).digest("hex"), t.post, `${t.sig} post-image before rent reminder mail`);
       else assert.equal(row.h, t.post, `${t.sig} post-image`);
       assert.equal(row.defs, "", `${t.sig} must have no argument defaults`);
       assert.doesNotMatch(row.full, /DEFAULT/i, `${t.sig} full args must not carry a default`);
@@ -194,6 +207,7 @@ test("B-124 S1 fix-forward: a drifted default aborts and changes nothing (red on
   try {
     await c.query("BEGIN");
     await restoreB136Producer(c);
+    await restoreRentMailReason(c);
     const t = FIX_A_T[1];
     // Put the function back to the S1 post-image (the fix-forward preimage), then add a default only.
     const def = (await c.query<{ d: string }>(`SELECT pg_get_functiondef($1::regprocedure) d`, [sig])).rows[0].d;
