@@ -144,7 +144,8 @@ const visit = (over: Partial<StaffVisit> = {}): StaffVisit => ({ choice: "home",
 const answered = (over: Partial<StaffAnswer> = {}): StaffAnswer => ({ leaseId: LEASE, canRecord: true, reopened: false, reopenId: null, tenants: [one],
   recorded: { slots: ["weekday_day", "weekend"], at: AT, by: "示範員工", name: "第一位租客" }, joined: [], tenantLeft: false, waits: false, withdrawn: null, agreedByLeft: null, agreedByNobody: null, recordedForOther: false, ...over });
 const invite = (contactId: string): TenantInviteCard => ({ contactId, name: "x", role: "primary", data: { state: "none" } });
-async function block(name: "VisitAnswer" | "VisitAnswerCard", answer: StaffAnswer | null | Error, v: StaffVisit, cards: TenantInviteCard[] | null = [], locale: "zh-TW" | "en" = "zh-TW") {
+async function block(name: "VisitAnswer" | "VisitAnswerCard", answer: StaffAnswer | null | Error, v: StaffVisit, cards: TenantInviteCard[] | null = [], locale: "zh-TW" | "en" = "zh-TW",
+  phone?: { subject: string; vendor: string | null; nowIso: string }) {
   let asked = 0; const dialogs: unknown[] = [];
   const mod = compile("src/components/v3/m/tickets/visit-answer.tsx", {
     "@/components/link": { default: (p: object) => <a {...p} />, __esModule: true },
@@ -153,7 +154,7 @@ async function block(name: "VisitAnswer" | "VisitAnswerCard", answer: StaffAnswe
     "../../../../server/staff-visit-answer": { loadStaffAnswer: async () => { if (answer instanceof Error) throw answer; return answer; } },
     "./record-answer": { RecordAnswerDialog: (p: { tenants: unknown[]; slots: string[] }) => { dialogs.push([p.tenants, p.slots]); return <i>dialog</i>; } },
   }) as Record<string, (p: object) => Promise<React.ReactElement | null>>;
-  const el = await mod[name]({ session: { ...staff, locale }, ticketId: T1, visit: v });
+  const el = await mod[name]({ session: { ...staff, locale }, ticketId: T1, visit: v, phone });
   return { html: el ? renderToStaticMarkup(el) : "", dialogs, asked };
 }
 
@@ -229,6 +230,15 @@ test("a visit agreed by somebody who has moved out stays, and the company reads 
   assert.ok((await nobody(true, "en")).replaceAll("&#x27;", "'").includes("The visit time still stands, but the current tenant hasn't agreed to it. Check it with them."));
   assert.ok((await nobody(false, "en")).includes("The visit time still stands, but nobody lives there now. Arrange for someone to open the door."));
   assert.doesNotMatch(await nobody(true) + await nobody(false), /已搬離/);
+  // The CoS, 2026-12-23: staff call the tenant who lives there and write it down here, first who said what, then the time.
+  const called = answered({ recorded: null, canRecord: true, agreedByNobody: { livedIn: true } }), phone = { subject: "漏水", vendor: "示範廠商", nowIso: AT };
+  const first = await block("VisitAnswer", called, ahead, [], "zh-TW", phone);
+  assert.deepEqual(first.dialogs, [[[one], []]]); assert.doesNotMatch(first.html, /b095-phone-trigger/);
+  assert.deepEqual((await block("VisitAnswer", { ...called, agreedByNobody: null }, ahead, [], "zh-TW", phone)).dialogs, [], "otherwise the card below asks");
+  const home = visit({ state: "agreed", start: START }), offers = async (a: StaffAnswer, v: StaffVisit, p?: typeof phone | { subject: string; vendor: null; nowIso: string }) => /b095-phone-trigger/.test((await block("VisitAnswer", a, v, [], "zh-TW", p)).html);
+  assert.equal(await offers(called, home, phone), true, "that tenant has answered already");
+  assert.deepEqual([await offers({ ...called, agreedByNobody: null }, home, phone), await offers(called, { ...home, blocker: "work_not_allowed" }, phone), await offers(called, { ...home, state: "informed" }, phone),
+    await offers(called, home, { ...phone, vendor: null }), await offers(called, home)], [false, false, false, false, false]);
   const card = renderToStaticMarkup(<TicketVisitCard visit={ahead} ticketId={T1} subject="漏水" vendor="示範廠商" nowIso={AT} answer={<p>answer</p>} />);
   assert.match(card, /<p>answer<\/p>/, "the agreed visit is still on the page although no answer counts any more");
   assert.equal(renderToStaticMarkup(<TicketVisitCard visit={{ ...ahead, state: "none", start: null }} ticketId={T1} subject="漏水" vendor="示範廠商" nowIso={AT} answer={<p>answer</p>} />), "");

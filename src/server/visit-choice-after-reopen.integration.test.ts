@@ -1006,7 +1006,7 @@ test("the reopen record and its helpers are private", async () => {
     for (const fn of ["app.b088_reopened(uuid,uuid)", "app.b088_note_reopen()", "app.b088_lives_there(uuid,uuid,uuid)", "app.b088_lived_there(uuid,uuid,uuid,date)", "app.b088_time_state_shown(uuid,uuid)", "app.b088_agreement(uuid,uuid,text,uuid)", "app.b088_join_cancelled_at(uuid,uuid)",
       "app.b088_answer(uuid,uuid)", "app.b088_entry_open(uuid,uuid)", "app.b088_waits(uuid,uuid)", "app.b088_waits_again(uuid,uuid)", "app.b088_staff_recorded(uuid,uuid)",
       "app.b088_answer_changeable(uuid,uuid)", "app.b088_entered_by_staff(uuid,uuid)", "app.b088_repair_tenant(uuid,uuid)", "app.b088_tenant_left(uuid,uuid)",
-      "app.b088_repair_tenants(uuid,uuid)", "app.b088_others_took_part(uuid,uuid,uuid)", "app.b088_recorded_with_another(uuid,uuid,uuid)", "app.b088_staff_may_record(uuid,uuid)", "app.b088_agreed_by(uuid,uuid)",
+      "app.b088_repair_tenants(uuid,uuid)", "app.b088_others_took_part(uuid,uuid,uuid)", "app.b088_recorded_with_another(uuid,uuid,uuid)", "app.b088_staff_may_record(uuid,uuid)", "app.b088_agreed_by(uuid,uuid)", "app.b088_agreed_by_nobody(uuid,uuid)",
       "app.b088_home_lived_in(uuid,uuid)", "app.b088_tenant_actor(uuid,uuid,text,uuid,uuid,boolean,boolean)"])
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, false, `${role} ${fn}`);
     for (const fn of ["app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)", "app.b088_tenant_ask(uuid,uuid,text,uuid,boolean,uuid,uuid)",
@@ -1023,7 +1023,7 @@ test("every visit function and table: owner, search_path, lock limit and grants,
   const gateways = [...writers, "b088_tenant_visits", "b088_staff_visit_again", "b088_staff_answer", "b088_staff_answer_read", "b088_lease_tenants", "b088_tenant_ask", "b088_tenant_recorded",
     "b088_vendor_reopen", "b088_vendor_waits", "b088_vendor_recorded", "b088_staff_reopen"];
   const inside = ["b088_enabled", "b088_tenant_actor", "b088_tenant_actor", "b088_current_slots", "b088_time_state", "b088_slots_ok", "b088_reopened", "b088_answer", "b088_entry_open",
-    "b088_entered_by_staff", "b088_tenant_left", "b088_agreed_by", "b088_home_lived_in", "b088_note_reopen", "b088_join_cancelled_at", "b088_lives_there", "b088_lived_there", "b088_agreement", "b088_time_state_shown", "b088_waits",
+    "b088_entered_by_staff", "b088_tenant_left", "b088_agreed_by", "b088_home_lived_in", "b088_note_reopen", "b088_join_cancelled_at", "b088_lives_there", "b088_lived_there", "b088_agreement", "b088_agreed_by_nobody", "b088_time_state_shown", "b088_waits",
     "b088_waits_again", "b088_staff_recorded", "b088_answer_changeable", "b088_staff_may_record", "b088_repair_tenant", "b088_repair_tenants",
     "b088_others_took_part", "b088_recorded_with_another"];
   // Read from the catalogue, so a function that this list doesn't name fails too. The owner is the one of an older visit function.
@@ -1265,8 +1265,8 @@ test("a visit nobody living there agreed to: the company reads so until a tenant
     await setLease(OVER);
     await renew(lease.id, [stays.contact], 0, 300);
     for (const name of names) assert.deepEqual(await nobody(f[name]), { livedIn: true }, name);
-    // Nothing can be written down by staff in between: no tenant's answer counts, and the visit stands.
-    assert.equal((await loadStaffAnswer(admin, f.phone.ticket))?.canRecord, false);
+    // A time by phone needs the answer of a tenant who lives there; staff can write that down (the next test).
+    assert.equal((await loadStaffAnswer(admin, f.phone.ticket))?.canRecord, true);
     assert.deepEqual(await staffPhone(f.phone, T2), { status: "rejected_state" });
     for (const name of ["agrees", "phone", "changed"] as const) {
       await enteredByStaff(f[name], stays.contact);
@@ -1285,6 +1285,69 @@ test("a visit nobody living there agreed to: the company reads so until a tenant
     try { await db.query("UPDATE app.b013_repair_appointments SET proposed_start=clock_timestamp()-interval '1 minute' WHERE ticket_id=$1", [f.begun.ticket]); }
     finally { await db.query("ALTER TABLE app.b013_repair_appointments ENABLE TRIGGER USER"); }
     for (const name of names) assert.equal(await nobody(f[name]), null, name);
+  });
+});
+
+// CoS, 2026-12-23: staff write down a phone agreement right away, as that, with the tenant who lives there on that day.
+test("a visit nobody living there agreed to: staff write down who they called, then the time, as a phone agreement with their name and the time", async () => {
+  const stays = await second(), start = dayAt(false), names = ["theirs", "handed", "entry", "leaves"] as const;
+  const f = {} as Record<typeof names[number], Fixture>;
+  const staffName = (await db.query("SELECT display_name n FROM public.profiles WHERE id=$1", [USERS.admin])).rows[0].n as string;
+  for (const name of names) {
+    f[name] = await fixture(name === "entry" ? { choice: "authorised_entry" } : {});
+    if (name === "entry") await informed(f[name]); else recorded(await propose(f[name], start));
+  }
+  // The one who stays had said weekday mornings; the visit rests on the weekend of the one who left.
+  const said = await bothAnswered(stays, ["weekend"]);
+  recorded(await propose(said, dayAt(true)));
+  const record = (x: Fixture, contactId: string | null) => recordStaffAnswer(admin, { ticketId: x.ticket, requestId: randomUUID(), contactId, reopenId: null, slots: ["weekday_day"] });
+  const read = async (x: Fixture) => (await loadStaffAnswer(admin, x.ticket))!;
+  for (const name of names) {
+    assert.equal((await read(f[name])).canRecord, false, "the tenant who answered lives there");
+    assert.equal(await record(f[name], lease.contact), "rejected_conflict");
+  }
+  /** Written down as a phone agreement by this member of staff, never as something the tenant did in the app. */
+  const byPhone = async (x: Fixture, label: string) => {
+    const from = Date.now(), appointment = recorded(await staffPhone(x, T2)), visit = (await loadStaffVisit(admin, x.ticket))!;
+    assert.deepEqual([visit.state, new Date(visit.start!).toISOString(), visit.phoneAgreed, visit.recordedBy, visit.recordedByName], ["agreed", T2, true, "staff", staffName], label);
+    assert.ok(Math.abs(Date.parse(visit.recordedAt!) - from) < 60000, `${label}: when it was written down`);
+    assert.deepEqual((await db.query("SELECT basis,actor_kind,actor_user_id,actor_contact_id FROM app.b095_time_agreements WHERE ticket_id=$1 AND appointment_id=$2", [x.ticket, appointment])).rows,
+      [{ basis: "phone", actor_kind: "staff", actor_user_id: USERS.admin, actor_contact_id: null }], label);
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b088_time_responses WHERE ticket_id=$1", [x.ticket])).rows[0].n, 0, `${label}: no answer of a tenant`);
+    assert.deepEqual((await db.query("SELECT actor_user_id,actor_role FROM public.audit_log WHERE event_type='repair_visit_phone_recorded' AND row_id=$1", [x.ticket])).rows,
+      [{ actor_user_id: USERS.admin, actor_role: "staff" }], label);
+    // The repair that names the one who stays doesn't open for the other at all.
+    if (x !== f.handed) assert.deepEqual(await whoReads(x), ["none", null, null, null], `${label}: the one who left reads nothing of it`);
+  };
+  await withLease(async renew => {
+    await setLease(OVER);
+    const next = await renew(lease.id, [stays.contact], 0, 300);
+    await enteredByStaff(f.handed, stays.contact);
+    for (const name of names) {
+      const before = await read(f[name]), history = await events(f[name]);
+      assert.deepEqual([before.canRecord, before.tenants.map(t => t.contactId), before.agreedByNobody], [true, [stays.contact], { livedIn: true }], name);
+      assert.equal(await record(f[name], lease.contact), "rejected_invalid", `${name}: who moved out can't be chosen`);
+      assert.deepEqual(await staffPhone(f[name], T2), { status: "rejected_state" }, `${name}: not before a tenant who lives there is named`);
+      assert.deepEqual(await events(f[name]), history, name);
+      assert.equal(await record(f[name], stays.contact), "recorded", name);
+      const after = await read(f[name]), last = (await events(f[name])).at(-1);
+      assert.deepEqual([after.recorded?.by, after.recorded?.slots, after.agreedByNobody], [staffName, ["weekday_day"], null], name);
+      assert.deepEqual([last.reason, last.actor_user_id, last.actor_contact_id], ["staff_recorded", USERS.admin, stays.contact], name);
+      // The earlier time rested on nobody who lives there; from here on the visit is agreed anew.
+      assert.deepEqual([(await loadStaffVisit(admin, f[name].ticket))?.state, (await loadVendorVisit(f[name].token))?.state], ["none", "none"], name);
+    }
+    for (const name of ["theirs", "handed", "entry"] as const) await byPhone(f[name], name);
+    const own = await page(f.handed, stays);
+    assert.deepEqual([own.state, own.when, own.phoneAgreed, own.recorded?.slots], ["agreed", shown(T2), true, ["weekday_day"]], "their own page: agreed by phone, on times the company wrote down");
+    // Their answer is there already, so the time can be written down at once.
+    assert.deepEqual((await read(said)).agreedByNobody, { livedIn: true });
+    await byPhone(said, "said");
+    assert.equal((await read(said)).agreedByNobody, null);
+    // Between the two steps they move out as well.
+    await db.query(`UPDATE public.leases SET moved_out_on=${day(-1)} WHERE id=$1`, [next]);
+    assert.deepEqual(await staffPhone(f.leaves, T2), { status: "rejected_state" });
+    assert.deepEqual([(await read(f.leaves)).canRecord, (await read(f.leaves)).tenants], [false, []]);
+    assert.equal(await record(f.leaves, stays.contact), "rejected_conflict");
   });
 });
 

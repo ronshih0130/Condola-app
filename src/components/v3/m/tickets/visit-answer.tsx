@@ -3,13 +3,14 @@ import Link from "@/components/link";
 import { staffVisitAnswerCopy } from "../../../../i18n/lanes/brand-v3-staff-visit-answer";
 import { brandV3TenantVisitCopy, fill } from "../../../../i18n/lanes/brand-v3-tenant-visit";
 import { vendorVisitCopy, visitAgainCopy } from "../../../../i18n/lanes/brand-v3-vendor-visit";
-import { visitDisplay } from "../../../../lib/b095-visit-time";
+import { visitDisplay, visitSelection } from "../../../../lib/b095-visit-time";
 import { displaySampleName } from "../../../../sample-name";
 import type { StaffVisit } from "../../../../server/b095-vendor-visit";
 import { leaseInviteCardsV3 } from "../../../../server/invite-card";
 import { actionRecordStaffAnswer } from "../../../../server/staff-visit-actions";
 import { loadStaffAnswer, type StaffAnswer } from "../../../../server/staff-visit-answer";
 import type { Session } from "../../../../server/types";
+import { PhoneAgreementDialog } from "../../vendor/vendor-visit-phone";
 import { RecordAnswerDialog } from "./record-answer";
 
 type Props = { session: Session; ticketId: string; visit: StaffVisit };
@@ -42,8 +43,11 @@ export function VisitFacts({ answer, visit, session }: { answer: StaffAnswer; vi
 }
 
 /** Inside 「來訪」 (AC3, AC4, AC6): the times, and by whom and when they were written down. */
-export async function VisitAnswer(props: Props) {
-  const { session, ticketId, visit } = props;
+export async function VisitAnswer(props: Props & {
+  /** For a time agreed by phone; vendor null: nobody could come. */
+  phone?: { subject: string; vendor: string | null; nowIso: string };
+}) {
+  const { session, ticketId, visit, phone } = props;
   const read = await load(props).catch(() => null);
   // Never the plain line on a failed read: it would show a recorded answer as the tenant's own.
   if (!read) return <Unavailable ticketId={ticketId} />;
@@ -58,9 +62,13 @@ export async function VisitAnswer(props: Props) {
     {recorded && answer?.recordedForOther && visit.blocker !== "closed" && !notice ? <p data-testid="visit-answer-other">{fill(copy.recordedForOther, { name: displaySampleName(recorded.name) })}</p> : null}
     {notice ? <p data-testid="visit-not-joined">{fill(copy[notice.line], { name: notice.name })}</p> : null}
     {/* Also after a cancelled join, which left no answer (PLT-77-AC11): the card says so itself. Without any answer the card
-        below asks. */}
-    {answer?.canRecord && visit.choice === "home" ? <RecordAnswerDialog key={recorded?.at ?? ""} ticketId={ticketId} reopenId={answer.reopenId} tenants={answer.tenants} slots={recorded?.slots ?? []}
+        below asks, except while a visit is ahead that nobody living there agreed to: then it is written down here (AC8). */}
+    {answer?.canRecord && (visit.choice === "home" || answer.agreedByNobody) ? <RecordAnswerDialog key={recorded?.at ?? ""} ticketId={ticketId} reopenId={answer.reopenId} tenants={answer.tenants} slots={recorded?.slots ?? []}
       locale={session.locale} action={actionRecordStaffAnswer} /> : null}
+    {/* The current tenant has answered, and the visit doesn't rest on that: a time agreed with them by phone replaces it (AC8). */}
+    {answer?.agreedByNobody && phone?.vendor && visit.choice === "home" && visit.state === "agreed" && visit.blocker === null
+      ? <PhoneAgreementDialog scope={{ type: "staff", ticketId, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.currentSlots} nowIso={phone.nowIso}
+        subject={`${phone.subject}・${phone.vendor}`} prefill={visitSelection(visit.start, visit.timezone)} /> : null}
   </>;
 }
 

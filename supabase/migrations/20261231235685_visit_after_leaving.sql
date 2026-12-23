@@ -2,10 +2,12 @@
 -- * Nobody reads a visit time that was agreed after the day they left: on their own repair, on 首頁 and on the short card of
 --   another tenant's repair. Who lives there is one rule, now also for an earlier day.
 -- * Who agreed to a visit is somebody who lived there that day. Staff read when there is nobody, and whether the tenant they spoke
---   with is somebody else than the one the repair belongs to.
+--   with is somebody else than the one the repair belongs to. When there is nobody, staff may write down what the tenant who lives
+--   there now says, and then the time they agreed by phone.
 --
 -- Changed functions, each compared by MD5 before the change (signature, owner, grants, settings and returned fields stay):
---   app.b088_lives_there, app.b088_agreed_by, app.b088_tenant_visits, app.mgt204_shared_repairs: 20261231235620_one_visit_answer.sql
+--   app.b088_lives_there, app.b088_agreed_by, app.b088_staff_may_record, app.b088_tenant_visits, app.mgt204_shared_repairs:
+--   20261231235620_one_visit_answer.sql
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -16,6 +18,8 @@ BEGIN
    IS DISTINCT FROM 'd4ece9f1a581d7a9ad1ba79377065b43' THEN RAISE EXCEPTION 'after leaving: b088_lives_there changed' USING ERRCODE='23514'; END IF;
  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b088_agreed_by(uuid,uuid)'::regprocedure)
    IS DISTINCT FROM '6c8927d13350530250b24e945dd585a2' THEN RAISE EXCEPTION 'after leaving: b088_agreed_by changed' USING ERRCODE='23514'; END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b088_staff_may_record(uuid,uuid)'::regprocedure)
+   IS DISTINCT FROM '58dd504d2f96b8dcd4b784e45d665ca8' THEN RAISE EXCEPTION 'after leaving: b088_staff_may_record changed' USING ERRCODE='23514'; END IF;
 END $preflight$;
 
 -- The rule of app.b088_lives_there on a given day by the property's calendar (internal). What is recorded about the leases now
@@ -136,6 +140,27 @@ BEGIN
  END LOOP;
 END $patch$;
 
+-- A visit is ahead and somebody answered about it, but nobody who lived there on the day it was agreed (internal).
+CREATE FUNCTION app.b088_agreed_by_nobody(p_org uuid,p_ticket uuid) RETURNS boolean
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT app.b088_agreed_by(p_org,p_ticket) IS NULL
+   AND EXISTS(SELECT 1 FROM app.b088_time_state(p_org,p_ticket) s WHERE s.state IN ('agreed','informed') AND s.start_at>clock_timestamp())
+    AND EXISTS(SELECT 1 FROM public.maintenance_tickets t WHERE t.org_id=p_org AND t.id=p_ticket AND t.status::text NOT IN ('resolved','closed','cancelled'))
+    AND (EXISTS(SELECT 1 FROM app.b088_visit_events e WHERE e.org_id=p_org AND e.ticket_id=p_ticket AND e.reason<>'join_cancelled')
+     OR EXISTS(SELECT 1 FROM app.b088_time_responses r WHERE r.org_id=p_org AND r.ticket_id=p_ticket))
+$$;
+REVOKE ALL ON FUNCTION app.b088_agreed_by_nobody(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
+-- As before, and also while such a visit is ahead: staff write down what the tenant who lives there now says (MGT-205-AC8).
+CREATE OR REPLACE FUNCTION app.b088_staff_may_record(p_org uuid,p_ticket uuid) RETURNS boolean
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT EXISTS(SELECT 1 FROM public.maintenance_tickets t WHERE t.org_id=p_org AND t.id=p_ticket AND t.lease_id IS NOT NULL
+   AND t.status::text IN ('open','triaged','assigned','in_progress','on_hold'))
+  AND NOT EXISTS(SELECT 1 FROM app.b088_answer(p_org,p_ticket) e WHERE e.id IS NOT NULL AND e.reason NOT IN ('staff_recorded','join_cancelled'))
+  AND ((SELECT s.state FROM app.b088_time_state(p_org,p_ticket) s) NOT IN ('agreed','informed') OR app.b088_waits(p_org,p_ticket)
+   OR app.b088_agreed_by_nobody(p_org,p_ticket))
+$$;
+
 -- app.b088_staff_answer, which does every check, and two more facts for the page. `recordedForOther`: the recorded answer is of a
 -- tenant the repair doesn't belong to, so that tenant can't open it and gets no notice. `agreedByNobody`: a visit is ahead and
 -- somebody answered about it, but nobody who lived there when it was agreed; livedIn: a tenant lives there now. It ends when
@@ -148,11 +173,7 @@ BEGIN
  IF answer IS NULL THEN RETURN NULL; END IF;
  RETURN answer||jsonb_build_object('recordedForOther',EXISTS(SELECT 1 FROM app.b088_staff_recorded(p_org,p_ticket) e
    JOIN public.maintenance_tickets t ON t.org_id=p_org AND t.id=p_ticket WHERE e.id IS NOT NULL AND e.actor_contact_id IS DISTINCT FROM t.reported_by_contact_id),
-  'agreedByNobody',CASE WHEN app.b088_agreed_by(p_org,p_ticket) IS NULL
-    AND EXISTS(SELECT 1 FROM app.b088_time_state(p_org,p_ticket) s WHERE s.state IN ('agreed','informed') AND s.start_at>clock_timestamp())
-    AND EXISTS(SELECT 1 FROM public.maintenance_tickets t WHERE t.org_id=p_org AND t.id=p_ticket AND t.status::text NOT IN ('resolved','closed','cancelled'))
-    AND (EXISTS(SELECT 1 FROM app.b088_visit_events e WHERE e.org_id=p_org AND e.ticket_id=p_ticket AND e.reason<>'join_cancelled')
-     OR EXISTS(SELECT 1 FROM app.b088_time_responses r WHERE r.org_id=p_org AND r.ticket_id=p_ticket))
+  'agreedByNobody',CASE WHEN app.b088_agreed_by_nobody(p_org,p_ticket)
    THEN jsonb_build_object('livedIn',app.b088_home_lived_in(p_org,p_ticket)) END);
 END $$;
 REVOKE ALL ON FUNCTION app.b088_staff_answer_read(uuid,uuid,text,uuid,boolean,uuid) FROM PUBLIC,anon,authenticated,service_role;
