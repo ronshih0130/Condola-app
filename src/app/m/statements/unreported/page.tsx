@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { PageHeader } from "@/components/ui";
 import { UnreportedList } from "@/components/v3/m/unreported-list";
 import Link from "@/components/link";
@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 export default async function UnreportedPage() {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
-  if (!await brandV3EnabledForOrg(session.orgId)) redirect("/m/statements");
+  if (!await brandV3EnabledForOrg(session.orgId)) notFound();
   const items = await listUnreportedItems(session).catch(() => null);
   if (!items) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   if (!items.length) redirect("/m/statements");

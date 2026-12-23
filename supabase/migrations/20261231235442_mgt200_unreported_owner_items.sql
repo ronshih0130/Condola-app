@@ -60,7 +60,7 @@ BEGIN
         WHERE po.org_id = p_org AND po.property_id = i.property_id
           AND (closed.at IS NULL OR po.created_at <= closed.at)
           AND NOT EXISTS (SELECT 1 FROM public.owner_statements s WHERE s.owner_contact_id = po.owner_contact_id AND s.currency = i.currency::bpchar
-            AND s.period_start = i.own AND s.status <> 'void')
+            AND s.period_start = i.own AND s.status IN ('draft','issued'))
           AND CASE WHEN i.report_month IS NULL THEN app.owned_in_month(po.effective_from, po.effective_to, i.own)
             ELSE po.owner_contact_id IN (SELECT app.property_owners_on(p_org, i.property_id, i.day)) END)
   ), placed AS MATERIALIZED (
