@@ -89,15 +89,6 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
   const result = { ...off }, out = { companies: 0, bills: 0, mails: 0 };
   let broken = false, unsure = 0; // Bills whose number of planned mails is not known.
   const fail = (name: string, error: unknown) => { result.failed++; logFailure(name, error); };
-  const counted: DeliveryAdapter = {
-    channel: "email",
-    async deliver(request) {
-      result.processed++;
-      const outcome = await adapter.deliver(request);
-      if (outcome.result === "accepted") result.accepted++;
-      return outcome;
-    },
-  };
   for (const org of orgs) {
     if (!timeLeft()) { out.companies++; continue; }
     let bills: { id: string }[];
@@ -130,6 +121,10 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
       mayClaim: () => !(stopped = result.processed - before >= most || !timeLeft()),
       mayStart: () => !(stopped = left() < START_NEEDS_MS),
       mailMs: () => left() - AFTER_MAIL_MS,
+      handedOver(outcome) {
+        result.processed++;
+        if (outcome.result === "accepted") result.accepted++;
+      },
       giveBack(id, token, error) {
         unstarted.push({ id, token });
         if (error) { fail("start", error); broken = true; }
@@ -140,7 +135,7 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
     let lostAt = -1, done = false;
     for (let passes = 5; passes > 0 && !done; passes--) {
       try {
-        await runDeliveryAttempts(org, counted, most, { only: "b136_rent", adapterTimeoutMs: MAIL_TIMEOUT_MS, run });
+        await runDeliveryAttempts(org, adapter, most, { only: "b136_rent", adapterTimeoutMs: MAIL_TIMEOUT_MS, run });
         done = true;
       } catch (error) {
         fail("send", error);

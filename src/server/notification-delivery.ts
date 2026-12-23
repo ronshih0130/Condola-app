@@ -112,6 +112,8 @@ export type DeliveryRun = {
   mayStart: () => boolean;
   /** Time for the mail itself, asked right before it is handed over. */
   mailMs: () => number;
+  /** A mail went to the provider with this result. Told before the result is written down. */
+  handedOver: (outcome: DeliveryResult) => void;
   /** This claim was never handed to the provider. The caller returns it with app.rent_reminder_mail_release. */
   giveBack: (attemptId: string, token: string, error?: unknown) => void;
 };
@@ -296,6 +298,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
     const outcome: DeliveryResult = run && mailMs < 1000 ? { result: "failed", failureCode: "no_time" } // Never handed over.
       : invitationFailure ? { result: "failed", failureCode: invitationFailure } : suppressed ? { result: "failed", failureCode: "signing_invitation" } : await boundedDeliver(adapter, { ...(message ? { message } : {}), ...(rentKind ? { rentKind } : {}), attemptId: claim.attempt_id, sourceKind: claim.source_kind,
       sourceId: claim.source_id, recipientKey: claim.recipient_key, attempt: claim.attempt }, mailMs);
+    if (run && mailMs >= 1000) run.handedOver(outcome);
     await db((client) => client.query(
       "SELECT app.b028_delivery_complete($1,$2,$3,$4,$5)",
       [claim.attempt_id, claim.token, outcome.result, outcome.providerRef ?? null, outcome.failureCode ?? null],
