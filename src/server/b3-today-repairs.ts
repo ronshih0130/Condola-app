@@ -11,7 +11,7 @@ import type { Session } from "./types";
 /** MGT-149-AC5 why clauses, and MGT-206-AC4: a link not sent yet isn't one that expired or was stopped. */
 export type RepairWhy = "declined" | "link" | "unshared";
 export type TodayRepairRow = Omit<RepairMatter, "jobDeclined"> & { title: string; why: RepairWhy | null; dayNumber: number | null;
-  /** Who reported it, or for whom staff recorded it, as the repair's own page names them. Absent when there is none. */ tenant?: string };
+  /** The tenant the repair's own page names (the lease's main tenant, when staff named nobody). Absent when there is none. */ tenant?: string };
 export type TodayRepairs = { state: "off" | "unavailable" } | {
   state: "ready"; counts: Extract<StaffRepairTurns, { state: "ready" }>["counts"]; yourTurn: number;
   mine: TodayRepairRow[]; others: TodayRepairRow[];

@@ -203,6 +203,9 @@ test("the panel of a repair names its tenant, when there is one", () => {
   const line = "冷氣不冷，待派工，第\u00a02\u00a0天", state = "狀態 待派工，第\u00a02\u00a0天";
   assert.deepEqual(panel({ tenant: "王小明" }), [line, ["房間 中和景平路套房 406", "租客 王小明", state]], "in the panel only, never in the row");
   assert.deepEqual(panel({}), [line, ["房間 中和景平路套房 406", state]]);
+  const waiting = ready({ repairs: { state: "ready", counts: [{ holder: "vendor", step: "do_repair", canAct: false, count: 1 }], yourTurn: 0, mine: [], others: [repair(33, "vendor", "do_repair", { tenant: "王小明" })] } });
+  assert.match(html(waiting), /等廠商到場維修/); assert.doesNotMatch(html(waiting), /王小明/, "a row that waits for somebody else names no tenant");
+  assert.doesNotMatch(JSON.stringify(groups(waiting)), /王小明/, "and doesn't send the name to the browser");
 });
 
 test("the month: confirmed and due, and no NT$0 as an achievement", () => {
