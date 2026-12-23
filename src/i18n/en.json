@@ -954,6 +954,7 @@
  "i_lease_whole_unit": "This home is rented as a whole unit. Please choose the whole unit, not a room.",
  "i_field_incomplete": "{field} is incomplete. Please check it and submit again.",
  "i_step_incomplete": "{field} is incomplete. Please check it before continuing.",
+ "i_field_missing": "Please enter {field}.",
  "i_deposit_half_step": "Security deposit must be in increments of 0.5 months’ rent.",
  "i_lease_created": "Lease created. Please send the signing link to the tenant.",
  "i_lease_creating": "Creating the lease…",

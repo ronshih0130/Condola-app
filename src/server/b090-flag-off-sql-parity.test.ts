@@ -702,6 +702,10 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         .replace('      ...(panel ? { confirmPanel: true, ', '      ...(confirmPlan === undefined ? {} : { confirmPlan }),\n$&')
         .replace('redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);', 'redirect(panel ? await confirmedHref(session, returnTo, id, result.proxied === true) : returnTo);')
         .replace('key === "errors.firstBillCustodianMissing" || proxy &&', 'key === "errors.firstBillCustodianMissing" || key === "errors.paymentPlanChanged" || proxy &&')
+        // Spec-Change: MGT-223-AC3 — a refused 編輯物件 answers the open form, which keeps what was typed, instead of leaving the page.
+        .replace("export async function actionUpdateProperty(formData: FormData) {", "/** A refusal goes back to the open form, which keeps what was typed; a finished save leaves by redirect. */\nexport async function actionUpdateProperty(formData: FormData): Promise<ActionState> {")
+        .replace("  const back = `/m/properties/${propertyId}/edit`;\n", "")
+        .replace("    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    bounce(back, error);\n", "    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    if (!(error instanceof FlowError) && !isRedirect(error)) console.error(\"action failed:\", error instanceof Error ? error.message : String(error));\n    return actionError(error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due

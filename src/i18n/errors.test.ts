@@ -186,12 +186,12 @@ test("sign-out expires every auth cookie variant and the wizard keeps amount err
   assert.match(property, /aria-invalid/);
   assert.match(property, /data-field/);
   assert.match(wizard, /scrollIntoView/);
-  const edit = readFileSync(new URL("../app/m/properties/[id]/edit/page.tsx", import.meta.url), "utf8");
+  const edit = readFileSync(new URL("../components/property-edit-form.tsx", import.meta.url), "utf8");
   assert.match(edit, /data-testid="meter-serial"/);
   assert.match(edit, /data-testid="property-split"/);
-  assert.match(edit, /name="bill"/);
-  assert.match(edit, /name="usage"/);
-  assert.match(edit, /name="rate"/);
+  assert.match(edit, /data-testid="property-bill"[^\n]*props\("bill"\)/);
+  assert.match(edit, /data-testid="property-usage"[^\n]*props\("usage"\)/);
+  assert.match(edit, /data-testid="property-rate"[^\n]*props\("rate"\)/);
   const ownerForm = readFileSync(new URL("../components/owner-form.tsx", import.meta.url), "utf8");
   assert.match(ownerForm, /name="phone"/);
   assert.doesNotMatch(ownerForm, /name="phone"[^>]*required/);
