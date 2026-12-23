@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { ownerPrivacy } from "../../../server/auth";
 import { landingV3 } from "../../../server/nav-v3";
 import { CenterBusyError, CenterDeniedError, centerSessionAdmission, centerSessionPage } from "../../../server/notification-center";
+import { notificationLineHref } from "../../../server/line/tenant-entry";
 import { isUuid } from "../../../server/repair-rules";
 import type { Session } from "../../../server/types";
 import { NotificationDeniedV3, NotificationEmptyV3, NotificationErrorV3, NotificationListV3, NotificationLoadingV3, NotificationStyles } from "./notifications";
@@ -29,8 +30,10 @@ export async function NotificationsV3Route({ session, party, query, empty }: {
       homeHref={party === "m" ? landingV3(session) : `/${party}`} /></>;
   }
   if (admission === "busy" || query.busy === "1") return <><NotificationStyles /><NotificationErrorV3 locale={session.locale} party={party} retryHref={retryHref} /></>;
+  const persona = party === "t" ? "tenant" : "owner";
+  const lineHref = party === "m" ? undefined : await notificationLineHref(session.orgId, persona);
   return <><NotificationStyles />
-    {party !== "m" && <NotificationPreferencesPanel key={`${session.orgId}:${session.userId}:${party}`} locale={session.locale} orgId={session.orgId} persona={party === "t" ? "tenant" : "owner"} />}
+    {party !== "m" && <NotificationPreferencesPanel key={`${session.orgId}:${session.userId}:${party}`} locale={session.locale} orgId={session.orgId} persona={persona} lineHref={lineHref} />}
     <Suspense fallback={<NotificationLoadingV3 locale={session.locale} party={party} />}>
       <NotificationsV3Content session={session} party={party} cursor={query.cursor} retryHref={retryHref}
         empty={empty ?? <NotificationEmptyV3 locale={session.locale} party={party === "m" ? "o" : party} />} />
