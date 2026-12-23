@@ -21,7 +21,7 @@ disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const saved = { ...process.env };
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
 const q = (sql: string, values: unknown[] = []) => db.query(sql, values);
-const { setting, remindersOn, plain, homes } = rentReminderHomes(q);
+const { setting, remindersOn, plain, homes, calls } = rentReminderHomes(q, () => clone.url);
 
 test.before(async () => {
   clone = await cloneTestDatabase();
@@ -261,16 +261,6 @@ $o$); IF n=d THEN RAISE EXCEPTION 'planning reads differently'; END IF;
   await q("DROP FUNCTION app.schedule_before(uuid,uuid,timestamptz)");
 });
 
-/** The calls that `work` makes on a connection of its own, by name of the function. */
-async function calls(work: (client: Client) => Promise<unknown>) {
-  const read = async () => new Map((await q("SELECT funcname,sum(calls)::int n FROM pg_stat_user_functions WHERE schemaname='app' GROUP BY 1")).rows.map(found => [found.funcname as string, found.n as number]));
-  const before = await read(), client = new Client({ connectionString: clone.url });
-  await client.connect();
-  try { await work(client); } finally { await client.end(); }
-  await new Promise(resolve => setTimeout(resolve, 500)); // A closed connection hands in its counts.
-  const after = await read();
-  return (name: string) => (after.get(name) ?? 0) - (before.get(name) ?? 0);
-}
 test("with old statistics, opening the page asks the rule once a bill and the rest once a tenant", async () => {
   await homes(1, 3);
   await q("ANALYZE");

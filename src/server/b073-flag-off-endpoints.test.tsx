@@ -93,8 +93,14 @@ const cases = [
   { path: "src/app/m/tickets/new/photo/page.tsx" },
   // MGT-200-AC8, money in no owner's report: brand_v3 OFF or a failed lookup 404s before the list is read.
   { path: "src/app/m/statements/unreported/page.tsx" },
+<<<<<<< HEAD
   // MGT-229-AC3, reminders that weren't sent: brand_v3 OFF or a failed lookup 404s before the list is read.
   { path: "src/app/m/payments/reminders/page.tsx" },
+=======
+  // MGT-198-AC8, 更正: brand_v3 OFF or a failed lookup 404s before the expense or the registration is read.
+  { path: "src/app/m/expenses/[id]/correct/page.tsx" },
+  { path: "src/app/m/expenses/bill/page.tsx" },
+>>>>>>> feat/mac/rent-mail-claim-once
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
@@ -3261,7 +3267,7 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
    // MGT-198 is 3.0 only: outside it the reader gives null and the page shows nothing new.
    "@/components/v3/m/utilities/taipower-form":{TaipowerChoice:noop},"@/components/v3/m/utilities/taipower-panel":{TaipowerPanel:noop},
-   "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
+   "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/i18n/lanes/brand-v3-expense-correct-staff":{expenseCorrectStaffCopy:()=>({})},"@/server/statement-corrections":{},"@/server/expense-correction-view":{},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
    // 3.0 only too: the last registered reading.
    "@/server/brand-v3":{brandV3ReadForOrg:async()=>false},
    "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{registeredMonth:async()=>null,electricityReview:async()=>null},

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { QueryResult } from "pg";
+import { Client, type QueryResult } from "pg";
 import { ORG_ID, USERS } from "./ids";
 
 /** Homes with a rent bill on a reminder day, for the tests of the reminder job. On a cloned database after resetAndSeed. */
 export type Home = { lease: string; invoice: string; contacts: string[] };
-export function rentReminderHomes(q: (sql: string, values?: unknown[]) => Promise<QueryResult>) {
+export function rentReminderHomes(q: (sql: string, values?: unknown[]) => Promise<QueryResult>, url: () => string) {
   const setting = (key: string, value: unknown) =>
     q("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, JSON.stringify(value)]);
   async function remindersOn() {
@@ -56,5 +56,24 @@ export function rentReminderHomes(q: (sql: string, values?: unknown[]) => Promis
     }
     return made;
   }
-  return { setting, remindersOn, plain, homes };
+  /** Until every other connection to this database is gone: it has finished its work and handed in its counts. */
+  async function alone() {
+    for (let tries = 0; tries < 1200; tries++) {
+      if (!(await q("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()")).rowCount) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error("a connection stays open");
+  }
+  /** The calls that `work` makes on connections of its own, by name of the function. */
+  async function calls(work: (client: Client) => Promise<unknown>) {
+    const read = async () => new Map((await q("SELECT funcname,sum(calls)::int n FROM pg_stat_user_functions WHERE schemaname='app' GROUP BY 1")).rows.map(row => [row.funcname as string, row.n as number]));
+    await alone();
+    const before = await read(), client = new Client({ connectionString: url() });
+    await client.connect();
+    try { await work(client); } finally { await client.end(); }
+    await alone();
+    const after = await read();
+    return (name: string) => (after.get(name) ?? 0) - (before.get(name) ?? 0);
+  }
+  return { setting, remindersOn, plain, homes, alone, calls };
 }
