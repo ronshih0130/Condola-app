@@ -442,3 +442,30 @@ test("MGT-170 A3b ineligible period uses existing neutral confirmation reason",(
  const row=raw(1,"A","Tenant",[part("electricity","pending_confirmation",null,{reasonCode:"electricity_after_lease_end"})],{state:"unsupported",reason:"electricity_changed",totalMinor:null,digest:null});
  const html=page([row]);assert.match(html,/電費資料已更改，待確認/);assert.doesNotMatch(html,/請在退租結算處理/);
 });
+
+test("MGT-203-AC1: only a bill planned after its payment day says so, with its own date, in its own row", async () => {
+  const seen: unknown[][] = [];
+  const answer = (rows: unknown[], today: string | undefined, late: string[]) => (async (_u: string, fn: (c: never) => Promise<unknown>) => fn({ query: async (sql: string, args: unknown[]) => {
+    if (sql.includes("j32_full_bill_preview")) return { rows: [{ r: { status: "ready", rows, today } }] };
+    if (sql.includes("due_day")) { seen.push(args); return { rows: late.map(id => ({ id })) }; }
+    return { rows: [] };
+  } } as never)) as never;
+  const read = async (rows: unknown[], today: string | undefined, late: string[] = []) => {
+    const r = await readFullBillPreview(staff("admin"), "2030-12", { transaction: answer(rows, today, late) });
+    assert.equal(r.state, "ready");
+    return r as Extract<typeof r, { state: "ready" }>;
+  };
+  const dues = ["2031-01-06", "2030-12-31", "2031-01-06"];
+  const rows = FRAME.slice(0, 3).map((r, i) => ({ ...r, dueDate: dues[i] }));
+  rows[2] = { ...rows[2], state: "generated", digest: null } as never;
+  const preview = await read(rows, "2030-12-30", [id(1)]);
+  assert.deepEqual(seen, [[ORG, [id(1)], "2030-12-01", "2030-12-30"]], "asks only about a planned bill due 7 days from today");
+  assert.deepEqual(preview.rows.map(r => r.lateDue ?? null), ["2031-01-06", null, null]);
+  const html = renderToStaticMarkup(<FullBillsPage view={fullBillView(preview)} locale="zh-TW" />);
+  assert.equal(html.split("bills-late-due").length - 1, 1);
+  assert.match(strip(html), /繳租日已過，這張帳單的期限為 1\/6（開立後 7 天）。/);
+  assert.match(strip(renderToStaticMarkup(<FullBillsPage view={fullBillView(preview)} locale="en" />)), /The payment day has passed\. This bill is due 1\/6, 7 days after it is issued\./);
+  // A payment day that is 7 days away is not late.
+  assert.equal((await read(rows, "2030-12-30", [])).rows.some(r => r.lateDue), false);
+  assert.equal((await read(rows, undefined, [id(1)])).rows.some(r => r.lateDue), false);
+});

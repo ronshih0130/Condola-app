@@ -34,6 +34,10 @@ const added = {
     addOnly: false,
     reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
   },
+  "supabase/migrations/20261231234990_mgt203_late_bill_due.sql": {
+    addOnly: false,
+    reason: "MGT-203-AC1: one line in each full-bill planner: a bill planned after its payment day is due 7 days after today. Fingerprint-checked patches; same signatures, owners, privileges and search paths. No stored bill changes.",
+  },
   "supabase/migrations/20261231234970_first_open_month.sql": {
     addOnly: false,
     reason: "MGT-198-AC4 / CoS 2026-12-22: one private guard row per company and three role-checked functions: the lock, the first open month of an owner, and the same answer read-only. Function and privilege review required. No backfill or flag change.",
