@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
-import { billRunsTo, isDay, moveOutProblem, type MoveOutFacts, type RentCover } from "../lib/move-out-date";
+import { billRunsTo, isDay, moveOutProblem, type MoveOutFacts, type MoveOutProblem, type RentCover } from "../lib/move-out-date";
 import { asService } from "./b109b-run-split";
 import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { tx } from "./db";
@@ -24,11 +24,11 @@ export type MoveOutSaved =
   | { state: "saved"; day: string | null }
   /** Something changed meanwhile, or blocks the change: the facts now, so the form can say it and keep what was typed. */
   | { state: "stale"; facts: MoveOutFacts | null }
-  /** Another lease in the same room or unit has these days; both would be charged. */
+  /** Another lease in the same room or unit has days this lease would get, up to the day or without an end once it is removed; both would be charged. */
   | { state: "overlap"; leaseId: string; startDate: string; endDate: string | null }
-  | { state: "beforeStart" } | { state: "invalid" };
+  | { state: MoveOutProblem };
 
-type Row = Pick<MoveOutFacts, "version" | "today" | "startDate" | "endDate" | "ended" | "day" | "place" | "monthly" | "electricity" | "covers" | "unpaid" | "autoEnds" | "electricityTo" | "billable">
+type Row = Pick<MoveOutFacts, "version" | "today" | "startDate" | "endDate" | "ended" | "day" | "place" | "monthly" | "electricity" | "covers" | "unpaid" | "autoEnds" | "electricityTo" | "billable" | "dueDay">
   & { renewalId: string | null };
 // covers reads a rent line's period as the planner does: a move-in bill without one covers the first month.
 // billable: what the planner refuses for good (a missing payer can still be put right). electricityTo: the last day on a standing bill.
@@ -53,7 +53,7 @@ SELECT l.today::text AS today, l.start_date::text AS "startDate", l.end_date::te
   coalesce((SELECT jsonb_agg(jsonb_build_object('from', lower(b.period), 'to', upper(b.period) - 1, 'state',
       CASE WHEN b.status IN ('open','partially_paid') THEN 'unpaid' ELSE b.status END) ORDER BY lower(b.period), b.id) FROM bills b WHERE b.period IS NOT NULL), '[]') AS covers,
   btrim(l.currency)='TWD' AND btrim(l.property_currency)='TWD' AND l.rent_amount_minor>0 AND l.rent_amount_minor%100=0
-    AND NOT EXISTS(SELECT 1 FROM bills b WHERE b.rent AND b.period IS NULL) AS billable,
+    AND NOT EXISTS(SELECT 1 FROM bills b WHERE b.rent AND b.period IS NULL) AS billable, l.due_day AS "dueDay",
   (SELECT (max(upper(coalesce(CASE WHEN NOT isempty(il.service_period) THEN il.service_period END, daterange(ru.period_start, ru.period_end, '[]')))) - 1)::text
      FROM invoices i JOIN invoice_lines il ON il.org_id=i.org_id AND il.invoice_id=i.id AND il.charge_type='utility'
      LEFT JOIN utility_allocation_lines al ON al.org_id=il.org_id AND al.id=il.allocation_line_id LEFT JOIN utility_allocation_runs ru ON ru.org_id=al.org_id AND ru.id=al.run_id
@@ -62,7 +62,7 @@ SELECT l.today::text AS today, l.start_date::text AS "startDate", l.end_date::te
   l.status='active' AND l.terminated_on IS NULL AND l.id_retention_auto_end IS FALSE AND l.renewal_status::text IS DISTINCT FROM 'month_to_month'
     AND l.esign_status::text NOT IN ('voided','declined') AS "autoEnds",
   (SELECT id FROM renewal) AS "renewalId",
-  md5(concat_ws('|', l.status, l.start_date, l.end_date, coalesce(l.moved_out_on::text, '-'), l.renewal_status, l.rent_frequency, coalesce((SELECT id FROM renewal), '-'),
+  md5(concat_ws('|', l.status, l.start_date, l.end_date, coalesce(l.moved_out_on::text, '-'), l.renewal_status, l.rent_frequency, l.due_day, coalesce((SELECT id FROM renewal), '-'),
     (SELECT string_agg(b.id::text || CASE WHEN b.status IN ('void','written_off') THEN b.status ELSE 'live' END || coalesce(b.period::text, ''), ',' ORDER BY b.id, b.period)
        FROM bills b))) AS version
   FROM l`;
@@ -70,13 +70,13 @@ SELECT l.today::text AS today, l.start_date::text AS "startDate", l.end_date::te
 async function factsOn(client: Client, orgId: string, leaseId: string): Promise<MoveOutFacts | null> {
   const row = (await client.query<Row>(FACTS_SQL, [orgId, leaseId])).rows[0];
   if (!row) return null;
-  const more = await asService(client, async () => (await client.query<{ sent: boolean; planned: string | null; deadMonths: string[]; fullBill: boolean;
+  const more = await asService(client, async () => (await client.query<{ sent: boolean; planned: string | null; tenantNotice: boolean; deadMonths: string[]; fullBill: boolean;
     reminders: boolean; stopBills: boolean; tenantTold: boolean }>(
-    `SELECT settlement_sent AS sent, planned::text, ARRAY(SELECT to_char(m,'YYYY-MM') FROM unnest(dead_months) m) AS "deadMonths", full_bill AS "fullBill",
+    `SELECT settlement_sent AS sent, planned::text, tenant_notice AS "tenantNotice", ARRAY(SELECT to_char(m,'YYYY-MM') FROM unnest(dead_months) m) AS "deadMonths", full_bill AS "fullBill",
        reminders, stop_bills AS "stopBills", tenant_told AS "tenantTold" FROM app.mgt202_facts($1,$2)`, [orgId, leaseId])).rows[0]);
   const { renewalId, ...facts } = row, { sent, ...rest } = more;
   return { ...facts, ...rest, covers: row.covers as RentCover[],
-    version: createHash("sha256").update(JSON.stringify([row.version, rest.planned, rest.deadMonths, rest.fullBill])).digest("hex"),
+    version: createHash("sha256").update(JSON.stringify([row.version, rest.planned, rest.tenantNotice, rest.deadMonths, rest.fullBill])).digest("hex"),
     blocked: sent ? { by: "settlement" } : renewalId ? { by: "renewal", leaseId: renewalId } : null };
 }
 
@@ -137,15 +137,14 @@ export async function saveMoveOutDate(input: Session, change: MoveOutChange): Pr
       if (day === facts.day || (facts.day !== null && !reason) || (day === null && facts.ended)) throw new FlowError("errors.required");
       const problem = day === null ? null : moveOutProblem(facts, day);
       if (problem) return { state: problem };
-      if (day !== null) {
-        // The unit's key, after the lease row: the trigger on leases takes it too, so a lease made at the same moment is seen here or sees this day.
-        const other = await asService(client, async () => {
-          await client.query("SELECT app.mgt202_space_lock(unit_id) FROM leases WHERE org_id=$1 AND id=$2", [orgId, leaseId]);
-          return (await client.query<{ leaseId: string; startDate: string; endDate: string | null }>(
-            `SELECT lease_id::text AS "leaseId", start_date::text AS "startDate", end_date::text AS "endDate" FROM app.mgt202_overlap($1,$2,$3::date)`, [orgId, leaseId, day])).rows[0];
-        });
-        if (other) return { state: "overlap", ...other };
-      }
+      // The unit's key, after the lease row: the trigger on leases takes it too, so a lease made at the same moment is seen here or sees this
+      // change. Removing the day asks as well: the lease then runs on without an end.
+      const other = await asService(client, async () => {
+        await client.query("SELECT app.mgt202_space_lock(unit_id) FROM leases WHERE org_id=$1 AND id=$2", [orgId, leaseId]);
+        return (await client.query<{ leaseId: string; startDate: string; endDate: string | null }>(
+          `SELECT lease_id::text AS "leaseId", start_date::text AS "startDate", end_date::text AS "endDate" FROM app.mgt202_overlap($1,$2,$3::date)`, [orgId, leaseId, day])).rows[0];
+      });
+      if (other) return { state: "overlap", ...other };
       await client.query("SELECT set_config('app.change_reason',$1,true), set_config('app.request_id',$2,true)", [reason, request]);
       const saved = await client.query(`UPDATE leases SET moved_out_on=$3::date WHERE org_id=$1 AND id=$2 AND status IN ('active','ended')`, [orgId, leaseId, day]);
       if (saved.rowCount !== 1) throw new FlowError("errors.notFound");

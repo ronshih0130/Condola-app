@@ -393,6 +393,17 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         dueDay: Number(lease.due_day),
       });
     }
+    // The database refuses a lease over these days (app.mgt202_space_guard); the same rule here names the row.
+    const taken = await client.query<{ unit_id: string; room_label: string | null; from_day: string; to_day: string }>(
+      `SELECT d.* FROM (SELECT l.unit_id::text, r.label AS room_label, l.moved_out_on::text AS to_day,
+                (CASE WHEN l.status IN ('ended', 'terminated') THEN l.start_date ELSE l.end_date + 1 END)::text AS from_day
+           FROM leases l LEFT JOIN rooms r ON r.id = l.target_room_id
+          WHERE l.org_id = $1 AND l.unit_id = ANY($2::uuid[]) AND l.moved_out_on IS NOT NULL
+            AND l.status IN ('pending_signature', 'active', 'ended', 'terminated')) d
+        WHERE d.from_day <= d.to_day`,
+      [orgId, unitIds],
+    );
+    index.taken = taken.rows.map((days) => ({ unitId: days.unit_id, roomLabel: days.room_label, from: days.from_day, to: days.to_day }));
   }
 
   if (rows.some((row) => row.ownerName)) {

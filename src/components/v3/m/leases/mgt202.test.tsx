@@ -52,7 +52,10 @@ test("MGT-202-AC1: the bill list says the move-out date isn't recorded and links
   const without = renderToStaticMarkup(<FullBillsPage view={view} locale="zh-TW" moveOut={{ act: false }} />);
   assert.match(strip(without), /尚未登記搬離日/);
   assert.doesNotMatch(without, /edit=moveout/);
-  assert.match(strip(renderToStaticMarkup(<FullBillsPage view={view} locale="en" moveOut={{ act: true }} />)), /Record move-out date/);
+  const en = strip(renderToStaticMarkup(<FullBillsPage view={view} locale="en" moveOut={{ act: true }} />));
+  assert.match(en, /Record move-out date/);
+  assert.match(en, /Ended .{3,8} · Move-out date not recorded/);
+  assert.match(en, /The planned move-out date has passed and no move-out date is recorded\. Please record it on the lease first\./);
   // Switch off: nobody can record a day on the lease, so the words stay as they were.
   const off = strip(renderToStaticMarkup(<FullBillsPage view={view} locale="zh-TW" />));
   assert.match(off, /12\/1 到期・尚未記錄退租/);

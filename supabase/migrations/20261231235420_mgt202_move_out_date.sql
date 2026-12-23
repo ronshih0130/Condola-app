@@ -1,8 +1,8 @@
 -- MGT-202 (CoS, 2026-12-22): staff record, correct or remove the day a tenant moves out (leases.moved_out_on, which already stops the
 -- bills and the reminders). This adds what the form and the save must know, and the in-app notice for tenants who have joined (AC6: no
 -- Email, no LINE, nothing for the owner). app.mgt202_changes holds the old and the new day, never the reason; that stays in the lease's
--- audit row. A day that overlaps another lease in the same room or unit is refused, for every writer. The bill planners (app.j32_*) are
--- not touched.
+-- audit row. No room or unit gets two leases on one day through a recorded day, whoever writes it. The bill planners (app.j32_*) are not
+-- touched.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
@@ -15,22 +15,26 @@ CREATE TABLE app.mgt202_changes (
   old_day date, new_day date,
   -- The last rent bill runs up to new_day. false when that month was billed before, or is not billed here.
   runs_to_day boolean NOT NULL,
+  -- The day was removed while the tenant's own move-out notice stood.
+  notice_stands boolean NOT NULL,
   created_tx_id bigint NOT NULL DEFAULT txid_current(),
   UNIQUE (org_id, id),
   FOREIGN KEY (org_id, lease_id) REFERENCES public.leases(org_id, id),
-  CHECK (old_day IS DISTINCT FROM new_day), CHECK (new_day IS NOT NULL OR NOT runs_to_day)
+  CHECK (old_day IS DISTINCT FROM new_day), CHECK (new_day IS NOT NULL OR NOT runs_to_day), CHECK (new_day IS NULL OR NOT notice_stands)
 );
 CREATE INDEX mgt202_changes_lease ON app.mgt202_changes(org_id, lease_id);
 ALTER TABLE app.mgt202_changes ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.mgt202_changes FROM PUBLIC, anon, authenticated, service_role;
 
 -- What the form and the save need and staff can't read themselves. dead_months: the planner never makes a bill for them again.
--- planned: the day in a move-out notice that still stands. A notice the date itself stands for (not managed) is not one.
+-- planned: the day in a move-out notice that still stands. A notice the date itself stands for (not managed) is not one. tenant_notice:
+-- the tenant gave it, not the owner.
 CREATE FUNCTION app.mgt202_facts(p_org uuid, p_lease uuid)
-RETURNS TABLE(settlement_sent boolean, planned date, dead_months date[], full_bill boolean, reminders boolean, stop_bills boolean, tenant_told boolean)
+RETURNS TABLE(settlement_sent boolean, planned date, tenant_notice boolean, dead_months date[], full_bill boolean, reminders boolean, stop_bills boolean, tenant_told boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT EXISTS(SELECT FROM app.deposit_settlement_versions d WHERE d.org_id=p_org AND d.lease_id=p_lease),
     (SELECT n.planned_on FROM app.read_effective_move_out_notice(p_org,p_lease,(statement_timestamp() AT TIME ZONE 'UTC')::date) n WHERE n.managed),
+    EXISTS(SELECT FROM app.read_effective_move_out_notice(p_org,p_lease,(statement_timestamp() AT TIME ZONE 'UTC')::date) n WHERE n.managed AND n.declined),
     ARRAY(SELECT s.bill_month FROM app.b124_invoice_stops s WHERE s.org_id=p_org AND s.lease_id=p_lease
       UNION SELECT o.month_start FROM app.b008_monthly_rent_occurrences o WHERE o.org_id=p_org AND o.lease_id=p_lease ORDER BY 1),
     app.j32_flag_on(p_org,'full_bill_v1'),
@@ -43,47 +47,64 @@ $$;
 REVOKE ALL ON FUNCTION app.mgt202_facts(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.mgt202_facts(uuid,uuid) TO service_role;
 
--- A move-out day after the lease's own end date keeps the room for those days too. Another lease in the same room or unit then would be
--- charged for them as well. The rule on leases.term can't see this: the term stops at the end date.
+-- Which days of a room or unit a lease has. leases.term and its exclusion rule know only leases that are pending or active, and only up to
+-- the end date. The bill planners go by the move-out day: also after the end date, and for a lease that has ended. So on top of the term:
+--   pending or active: the days after its end date up to its move-out day;
+--   ended or terminated: from its start to its move-out day. After an early move-out the days that follow are free again.
+-- A lease without a recorded day keeps the rules from before. A draft or cancelled lease has no days.
+--
+-- The first other lease that already has days this lease would get with p_day; NULL is the day being removed, and an active lease then
+-- runs on without an end. end_date is the last day the other lease is known to have, NULL when it has none.
 CREATE FUNCTION app.mgt202_overlap(p_org uuid, p_lease uuid, p_day date) RETURNS TABLE(lease_id uuid, start_date date, end_date date)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT o.id, o.start_date, o.end_date FROM public.leases l
+  SELECT o.id, o.start_date, nullif(h.until, 'infinity'::date)
+    FROM (SELECT x.*, CASE WHEN x.status::text IN ('ended','terminated') THEN x.start_date ELSE x.end_date + 1 END AS from_day,
+        coalesce(p_day, CASE WHEN x.status::text IN ('ended','terminated') THEN coalesce(x.terminated_on, x.end_date) ELSE 'infinity'::date END) AS to_day
+      FROM public.leases x WHERE x.org_id=p_org AND x.id=p_lease AND x.status::text IN ('pending_signature','active','ended','terminated')) l
     JOIN public.leases o ON o.org_id=l.org_id AND o.unit_id=l.unit_id AND o.id<>l.id
       AND (o.target_room_id=l.target_room_id OR o.target_unit_id IS NOT NULL OR l.target_unit_id IS NOT NULL)
-   WHERE l.org_id=p_org AND l.id=p_lease AND p_day > l.end_date AND o.start_date <= p_day
-     AND o.status::text IN ('pending_signature','active','ended','terminated')
-     AND CASE WHEN o.status::text IN ('ended','terminated') THEN coalesce(o.moved_out_on, o.terminated_on, o.end_date)
-              ELSE greatest(coalesce(o.end_date, 'infinity'::date), o.moved_out_on) END > l.end_date
+    CROSS JOIN LATERAL (SELECT CASE
+      WHEN o.status::text IN ('pending_signature','active') THEN greatest(coalesce(o.end_date, 'infinity'::date), o.moved_out_on)
+      WHEN o.status::text IN ('ended','terminated') THEN coalesce(o.moved_out_on,
+        -- An older lease that ended without a day already gave way when this one was made.
+        CASE WHEN o.start_date > l.start_date THEN coalesce(o.terminated_on, o.end_date) END) END AS until) h
+   WHERE l.from_day <= l.to_day AND o.start_date <= l.to_day AND h.until >= greatest(l.from_day, o.start_date)
    ORDER BY o.start_date, o.id LIMIT 1
 $$;
 REVOKE ALL ON FUNCTION app.mgt202_overlap(uuid,uuid,date) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.mgt202_overlap(uuid,uuid,date) TO service_role;
 
--- One at a time per unit, held until the end of the transaction. Taken after the lease row.
+-- One at a time per unit, until the end of the transaction. The key is the one MGT-185A's triggers already take for the unit on every
+-- write of a lease, its parties or its papers. A second key could be taken in the other order and stop both sessions.
 CREATE FUNCTION app.mgt202_space_lock(p_unit uuid) RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT pg_advisory_xact_lock(hashtext('lease-space'), hashtext(p_unit::text))
+  SELECT pg_advisory_xact_lock(hashtextextended('mgt185a:'||p_unit::text, 0))
 $$;
 REVOKE ALL ON FUNCTION app.mgt202_space_lock(uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.mgt202_space_lock(uuid) TO service_role;
 
--- The same rule for every writer, from both sides: the day that is recorded, and a lease that is made or moved later.
--- Ending or activating a lease adds no days and is left alone.
+-- The same rule for every writer, from both sides: a day that is recorded, changed or removed, and a lease that is made or moved later.
+-- Ending or signing a lease gives it no days and is left alone, so the nightly run never stops here.
 CREATE FUNCTION app.mgt202_space_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE new_day boolean; new_term boolean; other uuid;
+DECLARE entered boolean; moved boolean; new_day boolean; new_term boolean; other uuid;
 BEGIN
-  new_day := NEW.moved_out_on > NEW.end_date AND (TG_OP='INSERT' OR NEW.moved_out_on IS DISTINCT FROM OLD.moved_out_on);
-  new_term := NEW.status::text IN ('pending_signature','active') AND (TG_OP='INSERT' OR OLD.status::text NOT IN ('pending_signature','active')
-    OR (NEW.start_date, NEW.end_date, NEW.target_unit_id, NEW.target_room_id) IS DISTINCT FROM (OLD.start_date, OLD.end_date, OLD.target_unit_id, OLD.target_room_id));
-  IF NOT coalesce(new_day, false) AND NOT new_term THEN RETURN NULL; END IF;
+  IF NEW.status::text NOT IN ('pending_signature','active','ended','terminated') THEN RETURN NULL; END IF;
+  entered := TG_OP='INSERT' OR OLD.status::text NOT IN ('pending_signature','active','ended','terminated');
+  moved := entered OR (NEW.start_date, NEW.target_unit_id, NEW.target_room_id) IS DISTINCT FROM (OLD.start_date, OLD.target_unit_id, OLD.target_room_id);
+  new_day := CASE WHEN NEW.moved_out_on IS NULL THEN NOT entered AND OLD.moved_out_on IS NOT NULL
+    ELSE moved OR NEW.moved_out_on IS DISTINCT FROM OLD.moved_out_on END;
+  new_term := NEW.status::text IN ('pending_signature','active') AND (moved OR NEW.end_date IS DISTINCT FROM OLD.end_date
+    OR OLD.status::text NOT IN ('pending_signature','active'));
+  IF NOT new_day AND NOT new_term THEN RETURN NULL; END IF;
   PERFORM app.mgt202_space_lock(NEW.unit_id);
   IF new_day THEN SELECT o.lease_id INTO other FROM app.mgt202_overlap(NEW.org_id, NEW.id, NEW.moved_out_on) o; END IF;
   IF other IS NULL AND new_term THEN
     SELECT l.id INTO other FROM public.leases l
-      WHERE l.org_id=NEW.org_id AND l.unit_id=NEW.unit_id AND l.id<>NEW.id AND l.moved_out_on > l.end_date
+      CROSS JOIN LATERAL (SELECT CASE WHEN l.status::text IN ('ended','terminated') THEN l.start_date ELSE l.end_date + 1 END AS from_day) h
+      WHERE l.org_id=NEW.org_id AND l.unit_id=NEW.unit_id AND l.id<>NEW.id AND l.status::text IN ('pending_signature','active','ended','terminated')
         AND (l.target_room_id=NEW.target_room_id OR l.target_unit_id IS NOT NULL OR NEW.target_unit_id IS NOT NULL)
-        AND NEW.start_date <= l.moved_out_on AND (NEW.end_date IS NULL OR NEW.end_date > l.end_date) LIMIT 1;
+        AND h.from_day <= l.moved_out_on AND NEW.start_date <= l.moved_out_on AND coalesce(NEW.end_date, 'infinity'::date) >= h.from_day LIMIT 1;
   END IF;
   IF other IS NOT NULL THEN
     RAISE EXCEPTION 'lease overlaps lease % by its move-out date', other USING ERRCODE='exclusion_violation'; END IF;
@@ -199,7 +220,8 @@ BEGIN
         AND (a.old_row->>'moved_out_on')::date IS NOT DISTINCT FROM p_old AND (a.new_row->>'moved_out_on')::date IS NOT DISTINCT FROM p_new) THEN
     RAISE EXCEPTION 'MGT-202: no move-out date to tell about' USING ERRCODE='42501';
   END IF;
-  INSERT INTO app.mgt202_changes(org_id,lease_id,actor_id,old_day,new_day,runs_to_day) VALUES (p_org,p_lease,actor,p_old,p_new,p_runs)
+  INSERT INTO app.mgt202_changes(org_id,lease_id,actor_id,old_day,new_day,runs_to_day,notice_stands) VALUES (p_org,p_lease,actor,p_old,p_new,p_runs,
+    p_new IS NULL AND (SELECT f.tenant_notice FROM app.mgt202_facts(p_org,p_lease) f))
     RETURNING * INTO STRICT h;
   -- Without the center nobody could open it, and an old notice must not appear when it is turned on later.
   IF NOT app.j32_flag_on(p_org,'notification_center_v2') THEN RETURN; END IF;
@@ -218,9 +240,9 @@ GRANT EXECUTE ON FUNCTION app.mgt202_notify(uuid,uuid,date,date,boolean) TO serv
 
 -- What a listed row says. Only the signed-in recipient's own rows.
 CREATE FUNCTION app.mgt202_notice_content(p_org uuid, p_recipients uuid[])
-RETURNS TABLE(recipient_id uuid, company text, place text, day date, runs_to_day boolean)
+RETURNS TABLE(recipient_id uuid, company text, place text, day date, runs_to_day boolean, notice_stands boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT r.id, o.name, concat_ws(' ', p.name, u.label, rm.label), h.new_day, h.runs_to_day
+  SELECT r.id, o.name, concat_ws(' ', p.name, u.label, rm.label), h.new_day, h.runs_to_day, h.notice_stands
   FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id
   JOIN app.mgt202_changes h ON h.org_id=e.org_id AND h.id=e.mgt202_change_id
   JOIN public.organizations o ON o.id=h.org_id JOIN public.leases l ON l.org_id=h.org_id AND l.id=h.lease_id

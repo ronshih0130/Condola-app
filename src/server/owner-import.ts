@@ -650,6 +650,8 @@ export type ExistingIndex = {
   tenantsByPhone: Map<string, TenantRef[]>;
   tenantsByHash: Map<string, TenantRef[]>;
   leases: IndexedLease[];
+  /** MGT-202: days a recorded move-out date takes besides the leases above; roomLabel is null for a whole unit. */
+  taken: { unitId: string; roomLabel: string | null; from: string; to: string }[];
 };
 
 /** `properties` are the names of what the owner owns today. */
@@ -688,6 +690,7 @@ export function emptyIndex(): ExistingIndex {
     tenantsByPhone: new Map(),
     tenantsByHash: new Map(),
     leases: [],
+    taken: [],
   };
 }
 
@@ -839,6 +842,11 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     else if (overlaps.length > 0) {
       const samePerson = Boolean(base.tenantId) && overlaps.some((lease) => lease.tenantId === base.tenantId);
       issues.push({ line: row.line, severity: "error", key: samePerson ? "im_e_terms" : "im_e_occupied" });
+      base.blocked = true;
+      return base;
+    } else if (index.taken.some((days) => days.unitId === base.unitId && (row.kind !== "room" || days.roomLabel === null || days.roomLabel === row.roomLabel)
+      && rangesOverlap(days.from, days.to, row.startDate, row.endDate))) {
+      issues.push({ line: row.line, severity: "error", key: "im_e_occupied" });
       base.blocked = true;
       return base;
     } else base.createLease = true;

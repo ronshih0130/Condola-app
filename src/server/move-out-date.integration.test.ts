@@ -7,15 +7,18 @@ import { sessionLanding } from "./b064-notification-landing";
 import { buildStoredConsent } from "./consent";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { ORG2_ID } from "./ids";
+import { commitImportBatch, dryRunImport } from "./import-batch";
 import { readMgt180Lease } from "./mgt180-lease-page";
 import { moveOutDateOffered, saveMoveOutDate, type MoveOutChange } from "./move-out-date";
+import { recordMoveOutNotice } from "./move-out-notice";
 import { centerSessionOpen, centerSessionPage } from "./notification-center";
+import type { ImportRequestRow } from "./owner-import";
 import { ORG_ID, USERS, scheduleHarness, type Who } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 
 // MGT-202: a private database copy, the real page reader, writer, bill issue command and nightly run.
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, manager: Session, accountant: Session;
-let today: string, thisMonth: string, next: string, after: string, third: string;
+let today: string, past: string, thisMonth: string, next: string, after: string, third: string;
 const env = process.env.MOVE_OUT_NOTICE_ENABLED;
 const shift = (month: string, by: number) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1 + by, 1)).toISOString().slice(0, 7);
 const days = (day: string, by: number) => new Date(Date.parse(`${day}T00:00:00Z`) + by * 86_400_000).toISOString().slice(0, 10);
@@ -35,7 +38,7 @@ test.before(async () => {
   await enableFullBillForTest(h.db, ORG_ID);
   for (const key of ["billing_previews", "monthly_rent_posting"]) await flag(key, true);
   today = (await one("SELECT (now() AT TIME ZONE 'Asia/Taipei')::date::text AS d", [])).d;
-  thisMonth = today.slice(0, 7); next = shift(thisMonth, 1); after = shift(thisMonth, 2); third = shift(thisMonth, 3);
+  thisMonth = today.slice(0, 7); past = shift(thisMonth, -1); next = shift(thisMonth, 1); after = shift(thisMonth, 2); third = shift(thisMonth, 3);
 });
 test.after(async () => {
   if (env === undefined) delete process.env.MOVE_OUT_NOTICE_ENABLED; else process.env.MOVE_OUT_NOTICE_ENABLED = env;
@@ -61,6 +64,38 @@ async function neighbour(id: string, start: string, end: string, on?: Client) {
       SELECT org_id,property_id,unit_id,target_unit_id,'active','imported',$2,$3,'TWD',$4 FROM leases WHERE id=$1 RETURNING id`, [id, start, end, RENT])).rows[0].id as string;
   } finally { if (!on) await c.end(); }
 }
+/** A tenant who pays, so that the planner can bill the lease. */
+async function tenant(id: string, on?: Client) {
+  const payer = (await one("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'合成租客',true) RETURNING id", [ORG_ID])).id;
+  await (on ?? h.db).query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, id, payer]);
+  return id;
+}
+const nextLease = async (id: string, start: string, end = "2032-12-31") => tenant(await neighbour(id, start, end));
+/** The nightly run, for a lease whose end date and day have passed. */
+async function nightly(id: string) {
+  await h.db.query("UPDATE leases SET id_retention_auto_end=false WHERE id=$1", [id]);
+  await h.db.query("SELECT public.expire_formed_leases()");
+  assert.equal((await one("SELECT status::text FROM leases WHERE id=$1", [id])).status, "ended");
+}
+/** Who the planner would bill for every day from the first to the last month. Two leases for one day fail here. */
+async function billedDays(ids: string[], first: string, final: string) {
+  const who = new Map<string, string>();
+  for (let month = first; month <= final; month = shift(month, 1)) for (const id of ids) {
+    const row = await plan(id, month);
+    if (row?.state !== "ready") continue;
+    assert.ok(row.periodStart && row.periodEnd);
+    for (let day = row.periodStart; day <= row.periodEnd; day = days(day, 1)) {
+      assert.ok(!who.has(day), `${day} would be billed twice`);
+      who.set(day, id);
+    }
+  }
+  return who;
+}
+/** The two leases follow each other: the first up to its last day, the second from the day after, and no day is left out. */
+async function follows(first: string, second: string, day: string) {
+  const who = await billedDays([first, second], past, next);
+  for (let at = `${past}-01`; at <= last(next); at = days(at, 1)) assert.equal(who.get(at), at <= day ? first : second, at);
+}
 async function page(id: string, who = admin) {
   const read = await readMgt180Lease(who, id, { moveOutForm: true });
   assert.equal(read.state, "ready");
@@ -75,7 +110,7 @@ const change = (id: string, f: Pick<MoveOutFacts, "version">, day: string | null
   ({ leaseId: id, version: f.version, day, reason: "日期填錯", idempotencyKey: randomUUID(), ...over });
 const save = async (id: string, day: string | null, over: Partial<MoveOutChange> = {}, who = admin) => saveMoveOutDate(who, change(id, await facts(id), day, over));
 const stored = async (id: string) => (await one("SELECT moved_out_on::text AS day FROM leases WHERE id=$1", [id])).day as string | null;
-type PlanRow = { leaseId: string; state: string; reason: string | null; totalMinor: string | null; digest: string | null };
+type PlanRow = { leaseId: string; periodStart: string | null; periodEnd: string | null; state: string; reason: string | null; totalMinor: string | null; digest: string | null };
 async function plan(id: string, month: string): Promise<PlanRow | undefined> {
   const c = await h.begin("admin");
   try { return ((await h.call(c, "j32_full_bill_preview", [`${month}-01`])) as unknown as { rows: PlanRow[] }).rows.find(row => row.leaseId === id); } finally { await h.close(c); }
@@ -98,7 +133,7 @@ const keys = (f: MoveOutFacts, day: string) => moveOutLines(f, day).map(line => 
 test("MGT-202-AC2/3: the month's bill runs up to the day and no later bill is made", async () => {
   const id = await lease(), day = `${next}-10`;
   assert.deepEqual((await page(id)).moveOut?.act, true);
-  assert.deepEqual(moveOutLines(await facts(id), day), [{ key: "runs", month: next, day }, { key: "electricity", month: next, day }, { key: "taken", until: "2032-12-31" }]);
+  assert.deepEqual(moveOutLines(await facts(id), day), [{ key: "runs", month: next, day }, { key: "electricity", months: [next], bill: true }, { key: "taken", until: "2032-12-31" }]);
   assert.deepEqual(await save(id, day, { reason: "" }), { state: "saved", day });
   assert.equal((await plan(id, next))?.totalMinor, String(RENT / 30 * 10));
   assert.equal(await issue(id, next), "created");
@@ -130,7 +165,7 @@ test("MGT-202-AC4: a bill made with the first date stays, and the days after it 
   await save(id, `${next}-10`);
   assert.equal(await issue(id, next), "created");
   const before = await billsOf(id), f = await facts(id), gap = { key: "gap", from: `${next}-11`, to: last(next) };
-  assert.deepEqual(moveOutLines(f, `${next}-20`).slice(0, 3), [{ key: "earlierDay", month: next, day: `${next}-20` }, { key: "electricity", month: next, day: `${next}-20` }, { ...gap, to: `${next}-20` }]);
+  assert.deepEqual(moveOutLines(f, `${next}-20`).slice(0, 3), [{ key: "earlierDay", month: next, day: `${next}-20` }, { key: "electricity", months: [thisMonth, next], bill: true }, { ...gap, to: `${next}-20` }]);
   assert.deepEqual(moveOutLines(f, `${next}-05`).slice(0, 3).map(line => line.key), ["earlierDay", "electricity", "refund"]);
   assert.deepEqual(moveOutLines(f, `${after}-05`).slice(0, 3), [{ key: "earlierDay", month: next, day: `${next}-10` }, gap, { key: "runs", month: after, day: `${after}-05` }]);
   assert.deepEqual(moveOutRemovalLines(f), [{ key: "earlierDay", month: next, day: `${next}-10` }, gap]);
@@ -196,6 +231,11 @@ test("MGT-202: a day another lease already has is refused, recorded or corrected
   assert.equal((await save(id, end)).state, "saved");
   // The older form writes the row directly: the database refuses it as well.
   await assert.rejects(h.db.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [id, start]), { code: "23P01" });
+  const old = new Client({ connectionString: process.env.DATABASE_URL });
+  await old.connect();
+  try {
+    await assert.rejects(recordMoveOutNotice(old, { orgId: ORG_ID, actorUserId: USERS.admin, liveOrgId: ORG_ID, environment: "live", leaseId: id, movedOutOn: start }), { code: "23P01" });
+  } finally { await old.end(); }
   // Two rooms of one unit don't meet; the same room does.
   const unit = (await one("INSERT INTO units(org_id,property_id,label,rental_mode) SELECT org_id,property_id,'6F','by_room' FROM leases WHERE id=$1 RETURNING id", [id])).id;
   const [a, b] = await Promise.all(["A", "B"].map(async label => (await one("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,$3) RETURNING id", [ORG_ID, unit, label])).id as string));
@@ -206,6 +246,121 @@ test("MGT-202: a day another lease already has is refused, recorded or corrected
   assert.equal((await save(inA, start)).state, "saved");
   await assert.rejects(room(a, start, "2032-12-31"), { code: "23P01" });
   assert.ok(await room(a, days(start, 1), "2032-12-31"), "from the day after");
+});
+
+test("MGT-202: an ended lease keeps its days up to the recorded one, so no day is billed for two leases (A, B)", async () => {
+  // A: ended on its last day; a new lease from the middle of that month would be billed for the same days.
+  const a = await lease({ end: last(past) });
+  assert.equal((await save(a, last(past))).state, "saved");
+  await nightly(a);
+  await assert.rejects(neighbour(a, `${past}-15`, "2032-12-31"), { code: "23P01" });
+  await assert.rejects(neighbour(a, last(past), "2032-12-31"), { code: "23P01" }, "the last day itself");
+  await follows(a, await nextLease(a, `${thisMonth}-01`), last(past));
+
+  // B: a wrong early day let the next lease in; correcting it into that lease is refused, up to the day before it is not.
+  const b = await lease({ end: last(shift(past, -1)) });
+  assert.equal((await save(b, `${past}-02`)).state, "saved");
+  await nightly(b);
+  const after = await nextLease(b, `${past}-10`);
+  assert.deepEqual(await save(b, `${past}-20`), { state: "overlap", leaseId: after, startDate: `${past}-10`, endDate: "2032-12-31" });
+  await assert.rejects(h.db.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [b, `${past}-20`]), { code: "23P01" });
+  assert.equal(await stored(b), `${past}-02`);
+  assert.equal((await save(b, `${past}-09`)).state, "saved");
+  await follows(b, after, `${past}-09`);
+  // The other lease has ended too: its own recorded day counts, no longer its end date.
+  await h.db.query("UPDATE leases SET status='ended', moved_out_on=$2 WHERE id=$1", [after, `${past}-12`]);
+  assert.equal((await save(b, `${past}-11`)).state, "overlap");
+  await billedDays([b, after], past, next);
+  // A lease that was cancelled has no days.
+  await withoutTriggers(["leases"], async () => { await h.db.query("UPDATE leases SET status='cancelled' WHERE id=$1", [after]); });
+  assert.equal((await save(b, `${past}-11`)).state, "saved");
+  await withoutTriggers(["leases"], async () => { await h.db.query("UPDATE leases SET status='cancelled' WHERE id=$1", [b]); });
+  await follows(b, await nextLease(b, `${past}-01`), days(`${past}-01`, -1));
+});
+
+test("MGT-202: a date can't be removed while the next lease has the days after it", async () => {
+  const id = await lease({ end: last(thisMonth) });
+  assert.equal((await save(id, last(thisMonth))).state, "saved");
+  const second = await nextLease(id, `${next}-01`);
+  assert.deepEqual(await save(id, null), { state: "overlap", leaseId: second, startDate: `${next}-01`, endDate: "2032-12-31" });
+  await assert.rejects(h.db.query("UPDATE leases SET moved_out_on=NULL WHERE id=$1", [id]), { code: "23P01" });
+  assert.equal(await stored(id), last(thisMonth));
+  await follows(id, second, last(thisMonth));
+  await withoutTriggers(["leases"], async () => { await h.db.query("UPDATE leases SET status='cancelled' WHERE id=$1", [second]); });
+  assert.deepEqual(await save(id, null), { state: "saved", day: null });
+  assert.equal((await plan(id, next))?.totalMinor, String(RENT));
+});
+
+test("MGT-202: after an early move-out the next lease starts the day after, once the first has ended", async () => {
+  const id = await lease({ end: last(past) }), day = `${past}-10`;
+  assert.equal((await save(id, day)).state, "saved");
+  // AC5: until the end date the room stays taken by the rule from before.
+  await assert.rejects(neighbour(id, days(day, 1), "2032-12-31"), { code: "23P01" });
+  await nightly(id);
+  await assert.rejects(neighbour(id, day, "2032-12-31"), { code: "23P01" });
+  await follows(id, await nextLease(id, days(day, 1)), day);
+});
+
+test("MGT-202: leases without any recorded date work as before", async () => {
+  // The first is past its end date, still active and without a date; or it ended without one.
+  const id = await lease({ end: last(past) });
+  assert.ok(await neighbour(id, `${thisMonth}-01`, "2032-12-31"));
+  const ended = await lease({ end: last(past) });
+  await h.db.query("UPDATE leases SET status='ended' WHERE id=$1", [ended]);
+  const second = await neighbour(ended, `${past}-15`, `${past}-20`);
+  await h.db.query("UPDATE leases SET end_date=$2 WHERE id=$1", [second, `${past}-18`]);
+  // The old end date of the first doesn't block recording a day for the second.
+  assert.equal((await save(second, `${past}-25`)).state, "saved");
+  assert.equal((await save(second, null)).state, "saved");
+  assert.equal((await one("SELECT count(*)::int AS n FROM leases WHERE unit_id=(SELECT unit_id FROM leases WHERE id=$1)", [ended])).n, 2);
+});
+
+test("MGT-202: a new lease and a day written directly in the same unit wait for each other and never block both", async () => {
+  const other = async (work: (c: Client) => Promise<unknown>) => {
+    const c = new Client({ connectionString: process.env.DATABASE_URL });
+    await c.connect();
+    try { await c.query("BEGIN"); await work(c); await c.query("COMMIT"); } finally { await c.end(); }
+  };
+  const dated = (id: string) => (c: Client) => c.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [id, `${past}-20`]);
+  const made = (id: string) => async (c: Client) => tenant(await neighbour(id, `${thisMonth}-01`, "2032-12-31", c), c);
+  for (const first of ["lease", "date"] as const) {
+    const id = await lease({ end: `${past}-10` });
+    let waiting: Promise<unknown> = Promise.resolve();
+    await other(async c => {
+      // The first session writes, the second starts and waits, then the first writes again in the same unit.
+      const second = first === "lease" ? await neighbour(id, `${thisMonth}-01`, "2032-12-31", c) : null;
+      if (!second) await dated(id)(c);
+      waiting = other(first === "lease" ? dated(id) : made(id));
+      waiting.catch(() => {});
+      await new Promise(resolve => setTimeout(resolve, 300));
+      if (second) await tenant(second, c); else await c.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [id, `${past}-21`]);
+    });
+    await waiting;
+    const second = (await one("SELECT id FROM leases WHERE unit_id=(SELECT unit_id FROM leases WHERE id=$1) AND id<>$1", [id])).id;
+    const who = await billedDays([id, second], past, next);
+    assert.deepEqual([who.get(await stored(id) ?? ""), who.get(`${thisMonth}-01`)], [id, second]);
+  }
+});
+
+test("MGT-202: the import preview names the row whose lease starts on days of an ended lease, and the database agrees", async () => {
+  const mark = randomUUID().slice(0, 8);
+  const row = (over: Partial<ImportRequestRow>): ImportRequestRow => ({ line: 2, propertyName: `合成匯入${mark}`, address: `台北市大安區合成路${mark}號`, ownerName: `合成屋主${mark}`, ownerEmail: "", rentalMode: "整層", unitLabel: "5F",
+    roomLabel: "", roomType: "", area: "12", rent: "30000", tenantName: "合成租客一", tenantPhone: "0912000221", tenantEmail: "", startDate: "2025-01-01", endDate: "2032-12-31", deposit: "0", dueDay: "5", electricity: "",
+    rate: "", billKwh: "", billAmount: "", opening: "", depositReason: "", rateReason: "", notes: "", ...over });
+  const next1 = (startDate: string) => row({ line: 7, tenantName: "合成租客二", tenantPhone: "0912000222", startDate });
+  assert.deepEqual((await commitImportBatch(admin, { fileName: `a-${mark}.csv`, rows: [row({})] })).errors, []);
+  const { id } = await one("SELECT l.id FROM leases l JOIN properties p ON p.id=l.property_id WHERE p.name=$1", [`合成匯入${mark}`]);
+  await h.db.query("UPDATE leases SET end_date=$2, moved_out_on=$2 WHERE id=$1", [id, last(past)]);
+  await nightly(id);
+  const errors = (result: { errors: { line: number; key: string }[] }) => result.errors.map(issue => [issue.line, issue.key]);
+  assert.deepEqual(errors(await dryRunImport(admin, { fileName: `b-${mark}.csv`, rows: [next1(`${past}-15`)] })), [[7, "im_e_occupied"]]);
+  const refused = await commitImportBatch(admin, { fileName: `b-${mark}.csv`, rows: [next1(`${past}-15`)] });
+  assert.deepEqual([errors(refused), refused.created.leases], [[[7, "im_e_occupied"]], 0]);
+  await assert.rejects(neighbour(id, `${past}-15`, "2032-12-31"), { code: "23P01" });
+  assert.deepEqual(errors(await dryRunImport(admin, { fileName: `c-${mark}.csv`, rows: [next1(`${thisMonth}-01`)] })), []);
+  assert.equal((await commitImportBatch(admin, { fileName: `c-${mark}.csv`, rows: [next1(`${thisMonth}-01`)] })).created.leases, 1);
+  const second = (await one("SELECT id FROM leases WHERE unit_id=(SELECT unit_id FROM leases WHERE id=$1) AND id<>$1", [id])).id;
+  await follows(id, second, last(past));
 });
 
 test("MGT-202: a date and a new lease in the same unit at the same moment never both stand", async () => {
@@ -280,7 +435,7 @@ test("MGT-202-AC4b: after the nightly run ended the lease the day can be correct
   const f = await facts(id);
   assert.deepEqual([f.ended, f.day], [true, day]);
   assert.ok(!keys(f, today).some(key => key === "ends" || key === "taken"));
-  assert.deepEqual(await save(id, days(today, 1)), { state: "invalid" });
+  assert.deepEqual(await save(id, days(today, 1)), { state: "afterToday" });
   await assert.rejects(save(id, null), { key: "errors.required" });
   for (const other of [today, days(today, -10), "2025-01-01"]) assert.deepEqual(await save(id, other), { state: "saved", day: other });
   assert.deepEqual(await save(id, "2024-12-31"), { state: "beforeStart" });
@@ -363,6 +518,10 @@ test("MGT-202-AC7: a standing move-out notice gives the planned day; staff save 
   assert.equal((await plan(id, next))?.totalMinor, String(RENT / 30 * 18));
   assert.deepEqual(await notice(), before);
   assert.equal((await facts(id)).planned, planned);
+  assert.equal((await facts(id)).tenantNotice, true);
+  assert.equal((await save(id, null)).state, "saved");
+  assert.deepEqual((await h.db.query("SELECT new_day::text AS day, notice_stands AS stands FROM app.mgt202_changes WHERE lease_id=$1 ORDER BY id", [id])).rows,
+    [{ day: `${next}-18`, stands: false }, { day: null, stands: true }]);
 });
 
 test("MGT-202-AC6: tenants who have joined get one notice per change, with that day's sentence; nobody else does", async () => {

@@ -187,7 +187,7 @@ async function moveOutCopy(c: Client, session: Session, rows: GatewayRowV3[]): P
   const ids = rows.filter(r => r.kind === "move_out_date_changed").map(r => r.recipient_id!);
   if (!ids.length) return rows;
   const found = new Map((await c.query<MoveOutNotice & { recipient_id: string }>(
-    "SELECT recipient_id::text,company,place,day::text,runs_to_day AS runs FROM app.mgt202_notice_content($1,$2)", [session.orgId, ids])).rows.map(r => [r.recipient_id, r]));
+    `SELECT recipient_id::text,company,place,day::text,runs_to_day AS runs,notice_stands AS "noticeStands" FROM app.mgt202_notice_content($1,$2)`, [session.orgId, ids])).rows.map(r => [r.recipient_id, r]));
   return rows.map(row => {
     const notice = found.get(row.recipient_id ?? "");
     if (!notice) return row;

@@ -327,6 +327,7 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
             startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={editing.version} />
         : lease.moveOut?.form ? <MoveOutForm key={lease.moveOut.form.version} leaseId={id} facts={lease.moveOut.form} idempotencyKey={randomUUID()} action={actionSaveMoveOutDate} />
         : query.saved === "moveout" && lease.moveOut?.act && lease.movedOutOn ? <LeaseTermsSaved text={mgt202.saved} />
+        : query.saved === "moveout-removed" && lease.moveOut?.act && !lease.movedOutOn ? <LeaseTermsSaved text={mgt202.removed} />
         : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined} />
     {successor && <Mgt180Successor leaseId={successor} />}
     {!signingTop && signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>}

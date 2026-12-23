@@ -1048,6 +1048,21 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
       [session.orgId, input.startDate, input.endDate, space.kind, space.id, space.unit_id, Boolean(renewal)],
     );
     if (clash) throw new FlowError("errors.roomLease", { start: clash.start_date, end: clash.end_date });
+    // MGT-202: a recorded move-out day also takes the days after the end date, and those of a lease that has ended. The trigger on leases
+    // (app.mgt202_space_guard) has the last word; here the sentence can name the days.
+    const taken = await maybe<{ start_date: string; end_date: string }>(
+      client,
+      `SELECT l.start_date::text AS start_date, l.moved_out_on::text AS end_date
+         FROM leases l
+        WHERE l.org_id = $1 AND l.unit_id = $5::uuid AND l.status IN ('pending_signature','active','ended','terminated')
+          AND ($4::uuid IS NULL OR l.target_unit_id IS NOT NULL OR l.target_room_id = $4::uuid)
+          AND l.moved_out_on >= greatest($2::date, CASE WHEN l.status IN ('ended','terminated') THEN l.start_date ELSE l.end_date + 1 END)
+          AND coalesce($3::date, 'infinity'::date) >= CASE WHEN l.status IN ('ended','terminated') THEN l.start_date ELSE l.end_date + 1 END
+        ORDER BY l.start_date, l.id
+        LIMIT 1`,
+      [session.orgId, input.startDate, input.endDate, space.kind === "room" ? space.id : null, space.unit_id],
+    );
+    if (taken) throw new FlowError("errors.roomLease", { start: taken.start_date, end: taken.end_date });
     let carryRoomInvite = false;
     // Test environments only: with too few of today's Emails left for this signing, nothing below is written.
     const mailTarget = {propertyId: space.property_id, tenantContactId, coTenants, newTenantEmail: email};

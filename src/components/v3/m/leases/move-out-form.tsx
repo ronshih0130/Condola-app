@@ -52,13 +52,13 @@ export function MoveOutForm({ leaseId, facts: initial, idempotencyKey, action }:
     setBusy(true);
     const result = await action({ leaseId, version: facts.version, day: removing ? null : day, reason, idempotencyKey: requestId.current })
       .catch(() => ({ state: "failed", error: "" }) as const);
-    if (result.state === "saved") { window.location.replace(result.day === null ? page : `${page}?saved=moveout#lease-terms`); return; }
+    if (result.state === "saved") { window.location.replace(`${page}?saved=${result.day === null ? "moveout-removed" : "moveout"}#lease-terms`); return; }
     submitting.current = false;
     setBusy(false);
     // What was typed stays in every refusal.
-    if (result.state === "beforeStart" || result.state === "invalid") setProblem(result.state);
-    else if (result.state === "overlap") setRefusal(<>{copy.overlap(result.startDate, result.endDate)} <Link href={`/m/leases/${encodeURIComponent(result.leaseId)}`}>{copy.viewLease}</Link></>);
+    if (result.state === "overlap") setRefusal(<>{copy.overlap(result.startDate, result.endDate)} <Link href={`/m/leases/${encodeURIComponent(result.leaseId)}`}>{copy.viewLease}</Link></>);
     else if (result.state === "failed") setRefusal(result.error ? errorText(t, result.error) : renewalV3Copy("zh-TW").saveFailed);
+    else if (result.state !== "stale") setProblem(result.state);
     else {
       if (result.facts) setFacts(result.facts);
       if (result.facts?.day === null || result.facts?.ended) setRemoving(false);
@@ -69,14 +69,14 @@ export function MoveOutForm({ leaseId, facts: initial, idempotencyKey, action }:
 
   return <form noValidate method="post" className="v3-move-out" data-testid="mgt202-form" aria-busy={busy} onSubmit={submit}>
     {(refusal || facts.blocked) && <div className="alert bad" role="alert" ref={alert}><span>{facts.blocked ? <Blocked blocked={facts.blocked} /> : refusal}</span></div>}
-    {removing ? <p ref={heading} tabIndex={-1}>{copy.removeAsk}{facts.planned === null && copy.removeAfter}</p> : <>
+    {removing ? <p ref={heading} tabIndex={-1}>{facts.planned !== null && facts.tenantNotice ? copy.removeAskNotice(facts.planned) : <>{copy.removeAsk}{facts.planned === null && copy.removeAfter}</>}</p> : <>
       <p>{copy.intro}</p>
       {facts.planned !== null && !correcting && <p data-testid="mgt202-notice">{copy.notice(facts.planned)}</p>}
       <div className="fg"><label className="f" htmlFor="mgt202-day">{copy.label}</label>
         <input ref={date} className="inp" type="date" id="mgt202-day" min={facts.startDate} max={latestDay(facts)} value={day} disabled={busy}
           aria-invalid={problem ? true : undefined} aria-describedby={problem ? "mgt202-day-error" : undefined}
           onChange={event => { setDay(event.target.value); setProblem(null); }} />
-        {problem && <p className="alert bad" role="alert" id="mgt202-day-error">{problem === "beforeStart" ? copy.beforeStart : t("i_date_invalid")}</p>}</div>
+        {problem && <p className="alert bad" role="alert" id="mgt202-day-error">{problem === "invalid" ? t("i_date_invalid") : copy[problem]}</p>}</div>
     </>}
     <div className="v3-move-out-effects" aria-live="polite" data-testid="mgt202-effects">{lines.map(line => {
       const text = moveOutLineText(line, facts);
