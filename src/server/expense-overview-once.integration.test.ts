@@ -152,7 +152,7 @@ test("a page of expenses goes through the reports once, not once for each expens
       t.diagnostic(`${said}; ${deductions} deductions: ${ofDeductions} read`);
       assert.ok(reached > 2 && carried > 2 && ofDeductions > 0 && ofNext > 0 && own > 0, `the page has corrections, and the two are a part of the whole: ${said}`);
       // The function itself reads the reports three times, for any number of expenses: those that hold one, those a correction reached, and the names of their months.
-      assert.ok(own < reports * 5, said);
+      assert.ok(own < reports * 5, `the function goes through the reports again and again: ${said}`);
       assert.ok(ofDeductions < deductions * 10, `${statistics}, ${page.length} expenses and ${deductions} deductions: ${ofDeductions} rows of the deductions were read`);
     }
   }
