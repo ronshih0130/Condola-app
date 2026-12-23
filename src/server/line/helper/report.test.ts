@@ -78,15 +78,18 @@ test("PLT-60 without AI every start word ends in 「要建立報修嗎？」「�
     const reply = await g.run(say(`房間的東西${word}`));
     assert.equal(reply.length, 1, word); assert.match(json(reply), /要建立報修嗎？/); assert.ok(json(reply).includes(FORM), word);
     assert.equal(g.draft(), null); assert.deepEqual(g.order, ["drop:false"]);
-    assert.deepEqual(await g.run(say(`我的東西${word}了`)), [], "the same matter, not twice");
+    assert.deepEqual(await g.run(say(`房間的東西${word}`)), [], "the same matter, not twice");
     assert.match(json(await g.run(say(`廁所水管${word}`))), /要建立報修嗎？/, "another matter");
     assert.match(json(await g.run(say(`@租多啦小幫手 ${word}`))), /要建立報修嗎？/, "called by name it answers");
   }
 });
 
-test("PLT-60-AC5 what counts as one matter: the first start word and the two characters before it", () => {
-  for (const [text, matter] of [["房間冷氣壞了", "冷氣壞了"], ["冷 氣壞了，馬桶塞住", "冷氣壞了"], ["你好，壞了", "壞了"], ["馬桶塞住了", "馬桶塞住"], ["大家好", ""]])
-    assert.equal(repairMatter(text), matter, text);
+test("PLT-60-AC5 what counts as one matter: the clause up to the start word, so two different repairs are never one", () => {
+  const at = new Date("2026-12-22T04:59:59Z"), next = new Date("2026-12-22T05:00:00Z"), key = (text: string, when = at) => repairMatter(text, when);
+  for (const [one, other] of [["冷氣好像壞了", "馬桶好像壞了"], ["浴室的燈真的壞了", "洗衣機真的壞了"], ["浴室排水孔不通", "廚房排水孔不通"], ["客廳的燈壞了", "廚房的燈壞了"],
+    ["我要報修", "我要報修，馬桶一直流"], ["冷氣，壞了", "馬桶，壞了"]]) assert.notEqual(key(one), key(other), `${one} / ${other}`);
+  for (const [one, same] of [["你好，房間冷氣壞了", "房間 冷氣壞了啦"], ["冷氣壞了，馬桶塞住", "冷氣壞了"], ["我要報修", "我要報修"]]) assert.equal(key(one), key(same), `${one} / ${same}`);
+  assert.equal(key("冷氣壞了"), key("冷氣壞了", next)); assert.notEqual(key("我要報修"), key("我要報修", next), "asking to report is held one hour at most");
 });
 
 test("PLT-60 the normal case: question, draft, 「確認」; the words come from the script", async () => {

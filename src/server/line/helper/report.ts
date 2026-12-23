@@ -72,7 +72,7 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     const found = await read(draft.text, "none", NO_FIELDS);
     if (found.status === "ok" && found.fields.item) return next(at, place, draft, found.fields, false, called);
     // If the draft is gone already (unsent, withdrawn), silence; otherwise the form.
-    return await store.drop(draft.id, draft.version, false) ? offer(at, called, repairMatter(event.text)) : [];
+    return await store.drop(draft.id, draft.version, false) ? offer(at, called, repairMatter(event.text, event.at)) : [];
   }
 
   async function answer(at: Where, event: Words, turn: HelperTurn, draft: HelperDraft): Promise<LineReplyMessage[]> {
@@ -104,7 +104,7 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     if (!at.person) {
       // LINE did not say who wrote this: the words are not read, only the form is offered. An edited message still ends its old draft.
       if (event.kind === "edit") await store.gone(at.channelId, at.group, messageHash(at.channelId, event.messageId, at.pepper), true);
-      return event.kind === "message" && starts && await context(at) ? offer(at, event.mentioned, repairMatter(event.text)) : [];
+      return event.kind === "message" && starts && await context(at) ? offer(at, event.mentioned, repairMatter(event.text, event.at)) : [];
     }
     const turn = await store.turn(at.channelId, at.group, at.person, messageHash(at.channelId, event.messageId, at.pepper), event.at);
     if (!turn) return [];
@@ -114,7 +114,7 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     if (says(event.raw, copy.confirm) && !event.others) return draft?.state === "review" && draft.presented ? confirm(at, null, event.at) : [];
     if (says(event.text, copy.noRepair) && !event.others) return draft && await store.drop(draft.id, draft.version, true) ? [textMessage(copy.noRepairDone)] : [];
     if (draft && (draft.state === "ask_symptom" || draft.state === "ask_time") && (event.mentioned || !event.others) && event.text) return answer(at, event, turn, draft);
-    if (starts) return turn.agreed ? start(at, event, turn.place, event.mentioned) : offer(at, event.mentioned, repairMatter(event.text));
+    if (starts) return turn.agreed ? start(at, event, turn.place, event.mentioned) : offer(at, event.mentioned, repairMatter(event.text, event.at));
     if (!event.mentioned) return [];
     const known = await context(at);
     if (!known) return [];

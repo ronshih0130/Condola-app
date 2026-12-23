@@ -266,7 +266,7 @@ test("PLT-69-AC3 the newest edit wins, in whatever order LINE delivers the edits
 test("PLT-60-AC5 one offer a day for one matter, and another matter is offered at once", async () => {
   const send = harness();
   assert.match(await send(say("房間冷氣壞了")), /要建立報修嗎？/);
-  assert.equal(await send(say("冷氣壞了啦")), "", "the same matter");
+  assert.equal(await send(say("你好，房間冷氣壞了啦")), "", "the same matter");
   assert.match(await send(say("廁所馬桶塞住")), /要建立報修嗎？/, "another matter");
   await db.query("UPDATE app.helper_quiet SET until=until-interval '2 hours'");
   const { rows } = await db.query(`SELECT q.about,(q.until+interval '2 hours') AT TIME ZONE o.timezone=date_trunc('day',now() AT TIME ZONE o.timezone)+interval '1 day' midnight
@@ -274,7 +274,7 @@ test("PLT-60-AC5 one offer a day for one matter, and another matter is offered a
   assert.equal(rows.length, 2);
   for (const row of rows) { assert.match(row.about, /^offer:[0-9a-f]{64}$/); assert.equal(row.midnight, true); }
   await db.query("UPDATE app.helper_quiet SET until=now()");
-  assert.match(await send(say("冷氣壞了")), /要建立報修嗎？/, "the next day");
+  assert.match(await send(say("房間冷氣壞了")), /要建立報修嗎？/, "the next day");
 });
 
 test("PLT-60 a draft that ran out loses its words when anyone speaks in the group", async () => {
