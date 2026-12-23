@@ -192,7 +192,8 @@ async function assertManagerShell(page: Page, role: StaffRole, width: number, ar
   await expect(avatar).toHaveAttribute("aria-expanded", "true");
   await expect(menu.getByTestId("avatar-account")).toHaveText(/我的帳號|My account/);
   await expect(menu.getByTestId("avatar-language")).toHaveText(/介面語言|Language/);
-  await expect(menu.getByTestId("sign-out")).toHaveText(/登出|Log out/);
+  // Spec-Change: the English button is "Sign out" (copy audit E11).
+  await expect(menu.getByTestId("sign-out")).toHaveText(/登出|Sign out/);
   await expect(menu.getByTestId("avatar-account")).toBeFocused();
   await expect(menu.locator('.seg a[aria-current="true"]')).toHaveCount(1);
   const resetShown = (await menu.getByTestId("reset-demo").count()) > 0;
@@ -297,7 +298,8 @@ for (const size of SIZES) {
     await page.waitForLoadState("networkidle"); // the locale switch reloads the page; click after hydration
     await avatar.click();
     await expect(page.getByTestId("locale-en")).toHaveAttribute("aria-current", "true");
-    await expect(page.getByTestId("sign-out")).toHaveText("Log out");
+    // Spec-Change: the English button is "Sign out" (copy audit E11).
+    await expect(page.getByTestId("sign-out")).toHaveText("Sign out");
     await page.getByTestId("avatar-account").click();
     await expect(page).toHaveURL(/\/m\/account$/);
     await expect(page.getByTestId("avatar-menu")).toHaveCount(0);
