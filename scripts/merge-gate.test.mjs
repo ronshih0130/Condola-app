@@ -106,7 +106,7 @@ const pr = {
 };
 const run = (id, path, extra = {}) => ({
   id, path, head_sha: sha, head_repository: { full_name: repo }, event: 'pull_request',
-  run_attempt: 1, status: 'completed', html_url: url(id),
+  run_attempt: 1, status: 'completed', conclusion: 'success', html_url: url(id),
   pull_requests: [{ number: pr.number, head: { sha }, base: pr.base }], ...extra,
 });
 const macRun = run(10, mac);
@@ -124,6 +124,7 @@ function fixture({
 } = {}) {
   const calls = [];
   const posts = [];
+  const waits = [];
   async function request(path, body) {
     calls.push(path);
     if (body) {
@@ -151,9 +152,9 @@ function fixture({
     return { total_count: items.length, jobs: page(items) };
   }
   return {
-    calls, posts, request,
+    calls, posts, waits, request,
     go: () => reconcile({
-      eventName: 'workflow_run', event, repo, runId: '99', request,
+      eventName: 'workflow_run', event, repo, runId: '99', request, wait: async ms => { waits.push(ms); },
     }),
   };
 }
@@ -212,7 +213,7 @@ test('different Linux run IDs cannot supply a missing shard', async () => {
 });
 
 test('event PR, missing Mac and partially running Linux', async () => {
-  const active = { ...linuxRun, status: 'in_progress' };
+  const active = { ...linuxRun, status: 'in_progress', conclusion: null };
   const f = fixture({
     event: { action: 'in_progress', workflow_run: active }, runs: [active],
     jobs: { 20: [row(one), row(job(2, null))] },
@@ -437,9 +438,10 @@ test('API errors and rate limits leave the gate untouched and fail the run', asy
       throw Object.assign(new Error('read unavailable'), { status });
     };
     await assert.rejects(reconcile({
-      eventName: 'workflow_run', event: { workflow_run: macRun }, repo, runId: '99', request,
+      eventName: 'workflow_run', event: { workflow_run: macRun }, repo, runId: '99', request, wait: async () => {},
     }), { name: 'ApiError' });
-    assert.equal(reads, 1);
+    // A server error or a dropped connection is read again; a refusal is not.
+    assert.equal(reads, status < 500 ? 1 : 4);
     assert.deepEqual(writes, []);
   }
 });
@@ -624,7 +626,7 @@ test('a completed Linux run with a missing, cancelled or failed machine blocks t
 });
 
 test('a retry of one machine recovers with the successes of the same run only', async () => {
-  const run = { ...linuxRun, run_attempt: 2 };
+  const run = { ...linuxRun, run_attempt: 2, status: 'in_progress', conclusion: null };
   const jobs = six.map(j => row(j));
   jobs[2].conclusion = 'failure';
   const retry = { ...jobs[2], conclusion: null, run_attempt: 2 };
@@ -632,9 +634,32 @@ test('a retry of one machine recovers with the successes of the same run only', 
   const f = fixture({ event: { workflow_run: run }, runs: [run], jobs: { 20: jobs } });
   await f.go();
   retry.conclusion = 'success';
+  Object.assign(run, { status: 'completed', conclusion: 'success' });
   await f.go();
   assert.deepEqual(f.posts.map(p => p.state), ['pending', 'success']);
   assert.equal(decide([...six, { ...retry, path: linux, run_id: 21 }]).state, 'pending');
+});
+
+test('a short GitHub delay is read again, and evidence that stays incomplete is red', async () => {
+  const event = { action: 'completed', workflow_run: linuxRun };
+  const late = () => six.map((j, i) => row({ ...j, conclusion: i === 3 ? null : 'success' }));
+  const rows = late();
+  const g = fixture({ event, runs: [linuxRun], jobs: { 20: rows } });
+  g.waits.push = ms => { assert.equal(ms, 10_000); rows[3].conclusion = 'success'; };
+  await g.go();
+  assert.deepEqual(g.posts.map(p => p.state), ['success']);
+  const f = fixture({ event, runs: [linuxRun], jobs: { 20: late() } });
+  await assert.rejects(f.go, /unfinished jobs/);
+  assert.deepEqual(f.waits, [10_000, 10_000, 10_000]);
+  assert.deepEqual(f.posts.map(p => p.state), ['failure']);
+});
+
+test('a cancelled re-run with an incomplete job list never inherits a green', async () => {
+  const again = { ...linuxRun, run_attempt: 2, conclusion: 'cancelled' };
+  const f = fixture({ event: { workflow_run: again }, runs: [again],
+    jobs: { 20: [...six.map(j => row(j)), row(job(1, 'success', 20, 2))] } });
+  await assert.rejects(f.go, /did not succeed/);
+  assert.deepEqual(f.posts.map(p => p.state), ['failure']);
 });
 
 test('main has one Linux run at a time, only the newest waits, and a started one is never cancelled', () => {
@@ -642,4 +667,5 @@ test('main has one Linux run at a time, only the newest waits, and a started one
   assert.equal(concurrency.group, "ci-shadow-linux-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'main-push' || github.run_id }}");
   assert.equal(concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
   assert.deepEqual(Object.keys(jobs), ['check'], 'no job that waits for a second machine');
+  assert.ok(!Object.hasOwn(jobs.check, 'continue-on-error'), 'a failed machine must stay failed');
 });

@@ -113,11 +113,15 @@ async function readJobs(request, repo, sha, trigger) {
     if (!validId(run.id) || !validId(run.run_attempt)) throw new EvidenceError('Invalid run identity');
     const rows = await list(request, `/actions/runs/${run.id}/jobs`, 'jobs', { filter: 'all' });
     // The run summary is a consistency check only. It cannot award a pass.
-    if (run.conclusion === 'failure' && !rows.some(j =>
-      j.run_attempt === run.run_attempt && red(j))) {
-      throw new EvidenceError('Incomplete job list for failed run');
-    }
     const matching = rows.filter(job => relevant(run.path, job.name));
+    const now = matching.filter(job => job.run_attempt === run.run_attempt);
+    if (run.status === 'completed' && run.conclusion !== 'success' && (now.length || run.conclusion === 'failure')
+        && !rows.some(j => j.run_attempt === run.run_attempt && red(j))) {
+      throw new EvidenceError('Incomplete job list for a run that did not succeed');
+    }
+    if (run.status === 'completed' && now.some(j => j.conclusion === null)) {
+      throw new EvidenceError('Completed run still lists unfinished jobs');
+    }
     for (const job of matching) {
       if (job.run_id !== run.id || !validId(job.run_attempt) || job.run_attempt > run.run_attempt
           || job.head_sha !== sha || job.conclusion === undefined) {
@@ -128,8 +132,7 @@ async function readJobs(request, repo, sha, trigger) {
     // Queued runs and skipped matrices may have no named jobs yet. Represent
     // that attempt explicitly so it cannot inherit a previous pair of greens.
     // For partial reruns, retain the actual per-job history above.
-    const newAttempt = !matching.some(job => job.run_attempt === run.run_attempt);
-    if (newAttempt) {
+    if (!now.length) {
       for (const name of run.path === MAC ? [MAC_JOB] : MATRIX) {
         jobs.push({ name, path: run.path, run_id: run.id, run_attempt: run.run_attempt,
           html_url: run.html_url, conclusion: run.status === 'completed' ? 'skipped' : null });
@@ -156,9 +159,10 @@ async function readDiff(request, path) {
   return { ciChanged: paths.some(isCI), count: files.length };
 }
 
-// Runs once per completed lane run and never waits on a machine.
+// Runs once per completed lane run and never waits for tests. GitHub's lists can lag a moment
+// behind the event, and nothing would judge the head again, so read up to four times in 30 seconds.
 // An API error must fail the workflow run without posting a replacement status.
-export async function reconcile({ eventName, event, repo, runId, request: api }) {
+export async function reconcile({ eventName, event, repo, runId, request: api, wait = ms => new Promise(done => setTimeout(done, ms)) }) {
   if (eventName !== 'workflow_run') throw new Error('Unexpected event');
   const run = { ...event.workflow_run, path: event.workflow_run?.path ?? event.workflow?.path };
   if (run.head_repository?.full_name !== repo || !isLane(run.path)) return;
@@ -177,14 +181,15 @@ export async function reconcile({ eventName, event, repo, runId, request: api })
     } catch (error) {
       // Keep response bodies, URLs and exception text out of the job log.
       const status = Number.isInteger(error?.status) ? ' HTTP ' + error.status : '';
-      throw new ApiError(`Merge gate API ${body ? 'write' : 'read'} failed for ${sha}${status}`);
+      throw Object.assign(new ApiError(`Merge gate API ${body ? 'write' : 'read'} failed for ${sha}${status}`),
+        { retry: !body && !(error?.status < 500) });
     }
   }
   const post = result => request(`/statuses/${sha}`, {
     context: 'condola/merge-gate', ...result, target_url: result.target_url ?? gateUrl,
   });
 
-  try {
+  async function judge() {
     const initial = await request(path);
     if (!current(initial, repo, sha)) return;
     const { ciChanged, count } = await readDiff(request, path);
@@ -198,13 +203,22 @@ export async function reconcile({ eventName, event, repo, runId, request: api })
     }
     await post(result);
     return result;
-  } catch (error) {
-    // Contradictory evidence must still fail closed. Transport errors carry no
-    // verdict and must never replace an existing status with a failure.
-    if (error instanceof EvidenceError) {
-      await post({ state: 'failure', description: 'Inconsistent CI evidence, re-run Merge gate workflow' });
+  }
+  for (let tries = 1; ; tries++) {
+    try {
+      return await judge();
+    } catch (error) {
+      if (tries < 4 && (error instanceof EvidenceError || error.retry)) {
+        await wait(10_000);
+        continue;
+      }
+      // Contradictory evidence must still fail closed. Transport errors carry no
+      // verdict and must never replace an existing status with a failure.
+      if (error instanceof EvidenceError) {
+        await post({ state: 'failure', description: 'Inconsistent CI evidence, re-run Merge gate workflow' });
+      }
+      throw error;
     }
-    throw error;
   }
 }
 

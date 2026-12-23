@@ -45,13 +45,13 @@ Shard 1 took **18.8 min including the PR gate**. The whole Linux run took **19.2
 
 The merge gate accepts **Mac green OR all six Linux shards green** on the same head, subject to its failure veto and CI-change approval check. Since 2026-12-23 the six real shards decide directly. The two former compatibility jobs only repeated their result, and each finished PR waited in the hosted queue for them.
 
-**Phase 1 edge cases (#578).** A failure, cancellation or timeout on the latest attempt of the Mac job or any Linux shard vetoes both lanes. Otherwise Mac alone can pass with Linux disabled or running, and all six Linux shards from one run can pass without Mac. With neither lane green the status stays pending. The gate judges once, when a lane run completes, and never holds a machine to wait. An API outage leaves the status unchanged.
+**Phase 1 edge cases (#578).** A failure, cancellation or timeout on the latest attempt of the Mac job or any Linux shard vetoes both lanes. Otherwise Mac alone can pass with Linux disabled or running, and all six Linux shards from one run can pass without Mac. With neither lane green the status stays pending. The gate judges once, when a lane run completes, and never holds a machine to wait for tests. It reads up to four times in 30 seconds, in case GitHub's lists lag. An API outage leaves the status unchanged.
 
 The CI approval check covers `ci/**`, the PR rules, test runner, selector, nightly and merge-gate scripts. Shadow selection escalates changes to session, cookie, authorization and consent guards even when a test imports them. Shadow uploads have a five-minute timeout on the full CI lanes. The selector uses pinned actions and skips PR edits. Test-list segment markers require `--keep-going`.
 
 The merge gate's PR-open initializer was removed: GitHub blocks `pull_request_target` by default in public repositories, so it had failed to start since 2026-12-20. A head without a status cannot merge, because the status is required.
 
-**Gate classification:** completed CI-workflow change. Future changes to the six-shard workflow or its compatibility/status logic need exact-SHA CI-workflow GO.
+**Gate classification:** completed CI-workflow change. Future changes to the six-shard workflow or the status logic need exact-SHA CI-workflow GO.
 
 ## Function-redefinition guard
 
