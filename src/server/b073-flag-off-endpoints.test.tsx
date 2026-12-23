@@ -3462,6 +3462,25 @@ test("PLT-55 channels GET and POST map gateway denial to 404 and unexpected erro
   }
 });
 
+test("MGT-204-AC3/AC10 brand_v3 OFF or failed stops adding and removing a co-tenant before input, authority, reader, writer and audit", async () => {
+  for (const failed of [false, true]) for (const action of ["actionCoTenantOptions", "actionAddCoTenant", "actionRemoveCoTenant"] as const) {
+    const calls: string[] = [];
+    const unexpected = () => assert.fail("MGT-204 reached while OFF");
+    const mod = compile(read("src/server/cotenants-action.ts"), {
+      "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+      "next/cache": { revalidatePath: unexpected },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./session": { getSession: async () => { calls.push("session"); return { kind: "staff", orgId: ORG }; } },
+      "./brand-v3": { brandV3EnabledForOrg: async () => { calls.push("v3"); if (failed) throw new Error("lookup"); return false; } },
+      "./b017-custom-role-governance": { guardEffectiveSession: unexpected },
+      "./errors": { FlowError, logServerError: unexpected },
+      "./cotenants": { coTenantOptions: unexpected, addCoTenant: unexpected, removeCoTenant: unexpected },
+    }) as unknown as Record<typeof action, (input: unknown) => Promise<unknown>>;
+    await assert.rejects(() => mod[action](new Proxy({}, { get: unexpected })), /NEXT_NOT_FOUND/);
+    assert.deepEqual(calls, ["consent", "session", "v3"]);
+  }
+});
+
 test("MGT-190-AC1 brand_v3 OFF or failed stops cancellation before input, authority, writer and audit", async () => {
   for (const failed of [false, true]) {
     const calls: string[] = [];
