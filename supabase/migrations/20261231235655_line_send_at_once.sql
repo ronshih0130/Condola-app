@@ -124,10 +124,11 @@ BEGIN
 END $$;
 
 -- Without a clear yes from LINE, a person with an Email address gets one Email, as before (app.b033_push_expire).
+-- These Emails are only written in Chinese (app.b120_context), so an address of somebody who reads English doesn't count.
 CREATE FUNCTION app.b120_can_email(p_org uuid,p_contact uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT app.b028_delivery_enabled(p_org) AND EXISTS(SELECT 1 FROM public.contacts c
-  WHERE c.org_id=p_org AND c.id=p_contact AND nullif(btrim(c.email::text),'') IS NOT NULL)
+  WHERE c.org_id=p_org AND c.id=p_contact AND nullif(btrim(c.email::text),'') IS NOT NULL AND coalesce(c.locale,'zh-TW')='zh-TW')
 $$;
 
 -- For a person without one, only LINE is left. After the last try with the same key the message is recorded:
@@ -370,7 +371,7 @@ $q$);
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 END $patch$;
 
--- The same time was already agreed with this vendor, and no message about it is waiting: everybody has it, and recording
+-- The same time was already agreed with this vendor, and every message about it went out: everybody has it, and recording
 -- it once more tells nobody again.
 CREATE FUNCTION app.b120_time_known(p_org uuid,p_appointment uuid,p_kinds text[]) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -392,7 +393,7 @@ BEGIN
    OR EXISTS(SELECT 1 FROM app.b118_slot_agreements g WHERE g.org_id=p_org AND g.appointment_id=p.id)))) IS NOT TRUE THEN RETURN false; END IF;
  RETURN NOT EXISTS(SELECT 1 FROM app.b120_handoff_events e JOIN app.b120_handoff_recipients h ON h.org_id=e.org_id AND h.event_id=e.id
   JOIN app.b120_handoff_deliveries d ON d.org_id=h.org_id AND d.recipient_id=h.id
-  WHERE e.org_id=p_org AND e.ticket_id=n.ticket_id AND e.kind=ANY(p_kinds) AND d.status='pending' AND app.b120_visit_of(e)=p.id);
+  WHERE e.org_id=p_org AND e.ticket_id=n.ticket_id AND e.kind=ANY(p_kinds) AND d.status NOT IN ('sent','email') AND app.b120_visit_of(e)=p.id);
 END $$;
 
 -- Written in the transaction that records the agreed time. A failure here never fails that record.

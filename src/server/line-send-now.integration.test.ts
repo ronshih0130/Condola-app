@@ -295,6 +295,22 @@ test("D: the same time again while the first message still waits: the vendor is 
   assert.deepEqual(pushes.map(p => [p.to, sentence(p)]), [[people.get(r.vendor), await confirmed(LATE1)]]);
 });
 
+test("D: the same time again after LINE refused the first message: both are told", async t => {
+  t.mock.method(console, "warn", () => {});
+  const r = await repair();
+  answer = () => 400;
+  await staffPhone(r, LATE1);
+  await settled();
+  assert.equal(pushes.length, 2);
+  answer = () => 200;
+  pushes = [];
+  await staffPhone(r, LATE1);
+  await settled();
+  assert.deepEqual(pushes.map(p => p.to).sort(), [people.get(lease.contact), people.get(r.vendor)].sort());
+  await daily();
+  assert.equal(pushes.length, 2);
+});
+
 test("a tenant who has moved out gets no question and no agreed time, unless a newer lease of the same home names them", async t => {
   const successor = async (contact: string) => {
     const id = (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,start_date,end_date,currency,rent_amount_minor)
@@ -511,6 +527,22 @@ test("no clear answer until LINE's key ends, and no Email address: recorded as u
   assert.deepEqual(await rows({ source: id }), ["payment_confirmed:withheld/line_unknown"]);
   assert.deepEqual(await attempt(claim), { reservation: "expired", has_unknown: true, delivery: "failed", error: "line_unknown_possible_duplicate", emails: 0 });
   assert.equal((await db.query("SELECT code FROM app.line_pending_items($1,clock_timestamp()) WHERE claim=$2", [ORG_ID, claim])).rows[0].code, "terminal");
+});
+
+test("no clear answer, an Email address, but no Email in the person's language: recorded as unknown, not left waiting", async t => {
+  t.mock.method(console, "warn", () => {});
+  await db.query("UPDATE contacts SET email='payer@example.invalid',locale='en' WHERE id=$1", [lease.contact]);
+  try {
+    answer = () => 500;
+    const id = await payment();
+    await confirmPayment(admin, id);
+    await settled();
+    assert.equal(pushes.length, 1);
+    const claim = await age(id, 24);
+    await daily();
+    assert.deepEqual(await rows({ source: id }), ["payment_confirmed:withheld/line_unknown"]);
+    assert.equal((await attempt(claim)).emails, 0);
+  } finally { await db.query("UPDATE contacts SET email=NULL,locale='zh-TW' WHERE id=$1", [lease.contact]); }
 });
 
 test("no clear answer, and an Email address: the daily run sends one Email and doesn't ask LINE again", async t => {
