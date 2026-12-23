@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-78 (Ron 2026-12-22): one index on app.b033_webhook_events(received_at) and one new SECURITY DEFINER function for service_role only, app.line_records_expire, which deletes LINE's event log and the helper's danger records after 90 days, in batches of at most 1000. The migration itself changes no row; the existing nightly job calls the function. No table, column, existing function, policy or flag change."
+}

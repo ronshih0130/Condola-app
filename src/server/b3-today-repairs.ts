@@ -10,18 +10,19 @@ import type { Session } from "./types";
 
 /** MGT-149-AC5 why clauses, and MGT-206-AC4: a link not sent yet isn't one that expired or was stopped. */
 export type RepairWhy = "declined" | "link" | "unshared";
-export type TodayRepairRow = Omit<RepairMatter, "jobDeclined"> & { title: string; why: RepairWhy | null; dayNumber: number | null };
+export type TodayRepairRow = Omit<RepairMatter, "jobDeclined"> & { title: string; why: RepairWhy | null; dayNumber: number | null;
+  /** The tenant the repair's own page names (the lease's main tenant, when staff named nobody). Absent when there is none. */ tenant?: string };
 export type TodayRepairs = { state: "off" | "unavailable" } | {
   state: "ready"; counts: Extract<StaffRepairTurns, { state: "ready" }>["counts"]; yourTurn: number;
   mine: TodayRepairRow[]; others: TodayRepairRow[];
 };
-export type RepairJobFacts = { title: string; activeJob: boolean; expired: boolean; unshared: boolean; lastRevoked: boolean };
+export type RepairJobFacts = { title: string; activeJob: boolean; expired: boolean; unshared: boolean; lastRevoked: boolean; tenant?: string | null };
 
 /**
  * R6 and a marked R8-blocked dispatch explain a decline even if the link later expired.
  * Other blocked rows need evidence of a link problem to show a reason.
  */
-export function repairWhy(matter: Pick<RepairMatter, "rule" | "jobDeclined">, facts: Omit<RepairJobFacts, "title">, enhanced: boolean): RepairWhy | null {
+export function repairWhy(matter: Pick<RepairMatter, "rule" | "jobDeclined">, facts: Omit<RepairJobFacts, "title" | "tenant">, enhanced: boolean): RepairWhy | null {
   if (matter.rule === "R6") return "declined";
   if (matter.rule !== "R8-blocked") return null;
   if (matter.jobDeclined === true) return "declined";
@@ -34,13 +35,14 @@ export function repairDayNumber(matter: Pick<RepairMatter, "since" | "sinceExact
 
 export type RepairFactRow = RepairJobFacts & { id: string };
 /** `org` and `ids` are SQL parameters. */
-export const repairFactsSql = (org: string, ids: string) => `SELECT t.id::text, t.title,
+export const repairFactsSql = (org: string, ids: string) => `SELECT t.id::text, t.title, rc.display_name AS tenant,
               j.id IS NOT NULL AS "activeJob",
               coalesce(j.expires_at <= now(), false) AS expired,
               coalesce(j.sharing_approved_at IS NULL, false) AS unshared,
               coalesce((SELECT h.revoked_at IS NOT NULL FROM repair_vendor_jobs h
                  WHERE h.org_id = t.org_id AND h.ticket_id = t.id ORDER BY h.created_at DESC, h.id DESC LIMIT 1), false) AS "lastRevoked"
          FROM maintenance_tickets t
+         LEFT JOIN contacts rc ON rc.org_id = t.org_id AND rc.id = t.reported_by_contact_id
          LEFT JOIN repair_vendor_jobs j ON j.org_id = t.org_id AND j.ticket_id = t.id AND j.active AND j.revoked_at IS NULL
         WHERE t.org_id = ${org} AND t.id = ANY(${ids}::uuid[])`;
 /** The rows the signed-in person may see (row security); every asked repair must be among them. */
@@ -49,7 +51,7 @@ export function repairFactsFrom(ids: string[], rows: RepairFactRow[]): Record<st
   if (ids.some(id => !facts[id])) throw new Error("Missing repair row facts");
   return facts;
 }
-/** Presentation lookup only (repair item and why facts) for the ≤100 matters already admitted by the gateway. */
+/** Presentation lookup only (repair item, its tenant's name and why facts) for the ≤100 matters already admitted by the gateway. */
 async function repairFacts(session: Session, ids: string[]): Promise<{ enhanced: boolean; facts: Record<string, RepairJobFacts> }> {
   session = await guardEffectiveSession(session, "tickets.update");
   assertPerm(session, "tickets.update");
@@ -90,8 +92,8 @@ export async function todayRepairRows(session: Session, deps: Deps = {}): Promis
   const row = (m: RepairMatter): TodayRepairRow => {
     const fact = facts[m.ticketId];
     if (!fact) throw new Error("Missing repair row facts");
-    const { jobDeclined, ...matter } = m;
-    return { ...matter, title: fact.title, why: repairWhy({ rule: matter.rule, jobDeclined }, fact, enhanced), dayNumber: repairDayNumber(m, now) };
+    const { jobDeclined, ...matter } = m, tenant = fact.tenant?.trim();
+    return { ...matter, title: fact.title, why: repairWhy({ rule: matter.rule, jobDeclined }, fact, enhanced), dayNumber: repairDayNumber(m, now), ...(tenant ? { tenant } : {}) };
   };
   return { state: "ready", counts: turns.counts, yourTurn: turns.yourTurn, mine: turns.mine.map(row), others: turns.others.map(row) };
 }

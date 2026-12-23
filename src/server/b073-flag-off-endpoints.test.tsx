@@ -40,6 +40,7 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
   new Function("require", "exports", code)((name: string) => {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
     if (name === "@/lib/signing-mail") return requireHere("../lib/signing-mail");
+    if (name === "@/server/public-origin") return requireHere("./public-origin");
     // Lauren 2b: migrated routes import the real wrapper, compiled with the same mocks (consent, session, errors).
     if (name === "@/server/flag-gate" && (typeof mocks === "function" || !(name in mocks))) return compile(read("src/server/flag-gate.ts"), mocks);
     // Lauren 2d: migrated gate pages import the real page wrapper, compiled with the same mocks (consent, session, notFound).
