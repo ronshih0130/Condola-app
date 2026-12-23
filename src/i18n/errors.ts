@@ -118,6 +118,8 @@ export const ERRORS: Record<string, string> = {
   "errors.portalMismatch": "i_portal_link_mismatch",
   "errors.portalTimeout": "i_portal_timeout",
   "errors.portalRenew": "i_portal_renew",
+  "errors.joinChanged": "i_join_changed", // PLT-77-AC8
+  "errors.joinInviteClosed": "i_join_invite_closed", // PLT-77-AC9
   "errors.rateLimited": "i_uli_rate_limited",
 };
 

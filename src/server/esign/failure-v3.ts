@@ -1,7 +1,7 @@
 import { EmailResendCooldownError } from "./rules";
 import { EsignDenied } from "./access";
 
-export type SigningFailureReason = "held" | "stale" | "open" | "tenant" | "owner" | "company" | "deadline" | "resend_too_soon" | "resend_limit" | "recipient" | "invitation" | "mail_limit" | "mail_signers" | "generic";
+export type SigningFailureReason = "held" | "stale" | "open" | "tenant" | "owner" | "company" | "deadline" | "resend_too_soon" | "resend_limit" | "recipient" | "join_closed" | "invitation" | "mail_limit" | "mail_signers" | "generic";
 export type SigningFailure = { ok: false; reason: SigningFailureReason; retryAfterSeconds?: number };
 export type SigningResult = { ok: true; leaseId: string } | SigningFailure;
 const reasons: Readonly<Record<string, SigningFailureReason>> = {
@@ -9,6 +9,7 @@ const reasons: Readonly<Record<string, SigningFailureReason>> = {
   "Held lease requires paper": "held",
   "Online signing already open": "open", "Tenant required": "tenant", "Owner required": "owner",
   "Signer not eligible: company": "company", "Signing deadline over 30 days": "deadline",
+  "Invitation unavailable: errors.joinInviteClosed": "join_closed", // PLT-77-AC9
   "Resend too soon": "resend_too_soon", "Resend limit": "resend_limit",
   // MGT-160-AC9: the signer still has an open invitation for another page. Every other invitation refusal stays generic.
   "Invitation unavailable: errors.portalRenew": "invitation",

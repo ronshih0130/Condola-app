@@ -359,7 +359,8 @@ export class EsignFlow {
         `SELECT e.id::text, o.name AS company FROM esign_cases e JOIN organizations o ON o.id=e.org_id
          WHERE e.lease_id=$1 AND e.org_id=$2 AND ($3::boolean OR EXISTS (
            SELECT 1 FROM esign_versions v JOIN esign_signers s ON s.version_id=v.id
-           WHERE v.case_id=e.id AND s.id=$4 AND s.party_role=$5)) ORDER BY e.created_at`,
+           WHERE v.case_id=e.id AND s.id=$4 AND s.party_role=$5
+             AND NOT app.plt77_lease_lost(e.org_id,e.lease_id,s.id,s.party_role))) ORDER BY e.created_at`,
         [leaseId, session.orgId, management(session), session.userId, session.kind],
       );
       if (!management(session) && !cases.rowCount) throw new EsignDenied("No signing case");
