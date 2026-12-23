@@ -222,10 +222,11 @@ $o$); IF n=d THEN RAISE EXCEPTION 'planning reads differently'; END IF;
     const made = [...await homes(5, 3), ...await homes(5, -1)];
     if (round % 2) await q("ANALYZE");
     for (const home of made) {
-      for (let times = 1 + pick(2); times > 0; times--) {
+      // A third of the bills stay as they are, the others get one or two situations.
+      for (let times = pick(3); times > 0; times--) {
         const what = SITUATIONS[pick(SITUATIONS.length)], contact = home.contacts[pick(home.contacts.length)];
-        seen.set(what, (seen.get(what) ?? 0) + 1);
-        if (what === "opted out") await optOut(contact).catch(() => {});
+        let happened = true;
+        if (what === "opted out") await optOut(contact).catch(() => { happened = false; });
         if (what === "paid") await plain(["invoices"], () => q("UPDATE invoices SET status='paid',paid_minor=total_minor WHERE id=$1 AND status<>'void'", [home.invoice]));
         if (what === "void") await plain(["invoices"], () => q("UPDATE invoices SET status='void',voided_at=now(),void_reason='Synthetic' WHERE id=$1 AND status<>'paid'", [home.invoice]));
         if (what === "lease ended") await plain(["leases"], () => q("UPDATE leases SET terminated_on=start_date+1 WHERE id=$1", [home.lease]));
@@ -235,11 +236,12 @@ $o$); IF n=d THEN RAISE EXCEPTION 'planning reads differently'; END IF;
         if (what === "no Email") await q("UPDATE contacts SET email=NULL WHERE id=$1", [contact]);
         if (what === "blank Email") await plain(["contacts"], () => q("UPDATE contacts SET email=repeat(' ',$2) WHERE id=$1", [contact, ++blanks]));
         if (what === "not joined") await plain(["contacts"], () => q("UPDATE contacts SET user_id=NULL WHERE id=$1", [contact]));
-        if (what === "report waiting") await report(home, home.contacts[0]).catch(() => {});
+        if (what === "report waiting") await report(home, home.contacts[0]).catch(() => { happened = false; });
         if (what === "no rent line") await plain(["invoice_lines"], () => q("UPDATE invoice_lines SET charge_type='utility' WHERE invoice_id=$1", [home.invoice]));
         if (what === "older mail") await q("INSERT INTO email_log(org_id,kind,target_id,threshold) SELECT $1,'rent_overdue_tenant',id,$3::date-due_date FROM invoices WHERE id=$2 AND due_date<$3::date ON CONFLICT DO NOTHING", [ORG_ID, home.invoice, today()]);
         if (what === "not a tenant") await plain(["contacts"], () => q("UPDATE contacts SET is_tenant=false,is_owner=true WHERE id=$1", [contact]));
         if (what === "another day") await plain(["invoices"], () => q("UPDATE invoices SET due_date=due_date-30 WHERE id=$1", [home.invoice]));
+        if (happened) seen.set(what, (seen.get(what) ?? 0) + 1);
       }
     }
     const listed = await missing(), would: string[] = [];
@@ -256,7 +258,7 @@ $o$); IF n=d THEN RAISE EXCEPTION 'planning reads differently'; END IF;
     assert.deepEqual(await missing(), listed, `round ${round}, planned`);
     await plain(["invoices"], () => q("UPDATE invoices SET due_date=due_date-400 WHERE id=ANY($1::uuid[])", [made.map(home => home.invoice)]));
   }
-  assert.equal(seen.size, SITUATIONS.length);
+  assert.deepEqual(SITUATIONS.filter(what => !seen.has(what)), []);
   assert.ok(sent > 20 && nothing > 20, `${sent} with a mail, ${nothing} without`);
   await q("DROP FUNCTION app.schedule_before(uuid,uuid,timestamptz)");
 });
