@@ -540,11 +540,14 @@ DECLARE r record; v record; v_n integer:=0;
 BEGIN
  IF p_hold IS NOT NULL AND p_hold NOT IN ('switch','settings') THEN RAISE EXCEPTION 'line now hold' USING ERRCODE='22023'; END IF;
  DELETE FROM app.line_now_texts WHERE stored_at<=clock_timestamp()-interval '24 hours';
- FOR r IN SELECT d.claim_id,d.org_id,d.close_at,h.contact_id,h.persona,e.kind,app.line_now_kind(e.kind) AS sort
-   FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
-   JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
-  WHERE d.status='pending' AND (p_org IS NULL OR d.org_id=p_org) AND (d.close_at<=clock_timestamp() OR app.line_now_kind(e.kind)<>'inform')
-  ORDER BY (d.close_at<=clock_timestamp()) DESC,CASE WHEN d.close_at<=clock_timestamp() THEN d.close_at END,d.looked_at NULLS FIRST,d.claim_id
+ -- The waiting rows come first, by plain columns only (OFFSET 0 keeps the two steps apart). Then each one's kind is asked
+ -- once, whatever the statistics of the tables say.
+ FOR r IN SELECT w.* FROM (SELECT d.claim_id,d.org_id,d.close_at,d.looked_at,h.contact_id,h.persona,e.kind,d.close_at<=clock_timestamp() AS over
+    FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
+    JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
+   WHERE d.status='pending' AND (p_org IS NULL OR d.org_id=p_org) OFFSET 0) w
+  WHERE w.over OR app.line_now_kind(w.kind)<>'inform'
+  ORDER BY w.over DESC,CASE WHEN w.over THEN w.close_at END,w.looked_at NULLS FIRST,w.claim_id
   LIMIT greatest(1,least(coalesce(p_limit,200),500)) LOOP
   BEGIN
    CONTINUE WHEN NOT pg_try_advisory_xact_lock(hashtextextended(r.claim_id::text,33));
