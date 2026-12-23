@@ -194,6 +194,20 @@ test("a repair says where it stands, in the row and in its panel, and how long i
   assert.deepEqual(one("owner", "approve_estimate", {}, "en"), ["冷氣不冷", "Waiting for the owner to approve the estimate, day\u00a02"]);
 });
 
+test("the panel of a repair names its tenant, when there is one", () => {
+  const panel = (extra: object) => {
+    const view = groups(ready({ repairs: { state: "ready", counts: [{ holder: "manager", step: "dispatch", canAct: true, count: 1 }], yourTurn: 1, mine: [repair(31, "manager", "dispatch", extra)], others: [] } }));
+    const row = view.groups.find(group => group.key === "repairs")!.rows[0];
+    return [row.detail, row.facts!.map(([name, value]) => `${name} ${value}`)];
+  };
+  const line = "冷氣不冷，待派工，第\u00a02\u00a0天", state = "狀態 待派工，第\u00a02\u00a0天";
+  assert.deepEqual(panel({ tenant: "王小明" }), [line, ["房間 中和景平路套房 406", "租客 王小明", state]], "in the panel only, never in the row");
+  assert.deepEqual(panel({}), [line, ["房間 中和景平路套房 406", state]]);
+  const waiting = ready({ repairs: { state: "ready", counts: [{ holder: "vendor", step: "do_repair", canAct: false, count: 1 }], yourTurn: 0, mine: [], others: [repair(33, "vendor", "do_repair", { tenant: "王小明" })] } });
+  assert.match(html(waiting), /等廠商到場維修/); assert.doesNotMatch(html(waiting), /王小明/, "a row that waits for somebody else names no tenant");
+  assert.doesNotMatch(JSON.stringify(groups(waiting)), /王小明/, "and doesn't send the name to the browser");
+});
+
 test("the month: confirmed and due, and no NT$0 as an achievement", () => {
   const month = (received: string) => html(ready(), { monthly: { month: 12, defaultCurrency: "TWD", rows: [{ currency: "TWD", due: "74250000", received }] } });
   assert.match(month("69470000"), /12 月帳單已確認繳款 <b class="num">NT\$694,700<\/b><\/span><span class="b4-m num">應繳 NT\$742,500/);
