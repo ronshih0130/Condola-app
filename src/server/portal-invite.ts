@@ -2,6 +2,7 @@ import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-cus
 import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { pristineWizardUserOn } from "./line/invite-join";
+import { joinStateOn } from "./join-records";
 import { authEmailTaken, mintedLoginEmail, mintPortalLoginEmail, portalLoginEmail } from "./portal-login";
 import { writeAudit } from "./audit";
 import { maybe, one, query, tx, withClient } from "./db";
@@ -593,6 +594,9 @@ export async function issuePortalInvite(
              AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date) LIMIT 1`,
           [session.orgId, input.signingLeaseId, contact.id])) throw new FlowError("errors.portalMismatch");
         if (input.kind === "tenant" && !contact.is_tenant) throw new FlowError("errors.notFound");
+        // PLT-77-AC9: closed while a cancelled join's messages, ID or reported payments are on this contact.
+        const join = await withServiceRole(client, () => joinStateOn(client, session.orgId, contact.id), "authenticated");
+        if (!join || join.inviteClosed) throw new FlowError("errors.joinInviteClosed");
         if (input.kind === "tenant" && !target) {
           // #324: primary remains eligible; co-tenant requires its own strict opt-in.
           // The authenticated party lock remains under RLS. Only the known
@@ -634,6 +638,12 @@ export async function issuePortalInvite(
         }
         if (input.qrInviteId !== undefined) throw new FlowError("errors.portalRenew");
         await withServiceRole(client, () => revokePendingOn(client, session.orgId, contact.id, null), "authenticated");
+        // PLT-77-AC4: a lease gives its tenant an unused login, and LINE alone can join only through it. Cancelling
+        // took the used one away, so a tenant without an Email gets a new unused one, as createLease would give.
+        if (input.kind === "tenant" && !contact.user_id && !contactEmail && join.cancellations.length)
+          await withServiceRole(client, () => client.query(
+            `UPDATE contacts SET user_id=app.provision_portal_user($3,$4,$5) WHERE org_id=$1 AND id=$2 AND user_id IS NULL`,
+            [session.orgId, contact.id, mintPortalLoginEmail(), contact.display_name, contact.phone_e164]), "authenticated");
         const token = newInviteToken();
         const row = await one<{ id: string }>(
           client,
