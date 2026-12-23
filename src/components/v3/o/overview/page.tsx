@@ -1,5 +1,6 @@
 import React from "react";
 import { ownerMoney, ownerOverview, ownerSummary } from "../../../../server/b062-owner-overview";
+import type { OwnerUnits } from "../../../../server/b092-owner-units";
 import type { Session } from "../../../../server/types";
 import { OwnerOverviewError, OwnerOverviewNoPerm, OwnerOverviewView, OwnerSummaryLink } from "../../owner/overview";
 import { OwnerUnitsView } from "../../owner/units";
@@ -28,9 +29,10 @@ export async function OwnerOverviewPage({ session, params = {} }: { session: Ses
   </>;
 }
 
-/** O-HOME / O-EMPTY summary row: only with data; a failed or forbidden read shows no row (never a guessed number). */
-export async function OwnerSummaryRow({ session }: { session: Session }) {
-  const money = await ownerMoney(session);
+/** O-HOME / O-EMPTY summary row: only with data; a failed or forbidden read shows no row (never a guessed number).
+ * `units` is this request's own ownerUnits answer when 首頁 has it: the same admission, not read a second time. */
+export async function OwnerSummaryRow({ session, units }: { session: Session; units?: OwnerUnits }) {
+  const money = await ownerMoney(session, units ? { units: async () => units } : {});
   const summary = money.state === "ready" ? ownerSummary(money.money) : null;
   return summary ? <OwnerSummaryLink summary={summary} locale={session.locale} /> : null;
 }

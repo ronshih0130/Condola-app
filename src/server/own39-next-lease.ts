@@ -1,11 +1,14 @@
 import type { Client } from "pg";
 import { assertCustomAuthorityOn } from "./b017-custom-role-governance";
+import { esignEnabled, esignOrgSql } from "./esign/access";
+import { paperContractEnabled } from "./paper-contract-v3";
 import type { Session } from "./types";
 
 /**
  * OWN-39: the lease of a space that comes next, for the owner readers of 我的物件 (B-092). Two states:
  * `waiting`: this owner has signed the open online signing and somebody else hasn't; `signed`: everybody has signed
  * online, or the paper copy is recorded, and the lease starts after today on the property's date.
+ * Each kind of copy counts only while its own switch is on for the company: online signing, or the paper contract.
  * Anything else is no next lease: this owner still has to sign (the 首頁 card says so), the company signs instead of the
  * owner, a signing that was voided, declined or has expired, a cancelled lease.
  */
@@ -22,13 +25,15 @@ export type NextLease = {
 export const spaceKey = (unitId: string, roomId: string | null) => `${unitId}:${roomId ?? ""}`;
 
 /** The owner of a property is each person with a current ownership row, on the organization's date (PR-015), as in
- * app.b092_owner_units. $1 organization, $2 the reader, $3 one unit or null, $4 live organization, $5 environment, $6 session. */
+ * app.b092_owner_units. $1 organization, $2 the reader, $3 one unit or null, $4 live organization, $5 environment, $6 session,
+ * $7 and $8 this server's own switch for online signing and for the paper contract. */
 const NEXT_LEASES_SQL = `WITH org AS (
   SELECT o.id, (clock_timestamp() AT TIME ZONE o.timezone)::date AS today,
-    o.settings->'show_tenant_name' IS DISTINCT FROM 'false'::jsonb AS show_name
+    o.settings->'show_tenant_name' IS DISTINCT FROM 'false'::jsonb AS show_name,
+    $7::boolean AND EXISTS (${esignOrgSql("$1", "$5", "$4")}) AS online
   FROM organizations o WHERE o.id=$1
 ), owned AS MATERIALIZED (
-  SELECT DISTINCT p.id, (clock_timestamp() AT TIME ZONE p.timezone)::date AS today, org.show_name
+  SELECT DISTINCT p.id, (clock_timestamp() AT TIME ZONE p.timezone)::date AS today, org.show_name, org.online
   FROM org JOIN properties p ON p.org_id=org.id AND p.archived_at IS NULL
   JOIN property_owners po ON po.org_id=p.org_id AND po.property_id=p.id
   JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
@@ -36,11 +41,14 @@ const NEXT_LEASES_SQL = `WITH org AS (
     AND po.effective_from <= org.today AND (po.effective_to IS NULL OR po.effective_to > org.today)
 ), upcoming AS MATERIALIZED (
   SELECT l.id, l.unit_id, l.target_room_id AS room_id, l.start_date, l.end_date, l.rent_amount_minor AS rent, l.currency::text AS currency,
-    o.show_name, l.status='pending_signature' AND l.start_date <= o.today AS current,
+    o.show_name, o.online, l.status='pending_signature' AND l.start_date <= o.today AS current,
     l.status IN ('active','pending_signature') AND l.start_date > o.today AND CASE
-      WHEN l.esign_status='fully_signed' THEN true
-      WHEN l.esign_status::text='imported' THEN EXISTS (SELECT 1 FROM lease_signed_pdfs f WHERE f.org_id=l.org_id AND f.lease_id=l.id)
-        OR jsonb_typeof(app.b001s3b_paper_view($1,$4,$5,$6,'owner',l.id)->'contract') IS NOT DISTINCT FROM 'object'
+      WHEN o.online AND l.esign_status='fully_signed' AND EXISTS (SELECT 1 FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id
+        WHERE ec.org_id=l.org_id AND ec.lease_id=l.id AND v.status IN ('fully_signed','superseded')) THEN true
+      WHEN $8::boolean AND l.esign_status::text IN ('fully_signed','imported') THEN (
+        -- The paper gateway answers without a contract while the company's paper switch is off.
+        SELECT coalesce(jsonb_typeof(x.view->'contract')='object', false) OR coalesce(x.view->'legacy', '[]'::jsonb) <> '[]'::jsonb
+        FROM (SELECT app.b001s3b_paper_view($1,$4,$5,$6,'owner',l.id) AS view) x)
       ELSE false END AS signed
   FROM owned o JOIN leases l ON l.org_id=$1 AND l.property_id=o.id
   WHERE l.status IN ('draft','active','pending_signature') AND NOT (l.status='active' AND l.start_date <= o.today)
@@ -60,7 +68,7 @@ const NEXT_LEASES_SQL = `WITH org AS (
       UNION ALL
       SELECT p->>'role', p->>'contactId' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.state->'pendingSigners')='array' THEN v.state->'pendingSigners' ELSE '[]'::jsonb END) p
     ) x
-    WHERE v.state->>'v3'='true' AND v.status IN ('sent','partially_signed') AND v.sign_by > clock_timestamp()
+    WHERE u.online AND v.state->>'v3'='true' AND v.status IN ('sent','partially_signed') AND v.sign_by > clock_timestamp()
       AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
       AND EXISTS (SELECT 1 FROM esign_signers s WHERE s.version_id=v.id AND s.id=$2 AND s.party_role='owner' AND s.signed_at IS NOT NULL)
   ) w ON true
@@ -81,7 +89,7 @@ export async function nextLeases(client: Client, session: Session, unitId: strin
   if (session.kind !== "owner") return new Map();
   await assertCustomAuthorityOn(client, session, null);
   const { rows } = await client.query<Row>(NEXT_LEASES_SQL,
-    [session.orgId, session.userId, unitId, session.liveOrgId, session.environment, session.sessionId]);
+    [session.orgId, session.userId, unitId, session.liveOrgId, session.environment, session.sessionId, esignEnabled(), paperContractEnabled()]);
   return new Map(rows.map(r => [spaceKey(r.unitId, r.roomId), {
     leaseId: r.leaseId, state: r.signed ? "signed" as const : "waiting" as const,
     waitingFor: r.signed ? null : r.others > 0 ? { who: "others" as const } : { who: "tenant" as const, name: r.missing },

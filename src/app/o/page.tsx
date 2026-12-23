@@ -85,7 +85,7 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
   if (landing.kind === "denied") return landing.page;
   // B-062 OWN-29-AC6 / OWN-33-AC1: while 總覽 is live the property parent is 總覽, scrolled to that property's 我的物件.
   if (overview && landing.kind === "parent") redirect(ownerOverviewLandingHref(params, landing.property));
-  const listed = overview && state.status === "ready" ? await ownerUnits(session) : null;
+  const listed = overview && state.status === "ready" ? await ownerUnits(session) : undefined;
   const upcoming = listed?.state === "ready" ? listed.rows.filter(shownNext) : [];
   const estimate = landing.kind === "estimate" ? landing.ticket : landing.kind === "parent" ? undefined : params.estimate;
   return <>
@@ -102,7 +102,7 @@ export default async function OwnerHomePage({ searchParams }: { searchParams: Pr
     <OwnerHomeV3 name={session.name} locale={session.locale} state={state} estimate={typeof estimate === "string" ? estimate : undefined}
       payments={payments} payment={typeof params.payment === "string" ? params.payment : undefined}
       renewal={renewal} firm={privacy.name} {...await OwnerSigningHome3(session)} overviewHref={overview ? OWNER_OVERVIEW_HREF : undefined}
-      summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} /></Suspense> : undefined} />
+      summary={overview ? <Suspense fallback={<OwnerSummaryLoading />}><OwnerSummaryRow session={session} units={listed} /></Suspense> : undefined} />
     {/* B-092 RO-UNITS (OWN-33, OQ-095): 「我的物件」 replaces the interim tenant card under v3 (首頁 until 總覽 exists).
         Unauthorised spaces are absent and no phone is shown (phones belong to the RO-UNIT panel). */}
     {/* B-062 OWN-33-AC1/AC3: while 總覽 is live (owner_home_v1) 「我的物件」 sits below its cards and leaves 首頁. */}

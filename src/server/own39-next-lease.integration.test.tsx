@@ -7,6 +7,7 @@ import test, { mock } from "node:test";
 import nextHeaders from "next/headers";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PDFDocument } from "pdf-lib";
+import { Client } from "pg";
 import React from "react";
 import { prerenderToNodeStream } from "react-dom/static";
 import { GET as signedFile } from "../app/api/esign/[caseId]/[versionId]/route";
@@ -18,13 +19,14 @@ import OwnerUnitPage from "../app/o/units/[unitId]/page";
 import { ownerUnit } from "./b092-owner-unit";
 import { ownerUnits } from "./b092-owner-units";
 import { buildStoredConsent } from "./consent";
-import { query } from "./db";
+import { query, svc } from "./db";
 import { testMailCatalog } from "./esign/mail-v3-fixture";
 import { EsignFlow } from "./esign/flow";
 import { EsignRepo } from "./esign/repo";
 import { EsignFlowV3 } from "./esign/v3";
 import { ORG_ID, USERS } from "./ids";
 import * as mail from "./mail";
+import { nextLeases } from "./own39-next-lease";
 import * as paper from "./paper-contract-v3";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -218,6 +220,51 @@ test("OWN-39-AC5: another owner, a former and a future owner get nothing of it, 
   assert.doesNotMatch(await open(at.owner.session, "/o") + await open(at.owner.session, `/o/units/${at.unit}`), SHOWN, "an archived property");
 });
 
+test("OWN-39-AC5: the read itself keeps the ownership dates, without the gateway before it", async () => {
+  const at = await place(), tenant = await person("tenant", "陳承租"), sent = await send(await lease(at, await day(30), [tenant.contact]));
+  const former = await person("owner", "前屋主"), future = await person("owner", "後屋主"), today = await day(0);
+  await owns(at.property, former.contact, "2000-01-01", today); await owns(at.property, future.contact, await day(1));
+  const read = (s: Session) => svc(s.userId, async client => {
+    await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [s.orgId, s.environment]);
+    return (await nextLeases(client, s, at.unit)).size + (await nextLeases(client, s)).size;
+  });
+  await sign(at.owner.session, sent);
+  for (const signed of [false, true]) {
+    if (signed) await sign(tenant.session, sent);
+    assert.deepEqual([await read(at.owner.session), await read(former.session), await read(future.session)], [2, 0, 0], signed ? "signed" : "waiting");
+  }
+});
+
+test("OWN-39: with signing off for the company nothing of an online signing shows; on again, it is back; a paper copy has its own switch", async () => {
+  const at = await place(), tenant = await person("tenant", "陳承租"), owner = at.owner.session, id = await lease(at, await day(30), [tenant.contact]), sent = await send(id);
+  const onPaper = await place(), paperLease = await lease(onPaper, await day(30), [tenant.contact], { esign: "not_sent" });
+  const staged = await paper.stagePaperFile3(admin, { requestId: randomUUID(), leaseId: paperLease, fileName: "signed.pdf", bytes: Buffer.from("%PDF-1.4 synthetic") });
+  assert.ok(staged.ok);
+  assert.ok((await paper.recordPaperContract3(admin, { requestId: randomUUID(), leaseId: paperLease, signedOn: await day(-1), stagedIds: [staged.stagedId] })).ok);
+  const nothing = async (s: Session, unit: string, why: string) => {
+    assert.equal(await next(s, unit), undefined, why);
+    const row = line(await open(s, "/o"), unit);
+    assert.match(row, /待出租/, why); assert.doesNotMatch(row, /已簽約|你已簽署|href=/, why);
+    assert.equal(await open(s, `/o/units/${unit}`), "404", why);
+  };
+  const paperShows = async () => assert.match(await open(onPaper.owner.session, `/o/units/${onPaper.unit}`), /已簽約・.*下載已簽署的租約/);
+  await sign(owner, sent);
+  for (const [state, shown] of [["partly signed", /你已簽署，等待陳承租簽署/], ["all signed", /已簽約・/]] as const) {
+    if (state === "all signed") await sign(tenant.session, sent);
+    for (const [off, on] of [[() => flag("esign", false), () => flag("esign", true)],
+      [async () => { process.env.ESIGN_ENABLED = "false"; }, async () => { process.env.ESIGN_ENABLED = "true"; }]] as const) {
+      await off();
+      try { await nothing(owner, at.unit, `off, ${state}`); await paperShows(); } finally { await on(); }
+      assert.match(line(await open(owner, "/o"), at.unit), shown, `on again, ${state}`);
+      assert.match(await open(owner, `/o/units/${at.unit}`), shown, `on again, ${state}`);
+    }
+  }
+  await flag("paper_contract_v3", false);
+  try { await nothing(onPaper.owner.session, onPaper.unit, "paper off"); assert.equal((await next(owner, at.unit))?.state, "signed"); }
+  finally { await flag("paper_contract_v3", true); }
+  await paperShows();
+});
+
 test("OWN-39-AC1/AC5: a property with two owners: each one's own signature decides", async () => {
   const at = await place(), second = await person("owner", "王屋主"), tenant = await person("tenant", "陳承租");
   await owns(at.property, second.contact);
@@ -366,7 +413,11 @@ test("OWN-39-AC2/AC4: the running lease comes first with 「下一份租約」 b
     assert.match(line(overview, at.unit), /已簽約・/);
     const vacant = /owner-overview-rows">([\s\S]*?)<\/ul>/.exec(overview)?.[1] ?? "";
     assert.match(vacant, /2F/); assert.match(vacant, /待出租/); assert.doesNotMatch(vacant, /1F|已簽約/);
+    const sent = mock.method(Client.prototype, "query");
     const home = await open(owner, "/o");
+    const reads = sent.mock.calls.filter(call => String((call.arguments as unknown[])[0]).includes("app.b092_owner_units(")).length;
+    sent.mock.restore();
+    assert.equal(reads, 1, "首頁 and its summary row share one read of 我的物件");
     assert.match(home, new RegExp(at.unit)); assert.doesNotMatch(home, new RegExp(other), "首頁 lists only the spaces with a next lease");
   } finally { await flag("owner_home_v1", false); }
 });
