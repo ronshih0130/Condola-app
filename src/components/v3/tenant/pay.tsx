@@ -291,21 +291,29 @@ export function TenantEditV3({ view, report, locale, company, owner, errorKey, r
 export function TenantWithdrawV3({ view, report, locale, company, errorKey, renderId, action, leaseId }: {
   leaseId?: string; view: Ready; report: OwnPendingReport; locale: Locale; company: string; errorKey: string | undefined; renderId: string; action: ReportAction;
 }) {
-  const copy = brandV3TenantPayCopy(locale), t = makeT(locale);
   return <section className="v3-tenant-pay" data-testid="tenant-withdraw-v3" data-report-id={report.id}>
     <TenantPayWaiting view={{ ...view, editEnabled: false }} locale={locale} company={company} />
-    <form className="t-pay-card t-pay-sheet" action={action} role="dialog" aria-labelledby="tenant-withdraw-title" data-testid="tenant-withdraw-sheet">
-      <h2 id="tenant-withdraw-title">{copy.withdrawTitle}</h2>
-      <p>{copy.withdrawBody}</p>
-      <p className="num">{report.paidOn}　{money(report.amountMinor, report.currency, locale)}</p>
-      {errorKey ? <p className="t-pay-alert" role="alert" data-testid="tenant-withdraw-failed">{errorText(t, errorKey)}</p> : null}
-      <input type="hidden" name="paymentId" value={report.id} />
-      <input type="hidden" name="requestId" value={renderId} />
-      {view.home ? <input type="hidden" name="endedLease" value={leaseId} /> : null}
-      <button type="submit" className="t-pay-solid" data-testid="tenant-withdraw-confirm">{errorKey ? brandV3TenantHomeCopy(locale).retry : copy.withdrawConfirm}</button>
-      <Link className="t-pay-text t-pay-cancel" href={view.home ?? "/t/pay"}>{copy.cancel}</Link>
-    </form>
+    <TenantWithdrawForm report={report} locale={locale} errorKey={errorKey} renderId={renderId} action={action} leaseId={leaseId} home={view.home} />
   </section>;
+}
+
+/** The question itself: only the one report, nothing about the lease's bill. */
+export function TenantWithdrawForm({ report, locale, errorKey, renderId, action, leaseId, home }: {
+  report: Pick<OwnPendingReport, "id" | "paidOn" | "amountMinor" | "currency">; locale: Locale; errorKey: string | undefined; renderId: string; action: ReportAction;
+  leaseId?: string; /** The ended lease's own page. */ home?: string;
+}) {
+  const copy = brandV3TenantPayCopy(locale), t = makeT(locale);
+  return <form className="t-pay-card t-pay-sheet" action={action} role="dialog" aria-labelledby="tenant-withdraw-title" data-testid="tenant-withdraw-sheet">
+    <h2 id="tenant-withdraw-title">{copy.withdrawTitle}</h2>
+    <p>{copy.withdrawBody}</p>
+    <p className="num">{report.paidOn}　{money(report.amountMinor, report.currency, locale)}</p>
+    {errorKey ? <p className="t-pay-alert" role="alert" data-testid="tenant-withdraw-failed">{errorText(t, errorKey)}</p> : null}
+    <input type="hidden" name="paymentId" value={report.id} />
+    <input type="hidden" name="requestId" value={renderId} />
+    {home ? <input type="hidden" name="endedLease" value={leaseId} /> : null}
+    <button type="submit" className="t-pay-solid" data-testid="tenant-withdraw-confirm">{errorKey ? brandV3TenantHomeCopy(locale).retry : copy.withdrawConfirm}</button>
+    <Link className="t-pay-text t-pay-cancel" href={home ?? "/t/pay"}>{copy.cancel}</Link>
+  </form>;
 }
 
 /** RT-REPORT opens on 「回報已繳」 (?report=1) or after a failed send (the action bounces back with ?error). */

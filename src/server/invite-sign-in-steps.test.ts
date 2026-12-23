@@ -7,6 +7,7 @@ import * as names from "../lib/cookie-names";
 import * as auth from "./auth";
 import * as card from "./invite-accept-v3";
 import { phoneAlias } from "./line/phone-return";
+import * as person from "./person-lock";
 import * as origin from "./public-origin";
 import * as entry from "./sign-out";
 import * as totp from "./totp";
@@ -29,6 +30,7 @@ test("PLT-34 an enabled factor takes precedence over company enrolment", async (
     if (sql.includes("FROM user_mfa")) return { rows: [{ enabled, totp_secret: enabled ? totp.randomBase32() : null }] };
     if (sql.includes("FROM org_members")) return { rows: [{ required }] };
     if (sql.includes("SELECT email FROM auth.users")) return { rows: [] };
+    if (/^(BEGIN|COMMIT|SET LOCAL lock_timeout = '3s')$/.test(sql) || sql.endsWith("FOR NO KEY UPDATE")) return { rows: [] };
     if (sql.includes("INSERT INTO auth_challenges")) {
       assert.match(sql, /interval '10 minutes'/);
       assert.match(sql, /'email'/);
@@ -38,7 +40,8 @@ test("PLT-34 an enabled factor takes precedence over company enrolment", async (
     if (sql.includes("FROM auth_challenges")) return { rows: [challenges.get(args[0])] };
     assert.fail("unexpected sign-in operation");
   };
-  const core = load<typeof auth>("./auth.ts", { "node:crypto": crypto, "./totp": totp, "./db": { query } });
+  const core = load<typeof auth>("./auth.ts", { "node:crypto": crypto, "./totp": totp, "./person-lock": person,
+    "./db": { query, withClient: (run: (client: unknown) => unknown) => run({ query }) } });
   const decide = () => core.signInChallenge(user, "", true, { invitationId });
   const first = await decide();
   assert.ok(first?.step === "2fa");
@@ -80,6 +83,7 @@ function request(kind: "tenant" | "owner" | "team_member" = "tenant", step = "2f
     "./auth": {
       ...auth,
       describeInvite: async () => ({ kind, state: "ready" }),
+      teamInviteName: async () => "",
       describeInviteForPage: async () => ({ view: { kind, state: "ready" }, page: { brandV3: true } }),
       acceptInvite: async () => ({ ...pending, kind, destination: kind === "tenant" ? "/t" : "/o/statements" }),
       signIn: async () => ({ ...pending, destination: "firm" }),

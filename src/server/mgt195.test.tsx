@@ -125,7 +125,9 @@ test("MGT-195-AC3: no line for a deposit that is recorded in full, when 押金 i
   const row = { leaseId: id, tenant: "王小明", amountMinor: "3600000", currency: "TWD", months: ["2027-01"], deposit: "2400000" };
   const read = (answer: object, over: object = {}) => confirmedPayment(session, id, {
     transaction: (async () => ({ ...row, ...over })) as never, receipts: (async () => answer) as never });
-  const ready = (amountMinor: string, state = "active") => ({ status: "ready", amountMinor, lease: { state } });
+  // MGT-224: the reader says itself how much of the bill's deposit is recorded and how much isn't.
+  const ready = (amountMinor: string, state = "active") => ({ status: "ready", amountMinor, lease: { state },
+    billDeposit: { recordedMinor: amountMinor, unrecordedMinor: String(2400000 - Number(amountMinor)), openMinor: "0", rest: false } });
   assert.deepEqual((await read(ready("1000000")))?.deposit, { amountMinor: "2400000", recordedMinor: "1000000", canRecord: true });
   assert.equal((await read(ready("0", "cancelled")))?.deposit?.canRecord, false);
   for (const answer of [ready("2400000"), { status: "disabled" }, { status: "unavailable" }]) assert.equal((await read(answer))?.deposit, null);

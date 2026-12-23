@@ -353,10 +353,12 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';")
-        // Spec-Change: TEN-64 (CoS, 2026-12-23) — on an ended lease somebody who didn't sign reads their own reports without the balance's note.
-        .replace("allowReport = true, v3 = false }:", "allowReport = true, balance = true, v3 = false }:")
-        .replace("allowReport?: boolean; v3?: boolean }", "allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; v3?: boolean }")
+        // Spec-Change: TEN-64 (CoS, 2026-12-23) — on an ended lease somebody who didn't sign reads their own reports without the balance's note, with 撤回 beside one that waits.
+        .replace("allowReport = true, v3 = false }:", "allowReport = true, balance = true, withdraw = false, v3 = false }:")
+        .replace("allowReport?: boolean; v3?: boolean }", "allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; /** TEN-64: 撤回 beside each report that waits. */ withdraw?: boolean; v3?: boolean }")
         .replace('    <p className="small">{t.currentBillNote}</p>\n', '    {balance ? <p className="small">{t.currentBillNote}</p> : null}\n')
+        .replace("import { makeT, type Locale } from '@/i18n';\n", "$&import { brandV3TenantPayCopy } from '@/i18n/lanes/brand-v3-tenant-pay';\n")
+        .replace("{t.reportDetails}</Link></p>\n", `$&      {withdraw && report.status === 'submitted' ? <p><Link href={{ pathname, query: { withdraw: report.id } }} data-testid="tenant-report-withdraw">{brandV3TenantPayCopy(locale).withdraw}</Link></p> : null}\n`)
       : file === "src/server/payee.ts" ? withRefusedPayeeSave(show(PAY_BASE, file))
       : file === "src/components/dialogs.tsx" ? withEndedLeaseDialog(show(PAY_BASE, file))
       // Spec-Change: TEN-59-AC1 — nothing about the account for somebody who may not see it (one edit).
@@ -737,6 +739,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         // Spec-Change: MGT-223-AC3 — a refused 編輯物件 answers the open form, which keeps what was typed, instead of leaving the page.
         .replace("export async function actionUpdateProperty(formData: FormData) {", "/** A refusal goes back to the open form, which keeps what was typed; a finished save leaves by redirect. */\nexport async function actionUpdateProperty(formData: FormData): Promise<ActionState> {")
         .replace("  const back = `/m/properties/${propertyId}/edit`;\n", "")
+        // Spec-Change: 編輯物件 also sends the last bill as it was shown, so that an unchanged one isn't registered again for this month.
+        .replace('        rate: text(formData.get("rate")),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);', '        rate: text(formData.get("rate")),\n        ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) } } : {}),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);')
         .replace("    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    bounce(back, error);\n", "    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    if (!(error instanceof FlowError) && !isRedirect(error)) console.error(\"action failed:\", error instanceof Error ? error.message : String(error));\n    return actionError(error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15

@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { tx } from "./db";
+import { sendHelperSheet } from "./helper-sheet";
 import { createTicket } from "./domain";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, USERS } from "./ids";
@@ -127,7 +128,7 @@ test("tables: RLS on, no direct access; only the tenant's own four gateways are 
   }
   const open = (await db.query(`SELECT p.proname name FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'helper\\_%'
     AND has_function_privilege('authenticated',p.oid,'EXECUTE') ORDER BY 1`)).rows.map(row => row.name);
-  assert.deepEqual(open, ["helper_consent_read", "helper_consent_set", "helper_form_read", "helper_form_sent", "helper_urgent_list", "helper_urgent_take"]);
+  assert.deepEqual(open, ["helper_consent_read", "helper_consent_set", "helper_form_read", "helper_form_sent", "helper_sheet_read", "helper_sheet_ticket", "helper_urgent_list", "helper_urgent_take"]);
   assert.equal(await count("pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace", "n.nspname='app' AND p.proname LIKE 'helper\\_%' AND (has_function_privilege('anon',p.oid,'EXECUTE') OR NOT p.prosecdef)"), 0);
 });
 
@@ -485,6 +486,25 @@ test("PLT-60 「送出報修」 is refused when the person, the lease, the switc
   assert.match(await send(say(text)), /報修已送出/, "unchanged again: the draft still works");
 });
 
+test("one visit answer: the group takes a repair only from a tenant who lives there; after the recorded move-out nobody of that lease can report", async () => {
+  // The rule stands in the newest body, beside the pause of 20261231235550.
+  const body = (await db.query("SELECT prosrc FROM pg_proc WHERE oid='app.helper_group_reporter(uuid,text,text)'::regprocedure")).rows[0].prosrc as string;
+  for (const rule of ["app.b088_lives_there(s.org_id,s.lease_id,t.contact)", "NOT app.helper_group_paused(s.id)"]) assert.ok(body.includes(rule), rule);
+  await roommate();
+  const moveOut = (days: number | null) => db.query(`UPDATE leases l SET moved_out_on=(clock_timestamp() AT TIME ZONE p.timezone)::date+$2::int
+    FROM properties p WHERE p.id=l.property_id AND l.id=$1`, [lease, days]);
+  const send = harness(), never = harness(async () => assert.fail("read after the move-out")), drafts = () => count("app.helper_drafts");
+  const text = sendIn(await send(say(words))), before = await drafts();
+  await moveOut(-1);
+  assert.doesNotMatch(await never(say(text)), /報修已送出/, "the card from before the move-out");
+  assert.doesNotMatch(await never(tap(await oldCard())), /報修已送出/, "a button of the earlier app version");
+  for (const who of [ron, mate]) assert.doesNotMatch(await never(say("廚房水龍頭漏水", who)), /要為你建立此筆報修嗎？|報修已送出/);
+  assert.deepEqual([await made(), await drafts()], [0, before]);
+  // The last day still counts as living there.
+  await moveOut(0);
+  assert.match(await send(say(text)), /報修已送出/); assert.equal(await made(), 1);
+});
+
 test("PLT-69-AC3 unsend and edit: the old button stops, our copy goes, and a finished repair stays", async () => {
   const send = harness(async text => ({ status: "ok", fields: { ...NO_FIELDS, item: "冷氣", symptom: text.includes("怪聲") ? "有怪聲" : "不冷", slots: ["weekend"] } }));
   const gone = sendIn(await send(say(words, ron, group, "m-first")));
@@ -639,4 +659,86 @@ test("PLT-60 the form: the person's own draft only, and sending it ends the draf
   assert.equal(await sent(USERS.tenant, null), true);
   assert.match(await send(say(text)), /這張卡片已失效/);
   assert.equal(await made(), 0);
+});
+
+/** What the sheet of a link shows to a person. */
+const sheet = (user: string, setup: string, draft: string | null, org = ORG_ID) =>
+  person(user, async c => (await c.query("SELECT app.helper_sheet_read($1,$2,$3) v", [org, setup, draft])).rows[0]?.v ?? null, org);
+const setupOf = async (leaseId: string) => (await db.query("SELECT id::text FROM app.helper_group_setups WHERE lease_id=$1 AND ended_at IS NULL", [leaseId])).rows[0].id as string;
+const openDraft = async (user: string) => (await db.query("SELECT id::text FROM app.helper_drafts WHERE user_id=$1 AND closed_at IS NULL", [user])).rows[0].id as string;
+
+test("PLT-78-AC4 the sheet shows exactly the named repair, and nothing of a roommate's", async () => {
+  await roommate();
+  const send = harness(), setup = await setupOf(lease);
+  const card = await send(say(words)), id = await openDraft(USERS.tenant);
+  const mine = await sheet(USERS.tenant, setup, id);
+  assert.deepEqual([mine.state, mine.leaseId, mine.draftId], ["open", lease, id]); assert.ok(mine.item && mine.symptom && mine.slots.length);
+  assert.deepEqual(await sheet(USERS.coastAdmin, setup, id), { state: "new", leaseId: lease }, "a roommate: an empty form of their own");
+  assert.deepEqual(await sheet(USERS.tenant, setup, null), { state: "new", leaseId: lease }, "「建立報修」");
+  assert.equal(await sheet(USERS.tenant2, setup, id), null, "a tenant of another lease: no form");
+  for (const [group, draft] of [[randomUUID(), id], [randomUUID(), null]] as const) assert.equal(await sheet(USERS.tenant, group, draft), null);
+  assert.equal(await person(USERS.tenant, async c => (await c.query("SELECT app.helper_sheet_read($1,$2,$3) v", [ORG_ID, setup, id])).rows[0]?.v ?? null, randomUUID()), null, "another company is active");
+  assert.deepEqual(await sheet(USERS.tenant, setup, randomUUID()), { state: "lost", leaseId: lease });
+  assert.match(await send(say(sendIn(card))), /報修已送出/);
+  assert.deepEqual(await sheet(USERS.tenant, setup, id), { state: "sent", leaseId: lease });
+  await send(say(words)); const older = await openDraft(USERS.tenant);
+  await db.query("UPDATE app.helper_drafts SET created_at=created_at-interval '25 hours',expires_at=expires_at-interval '25 hours' WHERE id=$1", [older]);
+  assert.deepEqual(await sheet(USERS.tenant, setup, older), { state: "lost", leaseId: lease }, "at its limit, before any purge");
+});
+
+test("PLT-78-AC4 two leases, two groups: each link opens the form of its own lease, the older group's as well, and never the other one", async () => {
+  const contact = (await db.query("SELECT p.contact_id id FROM lease_parties p JOIN contacts c ON c.id=p.contact_id WHERE p.lease_id=$1 AND c.user_id=$2", [lease, USERS.tenant])).rows[0].id;
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, otherLease, contact]);
+  await harness()(say(words)); const id = await openDraft(USERS.tenant), first = await setupOf(lease);
+  // The second group, linked later: the newest one of this person. The staging test allows one live group in all, so its index steps aside here.
+  await db.query("DROP INDEX app.helper_group_setups_live");
+  try {
+    const second = (await db.query(`INSERT INTO app.helper_group_setups SELECT (jsonb_populate_record(s,jsonb_build_object('id',gen_random_uuid(),'lease_id',$2::uuid,
+      'group_hash',repeat('b',length(s.group_hash)),'phrase_hash',repeat('c',length(s.phrase_hash)),'used_at',now()))).* FROM app.helper_group_setups s WHERE s.id=$1 RETURNING id::text`, [first, otherLease])).rows[0].id;
+    assert.equal((await sheet(USERS.tenant, first, null)).leaseId, lease); assert.equal((await sheet(USERS.tenant, second, null)).leaseId, otherLease);
+    assert.deepEqual(await sheet(USERS.tenant, second, id), { state: "lost", leaseId: otherLease }, "a card of the other group fills nothing in");
+    await db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2 AND role='primary'", [lease, contact]);
+    assert.equal(await sheet(USERS.tenant, first, id), null, "moved out: no form, and not the other lease's");
+    await db.query("UPDATE app.helper_group_setups SET ended_at=now() WHERE id=$1", [second]);
+    assert.equal(await sheet(USERS.tenant, second, null), null, "an ended group");
+  } finally {
+    await db.query("UPDATE app.helper_group_setups SET ended_at=now() WHERE lease_id=$1 AND ended_at IS NULL", [otherLease]);
+    await db.query("CREATE UNIQUE INDEX helper_group_setups_live ON app.helper_group_setups((true)) WHERE used_at IS NOT NULL AND ended_at IS NULL");
+  }
+});
+
+test("PLT-78-AC4 sending the sheet: the changed words, for the group's lease, once; the card in the group is closed with it", async () => {
+  const before = { env: process.env.CONDOLA_ENV, until: process.env.HELPER_GROUP_TEST_UNTIL };
+  process.env.CONDOLA_ENV = "staging"; process.env.HELPER_GROUP_TEST_UNTIL = until().toISOString();
+  try {
+    await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"tenant_visit":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+    await db.query("INSERT INTO platform_settings(key,value) VALUES('tenant_visit',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+    const sessionId = randomUUID();
+    await db.query("INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, USERS.tenant, randomUUID()]);
+    const session = { orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", email: "", name: "Synthetic",
+      userId: USERS.tenant, sessionId, kind: "tenant", role: null, leaseId: otherLease } as unknown as Session;
+    const form = (values: Record<string, string>, slots: string[]) => { const data = new FormData(); for (const [k, v] of Object.entries(values)) data.set(k, v); slots.forEach(slot => data.append("slots", slot)); return data; };
+    const send = harness(), group = await setupOf(lease), card = await send(say(words)), id = await openDraft(USERS.tenant), total = () => count("maintenance_tickets"), start = await total();
+    const base = { group, card: id, requestId: randomUUID() };
+    await assert.rejects(sendHelperSheet(session, form({ ...base, what: "  " }, ["weekend"])), /errors\.required/);
+    await assert.rejects(sendHelperSheet(session, form({ ...base, what: "冷氣不冷" }, [])), /errors\.required/);
+    await assert.rejects(sendHelperSheet(session, form({ ...base, what: "冷氣不冷", group: randomUUID() }, ["weekend"])), /errors\.notFound/);
+    assert.equal(await total(), start);
+    const ticket = await sendHelperSheet(session, form({ ...base, what: "冷氣不冷，昨天晚上開始\r\n會滴水" }, ["weekday_evening", "weekend"]));
+    const row = (await db.query("SELECT lease_id::text l,title,description FROM maintenance_tickets WHERE id=$1", [ticket])).rows[0];
+    assert.deepEqual(row, { l: lease, title: "冷氣不冷，昨天晚上開始", description: "冷氣不冷，昨天晚上開始\n會滴水" }, "the group's lease, whatever the session has selected");
+    assert.deepEqual((await db.query("SELECT choice,slots FROM app.b088_visit_events WHERE ticket_id=$1", [ticket])).rows, [{ choice: "home", slots: ["weekday_evening", "weekend"] }]);
+    assert.equal(await sendHelperSheet(session, form({ ...base, what: "再一次" }, ["weekend"])), ticket, "the same request after a lost answer: the same repair");
+    await assert.rejects(sendHelperSheet(session, form({ ...base, requestId: randomUUID(), what: "再一次" }, ["weekend"])), /errors\.helperDraftChanged/);
+    assert.match(await send(say(sendIn(card))), /此筆已送出，無法重複操作。/); assert.equal(await total(), start + 1);
+    // An empty form: the same request twice, as after a lost answer, is one repair.
+    const empty = { group, requestId: randomUUID(), what: "門鎖卡住" };
+    const again = await Promise.all([1, 2, 3].map(() => sendHelperSheet(session, form(empty, ["weekend"])))); assert.equal(new Set(again).size, 1, "three at once");
+    assert.equal(await sendHelperSheet(session, form(empty, ["weekend"])), again[0]); assert.equal(await total(), start + 2);
+    const ticketOf = (user: string, org = ORG_ID) => person(user, async c => (await c.query("SELECT app.helper_sheet_ticket($1,$2,$3) v", [ORG_ID, group, empty.requestId])).rows[0].v, org);
+    assert.equal(await ticketOf(USERS.tenant), again[0]); assert.equal(await ticketOf(USERS.tenant2), null, "nobody else's request"); assert.equal(await ticketOf(USERS.tenant, randomUUID()), null);
+  } finally {
+    if (before.env === undefined) delete process.env.CONDOLA_ENV; else process.env.CONDOLA_ENV = before.env;
+    if (before.until === undefined) delete process.env.HELPER_GROUP_TEST_UNTIL; else process.env.HELPER_GROUP_TEST_UNTIL = before.until;
+  }
 });

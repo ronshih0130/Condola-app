@@ -10,7 +10,7 @@ import { tenantPaymentHistoryCopy } from '@/i18n/tenant-payment-history';
 import { signedPdfUploadedAt } from '@/server/paper-lease-history-time';
 import { makeT } from '@/i18n';
 import { ErrorBanner } from '@/components/ui';
-import { EndedLeaseLabel, EndedLeasePay, EndedLeasePayV3 } from '@/components/ended-lease-pay';
+import { EndedLeaseLabel, EndedLeaseOwnReports, EndedLeasePay, EndedLeasePayV3 } from '@/components/ended-lease-pay';
 import { NotificationContextLine, NotificationStyles } from '@/components/v3/notifications/notifications';
 import { readNotificationContext } from '@/lib/notification-context';
 import { ownerPrivacy } from '@/server/auth';
@@ -36,6 +36,7 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
   const due = result.state === 'unavailable' ? null : await endedLeaseDue(session, leaseId);
   // CoS, 2026-12-23: somebody who lived there without signing sees no bill, amount or payment page; only reports of their own.
   const hidden = due?.state === 'hidden';
+  const ownReports = hidden && payments?.state === 'ready' && payments.reports.length > 0 ? payments : null;
   const open = due?.state === 'ready' && due.balanceMinor > 0 ? due : null;
   // A report that is still waiting when the last bill has been paid another way: its state and 撤回 stay, as on 繳款.
   const waiting = due?.state === 'ready' && due.pendingMinor > 0;
@@ -50,8 +51,8 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
     {(result.lease.archive.property || result.lease.archive.unit || result.lease.archive.room) && <p>{t.archived}</p>}
     {context && <><NotificationStyles /><NotificationContextLine context={context} locale={session.locale} now={new Date()} /></>}
     {open && <EndedLeaseLabel session={session} />}
-    {!bodyV3 && <ErrorBanner t={makeT(session.locale)} error={error} />}
-    {hidden ? (payments?.state === 'ready' && payments.reports.length > 0 ? <TenantPaymentHistory data={payments} locale={session.locale} pathname={`/t/history/${leaseId}`} cursor={cursor} selectedReport={reportId} allowReport={false} balance={false} /> : null) : payments?.state === 'unavailable' || due?.state === 'unavailable' ? <p role="status">{tenantPaymentHistoryCopy(session.locale).unavailable}</p> : bodyV3 && result.state === 'ready' ? <EndedLeasePayV3 session={session} leaseId={leaseId} company={(await ownerPrivacy(session.orgId)).name} params={query}
+    {!bodyV3 && !ownReports && <ErrorBanner t={makeT(session.locale)} error={error} />}
+    {hidden ? (ownReports && <EndedLeaseOwnReports session={session} leaseId={leaseId} data={ownReports} cursor={cursor} selectedReport={reportId} withdraw={query.withdraw} errorKey={error} />) : payments?.state === 'unavailable' || due?.state === 'unavailable' ? <p role="status">{tenantPaymentHistoryCopy(session.locale).unavailable}</p> : bodyV3 && result.state === 'ready' ? <EndedLeasePayV3 session={session} leaseId={leaseId} company={(await ownerPrivacy(session.orgId)).name} params={query}
       place={[result.lease.propertyLabel, result.lease.unitLabel, result.lease.roomLabel].filter(Boolean).join(' ')} /> : payments?.state === 'ready' ? <>{open ? <EndedLeasePay session={session} leaseId={leaseId} due={open} bill={<TenantBillSummary data={payments} locale={session.locale} showLines />} /> : <TenantBillSummary data={payments} locale={session.locale} />}<TenantPaymentHistory data={payments} locale={session.locale} pathname={`/t/history/${leaseId}`} cursor={cursor} selectedReport={reportId} allowReport={false} /></> : open ? <EndedLeasePay session={session} leaseId={leaseId} due={open} bill={null} /> : null}
     <h2>{t.papers}</h2>{result.pdfAvailability === 'unavailable' ? <p>{t.papersUnavailable}</p> : result.pdfs.length === 0 ? <p>{t.noPapers}</p> : <ul>{result.pdfs.map(pdf => { const uploaded = signedPdfUploadedAt(pdf.uploadedAt, session.locale, session.calendar); return <li key={pdf.id}>{pdf.current ? t.current : t.prior} — {t.uploaded}{session.locale === "zh-TW" ? "：" : ": "}<time dateTime={pdf.uploadedAt}>{uploaded?.label ?? t.papersUnavailable}</time> — <Link href={`/t/history/${result.lease.leaseId}/signed/${pdf.id}`}>{t.download}</Link></li>; })}</ul>}
   </>}</main>;

@@ -1,6 +1,7 @@
 import type { Client } from "pg";
 import { brandV2Enabled } from "../brand-v2";
 import { equalHash, lineHash, rejectLine } from "./login-token";
+import { HOLD_LIMIT } from "../person-lock";
 import { channelOn, lineFlowColumns, type BrowserProof, type LineFlow } from "./login-link";
 
 /** Consumed OAuth flows authorize only V-LINK, never a token-only list or account session. */
@@ -21,6 +22,6 @@ export type VendorMatchReview = { jobs: { id: string; description: string }[]; u
 /** remove/confirm must carry the snapshot digest the rendered V-LINK received; app.b101_review rejects any other. */
 export async function vendorMatchReviewOn(c: Client, f: LineFlow, action: "list" | "remove" | "confirm", jobId?: string, snapshot?: string) {
  if (f.kind === "esign_identity") rejectLine(404, "not_found");
- return (await c.query<{ result: VendorMatchReview }>("SELECT app.b101_review($1,$2,$3,$4,$5) result",
+ return (await c.query<{ result: VendorMatchReview }>(`SELECT ${HOLD_LIMIT}, app.b101_review($1,$2,$3,$4,$5) result`,
   [f.id, brandV2Enabled(), action, jobId ?? null, snapshot ?? null])).rows[0].result;
 }
