@@ -48,7 +48,7 @@ const page = (rows: unknown[] = FRAME) => renderToStaticMarkup(<FullBillsPage vi
 
 test("copy: the approved R36 strings and the 13 strings Ron approved 12/06 (hub c6353784) are verbatim", () => {
   const c = j32Copy("zh-TW");
-  assert.equal(c.hint, "產生前請先核對。電費依上一期度數計算。第一個月只有選擇按日計算的租約，才依天數計算；退租當月一律依天數計算（月租 ÷ 30 × 天數）。");
+  assert.equal(c.hint, "產生前請先核對。電費依上一期度數計算。第一個月只有選擇按日計算的租約，才依天數計算；退租當月依天數計算（月租 ÷ 30 × 天數），住到月底則收整月租金。");
   assert.deepEqual([c.deposit, c.next, c.pending, c.excludedLead, c.toUtilities, c.toLease, c.firstBill, c.moveOut],
     ["押金", "下期列入", "待確認", "{n} 份租約有項目未列入此次帳單。", "前往電費登記", "查看租約", "{date} 起租・第一期", "{date} 退租"]);
   assert.deepEqual([c.rentPart, c.rentFormula, c.depositMonths, c.depositNote, c.roundNote, c.noReading, c.collapse],
@@ -72,7 +72,7 @@ test("R36-BILL-FULL (Q1–Q9): the frame's month totals NT$159,993; 下期列入
   assert.equal(v.rows[3].totalMinor, NT(15000));
   const html = page(), text = strip(html);
   assert.match(text, /12 月帳單尚未產生：5 份租約，應繳 NT\$159,993。/);
-  assert.match(text, /產生前請先核對。電費依上一期度數計算。第一個月只有選擇按日計算的租約，才依天數計算；退租當月一律依天數計算（月租 ÷ 30 × 天數）。/);
+  assert.match(text, /產生前請先核對。電費依上一期度數計算。第一個月只有選擇按日計算的租約，才依天數計算；退租當月依天數計算（月租 ÷ 30 × 天數），住到月底則收整月租金。/);
   assert.match(html, /<th scope="col">物件・租客<\/th><th scope="col">租金<\/th><th scope="col">電費<\/th><th scope="col">押金<\/th><th scope="col">其他<\/th><th scope="col">合計<\/th>/);
   assert.match(text, /1 份租約有項目未列入此次帳單。/);
   assert.match(text, /景興路套房 黃小姐：電費度數尚未登記，下期列入；網路費金額待確認。/);
