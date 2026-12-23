@@ -456,6 +456,23 @@ test("MGT-191-AC4: after 安排點交 and before 開始對帳 in the table's ord
   assert.deepEqual(kinds(render({ turns: mixed })).filter(kind => /^(lease|bank|signing|P1)/.test(kind)), ["P1", "lease-create", "lease-invite", "lease-sign", "bank", "lease-join", "signing"]);
 });
 
+test("MGT-191-AC4: the line under the headline names the leases' rows, each at its row's place, and only those there are", () => {
+  const bank = { ...emptyTurns, payments: turns.payments, bank: { state: "ready" as const, count: 3, oldestMonth: "2026-10", since: "2026-10-01T00:00:00Z" } };
+  const mixed = withSteps(withSignings(bank, signing({ leaseId: "own", mine: true })), step("sign"), step("join"), step("invite"), step("invite", { leaseId: "lapsed", lapsed: true }), step("create"));
+  const line = (locale: "zh-TW" | "en", rows: TodayTurns) => render({ session: { ...session, locale }, turns: rows });
+  assert.match(line("zh-TW", mixed), /今天有 7 件待你處理。[^]*>代表公司簽署 1 份、確認 1 筆繳款、建立 1 份租約、邀請租客 2 件、簽約 1 份、對帳 3 筆。另外 \d+ 件在等租客。/);
+  assert.match(line("en", mixed), />Sign 1 lease for the company, Confirm 1 payments, Create 1 lease, Invite tenants: 2 leases, Get 1 lease signed, Reconcile 3 lines\. /);
+  assert.match(line("en", withSteps(emptyTurns, step("invite"), step("create"), step("create", { targetId: "room-8" }), step("sign"), step("sign", { leaseId: "other" }))), />Create 2 leases, Invite tenants: 1 lease, Get 2 leases signed\. /);
+  assert.doesNotMatch(line("zh-TW", withSteps(emptyTurns, step("join"))), /簽署 \d|份租約|邀請租客|簽約 \d/, "a row under 等待他人 has no phrase of its own");
+});
+
+test("MGT-191-AC4: a failed invitation mail is named too, after 月結 and before 續約", () => {
+  const failed = (id: string) => ({ invitationId: id, leaseId: id, name: "陳怡君", failedAt: "2026-11-10T00:00:00Z", kind: "invite_send_failed" as const });
+  const rows = (...ids: string[]): TodayTurns => ({ ...turns, inviteFailures: { state: "ready", rows: ids.map(failed) } });
+  assert.match(render({ turns: rows("a", "b") }), /今天有 6 件待你處理。[^]*>確認 1 筆繳款、再寄 2 份邀請、詢問 1 份續約、/);
+  assert.match(render({ session: { ...session, locale: "en" }, turns: rows("a") }), />Confirm 1 payments, Resend 1 invitation, Ask about renewal: 1 items, /);
+});
+
 test("MGT-191: during set-up only the leases to sign stand above the checklist; inviting is a step of the checklist itself", () => {
   const during = { ...setup(2), hasUnits: true }, lease = signing().leaseId;
   const html = render({ setup: during, turns: withSteps(withSignings(turns, signing()), step("sign"), step("invite"), step("create"), step("join", { leaseId: lease, signingOpen: true })) });

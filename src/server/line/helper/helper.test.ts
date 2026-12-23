@@ -28,16 +28,20 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
   const calls: unknown[][] = [], logs: string[] = [], kept: Promise<unknown>[] = [];
   const record = <A extends unknown[], R>(name: string, result: (...args: A) => Promise<R>) => (...args: A) => { calls.push([name, ...args]); return result(...args); };
   const store: HelperStore = {
-    joinReady: record("joinReady", over.joinReady ?? (async () => true)),
+    greet: record("greet", over.greet ?? (async () => true)),
+    joined: record("joined", over.joined ?? (async () => null)),
+    parted: record("parted", over.parted ?? (async () => {})),
+    speaker: record("speaker", over.speaker ?? (async () => "staff" as const)),
     redeem: record("redeem", over.redeem ?? (async () => "linked")),
     context: record("context", over.context ?? (async () => ({ setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "02-2700-1234", isTenant: false }))),
     saveUrgent: record("saveUrgent", over.saveUrgent ?? (async () => true)),
     left: record("left", over.left ?? (async () => {})),
-    told: record("told", over.told ?? (async () => {})),
+    noticeRound: async () => 0, told: record("told", over.told ?? (async () => {})),
     turn: record("turn", over.turn ?? (async () => null)),
-    begin: record("begin", over.begin ?? (async (_channel, _group, _person, _message, text) => ({ id: "d", version: 1, text }))),
+    begin: record("begin", over.begin ?? (async (_channel, _group, _person, _message, text) => ({ id: "d", version: 1, text, replaced: false }))),
     answer: record("answer", over.answer ?? (async (_draft, version) => version + 1)),
-    advance: record("advance", over.advance ?? (async () => true)),
+    show: record("show", over.show ?? (async () => true)),
+    press: record("press", over.press ?? (async () => null)),
     presented: record("presented", over.presented ?? (async () => true)),
     unclear: record("unclear", over.unclear ?? (async () => true)),
     drop: record("drop", over.drop ?? (async () => true)),
@@ -49,7 +53,7 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
   const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), keep: work => { kept.push(work); }, ...deps });
   return { calls, logs, kept, respond, run: async (raw: WebhookEvent, fresh = true) => (await respond.answer(raw, channel, fresh)).messages };
 }
-const NOTICE = "我會讀取此群組的訊息，並把報修訊息和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。";
+const NOTICE = "我會讀取此群組的訊息，並把看起來像報修的訊息和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。";
 const VISIBLE = "報修內容和你方便的時段，群組裡的人都看得到。";
 const texts = (messages: readonly { type: string }[]) => JSON.stringify(messages);
 
@@ -75,7 +79,7 @@ test("PLT-60 the helper runs only on staging, before its end time, at most 31 da
 test("PLT-60-AC5 join: the approved sentences and the AI notice, no button, only while a phrase is waiting", async () => {
   assert.deepEqual(await setup().run(event("join")), [{ type: "text",
     text: `我是租多啦小幫手。此群組完成設定後，在這裡說哪裡壞了，我會幫你整理成報修單。\n${NOTICE}` }]);
-  assert.deepEqual(await setup({ joinReady: async () => false }).run(event("join")), []);
+  assert.deepEqual(await setup({ greet: async () => false }).run(event("join")), []);
 });
 
 test("PLT-69 told, not asked: the reply to the phrase always says it, and counts only once LINE took it", async () => {
@@ -152,7 +156,8 @@ test("PLT-65 danger answers everyone in the linked group, before consent, in tex
     assert.deepEqual(reply[1], { type: "text", text: "範例物業 02-2700-1234" });
     assert.equal(reply.length, 3);
     assert.deepEqual(reply[2], { type: "text", text: "急件已建立，等待管理方接手。" });
-    assert.deepEqual(s.calls.map(c => c[0]), ["context", "saveUrgent"]);
+    // Spec-Change: PLT-78-AC2: who wrote it is looked up after the answer, so that another party pauses the group with a danger word as well.
+    assert.deepEqual(s.calls.map(c => c[0]), ["context", "saveUrgent", ...source ? [] : ["speaker"]], "LINE named the person only in the first one");
     assert.equal(s.calls[1].at(-1), "瓦斯", "only the fixed word is saved, never the message");
     assert.doesNotMatch(JSON.stringify(s.calls), /廚房/);
   }
@@ -181,7 +186,8 @@ test("PLT-65 urgent item: failed says so, unknown says nothing and saving goes o
   const slow = setup({ saveUrgent: () => new Promise<boolean>(resolve => { finish = resolve; }) }, { urgentWaitMs: 5 });
   const reply = await slow.run(say("漏電"));
   assert.doesNotMatch(texts(reply), /急件已建立|尚未通知/);
-  assert.equal(slow.kept.length, 1); finish(true); assert.equal(await slow.kept[0], "saved");
+  // Spec-Change: PLT-78-AC2: who wrote it is the other thing that goes on after the answer.
+  assert.equal(slow.kept.length, 2); finish(true); assert.ok((await Promise.all(slow.kept)).includes("saved"));
   const again = setup();
   assert.deepEqual(await again.run(say("漏電"), false), []);
   assert.deepEqual(again.calls.map(c => c[0]), ["context", "saveUrgent"]);
@@ -200,7 +206,7 @@ function delivery(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {
 const token = (raw: WebhookEvent, replyToken: string) => ({ ...raw, replyToken });
 test("PLT-65 several events in one delivery: danger is answered first, without waiting for slow ones, once each", async () => {
   let release: () => void = () => {};
-  const d = delivery({ joinReady: () => new Promise<boolean>(resolve => { release = () => resolve(true); }) });
+  const d = delivery({ greet: () => new Promise<boolean>(resolve => { release = () => resolve(true); }) });
   const work = d.deliver([token(event("join"), "join"), token(say("大家好"), "talk"), token(say("瓦斯味"), "gas"), token(say("有人受傷"), "hurt")]);
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual(d.sent.map(s => s.token).sort(), ["gas", "hurt"], "the join is still waiting");
@@ -212,7 +218,7 @@ test("PLT-65 several events in one delivery: danger is answered first, without w
 });
 test("PLT-69-AC3 an unsend does not wait behind slow answers in the same delivery, and is handled once", async () => {
   let release: () => void = () => {};
-  const d = delivery({ joinReady: () => new Promise<boolean>(resolve => { release = () => resolve(false); }) });
+  const d = delivery({ greet: () => new Promise<boolean>(resolve => { release = () => resolve(false); }) });
   const work = d.deliver([event("join"), event("unsend", { unsend: { messageId: "m" } })]);
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.ok(d.calls.some(c => c[0] === "gone"), "the join is still waiting");
@@ -237,7 +243,9 @@ test("PLT-60-AC6 silence: ordinary talk, stickers, taps, unsend, rooms, one-to-o
     say("瓦斯", {}, { type: "group", groupId: "not-a-group" })];
   // Spec-Change: PLT-60-AC8 / PLT-69-AC3 (piece 2): talk by a known person now looks for that person's open draft, and an
   // unsend deletes our copy. Both still say nothing; everything else still reaches no store call at all.
-  const looks: Record<string, string[]> = { 0: ["turn"], 4: ["gone"] };
+  // Spec-Change: PLT-78-AC2: whoever is not a tenant of the lease is looked up, so that another party pauses the group; people joining are handled.
+  // A photo or a sticker tells who is in the group just as well; its content is never read.
+  const looks: Record<string, string[]> = { 0: ["turn", "speaker"], 1: ["speaker"], 2: ["speaker"], 4: ["gone"], 5: ["joined"] };
   for (const [index, raw] of quiet.entries()) { const s = setup(); assert.deepEqual(await s.run(raw), []); assert.deepEqual(s.calls.map(c => c[0]), looks[index] ?? []); }
   const gone = setup(); assert.deepEqual(await gone.run(event("leave")), []); assert.deepEqual(gone.calls.map(c => c[0]), ["left"]);
 });
