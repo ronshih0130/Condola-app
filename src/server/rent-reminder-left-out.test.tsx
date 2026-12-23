@@ -4,7 +4,6 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Mgt180BillsCard } from "../components/v3/m/leases/mgt180-view";
-import { rentReminderLines } from "../i18n/lanes/rent-reminder-left-out";
 import type { Mgt180Bill } from "./mgt180-lease-page";
 import type { RentReminderLeftOut } from "./rent-reminder-left-out";
 
@@ -27,13 +26,14 @@ test("the line stands under every unpaid bill without a report, and under no oth
   assert.doesNotMatch(card(left({ fillHref: "/x" })), /bill-no-reminder/); assert.doesNotMatch(card(), /bill-no-reminder/);
 });
 
-test("MGT-216-AC1 to AC3: one line per reason, in the story's order; 補資料 stands with the missing Email", () => {
+test("MGT-216-AC1 to AC3: one line per reason, in the story's order; 補資料 stands with the missing Email", async () => {
   const all = left({ notJoined: ["王一"], noEmail: ["陳二", "林三"], turnedOff: ["張四"], fillHref: `/m/leases?lease=${LEASE}` });
   const first = rows(card(all)).find(row => row.includes("bill-no-reminder"))!.split('data-testid="bill-no-reminder"').slice(1).map(x => x.slice(x.indexOf(">") + 1).replace(/<\/span>[^]*/, ""));
   assert.equal(first[0], "王一尚未加入租多啦，不會收到繳款提醒 Email。如需提醒，請直接聯絡。");
   assert.match(first[1], new RegExp(`^陳二、林三沒有 Email，不會收到繳款提醒。如需提醒，請直接聯絡。 <a [^>]*href="/m/leases\\?lease=${LEASE}"[^>]*>補資料</a>$`));
   assert.deepEqual(first.slice(2), ["張四已關閉通知，不會收到繳款提醒。"]);
   assert.doesNotMatch(card({ ...all, fillHref: null }), /補資料/);
+  const { rentReminderLines } = await import("../i18n/lanes/rent-reminder-left-out");
   const english = rentReminderLines(all, "en");
   assert.deepEqual(english.map(line => line.text), ["王一 hasn't joined Condola and won't get payment reminders by Email. If a reminder is needed, contact them directly.",
     "陳二 has no Email address and won't get payment reminders. If a reminder is needed, contact them directly.", "林三 has no Email address and won't get payment reminders. If a reminder is needed, contact them directly.",
