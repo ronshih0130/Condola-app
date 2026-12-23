@@ -146,7 +146,7 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
           action={actionCancelLease} idempotencyKey={randomUUID()} />);
   }
   const title = displaySampleName(mgt180Title(lease));
-  const noReminder = route.tab === "pay" && bills.state === "ready" ? await tenantsWithoutRentReminder(viewer, id) : [];
+  const noReminder = route.tab === "pay" && bills.state === "ready" ? await tenantsWithoutRentReminder(viewer, id) : undefined;
   return <section className="v3-lease" data-testid="mgt180-lease" data-tab={route.tab}>
     {lease.archiveState !== "active" && <p className="v3-lease-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
     <Mgt180Header id={id} crumb={mgt180Crumb({ propertyName: displaySampleName(lease.propertyName) }, name)} title={title} line={line} urgent={urgent}

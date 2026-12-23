@@ -7,11 +7,12 @@ import { brandV3TenantPayCopy } from "../../../../i18n/lanes/brand-v3-tenant-pay
 import { esignCopy } from "../../../../i18n/lanes/brand-v3-esign";
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
 import { renewalV3Copy } from "../../../../i18n/lanes/brand-v3-renewal";
-import { rentReminderLeftOut } from "../../../../i18n/lanes/rent-reminder-left-out";
+import { rentReminderLines } from "../../../../i18n/lanes/rent-reminder-left-out";
 import { tenantsCopy } from "../../../../i18n/lanes/brand-v3-tenants";
 import { tenantOverviewCopy } from "../../../../i18n/lanes/brand-v3-tenant-overview";
 import { moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
+import type { RentReminderLeftOut } from "../../../../server/rent-reminder-left-out";
 import type { Mgt180Bill, Mgt180Lease, Mgt180Tenant } from "../../../../server/mgt180-lease-page";
 import { ManagerStatusTag } from "../status-tag";
 import { LeaseEndChip, leaseEndAmount, leaseEndStatus } from "../money/lease-end";
@@ -112,12 +113,12 @@ export function Mgt180TermsCard({ id, lease, lessor, room, edit, locked, deposit
 }
 
 /** AC4 繳款: one card, every bill of this lease, newest month first: month (link) | amount due | the money page's status word. */
-export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signingLink, noReminder = [] }: {
+export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signingLink, noReminder }: {
   id: string; bills: Mgt180Bill[]; payRecord: boolean; signingComplete: boolean; signingLink: boolean;
-  /** MGT-216: tenants who get no reminder mail because they haven't joined. Named under each unpaid bill. */
-  noReminder?: readonly string[];
+  /** MGT-216: tenants who get no rent reminder, by reason. Named under each unpaid bill. */
+  noReminder?: RentReminderLeftOut;
 }) {
-  const m = moneyPageCopy(L), pay = brandV3TenantPayCopy(L);
+  const m = moneyPageCopy(L), pay = brandV3TenantPayCopy(L), leftOut = rentReminderLines(noReminder, L);
   return <section className="v3-lease-card v3-lease-bills" data-testid="mgt180-bills" aria-labelledby="mgt180-bills-title">
     <h2 id="mgt180-bills-title">{mgt180Copy.tabs.pay}</h2>
     {bills.length === 0 ? <p className="v3-lease-empty" data-testid="mgt180-bills-empty">{signingComplete ? mgt180Copy.noBills : <>
@@ -134,8 +135,8 @@ export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signing
           <span className="v3-lease-status">{owned ?? (word && <ManagerStatusTag status={word}>{word}</ManagerStatusTag>)}<LeaseEndChip bill={bill} locale={L} /></span>
           {partPaid && <span className="v3-lease-sub num">{m.partialAmounts
             .replace("{paid}", moneyLabel(bill.confirmedMinor, bill.currency, L)).replace("{balance}", moneyLabel(bill.remainingMinor, bill.currency, L))}</span>}
-          {noReminder.length > 0 && !["paid", "reported", "stopped"].includes(bill.status) && <span className="v3-lease-sub v3-lease-noreminder" data-testid="bill-no-reminder">
-            {rentReminderLeftOut(noReminder, L)}</span>}
+          {!["paid", "reported", "stopped"].includes(bill.status) && leftOut.map(line => <span key={line.reason} className="v3-lease-sub v3-lease-noreminder" data-testid="bill-no-reminder" data-reason={line.reason}>
+            {line.text}{line.fill && <> <Link href={line.fill.href}>{line.fill.label}</Link></>}</span>)}
         </div>;
       })}
   </section>;

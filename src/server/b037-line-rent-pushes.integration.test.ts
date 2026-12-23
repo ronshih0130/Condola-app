@@ -18,6 +18,8 @@ import { claimRentPushes, dispatchRentPush, lineRentPushStatus, runLineRentPushe
 import { lineRentPushStatusLabel } from "@/i18n/line-rent-push";
 import { runDeliveryAttempts, type DeliveryAdapter, type DeliveryRequest } from "./notification-delivery";
 import { readB136RentStatusOn } from "./b136-rent-status";
+import { tenantsWithoutRentReminder } from "./rent-reminder-left-out";
+import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const pepper = "local-b037-pepper", env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
@@ -1118,6 +1120,24 @@ async function lineOnlyAdmission(closed=false) {
  assert.ok(admission.line_planned&&!admission.email_planned);
  return admission.id as string;
 }
+
+test("MGT-216-AC2: a tenant without an Email who really gets the reminder in LINE isn't named on the lease page", async () => {
+ await lineOnlyAdmission();
+ await setFlag("rent_reminder_mail",{enabled:true,allowed_org_ids:[ORG_ID]});
+ await db.query(`INSERT INTO reminder_rules(org_id,event_type,offsets_days,channels,is_enabled) VALUES($1,'rent_due','{-3}','{email}',true)
+  ON CONFLICT(org_id,event_type) DO UPDATE SET offsets_days=excluded.offsets_days,channels=excluded.channels,is_enabled=true`,[ORG_ID]);
+ const staff={kind:"staff",role:"admin",orgId:ORG_ID,liveOrgId:ORG_ID,userId:USERS.admin,sessionId:randomUUID(),environment:"live",locale:"zh-TW"} as Session;
+ const noEmail=async()=>(await tenantsWithoutRentReminder(staff,rent.lease)).noEmail.length;
+ try {
+  assert.equal(await noEmail(),0,"MGT216_REACHED_IN_LINE");
+  await db.query("UPDATE line_account_links SET notification_opt_in=false WHERE contact_id=$1",[rent.contact]);
+  assert.equal(await noEmail(),1,"MGT216_LINE_TURNED_OFF");
+  await db.query("UPDATE line_account_links SET notification_opt_in=true WHERE contact_id=$1",[rent.contact]);
+  assert.equal(await noEmail(),0);
+  await setFlag("rent_reminders_v2",{enabled:false,allowed_org_ids:[]},{[ORG_ID]:false});
+  assert.equal(await noEmail(),1,"MGT216_NO_LINE_REMINDERS: LINE carries none while rent_reminders_v2 is off");
+ } finally { await setFlag("rent_reminder_mail",{enabled:false,allowed_org_ids:[]}); }
+});
 
 async function rentPreferencePatch() {
  const token=randomBytes(32).toString("hex");
