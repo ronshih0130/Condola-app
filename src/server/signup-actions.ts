@@ -21,7 +21,7 @@ import {
 import { previewPartnerCodeLimited } from "./partner-code-limit";
 import { isPlatformAdmin } from "./platform";
 import { FREE_UNITS } from "./billing";
-import { appCookieOptions } from "./public-origin";
+import { orgCookieOptions } from "./public-origin";
 import { getSession, requestPrefs } from "./session";
 import { partnerRequestMeta } from "./partner-consent";
 import { sessionEntryPath } from "./sign-out";
@@ -190,7 +190,7 @@ export async function actionCreateFirm(formData: FormData) {
     });
     if (!created.ok) redirect(`/signup/firm?error=${created.error}`);
     const jar = await cookies();
-    const persisted = appCookieOptions({ httpOnly: false, maxAge: ENV_COOKIE_MAX_AGE });
+    const persisted = orgCookieOptions({ httpOnly: false, maxAge: ENV_COOKIE_MAX_AGE });
     clearStoredEnvChoice(jar);
     jar.set(cookieName(ORG_COOKIE), created.orgId, persisted);
     const params = new URLSearchParams();

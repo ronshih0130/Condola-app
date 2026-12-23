@@ -65,3 +65,16 @@ export function appCookieOptions(extra?: CookieExtra) {
   if (extra?.maxAge == null) return options;
   return { ...options, maxAge: extra.maxAge };
 }
+
+/**
+ * PLT-34: the remembered company is kept for this host only, whichever way the person joined or switched. Every write and
+ * every clear uses these options. custom-worker.mjs expires a .condola.app copy in the same response, because Next's cookie
+ * API keeps one Set-Cookie per name.
+ */
+export function orgCookieOptions(extra?: { httpOnly?: boolean }): Omit<ReturnType<typeof appCookieOptions>, "domain">;
+export function orgCookieOptions(extra: { httpOnly?: boolean; maxAge: number }): Omit<ReturnType<typeof appCookieOptions>, "domain"> & { maxAge: number };
+export function orgCookieOptions(extra?: CookieExtra) {
+  const options = appCookieOptions(extra as { maxAge: number });
+  delete options.domain;
+  return options;
+}
