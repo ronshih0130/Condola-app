@@ -59,6 +59,23 @@ function claimLineRetry() {
 function clearLineRetry() {
  try { sessionStorage.removeItem(lineRetryKey); } catch { /* Storage can be unavailable. */ }
 }
+/** When a form here last sent somebody to LINE. At that moment LINE's file held no sign-in, so one that is there later is
+ * newer. LINE's proof is good for an hour, but its file calls the person signed in for longer. Only this time is kept, where
+ * LINE's file keeps its sign-in: LINE can come back in another window. */
+const lineAskedKey = "condola-line-asked";
+function noteLineAsked() {
+ try {
+  const now = String(Date.now());
+  localStorage.setItem(lineAskedKey, now);
+  return localStorage.getItem(lineAskedKey) === now;
+ } catch { return false; }
+}
+function lineAskedLately() {
+ try {
+  const age = Date.now() - Number(localStorage.getItem(lineAskedKey));
+  return age >= 0 && age < 50 * 60000;
+ } catch { return false; }
+}
 function failUnifiedEntry(config) {
  const panel = document.getElementById("line-panel");
  if (panel && typeof config.fallbackPanel === "string") panel.innerHTML = config.fallbackPanel;
@@ -321,7 +338,7 @@ async function runLinePortal(config, sdk) {
     async function post(path, body, method = "POST") {
       const response = await fetch(path, { method, credentials: "same-origin", cache: "no-store", ...phonePostOptions(config.flow),
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, csrf: config.csrf }) });
-      if (!response.ok) throw lineResponseError(await response.json().catch(() => null));
+      if (!response.ok) throw Object.assign(lineResponseError(await response.json().catch(() => null)), { status: response.status });
       return response.json();
     }
     async function confirmSession() {
@@ -450,14 +467,23 @@ async function runLinePortal(config, sdk) {
         return;
       }
       if (["invite", "bind", "manage"].includes(config.purpose)) {
+        // Inside LINE the sign-in is LINE's own and new with each opening.
+        const settingsOutside = config.purpose === "manage" && !liff.isInClient?.();
+        // Straight from the press: a phone opens the LINE app only then. LINE may answer with another account, so the
+        // person confirms again afterwards, and nothing typed stays behind.
+        const askLine = () => {
+          for (const name of ["password", "secondFactor"]) if (form.elements[name]) form.elements[name].value = "";
+          form.elements.consent.checked = false;
+          noteLineAsked();
+          liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
+        };
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
             if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) return;
-            if (!liff.isLoggedIn()) {
-              liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
-              return;
-            }
+            if (!liff.isLoggedIn()) { askLine(); return; }
+            // Without a time to go by, once. Where none can be kept the server decides, or every press would lead to LINE.
+            if (settingsOutside && !lineAskedLately() && noteLineAsked()) { liff.logout(); askLine(); return; }
             const reportFriendship = askFriendship(config, sdk);
             let handle = config.flow;
             if (config.purpose === "manage") {
@@ -469,6 +495,10 @@ async function runLinePortal(config, sdk) {
               flow: handle, idToken: liff.getIDToken(), password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
               ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true", shownTerms: form.elements.shownTerms?.value } : {}),
+            }).catch(error => {
+              // Only this answer is about LINE's proof. The sentence shows, and the next press asks LINE.
+              if (settingsOutside && error.status === 401 && error.message === "invalid_line_token") liff.logout();
+              throw error;
             });
             reportFriendship(handle);
             if (form.elements.password) form.elements.password.value = "";
