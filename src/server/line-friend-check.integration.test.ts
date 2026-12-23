@@ -83,7 +83,7 @@ async function returned(kind: "phone" | "computer") {
   };
   return { address, jar, subject, join, back };
 }
-const state = async () => (await db.query(`SELECT i.friend_state,i.friend_state_at,l.is_friend,l.friend_event_at,r.recipient_id
+const state = async () => (await db.query(`SELECT i.friend_state,i.friend_state_at,i.line_answered_at,l.is_friend,l.friend_event_at,r.recipient_id
   FROM line_account_links l JOIN app.b033_line_identities i ON i.id=l.login_identity_id LEFT JOIN app.b137_line_recipients r ON r.link_id=l.id
   WHERE l.contact_id=$1 AND l.status='linked'`, [contact])).rows[0];
 const signIn = async () => {
@@ -131,6 +131,7 @@ for (const kind of ["phone", "computer"] as const) test(`PLT-55 a friend who joi
   const now = await state();
   assert.equal(now.friend_state, true); assert.equal(now.is_friend, true);
   assert.deepEqual(now.friend_event_at, now.friend_state_at);
+  assert.deepEqual(now.line_answered_at, now.friend_state_at);
   assert.equal(await decryptRecipient(now.recipient_id, { providerId: provider, providerUserHash: hash() }), sub);
   await signIn();
   assert.equal(asked.length, 1, "known: not asked again");
@@ -220,7 +221,7 @@ test("PLT-55 a missing, damaged or foreign seal leaves the join as it was", asyn
 });
 
 test("PLT-55 only the server may ask or write", async () => {
-  const calls = [`app.line_friend_check_on('${ORG_ID}')`, `app.line_friend_unknown('${ORG_ID}','${channel}','x')`, `app.line_friend_confirmed('${channel}','x',now())`];
+  const calls = [`app.line_friend_check_on('${ORG_ID}')`, `app.line_friend_unknown('${ORG_ID}','${channel}','${hash()}')`, `app.line_friend_confirmed('${channel}','${hash()}',now())`];
   for (const role of ["anon", "authenticated", "service_role"] as const) for (const call of calls) {
     await db.query("BEGIN");
     try {

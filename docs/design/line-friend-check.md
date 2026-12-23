@@ -1,5 +1,7 @@
 # LINE friend check and add-friend option (PLT-55)
 
+> **Not to be released with the profile call.** LINE answers a push with 200 even when the person never gets it (see "Why the profile call isn't enough"), so the app would show "sent" for a message that never arrives. The question is to move to LINE Login's friendship status, once the extra permission is decided. The switch stays off.
+
 **Problem.** A message goes out only to somebody who is a friend of the official account. The app learned that only from LINE's follow and unfollow events, and it keeps those only for a person who is already linked. Who added the account before joining stayed "not a friend" for good.
 
 A second gap had the same effect. When LINE answers in the browser and the person joins in the next request, the server no longer had the address to send to.
@@ -28,7 +30,9 @@ A second gap had the same effect. When LINE answers in the browser and the perso
 3. **Yes** (200 with the same `userId`): the identity and its links are marked as a friend, with the time taken before the question, and the address is kept. An unfollow event that is newer wins.
 4. **Anything else** changes nothing: no "not a friend" is written from a 404. The next sign-in asks again, and a later follow event counts as before.
 
-Accepted limit: somebody who isn't a friend but wrote to the account is marked as reachable. Messages after 7 days may then not arrive. LINE's profile endpoint can't tell the two apart.
+The day of the yes is kept in `line_answered_at`, apart from `friend_state_at`, which follow events also set.
+
+**Why the profile call isn't enough.** Somebody who isn't a friend but wrote to the account also gets a 200, and LINE delivers to them for only 7 days after that message. Later pushes fail unseen: for people who haven't added the account or who blocked it, "status code `200` will be returned, but the users won't receive the message" ([Send push message](https://developers.line.biz/en/reference/messaging-api/#send-push-message)).
 
 ## Switches
 

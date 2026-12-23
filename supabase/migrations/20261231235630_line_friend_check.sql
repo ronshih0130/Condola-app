@@ -8,6 +8,9 @@ SET LOCAL statement_timeout='60s';
 INSERT INTO public.platform_settings(key,value) VALUES
  ('line_friend_check','{"enabled":false,"allowed_org_ids":[],"prompt":false}') ON CONFLICT(key) DO NOTHING;
 
+-- The day LINE last answered yes when asked. friend_state_at alone can't tell that from a follow event.
+ALTER TABLE app.b033_line_identities ADD COLUMN line_answered_at timestamptz;
+
 -- Both switches of one company. Missing or malformed is off.
 CREATE FUNCTION app.line_friend_check_on(p_org uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -37,7 +40,7 @@ BEGIN
  IF p_channel IS NULL OR p_identity_hash IS NULL OR p_checked_at IS NULL
   OR p_checked_at<clock_timestamp()-interval '5 minutes' OR p_checked_at>clock_timestamp()+interval '1 minute' THEN RETURN false; END IF;
  PERFORM app.lock_line_owner('line',p_identity_hash);
- UPDATE app.b033_line_identities SET friend_state=true,friend_state_at=p_checked_at
+ UPDATE app.b033_line_identities SET friend_state=true,friend_state_at=p_checked_at,line_answered_at=p_checked_at
   WHERE line_channel_id=p_channel AND provider_user_hash=p_identity_hash AND status='linked' AND unlinked_at IS NULL
    AND (friend_state_at IS NULL OR friend_state_at<p_checked_at)
   RETURNING id INTO v_identity;
