@@ -376,6 +376,7 @@ test("MGT-135-AC1 /m/notify page and layout: brand_v3 opens it for admin and man
       "@/components/chrome": { Sidebar: stub, TaskPanel: stub }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
       "@/server/demo": { demoModeEnabled: () => false }, "@/server/perms": perms,
       "@/server/queries": { loadManagerChrome: async () => ({ flags: {}, firm: { name: "Company" }, badge: {} }) },
+      "@/server/company-switches": { loadShellV3: async () => ({ flags: {}, firm: { name: "Company" }, badge: {} }) },
       "@/server/session": { getSession: async () => session }, "@/server/b056-trial": { trialBannerFor: async () => null }, "@/components/b056-trial-banner": { TrialBanner: stub },
     }).default as Layout;
     const allowed = role === "admin" || (flag && role === "manager" && path === "/m/notify");

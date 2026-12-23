@@ -11,6 +11,7 @@ import { Sidebar, TaskPanel } from "@/components/chrome";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { demoModeEnabled } from "@/server/demo";
 import { can, hasPersonalReminders, noPermHref } from "@/server/perms";
+import { companySwitchOn, loadShellV3 } from "@/server/company-switches";
 import { loadManagerChrome } from "@/server/queries";
 import { getSession } from "@/server/session";
 import { trialBannerFor } from "@/server/b056-trial";
@@ -54,16 +55,18 @@ export default async function ManagerLayout({ children }: { children: React.Reac
   const denied = moneyV3 || reportV3 || notifyV3 ? null : routeDenied;
   if (denied) redirect(denied);
   const jar = await cookies();
-  const { flags, firm, badge } = await loadManagerChrome(session);
-  const banner = session.kind === "staff" ? await trialBannerFor(session) : null;
   // Each of moneyV3 / reportV3 / notifyV3 is itself this organization's brand_v3 answer (read only on its route), so
   // the v3 shell is chosen exactly when brand_v3 is ON.
   const brandV3 = moneyV3 ?? reportV3 ?? notifyV3 ?? await brandV3EnabledForOrg(session.orgId);
+  // The v3 shell shows only the company's name: no transaction for the try-out marks and counts it does not show.
+  // Its switches come from the same one read of the company.
+  const { flags, firm, badge } = brandV3 ? await loadShellV3(session) : await loadManagerChrome(session);
+  const banner = session.kind === "staff" ? await trialBannerFor(session) : null;
   if (brandV3) {
     // B-059 (GS-46): the 設定 › 單位分派 row needs brand_v3 AND maint_unit_assign (as its page does), and only for
     // admin and manager; a failed lookup hides it.
     const nav = { maintAssign: brandV3 === true && ["admin", "manager"].includes(session.customRole?.nativeRole ?? session.role ?? "")
-      ? await maintUnitAssignEnabledForOrg(session.orgId) : false };
+      ? await maintUnitAssignEnabledForOrg(session.orgId, orgId => companySwitchOn(orgId, "maint_unit_assign")) : false };
     // /api/env accepts native staff roles; its null-key guard refuses assigned custom roles.
     return <ManagerShellV3 areas={areasFor(session, nav)} tabs={tabsFor(session, nav)}
       locale={session.locale} name={session.name} role={session.role} firm={firm.name}

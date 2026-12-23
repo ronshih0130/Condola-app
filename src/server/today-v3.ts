@@ -80,7 +80,7 @@ async function todayOperationsEnabled(session: Session): Promise<boolean> {
   if (!row) throw new Error("Missing Today configuration");
   return row.enabled === true;
 }
-type TodayReadDeps = {
+export type TodayReadDeps = {
   enabled: typeof todayOperationsEnabled; payments: typeof staffPaymentTurns; rentals: typeof staffRentalTurns;
   overdue: typeof staffOverdueTurns; roomUnits: typeof roomUnitsFor; repairs?: typeof todayRepairRows;
   bank?: typeof todayBankTurn; monthClose?: typeof todayMonthCloseTurn; reply?: typeof todayReplyTurn;
@@ -88,20 +88,27 @@ type TodayReadDeps = {
   snoozes?: typeof readTodaySnoozes;
   inviteFailures?: typeof import("./esign/create-signing-state").readInviteFailureTurns;
 };
-export async function readTodayTurns(session: Session, deps: TodayReadDeps = {
+export const TODAY_READS: Required<TodayReadDeps> = {
   enabled: todayOperationsEnabled, payments: staffPaymentTurns, rentals: staffRentalTurns,
   overdue: staffOverdueTurns, roomUnits: roomUnitsFor, repairs: todayRepairRows,
   bank: todayBankTurn, monthClose: todayMonthCloseTurn, reply: todayReplyTurn, snoozes: readTodaySnoozes, inviteFailures: async session => (await import("./esign/create-signing-state")).readInviteFailureTurns(session),
-}): Promise<TodayTurns> {
+};
+/** Which lists this session's role may have at all. The 今天 page (today-page-load.ts) asks the same question here. */
+export function todayAccess(session: Session) {
   const staffLead = session.role === "admin" || session.role === "manager";
-  const paymentAllowed = can(session, "pay.record");
-  const rentalAllowed = staffLead && can(session, "leases.edit") && can(session, "props.view");
-  // T-REPAIR: P-ADM and P-MGR only; the accountant and maintenance see no repair rows (MGT-149-AC7).
-  const repairAllowed = staffLead && can(session, "tickets.update");
-  // T-ROWS-2: the accountant keeps only money rows (bank, month-close); 待你回覆 is admin/manager (messages.send).
-  const bankAllowed = can(session, "bank.reconcile");
-  const monthCloseAllowed = can(session, "month.close") && can(session, "stmt.view");
-  const replyAllowed = staffLead && can(session, "messages.send");
+  return {
+    paymentAllowed: can(session, "pay.record"),
+    rentalAllowed: staffLead && can(session, "leases.edit") && can(session, "props.view"),
+    // T-REPAIR: P-ADM and P-MGR only; the accountant and maintenance see no repair rows (MGT-149-AC7).
+    repairAllowed: staffLead && can(session, "tickets.update"),
+    // T-ROWS-2: the accountant keeps only money rows (bank, month-close); 待你回覆 is admin/manager (messages.send).
+    bankAllowed: can(session, "bank.reconcile"),
+    monthCloseAllowed: can(session, "month.close") && can(session, "stmt.view"),
+    replyAllowed: staffLead && can(session, "messages.send"),
+  };
+}
+export async function readTodayTurns(session: Session, deps: TodayReadDeps = TODAY_READS): Promise<TodayTurns> {
+  const { paymentAllowed, rentalAllowed, repairAllowed, bankAllowed, monthCloseAllowed, replyAllowed } = todayAccess(session);
   const none = { payments: { state: "off" as const }, rentals: { state: "off" as const }, overdue: { state: "off" as const }, repairs: { state: "off" as const },
     bank: { state: "off" as const }, monthClose: { state: "off" as const }, reply: { state: "off" as const }, roomUnits: {} };
   if (!paymentAllowed && !rentalAllowed && !repairAllowed && !bankAllowed && !monthCloseAllowed && !replyAllowed) return none;

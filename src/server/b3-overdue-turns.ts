@@ -1,6 +1,7 @@
 import { brandV3ReadForOrg } from "./brand-v3";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { PAYMENT_TURN_MATTERS_SQL } from "./b3-payment-turns";
+import { countsAndRows } from "./counts-and-rows";
 import { query, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
@@ -84,10 +85,10 @@ const MATTERS_SQL = `${PAYMENT_TURN_MATTERS_SQL}, matter_leases AS MATERIALIZED 
     FROM overdue_invoices
    GROUP BY lease_id, currency, today
 )`;
+const COUNTS = "SELECT count(*)::int AS count FROM overdue";
 export const COUNTS_SQL_FOR_TEST = `${MATTERS_SQL}
-SELECT count(*)::int AS count FROM overdue`;
-export const LISTS_SQL_FOR_TEST = `${MATTERS_SQL}
-SELECT m.lease_id::text, m.currency::text, m.amount_minor, m.oldest_due_date::text,
+${COUNTS}`;
+const LISTS = `SELECT m.lease_id::text, m.currency::text, m.amount_minor, m.oldest_due_date::text,
        m.oldest_month, m.day_number, (m.invoice_count = 1 AND m.rent_only) AS single_rent_invoice, tenant.display_name AS tenant_name,
        pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place
   FROM (SELECT * FROM overdue ORDER BY oldest_due_date, lease_id, currency LIMIT $4) m
@@ -103,11 +104,37 @@ SELECT m.lease_id::text, m.currency::text, m.amount_minor, m.oldest_due_date::te
      ORDER BY lp.id LIMIT 1
   ) tenant ON true
  ORDER BY m.oldest_due_date, m.lease_id, m.currency`;
+export const LISTS_SQL_FOR_TEST = `${MATTERS_SQL}
+${LISTS}`;
+/** 今天: the same count and list from one reading of the overdue bills. $1 to $4 as above. */
+export const OVERDUE_TURNS_SQL = countsAndRows(MATTERS_SQL, COUNTS, LISTS);
 
-type ListRow = {
+export type OverdueTurnListRow = {
   lease_id: string; currency: string; amount_minor: string; oldest_due_date: string;
   oldest_month: number | null; day_number: number; tenant_name: string | null; place: string; single_rent_invoice: boolean;
 };
+
+export function overdueTurnsFrom(count: number | undefined, rows: OverdueTurnListRow[]): Extract<StaffOverdueTurns, { state: "ready" }> {
+  if (count === undefined) throw new Error("Missing overdue count");
+  const others = rows.map((r): OverdueTurnRow => {
+    // period_start is nullable in the schema. Never invent a rent month from the due
+    // date or drop debt silently; invalid required presentation data is unavailable.
+    if (r.oldest_month === null || !Number.isInteger(r.oldest_month) || r.oldest_month < 1 || r.oldest_month > 12) {
+      throw new Error("Missing overdue invoice period");
+    }
+    return {
+      leaseId: r.lease_id, currency: r.currency, amountMinor: r.amount_minor,
+      oldestDueDate: r.oldest_due_date, oldestMonth: r.oldest_month, dayNumber: r.day_number,
+      singleRentInvoice: r.single_rent_invoice === true,
+      tenantName: r.tenant_name, place: r.place,
+      // B010 events/B028 claims and delivery attempts are definer-only. Phase 3 rule
+      // 20 needs success on at least one channel; queued/captured is not proof. No
+      // service-role fallback, new object, or fabricated zero for unavailable history.
+      reminderCount: null,
+    };
+  });
+  return { state: "ready", count, others };
+}
 
 export async function staffOverdueTurns(session: Session, deps: Deps = {}): Promise<StaffOverdueTurns> {
   const v3 = deps.v3 ?? brandV3ReadForOrg;
@@ -127,26 +154,8 @@ export async function staffOverdueTurns(session: Session, deps: Deps = {}): Prom
         if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
         const params = [admitted.orgId, now, admitted.environment];
         const count = (await client.query<{ count: number }>(COUNTS_SQL_FOR_TEST, params)).rows[0]?.count;
-        if (count === undefined) throw new Error("Missing overdue count");
-        const rows = (await client.query<ListRow>(LISTS_SQL_FOR_TEST, [...params, OVERDUE_TURN_LIST_LIMIT])).rows;
-        const others = rows.map((r): OverdueTurnRow => {
-          // period_start is nullable in the schema. Never invent a rent month from the due
-          // date or drop debt silently; invalid required presentation data is unavailable.
-          if (r.oldest_month === null || !Number.isInteger(r.oldest_month) || r.oldest_month < 1 || r.oldest_month > 12) {
-            throw new Error("Missing overdue invoice period");
-          }
-          return {
-            leaseId: r.lease_id, currency: r.currency, amountMinor: r.amount_minor,
-            oldestDueDate: r.oldest_due_date, oldestMonth: r.oldest_month, dayNumber: r.day_number,
-            singleRentInvoice: r.single_rent_invoice === true,
-            tenantName: r.tenant_name, place: r.place,
-            // B010 events/B028 claims and delivery attempts are definer-only. Phase 3 rule
-            // 20 needs success on at least one channel; queued/captured is not proof. No
-            // service-role fallback, new object, or fabricated zero for unavailable history.
-            reminderCount: null,
-          };
-        });
-        return { state: "ready" as const, count, others };
+        const rows = (await client.query<OverdueTurnListRow>(LISTS_SQL_FOR_TEST, [...params, OVERDUE_TURN_LIST_LIMIT])).rows;
+        return overdueTurnsFrom(count, rows);
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {

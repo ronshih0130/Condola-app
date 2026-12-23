@@ -1444,6 +1444,7 @@ test("MGT-169 帳單預覽 layout + page: OFF, a failed lookup, or a refused rol
       "@/server/demo": { demoModeEnabled: () => false },
       "@/server/perms": { ...perms, noPermHref: (...args: Parameters<typeof perms.noPermHref>) => { calls.push("permission"); return perms.noPermHref(...args); } },
       "@/server/queries": { loadManagerChrome: async () => { calls.push("chrome"); return { flags: {}, firm: { name: "x" }, badge: {} }; } },
+      "@/server/company-switches": { loadShellV3: async () => { calls.push("chrome"); return { flags: {}, firm: { name: "x" }, badge: {} }; } },
       "@/server/session": { getSession: async () => { calls.push("session"); return session; } },
       "@/server/b056-trial": { trialBannerFor: async () => { calls.push("trial"); return null; } }, "@/components/b056-trial-banner": { TrialBanner: stub },
       "@/server/b169-bills": { billsRouteEnabledForOrg: (org: string) => { calls.push("flag"); return bills.billsRouteEnabledForOrg(org, { v3: sc.v3, lookup: sc.item }); } },
@@ -2314,6 +2315,7 @@ async function runManagerLayout(source: string, path: string, session: Record<st
     }, async () => true) }],
     ["@/server/perms", { can: () => true, hasPersonalReminders: () => false, noPermHref: () => { calls.push("BUSINESS:permission"); return null; } }],
     ["@/server/queries", { loadManagerChrome: async () => { calls.push("BUSINESS:loadManagerChrome"); return { flags: {}, firm: { name: "fixture" }, badge: { pending: 0, tickets: 0 } }; } }],
+    ["@/server/company-switches", { loadShellV3: async () => { calls.push("BUSINESS:loadShellV3"); return { flags: {}, firm: { name: "fixture" }, badge: { pending: 0, tickets: 0 } }; } }],
     ["@/server/b056-trial", { trialBannerFor: async () => { calls.push("BUSINESS:trialBannerFor"); return null; } }],
     ["@/server/b059-maint-unit-assign", { maintUnitAssignEnabledForOrg: async () => { calls.push("BUSINESS:maintUnitAssign"); return false; } }],
     ["@/server/demo", { demoModeEnabled: () => false }],
@@ -2352,7 +2354,8 @@ test("components gallery (inherited /m layout branch): brand_v3 OFF, a failed lo
     const admitted = await runManagerLayout(layout, path, staffSession("admin"), "on");
     assert.equal(admitted.outcome, "rendered");
     assert.deepEqual(admitted.calls.slice(0, 4), ["session", "headers", "consent", "flag"]);
-    assert.ok(admitted.calls.includes("BUSINESS:loadManagerChrome"));
+    // Spec-Change: MGT-193 — the 3.0 shell reads the company's name with its switches, not the older menu's counts.
+    assert.ok(admitted.calls.includes("BUSINESS:loadShellV3"));
   }
   // Every other path (including neighbours of the gallery) never takes the branch: same calls and outcome as the layout
   // without the reviewed edit, for every flag state and role.
