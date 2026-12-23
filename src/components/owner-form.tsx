@@ -48,8 +48,13 @@ export function OwnerForm({
         <div className="fg">
           <div className="f">{t("i_assign_properties")}</div>
           {properties.length === 0 ? <p className="hint">{t("i_empty")}</p> : null}
+          {/* What was ticked when the page opened: only these can be unlinked by unticking them. */}
+          {ownerId ? properties.filter((property) => selected.includes(property.id)).map((property) => (
+            <input type="hidden" name="shownPropertyId" value={property.id} key={property.id} />
+          )) : null}
           {properties.map((property) => (
-            <label className="small" key={property.id} style={{ display: "block", marginTop: 6 }}>
+            // The tick starts again when the link changed since: the hidden list above and the box always agree.
+            <label className="small" key={`${property.id}:${selected.includes(property.id)}`} style={{ display: "block", marginTop: 6 }}>
               <input
                 type="checkbox"
                 name="propertyId"

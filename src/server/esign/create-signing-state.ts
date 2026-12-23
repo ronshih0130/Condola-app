@@ -122,9 +122,10 @@ type Claim = { message: MailMessage; email: string; locale: string; leaseId: str
 async function claimDelivery(session: Session, invitationId: string, requestId: string, retry: boolean, options: MailOptions3): Promise<Claim | null> {
   return staffOperation(session, async c => {
     const row = (await c.query<{ lease_id: string; version_id: string; state: CreateDeliveryState; email: string|null; contact_email: string|null;
-      locale: string; company: string; property: string; deadline: string }>(`
+      locale: string; company: string; property: string; place: string; deadline: string }>(`
       SELECT d.lease_id::text,s.version_id::text,d.state,i.email::text AS email,ct.email::text AS contact_email,
         ct.locale::text,o.name AS company,p.name AS property,
+        concat_ws(' ',p.name,(SELECT r.label FROM public.rooms r WHERE r.id=l.target_room_id AND r.org_id=l.org_id)) AS place,
         ((v.sign_by-interval '1 microsecond') AT TIME ZONE o.timezone)::date::text AS deadline
       FROM ${deliverySourceSql}
       WHERE d.org_id=$1 AND d.invitation_id=$2
@@ -141,7 +142,7 @@ async function claimDelivery(session: Session, invitationId: string, requestId: 
     const token = await readPortalTokenForSigning(c,session.orgId,invitationId);
     if (!token) return null;
     const message = { to: email, ...renderMail3("signing", {
-      company: row.company, property: row.property, deadline: signingMailDeadline3(row.deadline),
+      company: row.company, property: row.property, place: row.place, deadline: signingMailDeadline3(row.deadline),
       url: portalInviteUrl("",token),
     }, { ...options, locale: row.locale, pending: true }) };
     const claimed = await c.query(`UPDATE app.mgt172_invite_delivery SET state='sending',updated_at=clock_timestamp(),attempt_id=$3,attempt_ids=array_append(attempt_ids,$3::uuid)
