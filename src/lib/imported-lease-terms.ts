@@ -13,16 +13,26 @@ export type ImportedLeaseFacts = ImportedTerms & {
   entryMonth: string;
   /** Months that had a rent bill, voided ones included: the app never makes a second bill for such a month. */
   rentMonths: string[];
+  /** Any bill at all, a voided one included. */
   billed: boolean;
-  billedThrough: string | null;
-  movedOutOn: string | null;
-  blocked: { by: "signing" | "signed" } | { by: "renewal"; leaseId: string } | null;
+  /** The newest month a bill that still stands was made for. */
+  billedMonth: string | null;
+  /** A recorded move-out or a termination date: bills stop there. */
+  leftOn: string | null;
+  plannedMoveOut: string | null;
+  /** The day the lease was entered, in the company's time zone. */
+  entryDay: string;
+  depositHeld: boolean;
+  /** Whether a new start date decides again if the deposit goes on the first bill (AC8). */
+  depositDecides: boolean;
+  blocked: { by: "signing" | "signed" | "settlement" } | { by: "renewal"; leaseId: string } | null;
 };
 export type TermsProblem =
   | { field: "rent" | "deposit" | "dueDay"; why: "amount" | "day" }
   | { field: "startDate"; why: "billed" | "date" }
   | { field: "endDate"; why: "date" | "beforeStart" | "beforeToday" }
-  | { field: "endDate"; why: "beforeBilled"; billedThrough: string };
+  | { field: "endDate"; why: "beforeBilled"; month: string }
+  | { field: "endDate"; why: "beforeMoveOut"; on: string };
 
 export const IMPORTED_TERMS_MONEY_MAX = 100_000_000_00;
 const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -59,23 +69,34 @@ export function termsProblems(facts: ImportedLeaseFacts, next: ImportedTerms): T
   if (changed.has("endDate") && (next.endDate === null || !realDay(next.endDate))) return [...problems, { field: "endDate", why: "date" }];
   if (next.endDate !== null && next.endDate < next.startDate) problems.push({ field: "endDate", why: "beforeStart" });
   else if (changed.has("endDate") && next.endDate !== null) {
-    if (facts.billedThrough !== null && next.endDate < facts.billedThrough) {
-      problems.push({ field: "endDate", why: "beforeBilled", billedThrough: facts.billedThrough });
+    if (facts.billedMonth !== null && next.endDate < `${facts.billedMonth}-01`) {
+      problems.push({ field: "endDate", why: "beforeBilled", month: facts.billedMonth });
+    } else if (facts.plannedMoveOut !== null && next.endDate < facts.plannedMoveOut) {
+      problems.push({ field: "endDate", why: "beforeMoveOut", on: facts.plannedMoveOut });
     } else if (next.endDate < facts.today) problems.push({ field: "endDate", why: "beforeToday" });
   }
   return problems;
 }
 
 /**
- * AC4: the first month whose bill uses a new rent or due day, and earlier months without a bill, which will use it too.
- * The end date doesn't stop bills on an active lease; only a recorded move-out does. from is null when no bill is left to come.
+ * AC4: which bills use a new rent or due day. "first": no rent bill yet, so the first one, without naming a month. "from": the
+ * month after the newest rent bill. "none": the tenant has left before that. gaps are earlier months that never had a rent bill.
+ * The end date doesn't stop bills on an active lease.
  */
-export function termsApplyFrom(facts: ImportedLeaseFacts, startDate: string): { from: string | null; earlier: string[] } {
-  const first = later(facts.entryMonth, startDate.slice(0, 7));
-  const had = new Set(facts.rentMonths), last = facts.rentMonths.reduce((a, b) => later(a, b), "");
-  const stop = facts.movedOutOn?.slice(0, 7) ?? null;
-  const earlier: string[] = [];
-  let month = first;
-  for (; last && month <= last; month = nextMonth(month)) if (!had.has(month) && (!stop || month <= stop)) earlier.push(month);
-  return { from: stop && month > stop ? null : month, earlier };
+export type TermsApply = { applies: "first" | "none" | "from"; month: string | null; gaps: string[] };
+export function termsApplyFrom(facts: ImportedLeaseFacts, startDate: string): TermsApply {
+  const first = later(facts.entryMonth, startDate.slice(0, 7)), stop = facts.leftOn?.slice(0, 7) ?? null;
+  const had = new Set(facts.rentMonths), newest = facts.rentMonths.reduce((a, b) => later(a, b), "");
+  const gaps: string[] = [];
+  for (let month = first; newest && month < newest; month = nextMonth(month)) if (!had.has(month) && (!stop || month <= stop)) gaps.push(month);
+  const month = newest ? nextMonth(newest) : first;
+  if (stop && month > stop) return { applies: "none", month: null, gaps };
+  return newest ? { applies: "from", month, gaps } : { applies: "first", month: null, gaps };
+}
+
+/** AC8: what a new start date does to the deposit. null when it changes nothing. The database decides again while saving. */
+export function depositAfterStart(facts: ImportedLeaseFacts, next: ImportedTerms): "held" | "billed" | null {
+  if (!facts.depositDecides || next.startDate === facts.startDate || next.depositMinor === 0) return null;
+  const held = next.startDate < facts.entryDay;
+  return held === facts.depositHeld ? null : held ? "held" : "billed";
 }
