@@ -1141,7 +1141,7 @@ test("B-011 S1a/S1b gateways and helpers are in the function-privilege probe; th
 
 test("TEN-52-AC3: the replaced top-up reader stays service-only and differs from the first one only in the tenant's role", () => {
   const body = (sql: string) => /FUNCTION app\.b011_topup_view\([\s\S]*?\nEND \$\$;/.exec(sql)![0];
-  const next = read("supabase/migrations/20261231235455_ten52_topup_signers.sql");
+  const next = read("supabase/migrations/20261231235485_ten52_topup_signers.sql");
   assert.equal(body(next).replace("AND lp.role IN ('primary','co_tenant') ", ""), body(read("supabase/migrations/20261123180000_b011_s1b_refund_topup.sql")));
   assert.match(next, /REVOKE ALL ON FUNCTION app\.b011_topup_view\(uuid,uuid,text,uuid,text,uuid\) FROM PUBLIC, anon, authenticated;/);
   assert.match(next, /GRANT EXECUTE ON FUNCTION app\.b011_topup_view\(uuid,uuid,text,uuid,text,uuid\) TO service_role;/);
