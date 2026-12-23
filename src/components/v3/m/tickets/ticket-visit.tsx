@@ -5,10 +5,10 @@ import {PhoneAgreementDialog} from "../../vendor/vendor-visit-phone";
 import {ticketRelayCopy} from "../../../../i18n/lanes/brand-v3-ticket-relay";
 import {vendorVisitCopy as copy} from "../../../../i18n/lanes/brand-v3-vendor-visit";
 
-/** The lead while no time stands. 「等師傅提時間」 only when a vendor can offer one (MGT-146-AC7, AC11). An ended repair and
- * an estimate that is not approved have no adopted sentence here; the page's own status and estimate say it. */
+/** The lead while no time stands. 「等師傅提時間」 only when nothing stops the assigned vendor from offering one (MGT-146-AC7,
+ * AC11). An ended repair, an estimate that is not approved and a missing answer from the tenant have no line here. */
 function noTimeLead(visit:StaffVisit,vendor:string|null){
- if(visit.blocker==="closed"||visit.blocker==="work_not_allowed")return null;
+ if(visit.blocker==="closed"||visit.blocker==="work_not_allowed"||visit.blocker==="no_choice")return null;
  if(visit.blocker==="authorised_entry")return "授權進入";
  if(!vendor)return ticketRelayCopy("zh-TW").mntStatus.awaiting_dispatch;
  return visit.blocker==="no_version"?copy.estimateFirst:"等師傅提時間";

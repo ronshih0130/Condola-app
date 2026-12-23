@@ -103,8 +103,11 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const est = vendorEstimateCopy(props.locale);
   const estPath = `${path}/estimate?compose=1`;
   const firm = props.company.trim() || brandV3Copy(props.locale).m;
+  // A time agreed without an estimate can still be moved after the company switches estimates on (VEN-27-AC3), so the
+  // tenant's request for another time shows although the estimate is not filled in yet.
+  const moving = props.visit?.state === "waiting";
   const visit = !reopened && props.stage === "open" && !noPrimary && props.visit?.choice === "home" && props.visit.blocker === null
-    && estimate?.kind !== "fill" && estimate?.kind !== "returned" ? props.visit : null;
+    && (estimate?.kind !== "fill" || moving) && estimate?.kind !== "returned" ? props.visit : null;
   const when = visit ? visitDisplay(visit.start,visit.timezone) : null;
   const dispatch = props.stage === "closed" ? undefined : props.dispatch;
   const labels = vendorTokenCopy(props.locale);
@@ -170,7 +173,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       {relay ? <VendorCaseRelay kind={relay} firm={props.company} locale={props.locale} /> : null}
       {estimate?.kind === "fill" ? <div className="v-case-est" data-testid="vendor-case-fill">
         <p className="v-case-help">{copy.leadFill}</p>
-        <a className="v-token-primary v-case-block" href={estPath}>{est.fill}</a>
+        <a className={`${visit ? "v-token-secondary" : "v-token-primary"} v-case-block`} href={estPath}>{est.fill}</a>
         <a className="v-token-secondary v-case-block" href={`${path}/photos?phase=before`}>{copy.beforePhoto}</a>
       </div> : null}
       {estimate?.kind === "returned" ? <div className="v-case-est" data-testid="vendor-case-returned">
