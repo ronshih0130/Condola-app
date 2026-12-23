@@ -14,9 +14,10 @@ import { expenseReportMonth, placeLateCost, reportStartSql } from "./payment-rep
 
 /** Statuses the owner monthly statement includes. Keep this list in the SQL fragment below. */
 export const STATEMENT_EXPENSE_STATUSES = ["approved", "posted"] as const;
+export const STATEMENT_EXPENSE_STATUS_SQL = "status IN ('approved','posted')";
 
 /** Same predicate as generateStatement and the partial index. bill_to stays owner. */
-export const STATEMENT_EXPENSE_SQL = "status IN ('approved','posted') AND bill_to = 'owner'";
+export const STATEMENT_EXPENSE_SQL = `${STATEMENT_EXPENSE_STATUS_SQL} AND bill_to = 'owner'`;
 
 export const EXPENSE_CATEGORIES = ["repair", "cleaning", "utility", "tax", "insurance", "other"] as const;
 
