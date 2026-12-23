@@ -263,7 +263,7 @@ test("LINE's event log and danger records go after 90 days: what is counted is w
   const h = harness(); await h.send([say(phrase)]); await h.send([say("漏水了")]);
   const expire = (limit: number, role = "service_role") => role === "service_role"
     ? service(async c => (await c.query("SELECT app.line_records_expire($1) v", [limit])).rows[0].v) : manager(USERS.admin, ORG_ID, c => c.query("SELECT app.line_records_expire($1)", [limit]));
-  await assert.rejects(expire(0, "manager"), /permission denied/); await assert.rejects(expire(1001)); await assert.rejects(expire(-1));
+  await assert.rejects(expire(0, "manager"), /forbidden/); await assert.rejects(expire(1001)); await assert.rejects(expire(-1));
   const none = { events: 0, dangers: 0, reports: 0 }, one = { events: 1, dangers: 1, reports: 1 }, two = { events: 2, dangers: 2, reports: 2 };
   assert.deepEqual(await expire(500), { due: none, gone: none }, "nothing of today");
   await db.query("DELETE FROM app.b033_webhook_events"); await db.query("DELETE FROM app.helper_urgent_items");
