@@ -1,6 +1,6 @@
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { tx } from "./db";
-import { billWithLeaseDue, readTenantLeaseDue } from "./tenant-lease-due";
+import { billWithLeaseDue, readSignerLeaseBill, readTenantLeaseDue } from "./tenant-lease-due";
 import { consentCoversCurrent, type StoredConsent } from "./consent";
 import { logServerError } from "./errors";
 import { localReminderDate } from "./reminder-foundation";
@@ -10,7 +10,7 @@ import { historyFlagEnabled, safeMinor, summarizeBill } from "./tenant-payment-h
 import {
   TENANT_HISTORY_CONTEXT_SQL as ctx, TENANT_HISTORY_OWN_REPORT_SQL as personal, TENANT_HISTORY_PARTY_SQL as party, tenantHistorySessionValid,
 } from "./tenant-payment-history";
-import { tenantHomeFacts, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
+import { tenantHomeFacts, withOthersReport, withSignerBill, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
 import { billMonths, OWN_PENDING_LIMIT, PAY_ENDED_MONTHS, PAY_HISTORY_MONTHS, PAY_MONTH_REPORTS, payMonthFacts, stoppedBills, type PayMonthReportRow, type PayMonthRow, type TenantPayFacts } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
 
@@ -75,6 +75,7 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
         invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start, issuedOn: i.issued_on, dueDay: lease.due_day })),
         today, due.pendingMinor);
       if (visibleBill.balanceMinor !== due.balanceMinor) facts.leaseTotalOnly = true;
+      const signerBill = lease.signs ? await readSignerLeaseBill(c, s.orgId, leaseId) : null;
       const last = await c.query<{ last5: string }>(
         `SELECT p.payer_account_last5::text last5 FROM public.payments p WHERE ${personal} AND p.payer_account_last5 ~ '^[0-9]{5}$' ORDER BY p.submitted_at DESC,p.id DESC LIMIT 1`,
         [s.orgId, s.userId, leaseId]);
@@ -119,8 +120,9 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
         [s.orgId, s.userId, leaseId]) : { rows: [] };
       // For the people who signed: somebody who only lives there sees their own payments and the total due, no bill.
       const stopped = lease.signs ? stoppedBills(invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start }))) : [];
+      const known = withSignerBill({ ...bill, currency: lease.currency }, facts, signerBill, today);
       return {
-        state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts,
+        state: "ready" as const, bill: known.bill, facts: withOthersReport(known.facts, due.balanceMinor, lease.signs && lease.status === "active", pending.rows.length > 0),
         pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, ...(!lease.signs && { ownOnly: true }), olderMonths: months.rows.length > most,
           ownPending: pending.rows.map(r => ({ id: r.id, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on, last5: r.last5, reference: r.reference })),
           billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today),

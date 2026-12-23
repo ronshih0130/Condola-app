@@ -138,6 +138,7 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
       statements.push(sql);
       if (sql.includes("platform_settings")) return { rows: [{ flags: { tenant_payment_history: scenario.enabled }, global: { enabled: true, allowed_org_ids: [orgId] } }] };
       if (sql.includes("FROM public.leases")) return { rows: [{ status: "active", currency: "TWD", timezone: "Asia/Taipei", consent: {} }] };
+      if (sql.includes("FROM public.payments")) return { rows: [{ signs: true, own: true }] };
       if (sql.includes("FROM public.invoices")) return { rows: [{ status: "open", total: "100", paid: "0", balance: "100", due_on: "2090-03-05", period_start: "2090-03-01", currency: "TWD" }] };
       throw new Error("Unexpected home query");
     };
@@ -153,6 +154,7 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
       "./b090-tenant-pay-rules": requireHere("./b090-tenant-pay-rules"),
       "./tenant-lease-due": {
         billWithLeaseDue: leaseDue.billWithLeaseDue,
+        readSignerLeaseBill: async () => null,
         readTenantLeaseDue: async (_client: unknown, org: string, lease: string) => {
           dueCalls.push([org, lease]);
           return { balanceMinor: 100, pendingMinor: Number(scenario.pending), canReReport: scenario.reReport };
