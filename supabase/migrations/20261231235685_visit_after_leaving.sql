@@ -194,7 +194,7 @@ BEGIN
  PERFORM 1 FROM app.b088_repair_tenants(p_org,p_ticket) r
   JOIN public.lease_parties lp ON lp.org_id=p_org AND lp.lease_id=t.lease_id AND lp.contact_id=r.contact_id
   JOIN public.contacts c ON c.org_id=p_org AND c.id=r.contact_id ORDER BY c.id FOR SHARE OF lp,c;
- IF t.lease_id IS NULL OR NOT CASE WHEN p_with_time THEN app.b088_staff_may_agree(p_org,p_ticket) ELSE app.b088_staff_may_record(p_org,p_ticket) END THEN RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
+ IF t.lease_id IS NULL OR NOT (CASE WHEN p_with_time THEN app.b088_staff_may_agree(p_org,p_ticket) ELSE app.b088_staff_may_record(p_org,p_ticket) END) THEN RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
  SELECT count(*) INTO people FROM app.b088_repair_tenants(p_org,p_ticket);
  IF people=0 THEN RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
  -- With two or more people it could belong to, somebody has to say whose it is.

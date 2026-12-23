@@ -250,7 +250,7 @@ test("a visit agreed by somebody who has moved out stays, and the company reads 
   };
   for (const canRecord of [true, false]) assert.deepEqual([await stopped("no_version", canRecord), await stopped("work_not_allowed", canRecord), await stopped("link", canRecord), await stopped("unshared", canRecord), await stopped("undecided", canRecord), await stopped("declined", canRecord)],
     ["等師傅送出估價，之後才能約到場時間。", "估價核准後才能約到場時間。", "廠商的連結已失效，要重新分享或重新派工。", "尚未把連結傳給廠商。請先確認分享內容。", "示範廠商尚未接單。接單後才能約到場時間。", "廠商未接此案。"]);
-  assert.equal(await stopped("undecided", true, "en"), "示範廠商 hasn't accepted the job yet. A visit can be agreed once they do.");
+  assert.equal(await stopped("undecided", true, "en"), "示範廠商 hasn't accepted the work order yet. A visit can be agreed once they do.");
   assert.equal((await block("VisitAnswer", called, ahead, [], "zh-TW", { ...phone, vendor: null } as never)).phones.length, 0, "nobody could come");
   // That tenant has answered in the app: only the time, as before.
   const own = { ...called, agreedByNobody: { livedIn: true, canRecord: false, refusal: null } };

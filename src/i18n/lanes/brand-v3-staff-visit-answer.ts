@@ -56,7 +56,7 @@ const copy = {
     leftEmpty: "The visit time still stands, but {name}, who agreed to it, has moved out and nobody lives there now. Arrange for someone to open the door.",
     nobodyLivedIn: "The visit time still stands, but the current tenant hasn't agreed to it. Check it with them.",
     nobodyEmpty: "The visit time still stands, but nobody lives there now. Arrange for someone to open the door.",
-    vendorUndecided: "{name} hasn't accepted the job yet. A visit can be agreed once they do.",
+    vendorUndecided: "{name} hasn't accepted the work order yet. A visit can be agreed once they do.",
     tenantAsked: "{company} entered this repair for you. Choose times when you'll be home so the vendor can offer a visit.",
     tenantRecordedOnly: "{company} recorded the times you said suit you: {slots}.",
     tenantRecorded: "{company} recorded the times you said suit you: {slots}. If that's not right, change the times.",

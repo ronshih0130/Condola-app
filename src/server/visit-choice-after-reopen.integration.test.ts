@@ -1403,7 +1403,7 @@ test("a phone agreement that can't be kept leaves the visit as it was, says why,
       async () => { await orgFlags(ORG_ID, { vendor_estimates: false }); await setPlatform("vendor_estimates", { enabled: false, allowed_org_ids: [] }); }],
     work_not_allowed: [() => orgFlags(ORG_ID, { repair_approvals: false }), () => orgFlags(ORG_ID, { repair_approvals: true })],
     link: [() => job("expires_at=clock_timestamp()-interval '1 second'", "link"), () => job("expires_at=clock_timestamp()+interval '1 day'", "link")],
-    unshared: [() => job("sharing_approved_at=NULL", "unshared"), () => job("sharing_approved_at=clock_timestamp(),shared_description='廚房水龍頭漏水'", "unshared")],
+    unshared: [() => job("sharing_approved_at=NULL", "unshared"), () => job(`sharing_approved_at=clock_timestamp(),sharing_approved_by='${USERS.admin}',shared_description='廚房水龍頭漏水'`, "unshared")],
     undecided: [() => decision("DELETE FROM app.b105_vendor_job_decisions WHERE vendor_job_id=$1", "undecided"),
       () => db.query("INSERT INTO app.b105_vendor_job_decisions(vendor_job_id,org_id,ticket_id,decision,request_id) VALUES($1,$2,$3,'accepted',$4)", [f.undecided.job, ORG_ID, f.undecided.ticket, randomUUID()])],
     declined: [() => decision("UPDATE app.b105_vendor_job_decisions SET decision='declined' WHERE vendor_job_id=$1", "declined"),
@@ -1455,6 +1455,7 @@ test("the tenant staff called moves out right before the save, or the repair end
       assert.deepEqual([before.visit[0], new Date(before.visit[1] as string).toISOString(), (await loadVendorVisit(left.token))?.state], ["agreed", start, "agreed"]);
       await setLease("moved_out_on=NULL", next);
       // Another tenant took over: the one who was called can't be chosen any more, the one who lives there can.
+      await setLease(`start_date=${day(-29)},end_date=${day(-1)},renewal_status='renewed'`, next);
       await renew(next, [other.contact], 0, 300);
       assert.deepEqual(await card(taken), [open, [other.contact]]);
       const was = await standing(taken);
