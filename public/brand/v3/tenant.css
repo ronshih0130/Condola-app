@@ -98,8 +98,8 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dd,
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dd { margin:0; overflow-wrap:anywhere; }
 
 /* PLT-78-AC6: 「小幫手可以幫你做什麼」, opened from LINE without the app's navigation. */
-html[data-brand="v2"][data-brand-v3] .t-helper-bare { box-sizing:border-box; width:100%; max-width:640px; margin:0 auto; padding:16px; }
-html[data-brand="v2"][data-brand-v3] .t-helper-bare h1.t-rp-lead { padding:0; background:none; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair-frame { box-sizing:border-box; width:100%; max-width:640px; margin:0 auto; padding:16px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair-frame h1.t-rp-lead { padding:0; background:none; }
 
 /* ===== B-090 slice 3: RT-REPAIR 報修 list + progress (TEN-56-AC4/AC5, read part) and RT-LEASE 我的租約 (TEN-57-AC1,
    read part). Frames 「報修・進度（師傅想約時間）」 and 「更多・我的租約（快到期）」 (tenant round, approved 2026-11-15).
