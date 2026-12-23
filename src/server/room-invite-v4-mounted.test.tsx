@@ -48,8 +48,10 @@ test("邀請租客: 4.0 has the cross, says what is missing beside the field, an
   await page.getByTestId("mgt172-room-send").click();
   await page.getByText("把這個連結傳給周子涵，").waitFor();
   assert.equal(await classOf(page, "mgt172-room-copy"), "btn pri"); assert.equal(await classOf(page, "mgt172-room-done"), "v3-invite-quiet");
+  const place = async () => [(await box("mgt172-room-copy")).y, (await box("mgt172-room-qr")).y], before = await place();
   await page.getByTestId("mgt172-room-copy").click();
   await page.getByText("已複製連結").waitFor();
+  assert.deepEqual(await place(), before, "nothing moves under the finger");
   assert.equal(await page.evaluate("window.copied"), LINK); assert.equal(await page.getByTestId("mgt172-room-copy").textContent(), "複製連結");
   await page.getByTestId("mgt172-room-qr").click();
   assert.equal(await page.getByTestId("mgt172-room-qr-image").locator("svg").count(), 1);
