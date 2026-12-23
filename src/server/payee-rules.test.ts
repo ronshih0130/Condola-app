@@ -6,10 +6,11 @@ import {
   payeeAccount, resolvePayee, tenantPayeeDecision, tenantPayeeDisplay, type PayeeAccount, type PayeeInput,
 } from "./payee-rules";
 
-test("an audited denied tenant view uses missing guidance without swallowing failures", () => {
+// Spec-Change: TEN-59-AC1 — a refused person gets no account card; "none" is only for an account nobody has set.
+test("an audited denied tenant view leaves the account out without swallowing failures", () => {
   for (const reason of ["forbidden", "not_found"]) {
     const denied = { ok: false, reason, data: null };
-    assert.equal(tenantPayeeDisplay(tenantPayeeDecision(denied, true)).kind, "none");
+    assert.equal(tenantPayeeDisplay(tenantPayeeDecision(denied, true)).kind, "denied");
     assert.throws(() => tenantPayeeDecision(denied, false));
   }
   assert.throws(() => tenantPayeeDecision({ ok: false, reason: "unauthenticated", data: null }, true));

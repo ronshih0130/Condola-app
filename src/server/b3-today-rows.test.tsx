@@ -51,13 +51,14 @@ const today = compile(source("src/components/v3/m/today/today.tsx"), {
   "./row-link": requireHere("../components/v3/m/today/row-link"),
   "@/components/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
   "../../../../server/perms": perms,
-  "../../../../lib/b3-today": model, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format, "../../../../server/time": time,
+  "../../../../lib/b3-today": model, "../../../../lib/esign-signer-v3": {}, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format, "../../../../server/time": time,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": compile(source("src/components/v3/m/today/clear-drawing.tsx"), {}),
   "./signup-notice": compile(source("src/components/v3/m/today/signup-notice.tsx"), { "../../../../i18n": i18n }),
   // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
   // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
+  "../../../../i18n/lanes/brand-v3-setup": requireHere("../i18n/lanes/brand-v3-setup"),
   "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = today.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;

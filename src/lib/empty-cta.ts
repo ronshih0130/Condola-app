@@ -12,12 +12,17 @@ export type EmptyCta = { primary: EmptyAction | null; links: EmptyAction[]; show
 /** unmappedEntryOk: the session passes the B-017 null-key entry guard (guardEffectiveSession(session, null)),
  * which destinations loading through loadFirm require; assigned custom roles do not.
  * customAuthority: the resolved session carries a B-017 customRole, so keyed destination guards apply. */
-export type EmptySetup = { step: 0 | 1 | 2 | 3 | 4; checklistOn: boolean; hasUnits: boolean; inviteMode: InviteMode; inviteHref: string; unmappedEntryOk: boolean; customAuthority: boolean };
+export type EmptySetup = { step: 0 | 1 | 2 | 3 | 4; checklistOn: boolean; hasUnits: boolean; inviteMode: InviteMode; inviteHref: string; unmappedEntryOk: boolean; customAuthority: boolean;
+  /** Brand 3.0 with the checklist on: its steps are property, lease, invitation, joined (MGT-54-AC8). */
+  v3?: boolean };
 
 export const EMPTY_ACTIONS = {
   company: { key: "es_setup_company", href: "/m/settings", perm: "settings.edit" },
   // /m/units/new, /m/properties[/id/edit] and /m/owners/new also load props.view data (listProperties, listOwners, archive eligibility).
   unit: { key: "es_UNIT_action", href: "/m/units/new", perm: "props.edit", perms: ["props.view"] },
+  // 「新增物件」 makes the property and its first unit; 「建立租約」 is the Brand 3.0 name of the lease step.
+  property: { key: "i_dash_step1", href: "/m/properties/new", perm: "props.edit", perms: ["props.view"] },
+  newLease: { key: "s_f426ede", href: "/m/leases/new", perms: INVITE_PERMS, firm: true },
   import: { key: "es_DASH_action", href: "/m/import", perm: "props.edit" },
   manual: { key: "es_DASH_manual", href: "/m/units/new", perm: "props.edit", perms: ["props.view"] },
   // /api/env runs guardEffectiveSession(session, null) (readSession), then redirects to /m (the DASH source page).
@@ -64,10 +69,11 @@ export function resolveEmptyCta({ page, setup, can, pageAction = emptyPageAction
   if (page === "SRCH") return { primary: pageAction ?? EMPTY_ACTIONS.clear, links: [], showAdminHint: false };
   const allowed = (a: EmptyAction | null): a is EmptyAction => emptyActionAllowed(a, setup, can);
   const invite = (a: EmptyAction | null) => a?.key === EMPTY_ACTIONS.invite.key
-    ? setup.inviteMode === "no_lease" ? EMPTY_ACTIONS.lease : { ...a, href: setup.inviteHref } : a;
+    ? setup.inviteMode === "no_lease" ? setup.v3 ? EMPTY_ACTIONS.newLease : EMPTY_ACTIONS.lease : { ...a, href: setup.inviteHref } : a;
   const own = invite(pageAction);
-  const next = [EMPTY_ACTIONS.company, EMPTY_ACTIONS.unit, EMPTY_ACTIONS.invite, EMPTY_ACTIONS.invite];
-  const target = invite(page === "DASH" && !setup.hasUnits ? EMPTY_ACTIONS.import : page === "MSG" ? EMPTY_ACTIONS.invite
+  const next = setup.v3 ? [EMPTY_ACTIONS.property, EMPTY_ACTIONS.newLease, EMPTY_ACTIONS.invite, EMPTY_ACTIONS.invite]
+    : [EMPTY_ACTIONS.company, EMPTY_ACTIONS.unit, EMPTY_ACTIONS.invite, EMPTY_ACTIONS.invite];
+  const target = invite(page === "DASH" && !setup.hasUnits && !setup.v3 ? EMPTY_ACTIONS.import : page === "MSG" ? EMPTY_ACTIONS.invite
     : setup.checklistOn && setup.step < 4 ? next[setup.step] : own);
   const targetKey = target?.key;
   let primary: EmptyAction | null = null;
@@ -77,7 +83,7 @@ export function resolveEmptyCta({ page, setup, can, pageAction = emptyPageAction
     if (own && allowed(own) && own.key !== target.key) links.push(own);
   } else if (own && allowed(own) && own.key !== targetKey) primary = own;
   const showAdminHint = !primary && setup.step < 4;
-  if (page === "DASH") {
+  if (page === "DASH" && !setup.v3) {
     if (!setup.hasUnits) {
       if (allowed(EMPTY_ACTIONS.manual)) links.push(EMPTY_ACTIONS.manual);
       if (allowed(EMPTY_ACTIONS.sample)) links.push(EMPTY_ACTIONS.sample);

@@ -310,3 +310,15 @@ test("MGT-172 repeated retry failure leaves only the existing parent alert",asyn
     assert.equal((html(pending({delivery:"rejected"}),"tenant").match(/寄送失敗，請確認 Email 後再寄一次。/g)??[]).length,1);
   }
 });
+
+test("MGT-191-AC1: where a tenant can't be invited again, their lease says first that they have not joined", () => {
+  const closed: Data = { state: "none", closed: true };
+  const onLease = html(closed, "tenant");
+  assert.match(text(onLease), /陳怡君尚未加入租多啦。\s+前一次加入留下了訊息、報修、證件或繳款資料等，目前無法重新邀請。/);
+  assert.doesNotMatch(onLease, /<button/);
+  assert.doesNotMatch(html(closed, "owner"), /尚未加入租多啦/, "the owner's page says it in its own heading");
+  const tenantPage = renderToStaticMarkup(<card.InviteCardV3 tenantPage kind="tenant" contactId="c1" leaseId="l1" title="邀請" name="陳怡君" data={closed} requestId="r1" locale="zh-TW" />);
+  assert.doesNotMatch(tenantPage, /尚未加入租多啦/);
+  const english = renderToStaticMarkup(<card.InviteCardV3 kind="tenant" contactId="c1" leaseId="l1" title="Invite" name="陳怡君" data={closed} requestId="r1" locale="en" />).replaceAll("&#x27;", "'");
+  assert.match(text(english), /陳怡君 has not joined Condola yet\.\s+The earlier join left messages, .* so this person can't be invited again for now\./);
+});

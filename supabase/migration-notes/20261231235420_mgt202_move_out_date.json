@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-202 (CoS 2026-12-22): one new private table (RLS on, no client grants) for the changes of a lease's move-out date, five new SECURITY DEFINER functions for service_role, one internal one, and a nullable source column on app.b028_center_events. A new AFTER trigger on public.leases gives the days up to a recorded move-out day to that lease (after its end date, and all days of an ended one): recording, moving or removing the day, or making or moving another lease in the same room or unit, is refused where two would have one day. It takes the unit key MGT-185A already takes; leases without a recorded day and existing rows are not checked. The two checks there and the five center functions each gain one branch for the new in-app notice, added to the definition in the database by a counted single match; owner, grants and search_path stay. No bill planner, data or flag change."
+}

@@ -2,7 +2,7 @@ import React from "react";
 import Link from "@/components/link";
 import { makeT, type Locale } from "@/i18n";
 import { brandV3OwnerReportCopy, brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
-import { latePaymentText } from "@/i18n/lanes/brand-v3-late-payment";
+import { lateMoneyText } from "@/i18n/lanes/brand-v3-late-payment";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { MonthSwitch } from "../../month-switch";
 import { moneyLabel } from "@/server/format";
@@ -54,12 +54,12 @@ export function OwnerReportView({ data, locale }: { data: OwnerReportData; local
       </> : <>
         <h3>{[report.properties, report.row.currency].filter(Boolean).join("・")}</h3>
         <p><PdfDownloadButton href={`/api/pdf/statements/${report.id}?version=${report.row.versionId ?? "base"}`} label={t("s_874a842")} failed={t("pdf_failed")} fontFailed={t("pdf_font_missing")} testId="download-statement-pdf" /></p>
-        <StatementDocument v2 rentLabel={copy.rent} t={t} locale={locale} row={report.row} lines={report.lines} note={<p className="small">{t("i_actor")}</p>}
+        <StatementDocument v2 headings t={t} locale={locale} row={report.row} lines={report.lines.map(line => line.beforeFirst ? { ...line, under: lateMoneyText(locale, "owner", { day: report.row.period_start, month: report.row.period_start, start: report.row.period_start }) } : line)} note={<p className="small">{t("i_actor")}</p>}
           rentSource={report.source ? <details className="report-source" data-testid="report-rent-source">
             <summary>{copy.source}</summary><p>{copy.sourceLine.replace("{n}", String(report.source.count)).replace("{date}", report.source.date)}</p>
             {report.rentPayments.map(payment => <div key={payment.paymentId} className="small" data-testid="report-rent-payment">
               {listDate(payment.date, report.row.period_start)}・<span className="num">{moneyLabel(payment.amountMinor, payment.currency, locale)}</span>{payment.fromTenantReport && <>・{moneyPageCopy(locale).tenantReport}</>}
-              {payment.date < report.row.period_start && <p data-testid="report-late-payment">{latePaymentText(locale, "owner", payment.date, report.row.period_start.slice(0, 7))}</p>}
+              {payment.date < report.row.period_start && <p data-testid="report-late-payment">{lateMoneyText(locale, "owner", { day: payment.date, month: report.row.period_start.slice(0, 7), start: payment.beforeFirst ? report.row.period_start.slice(0, 7) : null })}</p>}
               {payment.hasScreenshot && <ConfirmScreenshot paymentId={payment.paymentId} view="owner" statementId={report.id} />}
             </div>)}
           </details> : undefined} />

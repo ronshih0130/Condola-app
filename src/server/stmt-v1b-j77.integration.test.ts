@@ -166,7 +166,8 @@ async function checkLedgerOff(reader: Session, id: string, versionId: string | n
     assert.deepEqual([row?.versionId, row?.versionNo, row?.opening, row?.rent, row?.other, row?.fee,
       row?.expenses, row?.payouts, row?.closing], [versionId, versionNo, "0", rent, "0", "0", "0", "0", rent]);
   }
-  const lines = versionId ? [] : [{ line_type: "rent", description: "Original rent", amount: rent }];
+  // Spec-Change: MGT-213-AC1 (adopted 2026-12-22) — every row has a date field; only a cost fills it.
+  const lines = versionId ? [] : [{ line_type: "rent", description: "Original rent", amount: rent, date: null }];
   assert.deepEqual(manager.lines, lines);
   assert.deepEqual(report.lines, lines);
   assert.deepEqual(pdf.lines, lines.map(({ line_type, ...line }) => ({ lineType: line_type, ...line })));

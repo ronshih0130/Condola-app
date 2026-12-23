@@ -4,6 +4,7 @@ import { brandV3ReadForOrg } from "./brand-v3";
 import { many, maybe, one, tx } from "./db";
 import { FlowError } from "./errors";
 import { toMinor } from "./money";
+import { lockOwnerMonths } from "./owner-open-month";
 import { expenseReportMonth } from "./payment-report-month";
 import { requireOrgScope } from "./org-guard";
 import { isUuid } from "./repair-rules";
@@ -69,13 +70,13 @@ export async function propertyTaipowerPayer(session: Session, propertyId: string
     })), requireOrgScope(session));
 }
 
-/** AC4: the first day of the LATER month the bill counts in, or null when it counts in its own: the rule every late payment has. */
+/** AC4: the first day of the LATER month the bill counts in, or null when it counts in its own: the rule every expense and payment has. */
 export const taipowerReportMonth = expenseReportMonth;
 
 /**
  * One Taipower bill per unit and day (also a constraint in the database), and no bill over days whose owner share was
- * already written the old way, before MGT-198. The lock is this module's own, taken after any registration lock and before the owner
- * months, so recording a bill and confirming a registration can wait for each other but never both ways.
+ * already written the old way, before MGT-198. The lock is this module's own, taken after the owner months and any registration lock, so
+ * recording a bill and confirming a registration can wait for each other but never both ways.
  */
 export async function assertTaipowerDaysFree(client: Client, bill: { orgId: string; unitId: string; from: string; to: string; runId: string | null }) {
   await client.query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))", [bill.orgId, `taipower-bill:${bill.unitId}`]);
@@ -105,6 +106,7 @@ export async function recordTaipowerBill(session: Session, input: TaipowerBillIn
   if (!Number.isFinite(input.amountMajor) || input.amountMajor <= 0 || input.amountMajor > MAX_BILL_MAJOR) throw new FlowError("errors.amount");
   if (!dayOk(input.from) || !dayOk(input.to) || input.from > input.to || Date.parse(input.to) - Date.parse(input.from) > 366 * 86_400_000) throw new FlowError("errors.date");
   return tx(session.userId, async client => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    await lockOwnerMonths(client, session.orgId);
     const unit = await maybe<{ property_id: string; currency: string }>(client, `SELECT u.property_id::text, p.currency FROM units u JOIN properties p ON p.id = u.property_id
       WHERE u.id = $1 AND u.org_id = $2 AND u.archived_at IS NULL AND p.archived_at IS NULL`, [input.unitId, session.orgId]);
     if (!unit) throw new FlowError("errors.notFound");

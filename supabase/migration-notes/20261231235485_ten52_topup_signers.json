@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "TEN-52-AC3 (Ron 2A; CoS 2026-12-22): replaces app.b011_topup_view with one more condition: a tenant session reads deposit top-ups only as primary or co_tenant of the lease. Same signature, answer, owner and service_role-only EXECUTE; old code calls it unchanged and treats the refusal as its existing 404. It writes nothing. Function and privilege review required."
+}

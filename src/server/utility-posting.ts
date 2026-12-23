@@ -13,6 +13,7 @@ import { syncVacantOwnerExpense } from "./utility-expense";
 import { BILL_GAP_DESCRIPTION, PUBLIC_ELECTRICITY_DESCRIPTION, TAIPOWER_BILL_DESCRIPTION } from "./utility-expense";
 import { answerTaipowerPayer, assertTaipowerDaysFree, isTaipowerPayer, readTaipowerPayer, registeredBill, taipowerRecord, taipowerReportMonth, type TaipowerPayer, type TaipowerRecord } from "./taipower-bill";
 import { brandV3ReadForOrg } from "./brand-v3";
+import { fullBillEnabledForOrg } from "./j32-full-bill-preview";
 import { isUuid } from "./repair-rules";
 import {
   allocateUtilityMinor,
@@ -34,7 +35,8 @@ import {
   utilityLineDescription,
 } from "./utility-post";
 import { requireOrgScope } from "./org-guard";
-import { paymentMonthDaySql } from "./payment-report-month";
+import { lockOwnerMonths } from "./owner-open-month";
+import { paymentMonthDaySql, placeLateCost } from "./payment-report-month";
 import { asService, correctionSeededMilli, parseSharedRecord, readRunSharedConfig, seededTotalMilli, sharedWeights, splitSharesMilli, type SharedRecord } from "./b109b-run-split";
 
 /**
@@ -119,6 +121,8 @@ export async function listUtilityBoard(
   pageSize = BOARD_PAGE,
   runPage = 1,
   historyUnit?: string,
+  /** 3.0: the unit asked for, listed as well when it is on another page of the list. */
+  unitId?: string,
 ) {
   session = await guardEffectiveSession(session, "stmt.view");
   assertPeriod(periodStart, periodEnd);
@@ -138,6 +142,7 @@ export async function listUtilityBoard(
       rate: string | null;
       lease_id: string | null;
       tenant: string | null;
+      listed: boolean;
     }>(
       client,
       `WITH places AS MATERIALIZED (
@@ -153,17 +158,20 @@ export async function listUtilityBoard(
             AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL)
             AND coalesce(r.electricity_method, u.electricity_method) IN ('submeter', 'by_reading', 'even')
        ),
+       listed AS MATERIALIZED (
+         SELECT unit_id FROM (SELECT DISTINCT unit_id, property_name, unit_label FROM places) units
+          ORDER BY property_name, unit_label, unit_id LIMIT $4 OFFSET $5
+       ),
        shown AS MATERIALIZED (
-         SELECT * FROM places WHERE unit_id IN (
-           SELECT unit_id FROM (SELECT DISTINCT unit_id, property_name, unit_label FROM places) units
-            ORDER BY property_name, unit_label, unit_id LIMIT $4 OFFSET $5)
+         SELECT p.*, p.unit_id IN (SELECT unit_id FROM listed) AS listed FROM places p
+          WHERE p.unit_id IN (SELECT unit_id FROM listed) OR p.unit_id = $6::uuid
        ),
        stays AS MATERIALIZED (
          SELECT s.unit_id, s.room_id, s.lease_id, s.first_day
            FROM app.electricity_stays($1, ARRAY(SELECT DISTINCT unit_id FROM shown), $2::date, $3::date) s
        )
        SELECT o.unit_id::text, o.property_id, o.property_name, o.unit_label, o.currency,
-              o.space_id, o.space_label, o.method, o.rate, lease.id::text AS lease_id, lease.tenant
+              o.space_id, o.space_label, o.method, o.rate, lease.id::text AS lease_id, lease.tenant, o.listed
          FROM shown o
          LEFT JOIN LATERAL (
            SELECT s.lease_id AS id, c.display_name AS tenant
@@ -175,7 +183,7 @@ export async function listUtilityBoard(
             LIMIT 1
          ) lease ON true
         ORDER BY o.property_name, o.unit_label, o.space_label`,
-      [session.orgId, periodStart, periodEnd, safeSize + 1, (safePage - 1) * safeSize],
+      [session.orgId, periodStart, periodEnd, safeSize + 1, (safePage - 1) * safeSize, isUuid(unitId ?? "") ? unitId : null],
     );
     const runs = await many<{
       id: string;
@@ -203,10 +211,10 @@ export async function listUtilityBoard(
     );
     const unitOrder: string[] = [];
     for (const space of spaces) {
-      if (!unitOrder.includes(space.unit_id)) unitOrder.push(space.unit_id);
+      if (space.listed && !unitOrder.includes(space.unit_id)) unitOrder.push(space.unit_id);
     }
     const hasMore = unitOrder.length > safeSize;
-    const keep = new Set(unitOrder.slice(0, safeSize));
+    const keep = new Set([...unitOrder.slice(0, safeSize), ...(unitId ? [unitId] : [])]);
     return {
       spaces: spaces.filter((space) => keep.has(space.unit_id)),
       runs: runs.slice(0,20),
@@ -343,8 +351,11 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
   const rateMajor = normalizeRateMajor(input.rateMajor);
   if (!input.unitId || rateMajor == null) throw new FlowError("errors.amount", { field: "i_rate" });
   if (input.readings.length > MAX_READINGS) throw new FlowError("errors.amount", { field: "i_usage" });
+  // 3.0 says why a reading is refused and how to go on (utility-last-reading.ts). Outside it the refusals stay as they were.
+  const v3 = await brandV3ReadForOrg(session.orgId);
   const readingBySpace = new Map<string, { kwh: number; previousKwh: number | null; currentKwh: number | null }>();
   for (const reading of input.readings) {
+    if (v3 && reading.previousKwh != null && reading.currentKwh != null && reading.currentKwh < reading.previousKwh) throw new FlowError("errors.utilityLower");
     if (!Number.isFinite(reading.kwh) || reading.kwh < 0 || reading.kwh > 1_000_000) {
       throw new FlowError("errors.amount", { field: "i_usage" });
     }
@@ -674,7 +685,10 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     // A run confirmed after the correction check above (prior read before this row lock) must go through the correction
     // path, which takes its utility-post lock and releases its complete-bill registrations first: refuse, a retry does.
     if (!prior && existing && ['posted','pending_repost'].includes(existing.status)) throw new FlowError("errors.utilityState");
-    if (usageMilli <= 0 && !evenMode && !existing) throw new FlowError("errors.amount", { field: "i_usage" });
+    // 3.0: the same reading typed in both fields is a month of 0 kWh, also for a whole unit (the meter is still below a figure
+    // that was already billed). Its bill row needs a usage above zero, as an even split without a total does.
+    const zeroMonth = v3 && !evenMode && usageMilli === 0 && meterRows.every(({ space }) => readingBySpace.get(space.space_id)?.currentKwh != null);
+    if (usageMilli <= 0 && !evenMode && !existing && !zeroMonth) throw new FlowError("errors.amount", { field: "i_usage" });
     if (evenMode && usageMilli < 0) throw new FlowError("errors.amount", { field: "i_usage" });
 
     const enteredBill = input.billTotalMajor == null ? null : toMinor(input.billTotalMajor);
@@ -698,7 +712,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     if (!Number.isSafeInteger(gapMinor) || !Number.isSafeInteger(pureGap)) throw new FlowError("errors.amount");
     // A blank even-split total still needs a positive bill usage. That figure is not a reading.
     const storedUsageMilli =
-      usageMilli > 0 ? usageMilli : evenMode && enteredBill != null ? evenBillUsageMilli(enteredBill, rateMajor) : 0;
+      usageMilli > 0 ? usageMilli : evenMode && enteredBill != null ? evenBillUsageMilli(enteredBill, rateMajor) : zeroMonth ? 1 : 0;
     const averageBelow =
       evenMode &&
       enteredBill != null &&
@@ -711,9 +725,9 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     let billId = existing?.utility_bill_id ?? null;
     const exceeds = capReason !== "";
     if (exceeds) await client.query(`SELECT set_config('app.change_reason', $1, true)`, [capReason]);
-    if (storedUsageMilli > 0 && (usageMilli > 0 || enteredBill != null)) {
-      const synthetic = usageMilli > 0 ? billMinorCeil(usageMilli, rateMajor) : 0;
-      const billMinor = enteredBill ?? synthetic;
+    if (storedUsageMilli > 0 && (usageMilli > 0 || enteredBill != null || zeroMonth)) {
+      const synthetic = usageMilli > 0 || zeroMonth ? billMinorCeil(storedUsageMilli, rateMajor) : 0;
+      const billMinor = zeroMonth ? enteredBill || synthetic : enteredBill ?? synthetic;
       const saved = await one<{ id: string }>(
         client,
         `INSERT INTO utility_bills (
@@ -819,9 +833,17 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     await writeShares(client, session.orgId, runId, shares, ratePerUnit, totalMinor);
     // S2b (Q13): a correction may not change 電費 a complete bill already billed; refuse it here, not at 確認登記電費.
     if (prior) await syncElectricityRegistrations(client, session, runId, "check");
+    if (prior && v3 && await fullBillEnabledForOrg(session.orgId)) await assertPostedElectricityKept(client, runId);
     await assertCurrentArchiveCaller(client, session);
     return { runId };
   }), scope(session));
+}
+
+/** Electricity put on a bill before complete bills can't change either: 確認登記 refuses it, so it is refused here, before the readings are replaced. */
+async function assertPostedElectricityKept(client: Client, runId: string) {
+  const changed = await maybe<{ id: string }>(client, `SELECT id::text FROM utility_allocation_lines WHERE run_id = $1 AND posted_ledger_transaction_id IS NOT NULL
+    AND posted_amount_minor IS DISTINCT FROM (CASE WHEN lease_id IS NOT NULL AND bearer = 'tenant' THEN amount_minor ELSE 0 END) LIMIT 1`, [runId]);
+  if (changed) throw new FlowError("errors.utilityBilled");
 }
 
 type PostedLine = {
@@ -878,7 +900,10 @@ async function syncElectricityRegistrations(client: Client, session: Session, ru
   } catch (error) {
     const e = error as { code?: string; message?: string };
     if (e.code === "42501") throw new FlowError("errors.forbidden");
-    if (e.code === "P0001" && e.message === "errors.utilityState") throw new FlowError("errors.utilityState");
+    if (e.code === "P0001" && e.message === "errors.utilityState") {
+      // Every caller has refused a void run already, so this is 電費 that a bill or a deposit settlement holds. 3.0 says so.
+      throw new FlowError(await brandV3ReadForOrg(session.orgId) ? "errors.utilityBilled" : "errors.utilityState");
+    }
     if (e.code === "P0002") throw new FlowError("errors.notFound");
     throw error;
   }
@@ -895,6 +920,8 @@ export async function confirmUtilityRun(session: Session, runId: string) {
   assertStaff(session, ["admin", "manager"], "leases.edit");
   if (!runId) throw new FlowError("errors.required");
   const posted = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    // First of all, as in voidUtilityRun and recordTaipowerBill. Also when nothing is left for the owner: the cost written before is voided then.
+    await lockOwnerMonths(client, session.orgId);
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`utility-post:${runId}`]);
     const run = await maybe<{ id: string; status: string; utility_bill_id: string | null }>(
       client,
@@ -910,9 +937,8 @@ export async function confirmUtilityRun(session: Session, runId: string) {
     await assertRunCoversOccupied(client, session.orgId, runId);
     const priorStatus = run.status;
     const taipower = taipowerRecord(await runInputs(client, runId));
-    // MGT-198-AC4: before any invoice row is touched (lock order in owner-open-month.ts).
     const taipowerBill = taipower?.payer === "company" && taipower.billMinor ? await placeTaipowerBill(client, session, runId) : null;
-    if (!taipower) await assertNoBillBesideOldShare(client, session.orgId, runId);
+    const oldShareMonth = taipower ? null : await placeOldShare(client, session.orgId, runId);
     // Q7: with full_bill_v1 ON the tenant lines are registered for the complete monthly bill, not invoiced here.
     const fullBill = await syncElectricityRegistrations(client, session, runId, "confirm");
     // OFF: complete-bill lines and all equivalent-period deposit-settled allocations are frozen.
@@ -994,7 +1020,7 @@ export async function confirmUtilityRun(session: Session, runId: string) {
       post.linkAllocation = target.linkAllocation;
     }
     await postChargeLines(client, session, posts);
-    const ownerBase = await ownerExpenseInput(client, session.orgId, runId);
+    const ownerBase = { ...await ownerExpenseInput(client, session.orgId, runId), reportMonth: oldShareMonth };
     const adjustments = ownerAdjustments(await runInputs(client, runId));
     // The owner bears the empty rooms, shared use and the difference either inside the whole bill the company pays, or in
     // the bill they pay themself. A record therefore writes the whole bill or nothing, never these three beside it.
@@ -1058,6 +1084,7 @@ export async function voidUtilityRun(session: Session, runId: string, reason: st
   const note = reason.trim();
   if (!runId || !note) throw new FlowError("errors.required");
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    await lockOwnerMonths(client, session.orgId);
     await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`utility-post:${runId}`]);
     const run = await maybe<{ id: string; status: string }>(
       client,
@@ -1121,13 +1148,17 @@ export async function voidUtilityRun(session: Session, runId: string, reason: st
   }), scope(session));
 }
 
-/** MGT-198-AC4: a registration made the old way writes the owner's share. It can't stand beside a whole bill for the same days. */
-async function assertNoBillBesideOldShare(client: Client, orgId: string, runId: string) {
+/**
+ * MGT-198-AC4: a registration made the old way writes the owner's share. It can't stand beside a whole bill for the same days.
+ * Returns the later month that share counts in when the owner's report for its own month is delivered.
+ */
+async function placeOldShare(client: Client, orgId: string, runId: string) {
   const own = await ownerExpenseInput(client, orgId, runId), more = ownerAdjustments(await runInputs(client, runId));
-  if (!own.amountMinor && !more.remainderMinor && !more.publicAmountMinor && !more.billGapMinor) return;
+  if (!own.amountMinor && !more.remainderMinor && !more.publicAmountMinor && !more.billGapMinor) return null;
   const run = await maybe<{ unit_id: string; from: string; to: string }>(client, `SELECT unit_id::text, period_start::text AS from, period_end::text AS to
     FROM utility_allocation_runs WHERE id = $1 AND org_id = $2`, [runId, orgId]);
   if (run?.unit_id) await assertTaipowerDaysFree(client, { orgId, unitId: run.unit_id, from: run.from, to: run.to, runId });
+  return placeLateCost(client, { orgId, propertyId: own.propertyId, currency: own.currency, day: own.incurredOn });
 }
 
 /** The whole bill of this registration: its period, and the month it counts in. Refused when the same days are recorded already. */

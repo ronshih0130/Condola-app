@@ -19,7 +19,7 @@ const ACCOUNT = "1234509876";
 async function fixture(m176: boolean, details: boolean, run: (f: {
   read: (user?: string, target?: string) => Promise<{ ok: boolean; reason: string; data: { enabled: boolean; last5: string | null; account: { account_number: string } | null } | null }>;
   lease: string; other: string; account: string; invoice: (status: string, balance: number, lease?: string) => Promise<string>;
-  set: (sql: string, args?: unknown[]) => Promise<void>;
+  set: (sql: string, args?: unknown[]) => Promise<void>; join: (role: string) => Promise<string>;
 }) => Promise<void>) {
   const q = (sql: string, args: unknown[] = []) => db.query(sql, args);
   await q("BEGIN");
@@ -48,6 +48,15 @@ async function fixture(m176: boolean, details: boolean, run: (f: {
     const [lease, other] = leases;
     await run({
       lease, other, account,
+      join: async role => {
+        const user = randomUUID(), contact = randomUUID(), session = randomUUID();
+        await q("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, `${user}@example.test`]);
+        await q("INSERT INTO contacts(id,org_id,user_id,is_tenant,display_name) VALUES($1,$2,$3,true,'Synthetic person')", [contact, org, user]);
+        await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [org, lease, contact, role]);
+        await q("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [session, user, randomUUID()]);
+        sessions.set(user, session);
+        return user;
+      },
       set: async (sql, args = []) => { assert.equal((await q(sql, args)).rowCount, 1, sql); },
       invoice: async (status, balance, target = lease) => {
         const id = randomUUID();
@@ -125,8 +134,47 @@ for (const m176 of [false, true]) for (const details of [true, false]) {
   }));
 }
 
-test("TEN-52 / MGT-176 the rule itself has no grants", async () => {
+// CoS, 2026-12-22: the main tenant and the co-tenants follow the lease; an occupant or a guarantor sees the account only while the
+// lease is active and today, in the property's calendar, is between its first and its last day.
+for (const m176 of [false, true]) for (const details of [true, false]) {
+  test(`TEN-52 / MGT-176 who on the lease sees the account on which day (mgt176_payee_s1 ${m176 ? "on" : "off"}, payee_details ${details ? "on" : "off"})`, async () => fixture(m176, details, async f => {
+    const people = { primary: USERS.tenant, co_tenant: await f.join("co_tenant"), occupant: await f.join("occupant"), guarantor: await f.join("guarantor") };
+    const check = async (day: string, signs: boolean, others: boolean) => {
+      for (const [role, user] of Object.entries(people)) {
+        const value = await f.read(user), sees = role === "primary" || role === "co_tenant" ? signs : others;
+        if (!sees) { assert.deepEqual([value.ok, value.reason, value.data], [false, "forbidden", null], `${role} ${day}`); continue; }
+        assert.equal(value.ok, true, `${role} ${day}`);
+        if (details) assert.equal(value.data?.account?.account_number, ACCOUNT, `${role} ${day}`);
+        else assert.deepEqual(value.data, { enabled: false, last5: ACCOUNT.slice(-5), account: null }, `${role} ${day}`);
+      }
+    };
+    /** The lease's first and last day, counted from today in the property's calendar. */
+    const days = (first: number, last: number | null) => f.set(`UPDATE leases l SET start_date=(now() AT TIME ZONE p.timezone)::date+$2::int,
+      end_date=(now() AT TIME ZONE p.timezone)::date+$3::int FROM properties p WHERE p.id=l.property_id AND l.id=$1`, [f.lease, first, last]);
+    const status = (value: string) => f.set("UPDATE leases SET status=$2::lease_status WHERE id=$1", [f.lease, value]);
+
+    await f.invoice("open", 100000);
+    await days(1, 365); await check("one day before the start", true, false);
+    await days(0, 365); await check("on the first day", true, true);
+    await days(0, null); await check("without a last day", true, true);
+    await days(-365, 0); await check("on the last day", true, true);
+    await days(-365, -1); await check("one day after the last day, still active", true, false);
+    await status("ended"); await check("after the end, with an open bill", true, false);
+    await days(-365, 5); await check("ended early, with an open bill", true, false);
+    await status("pending_signature"); await check("waiting for signatures", false, false);
+    await status("cancelled"); await check("cancelled", false, false);
+
+    // The property's calendar decides the day, not the database's: these two are always at least a day apart.
+    await status("active");
+    const zone = (name: string) => f.set("UPDATE properties SET timezone=$2 WHERE id=(SELECT property_id FROM leases WHERE id=$1)", [f.lease, name]);
+    await zone("Pacific/Kiritimati"); await days(0, 0); await check("the one day, at the property", true, true);
+    await zone("Etc/GMT+12"); await check("not that day yet at the property", true, false);
+  }));
+}
+
+test("TEN-52 / MGT-176 the rules themselves have no grants", async () => {
   for (const role of ["anon", "authenticated", "service_role"]) {
+    assert.equal((await db.query("SELECT has_function_privilege($1,'app.payee_account_readable(uuid,uuid,public.lease_status,uuid)','EXECUTE') AS ok", [role])).rows[0].ok, false, role);
     assert.equal((await db.query("SELECT has_function_privilege($1,'app.payee_lease_readable(uuid,uuid,public.lease_status)','EXECUTE') AS ok", [role])).rows[0].ok, false, role);
   }
 });

@@ -38,6 +38,7 @@ import {
   signIn,
   signInWithLine,
   startSignInStep,
+  teamInviteName,
   SESSION_COOKIE,
   type RequestMeta,
 } from "./auth";
@@ -378,6 +379,7 @@ export async function actionDescribeTeamJoin(token: string) {
     return {
       ok: true as const,
       email: invite.email,
+      name: await teamInviteName(token),
       role: invite.role,
       firm: invite.firm,
       inviter: invite.inviter,
@@ -484,7 +486,8 @@ export async function actionCreateTeamInviteLink(formData: FormData) {
       email: issued.email,
     };
   } catch (error) {
-    return teamLinkFailure(error);
+    const open = error instanceof FlowError && error.key === "errors.teamInviteOpen" ? String(error.vars?.invitationId ?? "") : "";
+    return { ...teamLinkFailure(error), ...(open ? { openInvitationId: open } : {}) };
   }
 }
 

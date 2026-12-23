@@ -171,7 +171,8 @@ test("F20 primary, co-tenant and occupant see only their own party, payment and 
       assert.equal((await c.query(`SELECT signed_name,signature_file_id,document_sha256,ip_address,user_agent
         FROM public.lease_signatures WHERE lease_id=$1`, [lease])).rowCount, 1);
       assert.equal((await c.query("SELECT 1 FROM public.lease_signature_events WHERE org_id=$1", [org])).rowCount, 0);
-      assert.equal((await c.query("SELECT 1 FROM public.maintenance_tickets WHERE id=$1", [ticket])).rowCount, 1);
+      // Spec-Change: MGT-204-AC9b. A repair that names no tenant is the main tenant's on a lease with more people.
+      assert.equal((await c.query("SELECT 1 FROM public.maintenance_tickets WHERE id=$1", [ticket])).rowCount, i === 0 ? 1 : 0);
       assert.equal((await c.query("SELECT 1 FROM public.contacts WHERE id=$1", [p.contact])).rowCount, 1);
       assert.equal((await c.query("SELECT 1 FROM public.contacts WHERE id=$1", [parties[(i+1)%parties.length].contact])).rowCount, 0);
     });

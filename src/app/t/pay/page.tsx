@@ -28,7 +28,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
   const current = await getSession();
   const v3 = await brandV3EnabledForOrg(current.orgId);
   // B-064 (via=n only, brand_v3 only): the notification's lease before the picker fallback; a lost lease is N-DEEP.
-  const scope = v3 ? await tenantNotificationScope(current, searchParams) : null;
+  const scope = v3 ? await tenantNotificationScope(current, searchParams, "pay") : null;
   if (scope?.state === "denied") return scope.page;
   const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease } : await selectedLease(current);
   const v2 = await brandV2EnabledForOrg(session.orgId);

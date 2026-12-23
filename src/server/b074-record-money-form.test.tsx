@@ -7,8 +7,8 @@ type Harness = { calls: { url: string; method: string; headers: Record<string, s
 // The flows route answers 200 {ok:true,result}, 400/403 {ok:false,error}; window.httpStatus overrides (a 5xx, a proxy).
 // MGT-200: the note under the date asks its own route; that request is kept apart from the saves.
 const FETCH_STUB = `window.asked=[];window.fetch=async(url,options)=>{if(url==='/api/payments/report-month'){const body=JSON.parse(options.body);window.asked.push(body);
-    const month=window.months?.[body.leaseId+body.day];if(month==='wait')await new Promise(done=>{window.answer=done});if(month==='fail')throw Error('offline');
-    return {ok:month!=='refused',json:async()=>({month:month==='wait'?'2027-02':month??null})}}
+    const key=(body.leaseId??body.propertyId)+body.day,month=window.months?.[key];if(month==='wait')await new Promise(done=>{window.answer=done});if(month==='fail')throw Error('offline');
+    return {ok:month!=='refused',json:async()=>({late:month?{month:month==='wait'?'2027-02':month,start:window.starts?.[key]??null}:null})}}
   window.calls.push({url,...options,body:JSON.parse(options.body)});if(window.result==='throw')throw Error('offline');
   const r=window.result;const status=window.httpStatus??(r&&r.ok===true?200:r&&r.error==='errors.forbidden'?403:400);
   return {status,json:async()=>{if(r==='badjson')throw SyntaxError('not json');return r}}};`;
@@ -217,4 +217,24 @@ test("MGT-200-AC1: the note under 收到日期 follows the lease and the date, n
   await page.getByLabel("金額（必填）").fill("2000"); await page.getByRole("button", { name: "儲存" }).click();
   // December was issued in the meantime: the saved payment counts in January, and both months show their year.
   assert.equal(await page.getByTestId("payment-month-saved").textContent(), "2026 年 11 月的屋主報表不會再變動，此筆款項因此計入 2027 年 1 月的報表。");
+});
+
+test("MGT-200-AC7: before the owner's first report the note names that report, for a payment and for an expense", { timeout: 120000 }, async t => {
+  const page = await mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
+    import {RecordMoneyForm} from './src/components/v3/m/record-money/form'; import {ExpenseForm} from './src/components/expense-form';
+    window.calls=[];window.refreshes=0;window.months={'a2026-11-28':'2026-12','p2026-11-28':'2027-01'};window.starts={'a2026-11-28':'2026-12','p2026-11-28':'2026-12'};
+    window.result={ok:true,result:{reportMonth:'2026-12',reportStart:'2026-12'}};
+    ${FETCH_STUB}
+    const choices=[{leaseId:'a',tenant:'甲',spaceLabel:'101',propertyName:'測試物件',currency:'TWD',balanceMinor:200000,paidMinor:0}];
+    const defaults={propertyId:'p',unitId:'',category:'repair',amount:'',incurredOn:'2026-12-22',vendorName:'',note:''};
+    createRoot(document.getElementById('root')).render(<><section id="money"><RecordMoneyForm choices={choices} today="2026-12-22" initialLeaseId="a" cancelHref="/m" endpoint="/api/flows/recordPayment"/></section>
+      <section id="expense"><ExpenseForm action={()=>{}} properties={[{id:'p',name:'測試物件'}]} units={[]} vendors={[]} categories={[]} defaults={defaults} lockFinancial={false} submitLabel="儲存支出" locale="zh-TW"/></section></>);`);
+  const money = page.locator("#money"), expense = page.locator("#expense");
+  await money.getByLabel("收到日期（必填）").fill("2026-11-28");
+  assert.equal(await money.getByTestId("payment-month-note").textContent(), "此屋主的報表從 12 月開始。請照實填寫日期，此筆款項會計入 12 月的報表。");
+  assert.equal(await expense.getByTestId("payment-month-note").count(), 0);
+  await expense.getByTestId("expense-date").fill("2026-11-28");
+  assert.equal(await expense.getByTestId("payment-month-note").textContent(), "此屋主的報表從 2026 年 12 月開始，且 2026 年 12 月的報表不會再變動。請照實填寫日期，此筆支出會計入 2027 年 1 月的報表。");
+  await money.getByLabel("金額（必填）").fill("2000"); await money.getByRole("button", { name: "儲存" }).click();
+  assert.equal(await page.getByTestId("payment-month-saved").textContent(), "此屋主的報表從 12 月開始，此筆款項因此計入 12 月的報表。");
 });

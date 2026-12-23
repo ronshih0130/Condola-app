@@ -4,6 +4,9 @@
   "main": "./custom-worker.mjs",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
+  // Cloudflare takes at most 60 MiB of source maps per upload (code 10021) and refuses the whole version above that.
+  // Ours only map one bundled file to another. Applies to every env below.
+  "upload_source_maps": false,
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS"
@@ -48,6 +51,8 @@
         "MAIL_PROVIDER": "cloudflare",
         // Each company also needs its own paper_contract_v3 switch.
         "PAPER_CONTRACT_V3_ENABLED": "true",
+        // Move-out dates (MGT-202). Each company also needs its own move_out_notice switch.
+        "MOVE_OUT_NOTICE_ENABLED": "true",
         // In-app signing. Each company also needs its own esign switch.
         "ESIGN_ENABLED": "true",
         "ESIGN_V3_MAIL_ENABLED": "true",

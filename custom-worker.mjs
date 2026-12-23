@@ -1,8 +1,8 @@
-// Cron calls scheduled(): reminders and LINE pushes at 09:00 Asia/Taipei, the ID-photo
-// purge at 03:00, all as OpenNext routes.
+// Cron calls scheduled(): reminders and LINE pushes at 09:00 Asia/Taipei, ID-photo purge at 03:00.
 // Keep this entry under 4 KB, with no database driver. The TTFs are Wrangler Data
-// modules for the watermark code (no filesystem here).
+// modules for the watermark code.
 import { default as handler } from "./.open-next/worker.js";
+import { coldStart } from "./cold-start.mjs";
 import cjkFont from "./public/fonts/DroidSansFallback-subset.ttf";
 import latinFont from "./src/server/fonts/DejaVuSans.ttf";
 
@@ -30,7 +30,7 @@ async function site(request, env, ctx) {
   return response;
 }
 
-const worker = {
+const worker = coldStart({
   fetch: site,
   async scheduled(controller, env, ctx) {
     const secret = env.CRON_SECRET || "";
@@ -96,7 +96,7 @@ const worker = {
       }
     })());
   },
-};
+});
 
 export default worker;
 

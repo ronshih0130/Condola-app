@@ -23,7 +23,8 @@ test("B-087 is wired into the tenant report path only, after the legacy ceiling 
   const start = src.indexOf("export async function recordPayment(");
   const tenantBranch = src.slice(start, src.indexOf('assertStaff(session, ["admin", "manager", "accountant"], "pay.record");', start));
   const legacy = tenantBranch.indexOf('if (amount > balance) throw new FlowError("errors.amountTooHigh");');
-  const guard = tenantBranch.indexOf("if (await b087Enabled(client, lease.org_id)) await assertWithinUnreported(client, lease.org_id, input.leaseId, amount);");
+  // Spec-Change: TEN-59-AC1 — a lease that has ended takes a report only for what isn't reported yet, for every company; a running lease as before.
+  const guard = tenantBranch.indexOf('if (lease.status === "ended" || lease.status === "terminated" || await b087Enabled(client, lease.org_id)) await assertWithinUnreported(client, lease.org_id, input.leaseId, amount);');
   const insert = tenantBranch.indexOf("INSERT INTO payments");
   assert.ok(legacy > 0 && guard > legacy && insert > guard);
   assert.equal(src.split("assertWithinUnreported(").length - 1, 1);
