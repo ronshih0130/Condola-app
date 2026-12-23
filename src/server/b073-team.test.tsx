@@ -22,7 +22,7 @@ import { makeT } from "../i18n";
 import { seatLead, TeamError, TeamFullPanel, TeamLoading, TeamPermissions, TeamView } from "../components/v3/m/settings/team";
 import { TeamSecurityRow } from "../components/v3/m/settings/team-security-row";
 import { afterSecuritySave, initialTeamSecurity, postTeamSecurity, startSecurityToggle, syncTeamSecurity } from "../components/v3/m/settings/team-security-state";
-import { focusTeamOnLoad, TEAM_ADD_ID, TEAM_CLOSE_HREF, TEAM_PANEL_ID } from "../components/v3/m/settings/team-focus-state";
+import { focusTeamOnLoad, TEAM_ADD_ID, TEAM_CLOSE_HREF, TEAM_PANEL_ID, teamInviteRowHref } from "../components/v3/m/settings/team-focus-state";
 import type { OrgRole, Session } from "./types";
 
 // B-073 / R5-TEAM + R5-FULL (設定 › 團隊, MGT-133 AC1, AC3–AC8). Synthetic data only; nothing outbound.
@@ -285,6 +285,11 @@ test("R5-FULL / invite panel focus: an open panel takes focus; 「關閉」/「�
   assert.equal(focusTeamOnLoad(plain.doc, ""), null); assert.deepEqual(plain.focused, [], "a plain visit does not move focus");
   assert.equal(focusTeamOnLoad(made([]).doc, "#v3-team-add"), null);
   assert.equal(TEAM_CLOSE_HREF, "/m/team#v3-team-add");
+  // MGT-133-AC2a: the open invitation of an Email that is invited again.
+  const row = made(["v3-team-invite-i1", TEAM_ADD_ID]);
+  assert.equal(teamInviteRowHref("i1"), "/m/team#v3-team-invite-i1");
+  assert.equal(focusTeamOnLoad(row.doc, "#v3-team-invite-i1"), "v3-team-invite-i1"); assert.deepEqual(row.focused, ["v3-team-invite-i1"]);
+  assert.equal(focusTeamOnLoad(row.doc, "#v3-team-invite-gone"), null);
   // The effect runs on the client for every panel state; the client file imports only the pure module.
   const client = read("src/components/v3/m/settings/team-focus.tsx");
   assert.match(client, /^"use client";/);
@@ -365,6 +370,7 @@ test("MGT-133-AC9: the live form names a link, says so before creating, and says
       "next/navigation": { usePathname: () => "/m/team" }, "@/i18n/errors": {}, "@/server/auth-actions": {},
       "@/i18n/lanes/brand-v3-r5-team": { brandV3TeamCopy }, "./locale": { useT: () => makeT(locale), useLocale: () => locale },
       "./team-invite-link-button": { TeamInviteLinkDisplay: box("link-display") },
+      "./v3/m/settings/team-focus-state": requireHere("../components/v3/m/settings/team-focus-state"),
     }).TeamInviteForm as React.FC<{ linkOnly?: boolean }>;
     const render = (linkOnly?: boolean) => { first = true; return renderToStaticMarkup(<Form linkOnly={linkOnly} />); };
     const page = render(true), shown = text(page).replaceAll("&#x27;", "'");

@@ -133,7 +133,7 @@ export function TeamJoin({ shown, brandV2 }: { shown: string; brandV2?: boolean 
             {error ? <div className="alert bad" role="alert">{errorText(t, error)}</div> : null}
             <div className="fg">
               <label className="f">{t("i_name")}</label>
-              <input className="inp" name="name" required autoComplete="name" data-testid="accept-name" />
+              <input className="inp" name="name" required autoComplete="name" defaultValue={description.name} data-testid="accept-name" />
             </div>
             <PasswordFields />
             <LegalConsentCheckbox

@@ -15,7 +15,7 @@ import { brandV3TeamCopy } from "@/i18n/lanes/brand-v3-r5-team";
 export function TeamInviteFlow({ locale, invites, emailLive = false }: { locale: Locale; invites: TeamInvites; emailLive?: boolean }) {
   const t = makeT(locale);
   const words = emailLive ? null : brandV3TeamCopy(locale);
-  if (invites === "live") return <TeamInviteForm linkOnly={!emailLive} />;
+  if (invites === "live") return <TeamInviteForm linkOnly={!emailLive} rowLinks />;
   if (invites === "closed") return <div className="card pad" data-testid="team-invite-closed"><p>{t("i_team_invites_soon")}</p></div>;
   return <form className="card pad" action={actionInvite}>
     <h3>{t("s_f320582")}</h3>

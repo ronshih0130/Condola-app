@@ -83,6 +83,7 @@ function request(kind: "tenant" | "owner" | "team_member" = "tenant", step = "2f
     "./auth": {
       ...auth,
       describeInvite: async () => ({ kind, state: "ready" }),
+      teamInviteName: async () => "",
       describeInviteForPage: async () => ({ view: { kind, state: "ready" }, page: { brandV3: true } }),
       acceptInvite: async () => ({ ...pending, kind, destination: kind === "tenant" ? "/t" : "/o/statements" }),
       signIn: async () => ({ ...pending, destination: "firm" }),
