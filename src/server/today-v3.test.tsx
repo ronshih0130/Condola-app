@@ -466,6 +466,13 @@ test("MGT-191-AC4: the line under the headline names the leases' rows, each at i
   assert.doesNotMatch(line("zh-TW", withSteps(emptyTurns, step("join"))), /簽署 \d|份租約|邀請租客|簽約 \d/, "a row under 等待他人 has no phrase of its own");
 });
 
+test("MGT-191-AC4: a failed invitation mail is named too, after 月結 and before 續約", () => {
+  const failed = (id: string) => ({ invitationId: id, leaseId: id, name: "陳怡君", failedAt: "2026-11-10T00:00:00Z", kind: "invite_send_failed" as const });
+  const rows = (...ids: string[]): TodayTurns => ({ ...turns, inviteFailures: { state: "ready", rows: ids.map(failed) } });
+  assert.match(render({ turns: rows("a", "b") }), /今天有 6 件待你處理。[^]*>確認 1 筆繳款、再寄 2 份邀請、詢問 1 份續約、/);
+  assert.match(render({ session: { ...session, locale: "en" }, turns: rows("a") }), />Confirm 1 payments, Resend 1 invitation, Ask about renewal: 1 items, /);
+});
+
 test("MGT-191: during set-up only the leases to sign stand above the checklist; inviting is a step of the checklist itself", () => {
   const during = { ...setup(2), hasUnits: true }, lease = signing().leaseId;
   const html = render({ setup: during, turns: withSteps(withSignings(turns, signing()), step("sign"), step("invite"), step("create"), step("join", { leaseId: lease, signingOpen: true })) });
