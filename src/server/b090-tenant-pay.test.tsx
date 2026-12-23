@@ -144,11 +144,11 @@ const rep = (id: string, status: PayReport["status"], paidOn: string, amountMino
   ({ id, status, paidOn, amountMinor, currency: "TWD", rejectionReason: reason });
 /** What the reader's SQL aggregate yields for one month (over every report), with the month's shown rows. */
 function month(ym: string, all: PayReport[], shown = all): PayMonthFacts {
-  const newest = [...all].sort((a, b) => b.paidOn.localeCompare(a.paidOn))[0];
+  const newest = [...all].sort((a, b) => (b.paidOn ?? "").localeCompare(a.paidOn ?? ""))[0];
   const counted = all.filter(r => r.status === "submitted" || r.status === "confirmed");
   return { month: ym, count: all.length, countedMinor: counted.reduce((n, r) => n + r.amountMinor, 0), anySubmitted: all.some(r => r.status === "submitted"),
     anyConfirmed: all.some(r => r.status === "confirmed"), newestStatus: newest.status, newestAmountMinor: newest.amountMinor, currency: "TWD",
-    newestRejectedReason: [...all].sort((a, b) => b.paidOn.localeCompare(a.paidOn)).find(r => r.status === "rejected")?.rejectionReason ?? null, reports: shown };
+    newestRejectedReason: [...all].sort((a, b) => (b.paidOn ?? "").localeCompare(a.paidOn ?? "")).find(r => r.status === "rejected")?.rejectionReason ?? null, reports: shown };
 }
 
 test("TEN-52-AC3: 「之前的繳款」 one line per month, newest first, in tenant words; the line opens that month's reports", () => {
