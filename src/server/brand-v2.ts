@@ -27,12 +27,8 @@ export function brandV2Enabled(env: Record<string, string | undefined> = process
 }
 
 const readOrgBrandV2Flag = cache(async (orgId: string): Promise<unknown> => {
-  const { query } = await import("./db");
-  const { rows } = await query<{ flag: unknown }>(
-    "SELECT feature_flags -> 'brand_v2' AS flag FROM public.organizations WHERE id = $1",
-    [orgId],
-  );
-  return rows[0]?.flag;
+  const { readBrandSwitches } = await import("./brand-switches");
+  return (await readBrandSwitches(orgId))?.v2;
 });
 
 export async function brandV2EnabledForOrg(

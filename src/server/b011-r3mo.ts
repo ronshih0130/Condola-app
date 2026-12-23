@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { fullBillEnabledForOrg } from './j32-full-bill-preview';
 import { readReceipts } from './b011-receipts';
 import { projectR3mo } from './b011-r3mo-projection';
@@ -10,6 +11,7 @@ import { isUuid } from './repair-rules';
 import type { Session } from './types';
 import * as ds from './deposit-settlement';
 import * as ev from './deposit-settlement-evidence';
+import { isMoveOutNoticeEnabled } from './move-out-notice';
 import * as proof from './deposit-settlement-refund-proof';
 import { recordDepositTopup } from './mf3-deposit-topup';
 import { r3moMessage, type R3moMessage } from './b011-r3mo-copy';
@@ -41,6 +43,7 @@ export type R3moDeps = {
  receipts?: ReceiptSource;
  gateways?: Partial<{ addElectricity: typeof ds.addPostLeaseElectricity; open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence; evidenceLink: typeof ds.changeEvidence;
  send: typeof ds.finalizeSettlement; refund: typeof ds.recordPayment; topup: typeof recordDepositTopup;
+ leaving: typeof leavingSigns; preview: typeof previewSettlement; notice: (session: Session) => Promise<boolean>;
  view: typeof ds.depositSettlementView; prepare: typeof ev.prepareSettlementEvidenceUpload; picker: typeof ev.settlementHandoverEvidencePicker }>;
 };
 export async function r3moEnabled(s: Session, deps: R3moDeps = {}): Promise<boolean> {
@@ -168,19 +171,80 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
   }
  } catch (e) { return failure(e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'failed'); }
 }
-export type R3moRead = { state: 'off'|'forbidden'|'unavailable'|'invalid'; message?: R3moMessage } | { state:'none'; canEditTerms:boolean } | { state:'ready'; view: ReturnType<typeof projectR3mo> & { actualDeposit: {state:'ready';amountMinor:string}|{state:'unavailable'}; canPickHandover:boolean; canEditTerms:boolean } };
-/** Page loader, no React. It never creates a draft. */
+/** MGT-193-AC4: nobody is leaving and nothing was entered yet, so the tab first shows 「尚未有退租通知。」.
+ * canStart = this viewer gets 「開始退租結算」; recordNotice = with 「記下退租通知」 under it (the move-out notice feature is on). */
+export type R3moStart = { canStart: boolean; recordNotice?: true };
+/** MGT-193-AC4: any of these signs, and 退租結算 opens without the extra step: a move-out notice, a recorded move-out
+ * date, an end date that has passed (the property's calendar), or a lease that ended or was terminated. Null: no such
+ * lease in this organization. The service role reads one lease, scoped by organization, after the permission check. */
+export async function leavingSigns(input: Session, leaseId: string, deps: R3moDeps = {}): Promise<boolean | null> {
+ const s = await guardEffectiveSession(input, 'pay.record');
+ assertPerm(s, 'pay.record');
+ return await (deps.transaction ?? svc)(s.userId, async c => {
+  await c.query("SET LOCAL statement_timeout = '2s'");
+  const row = (await c.query<{ leaving: boolean }>(`SELECT (l.moved_out_on IS NOT NULL OR l.terminated_on IS NOT NULL
+    OR l.status::text IN ('ended','terminated') OR coalesce(l.end_date < day.today, false) OR n.planned_on IS NOT NULL) AS leaving
+   FROM public.leases l JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
+   CROSS JOIN LATERAL (SELECT (clock_timestamp() AT TIME ZONE p.timezone)::date AS today) day
+   LEFT JOIN LATERAL app.read_effective_move_out_notice(l.org_id,l.id,day.today) n ON true
+   WHERE l.org_id=$1 AND l.id=$2`, [s.orgId, leaseId])).rows[0];
+  return row ? row.leaving === true : null;
+ });
+}
+/** MGT-193-AC4: what a new settlement would hold (deposit, currency, unbilled electricity), read without saving one.
+ * The approved gateways run inside a savepoint that is always rolled back, so no draft, revision, audit row or request
+ * row is left, and the figures are the ones 「先存草稿」 will really start from. `state`: this lease can't have one. */
+export async function previewSettlement(input: Session, leaseId: string, deps: R3moDeps = {}): Promise<ds.SettlementRead | { state: 'state' } | { state: 'exists' }> {
+ const s = await guardEffectiveSession(input, 'leases.edit');
+ assertPerm(s, 'leases.edit'); // the gateways check pay.record as well
+ return await (deps.transaction ?? svc)(s.userId, async c => {
+  await c.query('SAVEPOINT r3mo_preview');
+  try {
+   const within = { transaction: (async (_user: string | null, fn: (client: typeof c) => Promise<unknown>) => await fn(c)) as typeof svc };
+   const opened = await ds.openSettlement(s, { requestId: randomUUID(), leaseId }, within);
+   if (opened.ok) return await ds.depositSettlementView(s, leaseId, within);
+   const known = (['state', 'exists', 'forbidden'] as const).find(reason => reason === opened.reason);
+   return { state: known ?? 'unavailable' };
+  } finally { await c.query('ROLLBACK TO SAVEPOINT r3mo_preview'); }
+ });
+}
+export type R3moRead = { state: 'off'|'forbidden'|'unavailable'|'invalid'; message?: R3moMessage } | { state:'none'; canEditTerms:boolean; start?: R3moStart } | { state:'ready'; start?: R3moStart; view: ReturnType<typeof projectR3mo> & { actualDeposit: {state:'ready';amountMinor:string}|{state:'unavailable'}; canPickHandover:boolean; canEditTerms:boolean;
+ /** MGT-193-AC4: nothing is saved yet (settlementId is empty); the first line or 「先存草稿」 creates the draft. */ unsaved?: true } };
+/** Page loader, no React. It never creates a draft: a lease without one gets an unsaved view (MGT-193-AC4). */
 export async function loadR3mo(input: Session, readLease: () => Promise<string>, deps: R3moDeps = {}): Promise<R3moRead> {
  if (!await r3moEnabled(input, deps)) return { state: 'off' as const };
  try {
   const s = await admission(input), leaseId = await readLease();
   if (!isUuid(leaseId)) return { state: 'invalid' as const };
-  const read = await (deps.gateways?.view ?? ds.depositSettlementView)(s, leaseId, deps);
-  if (read.state === 'none') return { state: 'none', canEditTerms: can(s, 'leases.edit') };
-  if (read.state !== 'ready') return { state: read.state, message: r3moMessage(read.state, true) };
+  const readView = () => (deps.gateways?.view ?? ds.depositSettlementView)(s, leaseId, deps);
+  const canEditTerms = can(s, 'leases.edit');
+  let read = await readView(), unsaved = false, noSettlement = false;
+  if (read.state === 'none' && canEditTerms) {
+   const preview = await (deps.gateways?.preview ?? previewSettlement)(s, leaseId, deps);
+   // Someone saved the first draft between the two reads: show theirs.
+   if (preview.state === 'exists') read = await readView();
+   else if (preview.state === 'state') noSettlement = true;
+   else { read = preview; unsaved = preview.state === 'ready'; }
+  }
+  if (read.state !== 'ready' && read.state !== 'none') return { state: read.state, message: r3moMessage(read.state, true) };
+  // A draft without lines counts as none; anything sent or entered shows at once.
+  const projected = read.state === 'ready' ? projectR3mo(read.view) : null;
+  const started = projected !== null && (Number(projected.sentVersion) > 0 || projected.versions.length > 0 || projected.lines.length > 0);
+  let start: { start?: R3moStart } = {};
+  if (!started) {
+   const leaving = await (deps.gateways?.leaving ?? leavingSigns)(s, leaseId, deps);
+   if (leaving === null) return { state: 'invalid' as const };
+   if (!leaving || noSettlement) {
+    const canStart = canEditTerms && projected !== null;
+    // An unreadable flag is off: the link is an extra, the start button is not.
+    const notice = canStart && await (deps.gateways?.notice ?? (x => (deps.transaction ?? svc)(x.userId, c => isMoveOutNoticeEnabled(c, x.orgId))))(s).catch(() => false);
+    start = { start: { canStart, ...(notice ? { recordNotice: true as const } : {}) } };
+   }
+  }
+  if (projected === null) return { state: 'none', canEditTerms, ...start };
   const deposit = await actualDeposit(s, leaseId, deps);
-  return { state: 'ready' as const, view: { ...projectR3mo(read.view), actualDeposit: deposit === null
-   ? { state: 'unavailable' as const } : { state: 'ready' as const, amountMinor: deposit }, canPickHandover: s.role !== 'accountant', canEditTerms: can(s, 'leases.edit') } };
+  return { state: 'ready' as const, ...start, view: { ...projected, ...(unsaved ? { settlementId: '', unsaved: true as const } : {}), actualDeposit: deposit === null
+   ? { state: 'unavailable' as const } : { state: 'ready' as const, amountMinor: deposit }, canPickHandover: s.role !== 'accountant', canEditTerms } };
  } catch (e) { const code = e instanceof FlowError && e.key === 'errors.forbidden' ? 'forbidden' : 'unavailable'; return { state: code, message: r3moMessage(code, true) }; }
 }
 /** LPQ-69 path: admission before byte reception; authorization repeats after storage I/O. */

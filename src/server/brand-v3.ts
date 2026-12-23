@@ -2,12 +2,8 @@ import { cache } from "react";
 import { brandV2Enabled, brandV2EnabledForOrg } from "./brand-v2";
 
 const readOrgBrandV3Flag = cache(async (orgId: string): Promise<unknown> => {
-  const { query } = await import("./db");
-  const { rows } = await query<{ flag: unknown }>(
-    "SELECT feature_flags -> 'brand_v3' AS flag FROM public.organizations WHERE id = $1",
-    [orgId],
-  );
-  return rows[0]?.flag;
+  const { readBrandSwitches } = await import("./brand-switches");
+  return (await readBrandSwitches(orgId))?.v3;
 });
 
 /** Presentation only: exact organization opt-in, on top of effective v2. */
