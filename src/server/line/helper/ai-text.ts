@@ -26,7 +26,7 @@ const ENTRY = new RegExp([
   "(?:沒有?|不會?|別|不用)(?:上)?鎖(?!不|住|起|好)", "門[^，。]{0,3}(?:開著|沒關)",
   "(?:出門|外出)[^，。]{0,3}[也都]", "(?:不在|沒人|沒有人|不用等|不必等)[我家在]{0,4}(?:的話|時|的時候)?\\s*(?:也|都|可以|沒關係|沒差|無妨|行|就|ok)",
 ].join("|"), "i");
-const AWAY = /不在|不會在家|沒有?在家|沒人|沒有人|不用等|不必等/;
+const AWAY = /不在|沒人|沒有人|不用等|不必等/;
 /** Next to any "nobody is home", 「直接來修」 is leave to enter too. */
 const ALONE = /(?:直接|自己|自行)[^，。]{0,3}(?:來|修|處理|弄)/;
 /** 「週末不在」 rules a time out. 「我不在」 without a time is about being let in while nobody is home. */
@@ -64,7 +64,7 @@ export function forAi(text: string): { words: string | null; entry: boolean } {
   const all = plain(text).replace(/[<>]/g, " ");
   // Before the rules run: some single characters become six.
   if ([...all].length > 2 * AI_TEXT_MAX) return { words: null, entry: false };
-  const away = AWAY.test(all), kept: string[] = [];
+  const away = AWAY.test(all) || /不會在家|沒有?在家/.test(all), kept: string[] = [];
   let held = false;
   for (const clause of clauses(all)) {
     const parts = pieces(clause), rest = parts.filter(part => !entry(part) && !(away && ALONE.test(part)));
@@ -109,7 +109,7 @@ function saidStart(value: unknown, text: string): string | null {
 const FAULT = new RegExp(`開始|昨|前天|(?<![早晚])上[週周個]|上禮拜|上星期|剛剛|剛才|突然|一直|就不|又|${REPAIR_WORDS.join("|")}`);
 const HOME = /可以(?!用|開|關|動|調|聽|看到)|[都皆也]可|在家|在\p{P}*\s*$|都在|我在|人在|有空|方便|都行|都好|ok|來修|來看|過來|到府/iu;
 const WORK = /加班|上班(?!日)/, EXCEPT = /除了|除外|以外|不是(?=[^，。]{0,2}(?:[週周早晚]|禮拜|星期|假日|平日|白天|下午))/;
-const DENIED = /不行|不在|不會在|不一定|不常|沒有?在家|[很較]?少在家|未必|無法|很難|不方便|不可以|不能|不要|不想|不太|(?<!特)別|勿|沒空|沒有空|沒辦法|沒人|沒有人|有事|出門|外出/;
+const DENIED = /不行|不在|不會在|不一定(?:在|有空|可以)|不常在|沒有?在家|(?<!至)少在家|未必|無法|很難|不方便|不可以|不能|不要|不想|不太|(?<!特)別|勿|沒空|沒有空|沒辦法|沒人|沒有人|有事|出門|外出/;
 const ONE_DAY = /(?<![到至~-]\s*)(?:星期|禮拜|[週周]|拜)[一二三四五](?!\s*[到至~-])/;
 const KINDS: readonly SlotKind[] = ["weekday_day", "weekday_evening", "weekend"];
 /** The times one clause names. 「週六晚上」 is a weekend, not a weekday evening; an hour alone may be either half of the day. */
@@ -158,12 +158,13 @@ const HOURS = "(?:白天|早上|上午|中午|下午|晚上|傍晚|下班)", AFT
 const HOUR = `(?:[0-9一二三四五六七八九十兩]{1,3}(?:點半?|:[0-9]{2})${AFTER}?)`, TIME = `(?:${DAYS}的?${HOURS}?|${HOURS})${AFTER}?${HOUR}?`;
 /** One whole part of a message: a named time, then "I am home", and nothing else. */
 const HOME_THEN = new RegExp(`^我?${TIME}(?:(?:或者?|跟|和|與|還有)${TIME})*我?(?:都|也|就|會|都會|通常)?(?:在家?|有空)[喔哦唷啦]?$`);
-const CONDITION = /如果|要是|除非|只要|時候|當時|[?？]/, SOMEBODY = /室友|鄰居|隔壁|樓[上下]|屋主|管理|師傅|水電|廠商|[他她你妳]/;
+const CONDITION = /如果|要是|除非|只要|時候|當時|[?？]|請問|說|今[天晚]|明[天早晚]|後天|[0-9]\s*[號日]|[下這][週周個]|不用[來修]|別來/, SOMEBODY = /室友|鄰居|隔壁|樓[上下]|屋主|管理|師傅|水電|廠商|[他她你妳]/;
 /** The model left the times out. They are taken from the words only when the message ends with a plain "at this time I am home", and nothing in it
- * rules a time out or sets a condition. 「七點後我在」 may be morning or evening, so the helper asks. A question too many is better than a wrong time. */
+ * rules a time out, sets a condition or names another time. 「七點後我在」 may be morning or evening, so the helper asks. A question too many is better than a wrong time. */
 function plainSlots(text: string, times: Set<SlotKind>): SlotKind[] {
-  const all = plain(text), last = pieces(all).filter(part => bare(part) && !/^(?:謝謝|感謝|麻煩)/.test(bare(part))).at(-1)?.replace(/[^\p{L}\p{N}:]/gu, "") ?? "";
-  if (EXCEPT.test(all) || DENIED.test(all) || WORK.test(all) || CONDITION.test(all) || !HOME_THEN.test(last) || !last.includes("我") && SOMEBODY.test(all)) return [];
+  const all = plain(text), parts = pieces(all).filter(part => bare(part) && !/^(?:謝謝|感謝)/.test(bare(part))), last = parts.at(-1)?.replace(/[^\p{L}\p{N}:]/gu, "") ?? "";
+  if (parts.slice(0, -1).some(part => [WEEKEND, WEEKDAY, DAY, EVENING, CLOCK].some(time => time.test(part)))
+    || EXCEPT.test(all) || DENIED.test(all) || WORK.test(all) || CONDITION.test(all) || !HOME_THEN.test(last) || !last.includes("我") && SOMEBODY.test(all)) return [];
   const said = named(last);
   return KINDS.filter(kind => said.includes(kind) && times.has(kind));
 }

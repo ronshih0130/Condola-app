@@ -136,9 +136,11 @@ test("PLT-42-AC2 a time the model left out: taken from the words when they say i
   for (const words of ["轉不動，七點後我在", "晚上七點後", "冷氣晚上都有怪聲", "昨天晚上我在家的時候壞的", "昨天晚上不冷，我在家", "今天晚上我在家", "25號晚上我在家", "週三晚上我在家", "晚上鄰居在家", "師傅晚上幾點會到？我在家", "晚上我在嗎", "晚上我不在",
     "平日晚上我在，週末不行", "平日要上班，晚上我在家", "除了晚上我都在家", "那天晚上我在", "如果晚上我在家", "晚上我在公司", "晚上我在，直接進來就好", "冷氣不冷，平日白天我都沒在家", "馬桶不通，白天我不會在家", "水龍頭滴水，週末很少在家", "燈不亮，週末不一定在家",
     "燈不亮，白天沒在家，你們自己來修就好", "平日白天在公司晚上我在家", "週末很忙平日晚上我在家", "禮拜天我在家，水管塞住了", "只要晚上我在家，冷氣就跳電", "冷氣就跳電，只要晚上我在家", "燈不亮，水電說晚上有空", "室友在，晚上有空", "請問你們週末有空",
-    "除非週末我在家", "晚上我在，先不用來修了"]) assert.deepEqual(slots(words), [], words);
+    "除非週末我在家", "晚上我在，先不用來修了", "燈不亮，明天 晚上我在家", "燈不亮，週六，晚上我在家", "燈不亮，不用來了，週末在家", "請問 週末有空", "晚上我在家，麻煩白天來"]) assert.deepEqual(slots(words), [], words);
   // The same when the model names a time that the words rule out.
   for (const words of ["冷氣不冷，平日白天我都沒在家", "馬桶不通，白天我不會在家", "燈不亮，白天沒在家，你們自己來修就好"]) assert.deepEqual(slots(words, [D]), [], words);
+  // Being away once does not take away a time that was offered, and 至少在家 is not 少在家.
+  for (const [words, model] of [["今天不會在家，週末都可以", [W]], ["昨天沒在家，回來發現馬桶塞住，平日晚上可以", [E]], ["平日不一定，晚上七點後都在", [E]], ["週末至少在家到中午", [W]]] as const) assert.deepEqual(slots(words, [...model], true), model, words);
   // What the model did find stays as it is.
   assert.deepEqual(slots("燈不亮，平日白天或週末我都在家", [W]), [W]);
   // On the whole list: never a time that was not said.
