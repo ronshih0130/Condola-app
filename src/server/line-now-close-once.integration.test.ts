@@ -6,7 +6,6 @@ import { cutOff, db, lineNowWorld, paidThenCutOff, rejected } from "./test-line-
 // statistics of the tables. Which messages it takes, and in which order, is what the rule says for each of them.
 lineNowWorld();
 const TABLES = ["app.b120_handoff_events", "app.b120_handoff_recipients", "app.b120_handoff_deliveries", "app.b033_push_reservations"];
-test.before(async () => { for (const table of TABLES) await db.query(`ALTER TABLE ${table} SET (autovacuum_enabled=false)`); });
 
 /** How often closing one message asks for a kind. Nothing of it stays. */
 async function asked() {
@@ -20,6 +19,7 @@ async function asked() {
 const waiting = async () => (await db.query("SELECT count(*)::int n FROM app.b120_handoff_deliveries WHERE status='pending'")).rows[0].n as number;
 
 test("with statistics from one waiting message, closing asks for the kind of each message once", { timeout: 120_000 }, async () => {
+  for (const table of TABLES) await db.query(`ALTER TABLE ${table} SET (autovacuum_enabled=false)`);
   await paidThenCutOff();
   await db.query("ANALYZE");
   assert.equal(await waiting(), 1);
