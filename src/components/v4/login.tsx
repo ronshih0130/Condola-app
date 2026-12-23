@@ -4,7 +4,7 @@ import { lineTenantCopy } from "@/i18n/line-tenant";
 import { AuthHashForward } from "@/components/auth-hash";
 import { PendingSubmit } from "@/components/pending-submit";
 import { GateV4 } from "./gate";
-import { LoginEntryV4 } from "./login-entry";
+import { EmailFieldV4, LoginEntryV4 } from "./login-entry";
 
 type Action = (formData: FormData) => void | Promise<void>;
 
@@ -20,7 +20,7 @@ export function LoginV4({ locale, line, demoLine, next, footer, params, errorKey
   errorKey: string;
   signIn: Action; lineLogin: Action; resend: Action;
 }) {
-  const t = makeT(locale), lineCopy = lineTenantCopy(locale);
+  const t = makeT(locale), lineCopy = lineTenantCopy(locale), c = brandV4LoginCopy(locale);
   const fromLine = params.error === "line-invite" || params.error === "line-incomplete";
   const message = params.error === "wait" ? t("i_portal_invite_locked")
     : params.error === "line-invite" ? lineCopy.openInvite
@@ -40,14 +40,12 @@ export function LoginV4({ locale, line, demoLine, next, footer, params, errorKey
       {params.demoReset === "1" ? <p className="b4-note" data-testid="reset-toast">{t("s_fe71059")}</p> : null}
       {fromLine ? error : null}
       <LoginEntryV4 line={line} startOpen={Boolean(params.error && !fromLine) || params.reset === "1"}
-        copy={{ line: lineCopy.login, email: lineCopy.fallback, or: brandV4LoginCopy(locale).or }}>
+        copy={{ line: lineCopy.login, email: c.useEmail, or: c.or }}>
         <form className="b4-form" action={signIn}>
           {params.reset === "1" ? <p className="b4-note" role="status">{t("i_password_updated")}</p> : null}
           {fromLine ? null : error}
           <input type="hidden" name="next" value={next} />
-          <label className="b4-f">{t("i_email_label")}
-            <input className="b4-inp" name="email" type="email" data-testid="login-email" autoComplete="username" />
-          </label>
+          <label className="b4-f">{c.email}<EmailFieldV4 keep={Boolean(params.error)} /></label>
           <label className="b4-f">{t("i_password")}
             <input className="b4-inp" name="password" type="password" data-testid="login-password" autoComplete="current-password" />
           </label>
@@ -63,7 +61,7 @@ export function LoginV4({ locale, line, demoLine, next, footer, params, errorKey
       </LoginEntryV4>
       <div>
         <a className="b4-lk" href="/forgot">{t("i_forgot")}</a>
-        <p className="b4-m b4-t" data-testid="login-invite">{t("i_login_invite_lead")} <a className="b4-lk" href="/signup" data-testid="login-signup">{t("i_login_signup")}</a></p>
+        <p className="b4-m b4-t" data-testid="login-invite">{c.noAccount} <a className="b4-lk" href="/signup" data-testid="login-signup">{t("i_login_signup")}</a></p>
       </div>
       <p className="b4-m b4-t" data-testid="login-footer" {...(footer.demo ? { "data-demo-line": "true" } : {})}>{footer.text}</p>
     </GateV4>
