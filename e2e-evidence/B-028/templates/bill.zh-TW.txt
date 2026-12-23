@@ -1,14 +1,14 @@
 # B-028 package 2 template capture: bill (zh-TW)
 # Rendered from committed local events on synthetic seed data; captured locally, nothing was sent.
 
-[rent_manual -> tenant]
-Subject: 帳單提醒
-李愛玲，松信住宅管理：帳單到期日 2026-12-20，尚有 NT$28,000。請至租客頁查看帳單。
-
 [rent_overdue -> staff]
 Subject: 帳單逾期提醒
-林雅婷，松信住宅管理：帳單到期日 2026-12-20，尚有 NT$28,000。請至租金總覽查看帳單。
+林雅婷，松信住宅管理：帳單到期日 2026-11-25，尚有 US$1,800.00。請至租金總覽查看帳單。
 
 [rent_overdue -> tenant]
 Subject: 帳單逾期提醒
-李愛玲，松信住宅管理：帳單到期日 2026-12-20，尚有 NT$28,000。請至租客頁查看帳單。
+Alex Kim，松信住宅管理：帳單到期日 2026-11-25，尚有 US$1,800.00。請至租客頁查看帳單。
+
+[rent_manual -> tenant]
+Subject: 帳單提醒
+李愛玲，松信住宅管理：帳單到期日 2026-11-25，尚有 NT$28,000。請至租客頁查看帳單。
