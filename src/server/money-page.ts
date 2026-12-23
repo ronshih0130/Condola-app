@@ -9,7 +9,7 @@ export type MoneyBills = MoneyMonthBills | { state: "forbidden" };
 export type MoneyReports = MoneyMonthReports | { state: "forbidden" };
 export type MoneySummaryTab = "needs_overdue" | "needs_reported" | "needs_due_today";
 export type MoneyTab = "all" | "yours" | "overdue" | "future" | "paid" | MoneySummaryTab;
-export type MoneyParams = { month?: string; tab?: string; error?: string; cursor?: string; billLog?: string; billAfter?: string;
+export type MoneyParams = { month?: string; tab?: string; error?: string; cursor?: string; billLog?: string; billAfter?: string; close?: string;
   /** The lease whose bill row the link is for (今天, the bell). */
   bill?: string; via?: string };
 // MGT-165: distinguish summary selections from the existing tabs so only the summary resets on month change.
@@ -36,8 +36,9 @@ export function moneyTab(value?: string): MoneyTab {
 export function validMoneyMonth(value?: string): value is string {
   return typeof value === "string" && /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value);
 }
-export function moneyHref(month: string, tab: MoneyTab, cursor?: string) {
-  return `/m/payments?month=${encodeURIComponent(month)}&tab=${tab}${cursor === undefined ? "" : `&cursor=${encodeURIComponent(cursor)}`}`;
+/** MGT-200-AC6: `close` is the month 月結 sent staff from, kept until they go back to it. */
+export function moneyHref(month: string, tab: MoneyTab, cursor?: string, close?: string) {
+  return `/m/payments?month=${encodeURIComponent(month)}&tab=${tab}${close === undefined ? "" : `&close=${encodeURIComponent(close)}`}${cursor === undefined ? "" : `&cursor=${encodeURIComponent(cursor)}`}`;
 }
 export function adjacentMoneyMonth(month: string, offset: number) {
   const [year, number] = month.split("-").map(Number);

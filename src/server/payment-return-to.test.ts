@@ -63,3 +63,13 @@ test("MGT-165-AC2: payment return preserves only exact local summary selections"
   }
   assert.equal(paymentReturnTo("/m/payments?month=2026-11&tab=needs_paid"), "/m/payments");
 });
+
+test("MGT-200-AC6: payment return keeps the month 月結 sent staff from, and nothing else after it", () => {
+  for (const tab of ["all", "yours", "needs_reported"]) {
+    const path = `/m/payments?month=2025-11&tab=${tab}&close=2025-12`;
+    assert.equal(paymentReturnTo(path), path);
+    for (const suffix of ["1", "&next=//evil", "&cursor=x", "#x", "\n"]) assert.equal(paymentReturnTo(path + suffix), "/m/payments");
+    assert.equal(paymentReturnTo(path.replace("/m/payments", "/m/rent")), "/m/payments");
+  }
+  assert.equal(paymentReturnTo("/m/payments?month=2025-11&tab=yours&close=//evil"), "/m/payments");
+});

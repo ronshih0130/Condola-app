@@ -630,6 +630,26 @@ test("MGT-177-AC9 plain page uses only the current corrected tenant invite; the 
   assert.equal(writes,2);
 });
 
+test("MGT-158-AC19 the owner's link can be copied or shown as a QR on the lease page that hosts the signing",async()=>{
+  const lease=randomUUID(),owner=randomUUID();
+  let path=`/m/leases/${lease}`;
+  const writes:Record<string,unknown>[]=[];
+  const actions=load("./auth-actions.ts",{
+    "next/headers":{headers:async()=>new Headers({"x-pathname":path,host:"example.com"})},
+    "./consent-gate":{requireCurrentConsent:async()=>{}},
+    "./session":{getSession:async()=>session},
+    "./portal-invite":{issuePortalInvite:async(_:Session,input:Record<string,unknown>)=>{writes.push(input);return {activated:true,contactId:owner};}},
+  }) as typeof import("./auth-actions");
+  const issue=actions.actionIssuePortalInvite,input={kind:"owner",contactId:owner,pageId:owner};
+  assert.equal((await issue({...input,hostLeaseId:lease})).ok,true,"the signer row on the lease page");
+  assert.equal(writes[0].signingLeaseId,lease,"a cancelled lease is still refused later on");
+  for(const refused of [input,{...input,hostLeaseId:randomUUID()},{...input,pageId:lease,hostLeaseId:lease},{...input,kind:"tenant",hostLeaseId:lease}])
+    assert.equal((await issue(refused)).ok,false,"no lease, another lease, another person or another kind");
+  path=`/m/owners/${owner}`;
+  assert.equal((await issue(input)).ok,true,"the owner's own page works as before");
+  assert.equal(writes.length,2);
+});
+
 test("MGT-177-AC9 the recovered withdrawal focuses and scrolls the page notice once, until reissued",()=>{
   const events:string[]=[];
   let effect=()=>{};

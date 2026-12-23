@@ -26,7 +26,7 @@ async function setup(c: import("pg").Client) {
   await c.query(`UPDATE organizations SET timezone='Asia/Taipei', feature_flags=feature_flags || '{"esign":true,"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   const user = async (name: string) => {
     const id = randomUUID(), email = `${id}@example.com`;
-    await c.query(`INSERT INTO auth.users(id,email,email_confirmed_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),'{}','authenticated','authenticated')`, [id, email]);
+    await c.query(`INSERT INTO auth.users(id,email,email_confirmed_at,last_sign_in_at,raw_user_meta_data,role,aud) VALUES($1,$2,now(),now(),'{}','authenticated','authenticated')`, [id, email]);
     await c.query(`INSERT INTO profiles(id,display_name) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name`, [id, name]);
     return { id, email };
   };

@@ -2,7 +2,7 @@ import { openScreenshot, screenshotsEnabledForOrg } from "../../../../server/b08
 import { ConfirmScreenshot } from "./screenshot";
 import React, { Suspense } from "react";
 import { redirect } from "next/navigation";
-import { readMoneyPage, moneyHref, moneyTab, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
+import { readMoneyPage, moneyHref as monthHref, validMoneyMonth, moneyTab, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
 import { canReadStops, canStopBills, leaseEndEnabledForOrg, stopHistory } from "../../../../server/b124-lease-end";
 import { manualRemindersEnabled } from "../../../../server/manual-reminders";
 import { isUuid } from "../../../../server/repair-rules";
@@ -23,7 +23,7 @@ import { rejectedReportHistory, type RejectedHistory } from "../../../../server/
 import { MoneyRejectFeedback } from "./reject-feedback";
 
 export const MONEY_SUSPENSE_KEY_PARAMS = [
-  "month", "tab", "cursor", "confirm", "error", "rlog", "log", "billLog", "billAfter", "bill", "via", "nk", "nt", "nz",
+  "month", "tab", "close", "cursor", "confirm", "error", "rlog", "log", "billLog", "billAfter", "bill", "via", "nk", "nt", "nz",
 ] as const;
 // One-shot toasts remove these flags in place, so the list must keep its current boundary.
 export const MONEY_SUSPENSE_KEY_EXCLUDED_PARAMS = ["done", "proxyDone"] as const;
@@ -57,6 +57,9 @@ export async function MoneyMonthPage({ session, params }: { session: Session; pa
 }
 
 async function MoneyMonthBody({ session, params, payConfirm }: { session: Session; params: Params; payConfirm: boolean }) {
+  // MGT-200-AC6: every link here keeps the month 月結 sent staff from.
+  const close = params.close !== undefined && validMoneyMonth(params.close) ? params.close : undefined;
+  const moneyHref = (month: string, tab: Parameters<typeof monthHref>[1], cursor?: string) => monthHref(month, tab, cursor, close);
   // B-124 (lease_end_invoices): ONE flag decision per request (a failed lookup is OFF). Both readers and the renderer
   // use it, so ON-shaped rows never meet an OFF renderer (payment review 2 SHOULD: an unlabeled NT$0 stopped row).
   const flag = await leaseEndEnabledForOrg(session.orgId).catch(() => false) === true;
@@ -94,7 +97,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
         const attached = await openScreenshot(session, { paymentId: confirmedPanel.id, view: "confirm" }).then(file => file !== null).catch(() => true);
         if (attached) screenshot = <ConfirmScreenshot key={confirmedPanel.id} paymentId={confirmedPanel.id} />;
       }
-      // MGT-169 (P56): 「不通過」 only where the quiet rejection can succeed (payment_results_v2 OFF; a failed lookup hides it).
+      // MGT-169 (P56): 「不通過」 only where the quiet rejection can succeed (also with payment_results_v2 ON; a failed lookup hides it).
       const rejectable = confirmedPanel.state === "ready" && confirmedPanel.status === "submitted" && await quietRejectAvailable(session.orgId);
       panel = <PayConfirmDrawer error={params.error} screenshot={screenshot} session={session} panel={confirmedPanel} closeHref={closeHref}
         retryHref={`${closeHref}&confirm=${encodeURIComponent(params.confirm)}`} returnTo={moneyHref(data.month, data.tab)} action={actionConfirmPayment}
@@ -142,8 +145,8 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   const { markedInvoices: _markedInvoices, ...pageData } = data;
   void _markedInvoices;
   const page = ops
-    ? <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
-    : <MoneyPage session={session} {...pageData} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
+    ? <MoneyPage session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
+    : <MoneyPage session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
   // One top-level shape whether or not lease-end rows are present.
   // eslint-disable-next-line @next/next/no-css-tags
   return <>{leaseEnd ? <link rel="stylesheet" href="/brand/v3/lease-end.css" /> : null}{page}</>;
