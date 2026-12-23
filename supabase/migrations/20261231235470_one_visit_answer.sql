@@ -935,7 +935,6 @@ BEGIN
 EXCEPTION WHEN SQLSTATE 'VR001' THEN RETURN '{"status":"rejected_conflict"}'::jsonb;
 END $$;
 REVOKE ALL ON FUNCTION app.b088_vendor_reopen(text),app.b088_staff_reopen(uuid,uuid),
-REVOKE ALL ON FUNCTION app.b088_vendor_reopen(text),app.b088_staff_reopen(uuid,uuid),
  app.b088_choose_again(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text[]),app.b088_vendor_phone(text,boolean,uuid,timestamptz,uuid),
  app.b088_staff_phone(uuid,uuid,text,uuid,boolean,uuid,uuid,timestamptz,uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b088_vendor_reopen(text),app.b088_staff_reopen(uuid,uuid),
