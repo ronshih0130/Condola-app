@@ -82,7 +82,8 @@ test("reset page: the limit replaces the usual confirmation, in both languages",
       "next/headers": { cookies: async () => ({ get: () => ({ value }) }) },
       "@/i18n": { makeT }, "@/components/brand": { AuthBrand: Plain }, "@/server/brand-v2": { brandV2Enabled: () => true },
       "@/components/clear-reset-flash": { ClearResetFlash: Plain }, "@/server/auth-actions": { actionForgot: "/forgot" },
-      "@/server/reset-flash": resetFlash, "@/server/session": { requestPrefs: async () => ({ locale }) },
+      "@/server/reset-flash": resetFlash, "@/server/session": { requestPrefs: async () => ({ locale }), readSession: async () => null },
+      "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/forgot": { ForgotV4: Plain },
     });
     return renderToStaticMarkup(await Forgot());
   };
