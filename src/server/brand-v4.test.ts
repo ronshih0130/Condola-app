@@ -70,3 +70,13 @@ test("every 4.0 rule needs the switch, and the link-page values equal tokens.css
   block.walkDecls(decl => { values[decl.prop] = decl.value; });
   assert.deepEqual(values, tokens);
 });
+
+test("amounts and dates stay whole: table text breaks between words only, and the names give way", () => {
+  const rules = new Map<string, string>();
+  postcss.parse(readFileSync("public/brand/v4/shell.css", "utf8")).walkRules(rule => rules.set(rule.selector, rule.nodes.map(String).join(";")));
+  const shell = 'html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content';
+  assert.equal(rules.get(`${shell} table :is(th,td)`), "overflow-wrap:break-word");
+  assert.match(rules.get(`${shell} :is(.v3-money-amount,.v3-wide-number,.amount-neg,td.num,.b4-c .a,.b4-c .d)`) ?? "", /white-space:nowrap/);
+  assert.equal(rules.get(`${shell} .b4-tb td:nth-child(2)`), "overflow-wrap:anywhere", "the tenant's name");
+  assert.equal(rules.get(`${shell}:has(.v3-property-new-cta,.v3-imp-bar) .v3-quick-trigger`), "display:none");
+});
