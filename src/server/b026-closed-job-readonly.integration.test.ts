@@ -288,12 +288,16 @@ test("B-026 closed enhanced jobs are read-only and have no photos; legacy remain
       assert.deepEqual(await snapshot(), before);
       const calls = storageCalls;
       const meta = { token: job.token, fileName: "upload.jpg", mime: "image/jpeg", size: 4 };
-      assert.equal((await sign(request("/api/vendor-jobs/photos/sign", meta))).status, 404);
+      // Spec-Change: VEN-29-AC4a, this vendor had reported the work as completed: still refused, and the answer says so. The refused
+      // picture is deleted from the storage, the one call that is left.
+      const refused = async (answer: Response) => { const body = await answer.json(); assert.deepEqual([answer.status, body.ok, body.error], [400, false, "errors.vendorPhotosOver"]); };
+      await refused(await sign(request("/api/vendor-jobs/photos/sign", meta)));
       const path = ticketPhotoPath(ORG_ID, job.ticketId, randomUUID(), "image/jpeg");
-      assert.equal((await confirm(request("/api/vendor-jobs/photos/confirm", {
-        ...meta, path, uploadToken: issueVendorUploadGrant(hashVendorToken(job.token), job.ticketId, path),
-      }))).status, 404);
       assert.equal(storageCalls, calls);
+      await refused(await confirm(request("/api/vendor-jobs/photos/confirm", {
+        ...meta, path, uploadToken: issueVendorUploadGrant(hashVendorToken(job.token), job.ticketId, path),
+      })));
+      assert.equal(storageCalls, calls + 1);
       assert.deepEqual(await snapshot(), before);
       await approvals(false);
     });

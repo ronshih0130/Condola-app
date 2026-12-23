@@ -110,7 +110,7 @@ async function photo(f: Fixture, opts: { vendorJob?: string | null; phase?: stri
     [f.org, f.ticket, file, opts.vendorJob === undefined ? f.job : opts.vendorJob, opts.phase ?? null])).rows[0].id;
   if (opts.approved) await db.query("INSERT INTO repair_vendor_job_shared_photos(org_id,job_id,attachment_id,approved_by) VALUES($1,$2,$3,$4)", [f.org, f.job, id, USERS.admin]);
   // Spec-Change: VEN-29-AC4a, a photo of the finished work is shared after a report has sent it. These stand for sent ones.
-  if (opts.phase === "after" && opts.vendorJob !== null) await db.query("INSERT INTO app.b097_kept_photos(attachment_id) VALUES($1)", [id]);
+  if (opts.phase === "after" && opts.vendorJob !== null) await db.query("INSERT INTO app.b097_sent_photos(attachment_id,sent_with) VALUES($1,'earlier')", [id]);
   return id;
 }
 const shareToken = (url: string) => decodeURIComponent(new URL(url).pathname.split("/").at(-1)!);

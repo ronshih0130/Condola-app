@@ -75,6 +75,7 @@ import { resolveVendorIdentity } from "./vendor-identity";
 import { planVendorAttribution } from "./vendor-attribution";
 import { requireOrgScope } from "./org-guard";
 import { recordVendorDispatchEvent } from "./line/dispatch-events";
+import { assertVendorPhotosOpen, discardVendorUpload, refuseVendorUpload, refuseVendorUploadOn, vendorPhotosOverOn } from "./b097-vendor-photos";
 
 let vendorLinkTestOverride: boolean | null = null;
 
@@ -156,6 +157,10 @@ export type VendorJobPage = {
   reported: boolean;
   issuePhotos: { id: string; name: string }[];
   donePhotos: { id: string; name: string }[];
+  /** VEN-29-AC4a: how many photos of the finished work go along with the step that finishes the job. Absent when there is none. */
+  unsentPhotos?: number;
+  /** VEN-29-AC4a: no step is left that would send a photo, so none can be added. The company to ask instead. */
+  photosOver?: string;
   vendorLink?: {
     capability: VendorLinkCapability;
     sharingApproved: boolean;
@@ -828,8 +833,8 @@ export async function loadVendorJobOn(client: Client, token: string, job: OpenJo
     );
     if (!ticket) return null;
     // While the job is theirs (app.b097_photos_open): their own photos and the ones staff shared. None after a decline or on a closed repair.
-    const photos = await client.query<{ id: string; name: string; vendor_job_id: string | null }>(
-      `SELECT a.id::text, f.file_name AS name, a.vendor_job_id::text
+    const photos = await client.query<{ id: string; name: string; vendor_job_id: string | null; unsent: boolean }>(
+      `SELECT a.id::text, f.file_name AS name, a.vendor_job_id::text, NOT app.b097_photo_shown(a.id, a.vendor_job_id, a.phase) AS unsent
          FROM ticket_attachments a
          JOIN files f ON f.id = a.file_id AND f.org_id = a.org_id
         WHERE a.ticket_id = $1 AND a.org_id = $2 AND NOT a.is_internal
@@ -842,6 +847,7 @@ export async function loadVendorJobOn(client: Client, token: string, job: OpenJo
     );
     const issuePhotos = photos.rows.filter((row) => !row.vendor_job_id).map((row) => ({ id: row.id, name: row.name }));
     const donePhotos = photos.rows.filter((row) => row.vendor_job_id === job.job_id).map((row) => ({ id: row.id, name: row.name }));
+    const unsent = photos.rows.filter((row) => row.unsent).length;
     const state = await maybe<LinkState & { status: string; sharing_approved_at: string | null; shared_description: string | null }>(
       client,
       `SELECT t.status::text, j.active, j.revoked_at::text, j.expires_at::text,
@@ -862,6 +868,7 @@ export async function loadVendorJobOn(client: Client, token: string, job: OpenJo
       now: new Date(),
     });
     if (capability === "invalid") return null;
+    const photosOver = capability === "write" ? await vendorPhotosOverOn(client, hashVendorToken(token)) : null;
     // PROP-10 r2 / V-13 ordering: plan attribution only after the post-state capability
     // recompute succeeds, so expiry during the read yields no plan. Still inert (void; no writes).
     void planVendorAttribution(resolution, null, new Date(), true);
@@ -881,6 +888,8 @@ export async function loadVendorJobOn(client: Client, token: string, job: OpenJo
       ...safe,
       currency: ticket.currency,
       reported: Boolean(job.reported_at),
+      ...(sharingApproved && unsent ? { unsentPhotos: unsent } : {}),
+      ...(sharingApproved && photosOver !== null ? { photosOver } : {}),
       vendorLink: { capability, sharingApproved, typeFields: renderableTypeFields(null, null) },
     };
 }
@@ -1066,6 +1075,7 @@ export async function prepareVendorPhoto(
 ) {
   const job = await openJob(token);
   if (!job) throw new FlowError("errors.notFound");
+  await assertVendorPhotosOpen(token);
   if (await vendorLinkEnabledForOrg(job.org_id)) {
     return svc(null, async (client) => {
       await lockedVendorLink(client, job, hashVendorToken(token));
@@ -1115,8 +1125,10 @@ async function attachVendorPhoto(
 ) {
   const fileId = photoFileId(input.path);
   if (!fileId) throw new FlowError("errors.forbidden");
-  return svc(null, async (client) => {
+  return svc(null, async (client): Promise<string | { over: string }> => {
     await lockVendorPhotoTicket(client, job);
+    const over = await refuseVendorUploadOn(client, hash, input.path);
+    if (over !== null) return { over };
     if (enhanced || await vendorLinkEnabledOn(client, job.org_id)) {
       await lockedVendorLink(client, job, hash);
     }
@@ -1164,11 +1176,15 @@ export async function confirmVendorPhoto(
   const job = await openJob(token);
   if (!job) throw new FlowError("errors.notFound");
   const enhanced = await vendorLinkEnabledForOrg(job.org_id);
+  const hash = hashVendorToken(token);
+  // VEN-29-AC4a: reported from another page meanwhile. This page then says so; nothing of the file is kept.
+  if (isTicketPhotoPath(input.path, job.org_id, job.ticket_id) && vendorUploadGrantMatches(hash, job.ticket_id, input.path, input.uploadToken ?? "")) {
+    await refuseVendorUpload(hash, input.path);
+  }
   if (enhanced) {
-    await svc(null, (client) => lockedVendorLink(client, job, hashVendorToken(token)));
+    await svc(null, (client) => lockedVendorLink(client, job, hash));
   }
   if (!isTicketPhotoPath(input.path, job.org_id, job.ticket_id)) throw new FlowError("errors.forbidden");
-  const hash = hashVendorToken(token);
   if (!vendorUploadGrantMatches(hash, job.ticket_id, input.path, input.uploadToken ?? "")) {
     throw new FlowError("errors.forbidden");
   }
@@ -1176,12 +1192,13 @@ export async function confirmVendorPhoto(
     const meta = assertPhotoMeta({ fileName: input.fileName, mime: input.mime, size: input.size });
     const stored = await inspectRepairObject(input.path);
     const accepted = acceptPhotoObject({ size: stored.size, mime: stored.mime, header: stored.header }, meta.mime);
-    return await attachVendorPhoto(job, hash, {
+    const attached = await attachVendorPhoto(job, hash, {
       path: input.path,
       fileName: meta.fileName,
       mime: accepted.mime,
       size: accepted.size,
     }, enhanced);
+    return typeof attached === "string" ? attached : await discardVendorUpload(attached.over, input.path);
   } catch (error) {
     if (error instanceof FlowError && DISCARD.has(error.key)) {
       if (vendorUploadGrantMatches(hash, job.ticket_id, input.path, input.uploadToken ?? "")) {

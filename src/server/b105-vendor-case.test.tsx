@@ -272,6 +272,13 @@ test("upload controller: busy during prepare, file kept on retry, retry after up
   for (const call of calls.slice(2)) assert.deepEqual(call.body, { token, phase: "before", path: "org/o/tickets/t/f.jpg", fileName: "修好.jpg", mime: "image/jpeg", size: 4, uploadToken: "grant" });
   assert.equal(c.kept, null); assert.equal(reloads, 1);
 
+  // VEN-29-AC4a: reported meanwhile, refused when it is signed or when it is confirmed. The file isn't kept for another try.
+  for (const answers of [[], [{ status: 200, body: { ok: true, uploadUrl: "https://storage.test/up", path: "org/o/tickets/t/g.jpg", uploadToken: "grant" } }, { status: 200, body: {} }]]) {
+    const over = createPhotoUploadController({ fetch: fakeFetch([...answers, { status: 400, body: { ok: false, error: "errors.vendorPhotosOver" } }]).fetch, reload: () => { reloads++; }, token, phase: "after",
+      prepare: async f => ({ file: f, mime: "image/jpeg" }) });
+    assert.equal(await over.pick(file), "over"); assert.equal(over.kept, null); assert.equal(reloads, 1);
+  }
+
   const refused = createPhotoUploadController({ fetch: fakeFetch([]).fetch, reload: () => { reloads++; }, token, phase: "after", prepare: async () => "too big" });
   assert.deepEqual(await refused.pick(file), { invalid: "too big" });
   assert.equal(refused.kept, null);

@@ -55,7 +55,7 @@ export function VendorCasePhotos({ locale, token, heading, phase, value, message
       {closed
         ? <p className="v-case-info">{copy.closedInfo.replace("{company}", value.company)}</p>
         : <VendorCasePhotoUpload token={token} phase={phase} label={phase === "before" ? copy.uploadBefore : copy.uploadAfter}
-          messages={{ ...messages, saveError: copy.saveError, retry: copy.retry }} />}
+          messages={{ ...messages, saveError: copy.saveError, retry: copy.retry, over: copy.photosOver.replace("{company}", value.company) }} />}
     </section>
   </>;
 }

@@ -208,9 +208,9 @@ test("privileges: four service-only gateways, both private tables revoked with R
   }
   const fns = (await db.query(`SELECT proname,prosecdef,provolatile,proconfig FROM pg_proc
     WHERE pronamespace='app'::regnamespace AND proname ~ '^b09[78]_' ORDER BY 1`)).rows;
-  // Spec-Change: VEN-29-AC4a — eight more, for photos no report has sent. Three only read (STABLE); taking a photo back waits at most 3 s.
-  assert.deepEqual(fns.map(f => f.proname), ["b097_drop_photo", "b097_file_shown", "b097_job_ended", "b097_photo_deleted", "b097_photo_shown", "b097_photos_open",
-    "b097_reopen_open", "b097_staff_reopen", "b097_supersede_completion", "b097_sweep_photos", "b097_vendor_complete", "b097_vendor_done_view", "b097_vendor_remove_photo", "b098_vendor_tenant_phone"]);
+  // Spec-Change: VEN-29-AC4a — twelve more, for photos no report has sent. Three only read (STABLE); taking a photo back waits at most 3 s.
+  assert.deepEqual(fns.map(f => f.proname), ["b097_cost_sends_photos", "b097_drop_photo", "b097_file_shown", "b097_job_ended", "b097_photo_deleted", "b097_photo_shown", "b097_photos_open", "b097_refuse_upload", "b097_reopen_open", "b097_send_photos", "b097_staff_reopen", "b097_supersede_completion", "b097_sweep_photos", "b097_upload_over", "b097_vendor_complete", "b097_vendor_done_view", "b097_vendor_remove_photo",
+    "b098_vendor_tenant_phone"]);
   for (const role of ["anon", "authenticated", "service_role"]) {
     for (const helper of ["app.b097_reopen_open(app.b097_completions,timestamptz)", "app.b097_supersede_completion()"]) {
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, helper])).rows[0].ok, false, `${role} ${helper}`);
