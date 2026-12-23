@@ -83,7 +83,7 @@ export function PropertyView({data,locale,id,invites=[],legacy,query={},auditHis
       </table></div></>;
   // MGT-173: the live property host always supplies detail. Keep the archived
   // presentation and the old standalone projection for existing callers.
-  if (roomRows && legacy && !data.archived) return <PropertyOverview {...{data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing,rooms,repairHistoryAllowed,advancedMeter}} />;
+  if (roomRows && legacy && !data.archived) return <PropertyOverview {...{data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing,rooms,repairHistoryAllowed,advancedMeter,electricity}} />;
   const values={name:displaySampleName(data.name),n:data.rooms,k:data.pending,occupied:data.occupied,rooms:data.rooms};
   const format=(text:string)=>text.replace(/\{(name|n|k|occupied|rooms)\}/g,(_,key:keyof typeof values)=>String(values[key]));
   return <section className="v3-property" data-testid="v3-property">

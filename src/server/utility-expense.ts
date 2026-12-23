@@ -69,17 +69,18 @@ export async function syncVacantOwnerExpense(
     incurred_on: string;
     ledger_transaction_id: string | null;
     status: string;
-    description: string;
+    description: string | null;
     report_month: string | null;
   }>(
     client,
     `SELECT id::text, amount_minor::text, incurred_on::text, ledger_transaction_id::text, status::text, description, report_month::text
        FROM expenses
-      WHERE org_id = $1 AND utility_run_id = $2 AND description = ANY($3::text[]) AND status <> 'void'
+      WHERE org_id = $1 AND utility_run_id = $2 AND status <> 'void'
+        AND CASE WHEN $5 THEN period_start IS NOT NULL ELSE period_start IS NULL AND description = ANY($3::text[]) END
       ORDER BY CASE WHEN description = $4 THEN 0 ELSE 1 END
       LIMIT 1
       FOR UPDATE`,
-    [session.orgId, input.runId, matchDescriptions, LEGACY_VACANT_ELECTRICITY_DESCRIPTION],
+    [session.orgId, input.runId, matchDescriptions, LEGACY_VACANT_ELECTRICITY_DESCRIPTION, description === TAIPOWER_BILL_DESCRIPTION],
   );
   const writtenDescription = expenseDescriptionToWrite(description, existing?.description ?? null);
   if (amount === 0) {

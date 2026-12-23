@@ -11,7 +11,7 @@ import { inclusiveDays, monthBounds, taipeiToday, toMinor } from "./money";
 import { assertStaff, type Session } from "./types";
 import { syncVacantOwnerExpense } from "./utility-expense";
 import { BILL_GAP_DESCRIPTION, PUBLIC_ELECTRICITY_DESCRIPTION, TAIPOWER_BILL_DESCRIPTION } from "./utility-expense";
-import { answerTaipowerPayer, assertTaipowerDaysFree, isTaipowerPayer, readTaipowerPayer, taipowerRecord, taipowerReportMonth, type TaipowerPayer, type TaipowerRecord } from "./taipower-bill";
+import { answerTaipowerPayer, assertTaipowerDaysFree, isTaipowerPayer, readTaipowerPayer, registeredBill, taipowerRecord, taipowerReportMonth, type TaipowerPayer, type TaipowerRecord } from "./taipower-bill";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { isUuid } from "./repair-rules";
 import {
@@ -316,13 +316,17 @@ async function loadRun(client: Client, orgId: string, runId: string) {
   }
   const total=stored?.totalKwh;
   if(total!==null && total!==undefined && (typeof total!=='number'||!Number.isFinite(total)||total<0||total>1000000))correctionAvailable=false;
+  // MGT-198-AC4b: without a bill the stored amount is kWh × price. A correction must never offer that as the Taipower bill.
+  const taipower = taipowerRecord(run.inputs);
+  const billMinor = !taipower ? run.bill_amount_minor
+    : taipower.payer === "company" && run.status === "posted" ? (await registeredBill(client, orgId, runId))?.amountMinor ?? null : taipower.billMinor;
   return {
     run,
     rateMajor,
     adjustments: ownerAdjustments(run.inputs),
     correctionAvailable,
     correctionSpaces:correctionAvailable?correctionSpaces:[],
-    correctionBillMajor:run.bill_amount_minor===null?null:String(Number(run.bill_amount_minor)/100),
+    correctionBillMajor:billMinor===null?null:String(Number(billMinor)/100),
     correctionTotalKwh:typeof total==='number'?total:null,
     lines: lines.map((line) => ({
       ...line,

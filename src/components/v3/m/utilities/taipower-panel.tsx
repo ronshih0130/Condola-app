@@ -15,6 +15,7 @@ export function TaipowerPanel({ locale, effect, money, canPost, unitId, runId, r
   const bill = effect.billMinor;
   const own = bill === null ? null : bill - effect.tenantsMinor;
   const month = monthName(effect.billMonth, locale);
+  const later = (own: string, counts: string) => counts > own ? fill(c.countsLater, { m: monthName(own, locale), m2: monthName(counts, locale) }) : fill(c.counts, { m: monthName(own, locale) });
   return <section className="v3-taipower-panel" data-testid="taipower-panel">
     <h3>{c.title}</h3>
     <dl>
@@ -25,10 +26,11 @@ export function TaipowerPanel({ locale, effect, money, canPost, unitId, runId, r
       </>}
     </dl>
     {effect.payer === "owner" ? <p>{c.ownerPays}</p> : bill !== null ? <>
-      {effect.countsIn && <p>{effect.countsIn > effect.billMonth ? fill(c.countsLater, { m: month, m2: monthName(effect.countsIn, locale) }) : fill(c.counts, { m: month })}</p>}
+      {effect.countsIn && <p>{later(effect.billMonth, effect.countsIn)}</p>}
       {effect.countsIn && effect.countsIn > effect.billMonth && <p>{c.ownerPays}</p>}
       <p>{c.cap}</p>
-    </> : effect.recorded ? <p data-testid="taipower-recorded">{c.bill} {amount(effect.recorded.amountMinor)}（{fill(c.period, { from: effect.recorded.from, to: effect.recorded.to })}）</p> : <>
+    </> : effect.recorded ? <><p data-testid="taipower-recorded">{c.bill} {amount(effect.recorded.amountMinor)}（{fill(c.period, { from: effect.recorded.from, to: effect.recorded.to })}）</p>
+      <p>{later(effect.recorded.to.slice(0, 7), effect.recorded.countsIn)}</p></> : <>
       <p>{c.noBill}</p>
       {canPost && <details className="v3-taipower-bill">
         <summary className="btn">{c.enter}</summary>

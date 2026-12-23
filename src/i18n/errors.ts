@@ -83,6 +83,7 @@ export const ERRORS: Record<string, string> = {
   "errors.taipowerAnswered": "i_taipower_answered",
   "errors.taipowerOwnerPays": "i_taipower_owner_pays",
   "errors.taipowerBillExists": "i_taipower_bill_exists",
+  "errors.taipowerBillFixed": "i_taipower_bill_fixed",
   "errors.billExists": "i_bill_exists",
   "errors.offboardingBillingAndRepairs": "i_offboarding_billing_and_repairs",
   "errors.lastAdmin": "i_last_admin",

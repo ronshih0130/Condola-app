@@ -67,6 +67,7 @@ END $$;
 REVOKE ALL ON FUNCTION app.set_taipower_payer(uuid, uuid, text, boolean) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.set_taipower_payer(uuid, uuid, text, boolean) TO authenticated;
 
+-- A row with a period IS a Taipower bill: its text and category can be edited, its period can't. One bill per unit and day.
 -- incurred_on stays the real date. report_month is set only when the item counts in a LATER month than its own
 -- (app.first_open_month); empty means its own month, which is every row that exists today.
 ALTER TABLE public.expenses
@@ -74,7 +75,10 @@ ALTER TABLE public.expenses
   ADD COLUMN period_end date,
   ADD COLUMN report_month date,
   ADD CONSTRAINT expenses_period_chk CHECK ((period_start IS NULL) = (period_end IS NULL) AND (period_start IS NULL OR period_start <= period_end)),
-  ADD CONSTRAINT expenses_report_month_chk CHECK (report_month IS NULL OR (report_month > incurred_on AND extract(day FROM report_month) = 1));
+  ADD CONSTRAINT expenses_report_month_chk CHECK (report_month IS NULL OR (report_month > incurred_on AND extract(day FROM report_month) = 1)),
+  ADD CONSTRAINT expenses_period_unit_chk CHECK (period_start IS NULL OR unit_id IS NOT NULL),
+  ADD CONSTRAINT expenses_taipower_bill_excl EXCLUDE USING gist (org_id WITH =, unit_id WITH =, daterange(period_start, period_end, '[]') WITH &&)
+    WHERE (period_start IS NOT NULL AND status <> 'void');
 
 -- Same trigger, with one change: "its month" is the month it counts in. That month, and not the real date, must be open.
 CREATE OR REPLACE FUNCTION public.fn_expense_locks() RETURNS trigger
@@ -132,6 +136,7 @@ BEGIN
       OR NEW.period_start IS DISTINCT FROM OLD.period_start
       OR NEW.period_end IS DISTINCT FROM OLD.period_end
       OR NEW.property_id IS DISTINCT FROM OLD.property_id
+      OR (NEW.period_start IS NOT NULL AND NEW.unit_id IS DISTINCT FROM OLD.unit_id)
       OR NEW.currency IS DISTINCT FROM OLD.currency
       OR NEW.bill_to IS DISTINCT FROM OLD.bill_to
       OR (NEW.status = 'void' AND OLD.status IS DISTINCT FROM 'void')

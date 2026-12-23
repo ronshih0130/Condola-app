@@ -9,7 +9,9 @@ import { changeTaipowerPayer, propertyTaipowerPayer, recordTaipowerBill, taipowe
 import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
-import { confirmUtilityRun, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
+import { updateExpense, voidExpense } from "./expenses";
+import { calculateStatement } from "./statement-calculation";
+import { confirmUtilityRun, prepareUtilityRun, utilityRunDetail, voidUtilityRun } from "./utility-posting";
 
 const as = (role: "admin" | "manager" | "accountant"): Session => ({ userId: USERS[role], sessionId: "", email: `${role}@example.invalid`, name: "Synthetic", kind: "staff", role,
   orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null });
@@ -123,7 +125,7 @@ test("AC4b: without a bill tenants are billed and nothing is deducted; the bill 
   const both = await Promise.allSettled([recordTaipowerBill(admin, bill), recordTaipowerBill(manager, bill)]);
   assert.deepEqual(both.map(r => r.status).sort(), ["fulfilled", "rejected"], "pressed by two people at once");
   assert.deepEqual(await expenses(h), [{ ...NOV, amount: "900000", day: "2026-12-31", to: "2026-12-31" }]);
-  assert.deepEqual((await taipowerView(admin, h.property, run))!.effect!.recorded, { amountMinor: 900000, from: "2026-11-01", to: "2026-12-31" });
+  assert.deepEqual((await taipowerView(admin, h.property, run))!.effect!.recorded, { amountMinor: 900000, from: "2026-11-01", to: "2026-12-31", countsIn: "2026-12" });
   const december = await register(h, { periodStart: "2026-12-01", periodEnd: "2026-12-31" });
   await assert.rejects(confirmUtilityRun(admin, december), /errors\.taipowerBillExists/);
   await changeTaipowerPayer(admin, h.property, "owner");
@@ -167,4 +169,80 @@ test("outside 3.0, and for a registration made before this, the three owner expe
     await confirmUtilityRun(admin, corrected);
     assert.deepEqual(await expenses(h), before, "its correction asks nothing and keeps them");
   } finally { await brand(true); }
+});
+
+const billId = async (h: Home) => (await query<{ id: string }>("SELECT id::text FROM expenses WHERE property_id=$1 AND period_start IS NOT NULL AND status<>'void'", [h.property])).rows[0].id;
+const issue = (owner: string, month: string) => query(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_at)
+  VALUES($1,$2,'TWD',$3::date,($3::date + interval '1 month - 1 day')::date,'issued',now())`, [ORG_ID, owner, `${month}-01`]);
+
+test("AC4b: a correction never turns the calculated amount into a Taipower bill", async () => {
+  const h = await home(), run = await register(h, { taipowerPayer: "company", billTotalMajor: null });
+  await confirmUtilityRun(admin, run);
+  assert.equal((await utilityRunDetail(admin, run))!.correctionBillMajor, null, "the form opens empty");
+  const corrected = await register(h, { sourceRunId: run, billTotalMajor: null, readings: [{ spaceId: h.rooms[0], kwh: 800 }, { spaceId: h.rooms[1], kwh: 100 }] });
+  await confirmUtilityRun(admin, corrected);
+  assert.deepEqual(await expenses(h), []);
+  assert.equal(await tenantOwes(corrected), 400000);
+  const typed = await register(h, { sourceRunId: corrected, billTotalMajor: 6000 });
+  await confirmUtilityRun(admin, typed);
+  assert.equal((await utilityRunDetail(admin, typed))!.correctionBillMajor, "6000");
+  await voidExpense(admin, await billId(h), "synthetic");
+  assert.equal((await utilityRunDetail(admin, typed))!.correctionBillMajor, null, "voided on 支出: not offered again");
+  assert.equal((await taipowerView(admin, h.property, typed))!.effect!.billMinor, null, "and the panel no longer deducts it");
+});
+
+test("a Taipower bill stays the same bill when its text, category or amount is edited on 支出", async () => {
+  const h = await home();
+  await changeTaipowerPayer(admin, h.property, "company");
+  const run = await register(h, { billTotalMajor: null });
+  await confirmUtilityRun(admin, run);
+  const bill = { unitId: h.unit, amountMajor: 9000, from: "2026-11-01", to: "2026-12-31" };
+  await recordTaipowerBill(admin, bill);
+  const draft = { propertyId: h.property, unitId: h.unit, category: "other", amountText: "9100", incurredOn: "2026-12-31", description: "台電 11–12 月" };
+  const id = await billId(h);
+  await updateExpense(admin, id, draft);
+  await assert.rejects(recordTaipowerBill(admin, bill), /errors\.taipowerBillExists/);
+  assert.equal((await taipowerView(admin, h.property, run))!.effect!.recorded!.amountMinor, 910000);
+  for (const change of [{ incurredOn: "2026-12-30" }, { unitId: "" }]) await assert.rejects(updateExpense(admin, id, { ...draft, ...change }), /errors\.taipowerBillFixed/);
+  await assert.rejects(query(`INSERT INTO expenses(org_id,property_id,unit_id,category,currency,amount_minor,incurred_on,paid_by,bill_to,status,period_start,period_end)
+    VALUES($1,$2,$3,'utility','TWD',100,'2026-12-31','manager_firm','owner','posted','2026-12-31','2026-12-31')`, [ORG_ID, h.property, h.unit]), { code: "23P01" });
+
+  const linked = await home(), first = await register(linked, { taipowerPayer: "company" });
+  await confirmUtilityRun(admin, first);
+  await updateExpense(admin, await billId(linked), { propertyId: linked.property, unitId: linked.unit, category: "utility", amountText: "6000", incurredOn: "2026-11-30", description: "台電" });
+  const again = await register(linked, { sourceRunId: first, billTotalMajor: 7000 });
+  await confirmUtilityRun(admin, again);
+  assert.deepEqual(await expenses(linked), [{ ...NOV, description: "台電", amount: "700000" }], "the correction finds it and keeps the note");
+  await voidUtilityRun(admin, again, "synthetic");
+  assert.deepEqual(await expenses(linked), []);
+});
+
+test("a bill is refused over days whose owner share was written before MGT-198", async () => {
+  const h = await home();
+  await brand(false);
+  try { await confirmUtilityRun(admin, await register(h, { totalKwh: 1000 })); 
+    await assert.rejects(recordTaipowerBill(admin, { unitId: h.unit, amountMajor: 9000, from: "2026-12-01", to: "2026-12-31" }), /errors\.notFound/, "3.0 only");
+  } finally { await brand(true); }
+  await changeTaipowerPayer(admin, h.property, "company");
+  await assert.rejects(recordTaipowerBill(admin, { unitId: h.unit, amountMajor: 9000, from: "2026-11-01", to: "2026-12-31" }), /errors\.taipowerBillExists/);
+  await recordTaipowerBill(admin, { unitId: h.unit, amountMajor: 4500, from: "2026-12-01", to: "2026-12-31" });
+});
+
+test("AC4: with two owners the month is open for both, and the bill stands in that report and in no other", async () => {
+  const h = await home();
+  const second = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic owner 2',true)", [ORG_ID]);
+  await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from,is_primary) VALUES($1,$2,$3,'2020-01-01',false)", [ORG_ID, h.property, second]);
+  // Only the co-owner has November; only the first owner has December. January is the first month open for both.
+  await issue(second, "2026-11");
+  await issue(h.owner, "2026-12");
+  const run = await register(h, { taipowerPayer: "company" });
+  assert.equal((await taipowerView(admin, h.property, run))!.effect!.countsIn, "2027-01");
+  await confirmUtilityRun(admin, run);
+  assert.deepEqual(await expenses(h), [{ ...NOV, counts: "2027-01-01" }]);
+  await withClient(async c => {
+    for (const owner of [h.owner, second]) for (const month of ["2026-11", "2026-12", "2027-01"]) {
+      const calculated = await calculateStatement(c, ORG_ID, owner, month);
+      assert.equal(String(calculated.grossExpenses), month === "2027-01" ? "600000" : "0", month);
+    }
+  });
 });

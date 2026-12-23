@@ -491,6 +491,8 @@ type StoredExpense = {
   currency: string;
   description: string | null;
   ticket_id: string | null;
+  /** Set only on a Taipower bill. */
+  period_start: string | null;
   report_month: string | null;
 };
 
@@ -501,7 +503,8 @@ async function loadStored(client: Client, orgId: string, expenseId: string) {
   const row = await maybe<StoredExpense>(
     client,
     `SELECT id::text, property_id::text, unit_id::text, status::text, amount_minor::text, incurred_on::text,
-            ledger_transaction_id::text, category, bill_to::text, currency, description, ticket_id::text, report_month::text
+            ledger_transaction_id::text, category, bill_to::text, currency, description, ticket_id::text, report_month::text,
+            period_start::text
        FROM expenses WHERE id = $1 AND org_id = $2
        FOR UPDATE`,
     [expenseId, orgId],
@@ -522,6 +525,10 @@ export async function updateExpense(session: Session, expenseId: string, input: 
     const closed = await closedThrough(client, session.orgId);
     if (monthIsClosed(countsIn(current), closed)) throw new FlowError("errors.monthClosed");
     const incurred = fields.incurredOn ?? current.incurred_on;
+    // MGT-198-AC4: unit and period say which bill this is, and its date gave it the month it counts in.
+    if (current.period_start && (incurred !== current.incurred_on || fields.propertyId !== current.property_id || (fields.unitId || null) !== current.unit_id)) {
+      throw new FlowError("errors.taipowerBillFixed");
+    }
     // A new date is that date's own month; the same date keeps the month it was given.
     const reportMonth = incurred === current.incurred_on ? current.report_month : null;
     if (monthIsClosed(reportMonth ?? incurred, closed)) throw new FlowError("errors.monthClosed");
