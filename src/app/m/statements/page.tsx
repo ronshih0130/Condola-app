@@ -35,7 +35,8 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
     !session.customRole || can(session, "props.view") ? listOwners(session) : Promise.resolve([]),
     listStatements(session),
     statementRoster(session, month),
-    !session.customRole || can(session, "props.view") ? listProperties(session) : Promise.resolve([]),
+    // Only the v2 expense form below needs the properties (MGT-193-AC5).
+    !v3 && (!session.customRole || can(session, "props.view")) ? listProperties(session) : Promise.resolve([]),
   ]).catch(() => null);
   if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
   const [owners, statements, roster, properties] = data;
@@ -90,7 +91,8 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
             {t("i_nav_expenses")}
           </Link>
         </p>
-        <form className="card pad" action={actionAddExpense} style={{ marginTop: 16, maxWidth: 640 }} data-testid="expense-form">
+        {/* MGT-193-AC5: under 3.0 expenses are recorded in one place, 支出紀錄; no form and no 「收據（範例檔名）」 here. */}
+        {!v3 && <form className="card pad" action={actionAddExpense} style={{ marginTop: 16, maxWidth: 640 }} data-testid="expense-form">
           <h3>{t("i_add_expense")}</h3>
           <div className="fg">
             <label className="f">{t("i_col_property")}</label>
@@ -116,7 +118,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
             <input className="inp" name="receipt" data-testid="expense-receipt" required />
           </div>
           <OnceSubmit className={roster.length ? "btn pri" : "btn"} label={t("i_add_expense")} />
-        </form>
+        </form>}
         </>
       ) : null}
       <div className="card" style={{ marginTop: 16 }}>

@@ -107,11 +107,18 @@ export function todayMineRows({ payments, rentals, repairs, bank, monthClose, re
   ];
 }
 export type TodayCollapsed = { item: TodayRow; until: string };
+/** MGT-193-AC1: the sources 今天 names when one can't be read, in the order their lines appear. */
+export const TODAY_SOURCES = ["payments", "rentals", "overdue", "repairs", "bank", "monthClose", "reply", "inviteFailures"] as const;
+export type TodaySource = typeof TODAY_SOURCES[number];
 export function todayOverview(turns: TodayTurns) {
   const { payments, rentals, overdue, repairs, bank, monthClose, reply, inviteFailures } = turns;
-  const sources = [payments, rentals, overdue, repairs, bank, monthClose, reply, inviteFailures].filter((s): s is NonNullable<typeof s> => !!s);
-  if (sources.some(source => source.state === "unavailable")) return { state: "unavailable" as const };
-  if (sources.every(source => source.state === "off")) return { state: "off" as const };
+  // MGT-193-AC1 (changes MGT-125-AC3, MGT-148-AC4): a source that can't be read costs its own rows and every total,
+  // never the rows of the sources that did load. Only when nothing at all was read is 今天 itself unavailable.
+  const missing: TodaySource[] = TODAY_SOURCES.filter(key => turns[key]?.state === "unavailable");
+  if (!TODAY_SOURCES.some(key => turns[key]?.state === "ready")) {
+    if (missing.length) return { state: "unavailable" as const };
+    return { state: "off" as const };
+  }
   const p = payments.state === "ready" ? payments : undefined;
   const r = rentals.state === "ready" ? rentals : undefined;
   const o = overdue.state === "ready" ? overdue : undefined;
@@ -172,7 +179,7 @@ export function todayOverview(turns: TodayTurns) {
     { kind: "repairs", href: "/m/tickets", count: repairOthersCount }];
   // T-LINE numbers: the frame's 「回覆 n 則」 and 「對帳 n 筆」 count messages and bank lines; the headline counts matters.
   const summary = { ...counts, reply: counts.reply ? m!.threads : 0, bank: counts.bank ? b!.count : 0 };
-  return { state: "ready" as const, counts, summary, mineCount, othersCount, waiting, mine: shownMine, others: shownOthers,
+  return { state: "ready" as const, missing, counts, summary, mineCount, othersCount, waiting, mine: shownMine, others: shownOthers,
     // B-077: collapsing can bring the count to 50 or below while a reader list was truncated; keep the links then.
     mineMore: mineCount > 50 || (collapsed.length > 0 && mineCount > shownMine.length) ? mineMore.filter(item => item.count > 0) : [],
     othersMore: othersCount > 50 ? othersMore.filter(item => item.count > 0) : [],
@@ -193,7 +200,7 @@ export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>):
     case "reply": return "/m/messages";
     case "inviteFailure": return `/m/leases/${encodeURIComponent(item.row.leaseId)}#tenant-invite`;
   }
-  if (item.row.kind === "renewal_ask") return `/m/leases/${item.row.leaseId}`;
+  if (item.row.kind === "renewal_ask") return `/m/leases/${item.row.leaseId}/renewal`; // MGT-193-AC3: 續約, not the lease's first tab
   const unitId = item.row.targetKind === "unit" ? item.row.targetId : roomUnits[item.row.targetId];
   if (!unitId) throw new Error("Missing rental turn unit");
   return `/m/units/${unitId}/invite`;
@@ -225,5 +232,7 @@ export function hasMonthlyFigure(data: TodayMonthly | undefined): data is TodayM
 export function todayTurnCounts(sources: TodayTurns) {
   const overview = todayOverview(sources);
   if (overview.state !== "ready") return { state: overview.state };
+  // MGT-193-AC1: with a source missing the totals aren't known, so there is no number to give.
+  if (overview.missing.length) return { state: "unavailable" as const };
   return { state: "ready" as const, mine: overview.mineCount, others: overview.othersCount };
 }
