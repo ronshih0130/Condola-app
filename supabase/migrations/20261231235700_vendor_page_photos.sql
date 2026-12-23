@@ -14,12 +14,14 @@
 --   app.b110_share_view: 20261231209000_f18_case_share_tighten.sql; app.b110_share_photo: 20261116210000_b110_case_share.sql
 --   app.b026_vendor_estimate_context, app.b026_manager_estimates: 20261121180000_b066_estimate_versions.sql
 --   app.b026_submit_vendor_estimate: 20261107170000_s3_b026_photo_refs.sql
+--   app.b028_repair_photo_refs: 20261107120000_b028_repair_context_integrity.sql
+--   app.b077_source_token: 20261121190000_b077_today_snooze.sql
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
 
--- Photos of the finished work on jobs that had already ended when this rule began: they were visible and stay it, and are
--- never cleaned up.
+-- Photos of the finished work that stay visible without a report and are never cleaned up: on jobs that had already ended when
+-- this rule began, and those already named in an estimate.
 CREATE TABLE app.b097_kept_photos (
  attachment_id uuid PRIMARY KEY REFERENCES public.ticket_attachments(id) ON DELETE CASCADE
 );
@@ -41,15 +43,21 @@ ALTER TABLE app.b097_kept_photos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.b097_removed_photos ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.b097_kept_photos,app.b097_removed_photos FROM PUBLIC,anon,authenticated,service_role;
 CREATE INDEX b097_completions_job ON app.b097_completions(vendor_job_id);
+CREATE INDEX b013_appointments_completion_job ON app.b013_repair_appointments(repair_vendor_job_id) WHERE event_kind='vendor_completion_submitted';
 CREATE INDEX IF NOT EXISTS ticket_attachments_file ON public.ticket_attachments(file_id);
 
 -- THE rule: whether anybody but the vendor may have this photo. Only a photo of the finished work (phase 'after', which only a
--- vendor job adds) waits for a report; one that a report has sent stays, also after 「重開」.
+-- vendor job adds) waits for a report; one that a report has sent stays, also after 「重開」. A report is 「送出完工」, which names its
+-- photos, or one of the two older ones, which send what is there: the reported cost, and the completion of an approved estimate.
 CREATE FUNCTION app.b097_photo_shown(p_attachment uuid,p_job uuid,p_phase text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT CASE WHEN p_phase IS DISTINCT FROM 'after' OR p_job IS NULL THEN true
   ELSE EXISTS(SELECT 1 FROM app.b097_completions c WHERE c.vendor_job_id=p_job AND p_attachment=ANY(c.after_photo_ids))
-   OR EXISTS(SELECT 1 FROM app.b097_kept_photos k WHERE k.attachment_id=p_attachment) END
+   OR EXISTS(SELECT 1 FROM app.b097_kept_photos k WHERE k.attachment_id=p_attachment)
+   OR EXISTS(SELECT 1 FROM public.ticket_attachments a WHERE a.id=p_attachment AND (
+     EXISTS(SELECT 1 FROM public.repair_vendor_jobs j WHERE j.id=p_job AND j.reported_at>=a.created_at)
+     OR EXISTS(SELECT 1 FROM app.b013_repair_appointments r WHERE r.repair_vendor_job_id=p_job
+      AND r.event_kind='vendor_completion_submitted' AND r.occurred_at>=a.created_at))) END
 $$;
 REVOKE ALL ON FUNCTION app.b097_photo_shown(uuid,uuid,text) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b097_photo_shown(uuid,uuid,text) TO authenticated,service_role;
@@ -88,7 +96,9 @@ REVOKE ALL ON FUNCTION app.b097_job_ended(uuid) FROM PUBLIC,anon,authenticated,s
 
 INSERT INTO app.b097_kept_photos(attachment_id)
  SELECT a.id FROM public.ticket_attachments a
-  WHERE a.phase='after' AND a.vendor_job_id IS NOT NULL AND NOT app.b097_photo_shown(a.id,a.vendor_job_id,a.phase) AND app.b097_job_ended(a.vendor_job_id);
+  WHERE a.phase='after' AND a.vendor_job_id IS NOT NULL AND NOT app.b097_photo_shown(a.id,a.vendor_job_id,a.phase)
+   AND (app.b097_job_ended(a.vendor_job_id) OR EXISTS(SELECT 1 FROM app.b013_estimate_versions v
+    WHERE v.org_id=a.org_id AND v.ticket_id=a.ticket_id AND v.evidence_snapshot @> jsonb_build_array(jsonb_build_object('id',a.id))));
 
 -- Take one photo away (internal; the caller holds the repair's lock and has decided). Returns where the picture is, for the caller to delete.
 CREATE FUNCTION app.b097_drop_photo(p_attachment uuid,p_by text) RETURNS text
@@ -184,7 +194,13 @@ $n$]]),
    ('app.b026_submit_vendor_estimate(text,uuid,uuid,bigint,text,smallint,text,jsonb)','70949a5563c6a56ae9226299249381b7','bdf0bdc56fb364b64c41d756251a76dc',ARRAY[ARRAY[$o$    AND a.vendor_job_id=j.id AND NOT a.is_internal)) THEN
 $o$,$n$    AND a.vendor_job_id=j.id AND NOT a.is_internal AND app.b097_photo_shown(a.id,a.vendor_job_id,a.phase))) THEN
 $n$]]),
-   ('app.b026_manager_estimates(uuid,uuid,text,uuid,uuid)','37819b7f1e003657ab01f7de598a0496','3294c06b49bac327934890e159c51456',ARRAY[ARRAY[$o$ AND NOT a.is_internal),'[]'::jsonb),'submittedAt'$o$,$n$ AND NOT a.is_internal AND app.b097_photo_shown(a.id,a.vendor_job_id,a.phase)),'[]'::jsonb),'submittedAt'$n$]])
+   ('app.b026_manager_estimates(uuid,uuid,text,uuid,uuid)','37819b7f1e003657ab01f7de598a0496','3294c06b49bac327934890e159c51456',ARRAY[ARRAY[$o$ AND NOT a.is_internal),'[]'::jsonb),'submittedAt'$o$,$n$ AND NOT a.is_internal AND app.b097_photo_shown(a.id,a.vendor_job_id,a.phase)),'[]'::jsonb),'submittedAt'$n$]]),
+   ('app.b028_repair_photo_refs(uuid,uuid,jsonb,integer)','ad86e70ed0845b827cf15c77a3198071','205bfb4a205ef07c93ea772e4508f7d3',ARRAY[ARRAY[$o$   AND NOT a.is_internal AND f.storage_bucket='ticket-photos-private'
+$o$,$n$   AND NOT a.is_internal AND f.storage_bucket='ticket-photos-private' AND app.b097_photo_shown(a.id,a.vendor_job_id,a.phase)
+$n$]]),
+   ('app.b077_source_token(uuid,text,uuid)','e8fa89d6425dd10cd8d045dd284b9b8d','fb18ec2bbcb0d55583bd49c725cf82a1',ARRAY[ARRAY[$o$     FROM public.ticket_attachments x WHERE x.org_id=p_org AND x.ticket_id=target),
+$o$,$n$     FROM public.ticket_attachments x WHERE x.org_id=p_org AND x.ticket_id=target AND app.b097_photo_shown(x.id,x.vendor_job_id,x.phase)),
+$n$]])
   ) AS v(signature,before_md5,after_md5,edits) LOOP
   fn:=r.signature::regprocedure;
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;

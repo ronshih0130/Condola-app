@@ -622,7 +622,7 @@ export async function approveVendorSharing(
     const photos = await client.query<{ id: string }>(
       `SELECT id::text FROM ticket_attachments
         WHERE org_id = $1 AND ticket_id = $2 AND id = ANY($3::uuid[])
-          AND NOT is_internal AND (vendor_job_id IS NULL OR vendor_job_id = $4)
+          AND NOT is_internal AND (vendor_job_id IS NULL OR vendor_job_id = $4) AND app.b097_photo_shown(id, vendor_job_id, phase)
         ORDER BY id FOR UPDATE`,
       [session.orgId, ticketId, ids, jobId],
     );
@@ -740,7 +740,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
         `SELECT a.id::text, f.file_name AS name FROM ticket_attachments a
            JOIN files f ON f.id = a.file_id AND f.org_id = a.org_id
           WHERE a.ticket_id = $1 AND a.org_id = $2 AND NOT a.is_internal
-            AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $3)
+            AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $3) AND app.b097_photo_shown(a.id, a.vendor_job_id, a.phase)
           ORDER BY a.created_at`, [ticketId, session.orgId, job.id]);
       return { approved: Boolean(state?.approved), photos: photos.rows };
     }))
@@ -827,16 +827,14 @@ export async function loadVendorJobOn(client: Client, token: string, job: OpenJo
       [job.ticket_id, job.org_id],
     );
     if (!ticket) return null;
-    // A closed job requires explicit sharing even for the vendor's own uploads.
+    // While the job is theirs (app.b097_photos_open): their own photos and the ones staff shared. None after a decline or on a closed repair.
     const photos = await client.query<{ id: string; name: string; vendor_job_id: string | null }>(
       `SELECT a.id::text, f.file_name AS name, a.vendor_job_id::text
          FROM ticket_attachments a
          JOIN files f ON f.id = a.file_id AND f.org_id = a.org_id
         WHERE a.ticket_id = $1 AND a.org_id = $2 AND NOT a.is_internal
           AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $3)
-          AND ((a.vendor_job_id = $3 AND EXISTS (
-            SELECT 1 FROM maintenance_tickets t WHERE t.id = a.ticket_id AND t.org_id = a.org_id
-              AND t.status IN ('open', 'triaged', 'assigned', 'in_progress', 'on_hold', 'resolved'))) OR EXISTS (
+          AND app.b097_photos_open($3) AND (a.vendor_job_id = $3 OR EXISTS (
             SELECT 1 FROM repair_vendor_job_shared_photos s
              WHERE s.org_id = a.org_id AND s.job_id = $3 AND s.attachment_id = a.id))
         ORDER BY a.created_at`,
@@ -1234,8 +1232,7 @@ export async function streamVendorPhoto(token: string, attachmentId: string) {
             AND j.vendor_contact_id = t.assigned_vendor_contact_id
             AND a.id = $5 AND NOT a.is_internal
             AND j.scope = 'case_collaboration' AND j.sharing_approved_at IS NOT NULL
-            AND ((a.vendor_job_id = j.id
-              AND t.status IN ('open', 'triaged', 'assigned', 'in_progress', 'on_hold', 'resolved')) OR EXISTS (
+            AND app.b097_photos_open(j.id) AND (a.vendor_job_id = j.id OR EXISTS (
               SELECT 1 FROM repair_vendor_job_shared_photos s
                WHERE s.org_id = a.org_id AND s.job_id = j.id AND s.attachment_id = a.id))
             AND (a.vendor_job_id IS NULL OR a.vendor_job_id = j.id)

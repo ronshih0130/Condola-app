@@ -165,7 +165,7 @@ test("44px targets and 0 outbound: shell-scoped CSS and no messaging imports in 
   for (const rule of [/\.v-case-input \{[^}]*min-height: 44px/, /\.v-case-text \{[^}]*min-height: 44px/, /\.v-case-list a \{[^}]*min-height: 44px/, /\.v-case-seg a \{[^}]*min-height: 44px/]) assert.match(css, rule);
   for (const line of css.split("\n").filter(line => line.includes("{"))) assert.match(line, /^\.v-token-v3 /, line);
   for (const file of ["src/server/b105-vendor-case.ts", "src/app/api/vendor-jobs/case-decision/route.ts", "src/app/api/vendor-jobs/case-photos/confirm/route.ts",
-    "src/app/v/[token]/photos/page.tsx", "src/components/v3/vendor/vendor-case.tsx", "src/components/v3/vendor/vendor-case-photos.tsx",
+    "src/app/v/[token]/photos/page.tsx", "src/components/v3/vendor/vendor-case.tsx", "src/components/v3/vendor/vendor-case-photos.tsx", "src/components/v3/vendor/vendor-case-decision.tsx",
     "src/components/v3/vendor/vendor-case-photo-upload.tsx", "supabase/migrations/20261116160000_b105_vendor_case.sql"]) {
     assert.doesNotMatch(read(file), /line\/(?:push|messaging)|sendSms|sendEmail|resend|twilio|outbox|b039|b028_notification|pushMessage/i, file);
   }
