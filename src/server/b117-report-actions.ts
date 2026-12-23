@@ -6,6 +6,7 @@ import { changeTenantReport, tenantReportEditEnabledForOrg } from "@/server/b117
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { FlowError } from "@/server/errors";
 import { getSession } from "@/server/session";
+import { tenantPayHome } from "@/lib/tenant-pay-home";
 
 /**
  * B-117 server actions: RT-PAY-EDIT 修改 and RT-PAY-WD 「確定撤回」 (TEN-53-AC8; Round 10 batch 2 Q35–Q40).
@@ -33,7 +34,7 @@ async function admitted() {
 export async function actionEditTenantReport(formData: FormData) {
   await requireCurrentConsent();
   const session = await admitted();
-  const paymentId = field(formData, "paymentId");
+  const paymentId = field(formData, "paymentId"), home = tenantPayHome(formData);
   let outcome: Awaited<ReturnType<typeof changeTenantReport>>;
   try {
     outcome = await changeTenantReport(session, {
@@ -42,20 +43,20 @@ export async function actionEditTenantReport(formData: FormData) {
       ...(formData.has("screenshotIntentId") ? { screenshotIntentId: field(formData, "screenshotIntentId") } : {}),
     });
   } catch (error) {
-    back(`/t/pay?edit=${encodeURIComponent(paymentId)}`, error);
+    back(`${home}?edit=${encodeURIComponent(paymentId)}`, error);
   }
-  redirect(outcome.state === "changed" ? "/t/pay?done=1" : "/t/pay");
+  redirect(outcome.state === "changed" ? `${home}?done=1` : home);
 }
 
 export async function actionWithdrawTenantReport(formData: FormData) {
   await requireCurrentConsent();
   const session = await admitted();
-  const paymentId = field(formData, "paymentId");
+  const paymentId = field(formData, "paymentId"), home = tenantPayHome(formData);
   let outcome: Awaited<ReturnType<typeof changeTenantReport>>;
   try {
     outcome = await changeTenantReport(session, { kind: "withdraw", paymentId, requestId: field(formData, "requestId") });
   } catch (error) {
-    back(`/t/pay?withdraw=${encodeURIComponent(paymentId)}`, error);
+    back(`${home}?withdraw=${encodeURIComponent(paymentId)}`, error);
   }
-  redirect(outcome.state === "changed" ? "/t/pay?done=1" : "/t/pay");
+  redirect(outcome.state === "changed" ? `${home}?done=1` : home);
 }

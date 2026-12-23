@@ -192,7 +192,8 @@ test("PR-043 (B-090 slice 2): only the v3 繳款 path uses the new pay reader", 
   const view = grep("tenantPayView\\(").filter(file => !/\.test\.tsx?$/.test(file));
   assert.deepEqual(view, ["src/components/v3/tenant/pay-route.tsx", "src/server/b090-tenant-pay.ts"]);
   const route = grep("TenantPayV3Route").filter(file => !/\.test\.tsx?$/.test(file));
-  assert.deepEqual(route, ["src/app/t/pay/page.tsx", "src/components/v3/tenant/pay-route.tsx"]);
+  // Spec-Change: TEN-59-AC1 — an ended lease with an open bill shows the same v3 body on its own page (ended-lease-pay.tsx, /t/history/[leaseId]).
+  assert.deepEqual(route, ["src/app/t/pay/page.tsx", "src/components/ended-lease-pay.tsx", "src/components/v3/tenant/pay-route.tsx"]);
   // The v3 view asks the shared reader only for options origin/main already accepts.
   assert.match(readFileSync("src/server/b090-tenant-pay.ts", "utf8"), /readHistory\(session, leaseId, \{ view: "current", turn: true \}\)/);
 });
@@ -204,6 +205,24 @@ test("PR-043 (B-090 slice 2): only the v3 繳款 path uses the new pay reader", 
 // is unchanged from origin/main.
 const PAY_BASE = "9e296fd97e2cd52a98ce94c9c10ff0cd56312562"; // origin/main after the slice 1 re-land (#239)
 const PAY_PAGE = "src/app/t/pay/page.tsx", LEASE_LIB = "src/lib/tenant-lease.ts";
+/** TEN-59-AC1: the older payee block shows nothing to a person the gateway refuses. */
+function withPayeeLeftOut(source: string): string {
+  const at = "  const t = makeT(session.locale);\n";
+  assert.equal(source.split(at).length, 2);
+  return source.replace(at, `  // TEN-59-AC1: nothing about the account for somebody who may not see it.\n  if (view.kind === "denied") return null;\n${at}`);
+}
+// Spec-Change: TEN-59-AC1 — the report dialog can be told that its lease has ended, so the result leads back to that lease's page. Without
+// it (繳款, staff) the dialog renders what it did.
+function withEndedLeaseDialog(source: string): string {
+  for (const [from, to] of [
+    ["  requestScope,\n}: {\n  leaseId: string;\n  dueMinor: number;", "  requestScope,\n  ended = false,\n}: {\n  /** TEN-59-AC1: the lease has ended; the report leads back to its own page. */\n  ended?: boolean;\n  leaseId: string;\n  dueMinor: number;"],
+    ['value={returnTo === "tenant" ? "tenant" : "staff"} />\n', 'value={returnTo === "tenant" ? "tenant" : "staff"} />\n          {ended ? <input type="hidden" name="endedLease" value={leaseId} /> : null}\n'],
+  ]) {
+    assert.equal(source.split(from).length, 2, "dialogs.tsx edit applies exactly once");
+    source = source.replace(from, () => to);
+  }
+  return source;
+}
 // Spec-Change: MGT-176 — a staff save of a payment account that the gateway refuses for what was entered has its own error, so the
 // form can say so. Exactly these edits, once each; the tenant's read in payee.ts stays byte for byte.
 function withRefusedPayeeSave(source: string): string {
@@ -333,7 +352,10 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';")
-      : file === "src/server/payee.ts" ? withRefusedPayeeSave(show(PAY_BASE, file)) : show(PAY_BASE, file);
+      : file === "src/server/payee.ts" ? withRefusedPayeeSave(show(PAY_BASE, file))
+      : file === "src/components/dialogs.tsx" ? withEndedLeaseDialog(show(PAY_BASE, file))
+      // Spec-Change: TEN-59-AC1 — nothing about the account for somebody who may not see it (one edit).
+      : file === "src/components/tenant-payee.tsx" ? withPayeeLeftOut(show(PAY_BASE, file)) : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
@@ -681,6 +703,10 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         .replace('`/m/tickets/${id}` : `/t/repair?done=1&id=${id}`', '`/m/tickets/${id}` : repairReturn(formData, id)')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
+        // Spec-Change: TEN-59-AC1 — a tenant's report leads back to the page it was sent from: 繳款, or the ended lease's own page.
+        .replace('import { paymentReturnTo } from "./payment-return-to";\n', '$&import { tenantPayHome } from "../lib/tenant-pay-home";\n')
+        .replace('  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay";\n', '  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : tenantPayHome(formData);\n')
+        .replace('redirect(staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay?done=1");', 'redirect(staff ? back : `${back}?done=1`);')
         // Spec-Change: CoS 12/22 owner links — the owner page also sends which properties it showed
         .replace(/(await updateOwner\(session, ownerId, \{[^}]*propertyIds: propertyIds\(formData\),\n)/, '$1      shownPropertyIds: formData.getAll("shownPropertyId").map(String),\n')
         // Spec-Change: MGT-172 AC7 create-lease result carries the signing outcome

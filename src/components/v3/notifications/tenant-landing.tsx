@@ -1,11 +1,14 @@
 import React from "react";
+import { redirect } from "next/navigation";
+import { endedLeaseHome } from "../../../lib/tenant-pay-home";
+import { tenantEndedLeaseDetail } from "../../../server/tenant-lease-history";
 import type { Session } from "../../../server/types";
 import { ownerPrivacy } from "../../../server/auth";
 import { guardEffectiveSession } from "../../../server/b017-custom-role-governance";
 import { tenantLeases } from "../../../server/queries";
 import { tenantPaymentHistory } from "../../../server/tenant-payment-history";
 import { isUuid } from "../../../server/repair-rules";
-import { readNotificationContext, type NotificationContext } from "../../../lib/notification-context";
+import { notificationQuery, readNotificationContext, type NotificationContext } from "../../../lib/notification-context";
 import { LeaseSwitchedToast, NotificationContextLine, NotificationDeniedV3, NotificationStyles } from "./notifications";
 
 /**
@@ -51,13 +54,30 @@ export async function newestRejectedPayment(session: Session, leaseId: string): 
 }
 
 /**
+ * TEN-59-AC1: a payment link names its lease (the bell's, or a LINE message's without via=n). When that lease has ended,
+ * its own page is the place, never 繳款 of another lease. A lease that is current, or not this tenant's, changes nothing.
+ */
+export async function endedLeasePaymentPath(session: Session, params: TenantLandingParams): Promise<string | null> {
+  const requested = one(params, "lease");
+  if (!requested || !isUuid(requested)) return null;
+  const lease = requested.toLowerCase();
+  if ((await tenantLeases(await guardEffectiveSession(session, null))).some(row => row.lease_id === lease)) return null;
+  if ((await tenantEndedLeaseDetail(session, lease)).state !== "ready") return null;
+  const context = notificationQuery(params);
+  return `${endedLeaseHome(lease)}${context ? `?${context}` : ""}`;
+}
+
+/**
  * Page entry for a tenant notification landing (Codex code r1): the notification's lease is resolved BEFORE the picker
  * fallback, so a lost lease is N-DEEP (never 「i_empty」 or a redirect to the lease chooser) and a held lease is shown
  * even with several leases and no picker cookie. `none`: not a notification landing; the page uses selectedLease.
+ * `page: "pay"`: a payment link of an ended lease goes on to that lease's own page (TEN-59-AC1).
  */
-export async function tenantNotificationScope(session: Session, searchParams: Promise<TenantLandingParams>): Promise<
+export async function tenantNotificationScope(session: Session, searchParams: Promise<TenantLandingParams>, page?: "pay"): Promise<
   { state: "none" } | { state: "ok"; lease: LeaseRow } | { state: "denied"; page: React.ReactNode }> {
   const params = await searchParams;
+  const ended = page === "pay" ? await endedLeasePaymentPath(session, params) : null;
+  if (ended) redirect(ended);
   const requested = one(params, "lease");
   if (one(params, "via") !== "n" || !requested || !isUuid(requested)) return { state: "none" };
   const landed = await tenantLanding(session, params, requested.toLowerCase());

@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "TEN-59-AC1, TEN-52 (CoS 2026-12-22): two private helpers without grants. app.tenant_lease_reportable replaces the lease check in app.b086_prepare, app.b086_bytes, app.b086_submit, app.b117_change_report and app.f20_lease_due, so an ended lease takes a report while one of its bills is open (app.payee_lease_readable). On an ended lease app.b117_change_report also takes the withdrawal of a report whose bill has been paid another way, as on a running lease. app.payee_account_readable replaces that rule in app.payee_gateway and app.m176_gateway_internal, so an occupant or guarantor sees the payment account only while the lease is active and between its first and last day. Each body is pinned before and after; signatures, owner, search path and grants are unchanged. No table, policy, trigger, data or flag change."
+}

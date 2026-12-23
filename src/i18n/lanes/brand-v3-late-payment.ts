@@ -37,14 +37,17 @@ export type LateMoney = {
   item?: "payment" | "expense";
 };
 
+/** The name of a month (YYYY-MM or a day in it) as these sentences write it. */
+export const monthName = (locale: Locale, value: string, withYear: boolean) => {
+  const year = value.slice(0, 4), number = Number(value.slice(5, 7));
+  return locale === "en" ? NAMES[number - 1] + (withYear ? ` ${year}` : "") : (withYear ? `${year} 年 ` : "") + number;
+};
+
 /** Both months show their year when the years differ. */
 export function lateMoneyText(locale: Locale, kind: "note" | "saved" | "owner", { day, month, start, item = "payment" }: LateMoney) {
   const words = copy[locale], first = start || day;
   const years = first.slice(0, 4) !== month.slice(0, 4);
-  const name = (value: string) => {
-    const year = value.slice(0, 4), number = Number(value.slice(5, 7));
-    return locale === "en" ? NAMES[number - 1] + (years ? ` ${year}` : "") : (years ? `${year} 年 ` : "") + number;
-  };
+  const name = (value: string) => monthName(locale, value, years);
   const text = !start ? words[kind] : kind === "owner" ? words.firstOwner : kind === "saved" ? words.firstSaved : start === month ? words.firstNote : words.firstClosedNote;
   return text.replaceAll("{month}", name(first)).replace("{next}", name(month)).replace("{item}", words[item]);
 }

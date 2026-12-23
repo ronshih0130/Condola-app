@@ -80,10 +80,12 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
   const copy = brandV3TenantHomeCopy(locale);
   const date = copy.date(detail.dueOn);
   const pay = brandV3TenantPayCopy(locale);
+  // All of it is reported and in time: asking for it again could make the tenant pay twice. A late bill still says so (TEN-54-AC6).
+  const asked = detail.pendingMinor < detail.balanceMinor || detail.overdueDays > 0;
   return <div className="t-bill-detail">
-    <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
+    {asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
       {detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
-    </div>
+    </div> : null}
     <details><summary>{copy.details}</summary>
       <dl>
         {billDisplayRows(detail.rows).map(row => <div key={`${row.month}-${row.key}`}>

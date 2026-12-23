@@ -144,7 +144,7 @@ test("OPR-AC1_REPORT_TIME: ordinary report returns before acceptance and only it
     t.mock.method(Client.prototype, "connect", async () => {});
     t.mock.method(Client.prototype, "end", async () => {});
     t.mock.method(Client.prototype, "query", async (sql: string, args: string[]) => {
-      if (sql.includes("FROM leases WHERE id")) return { rows: [{ property_id: orgId, currency: "TWD", org_id: orgId }] };
+      if (sql.includes("FROM leases WHERE id")) return { rows: [{ property_id: orgId, currency: "TWD", org_id: orgId, status: "active" }] };
       if (sql.includes("f20_lease_due")) return { rows: [{ balance: "100000", pending: "0" }] };
       if (sql.includes("paid-date")) return { rows: [{ today: "2026-12-18" }] };
       if (sql.includes("current_user AS role")) return { rows: [{ role: "authenticated" }] };
