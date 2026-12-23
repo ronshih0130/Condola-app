@@ -22,7 +22,7 @@ import { acceptedInviteLandingOn } from "../signing-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
 import { HOLD_LIMIT, lockPersonOn } from "../person-lock";
-import { clearSecondStep, reserveSecondStepApart } from "../second-step-limit";
+import { clearSecondStep, countingSecondStep, reserveSecondStep, secondStepCounted, SecondStepUncounted } from "../second-step-limit";
 import { verifyTotp } from "../totp";
 import { readLineConfig } from "./config";
 import type { SecretResolver } from "./webhook";
@@ -55,7 +55,8 @@ export type AuthInput = { email?: string; password?: string; secondFactor?: stri
 
 /** Uses the existing local DB auth/provisioning helpers. No GoTrue or provider calls. */
 export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise<T> {
- return withClient(async c => {
+ return countingSecondStep(use => withClient(async c => {
+  use(c);
   try {
    await c.query("BEGIN");
    await c.query("SET LOCAL statement_timeout='8s'");
@@ -64,7 +65,7 @@ export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise
    await c.query("COMMIT"); return result;
   } catch (error) {
    await c.query("ROLLBACK").catch(() => {});
-   if (error instanceof LineError) throw error;
+   if (error instanceof LineError || error instanceof SecondStepUncounted) throw error;
    const db = error as { code?: string; message?: string };
    if (db.code === "P0033" && ["not_found", "identity_conflict", "already_consumed", "consent_required"].includes(db.message ?? "")) {
     throw new LineError(db.message === "not_found" ? 404 : db.message === "consent_required" ? 403 : 409, db.message!);
@@ -74,7 +75,7 @@ export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise
    if (db.code === "23505" || db.code === "23514") throw new LineError(409, "identity_conflict");
    throw new LineError(503, "line_unavailable");
   }
- });
+ }), (userId, step) => withClient(c => reserveSecondStep(c, userId, step)).catch(() => rejectLine(503, "line_unavailable")));
 }
 export async function channelOn(c: Client, orgId: string, persona: LinePersona, legacy = false): Promise<Channel> {
  if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
@@ -296,7 +297,7 @@ export async function credentialsOn(c: Client, userId: string, input: AuthInput,
  if (mfa?.enabled || required) {
   if (!mfa?.enabled || !mfa.totp_secret || !input.secondFactor) rejectLine(401, "reauth_required");
   // One count per person with the web sign-in. While they wait, no code is read.
-  if (!await reserveSecondStepApart(userId, "2fa")) rejectLine(429, "rate_limited");
+  if (!secondStepCounted(c, userId, "2fa")) rejectLine(429, "rate_limited");
   if (!verifyTotp(mfa.totp_secret, input.secondFactor)) rejectLine(401, "reauth_required");
   await clearSecondStep(c, userId, "2fa");
  }
@@ -731,6 +732,8 @@ export async function recoverPhoneInvite(state: string) {
 export type LineCodeExchange = (input: { code: string; verifier: string; redirectUri: string; channelId: string; secretRef: string }) => Promise<string>;
 export async function callbackLineLogin(input: { flow: string; state: string; code?: string; error?: string; verifier: string; origin: string },
  proof: BrowserProof, resolve: SecretResolver, exchange: LineCodeExchange, meta: RequestMeta, auth: AuthInput) {
+ // LINE's one-time code is spent inside this transaction, so it must never run twice: no authenticator code is taken here (see lineTransaction).
+ auth = { ...auth, secondFactor: undefined };
  const validOAuth = (f: LineFlow) => f.oauth_started_at && equalHash(input.state, f.state_hash) && equalHash(input.verifier, f.pkce_hash);
  if (proof.phoneSlot) {
   // Only a fully authenticated cancellation is free. Commit failed attempts

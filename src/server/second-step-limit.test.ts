@@ -106,6 +106,34 @@ test("PLT-34 switching the step on in settings follows the same limit", async ()
   assert.deepEqual(enabled.steps, ["reserve", "BEGIN", "enable", "COMMIT", "clear"]);
 });
 
+test("PLT-34 inside a transaction: the attempt is counted between two runs, and the answer is for that person and step only", async () => {
+  const steps: string[] = [];
+  const count = async (id: string, step: limit.SecondStep) => { steps.push(`count ${id === user ? "user" : "other"} ${step}`); return id === user; };
+  const run = (work: (db: never) => unknown) => limit.countingSecondStep(async use => {
+    const db = {} as never;
+    use(db); steps.push("run");
+    return work(db);
+  }, count);
+  assert.equal(await run(db => limit.secondStepCounted(db, user, "2fa")), true);
+  assert.deepEqual(steps.splice(0), ["run", "count user 2fa", "run"]);
+  // Between the runs the sign-in can turn out to be somebody else's: their attempt is counted on its own.
+  let runs = 0;
+  assert.equal(await run(db => limit.secondStepCounted(db, runs++ === 0 ? user : handle, "2fa")), false);
+  assert.deepEqual(steps.splice(0), ["run", "count user 2fa", "run", "count other 2fa", "run"]);
+  assert.equal(await run(db => [limit.secondStepCounted(db, user, "2fa"), limit.secondStepCounted(db, user, "enroll")].every(Boolean)), true);
+  assert.deepEqual(steps.splice(0), ["run", "count user 2fa", "run", "count user enroll", "run"]);
+});
+
+test("PLT-34 inside a transaction: when counting fails the code is not read, and without a count nothing answers", async () => {
+  let read = false;
+  await assert.rejects(limit.countingSecondStep(async use => {
+    const db = {} as never;
+    use(db); limit.secondStepCounted(db, user, "2fa"); read = true;
+  }, async () => { throw new Error("no connection"); }), { message: "no connection" });
+  assert.equal(read, false);
+  assert.throws(() => limit.secondStepCounted({} as never, user, "2fa"), limit.SecondStepUncounted);
+});
+
 test("PLT-34 the person is told to wait, keeps the return path, and sees no remaining count", async () => {
   const actions = load<typeof import("./auth-actions")>("./auth-actions.ts", {
     "next/headers": { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) },
