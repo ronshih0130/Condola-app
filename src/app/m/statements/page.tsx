@@ -176,7 +176,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                       <div className="small muted">{period}</div>
                     </Cell>
                     <Cell label={t("i_col_property")}>{row.properties || dash}</Cell>
-                    <Cell label={feeTitle}>{row.fee_rule || feeUnset}</Cell>
+                    <Cell label={feeTitle}>{row.fee_rule || (row.id ? dash : feeUnset)}</Cell>
                     <Cell label={t("i_rent_this_month")}>{figures ? label(figures.rent) : dash}</Cell>
                     <Cell label={t("i_stmt_payable_closing")}>
                       {figures && closing < 0 ? (

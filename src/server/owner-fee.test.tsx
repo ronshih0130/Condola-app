@@ -62,6 +62,14 @@ test("MGT-197-AC4: the chosen month stays after saving, and a list that changed 
     ["refresh", "report", "refresh", "stay"]);
 });
 
+test("MGT-197-AC4: for an earlier month the note names the last month the choice counts for", () => {
+  const months = ["2026-08", "2026-09", "2026-12"], lastMonth = { "2026-08": "2026-10", "2026-09": "2026-09" };
+  const note = (month: string) => html({ months, lastMonth }, month).match(/從 2026 年[^<]*/)?.[0];
+  assert.equal(note("2026-08"), "從 2026 年 8 月的報表開始套用，之前月份的報表不變。（2026 年 8 月 至 2026 年 10 月）");
+  assert.equal(note("2026-09"), "從 2026 年 9 月的報表開始套用，之前月份的報表不變。（2026 年 9 月）");
+  assert.equal(note("2026-12"), "從 2026 年 12 月的報表開始套用，之前月份的報表不變。");
+});
+
 test("MGT-197-AC1: under 3.0 nothing gives an owner a rule by itself; one place reads the rule of a month", () => {
   assert.doesNotMatch(readFileSync("src/server/b042b-property-new.ts", "utf8"), /INSERT INTO (?:public\.)?management_agreements/);
   // Spec-Change: MGT-197-AC1 — the one link left is 2.0's, behind the brand check (both sides run in owner-fee.integration.test.ts).

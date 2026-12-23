@@ -178,6 +178,14 @@ test("AC1: a new property links the company's first rule under 2.0 as before, an
   try { assert.deepEqual(await create("Synthetic 2.0 home"), [{ rule: first, owner }]); } finally { await flags({ brand_v3: true }); }
   await query("DELETE FROM management_agreements WHERE owner_contact_id=$1", [owner]);
   assert.deepEqual(await create("Synthetic 3.0 home"), []);
+  // A fee chosen for one owner is never the company's first rule, also when 3.0 is switched off again.
+  const others = (await query<{ id: string }>("UPDATE fee_rules SET archived_at=now() WHERE org_id=$1 AND archived_at IS NULL RETURNING id::text", [ORG_ID])).rows.map((row) => row.id);
+  const { id } = await ownerOf();
+  assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "percent", percent: "9" }), { ok: true });
+  assert.equal((await preview(id, thisMonth)).rule?.percent_bp, 900);
+  await flags({ brand_v3: false });
+  try { assert.deepEqual(await create("Synthetic home after 3.0"), []); }
+  finally { await flags({ brand_v3: true }); await query("UPDATE fee_rules SET archived_at=NULL WHERE id=ANY($1::uuid[])", [others]); }
 });
 
 test("AC3: with custom roles on, an administrator without an assigned one still sets the fee; one with a role doesn't", async () => {
@@ -227,9 +235,35 @@ test("AC4/AC5: an earlier month without a rule can be chosen; it fills only the 
   assert.deepEqual(await saveOwnerFee(admin, { ownerId: id, kind: "percent", percent: "5", month: gap[1] }), { ok: true });
   const bp = async (month: string) => (await preview(id, month)).rule?.percent_bp;
   assert.deepEqual([await bp(gap[0]), await bp(gap[1]), await bp(gap[2]), await bp(legacy), await bp(issuedMonth), await bp(addMonth(thisMonth))], [undefined, 500, 500, 800, 800, 800]);
-  assert.deepEqual((await ready(admin, id)).months, [gap[0], thisMonth, addMonth(thisMonth)]);
   assert.equal((await ready(admin, id)).setting?.percent, "8");
   assert.ok(await issueFor(id, gap[1]));
+  assert.deepEqual((await ready(admin, id)).months, [gap[0], thisMonth, addMonth(thisMonth)], "a report uses it now");
+});
+
+test("AC4: a mistyped fee for an earlier month can be corrected until a report uses it", async () => {
+  const [first, second, third, issuedMonth] = [-4, -3, -2, -1].map((by) => addMonth(thisMonth, by)), later = [thisMonth, addMonth(thisMonth)];
+  const { id } = await ownerOf("TWD", `${first}-01`);
+  await agree(id, { kind: "percent", value: 1000 }, `${issuedMonth}-01`);
+  const statementId = await issueFor(id, issuedMonth);
+  const bp = async () => { const out = []; for (const month of [first, second, third, issuedMonth, thisMonth]) out.push((await preview(id, month)).rule?.percent_bp); return out; };
+  const stored = async () => (await query("SELECT count(*)::int AS n FROM management_agreements WHERE owner_contact_id=$1", [id])).rows[0].n;
+  const set = (percent: string, month: string) => saveOwnerFee(admin, { ownerId: id, kind: "percent", percent, month });
+  assert.deepEqual(await set("1", first), { ok: true });
+  assert.deepEqual(await bp(), [100, 100, 100, 1000, 1000]);
+  assert.deepEqual((({ months, lastMonth }) => ({ months, lastMonth }))(await ready(admin, id)),
+    { months: [first, second, third, ...later], lastMonth: { [first]: third, [second]: third, [third]: third } }, "still offered, and each stops before the next rule");
+  assert.deepEqual(await set("10", first), { ok: true });
+  assert.deepEqual(await bp(), [1000, 1000, 1000, 1000, 1000]); assert.equal(await stored(), 2, "the mistyped row is gone");
+  // From a month in the middle: what comes before keeps its fee.
+  assert.deepEqual(await set("5", second), { ok: true });
+  assert.deepEqual(await bp(), [1000, 500, 500, 1000, 1000]);
+  assert.deepEqual((await ready(admin, id)).lastMonth, { [first]: first, [second]: third, [third]: third });
+  await issueFor(id, second);
+  assert.deepEqual((await ready(admin, id)).months, [first, ...later]);
+  for (const month of [second, third, issuedMonth]) assert.deepEqual(await set("7", month), { ok: false, reason: "month" }, month);
+  assert.deepEqual(await set("8", first), { ok: true });
+  assert.deepEqual(await bp(), [800, 500, 500, 1000, 1000]);
+  assert.equal((await query("SELECT fee_rule_snapshot->>'percent_bp' AS bp FROM owner_statements WHERE id=$1", [statementId])).rows[0].bp, "1000");
 });
 
 test("AC2/AC5: a fixed amount counts only in its own currency; a report in another one is refused, not converted", async () => {

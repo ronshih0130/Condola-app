@@ -46,6 +46,8 @@ export function OwnerFeeCard({ locale, ownerId, view, report, save, onResult, la
   </div>;
   // The note under the form says the same month already, unless another month is chosen there.
   const later = view.startsLater && !(view.canEdit && month === view.startsLater) && <p className="v3-custodian-note">{ownerFeeMonth(locale, c.appliesFrom, view.startsLater)}</p>;
+  const until = view.lastMonth?.[month], named = (value: string) => ownerFeeMonth(locale, c.monthOption, value);
+  const through = !until ? "" : c.only.replace("{period}", until === month ? named(month) : c.period.replace("{start}", named(month)).replace("{end}", named(until)));
   // A rule from before this page (not one of the three choices) shows by name.
   const current = !view.setting ? <p>{c.unset}</p>
     : view.setting.kind === null || !view.canEdit ? <p>{view.setting.kind === "percent" ? `${c.percent} ${view.setting.percent}%` : view.setting.kind === "fixed" ? `${c.fixed} ${view.currency.trim()} ${view.setting.amount}`
@@ -67,7 +69,7 @@ export function OwnerFeeCard({ locale, ownerId, view, report, save, onResult, la
         <select className="inp" id={`${id}-month`} name="month" value={month} disabled={busy} onChange={event => edit(() => setMonth(event.target.value))}>
           {view.months.map(value => <option key={value} value={value}>{ownerFeeMonth(locale, c.monthOption, value)}</option>)}
         </select></div>}
-      <p className="v3-custodian-note">{view.months ? ownerFeeMonth(locale, c.appliesFrom, month) : c.appliesAll}</p>
+      <p className="v3-custodian-note">{view.months ? ownerFeeMonth(locale, c.appliesFrom, month) + through : c.appliesAll}</p>
       {error && <p id={`${id}-error`} className="v3-custodian-error" role="alert">{error}</p>}
       {saved && <p role="status">{c.saved}</p>}
       <div className="v3-custodian-actions"><button type="submit" className="btn pri" disabled={busy} aria-busy={busy}>{c.save}</button></div>

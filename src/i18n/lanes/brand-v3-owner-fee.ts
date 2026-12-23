@@ -11,6 +11,8 @@ const copy = {
     appliesAll: "儲存後，這位屋主尚未產生的報表都會套用。",
     appliesFrom: "從 {year} 年 {month} 月的報表開始套用，之前月份的報表不變。",
     monthField: "從哪個月的報表開始", monthOption: "{year} 年 {month} 月",
+    // For an earlier month: the months it covers, worded as i_report_period.
+    period: "{start} 至 {end}", only: "（{period}）",
     save: "儲存變更", saved: "已儲存管理費設定。", readOnly: "只有管理員能修改帳務設定，你可以查看。",
     refused: "尚未設定{owner}的管理費，無法產生報表。", link: "設定管理費", askAdmin: "請由管理員設定管理費。",
     listUnset: "尚未設定", failed: "沒有存成功，請再試一次。",
@@ -24,6 +26,7 @@ const copy = {
     appliesAll: "This will apply to all of this owner's reports that aren't generated yet.",
     appliesFrom: "Applies from the {month} {year} report. Earlier months don't change.",
     monthField: "Starting with which month's report", monthOption: "{month} {year}",
+    period: "{start} to {end}", only: " ({period})",
     save: "Save changes", saved: "Management fee saved.", readOnly: "Only admins can change billing settings. You can view them.",
     refused: "No management fee is set for {owner}, so the report can't be generated.", link: "Set management fee", askAdmin: "Please ask an admin to set the management fee.",
     listUnset: "Not set", failed: "Could not save. Please try again.",

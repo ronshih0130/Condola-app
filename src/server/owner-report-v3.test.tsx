@@ -912,6 +912,12 @@ test("MGT-197-AC5: a report without a fee setting is refused on the preview; onl
   assert.match(await show("admin", null, false), /data-testid="issue"/, "2.0 has no page to set it and keeps today's behaviour");
 });
 
+test("MGT-197-AC7: 「尚未設定」 is only for a report that isn't made yet; an issued one without a rule shows 「—」", async () => {
+  const list = async (id: string | null) => renderManagerRoster([{ ...row, id, owner_id: "o1", fee_rule: null, generated: Boolean(id) }], "zh-TW", false, true);
+  assert.match(await list(null), /尚未設定/);
+  assert.doesNotMatch(await list("s1"), /尚未設定/);
+});
+
 test("V1B-R3 / MGT-27: refused manager detail offers only the admitted correction form", async () => {
   const panel = compile(source("src/components/owner-net-ledger-panel.tsx"), {
     "next/navigation": { useRouter: () => ({}) }, "@/i18n/owner-net-ledger": { ownerNetLedgerCopy },
