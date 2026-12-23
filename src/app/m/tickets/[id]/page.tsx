@@ -80,7 +80,7 @@ async function TicketDetailBody({
   // B-066 m-est (CEO 2026-11-21 16:55 PST): brand_v3 plus the existing estimate/approval permissions; read only.
   const estimates = relay ? await loadTicketEstimatesV3(session, ticket.id) : null;
   // PLT-77: the person who approved the current estimate may have had the join cancelled since.
-  const estimateAnswer = relay ? await joinEstimateAnswer(session, ticket.id).catch(() => null) : null;
+  const estimateAnswer = relay ? await joinEstimateAnswer(session, ticket.id) : null;
   // B-119 B3 (MGT-152-AC4): vendor_proxy_acceptance + brand_v3; the SQL context read owns admission and eligibility.
   const proxyAcceptance = relay && canWrite && session.kind==="staff" && ["admin","manager"].includes(session.role??"")
     ? await loadProxyAcceptanceContext(session, ticket.id).catch((error: unknown) => {
@@ -98,7 +98,7 @@ async function TicketDetailBody({
           vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}
         {documents?.state === "ready" ? <TicketDocumentsV3 locale={session.locale} currency={documents.currency} documents={documents.documents} /> : null}
         {estimates ? <TicketEstimatesV3 locale={session.locale} estimates={estimates} /> : null}
-        {estimateAnswer?.approved ? <EstimateApproverRemoved locale={session.locale} /> : null}
+        {estimateAnswer?.confirm ? <EstimateApproverRemoved locale={session.locale} /> : null}
       </> : <PageHeader
         title={`${t("i_repair_page")} #${ticket.number}`}
         crumb={<Link href="/m/tickets">{t("i_repair_back")}</Link>}

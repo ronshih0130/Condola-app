@@ -133,7 +133,7 @@ export async function loadTicketRelay(session: Session, ticketId: string, deps: 
     if (!facts) return { state: "forbidden" };
     // PLT-77: a cancelled join takes the account off the contact, but the answer keeps the name it was given under.
     const removed = current?.decision && !facts.owner
-      ? await (deps.answerRemoved ?? joinEstimateAnswer)(session, ticketId).catch(() => null) : null;
+      ? await (deps.answerRemoved ?? joinEstimateAnswer)(session, ticketId) : null;
     if (!STATUSES.includes(facts.status)) return { state: "unavailable" };
     // Re-dispatch can commit between the staff snapshot and this name lookup.
     if (detail.jobDeclined && (!detail.declinedJobId || detail.declinedJobId !== facts.currentJobId))

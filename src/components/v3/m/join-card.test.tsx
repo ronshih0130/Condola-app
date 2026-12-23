@@ -36,6 +36,8 @@ test("PLT-74-AC7/PLT-77-AC1: how and when they joined; only an administrator get
   const other = show(joined({ offer: null }));
   assert.ok(other.includes("如果不是本人，請管理員取消這次加入。"));
   assert.doesNotMatch(other, /<button|<dialog/);
+  const practice = show(joined({ offer: null, practice: true }));
+  assert.ok(practice.includes("加入時間") && !practice.includes("取消這次加入"), "practice mode");
   assert.ok(show(joined({ method: "email" })).includes("<dd>Email</dd>"));
   assert.ok(show(joined({ method: null, at: null })).includes("<dd>—</dd>"));
   assert.ok(show(joined(), { kind: "owner" }).includes("請向屋主確認是本人加入。"));

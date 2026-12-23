@@ -27,15 +27,17 @@ REVOKE ALL ON FUNCTION app.plt77_join_stays_refused(uuid,uuid) FROM PUBLIC, anon
 GRANT EXECUTE ON FUNCTION app.plt77_join_stays_refused(uuid,uuid) TO service_role;
 
 -- The repair page: who answered the current estimate, when that account is no longer joined to the owner it answered
--- for. Read only: the answer itself stays as it was given. NULL in every other case, and while approvals are off.
+-- for. Read only: the answer itself stays as it was given. confirm: it was an approval and the repair is not closed or
+-- cancelled, so staff ask the owner again. NULL in every other case, and while approvals are off.
 CREATE FUNCTION app.plt77_estimate_answer(p_org uuid, p_live uuid, p_env text, p_session uuid, p_ticket uuid) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   -- Administrators and managers, like the estimates on that page.
   PERFORM app.b026_account_staff(p_org, p_live, p_env, p_session);
   IF NOT app.b013_approvals_enabled(p_org) THEN RETURN NULL; END IF;
-  RETURN (SELECT jsonb_build_object('name', c.display_name, 'approved', d.decision = 'approved')
+  RETURN (SELECT jsonb_build_object('name', c.display_name, 'confirm', d.decision = 'approved' AND t.status::text NOT IN ('closed','cancelled'))
     FROM app.b013_estimate_heads h
+    JOIN public.maintenance_tickets t ON t.org_id = h.org_id AND t.id = h.ticket_id
     JOIN app.b013_estimate_versions v ON v.org_id = h.org_id AND v.ticket_id = h.ticket_id AND v.id = h.current_version_id
     JOIN app.b013_estimate_decisions d ON d.org_id = v.org_id AND d.ticket_id = v.ticket_id AND d.version_id = v.id
     JOIN public.contacts c ON c.org_id = v.org_id AND c.id = v.designated_contact_id

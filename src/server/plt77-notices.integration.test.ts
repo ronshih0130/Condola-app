@@ -110,6 +110,17 @@ test("PLT-77-AC3: the helper's group link of this tenant ends in the same step, 
       FROM line_account_links l WHERE l.id=$1 RETURNING id::text`, [who.link.id, who.lease, randomBytes(32).toString("hex"), linked])).id as string;
   const ended = async (id: string) => (await one("SELECT ended_at IS NOT NULL e FROM app.helper_group_setups WHERE id=$1", [id])).e;
   const mine = await group(f, true), theirs = await group(other, false);
+  // The helper holds the row and may still need the lease: the cancel gives up at once and changes nothing.
+  await withClient(async c => {
+    await c.query("BEGIN");
+    try {
+      await c.query("SELECT 1 FROM app.helper_group_setups WHERE id=$1 FOR UPDATE", [mine]);
+      await assert.rejects(cancel(f.contact), (e: { cause?: { code?: string; message?: string } }) => e.cause?.code === "55P03" && /could not obtain lock/.test(e.cause.message ?? ""));
+      await c.query("INSERT INTO app.helper_urgent_items(org_id,lease_id,setup_id,word) VALUES($1,$2,$3,'漏水')", [ORG_ID, f.lease, mine]);
+      await c.query("COMMIT");
+    } catch (error) { await c.query("ROLLBACK"); throw error; }
+  });
+  assert.deepEqual([(await linkOf(f.contact)).status, await ended(mine)], ["linked", false]);
   await cancel(f.contact);
   assert.deepEqual([await ended(mine), await ended(theirs)], [true, false]);
   await cancel(other.contact);

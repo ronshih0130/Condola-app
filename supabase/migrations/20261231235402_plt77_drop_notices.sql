@@ -27,10 +27,12 @@ BEGIN
   END LOOP;
 
   -- The helper's group link that waits for, or was made by, this person's LINE account on this contact's leases.
-  UPDATE app.helper_group_setups s SET ended_at = now()
-    FROM app.b033_line_identities i, app.plt77_join_cancellations x
-   WHERE x.id = p_cancellation AND s.org_id = p_org AND s.lease_id = ANY(x.tenant_lease_ids) AND s.ended_at IS NULL
-     AND i.id = s.line_identity_id AND i.user_id = p_user;
+  -- The helper locks this row before the lease, and here the lease is already held: never wait for it. A busy row
+  -- refuses this attempt (55P03), nothing is written, and the server tries again.
+  UPDATE app.helper_group_setups SET ended_at = now() WHERE id IN (
+    SELECT s.id FROM app.helper_group_setups s JOIN app.b033_line_identities i ON i.id = s.line_identity_id AND i.user_id = p_user
+      JOIN app.plt77_join_cancellations x ON x.id = p_cancellation AND s.lease_id = ANY(x.tenant_lease_ids)
+     WHERE s.org_id = p_org AND s.ended_at IS NULL FOR NO KEY UPDATE OF s NOWAIT);
 
   -- Half-finished joins, LINE links and Email codes for this contact cannot be completed any more.
   UPDATE app.b033_line_flows SET consumed_at = clock_timestamp() WHERE id IN (

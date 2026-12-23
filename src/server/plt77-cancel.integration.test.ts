@@ -10,6 +10,7 @@ import { FlowError } from "./errors";
 import { EsignRepo } from "./esign/repo";
 import { ORG_ID } from "./ids";
 import { cancelJoin, joinVersionOn, type DetachInput } from "./join-cancel";
+import { joinCard } from "./join-card";
 import { requireOrgScope } from "./org-guard";
 import { ensureSandbox } from "./sandbox";
 import { insertTestAuthSession } from "./test-auth-session";
@@ -194,6 +195,8 @@ test("PLT-77: practice mode cancels nothing, on the server and in the database",
   const asked = { contactId: contact, version, reason: REASON, idempotencyKey: randomUUID() };
   await assert.rejects(cancelJoin(practice, asked), refused("errors.forbidden"));
   await assert.rejects(cancelJoin({ ...staff, orgId: sandboxId }, asked), refused("errors.forbidden"));
+  const card = await joinCard(practice, contact);
+  assert.deepEqual([card?.joined?.offer, card?.joined?.practice], [null, true], "the page does not offer it either");
   // Straight to the database, each of the two commands.
   const db = (sql: string, values: unknown[]) => tx(staff.userId, c => asService(c, () => c.query(sql, values)), requireOrgScope(practice));
   const only42501 = (e: { code?: string; cause?: { code?: string } }) => (e.cause?.code ?? e.code) === "42501";

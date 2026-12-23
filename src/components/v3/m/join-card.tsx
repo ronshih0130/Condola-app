@@ -15,7 +15,7 @@ function Records({ card }: { card: JoinCard }) {
 
 /** PLT-74-AC7 and PLT-77-AC1. Only an administrator gets the link; the server refuses everyone else too. */
 function JoinedCard({ card, kind, contactId, name }: { card: JoinCard; kind: "tenant" | "owner"; contactId: string; name: string }) {
-  const { method, at, offer } = card.joined!;
+  const { method, at, offer, practice } = card.joined!;
   return <section className="v3-invite" data-testid="join-card" aria-labelledby={`join-card-${contactId}`}>
     <h2 id={`join-card-${contactId}`}>{copy.joined}</h2>
     <dl className="v3-invite-kv">
@@ -24,7 +24,7 @@ function JoinedCard({ card, kind, contactId, name }: { card: JoinCard; kind: "te
     </dl>
     <p>{copy.check[kind]}</p>
     {offer ? <div className="v3-invite-actions"><CancelJoin contactId={contactId} name={name} offer={offer}
-      idempotencyKey={randomUUID()} action={actionCancelJoin} /></div> : <p>{copy.askAdmin}</p>}
+      idempotencyKey={randomUUID()} action={actionCancelJoin} /></div> : !practice && <p>{copy.askAdmin}</p>}
     <Records card={card} />
   </section>;
 }

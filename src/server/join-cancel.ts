@@ -89,7 +89,7 @@ export async function cancelJoinOn(client: Client, session: Session, raw: Detach
   return detachContactOn(client, session, input);
 }
 
-/** A tenant answering at the same moment can hold the contact and wait for the lease. Nothing was written then. */
+/** Someone writing at the same moment can hold a row this needs and wait for one it has. Nothing was written then. */
 const RETRY = new Set(["40P01", "40001", "55P03"]);
 
 /** PLT-77 「取消這次加入」. */
@@ -105,6 +105,7 @@ export async function cancelJoin(session: Session, input: DetachInput): Promise<
     } catch (error) {
       const code = (error as { cause?: { code?: string } }).cause?.code;
       if (attempt === 3 || !code || !RETRY.has(code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 100 * attempt));
     }
   }
 }

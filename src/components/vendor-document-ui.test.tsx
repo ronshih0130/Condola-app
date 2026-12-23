@@ -74,8 +74,8 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     // Spec-Change: PLT-77-AC11 (stories.md). One v3-only read of the ended permission; null with brand_v3 OFF.
     // Spec-Change: PLT-77 (review 2026-12-22): one more v3-only read, who approved the estimate before the join was cancelled.
     'import { joinEstimateAnswer, joinVisitNotice } from "@/server/join-card";\n',
-    '  // PLT-77: the person who approved the current estimate may have had the join cancelled since.\n  const estimateAnswer = relay ? await joinEstimateAnswer(session, ticket.id).catch(() => null) : null;\n',
-    '        {estimateAnswer?.approved ? <EstimateApproverRemoved locale={session.locale} /> : null}\n',
+    '  // PLT-77: the person who approved the current estimate may have had the join cancelled since.\n  const estimateAnswer = relay ? await joinEstimateAnswer(session, ticket.id) : null;\n',
+    '        {estimateAnswer?.confirm ? <EstimateApproverRemoved locale={session.locale} /> : null}\n',
     '  // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.\n  const visitNotice = brandV3 && canWrite && session.kind==="staff" ? await joinVisitNotice(session,ticket.id).catch(()=>null) : null;\n',
     'import { loadStaffReopenOffer } from "@/server/b097-vendor-close";\nimport { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";\n',
     '  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, session, ticketId: ticket.id, status: ticket.status }) : null;\n',

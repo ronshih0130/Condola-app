@@ -148,7 +148,7 @@ async function answer(o: Joined, version: string, decision: "approved" | "reject
   assert.equal(r.status, "recorded", JSON.stringify(r));
 }
 
-test("PLT-77: a repair says when the person who approved its current estimate was removed, and the approval keeps its name", async () => {
+test("PLT-77: a repair says when the person who approved its current estimate was removed, and the approval keeps its name", async t => {
   await query(`UPDATE organizations SET feature_flags=feature_flags||'{"repair_approvals":true}' WHERE id=$1`, [ORG_ID]);
   await query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='repair_approvals'", [ORG_ID]);
   const o = await joined("owner"), kept = await joined("owner");
@@ -166,11 +166,34 @@ test("PLT-77: a repair says when the person who approved its current estimate wa
   assert.equal(await named(), true);
 
   await cancel(o.contact);
-  for (const who of [staff, team.manager]) assert.deepEqual(await joinEstimateAnswer(who, yes.ticket), { name: "Owner Fixture", approved: true }, who.role!);
+  for (const who of [staff, team.manager]) assert.deepEqual(await joinEstimateAnswer(who, yes.ticket), { name: "Owner Fixture", confirm: true }, who.role!);
   assert.equal(await named(), true);
   assert.deepEqual(await row(), before);
   assert.equal(before.d.decided_by, o.user);
-  assert.deepEqual(await joinEstimateAnswer(staff, no.ticket), { name: "Owner Fixture", approved: false });
+  assert.deepEqual(await joinEstimateAnswer(staff, no.ticket), { name: "Owner Fixture", confirm: false });
+  for (const [status, confirm] of [["resolved", true], ["closed", false], ["cancelled", false], ["triaged", true]] as const) {
+    await query("UPDATE maintenance_tickets SET status=$2::ticket_status WHERE id=$1", [yes.ticket, status]);
+    assert.deepEqual(await joinEstimateAnswer(staff, yes.ticket), { name: "Owner Fixture", confirm }, status);
+  }
+  // The session row is busy: read once more, then logged without any person, session or repair.
+  const log = t.mock.method(console, "error", () => {});
+  const busy = async (release: boolean) => withClient(async c => {
+    await c.query("BEGIN");
+    try {
+      await c.query("SELECT 1 FROM auth_sessions WHERE id=$1 FOR UPDATE", [staff.sessionId]);
+      const answer = joinEstimateAnswer(staff, yes.ticket);
+      if (release) {
+        while (!log.mock.callCount()) await new Promise(resolve => setTimeout(resolve, 2));
+        await c.query("ROLLBACK");
+      }
+      return await answer;
+    } finally { await c.query("ROLLBACK"); }
+  });
+  const tagged = () => log.mock.calls.filter(call => String(call.arguments[0]).startsWith("plt77_estimate_answer"));
+  assert.deepEqual([await busy(true), tagged().length], [{ name: "Owner Fixture", confirm: true }, 0]);
+  assert.deepEqual([await busy(false), tagged().length], [null, 1]);
+  assert.doesNotMatch(JSON.stringify(tagged()[0].arguments), new RegExp([staff.userId, staff.sessionId, yes.ticket, "Owner Fixture"].join("|")));
+  log.mock.restore();
   assert.equal(await joinEstimateAnswer(staff, waiting.ticket), null, "nobody approved it");
   assert.equal(await joinEstimateAnswer(staff, other.ticket), null, "another owner's approval");
   for (const who of [team.accountant, team.maintenance, { ...staff, userId: o.user, kind: "owner", role: null } as Session])

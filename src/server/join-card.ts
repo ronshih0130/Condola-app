@@ -2,6 +2,7 @@ import type { Client } from "pg";
 import { inviteSentAt } from "../lib/invite-mask";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { svc } from "./db";
+import { logServerError } from "./errors";
 import { joinVersionOn, openSigningsOn } from "./join-cancel";
 import { joinStateOn } from "./join-records";
 import { m176Admitted } from "./mgt176-payee";
@@ -12,7 +13,9 @@ import type { Session } from "./types";
 /** What the confirm dialog must say (PLT-77-AC2). Only for an administrator. */
 export type CancelJoinOffer = { version: string; company: string; both: boolean; signing: boolean; signed: boolean; closes: boolean };
 export type JoinCard = {
-  joined: { method: "line" | "email" | null; at: string | null; offer: CancelJoinOffer | null } | null;
+  joined: { method: "line" | "email" | null; at: string | null; offer: CancelJoinOffer | null;
+    /** Practice mode: there is nothing to cancel, so the page neither offers it nor names whom to ask. */
+    practice?: boolean } | null;
   /** AC9: inviting again is refused here. `promise` is false where the app would refuse the next join anyway. */
   closed: boolean;
   promise: boolean;
@@ -41,7 +44,8 @@ export async function joinCard(session: Session, contactId: string): Promise<Joi
   if (session.kind !== "staff" || !isUuid(contactId)) return null;
   session = await guardEffectiveSession(session, "props.view");
   if (!can(session, "props.view")) return null;
-  const admin = session.role === "admin" && can(session, "leases.edit");
+  const practice = session.environment !== "live";
+  const admin = !practice && session.role === "admin" && can(session, "leases.edit");
   const card = await svc(session.userId, client => withEffectiveAuthority(client, session, "props.view", async () => {
     const state = await joinStateOn(client, session.orgId, contactId);
     if (!state || (!state.joined && !state.cancellations.length)) return null;
@@ -61,6 +65,7 @@ export async function joinCard(session: Session, contactId: string): Promise<Joi
         method: state.method === "line" || state.method === "email" ? state.method : null,
         at: state.joinedAt && joinedAt(new Date(state.joinedAt)),
         offer: admin ? await offerOn(client, session, contactId, state.left ?? []) : null,
+        ...(practice ? { practice } : {}),
       } : null,
       closed: state.inviteClosed, promise: !state.inviteClosed && !refused,
       records: state.cancellations.map(x => ({ id: x.id, by: names.get(x.by) ?? "—", at: inviteSentAt(new Date(x.at)), reason: x.reason })),
@@ -92,9 +97,18 @@ export async function joinVisitNotice(session: Session, ticketId: string): Promi
 }
 
 /** Who answered the repair's current estimate, when that account's join as this owner was cancelled since. The answer
- * itself stays in the record. Null in every other case. */
-export type EstimateAnswerRemoved = { name: string; approved: boolean };
+ * itself stays in the record. `confirm`: an approval on a repair that is not closed or cancelled. Null in every other
+ * case, and when it can't be read: a busy session row refuses at once, so it is read once more, then logged. */
+export type EstimateAnswerRemoved = { name: string; confirm: boolean };
 export async function joinEstimateAnswer(session: Session, ticketId: string): Promise<EstimateAnswerRemoved | null> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await readEstimateAnswer(session, ticketId); } catch (error) {
+      if (attempt === 2) { logServerError("plt77_estimate_answer", error); return null; }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+}
+async function readEstimateAnswer(session: Session, ticketId: string): Promise<EstimateAnswerRemoved | null> {
   if (session.kind !== "staff" || !["admin", "manager"].includes(session.role ?? "") || !isUuid(ticketId)) return null;
   session = await guardEffectiveSession(session, "tickets.update");
   if (!can(session, "tickets.update")) return null;
