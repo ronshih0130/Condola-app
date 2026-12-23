@@ -289,7 +289,7 @@ test("T-ELIG: lease-end rule, paid month, partial void, pending payments (tenant
   // An ordinary pending tenant report, through the real tenant path.
   const pend = await fixture(); await invoice(pend, month, 300000, { dueOffset: 10 });
   const tenantSession: Session = { userId: pend.tenant.userId, sessionId: pend.tenant.sessionId, email: "", name: "T", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "en", calendar: "gregorian", leaseId: pend.lease, consent: pend.tenant.consent };
-  await recordPayment(tenantSession, { leaseId: pend.lease, amountMajor: 1000, paidOn: "2030-03-05", last5: "12345", reference: "" });
+  await recordPayment(tenantSession, { leaseId: pend.lease, amountMajor: 1000, paidOn: "2026-03-05", last5: "12345", reference: "" });
   await noStop(pend.lease, "pending tenant report", async () =>
     assert.equal((await stop("admin", pend.lease, month, "written_off")).code, "pending", "B-124 S2: stopped with a pending tenant report"));
   const staffPend = await fixture(); await invoice(staffPend, month, 1000);
@@ -454,7 +454,7 @@ test("T-PRIV: the reason is never readable by the lease's tenant or the property
 test("T-RACE: payment paths vs the writer — rollback only when nothing can absorb the payment; B-087's own error", async () => {
   await requireWriter(); await flag(true);
   const month = "2030-08", other = "2030-09";
-  const record = (leaseId: string, amountMajor: number) => recordPayment(admin(), { leaseId, amountMajor, paidOn: "2030-08-05", last5: "12345", reference: "" });
+  const record = (leaseId: string, amountMajor: number) => recordPayment(admin(), { leaseId, amountMajor, paidOn: "2026-08-05", last5: "12345", reference: "" });
   const pays = async (lease: string) => (await db.query("SELECT p.id, p.status::text, p.amount_minor::text a, coalesce((SELECT sum(amount_minor) FROM payment_allocations x WHERE x.payment_id=p.id),0)::text alloc FROM payments p WHERE lease_id=$1", [lease])).rows;
   // Payment first: a staff record holds the invoice rows; the writer waits, then void is refused / write-off takes the rest.
   for (const kind of ["void", "written_off"] as const) {
@@ -502,7 +502,7 @@ test("T-RACE: payment paths vs the writer — rollback only when nothing can abs
     const t: Session = { userId: f.tenant.userId, sessionId: f.tenant.sessionId, email: "", name: "T", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "en", calendar: "gregorian", leaseId: f.lease, consent: f.tenant.consent };
     const a = await open(); await a.c.query("BEGIN");
     await viaClient(a.c, WRITER, "admin", [randomUUID(), f.lease, `${month}-01`, "written_off", "gone", await ticks(f.lease, month)]);
-    const p = recordPayment(t, { leaseId: f.lease, amountMajor: 1000, paidOn: "2030-08-05", last5: "12345", reference: "" }).then(v => ({ v }), e => ({ e }));
+    const p = recordPayment(t, { leaseId: f.lease, amountMajor: 1000, paidOn: "2026-08-05", last5: "12345", reference: "" }).then(v => ({ v }), e => ({ e }));
     await blockedBy(a.pid, "tenant report behind the writer's B-087 key");
     await a.c.query("COMMIT");
     const out = await p;
@@ -513,7 +513,7 @@ test("T-RACE: payment paths vs the writer — rollback only when nothing can abs
   {
     const f = await fixture(); await invoice(f, month, 100000, { dueOffset: 5 });
     const t: Session = { userId: f.tenant.userId, sessionId: f.tenant.sessionId, email: "", name: "T", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "en", calendar: "gregorian", leaseId: f.lease, consent: f.tenant.consent };
-    await recordPayment(t, { leaseId: f.lease, amountMajor: 300, paidOn: "2030-08-05", last5: "12345", reference: "" });
+    await recordPayment(t, { leaseId: f.lease, amountMajor: 300, paidOn: "2026-08-05", last5: "12345", reference: "" });
     assert.equal((await stop("admin", f.lease, month, "written_off")).code, "pending");
   }
   // No confirmed payment of these leases is left partly unallocated.
