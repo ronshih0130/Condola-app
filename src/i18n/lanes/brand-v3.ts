@@ -113,6 +113,10 @@ const todayCopy = {
     // 2026-11-16 by standing delegation) adds 「處理中 {n} 件」 and 管理方 as the last waiting party, verbatim.
     confirmCostSummary: "核對 {count} 筆費用", dispatchSummary: "派工 {count} 件", reEstimateSummary: "重新估價 {count} 件",
     inProgressSummary: "處理中 {count} 件",
+    // MGT-191-AC4: the phrases for the leases' rows, each at the place its row has.
+    companySignSummary: "代表公司簽署 {count} 份", leaseCreateSummary: "建立 {count} 份租約", leaseInviteSummary: "邀請租客 {count} 件", leaseSignSummary: "簽約 {count} 份",
+    companySignSummaryOne: "代表公司簽署 1 份", leaseCreateSummaryOne: "建立 1 份租約", leaseInviteSummaryOne: "邀請租客 1 件", leaseSignSummaryOne: "簽約 1 份",
+    inviteResendSummary: "再寄 {count} 份邀請", inviteResendSummaryOne: "再寄 1 份邀請",
     replySummary: "回覆 {count} 則", bankSummary: "對帳 {count} 筆", monthCloseSummary: "月結 {count} 個月",
     // T-SETUP (Round 7 batch 3, GS-47; approved 2026-11-16 by standing delegation): new words verbatim from screens.md.
     setupHeadline: "{name}，還有 {k} 個設定步驟尚未完成。", setupHeadlineNoName: "還有 {k} 個設定步驟尚未完成。",
@@ -154,6 +158,9 @@ const todayCopy = {
     monthClose: "Close the month", monthCloseTitle: "Month-close", monthCloseLine: "Month {month} not closed yet · {count} owners waiting for owner statements", monthCloseOnlyLine: "Month {month} not closed yet",
     confirmCostSummary: "Check {count} costs", dispatchSummary: "Dispatch {count} items", reEstimateSummary: "Re-estimate {count} items",
     inProgressSummary: "In progress: {count} items",
+    companySignSummary: "Sign {count} leases for the company", leaseCreateSummary: "Create {count} leases", leaseInviteSummary: "Invite tenants: {count} leases", leaseSignSummary: "Get {count} leases signed",
+    companySignSummaryOne: "Sign 1 lease for the company", leaseCreateSummaryOne: "Create 1 lease", leaseInviteSummaryOne: "Invite tenants: 1 lease", leaseSignSummaryOne: "Get 1 lease signed",
+    inviteResendSummary: "Resend {count} invitations", inviteResendSummaryOne: "Resend 1 invitation",
     replySummary: "Reply to {count} messages", bankSummary: "Reconcile {count} lines", monthCloseSummary: "Close {count} month",
     setupHeadline: "Good morning, {name}. Steps left before setup is done: {k}.", setupHeadlineNoName: "Steps left before setup is done: {k}.",
   },
@@ -201,8 +208,8 @@ export function brandV3OwnerStateCopy(locale: Locale) {
 // tone-formal-r16; added under the heading by the CoS 2026-12-05 (tier 2). No one-off/other-source proposals.
 export function brandV3OwnerReportCopy(locale: Locale) {
   return locale === "en"
-    ? { rent: "Rent income", title: "Owner statement · {month}", empty: "No owner statements yet", emptyNote: "After the first month ends, rent, management fees and company-advanced costs will appear here.", note: "Opening this owner statement does not constitute confirmation or agreement.", source: "View source", sourceLine: "{n} confirmed payments · {date}" }
-    : { rent: "租金收入", title: "{month} 月月報", empty: "尚無月報", emptyNote: "第一個月結束後，此處會顯示租金、管理費和公司代墊的明細。", note: "打開月報不構成確認或同意。", source: "查來源", sourceLine: "{n} 筆已確認的繳款・{date}" };
+    ? { title: "Owner statement · {month}", empty: "No owner statements yet", emptyNote: "After the first month ends, rent, management fees and company-advanced costs will appear here.", note: "Opening this owner statement does not constitute confirmation or agreement.", source: "View source", sourceLine: "{n} confirmed payments · {date}" }
+    : { title: "{month} 月月報", empty: "尚無月報", emptyNote: "第一個月結束後，此處會顯示租金、管理費和公司代墊的明細。", note: "打開月報不構成確認或同意。", source: "查來源", sourceLine: "{n} 筆已確認的繳款・{date}" };
 }
 // O-HOME / O-EST / O-EMPTY / O-STATES, revision 9. FE-OWNEMPTY (2026-11-15) replaces the zero-lead title fallback.
 export function brandV3OwnerHomeCopy(locale: Locale) {

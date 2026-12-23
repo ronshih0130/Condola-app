@@ -56,7 +56,7 @@ export const propertyNewCopy = {
   ownerProperties: "物件：{names}",
   ownerPropertiesMore: "物件：{names} 等 {n} 個",
   ownerNoProperty: "尚無物件",
-  skip: "先跳過，之後再補",
+  skip: "先跳過屋主，建立物件", // adopted 2026-12-22
   ownerName: "屋主姓名",
   moreContact: "加上手機或 Email（選填）",
   phone: "手機",

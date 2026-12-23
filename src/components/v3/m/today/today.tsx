@@ -5,7 +5,8 @@ import { dictionary, makeT, translate, type Locale } from "../../../../i18n";
 import { brandV3TodayCopy, brandV3NavigationCopy, brandV3SnoozeCopy } from "../../../../i18n/lanes/brand-v3";
 import { hasMonthlyFigure, monthlyBillTotals, returnLabel, rowKey, snoozeChoices, todayOverview, todayRowHref, todaySignings, type SnoozeChoice, type TodayCollapsed, type TodayMonthly, type TodayTurns, type TodayRow, type TodayMore, type TodaySource, type WaitingParty } from "../../../../lib/b3-today";
 import { signingDate3 } from "../../../../lib/esign-signer-v3";
-import { EMPTY_ACTIONS, emptyActionAllowed, resolveEmptyCta } from "../../../../lib/empty-cta";
+import { setupCopy } from "../../../../i18n/lanes/brand-v3-setup";
+import { EMPTY_ACTIONS, emptyActionAllowed, resolveEmptyCta, type EmptyAction } from "../../../../lib/empty-cta";
 import { formatDate, moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { formatTaipeiDate } from "../../../../server/time";
@@ -230,14 +231,39 @@ export function NoBills({ month, preview, locale }: { month: number; preview: bo
         {preview && <Link className="btn txt" href={BILLS_PATH} data-testid="today-preview-bills">{copy.previewLink}</Link>}</div>
     </section></>;
 }
-/** T-SETUP (GS-47 = A): while the next visible setup step is 邀請租客 or 租客加入 (2–3 of 4), 今天 shows only the
+/** Brand 3.0 set-up: a company that already works keeps its rows; only a page without any shows the checklist alone. A lease
+ * that waits for a signature stands above the checklist (MGT-210), so it isn't counted here. A source that couldn't be read
+ * is not "no rows". */
+function workDuringSetup(loaded: ReturnType<typeof todayOverview>, turns: TodayTurns): boolean {
+  if (loaded.state !== "ready") return loaded.state === "unavailable";
+  const signings = todaySignings(turns);
+  return loaded.missing.length > 0 || loaded.mineCount + loaded.othersCount + loaded.collapsed.length > signings.mine.length + signings.others.length;
+}
+/** T-SETUP (GS-47 = A, R19-SETUP-0): Brand 3.0 steps show only the checklist from 0／4 on. Before those steps: while the next visible setup step is 邀請租客 or 租客加入 (2–3 of 4), 今天 shows only the
  * checklist. Returns the steps still left, or null when normal 今天 applies (flag OFF, 0–1 steps, done, other roles). */
 export function setupOnlyRemaining(setup: SetupProgress | undefined, role: Session["role"]): number | null {
   if (!setup || (role !== "admin" && role !== "manager")) return null;
   const list = setup.checklist;
-  if (!setup.checklistOn || !list || list.completedAt || !setup.hasUnits) return null;
+  if (!setup.checklistOn || !list || list.completedAt || (!setup.hasUnits && !setup.v3)) return null;
   const next = list.steps.find(step => !step.done);
-  return next && next.index >= 2 ? list.total - list.completed : null;
+  return next && (setup.v3 || next.index >= 2) ? list.total - list.completed : null;
+}
+/** MGT-54-AC9, R19-SETUP-0 and R19-SETUP-0-PH: the first step. A computer imports many at once; a phone adds one property. */
+function SetupStart({ setup, locale }: { setup: SetupProgress; locale: Locale }) {
+  const allowed = (action: EmptyAction) => emptyActionAllowed(action, setup, key => setup.permissions.includes(key));
+  const t = makeT(locale), copy = setupCopy[locale];
+  if (!allowed(EMPTY_ACTIONS.property)) return null;
+  return <>
+    <div className="v3-today-setup-wide" data-testid="setup-start-wide">
+      <div className="es-primary"><Link className="btn pri" href={EMPTY_ACTIONS.import.href}>{copy.importAll}</Link></div>
+      <div className="es-links"><Link href={EMPTY_ACTIONS.property.href}>{t(EMPTY_ACTIONS.manual.key)}</Link>
+        {allowed(EMPTY_ACTIONS.sample) && <Link href={EMPTY_ACTIONS.sample.href}>{t(EMPTY_ACTIONS.sample.key)}</Link>}</div>
+    </div>
+    <div className="v3-today-setup-phone" data-testid="setup-start-phone">
+      <EmptyPrimary action={EMPTY_ACTIONS.property} locale={locale} />
+      {copy.phoneImport && <p>{copy.phoneImport}</p>}
+    </div>
+  </>;
 }
 function SetupCard({ setup, locale, only = false }: { setup: SetupProgress; locale: Locale; only?: boolean }) {
   const permitted = (key: PermKey) => setup.permissions.includes(key);
@@ -250,6 +276,13 @@ function SetupCard({ setup, locale, only = false }: { setup: SetupProgress; loca
   const next = setup.checklist.steps.find(step => !step.done);
   const visibleSetup = { ...setup, step: (next?.index ?? 4) as SetupProgress["step"] };
   const cta = resolveEmptyCta({ page: "DASH", setup: visibleSetup, can: permitted });
+  if (setup.v3 && !setup.checklist.completedAt) {
+    // On a phone only 「邀請租客」 is pinned above the tab bar, and only while the list stands alone.
+    return <div className={`card v3-today-setup${only && visibleSetup.step >= 2 ? " v3-today-setup-only" : ""}`}><OnboardingProgress progress={visibleSetup} locale={locale} cta={cta} />
+      {visibleSetup.step === 0 ? <SetupStart setup={visibleSetup} locale={locale} />
+        : visibleSetup.step === 1 && cta.primary ? <EmptyPrimary action={cta.primary} locale={locale} /> : null}
+    </div>;
+  }
   if (!setup.checklist.completedAt && setup.hasUnits && visibleSetup.step < 2) {
     const action = next?.id === "company" ? EMPTY_ACTIONS.company : next?.id === "unit" ? EMPTY_ACTIONS.unit : null;
     if (emptyActionAllowed(action, setup, permitted)) cta.primary = action;
@@ -285,7 +318,7 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
     || (setup.checklistOn && !!setup.checklist && !setup.checklist.completedAt && setup.checklist.steps.some(step => !step.done)));
   const noTurnsDuringSetup = setupPending && (overview.state === "off" || (overview.state === "ready" && !partial && !overview.mineCount && !overview.othersCount));
   const name = session.name.trim();
-  const setupLeft = setupOnlyRemaining(setup, session.role);
+  const setupLeft = setup?.v3 && workDuringSetup(loaded, turns) ? null : setupOnlyRemaining(setup, session.role);
   if (setup && setupLeft !== null) {
     // Checklist only: no turn groups, waiting groups, number block, interim KPIs or supporting line (GS-47). The one
     // exception is a lease that waits for a signature: the first one is usually signed during set-up (MGT-210).
@@ -313,11 +346,12 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   let supporting = "";
   if (overview.state === "ready" && !partial) {
     // T-HEAD-VAR: same kind order as the 輪到你 group (MGT-148-AC3, MGT-149-AC4), incl. 「處理中 {n} 件」.
-    const summaries = { payments: "paymentSummary", confirmCost: "confirmCostSummary", dispatch: "dispatchSummary", reEstimate: "reEstimateSummary",
-      inProgress: "inProgressSummary", reply: "replySummary", bank: "bankSummary", monthClose: "monthCloseSummary",
+    const summaries = { companySign: "companySignSummary", payments: "paymentSummary", confirmCost: "confirmCostSummary", dispatch: "dispatchSummary", reEstimate: "reEstimateSummary",
+      inProgress: "inProgressSummary", reply: "replySummary", leaseCreate: "leaseCreateSummary", leaseInvite: "leaseInviteSummary",
+      leaseSign: "leaseSignSummary", bank: "bankSummary", monthClose: "monthCloseSummary", inviteResend: "inviteResendSummary",
       renewal: "renewalSummary", early: "earlySummary", vacant: "vacantSummary" } as const;
     const actions = (Object.keys(summaries) as (keyof typeof summaries)[]).flatMap(kind => overview.counts[kind]
-      ? [translate(copy, summaries[kind], { count: overview.summary[kind] })] : []);
+      ? [translate(copy, overview.summary[kind] === 1 && `${summaries[kind]}One` in copy ? `${summaries[kind]}One` : summaries[kind], { count: overview.summary[kind] })] : []);
     supporting = (actions.length ? actions.join(copy.separator) + copy.summaryEnd : "")
       + (overview.othersCount ? translate(copy, "waitingSummary", { count: overview.othersCount, parties: waitingParties(copy, overview.waiting) }) : "");
   }

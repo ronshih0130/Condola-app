@@ -10,6 +10,7 @@ import ts from "typescript";
 import * as names from "../lib/cookie-names";
 import * as auth from "./auth";
 import * as card from "./invite-accept-v3";
+import { coldStart } from "../../cold-start.mjs";
 import { cookie as lineCookieValue } from "./line/login-routes";
 import * as scope from "./org-scope";
 import * as origin from "./public-origin";
@@ -26,9 +27,9 @@ function environment(t: TestContext, value: string) {
 /** The deployed entry itself, around an app that answers with `response`. */
 async function deployed(response: Response): Promise<Response> {
   const source = readFileSync(new URL("../../custom-worker.mjs", import.meta.url), "utf8").replace(/^import .*;$/gm, "").replace("export default worker;", "worker;");
-  const worker = runInNewContext(source, { handler: { fetch: async () => response }, cjkFont: null, latinFont: null, Request, console }) as
+  const worker = runInNewContext(source, { handler: { fetch: async () => response }, cjkFont: null, latinFont: null, coldStart, Request, console }) as
     { fetch: (request: Request, env: Record<string, string | undefined>, ctx: unknown) => Promise<Response> };
-  return worker.fetch(new Request("https://app.condola.app/"), { CONDOLA_ENV: process.env.CONDOLA_ENV }, {});
+  return worker.fetch(new Request("https://app.condola.app/"), { CONDOLA_ENV: process.env.CONDOLA_ENV }, { waitUntil: () => {} });
 }
 /** Just the two scopes: a line replaces or removes the cookie of its own name and scope. Older cookies are sent first. */
 function browser(cookies: [name: string, wide: boolean, value: string][]) {

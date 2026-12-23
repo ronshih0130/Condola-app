@@ -10,6 +10,9 @@ import { lockOwnerMonths } from "./owner-open-month";
 /** The day by which reports choose and order a payment. What people see is always `paid_on`. */
 export const paymentMonthDaySql = (payment: string) => `coalesce(${payment}.report_month, ${payment}.paid_on)`;
 
+/** The day that decides a payment's turn on its bill. One that staff placed later (MGT-200-AC8) stands where the issued reports had it. */
+export const paymentTurnDaySql = (payment: string) => `coalesce(${payment}.bill_turn_on, ${payment}.report_month, ${payment}.paid_on)`;
+
 /** Written with `status='confirmed'`, in the same statement. */
 export const paymentReportMonthSql = (org: string, property: string, currency: string, day: string) =>
   `app.payment_report_month(${org}, ${property}, ${currency}::text, ${day})`;
@@ -53,4 +56,23 @@ export async function expenseReportMonth(client: Client, item: MonthItem, place:
       ${paymentReportMonthSql("$1::uuid", "$2::uuid", "$3", "$4::date")},
       (SELECT (max(date_trunc('month', m.period_month::timestamp)) + interval '1 month')::date FROM month_closes m WHERE m.org_id = $1)),
     date_trunc('month', $4::date::timestamp)::date)::text AS month`, [item.orgId, item.propertyId, item.currency.trim(), item.day])).month;
+}
+
+/**
+ * MGT-200: the later month a cost dated `day` counts in, because that owner's report is delivered or starts later. Null: its own month, also when
+ * the company closed that month, where a typed cost is refused.
+ */
+export async function lateCostMonth(client: Client, item: MonthItem): Promise<LateMonth | null> {
+  const late = await previewPaymentMonth(client, item);
+  if (!late || late.start) return late;
+  const { closed } = await one<{ closed: boolean }>(client,
+    "SELECT EXISTS (SELECT 1 FROM month_closes WHERE org_id = $1 AND period_month >= date_trunc('month', $2::date::timestamp)::date) AS closed", [item.orgId, item.day]);
+  return closed ? null : late;
+}
+
+/** Its first day, to store in expenses.report_month. Locks the owner months first: call it before any row is locked. */
+export async function placeLateCost(client: Client, item: MonthItem) {
+  await lockOwnerMonths(client, item.orgId);
+  const late = await lateCostMonth(client, item);
+  return late && `${late.month}-01`;
 }
