@@ -135,7 +135,7 @@ test("with old statistics, issuing a report asks for the permission of each row 
   const asked = (await calls()) - before;
   t.diagnostic(`one report asked for the permission of a row ${asked} times`);
   assert.equal((await q("SELECT 1 FROM invoices WHERE owner_statement_id=$1", [statementId])).length, 10);
-  assert.ok(asked < 15_000, `one report asked for the permission of a row ${asked} times`);
+  assert.ok(asked < 15_000, `the permission of a row was asked ${asked} times for one report`);
 });
 
 test("even a plan that joins row by row and uses no index reads each table once", async (t) => {
