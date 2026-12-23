@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { inviteAcceptCopy } from "../../../i18n/lanes/brand-v3-invite-accept";
 import { lineTenantCopy } from "../../../i18n/line-tenant";
@@ -64,7 +64,7 @@ function CardJoinHere({ token, from, shown, locale, onUnavailable, retry }: { to
   const [missing, setMissing] = useState(false), [refused, setRefused] = useState(false);
   const [kept, setKept] = useState<string | null>(null);
   const controller = useRef<ReturnType<typeof createInviteHandoff> | null>(null);
-  const queue = useRef<Promise<unknown>>(Promise.resolve()), had = useRef(false);
+  const queue = useRef<Promise<unknown>>(Promise.resolve()), had = useRef(false), pressed = useRef<string | null>(null);
   const copy = inviteAcceptCopy(locale), lineCopy = lineTenantCopy(locale);
   const { href } = handoff, both = line && portal, down = lineHandoffUnavailable(handoff);
   const { terms, privacy } = shown;
@@ -78,21 +78,31 @@ function CardJoinHere({ token, from, shown, locale, onUnavailable, retry }: { to
     if (!href && had.current) { setLine(false); setPortal(false); }
     had.current = !!href;
   }, [href]);
+  const tell = useCallback((url: string, agreed: boolean) =>
+    queue.current = queue.current.catch(() => {}).then(() => agreePhoneInvite(url, agreed, { terms, privacy })), [terms, privacy]);
   useEffect(() => {
     if (!href || !both) return;
     let live = true;
-    const tell = (agreed: boolean) => queue.current = queue.current.catch(() => {}).then(() => agreePhoneInvite(href, agreed, { terms, privacy }));
-    tell(true).then(() => { if (live) { setKept(href); setRefused(false); } },
+    tell(href, true).then(() => { if (live) { setKept(href); setRefused(false); } },
       () => { if (live) { setRefused(true); setLine(false); setPortal(false); } });
-    return () => { live = false; setKept(null); tell(false).catch(() => {}); };
-  }, [href, both, terms, privacy]);
+    return () => { live = false; setKept(null); };
+  }, [href, both, tell]);
   function press(url: string | null) {
-    if (url) return controller.current?.activate(url) ?? false;
+    if (url) {
+      const goes = controller.current?.activate(url) ?? false;
+      if (goes) pressed.current = url;
+      return goes;
+    }
     if (!both) setMissing(true);
     controller.current?.activate(null);
     return false;
   }
-  const tick = (set: (on: boolean) => void, other: boolean) => (on: boolean) => { set(on); if (on && other) setMissing(false); };
+  const tick = (set: (on: boolean) => void, other: boolean) => (on: boolean) => {
+    set(on);
+    if (on && other) setMissing(false);
+    // Only a person takes a tick back, and only before pressing: LINE may answer in a new tab that still needs both.
+    if (!on && both && href && pressed.current !== href) tell(href, false).catch(() => {});
+  };
   if (down) return <p role="status" data-testid="invite-v3-line-failed">{handoff.paused ? lineCopy.paused : lineCopy.unavailable}</p>;
   const go = both && kept === href ? href : null;
   return <>

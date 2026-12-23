@@ -146,6 +146,18 @@ test("PLT-76 AC11 ticks, one trip through LINE, and the join finishes with one c
  assert.equal(await consents(), before + 1);
 });
 
+test("PLT-76 AC11 LINE answers in a new tab after the card already prepared its next link: the pressed attempt still finishes", async () => {
+ const f = await phoneInvitation(db, contact, lease);
+ const { second, two, from } = await moved(f.token);
+ await second.agree(two.state);
+ const next = await second.prepare(f.token, from);
+ assert.notEqual(next.slot, two.slot);
+ assert.equal(await second.back(two, person()), "/liff?join=" + two.slot);
+ assert.equal((await second.view(two.slot)).config.joinTicked, true);
+ assert.equal((await second.finish(two.slot)).status, 200);
+ assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [f.id])).rows[0].status, "accepted");
+});
+
 test("PLT-76 AC11 only the LINE account confirmed in the last window is linked", async () => {
  const f = await phoneInvitation(db, contact, lease), started = person(), finished = person();
  const first = new Window(), second = new Window(), one = await first.prepare(f.token);

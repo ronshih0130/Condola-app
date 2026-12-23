@@ -1568,6 +1568,7 @@ test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never b
     trip = n;
     const html = await show({ line });
     assert.ok(html.includes(encodeURIComponent("/accept/" + alias + "?line=" + line)) && !html.includes("checkbox") && !html.includes("portal-email"));
+    assert.ok(html.includes("你目前登入的是另一個帳號。請先登出，再繼續加入Example。"), "said also when the invitation has no Email");
   }
   // The same after LINE came back to the window that started, where there is no card.
   trip = 0;

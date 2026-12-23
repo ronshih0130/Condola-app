@@ -16,7 +16,9 @@ import { PRIVACY_VERSION, TERMS_VERSION } from "../legal-versions";
 import { cookie, LINE_CSRF_COOKIE, phoneTicks } from "./login-routes";
 
 // PLT-76-AC11: the one card, LINE, then the join finishes by itself in the same window.
-for (const engine of ["chromium", "webkit"]) test("PLT-75 AC7 / PLT-76 AC11 " + engine + " joins in a second cookie store with one card", { timeout: 120000 }, async t => {
+// `newTab`: LINE opened as an app and answers in a new tab, while the card's tab is still there and becomes visible first.
+for (const engine of ["chromium", "webkit"]) for (const newTab of [false, true])
+test("PLT-75 AC7 / PLT-76 AC11 " + engine + " joins in a second cookie store with one card" + (newTab ? ", and LINE returns in a new tab" : ""), { timeout: 120000 }, async t => {
  if (engine === "chromium" ? !await mountedBrowserAvailable() : !existsSync(webkit.executablePath())) return t.skip("browser not installed");
  const browser = engine === "chromium" ? await launchMountedBrowser() : await webkit.launch({ timeout: 60000 });
  t.after(() => browser.close());
@@ -138,10 +140,30 @@ for (const engine of ["chromium", "webkit"]) test("PLT-75 AC7 / PLT-76 AC11 " + 
   assert.equal(calls.exchanges, 0);
   await b.waitForFunction(() => document.querySelector("[data-testid=invite-v3-line]")?.getAttribute("aria-busy") !== "true");
   await boxes.nth(0).check(); await boxes.nth(1).check();
-  const third = await tap(b, true);
-  assert.ok(third !== first && calls.mints === 3);
-  await b.goto(third);
-  await b.getByText("Home").waitFor();
+  let last = b;
+  if (newTab) {
+   // An app takes over the link: the page stays where it is.
+   await b.evaluate(() => window.addEventListener("click", event => { if ((event.target as Element).closest("a")) event.preventDefault(); }));
+   const link = b.locator('[data-testid="invite-v3-line"][href]');
+   await link.waitFor();
+   const state = new URL((await link.getAttribute("href"))!).searchParams.get("state")!;
+   await link.click();
+   const settled = b.waitForResponse(r => r.url().endsWith("/api/line/flows") && r.request().postDataJSON().handoff === "authorize");
+   await b.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+   await settled; await empty();
+   // The card sends its requests one after another, so once the next link is ready the old one has nothing left to say.
+   await boxes.nth(0).check(); await boxes.nth(1).check();
+   await link.waitFor();
+   assert.equal(calls.mints, 4);
+   last = await b.context().newPage();
+   last.setDefaultTimeout(6000);
+   await last.goto(origin + "/api/line/login/callback?" + new URLSearchParams({ state, code: randomProof() }));
+  } else {
+   const third = await tap(b, true);
+   assert.ok(third !== first && calls.mints === 3);
+   await b.goto(third);
+  }
+  await last.getByText("Home").waitFor();
   assert.deepEqual(ticked, [true]);
   assert.equal(joins.length, 1);
   assert.deepEqual(Object.keys(joins[0]).sort(), ["csrf", "flow", "ticked"]);
