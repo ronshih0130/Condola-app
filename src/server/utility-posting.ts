@@ -1081,7 +1081,8 @@ export async function confirmUtilityRun(session: Session, runId: string, within?
       amountMinor: legacy ? adjustments.billGapMinor : 0,
       description: BILL_GAP_DESCRIPTION,
     });
-    const billExpense = legacy ? { changed: false } : await syncVacantOwnerExpense(client, session, {
+    // Left to the owner: the registration never writes a bill, and one that 更正 entered later stays as it is (MGT-198-AC8e).
+    const billExpense = legacy || taipower.payer === "owner" ? { changed: false } : await syncVacantOwnerExpense(client, session, {
       ...ownerBase,
       amountMinor: taipowerBill ? taipower.billMinor ?? 0 : 0,
       description: TAIPOWER_BILL_DESCRIPTION,
