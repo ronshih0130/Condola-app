@@ -76,7 +76,7 @@ export function chargedTwice(own: MeterMonth, months: MeterMonth[]): { run: Mete
   const order = orderOf(own.inputs), found = new Map<MeterMonth, string[]>();
   for (const [space, span] of spans(own.inputs)) {
     const before = own.status === "pending_repost" ? order?.before?.[space] : undefined;
-    for (const run of months) {
+    for (const run of months.filter(run => run.month !== own.month)) {
       const other = spans(run.inputs).get(space);
       if (!other || !overlap(span, other)) continue;
       if (before?.beside.includes(run.id) && Math.max(span.from, other.from) >= before.from && Math.min(span.to, other.to) <= before.to) continue;
