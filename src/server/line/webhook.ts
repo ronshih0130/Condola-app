@@ -49,15 +49,18 @@ type Answering = {
   /** Group events only. It returns messages; it cannot send. */
   helper?: HelperResponder;
 };
+/** Workers gives the work after a response about 30 seconds. Reading by all events of one delivery together stops at half of that. */
+const DELIVERY_READ_MS = 15_000;
 /** Answers the events of one delivery, each at most once. Group danger messages and unsends go before everything else. */
 export async function answerEvents(recorded: readonly Recorded[], channel: HelperChannel, deps: Answering): Promise<void> {
+  const readBy = performance.now() + DELIVERY_READ_MS;
   /** true = nothing more may be said to this event: LINE repeated it, or its one reply token was used. */
   const answer = async ({ e, fresh }: Recorded): Promise<boolean> => {
     let messages: readonly LineReplyMessage[] = [], accepted: (() => Promise<void>) | undefined;
     if (shared(e)) {
       // An event LINE sends twice is never answered twice; the helper only makes sure an urgent item was saved.
       try {
-        const said = await deps.helper?.answer(e, channel, fresh);
+        const said = await deps.helper?.answer(e, channel, fresh, readBy);
         if (said) ({ messages, accepted } = said);
       } catch { console.warn("helper_group", "event_failed"); } // Coded only.
     } else if (fresh && (e.type === "message" || e.type === "postback")) {

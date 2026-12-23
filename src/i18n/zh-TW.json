@@ -1380,6 +1380,7 @@
  "i_send_reset": "寄送重設連結",
  "i_forgot_sent": "如果這個 Email 有租多啦帳號，重設連結已寄出，請於 60 分鐘內使用。沒收到請檢查垃圾郵件。",
  "i_test_mail_withheld": "測試環境只能寄信到指定的信箱，這次沒有寄出。",
+ "i_test_mail_limit": "今天的測試信已達上限，這次沒有寄出。請明天再試。",
  "i_reset_title": "設定新密碼",
  "i_reset_continue": "繼續重設密碼",
  "i_reset_continue_hint": "請按下按鈕後再設定新密碼。開啟這個頁面不會使用重設代碼。",

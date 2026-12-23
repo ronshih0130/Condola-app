@@ -54,7 +54,7 @@ test("saver: double-submit guard; same note keeps its request id, an edited note
   const bodies: Array<{ requestId: string; note: string | null; token: string }> = [];
   const responses: Array<Error | { status: number; body: unknown }> = [new Error("offline"), { status: 422, body: { status: "rejected_no_photo" } },
     { status: 409, body: { status: "rejected_conflict" } }, { status: 503, body: { status: "busy" } }, { status: 200, body: { status: "recorded" } },
-    { status: 409, body: { status: "rejected_closed" } }];
+    { status: 409, body: { status: "rejected_closed" } }, { status: 409, body: { status: "rejected_state" } }];
   let release!: () => void; const gate = new Promise<void>(r => { release = r; });
   const saver = createCompleteSaver({ fetch: async (url, init) => {
     assert.equal(url, "/api/vendor-jobs/case-complete");
@@ -71,8 +71,9 @@ test("saver: double-submit guard; same note keeps its request id, an edited note
   assert.equal(await saver.submit(TOKEN, "改了"), "failed", "busy server");
   assert.equal(await saver.submit(TOKEN, "改了"), "saved");
   assert.equal(await saver.submit(TOKEN, "改了"), "closed");
+  assert.equal(await saver.submit(TOKEN, "改了"), "estimate", "MGT-206-AC1: the estimate holds it; nothing is done or cleared");
   assert.equal(done, 2);
-  assert.deepEqual(bodies.map(b => [b.requestId, b.note]), [["id-1", "好了"], ["id-1", "好了"], ["id-2", "改了"], ["id-3", "改了"], ["id-3", "改了"], ["id-3", "改了"]]);
+  assert.deepEqual(bodies.map(b => [b.requestId, b.note]), [["id-1", "好了"], ["id-1", "好了"], ["id-2", "改了"], ["id-3", "改了"], ["id-3", "改了"], ["id-3", "改了"], ["id-3", "改了"]]);
   assert.ok(bodies.every(b => b.token === TOKEN));
 });
 
@@ -112,6 +113,24 @@ test("RV-JOB: 回報完工 is the solid primary only on an open accepted case wi
   assert.doesNotMatch(renderToStaticMarkup(<VendorCaseView {...props} stage="closed" report />), /回報完工/);
   assert.equal(renderToStaticMarkup(<CallTenant locale="zh-TW" phone="+886912345678" />),
     '<a class="v-token-secondary v-case-block" href="tel:+886912345678" data-testid="vendor-call-tenant">打電話給租客</a>');
+});
+
+test("MGT-206-AC1: 回報完工 stands under 其他 whatever the visit or a reported cost; an estimate leaves the reason and no link", () => {
+  const props = { locale: "zh-TW" as const, token: TOKEN, heading: "h", company: "x", stage: "open" as const, presetDate: null, scheduledOn: null, ownerWaitVersion: null, estimates: false };
+  const row = (over: Partial<Parameters<typeof VendorCaseView>[0]>) => renderToStaticMarkup(<VendorCaseView {...props} {...over} />)
+    .match(/<li class="v-case-completion"[^>]*>(.*?)<\/li>/)?.[1] ?? null;
+  const link = `<a href="/v/${TOKEN}/done">回報完工</a>`;
+  assert.equal(row({ completion: { need: null } }), link);
+  assert.equal(row({ completion: { need: "photo" } }), `${link}<p class="v-case-help">處理後照片　至少一張</p>`);
+  // The visit couldn't be read, the company checks a cost already reported, or the case was opened again: the row stays.
+  assert.equal(row({ completion: { need: null }, visitUnavailable: true }), link);
+  for (const relay of ["confirm_cost", "report_cost"] as const) assert.equal(row({ completion: { need: null }, relay }), link, relay);
+  assert.equal(row({ completion: { need: null }, reopened: { date: "12/1", reason: "漏水" } }), link);
+  assert.equal(row({ completion: { need: null }, relay: "dispatch" }), null, "the company dispatches again");
+  assert.equal(row({ completion: null }), null);
+  for (const [need, text] of [["pending_approval", "金額超過門檻，要等屋主核准才能開工。"], ["rejected", "屋主退回了估價"], ["more_information", "屋主要求補充資料"]] as const) {
+    assert.equal(row({ stage: need === "pending_approval" ? "owner_wait" : "open", completion: { need } }), `<span>回報完工</span><p class="v-case-help">${text}</p>`);
+  }
 });
 
 test("styles scoped with 44px targets; no outbound and no LINE in B-097/B-098 files", () => {
@@ -190,7 +209,7 @@ test("LPQ-26: the RV-DONE note survives the upload reload as a tab draft for thi
   // Codex r3: digest resolved -> vendor types -> restore callback runs: the typed text is never replaced.
   assert.match(source, /useEffect\(\(\) => \{ let live = true; void draft\.ready\.then\(text => \{ if \(live && text && !edited\.current\) setNote\(text\); \}\); return \(\) => \{ live = false; \}; \}, \[draft\]\)/);
   assert.match(source, /done: \(\) => \{ draft\.clear\(\); window\.location\.assign\(path\); \}/);
-  assert.match(source, /v-done-cancel" href=\{path\} onClick=\{\(\) => draft\.clear\(\)\}/);
+  assert.match(source, /v-done-cancel" href=\{path\} onClick=\{\(\) => \{ if \(!held\.current\) draft\.clear\(\); \}\}/, "kept only after an estimate's refusal (MGT-206-AC1)");
   assert.doesNotMatch(source, /localStorage/, "tab-scoped only");
   const empty = renderToStaticMarkup(<VendorDoneForm locale="zh-TW" token={TOKEN} company="x" photos={[]} messages={messages} />);
   assert.match(empty, /<textarea[^>]*><\/textarea>/, "server HTML starts with an empty note (no hydration mismatch)");

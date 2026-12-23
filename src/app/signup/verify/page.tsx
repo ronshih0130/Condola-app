@@ -48,6 +48,9 @@ export default async function VerifyPage({
           <div className="alert warn" data-testid="signup-mail-wait">{t("i_signup_mail_wait")}</div>
         ) : null}
         {!withheld && params.ack !== "1" && params.resent === "1" && !params.mail ? <div className="alert ok">{t("i_signup_resent")}</div> : null}
+        {params.error === "recipient" || params.error === "mail_limit" ? (
+          <div className="alert bad" data-testid="signup-mail-refused">{t(params.error === "recipient" ? "i_test_mail_withheld" : "i_test_mail_limit")}</div>
+        ) : null}
         {params.error === "duplicate" ? (
           <div className="alert bad" data-testid="signup-duplicate">
             <p>{t("i_signup_dup")}</p>

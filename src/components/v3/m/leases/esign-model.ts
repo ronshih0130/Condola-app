@@ -52,8 +52,15 @@ export function refusalSentence(reason: string | undefined, name = "", company =
     case "resend_too_soon": return seconds && seconds > 0 ? esignText(c.resendSoon, { n: Math.ceil(seconds) }) : c.saveFailure;
     case "resend_limit": return company ? esignText(c.resendLimit, { company }) : c.saveFailure;
     case "recipient": return c.recipientFailure;
+    case "mail_limit": return c.mailLimitFailure;
+    case "mail_signers": return c.mailSignersFailure;
     default: return c.saveFailure;
   }
+}
+/** The new-lease form: a refusal by the daily limit of test Emails saves no lease, and says so first. */
+export function createRefusalSentence(reason: string | undefined, name = "", company = "", locale: Locale = "zh-TW"): string {
+  const sentence = refusalSentence(reason, name, company, undefined, locale);
+  return reason === "mail_limit" || reason === "mail_signers" ? esignCopy(locale).leaseNotCreated + (locale === "en" ? " " : "") + sentence : sentence;
 }
 export function sendRefusal(form: SendForm, pair: string, signer: string, date: string, view: SigningView): Refusal | null {
   if (view.mode === "online" && ["open", "halted"].includes(view.state)) return "open";
