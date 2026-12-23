@@ -13,10 +13,18 @@ lineNowWorld();
 const TABLES = ["app.b120_handoff_events", "app.b120_handoff_recipients", "app.b120_handoff_deliveries", "app.b033_push_reservations"];
 const waiting = async () => (await db.query("SELECT count(*)::int n FROM app.b120_handoff_deliveries WHERE status='pending'")).rows[0].n as number;
 
-/** Next to one waiting payment message: `more` copies of it, of these kinds in turn. Nothing of it stays after `work`. */
-async function among<T>(more: number, kinds: string[], work: () => Promise<T>): Promise<T> {
+/** Next to one waiting payment message: `more` copies of it, of these kinds in turn. Nothing of it stays after `work`.
+ *  `only`: no other message was ever written, and the statistics are from this one. */
+async function among<T>(more: number, kinds: string[], work: () => Promise<T>, only = false): Promise<T> {
   await db.query("BEGIN");
   try {
+    if (only) {
+      for (const table of TABLES.slice(0, 3)) await db.query(`ALTER TABLE ${table} DISABLE TRIGGER ALL`);
+      await db.query("DELETE FROM app.b120_handoff_deliveries WHERE status<>'pending'");
+      await db.query("DELETE FROM app.b120_handoff_recipients WHERE id NOT IN (SELECT recipient_id FROM app.b120_handoff_deliveries)");
+      await db.query("DELETE FROM app.b120_handoff_events WHERE id NOT IN (SELECT event_id FROM app.b120_handoff_recipients)");
+      await db.query(`ANALYZE ${TABLES.slice(0, 3).join(",")}`);
+    }
     await copyMessage(more, kinds);
     // What the copies are about.
     await db.query("ALTER TABLE payments DISABLE TRIGGER USER");
@@ -45,8 +53,11 @@ async function copyMessage(more: number, kinds: string[]) {
 async function asks(sql: string, values: unknown[] = []) {
   await db.query("SET LOCAL track_functions='all'");
   await db.query("SET LOCAL statement_timeout='20s'");
+  // The counters of a connection also hold what it did before.
+  const asked = async () => (await db.query("SELECT coalesce(sum(calls),0)::int n FROM pg_stat_xact_user_functions WHERE schemaname='app' AND funcname='line_now_kind'")).rows[0].n as number;
+  const before = await asked();
   await db.query(sql, values);
-  return (await db.query("SELECT coalesce(sum(calls),0)::int n FROM pg_stat_xact_user_functions WHERE schemaname='app' AND funcname='line_now_kind'")).rows[0].n as number;
+  return await asked() - before;
 }
 
 /** How many rows of messages this statement reads. */
@@ -86,7 +97,7 @@ test("with statistics from one waiting message, every run asks for the kind of e
     assert.ok(many >= Math.min(each, 200) && many <= each + alone + 20, `${name}: ${alone} alone, ${many} among 1001`);
   }
 });
-test("what runs inside a save reads a few rows of messages, however many wait", { timeout: 120_000 }, async () => {
+for (const only of [false, true]) test(`what runs inside a save reads a few rows of messages, however many wait${only ? ", with statistics from the first message ever" : ""}`, { timeout: 120_000 }, async () => {
   // The payment is the one of the first message: the save closes it.
   const save = `UPDATE payments SET status='reversed' WHERE id='${await paidThenCutOff()}'`;
   await db.query("UPDATE app.b120_handoff_deliveries SET checked=true WHERE status='pending'");
@@ -100,7 +111,7 @@ test("what runs inside a save reads a few rows of messages, however many wait", 
       if (sql === save) assert.equal((await db.query("SELECT status||'/'||reason s FROM app.b120_handoff_deliveries WHERE claim_id=(SELECT claim_id FROM sample)")).rows[0].s, "suppressed/not_needed");
       return n;
     };
-    const alone = await among(0, ["payment_confirmed"], count), many = await among(1000, ["payment_confirmed"], count);
+    const alone = await among(0, ["payment_confirmed"], count, only), many = await among(1000, ["payment_confirmed"], count, only);
     assert.ok(many <= alone + 5, `${name} reads ${alone} rows alone, ${many} among 1001`);
   }
 });

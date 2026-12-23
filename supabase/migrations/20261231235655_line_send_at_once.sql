@@ -138,8 +138,12 @@ UPDATE app.b120_handoff_deliveries d SET close_at=app.line_now_close_at(e)
  FROM app.b120_handoff_recipients h JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
  WHERE h.org_id=d.org_id AND h.id=d.recipient_id;
 ALTER TABLE app.b120_handoff_deliveries ALTER COLUMN close_at SET DEFAULT clock_timestamp()+interval '72 hours', ALTER COLUMN close_at SET NOT NULL;
-CREATE INDEX b120_handoff_open_idx ON app.b120_handoff_deliveries(close_at) WHERE status='pending';
-CREATE INDEX b120_handoff_events_ticket_idx ON app.b120_handoff_events(org_id,ticket_id) WHERE ticket_id IS NOT NULL;
+-- For the runs that want every open message. They ask with the same words, (status||'')='pending'. A look at one message by its
+-- number, with status='pending' beside it, can't use this index: it would read every open message to find the one.
+CREATE INDEX b120_handoff_open_idx ON app.b120_handoff_deliveries(close_at) WHERE (status||'')='pending';
+-- What was saved finds its events by its own number alone; the company is compared afterwards.
+CREATE INDEX b120_handoff_events_source_idx ON app.b120_handoff_events(source_id);
+CREATE INDEX b120_handoff_events_ticket_idx ON app.b120_handoff_events(ticket_id) WHERE ticket_id IS NOT NULL;
 
 CREATE FUNCTION app.line_now_row() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -334,11 +338,11 @@ BEGIN
    ELSE NOT app.line_now_changed(v.org_id,v.id,a.occurred_at) END;
  -- Only rows whose own check is finished: of two that arrive together, the first one checked goes out.
  SELECT bool_or(d.status='sent'),bool_or(d.status='pending' AND d.checked AND d.close_at>clock_timestamp()) INTO v_told,v_open
-  FROM (SELECT z.id,z.org_id,app.b120_visit_of(z) AS visit FROM app.b120_handoff_events z WHERE z.org_id=e.org_id AND z.ticket_id=e.ticket_id
+  FROM (SELECT z.id,z.org_id,app.b120_visit_of(z) AS visit FROM app.b120_handoff_events z WHERE z.ticket_id=e.ticket_id
    AND app.line_now_kind(z.kind)='now' AND (z.kind='visit_proposed')=(e.kind='visit_proposed') OFFSET 0) x
   CROSS JOIN LATERAL (SELECT z.* FROM app.b120_handoff_recipients z WHERE z.event_id=x.id OFFSET 0) y
   CROSS JOIN LATERAL (SELECT z.* FROM app.b120_handoff_deliveries z WHERE z.org_id=y.org_id AND z.recipient_id=y.id OFFSET 0) d
-  WHERE y.org_id=x.org_id AND y.persona=h.persona AND y.contact_id=h.contact_id AND d.claim_id<>p_claim
+  WHERE x.org_id=e.org_id AND y.org_id=x.org_id AND y.persona=h.persona AND y.contact_id=h.contact_id AND d.claim_id<>p_claim
    AND x.visit=ANY(v_same);
  IF e.kind<>'visit_proposed' THEN
   v_told:=coalesce(v_told,false)
@@ -483,7 +487,7 @@ CREATE VIEW app.line_now_waiting AS
   WHERE x.id=d.recipient_id OFFSET 0) h
  CROSS JOIN LATERAL (SELECT x.org_id,x.kind,x.source_table,x.source_id,x.ticket_id,x.admitted_at FROM app.b120_handoff_events x
   WHERE x.id=h.event_id OFFSET 0) e
- WHERE d.status='pending' AND h.org_id=d.org_id AND e.org_id=h.org_id;
+ WHERE (d.status||'')='pending' AND h.org_id=d.org_id AND e.org_id=h.org_id;
 REVOKE ALL ON app.line_now_waiting FROM PUBLIC,anon,authenticated,service_role;
 
 -- A save that changes a visit, a job or a payment closes the older open messages about it, also while a request is on its
@@ -496,17 +500,17 @@ BEGIN
  IF TG_TABLE_NAME='payments' THEN
   v_about:=(v_row->>'id')::uuid;
   SELECT array_agg(d.claim_id ORDER BY d.claim_id) INTO v_claims
-   FROM (SELECT x.id,x.org_id,x.kind FROM app.b120_handoff_events x WHERE x.org_id=v_org AND x.source_table='payments' AND x.source_id=v_about OFFSET 0) e
+   FROM (SELECT x.id,x.org_id,x.kind,x.source_table FROM app.b120_handoff_events x WHERE x.source_id=v_about OFFSET 0) e
    CROSS JOIN LATERAL (SELECT x.id,x.org_id FROM app.b120_handoff_recipients x WHERE x.event_id=e.id OFFSET 0) h
    CROSS JOIN LATERAL (SELECT x.* FROM app.b120_handoff_deliveries x WHERE x.org_id=h.org_id AND x.recipient_id=h.id OFFSET 0) d
-   WHERE h.org_id=e.org_id AND d.status='pending' AND app.line_now_kind(e.kind)='now';
+   WHERE e.org_id=v_org AND e.source_table='payments' AND h.org_id=e.org_id AND d.status='pending' AND app.line_now_kind(e.kind)='now';
  ELSE
   v_about:=CASE TG_TABLE_NAME WHEN 'maintenance_tickets' THEN (v_row->>'id')::uuid ELSE (v_row->>'ticket_id')::uuid END;
   SELECT array_agg(d.claim_id ORDER BY d.claim_id) INTO v_claims
-   FROM (SELECT x.id,x.org_id,x.kind FROM app.b120_handoff_events x WHERE x.org_id=v_org AND x.ticket_id=v_about OFFSET 0) e
+   FROM (SELECT x.id,x.org_id,x.kind FROM app.b120_handoff_events x WHERE x.ticket_id=v_about OFFSET 0) e
    CROSS JOIN LATERAL (SELECT x.id,x.org_id FROM app.b120_handoff_recipients x WHERE x.event_id=e.id OFFSET 0) h
    CROSS JOIN LATERAL (SELECT x.* FROM app.b120_handoff_deliveries x WHERE x.org_id=h.org_id AND x.recipient_id=h.id OFFSET 0) d
-   WHERE h.org_id=e.org_id AND d.status='pending' AND app.line_now_kind(e.kind)='now';
+   WHERE e.org_id=v_org AND h.org_id=e.org_id AND d.status='pending' AND app.line_now_kind(e.kind)='now';
  END IF;
  FOREACH v_claim IN ARRAY coalesce(v_claims,'{}') LOOP
   BEGIN
@@ -601,7 +605,7 @@ CREATE TRIGGER line_now_account_off AFTER UPDATE OF user_id ON public.contacts F
 -- One cheap question before anything else: is there an open message, one that is over by time, or an old text to delete?
 CREATE FUNCTION app.line_now_due() RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.status='pending' AND d.close_at<=clock_timestamp())
+ SELECT EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE (d.status||'')='pending' AND d.close_at<=clock_timestamp())
   OR EXISTS(SELECT 1 FROM (SELECT x.kind FROM app.line_now_waiting x OFFSET 0) w WHERE app.line_now_kind(w.kind)<>'inform')
   OR EXISTS(SELECT 1 FROM app.line_now_texts t WHERE t.stored_at<=clock_timestamp()-interval '24 hours')
 $$;
@@ -657,7 +661,7 @@ CREATE FUNCTION app.line_now_company_switch() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
  BEGIN
-  IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=NEW.id AND d.status='pending') THEN
+  IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=NEW.id AND (d.status||'')='pending') THEN
    PERFORM app.line_now_close(200,NULL,NEW.id); END IF;
  EXCEPTION WHEN query_canceled OR OTHERS THEN RAISE LOG 'line_now_company_switch_skip sqlstate=%',SQLSTATE;
  END;
@@ -693,11 +697,11 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   UNION ALL SELECT r.org_id,'b088_time_responses',r.id FROM app.b088_time_responses r WHERE p_source='visit' AND r.appointment_id=p_id
   UNION ALL SELECT g.org_id,'b095_time_agreements',g.id FROM app.b095_time_agreements g WHERE p_source='visit' AND g.appointment_id=p_id
   UNION ALL SELECT g.org_id,'b118_slot_agreements',g.id FROM app.b118_slot_agreements g WHERE p_source='visit' AND g.appointment_id=p_id) s
- CROSS JOIN LATERAL (SELECT x.id,x.org_id,x.kind,x.admitted_at FROM app.b120_handoff_events x
-  WHERE x.org_id=s.org_id AND x.source_table=s.source_table AND x.source_id=s.source_id OFFSET 0) e
+ CROSS JOIN LATERAL (SELECT x.id,x.org_id,x.kind,x.source_table,x.admitted_at FROM app.b120_handoff_events x
+  WHERE x.source_id=s.source_id OFFSET 0) e
  CROSS JOIN LATERAL (SELECT x.id,x.org_id FROM app.b120_handoff_recipients x WHERE x.event_id=e.id OFFSET 0) h
  CROSS JOIN LATERAL (SELECT x.* FROM app.b120_handoff_deliveries x WHERE x.org_id=h.org_id AND x.recipient_id=h.id OFFSET 0) d
- WHERE h.org_id=e.org_id AND d.status='pending' AND d.checked AND d.first_request_at IS NULL AND d.next_try_at IS NULL AND d.close_at>clock_timestamp()
+ WHERE e.org_id=s.org_id AND e.source_table=s.source_table AND h.org_id=e.org_id AND d.status='pending' AND d.checked AND d.first_request_at IS NULL AND d.next_try_at IS NULL AND d.close_at>clock_timestamp()
   AND app.line_now_kind(e.kind)='now'
  ORDER BY e.admitted_at,d.claim_id LIMIT 25
 $$;

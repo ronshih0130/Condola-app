@@ -7,6 +7,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { prerenderToNodeStream } from "react-dom/static";
 import TenantHistoryPage from "../app/t/history/[leaseId]/page";
 import TenantPayPage from "../app/t/pay/page";
+import { cookieName, ORG_COOKIE, PORTAL_ROLE_COOKIE, SESSION_COOKIE } from "../lib/cookie-names";
 import { buildStoredConsent } from "./consent";
 import { rejectPayment } from "./domain";
 import { ORG_ID } from "./ids";
@@ -35,7 +36,7 @@ async function signIn(who: Person) {
   await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [randomUUID(), who.user, createHash("sha256").update(token).digest("hex")]);
   await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [who.user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
   jar.clear();
-  for (const [key, value] of [["condola_session", token], ["condola_org", ORG_ID], ["condola_portal_role", "tenant"]]) jar.set(key, value);
+  for (const [key, value] of [[SESSION_COOKIE, token], [ORG_COOKIE, ORG_ID], [PORTAL_ROLE_COOKIE, "tenant"]]) jar.set(cookieName(key), value);
 }
 /** The page behind this address as text, wherever it leads. */
 async function opened(path: string): Promise<{ at: string; text: string }> {
