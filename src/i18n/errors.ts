@@ -20,6 +20,7 @@ export const ERRORS: Record<string, string> = {
   "errors.leaseSigningOpen": "i_lease_signing_open",
   "errors.leaseSigningOpenAskAdmin": "i_lease_signing_open_ask_admin",
   "errors.staleLease": "lease_terms_stale",
+  "errors.helperDraftChanged": "i_helper_draft_changed",
   "errors.lineId": "lease_line_invalid",
   "errors.pdf": "lease_pdf_invalid",
   "errors.ledger": "i_ledger",

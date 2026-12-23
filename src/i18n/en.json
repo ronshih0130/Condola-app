@@ -1546,6 +1546,7 @@
  "i_lease_previously_signed": "Someone previously signed this lease. You can’t change the rent or security deposit. If the amounts are incorrect, don’t resend it for signature.",
  "i_lease_signing_open": "This lease has been sent for signature, so the rent and security deposit can’t be changed yet. Void that signing first, then change them.",
  "i_lease_signing_open_ask_admin": "This lease has been sent for signature, so the rent and security deposit can’t be changed yet. Ask an admin to void that signing, then change them.",
+ "i_helper_draft_changed": "The status has changed. Please refresh.",
  "lease_terms_stale": "This lease was just changed. Reload, then save again.",
  "lease_deposit_reason_kept": "The earlier over-cap reason is kept: {reason}",
  "lease_line_invalid": "That LINE ID can't be saved. Use 64 characters or fewer, with no line breaks.",
