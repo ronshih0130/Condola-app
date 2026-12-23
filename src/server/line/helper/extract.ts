@@ -8,17 +8,14 @@ export type RepairContext = { question: "none" | "symptom" | "time"; known: Repa
 export type RepairExtraction = { status: "ok"; fields: RepairFields } | { status: "unclear" } | { status: "unavailable" };
 export type ExtractRepair = (text: string, context: RepairContext) => Promise<RepairExtraction>;
 
-/** No AI in this version: every report ends in 「要建立報修嗎？」「建立報修」. The AI version replaces only this function. */
-export const extractRepair: ExtractRepair = async () => ({ status: "unavailable" });
-
 export const NO_FIELDS: RepairFields = { item: null, symptom: null, started: null, slots: [] };
 // PLT-42-AC2 and script section 1: phone numbers, amounts, addresses, door codes and names never reach the group.
-const PRIVATE = /[0-9]{3,}|[0-9]+\s*(?:元|塊|萬|千|號|樓|巷|弄)|\$|https?:|www\.|@|密碼|先生|小姐|太太|女士/i;
+const PRIVATE = /[0-9]{3,}|[0-9]+\s*(?:元|塊|萬|千|號(?!.{0,4}開始)|樓|巷|弄)|\$|https?:|www\.|@|密碼(?!鎖)|先生|小姐|太太|女士/i;
 // Says that something is wrong, not what.
 const VAGUE = /^(?:壞了?|壞掉了?|故障了?|報修|有問題|怪怪的)$/;
 const clean = (value: unknown, max: number): string | null => {
   if (typeof value !== "string") return null;
-  const text = value.normalize("NFKC").replace(/[\s\p{C}]+/gu, " ").trim();
+  const text = value.normalize("NFKC").replace(/[\s\p{C}]+/gu, " ").replace(/(?<=\p{Script=Han}),\s*/gu, "，").trim();
   return text && [...text].length <= max && !PRIVATE.test(text) ? text : null;
 };
 /** Every answer passes here, whoever wrote it: four fields, short, one line, nothing private. */
