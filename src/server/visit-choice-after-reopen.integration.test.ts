@@ -5,14 +5,14 @@ import test from "node:test";
 import { Client } from "pg";
 import { createTicket } from "./domain";
 import type { SlotKind } from "./b088-visit-rules";
-import { loadStaffAnswer } from "./staff-visit-answer";
+import { leaseTenants, loadStaffAnswer, recordStaffAnswer } from "./staff-visit-answer";
 import { loadStaffVisit, loadStaffVisitAgain, loadVendorVisit, proposeVendorVisit, recordStaffPhone, recordVendorPhone, vendorVisitWaits } from "./b095-vendor-visit";
 import { svc } from "./db";
 import { chooseVisitAgain, respondTime, tenantVisitAsk, tenantVisits, withdrawEntry } from "./b088-visit";
 import { tenantRepairView } from "./b090-tenant-lease-repair";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { saveRepairRecord } from "./repairs";
+import { addTicketComment, saveRepairRecord } from "./repairs";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -494,14 +494,15 @@ const day = (n: number) => `(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date
 const setLease = (set: string, id = lease.id) => db.query(`UPDATE public.leases SET ${set} WHERE id=$1`, [id]);
 const OVER = `start_date=${day(-400)},end_date=${day(-30)},renewal_status='renewed'`;
 const MOVED = `status='active',start_date=${day(-200)},end_date=${day(100)},moved_out_on=${day(-3)}`;
-/** The seeded lease with other dates, and its renewals; afterwards it is as it was, for the other tests. */
-async function withLease(run: (renew: (previous: string, contacts: string[], from: number, to: number) => Promise<string>, restore: () => Promise<unknown>) => Promise<void>) {
+/** The seeded lease with other dates, and its renewals; afterwards it is as it was, for the other tests. `typed`: a new lease entered
+ *  by itself, running and without a link to the previous one, for the same home or for this room (null: the whole unit). */
+async function withLease(run: (renew: (previous: string, contacts: string[], from: number, to: number, typed?: { room?: string | null }) => Promise<string>, restore: () => Promise<unknown>) => Promise<void>) {
   const kept = JSON.stringify((await db.query("SELECT to_jsonb(l) r FROM public.leases l WHERE id=$1", [lease.id])).rows[0].r), renewals: string[] = [];
   const restore = () => db.query(`UPDATE public.leases l SET status=r.status,start_date=r.start_date,end_date=r.end_date,terminated_on=r.terminated_on,moved_out_on=r.moved_out_on,
-    renewal_status=r.renewal_status FROM jsonb_populate_record(NULL::public.leases,$2::jsonb) r WHERE l.id=$1`, [lease.id, kept]);
+    renewal_status=r.renewal_status,target_unit_id=r.target_unit_id,target_room_id=r.target_room_id FROM jsonb_populate_record(NULL::public.leases,$2::jsonb) r WHERE l.id=$1`, [lease.id, kept]);
   await db.query("ALTER TABLE public.leases DISABLE TRIGGER USER"); // the lease's own rules are not under test
   try {
-    await run(async (previous, contacts, from, to) => {
+    await run(async (previous, contacts, from, to, typed) => {
       const id = randomUUID();
       renewals.push(id);
       const cols = (await db.query(`SELECT string_agg(quote_ident(column_name),',') c FROM information_schema.columns WHERE table_schema='public' AND table_name='leases'
@@ -510,6 +511,8 @@ async function withLease(run: (renew: (previous: string, contacts: string[], fro
       try {
         await db.query(`INSERT INTO public.leases(id,start_date,end_date,previous_lease_id,renewal_status,${cols}) SELECT $2,${day(from)},${day(to)},id,'none',${cols}
           FROM public.leases WHERE id=$1`, [previous, id]);
+        if (typed) await db.query(`UPDATE public.leases SET previous_lease_id=NULL,status='active',moved_out_on=NULL,terminated_on=NULL,created_at=clock_timestamp() WHERE id=$1`, [id]);
+        if (typed?.room !== undefined) await db.query("UPDATE public.leases SET target_room_id=$2,target_unit_id=CASE WHEN $2::uuid IS NULL THEN unit_id END WHERE id=$1", [id, typed.room]);
         for (const [i, contact] of contacts.entries())
           await db.query("INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, id, contact, i ? "co_tenant" : "primary"]);
         await db.query("COMMIT");
@@ -645,6 +648,144 @@ test("an answer doesn't outlive the tenancy: no new time on the word of somebody
     assert.equal(await respond(asked, offer, "accepted"), "recorded");
     recorded(await propose(never, inside));
     assert.deepEqual([(await sides(asked)).states[1], (await sides(never)).states[1]], ["agreed", "agreed"]);
+  });
+});
+
+// ---------- A new lease entered by itself, without a link to the earlier one ----------
+
+const livesHere = async (contact: string) => (await db.query("SELECT app.b088_lives_there($1,$2,$3) r", [ORG_ID, lease.id, contact])).rows[0].r as boolean;
+for (const [label, set] of [["ended", `status='ended',start_date=${day(-400)},end_date=${day(-30)}`], ["moved out by the old lease", `start_date=${day(-400)},end_date=${day(-30)},moved_out_on=${day(-30)}`],
+  ["terminated", `status='terminated',start_date=${day(-400)},end_date=${day(100)},terminated_on=${day(-30)}`], ["only past its end date", `start_date=${day(-400)},end_date=${day(-30)}`]] as const)
+  test(`the same tenant has a new lease of the same home that isn't linked, the old one is ${label}: everything about the old repair works for them, nothing for the others`, async () => {
+    const other = await second(), newcomer = await person("Synthetic new tenant"), start = dayAt(true);
+    const f = await fixture(), silent = await fixture({ choice: null }), entered = await fixture({ choice: null }), theirs = await fixture({ choice: null });
+    await enteredByStaff(entered);
+    await db.query("UPDATE public.maintenance_tickets SET reported_by_user=$2,reported_by_contact_id=$3 WHERE id=$1", [theirs.ticket, other.user, other.contact]);
+    assert.equal((await answer(theirs, { who: other, slots: ["weekday_evening"] })).status, "recorded");
+    const offer = recorded(await propose(f)), theirOffer = recorded(await propose(theirs));
+    await withLease(async renew => {
+      await setLease(set);
+      const stays = label === "only past its end date";
+      assert.deepEqual([await livesHere(lease.contact), (await loadStaffVisit(admin, f.ticket))?.state], [stays, stays ? "question" : "none"], "before the new lease");
+      const running = await renew(lease.id, [lease.contact, newcomer.contact], -29, 300, {});
+      assert.deepEqual([await livesHere(lease.contact), await livesHere(other.contact), await livesHere(newcomer.contact)], [true, false, false]);
+
+      // The time that was offered: read, moved with other hours, offered again, agreed.
+      await all(f, "question", T1);
+      assert.deepEqual([(await page(f)).state, (await page(f)).appointmentId], ["question", offer]);
+      assert.equal(await asks(f, offer, ["weekday_evening"]), "recorded");
+      assert.deepEqual([(await loadVendorVisit(f.token))?.slots, (await loadVendorVisit(f.token))?.blocker], [["weekday_evening"], null]);
+      const next = recorded(await propose(f, T2));
+      assert.equal(await accepts(f, next), "recorded");
+      await all(f, "agreed", T2);
+      // The first answer, and a time inside it.
+      assert.equal((await page(silent)).chooseAgain, "", "they are asked when they are home");
+      assert.equal(await chooseVisitAgain(asTenant(), { ticketId: silent.ticket, requestId: randomUUID(), reopenId: "", slots: ["weekend"] }), "recorded");
+      recorded(await propose(silent, start));
+      await all(silent, "agreed", start);
+      // Messages and photos.
+      await addTicketComment(asTenant(), f.ticket, "Synthetic message after the new lease", false);
+      const file = randomUUID();
+      await db.query(`INSERT INTO public.files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes,uploaded_by)
+        VALUES($1,$2,'ticket-photos-private',$3,'before.jpg','image/jpeg',100,$4)`, [file, ORG_ID, `org/${ORG_ID}/tickets/${f.ticket}/${file}.jpg`, lease.user]);
+      await svc(lease.user, async c => {
+        await asApiRole(c, "authenticated");
+        await c.query("INSERT INTO public.ticket_attachments(org_id,ticket_id,file_id,is_internal) VALUES($1,$2,$3,false)", [ORG_ID, f.ticket, file]);
+      });
+      const view = await tenantRepairView(asTenant(), lease.id, f.ticket);
+      assert.ok(view.state === "progress" && view.photos.length === 1 && JSON.stringify(view.comments).includes("Synthetic message after the new lease"));
+      // Staff: whom they can say they spoke with.
+      const card = async (g: Fixture) => (await loadStaffAnswer(admin, g.ticket))!;
+      assert.deepEqual([(await card(entered)).canRecord, (await card(entered)).tenants.map(t => t.contactId), (await card(entered)).tenantLeft], [true, [lease.contact], false]);
+      const record = (g: Fixture, contactId: string) => recordStaffAnswer(admin, { ticketId: g.ticket, requestId: randomUUID(), contactId, reopenId: null, slots: ["weekend"] });
+      assert.equal(await record(entered, other.contact), "rejected_invalid");
+      assert.equal(await record(entered, newcomer.contact), "rejected_invalid");
+      assert.equal(await record(entered, lease.contact), "recorded");
+      const form = await leaseTenants(admin);
+      assert.deepEqual(form[lease.id]?.map(t => t.contactId), [lease.contact]);
+      assert.deepEqual(form[running]?.map(t => t.contactId).sort(), [lease.contact, newcomer.contact].sort());
+      assert.ok(await createTicket(asTenant(), { leaseId: lease.id, category: "plumbing", title: "Synthetic leak", description: "" }, { choice: "home", slots: ["weekend"], requestId: randomUUID() }));
+
+      // The co-tenant who isn't on the new lease has left, also for their own repair.
+      await assert.rejects(accepts(theirs, theirOffer, other), refused);
+      await assert.rejects(asks(theirs, theirOffer, ["weekend"], other), refused);
+      await assert.rejects(answer(theirs, { who: other, slots: ["weekend"] }), sqlRefused);
+      assert.deepEqual([(await loadStaffVisit(admin, theirs.ticket))?.state, (await card(theirs)).tenantLeft, (await card(theirs)).tenants.map(t => t.contactId)], ["none", true, [lease.contact]]);
+      await assert.rejects(createTicket(asTenant(other), { leaseId: lease.id, category: "plumbing", title: "Synthetic leak", description: "" }, { choice: "home", slots: ["weekend"], requestId: randomUUID() }),
+        (e: unknown) => e instanceof FlowError && e.key === "errors.repairMovedOut");
+      // The new tenant has nothing to do with the old repair.
+      await assert.rejects(answer(f, { who: newcomer }), sqlRefused);
+      await assert.rejects(accepts(f, next, newcomer));
+      await assert.rejects(addTicketComment(asTenant(newcomer), f.ticket, "Synthetic message", false));
+      for (const id of [lease.id, running]) {
+        const seen = await tenantRepairView({ ...asTenant(newcomer), leaseId: id }, id, f.ticket);
+        assert.ok(seen.state !== "progress" && !JSON.stringify(seen).includes(f.ticket) && !JSON.stringify(seen).includes("Synthetic message"));
+      }
+    });
+  });
+
+test("somebody else's new lease that isn't linked: until it begins the old tenant answers, from its first day they read nothing new", async () => {
+  const next = await person("Synthetic next tenant"), f = await fixture(), silent = await fixture({ choice: null });
+  const offer = recorded(await propose(f));
+  await withLease(async renew => {
+    await setLease(`start_date=${day(-400)},end_date=${day(-30)}`); // only past its end date
+    const later = await renew(lease.id, [next.contact], 1, 300, {});
+    await all(f, "question", T1, "not begun");
+    assert.equal(await asks(f, offer, ["weekday_evening"]), "recorded");
+    const second = recorded(await propose(f, T2));
+    assert.deepEqual([(await page(f)).appointmentId, (await page(silent)).chooseAgain], [second, ""]);
+    assert.deepEqual((await loadStaffAnswer(admin, silent.ticket))?.tenants.map(t => t.contactId), [lease.contact]);
+
+    await setLease(`start_date=${day(0)}`, later);
+    await all(f, "none", null, "begun");
+    for (const g of [f, silent]) {
+      const old = await page(g);
+      assert.deepEqual([old.state, old.when, old.appointmentId, old.chooseAgain], ["none", null, null, undefined], "the old repair stays readable, with no question");
+      assert.deepEqual(await propose(g, T1), { status: "rejected_state" }, "and no new time is offered to them");
+    }
+    await assert.rejects(accepts(f, second), refused);
+    await assert.rejects(asks(f, second, ["weekend"]), refused);
+    await assert.rejects(chooseVisitAgain(asTenant(), { ticketId: silent.ticket, requestId: randomUUID(), reopenId: "", slots: ["weekend"] }));
+    const card = await loadStaffAnswer(admin, silent.ticket);
+    assert.deepEqual([card?.canRecord, card?.tenants], [false, []], "staff can't say they spoke with them");
+    for (const id of [lease.id, later]) {
+      const seen = await tenantRepairView({ ...asTenant(next), leaseId: id }, id, f.ticket);
+      assert.ok(seen.state !== "progress" && !JSON.stringify(seen).includes(f.ticket), "the next tenant doesn't open it");
+    }
+  });
+});
+
+test("a lease that isn't linked: which home and which lease count", async () => {
+  const other = await person("Synthetic next tenant"), kept = (await db.query("SELECT target_unit_id,target_room_id FROM public.leases WHERE id=$1", [lease.id])).rows[0];
+  const room = async (label: string) => (await db.query("INSERT INTO public.rooms(org_id,unit_id,label) VALUES($1,$2,$3) RETURNING id::text", [ORG_ID, lease.unit, label])).rows[0].id as string;
+  const [one, two] = [await room("Synthetic room 1"), await room("Synthetic room 2")];
+  const ended = `status='ended',start_date=${day(-400)},end_date=${day(-30)}`, over = `start_date=${day(-400)},end_date=${day(-30)}`, inOne = `target_unit_id=NULL,target_room_id='${one}'`;
+  const own = [lease.contact], next = [other.contact];
+  type Case = [label: string, first: string, contacts: string[], from: number, typed: { room?: string | null }, then: string | null, lives: boolean];
+  const cases: Case[] = [
+    ["another room of the same unit is another home", `${ended},${inOne}`, own, -29, { room: two }, null, false],
+    ["the same room", `${ended},${inOne}`, own, -29, { room: one }, null, true],
+    ["the whole unit after a room", `${ended},${inOne}`, own, -29, { room: null }, null, true],
+    ["a room after the whole unit", `${ended},target_unit_id=unit_id,target_room_id=NULL`, own, -29, { room: one }, null, true],
+    ["somebody else in another room says nothing", `${over},${inOne}`, next, -29, { room: two }, null, true],
+    ["somebody else in the same room", `${over},${inOne}`, next, -29, { room: one }, null, false],
+    ["somebody else, whose lease has ended again", over, next, -29, {}, "status='ended'", false],
+    ["somebody else's lease inside this one's term, ended", `start_date=${day(-400)},end_date=${day(-30)}`, next, -29, {}, `status='ended',start_date=${day(-200)},end_date=${day(-100)}`, true],
+    ["not begun", ended, own, 1, {}, null, false],
+    ["somebody else's, not begun: the old tenant still lives there", over, next, 1, {}, null, true],
+    ["somebody else's, from today", over, next, 0, {}, null, false],
+    ["waits for signatures", ended, own, -29, {}, "status='pending_signature'", false],
+    ["cancelled", ended, own, -29, {}, "status='cancelled'", false],
+    ["moved out of the new one too", ended, own, -29, {}, `moved_out_on=${day(-1)}`, false],
+    ["the last day in the new one", ended, own, -29, {}, `moved_out_on=${day(0)}`, true],
+  ];
+  assert.ok(kept.target_unit_id || kept.target_room_id);
+  for (const [label, first, contacts, from, typed, then, lives] of cases) await withLease(async renew => {
+    await setLease(first);
+    const id = await renew(lease.id, contacts, from, 300, typed);
+    if (then) await setLease(then, id);
+    assert.equal(await livesHere(lease.contact), lives, label);
+    assert.equal(await livesHere(other.contact), false, `${label}: somebody only on the other lease`);
   });
 });
 
