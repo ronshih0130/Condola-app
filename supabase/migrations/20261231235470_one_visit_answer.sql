@@ -511,6 +511,16 @@ $q$),
  IF md5(amended)<>'fc6d3ce2de60a850509c547ffc8f86c1' THEN RAISE EXCEPTION 'one answer: rm_reopen_tenant_pending patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
+ fn:='app.mgt204_shared_repairs(uuid,uuid,boolean)'::regprocedure;
+ SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
+ IF md5(body)<>'7d8441e9d98025a6e849f2f7fbc9aa34' THEN RAISE EXCEPTION 'one answer: mgt204_shared_repairs changed' USING ERRCODE='23514'; END IF;
+ amended:=replace(body,
+   $q$AND (SELECT c.reopened_at IS NOT NULL FROM app.b097_completions c WHERE c.org_id = t.org_id AND c.ticket_id = t.id
+            ORDER BY c.closed_at DESC, c.id DESC LIMIT 1)$q$,
+   $q$AND EXISTS (SELECT 1 FROM app.b088_reopened(t.org_id, t.id) o WHERE o.id IS NOT NULL)$q$);
+ IF md5(amended)<>'f0a34f87c172a6cbfb2573476e18b1d8' THEN RAISE EXCEPTION 'one answer: mgt204_shared_repairs patch failed' USING ERRCODE='23514'; END IF;
+ EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
+
  fn:='app.helper_group_reporter(uuid,text,text)'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
  IF md5(body)<>'fb2eb38cf5c40285caf2c17952c95130' THEN RAISE EXCEPTION 'one answer: helper_group_reporter changed' USING ERRCODE='23514'; END IF;
