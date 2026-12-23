@@ -74,6 +74,7 @@ const notice = compile(source("src/components/v3/m/today/signup-notice.tsx"), { 
 const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
   "./row-link": requireHere("../components/v3/m/today/row-link"),
   "@/components/link": link, "../../../../i18n": i18n, "../../../../i18n/lanes/brand-v3": copy,
+  "../../../../server/perms": perms,
   "../../../../lib/b3-today": model, "../../../../lib/esign-signer-v3": signerView, "../../../../lib/empty-cta": emptyCta, "../../../../server/format": format, "../../../../server/time": time,
   "../../../../server/sandbox-data": { displaySampleName: (name: string) => name }, "../../../onboarding-progress": onboarding,
   "../../../empty-state": emptyState, "../../role-avatar": avatar, "./clear-drawing": drawing, "./signup-notice": notice,
@@ -111,8 +112,9 @@ test("B3A-TODAY / T-ROWS: both groups, uncapped counts, approved turn anatomy an
   assert.match(html, /確認 1 筆繳款、詢問 1 份續約、提早找租客 1 件、找新租客 1 件。另外 2 件在等租客。/);
   assert.ok(html.indexOf('id="today-mine-title"') < html.indexOf('id="today-others-title"'));
   assert.match(html, /待你處理・4 件/); assert.match(html, /等待他人・2 件/);
+  // Spec-Change: MGT-125: a report with no known bill opens 待你處理, which lists it, instead of the current month.
   // Spec-Change: MGT-193-AC3 — the renewal row opens 續約, not the lease's first tab.
-  for (const href of ["/m/payments", "/m/rent", "/m/units/parent-unit/invite", "/m/leases/lease-renewal_ask/renewal"]) assert.ok(html.includes(`href="${href}"`));
+  for (const href of ["/m/payments?tab=yours", "/m/rent", "/m/units/parent-unit/invite", "/m/leases/lease-renewal_ask/renewal"]) assert.ok(html.includes(`href="${href}"`));
   assert.match(html, /空了 16 天・每月少收 NT\$12,000/);
   assert.match(html, /16 天後到期/); assert.match(html, /逾期 13 天/); assert.match(html, /林小姐・逾期未繳 NT\$28,000/); assert.doesNotMatch(html, /10 月租金/); // several invoices or charges → 逾期未繳
   assert.match(html, /等租客陳先生重新回報/); assert.match(html, /等租客林小姐繳款/);
