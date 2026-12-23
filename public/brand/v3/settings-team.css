@@ -12,7 +12,7 @@ html[data-brand="v2"][data-brand-v3] .v3-team .btn.danger{ border-color:var(--c-
 html[data-brand="v2"][data-brand-v3] .v3-team :is(a,button,select,input,summary):focus-visible{ outline:2px solid var(--c-focus); outline-offset:3px; }
 html[data-brand="v2"][data-brand-v3] .v3-team .btn.pri:focus-visible{ outline:2px solid var(--c-on-primary); outline-offset:-4px; box-shadow:0 0 0 2px var(--c-focus); }
 html[data-brand="v2"][data-brand-v3] .v3-team-two{ display:grid; grid-template-columns:minmax(0,2fr) minmax(min(100%,280px),1fr); align-items:start; gap:16px; }
-@media (max-width:900px){ html[data-brand="v2"][data-brand-v3] .v3-team-two{ grid-template-columns:minmax(0,1fr); } }
+@media (max-width:900px){ html[data-brand="v2"][data-brand-v3] .v3-team-two{ grid-template-columns:minmax(0,1fr); } html[data-brand="v2"][data-brand-v3] .v3-team-two > .v3-team-panel{ order:-1; } }
 html[data-brand="v2"][data-brand-v3] .v3-team-card{ display:grid; gap:12px; align-content:start; min-width:0; padding:20px 24px; background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-lg); }
 html[data-brand="v2"][data-brand-v3] .v3-team-card h2{ font-size:1.125rem; overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-team-card p{ line-height:1.7; }
@@ -63,3 +63,17 @@ html[data-brand="v2"][data-brand-v3] .v3-team-skeleton-title{ width:min(240px,60
   html[data-brand="v2"][data-brand-v3] .v3-team-knob::after{ transition:none; }
 }
 html[data-brand="v2"][data-brand-v3] .v3-team-panel:focus-visible{ outline:2px solid var(--c-focus); outline-offset:3px; }
+html[data-brand="v2"][data-brand-v3] .v3-team-list .v3-team-acts:focus{ outline:none; }
+html[data-brand="v2"][data-brand-v3] .v3-team-list tr:has(> .v3-team-acts:focus){ outline:2px solid var(--c-focus); outline-offset:-2px; }
+/* On a phone each colleague is one block: name and Email, then role and status side by side, then what can be done. */
+@media (max-width:640px){
+  html[data-brand="v2"][data-brand-v3] .v3-team-list,
+  html[data-brand="v2"][data-brand-v3] .v3-team-list tbody{ display:block; }
+  html[data-brand="v2"][data-brand-v3] .v3-team-list thead{ position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; }
+  html[data-brand="v2"][data-brand-v3] .v3-team-list tbody tr{ display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; padding:12px 0; border-top:1px solid var(--c-divider); }
+  html[data-brand="v2"][data-brand-v3] .v3-team-list tbody tr:first-child{ border-top:0; }
+  html[data-brand="v2"][data-brand-v3] .v3-team-list tbody td{ display:block; padding:0; border:0; }
+  html[data-brand="v2"][data-brand-v3] .v3-team-list tbody td:is(:first-child,.v3-team-acts){ flex:1 0 100%; width:auto; min-width:0; }
+  html[data-brand="v2"][data-brand-v3] .v3-team-list .v3-team-actions{ display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
+  html[data-brand="v2"][data-brand-v3] .v3-team-list .v3-team-acts:not(:has(.v3-team-actions > *)){ display:none; }
+}

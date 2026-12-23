@@ -21,6 +21,7 @@ import { JOIN_GATE_SQLSTATE } from "../join-records";
 import { acceptedInviteLandingOn } from "../signing-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
+import { HOLD_LIMIT, lockPersonOn } from "../person-lock";
 import { clearSecondStep, countingSecondStep, reserveSecondStep, secondStepCounted, SecondStepUncounted } from "../second-step-limit";
 import { verifyTotp } from "../totp";
 import { readLineConfig } from "./config";
@@ -63,7 +64,7 @@ export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise
    const result = await fn(c);
    await c.query("COMMIT"); return result;
   } catch (error) {
-   await c.query("ROLLBACK");
+   await c.query("ROLLBACK").catch(() => {});
    if (error instanceof LineError || error instanceof SecondStepUncounted) throw error;
    const db = error as { code?: string; message?: string };
    if (db.code === "P0033" && ["not_found", "identity_conflict", "already_consumed", "consent_required"].includes(db.message ?? "")) {
@@ -88,7 +89,8 @@ export async function channelOn(c: Client, orgId: string, persona: LinePersona, 
  if (row.mode === "unified" && !row.liff_id) rejectLine(503, "line_unavailable");
  return row;
 }
-export async function sessionOn(c: Client, token?: string, recent = false) {
+/** The session row is held (`hold`) only by those who start or end no session, or who hold the person already (person-lock.ts). */
+export async function sessionOn(c: Client, token?: string, recent = false, hold = true) {
  if (!token) return null;
  const row = (await c.query<{ id: string; user_id: string }>(`SELECT s.id,s.user_id FROM auth_sessions s
   JOIN auth.users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
@@ -100,7 +102,7 @@ export async function sessionOn(c: Client, token?: string, recent = false) {
     AND (r.mfa_verified OR (NOT coalesce(m.enabled,false) AND NOT EXISTS (
      SELECT 1 FROM org_members om JOIN organizations o ON o.id=om.org_id
      WHERE om.user_id=u.id AND om.status='active' AND o.settings->>'require_2fa'='true')))
-  )) FOR SHARE OF s`, [lineHash(token), recent])).rows[0];
+  ))${hold ? " FOR SHARE OF s" : ""}`, [lineHash(token), recent])).rows[0];
  return row ?? null;
 }
 export async function inviteOn(c: Client, id: string, hash: string): Promise<Invite> {
@@ -283,7 +285,7 @@ export async function verifyFlowOn(c: Client, f: LineFlow, idToken: string, reso
 export async function credentialsOn(c: Client, userId: string, input: AuthInput, requirePassword = true, opts: { linkedLine?: boolean } = {}) {
  const account = (await c.query<Account>(`SELECT id,email,email_confirmed_at,
   encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,
-  encrypted_password=crypt($2,encrypted_password) AS matches FROM auth.users WHERE id=$1 FOR UPDATE`, [userId, input.password ?? ""])).rows[0];
+  encrypted_password=crypt($2,encrypted_password) AS matches,${HOLD_LIMIT} FROM auth.users WHERE id=$1 FOR NO KEY UPDATE`, [userId, input.password ?? ""])).rows[0];
  const attempts = (await c.query("SELECT locked_until FROM auth_login_attempts WHERE email=(SELECT email FROM auth.users WHERE id=$1)", [userId])).rows[0];
  // Ron 12/06: a linked LINE identity is a valid sign-in on its own (any one or more of email+password, email code, LINE, Google).
  const linkedMinted = opts.linkedLine && !requirePassword && mintedLoginEmail(account?.email ?? "");
@@ -312,9 +314,11 @@ export async function stepUpLine(input: AuthInput & { orgId: string; persona: Li
  });
  return lineTransaction(async c => {
   await channelOn(c, input.orgId, input.persona);
+  const seen = await sessionOn(c, input.sessionToken, false, false);
+  if (!seen) rejectLine(401, "reauth_required");
+  const account = await credentialsOn(c, seen.user_id, input);
   const session = await sessionOn(c, input.sessionToken);
   if (!session) rejectLine(401, "reauth_required");
-  const account = await credentialsOn(c, session.user_id, input);
   await c.query(`INSERT INTO app.b033_line_stepups(session_id,authenticated_at,mfa_verified,credential_hash)
    SELECT $1,clock_timestamp(),$3,encode(digest(u.encrypted_password||coalesce(m.totp_secret,'')||coalesce(m.enabled,false)::text,'sha256'),'hex')
    FROM auth.users u LEFT JOIN user_mfa m ON m.user_id=u.id WHERE u.id=$2
@@ -383,8 +387,11 @@ async function reusableLineSessionOn(c: Client, sessionId: string, f: LineFlow, 
        AND o.state='active' AND o.generation=$4::bigint AND o.principal_snapshot=$7::uuid AND o.live_user_id=$7::uuid)) AS reusable
   FROM auth_sessions s WHERE s.id=$1::uuid`, [sessionId, f.verified_hash, owner, generation, f.persona, f.org_id, userId])).rows[0];
 }
+/** The canonical lock of a LINE account. It comes before its identity row and before the person (person-lock.ts). */
+export const lockLineAccountOn = (c: Client, hash: string) => c.query("SELECT app.lock_line_owner('line',$1)", [hash]);
 export async function lineSessionOn(c: Client, f: LineFlow, userId: string, identityId: string, meta: RequestMeta, sessionToken?: string) {
  if (f.kind === "esign_identity") rejectLine(404, "not_found");
+ await lockPersonOn(c, userId);
  const existing = await sessionOn(c, sessionToken);
  if (existing && existing.user_id !== userId) rejectLine(409, "account_mismatch");
  // Reuse a valid same-user LINE session across entry and QR/invite paths. Never mint a second one.
@@ -420,12 +427,12 @@ export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMet
  if (f.return_path === "/v/link") {
   // B101 only accepts the existing OAuth state/nonce/PKCE path; no bare LIFF ID-token binding.
   const result = (await c.query<{ result: { userId: string; identityId: string } }>(
-   "SELECT app.b101_match($1,$2) result", [f.id, brandV2Enabled()])).rows[0].result;
+   `SELECT ${HOLD_LIMIT}, app.b101_match($1,$2) result`, [f.id, brandV2Enabled()])).rows[0].result;
   await credentialsOn(c, result.userId, auth, false);
   const existing = await sessionOn(c, auth.sessionToken);
   if (existing && existing.user_id !== result.userId) rejectLine(409, "account_mismatch");
   const review = async (action: "list" | "skip") => (await c.query<{ result: { jobs: unknown[]; userId: string; identityId: string; orgId: string } }>(
-   "SELECT app.b101_review($1,$2,$3,NULL) result", [f.id, brandV2Enabled(), action])).rows[0].result;
+   `SELECT ${HOLD_LIMIT}, app.b101_review($1,$2,$3,NULL) result`, [f.id, brandV2Enabled(), action])).rows[0].result;
   // VEN-15-AC3/AC4: ANY sign-in (first or repeat) with open, not-yet-linked jobs shows V-LINK; nothing is linked and
   // no session is issued until the vendor confirms there (POST /v/link).
   if ((await review("list")).jobs.length) return { next: "/v/link" };
@@ -439,7 +446,7 @@ export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMet
  if (job) return job;
  // B-041 S-a2.3: canonical provider/hash lock BEFORE the identity row (canonical -> identity, as app.b033_link);
  // lineSessionOn's b033_liff_remember then only re-enters it.
- if (f.verified_hash) await c.query("SELECT app.lock_line_owner('line',$1)", [f.verified_hash]);
+ if (f.verified_hash) await lockLineAccountOn(c, f.verified_hash);
  const ident = (await c.query(`SELECT * FROM app.b033_line_identities WHERE line_channel_id=$1 AND provider_user_hash=$2 FOR UPDATE`,
   [f.line_channel_id, f.verified_hash])).rows[0];
  const link = ident && (await c.query(`SELECT l.id FROM line_account_links l WHERE l.login_identity_id=$1
@@ -495,9 +502,11 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
       && (!f.contact_id || !await portalTenantPartyAllowedOn(c, f.org_id, invitation?.lease_id, f.contact_id, false, undefined, invitation?.id))) rejectLine(404, "not_found");
   if (input.idToken) await verifyFlowOn(c, f, input.idToken, resolve);
   if (!f.verified_hash) rejectLine(401, "invalid_line_token");
+  await lockLineAccountOn(c, f.verified_hash);
   let joinedWithoutCredentials = false;
   let userId = f.user_id;
-  const session = await sessionOn(c, input.sessionToken, purpose === "bind");
+  // A join reads it only: lineSessionOn reads it again under the person's lock. A bind starts no session and holds it.
+  const session = await sessionOn(c, input.sessionToken, purpose === "bind", purpose === "bind");
   if (purpose === "bind") {
    if (!session || session.user_id !== userId) rejectLine(401, "reauth_required");
    if ((await c.query("SELECT app.b033_contact_user($1,$2,$3) AS id", [f.org_id, f.contact_id, f.persona])).rows[0].id !== userId) rejectLine(404, "not_found");
@@ -527,8 +536,8 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     if (!target || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
     if (mintedLoginEmail(target)) await refuseToCompany();
     const account = (await c.query<Account & JoinAccount>(joinEnabled
-     ? `SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at FROM auth.users WHERE lower(${pinnedEmail ? "btrim(email)" : "email"})=lower($1) FOR UPDATE`
-     : "SELECT id,email,email_confirmed_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE", [target])).rows[0];
+     ? `SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at,${HOLD_LIMIT} FROM auth.users WHERE lower(${pinnedEmail ? "btrim(email)" : "email"})=lower($1) FOR UPDATE`
+     : `SELECT id,email,email_confirmed_at,${HOLD_LIMIT} FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE`, [target])).rows[0];
     const branch = joinEnabled ? await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail) : "existing";
     joinedWithoutCredentials = branch !== "existing";
     if (account) {
@@ -628,7 +637,7 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
  const target = normalizeEmail(pinned || "");
  if (mintedLoginEmail(target ?? "") || (!pinned && (mintedLoginEmail(invitation.email ?? "") || mintedLoginEmail(contact.email ?? "")))) return { lineJoin: true, joinContactCompany: true };
  if (!target) return { lineJoin: true, joinWithoutCredentials: false };
- const account = (await c.query<JoinAccount & Account>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at
+ const account = (await c.query<JoinAccount & Account>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at,${HOLD_LIMIT}
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  if (contact.user_id && account?.id !== contact.user_id) return { lineJoin: true, joinContactCompany: true };
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
@@ -847,15 +856,21 @@ export async function unlinkLine(id: string, sessionToken: string | undefined, r
 export async function revokeLineIdentity(sessionToken?: string, identityId?: string) {
  return lineTransaction(async c => {
   if (!readLineConfig().platformEnabled) rejectLine(404, "not_found");
-  const session = await sessionOn(c, sessionToken, true);
-  if (!session) rejectLine(401, "reauth_required");
+  const seen = await sessionOn(c, sessionToken, true, false);
+  if (!seen) rejectLine(401, "reauth_required");
+  const accounts = (await c.query<{ hash: string }>(`SELECT DISTINCT provider_user_hash AS hash FROM app.b033_line_identities
+   WHERE user_id=$1 AND status='linked' AND ($2::uuid IS NULL OR id=$2) ORDER BY 1`, [seen.user_id, identityId ?? null])).rows;
+  for (const account of accounts) await lockLineAccountOn(c, account.hash);
   const identities = (await c.query(`SELECT * FROM app.b033_line_identities WHERE user_id=$1 AND status='linked'
-   AND ($2::uuid IS NULL OR id=$2) ORDER BY id FOR UPDATE`, [session.user_id, identityId ?? null])).rows;
+   AND ($2::uuid IS NULL OR id=$2) ORDER BY id FOR UPDATE`, [seen.user_id, identityId ?? null])).rows;
   if (identities.length !== 1) rejectLine(404, "not_found");
   const ident = identities[0];
   const links = (await c.query("SELECT * FROM line_account_links WHERE login_identity_id=$1 FOR UPDATE", [ident.id])).rows;
   if (!links.length) rejectLine(404, "not_found");
   for (const link of links) await channelOn(c, link.org_id, link.persona);
+  await lockPersonOn(c, seen.user_id);
+  const session = await sessionOn(c, sessionToken, true);
+  if (!session) rejectLine(401, "reauth_required");
   const recovery = (await c.query(`SELECT email FROM auth.users WHERE id=$1 AND email_confirmed_at IS NOT NULL
    AND encrypted_password IS NOT NULL AND encrypted_password<>''`, [session.user_id])).rows[0];
   if (!recovery || !normalizeEmail(recovery.email) || mintedLoginEmail(recovery.email)) rejectLine(401, "reauth_required");

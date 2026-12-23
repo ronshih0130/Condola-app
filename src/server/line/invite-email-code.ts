@@ -5,10 +5,11 @@ import { mintedLoginEmail, portalShownEmail, lockPortalContact } from "../portal
 import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { clearSecondStep, secondStepCounted } from "../second-step-limit";
 import { verifyTotp } from "../totp";
+import { HOLD_LIMIT } from "../person-lock";
 import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
 import { joinCompanyOn, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount } from "./invite-join";
-import { flowOn, inviteOn, lineTransaction, finishInviteLinkOn, inviteJoinPlaceOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
+import { flowOn, inviteOn, lineTransaction, lockLineAccountOn, finishInviteLinkOn, inviteJoinPlaceOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
 import type { SecretResolver } from "./webhook";
 
@@ -46,7 +47,7 @@ type CodeRow = Binding & { code_hash: string; sent_at: Date; expires_at: Date; w
  voided_at: Date | null; consumed_at: Date | null; delivery: string };
 type EmailAccount = JoinAccount & { email: string; email_confirmed_at: Date | null };
 
-/** Lock order matches PR 1: contact advisory -> invitation -> flow -> contact -> auth principal. */
+/** Lock order matches PR 1: contact advisory -> invitation -> flow -> LINE account -> contact -> auth principal. */
 export async function emailJoinContextOn(c: Client, handle: string, proof: BrowserProof,
  verify?: { idToken?: string; resolve: SecretResolver }) {
  const peek = await flowOn(c, handle, proof);
@@ -59,6 +60,7 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
   || f.invitation_id !== invitation.id || f.invitation_hash !== invitation.code_hash) rejectLine(404, "not_found");
  if (verify?.idToken) await verifyFlowOn(c, f, verify.idToken, verify.resolve);
  if (!f.verified_hash) rejectLine(401, "invalid_line_token");
+ await lockLineAccountOn(c, f.verified_hash);
  const contact = (await c.query(`SELECT c.*,u.email login_email FROM contacts c LEFT JOIN auth.users u ON u.id=c.user_id
   WHERE c.org_id=$1 AND c.id=$2 AND c.archived_at IS NULL AND c.is_tenant FOR UPDATE OF c`, [f.org_id, f.contact_id])).rows[0];
  if (!contact || !await portalTenantPartyAllowedOn(c, f.org_id, invitation.lease_id, f.contact_id!, true, undefined, invitation.id)) rejectLine(404, "not_found");
@@ -74,7 +76,7 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
   rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
  if (!target) return null;
  const account = (await c.query<EmailAccount>(`SELECT id,email,email_confirmed_at,
-  encrypted_password IS NOT NULL AND encrypted_password<>'' has_password,last_sign_in_at
+  encrypted_password IS NOT NULL AND encrypted_password<>'' has_password,last_sign_in_at,${HOLD_LIMIT}
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  if (contact.user_id && account?.id !== contact.user_id) rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);

@@ -8,7 +8,7 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 |---|---|---|---|---|
 | /m/properties/[id] loader | src/server/queries.ts:306 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/properties/[id] loader |
 | /m/leases/[id] loader | src/server/queries.ts:684 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/leases/[id] loader |
-| /m/tenants/[id] loader | src/server/queries.ts:1881 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tenants/[id] loader |
+| /m/tenants/[id] loader | src/server/queries.ts:1858 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tenants/[id] loader |
 | /m/statements/[id] loader | src/server/queries.ts:1029 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/statements/[id] loader |
 | /m/tickets/[id] loader | src/server/queries.ts:1188 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tickets/[id] loader |
 | signed PDF bytes reader | src/server/queries.ts:800 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: signed PDF bytes reader |
@@ -57,6 +57,8 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | Route source | Coverage |
 |---|---|
 | src/app/(line)/liff/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/(line)/liff/sheet/done/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/(line)/liff/sheet/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/o/liff/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/t/liff/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/v/liff/job/route.ts:1 | Enumerated only; outside representative selection |

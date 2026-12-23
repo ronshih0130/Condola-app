@@ -35,6 +35,7 @@ import {
   utilityLineDescription,
 } from "./utility-post";
 import { requireOrgScope } from "./org-guard";
+import { chargedTwice, reviewOrder, type MeterMonth } from "./utility-last-reading";
 import { lockOwnerMonths } from "./owner-open-month";
 import { paymentMonthDaySql, placeLateCost } from "./payment-report-month";
 import { asService, correctionSeededMilli, parseSharedRecord, readRunSharedConfig, seededTotalMilli, sharedWeights, splitSharesMilli, type SharedRecord } from "./b109b-run-split";
@@ -671,9 +672,9 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     }
 
     await assertPeriodFree(client, session.orgId, unit.id, meter.id, input.periodStart, input.periodEnd);
-    const existing = await maybe<{ id: string; status: string; utility_bill_id: string | null }>(
+    const existing = await maybe<{ id: string; status: string; utility_bill_id: string | null; inputs: unknown }>(
       client,
-      `SELECT id::text, status::text, utility_bill_id::text
+      `SELECT id::text, status::text, utility_bill_id::text, inputs
          FROM utility_allocation_runs
         WHERE meter_id = $1 AND period_start = $2::date AND period_end = $3::date AND status <> 'void'
         ORDER BY computed_at DESC
@@ -745,6 +746,9 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     const totalMinor = enteredBill ?? roomTotal + Math.max(0, publicAmountMinor);
     if (!Number.isSafeInteger(totalMinor) || totalMinor < 0) throw new FlowError("errors.amount");
     const commonMilli = publicMilli;
+    // S2b: unbilled complete-bill registrations of a corrected run are withdrawn so its lines can change; the next
+    // 確認登記電費 registers the corrected amounts. Before the months are read below: it takes the unit's settlement lock.
+    if (prior) await syncElectricityRegistrations(client, session, prior.id, "release");
     const inputs = {
       version: "whole-ntd-v2",
       rate: rateMajor,
@@ -766,6 +770,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       ...(sharedRecord ? { sharedMeter: sharedRecord } : {}),
       ...(taipowerPayer ? { taipower: { payer: taipowerPayer, billMinor: enteredBill } satisfies TaipowerRecord } : {}),
     };
+    const review = v3 ? { ...inputs, order: reviewOrder(await meterMonths(client, session.orgId, meter.id), input.periodStart, inputs, prior && existing ? { ...existing, month: input.periodStart } : undefined) } : inputs;
     const runId = existing
       ? existing.id
       : (
@@ -793,7 +798,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
               exceeds ? capReason : null,
               exceeds ? session.userId : null,
               totalMinor,
-              JSON.stringify(inputs),
+              JSON.stringify(review),
               session.userId,
               unit.id,
             ],
@@ -820,16 +825,13 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
           exceeds ? capReason : null,
           exceeds ? session.userId : null,
           totalMinor,
-          JSON.stringify(inputs),
+          JSON.stringify(review),
           session.userId,
           unit.id,
         ],
       );
     }
 
-    // S2b: unbilled complete-bill registrations of a corrected run are withdrawn so its lines can change; the next
-    // 確認登記電費 registers the corrected amounts.
-    if (prior) await syncElectricityRegistrations(client, session, runId, "release");
     await writeShares(client, session.orgId, runId, shares, ratePerUnit, totalMinor);
     // S2b (Q13): a correction may not change 電費 a complete bill already billed; refuse it here, not at 確認登記電費.
     if (prior) await syncElectricityRegistrations(client, session, runId, "check");
@@ -915,10 +917,24 @@ async function syncElectricityRegistrations(client: Client, session: Session, ru
   return result;
 }
 
+const meterMonths = (client: Client, orgId: string, meterId: string) => many<MeterMonth>(client, `SELECT id::text, status::text, period_start::text AS month, inputs
+  FROM utility_allocation_runs WHERE org_id = $1 AND meter_id = $2 AND status IN ('approved', 'posted', 'pending_repost') ORDER BY period_start DESC`, [orgId, meterId]);
+
+/**
+ * 3.0: the same kWh are not charged in two months of one meter unnoticed (chargedTwice in utility-last-reading.ts has the rule).
+ * Only after syncElectricityRegistrations, which holds the unit's settlement lock until this transaction ends: whoever
+ * registered the other month first has committed by then, and this statement sees it.
+ */
+async function assertNotChargedTwice(client: Client, orgId: string, runId: string) {
+  const own = await one<MeterMonth & { meter: string }>(client, "SELECT id::text, status::text, period_start::text AS month, inputs, meter_id::text AS meter FROM utility_allocation_runs WHERE org_id = $1 AND id = $2", [orgId, runId]);
+  if (chargedTwice(own, await meterMonths(client, orgId, own.meter)).length) throw new FlowError("errors.utilityOrder");
+}
+
 export async function confirmUtilityRun(session: Session, runId: string) {
   session = await guardEffectiveSession(session, "leases.edit");
   assertStaff(session, ["admin", "manager"], "leases.edit");
   if (!runId) throw new FlowError("errors.required");
+  const v3 = await brandV3ReadForOrg(session.orgId);
   const posted = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
     // First of all, as in voidUtilityRun and recordTaipowerBill. Also when nothing is left for the owner: the cost written before is voided then.
     await lockOwnerMonths(client, session.orgId);
@@ -944,6 +960,10 @@ export async function confirmUtilityRun(session: Session, runId: string) {
     // OFF: complete-bill lines and all equivalent-period deposit-settled allocations are frozen.
     // Sync holds the unit settlement lock through posting; these lines produce zero additional charges.
     const frozen = new Set(fullBill.status === "off" ? fullBill.frozen : []);
+    // Pressed twice, or a correction that registered nothing new: nothing is charged here.
+    if (v3 && priorStatus !== "posted" && !(priorStatus === "pending_repost" && fullBill.status === "registered" && !fullBill.registered)) {
+      await assertNotChargedTwice(client, session.orgId, runId);
+    }
     await client.query(`SELECT set_config('app.change_reason', '確認登記電費', true)`);
     const lines = await many<PostedLine>(client, `${POSTED_LINE_SQL} WHERE l.run_id = $1 ORDER BY l.id`, [runId]);
     const present = await existingInvoiceLineIds(

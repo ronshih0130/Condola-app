@@ -14,6 +14,8 @@ export function handoffReturnPath(persona: LinePersona, value: string | undefine
  if (persona === "tenant" && path === "/t/repair" && exact(["id"]) && id("id")) return value;
  // PLT-60/PLT-69: the group helper's three buttons. Fixed paths that name nobody.
  if (persona === "tenant" && ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list"].includes(value)) return value;
+ // PLT-78-AC4: the helper's sheet names one group and, for a card, one repair. The page asks the database who may see them.
+ if (persona === "tenant" && path === "/t/repair/new" && (exact(["group"]) || exact(["group", "card"]) && id("card")) && id("group")) return value;
  if (persona === "owner" && path === "/o" && exact(["property", "ticket", "version"]) && id("property") && id("ticket") && id("version")) return value;
  return null;
 }

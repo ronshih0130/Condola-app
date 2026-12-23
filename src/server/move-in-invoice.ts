@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import { depositHoldEnabled, maybe, many, one } from "./db";
+import { asService } from "./b109b-run-split";
 import { readMoveInPlan } from "./move-in-plan";
 import { nextInvoiceNumber } from "./invoice-number";
 
@@ -23,13 +24,7 @@ export async function ensureThread(client: Client, leaseId: string) {
     `INSERT INTO message_threads (org_id, kind, lease_id, property_id) VALUES ($1,'lease',$2,$3) RETURNING id`,
     [lease.org_id, leaseId, lease.property_id],
   );
-  const contacts = await many<{ id: string }>(client, `SELECT contact_id AS id FROM lease_parties WHERE lease_id = $1`, [leaseId]);
-  for (const contact of contacts) {
-    await client.query(
-      `INSERT INTO thread_participants (org_id, thread_id, contact_id) VALUES ($1,$2,$3)`,
-      [lease.org_id, thread.id, contact.id],
-    );
-  }
+  // MGT-204-AC9: the database adds every tenant on the lease (mgt204_thread_started). Only staff are added here.
   const members = await many<{ id: string }>(
     client,
     `SELECT id FROM org_members WHERE org_id = $1 AND status = 'active' AND role IN ('admin','manager')`,
@@ -69,7 +64,7 @@ export async function issueMoveInInvoice(client: Client, leaseId: string, actual
     [leaseId],
   );
   if (existing) return existing.id;
-  const { lease, allocation, plan } = await readMoveInPlan(client, leaseId);
+  const { lease, allocation, deposit, plan } = await readMoveInPlan(client, leaseId);
   const party = await one<{ contact_id: string }>(
     client,
     `SELECT contact_id FROM lease_parties WHERE lease_id = $1 AND role = 'primary' LIMIT 1`,
@@ -106,6 +101,8 @@ export async function issueMoveInInvoice(client: Client, leaseId: string, actual
         line.type === "rent" ? plan.calculation?.periodEnd ?? null : null],
     );
   }
+  // MGT-224: the bill keeps which records it took off.
+  if (deposit.paidMinor > 0) await asService(client, () => client.query("SELECT app.mgt224_bill_takes($1::uuid,$2::uuid)", [lease.org_id, invoice.id]));
   const total = plan.totalMinor;
   // A zero first invoice remains an explicit source record; it has no posting.
   if (total === 0) return invoice.id;

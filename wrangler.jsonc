@@ -4,6 +4,9 @@
   "main": "./custom-worker.mjs",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
+  // Cloudflare takes at most 60 MiB of source maps per upload (code 10021) and refuses the whole version above that.
+  // Ours only map one bundled file to another. Applies to every env below.
+  "upload_source_maps": false,
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS"

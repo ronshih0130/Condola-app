@@ -164,7 +164,10 @@ test("B-088 ACLs: tables revoked with RLS on; only service_role executes the thr
   }
   const config = (await db.query(`SELECT proname,proconfig,prosecdef FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'b088\\_%' ORDER BY proname`)).rows;
   for (const row of config) {
-    const writer = row.proname === "b088_record_visit" || row.proname === "b088_respond_time";
+    // Spec-Change: review of #676 (CoS 2026-12-22): the three writes that name the reopen they answer wait 3 s for a lock like the other two.
+    // Spec-Change: MGT-205-AC2, AC4 (CoS 2026-12-22): so do b088_staff_record_answer and b088_change_answer.
+    const writer = ["b088_record_visit", "b088_respond_time", "b088_choose_again", "b088_vendor_phone", "b088_staff_phone",
+      "b088_staff_record_answer", "b088_change_answer"].includes(row.proname);
     assert.deepEqual(row.proconfig, writer ? ["search_path=pg_catalog, pg_temp", "lock_timeout=3s"] : ["search_path=pg_catalog, pg_temp"], row.proname);
     assert.equal(row.prosecdef, row.proname !== "b088_slots_ok", row.proname);
   }
@@ -251,7 +254,7 @@ test("B-088 fail-closed initial write: a refused or failing gateway call, or a f
   }
 });
 
-test("B-088 admission: only a live primary / co-tenant session on the repair's own lease", async () => {
+test("B-088 admission: only a live session of the tenant whose repair it is, primary or co-tenant", async () => {
   const ticket = await report(alice, { choice: "authorised_entry", slots: [] });
   const input = () => ({ ticketId: ticket, requestId: randomUUID(), slots: ["weekend" as const] });
   for (const s of [stranger, occupant, archived]) await assert.rejects(withdrawEntry(s, input()), refused("errors.notFound"));
@@ -264,8 +267,14 @@ test("B-088 admission: only a live primary / co-tenant session on the repair's o
   // the stranger's own lease does not reveal this repair through the reader
   assert.deepEqual(await tenantVisits(stranger, otherLease, [ticket]), []);
   await assert.rejects(tenantVisits(stranger, lease, [ticket]), "not a party on this lease");
+  // Spec-Change: PLT-60-AC14f-4, MGT-204-AC9b: only the tenant whose repair it is answers.
+  await assert.rejects(withdrawEntry(roommate, input()), refused("errors.notFound"), "another tenant on the lease");
   assert.deepEqual(await visitRows(ticket).then(r => r.length), 1, "nothing was written");
-  assert.equal(await withdrawEntry(roommate, input()), "recorded", "a co-tenant is admitted");
+  assert.equal(await withdrawEntry(alice, input()), "recorded");
+  // Each tenant answers about their own repair.
+  const theirs = await report(roommate, { choice: "authorised_entry", slots: [] });
+  await assert.rejects(withdrawEntry(alice, { ...input(), ticketId: theirs }), refused("errors.notFound"), "the main tenant too");
+  assert.equal(await withdrawEntry(roommate, { ...input(), ticketId: theirs }), "recorded", "a co-tenant, on their own repair");
 });
 
 test("B-088 session expiring while the caller waits on the ticket lock is refused by the post-lock re-check", async () => {
@@ -287,14 +296,15 @@ test("B-088 session expiring while the caller waits on the ticket lock is refuse
 test("TEN-56-AC2 / AC9: 授權進入 saved with no slots, then withdrawn with any of the three kinds, becomes 在家 (who and when kept)", async () => {
   const ticket = await report(alice, { choice: "authorised_entry", slots: [] });
   assert.equal((await visitOf(alice, ticket)).choice, "authorised_entry");
-  assert.equal(await withdrawEntry(roommate, { ticketId: ticket, requestId: randomUUID(), slots: [] as never }), "rejected_invalid", "at least one slot");
+  // Spec-Change: PLT-60-AC14f-4, MGT-204-AC9b: only the tenant whose repair it is answers.
+  assert.equal(await withdrawEntry(alice, { ticketId: ticket, requestId: randomUUID(), slots: [] as never }), "rejected_invalid", "at least one slot");
   const requestId = randomUUID();
-  assert.equal(await withdrawEntry(roommate, { ticketId: ticket, requestId, slots: ["weekend"] }), "recorded", "a kind never ticked is accepted");
-  assert.equal(await withdrawEntry(roommate, { ticketId: ticket, requestId, slots: ["weekend"] }), "recorded", "replay of the same request");
-  assert.equal(await withdrawEntry(roommate, { ticketId: ticket, requestId, slots: ["weekday_day"] }), "rejected_invalid", "same request, other payload");
+  assert.equal(await withdrawEntry(alice, { ticketId: ticket, requestId, slots: ["weekend"] }), "recorded", "a kind never ticked is accepted");
+  assert.equal(await withdrawEntry(alice, { ticketId: ticket, requestId, slots: ["weekend"] }), "recorded", "replay of the same request");
+  assert.equal(await withdrawEntry(alice, { ticketId: ticket, requestId, slots: ["weekday_day"] }), "rejected_invalid", "same request, other payload");
   const rows = await visitRows(ticket);
   assert.deepEqual(rows.map(r => [r.choice, r.slots, r.reason]), [["authorised_entry", [], "reported"], ["home", ["weekend"], "authorisation_withdrawn"]]);
-  assert.equal(rows[1].actor, roommate.userId, "the co-tenant who withdrew is recorded");
+  assert.equal(rows[1].actor, alice.userId, "the tenant who withdrew is recorded");
   assert.ok(rows[1].occurred_at instanceof Date);
   const v = await visitOf(alice, ticket);
   assert.deepEqual([v.choice, v.currentSlots], ["home", ["weekend"]]);
@@ -319,7 +329,12 @@ test("TEN-56-AC3 (r1 #1): agreement exists only through the tenant's 「可以�
   assert.deepEqual([v.state, v.appointmentId], ["agreed", p1]);
   await staffConfirm(f);
   assert.equal((await visitOf(alice, ticket)).state, "agreed");
-  assert.equal(await answer(roommate, ticket, p1, "accepted"), "rejected_conflict", "a second 「可以」");
+  // Spec-Change: PLT-60-AC14f-4, MGT-204-AC9b: only the tenant whose repair it is answers.
+  assert.equal(await answer(alice, ticket, p1, "accepted"), "rejected_conflict", "a second 「可以」");
+  for (const [response, slots] of [["accepted", []], ["change_requested", ["weekend"]]] as const) {
+    await assert.rejects(answer(roommate, ticket, p1, response, [...slots]), refused("errors.notFound"), "another tenant on the lease");
+  }
+  assert.equal((await visitOf(alice, ticket)).state, "agreed", "unchanged");
   // a staff-fixed different time voids the proposal on the tenant side
   const other = await report(alice, { choice: "home", slots: ["weekend"] });
   const g = await proposable(other);
@@ -517,15 +532,16 @@ test("B-088 concurrency: tenant answers serialize with the real vendor and staff
   assert.equal((await visitOf(alice, ticket)).state, "agreed");
 });
 
-test("B-088 concurrency: a withdrawal racing an answer, and two co-tenants answering at once, give exactly one outcome", async () => {
-  // withdrawal (co-tenant) vs 「可以」 (alice) on an informed proposal
+test("B-088 concurrency: a withdrawal racing an answer, and the same tenant answering twice at once, give exactly one outcome", async () => {
+  // Spec-Change: PLT-60-AC14f-4, MGT-204-AC9b: only the tenant whose repair it is answers.
+  // The same tenant on two devices: a withdrawal vs 「可以」 on an informed proposal
   const ticket = await report(alice, { choice: "authorised_entry", slots: [] });
   const f = await proposable(ticket);
   const p1 = await propose(f);
-  const a = await serviceConnection(roommate), b = await serviceConnection(alice);
+  const a = await serviceConnection(alice), b = await serviceConnection(alice);
   try {
     const w = (await a.query("SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,'authorisation_withdrawn','home',$5::text[]) r",
-      [ORG_ID, roommate.sessionId, ticket, randomUUID(), ["weekend"]])).rows[0].r;
+      [ORG_ID, alice.sessionId, ticket, randomUUID(), ["weekend"]])).rows[0].r;
     assert.equal(w.status, "recorded");
     const pid = (await b.query("SELECT pg_backend_pid() pid")).rows[0].pid;
     const answering = b.query(respondSql, [ORG_ID, ORG_ID, alice.sessionId, ticket, randomUUID(), p1, "accepted", []]);
@@ -534,15 +550,15 @@ test("B-088 concurrency: a withdrawal racing an answer, and two co-tenants answe
     assert.equal((await answering).rows[0].r.status, "rejected_conflict", "the withdrawal voided the proposal");
     await b.query("COMMIT");
   } finally { await a.end(); await b.end(); }
-  // two co-tenants answer the same proposal at the same time
+  // two answers to the same proposal at the same time
   const shared = await report(alice, { choice: "home", slots: ["weekend"] });
   const g = await proposable(shared);
   const q1 = await propose(g);
-  const c1 = await serviceConnection(alice), c2 = await serviceConnection(roommate);
+  const c1 = await serviceConnection(alice), c2 = await serviceConnection(alice);
   try {
     const first = (await c1.query(respondSql, [ORG_ID, ORG_ID, alice.sessionId, shared, randomUUID(), q1, "accepted", []])).rows[0].r;
     const pid = (await c2.query("SELECT pg_backend_pid() pid")).rows[0].pid;
-    const second = c2.query(respondSql, [ORG_ID, ORG_ID, roommate.sessionId, shared, randomUUID(), q1, "accepted", []]);
+    const second = c2.query(respondSql, [ORG_ID, ORG_ID, alice.sessionId, shared, randomUUID(), q1, "accepted", []]);
     assert.ok(await waitingOnLock(pid));
     await c1.query("COMMIT");
     assert.deepEqual([first.status, (await second).rows[0].r.status], ["recorded", "rejected_conflict"]);
