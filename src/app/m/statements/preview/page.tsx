@@ -1,7 +1,7 @@
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
 import { redirect } from "next/navigation";
-import { makeT, type Locale } from "@/i18n";
+import { makeT, translate, type Locale } from "@/i18n";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { PageHeader } from "@/components/ui";
 import { PreviewGenerateForm } from "@/components/dialogs";
@@ -14,6 +14,10 @@ import { s3StatementRows, statementServicePeriod, statementSignedMoney, statemen
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
 import { chargeName, statementLines } from "@/server/statement-groups";
 import { statementPreview } from "@/server/statement-preview";
+import { previewEarlierMissing } from "@/server/owner-report-check";
+import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
+import { monthLabel } from "@/components/v3/m/month-close";
+import { taipeiToday } from "@/server/money";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 
 export const dynamic = "force-dynamic";
@@ -62,6 +66,9 @@ export default async function StatementPreviewPage({
   const copy = billingPreviewCopy(session.locale);
   // MGT-197-AC5: without a fee setting the refusal stands where 「產生報表」 would be. The server refuses too.
   const fee = ownerFeeCopy(session.locale), unset = v3 && (preview ? !preview.rule : !row.fee_rule);
+  // MGT-182-AC6: the same place says that an earlier month's report comes first. The server refuses too.
+  const earlier = can(session, "stmt.generate") ? await previewEarlierMissing(session, owner, month) : null;
+  const close = monthCloseCopy(session.locale), earlierMonth = earlier && { month: monthLabel(earlier, taipeiToday(), session.locale) };
   return (
     <>
       <PageHeader title={row.owner_name} crumb={<Link href="/m/statements">{t("i_nav_stmt")}</Link>} />
@@ -77,7 +84,9 @@ export default async function StatementPreviewPage({
           {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
           {preview ? <StatementAmounts preview={preview} locale={session.locale} v3={v3} />
             : <p className="small">{t("i_preview_pending")}</p>}
-          {unset ? <div className="alert warn" role="status" data-testid="owner-fee-missing"><p>{fee.refused.replace("{owner}", row.owner_name)}</p>
+          {earlierMonth ? <div className="alert warn" role="status" data-testid="earlier-report-missing"><p>{translate(close, "earlierReport", earlierMonth)}</p>
+            <Link className="btn pri" href={`/m/statements/preview?owner=${encodeURIComponent(owner)}&month=${earlier}`}>{translate(close, "goReport", earlierMonth)}</Link></div>
+            : unset ? <div className="alert warn" role="status" data-testid="owner-fee-missing"><p>{fee.refused.replace("{owner}", row.owner_name)}</p>
             {session.role === "admin" && session.customRole?.assigned !== true
               ? <Link className="btn pri" href={`/m/owners/${encodeURIComponent(owner)}/billing?report=${month}#management-fee`}>{fee.link}</Link>
               : <p>{fee.askAdmin}</p>}</div>

@@ -33,6 +33,10 @@ export const ERRORS: Record<string, string> = {
   "errors.monthClosed": "i_month_locked",
   "errors.monthCloseRetry": "i_month_close_retry",
   "errors.monthClosePending": "i_month_close_pending",
+  // MGT-182 (Design 2026-12-23): an unreadable owner report is confirmed before the month is closed.
+  "errors.reportsUnread": "i_reports_unread",
+  // The preview page the form returns to says which month and links to it, so this general text only shows for a caller without a page.
+  "errors.earlierReportMissing": "i_generic",
   "errors.expensePayer": "i_expense_payer",
   "errors.expensePayerApprove": "i_expense_payer_approve",
   "errors.expenseVoid": "i_expense_void_done",

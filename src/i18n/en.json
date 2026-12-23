@@ -1519,6 +1519,7 @@
  "i_close_hint": "After close, a reversal in that month posts to the next open month. Generating statements, reversals, and month-close are Admin and Accountant only.",
  "i_month_close_retry": "Other data is being updated right now. Please try again in a moment.",
  "i_month_close_pending": "This month still has open items. Refresh and check again.",
+ "i_reports_unread": "Please tick the box before closing the month.",
  "i_month_closed": "This month is closed.",
  "i_last_close": "Last close: {month}",
  "i_nav_owners": "Owners",

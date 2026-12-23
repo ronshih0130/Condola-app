@@ -1,6 +1,7 @@
 import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
 import type { Client } from "pg";
 import { tx } from "./db";
+import { sqlStateForLog } from "./errors";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
 import { monetarySnapshot, resolveStatements, statementHistory, type StatementLine } from "./statement-current";
@@ -110,6 +111,24 @@ async function calculateSnapshot(client: Client, session: Session, statement: St
     await issuedFee(client,session.orgId,statement.id));
   if (calc.currency !== statement.currency || calc.start !== statement.period_start || calc.end !== statement.period_end) throw new Error("Statement period mismatch");
   return { detail: buildStatementDetail(statement.id, calc), calc };
+}
+
+/** MGT-182-AC9: whether a correction of this report would get its amounts. It runs the real calculation and saves nothing, so 月結 never
+ * holds a month for a report that nobody can correct. A database that is busy or too slow is no answer, so that error goes on. */
+export async function correctionCalculates(client: Client, session: Session, statementId: string): Promise<boolean> {
+  await client.query("SAVEPOINT correction_calculates");
+  try {
+    const statement = await statementFor(client, session, statementId);
+    if (statement?.status !== "issued") return false;
+    await calculateSnapshot(client, session, statement);
+    return true;
+  } catch (error) {
+    await client.query("ROLLBACK TO SAVEPOINT correction_calculates");
+    if (/^(08|40|55|57)/.test(sqlStateForLog(error) ?? "")) throw error;
+    return false;
+  } finally {
+    await client.query("RELEASE SAVEPOINT correction_calculates");
+  }
 }
 
 export async function recordStatementVersion(session: Session, input: RecordStatementVersionInput) {

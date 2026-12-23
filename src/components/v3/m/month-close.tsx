@@ -4,8 +4,10 @@ import { makeT, translate, type Locale } from "@/i18n";
 import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
+import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { closeStatus, reconciles, type CloseChecks } from "@/server/b3-month-close";
 import { adjacentMoneyMonth, moneyHref } from "@/server/money-page";
+import { holdsClose, unreadKey, type ReportProblem } from "@/server/owner-report-problem";
 import { statementSignedMoney } from "@/server/statement-format";
 import { MonthCloseConfirm } from "./month-close-confirm";
 
@@ -19,8 +21,34 @@ function amount(value: string, currency: string, locale: Locale) {
 }
 
 /** MGT-203-AC2: 「11」, or 「2025 年 1」 when the month is not in the year of `near`. English keeps YYYY-MM. */
-const monthLabel = (month: string, near: string, locale: Locale) => locale === "en" ? month
+export const monthLabel = (month: string, near: string, locale: Locale) => locale === "en" ? month
   : (month.slice(0, 4) === near.slice(0, 4) ? "" : `${month.slice(0, 4)} 年 `) + Number(month.slice(5));
+
+/** MGT-182: one line per owner whose report holds up the month, or that somebody has to look at. The words are Design's (2026-12-23). */
+function ReportLine({ problem, closing, today, locale }: { problem: ReportProblem; closing: string; today: string; locale: Locale }) {
+  const copy = monthCloseCopy(locale), fee = ownerFeeCopy(locale), { kind, by, ownerId, owner, month } = problem;
+  const words = { owner, month: monthLabel(month, today, locale) };
+  const text = (key: keyof typeof copy) => translate(copy, key, words);
+  const preview = `/m/statements/preview?owner=${ownerId}&month=${month}`;
+  const [sentence, action] = ((): [string, React.ReactNode] => {
+    if (kind === "unreadable") return [text("unread"), <a key="a" className="btn" href={`/m/close?month=${closing}`}>{copy.retry}</a>];
+    if (kind === "mixed") return [copy.mixed, null];
+    if (problem.why) return [problem.why === "off" ? copy.correctOff : copy.correctAmounts, <a key="a" className="btn" href="mailto:service@condola.app">{copy.contact}</a>];
+    if (kind === "fee") {
+      const refused = fee.refused.replace("{owner}", owner);
+      return by === "me" ? [refused, <Link key="a" className="btn" href={`/m/owners/${ownerId}/billing?report=${month}#management-fee`}>{fee.link}</Link>]
+        : [`${refused}${locale === "en" ? " " : ""}${fee.askAdmin}`, null];
+    }
+    if (by !== "me" || kind === "missing") return [text("askColleague"), null];
+    if (kind === "earlier") return [text("earlierReport"), <Link key="a" className="btn" href={preview}>{text("goReport")}</Link>];
+    return [copy[kind], <Link key="a" className="btn" href={`/m/statements/${problem.statementId}#correct`}>{copy.correct}</Link>];
+  })();
+  // The sentences about an unreadable report and the fee name the owner themselves.
+  const named = kind === "unreadable" || kind === "fee";
+  return <div className="close-report" data-report={kind} data-by={by}>
+    <p>{!named && <strong>{owner} · {translate(moneyPageCopy(locale), "month", { month: words.month })}</strong>} {sentence}</p>{action}
+  </div>;
+}
 
 type Props = {
   locale: Locale;
@@ -41,20 +69,27 @@ export function MonthCloseChecklist({ locale, month, today, checks, action }: Pr
     </section>;
   }
   const { passed, pending, enabled } = closeStatus(checks);
+  const problems = checks.reportProblems ?? [];
+  // CoS 2026-12-23: what nobody in the company can put right only warns.
+  const warnings = problems.filter(problem => !holdsClose(problem));
+  const unread = problems.filter(problem => problem.kind === "unreadable");
+  const unreadOwners = [...new Map(unread.map(problem => [problem.ownerId, problem.owner])).values()];
   // Another year is named: 「請先完成 2025 年 3 月月結。」 Another year is one other than this page's month or the current one.
   const earlier = checks.earlier ? { month: monthLabel(checks.earlier, checks.earlier.slice(0, 4) === month.slice(0, 4) ? today : month, locale) } : null;
   // MGT-203-AC4: a month that hasn't ended is never done, so its lead gives the reason instead; nothing is said twice.
-  const waits = pending === 0 && checks.notEnded;
-  const lead = !waits ? pending === 0 ? text("leadDone") : text("lead", pending) : earlier ? translate(copy, "earlier", earlier) : text("notEnded");
+  // MGT-182: what is only a warning is counted in the lead, so 「所有項目皆已處理完」 never stands above one.
+  const waits = pending === 0 && (checks.notEnded || (warnings.length > 0 && earlier !== null));
+  const lead = !waits ? pending === 0 ? warnings.length ? text("leadWarnings", warnings.length) : text("leadDone") : text("lead", pending) : earlier ? translate(copy, "earlier", earlier) : text("notEnded");
   const unavailable = brandV3OwnerStateCopy(locale).error;
   function row(key: keyof typeof passed, label: string, link: string | null, href: string | null, detail?: React.ReactNode) {
     const value = checks[key];
     const missing = value === null || value === "retry";
-    return <li data-check={key} data-passed={passed[key]}>
+    const look = key === "statements" && passed[key] && warnings.length > 0;
+    return <li data-check={key} data-passed={look ? "look" : passed[key]}>
       <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8"
-        strokeLinecap="round" strokeLinejoin="round" role="img" aria-label={passed[key] ? t("i_st_resolved") : money.yours}>
+        strokeLinecap="round" strokeLinejoin="round" {...(look ? { "aria-hidden": true } : { role: "img", "aria-label": passed[key] ? t("i_st_resolved") : money.yours })}>
         <circle cx="10" cy="10" r="8.5" />
-        <path d={passed[key] ? "M6 10l3 3 5-6" : "M10 5.5v5M10 14v.2"} />
+        <path d={passed[key] && !look ? "M6 10l3 3 5-6" : "M10 5.5v5M10 14v.2"} />
       </svg>
       <div>
         <strong>{label}</strong>
@@ -72,15 +107,22 @@ export function MonthCloseChecklist({ locale, month, today, checks, action }: Pr
       <div><h1>{lead}</h1><p>{text("hint")}</p>{earlier ? <p role="note" data-testid="close-month-earlier">{waits ? null : <>{translate(copy, "earlier", earlier)}{" "}</>}
         <Link href={`/m/close?month=${checks.earlier}`}>{translate(copy, "goEarlier", earlier)}</Link></p>
         : checks.notEnded && !waits ? <p role="note" data-testid="close-month-not-ended">{text("notEnded")}</p> : null}</div>
-      <MonthCloseConfirm label={text("submit")} disabled={!enabled} title={translate(copy, "confirmTitle", { year: month.slice(0, 4),
+      {unread.length > 0 && <label className="close-unread" key={unread.map(unreadKey).join()}>
+        <input type="checkbox" name="unreadReports" value={unread.map(unreadKey).join()} data-testid="close-unread" />
+        <span>{unreadOwners.length === 1 ? translate(copy, "confirmUnread", { owner: unreadOwners[0] }) : translate(copy, "confirmUnreadAll", { n: unreadOwners.length })}</span>
+      </label>}
+      <MonthCloseConfirm tickFirst={copy.tickFirst} label={text("submit")} disabled={!enabled} title={translate(copy, "confirmTitle", { year: month.slice(0, 4),
         month: locale === "en" ? new Date(`${month}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", timeZone: "UTC" }) : Number(month.slice(5)) })}
         text={copy.confirmText} confirm={copy.confirmClose} cancel={copy.cancel} />
     </header>
     <ul className="card">
       {row("bank", checks.bank === 0 ? copy.bankDone : typeof checks.bank === "number" ? text("bank", checks.bank) : money.bank, copy.review, "/m/bank",
         !passed.bank && <p>{copy.bankNote}</p>)}
-      {row("statements", typeof checks.statements !== "number" || (checks.changed && !checks.statements) ? t("i_nav_stmt") : checks.statements === 0 ? copy.statementsDone : text("statements", checks.statements),
-        checks.changed ? copy.correct : copy.prepare, "/m/statements", checks.changed > 0 && <p>{text("changed")}</p>)}
+      {row("statements", typeof checks.statements !== "number" || ((checks.changed || problems.length || checks.undelivered) && !checks.statements) ? t("i_nav_stmt")
+        : checks.statements === 0 ? copy.statementsDone : text("statements", checks.statements),
+        checks.changed ? copy.correct : copy.prepare, problems.some(problem => problem.kind === "missing") || (checks.reportProblems && !checks.statements && !checks.undelivered) ? null : "/m/statements",
+        <>{checks.changed > 0 && <p>{text("changed")}</p>}{checks.undelivered ? <p>{text("undelivered", checks.undelivered)}</p> : null}
+          {problems.map(problem => <ReportLine key={`${problem.kind}:${unreadKey(problem)}`} problem={problem} closing={month} today={today} locale={locale} />)}</>)}
       {row("expenses", checks.expenses === null ? t("i_nav_expenses") : checks.expenses === 0 ? copy.expensesDone : text("expenses", checks.expenses), copy.confirm, "/m/expenses",
         !passed.expenses && <p>{copy.expenseNote}</p>)}
       {row("reports", checks.reports === null ? copy.reportsTitle : checks.reports === 0 ? copy.reportsDone : text("reports", checks.reports), copy.reviewReports,

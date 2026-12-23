@@ -25,6 +25,9 @@ import * as format from "./format";
 import * as statementFormat from "./statement-format";
 import * as statementGroupsModule from "./statement-groups";
 import * as moneyCopy from "../i18n/lanes/brand-v3-money";
+import * as closeCopy from "../i18n/lanes/brand-v3-close";
+import * as money from "./money";
+import { monthLabel } from "../components/v3/m/month-close";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
 import * as lateCopy from "../i18n/lanes/brand-v3-late-payment";
@@ -65,7 +68,8 @@ const link = { __esModule: true, default: "a" };
 const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat,
   "@/components/v3/m/wide-list-format": listFormat, "@/server/statement-groups": statementGroupsModule };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
-const previewRows = { "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule };
+const previewRows = { "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule, "@/server/money": money,
+  "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { previewEarlierMissing: async () => null } };
 const pageHeader = compile(source("src/components/ui.tsx"), { "@/i18n/errors": {} });
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
@@ -1049,6 +1053,26 @@ test("MGT-197-AC5: a report without a fee setting is refused on the preview; onl
   }
   assert.match(await show("accountant", { name: "不收管理費" }), /data-testid="issue"/, "「不收管理費」 is a choice");
   assert.match(await show("admin", null, false), /data-testid="issue"/, "2.0 has no page to set it and keeps today's behaviour");
+});
+
+test("MGT-182-AC6: an earlier month without its report is named on the preview, with the way there instead of 「產生報表」", async () => {
+  const owner = "00000000-0000-4000-8000-000000000011", year = money.taipeiToday().slice(0, 4);
+  const show = async (earlier: string | null, role = "accountant") => renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+    ...listMocks, "@/i18n/billing-preview": billingPreview, ...previewRows, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role }) }, "@/server/perms": { can: (_s: Session, key: string) => key !== "stmt.generate" || role !== "manager" },
+    "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
+    "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
+    "@/server/statement-preview": { statementPreview: async () => ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
+      netInput: { prepayDraws: "0" }, propertyAmounts: [], expenses: [], payments: [], rule: { name: "10%" } }) },
+    "@/server/owner-report-check": { previewEarlierMissing: async (_s: Session, id: string, month: string) => { assert.deepEqual([id, month], [owner, "2026-10"]); return earlier; } },
+  }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
+  const html = await show(`${year}-03`);
+  assert.match(html, /3 月報表尚未製作，請先產生 3 月的報表。/);
+  assert.match(html, new RegExp(`href="/m/statements/preview\\?owner=${owner}&amp;month=${year}-03"[^>]*>前往 3 月<`));
+  assert.doesNotMatch(html, /data-testid="issue"/);
+  assert.match(await show("2019-12"), /2019 年 12 月報表尚未製作，請先產生 2019 年 12 月的報表。/);
+  assert.match(await show(null), /data-testid="issue"/);
+  assert.doesNotMatch(await show(`${year}-03`, "manager"), /報表尚未製作/, "a person who can't make reports isn't asked to");
 });
 
 test("MGT-197-AC7: 「尚未設定」 is only for a report that isn't made yet; an issued one without a rule shows 「—」", async () => {

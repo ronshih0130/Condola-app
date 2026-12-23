@@ -447,6 +447,9 @@ export async function actionStatement(formData: FormData) {
       const params = new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")), changed: "1" });
       redirect(`/m/statements/preview?${params.toString()}`);
     }
+    if (error instanceof FlowError && error.key === "errors.earlierReportMissing") {
+      redirect(`/m/statements/preview?${new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")) })}`);
+    }
     bounce("/m/statements", error);
   }
 }
