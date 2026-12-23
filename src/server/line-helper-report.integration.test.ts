@@ -218,8 +218,17 @@ test("PLT-69 inside the 2 seconds: a repair sentence gets the form, never silenc
   }
 });
 
+test("PLT-69 a time typed with the button's words is read without AI, so a new notice does not hold it back; other words wait", async () => {
+  const send = harness(noTime); await send(say("冷氣不冷")); await noticeAt(new Date());
+  const never = harness(async () => assert.fail("read inside the 2 seconds")), soon = Date.now() + 1_000;
+  await never({ ...say("下班後都可以"), timestamp: soon }); assert.equal(await count("app.helper_drafts", "closed_at IS NULL AND state='ask_time'"), 1);
+  assert.match(await never({ ...say("週末"), timestamp: soon }), /要為你建立此筆報修嗎？/);
+});
+
 test("PLT-69 only the tests' own role may still record a choice", async () => {
-  await assert.rejects(person(USERS.tenant, c => c.query("SELECT app.helper_consent_set($1,'ai',$2)", [ORG_ID, OLD_CONSENT])));
+  let code = ""; // The error itself, before the app turns it into a sentence.
+  await person(USERS.tenant, c => c.query("SELECT app.helper_consent_set($1,'ai',$2)", [ORG_ID, OLD_CONSENT]).catch(error => { code = error.code; })).catch(() => {});
+  assert.equal(code, "42501");
   assert.equal(await count("app.helper_consents"), 0);
 });
 
@@ -283,6 +292,8 @@ test("PLT-69 an earlier 「改用自行填寫」 is still respected: the form, n
   assert.equal((await turn(OLD_CONSENT)).agreed, false);
   assert.equal(await begin("b"), null);
   assert.equal(await choose("ai"), true);
+  const said = (await db.query("SELECT max(created_at) at FROM app.helper_consents")).rows[0].at as Date;
+  for (const [ms, agreed] of [[0, false], [1_900, false], [2_100, true]] as const) assert.equal((await turn(OLD_CONSENT, after(said, ms))).agreed, agreed, `${ms} ms after the yes`);
   const old = await turn(OLD_CONSENT);
   assert.equal(old.agreed, true, "by consent, without a notice");
   assert.deepEqual([typeof old.place, old.draft], ["string", null]);
