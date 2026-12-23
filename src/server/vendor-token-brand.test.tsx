@@ -37,7 +37,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   return exports;
 }
 const token = Buffer.alloc(32, 1).toString("base64url");
-const context: VendorTokenBrand = { name: "Vendor A", company: "Company A", property: "Property A", status: "assigned" };
+const context: VendorTokenBrand = { name: "Vendor A", company: "Company A", property: "Property A", status: "assigned", accounts: true };
 const job: VendorJobPage = { title: "This job only", description: "Description", address: "Address A", place: "Unit A", window: "Monday", currency: "TWD", reported: false,
   issuePhotos: [{ id: "issue-photo", name: "issue.jpg" }], donePhotos: [{ id: "done-photo", name: "done.jpg" }] };
 const pageSource = source("src/app/v/[token]/page.tsx");

@@ -16,6 +16,8 @@
 .v-token-v3 .v-case-list { margin: 0; padding: 0; list-style: none; }
 .v-token-v3 .v-case-list a { display: flex; align-items: center; min-height: 44px; padding-block: 8px; border-bottom: 1px solid var(--c-border); color: var(--c-text); text-decoration: none; }
 .v-token-v3 .v-case-list li:last-child a { border-bottom: 0; }
+.v-token-v3 .v-case-completion a { border-bottom: 0; }
+.v-token-v3 .v-case-completion span { display: flex; align-items: center; min-height: 44px; color: var(--c-text-2); }
 .v-token-v3 .v-case-crumb { margin: 16px 0 0; color: var(--c-text-2); font-size: var(--fs-caption); }
 .v-token-v3 .v-case-seg { display: inline-flex; margin-top: 16px; padding: 4px; gap: 4px; border-radius: var(--r-pill); background: var(--c-surface-2); }
 .v-token-v3 .v-case-seg a { display: inline-flex; align-items: center; justify-content: center; min-width: 88px; min-height: 44px; padding: 8px 16px; border-radius: var(--r-pill); color: var(--c-text-2); text-decoration: none; }

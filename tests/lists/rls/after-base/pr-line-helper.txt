@@ -1,3 +1,4 @@
 tsx --test --test-concurrency=1
 src/server/line-helper-group.integration.test.ts
 src/server/line-helper-report.integration.test.ts
+src/server/line-helper-ai.integration.test.ts
