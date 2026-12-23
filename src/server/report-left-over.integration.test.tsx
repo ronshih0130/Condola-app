@@ -43,47 +43,47 @@ test.after(async () => { try { await clone?.cleanup(); } finally { process.env.D
 
 type Fee = { percent: number } | { fixed: number } | null;
 /** One home with a rent bill of NT$12,000, and `power` for electricity, in each of the two months. */
-async function home(name: string, fee: Fee = null, { power = 0, collector = "management" } = {}) {
-  const session: Session = { ...staff, userId: randomUUID(), sessionId: randomUUID(), kind: "owner", role: null };
+async function home(name: string, fee: Fee = null, { power = 0, collector = "management", by = staff, since = "2020-01-01" } = {}) {
+  const session: Session = { ...by, userId: randomUUID(), sessionId: randomUUID(), kind: "owner", role: null };
   await query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [session.userId, `${session.userId}@example.invalid`]);
   await query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [session.sessionId, session.userId, randomUUID()]);
-  const owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner,user_id) VALUES($1,$2,true,$3)", [ORG_ID, `Synthetic ${name}`, session.userId]);
+  const owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner,user_id) VALUES($1,$2,true,$3)", [by.orgId, `Synthetic ${name}`, session.userId]);
   const rule = await insert("INSERT INTO fee_rules(org_id,name,purpose,kind,currency,percent_bp,fixed_amount_minor) VALUES($1,'Synthetic rule','management_fee',$2,'TWD',$3,$4)",
-    [ORG_ID, fee && "fixed" in fee ? "fixed" : "percent", fee && "fixed" in fee ? null : fee?.percent ?? 0, fee && "fixed" in fee ? fee.fixed * 100 : null]);
-  await insert("INSERT INTO management_agreements(org_id,owner_contact_id,fee_rule_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, owner, rule]);
-  const property = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei')", [ORG_ID, `Home ${name} `.trim()]);
-  await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, property, owner]);
-  const unit = await insert("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'1F')", [ORG_ID, property]);
+    [by.orgId, fee && "fixed" in fee ? "fixed" : "percent", fee && "fixed" in fee ? null : fee?.percent ?? 0, fee && "fixed" in fee ? fee.fixed * 100 : null]);
+  await insert("INSERT INTO management_agreements(org_id,owner_contact_id,fee_rule_id,effective_from) VALUES($1,$2,$3,$4)", [by.orgId, owner, rule, since]);
+  const property = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei')", [by.orgId, `Home ${name} `.trim()]);
+  await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,$4)", [by.orgId, property, owner, since]);
+  const unit = await insert("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'1F')", [by.orgId, property]);
   const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor)
-    VALUES($1,$2,$3,$3,'active','imported','2020-01-01','TWD',1200000)`, [ORG_ID, property, unit]);
-  const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [ORG_ID]);
-  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
+    VALUES($1,$2,$3,$3,'active','imported',$4,'TWD',1200000)`, [by.orgId, property, unit, since]);
+  const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [by.orgId]);
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [by.orgId, lease, tenant]);
   await query("INSERT INTO app.b010_lease_collectors(org_id,lease_id,collector,owner_contact_id) VALUES($1,$2,$3,$4) ON CONFLICT (org_id,lease_id) DO UPDATE SET collector=excluded.collector, owner_contact_id=excluded.owner_contact_id",
-    [ORG_ID, lease, collector, collector === "owner" ? owner : null]);
+    [by.orgId, lease, collector, collector === "owner" ? owner : null]);
   for (const at of [m1, m2]) {
-    const invoice = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD',$5::date,$5::date,'open')`, [ORG_ID, property, lease, randomUUID(), `${at}-01`]);
-    await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','rent',1,1200000,1200000)", [ORG_ID, invoice]);
-    if (power) await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,2,'utility','utility',1,$3::bigint,$3::bigint)", [ORG_ID, invoice, power * 100]);
+    const invoice = await insert(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD',$5::date,$5::date,'open')`, [by.orgId, property, lease, randomUUID(), `${at}-01`]);
+    await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','rent',1,1200000,1200000)", [by.orgId, invoice]);
+    if (power) await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor) VALUES($1,$2,2,'utility','utility',1,$3::bigint,$3::bigint)", [by.orgId, invoice, power * 100]);
   }
-  return { name, owner, session, property, unit, lease };
+  return { by, name, owner, session, property, unit, lease };
 }
 type Home = Awaited<ReturnType<typeof home>>;
-const pay = async (f: Home, amountMajor: number, paidOn: string) => (await recordPayment(staff, { leaseId: f.lease, amountMajor, paidOn, last5: "12345", reference: "", requestId: randomUUID() })).paymentId;
+const pay = async (f: Home, amountMajor: number, paidOn: string) => (await recordPayment(f.by, { leaseId: f.lease, amountMajor, paidOn, last5: "12345", reference: "", requestId: randomUUID() })).paymentId;
 const spend = async (f: Home, amount: number, on: string, description = `Repair ${f.name}`, category = "repair") =>
-  (await createExpense(staff, { propertyId: f.property, unitId: f.unit, category, amountText: String(amount), incurredOn: on, description, requestId: randomUUID() })).expenseId;
+  (await createExpense(f.by, { propertyId: f.property, unitId: f.unit, category, amountText: String(amount), incurredOn: on, description, requestId: randomUUID() })).expenseId;
 const taipower = (f: Home, amount: number, on: string) => insert(`INSERT INTO expenses(org_id,property_id,unit_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status,period_start,period_end)
-  VALUES($1,$2,$3,'utility','台電帳單','TWD',$4,$5::date,'manager_firm','owner','posted',$5::date-29,$5::date)`, [ORG_ID, f.property, f.unit, amount * 100, on]);
+  VALUES($1,$2,$3,'utility','台電帳單','TWD',$4,$5::date,'manager_firm','owner','posted',$5::date-29,$5::date)`, [f.by.orgId, f.property, f.unit, amount * 100, on]);
 
 type Note = ReturnType<typeof import("./report-left-over-rules").leftNote>;
 const words = (note: Note) => note && [note.sum, ...note.lines.map(rules.plainText), note.why, ...note.unpaid ? [note.unpaid] : []];
 async function preview(f: Home, at = m1) {
-  const found = await statementPreview(staff, f.owner, at);
+  const found = await statementPreview(f.by, f.owner, at);
   assert.ok(found?.left);
   return { note: rules.leftNote(found.left.lines, found.currency, at, "zh-TW", found.left.rent), fingerprint: found.fingerprint, sum: rules.leftSum(found.left.lines) };
 }
-const listed = async (at: string, id: string) => { const left = await reads.readMonthLeft(staff, at); assert.ok(left !== "unreadable"); return left.find(row => row.statementId === id)?.left; };
-async function issued(id: string, at = m1) {
-  const report = await reads.readReportLeft(staff, id);
+const listed = async (at: string, id: string, by = staff) => { const left = await reads.readMonthLeft(by, at); assert.ok(left !== "unreadable"); return left.find(row => row.statementId === id)?.left; };
+async function issued(id: string, at = m1, by = staff) {
+  const report = await reads.readReportLeft(by, id);
   assert.ok(report && report !== "unreadable");
   const lines = rules.reportLines(report);
   assert.ok(lines);
@@ -96,10 +96,10 @@ async function owners(f: Home, id: string, at = m1) {
 }
 /** The preview, then the report: the same words apart from the unpaid rent, the same sum on the list as in Dev's own calculation, and nothing for the owner. */
 async function issue(f: Home, at = m1) {
-  const before = await preview(f, at), { statementId: id } = await generateStatement(staff, { ownerContactId: f.owner, month: at, previewFingerprint: before.fingerprint });
-  assert.deepEqual(await issued(id, at), words(before.note && { ...before.note, unpaid: null }), "the issued report says what the preview said");
-  assert.equal(await listed(at, id), String(before.sum));
-  assert.equal((await ownerReportMarks(staff, at)).open[id] ?? "0", String(before.sum));
+  const before = await preview(f, at), { statementId: id } = await generateStatement(f.by, { ownerContactId: f.owner, month: at, previewFingerprint: before.fingerprint });
+  assert.deepEqual(await issued(id, at, f.by), words(before.note && { ...before.note, unpaid: null }), "the issued report says what the preview said");
+  assert.equal(await listed(at, id, f.by), String(before.sum));
+  assert.equal((await ownerReportMarks(f.by, at)).open[id] ?? "0", String(before.sum));
   const read = await owners(f, id, at);
   assert.doesNotMatch(read, /未扣|still open|left_over|leftOver|assessed|open_minor/);
   return { id, said: words(before.note) };
@@ -235,25 +235,42 @@ test("AC11: a report from before its deductions were kept says so on the list, o
   assert.ok(report && report !== "unreadable" && report.older);
 });
 
-test("AC10, AC11: something left never holds the month, and a failed read is an answer of its own", async () => {
-  const checks = await monthCloseReadiness(staff, m1);
-  assert.ok(checks);
-  assert.ok(!Object.keys(checks).some(key => /left/i.test(key)), "the close doesn't ask for it");
-  assert.equal(typeof closeStatus(checks).enabled, "boolean");
+test("AC9: two corrections and a next report with money for one of them: the amount stays with the cost whose correction it was", async () => {
+  const f = await home("twice");
+  await pay(f, 12000, `${m1}-05`);
+  const first = await spend(f, 1000, `${m1}-01`, "First"), second = await spend(f, 1000, `${m1}-02`, "Second"), { id } = await issue(f);
+  await fix(first, 1500);
+  await fix(second, 1500);
+  await pay(f, 500, `${m2}-05`);
+  await issue(f, m2);
+  assert.deepEqual([await line9(first), await line9(second), await listed(m1, id)], [[], [`${month(m1)}的報表扣了 NT$1,000，尚有 NT$500 未扣`], "50000"]);
+  assert.deepEqual(await issued(id), ["尚有 NT$500 未扣", cost(f, "Second", `${m1}-02`, "1,500", "1,000", "500"), one]);
+});
+
+test("AC10, AC11: under 3.0 a month closes with something left, also when it can't be read, and stays readable after", async () => {
+  const org = await insert("INSERT INTO organizations(name,country_code,default_currency,timezone,feature_flags) VALUES('Synthetic close','TW','TWD','Asia/Taipei',$1::jsonb)",
+    [JSON.stringify({ brand_v2: true, brand_v3: true, billing_previews: true, owner_net_ledger: true })]);
+  await query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',value->'allowed_org_ids'||jsonb_build_array($1::text)) WHERE key IN ('billing_previews','owner_net_ledger')", [org]);
+  await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')", [org, staff.userId]);
+  const by: Session = { ...staff, orgId: org, liveOrgId: org }, f = await home("close", null, { by, since: `${m1}-01` });
+  await spend(f, 3000, `${m1}-10`);
+  assert.equal(closeStatus((await monthCloseReadiness(by, m1))!).enabled, false, "the report isn't made yet");
+  await issue(f);
+  const ready = await monthCloseReadiness(by, m1);
+  assert.ok(ready && closeStatus(ready).enabled, JSON.stringify(ready));
   await query("ALTER FUNCTION app.owner_report_left_over(uuid,date,uuid,uuid[]) RENAME TO owner_report_left_over_away");
   try {
-    assert.equal(await reads.readMonthLeft(staff, m1), "unreadable");
-    assert.equal(await reads.readReportLeft(staff, randomUUID()), "unreadable");
-    assert.equal(await reads.readExpensesLeft(staff, [randomUUID()]), "unreadable");
-    await query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v3\":false}'::jsonb WHERE id=$1", [ORG_ID]);
-    await closeMonth(staff, m1, "Synthetic");
+    assert.equal(await reads.readMonthLeft(by, m1), "unreadable");
+    assert.equal(await reads.readReportLeft(by, randomUUID()), "unreadable");
+    assert.equal(await reads.readExpensesLeft(by, [randomUUID()]), "unreadable");
+    assert.equal(await closeMonth(by, m1, "Synthetic"), true, "the check of 3.0 ran");
   } finally {
-    await query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG_ID]);
     await query("ALTER FUNCTION app.owner_report_left_over_away(uuid,date,uuid,uuid[]) RENAME TO owner_report_left_over");
   }
-  assert.ok((await monthCloseReadiness(staff, m1))?.closedAt);
-  const left = await reads.readMonthLeft(staff, m1);
-  assert.ok(left !== "unreadable" && left.length > 1, "the amounts are still there after the close");
+  assert.ok((await monthCloseReadiness(by, m1))?.closedAt);
+  const left = await reads.readMonthLeft(by, m1);
+  assert.ok(left !== "unreadable");
+  assert.equal(rules.closeLeftText(left, "zh-TW"), "1 位屋主共有 NT$3,000 未扣，請與屋主另行處理。不影響月結。");
 });
 
 test("only staff of this company who may read owner reports; nobody else can call the functions", async () => {
@@ -267,7 +284,9 @@ test("only staff of this company who may read owner reports; nobody else can cal
       EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee=0) AS everyone FROM pg_proc p WHERE p.oid=$1::regprocedure`, [name]);
     assert.deepEqual(rows[0], { definer: true, path: ["search_path=pg_catalog, pg_temp"], anon: false, service: false, staff: true, everyone: false }, name);
   }
-  const { tx } = await import("./db");
-  for (const [who, org] of [[f.session, ORG_ID], [staff, ORG2_ID]] as const) for (const sql of ["SELECT app.owner_report_left_over($1,current_date,NULL,NULL)", "SELECT * FROM app.owner_report_unpaid_bills($1,'{}','TWD',current_date)"])
-    await assert.rejects(tx(who.userId, client => client.query(sql, [org]), { orgId: ORG_ID, environment: "live" }), "refused");
+  const { tx } = await import("./db"), worker = { userId: randomUUID() };
+  await query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [worker.userId, `${worker.userId}@example.invalid`]);
+  await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')", [ORG_ID, worker.userId]);
+  for (const [who, org] of [[f.session, ORG_ID], [worker, ORG_ID], [staff, ORG2_ID]] as const) for (const sql of ["SELECT app.owner_report_left_over($1,current_date,NULL,NULL)", "SELECT * FROM app.owner_report_unpaid_bills($1,'{}','TWD',current_date)"])
+    await assert.rejects(tx(who.userId, client => client.query(sql, [org]), { orgId: ORG_ID, environment: "live" }), { code: "42501" });
 });

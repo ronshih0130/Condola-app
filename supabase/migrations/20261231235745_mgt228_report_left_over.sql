@@ -16,7 +16,13 @@ BEGIN
   RETURN QUERY
     SELECT jsonb_build_object('id', st.id, 'month', to_char(st.period_start, 'YYYY-MM'), 'ownerId', st.owner_contact_id, 'currency', btrim(st.currency::text),
       'older', kept.older, 'held', to_jsonb(held.ids), 'lines', coalesce(line.items, '[]'::jsonb),
-      'report', CASE WHEN fixed.any THEN (SELECT jsonb_build_object('month', r->'month', 'right', r->'right', 'deducted', r->'deducted', 'waiting', r->'waiting')
+      'report', CASE WHEN fixed.any THEN (SELECT jsonb_build_object('month', r->'month', 'right', r->'right', 'deducted', r->'deducted', 'waiting', r->'waiting',
+          -- What the corrections since couldn't take on the report they stand on, the latest first.
+          'short', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', c.expense_id, 'amount', (d.amount_minor - coalesce(z.amount_minor, 0) - h.applied_minor)::text) ORDER BY d.seq DESC), '[]'::jsonb)
+             FROM app.expense_correction_differences d JOIN app.expense_corrections c ON c.org_id = d.org_id AND c.id = d.correction_id
+             JOIN LATERAL app.expense_correction_on_report(d.org_id, d.id) h ON h.statement_id IS NOT NULL
+             LEFT JOIN app.expense_correction_settlements z ON z.org_id = d.org_id AND z.difference_id = d.id
+            WHERE d.org_id = st.org_id AND d.statement_id = st.id AND d.amount_minor - coalesce(z.amount_minor, 0) > h.applied_minor))
         FROM app.expense_correction_report(p_org, st.id) r) END)
     FROM public.owner_statements st
     LEFT JOIN LATERAL (SELECT v.id, v.created_at FROM app.b014_statement_versions v WHERE v.org_id = st.org_id AND v.statement_id = st.id

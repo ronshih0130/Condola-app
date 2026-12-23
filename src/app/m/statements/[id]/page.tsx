@@ -80,7 +80,7 @@ export default async function StatementPage({ params }: { params: Promise<{ id: 
         lines={detail.lines}
         note={
           <>
-            {note && left && left !== "unreadable" ? <LeftOverNote note={note} ownerId={left.ownerId} expenses={can(session, "exp.add")} />
+            {note && left && left !== "unreadable" ? <LeftOverNote note={note} ownerId={left.ownerId} may={key => can(session, key)} />
               : left && !lines ? <div className="alert warn" role="status" data-testid="statement-left-over"><p>{leftOverCopy(session.locale)[left !== "unreadable" && left.older ? "older" : "unreadable"]}</p></div> : null}
             <p className="small">{t("i_actor")}</p>
             <p className="small muted">{t("i_einvoice")}</p>

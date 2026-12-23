@@ -52,16 +52,19 @@ test("AC8: the unpaid rent comes last, and only while something is left", () => 
   assert.equal(said([line(0, 15000)], "zh-TW", 12000), null);
   const lines = [["utility", 1000], ["rent", 12000], ["deposit", 24000], ["credit", -500]].map(([charge_type, amount]) => ({ charge_type: String(charge_type), amount_minor: BigInt(Number(amount) * 100), description: null }));
   assert.deepEqual([0, 5000, 12000, 30000].map(paid => Number(unpaidRent(lines, BigInt(paid * 100))) / 100), [12000, 7000, 0, 0], "a payment pays the rent first, and a deposit or electricity is no rent");
+  const reduced = [["rent", 12000], ["credit", -2000]].map(([charge_type, amount]) => ({ charge_type: String(charge_type), amount_minor: BigInt(Number(amount) * 100), description: null }));
+  assert.equal(unpaidRent(reduced, BigInt(0)), BigInt(1000000), "a credit makes the bill smaller");
 });
 
 const cost = (id: string, amount: number, applied: number) => ({ id, name: id, category: "repair", incurred_on: "2027-03-12", amount_minor: minor(amount), utility_run_id: null, applied: minor(applied) });
 /** A report of March that deducted these costs from `rent`, with later corrections of them. */
-function stored(rent: number, costs: Array<[id: string, amount: number, applied: number]>, right: Array<[id: string, amount: number, owner?: boolean]> = [], since = { deducted: 0, waiting: 0 }): StoredReport {
+function stored(rent: number, costs: Array<[id: string, amount: number, applied: number]>, right: Array<[id: string, amount: number, owner?: boolean]> = [], since: { deducted: number; waiting: number; short?: Array<[id: string, amount: number]> } = { deducted: 0, waiting: 0 }): StoredReport {
   return { id: "r1", month: "2027-03", ownerId: "o1", currency: "TWD", older: false, held: costs.map(([id]) => id),
     lines: [{ expenseId: null, assessed: "0", applied: "0" }, ...costs.map(([expenseId, amount, applied]) => ({ expenseId, assessed: minor(amount), applied: minor(applied) }))]
       .map(item => ({ property: "Home", unit: null, name: item.expenseId ?? "", date: item.expenseId && "2027-03-12", bill: false, utility: false, ...item })),
     report: right.length ? { month: { rent: minor(rent), utility: "0", fee: { assessed: "0", applied: "0" }, costs: costs.map(item => cost(...item)), carried: [] },
-      right: right.map(([id, amount, owner = true]) => ({ amount: minor(amount), owner, cost: cost(id, amount, 0) })), deducted: minor(since.deducted), waiting: minor(since.waiting) } : null };
+      right: right.map(([id, amount, owner = true]) => ({ amount: minor(amount), owner, cost: cost(id, amount, 0) })), deducted: minor(since.deducted), waiting: minor(since.waiting),
+      short: (since.short ?? []).map(([id, amount]) => ({ id, amount: minor(amount) })) } : null };
 }
 const left = (report: StoredReport) => reportLines(report)?.filter(item => item.expenseId).map(item => [item.expenseId, Number(item.total) / 100, Number(item.deducted) / 100, Number(item.left) / 100]);
 const line9 = (report: StoredReport, id = "a") => expenseLeft([report], id).map(found => plainText(expenseLeftText(found, "2027-03-12", "zh-TW")));
@@ -76,6 +79,16 @@ test("AC9: line 9 before a correction, and what is left after one", () => {
   assert.deepEqual([left(later), line9(later)], [[["a", 6000, 600, 4400]], ["尚有 NT$4,400 未扣"]]);
   assert.deepEqual(line9(stored(6000, [["a", 600, 600]], [["a", 6000]], { deducted: 0, waiting: 5400 })), [], "a part that waits for the next open report isn't left over");
   assert.deepEqual(expenseLeft([stored(1800, [["a", 3000, 1800]])], "b"), [], "another expense");
+});
+
+test("AC9: what a later report couldn't take stays with the cost whose correction it was", () => {
+  // Both 1,000 with room for more, both corrected to 1,500. The next report had 500: it took the correction of a, and nothing of b.
+  const two = stored(9000, [["a", 1000, 1000], ["b", 1000, 1000]], [["a", 1500], ["b", 1500]], { deducted: 500, waiting: 0, short: [["b", 500]] });
+  assert.deepEqual([left(two), line9(two), line9(two, "b")], [[["a", 1500, 1000, 0], ["b", 1500, 1000, 500]], [], ["3 月的報表扣了 NT$1,000，尚有 NT$500 未扣"]]);
+  // b is put back to 1,000, and the 500 of a are tried again under the correction of b, once more without room.
+  assert.deepEqual(left(stored(9000, [["a", 1000, 1000], ["b", 1000, 1000]], [["a", 1500], ["b", 1000]], { deducted: 0, waiting: 0, short: [["b", 500], ["b", 500], ["a", 500]] })), [["a", 1500, 1000, 500], ["b", 1000, 1000, 0]]);
+  // A shortfall that a later correction settled counts no more.
+  assert.deepEqual(left(stored(9000, [["a", 600, 600]], [["a", 600]], { deducted: 0, waiting: 0, short: [["a", 4400]] })), [["a", 600, 600, 0]]);
 });
 
 test("AC9: the year is named when the report is of another one than the expense", () => {
@@ -111,10 +124,10 @@ test("AC11: an older report and amounts that can't be right are said, and never 
 
 test("AC5: in the note a cost and the fee open their page, for those who may open it", () => {
   const note = leftNote([fee(100, 0), line(100, 0)], "TWD", "2027-03", "zh-TW")!;
-  const all = renderToStaticMarkup(<LeftOverNote note={note} ownerId="o1" expenses />), reader = renderToStaticMarkup(<LeftOverNote note={note} ownerId="o1" expenses={false} />);
+  const all = renderToStaticMarkup(<LeftOverNote note={note} ownerId="o1" may={() => true} />), reader = renderToStaticMarkup(<LeftOverNote note={note} ownerId="o1" may={() => false} />);
   assert.match(all, /<a [^>]*href="\/m\/owners\/o1\/billing#management-fee"[^>]*>管理費<\/a> NT\$100/);
   assert.match(all, /<a [^>]*href="\/m\/expenses\/e1"[^>]*>更換水龍頭（3\/12）<\/a>NT\$100/);
-  assert.ok(reader.includes("更換水龍頭（3/12）") && !reader.includes("/m/expenses/"));
+  assert.ok(reader.includes("更換水龍頭（3/12）") && !reader.includes("href"));
 });
 
 const row = (ownerId: string, amount: string, currency = "TWD") => ({ statementId: ownerId, ownerId, currency, left: amount });

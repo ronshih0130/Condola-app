@@ -88,7 +88,7 @@ export default async function StatementPreviewPage({
           {preview ? <StatementAmounts preview={preview} locale={session.locale} v3={v3} />
             : earlier?.unreadable ? null : <p className="small">{t("i_preview_pending")}</p>}
           {/* MGT-228-AC1: what this report can't deduct. For staff only, and it doesn't stop them. */}
-          {left ? <LeftOverNote note={left} ownerId={row.owner_id} expenses={can(session, "exp.add")} /> : null}
+          {left ? <LeftOverNote note={left} ownerId={row.owner_id} may={key => can(session, key)} /> : null}
           {earlierMonth && earlier?.unreadable ? <div className="alert warn" role="status" data-testid="earlier-report-unreadable"><p>{earlier.unreadable.fixable ? translate(close, "unreadCorrect", earlierMonth)
               : translate(close, "blocked", { before: earlierMonth.month, month: monthLabel(month, taipeiToday(), session.locale) })}</p>
             {earlier.unreadable.fixable && <Link className="btn pri" href={`/m/statements/${earlier.unreadable.statementId}#correct`}>{close.correct}</Link>}</div>

@@ -17,7 +17,8 @@ type StoredLine = Omit<LeftLine, "total" | "deducted" | "left"> & { assessed: st
 /** An issued report as app.owner_report_left_over reads it. `report` only when one of its expenses was corrected. */
 export type StoredReport = { id: string; month: string; ownerId: string; currency: string; /** It didn't keep what it deducted (MGT-198-AC8n). */ older: boolean;
   /** Of the expenses that were asked for, those on this report. */ held: string[];
-  lines: StoredLine[]; report: { month: ReportedMonth | null; right: RightExpense[]; deducted: string; waiting: string } | null };
+  lines: StoredLine[]; report: { month: ReportedMonth | null; right: RightExpense[]; deducted: string; waiting: string;
+    /** What each correction couldn't take on the later report it stands on, the latest first. */ short: Array<{ id: string; amount: string }> } | null };
 
 const zero = BigInt(0);
 const min = (a: bigint, b: bigint) => a < b ? a : b;
@@ -30,8 +31,9 @@ export function reportLines({ lines, report }: Pick<StoredReport, "lines" | "rep
   const right = report.month && rightMonth(report.month, report.right);
   if (!report.month || !right) return null;
   const applied = new Map(report.month.costs.map(cost => [cost.id, BigInt(cost.applied)])), more = new Map<string, bigint>();
-  // What later reports should have taken for a correction and couldn't. It isn't stored for one expense, because a month's expenses share one
-  // limit: first the expenses that this report deducted too little of, the corrected ones before the others, then the corrected ones.
+  // What later reports should have taken for a correction and couldn't. It belongs to the expense whose correction that report couldn't take in
+  // full, the latest first, because each correction starts from the whole month. What is still without an expense after that goes to those this
+  // report deducted too little of, the corrected ones before the others.
   let missing = right.target - [...applied.values()].reduce((sum, amount) => sum + amount, zero) - BigInt(report.deducted) - BigInt(report.waiting);
   if (missing < zero) return null;
   const fixed = report.right.map(item => item.cost.id), corrected = right.costs.filter(cost => fixed.includes(cost.id)), others = right.costs.filter(cost => !corrected.includes(cost));
@@ -40,6 +42,10 @@ export function reportLines({ lines, report }: Pick<StoredReport, "lines" | "rep
     more.set(cost.id, (more.get(cost.id) ?? zero) + part);
     missing -= part;
   };
+  for (const { id, amount } of report.short) for (const cost of right.costs.filter(item => item.id === id)) {
+    const before = more.get(id) ?? zero;
+    give(cost, min(before + BigInt(amount), cost.deducted - (applied.get(id) ?? zero)));
+  }
   for (const cost of [...corrected, ...others]) give(cost, cost.deducted - (applied.get(cost.id) ?? zero));
   for (const cost of corrected) give(cost, cost.deducted);
   // More was given back than this report deducts now, because its month lost rent afterwards. That is open for the corrected expense too.
@@ -58,8 +64,9 @@ export const leftSum = (lines: LeftLine[]) => stillOpen(lines).reduce((sum, line
 
 /** AC8: the rent on one bill that isn't confirmed as paid. A payment pays the parts of a bill in the order the report itself uses. */
 export function unpaidRent(lines: BigChargeLine[], paid: bigint) {
-  const all = lines.reduce((sum, line) => sum + max(line.amount_minor, zero), zero);
-  return attributePaymentBig(lines, all).rent - attributePaymentBig(lines, paid).rent;
+  // The whole bill. A credit makes it smaller than its rent.
+  const all = max(lines.reduce((sum, line) => sum + line.amount_minor, zero), zero);
+  return max(attributePaymentBig(lines, all).rent - attributePaymentBig(lines, paid).rent, zero);
 }
 
 const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
