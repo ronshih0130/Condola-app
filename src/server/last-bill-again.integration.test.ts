@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { FlowError } from "./errors";
 import { ORG_ID, USERS } from "./ids";
 import { updateProperty } from "./portfolio";
 import { propertyEditor } from "./queries";
@@ -30,11 +31,12 @@ async function home() {
   return { id, owner };
 }
 type Home = Awaited<ReturnType<typeof home>>;
-/** Opens the page and sends it: the fields as they are shown, with the last bill as it was shown, except for what is typed. */
-async function open(f: Home) {
+/** Opens the page and sends it: the fields as they are shown, with the last bill as it was shown, except for what is typed.
+ * `sends` false: the page is from before it sent the last bill along. */
+async function open(f: Home, sends = true) {
   const shown = await propertyEditor(admin, f.id), bill = shown?.bill_minor ? String(Number(shown.bill_minor) / 100) : "", usage = shown?.usage ?? "";
   return (typed: { name?: string; bill?: string; usage?: string } = {}) => updateProperty(admin, f.id, { name: typed.name ?? "Synthetic home", city: "台北市", district: "信義區", street: "範例路1號", ownerContactId: f.owner,
-    electricity: { serial: "SYN", split: "even", bill: typed.bill ?? bill, usage: typed.usage ?? usage, rate: "5.5", opened: { bill, usage } } });
+    electricity: { serial: "SYN", split: "even", bill: typed.bill ?? bill, usage: typed.usage ?? usage, rate: "5.5", ...(sends ? { opened: { bill, usage } } : {}) } });
 }
 /** The property's bills: how many months ago, the amount and the kWh. */
 const bills = async (f: Home) => (await db.query<{ ago: number; amount: string; usage: number }>(`SELECT
@@ -84,4 +86,69 @@ test("emptied fields and the first bill work as before", async () => {
   assert.deepEqual(await bills(f), [[0, "0", 10]]);
   await (await open(f))({ bill: "", usage: "" });
   assert.deepEqual(await bills(f), [[0, "0", 10]]);
+});
+
+const changed = (error: unknown) => error instanceof FlowError && error.key === "errors.taipowerBillChanged" && error.vars?.field === "bill";
+/** Everything the page can write, without the bills. */
+const rest = async (f: Home) => (await db.query(`SELECT to_jsonb(p) AS property, (SELECT jsonb_agg(to_jsonb(m)) FROM meters m WHERE m.property_id=p.id) AS meters,
+  (SELECT jsonb_agg(to_jsonb(u)) FROM units u WHERE u.property_id=p.id) AS units, (SELECT jsonb_agg(to_jsonb(o)) FROM property_owners o WHERE o.property_id=p.id) AS owners FROM properties p WHERE p.id=$1`, [f.id])).rows;
+
+test("the last bill changed while the page was open: changing one figure is refused and nothing is saved, never a mix of two bills", async () => {
+  for (const typed of [{ usage: "650" }, { bill: "3050" }, { bill: "3050", usage: "650" }]) {
+    const f = await home();
+    await (await open(f))({ bill: "3000", usage: "600" });
+    await later(f);
+    const stale = await open(f);
+    await (await open(f))({ bill: "3100", usage: "620" });
+    const before = await rest(f);
+    await assert.rejects(() => stale({ name: "Another name", ...typed }), changed, "TWO_BILLS_MIXED");
+    assert.deepEqual([await bills(f), await rest(f)], [[[1, "300000", 600], [0, "310000", 620]], before], "TWO_BILLS_MIXED");
+    // The other fields alone aren't stopped, and neither are the colleague's own figures.
+    await stale({ name: "Another name" });
+    await stale({ name: "Third name", bill: "3100", usage: "620" });
+    assert.deepEqual([await bills(f), (await propertyEditor(admin, f.id))?.name], [[[1, "300000", 600], [0, "310000", 620]], "Third name"]);
+    // After loading the page again the change is taken.
+    await (await open(f))(typed);
+    assert.deepEqual((await bills(f))[1], [0, typed.bill ? "305000" : "310000", typed.usage ? 650 : 620]);
+  }
+  // The first bill was registered in the meantime.
+  const f = await home(), stale = await open(f);
+  await (await open(f))({ bill: "3100", usage: "620" });
+  await assert.rejects(() => stale({ bill: "3000", usage: "600" }), changed, "TWO_BILLS_MIXED");
+  assert.deepEqual(await bills(f), [[0, "310000", 620]]);
+});
+
+test("a page from before this change: its figures are the last bill's, so the rest is saved; otherwise it is refused", async () => {
+  const f = await home();
+  await (await open(f))({ bill: "3000", usage: "600" });
+  await later(f);
+  const old = await open(f, false);
+  await old({ name: "Another name" });
+  assert.deepEqual([await bills(f), (await propertyEditor(admin, f.id))?.name], [[[1, "300000", 600]], "Another name"], "OLD_PAGE_REGISTERED_THE_LAST_BILL");
+  await (await open(f))({ bill: "3100", usage: "620" });
+  const before = await rest(f);
+  await assert.rejects(() => old({ name: "Third name" }), changed, "OLD_PAGE_REGISTERED_THE_LAST_BILL");
+  assert.deepEqual([await bills(f), await rest(f)], [[[1, "300000", 600], [0, "310000", 620]], before]);
+  await old({ name: "Third name", bill: "", usage: "" });
+  assert.equal((await propertyEditor(admin, f.id))?.name, "Third name", "without figures there is no bill to compare");
+});
+
+test("two bills that end on the same day: the page may show either, and both can be changed", async () => {
+  const f = await home();
+  await (await open(f))({ bill: "3000", usage: "600" });
+  await db.query(`INSERT INTO utility_bills(org_id,meter_id,provider,period_start,period_end,currency,total_amount_minor,total_usage)
+    SELECT org_id,meter_id,'meter',period_start - 30,period_end,currency,50000,111 FROM utility_bills WHERE meter_id IN (SELECT id FROM meters WHERE property_id=$1)`, [f.id]);
+  await (await open(f))({ bill: "3200", usage: "700" });
+  assert.deepEqual((await bills(f)).at(-1), [0, "320000", 700]);
+});
+
+test("two pages save different figures at the same moment: one is taken, the other is refused", async () => {
+  const f = await home();
+  await (await open(f))({ bill: "3000", usage: "600" });
+  await later(f);
+  const pages = [await open(f), await open(f)];
+  const results = await Promise.allSettled([pages[0]({ bill: "3100", usage: "620" }), pages[1]({ usage: "650" })]);
+  const failed = results.filter((result) => result.status === "rejected");
+  assert.equal(failed.length, 1); assert.ok(changed(failed[0].reason));
+  assert.deepEqual((await bills(f))[1], results[0].status === "fulfilled" ? [0, "310000", 620] : [0, "300000", 650]);
 });

@@ -38,13 +38,17 @@ export function PropertyEditForm({ propertyId, stored, owners, save }: {
   // 屋主 has its own sentence when another owner is refused; a missing part is named by its label.
   const reason = !refused || !wrong ? "" : refused.error === "errors.required" || wrong === "usage"
     ? t("i_field_missing", { field: t(LABELS[wrong]) }) : errorText(t, refused.error);
+  // The last bill changed since the page was opened: one sentence for the amount and the kWh.
+  const both = refused?.error === "errors.taipowerBillChanged";
+  const marked = (name: Field) => wrong === name || (both && name === "usage");
+  const message = <p className="errmsg" id="property-edit-error" role="alert" data-testid="property-edit-error">{reason}</p>;
   const props = (name: Field) => ({ id: `property-${name}`, name, defaultValue: shown[name],
-    ...(wrong === name ? { "aria-invalid": true as const, "aria-describedby": "property-edit-error" } : {}) });
+    ...(marked(name) ? { "aria-invalid": true as const, "aria-describedby": "property-edit-error" } : {}) });
   const field = (name: Field, control: React.ReactNode) => (
-    <div className={wrong === name ? "fg err" : "fg"}>
+    <div className={marked(name) ? "fg err" : "fg"}>
       <label className="f" htmlFor={`property-${name}`}>{t(LABELS[name])}</label>
       {control}
-      {wrong === name ? <p className="errmsg" id="property-edit-error" role="alert" data-testid="property-edit-error">{reason}</p> : null}
+      {wrong === name && !both ? message : null}
     </div>
   );
 
@@ -86,6 +90,7 @@ export function PropertyEditForm({ propertyId, stored, owners, save }: {
             {field("usage", <input className="inp" data-testid="property-usage" inputMode="decimal" placeholder={t("i_ph_kwh")} {...props("usage")} />)}
             {field("rate", <input className="inp" data-testid="property-rate" inputMode="decimal" {...props("rate")} />)}
           </div>
+          {both ? message : null}
           <button className="btn pri" type="submit" data-testid="save-property" disabled={pending}>{t("i_save")}</button>
         </div>
       </Fragment>

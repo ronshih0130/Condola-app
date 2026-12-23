@@ -732,7 +732,7 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         .replace("export async function actionUpdateProperty(formData: FormData) {", "/** A refusal goes back to the open form, which keeps what was typed; a finished save leaves by redirect. */\nexport async function actionUpdateProperty(formData: FormData): Promise<ActionState> {")
         .replace("  const back = `/m/properties/${propertyId}/edit`;\n", "")
         // Spec-Change: 編輯物件 also sends the last bill as it was shown, so that an unchanged one isn't registered again for this month.
-        .replace('        rate: text(formData.get("rate")),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);', '        rate: text(formData.get("rate")),\n        opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) },\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);')
+        .replace('        rate: text(formData.get("rate")),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);', '        rate: text(formData.get("rate")),\n        ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) } } : {}),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);')
         .replace("    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    bounce(back, error);\n", "    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    if (!(error instanceof FlowError) && !isRedirect(error)) console.error(\"action failed:\", error instanceof Error ? error.message : String(error));\n    return actionError(error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15

@@ -516,7 +516,7 @@ export type PropertyElectricityInput = {
   bill: string;
   usage: string;
   rate: string;
-  /** The last bill as the page showed it when it was opened. */
+  /** The last bill as the page showed it when it was opened. Missing: the page is from before it was sent along. */
   opened?: { bill: string; usage: string };
 };
 
@@ -537,6 +537,22 @@ function optionalMajor(raw: string, field: string) {
   const value = Number(text);
   if (!Number.isFinite(value) || value < 0) throw new FlowError("errors.amount", { field });
   return value;
+}
+
+/** The page shows the last bill of any month. Only what the person changed is registered, never the last bill again for this month.
+ * Refused when another bill became the last one since the page was opened: the unchanged half would still be the older bill's. */
+async function billToRegister(client: Client, orgId: string, meterId: string, typed: { bill: number; usage: number }, opened: PropertyElectricityInput["opened"]) {
+  const shown = opened && (opened.bill.trim() === "" ? null : { bill: Number(opened.bill), usage: Number(opened.usage) });
+  if (shown && shown.bill === typed.bill && shown.usage === typed.usage) return false;
+  // As propertyEditor reads it. Two bills can end on the same day; the page may have shown either.
+  const { rows: last } = await client.query<{ amount: string; usage: string }>(
+    `SELECT total_amount_minor::text AS amount, total_usage::text AS usage FROM utility_bills
+      WHERE org_id = $1 AND meter_id = $2 AND period_end = (SELECT max(period_end) FROM utility_bills WHERE meter_id = $2)`, [orgId, meterId]);
+  const isLast = (figures: { bill: number; usage: number }) => last.some((row) => Number(row.amount) === toMinor(figures.bill) && Number(row.usage) === figures.usage);
+  if (isLast(typed)) return false;
+  const current = shown === undefined ? false : shown === null ? last.length === 0 : isLast(shown);
+  if (!current) throw new FlowError("errors.taipowerBillChanged", { field: "bill" });
+  return true;
 }
 
 /** Taipower number, split, and bill fields. Blank or unchanged bill fields leave existing bills alone. */
@@ -605,10 +621,7 @@ async function savePropertyElectricity(
       [meter.id, serial, split, rateSource, rateMinor, session.orgId],
     );
   }
-  // The page shows the last bill of any month. Only what the person changed is registered, never the last bill again for this month.
-  const opened = input.opened;
-  const same = opened && opened.bill.trim() !== "" && Number(opened.bill) === bill && Number(opened.usage) === usage;
-  if (bill !== null && usage !== null && !same) {
+  if (bill !== null && usage !== null && await billToRegister(client, session.orgId, meterId, { bill, usage }, input.opened)) {
     await client.query(
       `INSERT INTO utility_bills (
          org_id, meter_id, provider, period_start, period_end, currency, total_amount_minor, total_usage, entered_by

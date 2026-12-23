@@ -71,6 +71,17 @@ test("MGT-223 a refused property save names the field and keeps the form", { tim
     }
   }
 
+  // The last bill changed in the meantime: one sentence for the amount and the kWh, below them, and everything typed stays.
+  for (const [locale, sentence] of [["zh-TW", "最近一期台電帳單已有變更。請重新整理頁面，確認後再修改。"], ["en", "The latest Taipower bill has changed. Reload the page and check it before you edit."]] as const) {
+    await open(locale); sent = 0;
+    await fill();
+    await send({ error: "errors.taipowerBillChanged", field: "bill" });
+    assert.deepEqual(await page.locator('[role="alert"]').allInnerTexts(), [sentence]);
+    assert.deepEqual(await page.locator('[aria-invalid="true"][aria-describedby="property-edit-error"]').evaluateAll(nodes => nodes.map(node => node.getAttribute("name"))), ["bill", "usage"]);
+    assert.equal(await page.locator('[name="bill"]').evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.evaluate(() => document.querySelector("#property-edit-error")!.previousElementSibling!.contains(document.querySelector('[name="usage"]'))), true);
+  }
+
   // No field to blame, and a connection that drops: the sentence is above the form, which is still there.
   await send({ error: "errors.notFound" });
   assert.equal(await page.locator('[data-testid="property-edit-error"]').count(), 0);
