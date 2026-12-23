@@ -54,6 +54,10 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['const relay = brandV3 ?', 'const relay = await brandV3EnabledForOrg(session.orgId) ?'],
     ['async function TicketDetailBody({\n', 'export default async function TicketDetailPage({\n'],
     ['vendor={dispatch?.job?.vendorName??assignedVendorName}', 'vendor={dispatch?.job?.vendorName??ticket.vendor_name??null}'],
+    // Spec-Change: CoS 2026-12-22 repair costs need a payer: the same checkbox, now stopped in the browser when none is chosen.
+    ['import { RepairPostExpense } from "@/components/repair-post-expense";\n', ''],
+    ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} payerMessage={t("i_expense_payer")} />\n',
+      '            <label className="small">\n              <input type="checkbox" name="postExpense" data-testid="repair-post-expense" /> {t("i_repair_post_expense")}\n              <div className="tiny muted">{t("i_repair_expense_hint", { amount: draftAmount })}</div>\n            </label>\n'],
     [vendorDisplay.join('\n'), vendorDisplay.slice(6, 10).map(line => line.slice(2)).join('\n')],
   ]) {
     assert.equal(page.split(before).length, 2, 'exact v3 change occurs once');
