@@ -41,18 +41,19 @@ export const joinMessages = () => [textMessage(copy.joined, copy.aiNotice)];
 /** The notice alone, in a group that is already set up. Whoever sends it, or setUpMessages, also notes that LINE took it (`store.told`). */
 export const aiNoticeMessages = () => [textMessage(copy.hello, copy.aiNotice, copy.setUpVisible)];
 /** Somebody joined a group that is set up. Whoever sends it notes that LINE took it. */
-export const welcomeMessages = (explain: string | null) => [linked([copy.welcome, copy.aiNotice, copy.setUpVisible], link(copy.explain, explain))];
+export const welcomeMessages = (explain: string | null) => [linked([copy.welcome, copy.aiNotice, copy.setUpVisible], link(copy.explain, explain), "link")];
 const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "");
 const link = (label: string, uri: string | null): LineReplyAction[] => uri ? [{ type: "uri", label, uri }] : [];
 /** Without a working LIFF entry the sentence still goes out, without its button. */
-const linked = (lines: string[], buttons: LineReplyAction[]) => buttons.length ? cardMessage(lines, buttons) : textMessage(...lines);
+/** Solid is for what does something: 「送出報修」 and 「建立報修」 only. Every other link is lighter. */
+const linked = (lines: string[], buttons: LineReplyAction[], style: "primary" | "secondary" | "link") => buttons.length ? cardMessage(lines, buttons, [style]) : textMessage(...lines);
 
 /** Section 0. */
 export const setUpMessages = (explain: string | null) =>
-  [linked([copy.setUpDone, copy.setUpExample, copy.aiNotice, copy.setUpVisible], link(copy.explain, explain))];
+  [linked([copy.setUpDone, copy.setUpExample, copy.aiNotice, copy.setUpVisible], link(copy.explain, explain), "link")];
 
 /** 「要建立報修嗎？」, 「需要什麼協助？」 and 「不好意思，我沒有看懂。…」 all lead to the form. */
-export const formMessages = (kind: "offer" | "need" | "unclear", form: string | null) => [linked([copy[kind]], link(copy.create, form))];
+export const formMessages = (kind: "offer" | "need" | "unclear", form: string | null) => [linked([copy[kind]], link(copy.create, form), "primary")];
 export const personMessages = (company: string) => [textMessage(fill(copy.person, { company: company.trim().slice(0, 200) }))];
 
 export const SLOT_LABELS: Record<SlotKind, string> = { weekday_day: copy.weekdayDay, weekday_evening: copy.weekdayEvening, weekend: copy.weekend };
@@ -90,4 +91,4 @@ export function draftMessages(place: string, fields: RepairFields, form: string 
   return [cardMessage(lines, [post(copy.send, say.send), ...link(copy.change, form), post(copy.noRepair, say.drop)], ["primary", "link", "link"])];
 }
 export const sentMessages = (place: string, item: string, repairs: string | null): LineReplyMessage[] =>
-  [textMessage(copy.sent), linked([fill(copy.sentMatter, { place, item })], link(copy.view, repairs))];
+  [textMessage(copy.sent), linked([fill(copy.sentMatter, { place, item })], link(copy.view, repairs), "secondary")];

@@ -134,6 +134,7 @@ test("PLT-78-AC3 the normal case: a time, then 「送出報修」; every button 
   assert.equal(g.read.length, reads, "a tap never goes to AI"); assert.equal(g.sent.size, 1);
   assert.deepEqual(sent[0], { type: "text", text: "報修已送出，你可以在「報修」查看進度。" });
   assert.match(json(sent[1]), new RegExp(`${place}・報修：冷氣（已回報）`)); assert.match(json(sent[1]), /"label":"查看報修"/);
+  assert.equal((sent[1] as Card).contents.footer.contents[0].style, "secondary", "solid only for 送出報修 and 建立報修");
   assert.deepEqual(await g.run(say(send.text!)), [{ type: "text", text: "此筆已送出，無法重複操作。" }]);
   assert.equal(g.draft(), null, "the sentence contains 「報修」 and still starts nothing");
 });
