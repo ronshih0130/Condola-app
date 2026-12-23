@@ -1,6 +1,7 @@
 // Signing out on a database, through the real action and the real route.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import test, { mock } from "node:test";
 import nextHeaders from "next/headers";
 import { Client } from "pg";
@@ -98,6 +99,25 @@ const WAYS_OUT = {
   },
 } as const;
 
+/** A line to the database that carries everything until `silentAt` passes through it; from then on no answer comes back. */
+async function lineThatGoesSilent(silentAt: string) {
+  const to = new URL(clone.url), sockets: Socket[] = [];
+  let silent = false;
+  const server = createServer((from) => {
+    const db = connect(Number(to.port || 5432), decodeURIComponent(to.hostname).replace(/^\[|\]$/g, ""));
+    sockets.push(from, db);
+    for (const socket of [from, db]) socket.on("error", () => {});
+    from.on("data", (part) => { if (part.includes(silentAt)) silent = true; if (!silent) db.write(part); });
+    db.on("data", (part) => { if (!silent) from.write(part); });
+    from.on("close", () => db.destroy());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = new URL(clone.url);
+  url.hostname = "127.0.0.1";
+  url.port = String((server.address() as AddressInfo).port);
+  return { url: url.href, went: () => silent, close: async () => { for (const socket of sockets) socket.destroy(); await new Promise((resolve) => server.close(resolve)); } };
+}
+
 /** Signs out, then sends the old cookie again: the server treats it as signed out. */
 async function leaveForGood(leave: () => Promise<void>) {
   const kept = [...jar], from = path;
@@ -193,6 +213,27 @@ for (const [name, leave] of Object.entries(WAYS_OUT)) {
           assert.ok(Date.now() - started < 6000, `${Date.now() - started} ms`);
         } finally { await db.query("ROLLBACK"); }
         assert.deepEqual([await ended(here), await ended(otherDevice)], [ownEnds, false]);
+      }
+    } finally { quiet.mock.restore(); }
+  });
+
+  test(`signing out (${name}) reaches the sign-in page within seconds when the connection goes silent`, async () => {
+    await signIn(USERS.manager);
+    const token = jar.get(cookieName(SESSION_COOKIE))!, quiet = mock.method(console, "error", () => {});
+    try {
+      for (const silentAt of ["user", "UPDATE auth_sessions", "COMMIT"]) {
+        jar.set(cookieName(SESSION_COOKIE), token);
+        const line = await lineThatGoesSilent(silentAt);
+        process.env.DATABASE_URL = line.url;
+        const started = Date.now();
+        try {
+          await leave();
+          assert.ok(Date.now() - started < 6000, `${silentAt}: ${Date.now() - started} ms`);
+          assert.equal(line.went(), true, silentAt);
+        } finally {
+          process.env.DATABASE_URL = clone.url;
+          await line.close();
+        }
       }
     } finally { quiet.mock.restore(); }
   });

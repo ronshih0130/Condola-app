@@ -30,7 +30,7 @@ const PLACES: Record<string, RegExp | string> = {
   // Endings.
   "person-lock.ts#endSessionsOn: ends auth_sessions": FIRST,
   "auth.ts#revokeSession: ends auth_sessions": FIRST,
-  "auth.ts#endSession: ends auth_sessions": FIRST,
+  "auth.ts#endSessionOf: ends auth_sessions": FIRST,
   "b041-account-context.ts#switchOn: ends auth_sessions": FIRST,
   "line/login-link.ts#lineSessionOn: ends auth_sessions": FIRST,
   "line/login-link.ts#revokeLineIdentity: ends auth_sessions": FIRST,
