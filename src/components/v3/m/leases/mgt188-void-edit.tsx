@@ -9,11 +9,16 @@ export type VoidEditOffer = {
   savedProrate: boolean | null; depositMinor: string; rentFrequency: "monthly" | "quarterly" | "yearly";
 };
 
-export function VoidEditDialog({ invited, changes, onClose, onConfirm }: {
-  changes?: { label: string; before: string; after: string }[];
+/** What the dialog says when it isn't about a signing (MGT-201). */
+export type ConfirmText = { title: string; after: string[]; reason: string; confirm: string };
+
+export function VoidEditDialog({ invited, changes, text, onClose, onConfirm }: {
+  changes?: { label: string; before: string; after: string }[]; text?: ConfirmText;
   invited: boolean; onClose: () => void; onConfirm: (reason: string) => Promise<string>;
 }) {
   const copy = esignCopy("zh-TW");
+  const { title, after, reason: reasonLabel, confirm } = text
+    ?? { title: copy.voidEdit, after: invited ? [copy.voidEditInvitation] : [], reason: copy.reason, confirm: copy.voidEdit };
   const dialog = useRef<HTMLDialogElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
   const guard = useRef(false);
@@ -45,23 +50,23 @@ export function VoidEditDialog({ invited, changes, onClose, onConfirm }: {
     setError(failure);
   }
 
-  return <dialog ref={dialog} className="v3-esign-dialog" aria-label={copy.voidEdit}
+  return <dialog ref={dialog} className="v3-esign-dialog" aria-label={title}
     style={{ maxHeight: "85dvh", overflowY: "auto" }}
     onCancel={event => { event.preventDefault(); close(); }}>
     <form aria-busy={busy} onSubmit={submit}>
-      <h2>{copy.voidEdit}</h2>
-      <p>{copy.voidEditWarning}</p>
-      {changes?.map(({ label, before, after }) => <p key={label}>
-        {label} {before} <span role="img" aria-label={copy.voidEditTo}>→</span> {after}
+      <h2>{title}</h2>
+      {!text && <p>{copy.voidEditWarning}</p>}
+      {changes?.map(change => <p key={change.label}>
+        {change.label} {change.before} <span role="img" aria-label={copy.voidEditTo}>→</span> {change.after}
       </p>)}
-      {invited && <p>{copy.voidEditInvitation}</p>}
-      <label className="v3-esign-field">{copy.reason}
+      {after.map(line => <p key={line}>{line}</p>)}
+      <label className="v3-esign-field">{reasonLabel}
         <textarea required maxLength={2000} disabled={busy} value={reason} onChange={event => setReason(event.target.value)} />
       </label>
       {error && !busy && <p role="alert" className="v3-esign-alert" tabIndex={-1} ref={alert}>{error}</p>}
       <div className="v3-esign-actions">
         <button type="button" className="btn txt" disabled={busy} onClick={close}>{copy.cancel}</button>
-        <button type="submit" className="btn pri" disabled={busy || !reason.trim()}>{copy.voidEdit}</button>
+        <button type="submit" className="btn pri" disabled={busy || !reason.trim()}>{confirm}</button>
       </div>
     </form>
   </dialog>;

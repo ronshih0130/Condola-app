@@ -1,5 +1,5 @@
-import { cookieName, NOTICE_COOKIE, LEASE_COOKIE } from "@/lib/cookie-names";
-import { appCookieOptions } from "./public-origin";
+import { cookieName, NOTICE_COOKIE, LEASE_COOKIE, ORG_COOKIE } from "@/lib/cookie-names";
+import { appCookieOptions, orgCookieOptions } from "./public-origin";
 import { moneyHref } from "./money-page";
 import { contextParams } from "../lib/notification-context";
 import type { CenterOpened } from "./notification-center";
@@ -11,7 +11,7 @@ import type { Session } from "./types";
  * the item. The open route reads nothing beyond the gateway (and, for staff money, one keyset positioning query and an edited report's bill month);
  * the landing page re-validates scope and item on its own GET (PLT-43-AC2, AC8).
  */
-export type Landing = { location: string; leaseCookie?: string; noticeCookie?: boolean };
+export type Landing = { location: string; leaseCookie?: string; orgCookie?: string; noticeCookie?: boolean };
 export type LandingDeps = { billCursor: (month: string, leaseId: string) => Promise<{ found: boolean; cursor?: string }>;
   /** The lease and bill month of an edited report as it stands now (moneyReportBill); null keeps the gateway's month. */
   reportBill?: (reportId: string) => Promise<{ lease: string; month: string } | null> };
@@ -34,7 +34,7 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
     const lease = { leaseCookie: dest.lease };
     const switched = session.leaseId && session.leaseId !== dest.lease ? "1" : null;
     // B001-S3-bell: the tenant's lease page, which carries that lease's signing section.
-    if (dest.kind === "esign") return { ...lease, location: withContext("/t/lease", opened, { lease: dest.lease, switched }) };
+    if (dest.kind === "esign" || dest.kind === "lease") return { ...lease, location: withContext("/t/lease", opened, { lease: dest.lease, switched }) };
     if (dest.kind === "handover_in" || dest.kind === "handover_out") return { ...lease, location: withContext(`/t/handover/${encodeURIComponent(dest.lease)}`, opened,
       { phase: dest.kind === "handover_in" ? "move_in" : "move_out", version: dest.ref, switched }) };
     if (dest.kind === "repair") return { ...lease, location: withContext("/t/repair", opened, { id: dest.ref, lease: dest.lease, switched }) };
@@ -43,6 +43,8 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
   }
   if (session.kind === "owner") {
     if (dest.kind === "payee") return { location: "/o/payee" };
+    // MGT-201-AC6: the owner's page for the unit whose lease was corrected.
+    if (dest.kind === "lease") return dest.unit ? { location: withContext(`/o/units/${encodeURIComponent(dest.unit)}`, opened, { room: dest.room }) } : { location: list("o", "denied=1") };
     if (dest.kind === "report") return dest.month && /^\d{4}-(?:0[1-9]|1[0-2])$/.test(dest.month)
       ? { location: withContext(`/o/statements?month=${dest.month}`, opened, {}) }
       : { location: list("o", "denied=1") };
@@ -88,6 +90,12 @@ export function landingResponse(landing: Landing, headers: Record<string, string
     const o = appCookieOptions({ httpOnly: false });
     out.append("Set-Cookie", [`${cookieName(LEASE_COOKIE)}=${encodeURIComponent(landing.leaseCookie)}`, `Path=${o.path}`, "SameSite=Lax",
       o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : ""].filter(Boolean).join("; "));
+  }
+  // OWN-37-AC1: the owner's portal has no lease picker; the remembered company decides what it opens.
+  if (landing.orgCookie) {
+    const o = orgCookieOptions();
+    out.append("Set-Cookie", [`${cookieName(ORG_COOKIE)}=${encodeURIComponent(landing.orgCookie)}`, `Path=${o.path}`, "SameSite=Lax", "HttpOnly",
+      o.secure ? "Secure" : ""].filter(Boolean).join("; "));
   }
   if (landing.noticeCookie) cookie(cookieName(NOTICE_COOKIE), "1", 120, "/m");
   return new Response(null, { status: 303, headers: out });

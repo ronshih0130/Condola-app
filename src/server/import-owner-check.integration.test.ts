@@ -138,11 +138,18 @@ test("an import after an ownership has ended gives the property a current owner:
 
 test("two names in one owner cell save nothing; a saved company with a slash in its name imports (MGT-209-AC12)", async () => {
   const joined = [row(2, "同格", { ownerName: `王一${stamp}、王二${stamp}` })];
-  assert.deepEqual(keys(await previewImport(admin, { fileName: "p.csv", rows: joined })), ["im_e_owner_property"]);
-  assert.deepEqual(keys((await commit("joined", joined)).errors), ["im_e_owner_property"]);
+  assert.deepEqual(keys(await previewImport(admin, { fileName: "p.csv", rows: joined })), ["im_e_owner_several"]);
+  assert.deepEqual(keys((await commit("joined", joined)).errors), ["im_e_owner_several"]);
   assert.deepEqual(await owners("同格"), []);
   const company = `A/B資產${stamp}`, mail = `ab.${stamp}@example.com`;
   await query("INSERT INTO contacts(org_id,display_name,email,is_owner) VALUES($1,$2,$3,true)", [ORG_ID, company, mail]);
   assert.deepEqual(keys((await commit("company", [row(3, "公司", { ownerName: company, ownerEmail: mail })])).errors), []);
   assert.deepEqual((await owners("公司")).map((owner) => owner.name), [company]);
+});
+
+test("a file over 100 rows with one row refused at saving saves none of them, and names that row", async () => {
+  const many = Array.from({ length: 120 }, (_, index) => row(index + 2, `大檔${index}`, { ownerName: index === 109 ? `王一${stamp}、王二${stamp}` : `大檔屋主${index}${stamp}` }));
+  const result = await commit("many", many);
+  assert.deepEqual(result.errors.map((issue) => [issue.line, issue.key]), [[111, "im_e_owner_several"]]);
+  assert.equal((await query<{ n: number }>("SELECT count(*)::int AS n FROM properties WHERE org_id=$1 AND name LIKE $2", [ORG_ID, `大檔%${stamp}`])).rows[0].n, 0);
 });

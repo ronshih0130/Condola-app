@@ -38,6 +38,7 @@ function compile(source: string, mocks: Record<string, unknown>) {
     if (name === "../../../i18n/lanes/line-switch") return requireHere("../i18n/lanes/line-switch");
     if (name === "@/server/line/shell-switch") return { readLineSwitchForShell: async () => null };
 
+    if (name === "@/lib/signing-mail") return requireHere("../lib/signing-mail");
     if (name === "react" || name === "react/jsx-runtime") return requireHere(name);
     throw new Error(`Unmocked dependency: ${name}`);
   }, exports);
@@ -107,10 +108,12 @@ test("OV-SH-PHONE / PLT-46-AC1: owner OFF preserves old readers, order, markup a
     };
     const before = await render(old); const beforeCalls = [...calls]; calls = [];
     assert.equal(await render(source("src/app/o/layout.tsx")), before);
-    assert.deepEqual(calls, beforeCalls);
+    // Spec-Change: OWN-37-AC1 — the request's headers are read first, once (an earlier signing mail); nothing else changes.
+    assert.equal(calls[0], "headers");
+    assert.deepEqual(calls.slice(1), beforeCalls.filter(call => call !== "headers"));
     assert.equal(flagReads, kind === "owner" ? 1 : 0);
-    if (kind === "owner") assert.deepEqual(calls, ["session", "v2:org", "headers", `consent:page:${path}`, "properties", "repair"]);
-    else assert.deepEqual(calls, ["session", "v2:org", "redirect:/m"]);
+    if (kind === "owner") assert.deepEqual(calls, ["headers", "session", "v2:org", `consent:page:${path}`, "properties", "repair"]);
+    else assert.deepEqual(calls, ["headers", "session", "v2:org", "redirect:/m"]);
   }
 });
 

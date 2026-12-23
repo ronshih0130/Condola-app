@@ -6,13 +6,14 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { classifyMigration } from "./migration-classification.mjs";
+import { migrationNotes } from "./migration-notes.mjs";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.resolve(process.argv[2] ?? path.join(root, "pr-migrations"));
 const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
-/** Added files. Modified files are classified from their diff. */
+/** Do not add to this list: write supabase/migration-notes/<name>.json instead. Modified files are classified from their diff. */
 const added = {
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,
@@ -1239,6 +1240,18 @@ const added = {
     addOnly: false,
     reason: "MGT-198 / Ron and CoS 2026-12-22: one private table for who pays each property's Taipower bill with a role-checked reader and writer; three nullable columns on expenses (the bill's days and the later month it counts in); fn_expense_locks checks the month an expense counts in. Function and privilege review required. No backfill or flag change.",
   },
+  "supabase/migrations/20261231235460_feature_end_dates.sql": {
+    addOnly: false,
+    reason: "MGT-172, MGT-176, OWN-38, OPR (CoS 12/22): replaces app.b005_resend_claim, app.m176_enabled, app.b062_enabled and app.owner_payment_reminders_enabled without their fixed 2027-02-01 end date; the switches and each setting's own expires_at still decide. Same signatures, SECURITY DEFINER, search_path, owner and grants; the bodies before are checked by hash. No table, policy, trigger, data or flag change.",
+  },
+  "supabase/migrations/20261231235371_mgt201_correction_notice.sql": {
+    addOnly: false,
+    reason: "MGT-201-AC6 (CoS 2026-12-22): the in-app notice of a corrected imported lease. One new append-only table without grants, one nullable column on app.b028_center_events, two widened checks, and five notification-center functions replaced after a hash check of their bodies; each only gains the branch for the new source. Two new definer functions for service_role. No Email or LINE, no data or flag change.",
+  },
+  "supabase/migrations/20261231235370_mgt201_start_date_hold.sql": {
+    addOnly: false,
+    reason: "MGT-201 (CoS 2026-12-22): replaces the trigger function app.mgt185a_stamp so a corrected start date of an active imported lease decides again whether its deposit is billed, and adds two definer functions, of which only app.mgt201_lease_facts is executable, by service_role. The body before is checked by hash. No table, data or flag change.",
+  },
 };
 
 const functions = [
@@ -1282,6 +1295,14 @@ function livePrivileges() {
   } catch {
     return "";
   }
+}
+
+let reasons;
+try {
+  reasons = migrationNotes(root, added);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
 }
 
 mkdirSync(outDir, { recursive: true });
@@ -1359,9 +1380,10 @@ for (const entry of entries) {
     ? git(["diff", "--unified=0", base, "HEAD", "--", entry.file]) : "";
   let classification;
   try {
-    classification = classifyMigration(entry.status, diff, added[entry.file]);
+    classification = classifyMigration(entry.status, diff, reasons[entry.file]);
   } catch (error) {
     console.error(`${error.message} for ${entry.file}`);
+    if (entry.status === "A") console.error(`Write supabase/migration-notes/${baseName.replace(/\.sql$/, "")}.json with "addOnly" and "reason".`);
     process.exit(1);
   }
   rows.push({

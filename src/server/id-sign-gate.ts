@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import { svc, tx } from "./db";
+import { logServerError } from "./errors";
 import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { requireOrgScope } from "./org-guard";
 import type { Session } from "./types";
@@ -27,13 +28,21 @@ export async function identityRequiredForSigningFor(session: Session): Promise<b
 }
 
 /**
- * MGT-199-AC1b: whether this company collects ID photos at all. A setting that can't be read counts as collecting, as
- * before. Read apart from the caller's transaction, so a failed read can't abort it.
+ * MGT-199-AC1b: whether this company collects ID photos at all; null when the setting can't be read. Read apart from the
+ * caller's transaction, so a failed read can't abort it.
  */
-export async function identityCollectedFor(session: Session): Promise<boolean> {
+export async function identityCollectionSetting(session: Session): Promise<boolean | null> {
   session = await guardEffectiveSession(session, null);
   try {
     const gate = await svc(session.userId, (client) => gateOn(client, session.orgId));
-    return gate ? identityCollected(...gate) : true;
-  } catch { return true; }
+    return gate ? identityCollected(...gate) : null;
+  } catch (error) {
+    logServerError("id-collection.read", error);
+    return null;
+  }
+}
+
+/** For showing a page only: a setting that can't be read counts as collecting, as before. Saving asks the setting itself. */
+export async function identityCollectedFor(session: Session): Promise<boolean> {
+  return await identityCollectionSetting(session) ?? true;
 }
