@@ -21,6 +21,7 @@ import { asApiRole } from "./esign/line-source-guard.test";
 import type { Session } from "./types";
 import { leaseTenants, loadStaffAnswer, recordStaffAnswer } from "./staff-visit-answer";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
+import { VisitAnswer } from "../components/v3/m/tickets/visit-answer";
 
 // Staff write down when the tenant is home: MGT-205-AC1 to AC5 and AC8.
 // Run: CONDOLA_RLS_DISPOSABLE=YES DATABASE_URL=… (never staging). Synthetic users only; nothing is sent.
@@ -387,6 +388,13 @@ test("AC5: who called counts more than the main tenant that a two-person lease f
   assert.equal(await reporter(unanswered.ticket), lease.contact);
 });
 
+/** The line about the recorded answer inside 「來訪」, as the company reads it. */
+async function staffLine(ticketId: string) {
+  const visit = (await loadStaffVisit(admin, ticketId))!;
+  assert.equal(visit.choice, "home", "the page shows the block with the answer");
+  const block = await VisitAnswer({ session: admin, ticketId, visit }) as { props: { children: ({ props?: Record<string, unknown> } | null)[] } };
+  return block.props.children.find(c => c?.props?.["data-testid"] === "visit-answer-recorded")?.props?.children as string | undefined;
+}
 for (const how of ["wrote", "added a photo", "agreed to a time", "did nothing"] as const) test(`AC5, AC12: staff record the second tenant's answer on a repair the first one can open; the first one ${how}`, async () => {
   const other = await second(), f = await entered(), text = "Synthetic message of the first tenant";
   await db.query("UPDATE public.maintenance_tickets SET reported_by_contact_id=$2 WHERE id=$1", [f.ticket, lease.contact]); // filled in by default
@@ -423,7 +431,8 @@ for (const how of ["wrote", "added a photo", "agreed to a time", "did nothing"] 
   if (kept) assert.equal(await name(other.contact), "rejected_conflict", "without an answer there is nothing to store");
 
   assert.equal(await record(f.ticket, ["weekend"], { contactId: other.contact }), "recorded");
-  assert.equal((await loadStaffAnswer(admin, f.ticket))?.recorded?.name, "Synthetic second tenant");
+  // 「來訪」 on the company's page says whose answer it is, also when the repair stays with the first tenant.
+  assert.match(await staffLine(f.ticket) ?? "", /^Synthetic second tenant會在家・週末（.+於 .+ 記下）$/);
   assert.deepEqual([(await loadVendorVisit(f.token))?.slots, await loadVendorRecorded(f.token)], [["weekend"], true]);
   const [mine, theirs] = kept ? [{ ...lease, session: tenantSession }, other] : [other, { ...lease, session: tenantSession }];
   assert.equal(await reporter(f.ticket), mine.contact);
@@ -453,6 +462,26 @@ for (const how of ["wrote", "added a photo", "agreed to a time", "did nothing"] 
   assert.deepEqual((await tenantRecordedAnswer(asTenant(), lease.id, f.ticket))?.slots, ["weekday_day"]);
   assert.equal(await chooseVisitAgain(asTenant(), { ticketId: f.ticket, requestId: randomUUID(), reopenId: reopenId!, slots: ["weekday_evening"] }), "recorded");
   assert.deepEqual((await loadVendorVisit(f.token))?.slots, ["weekday_evening"]);
+});
+
+test("AC5: the first tenant chose times on a repair staff entered: it is theirs, nobody records the second tenant's answer, who can't open what the first one sent", async () => {
+  const other = await second(), f = await entered(), file = randomUUID();
+  await db.query("UPDATE public.maintenance_tickets SET reported_by_contact_id=$2 WHERE id=$1", [f.ticket, lease.contact]);
+  await db.query("INSERT INTO public.ticket_comments(org_id,ticket_id,author_user_id,body) VALUES($1,$2,$3,'Synthetic message')", [ORG_ID, f.ticket, lease.user]);
+  await db.query("INSERT INTO public.files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes,uploaded_by) VALUES($1,$2,'ticket-photos-private',$3,'before.jpg','image/jpeg',100,$4)",
+    [file, ORG_ID, `org/${ORG_ID}/tickets/${f.ticket}/${file}.jpg`, lease.user]);
+  await db.query("INSERT INTO public.ticket_attachments(org_id,ticket_id,file_id,is_internal) VALUES($1,$2,$3,false)", [ORG_ID, f.ticket, file]);
+  const reads = (user: string) => svc(user, async c => {
+    await asApiRole(c, "authenticated");
+    return [(await c.query("SELECT id FROM public.ticket_comments WHERE ticket_id=$1", [f.ticket])).rowCount, (await c.query("SELECT id FROM public.ticket_attachments WHERE ticket_id=$1", [f.ticket])).rowCount];
+  });
+  assert.equal(await chooseVisitAgain(asTenant(), { ticketId: f.ticket, requestId: randomUUID(), reopenId: "", slots: ["weekday_evening"] }), "recorded");
+  assert.equal(await record(f.ticket, ["weekend"], { contactId: other.contact }), "rejected_conflict", "their own answer counts");
+  // After a reopen the answer is over, and the repair is still the first tenant's.
+  await save(f, "closed"); await save(f, "in_progress");
+  assert.equal(await record(f.ticket, ["weekend"], { contactId: other.contact }), "rejected_invalid");
+  assert.equal(await reporter(f.ticket), lease.contact);
+  assert.deepEqual([await reads(other.user), await reads(lease.user).then(r => r.every(n => n! >= 1))], [[0, 0], true]);
 });
 
 test("AC5: a staff member who is also somebody's tenant can still write it down", async () => {
