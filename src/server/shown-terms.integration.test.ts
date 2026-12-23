@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test, { mock } from "node:test";
 import nextHeaders from "next/headers";
 import { Client } from "pg";
+import { allowTestMail } from "../../tests/mail-env";
 import { cookieName } from "@/lib/cookie-names";
 import { SHOWN_TERMS_FIELD } from "../lib/shown-terms";
 import { SESSION_COOKIE } from "./auth";
@@ -15,6 +16,7 @@ import { buildStoredConsent } from "./consent";
 import { actionAcceptPortalConsent, actionAcceptReconsent } from "./consent-actions";
 import { svc } from "./db";
 import { ORG_ID, USERS } from "./ids";
+import { useEmailBinding } from "./mail";
 import { readPartnerStateOn, recordPartnerConsentOn, type PartnerRuntime } from "./partner-consent";
 import { partnerTestRuntime, shownBy } from "./partner-consent-test-fixture";
 import { resetAndSeed } from "./seed";
@@ -28,9 +30,11 @@ import type { Session } from "./types";
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const saved = { ...process.env }, text = readFileSync("content/legal/privacy.md", "utf8");
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, token = "";
+/** What the browser keeps between two presses. Only the join by Email has one. */
+let kept: Map<string, string> | null = null;
 mock.method(nextHeaders, "cookies", async () => ({
-  get: (name: string) => name === cookieName(SESSION_COOKIE) && token ? { value: token } : name === "condola_env" ? { value: "live" } : undefined,
-  set: () => {}, delete: () => {},
+  get: (name: string) => name === cookieName(SESSION_COOKIE) && token ? { value: token } : name === "condola_env" ? { value: "live" } : kept?.has(name) ? { value: kept.get(name) } : undefined,
+  set: (name: string, value: string) => { kept?.set(name, value); }, delete: (name: string) => { kept?.delete(name); },
 }));
 mock.method(nextHeaders, "headers", async () => new Headers({ "x-pathname": "/consent" }));
 
@@ -92,16 +96,30 @@ for (const [who, userId, action, page, home, source] of [
   });
 }
 
-test("a tenant joins by Email: a refusal reads and writes nothing, costs no attempt, and the same link then works", async () => {
+test("a tenant joins by Email: a refusal reads and writes nothing, costs no attempt, and the same link then works", async (t) => {
   token = "";
+  const secret = process.env.ESIGN_EMAIL_SECRET;
+  process.env.ESIGN_EMAIL_SECRET = randomBytes(32).toString("hex");
+  allowTestMail(t);
+  t.after(() => {
+    kept = null;
+    useEmailBinding(undefined);
+    if (secret === undefined) delete process.env.ESIGN_EMAIL_SECRET; else process.env.ESIGN_EMAIL_SECRET = secret;
+  });
   for (const kind of ["tenant", "owner"] as const) {
     const invite = await fixture(kind), before = await facts(invite);
-    const send = async (shown?: string) => answer(actionAcceptInviteV3(form({ token: invite.token, mode: "create", password, confirm: password, consent: "on",
-      ...(shown === undefined ? {} : { [SHOWN_TERMS_FIELD]: shown }) })));
+    const press = async (shown?: string, step: Record<string, string> = {}) => answer(actionAcceptInviteV3(form({ token: invite.token, mode: "create", password, confirm: password, consent: "on",
+      ...(shown === undefined ? {} : { [SHOWN_TERMS_FIELD]: shown }), ...step })));
+    let send = (shown?: string) => press(shown), code = "";
+    kept = new Map();
+    process.env.MAIL_ALLOWED_RECIPIENTS = invite.email;
+    useEmailBinding({ send: async mail => { code = /(\d{6})/.exec(mail.text!)![1]; return { messageId: "test" }; } });
     const refusal = await send(await earlier());
     assert.deepEqual(refusal, { change: "privacy", shown: await shownTerms() });
     assert.equal(await send(), `/accept/${invite.token}?mode=create&error=terms`);
     assert.deepEqual(await facts(invite), before);
+    // With the current texts it takes both steps: one press asks for the code, and one brings the code from the mail.
+    send = async shown => { await press(shown, { step: "send" }); return press(shown, { step: "join", code }); };
     assert.match(String(await send((refusal as { shown: string }).shown)), kind === "tenant" ? /^\/consent\/portal\?next=%2Ft/ : /^\/consent\/portal\?next=%2Fo/);
     const after = await facts(invite);
     assert.equal(after.invitation.status, "accepted");
