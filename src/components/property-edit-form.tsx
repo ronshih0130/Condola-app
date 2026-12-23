@@ -51,6 +51,9 @@ export function PropertyEditForm({ propertyId, stored, owners, save }: {
   return (
     <form action={action} ref={form}>
       <input type="hidden" name="propertyId" value={propertyId} />
+      {/* The last bill as it was when the page was opened: unchanged, it isn't registered again for this month. */}
+      <input type="hidden" name="openedBill" value={stored.bill} />
+      <input type="hidden" name="openedUsage" value={stored.usage} />
       {refused && !wrong ? <div className="alert bad" role="alert" data-testid="error-banner" style={{ marginBottom: 12 }}>{errorText(t, refused.error)}</div> : null}
       {/* Fields start from their default again after each send, so what was typed becomes the default. */}
       <Fragment key={refused?.attempt ?? 0}>

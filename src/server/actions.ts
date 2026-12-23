@@ -735,6 +735,7 @@ export async function actionUpdateProperty(formData: FormData): Promise<ActionSt
         bill: text(formData.get("bill")),
         usage: text(formData.get("usage")),
         rate: text(formData.get("rate")),
+        opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) },
       },
     });
     redirect(`/m/properties/${propertyId}`);

@@ -10,7 +10,7 @@ const source = `
   import { PropertyEditForm } from "./src/components/property-edit-form";
   window.calls = [];
   const save = form => new Promise((resolve, reject) => window.calls.push({ entries: Object.fromEntries(form), resolve, reject }));
-  const stored = { name: "Old", city: "", district: "", street: "", ownerContactId: "", meterSerial: "", split: "", bill: "", usage: "", rate: "" };
+  const stored = { name: "Old", city: "", district: "", street: "", ownerContactId: "", meterSerial: "", split: "", bill: "980.5", usage: "210.000", rate: "" };
   window.mount = locale => createRoot(document.getElementById("root")).render(<LocaleProvider locale={locale}>
     <PropertyEditForm propertyId="p1" stored={stored} owners={[{ id: "o1", name: "Owner" }]} save={save} /></LocaleProvider>);
 `;
@@ -44,7 +44,7 @@ test("MGT-223 a refused property save names the field and keeps the form", { tim
     await page.click('[data-testid="save-property"]');
     await page.waitForFunction(n => (window as unknown as W).calls.length === n, sent);
     assert.equal(await page.isDisabled('[data-testid="save-property"]'), true, "one send at a time");
-    assert.deepEqual(await page.evaluate(n => (window as unknown as W).calls[n - 1].entries, sent), { propertyId: "p1", ...typed });
+    assert.deepEqual(await page.evaluate(n => (window as unknown as W).calls[n - 1].entries, sent), { propertyId: "p1", openedBill: "980.5", openedUsage: "210.000", ...typed }, "what was typed, and the last bill as it was shown");
     await page.evaluate(([n, value]) => { const call = (window as unknown as W).calls[n - 1]; if (value) call.resolve(value); else call.reject(new TypeError("Failed to fetch")); }, [sent, answer] as const);
     await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-testid="save-property"]')!.disabled);
     for (const [name, value] of Object.entries(typed)) assert.equal(await page.inputValue(`[name="${name}"]`), value, name);

@@ -516,6 +516,8 @@ export type PropertyElectricityInput = {
   bill: string;
   usage: string;
   rate: string;
+  /** The last bill as the page showed it when it was opened. */
+  opened?: { bill: string; usage: string };
 };
 
 function electricityChoice(value: string): { meterSplit: "none" | "even" | "days_occupied" | "sub_meter"; method: string; rate: boolean } | null {
@@ -537,7 +539,7 @@ function optionalMajor(raw: string, field: string) {
   return value;
 }
 
-/** Taipower number, split, and bill fields. Blank bill fields leave existing bills alone. */
+/** Taipower number, split, and bill fields. Blank or unchanged bill fields leave existing bills alone. */
 async function savePropertyElectricity(
   client: Client,
   session: Session,
@@ -603,7 +605,10 @@ async function savePropertyElectricity(
       [meter.id, serial, split, rateSource, rateMinor, session.orgId],
     );
   }
-  if (bill !== null && usage !== null) {
+  // The page shows the last bill of any month. Only what the person changed is registered, never the last bill again for this month.
+  const opened = input.opened;
+  const same = opened && opened.bill.trim() !== "" && Number(opened.bill) === bill && Number(opened.usage) === usage;
+  if (bill !== null && usage !== null && !same) {
     await client.query(
       `INSERT INTO utility_bills (
          org_id, meter_id, provider, period_start, period_end, currency, total_amount_minor, total_usage, entered_by
