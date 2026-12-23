@@ -1,10 +1,11 @@
 import { b120Copy, b120Message } from "@/i18n/b120-handoff";
 import { moveOutNoticeText, type MoveOutNotice } from "@/i18n/lanes/brand-v3-mgt202";
 import { correctionNoticeText, type CorrectionNotice } from "@/i18n/lanes/imported-lease-correction";
-import { vendorLinkGlobalEnabledOn } from "./vendor-repair";
+import { vendorLinkEnabledOn, vendorLinkGlobalEnabledOn } from "./vendor-repair";
+import { vendorRepairWordsOn } from "./vendor-repair-words";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { withClient } from "./db";
-import { mapDbError } from "./errors";
+import { logServerError, mapDbError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 import type { Session } from "./types";
@@ -160,17 +161,42 @@ async function centerOpenCall<T>(userId: string | null, query: (client: Client) 
   }
   throw new Error("Notification unavailable");
 }
+/**
+ * VEN-29-AC5: how a reopened repair is named to its vendor: the shared text, else the category. The list has no job id, so the
+ * gateway's own open is asked for it, message by message, inside a savepoint that is always rolled back: nothing is marked as read.
+ */
+async function reopenedWords(c: Client, orgId: string, rows: GatewayRowV3[], vendorHash: string | null): Promise<Map<string, string>> {
+  const reopened = rows.filter(r => r.kind === "vendor_case_reopened" && r.recipient_id);
+  if (!vendorHash || !reopened.length) return new Map();
+  const jobs = new Map(reopened.flatMap(r => r.dest_ref ? [[r.recipient_id!, r.dest_ref] as const] : []));
+  const unknown = reopened.flatMap(r => jobs.has(r.recipient_id!) ? [] : [r.recipient_id!]);
+  for (const id of unknown) {
+    await c.query("SAVEPOINT ven29_reopened_job");
+    try {
+      const job = (await c.query<{ dest_ref: string | null }>("SELECT dest_ref::text FROM app.b064_center_vendor_account($1,$2,$3,NULL)", [vendorHash, orgId, id])).rows[0]?.dest_ref;
+      if (job) jobs.set(id, job);
+    } catch (error) {
+      // Only this message is left out; the rest of the list stays. A lost connection fails the ROLLBACK below.
+      logServerError("ven29_reopened_job", error);
+    }
+    await c.query("ROLLBACK TO SAVEPOINT ven29_reopened_job");
+  }
+  const words = await vendorRepairWordsOn(c, orgId, [...new Set(jobs.values())]);
+  return new Map([...jobs].flatMap(([recipient, job]) => words.has(job) ? [[recipient, words.get(job)!] as const] : []));
+}
 async function bellCopy(c: Client, orgId: string, rows: GatewayRowV3[], vendorHash: string | null = null): Promise<GatewayRowV3[]> {
   const ids = rows.filter(r => r.kind && (B120_CENTER_KINDS as readonly string[]).includes(r.kind)).map(r => r.recipient_id!);
   if (!ids.length) return rows;
   const content = (await c.query<{ recipient_id: string; context: { kind: string; locale: string; vars: Record<string, string> } }>(
     "SELECT recipient_id::text,context FROM app.b120_bell_content($1,$2,$3)", [orgId, ids, vendorHash])).rows;
   const contexts = new Map(content.map(r => [r.recipient_id, r.context]));
+  const reopened = await reopenedWords(c, orgId, rows, vendorHash);
   // An unapproved locale or missing source fact has no rendered sentence; keep the stored bell, never invent copy.
   return rows.flatMap(row => {
     if (!ids.includes(row.recipient_id!)) return [row];
     const context = contexts.get(row.recipient_id!);
-    const title = context && b120Message(context.kind, context.locale, context.vars);
+    const title = context && b120Message(context.kind, context.locale,
+      context.kind === "vendor_case_reopened" ? { ...context.vars, case: reopened.get(row.recipient_id!) } : context.vars);
     if (!title) return [];
     let place = row.place;
     if (row.kind === "report_version_recorded" && context) {
@@ -257,13 +283,14 @@ export async function centerVendorAccountAdmission(credential: string, orgId: st
     "SELECT app.b064_center_vendor_account_enabled($1,$2) AS enabled", [vendorAccountHash(credential), orgId])).rows[0].enabled);
   return result.kind === "ok" ? (result.value ? "enabled" : "disabled") : result.kind;
 }
+/** VEN-01: no message of a company whose vendor_link is not in effect is listed or opened, so none is marked as read either. */
 export async function centerVendorAccountPage(credential: string, orgId: string, cursor?: string): Promise<CenterPageV3> {
   if (!credentialOk(credential, orgId) || (cursor && !isUuid(cursor))) throw new CenterDeniedError();
-  return unwrap(await centerOpenCall(null, async c => pageV3(await bellCopy(c, orgId, (await c.query<GatewayRowV3>(
+  return unwrap(await centerOpenCall(null, async c => !(await vendorLinkEnabledOn(c, orgId)) ? pageV3([]) : pageV3(await bellCopy(c, orgId, (await c.query<GatewayRowV3>(
     `SELECT ${V3_COLUMNS} FROM app.b064_center_vendor_account($1,$2,NULL,$3)`, [vendorAccountHash(credential), orgId, cursor ?? null])).rows, vendorAccountHash(credential)))));
 }
 export async function centerVendorAccountOpen(credential: string, orgId: string, recipientId: string): Promise<CenterOpened | null> {
   if (!credentialOk(credential, orgId) || !isUuid(recipientId)) throw new CenterDeniedError();
-  return unwrap(await centerOpenCall(null, async c => opened(await bellCopy(c, orgId, (await c.query<GatewayRowV3>(
+  return unwrap(await centerOpenCall(null, async c => !(await vendorLinkEnabledOn(c, orgId)) ? null : opened(await bellCopy(c, orgId, (await c.query<GatewayRowV3>(
     `SELECT ${V3_COLUMNS} FROM app.b064_center_vendor_account($1,$2,$3,NULL)`, [vendorAccountHash(credential), orgId, recipientId])).rows, vendorAccountHash(credential)))));
 }

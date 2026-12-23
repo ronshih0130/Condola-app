@@ -7,6 +7,7 @@ import { ClearResetFlash } from "@/components/clear-reset-flash";
 import { actionForgot } from "@/server/auth-actions";
 import { RESET_FLASH_COOKIE, resetFlashDisplay } from "@/server/reset-flash";
 import { pageBrandV4 } from "@/server/brand-v4";
+import { loginLineUrl } from "@/server/line/login-url";
 import { ForgotV4 } from "@/components/v4/forgot";
 import { readSession, requestPrefs } from "@/server/session";
 
@@ -17,7 +18,9 @@ export default async function ForgotPage() {
   const t = makeT(prefs.locale);
   const jar = await cookies();
   const flash = resetFlashDisplay(jar.get(cookieName(RESET_FLASH_COOKIE))?.value);
-  if (await pageBrandV4((await readSession())?.orgId)) return <ForgotV4 locale={prefs.locale} flash={flash} action={actionForgot} />;
+  // PLT-81-AC11: for everybody, whatever was entered, while the sign-in page offers LINE.
+  const showLine = await loginLineUrl() !== null;
+  if (await pageBrandV4((await readSession())?.orgId)) return <ForgotV4 locale={prefs.locale} flash={flash} showLine={showLine} action={actionForgot} />;
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />
@@ -48,6 +51,7 @@ export default async function ForgotPage() {
             </button>
           </>
         )}
+        {showLine ? <p className="small" data-testid="forgot-line">{t("i_forgot_line")}</p> : null}
         <p className="small">
           <a href="/login">{t("i_sign_in")}</a>
         </p>

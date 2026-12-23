@@ -114,7 +114,9 @@ describe("vendor link gating", { concurrency: false }, () => {
       const legacy = await issue("off");
       const legacyPage = await loadVendorJob(legacy.token);
       assert.ok(legacyPage);
-      assert.equal(Object.hasOwn(legacyPage, "vendorLink"), false);
+      // Spec-Change: VEN-01, a link without vendor_link is the waiting page.
+      assert.deepEqual(legacyPage.vendorLink, { capability: "write", sharingApproved: false, typeFields: [] });
+      assert.equal(legacyPage.title + legacyPage.address + legacyPage.window, "");
       await submitVendorReport(legacy.token, { done: true, cost: "100" });
       await submitVendorReport(legacy.token, { done: true, cost: "999" });
       const legacyResult = await svc(null, (client) => client.query<{
@@ -133,7 +135,7 @@ describe("vendor link gating", { concurrency: false }, () => {
       const absent = await issue("absent");
       const absentPage = await loadVendorJob(absent.token);
       assert.ok(absentPage);
-      assert.equal(Object.hasOwn(absentPage, "vendorLink"), false);
+      assert.equal(absentPage.vendorLink?.sharingApproved, false);
       await submitVendorReport(absent.token, { done: true, cost: "100" });
 
       await flags(true);

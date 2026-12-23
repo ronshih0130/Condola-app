@@ -15,9 +15,9 @@ import { NewRepairVisitForm } from "./repair-new-visit";
 test("PLT-69 the page explains and asks nothing: no button, no form, nothing to save", () => {
   for (const [locale, us] of [["zh-TW", /Anthropic.*美國/], ["en", /Anthropic.*United States/]] as const) {
     const html = renderToStaticMarkup(<HelperExplainPage locale={locale} />).replaceAll("&#x27;", "'").replaceAll("&quot;", '"');
-    const { title, say, steps, danger, small, privacy } = helperExplainCopy[locale];
-    for (const text of [title, ...say, ...steps, ...danger, ...small, privacy, 'href="/privacy"']) assert.ok(html.includes(text), text);
-    assert.match(html, us);
+    const { title, say, steps, small, privacy } = helperExplainCopy[locale];
+    for (const text of [title, ...say, ...steps, ...small, privacy, 'href="/privacy"']) assert.ok(html.includes(text), text);
+    assert.match(html, us); assert.doesNotMatch(html, /119/, "PLT-65-AC1, amended 2026-12-23");
     assert.doesNotMatch(html, /<(button|form|input|select)\b|使用 AI 整理|改用自行填寫/);
   }
 });
