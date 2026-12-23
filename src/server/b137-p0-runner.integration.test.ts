@@ -556,11 +556,11 @@ test("B137_GATES_BEFORE_ALLOWLIST: platform off and guard not ready refuse befor
 
 // ---- B-137 P0.1: B-120 「確認收款」 (payment_confirmed) handoff, LINE only. ----
 /** Staff confirms a tenant-reported payment (the same path as 代屋主確認收款): B-120 admits payment_confirmed for the payer. */
-async function confirmedPayment(amount = 1000) {
+async function confirmedPayment(amount = 1000, daysAgo = 0) {
   await flag("notification_events_v2");
   const inv = (await db.query("SELECT lease_id::text lease, property_id::text property FROM invoices WHERE id=$1", [rent.invoice])).rows[0];
   const payment = (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
-    VALUES($1,$2,$3,$4,'TWD',$6,current_date,'bank_transfer','submitted','tenant_portal',$5) RETURNING id::text`, [ORG_ID,inv.property,inv.lease,rent.contact,rent.user,amount])).rows[0].id as string;
+    VALUES($1,$2,$3,$4,'TWD',$6,current_date-$7::int,'bank_transfer','submitted','tenant_portal',$5) RETURNING id::text`, [ORG_ID,inv.property,inv.lease,rent.contact,rent.user,amount,daysAgo])).rows[0].id as string;
   const manager: Session = { userId: USERS.manager, sessionId: await insertTestAuthSession(db, USERS.manager),
     email: "synthetic@example.invalid", name: "Local", kind: "staff", role: "manager",
     orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
@@ -1073,7 +1073,8 @@ test("G4 existing rent drains only the claim and its exclusive notice, no indepe
 
 test("PLT-55 M1 deterministic first 100, full total and progress without a notification",async()=>{
   await v3Org();
-  for (let i=0;i<101;i++) await confirmedPayment(1);
+  // Dates 8 days apart: equal amounts within 7 days would ask whether they are the same payment (MGT-226).
+  for (let i=0;i<101;i++) await confirmedPayment(1, i*8);
   const quiet=await quietGate(), run=randomUUID();
   const first=await maintenance(drain,run,quiet);
   assert.equal(first.length,100);
