@@ -82,6 +82,15 @@ test("a first request that fails still fails, and is still counted", async t => 
   assert.doesNotMatch(lines[0], /app down/);
 });
 
+test("counting that cannot start does not replace the answer", async t => {
+  logged(t);
+  const answer = new Response("ok");
+  const worker = coldStart({ fetch: async () => answer, scheduled: async () => undefined } as Worker) as Worker;
+  assert.equal(await worker.fetch(visit(), {}, { waitUntil: () => { throw new Error("closed"); } }), answer);
+  // Its line still comes one turn later; wait for it here, so it cannot reach the next test.
+  await new Promise(done => setTimeout(done, 5));
+});
+
 test("a copy a scheduled job has already used is not counted as cold", async t => {
   const lines = logged(t);
   const one = copy(async () => Response.json({ disabled: true }));

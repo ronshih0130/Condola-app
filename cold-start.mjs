@@ -50,7 +50,8 @@ export function coldStart(worker) {
       try {
         return await worker.fetch(request, env, ctx);
       } finally {
-        ctx.waitUntil(report(request, began));
+        // Counting must never replace the answer.
+        try { ctx.waitUntil(report(request, began)); } catch { /* no line this time */ }
       }
     },
     async scheduled(controller, env, ctx) {
