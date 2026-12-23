@@ -175,16 +175,26 @@ test("MGT-201-AC3: the deposit is an amount; above two months it needs a reason,
   assert.deepEqual([(await saved(id)).due, (await saved(id)).why], [9, "屋主同意"]);
 });
 
+/** A state that takes a whole signing or settlement to reach, written into this private copy with the tables' own triggers off. */
+async function withoutTriggers(tables: string[], write: () => Promise<void>) {
+  await h.db.query("BEGIN");
+  try {
+    for (const table of tables) await h.db.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+    await write();
+    for (const table of tables) await h.db.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+    await h.db.query("COMMIT");
+  } catch (error) { await h.db.query("ROLLBACK"); throw error; }
+}
+
 test("MGT-201-AC7: refused for an open or finished signing, a linked renewal and overlapping dates", async () => {
   for (const status of ["sent", "fully_signed"]) {
     const id = await lease(), caseId = randomUUID(), pdf = Buffer.from("%PDF-1.4\nfixture\n%%EOF\n"), digest = createHash("sha256").update(pdf).digest("hex");
-    await h.db.query("SET session_replication_role=replica");
-    try {
+    await withoutTriggers(["public.esign_cases", "public.esign_versions"], async () => {
       await h.db.query("INSERT INTO esign_cases(id,org_id,lease_id,created_by,retention_until) VALUES($1,$2,$3,$4,'infinity')", [caseId, ORG_ID, id, USERS.admin]);
       await h.db.query(`INSERT INTO esign_versions(id,case_id,status,body,pdf_bytes,content_digest,state,retention_until,sign_by,final_pdf_bytes,final_digest,completed_at)
         VALUES($1,$2,$3,'fixture',$4,$5,'{}','infinity',now()+interval '1 day',CASE WHEN $6 THEN $4::bytea END,CASE WHEN $6 THEN $5::text END,CASE WHEN $6 THEN now() END)`,
       [randomUUID(), caseId, status, pdf, digest, status === "fully_signed"]);
-    } finally { await h.db.query("SET session_replication_role=origin"); }
+    });
     const state = status === "sent" ? "signing" : "signed", f = await facts(id);
     assert.deepEqual(f.blocked, { by: state });
     assert.deepEqual(await correctImportedLease(admin, change(id, f, { rentMinor: 1100000 })), { state });
@@ -214,12 +224,13 @@ test("MGT-201-AC2/7: a sent settlement refuses every change; the end date can't 
   assert.deepEqual(await correctImportedLease(admin, change(planned, f, { endDate: "2032-03-15" })), { state: "saved", depositWarn: false });
 
   const settled = await lease(), record = randomUUID();
-  await h.db.query("SET session_replication_role=replica");
-  try {
+  await withoutTriggers(["app.deposit_settlement_records", "app.deposit_settlement_versions"], async () => {
+    await h.db.query(`INSERT INTO app.deposit_settlement_records(id,org_id,lease_id,basis,status,deposit_held_minor,currency,created_by,document_revision,
+      sent_version,minor_unit,confirmed_total_deduction_minor,confirmed_at) VALUES($1,$2,$3,'move_out','confirmed',2000000,'TWD',$4,1,1,2,0,now())`, [record, ORG_ID, settled, USERS.admin]);
     await h.db.query(`INSERT INTO app.deposit_settlement_versions(org_id,lease_id,settlement_id,version_no,deposit_held_minor,total_deduction_minor,
       refund_due_minor,topup_due_minor,currency,minor_unit,line_count,lines,request_id,sent_by) VALUES($1,$2,$3,1,2000000,0,2000000,0,'TWD',2,0,'[]',$4,$5)`,
     [ORG_ID, settled, record, randomUUID(), USERS.admin]);
-  } finally { await h.db.query("SET session_replication_role=origin"); }
+  });
   f = await facts(settled);
   assert.deepEqual(f.blocked, { by: "settlement" });
   assert.deepEqual(await correctImportedLease(admin, change(settled, f, { rentMinor: 1100000 })), { state: "settlement" });
