@@ -89,6 +89,9 @@ export const ERRORS: Record<string, string> = {
   "errors.utilityOverlap": "i_utility_overlap",
   "errors.utilityPeriod": "i_utility_period",
   "errors.taipowerPayer": "i_taipower_missing",
+  // MGT-220-AC1: the form shows its own sentence beside the question. AC2: the registration changed after the 試算 was shown.
+  "errors.utilityAgain": "i_required",
+  "errors.utilityStale": "i_pay_plan_changed",
   "errors.taipowerAnswered": "i_taipower_answered",
   "errors.taipowerOwnerPays": "i_taipower_owner_pays",
   "errors.taipowerBillExists": "i_taipower_bill_exists",
