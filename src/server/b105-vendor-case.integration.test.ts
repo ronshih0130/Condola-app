@@ -471,7 +471,8 @@ test("a closed, undecided job: the SQL decision gateway refuses accept and decli
   assert.equal(await snapshot(f), before);
 });
 
-test("closed case (GS-51): read only with staff-shared photos visible; a reopen keeps the same link (GS-29)", async () => {
+// Spec-Change: VEN-01, no picture is delivered on a closed case, a ticked one neither.
+test("closed case (GS-51): read only without pictures; a reopen keeps the same link (GS-29)", async () => {
   const f = await fixture();
   await admitted(f);
   const legacy = await storedPhoto(f, { name: "legacy.jpg" });
@@ -481,7 +482,7 @@ test("closed case (GS-51): read only with staff-shared photos visible; a reopen 
   assert.deepEqual(closed.photos.map(p => [p.phase, p.viewable]), [["before", false], ["after", false]]);
   await assert.rejects(accept(f.token), notFound);
   await db.query("INSERT INTO public.repair_vendor_job_shared_photos(org_id,job_id,attachment_id,approved_by) VALUES($1,$2,$3,$4)", [ORG_ID, f.job, legacy.id, USERS.admin]);
-  assert.deepEqual((await ready(f.token)).photos.map(p => p.viewable), [false, true]);
+  assert.deepEqual((await ready(f.token)).photos.map(p => p.viewable), [false, false]);
   await db.query("UPDATE public.maintenance_tickets SET status='in_progress' WHERE id=$1", [f.ticket]);
   assert.equal((await ready(f.token)).closed, false);
   assert.equal((await attachSql(f.token, f, "after")).status, "recorded");
