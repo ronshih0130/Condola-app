@@ -21,6 +21,7 @@ import { assertMonthCloseReadyOn, monthCloseError } from "./b3-month-close";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
+import { assertPaidOn } from "./paid-date";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
@@ -2197,6 +2198,7 @@ export async function recordPayment(
           session.userId,
         ],
       );
+      await assertPaidOn(client, lease.org_id, input.paidOn);
       // B-117 (PR-058 a): the capture trigger decides from database facts only. Where only the server's BRAND_V2 makes
       // Brand 3 effective, the server captures the report itself, in this transaction, through the service-only function.
       if (brandV2Enabled()) {
@@ -2274,6 +2276,7 @@ export async function recordPayment(
         newPaymentId,
       ],
     );
+    await assertPaidOn(client, session.orgId, input.paidOn);
     if (enabled) {
       // B-010 CAP-M-35: staff entry of an owner-collected payment would be an
       // unacknowledged proxy confirmation; use the confirmation flow instead.

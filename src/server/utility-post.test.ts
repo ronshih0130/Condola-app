@@ -49,7 +49,10 @@ test("an empty pending bill list is replaced by the unsigned note, and a signed 
   assert.equal(en.i_pay_unsigned_bill, "The lease is not fully signed yet. Rent and electricity bills are created after both parties sign.");
   const posting = readFileSync(new URL("./utility-posting.ts", import.meta.url), "utf8");
   assert.equal(posting.includes("pending_signature"), false);
-  assert.match(posting, /AND l\.status = 'active'/);
+  // Spec-Change: electricity after the end date (CoS 12/22) — one database rule names the leases; an unsigned one is still not among them.
+  assert.equal(posting.match(/FROM app\.electricity_stays\(/g)?.length, 2);
+  const stays = readFileSync(new URL("../../supabase/migrations/20261231234980_electricity_stays.sql", import.meta.url), "utf8");
+  assert.match(stays, /l\.status IN \('active','ended','terminated'\)/);
 });
 
 test("tenant pay lists invoiced rent and electricity in NT$", () => {

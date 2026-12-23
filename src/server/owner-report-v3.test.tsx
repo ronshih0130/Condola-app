@@ -483,6 +483,7 @@ test("MGT-156-AC5: screenshot metadata gateway uses owner statement pin; tenant 
     "./errors": { FlowError: Error },
     "./repair-rules": { isUuid: (v: string) => v === uuid || v === statement },
     "./b086-storage": { screenshotMeta: () => {} },
+    "./paid-date": { assertPaidOn: () => assert.fail("metadata reads never check a payment date") },
   });
   assert.equal(await screenshotListed(session, uuid), false);
   assert.deepEqual(calls, []);
