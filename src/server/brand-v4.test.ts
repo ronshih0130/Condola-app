@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import ts from "typescript";
 import postcss from "postcss";
 import tokens from "../brand/v4/tokens.json";
 import { attachBrandV4, BRAND_V4_STYLES, brandRoot } from "../lib/brand-root";
@@ -21,12 +22,26 @@ test("brand_v4 needs an organization, effective brand_v3 and the exact JSON bool
   assert.equal(await brandV4EnabledForOrg("org-a", async () => true, fail), false);
 });
 
-test("BRAND_V4_PUBLIC is exactly true, covers only sign-in, sign-up and password pages, and is set nowhere", () => {
+test("BRAND_V4_PUBLIC is exactly true, and covers only sign-in, sign-up and password pages", () => {
   for (const value of [undefined, "", "false", "1", "TRUE", "true "]) assert.equal(brandV4PublicEnabled({ BRAND_V4_PUBLIC: value }), false);
   assert.equal(brandV4PublicEnabled({ BRAND_V4_PUBLIC: "true" }), true);
   for (const path of ["/login", "/signup", "/signup/firm", "/forgot", "/reset", "/reset/token", "/consent"]) assert.equal(brandV4PublicPath(path), true, path);
   for (const path of ["", "/", "/m", "/t", "/o", "/loginx", "/accept/token", "/v/token", "/s/token", "/join", "/consent/portal", "/consents", "/terms", "/privacy", "/pricing"]) assert.equal(brandV4PublicPath(path), false, path);
-  assert.doesNotMatch(readFileSync("wrangler.jsonc", "utf8"), /BRAND_V4/);
+});
+
+// Spec-Change: Ron 2026-12-22 「可以開」, staging only (hub DECISIONS.md). It was set nowhere before.
+test("BRAND_V4_PUBLIC is on in staging and absent from production and every other Worker environment", () => {
+  const raw = readFileSync("wrangler.jsonc", "utf8"), { config, error } = ts.parseConfigFileTextToJson("wrangler.jsonc", raw);
+  assert.equal(error, undefined);
+  const { staging, production, ...others } = config.env;
+  assert.equal(staging.vars.BRAND_V4_PUBLIC, "true");
+  assert.equal(production.vars.CONDOLA_ENV, "production");
+  for (const [name, worker] of Object.entries({ "top level": config, production, ...others })) {
+    const vars = (worker as { vars?: Record<string, string> }).vars ?? {};
+    assert.equal("BRAND_V4_PUBLIC" in vars, false, name);
+    assert.equal(brandV4PublicEnabled(vars), false, name);
+  }
+  assert.equal(raw.match(/BRAND_V4/g)?.length, 1, "set once");
 });
 
 test("OFF keeps the 3.0 and 2.0 document exactly; ON adds the 4.0 sheets last", () => {

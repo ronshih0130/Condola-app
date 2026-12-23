@@ -7,6 +7,7 @@ import { svc } from "./db";
 import { dbCodeOf, retryPaymentRowBusy } from "./domain";
 import { FlowError } from "./errors";
 import { toMinor } from "./money";
+import { assertPaidOn } from "./paid-date";
 import { isUuid } from "./repair-rules";
 import { tenantHistorySessionValid } from "./tenant-payment-history";
 import type { Session } from "./types";
@@ -100,12 +101,14 @@ export async function changeTenantReport(input: Session, form: ReportChangeInput
     await client.query("SET LOCAL statement_timeout = '5s'");
     await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
     if (!await enabled(client, session.orgId, deps.env ?? process.env)) return { status: "disabled" } as Gateway;
-    return (await client.query<{ result: Gateway }>(
+    const changed = (await client.query<{ result: Gateway }>(
       `SELECT app.b117_change_report($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::text,$8::bigint,$9::date,$10::text,$11::text,$12::boolean,$13::uuid) AS result`,
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.paymentId, form.kind,
         // PR-056 a: the gateway re-applies the effective Brand 3 rule (b087Enabled) with the env half passed in.
         args.amountMinor, args.paidOn, args.last5, args.reference, brandV2Enabled(deps.env ?? process.env), form.screenshotIntentId ?? null],
     )).rows[0]?.result ?? null;
+    if (args.paidOn && changed?.status === "changed" && changed.replayed !== true) await assertPaidOn(client, session.orgId, args.paidOn);
+    return changed;
   })), deps.waits ?? [100, 300]);
   } catch (error) {
     // The gateway's denials raise 42501 (any admission, party, submitter or session failure).

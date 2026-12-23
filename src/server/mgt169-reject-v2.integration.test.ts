@@ -58,7 +58,7 @@ async function reportLease() {
   }
   return { a, lease: l };
 }
-const report = async (s: Session, leaseId: string) => (await recordPayment(s, { leaseId, amountMajor: 500, paidOn: "2090-04-03", last5: "12345", reference: "" })).paymentId;
+const report = async (s: Session, leaseId: string) => (await recordPayment(s, { leaseId, amountMajor: 500, paidOn: "2026-04-03", last5: "12345", reference: "" })).paymentId;
 const payment = async (id: string) => (await db.query<{ status: string; reason: string | null }>("SELECT status::text, rejected_reason AS reason FROM payments WHERE id=$1", [id])).rows[0];
 test.before(async () => {
   clone = await cloneTestDatabase();
@@ -113,7 +113,7 @@ test("MGT-169 v2 ON and OFF: validation and B-117 tenant-won race still refuse w
     assert.deepEqual(await source(id), []);
     for (const kind of ["withdraw", "edit"] as const) {
       const p = kind === "withdraw" ? id : await report(f.a.s, f.lease);
-      assert.equal((await changeTenantReport(f.a.s, { requestId: randomUUID(), kind, paymentId: p, paidOn: "2090-04-04", last5: "54321", reference: "",
+      assert.equal((await changeTenantReport(f.a.s, { requestId: randomUUID(), kind, paymentId: p, paidOn: "2026-04-04", last5: "54321", reference: "",
         ...(kind === "edit" ? { amountMajor: 400 } : {}) }, { waits: [20, 40] })).state, "changed");
       assert.deepEqual(await rejectReport(staff.manager, { paymentId: p, reason: "Synthetic" }), { ok: false, reason: "changed" });
       assert.equal((await payment(p)).status, kind === "withdraw" ? "withdrawn" : "replaced");

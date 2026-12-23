@@ -74,11 +74,11 @@ async function lease() {
   return { a, b, lease: l, april: await invoice("2090-04-01", "2090-04-05"), may: await invoice("2090-05-01", "2090-05-05") };
 }
 const report = async (s: Session, leaseId: string, amountMajor: number) => {
-  const r = await recordPayment(s, { leaseId, amountMajor, paidOn: "2090-04-03", last5: "12345", reference: "" });
+  const r = await recordPayment(s, { leaseId, amountMajor, paidOn: "2026-04-03", last5: "12345", reference: "" });
   return r.paymentId;
 };
 const change = (s: Session, input: Partial<ReportChangeInput> & { paymentId: string; kind: ReportChangeInput["kind"] }) =>
-  changeTenantReport(s, { requestId: randomUUID(), paidOn: "2090-04-04", last5: "54321", reference: "", ...input }, { waits: [20, 40] });
+  changeTenantReport(s, { requestId: randomUUID(), paidOn: "2026-04-04", last5: "54321", reference: "", ...input }, { waits: [20, 40] });
 const row = async (id: string) => (await db.query<{ status: string; amount: string; replaces: string | null; changed: string | null }>(
   "SELECT status::text, amount_minor::text amount, replaces_payment_id::text replaces, tenant_changed_at::text changed FROM payments WHERE id=$1", [id])).rows[0];
 const audits = async () => Number((await db.query<{ n: string }>("SELECT count(*)::text n FROM audit_log WHERE table_name='payments'")).rows[0].n);
@@ -179,9 +179,9 @@ test("withdraw and edit: happy paths, the rest + this cap (Q40), replay, conflic
   assert.deepEqual(await row(edited.newPaymentId!), { status: "submitted", amount: "200000", replaces: r1, changed: null });
   assert.deepEqual((await db.query("SELECT reason FROM audit_log WHERE table_name='payments' AND row_id=$1 AND action='update' ORDER BY occurred_at DESC LIMIT 1", [r1])).rows[0], { reason: "b117_tenant_edit" });
   // Same request, same payload: replay. Same request, other payload: conflict. The same request id from another actor is its own key.
-  const replay = await changeTenantReport(f.a.s, { kind: "edit", paymentId: r1, requestId, amountMajor: 2000, paidOn: "2090-04-04", last5: "54321", reference: "" });
+  const replay = await changeTenantReport(f.a.s, { kind: "edit", paymentId: r1, requestId, amountMajor: 2000, paidOn: "2026-04-04", last5: "54321", reference: "" });
   assert.deepEqual(replay, { ...edited, replayed: true });
-  await assert.rejects(changeTenantReport(f.a.s, { kind: "edit", paymentId: r1, requestId, amountMajor: 1999, paidOn: "2090-04-04", last5: "54321", reference: "" }), key("errors.generic"));
+  await assert.rejects(changeTenantReport(f.a.s, { kind: "edit", paymentId: r1, requestId, amountMajor: 1999, paidOn: "2026-04-04", last5: "54321", reference: "" }), key("errors.generic"));
   const g = await lease();
   const other = await report(g.a.s, g.lease, 100);
   assert.equal((await changeTenantReport(g.a.s, { kind: "withdraw", paymentId: other, requestId })).state, "changed", "another actor's identical request id neither replays nor conflicts");
@@ -467,7 +467,7 @@ test("AC9b: the withdrawn line through the real reader — two-month regression,
     const r1 = await report(f.a.s, f.lease, 500);
     await change(f.a.s, { kind: "withdraw", paymentId: r1 });
     const w = await at(r1);
-    await recordPayment(staff.admin, { leaseId: f.lease, amountMajor: 1000, paidOn: "2090-04-02", last5: "11111", reference: "" });
+    await recordPayment(staff.admin, { leaseId: f.lease, amountMajor: 1000, paidOn: "2026-04-02", last5: "11111", reference: "" });
     await report(f.a.s, f.lease, 500);
     const april = await notices(staff.admin, "2090-04", day(w, 2)), may = await notices(staff.admin, "2090-05", day(w, 2));
     assert.ok(april.withdrawn[f.lease], "April keeps its notice");
@@ -510,7 +510,7 @@ test("AC9b: the withdrawn line through the real reader — two-month regression,
     await change(f.a.s, { kind: "withdraw", paymentId: r1 });
     const w = await at(r1);
     await flags({ v3: false });
-    await recordPayment(staff.admin, { leaseId: f.lease, amountMajor: 1000, paidOn: "2090-04-02", last5: "11111", reference: "" });
+    await recordPayment(staff.admin, { leaseId: f.lease, amountMajor: 1000, paidOn: "2026-04-02", last5: "11111", reference: "" });
     const may = await report(f.a.s, f.lease, 500);
     assert.equal((await db.query("SELECT count(*)::int n FROM app.b117_report_captures WHERE payment_id=$1", [may])).rows[0].n, 0, "not captured");
     await flags();
