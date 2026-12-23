@@ -92,7 +92,7 @@ export function BillMonths({ detail, currency, locale }: { detail: TenantBillDet
   if (!detail || detail.month || detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0) return null;
   const months = [...new Set(detail.rows.map(row => row.month))].sort();
   return <dl className="b4-facts" data-testid="tenant-bill-months">
-    {months.map(ym => <div key={ym}><dt>{monthName(ym, months, locale)}</dt>
+    {months.map(ym => <div key={ym}><dt>{monthName(ym, months, locale)}{detail.lateMonths?.includes(ym) ? <> <span className="b4-st danger">{brandV3TenantPayCopy(locale).billOverdue}</span></> : null}</dt>
       <dd className="num">{signedMoneyLabel(detail.rows.reduce((sum, row) => row.month === ym ? sum + row.amountMinor : sum, 0), currency, locale)}</dd></div>)}
   </dl>;
 }
