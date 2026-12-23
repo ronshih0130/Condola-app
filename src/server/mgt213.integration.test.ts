@@ -7,7 +7,7 @@ import { query } from "./db";
 import { generateStatement } from "./domain";
 import { ORG_ID, USERS } from "./ids";
 import { statementDetail, statementPdfSource } from "./queries";
-import { statementGroups, statementLines } from "./statement-groups";
+import type * as grouping from "./statement-groups";
 import { statementPreview } from "./statement-preview";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -61,14 +61,17 @@ const expected = [
   ["管理費", ["已確認租金的 10%", null, "150000"]],
   ["代墊", ["清潔", "2098-10-05", "50000"], ["Synthetic repair", "2098-10-20", "200000"]],
 ];
-type Groups = ReturnType<typeof statementGroups>;
+type Groups = ReturnType<typeof grouping.statementGroups>;
 const shown = (groups: Groups) => groups.map(group => [group.heading, ...group.rows.map(row => [row.label, row.date, row.amount])]);
 
 test("MGT-213-AC1/AC2: preview, finished report for staff and owner, and PDF have the same groups; an older report is only shown differently", async () => {
   const preview = await statementPreview(staff, owner, month);
   assert.ok(preview);
-  assert.deepEqual(shown(statementGroups(statementLines(preview), { calculationPolicy: preview.calculationPolicy, feeKind: preview.rule?.kind, feePercentBp: preview.rule?.percent_bp?.toString() }, "zh-TW")), expected);
   const { statementId: id } = await generateStatement(staff, { ownerContactId: owner, month, previewFingerprint: preview.fingerprint });
+  assert.equal((await statementDetail(staff, id))?.lines.find(line => line.description === "Synthetic repair")?.date, "2098-10-20", "the finished report has no date for a cost");
+  // Loaded here, so that this file also runs, and fails above, on code from before the change.
+  const { statementGroups, statementLines } = await import("./statement-groups");
+  assert.deepEqual(shown(statementGroups(statementLines(preview), { calculationPolicy: preview.calculationPolicy, feeKind: preview.rule?.kind, feePercentBp: preview.rule?.percent_bp?.toString() }, "zh-TW")), expected);
   const finished = async (session: Session) => {
     const detail = await statementDetail(session, id), pdf = await statementPdfSource(session, id);
     assert.ok(detail && pdf);
