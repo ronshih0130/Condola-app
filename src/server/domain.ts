@@ -41,6 +41,7 @@ import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { FlowError, isDbTimeout, logServerError } from "./errors";
 import { assertWithinUnreported, b087Enabled } from "./b087-report-guard";
 import { readTenantLeaseDue } from "./tenant-lease-due";
+import { endedLeaseSigner } from "./ended-lease-signer";
 import { brandV2Enabled } from "./brand-v2";
 import { assertRecordLast5, assertRecordMethodAllowed, parseRecordMethod, recordDigestPayload, resolveRecordMethod, type RecordMethod } from "./b078-record-method";
 import { deliveryPlan, outboundNote, SANDBOX_NOT_SENT } from "./outbound";
@@ -2197,13 +2198,14 @@ export async function recordPayment(
   if (session.kind === "tenant") {
     const paymentId = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
     await assertCustomAuthorityOn(client, session, "pay.record");
-      const lease = await one<{ property_id: string; currency: string; org_id: string; status: string }>(
+      const lease = await one<{ property_id: string; currency: string; org_id: string; status: string; signs: boolean }>(
         client,
-        `SELECT property_id::text, currency, org_id::text, status::text FROM leases WHERE id = $1`,
-        [input.leaseId],
+        `SELECT property_id::text, currency, org_id::text, status::text, ${endedLeaseSigner("leases", "$2")} AS signs FROM leases WHERE id = $1`,
+        [input.leaseId, session.userId],
       );
-      // TEN-59-AC1: as for a report with a screenshot (app.tenant_lease_reportable); the open bill is checked below.
-      if (!["active", "pending_signature", "ended", "terminated"].includes(lease.status)) throw new FlowError("errors.forbidden");
+      // TEN-59-AC1, TEN-64: as for a report with a screenshot (app.tenant_lease_reportable). After the end only somebody who
+      // signed reports, and this is decided before anything about a bill is read; the open bill is checked below.
+      if (!(["ended", "terminated"].includes(lease.status) ? lease.signs : ["active", "pending_signature"].includes(lease.status))) throw new FlowError("errors.forbidden");
       if (lease.currency === "TWD" && !/^\d{5}$/.test(input.last5)) throw new FlowError("errors.last5");
       const balance = await openBalance(client, input.leaseId, lease.org_id);
       if (balance <= 0) throw new FlowError("errors.noInvoice");

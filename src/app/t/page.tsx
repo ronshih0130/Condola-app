@@ -18,6 +18,9 @@ import { identityRequiredForSigningFor } from "@/server/id-sign-gate";
 import { tenantLeaseMoney } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { openLeaseCompany } from "@/lib/lease-open";
+import { tenantEndedLeaseBills } from "@/server/ended-lease-bills";
+import { EndedBills } from "@/components/v3/tenant/ended-bills";
 import { tenantDuePreference } from "@/server/tenant-reminder-preferences";
 import { reminderCopy } from "@/i18n/lanes/reminders";
 import { tenantPaymentHistory } from "@/server/tenant-payment-history";
@@ -72,6 +75,11 @@ export default async function TenantHome() {
     );
   }
   const lease = leases.find((item) => item.lease_id === session.leaseId) ?? leases[0];
+  if (v3 && lease) openLeaseCompany(session, lease, "/t");
+  // TEN-64-AC5 (Brand 3.0 only): without a running lease, the open bills of leases that have ended. No jump from here.
+  const ended = v3 && !lease ? await tenantEndedLeaseBills(session) : null;
+  if (ended && (ended.state !== "ready" || ended.bills.length)) return withAccount(<>{cancellationMessage ? <p>{cancellationMessage}</p> : null}
+    <EndedBills result={ended} locale={session.locale} href="/t" /></>);
   if (v3 && !lease && cancellationMessage) return withAccount(<p>{cancellationMessage}</p>);
   if (!lease) return withAccount(<p data-v2-page={v2 ? "t-home" : undefined}>{t("i_empty")}</p>);
   // B-090 slice 1, RT-HOME (TEN-54): under brand_v3 the 首頁 sentence and cards. While the tenant payment-history

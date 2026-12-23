@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import Link from "@/components/link";
 import { R3MO_COPY as copy } from "../../../i18n/lanes/brand-v3-r3mo";
 import { mgt195Copy } from "../../../i18n/lanes/brand-v3-mgt195";
+import { mgt224Copy } from "../../../i18n/lanes/brand-v3-mgt224";
 import { checkTopupAmount, depositRecordable, topupDay, topupMoney } from "../../../lib/deposit-topup";
 import { blockImplicitEnter, ImplicitSubmitSink } from "../../form-enter";
 import type { ReceiptAnswer, ReceiptForm, ReceiptCommand } from "../../../server/b011-receipts";
@@ -20,6 +21,8 @@ export type ReceiptView = {
   sourceRevision: string; receipts: ReceiptRow[]; lease: { address: string; tenant: string; start: string; state: string; minorUnit: number };
   /** MGT-195-AC3: a paid bill with a deposit that is not recorded in full. */
   paidDepositBill?: { month: string | null; amountMinor: string };
+  /** MGT-224-AC5: the part of the agreed deposit that is on no bill and won't be billed by itself. */
+  billDeposit?: { openMinor: string };
 };
 type Props = { initial: ReceiptAnswer; leaseId: string };
 const methods = { bank_transfer: "轉帳", cash: "現金", other: "其他" } as const;
@@ -28,6 +31,7 @@ const freshId = () => crypto.randomUUID();
 const day = (date: string) => topupDay(date.slice(0, 10));
 const actor = (row: ReceiptRow) => row.actorName ?? "";
 const canRecord = depositRecordable;
+const openPart = (view: ReceiptView) => /^[1-9]\d*$/.test(view.billDeposit?.openMinor ?? "");
 
 export function receiptSourceLabel(row: Pick<ReceiptRow, "sourceInvoiceId">) {
   return row.sourceInvoiceId ? "來自第一期帳單" : null;
@@ -206,7 +210,8 @@ export function DepositView({ initial, leaseId }: Props) {
         <p className="v3-topup-kv"><span>約定押金</span><b>{money(view.agreedMinor)}</b></p>
         <p className="v3-topup-kv"><span>已收</span><b>{money(view.amountMinor)}</b></p>
         <p className="v3-topup-kv"><span>{difference < BigInt(0) ? "多收" : "還差"}</span><b>{money((difference < BigInt(0) ? -difference : difference).toString())}</b></p>
-        <p>{view.paidDepositBill ? mgt195Copy("zh-TW").depositTab(view.paidDepositBill.month ? Number(view.paidDepositBill.month.slice(5)) : null, money(view.paidDepositBill.amountMinor)) : `${day(start)} 起租。少收可以先存，之後再補記。`}</p>
+        {(view.paidDepositBill || !openPart(view)) && <p>{view.paidDepositBill ? mgt195Copy("zh-TW").depositTab(view.paidDepositBill.month ? Number(view.paidDepositBill.month.slice(5)) : null, money(view.paidDepositBill.amountMinor)) : `${day(start)} 起租。少收可以先存，之後再補記。`}</p>}
+        {openPart(view) && <p data-testid="deposit-open">{mgt224Copy("zh-TW").open(money(view.billDeposit!.openMinor))}</p>}
         {!groups.length && <div className="deposit-empty"><p>尚無收到押金的紀錄。</p></div>}
         {groups.map(group => {
           const head = group[group.length - 1], original = group[0], voided = head.eventType === "void", current = voided ? group[group.length - 2] ?? original : head;

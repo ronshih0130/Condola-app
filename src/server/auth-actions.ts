@@ -20,12 +20,12 @@ import {
   completeSecondFactor,
   confirmMfa,
   disableMfa,
+  endSession,
   inviteMember,
   completePasswordReset,
   requestPasswordReset,
   resendInvite,
   revokeInvite,
-  revokeAllSessions,
   revokeOtherSessions,
   revokeSession,
   sessionCookie,
@@ -34,6 +34,7 @@ import {
   setOwnerPrivacy,
   setRequireMfa,
   normalizeEmail,
+  peekChallenge,
   signIn,
   signInWithLine,
   startSignInStep,
@@ -171,6 +172,9 @@ export async function actionSecondFactor(formData: FormData) {
   if (!result.ok) {
     // The wait is longer than the challenge, so the person starts again from sign-in and keeps the return path.
     if (result.error === "locked") redirect(`/login?error=wait${next ? `&next=${encodeURIComponent(next)}` : ""}`);
+    if (result.error === "unavailable") redirect(`/login?error=unavailable${next ? `&next=${encodeURIComponent(next)}` : ""}`);
+    // The step is over (it ended with the person's sessions, or its time passed): start again from sign-in.
+    if (!await peekChallenge(challengeId)) redirect(`/login?error=invalid${next ? `&next=${encodeURIComponent(next)}` : ""}`);
     const step = text(formData.get("step")) === "enroll" ? "enroll" : "2fa";
     redirect(`/login?step=${step}&error=invalid${next ? `&next=${encodeURIComponent(next)}` : ""}`);
   }
@@ -229,7 +233,7 @@ export async function actionReset(formData: FormData) {
   }
   const jar = await cookies();
   jar.delete(cookieName(SESSION_COOKIE));
-  redirect("/login?reset=1");
+  redirect(result.othersEnded ? "/login?reset=1" : "/login?reset=devices");
 }
 
 export async function actionEmailPrefs(formData: FormData) {
@@ -647,9 +651,9 @@ export async function actionMemberActive(formData: FormData) {
 export async function actionChangePassword(formData: FormData) {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
-    await changePassword(session, text(formData.get("current")), text(formData.get("password")), text(formData.get("confirm")));
-    redirect("/m/account?saved=1");
+    const session = await getSession();
+    const { othersEnded } = await changePassword(session, text(formData.get("current")), text(formData.get("password")), text(formData.get("confirm")));
+    redirect(othersEnded ? "/m/account?saved=1" : "/m/account?saved=devices");
   } catch (error) {
     bounce("/m/account", error);
   }
@@ -658,7 +662,7 @@ export async function actionChangePassword(formData: FormData) {
 export async function actionBeginMfa() {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
+    const session = await getSession();
     const started = await beginMfa(session);
     const jar = await cookies();
     const cookie = challengeCookie(started.challengeId);
@@ -672,7 +676,7 @@ export async function actionBeginMfa() {
 export async function actionConfirmMfa(formData: FormData) {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
+    const session = await getSession();
     const jar = await cookies();
     const codes = await confirmMfa(session, jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "", text(formData.get("code")));
     jar.delete(cookieName(CHALLENGE_COOKIE));
@@ -686,7 +690,7 @@ export async function actionConfirmMfa(formData: FormData) {
 export async function actionDisableMfa() {
   await requireCurrentConsent();
   try {
-    const session = await guardEffectiveSession(await getSession(), null);
+    const session = await getSession();
     await disableMfa(session);
     redirect("/m/account?saved=1");
   } catch (error) {
@@ -720,7 +724,7 @@ export async function actionOwnerPrivacy(formData: FormData) {
 }
 
 export async function actionRevokeSession(formData: FormData, clientHandlesLogout = false) {
-  const session = await guardEffectiveSession(await getSession(), null);
+  const session = await getSession();
   const id = text(formData.get("sessionId"));
   await revokeSession(session.userId, id);
   if (id === session.sessionId) {
@@ -733,7 +737,7 @@ export async function actionRevokeSession(formData: FormData, clientHandlesLogou
 }
 
 export async function actionRevokeOthers() {
-  const session = await guardEffectiveSession(await getSession(), null);
+  const session = await getSession();
   await revokeOtherSessions(session.userId, session.sessionId);
   redirect("/m/account?saved=1");
 }
@@ -744,16 +748,10 @@ export async function actionClearBackup() {
 }
 
 export async function actionSignOut() {
-  const session = await guardEffectiveSession(await readSession(), null);
   const jar = await cookies();
+  const token = jar.get(cookieName(SESSION_COOKIE))?.value;
   clearAuthCookies(jar);
-  if (session) {
-    try {
-      await revokeAllSessions(session.userId);
-    } catch (error) {
-      console.error("sign out", error);
-    }
-  }
+  await endSession(token);
   redirect("/login");
 }
 

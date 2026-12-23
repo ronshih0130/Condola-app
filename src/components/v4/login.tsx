@@ -1,5 +1,6 @@
 import { makeT, type Locale } from "@/i18n";
 import { brandV4LoginCopy } from "@/i18n/lanes/brand-v4-login";
+import { passwordOtherDevicesCopy } from "@/i18n/lanes/password-other-devices";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import { AuthHashForward } from "@/components/auth-hash";
 import { PendingSubmit } from "@/components/pending-submit";
@@ -39,10 +40,11 @@ export function LoginV4({ locale, line, demoLine, next, footer, params, errorKey
       <h1 className="b4-h1">{t("i_sign_in")}</h1>
       {params.demoReset === "1" ? <p className="b4-note" data-testid="reset-toast">{t("s_fe71059")}</p> : null}
       {fromLine ? error : null}
-      <LoginEntryV4 line={line} startOpen={Boolean(params.error && !fromLine) || params.reset === "1"}
+      <LoginEntryV4 line={line} startOpen={Boolean(params.error && !fromLine) || params.reset === "1" || params.reset === "devices"}
         copy={{ line: lineCopy.login, email: c.useEmail, or: c.or }}>
         <form className="b4-form" action={signIn}>
           {params.reset === "1" ? <p className="b4-note" role="status">{t("i_password_updated")}</p> : null}
+          {params.reset === "devices" ? <p className="b4-note warn" role="status">{passwordOtherDevicesCopy(locale).login}</p> : null}
           {fromLine ? null : error}
           <input type="hidden" name="next" value={next} />
           <label className="b4-f">{c.email}<EmailFieldV4 keep={Boolean(params.error)} /></label>
