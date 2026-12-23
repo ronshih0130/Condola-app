@@ -14,3 +14,19 @@ const joined = {
 export function messagesEmptyCopy(locale: Locale, tenantJoined: boolean) {
   return locale === "zh-TW" ? (tenantJoined ? joined : empty) : undefined;
 }
+
+// MGT-207 with PLT-60-AC14f-2 (Ron, 2026-12-19, D4 Q2 A), verbatim; MGT-105 「待你回覆」. English follows the Chinese.
+const conversation = {
+  "zh-TW": {
+    roommate: "（室友）", dot: "・", names: "、", waiting: "待你回覆",
+    shared: "同一租約的其他租客也能查看此處的訊息及附件。請勿傳送證件或個人繳款資料。",
+  },
+  en: {
+    roommate: " (roommate)", dot: " · ", names: ", ", waiting: "Waiting for your reply",
+    shared: "Other tenants on this lease can also see the messages and attachments here. Don't send ID documents or personal payment details.",
+  },
+} as const;
+
+export function conversationCopy(locale: Locale) {
+  return locale === "en" ? conversation.en : conversation["zh-TW"];
+}

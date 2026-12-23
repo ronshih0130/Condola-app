@@ -15,6 +15,8 @@ const copy = {
     period: "{start} 至 {end}", only: "（{period}）",
     save: "儲存變更", saved: "已儲存管理費設定。", readOnly: "只有管理員能修改帳務設定，你可以查看。",
     refused: "尚未設定{owner}的管理費，無法產生報表。", link: "設定管理費", askAdmin: "請由管理員設定管理費。",
+    // MGT-213-AC1 (adopted 2026-12-22): the fee's row on the report.
+    ofRent: "已確認租金的 {n}%",
     listUnset: "尚未設定", failed: "沒有存成功，請再試一次。",
   },
   en: {
@@ -29,6 +31,7 @@ const copy = {
     period: "{start} to {end}", only: " ({period})",
     save: "Save changes", saved: "Management fee saved.", readOnly: "Only admins can change billing settings. You can view them.",
     refused: "No management fee is set for {owner}, so the report can't be generated.", link: "Set management fee", askAdmin: "Please ask an admin to set the management fee.",
+    ofRent: "{n}% of confirmed rent",
     listUnset: "Not set", failed: "Could not save. Please try again.",
   },
 };
