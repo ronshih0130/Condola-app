@@ -74,8 +74,8 @@ test("MGT-195-AC1: without a possible plan the panel shows no bill; a changed pl
 });
 
 test("MGT-195-AC2: the list stays while other payments wait and it still has a row, otherwise it moves to 全部 of the same month", async () => {
-  const go = (tab: string, yourTurn: number, count = 0, proxied = false, close = "") => confirmedHref(session, `/m/payments?month=2027-01&tab=${tab}${close}`, id, proxied, {
-    reports: (async (_s: Session, input: { month: string }) => { assert.equal(input.month, "2027-01"); return { state: "ready", yourTurn }; }) as never,
+  const go = (tab: string, attachedCount: number, count = 0, proxied = false, close = "") => confirmedHref(session, `/m/payments?month=2027-01&tab=${tab}${close}`, id, proxied, {
+    reports: (async (_s: Session, input: { month: string }) => { assert.equal(input.month, "2027-01"); return { state: "ready", attachedCount, yourTurn: attachedCount + 1 }; }) as never,
     bills: (async (_s: Session, input: { status: string }) => ({ state: "ready", counts: { [input.status]: count } })) as never });
   const to = (tab: string, rest = `&confirmed=${id}`) => `/m/payments?month=2027-01&tab=${tab}${rest}`;
   assert.equal(await go("yours", 1), to("yours"));

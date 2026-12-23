@@ -36,7 +36,7 @@ async function lease() {
       VALUES($1,$2,$3,$4,'TWD','2030-12-22',$5,($6||'-01')::date,(($6||'-01')::date+interval '1 month - 1 day')::date,'open',$7,$8) RETURNING id`,
       [ORG_ID, property, id, randomUUID(), due, month, source, USERS.admin])).rows[0].id as string;
     for (const [index, [type, amount]] of charges.entries()) await h.db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,quantity,unit_amount_minor,amount_minor)
-      VALUES($1,$2,$3,$4::charge_type,$4,1,$5,$5)`, [ORG_ID, invoice, index + 1, type, amount]);
+      VALUES($1,$2,$3,$4::text::charge_type,$4::text,1,$5::bigint,$5::bigint)`, [ORG_ID, invoice, index + 1, type, amount]);
     return invoice;
   };
   const report = async (amount: number) => (await h.db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,payer_account_last5)
@@ -154,5 +154,10 @@ test("MGT-195-AC2: with the real lists, 待你處理 is kept while another payme
   await confirm(one, (await panel(one))!.version);
   assert.equal(await confirmedHref(staff(), from, one, false), `${from}&confirmed=${one}`);
   await confirm(two, (await panel(two))!.version);
+  // Neither a waiting payment that fits no open bill, nor one of another month, is a reason to stay on this month's list.
+  await f.report(500000);
+  const other = await lease();
+  await other.bill("2033-05", "2033-05-05", [["rent", 1200000]]);
+  await other.report(1200000);
   assert.equal(await confirmedHref(staff(), from, two, false), `/m/payments?month=2033-03&tab=all&confirmed=${two}`);
 });

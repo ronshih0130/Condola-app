@@ -25,7 +25,8 @@ export async function confirmedHref(session: Session, returnTo: string, paymentI
     let stay = false;
     try {
       const reports = await (deps.reports ?? moneyMonthReports)(session, { month });
-      stay = reports.state === "ready" && reports.yourTurn > 0;
+      // Not `yourTurn`: that also counts payments that fit no open bill, which this list shows in every month.
+      stay = reports.state === "ready" && reports.attachedCount > 0;
       if (stay && tab !== "yours") {
         const bills = await (deps.bills ?? moneyMonthBills)(session, { month, status: moneyReadStatus(tab) });
         stay = bills.state === "ready" && bills.counts[moneyReadStatus(tab)!] > 0;

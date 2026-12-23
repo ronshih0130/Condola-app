@@ -86,7 +86,7 @@ async function submit(proxyFlag: boolean, result: unknown, fail = false, ownerCo
     } },
     "./b010-proxy-confirm-rules": { readProxyOwnerConfirmed },
     "./mgt195-after-confirm": { confirmedHref: (s: Session, to: string, payment: string, proxied: boolean) =>
-      confirmedHref(s, to, payment, proxied, { reports: (async () => ({ state: "ready", yourTurn: 1 })) as never }) },
+      confirmedHref(s, to, payment, proxied, { reports: (async () => ({ state: "ready", attachedCount: 1 })) as never }) },
     "next/navigation": { redirect: (href: string) => { path = href; throw Object.assign(new Error("redirect"), { digest: "NEXT_REDIRECT" }); } },
   };
   new Function("require", "exports", code)((name: string) => mocks[name] ?? {}, exports);
