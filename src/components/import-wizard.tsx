@@ -230,7 +230,9 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
         setProgress(t("im_progress_n", { done: doneRows, total }));
       });
       const errors = result.errors.filter((issue) => issue.severity === "error");
-      setServerErrors(errors);
+      // Rows refused before weren't sent again: they stay named on the result page and in the download.
+      const sent = new Set(rows.map((row) => row.line));
+      setServerErrors((before) => [...before.filter((issue) => !sent.has(issue.line)), ...errors]);
       const created =
         result.created.properties +
         result.created.units +
@@ -257,12 +259,24 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     }
   }
 
+  /** An answer checks the rows again, so what the last save said no longer holds. */
+  function answer(change: (previous: SameOwners) => SameOwners) {
+    setFailed(false);
+    setNotice("");
+    setSameOwners(change);
+  }
+
+  function reasonOf(issue: ImportIssue) {
+    // These two sentences name a row: the same number as in the list.
+    return t(issue.key, (issue.key === "im_e_phone_name" || issue.key === "im_e_dup") && issue.vars?.n ? { ...issue.vars, n: fileLine(Number(issue.vars.n)) } : issue.vars);
+  }
+
   function describeIssue(issue: ImportIssue) {
     const fields = issueFields(issue).map((field) => {
       const index = mapping?.[field];
       return index === null || index === undefined ? fieldLabel(field, locale) : table[0]?.[index] || fieldLabel(field, locale);
     });
-    const reason = t(issue.key, issue.vars);
+    const reason = reasonOf(issue);
     const guidance = issue.key === "im_e_date" ? ` ${t("im_date_format_help")}` : "";
     return `${fields.length ? `${fields.join(" / ")}: ` : ""}${reason}${guidance}`;
   }
@@ -277,7 +291,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     const extra = new Map<number, string>();
     for (const issue of [...serverIssues, ...serverErrors]) {
       if (issue.severity !== "error") continue;
-      const text = t(issue.key, issue.vars);
+      const text = reasonOf(issue);
       extra.set(issue.line, extra.has(issue.line) ? `${extra.get(issue.line)}；${text}` : text);
     }
     const lines: string[][] = [[...(table[0] ?? []), t("im_problem_col")]];
@@ -286,7 +300,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       seen.add(row.line);
       const reason = row.issues
         .filter((issue) => issue.severity === "error")
-        .map((issue) => t(issue.key, issue.vars))
+        .map(reasonOf)
         .join("；");
       lines.push([...(table[row.line - 1] ?? []), reason]);
     }
@@ -416,7 +430,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
         <div className="card pad" data-testid="import-preview">
           <div className="import-preview-hd">
             <b>{fileName}</b>
-            <button className="btn sm" type="button" data-testid="import-restart" onClick={() => setStep(1)}>
+            <button className="btn sm" type="button" data-testid="import-restart" disabled={busy} onClick={() => setStep(1)}>
               {t("im_restart")}
             </button>
             <span>
@@ -450,7 +464,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
                 type="button"
                 data-testid="import-owner-same"
                 disabled={busy || previewing}
-                onClick={() => setSameOwners((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] }))}
+                onClick={() => answer((previous) => ({ ...previous, [question.kind]: [...previous[question.kind], question.value] }))}
               >
                 {t("im_owner_q_yes")}
               </button>
@@ -460,7 +474,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
                   type="button"
                   data-testid="import-owner-other"
                   disabled={busy || previewing}
-                  onClick={() => setSameOwners((previous) => ({ ...previous, other: [...previous.other, question.value] }))}
+                  onClick={() => answer((previous) => ({ ...previous, other: [...previous.other, question.value] }))}
                 >
                   {t("im_owner_q_other")}
                 </button>
