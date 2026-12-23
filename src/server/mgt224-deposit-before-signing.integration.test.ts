@@ -12,7 +12,6 @@ import { confirmPayment, createLease, createProperty, uploadSignedLeasePdf } fro
 import { EsignRepo } from "./esign/repo";
 import { confirmedPayment } from "./mgt195-after-confirm";
 import { issueMoveInInvoice } from "./move-in-invoice";
-import { tenantDepositRest } from "./mgt224-tenant-deposit";
 import { moveInPreview } from "./move-in-preview";
 import { recordPaperContract3, stagePaperFile3 } from "./paper-contract-v3";
 import { ORG_ID, USERS, scheduleHarness } from "./r34-handover-schedule-fixtures";
@@ -212,6 +211,10 @@ for (const way of all) test(`MGT-224-AC1/AC2: ${way}: what is recorded before th
 });
 
 test("MGT-224-AC2: the tenant sees how the rest was worked out, and nothing extra on a bill with the whole deposit", async () => {
+  // Loaded here, so that on code without this module only this test fails and the others show the bug itself.
+  const reader = await import("./mgt224-tenant-deposit").catch(() => null);
+  assert.ok(reader, "the tenant isn't told how the rest was worked out");
+  const { tenantDepositRest } = reader;
   for (const [amounts, rest] of [[[PART], { paidMinor: PART, restMinor: REST }], [[], undefined]] as const) {
     const { lease } = await active("a paper contract", ...amounts);
     const userId = randomUUID(), sessionId = randomUUID(), consent = buildStoredConsent("signup");
