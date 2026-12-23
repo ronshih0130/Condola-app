@@ -412,6 +412,15 @@ test("MGT-226-AC3a, AC12: different amounts of one transfer ask although every b
   });
 });
 
+test("MGT-226-AC10: rent that the owner collects is refused before the question, and nothing is saved", async () => {
+  try { for (const results of [true, false]) {
+    const f = await lease(); await f.bill(-30); await f.bill(-1); await f.record(12000); assert.ok(await ask(f, 12000));
+    await selectOwnerAccount(db, ORG_ID, f.property, f.id, owner.contact); await flag("payment_results_v2", results);
+    for (const recordedShown of [undefined, (await ask(f, 12000))!.shown]) assert.equal(await refusedWith(f.record(12000, { recordedShown })), "errors.proxyOwnerConfirmRequired", `payment_results_v2 ${results}`);
+    assert.equal((await money(f)).n, 1);
+  } } finally { await flag("payment_results_v2", true); }
+});
+
 test("MGT-226-AC12: two payments by hand of the same amount", async () => {
   const days = (gap: number) => (i: number) => day(i === 0 ? -gap : 0);
   // The same day; or another day, and the second one would pay a later bill.
@@ -454,6 +463,16 @@ test("MGT-226-AC3a, AC12: past months entered one after the other, each with its
     ["dates 8 to 20 days apart, neither of them the day of the entry: a known limit", months(2), [day(-20), day(-9)], [false, false]],
     ["a report sent today, then a colleague with the bank's date", "R12000 H12000", [day(0), day(-20)], [false, true]],
   ] as const) await t.test(name, async () => assert.deepEqual(await walk(await monthly(12000, 14), steps, i => dates[i]), expected));
+  await t.test("a report dated the day it was sent, corrected the next day, then a colleague with the bank's date", async () => {
+    await flag("tenant_payment_history", true); await flag("tenant_report_edit", true);
+    for (const [gap, expected] of [[8, true], [21, true], [22, false]] as const) {
+      const f = await monthly(12000, 3), report = await f.report(-1);
+      const changed = await changeTenantReport({ ...tenant, leaseId: f.id }, { kind: "edit", paymentId: report, requestId: randomUUID(), amountMajor: 12000, paidOn: day(-1), last5: "54321", reference: "" } as never);
+      assert.equal(changed.state, "changed", JSON.stringify(changed));
+      const [now] = await waitingReportsOn(db, ORG_ID, [f.id]); assert.notEqual(now.id, report); await confirmPayment(manager, now.id);
+      assert.equal(await ask(f, 12000, day(-1 - gap)) !== null, expected, `${gap} days`);
+    }
+  });
   await t.test("21 days, and the day of the entry where the company is", async () => {
     // 00:10 in Taipei is still yesterday in UTC, and in Los Angeles.
     const cases = [["23:50 yesterday", -1, -22, true], ["23:50 yesterday", -1, -23, false], ["00:10 today", 0, -12, true], ["23:50 yesterday", -2, -12, false], ["00:10 today", -1, -12, false]] as const;

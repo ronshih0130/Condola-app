@@ -39,11 +39,14 @@ const DIFFERENT_AMOUNTS = "(x.issued OR x.further AND (x.uneven OR x.later_month
 /** AC12, two payments that staff recorded, equal amounts: of the same day, or as above. */
 const EQUAL_BY_HAND = "(x.days=0 OR x.further)";
 /** AC3a and AC12, recording: that the other entry was confirmed in the last 7 days counts only if one of the two typed dates may have been
- * left as the form set it: the new one is today's; or the other one is of the day it was entered, or sent, and the dates are at most
+ * left as the form set it: the new one is today's; or the other one is of the day it was entered, or first sent, and the dates are at most
  * 21 days apart. Otherwise somebody enters past months one after the other, each with its real date. "true" would ask at every month. */
 const SET_DATE_DAYS = 21;
 const SET_DATE = `(x.today OR x.entered_that_day AND x.days<=${SET_DATE_DAYS})`;
 const companyDay = (moment: string) => `(SELECT ${companyDaySql(moment)} FROM organizations WHERE id=$1::uuid)`;
+/** When the tenant first sent report `p`: a correction is a new payment row that names the one before. */
+const firstSent = (p: string) => `(WITH RECURSIVE v AS (SELECT ${p}.replaces_payment_id AS prior, ${p}.submitted_at AS sent
+  UNION SELECT o.replaces_payment_id, o.submitted_at FROM payments o JOIN v ON o.org_id=$1::uuid AND o.id=v.prior) SELECT min(sent) FROM v)`;
 /** The month the question shows: a first bill issued on 28 December is due in January and is still December's. */
 const BILL_MONTH = "date_trunc('month', coalesce(i.period_start,i.due_date)::timestamp)";
 const BILL_PLACE = "(i.due_date, coalesce(i.period_start,'infinity'), i.created_at, i.id)";
@@ -64,26 +67,23 @@ export async function recordedPaymentsOn(client: Client, orgId: string, entry: N
   try { plan = planPaymentAllocation(entry.amount_minor, invoices); } catch { /* Money would be left over. */ }
   const typed = "leaseId" in entry ? entry : null;
   return (await client.query<RecordedPayment>(
-    `WITH RECURSIVE versions AS (
-       SELECT id, replaces_payment_id, submitted_at FROM payments WHERE org_id=$1::uuid AND id=$2::uuid
-       UNION
-       SELECT p.id, p.replaces_payment_id, p.submitted_at FROM payments p JOIN versions v ON p.org_id=$1::uuid AND p.id=v.replaces_payment_id
-     ), entry AS (
-       SELECT r.lease_id, r.currency::text, r.amount_minor, r.paid_on, r.payer_contact_id, (SELECT min(submitted_at) FROM versions) AS sent, true AS report
+    `WITH entry AS (
+       SELECT r.lease_id, r.currency::text, r.amount_minor, r.paid_on, r.payer_contact_id, ${firstSent("r")} AS sent, true AS report
          FROM payments r WHERE r.org_id=$1::uuid AND r.id=$2::uuid
        UNION ALL SELECT $6::uuid, $7::text, $8::bigint, $9::date, NULL, NULL, false WHERE $6::uuid IS NOT NULL
      ), pays AS (
        SELECT i.created_at, ${BILL_PLACE} AS place, ${BILL_MONTH} AS month FROM invoices i WHERE i.org_id=$1::uuid AND i.id=ANY($3::uuid[])
      ), paid AS (
        SELECT a.payment_id, i.period_start, ${BILL_PLACE} AS place, ${BILL_MONTH} AS month
-         FROM payment_allocations a JOIN invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id WHERE a.org_id=$1::uuid
+         FROM entry e JOIN payments h ON h.org_id=$1::uuid AND h.lease_id=e.lease_id AND h.status='confirmed'
+         JOIN payment_allocations a ON a.org_id=$1::uuid AND a.payment_id=h.id JOIN invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id
      )
      SELECT x.id, x."amountMinor", x.currency, x."paidOn", x.months, x.report, NOT (x.report AND x.confirming) AND (x.further OR x.issued) AS wider FROM (
        SELECT h.id::text, h.amount_minor::text AS "amountMinor", h.currency::text, h.paid_on::text AS "paidOn", h.confirmed_at, h.source='tenant_portal' AS report,
               e.report AS confirming, e.sent, h.amount_minor=e.amount_minor AS same, h.payer_contact_id IS NOT DISTINCT FROM e.payer_contact_id AS tenant, abs(h.paid_on-e.paid_on) AS days,
               ARRAY(SELECT DISTINCT to_char(period_start,'YYYY-MM') FROM paid WHERE payment_id=h.id AND period_start IS NOT NULL ORDER BY 1) AS months,
               e.paid_on=${companyDay("clock_timestamp()")} AS today,
-              h.paid_on=${companyDay("CASE WHEN h.source='tenant_portal' THEN h.submitted_at ELSE h.confirmed_at END")} AS entered_that_day,
+              h.paid_on=${companyDay(`CASE WHEN h.source='tenant_portal' THEN ${firstSent("h")} ELSE h.confirmed_at END`)} AS entered_that_day,
               EXISTS (SELECT 1 FROM pays WHERE created_at>e.sent) AS issued, $5::boolean AS uneven,
               $4::boolean OR EXISTS (SELECT 1 FROM pays WHERE NOT EXISTS (SELECT 1 FROM paid WHERE payment_id=h.id AND paid.place>=pays.place)) AS further,
               EXISTS (SELECT 1 FROM pays WHERE NOT EXISTS (SELECT 1 FROM paid WHERE payment_id=h.id AND paid.month>=pays.month)) AS later_month

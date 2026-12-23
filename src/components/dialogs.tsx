@@ -53,11 +53,11 @@ function restoreAndHold(marks: ScrollMark[]) {
 }
 
 /** The date starts at today each time the dialog opens. Staff see which report a late one counts in (MGT-200-AC1); a tenant sees no note. */
-function PaidOnField({ leaseId }: { leaseId: string | null }) {
+function PaidOnField({ leaseId, disabled }: { leaseId: string | null; disabled: boolean }) {
   const locale = useLocale();
   const [day, setDay] = useState(taipeiToday);
   return <>
-    <input className="inp" type="date" name="paidOn" value={day} onChange={(event) => setDay(event.target.value)} />
+    <input className="inp" type="date" name="paidOn" disabled={disabled} value={day} onChange={(event) => setDay(event.target.value)} />
     {leaseId ? <PaymentMonthNote locale={locale} of={{ leaseId }} day={day} /> : null}
   </>;
 }
@@ -114,11 +114,12 @@ export function PayDialog({
   function record(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving || maybeRecorded || notAgain) return;
-    const data = new FormData(event.currentTarget);
+    const form = event.currentTarget, data = new FormData(form);
     data.set("reportsShown", (seen ?? []).join(","));
     if (maybe?.answer === "other") data.set("recordedShown", maybe.question.shown);
     startSaving(async () => {
       const refused = await actionRecordByHand(data);
+      if (!form.isConnected) return; // Closed meanwhile: opened again, the fields hold other values than the question.
       if (Array.isArray(refused)) setArrived(refused); else if (refused) setMaybe({ question: refused, answer: null });
     });
   }
@@ -237,6 +238,7 @@ export function PayDialog({
               name="amount"
               data-testid="pay-amount"
               data-minor={dueMinor}
+              disabled={saving}
               value={amount}
               inputMode="decimal"
               onChange={(event) => setAmount(event.target.value)}
@@ -246,15 +248,15 @@ export function PayDialog({
           </div>
           <div className="fg">
             <label className="f">{t("i_paid_on")}</label>
-            <PaidOnField leaseId={returnTo === "staff" ? leaseId : null} />
+            <PaidOnField leaseId={returnTo === "staff" ? leaseId : null} disabled={saving} />
           </div>
           <div className="fg">
             <label className="f">{t("i_last5")}</label>
-            <input className="inp" name="last5" data-testid="pay-last5" defaultValue="" placeholder={t("i_ph_last5")} inputMode="numeric" />
+            <input className="inp" name="last5" data-testid="pay-last5" disabled={saving} defaultValue="" placeholder={t("i_ph_last5")} inputMode="numeric" />
           </div>
           <div className="fg">
             <label className="f">{t("i_reference")}</label>
-            <input className="inp" name="reference" defaultValue="" />
+            <input className="inp" name="reference" disabled={saving} defaultValue="" />
           </div>
           <p className="small muted">{t("i_pay_direct", { brand: t("i_brand") })}</p>
           {asks && reports.length > 0 ? unseen.length ? <WaitingReports locale={locale} reports={unseen} onOther={other} /> : <StillWaiting locale={locale} /> : null}

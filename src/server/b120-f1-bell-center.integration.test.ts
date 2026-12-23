@@ -58,8 +58,6 @@ async function setup() {
     process.env.DEMO_MODE = "true";
     process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
     await resetAndSeed();
-    // The demo data records a payment by hand at the moment it is made; MGT-226-AC3a would ask about it when a new report is confirmed.
-    await db.query("UPDATE payments SET confirmed_at=confirmed_at-interval '30 days' WHERE org_id=$1 AND source='manager_entry'", [ORG_ID]);
   } finally {
     if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo;
     if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key;

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { Locale } from "@/i18n";
 import { mgt169Copy } from "@/i18n/lanes/brand-v3-mgt169";
 import { mgt226Copy } from "@/i18n/lanes/brand-v3-mgt226";
@@ -25,10 +25,14 @@ export const StillWaiting = ({ locale }: { locale: Locale }) => <p data-testid="
 /** MGT-226-AC10: in place of the button that saves, when money that already counts may be what was typed. */
 export function MaybeRecorded({ locale, question, onSame, onOther }: { locale: Locale; question: RecordingQuestion; onSame: () => void; onOther: () => void }) {
   const c = mgt226Copy(locale), [busy, setBusy] = useState(false), [failed, setFailed] = useState<"changed" | "failed" | null>(null);
+  // A changed field takes the question away. Its answer, when it comes later, isn't about what stands there by then.
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   async function same() {
     if (busy) return;
     setBusy(true); setFailed(null);
     const result = await sameAsRecordedAction({ ...question.of, recordedShown: question.shown }).catch(() => ({ ok: false, reason: "failed" }) as const);
+    if (!here.current) return;
     setBusy(false);
     if (result.ok) onSame(); else setFailed(result.reason);
   }

@@ -253,3 +253,80 @@ test("MGT-226: with six recorded payments both answers can be reached and presse
   await page.evaluate(all => { Object.assign(window, { rows: all }); (window as unknown as W).panel("six"); }, rows);
   await page.getByTestId("recorded-matched").nth(5).waitFor(); await reach(answers, "the confirm panel"); await page.getByRole("button", { name: "是同一筆", exact: true }).click(); await page.getByText("NOTE").waitFor();
 });
+
+test("MGT-226-AC10: the question belongs to the values in the fields, and exactly these are saved", { timeout: 120000 }, async t => {
+  const page = await mounted(t), w = <T,>(fn: (x: W) => T) => page.evaluate(`(${fn.toString()})(window)`) as Promise<T>;
+  const answer = (...answers: unknown[]) => page.evaluate(list => { (window as unknown as W).answers.push(...list); }, answers);
+  /** The server takes its time; release(value) is its answer. */
+  const slow = () => page.evaluate(() => { (window as unknown as W).answers.push(new Promise(done => { Object.assign(window, { release: done }); })); });
+  const release = async (value: unknown) => { await page.evaluate(v => (window as unknown as { release: (v: unknown) => void }).release(v), value); await page.waitForTimeout(100); };
+  const asks = page.getByTestId("maybe-recorded"), other = page.getByTestId("recorded-other"), same = page.getByTestId("recorded-same"), notAgain = page.getByTestId("not-recorded-again");
+  const refused = { ok: false, error: "errors.paymentMaybeRecorded" };
+  /** Typing, also where a field doesn't take it. */
+  const type = (field: ReturnType<typeof page.locator>, value: string) => field.fill(value, { timeout: 300 }).catch(() => {});
+
+  await t.test("登錄繳款", async t => {
+    const field = (name: string) => page.locator(`form.modal [name="${name}"]`), save = page.getByTestId("submit-payment"), names = ["amount", "paidOn", "last5", "reference"];
+    const stands = () => Promise.all(names.map(name => field(name).inputValue()));
+    const sent = async () => { const input = (await w(x => x.calls.filter(c => c.name === "actionRecordByHand").at(-1)!)).input; return [...names, "recordedShown"].map(name => input[name] ?? null); };
+    const typed = ["11985", "2026-12-20", "54321", "note"], reopen = async () => { if (await page.getByRole("dialog").count()) await page.keyboard.press("Escape"); await page.getByTestId("record-payment").click(); };
+    const fill = async () => { for (const [i, name] of names.entries()) await field(name).fill(typed[i]); };
+    await w(x => x.dialog([]));
+    await t.test("the fields keep what was typed through the question and its answer, and that is saved", async () => {
+      await reopen(); await fill(); await answer(QUESTION(11985, "one")); await save.click(); await asks.waitFor();
+      assert.deepEqual([await stands(), await sent()], [typed, [...typed, null]]);
+      await other.click(); assert.deepEqual(await stands(), typed);
+      await answer(undefined); await save.click(); await page.waitForTimeout(100);
+      assert.deepEqual([await stands(), await sent()], [typed, [...typed, "one"]]);
+    });
+    for (const [i, value] of ["12000", "2026-12-19", "11111", "other"].entries()) await t.test(`${names[i]} is changed after the question, or after its answer: asked again, and the new value is sent`, async () => {
+      for (const answered of [false, true]) {
+        await reopen(); await fill(); await answer(QUESTION(11985, "one")); await save.click(); await asks.waitFor(); if (answered) await other.click();
+        await field(names[i]).fill(value); assert.deepEqual([await asks.count(), await save.count()], [0, 1]);
+        await answer(QUESTION(12000, "two")); await save.click(); await asks.waitFor();
+        assert.deepEqual(await sent(), [...typed.with(i, value), null]);
+      }
+    });
+    await t.test("typing while the first save is under way", async () => {
+      await reopen(); await fill(); await slow(); await save.click();
+      for (const [i, value] of ["12000", "2026-12-24", "11111", "other"].entries()) await type(field(names[i]), value);
+      const asked = await sent(); await release(QUESTION(11985, "one"));
+      assert.deepEqual([await asks.count(), await stands()], [1, typed]); assert.deepEqual(asked, [...typed, null]);
+    });
+    await t.test("closed and opened again while the first save is under way", async () => {
+      await reopen(); await fill(); await slow(); await save.click(); await reopen(); await release(QUESTION(11985, "one"));
+      assert.equal(await asks.count(), 0, `a question about 2026-12-20 over ${(await stands())[1]}`);
+    });
+    await t.test("typing while 「是同一筆」 is under way", async () => {
+      await reopen(); await fill(); await answer(QUESTION(11985, "one")); await save.click(); await asks.waitFor(); await slow(); await same.click();
+      await type(field("amount"), "12000"); const now = (await stands())[0]; await release({ ok: true });
+      assert.deepEqual([now, await notAgain.count()], now === "11985" ? ["11985", 1] : ["12000", 0], "「未重複記錄」 answers for what stands in the fields");
+    });
+  });
+
+  await t.test("記錄收到的錢", async t => {
+    const amount = page.getByLabel("金額（必填）"), date = page.getByLabel("收到日期"), last5 = page.locator('input[maxlength="5"]'), note = page.locator("textarea"), save = page.getByRole("button", { name: "儲存" });
+    const fields = [amount, date, last5, note], typed = ["11985", "2026-12-20", "54321", "note"], stands = () => Promise.all(fields.map(field => field.inputValue()));
+    const sent = async () => { const input = (await w(x => x.calls.filter(c => c.name === "save").at(-1)!)).input; return ["amountMajor", "paidOn", "last5", "reference", "recordedShown"].map(name => input[name] ?? null); };
+    const start = async () => { await page.evaluate(() => (window as unknown as { form: (a: unknown[]) => void; dialog: (a: unknown[]) => void }).dialog([])); await page.getByTestId("record-payment").waitFor(); await w(x => x.form([])); await page.getByLabel("轉帳").check(); for (const [i, field] of fields.entries()) await field.fill(typed[i]); };
+    await t.test("the fields keep what was typed, and that is saved", async () => {
+      await start(); await answer(refused, QUESTION(11985, "one")); await page.evaluate(() => { const q = (window as unknown as W).answers.at(-1) as { of: { paidOn: string } }; q.of.paidOn = "2026-12-20"; }); await save.click(); await asks.waitFor();
+      assert.deepEqual([await stands(), await sent()], [typed, [11985, ...typed.slice(1), null]]);
+      await other.click(); assert.deepEqual(await stands(), typed); await answer({ ok: true, result: {} }); await save.click(); await page.getByText("已記下此筆款項。").waitFor();
+      assert.deepEqual(await sent(), [11985, ...typed.slice(1), "one"]);
+    });
+    for (const [i, value] of [[0, "12000"], [1, "2026-12-19"]] as const) await t.test(`${["amount", "date"][i]} is changed after the answer: asked again`, async () => {
+      await start(); await answer(refused, QUESTION(11985, "one")); await save.click(); await asks.waitFor(); await other.click(); await fields[i].fill(value);
+      await answer(refused, QUESTION(12000, "two")); await save.click(); await asks.waitFor(); assert.equal((await sent())[4], null); assert.equal(String((await sent())[i]), value);
+    });
+    await t.test("typing while the first save is under way", async () => {
+      await start(); await slow(); await save.click(); for (const field of fields) assert.equal(await field.isEditable(), false);
+      await release(refused);
+    });
+    await t.test("typing while 「是同一筆」 is under way", async () => {
+      await start(); await answer(refused, QUESTION(11985, "one")); await save.click(); await asks.waitFor(); await slow(); await same.click();
+      await type(amount, "12000"); const now = await amount.inputValue(); await release({ ok: true });
+      assert.deepEqual([now, await notAgain.count()], now === "11985" ? ["11985", 1] : ["12000", 0], "「未重複記錄」 answers for what stands in the fields");
+    });
+  });
+});

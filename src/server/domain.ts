@@ -2302,6 +2302,8 @@ export async function recordPayment(
     const center=await beginPaymentCenter(client,session,{leaseId:input.leaseId,paymentId:newPaymentId,action:"record"});
     const invoices = await lockAllocationInvoices(client,session.orgId,input.leaseId);
     if (enabled && !await lockPaymentResultContext(client,session,input.leaseId)) throw new FlowError("errors.generic");
+    // Rent that the owner collects: refused before the question below, by the rule of the list of leases. The check after the insert decides.
+    if (!(await one<{ ok: boolean }>(client, "SELECT app.b074_can_record_money($1,$2) AS ok", [session.orgId, input.leaseId])).ok) throw new FlowError("errors.proxyOwnerConfirmRequired");
     // MGT-226-AC10: a report of the same money may already be confirmed.
     await assertOtherPayment(client, session.orgId, { leaseId: input.leaseId, currency: lease.currency, amount_minor: String(amount), paidOn: input.paidOn }, invoices, input.recordedShown);
     const balance = invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor), 0);

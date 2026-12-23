@@ -111,15 +111,17 @@ function withoutReportMonth(name: string, entries: TraceEntry[]): TraceEntry[] {
     ? { ...entry, text: parts.reduce((text, [now, before]) => { assert.equal(text.split(now).length, 2, now); return text.replace(now, before); }, String(entry.text)) } : entry);
 }
 
-/** MGT-226 came after the fixture: the lease's report lock, the read of the reports that still wait, and the read of money that already counts. */
+/** MGT-226 came after the fixture: the lease's report lock, the reads of the reports that still wait and of money that already counts, and who collects the rent. */
 function withoutReportCheck(name: string, entries: TraceEntry[]): TraceEntry[] {
   const lock = "SELECT pg_advisory_xact_lock(hashtextextended('b087:' || $1::uuid::text || ':' || $2::uuid::text, 0))";
   const isRead = (entry: TraceEntry) => /^SELECT p\.id::text, p\.lease_id::text AS "leaseId",[\s\S]* AND p\.source='tenant_portal' AND p\.status='submitted' ORDER BY p\.submitted_at,p\.id$/.test(String(entry.text));
   const recorded = name === "success" || name === "first";
   assert.deepEqual([entries.filter((entry) => entry.text === lock).length, entries.filter(isRead).length], [1, recorded ? 1 : 0], `${name}: one report lock, one read before a new payment`);
-  const counts = (entry: TraceEntry) => /^WITH RECURSIVE versions AS \([\s\S]* h\.status='confirmed' [\s\S]* ORDER BY x\.days, x\.confirmed_at DESC, x\.id$/.test(String(entry.text));
+  const counts = (entry: TraceEntry) => /^WITH entry AS \([\s\S]* h\.status='confirmed' [\s\S]* ORDER BY x\.days, x\.confirmed_at DESC, x\.id$/.test(String(entry.text));
   assert.equal(entries.filter(counts).length, recorded ? 1 : 0, `${name}: one read of the money that already counts before a new payment`);
-  return entries.filter((entry) => entry.text !== lock && !isRead(entry) && !counts(entry));
+  const collects = "SELECT app.b074_can_record_money($1,$2) AS ok";
+  assert.equal(entries.filter((entry) => entry.text === collects).length, recorded ? 1 : 0, `${name}: one read of who collects the rent before a new payment`);
+  return entries.filter((entry) => entry.text !== lock && entry.text !== collects && !isRead(entry) && !counts(entry));
 }
 
 async function tenant() {
