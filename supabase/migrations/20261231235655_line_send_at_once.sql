@@ -123,8 +123,15 @@ BEGIN
  END LOOP;
 END $$;
 
--- Messages LINE was asked to send without a clear yes. After the last try with the same key the message is recorded:
--- 'line_unknown' (LINE may have it; it is never sent again in any way) or 'line_refused' (LINE said no, no Email address).
+-- Without a clear yes from LINE, a person with an Email address gets one Email, as before (app.b033_push_expire).
+CREATE FUNCTION app.b120_can_email(p_org uuid,p_contact uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT app.b028_delivery_enabled(p_org) AND EXISTS(SELECT 1 FROM public.contacts c
+  WHERE c.org_id=p_org AND c.id=p_contact AND nullif(btrim(c.email::text),'') IS NOT NULL)
+$$;
+
+-- For a person without one, only LINE is left. After the last try with the same key the message is recorded:
+-- 'line_unknown' (LINE may have it; it is never sent again) or 'line_refused' (LINE said no).
 CREATE FUNCTION app.b120_close_unanswered(p_org uuid,p_kinds text[],p_allowed jsonb) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='2s' AS $$
 DECLARE r record; v app.b033_push_reservations;
@@ -134,6 +141,7 @@ BEGIN
    JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
    JOIN app.b033_push_reservations x ON x.org_id=d.org_id AND x.claim_id=d.claim_id
   WHERE d.org_id=p_org AND d.status='pending' AND e.kind=ANY(p_kinds) AND p_allowed->>e.kind=h.persona
+   AND NOT app.b120_can_email(p_org,h.contact_id)
    AND (x.status IN ('released','expired')
     OR (x.status IN ('reserved','dispatching','unknown') AND least(x.notification_deadline,x.retry_until)<=clock_timestamp()))
   ORDER BY e.admitted_at,d.claim_id LIMIT 25
@@ -323,13 +331,15 @@ $q$);
  amended:=replace(body,$q$ IF NOT FOUND THEN RAISE EXCEPTION 'Notification unavailable' USING ERRCODE='22023'; END IF;
 $q$,
   $q$ IF NOT FOUND THEN RAISE EXCEPTION 'Notification unavailable' USING ERRCODE='22023'; END IF;
- -- LINE knows a message's key for 24 hours after the first request. Until then the daily run may ask again.
+ -- LINE knows a message's key for 24 hours after the first request. Until then the daily run may ask again, for a person
+ -- without an Email address. With one, the daily run sends the Email instead.
  -- How old a message may get before its first request is app.b120_repair_fresh.
  IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.claim_id=p_claim AND d.notification_id=p_notification) THEN
-  v_deadline:=now()+interval '23 hours 59 minutes';
+  v_deadline:=now()+CASE WHEN app.b120_can_email(p_org,(SELECT n.recipient_contact_id FROM public.notifications n
+   WHERE n.org_id=p_org AND n.id=p_notification)) THEN interval '5 minutes' ELSE interval '23 hours 59 minutes' END;
  END IF;
 $q$);
- IF md5(amended)<>'2c499143158d2f3b850215bb0a30b099' THEN RAISE EXCEPTION 'send at once: b033_push_reserve patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'3b7cb90b45e330009917ad47e43c313b' THEN RAISE EXCEPTION 'send at once: b033_push_reserve patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b033_push_expire(uuid)'::regprocedure;
@@ -338,13 +348,13 @@ $q$);
  amended:=replace(body,$q$  IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.claim_id=r.claim_id) THEN
 $q$,
   $q$  IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d WHERE d.org_id=p_org AND d.claim_id=r.claim_id) THEN
-   -- Sent right after the save: app.b120_close_unanswered records these as unknown. LINE may have them, so no Email.
+   -- Sent right after the save, to a person without an Email address: app.b120_close_unanswered records these.
    IF EXISTS(SELECT 1 FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients h ON h.org_id=d.org_id AND h.id=d.recipient_id
      JOIN app.b120_handoff_events e ON e.org_id=h.org_id AND e.id=h.event_id
     WHERE d.org_id=p_org AND d.claim_id=r.claim_id AND e.kind IN ('payment_confirmed','payment_rejected','visit_proposed','visit_agreed',
-     'visit_agreed_in_slots','dispatch_assigned','vendor_time_confirmed')) THEN CONTINUE; END IF;
+     'visit_agreed_in_slots','dispatch_assigned','vendor_time_confirmed') AND NOT app.b120_can_email(p_org,h.contact_id)) THEN CONTINUE; END IF;
 $q$);
- IF md5(amended)<>'ac3f72fedf73a8711440b4b375732c06' THEN RAISE EXCEPTION 'send at once: b033_push_expire patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'6ca11451b7aca942a06c22915c957169' THEN RAISE EXCEPTION 'send at once: b033_push_expire patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.owner_payment_reminder_line_reserve(uuid,uuid,uuid,uuid,jsonb,integer)'::regprocedure;
@@ -360,6 +370,31 @@ $q$);
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 END $patch$;
 
+-- The same time was already agreed with this vendor, and no message about it is waiting: everybody has it, and recording
+-- it once more tells nobody again.
+CREATE FUNCTION app.b120_time_known(p_org uuid,p_appointment uuid,p_kinds text[]) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE n app.b013_repair_appointments; p app.b013_repair_appointments; answer text;
+BEGIN
+ SELECT * INTO n FROM app.b013_repair_appointments a WHERE a.org_id=p_org AND a.id=p_appointment;
+ SELECT * INTO p FROM app.b013_repair_appointments a WHERE a.org_id=p_org AND a.ticket_id=n.ticket_id AND a.id<>n.id
+  AND (a.occurred_at,a.id)<(n.occurred_at,n.id) ORDER BY a.occurred_at DESC,a.id DESC LIMIT 1;
+ IF p.id IS NULL OR p.event_kind<>'vendor_proposed' OR p.proposed_start IS DISTINCT FROM n.proposed_start
+  OR p.repair_vendor_job_id IS DISTINCT FROM n.repair_vendor_job_id OR p.version_id IS DISTINCT FROM n.version_id
+  OR EXISTS(SELECT 1 FROM app.b088_visit_events v WHERE v.org_id=p_org AND v.ticket_id=n.ticket_id
+   AND v.reason IN ('authorisation_withdrawn','join_cancelled') AND v.occurred_at>=p.occurred_at)
+  OR EXISTS(SELECT 1 FROM app.b097_completions c WHERE c.org_id=p_org AND c.ticket_id=n.ticket_id AND c.reopened_at>=p.occurred_at)
+ THEN RETURN false; END IF;
+ SELECT x.response INTO answer FROM app.b088_time_responses x WHERE x.org_id=p_org AND x.appointment_id=p.id
+  ORDER BY x.occurred_at DESC,x.id DESC LIMIT 1;
+ IF (answer='accepted' OR (answer IS NULL AND (
+   EXISTS(SELECT 1 FROM app.b095_time_agreements g WHERE g.org_id=p_org AND g.appointment_id=p.id)
+   OR EXISTS(SELECT 1 FROM app.b118_slot_agreements g WHERE g.org_id=p_org AND g.appointment_id=p.id)))) IS NOT TRUE THEN RETURN false; END IF;
+ RETURN NOT EXISTS(SELECT 1 FROM app.b120_handoff_events e JOIN app.b120_handoff_recipients h ON h.org_id=e.org_id AND h.event_id=e.id
+  JOIN app.b120_handoff_deliveries d ON d.org_id=h.org_id AND d.recipient_id=h.id
+  WHERE e.org_id=p_org AND e.ticket_id=n.ticket_id AND e.kind=ANY(p_kinds) AND d.status='pending' AND app.b120_visit_of(e)=p.id);
+END $$;
+
 -- Written in the transaction that records the agreed time. A failure here never fails that record.
 CREATE FUNCTION app.b120_time_agreed() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -368,6 +403,8 @@ BEGIN
  FOREACH v_source IN ARRAY CASE TG_TABLE_NAME WHEN 'b118_slot_agreements' THEN ARRAY['b118_slot_agreements']
   ELSE ARRAY['b095_time_agreements','visit_agreed_by_phone'] END LOOP
   BEGIN
+   CONTINUE WHEN app.b120_time_known(NEW.org_id,NEW.appointment_id,CASE v_source WHEN 'b095_time_agreements'
+    THEN ARRAY['vendor_time_confirmed'] ELSE ARRAY['visit_agreed','visit_agreed_in_slots'] END);
    PERFORM app.b120_emit(NEW.org_id,v_source,NEW.id,current_setting('app.b120_env_v2',true)='true');
   EXCEPTION WHEN query_canceled OR OTHERS THEN RAISE LOG 'b120_time_agreed_skip sqlstate=%',SQLSTATE;
   END;
@@ -432,7 +469,7 @@ FOR EACH ROW WHEN (NEW.reserved_count>OLD.reserved_count) EXECUTE FUNCTION app.l
 
 REVOKE ALL ON FUNCTION app.b120_agreed_time(uuid,uuid), app.b120_visit_of(app.b120_handoff_events), app.b120_not_needed(app.b120_handoff_events),
  app.b120_close_not_needed(uuid,text[],jsonb,uuid[]), app.b120_repair_fresh(app.b120_handoff_events), app.b120_time_agreed(),
- app.b120_close_unanswered(uuid,text[],jsonb), app.line_push_day_limit(), app.b120_line_of(text,uuid,boolean,text[],jsonb)
+ app.b120_close_unanswered(uuid,text[],jsonb), app.b120_can_email(uuid,uuid), app.b120_time_known(uuid,uuid,text[]), app.line_push_day_limit(), app.b120_line_of(text,uuid,boolean,text[],jsonb)
  FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b120_line_of(text,uuid,boolean,text[],jsonb) TO service_role;
 COMMIT;

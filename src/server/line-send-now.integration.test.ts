@@ -272,6 +272,56 @@ test("D: who is told of a confirmed visit time depends on who already knows it",
   });
 });
 
+test("D: staff record the time the tenant already accepted: nobody is told a second time", async () => {
+  const r = await repair();
+  const id = await withoutSending(() => propose(r, LATE1));
+  await db.query("UPDATE app.b120_handoff_deliveries SET status='suppressed',reason='test' WHERE status='pending'");
+  await respond(r, id, "accepted");
+  await settled();
+  assert.deepEqual(pushes.map(p => p.to), [people.get(r.vendor)], "the vendor learned it from the tenant's yes");
+  await staffPhone(r, LATE1);
+  await settled();
+  await daily();
+  assert.equal(pushes.length, 1);
+  await staffPhone(r, LATE2);
+  await settled();
+  assert.equal(pushes.length, 3, "another time is news for both");
+});
+
+test("D: the same time again while the first message still waits: the vendor is told once", async () => {
+  const r = await repair();
+  await withoutSending(async () => { await respond(r, await propose(r, LATE1), "accepted"); await staffPhone(r, LATE1); });
+  await daily();
+  assert.deepEqual(pushes.map(p => [p.to, sentence(p)]), [[people.get(r.vendor), await confirmed(LATE1)]]);
+});
+
+test("a tenant who has moved out gets no question and no agreed time, unless a newer lease of the same home names them", async t => {
+  const successor = async (contact: string) => {
+    const id = (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,start_date,end_date,currency,rent_amount_minor)
+      SELECT org_id,property_id,unit_id,target_unit_id,target_room_id,'active',current_date,NULL,currency,rent_amount_minor FROM leases WHERE id=$1 RETURNING id`, [lease.id])).rows[0].id;
+    await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, id, contact]);
+    return id as string;
+  };
+  const other = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'Synthetic') RETURNING id::text", [ORG_ID])).rows[0].id as string;
+  for (const [name, next, reached] of [["nobody lives there now", null, false], ["somebody else lives there now", other, false],
+    ["they have a newer lease, not linked to the old one", lease.contact, true]] as const) await t.test(name, async () => {
+    const asked = await repair(), agreed = await repair();
+    await withoutSending(async () => { await propose(asked, LATE1); await staffPhone(agreed, LATE1); });
+    await db.query("UPDATE leases SET status='ended' WHERE id=$1", [lease.id]);
+    const newer = next && await successor(next);
+    pushes = [];
+    try {
+      await daily();
+      assert.equal(pushes.filter(p => p.to === people.get(lease.contact)).length, reached ? 2 : 0);
+      assert.equal(pushes.filter(p => p.to === people.get(agreed.vendor)).length, 1, "the vendor's message doesn't depend on it");
+    } finally {
+      if (newer) await db.query("UPDATE leases SET status='ended' WHERE id=$1", [newer]);
+      await db.query("UPDATE leases SET status='active' WHERE id=$1", [lease.id]);
+      await db.query("UPDATE app.b120_handoff_deliveries SET status='suppressed',reason='test' WHERE status='pending'");
+    }
+  });
+});
+
 /** The same change, once before the first try and once before the daily run: the message never goes out and its row is
  * closed. The change itself may bring a new message, which isn't the subject here. */
 function notNeeded(name: string, arrange: () => Promise<{ source: "payment" | "vendor_job" | "visit"; id: string; ticket?: string; change: () => Promise<unknown>; expected: string[] }>) {
@@ -414,6 +464,8 @@ async function age(source: string, hours: number) {
   await db.query("ALTER TABLE app.b120_handoff_events DISABLE TRIGGER b120_events_immutable");
   await db.query(`UPDATE app.b120_handoff_events SET admitted_at=admitted_at-${back} WHERE id=$1`, [event, hours]);
   await db.query("ALTER TABLE app.b120_handoff_events ENABLE TRIGGER b120_events_immutable");
+  // The company's messages were switched on before that, too.
+  await db.query(`UPDATE app.b120_admission_epochs SET became_on_at=became_on_at-${back.replace("$2", "$1")}`, [hours]);
   await db.query("COMMIT");
   await db.query(`UPDATE notifications SET created_at=created_at-${back},scheduled_for=scheduled_for-${back} WHERE id=$1`, [notice, hours]);
   await db.query(`UPDATE app.b033_push_reservations SET created_at=created_at-${back},started_at=started_at-${back},completed_at=completed_at-${back},
@@ -441,7 +493,27 @@ for (const [name, first] of [["too many requests", () => 429], ["LINE's own erro
     assert.deepEqual(await rows({ source: id }), ["payment_confirmed:sent"]);
   });
 
-test("no clear answer until LINE's key ends: recorded as unknown, and never sent again in any way", async t => {
+test("no clear answer until LINE's key ends, and no Email address: recorded as unknown, and never sent again", async t => {
+  t.mock.method(console, "warn", () => {});
+  answer = () => 500;
+  const id = await payment();
+  await confirmPayment(admin, id);
+  await settled();
+  await age(id, 23);
+  await daily();
+  assert.equal(pushes.length, 2);
+  assert.deepEqual(await rows({ source: id }), ["payment_confirmed:pending"]);
+  const claim = await age(id, 1);
+  answer = () => 200;
+  await daily();
+  await daily();
+  assert.equal(pushes.length, 2, "LINE doesn't know the key any more: asking again could be a second message");
+  assert.deepEqual(await rows({ source: id }), ["payment_confirmed:withheld/line_unknown"]);
+  assert.deepEqual(await attempt(claim), { reservation: "expired", has_unknown: true, delivery: "failed", error: "line_unknown_possible_duplicate", emails: 0 });
+  assert.equal((await db.query("SELECT code FROM app.line_pending_items($1,clock_timestamp()) WHERE claim=$2", [ORG_ID, claim])).rows[0].code, "terminal");
+});
+
+test("no clear answer, and an Email address: the daily run sends one Email and doesn't ask LINE again", async t => {
   t.mock.method(console, "warn", () => {});
   await db.query("UPDATE contacts SET email='payer@example.invalid' WHERE id=$1", [lease.contact]);
   try {
@@ -449,18 +521,14 @@ test("no clear answer until LINE's key ends: recorded as unknown, and never sent
     const id = await payment();
     await confirmPayment(admin, id);
     await settled();
-    await age(id, 23);
-    await daily();
-    assert.equal(pushes.length, 2);
     assert.deepEqual(await rows({ source: id }), ["payment_confirmed:pending"]);
-    const claim = await age(id, 1);
+    const claim = await age(id, 18);
     answer = () => 200;
     await daily();
     await daily();
-    assert.equal(pushes.length, 2, "LINE doesn't know the key any more: asking again could be a second message");
-    assert.deepEqual(await rows({ source: id }), ["payment_confirmed:withheld/line_unknown"]);
-    assert.deepEqual(await attempt(claim), { reservation: "expired", has_unknown: true, delivery: "failed", error: "line_unknown_possible_duplicate", emails: 0 });
-    assert.equal((await db.query("SELECT code FROM app.line_pending_items($1,clock_timestamp()) WHERE claim=$2", [ORG_ID, claim])).rows[0].code, "terminal");
+    assert.equal(pushes.length, 1);
+    assert.deepEqual(await rows({ source: id }), ["payment_confirmed:email/line_unknown_possible_duplicate"]);
+    assert.equal((await attempt(claim)).emails, 1);
   } finally { await db.query("UPDATE contacts SET email=NULL WHERE id=$1", [lease.contact]); }
 });
 
@@ -476,7 +544,7 @@ test("LINE says no and there is no Email address: the daily run closes the messa
 
 test("switching LINE on later sends no old payment result", async () => {
   const old = await payment(), young = await payment();
-  await withoutSending(async () => { await confirmPayment(admin, old); await rejectPayment(admin, young, "金額不符"); });
+  await withoutSending(async () => { await confirmPayment(admin, old); await rejectPayment(admin, young, "Synthetic reason", { quiet: true, bell: true }); });
   await age(old, 26);
   await age(young, 23);
   assert.deepEqual(await now("payment", old), []);
@@ -506,10 +574,40 @@ test("the daily limit: no message above it, and the next day's run sends what wa
     assert.equal((await usage()).day_count, 1);
     for (const broken of ["20", -1, 1.5, null, 0]) await t.test(`a limit of ${JSON.stringify(broken)} refuses everything`, async () => {
       await limit(broken); await send();
-      assert.equal(pushes.length, 3);
+      assert.deepEqual(pushes, []);
     });
     assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_quota_alerts")).rows[0].n, 0, "the month's limit isn't reached");
   } finally { await allowPeople(); }
+});
+
+for (const which of ["daily", "monthly"] as const) test(`the last free place of the ${which} limit: two saves at the same moment send one message; lifted, the other goes out`, async () => {
+  const usage = async () => (await db.query("SELECT day_count,pushed_count+reserved_count used FROM line_push_usage WHERE line_channel_id=$1", [channel])).rows[0];
+  const free = async (places: number) => {
+    const { day_count, used } = await usage();
+    if (which === "daily") await setPlatform("line_push", { ...ON, allowed_contact_ids: [...people.keys()], daily_limit: day_count + places });
+    else process.env.LINE_PUSH_MONTHLY_LIMIT = String(used + places);
+  };
+  await confirmPayment(admin, await payment());
+  await settled();
+  pushes = [];
+  const before = await usage(), ids = [await payment(), await payment()];
+  const all = async () => (await Promise.all(ids.map(source => rows({ source })))).flat().sort();
+  answer = async () => { await new Promise(resolve => setTimeout(resolve, 200)); return 200; };
+  try {
+    await free(1);
+    await Promise.all(ids.map(id => confirmPayment(admin, id)));
+    await settled();
+    assert.equal(pushes.length, 1);
+    assert.deepEqual(await usage(), { day_count: before.day_count + 1, used: before.used + 1 });
+    assert.deepEqual(await all(), ["payment_confirmed:pending", "payment_confirmed:sent"]);
+    await daily();
+    assert.equal(pushes.length, 1, "still full");
+    await free(1);
+    await daily();
+    assert.equal(pushes.length, 2);
+    assert.notEqual(pushes[0].key, pushes[1].key);
+    assert.deepEqual(await all(), ["payment_confirmed:sent", "payment_confirmed:sent"]);
+  } finally { process.env.LINE_PUSH_MONTHLY_LIMIT = switches.LINE_PUSH_MONTHLY_LIMIT; await allowPeople(); }
 });
 
 test("cut off before anything was reserved: the daily run sends it, although its five minutes are long over", async () => {

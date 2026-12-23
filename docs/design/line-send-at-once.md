@@ -13,6 +13,7 @@
 | Staff record a time agreed by phone | The vendor and the tenant |
 | The vendor picks a time inside the hours the tenant offered | The tenant |
 | The vendor records a time agreed by phone | Nobody |
+| Somebody records the time that is already agreed once more | Nobody, unless the first message still waits |
 
 The owner's first notice already went out at once and is unchanged.
 
@@ -29,9 +30,9 @@ The owner's first notice already went out at once and is unchanged.
 - Cloudflare lets work run for up to 30 seconds after the response and then cancels it ([Context, waitUntil](https://developers.cloudflare.com/workers/runtime-apis/context/)).
 - A message is started only in the first 8 seconds after the save. LINE's answer is awaited for 10 seconds at most.
 - **Cut off before anything was reserved:** the daily run sends the message. The five minutes other notices have for their first try don't apply here.
-- **No clear answer (429, 5xx, no answer, or cut off after the reservation):** nobody knows whether LINE took it. The reservation stays open for 23 hours and 59 minutes. The daily run repeats the same request with the same `X-Line-Retry-Key`, three tries at most. LINE keeps the key for 24 hours and answers 409 when it already took the message ([Retrying a request](https://developers.line.biz/en/docs/messaging-api/retrying-api-request/)).
+- **No clear answer (429, 5xx, no answer, or cut off after the reservation):** nobody knows whether LINE took it. A person with an Email address gets one Email from the daily run, as before. For everybody else the reservation stays open for 23 hours and 59 minutes, and the daily run repeats the same request with the same `X-Line-Retry-Key`, three tries at most. LINE keeps the key for 24 hours and answers 409 when it already took the message ([Retrying a request](https://developers.line.biz/en/docs/messaging-api/retrying-api-request/)).
 
-- **Still no clear answer when the key ends:** the row is closed as `withheld / line_unknown`. LINE may have the message, so it isn't sent again, neither by LINE nor by Email. A message LINE refused, for somebody without an Email address, is closed as `withheld / line_refused`.
+- **Still no clear answer when the key ends, and no Email address:** the row is closed as `withheld / line_unknown`. LINE may have the message, so it isn't sent again. A message LINE refused, for somebody without an Email address, is closed as `withheld / line_refused`.
 
 The sending after the save and the daily run take the same lock and share one reservation for each message, so both together send it once.
 
