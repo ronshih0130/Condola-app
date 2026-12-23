@@ -3,11 +3,11 @@ import React from "react";
 import type { Session } from "../server/types";
 import Link from "./link";
 import { displaySampleName } from "../server/sandbox-data";
-import { signerCanAct3, signingDate3, type SignerView3 } from "../lib/esign-signer-v3";
+import { signerCanAct3, signerState3, signingDate3, type SignerView3 } from "../lib/esign-signer-v3";
 import { actionEsignEmail3, actionEsignSign3, actionEsignStep3 } from "../server/esign/actions-v3";
 import { signerTasksUI3, signerLeaseUI3, ownerLeaseFilesUI3, type CompanyAssignment3 } from "../server/esign/signer-ui";
 import { SignerV3, SigningTaskV3 } from "./esign-signer-v3";
-import { signerCopy3 } from "../i18n/lanes/brand-v3-signer";
+import { signerCopy3, type SignedWait3 } from "../i18n/lanes/brand-v3-signer";
 
 /** TEN-60-AC14: notice above the normal lease, never a replacement signer page. On the staff page it stands alone, so `home` adds the way back. */
 export function SignerVoidedNotice3({ view, home }: { view: Pick<SignerView3, "company" | "cancelled">; home?: string }) {
@@ -34,6 +34,14 @@ export async function SigningHome3({ session, leaseId }: { session: Session; lea
   const tasks = await signerTasksUI3(session, leaseId);
   if (!tasks.length) return null;
   return <><SignerStyle3 />{tasks.map(view => <SigningTaskV3 key={view.versionId} view={view} party={session.kind === "owner" ? "o" : "t"} />)}</>;
+}
+
+/** The tenant's 首頁. `signed`: they have signed, and who is still left; the page's lead says so while there is no bill. */
+export async function TenantSigningHome3(session: Session, leaseId: string): Promise<{ signing: React.ReactNode; signed?: SignedWait3 }> {
+  const tasks = await signerTasksUI3(session, leaseId);
+  if (!tasks.length) return { signing: null };
+  return { signed: tasks.every(view => signerState3(view) === "done") ? tasks[0].waitingFor ?? "others" : undefined,
+    signing: <><SignerStyle3 />{tasks.map(view => <SigningTaskV3 key={view.versionId} view={view} party="t" locale={session.locale} />)}</> };
 }
 
 /** R15-TODAY-SIGN: one card per signing someone else named this user for; a text link, never a solid button on 今天. */

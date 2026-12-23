@@ -12,6 +12,7 @@ import { portalResendControl, portalResendEnabled } from "./portal-resend";
 import { realEmailLaneEnabled } from "./real-email-lane";
 import { inviteSentAt, maskInviteEmail, maskInvitePhone } from "../lib/invite-mask";
 import { sameId } from "../lib/portal-page";
+import { displaySampleName } from "./sandbox-data";
 import type { Session } from "./types";
 
 /**
@@ -159,6 +160,43 @@ export async function leaseInviteCardsV3(session: Session, leaseId: string): Pro
     if (data.state !== "joined") cards.push({ contactId: party.id, name: party.name, role: party.role, data });
   }
   return cards;
+}
+
+export type SigningInviteElsewhere = { name: string; role: "owner" | "tenant"; place: string; href: string };
+/**
+ * MGT-160-AC9 for a refused 送出簽署: which signer of this lease still has an open invitation from this company for another
+ * page, and where it is. Same staff, same organization and same reader as the invitation card. `null` when there is
+ * none or its place can't be read by this person; an invitation from another company is never looked for.
+ */
+export async function signingInviteElsewhere(session: Session, leaseId: string, owners: boolean): Promise<SigningInviteElsewhere | null> {
+  if (!allowed(session)) return null;
+  session = await guardEffectiveSession(session, "leases.edit");
+  const reads = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
+    const signers = (await client.query<{ id: string; user_id: string | null; name: string; kind: "owner" | "tenant" }>(
+      `SELECT c.id::text, c.user_id::text AS user_id, c.display_name AS name, 'tenant' AS kind
+         FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = lp.org_id
+        WHERE lp.org_id = $1 AND lp.lease_id = $2 AND lp.role IN ('primary', 'co_tenant') AND c.archived_at IS NULL
+       UNION
+       SELECT c.id::text, c.user_id::text, c.display_name, 'owner'
+         FROM leases l JOIN organizations o ON o.id = l.org_id
+         JOIN property_owners po ON po.property_id = l.property_id AND po.org_id = l.org_id
+         JOIN contacts c ON c.id = po.owner_contact_id AND c.org_id = po.org_id
+        WHERE $3 AND l.org_id = $1 AND l.id = $2 AND c.archived_at IS NULL
+          AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
+          AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)
+        ORDER BY 4 DESC, 1`,
+      [session.orgId, leaseId, owners],
+    )).rows;
+    const out: Array<{ signer: (typeof signers)[number]; read: Read }> = [];
+    for (const signer of signers) out.push({ signer, read: await readOn(client, session, signer, true) });
+    return out;
+  }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
+  for (const { signer, read } of reads) {
+    if (read.joined) continue;
+    const data = await decide(read, session.orgId, signer.kind, signer.id, leaseId);
+    if (data.state === "elsewhere" && data.place) return { name: displaySampleName(signer.name), role: data.role, place: data.place, href: data.href };
+  }
+  return null;
 }
 
 export type TenantPageInvite = {data: InviteCardData; leaseId?: string; targetId?: string; place?: string; associationDate?: string | null};

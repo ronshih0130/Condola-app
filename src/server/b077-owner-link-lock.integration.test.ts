@@ -40,7 +40,9 @@ async function setup() {
   };
   const P = await property("信義路"), Q = await property("松仁路");
   const B = await owner(), C = await owner();
-  await query(`INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary) VALUES ($1, $2, $3, true)`, [orgId, P, B.id]);
+  // B's time on P has ended: while it runs, a second owner is refused and the two writes could never meet.
+  await query(`INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary, effective_from, effective_to)
+    VALUES ($1, $2, $3, true, current_date - 30, current_date - 1)`, [orgId, P, B.id]);
   return { orgId, admin, P, Q, B, C };
 }
 
@@ -93,7 +95,7 @@ async function interleave(): Promise<Outcome & { orgId: string; links: string[][
       electricity: { serial: "", split: "", bill: "", usage: "", rate: "" } }).then(() => "ok", code);
     await waitFor(control, `SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=$1 AND NOT granted`, [GATE_KEY], "T1 at the gate");
     // T2 inserts (Q,B) and then waits on T1 at its delete of (P,B).
-    const t2 = updateOwner(f.admin, f.B.id, { name: "Synthetic owner", email: f.B.email, phone: "", propertyIds: [f.Q] }).then(() => "ok", code);
+    const t2 = updateOwner(f.admin, f.B.id, { name: "Synthetic owner", email: f.B.email, phone: "", propertyIds: [f.Q], shownPropertyIds: [f.P] }).then(() => "ok", code);
     await waitFor(control, `SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query ILIKE 'DELETE FROM property_owners%'`, [], "T2 waiting on T1");
     // Release T1: it inserts (P,C) and fires the B-077 trigger while T2 still holds what T2 holds.
     await control.query("SELECT pg_advisory_unlock($1)", [GATE_KEY]);
