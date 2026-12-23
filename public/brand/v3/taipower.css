@@ -8,7 +8,8 @@ html[data-brand-v3] .v3-taipower-choice label span span { display:block; font-we
 html[data-brand-v3] .v3-taipower-missing { margin:0; color:var(--c-danger); }
 html[data-brand-v3] .v3-taipower-missing:empty { display:none; }
 html[data-brand-v3] .v3-taipower-panel { padding:16px; border-top:1px solid var(--c-border); display:grid; gap:12px; }
-html[data-brand-v3] .v3-taipower-panel :is(h3,p,dl,dd) { margin:0; overflow-wrap:anywhere; }
+html[data-brand-v3] .v3-taipower-panel :is(h3,p,dl,dd) { margin:0; }
+html[data-brand-v3] .v3-taipower-panel :is(h3,p) { overflow-wrap:anywhere; }
 html[data-brand-v3] .v3-taipower-panel dl div { display:flex; justify-content:space-between; gap:16px; padding:8px 0; border-bottom:1px solid var(--c-divider); }
 html[data-brand-v3] .v3-taipower-panel dd { text-align:right; font-variant-numeric:tabular-nums; }
 html[data-brand-v3] .v3-taipower-bill summary { display:inline-flex; align-items:center; min-height:44px; list-style:none; cursor:pointer; }
