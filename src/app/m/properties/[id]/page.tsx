@@ -1,6 +1,8 @@
 import { Suspense } from "react";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { PropertyV3Page } from "@/components/v3/m/properties/page";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { PropertyRouteV4 } from "@/components/v4/property";
 import { PropertyLoading } from "@/components/v3/m/properties/property";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
@@ -31,6 +33,7 @@ export default async function PropertyPage({
   const query = await searchParams;
   const session = await getSession();
   if (await brandV3EnabledForOrg(session.orgId)) {
+    if (await pageBrandV4(session.orgId)) return <PropertyRouteV4 session={session} id={id} query={query} />;
     // eslint-disable-next-line @next/next/no-css-tags
     return <><link rel="stylesheet" href="/brand/v3/property.css" /><link rel="stylesheet" href="/brand/v3/archive.css" /><Suspense key={id} fallback={<PropertyLoading locale={session.locale} />}><PropertyV3Page session={session} id={id} query={query} /></Suspense></>;
   }

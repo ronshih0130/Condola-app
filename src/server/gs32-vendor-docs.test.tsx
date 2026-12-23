@@ -10,7 +10,7 @@ import { buyerIsCompanyWithTaxId, orderTicketDocuments, vendorDocsV3FlagOn, vend
 
 const read = (path: string) => readFileSync(path, "utf8");
 const token = "t".repeat(43);
-const brand = { name: "阿榮", company: "安居物業", property: "信義路 2 樓", status: "closed", ticketTitle: "浴室天花板滴水", currency: "TWD",
+const brand = { name: "阿榮", company: "安居物業", property: "信義路 2 樓", status: "closed", accounts: true, ticketTitle: "浴室天花板滴水", currency: "TWD",
   buyerIsCompany: true, buyerName: "安居物業" };
 const view = (props: Partial<VendorDocsV3Props>) => renderToStaticMarkup(<VendorDocsV3 locale="zh-TW" token={token} brand={brand}
   stage={{ stage: "type1_preview" }} totalMinor="2800" remainingMinor="2800" mode="view" uploaded={false} {...props} />);

@@ -43,6 +43,8 @@ export function VendorTokenShell({ locale, context, title, address, window, stat
     { label: ownStatusCopy(locale).vendorTab, icon: "coin" as const },
     { label: copy.notifications, icon: "bell" as const },
   ];
+  // MGT-206-AC5: with vendor accounts off there is nothing to sign in to, so the link has no tabs.
+  const tabsOn = context.accounts && !notificationOnly;
   function open() { dialog.current?.showModal(); }
   function close() { dialog.current?.close(); }
   return <div className="v-token-v3" data-testid="v-token-v3" style={tokens}>
@@ -71,12 +73,12 @@ export function VendorTokenShell({ locale, context, title, address, window, stat
       <div className="v-token-existing" id={reportId} tabIndex={-1}>{children}</div>
       </>}
     </main>
-    {!notificationOnly && <nav className="v-token-tabs" aria-label={copy.navigation}>
+    {tabsOn && <nav className="v-token-tabs" aria-label={copy.navigation}>
       {tabs.map(tab => tab.icon === "bell" && notificationHref ? <a key={tab.icon} href={notificationHref}><ShellIcon name={tab.icon} /><span>{tab.label}</span></a> : <button key={tab.icon} type="button" onClick={open} aria-haspopup="dialog">
         <ShellIcon name={tab.icon} /><span>{tab.label}</span>
       </button>)}
     </nav>}
-    {!notificationOnly && <dialog ref={dialog} className="v-token-sheet" aria-labelledby={sheetTitle} aria-describedby={sheetBody}>
+    {tabsOn && <dialog ref={dialog} className="v-token-sheet" aria-labelledby={sheetTitle} aria-describedby={sheetBody}>
       <h2 id={sheetTitle}>{copy.sheetTitle}</h2><p id={sheetBody}>{copy.sheetBody}</p>
       <button className="v-token-primary" type="button" onClick={close} autoFocus>{copy.back}</button>
       {loginEntry}

@@ -86,14 +86,14 @@ const setupOnlyRemaining = todayModule.setupOnlyRemaining as typeof import("../c
 function render(input: Partial<Parameters<typeof TodayPage>[0]> = {}) {
   return renderToStaticMarkup(<TodayPage session={session} turns={turns} monthly={monthly} query={{}} {...input} />);
 }
-function readers() {
+function readers(log: (tag: string) => void = () => undefined) {
   const unexpected = () => { throw new Error("Unexpected infrastructure call"); };
   return compile(source("src/server/today-v3.ts"), {
     "./b3-today-repairs": { todayRepairRows: async () => off },
     "./b3-today-kinds": { todayBankTurn: async () => off, todayMonthCloseTurn: async () => off, todayReplyTurn: async () => off },
     "./b3-payment-turns": { staffPaymentTurns: unexpected }, "./b3-rental-turns": { staffRentalTurns: unexpected },
     "./b3-overdue-turns": { staffOverdueTurns: unexpected }, "./b017-custom-role-governance": {}, "./db": { tx: unexpected },
-    "./errors": { FlowError, logServerError: () => undefined }, "./org-guard": {}, "./perms": perms, "./queries": { rentRoll: unexpected },
+    "./errors": { FlowError, logServerError: log }, "./org-guard": {}, "./perms": perms, "./queries": { rentRoll: unexpected },
     // B-077: only the default deps read snoozes; every caller here passes its own deps.
     "./b077-today-snooze": { readTodaySnoozes: unexpected, snoozeCandidates: () => [] },
     // MGT-169-AC5 (harness only): like snoozes, only the default deps read the no-bill notice.
@@ -111,7 +111,8 @@ test("B3A-TODAY / T-ROWS: both groups, uncapped counts, approved turn anatomy an
   assert.ok(html.indexOf('id="today-mine-title"') < html.indexOf('id="today-others-title"'));
   assert.match(html, /待你處理・4 件/); assert.match(html, /等待他人・2 件/);
   // Spec-Change: MGT-125: a report with no known bill opens 待你處理, which lists it, instead of the current month.
-  for (const href of ["/m/payments?tab=yours", "/m/rent", "/m/units/parent-unit/invite", "/m/leases/lease-renewal_ask"]) assert.ok(html.includes(`href="${href}"`));
+  // Spec-Change: MGT-193-AC3 — the renewal row opens 續約, not the lease's first tab.
+  for (const href of ["/m/payments?tab=yours", "/m/rent", "/m/units/parent-unit/invite", "/m/leases/lease-renewal_ask/renewal"]) assert.ok(html.includes(`href="${href}"`));
   assert.match(html, /空了 16 天・每月少收 NT\$12,000/);
   assert.match(html, /16 天後到期/); assert.match(html, /逾期 13 天/); assert.match(html, /林小姐・逾期未繳 NT\$28,000/); assert.doesNotMatch(html, /10 月租金/); // several invoices or charges → 逾期未繳
   assert.match(html, /等租客陳先生重新回報/); assert.match(html, /等租客林小姐繳款/);
@@ -140,25 +141,70 @@ test("T-CLEAR: drawing 01 and only checked areas; no primary, no monetary placeh
   assert.doesNotMatch(accountant, /出租與租約/);
 });
 
-test("T-FAIL: any unavailable source removes all turn counts and rows; monthly figure independent", () => {
-  for (const key of ["payments", "rentals", "overdue"] as const) {
-    const html = render({ turns: { ...turns, [key]: { state: "unavailable" } } });
+// Spec-Change: MGT-193-AC1 (changes MGT-125-AC3, MGT-148-AC4) — T-FAIL is for "nothing could be read"; one missing
+// source keeps the other sources' rows (next test).
+test("T-FAIL: with nothing read there are no turn counts or rows; monthly figure independent", () => {
+  const down = { state: "unavailable" as const };
+  for (const rest of [down, off]) {
+    const html = render({ turns: { ...turns, payments: down, rentals: rest, overdue: rest } });
     assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /待辦暫時讀不到。/);
     assert.match(html, /你的資料均已保留，請稍後再試。/); assert.match(html, /class="btn o" type="submit">再試一次/);
     assert.match(html, /data-testid="confirmed-bills"/); assert.doesNotMatch(html, /\d+ 件|今天的事項皆已處理完成|data-testid="today-(mine|others)"/);
   }
-  const nameless = render({ turns: { ...turns, overdue: { state: "unavailable" } }, session: { ...session, name: "" } });
+  const nameless = render({ turns: { ...turns, payments: down, rentals: down, overdue: down }, session: { ...session, name: "" } });
   assert.match(nameless, /<h1[^>]*>待辦暫時讀不到。<\/h1>/);
   assert.equal((nameless.match(/待辦暫時讀不到。/g) ?? []).length, 1); assert.doesNotMatch(nameless, />早。|fixture@/);
 });
 
-test("T-FAIL: accountant still sees the confirmed bills amount when overdue turns are unavailable", async () => {
+test("MGT-193-AC1: one missing source costs its own rows and every total; the other rows stay", () => {
+  const names = { payments: "繳款", rentals: "租約", overdue: "逾期", repairs: "維修", bank: "銀行對帳", monthClose: "月結", reply: "訊息", inviteFailures: "邀請" } as const;
+  const row = { payments: /陳先生/, rentals: /空了 16 天/, overdue: /林小姐/ } as const;
+  for (const key of model.TODAY_SOURCES) {
+    const html = render({ turns: { ...turns, [key]: { state: "unavailable" } } });
+    assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/, key);
+    assert.doesNotMatch(html, /\d+ 件|today-failure|today-clear|今天沒有待你處理的事項|皆已處理完成|沒有要處理的事|today-supporting/, key);
+    for (const other of ["payments", "rentals", "overdue"] as const) assert.equal(row[other].test(html), other !== key, `${key} missing, ${other} rows`);
+    assert.equal(html.split("目前無法載入，請再試一次。").length, 2, "one line only");
+    assert.ok(html.includes(`>${names[key]}目前無法載入，請再試一次。</p><button class="btn o" type="submit" aria-describedby="today-missing-${key}">再試一次</button>`), key);
+    assert.match(html, /<form (?=[^>]*action="\/m")(?=[^>]*method="get")[^>]*data-missing-source=/); assert.match(html, /confirmed-bills/);
+  }
+  const two = render({ turns: { ...turns, payments: { state: "unavailable" }, bank: { state: "unavailable" } } });
+  assert.deepEqual([...two.matchAll(/data-missing-source="(\w+)"/g)].map(m => m[1]), ["payments", "bank"]);
+  const both = render(); assert.doesNotMatch(both, /today-missing/); assert.match(both, /今天有 4 件待你處理/);
+});
+
+test("MGT-193-AC1: no rows plus a missing source never says there is nothing to do; no total is given either", () => {
+  const partial = { ...emptyTurns, bank: { state: "unavailable" as const } };
+  const html = render({ turns: partial, monthly: undefined });
+  assert.match(html, /<h1[^>]*>王怡君早。<\/h1>/); assert.match(html, /銀行對帳目前無法載入，請再試一次。/);
+  assert.doesNotMatch(html, /皆已處理完成|沒有待你處理|都看過了|today-clear|\d+ 件/);
+  assert.match(render({ turns: partial, session: { ...session, name: "" } }), /<h1[^>]*>今天<\/h1>/);
+  assert.deepEqual(model.todayTurnCounts(partial), { state: "unavailable" });
+  const snoozed = { ...turns, payments: noPayments, overdue: { state: "unavailable" as const }, rentals: { ...rentals, counts: { vacant: 1, renewalAsk: 0, earlyVacancy: 0 }, mine: [rental()] },
+    snoozes: { state: "ready" as const, today: "2026-11-14", matched: [{ key: "rental:vacant:room:room-vacant", until: "2026-11-15" }] } };
+  const collapsed = render({ turns: snoozed });
+  assert.match(collapsed, /today-all-snoozed/); assert.doesNotMatch(collapsed, /待你處理的事項已暫時收合/);
+});
+
+test("MGT-193-AC1: every source is read on its own and the log names the one that failed", async () => {
+  const logged: string[] = [];
+  const api = readers(tag => logged.push(tag));
+  const broken = async () => { throw new Error("statement timeout"); };
+  const result = await api.readTodayTurns(session, { ...readDeps(), bank: broken, monthClose: broken, reply: broken, inviteFailures: broken });
+  assert.deepEqual(logged.sort(), ["b3_today_turn_bank", "b3_today_turn_invites", "b3_today_turn_month_close", "b3_today_turn_reply"]);
+  const view = model.todayOverview(result);
+  assert.equal(view.state, "ready");
+  if (view.state === "ready") { assert.deepEqual(view.missing, ["bank", "monthClose", "reply", "inviteFailures"]); assert.equal(view.mine.length, 4); assert.equal(view.others.length, 2); }
+});
+
+// Spec-Change: MGT-193-AC1 — the overdue line replaces the whole-page failure; the amount is unchanged.
+test("MGT-193-AC1: accountant still sees the confirmed bills amount when overdue turns are unavailable", async () => {
   const accountant = { ...session, role: "accountant" as const };
   const result = await readers().readTodayTurns(accountant, {
     ...readDeps(), overdue: async () => ({ state: "unavailable" }),
   });
   const html = render({ session: accountant, turns: result, monthly });
-  assert.match(html, /<h2>待辦暫時讀不到。<\/h2>/);
+  assert.match(html, /逾期目前無法載入，請再試一次。/); assert.match(html, /陳先生/);
   assert.match(html, /<h2>11 月帳單，已確認繳款<\/h2><p class="v3-today-amount">NT\$1,030,000<\/p>/);
 });
 
@@ -285,7 +331,8 @@ test("missing optional rental fields omit clauses; missing parent lookup fails i
   assert.equal(model.todayRowHref({ type: "rental", row: { ...rental(), targetKind: "unit", targetId: "whole-unit" } }, {}), "/m/units/whole-unit/invite");
   assert.throws(() => model.todayRowHref({ type: "rental", row: rental() }, {}), /Missing rental turn unit/);
   const result = await readers().readTodayTurns(session, { ...readDeps(), roomUnits: async () => { throw new Error("lookup failed"); } });
-  assert.equal(result.rentals.state, "unavailable"); assert.match(render({ turns: result }), /today-failure/);
+  // Spec-Change: MGT-193-AC1 — 租約 is the missing line; the payment rows stay.
+  assert.equal(result.rentals.state, "unavailable"); assert.match(render({ turns: result }), /租約目前無法載入，請再試一次。/); assert.match(render({ turns: result }), /陳先生/);
 });
 
 test("monthly adapter uses DB month, omits errors/forbidden and rollover instead of inventing zero", async () => {
@@ -428,8 +475,12 @@ test("manager's next visible setup step survives incomplete admin-only company i
   assert.doesNotMatch(html, /href="\/m\/settings"/);
 });
 
-test("setup read failure uses T-FAIL without suppressing a successful monthly figure", () => {
-  const html = render({ setupFailed: true });
+// Spec-Change: MGT-193-AC1 — a failed setup read keeps the rows that loaded; T-FAIL stays when there are none.
+test("setup read failure keeps loaded rows with one line; T-FAIL without rows; monthly figure stays", () => {
+  const kept = render({ setupFailed: true });
+  assert.match(kept, /data-missing-source="setup"[^>]*><p[^>]*>目前無法載入，請再試一次。/); assert.match(kept, /today-mine/); assert.match(kept, /confirmed-bills/);
+  assert.doesNotMatch(kept, /\d+ 件|today-failure|today-clear/);
+  const html = render({ turns: emptyTurns, setupFailed: true });
   assert.match(html, /today-failure/); assert.match(html, /confirmed-bills/);
   assert.doesNotMatch(html, /\d+ 件|today-clear|today-mine/);
 });
