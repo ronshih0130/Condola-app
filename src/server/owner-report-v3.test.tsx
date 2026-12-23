@@ -25,6 +25,7 @@ import * as statementFormat from "./statement-format";
 import * as moneyCopy from "../i18n/lanes/brand-v3-money";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
+import * as lateCopy from "../i18n/lanes/brand-v3-late-payment";
 import { MonthSwitch } from "../components/v3/month-switch";
 import * as privacy from "./privacy";
 import { resolveStatements } from "./statement-current";
@@ -77,7 +78,7 @@ function ui(loader: unknown = async () => { throw new Error("unavailable"); }, p
     ...panels,
     "@/server/owner-report-v3": { loadOwnerReport: loader },
     "@/components/v3/illustrations": { Illustration },
-    "@/i18n/lanes/brand-v3-money": moneyCopy, "@/server/format": format, "../../m/money/screenshot": { ConfirmScreenshot }, "../../m/wide-list-format": listFormat,
+    "@/i18n/lanes/brand-v3-late-payment": lateCopy, "@/i18n/lanes/brand-v3-money": moneyCopy, "@/server/format": format, "../../m/money/screenshot": { ConfirmScreenshot }, "../../m/wide-list-format": listFormat,
   });
 }
 function model(overrides: Record<string, unknown> = {}) {
@@ -389,6 +390,18 @@ test("MGT-156-AC5 / R10-OWN-SHOT: confirmed lines; only eligible screenshots, fl
     assert.deepEqual(data.reports[0].rentPayments.map(p => p.hasScreenshot), [on, false, false, false]);
     assert.doesNotMatch(html, /<img[^>]*payment-report-screenshots/);
   }
+});
+
+test("MGT-200-AC2: a payment of a settled month keeps its date and says why it is in this report", async () => {
+  const { OwnerReportView } = ui();
+  const payment = { amountMinor: "100000", currency: "TWD", fromTenantReport: false };
+  const show = async (days: string[], locale: i18n.Locale) => renderToStaticMarkup(<OwnerReportView locale={locale} data={await model({
+    ownerStatementRentPayments: async () => days.map((date, n) => ({ ...payment, paymentId: `p${n}`, date })) }).loadOwnerReport(actor, undefined)} />);
+  const lines = (html: string) => [...html.matchAll(/data-testid="report-late-payment">([^<]*)</g)].map(m => m[1]);
+  const html = await show(["2026-09-30", "2026-10-01", "2025-12-31"], "zh-TW");
+  assert.match(html, /9\/30・<span class="num">NT\$1,000<\/span>/);
+  assert.deepEqual(lines(html), ["9 月已結算，因此計入本月報表。", "2025 年 12 月已結算，因此計入本月報表。"]);
+  assert.deepEqual(lines(await show(["2026-09-30"], "en")), ["September was already settled, so it is included in this report."]);
 });
 
 test("MGT-156-AC5: screenshot presence capped at 50 per statement, one warning; no provenance means no lookup", async t => {
