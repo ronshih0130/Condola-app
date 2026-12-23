@@ -226,6 +226,23 @@ test('stopping the script stops the lists of both lanes', async t => {
   await until(() => pids.trim().split('\n').every(pid => gone(Number(pid))));
 });
 
+test('a cancelled run shows what the lists of both lanes printed, to the end', async () => {
+  // As in the workflow: a shell that hands over to node. Each list prints 200 KB and its last line, then hangs.
+  const file = join(mkdtempSync(join(tmpdir(), 'ci-cancel-')), 'lists.mjs');
+  try {
+    writeFileSync(file, `import { runSegment } from ${JSON.stringify(new URL('ci-db-lanes.mjs', import.meta.url).href)};
+      for (const index of [1, 2]) runSegment({ index, tokens: [process.execPath, '-e', "console.log('x'.repeat(200_000) + '\\\\nlast line of " + index + "'); setTimeout(() => {}, 60_000)"] }, process.env, { patience: 3_000 });`);
+    const child = spawn('bash', ['-ec', 'exec "$0" "$1"', process.execPath, file], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let output = '';
+    child.stdout.on('data', data => { output += data; });
+    await until(() => /still running[^]*last line of 1/.test(output) && /still running[^]*last line of 2/.test(output));
+    output = '';
+    child.kill('SIGINT');
+    assert.equal((await once(child, 'close'))[0], 1);
+    for (const index of [1, 2]) assert.match(output, new RegExp(`^segment ${index} was cancelled\\. Output so far:\\nx{200000}\\nlast line of ${index}$`, 'm'));
+  } finally { rmSync(join(file, '..'), { recursive: true, force: true }); }
+});
+
 test('a slow log reader still gets the end of a long output', async t => {
   // The real script, with one failing list that prints 400 KB and its reason last.
   const root = mkdtempSync(join(tmpdir(), 'ci-lanes-'));
