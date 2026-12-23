@@ -3,7 +3,7 @@ import { maybe, tx } from "./db";
 import { FlowError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { paidDateProblem } from "./paid-date";
-import { previewPaymentMonth, type LateMonth } from "./payment-report-month";
+import { lateCostMonth, previewPaymentMonth, type LateMonth } from "./payment-report-month";
 import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
@@ -21,7 +21,7 @@ export async function leaseMoneyMonth(input: Session, leaseId: string, day: stri
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }
 
-/** MGT-200-AC7: the same for an expense, only when it is from before the owner's first report. A closed or reported month has its own rules (errors.monthClosed, the corrected report). */
+/** The same for an expense: from before the owner's first report (MGT-200-AC7) or in a month whose report is delivered. A closed month has its own rule (errors.monthClosed). */
 export async function expenseMoneyMonth(input: Session, propertyId: string, day: string): Promise<LateMonth | null> {
   const session = await guardEffectiveSession(input, "exp.add");
   assertPerm(session, "exp.add");
@@ -29,7 +29,6 @@ export async function expenseMoneyMonth(input: Session, propertyId: string, day:
   if (!isUuid(propertyId) || paidDateProblem(day, day)) return null;
   return tx(session.userId, (client) => withEffectiveReadAuthority(client, session, "exp.add", async () => {
     const property = await maybe<{ currency: string }>(client, "SELECT currency::text FROM properties WHERE id=$1 AND org_id=$2", [propertyId, session.orgId]);
-    const late = property && await previewPaymentMonth(client, { orgId: session.orgId, propertyId, currency: property.currency, day });
-    return late?.start ? late : null;
+    return property ? lateCostMonth(client, { orgId: session.orgId, propertyId, currency: property.currency, day }) : null;
   }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
 }

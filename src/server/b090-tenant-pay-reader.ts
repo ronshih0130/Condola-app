@@ -38,7 +38,8 @@ export type TenantPayRead =
 type InvoiceRow = { status: string; total: string; paid: string; balance: string; due_on: string; period_start: string | null; issued_on: string | null; currency: string };
 const unavailable = { state: "unavailable" as const }, off = { state: "off" as const };
 
-export async function tenantPayRead(s: Session, leaseId: string): Promise<TenantPayRead> {
+/** `ended` (TEN-59-AC1): the same facts for a lease that has ended, never for a current one, and the other way round. */
+export async function tenantPayRead(s: Session, leaseId: string, ended = false): Promise<TenantPayRead> {
   s = await guardEffectiveSession(s, null);
   if (!tenantHistorySessionValid(s) || !isUuid(leaseId)) return unavailable;
   try {
@@ -58,7 +59,7 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
          WHERE ${ctx} AND l.org_id=$1::uuid AND l.id=$6::uuid AND ${party}`, args);
       const lease = context.rows[0];
       if (!lease || !consentCoversCurrent(lease.consent)) return unavailable;
-      if (!["active", "pending_signature"].includes(lease.status)) return unavailable;
+      if (!(ended ? ["ended"] : ["active", "pending_signature"]).includes(lease.status)) return unavailable;
       const invoices = await c.query<InvoiceRow>(
         `SELECT status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,period_start::text period_start,issue_date::text issued_on,currency::text
          FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,period_start,id`, [s.orgId, leaseId]);
@@ -113,7 +114,7 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
         pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, ...(!lease.signs && { ownOnly: true }), olderMonths: months.rows.length > PAY_HISTORY_MONTHS,
           ownPending: pending.rows.map(r => ({ id: r.id, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on, last5: r.last5, reference: r.reference })),
           billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today),
-          redoReason: refused.rows[0]?.reason ?? null },
+          redoReason: refused.rows[0]?.reason ?? null, ...(ended ? { canReReport: due.canReReport } : {}) },
       };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
   } catch (error) {
