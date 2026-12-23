@@ -27,6 +27,7 @@ import { centerSessionOpen, centerSessionPage } from "./notification-center";
 import { requireOrgScope } from "./org-guard";
 import { paperContractFile3, recordPaperContract3, stagePaperFile3 } from "./paper-contract-v3";
 import { runRentReminderMail } from "./rent-reminder-mail";
+import { MAIL_DAILY_KEY } from "./mail-limit";
 import { leaseTenants } from "./staff-visit-answer";
 import { tenantHomeLeases } from "./tenant-account";
 import { tenantPaymentHistory } from "./tenant-payment-history";
@@ -336,14 +337,15 @@ test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing o
   const paid = await id("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,source,status,confirmed_by,confirmed_at) VALUES($1,$2,$3,$4,'TWD',100,current_date,'cash','manager_entry','confirmed',$5,now()) RETURNING id::text", [ORG_ID, l.property, l.id, main.contact, staff.userId]);
 
   const before = { ...process.env }, mails: { to: string; text?: string }[] = [];
+  await query("DELETE FROM app.b033_line_limits WHERE key_hash=$1", [MAIL_DAILY_KEY]); // Earlier suites may have used up the day's mails; the copy takes their count along.
   Object.assign(process.env, { CONDOLA_ENV: "staging", MAIL_PROVIDER: "cloudflare", MAIL_ALLOWED_RECIPIENTS: `${main.email},${wrong.email}`, MAIL_ALLOWED_UNTIL: new Date(Date.now() + 86_400_000).toISOString(), MAIL_DAILY_LIMIT: "30" });
   setMailBinding({ async send(message) { mails.push(message as { to: string; text?: string }); return { messageId: randomUUID() }; } });
   try {
     await add(l, { contactId: wrong.contact, confirmedJoined: true });
     him.leaseId = l.id;
     const first = await bill(l);
-    await runRentReminderMail();
-    assert.deepEqual(mails.map(m => m.to).sort(), [main.email, wrong.email].sort(), "while they are on the lease");
+    const sent = await runRentReminderMail();
+    assert.deepEqual(mails.map(m => m.to).sort(), [main.email, wrong.email].sort(), `while they are on the lease: ${JSON.stringify(sent)}`);
     const link = new URL(/https?:\/\/[^\s)]+/.exec(mails.find(m => m.to === wrong.email)!.text!)![0]);
     assert.deepEqual([link.pathname, link.search, link.hash], ["/t/pay", `?lease=${l.id}&via=n`, ""], "TEN-64-AC7: the mail names the lease, and carries no key of its own");
     // A notice in the bell, as the reminder writes it.
