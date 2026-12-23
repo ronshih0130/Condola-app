@@ -51,7 +51,7 @@ test("a property without an address and an owner can be saved, and only its name
 
 test("the electricity settings can be saved while both are still missing (MGT-223-AC1)", async () => {
   const id = await made(), before = await stored(id);
-  await assert.doesNotReject(() => updateProperty(admin, id, input({ electricity: { serial: "SYN-223", split: "even", bill: "3000", usage: "600", rate: "5.5" } })), "MGT223_SAVE_WITHOUT_BOTH_REFUSED");
+  await assert.doesNotReject(() => updateProperty(admin, id, input({ electricity: { serial: "SYN-223", split: "even", bill: "3000", usage: "600", rate: "5.5", opened: { bill: "", usage: "" } } })), "MGT223_SAVE_WITHOUT_BOTH_REFUSED");
   const after = await stored(id), editor = await propertyEditor(admin, id);
   assert.deepEqual(after.meters.map((meter: Record<string, unknown>) => [meter.serial_number, meter.split_method, meter.rate_source, Number(meter.rate_minor_per_unit)]), [["SYN-223", "even", "fixed_rate", 550]]);
   assert.deepEqual([editor?.meter_serial, editor?.bill_minor, Number(editor?.usage)], ["SYN-223", "300000", 600], "the page shows them again");

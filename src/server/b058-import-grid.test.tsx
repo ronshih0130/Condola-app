@@ -22,7 +22,7 @@ import { GRID_SKIPPED_MAX, importGridEnabledForOrg, isGridMapping, parseGridAudi
 import * as errorsModule from "./errors";
 import { FlowError } from "./errors";
 import { readCappedJson } from "./read-capped-json";
-import { fieldLabel, templateHeaders, type ImportField, type ImportIssue } from "./owner-import";
+import { IMPORT_NOTICE, fieldLabel, templateHeaders, type ImportField, type ImportIssue } from "./owner-import";
 import { can } from "./perms";
 import { readImportBody } from "./import-batch";
 
@@ -319,6 +319,19 @@ function viewProps(parsed: ReturnType<typeof grid>, reviewed: Record<string, tru
     canConfirm: summary.importable.length > 0, fieldName: label, reason: (issue: ImportIssue) => makeT("zh-TW")(issue.key, issue.vars),
   };
 }
+
+test("MGT-222-AC5: the notice stands beside its row in both views; the row stays importable", () => {
+  const lines = [dataRow(), dataRow({ unitLabel: "6F" })], vars = { a: "河岸大樓", b: "河岸" };
+  // As the server's preview sends it.
+  const parsed = grid(lines, { verdicts: new Map(grid(lines).rows.map((row, at) => [row.key, at === 1 ? [{ line: row.line, severity: "warn" as const, key: IMPORT_NOTICE, vars }] : []])) });
+  assert.equal(gridSummary(parsed.rows, {}).importable.length, 2);
+  for (const mode of ["fix", "all"] as const) {
+    const html = renderToStaticMarkup(<ImportGridView {...viewProps(parsed, {})} mode={mode} />);
+    assert.equal(html.match(/data-testid="imp-row"/g)?.length, mode === "fix" ? 1 : 2, mode);
+    assert.match(html, /<tr data-testid="imp-row-notice"><td colSpan="\d+"><p[^>]*>租多啦沒有名稱為「河岸」的物件。這個地址的這一戶登記在「河岸大樓」，匯入後，租約會放在「河岸大樓」。<\/p>/);
+    assert.match(html, /要處理 0 筆/);
+  }
+});
 
 test("MGT-117-AC4…AC9, AC13: the grid states carry the approved copy, the toggle, the legend and the sticky bar", () => {
   const parsed = checked([dataRow(), dataRow({ unitLabel: "6F", rent: "" }), dataRow({ unitLabel: "7F", startDate: "05/07/2027" })]);

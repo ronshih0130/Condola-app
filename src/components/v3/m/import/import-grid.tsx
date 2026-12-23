@@ -7,7 +7,7 @@ import { brandV3ImportGridCopy } from "../../../../i18n/lanes/brand-v3-import-gr
 import { csvDocument, readSpreadsheet } from "../../../../lib/spreadsheet";
 import { desktopStore, gateMode, type GateMode } from "../../../../lib/b058-desktop-gate";
 import {
-  applyColumnFix, applySuggestion, cellKey, commitGridCell, commitOutcome, currentTable, cursorAfterSuggestion, focusGridCell, gridSummary,
+  applyColumnFix, applySuggestion, cellKey, commitGridCell, commitOutcome, currentTable, cursorAfterSuggestion, focusGridCell, gridSummary, rowStanding,
   moveCell, moveGridCell, parseImportTable, rebaseCursor, refocusGridCell, rowsToCheck, skippedRowsCsv, type GridAt, type GridCursor, type GridRow, type GridState, type GridYellow,
 } from "../../../../lib/b058-import-grid";
 import { loadGridFile, previewInBatches } from "../../../../lib/b058-import-grid-io";
@@ -93,7 +93,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   }) : { rows: [], missing: [], ignored: [] }, [loaded, table, detailsEnabled, grid.mapping, grid.pending, region, verdicts, fieldName]);
   const summary = useMemo(() => gridSummary(parsed.rows, grid.reviewed), [parsed.rows, grid.reviewed]);
   const headers = loaded?.source[0] ?? [];
-  const visibleRows = mode === "fix" ? summary.needsWork : parsed.rows;
+  const visibleRows = mode === "fix" ? parsed.rows.filter(row => rowStanding(row, grid.reviewed).needsWork || row.notices.length > 0) : parsed.rows;
 
   // The server preview (B-006 no-repeat and conflict rules) for rows whose current content has no verdict yet.
   const [previewFailed, setPreviewFailed] = useState(false);
