@@ -3,6 +3,7 @@ import { staffRepairTurns, type StaffRepairTurns } from "./b3-repair-turns";
 import type { RepairStatus } from "./b3-repair-turn-rules";
 import { maybe, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
+import { joinEstimateAnswer, type EstimateAnswerRemoved } from "./join-card";
 import { requireOrgScope } from "./org-guard";
 import { assertPerm } from "./perms";
 import { managerApprovalView, type ManagerApprovalRow } from "./repair-approval";
@@ -25,6 +26,7 @@ type Deps = {
   approvals?: (session: Session, input: { ticketId: string }) => Promise<ManagerApprovalRow[]>;
   publicFacts?: (session: Session, ticketId: string) => Promise<PublicFacts | null>;
   estimateFacts?: (session: Session, ticketId: string, decidedBy: string | null) => Promise<EstimateRead | null>;
+  answerRemoved?: (session: Session, ticketId: string) => Promise<EstimateAnswerRemoved | null>;
 };
 const STATUSES: RepairStatus[] = ["open", "triaged", "assigned", "in_progress", "on_hold", "resolved", "closed", "cancelled"];
 const DECISIONS: Decision[] = ["approved", "rejected", "more_information"];
@@ -129,6 +131,9 @@ export async function loadTicketRelay(session: Session, ticketId: string, deps: 
     const facts = await (deps.estimateFacts ?? readEstimateFacts)(session, ticketId,
       current?.decision && current.decided_by && isUuid(current.decided_by) ? current.decided_by : null);
     if (!facts) return { state: "forbidden" };
+    // PLT-77: a cancelled join takes the account off the contact, but the answer keeps the name it was given under.
+    const removed = current?.decision && !facts.owner
+      ? await (deps.answerRemoved ?? joinEstimateAnswer)(session, ticketId).catch(() => null) : null;
     if (!STATUSES.includes(facts.status)) return { state: "unavailable" };
     // Re-dispatch can commit between the staff snapshot and this name lookup.
     if (detail.jobDeclined && (!detail.declinedJobId || detail.declinedJobId !== facts.currentJobId))
@@ -143,7 +148,7 @@ export async function loadTicketRelay(session: Session, ticketId: string, deps: 
       pendingCost: facts.pendingCost === true,
       jobs: { currentCreatedAt: facts.currentJobCreatedAt ?? null, currentUnshared: facts.currentUnshared === true, any: facts.anyJob === true, latestRevoked: facts.latestRevoked === true,
         reported: facts.jobReported === true, confirmed: facts.jobConfirmed === true },
-      names: { tenant: clean(facts.tenant), vendor: clean(facts.vendor), owner: clean(facts.owner) },
+      names: { tenant: clean(facts.tenant), vendor: clean(facts.vendor), owner: clean(facts.owner ?? removed?.name) },
     }) };
   } catch (error) {
     if (error instanceof FlowError && error.key === "errors.forbidden") return { state: "forbidden" };

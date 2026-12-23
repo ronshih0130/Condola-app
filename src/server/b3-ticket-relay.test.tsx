@@ -410,6 +410,14 @@ test("loader: estimate path composes the turn, the current head and facts; state
     publicFacts: fail });
   assert.equal(decidedBy, "00000000-0000-4000-8000-0000000000d1");
   assert.ok(out.state === "ready" && out.view === "estimate" && out.relay.lead?.name === "張先生");
+  // PLT-77: the answer of an account that was removed since keeps its name, and a failed read of it hides nothing else.
+  for (const [answerRemoved, name] of [[async () => ({ name: "張先生", approved: false }), "張先生"], [async () => { throw new Error("busy"); }, null]] as const) {
+    const kept = await loadTicketRelay(staff, TICKET, { turns: turnsFor(detail), answerRemoved,
+      approvals: async () => [approvalRow({ decision: "rejected", decided_by: "00000000-0000-4000-8000-0000000000d1" })],
+      estimateFacts: async () => ({ status: "in_progress", tenant: "周小姐", vendor: "陳師傅", owner: null, pendingCost: false }) });
+    assert.ok(kept.state === "ready" && kept.view === "estimate");
+    assert.equal(kept.relay.lead?.name ?? null, name);
+  }
   const never = (async () => { throw new Error("must not run"); }) as never;
   assert.deepEqual(await loadTicketRelay(staff, "not-a-uuid", { turns: never }), { state: "forbidden" });
   for (const state of ["off", "unavailable"] as const)

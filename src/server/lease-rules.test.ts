@@ -452,6 +452,15 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235220_helper_ai_spend.sql", // PLT-42-AC1: the US$1 cap of the group test
     "20261231235300_electricity_stays.sql", // electricity after a lease's end date (CoS 12/22)
     "20261231235320_visit_time_no_estimate.sql", // VEN-27 / TEN-56-AC3 / MGT-146 without an estimate
+    "20261231235400_plt77_join_records.sql", // PLT-77-AC9: join records and the invite-again gate
+    "20261231235401_plt77_detach_access.sql", // PLT-77-AC3: access follows the contact
+    "20261231235402_plt77_drop_notices.sql", // PLT-77-AC3: LINE link and waiting notices end with the join
+    "20261231235403_plt77_cancel_begin.sql", // PLT-77-AC3/AC8: locks and version check before an open signing ends
+    "20261231235404_plt77_end_visits.sql", // PLT-77-AC11: entry permission and visits end with the join
+    "20261231235405_plt77_page_reads.sql", // PLT-77-AC5/AC9: what the pages read after a cancelled join
+    "20261231235406_plt77_withdraw_accounts.sql", // PLT-77-AC3: a bank account the cancelled owner added is no longer shown
+    "20261231235407_plt77_email_taken.sql", // PLT-77-AC4: the record still names the cancelled account's Email
+    "20261231235408_plt77_time_state.sql", // PLT-77-AC11: a time agreed before the join was cancelled no longer stands
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

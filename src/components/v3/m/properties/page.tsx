@@ -19,6 +19,7 @@ import { actionSetMeter, actionPhoneVisibility } from "../../../../server/action
 import { AuditHistory } from "../../../audit-log";
 import { custodianSettingsEnabled } from "../../../../server/b135b-custodian";
 import { readPropertyOverview } from "./overview-data";
+import { payeeToChoose } from "../../../../server/mgt176-copy";
 import { brandV3CustodianCopy } from "../../../../i18n/lanes/brand-v3-custodian";
 
 export type PropertyQuery = {error?:string;audit?:string;created?:string};
@@ -57,6 +58,7 @@ export async function PropertyV3Page({session,id,query}:{session:Session;id:stri
   const payeeOn=data.state==="ready" && session.kind==="staff" && ["admin","manager","accountant"].includes(session.role??"") && await m176Enabled(session);
   const payee=payeeOn ? await m176Call(session,"read","property",id):null;
   const payeeMissing=payee?.status==="ok" && (payee as unknown as M176StaffView).missing;
+  const payeeAgain=payee?.status==="ok" && payeeToChoose(payee as unknown as M176StaffView);
   const custodyOn=data.state==="ready" && session.kind==="staff" && ["admin","manager","accountant"].includes(session.role ?? "") && await custodianSettingsEnabled(session);
   const settingsLinks=(custodyOn || payeeOn)
     ? [{href:`/m/properties/${encodeURIComponent(id)}/financial`,label:cc.financialEntry}] : [];
@@ -70,7 +72,7 @@ export async function PropertyV3Page({session,id,query}:{session:Session;id:stri
   const repairHistoryAllowed=overview && detail?.repairs.length
     ? !noPermHref("/m/tickets",session) && (can(session,"tickets.update") || !await dailyOpsPanelEnabledForOrg(session.orgId))
     : undefined;
-  return <PropertyView data={data} locale={session.locale} id={id} invites={invites} roomRows={roomRows} urgencyFacts={overview?.urgencyFacts} moneyMissing={overview?.moneyMissing} payeeMissing={payeeMissing} repairHistoryAllowed={repairHistoryAllowed || false} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}
+  return <PropertyView data={data} locale={session.locale} id={id} invites={invites} roomRows={roomRows} urgencyFacts={overview?.urgencyFacts} moneyMissing={overview?.moneyMissing} payeeMissing={payeeMissing} payeeAgain={payeeAgain} repairHistoryAllowed={repairHistoryAllowed || false} query={query} settingsLinks={settingsLinks} settingsTitle={cc.settingsTitle}
     leaseRents={leaseRents}
     advancedMeter={advancedMeter}
     auditHistory={<AuditHistory table="properties" rowId={id} cursor={query.audit} path={`/m/properties/${id}`} preserve={{ error: query.error }} />}

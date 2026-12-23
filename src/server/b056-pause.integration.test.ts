@@ -291,6 +291,10 @@ const CLASSIFIED: Record<string, Entry> = {
   // person who issued that version). It authorises no one: admission is the versions_for predicate (app.is_member /
   // issued + app.is_my_contact), which already applies pause. No 'active' literal.
   "app.b014_statement_actors_for(p_statement uuid)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "422fe2d91dd3dce07e1a710d643c90b3" },
+  // PLT-77-AC9 (20261231235400): which things a joined account left on a contact. The org_members read, status-agnostic by
+  // design, only keeps a login's own staff work (its comments and photos) from counting as something the tenant left. It
+  // authorises no one and no API role may execute it. No 'active' literal.
+  "app.plt77_left_data(p_org uuid, p_contact uuid, p_user uuid, p_until timestamp with time zone)": { cls: "not_a_caller_grant", active: 0, guarded: 0, fp: "102c0305d9eb9e1e11cf743a30586352" },
 };
 // Reachable plpgsql functions that run dynamic SQL. Each was read: the statement is a fixed
 // LOCK TABLE over regclass arguments and can call no function. Pinned, so a change re-opens it.

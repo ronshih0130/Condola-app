@@ -75,6 +75,7 @@ import { leaseTermsFactsOn } from "./lease-terms";
 import { asService } from "./b109b-run-split";
 import { lockLeaseBrandOn, lockLeaseSigningOn, voidLeaseSigningOn } from "./lease-signing-void";
 import { requireEsign, requireEsignOrganization } from "./esign/access";
+import { reinviteClosedOn } from "./join-records";
 import { hashInviteToken, lockPortalContact, newInviteToken, PORTAL_INVITE_DAYS, savePortalInviteSecret } from "./portal-invite";
 import { assertTicketStatus, isUuid } from "./repair-rules";
 import { assertTeamInvitesAllowed } from "./team-invites";
@@ -770,9 +771,10 @@ function isIdempotencyConflict(error: unknown) {
 }
 
 async function leaseForIdempotencyKey(client: Client, orgId: string, key: string) {
-  return maybe<{ id: string; tenantUserId: string | null }>(
+  // An empty id is a contact without a login (PLT-77-AC9): the lease exists, so the key still replays.
+  return maybe<{ id: string; tenantUserId: string }>(
     client,
-    `SELECT l.id::text, c.user_id::text AS "tenantUserId"
+    `SELECT l.id::text, coalesce(c.user_id::text,'') AS "tenantUserId"
        FROM leases l
        JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
        JOIN contacts c ON c.id = lp.contact_id
@@ -857,6 +859,8 @@ async function linkTenant(
  * that existing login.
  */
 async function attachPortalUser(client: Client, session: Session, contact: TenantContactRow) {
+  // PLT-77-AC9: the lease can be written, but no login may be attached while inviting again is closed.
+  if (await asService(client, () => reinviteClosedOn(client, session.orgId, contact.id))) return "";
   const loginEmail = portalLoginEmail({
     environment: session.environment,
     contactEmail: contact.email,
@@ -976,7 +980,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
       if (prepared.status === 'saved') return {...prepared,reused:true};
     }
     const replay = !renewal && idempotencyKey.value ? await leaseForIdempotencyKey(client, session.orgId, idempotencyKey.value) : null;
-    if (replay?.tenantUserId) {
+    if (replay) {
       return {
         leaseId: replay.id,
         tenantUserId: replay.tenantUserId,
@@ -1141,7 +1145,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
       await client.query("ROLLBACK TO SAVEPOINT lease_idempotency");
       if (!isIdempotencyConflict(error) || !idempotencyKey.value) throw error;
       const existing = await leaseForIdempotencyKey(client, session.orgId, idempotencyKey.value);
-      if (!existing?.tenantUserId) throw error;
+      if (!existing) throw error;
       return {
         leaseId: existing.id,
         tenantUserId: existing.tenantUserId,

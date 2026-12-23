@@ -2046,6 +2046,8 @@
  "i_portal_regenerate": "重新產生連結",
  "i_portal_regenerate_confirm": "重新產生後，目前的邀請連結會失效。要繼續嗎？",
  "i_portal_renew": "這個連結無法再複製，請按重新產生連結。",
+ "i_join_invite_closed": "前一次加入留下了訊息、報修、證件或繳款資料等，目前無法重新邀請。如需協助，請聯絡租多啦。",
+ "i_join_changed": "狀態已變更，請重新整理。",
  "i_portal_copy_failed": "連結沒有複製成功，請按「複製」，或長按連結自己複製",
  "i_portal_issuing": "正在產生邀請連結…",
  "i_portal_copy_manual": "複製",

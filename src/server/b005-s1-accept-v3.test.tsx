@@ -1018,6 +1018,13 @@ test("PLT-59 login OFF byte pin: only the new gated outline link is added", () =
   const liveLine = emailForm ? await loginLineEntry(prefs.locale) : null;
 `, "")
   .replace('            {liveLine}\n', "")
+  // Spec-Change: PLT-77-AC5 (stories.md) — remove only the account whose join was cancelled, before both original pins.
+  .replace('import { removedCompany } from "@/server/join-removed";\n', "")
+  .replace('searchParams: Promise<{ other?: string; error?: string;', 'searchParams: Promise<{ error?: string;')
+  .replace(`  // PLT-77-AC5: signed in, but the last access was a cancelled join. Any answer of a sign-in attempt still shows here.
+  if (!session && !params.other && !params.error && !params.step && !params.email && !params.reset
+    && await removedCompany().catch(() => null)) redirect("/no-access");
+`, "")
   // Spec-Change: PLT-34 — remove only the second-step wait message before checking both original pins.
   .replace('params.error === "wait" ? t("i_portal_invite_locked") :\n              ', "")
   // Spec-Change: PLT-75-AC3 — remove only the missing-invitation message before checking both original pins.
@@ -1043,7 +1050,7 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
   const source = readFileSync("src/app/login/page.tsx", "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
   const { lineTenantCopy } = await import("../i18n/line-tenant");
-  type Opts = { fail?: "gate" | "admission" | "shape"; params?: object; session?: boolean; reads?: string[]; backupCodes?: boolean };
+  type Opts = { fail?: "gate" | "admission" | "shape"; params?: object; session?: boolean; reads?: string[]; backupCodes?: boolean; removed?: string | Error };
   const offOn = async (enabled: boolean, liffId: string | null = "1234567890-Configured", demo = false, demoLogin = true, opts: Opts = {}) => {
     const noop = () => null;
     const mocks: Record<string, unknown> = {
@@ -1077,6 +1084,7 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       "@/line-copy": { appFooterText: (value: string) => value, footerHasProductLine: () => false },
       "@/server/demo": { showDemoLineCopy: () => demo, lineLoginEnabled: () => demoLogin, demoModeEnabled: () => demo },
       "@/server/session": { readSession: async () => (opts.session ? { userId: "u" } : null), requestPrefs: async () => ({ locale: "zh-TW" }) },
+      "@/server/join-removed": { removedCompany: async () => { if (opts.removed instanceof Error) throw opts.removed; return opts.removed ?? null; } },
     };
     const exports: { default?: (props: { searchParams: Promise<object> }) => Promise<React.ReactNode> } = {};
     new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
@@ -1104,6 +1112,13 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
     assert.match(lost, /請打開管理公司傳給你的邀請連結。找不到時，請向管理公司索取。/);
   }
   await assert.rejects(offOn(true, undefined, false, true, { session: true, params: { error: "line-invite" } }), /REDIRECT \/t/);
+  // PLT-77-AC5: only a bare /login sends the removed account on; "use another account" and every sign-in answer stay.
+  await assert.rejects(offOn(true, undefined, false, true, { removed: "Fixture" }), /REDIRECT \/no-access/);
+  await assert.rejects(offOn(true, undefined, false, true, { removed: "Fixture", session: true }), /REDIRECT \/t/);
+  assert.equal(await offOn(true, undefined, false, true, { removed: "Fixture", params: { other: "1" } }), on);
+  assert.equal(await offOn(true, undefined, false, true, { removed: new Error("unavailable") }), on);
+  for (const params of [{ error: "wrong" }, { email: "a@example.com" }, { reset: "1" }])
+    assert.equal(await offOn(true, undefined, false, true, { removed: "Fixture", params }), await offOn(true, undefined, false, true, { params }));
   assert.equal(await offOn(true, null), off);
   assert.equal(await offOn(true, ""), off);
   assert.equal(await offOn(true, "invalid-id"), off);
