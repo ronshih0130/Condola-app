@@ -1036,12 +1036,22 @@ test("L1 a kind that asks ends with a line", async () => {
   const version = await handover();
   const ends = [...await rows({ ticket: asked.ticket }, "owner"), ...await rows({ ticket: reopened.ticket }, "vendor"), ...await rows({ source: version })];
   assert.deepEqual(ends, ["repair_approval_requested", "vendor_case_reopened", "handover_published"].map(kind => `${kind}:withheld/line_not_sent`), "with the save");
-  // The check fails at the save: the next run writes the same end.
-  const later = await repair();
-  await failing("app.line_now_end(uuid)", () => estimate(later));
-  assert.deepEqual(await rows({ ticket: later.ticket }, "owner"), ["repair_approval_requested:pending"]);
+  assert.deepEqual(line.pushes, []);
+});
+test("L1 no line while the next run is still to decide, a line at the next load after it", async () => {
+  const o = await owner(), asked = await repair(), reopened = await repair();
+  await link(o.contact, o.user, "owner");
+  let version = "";
+  // The check fails at the save, so the message waits for the next run.
+  await failing("app.line_now_end(uuid)", async () => { await estimate(asked); await finishAndReopen(reopened); version = await handover(); });
+  const kinds = ["repair_approval_requested", "vendor_case_reopened", "handover_published"];
+  const now = async () => [...await rows({ ticket: asked.ticket }, "owner"), ...await rows({ ticket: reopened.ticket }, "vendor"), ...await rows({ source: version })];
+  const lines = async () => [await note.approval(asked), await note.reopened(reopened), await note.handover(version)].map(found => found.length);
+  assert.deepEqual([await now(), await lines()], [kinds.map(kind => `${kind}:pending`), [0, 0, 0]], "it waits: staff read nothing");
   await run();
-  assert.deepEqual(await rows({ ticket: later.ticket }, "owner"), ["repair_approval_requested:withheld/line_not_sent"]);
+  assert.deepEqual([await now(), await lines()], [kinds.map(kind => `${kind}:withheld/line_not_sent`), [1, 1, 1]], "it is closed: the line is there");
+  await run();
+  await daily();
   assert.deepEqual(line.pushes, []);
 });
 for (const [kind, table, persona] of [["vendor_acceptance_recorded", "b119_vendor_acceptance_events", "vendor"], ["payment_report_edited", "b117_report_changes", "staff"],
