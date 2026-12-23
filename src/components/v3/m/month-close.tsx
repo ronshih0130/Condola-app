@@ -9,7 +9,8 @@ import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { closeStatus, reconciles, type CloseChecks } from "@/server/b3-month-close";
 import { adjacentMoneyMonth, moneyHref } from "@/server/money-page";
 import { holdsClose, missingKey, toConfirm, unreadKey, type ReportProblem } from "@/server/owner-report-problem";
-import { closeLeftText, type MonthLeft } from "@/server/report-left-over-rules";
+import { closeLeftText } from "@/server/report-left-over-close";
+import type { MonthLeft } from "@/server/report-left-over-rules";
 import { statementSignedMoney } from "@/server/statement-format";
 import { MonthCloseConfirm } from "./month-close-confirm";
 

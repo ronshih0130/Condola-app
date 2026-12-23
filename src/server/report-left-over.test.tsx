@@ -7,7 +7,8 @@ import { MonthCloseChecklist } from "@/components/v3/m/month-close";
 import { ExpenseIncluded } from "@/components/v3/m/expenses/included";
 import { LeftOverNote } from "@/components/v3/m/left-over-note";
 import type { CloseChecks } from "./b3-month-close";
-import { closeLeftText, expenseLeft, expenseLeftText, leftNote, leftSum, monthLeft, monthMark, plainText, reportLines, unpaidRent, type LeftLine, type StoredReport } from "./report-left-over-rules";
+import { closeLeftText } from "./report-left-over-close";
+import { expenseLeft, expenseLeftText, leftNote, leftSum, monthLeft, monthMark, plainText, reportLines, unpaidRent, type LeftLine, type StoredReport } from "./report-left-over-rules";
 
 const minor = (major: number) => String(major * 100);
 const line = (left: number, deducted: number, more: Partial<LeftLine> = {}): LeftLine => ({ expenseId: "e1", property: "永和中正路公寓", unit: "4F", name: "更換水龍頭", date: "2027-03-12", bill: false, utility: false,

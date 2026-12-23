@@ -271,7 +271,7 @@ test("AC10, AC11: under 3.0 a month closes with something left, also when it can
   assert.ok((await monthCloseReadiness(by, m1))?.closedAt);
   const left = await reads.readMonthLeft(by, m1);
   assert.ok(left !== "unreadable");
-  assert.equal(rules.closeLeftText(left, "zh-TW"), "1 位屋主尚有 NT$3,000 未扣，請與屋主另行處理。不影響月結。");
+  assert.equal((await import("./report-left-over-close")).closeLeftText(left, "zh-TW"), "1 位屋主尚有 NT$3,000 未扣，請與屋主另行處理。不影響月結。");
 });
 
 test("only staff of this company who may read owner reports; nobody else can call the functions", async () => {

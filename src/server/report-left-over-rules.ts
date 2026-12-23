@@ -138,13 +138,3 @@ export function monthMark(left: MonthLeft[number] | undefined, locale: Locale): 
   if (left.left === "0") return null;
   return left.left === "older" || left.left === "unreadable" ? c[left.left] : fill(c.sum, { left: moneyLabel(left.left, left.currency, locale) });
 }
-/** AC10: the line on 月結. Amounts nobody can read, or in several currencies, are never left out without a word. */
-export function closeLeftText(left: MonthLeft | "unreadable", locale: Locale): string | null {
-  const c = leftOverCopy(locale);
-  if (left === "unreadable" || left.some(row => row.left === "older" || row.left === "unreadable")) return c.closeUnreadable;
-  const open = left.filter(row => row.left !== "0");
-  if (!open.length) return null;
-  if (new Set(open.map(row => row.currency)).size > 1) return c.closeUnreadable;
-  const owners = new Set(open.map(row => row.ownerId)).size, total = moneyLabel(String(open.reduce((sum, row) => sum + BigInt(row.left), zero)), open[0].currency, locale);
-  return fill(owners === 1 ? c.closeOne : c.closeSeveral, { n: String(owners), total });
-}
