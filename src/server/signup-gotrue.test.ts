@@ -256,7 +256,7 @@ test("password reset asks GoTrue for a link and sends it through the mail module
   t.mock.method(Client.prototype, "query", async (sql: string, values?: unknown[]) => {
     if (sql.includes("INSERT INTO email_log")) receipts++;
     // The account with a password; `missing` has none.
-    return { rows: sql.startsWith("SELECT id::text AS id FROM auth.users") && values?.[0] !== "missing@example.com" ? [{ id: "user-1" }] : [] };
+    return { rows: sql.startsWith("SELECT u.id::text AS id FROM auth.users u") && values?.[0] !== "missing@example.com" ? [{ id: "user-1" }] : [] };
   });
   const saved = {
     url: process.env.SUPABASE_URL,

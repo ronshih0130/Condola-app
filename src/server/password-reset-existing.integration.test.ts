@@ -1,4 +1,5 @@
-/** PLT-81-AC11: a password reset is for accounts that already have a password. Disposable clone, fake transport and fake
+/** PLT-81-AC11: a password reset is for accounts that already have a password, and for people who joined with LINE and
+ * proved the address with our code. Disposable clone, fake transport and fake
  * Auth provider, real transactions. Every account here is made by the app's own steps. */
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -9,11 +10,14 @@ import { buildStoredConsent } from "./consent";
 import { addCoTenant } from "./cotenants";
 import { query } from "./db";
 import { createLease } from "./domain";
-import { ORG_ID } from "./ids";
+import { ORG_ID, ORG2_ID } from "./ids";
+import { sendInviteEmailCode } from "./line/invite-email-code";
+import { acceptLineLink } from "./line/login-link";
 import { useEmailBinding as setEmailBinding } from "./mail";
 import { MAIL_DAILY_KEY } from "./mail-limit";
 import { issuePortalInvite } from "./portal-invite";
 import { confirmSupabaseAccessToken, confirmSupabaseTokenHash } from "./signup";
+import { actionConfirmSupabaseHash } from "./signup-actions";
 import { directoryContactEditView, editDirectoryContact } from "./tenant-directory-edit";
 import { cloneTestDatabase } from "./test-database-clone";
 
@@ -96,6 +100,27 @@ const WAYS: Record<string, () => Promise<Account>> = {
     return accountOf(contact);
   },
 };
+/** Joined with LINE, on an account that asks for our code from the mail first (PLT-59). */
+async function withCode(enter = true): Promise<Account> {
+  const { lease: leaseId, contact } = await lease(), account = await accountOf(contact);
+  // Another company has invited this address too, so LINE alone doesn't open the account.
+  await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','invited')", [ORG2_ID, account.user]);
+  const invite = await issuePortalInvite(staff, { kind: "tenant", contactId: contact, pageId: leaseId, leaseId }, origin);
+  assert.ok(!invite.activated);
+  const joining = await line({ token: invite.token, id: "", contact, lease: leaseId, email: "", kind: "tenant" });
+  await joining.callback(await joining.start());
+  let code = "";
+  await sendInviteEmailCode(joining.flow, joining.proof, async message => {
+    assert.equal(message.to, account.email);
+    code = /驗證碼是 (\d{6})，/.exec(message.text)![1];
+    return { ok: true, messageId: randomUUID(), provider: "cloudflare" };
+  });
+  if (enter) await acceptLineLink({ flow: joining.flow, emailCode: code, consentTextKey: "line.binding.v1", portalConsent: "true" }, joining.proof, joining.resolve, meta, "invite");
+  await query("DELETE FROM org_members WHERE org_id=$1 AND user_id=$2", [ORG2_ID, account.user]);
+  const codes = (await query("SELECT consumed_at IS NOT NULL AS entered FROM app.plt59_email_codes WHERE user_id=$1", [account.user])).rows;
+  assert.deepEqual(codes, [{ entered: enter }]);
+  return account;
+}
 async function withPassword(): Promise<Account> {
   const f = await fixture();
   assert.ok((await web(f)).ok);
@@ -126,6 +151,24 @@ async function ask(email: string) {
   process.env.MAIL_ALLOWED_RECIPIENTS = email.toLowerCase(); // A mail to this address would go out.
   const before = await slots(), answer = await requestPasswordReset(email, origin);
   return { answer, sent: [...sent], asked: [...asked], slots: await slots() - before };
+}
+const NOBODY = { answer: { token: null }, sent: [], asked: [], slots: 1 };
+/** Asking, a link of ours and one of the provider's all do nothing, with the same answers as for an unknown address. */
+async function refused(t: Parameters<typeof provider>[0], account: Account) {
+  const link = randomUUID(), recovery = randomUUID(), expired = { ok: false, error: "expired" };
+  await query("INSERT INTO auth_password_resets(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')", [account.user, hash(link)]);
+  await query("UPDATE auth.users SET recovery_token=$2, recovery_sent_at=now() WHERE id=$1", [account.user, recovery]);
+  const before = await state(account.user);
+  assert.equal(before.password, "");
+  assert.deepEqual([await ask(account.email), await ask(address())], [NOBODY, NOBODY]);
+  assert.equal(await describeReset(link), "expired");
+  assert.deepEqual(await resetPassword(link, NEXT, NEXT), expired);
+  provider(t, account);
+  assert.deepEqual([await ask(account.email), await ask(address())], [NOBODY, NOBODY]);
+  assert.equal(await describeRecoveryHash(recovery, "recovery"), "expired");
+  assert.deepEqual(await completePasswordReset({ tokenHash: recovery, type: "recovery", password: NEXT, confirm: NEXT }), expired);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(await state(account.user), before);
 }
 const jwt = () => {
   const iat = Math.floor(Date.now() / 1000);
@@ -190,4 +233,60 @@ test("PLT-81-AC11 joining with the invitation still sets the password of a prepa
   assert.ok((await web({ token: invite.token, id: "", contact, lease: leaseId, email: "", kind: "tenant" })).ok);
   assert.equal(await verifyPassword(account.email, password), account.user);
   assert.deepEqual((await ask(account.email)).sent, [account.email]);
+});
+
+test("PLT-81-AC11 joined with LINE and entered the code: the reset sets the first password, LINE stays, sessions end", async t => {
+  const lineOf = (user: string) => one(`SELECT (SELECT jsonb_agg(to_jsonb(i)) FROM app.b033_line_identities i WHERE i.user_id=$1) AS identities,
+    (SELECT jsonb_agg(to_jsonb(l)) FROM line_account_links l JOIN app.b033_line_identities i ON i.id=l.login_identity_id WHERE i.user_id=$1) AS links`, [user]);
+  for (const hosted of [false, true]) {
+    noProvider();
+    const account = await withCode(), before = await state(account.user), connected = await lineOf(account.user);
+    assert.deepEqual([before.password, before.sessions], ["", 1]);
+    assert.equal(connected.identities[0].status, "linked");
+    assert.equal(connected.links[0].status, "linked");
+    if (hosted) {
+      const recovery = randomUUID();
+      provider(t, account);
+      assert.deepEqual(await ask(account.email), { answer: { token: null }, sent: [account.email], asked: ["/auth/v1/admin/generate_link"], slots: 1 }, "the reset stayed away");
+      await query("UPDATE auth.users SET recovery_token=$2, recovery_sent_at=now() WHERE id=$1", [account.user, recovery]);
+      assert.equal(await describeRecoveryHash(recovery, "recovery"), "ready");
+      assert.equal((await completePasswordReset({ tokenHash: recovery, type: "recovery", password: NEXT, confirm: NEXT })).ok, true);
+      noProvider();
+    } else {
+      const { answer, sent } = await ask(account.email);
+      assert.deepEqual(sent, [account.email], "the reset stayed away");
+      assert.equal(await describeReset(answer.token!), "ready");
+      assert.deepEqual(await resetPassword(answer.token!, NEXT, NEXT), { ok: true, othersEnded: true });
+    }
+    assert.equal(await verifyPassword(account.email, NEXT), account.user);
+    assert.deepEqual(await lineOf(account.user), connected);
+    assert.equal((await state(account.user)).sessions, 0);
+  }
+});
+
+test("PLT-81-AC11 a code that was sent and never entered proves nothing", async t => refused(t, await withCode(false)));
+
+test("PLT-81-AC11 a code proves the address of then, for that account only", async t => {
+  const account = await withCode(), proved = account.email, now = address();
+  await query("UPDATE auth.users SET email=$2 WHERE id=$1", [account.user, now]);
+  await refused(t, { user: account.user, email: now });
+  noProvider();
+  // Another account has the proved address now.
+  const other = await accountOf((await lease()).contact);
+  await query("UPDATE auth.users SET email=$2 WHERE id=$1", [other.user, proved]);
+  await refused(t, { user: other.user, email: proved });
+});
+
+test("PLT-81-AC11 the confirmation step of a company sign-up refuses a link of another kind without asking the provider", async t => {
+  const account = await withPassword(), before = await state(account.user);
+  provider(t, account);
+  for (const type of ["recovery", "magiclink", "invite", "email_change", "Recovery "]) {
+    const form = new FormData();
+    form.set("token_hash", randomUUID());
+    form.set("type", type);
+    asked.length = 0;
+    await assert.rejects(actionConfirmSupabaseHash(form), (error: { digest?: string }) => /^NEXT_REDIRECT;.*;\/signup\/confirm\?expired=1;/.test(error.digest ?? ""), type);
+    assert.deepEqual(asked, [], type);
+  }
+  assert.deepEqual(await state(account.user), before);
 });

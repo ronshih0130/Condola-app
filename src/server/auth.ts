@@ -20,7 +20,7 @@ import { lineLoginEnabled } from "./demo";
 import { errorLogFields, FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
-import { answerInTime, connectionLost, dropSetUpsOn, dropStepsOn, endSessionsOn, HAS_PASSWORD, HOLD_LIMIT, lockPersonOn, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
+import { answerInTime, connectionLost, dropSetUpsOn, dropStepsOn, endSessionsOn, HOLD_LIMIT, lockPersonOn, MAY_RESET, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
 import { authEmailTaken } from "./portal-login";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "./portal-tenant-gate";
 import {
@@ -802,12 +802,13 @@ export async function verifyRecoveryTokenHash(tokenHash: string) {
   return { ok: true as const, token };
 }
 
-/** The account that may set a new password: it has one already. An account without a password signs in with LINE or
- * joins with its invitation, so it is treated like an address without an account. A failed read sends nothing. */
+/** The account that may set a new password: it has one, or its person proved this address with our code. Any other account
+ * signs in with LINE or joins with its invitation, so it is treated like an address without an account. A failed read
+ * sends nothing. */
 async function resettableAccount(email: string) {
   try {
     const row = await query<{ id: string }>(
-      `SELECT id::text AS id FROM auth.users WHERE lower(email::text) = lower($1) AND ${HAS_PASSWORD}`,
+      `SELECT u.id::text AS id FROM auth.users u WHERE lower(u.email::text) = lower($1) AND ${MAY_RESET}`,
       [email],
     );
     if (!row.rows[0]) return null;
@@ -917,14 +918,14 @@ export async function completePasswordReset(input: {
 export async function resetPassword(token: string, password: string, confirm: string) {
   if (password !== confirm) return { ok: false as const, error: "mismatch" as const };
   if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const };
-  const row = await query<{ id: string; user_id: string; expires_at: Date; used_at: Date | null; has_password: boolean }>(
+  const row = await query<{ id: string; user_id: string; expires_at: Date; used_at: Date | null; may_reset: boolean }>(
     `SELECT id::text, user_id::text, expires_at, used_at,
-            EXISTS (SELECT 1 FROM auth.users u WHERE u.id = user_id AND ${HAS_PASSWORD}) AS has_password
+            EXISTS (SELECT 1 FROM auth.users u WHERE u.id = user_id AND ${MAY_RESET}) AS may_reset
        FROM auth_password_resets WHERE token_hash = $1`,
     [sha256(token)],
   );
   const reset = row.rows[0];
-  if (!reset || !reset.has_password || reset.used_at || reset.expires_at.getTime() <= Date.now()) {
+  if (!reset || !reset.may_reset || reset.used_at || reset.expires_at.getTime() <= Date.now()) {
     return { ok: false as const, error: "expired" as const };
   }
   await setUserPassword(reset.user_id, password);
@@ -936,14 +937,14 @@ export async function resetPassword(token: string, password: string, confirm: st
 }
 
 export async function describeReset(token: string) {
-  const row = await query<{ expires_at: Date; used_at: Date | null; has_password: boolean }>(
+  const row = await query<{ expires_at: Date; used_at: Date | null; may_reset: boolean }>(
     `SELECT expires_at, used_at,
-            EXISTS (SELECT 1 FROM auth.users u WHERE u.id = user_id AND ${HAS_PASSWORD}) AS has_password
+            EXISTS (SELECT 1 FROM auth.users u WHERE u.id = user_id AND ${MAY_RESET}) AS may_reset
        FROM auth_password_resets WHERE token_hash = $1`,
     [sha256(token)],
   );
   const reset = row.rows[0];
-  if (!reset || !reset.has_password || reset.used_at || reset.expires_at.getTime() <= Date.now()) return "expired" as const;
+  if (!reset || !reset.may_reset || reset.used_at || reset.expires_at.getTime() <= Date.now()) return "expired" as const;
   return "ready" as const;
 }
 
@@ -965,9 +966,9 @@ function pgCode(error: unknown) {
  */
 async function readRecoverySentAt(sql: string, hash: string, now: number): Promise<"ready" | "expired" | "missing"> {
   try {
-    const row = await query<{ sent_at: Date | null; has_password: boolean }>(sql, [hash]);
+    const row = await query<{ sent_at: Date | null; may_reset: boolean }>(sql, [hash]);
     if (!row.rows[0]) return "missing";
-    if (!row.rows[0].has_password) return "expired";
+    if (!row.rows[0].may_reset) return "expired";
     return recoverySentAtStatus(row.rows[0].sent_at, now);
   } catch (error) {
     const code = pgCode(error);
@@ -983,13 +984,13 @@ export async function describeRecoveryHash(tokenHash: string, type: string, now 
   if (!hash || type.trim().toLowerCase() !== "recovery") return "expired";
   if (!process.env.DATABASE_URL) return "expired";
   const fromUser = await readRecoverySentAt(
-    `SELECT recovery_sent_at AS sent_at, ${HAS_PASSWORD} AS has_password FROM auth.users WHERE recovery_token = $1 AND recovery_token <> ''`,
+    `SELECT recovery_sent_at AS sent_at, ${MAY_RESET} AS may_reset FROM auth.users u WHERE recovery_token = $1 AND recovery_token <> ''`,
     hash,
     now,
   );
   if (fromUser !== "missing") return fromUser;
   const fromToken = await readRecoverySentAt(
-    `SELECT coalesce(u.recovery_sent_at, t.created_at AT TIME ZONE 'UTC') AS sent_at, ${HAS_PASSWORD} AS has_password
+    `SELECT coalesce(u.recovery_sent_at, t.created_at AT TIME ZONE 'UTC') AS sent_at, ${MAY_RESET} AS may_reset
        FROM auth.one_time_tokens t
        JOIN auth.users u ON u.id = t.user_id
       WHERE t.token_hash = $1 AND t.token_type::text = 'recovery_token'`,
