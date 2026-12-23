@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "TEN-59-AC1: one new private helper without grants, and the lease check in app.b086_prepare, app.b086_bytes, app.b086_submit, app.b117_change_report and app.f20_lease_due also accepts an ended lease while one of its bills is open (app.payee_lease_readable). Each body is pinned before and after; signatures, owner, search path and grants are unchanged. No table, policy, trigger, data or flag change."
+}

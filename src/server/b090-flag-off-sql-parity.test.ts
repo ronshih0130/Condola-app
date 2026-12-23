@@ -192,7 +192,8 @@ test("PR-043 (B-090 slice 2): only the v3 繳款 path uses the new pay reader", 
   const view = grep("tenantPayView\\(").filter(file => !/\.test\.tsx?$/.test(file));
   assert.deepEqual(view, ["src/components/v3/tenant/pay-route.tsx", "src/server/b090-tenant-pay.ts"]);
   const route = grep("TenantPayV3Route").filter(file => !/\.test\.tsx?$/.test(file));
-  assert.deepEqual(route, ["src/app/t/pay/page.tsx", "src/components/v3/tenant/pay-route.tsx"]);
+  // Spec-Change: TEN-59-AC1 — an ended lease with an open bill shows the same v3 body on its own page (ended-lease-pay.tsx, /t/history/[leaseId]).
+  assert.deepEqual(route, ["src/app/t/pay/page.tsx", "src/components/ended-lease-pay.tsx", "src/components/v3/tenant/pay-route.tsx"]);
   // The v3 view asks the shared reader only for options origin/main already accepts.
   assert.match(readFileSync("src/server/b090-tenant-pay.ts", "utf8"), /readHistory\(session, leaseId, \{ view: "current", turn: true \}\)/);
 });
@@ -642,6 +643,10 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         .replace('      ...repairCategoryInput(formData),\n', '$&      ...helperDraftInput(formData),\n')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
+        // Spec-Change: TEN-59-AC1 — a tenant's report leads back to the page it was sent from: 繳款, or the ended lease's own page.
+        .replace('import { paymentReturnTo } from "./payment-return-to";\n', '$&import { tenantPayHome } from "../lib/tenant-pay-home";\n')
+        .replace('  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay";\n', '  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : tenantPayHome(formData);\n')
+        .replace('redirect(staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay?done=1");', 'redirect(staff ? back : `${back}?done=1`);')
         // Spec-Change: CoS 12/22 owner links — the owner page also sends which properties it showed
         .replace(/(await updateOwner\(session, ownerId, \{[^}]*propertyIds: propertyIds\(formData\),\n)/, '$1      shownPropertyIds: formData.getAll("shownPropertyId").map(String),\n')
         // Spec-Change: MGT-172 AC7 create-lease result carries the signing outcome

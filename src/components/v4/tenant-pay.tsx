@@ -48,30 +48,31 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
   view: Ready & { account: Account }; locale: Locale; company: string; brand: string; owner: DraftOwner; mode: TenantPayMode; action: ReportAction; screenshots: boolean; anchorMonth?: string;
 }) {
   const copy = brandV3TenantPayCopy(locale), home = brandV3TenantHomeCopy(locale), t = makeT(locale);
+  const page = view.home ?? "/t/pay";
   const { pay, detail, account, currency } = view, money = (minor: number) => moneyLabel(minor, currency, locale);
   if (!oneBill(pay.headline, detail)) return null;
   const party = account.payee === "owner" ? copy.payeeOwner : company, single = singleOwnPending(view);
   const reporting = pay.canReport && (mode.report || Boolean(mode.errorKey));
-  const actions: HistoryActions = { enabled: view.editEnabled === true, company, pending: new Set((view.ownPending ?? []).filter(r => r.id !== single?.id).map(r => r.id)) };
+  const actions: HistoryActions = { enabled: view.editEnabled === true, company, home: view.home, pending: new Set((view.ownPending ?? []).filter(r => r.id !== single?.id).map(r => r.id)) };
   const message = mode.errorKey === "errors.amountOverUnreported" ? copy.overLimit : mode.errorKey ? errorText(t, mode.errorKey) : "";
   const messages: Record<ReportProblem, string> = { amountPositive: copy.amountPositive, overLimit: copy.overLimit, required: errorText(t, "errors.required"), last5: errorText(t, "errors.last5") };
   return <div className="b4"><div className="b4-region"><section className="b4-tenant" data-testid="tenant-pay-v4" data-headline={pay.headline.kind}>
     <BillLead headline={pay.headline} detail={detail} currency={currency} locale={locale} company={party} />
     {pay.waiting && pay.headline.kind !== "reported" ? <p data-testid="tenant-pay-wait">{(pay.waiting.restMinor > 0 ? copy.waitingRest : copy.waiting).replace("{pending}", money(pay.waiting.pendingMinor)).replace("{company}", party).replace("{rest}", money(pay.waiting.restMinor))}</p> : null}
     {single ? <p className="b4-row" data-testid="tenant-report-actions" data-report-id={single.id}>
-      <Link className="b4-lk" href={`/t/pay?edit=${encodeURIComponent(single.id)}`} data-testid="tenant-report-edit">{copy.edit}</Link>
-      <Link className="b4-lk" href={`/t/pay?withdraw=${encodeURIComponent(single.id)}`} data-testid="tenant-report-withdraw">{copy.withdraw}</Link>
+      <Link className="b4-lk" href={`${page}?edit=${encodeURIComponent(single.id)}`} data-testid="tenant-report-edit">{copy.edit}</Link>
+      <Link className="b4-lk" href={`${page}?withdraw=${encodeURIComponent(single.id)}`} data-testid="tenant-report-withdraw">{copy.withdraw}</Link>
     </p> : null}
     {view.noticeMonth ? <p className="b4-note" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p> : null}
     {!detail && pay.headline.kind === "overdue" && pay.owedMinor !== null ? <dl className="b4-facts"><div><dt>{copy.amount}</dt><dd className="num b4-st" data-testid="tenant-pay-amount">{money(pay.owedMinor)}</dd></div></dl> : null}
     <AccountV4 account={account} locale={locale} brand={brand} />
-    {pay.canReport ? <Link className="b4-btn pri wide" href="/t/pay?report=1" data-testid="tenant-pay-report">{copy.report}</Link> : null}
+    {pay.canReport ? <Link className="b4-btn pri wide" href={`${page}?report=1`} data-testid="tenant-pay-report">{copy.report}</Link> : null}
     {detail ? <details><summary className="b4-lk">{home.details}</summary><BillFacts detail={detail} currency={currency} locale={locale} /></details> : null}
     <div className="v3-tenant-pay b4-keep"><TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} actions={actions} anchorMonth={anchorMonth} /></div>
     {reporting ? null : <ReportDraftSweep />}
   </section>
-  {reporting ? <SheetV4 title={copy.formTitle} close={t("i_close")} back="/t/pay"><div className="v3-tenant-pay b4-keep">
-    <TenantReportForm key={mode.renderId} screenshot={screenshots ? { company } : undefined} action={action} owner={owner} currency={currency} restMinor={pay.restMinor}
+  {reporting ? <SheetV4 title={copy.formTitle} close={t("i_close")} back={page}><div className="v3-tenant-pay b4-keep">
+    <TenantReportForm key={mode.renderId} home={view.home} screenshot={screenshots ? { company } : undefined} action={action} owner={owner} currency={currency} restMinor={pay.restMinor}
       defaults={{ amount: groupedMajor(pay.restMinor, currency), paidOn: view.today, last5: view.lastLast5 ?? "", note: "" }}
       lastUsed={view.lastLast5 !== null} needsLast5={currency.trim().toUpperCase() === "TWD"}
       serverError={mode.errorKey ? { field: serverErrorField(mode.errorKey) as ReportField | null, message } : null} messages={messages}

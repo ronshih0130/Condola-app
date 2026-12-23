@@ -12,17 +12,19 @@ type Props = { session: Session; leaseId: string; place: string; company: string
   /** B-064: a notification landing's query (via=n only). */
   landing?: TenantLandingParams;
   /** B-117: ?edit= / ?withdraw= target and the two change actions (used only when the view's gate is ON). */
-  edit?: string; withdraw?: string; change?: ChangeActions };
+  edit?: string; withdraw?: string; change?: ChangeActions;
+  /** TEN-59-AC1: the lease has ended; the page is /t/history/[leaseId]. */
+  ended?: boolean };
 
 /** RT-PAY / RT-REPORT data in its own boundary so the skeleton shows while the readers run (TEN-52-AC5). */
-async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, company, brand, report, errorKey, action, legacy, landing, edit, withdraw, change }: Props) {
+async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, company, brand, report, errorKey, action, legacy, landing, edit, withdraw, change, ended }: Props) {
   // B-064 (via=n only): the page already resolved the notification's lease before its picker fallback
   // (tenantNotificationScope), so this lease — and the legacy fallback's captured lease — is that lease. The route
   // re-checks that it is still held (N-DEEP otherwise) and never shows another lease.
   const landed = landing ? await tenantLanding(session, { ...landing, lease: pageLease }, pageLease) : null;
   if (landed?.state === "denied") return <>{landed.page}</>;
   const leaseId = pageLease, place = pagePlace;
-  const view = await tenantPayView(session, leaseId);
+  const view = await (ended ? tenantPayView(session, leaseId, {}, true) : tenantPayView(session, leaseId));
   // PLT-43-AC8: 繳款 is the parent of every payment and rent notification (line + month anchor); a rejected report that
   // is still the newest one with a redo is its own page (no line).
   const payment = landing && typeof landing.payment === "string" ? landing.payment.toLowerCase() : null;
