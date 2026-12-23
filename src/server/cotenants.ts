@@ -73,6 +73,7 @@ async function removableOn(client: Client, orgId: string, leaseId: string, conta
          OR EXISTS (SELECT 1 FROM maintenance_tickets r WHERE r.org_id=$1 AND r.lease_id=$2 AND (r.reported_by_contact_id=c.id OR r.reported_by_user=c.user_id
               OR EXISTS (SELECT 1 FROM ticket_comments k WHERE k.org_id=$1 AND k.ticket_id=r.id AND k.author_user_id=c.user_id)))
          OR EXISTS (SELECT 1 FROM app.handover_replies h WHERE h.org_id=$1 AND h.lease_id=$2 AND h.actor_id=c.user_id)
+         OR app.mgt204_renewal_answered($1::uuid,$2::uuid,c.id)
          OR EXISTS (SELECT 1 FROM esign_cases e JOIN esign_audit_events a ON a.case_id=e.id WHERE e.org_id=$1 AND e.lease_id=$2
               AND a.event_type='content_open' AND a.payload->>'signerId'=c.user_id::text)
        ) THEN 'joined' ELSE 'allowed' END AS state,

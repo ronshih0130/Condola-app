@@ -10,6 +10,7 @@ import { tenantHomeRead } from "./b090-tenant-home-reader";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
 import { tenantLeaseView, tenantRepairView } from "./b090-tenant-lease-repair";
 import { buildStoredConsent } from "./consent";
+import { answerRenewal, readTenantIntent } from "./b089-tenant-intent";
 import { tenantRecordedAnswer } from "./b088-visit";
 import { conversationMessages } from "./conversations";
 import { addCoTenant, coTenantOptions, removeCoTenant, type AddCoTenant } from "./cotenants";
@@ -423,6 +424,53 @@ test("MGT-204-AC10: who can't be taken out: the main tenant, somebody who joined
   const blocked = await lease({ status: "pending_signature", esign: "sent" }), waitingFor = await add(blocked, fresh());
   await signing(blocked, "sent");
   assert.deepEqual(await remove(blocked, waitingFor), { state: "stale" }, "an unfinished signing names them");
+});
+
+test("MGT-204-AC10: an answer about renewing keeps its person on the lease; the main tenant's answer keeps nobody else", async () => {
+  const keys = ["tenant_intent", "move_out_notice"], before = process.env.MOVE_OUT_NOTICE_ENABLED;
+  for (const key of keys) await query("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  await query("UPDATE organizations SET feature_flags=feature_flags||(SELECT jsonb_object_agg(k,true) FROM unnest($2::text[]) k) WHERE id=$1", [ORG_ID, keys]);
+  process.env.MOVE_OUT_NOTICE_ENABLED = "true";
+  try {
+    const soon = async () => { const l = await lease(); await query("UPDATE leases SET end_date=current_date+40 WHERE id=$1", [l.id]); return l; };
+    const read = (who: Person, l: Made) => readTenantIntent(who.s!, () => l.id) as Promise<{ status: string; revision: number; fingerprint: string; choice: string | null; notice: { planned_on: string | null } }>;
+    const answer = async (who: Person, l: Made, choice: "renew" | "decline", plannedOn?: string) => {
+      const now = await read(who, l);
+      return (await answerRenewal(who.s!, () => ({ leaseId: l.id, requestId: randomUUID(), expectedRevision: now.revision, fingerprint: now.fingerprint, choice, plannedOn }))).status;
+    };
+    const kept = (l: string) => one(`SELECT h.answerer_contact_id::text AS who, v.choice, v.revision, v.recorded_at::text AS at, n.planned_move_out_on::text AS planned FROM app.lease_party_intents h
+      JOIN app.lease_party_intent_versions v ON v.lease_id=h.lease_id AND v.party_key=h.party_key AND v.revision=h.current_revision
+      LEFT JOIN app.lease_move_out_notice_versions n ON n.lease_id=h.lease_id WHERE h.lease_id=$1`, [l]);
+
+    // Somebody who already had an account answers, with a moving-out date: staff can't take them out, and nothing of the answer moves.
+    const l = await soon(), p = await contact(true), leaves = (await one("SELECT (current_date+20)::text AS day")).day;
+    await add(l, { contactId: p.contact, confirmedJoined: true });
+    p.s!.leaseId = l.id;
+    assert.equal((await card(l.id)).coTenants?.remove[p.contact], "allowed", "before the answer");
+    assert.equal(await answer(p, l, "decline", leaves), "saved");
+    const said = await kept(l.id);
+    assert.deepEqual([said.who, said.choice, said.planned], [p.contact, "decline", leaves]);
+    assert.equal((await card(l.id)).coTenants?.remove[p.contact], "joined");
+    assert.deepEqual(await remove(l, p.contact), { state: "joined", name: p.name });
+    assert.deepEqual(await kept(l.id), said);
+    assert.equal((await people(l.id)).length, 2);
+
+    // The main tenant answered and the added person did nothing: they can be taken out, and the answer stays.
+    const other = await soon(), q = await contact(true);
+    await add(other, { contactId: q.contact, confirmedJoined: true });
+    q.s!.leaseId = other.id;
+    assert.equal(await answer(other.main, other, "renew"), "saved");
+    const main = await kept(other.id);
+    assert.deepEqual([main.who, main.choice], [other.main.contact, "renew"]);
+    assert.equal((await remove(other, q.contact)).state, "saved");
+    assert.deepEqual(await kept(other.id), main);
+    assert.equal((await read(other.main, other)).choice, "renew");
+    await assert.rejects(answer(q, other, "decline", leaves), "taken out: no answer from them any more");
+
+    // The function answers the server only.
+    const allowed = async (role: string) => (await one("SELECT has_function_privilege($1,'app.mgt204_renewal_answered(uuid,uuid,uuid)','EXECUTE') AS yes", [role])).yes;
+    assert.deepEqual([await allowed("anon"), await allowed("authenticated"), await allowed("service_role")], [false, false, true]);
+  } finally { if (before === undefined) delete process.env.MOVE_OUT_NOTICE_ENABLED; else process.env.MOVE_OUT_NOTICE_ENABLED = before; }
 });
 
 test("MGT-204-AC11: only an administrator or manager of this company, with the switch on; who and when are kept", async () => {
