@@ -44,7 +44,8 @@ function AccountV4({ account, locale, brand }: { account: Account; locale: Local
 }
 
 /** Brand 4.0 租客繳款 (first-wave.md): the amount, where to pay, 「回報已繳」, then the wait. The form itself is the 3.0 one. */
-export function TenantPayV4({ view, locale, company, brand, owner, mode, action, screenshots, anchorMonth }: {
+export function TenantPayV4({ view, locale, company, brand, owner, mode, action, screenshots, anchorMonth, endedLine }: {
+  /** TEN-64-AC4 */ endedLine?: ReactNode;
   view: Ready & { account: Account }; locale: Locale; company: string; brand: string; owner: DraftOwner; mode: TenantPayMode; action: ReportAction; screenshots: boolean; anchorMonth?: string;
 }) {
   const copy = brandV3TenantPayCopy(locale), home = brandV3TenantHomeCopy(locale), t = makeT(locale);
@@ -68,6 +69,7 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
     <AccountV4 account={account} locale={locale} brand={brand} />
     {pay.canReport ? <Link className="b4-btn pri wide" href={`${page}?report=1`} data-testid="tenant-pay-report">{copy.report}</Link> : null}
     {detail ? <details><summary className="b4-lk">{home.details}</summary><BillFacts detail={detail} currency={currency} locale={locale} /></details> : null}
+    {endedLine}
     <div className="v3-tenant-pay b4-keep"><TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} /></div>
     {reporting ? null : <ReportDraftSweep />}
   </section>

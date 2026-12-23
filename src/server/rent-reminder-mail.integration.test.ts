@@ -99,6 +99,7 @@ test("a tenant gets one mail 3 days before the due date and one on the first day
   assert.equal(mails[0].to, TENANT);
   assert.equal(mails[0].subject, `[測試] 租多啦｜4 月帳單將於 ${y}年${m}月${d}日 到期`);
   assert.match(mails[0].text!, /4 月帳單尚欠 NT\$18,500/);
+  assert.ok(mails[0].text!.includes(`/t/pay?lease=${bill.lease}&via=n`), "TEN-64-AC7: the link names the lease");
   await due(bill.invoice, -1);
   assert.equal((await run()).accepted, 1);
   assert.equal(mails[1].subject, "[測試] 租多啦｜4 月帳單已過繳款日");

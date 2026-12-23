@@ -582,6 +582,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
+    "@/server/ended-lease-bills": recordingDependency("v3:@/server/ended-lease-bills", calls), "@/components/v3/tenant/ended-bills": {}, "@/lib/tenant-pay-home": {},
     "@/components/pdf-download-button": { PdfDownloadButton: stub("pdf") },
     "@/components/first-period-summary": { FirstPeriodSummary: stub("first-period") },
     "@/i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({ title: "x", notice: "x", current: "x", historical: "x", uploaded: "x", view: "x", download: "x" }) },

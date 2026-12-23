@@ -14,10 +14,12 @@ type Props = { session: Session; leaseId: string; place: string; company: string
   /** B-117: ?edit= / ?withdraw= target and the two change actions (used only when the view's gate is ON). */
   edit?: string; withdraw?: string; change?: ChangeActions;
   /** TEN-59-AC1: the lease has ended; the page is /t/history/[leaseId]. */
-  ended?: boolean };
+  ended?: boolean;
+  /** TEN-64-AC4: the line about ended leases, under the running lease's bill. */
+  endedLine?: ReactNode };
 
 /** RT-PAY / RT-REPORT data in its own boundary so the skeleton shows while the readers run (TEN-52-AC5). */
-async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, company, brand, report, errorKey, action, legacy, landing, edit, withdraw, change, ended }: Props) {
+async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, company, brand, report, errorKey, action, legacy, landing, edit, withdraw, change, ended, endedLine }: Props) {
   // B-064 (via=n only): the page already resolved the notification's lease before its picker fallback
   // (tenantNotificationScope), so this lease — and the legacy fallback's captured lease — is that lease. The route
   // re-checks that it is still held (N-DEEP otherwise) and never shows another lease.
@@ -43,10 +45,10 @@ async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, co
   const existingScreenshot = screenshots && editTarget ? await screenshotListed(session, editTarget.id).catch(() => false) : false;
   const notice = landed?.state === "ok" ? <TenantLandingNotice session={session} landing={landed} line={Boolean(landed.context) && !own} /> : null;
   const owner = { userId: session.userId, orgId: session.orgId, leaseId };
-  if (tenantPayFitsV4(view, mode) && await pageBrandV4(session.orgId)) return <>{notice}<TenantPayV4 view={view} locale={session.locale} company={company} brand={brand} owner={owner} mode={mode} action={action} screenshots={screenshots} anchorMonth={anchor} /></>;
+  if (tenantPayFitsV4(view, mode) && await pageBrandV4(session.orgId)) return <>{notice}<TenantPayV4 view={view} locale={session.locale} company={company} brand={brand} owner={owner} mode={mode} action={action} screenshots={screenshots} anchorMonth={anchor} endedLine={endedLine} /></>;
   return <>{notice}<TenantPayState view={view} locale={session.locale} place={place} company={company} brand={brand} owner={owner} mode={mode} action={action} change={change}
     screenshots={screenshots} existingScreenshot={existingScreenshot}
-    legacy={view.state === "off" ? await legacy() : null} anchorMonth={anchor} /></>;
+    legacy={view.state === "off" ? await legacy() : null} anchorMonth={anchor} endedLine={endedLine} /></>;
 }
 
 export function TenantPayV3Route(props: Props) {

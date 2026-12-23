@@ -169,7 +169,7 @@ export function TenantPayHistory({ lines, today, locale, older = false, ownOnly 
  * RT-PAY 「繳款・這個月要繳」. The lead is RT-HOME's sentence without the greeting (待繳: 「{月} 月租金 NT${amount}，{date} 前繳。」).
  * 「回報已繳」 is the page's only solid button, hidden when nothing is owed or everything is already reported.
  */
-export function TenantPayV3({ view, locale, place, company, brand, notice, anchorMonth }: { view: Ready; locale: Locale; place: string; company: string; brand: string; notice?: string; anchorMonth?: string }) {
+export function TenantPayV3({ view, locale, place, company, brand, notice, anchorMonth, endedLine }: { endedLine?: ReactNode; view: Ready; locale: Locale; place: string; company: string; brand: string; notice?: string; anchorMonth?: string }) {
   const copy = brandV3TenantPayCopy(locale);
   const { pay } = view;
   const badge = badgeOf(pay.badge, view.currency, locale);
@@ -194,6 +194,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
     </div>
     {view.noticeMonth && view.account?.kind==="account" ? <p className="t-pay-card" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p>:null}
     {view.account ? <TenantPayAccountCard account={view.account} locale={locale} brand={brand} home={view.home} /> : null}
+    {endedLine}
     <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} />
     <ReportDraftSweep />
   </section>;
@@ -300,9 +301,9 @@ export function TenantWithdrawV3({ view, report, locale, company, errorKey, rend
 }
 
 /** RT-REPORT opens on 「回報已繳」 (?report=1) or after a failed send (the action bounces back with ?error). */
-export function TenantPayState({ view, locale, place, company, brand, owner, mode, action, legacy, change, anchorMonth, screenshots = false, existingScreenshot = false }: {
+export function TenantPayState({ view, locale, place, company, brand, owner, mode, action, legacy, change, anchorMonth, endedLine, screenshots = false, existingScreenshot = false }: {
   view: TenantPayView; locale: Locale; place: string; company: string; brand: string; owner: DraftOwner; mode: TenantPayMode; action: ReportAction; legacy: ReactNode;
-  change?: ChangeActions; anchorMonth?: string; screenshots?: boolean; existingScreenshot?: boolean;
+  change?: ChangeActions; anchorMonth?: string; /** TEN-64-AC4 */ endedLine?: ReactNode; screenshots?: boolean; existingScreenshot?: boolean;
 }) {
   if (view.state === "off") return <>{legacy}</>;
   if (view.state === "error") return <TenantPayError locale={locale} home={view.home} />;
@@ -311,16 +312,16 @@ export function TenantPayState({ view, locale, place, company, brand, owner, mod
   if (target && view.editEnabled === true && change) {
     const copy = brandV3TenantPayCopy(locale);
     if (mode.errorKey === "errors.reportConfirmed")
-      return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} notice={copy.raceConfirmed.replace("{company}", waitingParty(view, locale, company))} />;
+      return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} endedLine={endedLine} notice={copy.raceConfirmed.replace("{company}", waitingParty(view, locale, company))} />;
     const own = (view.ownPending ?? []).find(r => r.id === target);
     if (own && mode.edit) return <TenantEditV3 screenshots={screenshots} existingScreenshot={existingScreenshot} view={view} report={own} locale={locale} company={company} owner={owner} errorKey={mode.errorKey} renderId={mode.renderId} action={change.edit} />;
     if (own) return <TenantWithdrawV3 leaseId={owner.leaseId} view={view} report={own} locale={locale} company={company} errorKey={mode.errorKey} renderId={mode.renderId} action={change.withdraw} />;
     const confirmed = view.history.some(line => line.reports.some(r => r.id === target && r.status === "confirmed"));
-    return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand}
+    return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} endedLine={endedLine}
       notice={confirmed ? copy.confirmedLine.replace("{company}", company) : undefined} />;
   }
   if ((mode.report || mode.errorKey) && (view.pay.canReport || mode.errorKey)) {
     return <TenantReportV3 screenshots={screenshots} view={view} locale={locale} company={company} owner={owner} errorKey={mode.errorKey} renderId={mode.renderId} action={action} />;
   }
-  return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} anchorMonth={anchorMonth} />;
+  return <TenantPayV3 view={view} locale={locale} place={place} company={company} brand={brand} anchorMonth={anchorMonth} endedLine={endedLine} />;
 }

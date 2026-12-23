@@ -250,7 +250,7 @@ function writeFailure(result: Result<unknown>) {
 const show = (rev: string, path: string) => execFileSync("git", ["show", `${rev}:${path}`], { encoding: "utf8" });
 type PayCase = { leases: unknown[]; leaseId: string | null; history: unknown; money: unknown };
 // B-117: the 修改／撤回 actions are passed to the v3 body only (recorded like the report action).
-const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions"]; // B-064: the notification landing (via=n) is v3-only
+const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions", "@/server/ended-lease-bills", "@/components/v3/tenant/ended-bills"]; // TEN-64: Brand 3.0 only; B-064: the notification landing (via=n) is v3-only
 
 async function runPayPage(pageSource: string, libSource: string, c: PayCase, params: Record<string, unknown>) {
   const log: unknown[][] = [];
@@ -278,7 +278,7 @@ async function runPayPage(pageSource: string, libSource: string, c: PayCase, par
   const lib = jsx(libSource, name => { if (name in shared) return shared[name]; throw new Error(`Unmocked lib dependency: ${name}`); });
   const mocks: Record<string, unknown> = {
     ...shared,
-    "@/lib/tenant-lease": lib,
+    "@/lib/tenant-lease": lib, "@/lib/tenant-pay-home": {},
     "@/server/brand-v3": { brandV3EnabledForOrg: async (orgId: string) => { log.push(["flag", orgId]); return false; } },
     "@/server/consent-gate": { requireCurrentConsent: record("consent", undefined) },
     "@/server/brand-v2": { brandV2EnabledForOrg: record("brand_v2", true) },

@@ -15,6 +15,10 @@ import { TenantPayee } from "@/components/tenant-payee";
 import { TenantBillSummary, TenantPaymentHistory } from "@/components/tenant-payment-history";
 import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
 import { tenantPaymentHistory } from "@/server/tenant-payment-history";
+import { tenantEndedLeaseBills } from "@/server/ended-lease-bills";
+import { EndedBillList, EndedBillsFailed, EndedBillsLine, EndedLeasesLink } from "@/components/v3/tenant/ended-bills";
+import { ENDED_BILLS_PATH, endedLeaseHome } from "@/lib/tenant-pay-home";
+import { redirect } from "next/navigation";
 import { getSession } from "@/server/session";
 import { actionRecordPayment } from "@/server/actions";
 import { actionEditTenantReport, actionWithdrawTenantReport } from "@/server/b117-report-actions";
@@ -22,7 +26,7 @@ import { TenantPayV3Route } from "@/components/v3/tenant/pay-route";
 
 export const dynamic = "force-dynamic";
 
-export default async function TenantPayPage({ searchParams }: { searchParams: Promise<{ error?: string; done?: string; cursor?: string | string[]; reportId?: string | string[]; report?: string | string[]; edit?: string | string[]; withdraw?: string | string[] }> }) {
+export default async function TenantPayPage({ searchParams }: { searchParams: Promise<{ error?: string; done?: string; cursor?: string | string[]; reportId?: string | string[]; report?: string | string[]; edit?: string | string[]; withdraw?: string | string[]; ended?: string | string[] }> }) {
   await requireCurrentConsent(undefined, "page");
   // B-090 (OQ-107, REVIEW-CHECKLIST 13): the flag is read right after consent and session, before any data read.
   const current = await getSession();
@@ -30,11 +34,25 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
   // B-064 (via=n only, brand_v3 only): the notification's lease before the picker fallback; a lost lease is N-DEEP.
   const scope = v3 ? await tenantNotificationScope(current, searchParams, "pay") : null;
   if (scope?.state === "denied") return scope.page;
+  // TEN-64 (Brand 3.0 only): the open bills of leases that have ended.
+  const ended = v3 ? await tenantEndedLeaseBills(current) : null;
+  if (ended && (await searchParams).ended === "1") {
+    if (ended.state !== "ready") return <EndedBillsFailed locale={current.locale} href={ENDED_BILLS_PATH} />;
+    if (ended.bills.length) return <EndedBillList bills={ended.bills} locale={current.locale} />;
+  }
   const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease } : await selectedLease(current);
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
   const params = await searchParams;
+  if (!lease && ended) {
+    if (ended.state !== "ready") return <EndedBillsFailed locale={session.locale} href="/t/pay" />;
+    // AC1: one lease, its page. A redirect while the page renders replaces the address, so "back" doesn't come here again.
+    if (ended.bills.length === 1) redirect(endedLeaseHome(ended.bills[0].leaseId));
+    if (ended.bills.length) return <EndedBillList bills={ended.bills} locale={session.locale} />;
+    if (ended.hasEnded) return <><p>{t("i_empty")}</p><EndedLeasesLink locale={session.locale} /></>;
+  }
   if (!lease) return <p>{t("i_empty")}</p>;
+  const endedLine = ended && (ended.state !== "ready" || ended.bills.length > 0) ? <EndedBillsLine result={ended} locale={session.locale} /> : null;
   /** The existing 繳款 body (brand_v3 OFF, and brand_v3 ON while the payment-history gate is off), unchanged. */
   const legacyPay = async () => {
     const cursor = Array.isArray(params.cursor) ? '!' : params.cursor;
@@ -51,6 +69,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
         <TenantBillSummary data={history} locale={session.locale} showLines />
         {history.lease.legacyPayeeVisible && <TenantPayee session={session} leaseId={lease.lease_id} />}
         {history.lease.canReport && <div id="report-payment"><PayDialog leaseId={lease.lease_id} dueMinor={history.bill.balanceMinor} currency={history.bill.currency} label={t("i_report_pay")} returnTo="tenant" /></div>}
+        {endedLine}
         <TenantPaymentHistory v3={v3} data={history} locale={session.locale} pathname="/t/pay" cursor={cursor} selectedReport={reportId} />
         <p className="fn">{t("i_pay_direct", { brand: t("i_brand") })}</p>
       </div>;
@@ -115,6 +134,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
             )}
           </>
         )}
+        {endedLine}
         <p className="fn">{t("i_pay_direct", { brand: t("i_brand") })}</p>
       </div>
     );
@@ -127,6 +147,7 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
       place={displaySampleName([lease.property_name, lease.unit_label, lease.room_label].filter(Boolean).join(' '))}
       report={params.report === "1"} errorKey={typeof params.error === "string" && params.error ? params.error : undefined} legacy={legacyPay}
       edit={typeof params.edit === "string" ? params.edit : undefined} withdraw={typeof params.withdraw === "string" ? params.withdraw : undefined}
+      {...(endedLine && { endedLine })}
       change={{ edit: actionEditTenantReport, withdraw: actionWithdrawTenantReport }}
       // B-064 notification landing (via=n only): the route re-validates its lease and item (PLT-43-AC2, AC8).
       {...((params as Record<string, unknown>).via === "n" ? { landing: params as Record<string, string | string[] | undefined> } : {})} />;
