@@ -1,13 +1,13 @@
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { tx } from "./db";
-import { billWithLeaseDue, readTenantLeaseDue } from "./tenant-lease-due";
+import { billWithLeaseDue, readSignerLeaseBill, readTenantLeaseDue } from "./tenant-lease-due";
 import { consentCoversCurrent, type StoredConsent } from "./consent";
 import { logServerError } from "./errors";
 import { localReminderDate } from "./reminder-foundation";
 import { isUuid } from "./repair-rules";
 import { historyFlagEnabled, safeMinor, summarizeBill } from "./tenant-payment-history-rules";
-import { TENANT_HISTORY_CONTEXT_SQL as ctx, TENANT_HISTORY_PARTY_SQL as party, tenantHistorySessionValid, tenantPaymentHistory } from "./tenant-payment-history";
-import { tenantHomeFacts, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
+import { TENANT_HISTORY_CONTEXT_SQL as ctx, TENANT_HISTORY_OWN_REPORT_SQL as personal, TENANT_HISTORY_PARTY_SQL as party, tenantHistorySessionValid, tenantPaymentHistory } from "./tenant-payment-history";
+import { tenantHomeFacts, tenantReportRedo, withOthersReport, withSignerBill, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
 import { tenantPayState } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
 
@@ -55,15 +55,21 @@ export async function tenantHomeRead(s: Session, leaseId: string, readHistory = 
         `SELECT status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,period_start::text period_start,issue_date::text issued_on,currency::text
          FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,period_start,id`, [s.orgId, leaseId]);
       if (invoices.rows.some(i => i.currency !== lease.currency)) return unavailable;
-      const now = new Date();
+      const now = new Date(), today = localReminderDate(now, lease.timezone);
       const visibleBill = summarizeBill(lease.status, invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), paid: safeMinor(i.paid), balance: safeMinor(i.balance), dueOn: i.due_on })), lease.timezone, now);
       const due = await readTenantLeaseDue(c, s.orgId, leaseId);
       const bill = billWithLeaseDue(visibleBill, due);
       const facts = tenantHomeFacts(
         invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start, issuedOn: i.issued_on, dueDay: lease.due_day })),
-        localReminderDate(now, lease.timezone), due.pendingMinor);
+        today, due.pendingMinor);
       if (visibleBill.balanceMinor !== due.balanceMinor) facts.leaseTotalOnly = true;
-      return { state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts };
+      const known = withSignerBill({ ...bill, currency: lease.currency }, facts, await readSignerLeaseBill(c, s.orgId, leaseId), today);
+      // Only while reports cover the whole bill: did the reader, who signed this running lease, send one of them?
+      const reader = lease.status === "active" && due.balanceMinor > 0 && due.pendingMinor >= due.balanceMinor ? (await c.query<{ signs: boolean; own: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM public.lease_parties sp JOIN public.contacts sc ON sc.org_id=sp.org_id AND sc.id=sp.contact_id WHERE sp.org_id=$1::uuid AND sp.lease_id=$3::uuid
+            AND sp.role IN ('primary','co_tenant') AND sc.user_id=$2::uuid AND sc.is_tenant AND sc.archived_at IS NULL) AS signs,
+          EXISTS (SELECT 1 FROM public.payments p WHERE ${personal} AND p.status='submitted') AS own`, [s.orgId, s.userId, leaseId])).rows[0] : null;
+      return { state: "ready" as const, bill: known.bill, facts: reader ? withOthersReport(known.facts, due.balanceMinor, reader.signs, reader.own) : known.facts };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
     if (home.state !== "ready") return home;
     // TEN-53-AC7: reuse the same admitted TEN-51 turn read as 繳款, only after the home gate is ON.
