@@ -233,6 +233,10 @@ test("MGT-54-AC8/AC10 Brand 3.0: property, lease, invitation, joined; company de
   p = await f.read(); assert.equal(p.step, 2); assert.equal(p.inviteHref, `/m/leases/${first.lease}#tenant-invite`, "SETUP_V3_FIRST_LEASE");
   await db.query(`INSERT INTO invitations(org_id,kind,contact_id,lease_id,code_hash,expires_at) VALUES($1,'tenant',$2,$3,$4,now()+interval '1 day')`, [f.org, second.contact, second.lease, randomUUID()]);
   p = await f.read(); assert.equal(p.step, 3); assert.equal(p.checklist?.completedAt, null);
+  // An invitation nobody can use any more is no invitation; one that was used stays one.
+  await db.query(`UPDATE invitations SET expires_at=now()-interval '1 minute' WHERE org_id=$1`, [f.org]);
+  p = await f.read(); assert.equal(p.step, 2, "SETUP_V3_EXPIRED"); assert.equal(p.inviteHref, `/m/leases/${first.lease}#tenant-invite`);
+  await db.query(`UPDATE invitations SET status='accepted' WHERE org_id=$1`, [f.org]); assert.equal((await f.read()).step, 3);
 });
 
 test("MGT-54-AC8 Brand 3.0: a tenant who joined without a password completes the list; one who only scanned a unit code doesn't", async () => {
@@ -241,6 +245,10 @@ test("MGT-54-AC8 Brand 3.0: a tenant who joined without a password completes the
   let p = await f.read(); assert.equal(p.step, 3, "SETUP_V3_BINDING"); assert.equal(p.tenantJoined, false);
   await db.query(`UPDATE auth.users SET last_sign_in_at=now() WHERE id=$1`, [tenant.user]);
   p = await f.read(); assert.equal(p.step, 4, "SETUP_V3_JOINED"); assert.ok(p.checklist?.completedAt);
+  // A completed list stays completed, and nobody is checked again.
+  const at = p.checklist.completedAt;
+  await db.query(`UPDATE contacts SET archived_at=now() WHERE id=$1`, [tenant.contact]);
+  p = await f.read(); assert.equal(p.step, 4, "SETUP_V3_STAYS"); assert.equal(p.checklist?.completedAt, at);
 });
 
 test("MGT-54-AC2 Brand 3.0: sample data never counts; without a tenant the lease itself opens", async () => {

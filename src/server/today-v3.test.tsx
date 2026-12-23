@@ -390,6 +390,24 @@ test("MGT-210: during set-up the signing rows stand above the checklist, and not
   assert.equal(render({ turns: withSignings(emptyTurns) }), render({ turns: emptyTurns }));
 });
 
+test("MGT-54, Brand 3.0 set-up: a company that already works keeps its rows; the list stands alone only when there are none", () => {
+  const v3 = (step: 0 | 2 | 3): SetupProgress => ({ ...setup(step), v3: true, checklist: setupChecklist([step > 0, step > 1, step > 2, false], null, key => perms.can("admin", key), true) });
+  for (const step of [0, 2, 3] as const) {
+    const html = render({ setup: v3(step) });
+    assert.match(html, /今天有 4 件待你處理/, "SETUP_KEEPS_ROWS"); assert.match(html, /data-testid="today-mine"/); assert.match(html, /data-testid="today-others"/);
+    assert.ok(html.indexOf('data-testid="live-onboarding"') < html.indexOf('data-testid="today-mine"')); assert.match(html, new RegExp(`${step}／4`));
+    assert.doesNotMatch(html, /data-setup-only|v3-today-setup-only|個設定步驟尚未完成/, "the button isn't pinned over the rows");
+    const alone = render({ setup: v3(step), turns: emptyTurns });
+    assert.match(alone, /data-setup-only=""/); assert.match(alone, /個設定步驟尚未完成/); assert.doesNotMatch(alone, /today-mine|today-others|today-clear/);
+  }
+  // A signing alone stays above the list (MGT-210); beside other rows it is one of them.
+  assert.match(render({ setup: v3(2), turns: withSignings(emptyTurns, signing({ mine: true })) }), /data-setup-only=""[^]*sign-company[^]*v3-today-setup-only/);
+  assert.match(render({ setup: v3(2), turns: withSignings(turns, signing({ mine: true })) }), /今天有 5 件待你處理/);
+  // What couldn't be read is not "none".
+  const failed = render({ setup: v3(2), turns: { ...emptyTurns, payments: { state: "unavailable" } } });
+  assert.doesNotMatch(failed, /data-setup-only/); assert.match(failed, /目前無法載入，請再試一次。/); assert.match(failed, /live-onboarding/);
+});
+
 test("MGT-210: signings that wait for others are not repairs in 看全部, and no signing row can be snoozed", () => {
   const many = Array.from({ length: 55 }, (_, i) => signing({ versionId: `b${i}`, companySigner: i % 2 ? "林管理" : null, missing: [{ role: "owner", name: "林屋主" }] }));
   const view = model.todayOverview(withSignings(emptyTurns, ...many));

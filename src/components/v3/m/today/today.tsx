@@ -220,6 +220,14 @@ export function NoBills({ month, preview, locale }: { month: number; preview: bo
         {preview && <Link className="btn txt" href={BILLS_PATH} data-testid="today-preview-bills">{copy.previewLink}</Link>}</div>
     </section></>;
 }
+/** Brand 3.0 set-up: a company that already works keeps its rows; only a page without any shows the checklist alone. A lease
+ * that waits for a signature stands above the checklist (MGT-210), so it isn't counted here. A source that couldn't be read
+ * is not "no rows". */
+function workDuringSetup(loaded: ReturnType<typeof todayOverview>, turns: TodayTurns): boolean {
+  if (loaded.state !== "ready") return loaded.state === "unavailable";
+  const signings = todaySignings(turns);
+  return loaded.missing.length > 0 || loaded.mineCount + loaded.othersCount + loaded.collapsed.length > signings.mine.length + signings.others.length;
+}
 /** T-SETUP (GS-47 = A, R19-SETUP-0): Brand 3.0 steps show only the checklist from 0／4 on. Before those steps: while the next visible setup step is 邀請租客 or 租客加入 (2–3 of 4), 今天 shows only the
  * checklist. Returns the steps still left, or null when normal 今天 applies (flag OFF, 0–1 steps, done, other roles). */
 export function setupOnlyRemaining(setup: SetupProgress | undefined, role: Session["role"]): number | null {
@@ -258,8 +266,8 @@ function SetupCard({ setup, locale, only = false }: { setup: SetupProgress; loca
   const visibleSetup = { ...setup, step: (next?.index ?? 4) as SetupProgress["step"] };
   const cta = resolveEmptyCta({ page: "DASH", setup: visibleSetup, can: permitted });
   if (setup.v3 && !setup.checklist.completedAt) {
-    // On a phone only 「邀請租客」 is pinned above the tab bar.
-    return <div className={`card v3-today-setup${visibleSetup.step >= 2 ? " v3-today-setup-only" : ""}`}><OnboardingProgress progress={visibleSetup} locale={locale} cta={cta} />
+    // On a phone only 「邀請租客」 is pinned above the tab bar, and only while the list stands alone.
+    return <div className={`card v3-today-setup${only && visibleSetup.step >= 2 ? " v3-today-setup-only" : ""}`}><OnboardingProgress progress={visibleSetup} locale={locale} cta={cta} />
       {visibleSetup.step === 0 ? <SetupStart setup={visibleSetup} locale={locale} />
         : visibleSetup.step === 1 && cta.primary ? <EmptyPrimary action={cta.primary} locale={locale} /> : null}
     </div>;
@@ -299,7 +307,7 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
     || (setup.checklistOn && !!setup.checklist && !setup.checklist.completedAt && setup.checklist.steps.some(step => !step.done)));
   const noTurnsDuringSetup = setupPending && (overview.state === "off" || (overview.state === "ready" && !partial && !overview.mineCount && !overview.othersCount));
   const name = session.name.trim();
-  const setupLeft = setupOnlyRemaining(setup, session.role);
+  const setupLeft = setup?.v3 && workDuringSetup(loaded, turns) ? null : setupOnlyRemaining(setup, session.role);
   if (setup && setupLeft !== null) {
     // Checklist only: no turn groups, waiting groups, number block, interim KPIs or supporting line (GS-47). The one
     // exception is a lease that waits for a signature: the first one is usually signed during set-up (MGT-210).
