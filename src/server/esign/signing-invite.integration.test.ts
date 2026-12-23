@@ -2,14 +2,19 @@
 // Synthetic rows in a disposable clone. No mail, LINE or storage call leaves this process.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { PDFDocument } from "pdf-lib";
+import ts from "typescript";
+import { LEASE_COOKIE, ORG_COOKIE } from "../../lib/cookie-names";
 import { acceptInvite, completeSecondFactor, describeInviteForPage, upsertInvitedUser } from "../auth";
 import { fixture, line, meta, password, setup, staff, v3, type Fixture } from "../b005-s2b-test-fixture";
 import { brandV3ReadForOrg } from "../brand-v3";
 import { buildStoredConsent } from "../consent";
 import { query, svc, withClient } from "../db";
+import { resolveIdentity } from "../identity";
 import { ORG_ID } from "../ids";
 import { describeInviteIdentity } from "../invite-identity";
 import { readPortalTokenForSigning } from "../portal-invite";
@@ -180,6 +185,80 @@ for (const kind of ["owner", "tenant"] as const) {
   });
 }
 
+/** The real join actions with the real accept, second step and database; only the request and its cookies are in memory. */
+const here = createRequire(import.meta.url);
+function browser(before: Record<string, string>) {
+  const jar = new Map(Object.entries(before));
+  const cookies = { get: (key: string) => jar.has(key) ? { value: jar.get(key) } : undefined, delete: (key: string) => jar.delete(key),
+    set: (key: string, value: string) => { if (value) jar.set(key, value); else jar.delete(key); } };
+  const request: Record<string, unknown> = {
+    "next/headers": { cookies: async () => cookies, headers: async () => new Headers() },
+    "next/navigation": { redirect: (to: string) => { throw Object.assign(new Error(to), { digest: "NEXT_REDIRECT" }); } },
+    "./session": { readSession: async () => null }, "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
+  };
+  const real = /^(?:@\/lib\/cookie-names|\.\/(?:auth|invite-accept-v3|org-scope|portal-role|public-origin|sign-out|errors|backup|line\/phone-return))$/;
+  const { outputText } = ts.transpileModule(readFileSync(new URL("../auth-actions.ts", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+  const actions = {} as typeof import("../auth-actions");
+  new Function("require", "exports", outputText)((name: string) => request[name]
+    ?? (real.test(name) ? here(name.startsWith("@/") ? `../../${name.slice(2)}` : `.${name}`) : {}), actions);
+  const submit = async (entry: "actionAccept" | "actionAcceptInviteV3" | "actionSecondFactor", fields: Record<string, string>) => {
+    const form = new FormData(); for (const [key, value] of Object.entries(fields)) form.set(key, value);
+    let landed = "";
+    await assert.rejects(actions[entry](form), (error: Error) => { landed = error.message; return "digest" in error; });
+    return new URL(landed, "https://app.test");
+  };
+  return { jar, submit };
+}
+
+for (const kind of ["owner", "tenant"] as const) for (const side of ["before", "after"] as const) for (const factor of [false, true]) {
+  test(`OWN-37-AC4 ${kind} of another company whose id sorts ${side}, ${factor ? "with" : "without"} a second step: an Email join opens the signing's company`, async () => {
+    for (const entry of ["actionAcceptInviteV3", "actionAccept"] as const) {
+      const f = (await signing())[kind], other = (side === "before" ? "0" : "f") + randomUUID().slice(1), secret = randomBase32();
+      const user = await withClient(c => upsertInvitedUser(c, f.email, "Member", password)); assert.ok(user);
+      if (factor) await query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2)", [user, secret]);
+      // The same person is already an owner or tenant there, with a lease the picker remembers.
+      const property = randomUUID(), unit = randomUUID(), lease = randomUUID();
+      await query("INSERT INTO organizations(id,name,country_code,default_currency) VALUES($1,'其他公司','TW','TWD')", [other]);
+      await query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'其他物件','TW','TWD','Asia/Taipei')", [property, other]);
+      await query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'9 樓')", [unit, other, property]);
+      await query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor,deposit_amount_minor)
+        VALUES($1,$2,$3,$4,$4,'pending_signature',current_date,current_date+365,'TWD',0,0)`, [lease, other, property, unit]);
+      const contact = (await query<{ id: string }>("INSERT INTO contacts(org_id,display_name,email,is_owner,is_tenant,user_id) VALUES($1,'同一人',$2,$3,$4,$5) RETURNING id::text",
+        [other, f.email, kind === "owner", kind === "tenant", user])).rows[0].id;
+      if (kind === "tenant") await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [other, lease, contact]);
+      const before = { [ORG_COOKIE]: other, ...(kind === "tenant" ? { [LEASE_COOKIE]: lease } : {}) };
+      const { jar, submit } = browser(before);
+      const chosen = () => Object.fromEntries([ORG_COOKIE, LEASE_COOKIE].flatMap(key => jar.has(key) ? [[key, jar.get(key)!]] : []));
+      const company = () => withClient(async c => (await resolveIdentity(c, user, { preferredOrg: jar.get(ORG_COOKIE) ?? null, envCookie: null,
+        path: new URL(step1(f), "https://app.test").pathname, portalCookie: null, leaseId: jar.get(LEASE_COOKIE) ?? null }))?.orgId);
+      const fields = { token: f.token, mode: "signin", password, confirm: password, consent: "on", orgId: other };
+
+      await submit(entry, { ...fields, password: `${password}-wrong` });
+      assert.deepEqual(chosen(), before, "a refused join changes no choice");
+      assert.equal(await company(), other);
+      let landed = await submit(entry, fields);
+      if (factor) {
+        assert.deepEqual([landed.pathname, landed.searchParams.get("step")], ["/login", "2fa"]);
+        const next = landed.searchParams.get("next")!;
+        assert.deepEqual(chosen(), before, "nor does a join that still needs its second step");
+        await submit("actionSecondFactor", { code: "000000x", next, orgId: other });
+        assert.deepEqual(chosen(), before, "nor a wrong code");
+        landed = await submit("actionSecondFactor", { code: totpCode(secret), next, orgId: other });
+      }
+      assert.equal(entry === "actionAccept" ? landed.pathname + landed.search : landed.searchParams.get("next"), step1(f));
+      assert.deepEqual(chosen(), { [ORG_COOKIE]: ORG_ID });
+      assert.equal(await company(), ORG_ID, "the page they land on belongs to the company that invited them");
+      if (kind === "tenant") {
+        // TEN-63-AC3: the mail finds its lease and its own company while the other company is open, and only for a party.
+        const reader = { ...await joined(f), orgId: other, liveOrgId: other, leaseId: lease };
+        assert.deepEqual(await signingMailLease(reader, f), { leaseId: f.lease, orgId: ORG_ID });
+        assert.equal(await signingMailLease(reader, (await signing()).tenant), null);
+      }
+    }
+  });
+}
+
 test("OWN-37-AC4 another owner's link shows nothing of this property", async () => {
   const s = await signing(), other = await signing(), ordinary = await fixture("owner");
   assert.equal((await read(other.owner))?.property, other.owner.name);
@@ -213,8 +292,8 @@ test("TEN-63-AC3 a signing mail finds its own lease among the reader's leases, w
   const reader = { ...await joined(mine), leaseId: second.lease }, other = await joined(theirs);
   const own = (await tenantLeases(reader)).map(row => row.lease_id);
   assert.deepEqual(own.sort(), [mine.lease, second.lease].sort());
-  assert.equal(await signingMailLease(reader, mine), mine.lease);
-  assert.equal(await signingMailLease(reader, second), second.lease);
+  assert.deepEqual(await signingMailLease(reader, mine), { leaseId: mine.lease, orgId: ORG_ID });
+  assert.deepEqual(await signingMailLease(reader, second), { leaseId: second.lease, orgId: ORG_ID });
   await atStepOne(mine);
   // Another tenant's signing, a signing that does not exist and a mixed pair are the same answer.
   for (const ids of [theirs, { caseId: randomUUID(), versionId: randomUUID() }, { caseId: mine.caseId, versionId: theirs.versionId }])
@@ -228,7 +307,7 @@ test("TEN-63-AC3 / TEN-60-AC14 the mail of a voided signing still opens that lea
   await v3(f);
   const reader = await joined(f);
   await flow.step(staff, { type: "void", caseId: f.caseId, versionId: f.versionId, reason: "Fixture" });
-  assert.equal(await signingMailLease(reader, f), f.lease);
+  assert.deepEqual(await signingMailLease(reader, f), { leaseId: f.lease, orgId: ORG_ID });
   const view = await signerVoidedUI3(reader, f.lease, page(`${f.caseId}/${f.versionId}`));
   assert.equal(view?.versionStatus, "voided");
 });

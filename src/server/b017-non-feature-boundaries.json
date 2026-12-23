@@ -56,8 +56,8 @@
     "sha256": "7a473f66fedbf075fa0f956d172b694649955b80e406a5a6631adf6e30b550c9"
   },
   "src/server/auth-actions.ts#actionSecondFactor": {
-    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority",
-    "sha256": "67829befd2edfdfd60c512590325e4d16b3f71d80033d06baa159174d9266537"
+    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority",
+    "sha256": "8fbfe6b20edde76e0d8975df4fd1f21335bfe81b603fa997f69a2875bf96059d"
   },
   "src/server/auth-actions.ts#actionForgot": {
     "reason": "Recover identity",
@@ -212,12 +212,12 @@
     "sha256": "63455ce21a19b28efe2c1a8b8326e48f2be175b21b21c0baa97850d26944ef71"
   },
   "src/server/auth-actions.ts#actionAccept": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "99990c7665103e2b2ab25ed20e81f1256ab5748f7d694822a53faf6900927edd"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority",
+    "sha256": "6f1846273035c796e6fadeb6e94fc6622071dabeba94fa23dfaebc7663a2276a"
   },
   "src/server/auth-actions.ts#actionAcceptInviteV3": {
-    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "b1f0309b630a4c8a9a8f4fd42b06539ae1674a9a3d868abbeae5c65202ff9f2e"
+    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority",
+    "sha256": "5c803f939fd2ae5be324377aa0004845762c369eed051866ee0eeafa007c8cbd"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",

@@ -569,7 +569,7 @@ const inviteHome = { tenant: "/t", owner: "/o/statements", team_member: "/auth/c
  * wait, no code is read, right or wrong: the answer is "locked", and the challenge and backup codes stay as they are.
  */
 export async function completeSecondFactor(handle: string, code: string, meta: RequestMeta):
-  Promise<SignInResult & { backupCodes?: string[]; inviteDestination?: string }> {
+  Promise<SignInResult & { backupCodes?: string[]; inviteDestination?: string; inviteOrgId?: string }> {
   const ref = challengeReference(handle);
   if (!ref) return { ok: false, error: "invalid" };
   const challengeId = ref.id;
@@ -593,7 +593,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
       const challenge = await challengeOn(client, challengeId, true);
       if (!challenge || !sameLineage(peek, challenge)) return refuse();
       const userId = challenge.user_id;
-      let inviteDestination: string | undefined;
+      let inviteDestination: string | undefined, inviteOrgId: string | undefined;
       let context: MintContext = { lineage: { method: "none" } };
       if (challenge.method === "email") context = {};
       if (ref.invitationId) {
@@ -604,6 +604,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
         )).rows[0];
         if (!invite) return refuse();
         inviteDestination = inviteHome[invite.kind];
+        if (invite.kind !== "team_member") inviteOrgId = invite.org_id;
         context.hint = { role: invite.kind === "team_member" ? "staff" : invite.kind, orgId: invite.org_id };
       }
       if (challenge.method === "line") {
@@ -674,7 +675,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
       await writeAudit(await primaryOrg(userId, client), userId, "sign_in", { remember: challenge.remember }, client);
       await clearSecondStep(client, userId, challenge.purpose);
       await client.query("COMMIT");
-      return { token, remember: challenge.remember, codes, inviteDestination, userId };
+      return { token, remember: challenge.remember, codes, inviteDestination, inviteOrgId, userId };
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw error;
@@ -686,7 +687,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
   const inviteDestination = (done.inviteDestination && ref.invitationId
     && await acceptedInviteLanding(ref.invitationId, done.userId)) || done.inviteDestination;
   return { ok: true, token: done.token, remember: done.remember, backupCodes: done.codes,
-    ...(inviteDestination ? { inviteDestination } : {}) };
+    ...(inviteDestination ? { inviteDestination } : {}), ...(done.inviteOrgId ? { inviteOrgId: done.inviteOrgId } : {}) };
 }
 
 async function sandboxOnlyAccount(email: string) {
@@ -1618,6 +1619,7 @@ async function acceptPortalInvite(
     role: null,
     kind,
     destination,
+    orgId: row.org_id,
   };
 }
 

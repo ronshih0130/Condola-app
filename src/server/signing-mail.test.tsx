@@ -26,18 +26,19 @@ function load(path: string, mocks: Record<string, unknown>) {
     ?? here(name.startsWith("@/") ? fileURLToPath(new URL(name.slice(2), src)) : name), exports);
   return exports;
 }
-type State = { session?: Record<string, unknown> | null; consent?: boolean; v3?: boolean; found?: string | null; fail?: boolean };
+type State = { session?: Record<string, unknown> | null; consent?: boolean; v3?: boolean; ownV3?: boolean; found?: string | null; fail?: boolean };
+/** The signing belongs to "firm"; the reader's open company is "org". `v3` is the signing's company, `ownV3` the reader's. */
 async function open(address: string, state: State = {}) {
   const session = state.session === undefined ? { kind: "tenant", orgId: "org", userId: "user" } : state.session, reads: unknown[] = [];
   const { GET } = load("app/t/lease/signing/route.ts", {
     "next/navigation": { redirect },
     "@/server/session": { readSession: async () => session },
     "@/server/consent-gate": { requireCurrentConsent: async () => state.consent === false ? new Response(null, { status: 403 }) : null },
-    "@/server/brand-v3": { brandV3EnabledForOrg: async () => state.v3 !== false },
+    "@/server/brand-v3": { brandV3EnabledForOrg: async (id: string) => (id === "firm" ? state.v3 : state.ownV3) !== false },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s },
     "@/server/errors": { logServerError() {} },
     "@/server/b064-notification-landing": { landingResponse },
-    "@/server/signing-mail": { signingMailLease: async (_s: unknown, ids: unknown) => { reads.push(ids); if (state.fail) throw Error("private"); return state.found ?? null; } },
+    "@/server/signing-mail": { signingMailLease: async (_s: unknown, ids: unknown) => { reads.push(ids); if (state.fail) throw Error("private"); return state.found ? { leaseId: state.found, orgId: "firm" } : null; } },
   });
   try {
     const answer = await (GET as unknown as (r: Request) => Promise<Response>)(new Request(`https://app.test${address}`));
@@ -63,10 +64,20 @@ test("TEN-63-AC3 not yours, unknown and malformed get one answer: no access, no 
   assert.deepEqual([failed.to, failed.cookie], ["/t/notifications?busy=1", null]);
 });
 
-test("TEN-63-AC3 brand_v3 OFF reads no lease, sets no cookie and shows today's page", async () => {
-  const answer = await open(target, { v3: false, found: lease });
-  assert.deepEqual([answer.to, answer.cookie, answer.reads], [opened, null, []]);
-  assert.equal((await open("/t/lease/signing?caseId=x&versionId=y", { v3: false })).to, "/t/lease");
+test("TEN-63-AC3 the setting of the signing's company decides, whichever company the reader has open", async () => {
+  const theirsOff = await open(target, { ownV3: false, found: lease });
+  assert.equal(theirsOff.to, opened);
+  assert.equal(theirsOff.cookie, landingResponse({ location: "/", leaseCookie: lease }, {}).headers.get("set-cookie"));
+  for (const ownV3 of [true, false]) {
+    // OFF for the signing's company: today's page, and the lease choice stays.
+    const off = await open(target, { v3: false, ownV3, found: lease });
+    assert.deepEqual([off.to, off.cookie], [opened, null]);
+    // Not yours, unknown and malformed stay one answer, whatever either company has switched on.
+    for (const v3 of [true, false]) for (const address of [target, "/t/lease/signing?caseId=x&versionId=y"]) {
+      const none = await open(address, { v3, ownV3, found: null });
+      assert.deepEqual([none.status, none.to, none.cookie], [303, "/t/notifications?denied=1", null]);
+    }
+  }
 });
 
 const forwarded = (address: string, sent: Record<string, string> = {}) => {

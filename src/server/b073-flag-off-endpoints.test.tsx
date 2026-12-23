@@ -519,6 +519,8 @@ const tenantCases = [
   // B-090 slice 3 (RT-REPAIR / RT-LEASE, read parts): 報修 list, one repair's progress (and its cancel step), 我的租約.
   { path: "src/app/t/repair/page.tsx", kind: "page", at: ["/t/repair", `/t/repair?id=${TICKET}`, `/t/repair?id=${TICKET}&cancel=1`, "/t/repair?done=1"] },
   { path: "src/app/t/lease/page.tsx", kind: "page", at: ["/t/lease"] },
+  // WALK-1222 E11: the e-sign section under 我的租約. A nested layout that reads in a page's order; OFF keeps the section, also empty.
+  { path: "src/app/t/lease/layout.tsx", kind: "page", at: ["/t/lease"] },
   // B-114 (TEN-58, TEN-58-AC10): the tenant handover page, with and without the phase parameter (OFF ignores it).
   { path: "src/app/t/handover/[leaseId]/page.tsx", kind: "page", at: [`/t/handover/${UNIT}`, `/t/handover/${UNIT}?phase=move_in`, `/t/handover/${UNIT}?phase=move_out`] },
   // B-064 (N-TEN, PLT-43-AC8): the 3.0 list branch; and the notification-landing context on 繳款 / 報修 is ignored OFF.
@@ -572,6 +574,9 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/upload-recovery": { ticketPhotoRecovery: read("photo_recovery", null) },
     "@/server/repair-rules": { isUuid: (v: string) => /^[0-9a-f-]{36}$/.test(v) },
     "@/lib/repair-labels": { REPAIR_CAT_KEY: { plumbing: "i_cat_plumbing" } },
+    "@/server/esign/access": { EsignDenied: class extends Error {}, EsignUnavailable: class extends Error {}, esignEnabled: () => true, esignAvailableFor: read("esign_available", true) },
+    "@/server/esign/flow": { esignFlow: { list: read("esign_list", { versions: [] }) } },
+    "@/components/esign-section": { EsignSection: stub("esign-section") },
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
@@ -2021,25 +2026,26 @@ test('B-089 S2 admitted tenant routes preserve shown revision, fingerprint and r
   assert.equal(seen.length,5);
 });
 
-// TEN-63-AC3: the signing mail's route. OFF it hands on to today's page before any lease is read or cookie set.
+// TEN-63-AC3: the signing mail's route. The flag that counts is the signing's company's, so the reader's own signing is
+// found first. OFF, or a failed lookup, hands on to today's page and writes nothing.
 const signingMailRoute = 'src/app/t/lease/signing/route.ts';
-test('TEN-63-AC3 signing mail route: flag OFF reads no lease and sets no cookie', async () => {
+test('TEN-63-AC3 signing mail route: flag OFF for the company of the signing sets no cookie', async () => {
   for (const mode of ['off', 'on']) {
     const calls: string[] = [];
     const mod = compile(read(signingMailRoute), {
       'next/navigation': { redirect: () => assert.fail('signed in') }, '@/lib/signing-mail': requireHere('../lib/signing-mail'),
       '@/server/session': { readSession: async () => { calls.push('session'); return { orgId: ORG, kind: 'tenant' }; } },
       '@/server/consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); return null; } },
-      '@/server/brand-v3': { brandV3EnabledForOrg: async () => { calls.push('flag'); return mode === 'on'; } },
+      '@/server/brand-v3': { brandV3EnabledForOrg: async (org: string) => { calls.push('flag:' + org); return mode === 'on'; } },
       '@/server/b017-custom-role-governance': { guardEffectiveSession: async (s: unknown) => { calls.push('guard'); return s; } },
-      '@/server/signing-mail': { signingMailLease: async () => { calls.push('lease'); return UNIT; } },
+      '@/server/signing-mail': { signingMailLease: async () => { calls.push('lease'); return { leaseId: UNIT, orgId: TICKET }; } },
       '@/server/errors': { logServerError: () => assert.fail('no failure') },
       '@/server/b064-notification-landing': requireHere('./b064-notification-landing'),
     });
     const answer = await (mod.GET as (r: Request) => Promise<Response>)(new Request(`https://app.test/t/lease/signing?caseId=${UNIT}&versionId=${UNIT}`));
     assert.equal(answer.headers.get('location'), `/t/lease?caseId=${UNIT}&versionId=${UNIT}&opened=1`);
     assert.equal(answer.headers.has('set-cookie'), mode === 'on');
-    assert.deepEqual(calls, mode === 'on' ? ['session', 'consent', 'flag', 'guard', 'lease'] : ['session', 'consent', 'flag']);
+    assert.deepEqual(calls, ['session', 'consent', 'guard', 'lease', 'flag:' + TICKET]);
   }
 });
 

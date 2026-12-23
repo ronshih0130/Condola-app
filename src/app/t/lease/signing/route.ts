@@ -25,12 +25,13 @@ export async function GET(request: Request) {
   // The page that a notification you may no longer open uses: no home, no name, and the same for unknown ids.
   const noAccess = () => landingResponse({ location: "/t/notifications?denied=1" }, headers);
   const ids = signingMailIds(url.searchParams);
-  // brand_v3 OFF: today's page, unchanged, before any lease is read.
-  if (!await brandV3EnabledForOrg(current.orgId)) return landingResponse({ location: ids ? signingMailPage(ids) : "/t/lease" }, headers);
   if (!ids) return noAccess();
   try {
-    const leaseId = await signingMailLease(await guardEffectiveSession(current, null), ids);
-    return leaseId ? landingResponse({ location: signingMailPage(ids), leaseCookie: leaseId }, headers) : noAccess();
+    const signing = await signingMailLease(await guardEffectiveSession(current, null), ids);
+    if (!signing) return noAccess();
+    // The reader may have another company open, so the signing's own company decides. OFF: today's page, nothing written.
+    const v3 = await brandV3EnabledForOrg(signing.orgId);
+    return landingResponse({ location: signingMailPage(ids), ...(v3 ? { leaseCookie: signing.leaseId } : {}) }, headers);
   } catch (error) {
     logServerError("signing-mail.open", error);
     return landingResponse({ location: "/t/notifications?busy=1" }, headers);

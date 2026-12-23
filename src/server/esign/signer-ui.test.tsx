@@ -921,14 +921,15 @@ test("WALK-1222 E9: 「下載 PDF」 is an outline button above the contract", (
   assert.match(html, /<a class="btn sec" href="\/api\/esign\/[^"]+"[^>]*>下載 PDF<\/a>/);
   assert.ok(html.indexOf("下載 PDF") < html.indexOf('aria-label="閱讀租約內容"'));
 });
-test("WALK-1222 E11: no empty legacy 「電子簽約」 card under the signing steps or 我的租約; a legacy signing still shows", async () => {
-  for (const versions of [[], [{ id: "legacy" }]]) {
+test("WALK-1222 E11: on 3.0 no empty legacy 「電子簽約」 card under 我的租約; a legacy signing and the page before 3.0 keep it", async () => {
+  for (const v3 of [true, false]) for (const versions of [[], [{ id: "legacy" }]]) {
     const layout = compile("src/app/t/lease/layout.tsx", {
-      "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/lib/tenant-lease": { selectedLease: async () => ({ session: { locale: "zh-TW" }, lease: { lease_id: "lease" } }) },
+      "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => ({ orgId: "org", locale: "zh-TW" }) }, "@/lib/tenant-lease": { selectedLease: async (session: unknown) => ({ session, lease: { lease_id: "lease" } }) },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async (org: string) => org === "org" && v3 },
       "@/server/esign/access": { EsignDenied: class extends Error {}, EsignUnavailable: class extends Error {}, esignAvailableFor: async () => true, esignEnabled: () => true },
       "@/server/esign/flow": { esignFlow: { list: async () => ({ versions }) } }, "@/components/esign-section": { EsignSection: () => React.createElement("section", null, "電子簽約") },
     });
     const html = renderToStaticMarkup(await layout.default({ children: React.createElement("main") }));
-    assert.equal(html, versions.length ? "<main></main><section>電子簽約</section>" : "<main></main>");
+    assert.equal(html, versions.length || !v3 ? "<main></main><section>電子簽約</section>" : "<main></main>");
   }
 });
