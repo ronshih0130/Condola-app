@@ -418,8 +418,9 @@ test("the step ends within its time: a slow sender leaves the rest unsent, logs 
   assert.deepEqual([result.planned, result.accepted, result.failed], [6, 2, 0], "a third would need more than the 40 seconds left");
   assert.deepEqual(errors.mock.calls.map(call => call.arguments), [["rent_reminder_mail_left_out", { reason: "time", companies: 0, bills: 0, mails: 4, planned: 6, sent: 2 }]]);
   // Time already gone when planning starts: nothing is planned or taken up.
-  let asked = 0;
-  assert.equal((await runRentReminderMail(undefined, { elapsed: () => asked++ ? STEP_LIMIT_MS : 0 })).processed, 0);
+  let gone = 0;
+  const ready = async () => { gone = STEP_LIMIT_MS; return { ok: true as const, provider: "cloudflare" as const }; };
+  assert.equal((await runRentReminderMail(undefined, { ready, elapsed: () => gone })).processed, 0);
   assert.deepEqual(errors.mock.calls.at(-1)!.arguments[1], { reason: "time", companies: 1, bills: 0, mails: 0, planned: 0, sent: 0 });
   assert.equal(mails.length, 2);
 });
