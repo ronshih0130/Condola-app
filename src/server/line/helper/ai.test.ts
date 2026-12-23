@@ -127,6 +127,19 @@ test("PLT-42-AC2 times at home: only what the words give, even when the model re
     ["不是週末都可以", [D, E]], ["只要不是週末都可以", [D, E]], ["除了星期三都可以", all], ["週末 都可以", [W]], ["平日 晚上 都可以", [E]], ["週六早上或晚上", [W]], ["平日白天或晚上", [D, E]], ["晚上要加班", []],
     ["週一到週五不行，其他時間都可以", [W]], ["週一到週五要上班，其他時間都可以", [E, W]], ["星期一至星期五沒空，其餘時間都行", [W]], ["除了週一到週五都可以", [W]], ["平日晚上 週末 都可以", [E, W]], ["平日晚上 週末都可以", [E, W]]] as const) assert.deepEqual(slots(words, true), want, words);
 });
+test("PLT-42-AC2 a time the model left out: taken from the words when they say it plainly, otherwise the helper asks", () => {
+  const D = "weekday_day", E = "weekday_evening", W = "weekend";
+  const slots = (words: string, model: string[] = [], asked = false) => { const { words: sent, entry } = forAi(words); return saidFields({ ...empty, slots: model } as never, sent ?? "", { asked, entry }).slots; };
+  for (const [words, want] of [["開了十分鐘就自己關掉，晚上七點後我在", [E]], ["冷氣吹一下就停，晚上8點以後我都在家", [E]], ["洗衣機不會轉，平日晚上七點半後有空", [E]], ["按了沒反應，週六晚上七點後我在", [W]],
+    ["燈不亮，平日白天或週末我都在家", [D, W]], ["馬桶不通，下班後我都在家喔", [E]]] as const) assert.deepEqual(slots(words), want, words);
+  // Too open, no time for a visit, ruled out, about somebody else, or about being let in: nothing is filled in.
+  for (const words of ["轉不動，七點後我在", "晚上七點後", "冷氣晚上都有怪聲", "昨天晚上我在家的時候壞的", "昨天晚上不冷，我在家", "今天晚上我在家", "晚上鄰居在家", "師傅晚上幾點會到？我在家", "晚上我在嗎", "晚上我不在", "平日晚上我在，週末不行",
+    "平日要上班，晚上我在家", "除了晚上我都在家", "那天晚上我在", "如果晚上我在家", "晚上我在公司", "晚上我在，直接進來就好"]) assert.deepEqual(slots(words), [], words);
+  // What the model did find stays as it is.
+  assert.deepEqual(slots("燈不亮，平日白天或週末我都在家", [W]), [W]);
+  // On the whole list: never a time that was not said.
+  for (const one of AI_CHECK_LIST) for (const slot of slots(one.text, [], one.question === "time")) assert.ok(one.want.slots?.includes(slot as never), `${one.text}: ${slot}`);
+});
 test("PLT-42 a sentence about being let in gives no times at home, whatever the model says", async () => {
   for (const text of ["沒人在也都可以", "不在家也都可以修", "你們進去就好，隨時都可以", "我不在家也沒關係，隨時都可以來", "大門沒鎖，每天都可以", "鑰匙在鞋櫃裡，都可以"]) {
     const m = model(says({ slots: ["weekday_day", "weekday_evening", "weekend"] }));

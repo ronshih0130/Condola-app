@@ -153,11 +153,25 @@ export function saidSlots(text: string, asked: boolean): Set<SlotKind> {
   return yes;
 }
 
+const I_AM_HOME = /(?:在家|(?:我|人|我人)(?:都|會|也|就)?在|有空)[喔哦唷啦的]?\p{P}*\s*$/u;
+/** Not a time for the visit: a question, somebody else, or one certain day. */
+const NOT_A_TIME = /[?？]|嗎|呢|幾點|鄰居|隔壁|樓[上下]|屋主|管理|師傅|今|明|後天|那[天時]|當時|時候|如果|要是/;
+/** The model left the times out. They are taken from the words only when one part of the message says both a named time and "I am home",
+ * and nothing in the message rules a time out. 「七點後」 alone may be morning or evening, so the helper asks. */
+function plainSlots(text: string, times: Set<SlotKind>): SlotKind[] {
+  const all = plain(text);
+  if (EXCEPT.test(all) || DENIED.test(all) || WORK.test(all)) return [];
+  const said = new Set(pieces(all).filter(part => I_AM_HOME.test(part) && !NOT_A_TIME.test(part) && !FAULT.test(part)
+    && [WEEKEND, WEEKDAY, DAY, EVENING].some(time => time.test(part))).flatMap(named));
+  return KINDS.filter(kind => said.has(kind) && times.has(kind));
+}
+
 /** What may be kept of the model's answer: only what `text`, the words it was given, really says. No times next to a sentence about being let in. */
 export function saidFields(answer: Record<keyof RepairFields, unknown>, text: string, { asked = false, entry: letIn = false } = {}): RepairFields {
   const times = letIn ? new Set<SlotKind>() : saidSlots(text, asked);
+  const slots = (Array.isArray(answer.slots) ? answer.slots : []).filter((slot): slot is SlotKind => times.has(slot));
   return {
     item: quoted(answer.item, text, true), symptom: quoted(answer.symptom, text), started: saidStart(answer.started, text),
-    slots: (Array.isArray(answer.slots) ? answer.slots : []).filter((slot): slot is SlotKind => times.has(slot)),
+    slots: slots.length ? slots : plainSlots(text, times),
   };
 }
