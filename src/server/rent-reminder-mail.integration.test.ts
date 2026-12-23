@@ -6,13 +6,13 @@ import { Client } from "pg";
 import { POST } from "../app/api/cron/reminders/route";
 import { ORG_ID, USERS } from "./ids";
 import { sendMail, useEmailBinding as setBinding } from "./mail";
-import { runRentReminderMail } from "./rent-reminder-mail";
+import { runRentReminderMail, STEP_LIMIT_MS } from "./rent-reminder-mail";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-type Mail = { to: string; subject: string; text?: string; replyTo?: string };
+type Mail = { to: string; subject: string; text?: string; html?: string; replyTo?: string };
 type Bill = { invoice: string; lease: string };
 const TENANT = "tenant-one@example.test", SECOND = "tenant-two@example.test";
 const saved = { ...process.env }, realFetch = globalThis.fetch;
@@ -296,47 +296,132 @@ async function resetRows() {
   for (const table of ["b028_delivery_attempt_events", "b028_delivery_attempts", "b136_rent_admissions", "b136_rent_event_owners", "b010_source_events"]) await db.query(`DELETE FROM app.${table}`);
   await db.query("ALTER TABLE app.b028_delivery_attempt_events ENABLE TRIGGER USER");
 }
-async function coTenant(email: string | null, role = "co_tenant") {
-  const id = (await db.query<{ id: string }>("INSERT INTO contacts(org_id,display_name,is_tenant,email) VALUES($1,'Synthetic second',true,$2) RETURNING id::text", [ORG_ID, email])).rows[0].id;
+/** A second person on the lease. `joined` false: given a login when the lease was made, but never joined. */
+async function coTenant(email: string | null, role = "co_tenant", joined = true) {
+  const user = randomUUID();
+  await db.query("INSERT INTO auth.users(id,email,last_sign_in_at) VALUES($1,$2,CASE WHEN $3 THEN now() END)", [user, `${user}@example.test`, joined]);
+  const id = (await db.query<{ id: string }>("INSERT INTO contacts(org_id,display_name,is_tenant,email,user_id,phone_e164) VALUES($1,'Synthetic second',true,$2,$3,'+886900000222') RETURNING id::text", [ORG_ID, email, user])).rows[0].id;
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, bill.lease, id, role]);
   return id;
 }
+const to = () => mails.map(mail => mail.to).sort();
+const BOTH = [TENANT, SECOND].sort();
 
-test("a lease with two tenants: only the main tenant gets it", async () => {
+test("two tenants on a lease: each gets their own, at most two per person for one bill", async () => {
   await coTenant(SECOND);
   await coTenant("occupant@example.test", "occupant");
+  assert.equal((await run()).planned, 2);
   await run();
-  await run();
-  assert.deepEqual(mails.map(mail => mail.to), [TENANT]);
-  // A second person marked as main tenant doesn't add a mail.
-  await coTenant("second-primary@example.test", "primary");
+  assert.deepEqual(to(), BOTH);
   await due(bill.invoice, -1);
   await run();
-  assert.deepEqual(mails.map(mail => mail.to), [TENANT, TENANT]);
-});
-
-test("the other answer, with the one marked line changed: each tenant gets their own", async () => {
-  const definition = (await db.query<{ d: string }>("SELECT pg_get_functiondef('app.rent_reminder_mail_tenants(uuid,uuid)'::regprocedure) AS d")).rows[0].d;
-  const marked = /AND lp\.role='primary' ORDER BY .* -- who gets it/;
-  assert.match(definition, marked);
-  await db.query(definition.replace(marked, "AND lp.role IN ('primary','co_tenant')"));
-  try {
-    await coTenant(SECOND);
-    await coTenant("occupant@example.test", "occupant");
-    await run();
-    await run();
-    assert.deepEqual(mails.map(mail => mail.to).sort(), [TENANT, SECOND].sort());
-  } finally { await db.query(definition); }
-});
-
-test("at most two mails for one bill, also when the main tenant changes and the due date moves", async () => {
-  await run();
-  await due(bill.invoice, -1);
-  await run();
-  const next = await coTenant(SECOND);
-  await db.query("UPDATE lease_parties SET role=CASE WHEN contact_id=$2 THEN 'primary' ELSE 'co_tenant' END::lease_party_role WHERE lease_id=$1", [bill.lease, next]);
   for (const days of [3, -1]) { await due(bill.invoice, days); await run(); }
-  assert.deepEqual(mails.map(mail => mail.to), [TENANT, TENANT]);
+  assert.deepEqual(to(), [...BOTH, ...BOTH].sort());
+});
+
+test("only tenants who are on the lease now and have joined", async () => {
+  const second = await coTenant(SECOND);
+  await coTenant("never-joined@example.test", "co_tenant", false);
+  const user = (await db.query<{ user_id: string }>("SELECT user_id FROM contacts WHERE id=$1", [second])).rows[0].user_id;
+  const states: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
+    ["join cancelled", () => db.query("UPDATE contacts SET user_id=NULL WHERE id=$1", [second]), () => db.query("UPDATE contacts SET user_id=$2 WHERE id=$1", [second, user])],
+    ["taken off the lease", () => db.query("DELETE FROM lease_parties WHERE contact_id=$1", [second]),
+      () => db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, bill.lease, second])],
+  ];
+  for (const [name, leave, back] of states) {
+    // Before planning.
+    await leave();
+    await run();
+    assert.deepEqual(to(), [TENANT], name);
+    await resetRows();
+    await back();
+    // Between planning and sending.
+    mails = [];
+    await db.query("SELECT app.rent_reminder_mail_schedule($1,$2,now())", [ORG_ID, bill.invoice]);
+    assert.equal((await attempts()).length, 2);
+    await leave();
+    await run();
+    assert.deepEqual(to(), [TENANT], name);
+    await resetRows();
+    await back();
+    mails = [];
+  }
+  await run();
+  assert.deepEqual(to(), BOTH, "never-joined still gets nothing");
+});
+
+test("each mail names only its own reader, in both languages", async () => {
+  const second = await coTenant(SECOND);
+  await db.query("UPDATE contacts SET display_name='Synthetic first',phone_e164='+886900000111' WHERE id=$1", [contact]);
+  await db.query("UPDATE contacts SET locale='en' WHERE id=$1", [second]);
+  // The second tenant has paid 1,234, and staff confirmed it.
+  await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by,confirmed_by,confirmed_at)
+    SELECT org_id,property_id,id,$2,'TWD',123400,now()::date,'bank_transfer','54321','confirmed','manager_entry',$3,$3,now() FROM leases WHERE id=$1`, [bill.lease, second, USERS.tenant2]);
+  await db.query("UPDATE invoices SET status='partially_paid',paid_minor=123400 WHERE id=$1", [bill.invoice]);
+  for (const days of [3, -1]) { await due(bill.invoice, days); await run(); }
+  assert.equal(mails.length, 4);
+  for (const mail of mails) {
+    const [own, other] = mail.to === TENANT ? [/Synthetic first你好/, /Synthetic second|900000222|tenant-two/] : [/Hello Synthetic second,/, /Synthetic first|900000111|tenant-one/];
+    const all = [mail.subject, mail.text, mail.html, mail.replyTo].join("\n");
+    assert.match(mail.text!, own);
+    assert.match(all, /NT\$17,266/);
+    assert.doesNotMatch(all, other);
+    assert.doesNotMatch(all, /1,234|54321/);
+  }
+  assert.match(mails.find(mail => mail.to === SECOND)!.subject, /^\[測試\] Condola \| Your April bill is due on [A-Z][a-z]+ \d{1,2}, \d{4}$/);
+});
+
+test("paid by either tenant, or a report from either: neither gets a mail, also when it happens between the two mails", async () => {
+  const second = await coTenant(SECOND);
+  const events: [string, () => Promise<unknown>][] = [
+    ["paid", () => pay(bill.invoice)], ["report by the first", () => report(contact)], ["report by the second", () => report(second)],
+  ];
+  for (const [name, happen] of events) for (const when of ["before", "between"] as const) {
+    mails = [];
+    if (when === "before") await happen(); else onSend = async () => { onSend = async () => {}; await happen(); };
+    await run();
+    await run();
+    assert.equal(mails.length, when === "before" ? 0 : 1, `${name}, ${when}`);
+    await resetRows();
+    await db.query("UPDATE payments SET status='rejected',rejected_reason='Synthetic' WHERE lease_id=$1 AND status='submitted'", [bill.lease]);
+    bill = await newBill(bill.lease, 3);
+  }
+});
+
+test("on staging two tenants use two of the 30", async () => {
+  await coTenant(SECOND);
+  process.env.MAIL_DAILY_LIMIT = "3";
+  await newBill(bill.lease, 3);
+  const result = await run();
+  assert.deepEqual([result.planned, result.accepted, mails.length], [4, 3, 3]);
+});
+
+test("the limit counts people in both steps and keeps the tenants of one bill together; what is left out is logged once", async t => {
+  await coTenant(SECOND);
+  for (let i = 0; i < 3; i++) await newBill(bill.lease, 3);
+  const errors = t.mock.method(console, "error", () => {});
+  const left = () => errors.mock.calls.map(call => call.arguments).filter(line => line[0] === "rent_reminder_mail_left_out").map(line => line[1]);
+  const result = await runRentReminderMail(undefined, { limit: 3 });
+  assert.deepEqual([result.planned, result.accepted], [4, 4], "2 bills with 2 people each");
+  assert.deepEqual(left(), [{ reason: "limit", companies: 0, bills: 2, mails: 0, planned: 4, sent: 4 }]);
+  await run();
+  assert.equal(mails.length, 8);
+  assert.equal(left().length, 1, "nothing was left out this time");
+});
+
+test("the step ends within its time: a slow sender leaves the rest unsent, logs one line, and the older mails still start", async t => {
+  for (let i = 0; i < 5; i++) await newBill(bill.lease, 3);
+  const errors = t.mock.method(console, "error", () => {});
+  let clock = 0;
+  onSend = async () => { clock += 100_000; }; // Each mail takes 100 seconds.
+  const result = await runRentReminderMail(undefined, { elapsed: () => clock });
+  assert.deepEqual([result.planned, result.accepted, result.failed], [6, 3, 0]);
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments), [["rent_reminder_mail_left_out", { reason: "time", companies: 0, bills: 0, mails: 3, planned: 6, sent: 3 }]]);
+  // Time already gone when planning starts: nothing is planned or taken up.
+  let asked = 0;
+  assert.equal((await runRentReminderMail(undefined, { elapsed: () => asked++ ? STEP_LIMIT_MS : 0 })).processed, 0);
+  assert.deepEqual(errors.mock.calls.at(-1)!.arguments[1], { reason: "time", companies: 1, bills: 0, mails: 0, planned: 0, sent: 0 });
+  assert.equal(mails.length, 3);
 });
 
 /** A tenant's payment report: 1,000 of a bill of 18,500 unless given. */
@@ -367,7 +452,7 @@ test("a payment report waiting before planning: nothing is planned, for either t
     await db.query("DELETE FROM payments WHERE id=$1", [id]).catch(() => refuse(id));
   }
   await run();
-  assert.equal(mails.length, 1, "no report is waiting any more");
+  assert.deepEqual(to(), BOTH, "no report is waiting any more");
 });
 
 test("a payment report that arrives between planning and sending stops the mail", async () => {
@@ -392,7 +477,7 @@ test("a payment report that arrives after a mail was claimed stops it too", asyn
 });
 
 test("a report refused after the day has passed brings no late mail; the overdue mail follows its own date", async () => {
-  // One bill was planned before the report came, the other was not planned at all.
+  // One bill was planned before the report came, the other wasn't.
   await db.query("SELECT app.rent_reminder_mail_schedule($1,$2,now())", [ORG_ID, bill.invoice]);
   const other = await newBill(bill.lease, 3);
   const id = await report(contact);
@@ -409,12 +494,11 @@ test("a report refused after the day has passed brings no late mail; the overdue
   assert.deepEqual(mails.map(mail => mail.subject), Array(2).fill("[測試] 租多啦｜4 月帳單已過繳款日"));
 });
 
-test("no Email, an archived contact, a tenant who turned reminders off, and an English-language contact get nothing", async () => {
+test("no Email, an archived contact and a tenant who turned reminders off get nothing", async () => {
   for (const [name, change] of [
     ["no Email", "UPDATE contacts SET email=NULL WHERE id=$1"],
     ["archived", "UPDATE contacts SET archived_at=now() WHERE id=$1"],
     ["turned off", `INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action) SELECT org_id,'tenant',id,false FROM contacts WHERE id=$1`],
-    ["no approved English text", "UPDATE contacts SET locale='en' WHERE id=$1"],
   ]) {
     await db.query(change, [contact]);
     await run();

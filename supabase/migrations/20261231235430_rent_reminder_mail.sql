@@ -19,12 +19,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_te
    AND f.value->'allowed_org_ids' @> jsonb_build_array(p_org::text))) IS TRUE
 $$;
 
--- WHO GETS THE MAIL: the only place that decides it (Ron 2026-12-22: the main tenant, for now).
--- For each tenant on the lease, replace the marked line with: AND lp.role IN ('primary','co_tenant')
+-- WHO GETS THE MAIL: the only place that decides it (Ron 2026-12-22: each tenant on the lease). A tenant whose join was
+-- cancelled, or who was only given a login and never joined, isn't one of them.
 CREATE FUNCTION app.rent_reminder_mail_tenants(p_org uuid,p_lease uuid) RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp AS $$
  SELECT lp.contact_id FROM public.lease_parties lp WHERE lp.org_id=p_org AND lp.lease_id=p_lease
-  AND lp.role='primary' ORDER BY lp.created_at,lp.id LIMIT 1 -- who gets it
+  AND lp.role IN ('primary','co_tenant') AND app.mgt172_contact_joined(p_org,lp.contact_id)
 $$;
 
 -- A tenant's payment report that staff haven't confirmed or refused. Reports belong to the lease, not to one bill, so one
@@ -44,7 +44,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_te
 $$;
 
 -- Plans one bill for today. The bill's own due_date decides; this records who gets a mail and sends nothing.
-CREATE FUNCTION app.rent_reminder_mail_schedule(p_org uuid,p_invoice uuid,p_instant timestamptz) RETURNS uuid
+-- Returns the number of mails, one per person. NULL: nothing was planned.
+CREATE FUNCTION app.rent_reminder_mail_schedule(p_org uuid,p_invoice uuid,p_instant timestamptz) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp SET lock_timeout='2s' AS $$
 DECLARE v_lease uuid; v_due date; v_today date; v_kind text; v_event uuid;
 BEGIN
@@ -62,9 +63,7 @@ BEGIN
  v_kind:=CASE v_today-v_due WHEN -3 THEN 'rent_due' WHEN 1 THEN 'rent_overdue' END;
  IF v_kind IS NULL OR NOT EXISTS(SELECT 1 FROM public.reminder_rules r WHERE r.org_id=p_org AND r.event_type=v_kind
    AND r.is_enabled AND (v_today-v_due)=ANY(r.offsets_days) AND 'email'=ANY(r.channels)) THEN RETURN NULL; END IF;
- -- One round of each kind per bill, also when its due date moves or the lease gets another main tenant.
- IF app.rent_reminder_mail_report_waiting(p_org,v_lease) OR EXISTS(SELECT 1 FROM app.b136_rent_admissions a
-   WHERE a.org_id=p_org AND a.invoice_id=p_invoice AND a.kind=v_kind) THEN RETURN NULL; END IF;
+ IF app.rent_reminder_mail_report_waiting(p_org,v_lease) THEN RETURN NULL; END IF;
  INSERT INTO app.b010_source_events(org_id,lease_id,invoice_id,kind,occurrence_key,local_date)
   VALUES(p_org,v_lease,p_invoice,v_kind,v_due::text||':'||(v_today-v_due)::text,v_today)
   ON CONFLICT(org_id,kind,invoice_id,occurrence_key) WHERE invoice_id IS NOT NULL DO NOTHING RETURNING id INTO v_event;
@@ -73,7 +72,9 @@ BEGIN
  IF app.b037_event_reason(p_org,v_event,p_instant) IS DISTINCT FROM 'eligible' THEN
   DELETE FROM app.b010_source_events e WHERE e.id=v_event; RETURN NULL; END IF;
  PERFORM app.b136_admit_rent(p_org,v_event,p_instant);
- RETURN v_event;
+ RETURN (SELECT count(*) FROM app.b136_rent_admissions a JOIN app.b028_delivery_attempts d
+  ON d.org_id=a.org_id AND d.source_kind='b136_rent' AND d.source_id=a.id AND d.channel='email'
+  WHERE a.org_id=p_org AND a.event_id=v_event)::integer;
 END $$;
 
 -- Takes the next rent reminder and no other kind: every other attempt keeps its row, state and count.

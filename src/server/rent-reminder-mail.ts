@@ -6,8 +6,13 @@ import { reminderClock, type ReminderClock } from "./reminder-foundation";
 
 /** Rent reminders to tenants by Email: 3 days before the due date and on the first day overdue. No other kind of mail. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/** Reminders of one company in one run. What is left over isn't sent on a later day. */
+/** People of one company who get a reminder in one run, when planning and when sending. The tenants of one bill stay
+ * together, so the last bill can take it a person or two further. What is left over isn't sent on a later day. */
 const RUN_LIMIT = 500;
+/** The older staff mails and the LINE push job start after this step, so the whole step ends within this time. */
+export const STEP_LIMIT_MS = 4 * 60_000;
+/** The longest wait for one mail. Nothing is taken up when less than this is left. */
+export const MAIL_TIMEOUT_MS = 30_000;
 
 /** The companies in platform_settings.rent_reminder_mail. Anything but a well-formed "on" is off. */
 export function rentReminderMailOrgs(value: unknown): string[] {
@@ -46,10 +51,13 @@ function logFailure(step: string, error: unknown) {
 
 const off = { planned: 0, processed: 0, accepted: 0, failed: 0 };
 
-/** Never throws, so the older reminders after it always run. */
+/** Never throws and never runs longer than STEP_LIMIT_MS, so the older reminders after it always start.
+ * `planned` and `processed` count people: mails planned, and mails handed to the sender. */
 export async function runRentReminderMail(at: ReminderClock = () => new Date(),
-  { ready = mailReady, adapter = rentReminderMailAdapter() }: { ready?: typeof mailReady; adapter?: DeliveryAdapter } = {}) {
-  const now = reminderClock(at);
+  { ready = mailReady, adapter = rentReminderMailAdapter(), limit = RUN_LIMIT, elapsed = Date.now }:
+  { ready?: typeof mailReady; adapter?: DeliveryAdapter; limit?: number; elapsed?: () => number } = {}) {
+  const now = reminderClock(at), end = elapsed() + STEP_LIMIT_MS - MAIL_TIMEOUT_MS;
+  const timeLeft = () => elapsed() < end;
   let orgs: string[];
   try {
     orgs = rentReminderMailOrgs((await svc(null, c => c.query<{ value: unknown }>(
@@ -60,35 +68,41 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
     logFailure("setting", error);
     return { ...off, skipped: "unreadable" };
   }
-  const result = { ...off };
+  const result = { ...off }, left = { companies: 0, bills: 0, mails: 0 };
   const counted: DeliveryAdapter = {
     channel: "email",
     async deliver(request) {
+      result.processed++;
       const outcome = await adapter.deliver(request);
       if (outcome.result === "accepted") result.accepted++;
       return outcome;
     },
   };
   for (const org of orgs) {
+    if (!timeLeft()) { left.companies++; continue; }
     try {
       const bills = (await svc(null, c => c.query<{ id: string }>(
         `SELECT i.id::text FROM public.invoices i JOIN public.organizations o ON o.id=i.org_id
          JOIN pg_catalog.pg_timezone_names z ON z.name=o.timezone
          WHERE i.org_id=$1 AND i.status IN ('open','partially_paid') AND i.balance_minor>0
            AND ($2::timestamptz AT TIME ZONE z.name)::date-i.due_date IN (-3,1)
-         ORDER BY i.due_date,i.id LIMIT $3`, [org, now().toISOString(), RUN_LIMIT]))).rows;
-      for (const bill of bills) {
+         ORDER BY i.due_date,i.id`, [org, now().toISOString()]))).rows;
+      let planned = 0;
+      for (const [index, bill] of bills.entries()) {
+        if (planned >= limit || !timeLeft()) { left.bills += bills.length - index; break; }
         try {
-          const planned = await whenFree(() => svc(null, async c => (await c.query<{ id: string | null }>(
-            "SELECT app.rent_reminder_mail_schedule($1,$2,$3)::text AS id", [org, bill.id, now().toISOString()])).rows[0]?.id));
-          if (planned) result.planned++;
+          planned += await whenFree(() => svc(null, async c => (await c.query<{ people: number | null }>(
+            "SELECT app.rent_reminder_mail_schedule($1,$2,$3) AS people", [org, bill.id, now().toISOString()])).rows[0]?.people ?? 0));
         } catch (error) { result.failed++; logFailure("plan", error); }
       }
-      if (bills.length === RUN_LIMIT) console.error("rent_reminder_mail_limit_reached");
+      result.planned += planned;
+      const before = result.processed, most = Math.max(limit, planned);
+      let stopped = false;
+      const mayClaim = () => !(stopped = result.processed - before >= most || !timeLeft());
       // One mail that can't be written down doesn't cost the others theirs. It stays claimed, so the next pass skips it.
-      for (let left = 5; left > 0; left--) {
+      for (let passes = 5; passes > 0; passes--) {
         try {
-          result.processed += await runDeliveryAttempts(org, counted, RUN_LIMIT, { only: "b136_rent" });
+          await runDeliveryAttempts(org, counted, most, { only: "b136_rent", adapterTimeoutMs: MAIL_TIMEOUT_MS, mayClaim });
           break;
         } catch (error) {
           result.failed++;
@@ -96,7 +110,11 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
           if (!sqlStateForLog(error)) break; // Not from the database: a refused kind.
         }
       }
+      if (stopped) left.mails += Math.max(0, planned - (result.processed - before));
     } catch (error) { result.failed++; logFailure("bills", error); }
+  }
+  if (left.companies || left.bills || left.mails) {
+    console.error("rent_reminder_mail_left_out", { reason: timeLeft() ? "limit" : "time", ...left, planned: result.planned, sent: result.accepted });
   }
   return { ...result, skipped: null as string | null };
 }

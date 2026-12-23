@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231235430_rent_reminder_mail.sql": {
     addOnly: false,
-    reason: "Rent reminder mail (Ron 2026-12-22): one setting seeded off, a planner and a claim for service_role only, one function that names who gets the mail, a check for a waiting payment report, a trigger that keeps the older tenant mail from following a planned one, and three B-037/B-136 functions, checked by hash, that also accept the new setting. No backfill; rent_reminders_v2 unchanged.",
+    reason: "Rent reminder mail (Ron 2026-12-22): one setting seeded off, a planner and a claim for service_role only, one function that names who gets the mail (each tenant who has joined), a check for a waiting payment report, a trigger that keeps the older tenant mail from following a planned one, and three B-037/B-136 functions, checked by hash, that also accept the new setting. No backfill; rent_reminders_v2 unchanged.",
   },
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,

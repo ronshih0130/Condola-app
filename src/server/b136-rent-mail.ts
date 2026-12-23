@@ -1,4 +1,4 @@
-import { dueTenantMail, overdueTenantMail } from "./b129-reminder-copy";
+import { dueTenantMail, dueTenantMailEn, overdueTenantMail, overdueTenantMailEn } from "./b129-reminder-copy";
 import { contactMethod, formatMailAmount, formatMailDate, spaceLabel } from "./mail-copy";
 import { replyToAddress } from "./mail";
 
@@ -20,24 +20,32 @@ export type B136MailContext = {
   roomLabel: string | null;
 };
 
-/** Approved TW reminder copy only. No message is produced for missing/unknown
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const monthEn = (iso: string) => MONTHS[Number(iso.slice(5, 7)) - 1];
+const dateEn = (iso: string) => `${monthEn(iso)} ${Number(iso.slice(8, 10))}, ${iso.slice(0, 4)}`;
+
+/** Approved Chinese and English reminder copy only. No message is produced for missing/unknown
  * facts; callers must never substitute another channel or a generic template. */
 export function renderB136RentMail(ctx: B136MailContext | null | undefined, origin: string) {
-  if (!ctx || ctx.locale !== "zh-TW" || ctx.currency !== "TWD"
+  if (!ctx || (ctx.locale !== "zh-TW" && ctx.locale !== "en") || ctx.currency !== "TWD"
     || !ctx.email?.trim() || !ctx.company?.trim()
     || !["rent_due", "rent_overdue"].includes(ctx.kind)
     || !/^\d{1,15}$/.test(ctx.balanceMinor) || BigInt(ctx.balanceMinor) <= BigInt(0)
     || !/^\d{4}-\d{2}-\d{2}$/.test(ctx.dueDate)
     || (ctx.periodStart !== null && !/^\d{4}-\d{2}-\d{2}$/.test(ctx.periodStart))) return null;
   try {
-    const path = "/t/pay";
-    const mail = (ctx.kind === "rent_due" ? dueTenantMail : overdueTenantMail)({
-      name: ctx.name?.trim() || "租客", address: ctx.address,
-      space: spaceLabel(ctx.unitLabel, ctx.roomLabel), month: String(Number((ctx.periodStart || ctx.dueDate).slice(5, 7))),
-      due: formatMailDate(ctx.dueDate), amount: formatMailAmount(ctx.balanceMinor),
-      company: ctx.company, contact: contactMethod(ctx.companyEmail, ctx.companyPhone),
-      url: new URL(path, origin).href,
-    });
+    const path = "/t/pay", month = ctx.periodStart || ctx.dueDate;
+    const vars = {
+      address: ctx.address, space: spaceLabel(ctx.unitLabel, ctx.roomLabel), amount: formatMailAmount(ctx.balanceMinor),
+      company: ctx.company, url: new URL(path, origin).href,
+    };
+    const mail = ctx.locale === "en"
+      ? (ctx.kind === "rent_due" ? dueTenantMailEn : overdueTenantMailEn)({ ...vars, name: ctx.name?.trim() ?? "",
+        month: monthEn(month), due: dateEn(ctx.dueDate),
+        contact: [ctx.companyPhone, ctx.companyEmail].map(part => part?.trim()).filter(Boolean).join(", ") })
+      : (ctx.kind === "rent_due" ? dueTenantMail : overdueTenantMail)({ ...vars, name: ctx.name?.trim() || "租客",
+        month: String(Number(month.slice(5, 7))), due: formatMailDate(ctx.dueDate),
+        contact: contactMethod(ctx.companyEmail, ctx.companyPhone) });
     return { to: ctx.email.trim(), ...mail, path, replyTo: replyToAddress(ctx.companyEmail) };
   } catch { return null; }
 }

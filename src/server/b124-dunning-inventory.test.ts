@@ -33,7 +33,7 @@ test("B-124 tripwire: one limited runtime caller of the delivery runner and none
   // Spec-Change: rent reminder mail (Ron 2026-12-22). Before: no caller at all.
   assert.deepEqual(callers("runDeliveryAttempts", "src/server/notification-delivery.ts"), ["src/server/rent-reminder-mail.ts"]);
   const caller = readFileSync(join(root, "src/server/rent-reminder-mail.ts"), "utf8");
-  assert.deepEqual([...caller.matchAll(/runDeliveryAttempts\((.*)\);/g)].map((m) => m[1]), ['org, counted, RUN_LIMIT, { only: "b136_rent" }']);
+  assert.deepEqual([...caller.matchAll(/runDeliveryAttempts\((.*)\);/g)].map((m) => m[1]), ['org, counted, most, { only: "b136_rent", adapterTimeoutMs: MAIL_TIMEOUT_MS, mayClaim }']);
   assert.deepEqual(callers("runRentReminderMail", "src/server/rent-reminder-mail.ts"), ["src/app/api/cron/reminders/route.ts"]);
   for (const name of ["runLineRentPushes", "claimRentPushes", "dispatchRentPush"]) {
     assert.deepEqual(callers(name, "src/server/line/rent-pushes.ts"), [], name);

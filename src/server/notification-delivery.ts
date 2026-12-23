@@ -110,9 +110,10 @@ async function boundedDeliver(adapter: DeliveryAdapter, req: DeliveryRequest, ti
  * automatically retried (the provider may still accept it); it needs reconciliation first.
  * Never pass claim tokens to adapters or log invitation links.
  * `only` claims that one kind and leaves every other row alone. The real mail connection always sets it.
+ * `mayClaim` is asked before each claim; "no" ends the run after the mail in hand.
  */
 export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapter, limit: number,
-  options: { adapterTimeoutMs?: number; env?: LineEnv; origin?: string; only?: "b136_rent" } = {}): Promise<number> {
+  options: { adapterTimeoutMs?: number; env?: LineEnv; origin?: string; only?: "b136_rent"; mayClaim?: () => boolean } = {}): Promise<number> {
   const timeoutMs = Math.min(options.adapterTimeoutMs ?? DELIVERY_ADAPTER_TIMEOUT_MS, DELIVERY_ADAPTER_TIMEOUT_MS);
   // OFF keeps the original B-028 query sequence. Maintenance has its own bounded
   // transaction: a failure rolls it back, leaves deadlines retryable, and never
@@ -148,6 +149,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
   }
   let processed = 0;
   for (let i = 0; i < limit; i++) {
+    if (options.mayClaim && !options.mayClaim()) break;
     const claim = (await deliverySvc(orgId, async (client) => {
       if (options.env) await client.query("SELECT set_config('app.b120_env_v2',$1,true)", [String(options.env.BRAND_V2 === "true")]);
       if (options.only) return (await client.query<Claim>(
