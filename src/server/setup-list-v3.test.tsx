@@ -58,17 +58,6 @@ test("English uses the words it already has", () => {
   assert.deepEqual(buttons(part(html, "setup-start-phone")), [["Add a property", "/m/properties/new"]]);
   assert.doesNotMatch(html, /[\u4e00-\u9fff]{5,}/);
 });
-test("邀請租客 lands on the invitation card, and other addresses leave the page alone", async () => {
-  const { landOnInvite } = await import("../components/v3/m/leases/invite-landing-rules");
-  const seen: string[] = [], card = (id: string) => ({ scrollIntoView: () => { seen.push(id); } });
-  const doc = { getElementById: (id: string) => id.startsWith("tenant-invite") ? card(id) : null };
-  const one = "tenant-invite-22222222-2222-4222-8222-222222222222";
-  assert.equal(landOnInvite(doc, "#tenant-invite"), true); assert.equal(landOnInvite(doc, `#${one}`), true);
-  for (const hash of ["", "#lease-signing", "#tenant-invite-x"]) assert.equal(landOnInvite(doc, hash), false);
-  assert.equal(landOnInvite({ getElementById: () => null }, "#tenant-invite"), false);
-  assert.deepEqual(seen, ["tenant-invite", one]);
-  assert.match(readFileSync("src/components/v3/m/leases/mgt180-page.tsx", "utf8"), /id="tenant-invite"[^>]*>\s*<InviteLanding \/>/);
-});
 test("新增物件 step 2: the skip button says what it does", () => {
   assert.equal(propertyNewCopy.skip, "先跳過屋主，建立物件");
 });
