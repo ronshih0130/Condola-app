@@ -9,20 +9,20 @@ import { PAYMENT_TURN_LIST_LIMIT, PAYMENT_TURNS_SQL, paymentTurnsFrom, type Paym
 import { RENTAL_TURN_LIST_LIMIT, RENTAL_TURNS_SQL, rentalToday, rentalTurnsFrom, type RentalTurnCount, type RentalTurnListRow } from "./b3-rental-turns";
 import { staffRepairTodayTurns } from "./b3-repair-turns";
 import { monthCloseFrom, TODAY_BANK_SQL_FOR_TEST, TODAY_KIND_FLAGS, TODAY_MONTH_CLOSE_SQL_FOR_TEST, TODAY_REPLY_SQL_FOR_TEST, type MonthCloseSqlRow } from "./b3-today-kinds";
-import { repairFactsOn, todayRepairRows } from "./b3-today-repairs";
+import { repairFactsFrom, repairFactsSql, todayRepairRows, type RepairFactRow, type RepairJobFacts } from "./b3-today-repairs";
 import { companySwitchOn, ownSwitch, readCompanySwitches } from "./company-switches";
 import { svc, tx } from "./db";
-import { FlowError, logServerError } from "./errors";
+import { FlowError } from "./errors";
 import { companySigningsToday3 } from "./esign/signer-ui";
 import { readTodaySignings } from "./esign/today-reads";
-import { helperUrgentAudience, urgentItemsOn, type UrgentItem } from "./helper-urgent";
+import { helperUrgentAudience, URGENT_ITEMS_SQL, type UrgentItem } from "./helper-urgent";
 import { isMoveOutNoticeGloballyEnabled, moveOutNoticeAdmitted } from "./move-out-notice";
 import { requireOrgScope } from "./org-guard";
 import { can } from "./perms";
 import { dashboard } from "./queries";
 import { SharedRead } from "./shared-read";
 import { tenantThreadCreateOn } from "./tenant-thread";
-import { readTodayMonthly, readTodayTurn, readTodayTurns, TODAY_READS, todayAccess } from "./today-v3";
+import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns, TODAY_READS, todayAccess, type TodayFigure } from "./today-v3";
 import type { Session } from "./types";
 import { vendorLinkOn } from "./vendor-link-rules";
 
@@ -30,10 +30,12 @@ import { vendorLinkOn } from "./vendor-link-rules";
  * Everything 今天 (/m, Brand 3.0) reads besides the setup card, for one page load.
  *
  * Each list's own reader opens its own transaction and asks again who the viewer is: about 190 statements for one page,
- * ten at once. Here the lists of one load share two transactions and one admission, and run one after another:
- *  - the signed-in person's (row security, one read-only snapshot): payments, rentals, overdue bills, bank, month close,
- *    replies, the month's bills, the small numbers, urgent items and the repairs' titles;
- *  - the service gateway's: repairs, signings, failed signing invitations and 「稍後再說」.
+ * ten at once. Here the lists of one load take turns on one connection, in three short transactions:
+ *  - the service gateway's repairs, which share-lock the viewer's session row until it commits, so nothing waits in it;
+ *  - the signed-in person's (row security, one read-only snapshot, one admission): payments, rentals, overdue bills, bank,
+ *    month close, replies, the month's bills, the small numbers, urgent items and the repairs' titles;
+ *  - the service gateway's signings, failed signing invitations and 「稍後再說」.
+ * A load never holds one connection while it waits for another, so any number of loads finish on a small pool.
  * The SQL, the row rules, the role each list asks for (app.has_role in the same snapshot as the rows) and the failure
  * rule (refused is an absent list, a failure is that list's own "can't read") are the readers' own; they still answer
  * every other page. The answers live as long as this call: nothing is kept for the next request or another person.
@@ -42,6 +44,8 @@ import { vendorLinkOn } from "./vendor-link-rules";
 export type TodayPageData = {
   turns: TodayTurns; monthly: TodayMonthly | undefined;
   interim: { tickets: number; rooms: number; occupied: number } | undefined;
+  /** A figure that could not be read, as opposed to one that is not for this person (MGT-193-AC1). */
+  failed: { monthly: boolean; interim: boolean };
   signings: Awaited<ReturnType<typeof companySigningsToday3>> | { state: "off" } | { state: "unavailable" };
   /** Urgent items read with the rest; undefined = the section reads for itself. */
   urgent?: () => Promise<UrgentItem[] | null>;
@@ -50,8 +54,9 @@ export type TodayPageData = {
 /** A list that errors or meets its own limit (2 s, repairs 5 s) takes out only itself: the next one starts in a fresh
  * transaction. This bounds their sum when the whole database is slow: what has not started by then is "can't read". */
 const TODAY_READ_MS = 10_000;
-/** The repair gateway keeps the viewer's session row share-locked until its transaction ends. */
-const HOLD_FOR_SNOOZES_MS = 1_000;
+/** The month's bills and the small numbers never had a limit of their own. They get 5 s, and later than the lists. */
+const FIGURES_MS = 15_000;
+type Limit = "2s" | "5s";
 const off = { state: "off" as const };
 
 export async function readTodayPage(input: Session): Promise<TodayPageData> {
@@ -76,13 +81,14 @@ export async function readTodaySeparately(session: Session): Promise<TodayPageDa
       reply: s => turn(() => TODAY_READS.reply(s)), inviteFailures: s => turn(() => TODAY_READS.inviteFailures(s)),
       snoozes: (s, candidates) => turn(() => TODAY_READS.snoozes(s, candidates)),
     }),
-    turn(() => readTodayMonthly(session)),
+    turn(() => readTodayMonthlyTurn(session)),
     readTodayTurn(() => turn(async () => ({ state: "ready" as const, data: await dashboard(session) })), "interim"),
     // MGT-158-AC6: independent of the operations rows; a failed read is T-FAIL, never "all done".
     readTodayTurn(() => turn(() => companySigningsToday3(session)), "signings"),
   ]);
-  return { turns, monthly, signings, interim: legacy.state === "ready"
-    ? { tickets: legacy.data.tickets, rooms: legacy.data.rooms, occupied: legacy.data.occupied } : undefined };
+  return { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, signings,
+    interim: legacy.state === "ready" ? { tickets: legacy.data.tickets, rooms: legacy.data.rooms, occupied: legacy.data.occupied } : undefined,
+    failed: { monthly: monthly.state === "unavailable", interim: legacy.state === "unavailable" } };
 }
 
 /** Who the viewer is in this company now, for every list, plus the month of the bills figure. $1 org, $2 session, $3 user,
@@ -106,15 +112,20 @@ const INTERIM_SQL = `SELECT
      WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'by_room')
    + (SELECT count(DISTINCT l.target_unit_id) FROM leases l JOIN units u ON u.id = l.target_unit_id
      WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'whole_unit'))::int AS occupied`;
-/** The one-row answers in one statement. $1 org, $2 now (null = the database clock), $3 to $6 which are asked. */
+/** The one-row answers in one statement. $1 org, $2 now (null = the database clock), $3 to $7 which are asked, $8 the repairs
+ * whose titles are asked (null = none), $9 the limit of the statement after this one. */
 const NUMBERS_SQL = `SELECT
   CASE WHEN $3::boolean THEN (SELECT to_jsonb(x) FROM (${TODAY_BANK_SQL_FOR_TEST}) x) END AS bank,
   CASE WHEN $4::boolean THEN (SELECT to_jsonb(x) FROM (${TODAY_MONTH_CLOSE_SQL_FOR_TEST}) x) END AS "monthClose",
   CASE WHEN $5::boolean THEN (SELECT to_jsonb(x) FROM (${TODAY_REPLY_SQL_FOR_TEST}) x) END AS reply,
-  CASE WHEN $6::boolean THEN (SELECT to_jsonb(x) FROM (${INTERIM_SQL}) x) END AS interim`;
+  CASE WHEN $6::boolean THEN (SELECT to_jsonb(x) FROM (${INTERIM_SQL}) x) END AS interim,
+  CASE WHEN $7::boolean THEN (${URGENT_ITEMS_SQL}) END AS urgent,
+  CASE WHEN $8::uuid[] IS NOT NULL THEN (SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM (${repairFactsSql("$1", "$8")}) x) END AS repairs,
+  set_config('statement_timeout', $9::text, true)`;
 type Numbers = {
   bank: { count: number; oldestMonth: string | null; since: string | null } | null; monthClose: MonthCloseSqlRow | null;
   reply: { threads: number; oldest: string | null } | null; interim: { tickets: number; rooms: number; occupied: number } | null;
+  urgent: UrgentItem[] | null; repairs: RepairFactRow[] | null;
 };
 type NumberKey = keyof Numbers;
 /** This month's bill of every rented space: rentRoll()'s rows, joins and amounts, with only the columns the figure adds up. */
@@ -138,7 +149,7 @@ const refused = () => new FlowError("errors.forbidden");
 const conflict = (error: unknown) => (error as { cause?: { code?: unknown } } | null)?.cause?.code === "40001";
 
 async function readTodayTogether(session: Session): Promise<TodayPageData> {
-  const org = session.orgId, deadline = Date.now() + TODAY_READ_MS;
+  const org = session.orgId, deadline = Date.now() + TODAY_READ_MS, figuresBy = Date.now() + FIGURES_MS;
   const access = todayAccess(session), settled = !session.needsSandbox;
   // Off, or a failed switch read: every list is absent, or every list is "can't read". Nothing below is asked for them.
   const gate = Object.values(access).some(Boolean)
@@ -147,32 +158,32 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
   const absent = gate.state === "unavailable" ? { state: "unavailable" as const } : off;
 
   let paymentsNext = switches !== null && access.paymentAllowed;
-  const person = new SharedRead<Admission>(
+  const person = new SharedRead<{ viewer: Admission; limit: Limit }>(
     async work => tx(session.userId, work, requireOrgScope(session), { isolation: "repeatable read", readOnly: true }),
     async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
-      const row = (await client.query<Admission>(ADMISSION_SQL,
+      const viewer = (await client.query<Admission>(ADMISSION_SQL,
         [org, session.sessionId, session.userId, session.environment, session.liveOrgId, paymentsNext ? "off" : "on"])).rows[0];
-      if (!row) throw new Error("Missing Today admission");
-      return row;
+      if (!viewer) throw new Error("Missing Today admission");
+      return { viewer, limit: "2s" };
     }, deadline);
-  let repairsNext = switches !== null && access.repairAllowed;
-  const service = new SharedRead<{ limit: string }>(work => svc(session.userId, work, { isolation: "repeatable read" }), async client => {
-    // beginRepairSnapshot's and the snooze reader's limits; 5 s is the repair gateway's own (see there).
-    const limit = repairsNext ? "5s" : "2s";
-    await client.query(`SELECT set_config('statement_timeout', $3, true), set_config('lock_timeout', '1s', true),
+  const limited = async (client: Client, open: { limit: Limit | null }, limit: Limit) => {
+    if (open.limit !== limit) await client.query("SELECT set_config('statement_timeout', $1, true)", [limit]);
+    open.limit = limit;
+  };
+  const service = new SharedRead<{ limit: Limit | null }>(work => svc(session.userId, work, { isolation: "repeatable read" }), async () => ({ limit: null }), deadline);
+  /** The gateway readers' own limits, company and environment (beginRepairSnapshot, and the snooze reader's). */
+  const gateway = (limit: Limit): typeof svc => (_user, work) => service.read(async (client, open) => {
+    if (open.limit === null) await client.query(`SELECT set_config('statement_timeout', $3, true), set_config('lock_timeout', '1s', true),
       set_config('app.active_org_id', $1, true), set_config('app.env', $2, true)`, [org, session.environment, limit]);
-    return { limit };
-  }, deadline);
-  const gateway: typeof svc = (_user, work) => service.read(work);
-  const snoozeGateway: typeof svc = (_user, work) => service.read(async (client, open) => {
-    if (open.limit !== "2s") await client.query("SET LOCAL statement_timeout = '2s'");
+    else await limited(client, open, limit);
+    open.limit = limit;
     return work(client);
   });
 
   /** One list: the role in this snapshot first, then its rows. */
   const list = <T extends { state: string }>(source: string, allowed: boolean, role: (viewer: Admission) => boolean | null, read: (client: Client, viewer: Admission) => Promise<T>) =>
-    switches && allowed ? readTodayTurn(() => person.read(async (client, viewer) => {
+    switches && allowed ? readTodayTurn(() => person.read(async (client, { viewer }) => {
       if (role(viewer) !== true) throw refused();
       return read(client, viewer);
     }), source) : absent;
@@ -199,102 +210,112 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       roomUnits = Object.fromEntries(rooms.map(r => [r.target_id, r.unit_id!]));
       return rentalTurnsFrom(row.counts, row.rows);
     });
-    return { payments, overdue, rentals, roomUnits, ...await readNumbers(), monthly: await readMonthly() };
+    return { payments, overdue, rentals, roomUnits };
   }
 
-  async function readNumbers() {
-    const ask = (client: Client, keys: NumberKey[]) => client.query<Numbers>(NUMBERS_SQL, [org, null,
-      ...(["bank", "monthClose", "reply", "interim"] as const).map(key => keys.includes(key))]).then(r => r.rows[0]);
+  /** `repairIds`: the repairs whose titles are still to be read, or null. */
+  async function readNumbers(repairIds: string[] | null) {
+    const ask = (client: Client, open: { limit: Limit }, keys: NumberKey[], next: Limit) => client.query<Numbers>(NUMBERS_SQL, [org, null,
+      ...(["bank", "monthClose", "reply", "interim", "urgent"] as const).map(key => keys.includes(key)), keys.includes("repairs") ? repairIds : null, next])
+      .then(result => { open.limit = next; return result.rows[0]; });
     const replying = switches !== null && ownSwitch(switches, TODAY_KIND_FLAGS.reply) && tenantThreadCreateOn(switches.tenant_thread, switches.flags, org);
+    const urgentOn = helperUrgentAudience(session) && await readCompanySwitches(org).then(row => ownSwitch(row, "helper_group_test"), () => false);
     // Refused or switched off is decided here, exactly as each reader decides it; undefined = to be read below.
-    const admitted = await readTodayTurn(() => person.read(async (_client, viewer) => ({ state: "ready" as const, viewer })), "numbers");
+    const admitted = await readTodayTurn(() => person.read(async (_client, { viewer }) => ({ state: "ready" as const, viewer }), figuresBy), "numbers");
     const viewer = admitted.state === "ready" ? admitted.viewer : null;
-    const wanted: Record<Exclude<NumberKey, "interim">, boolean> = {
+    const wanted: Record<NumberKey, boolean> = {
       bank: switches !== null && settled && access.bankAllowed && viewer?.books === true && viewer.live && viewer.bank,
       monthClose: switches !== null && settled && access.monthCloseAllowed && viewer?.books === true,
       reply: switches !== null && settled && access.replyAllowed && viewer?.lead === true && replying,
+      interim: true, urgent: urgentOn, repairs: repairIds !== null,
     };
-    const keys = viewer ? (["bank", "monthClose", "reply", "interim"] as const).filter(key => key === "interim" || wanted[key]) : [];
+    const keys = viewer ? (Object.keys(wanted) as NumberKey[]).filter(key => wanted[key]) : [];
     // One statement for all; when it fails, each on its own, so one broken number leaves the others.
-    const all = keys.length > 1 ? await person.read(client => ask(client, keys)).catch(() => null) : null;
+    const all = keys.length > 1 ? await person.read((client, open) => ask(client, open, keys, "5s")).catch(() => null) : null;
     const one = async <K extends NumberKey>(key: K): Promise<NonNullable<Numbers[K]>> => {
-      const value = (all ?? await person.read(client => ask(client, [key])))[key];
+      const limit = key === "interim" ? "5s" : "2s";
+      const value = (all ?? await person.read(async (client, open) => {
+        await limited(client, open, limit);
+        return ask(client, open, [key], limit);
+      }, key === "interim" ? figuresBy : deadline))[key];
       if (!value) throw new Error(`Missing Today number ${key}`);
       return value;
     };
-    const number = async <T extends { state: string }>(key: Exclude<NumberKey, "interim">, allowed: boolean, read: () => Promise<T>) =>
+    const number = async <T extends { state: string }>(key: "bank" | "monthClose" | "reply", allowed: boolean, read: () => Promise<T>) =>
       !switches || !allowed ? absent : !viewer ? { state: admitted.state as "off" | "unavailable" } : wanted[key] ? readTodayTurn(read, key === "monthClose" ? "month_close" : key) : off;
     const bank = await number("bank", access.bankAllowed, async () => { const { count, oldestMonth, since }: NonNullable<Numbers["bank"]> = await one("bank"); return { state: "ready" as const, count, oldestMonth, since }; });
     const monthClose = await number("monthClose", access.monthCloseAllowed, async () => monthCloseFrom(await one("monthClose")));
     const reply = await number("reply", access.replyAllowed, async () => { const { threads, oldest }: NonNullable<Numbers["reply"]> = await one("reply"); return { state: "ready" as const, threads, oldest }; });
-    const interim = viewer ? await readTodayTurn(async () => ({ state: "ready" as const, data: await one("interim") }), "interim") : off;
-    return { bank, monthClose, reply, interim: interim.state === "ready" ? interim.data : undefined };
+    const interim: TodayFigure<NonNullable<Numbers["interim"]>> = viewer
+      ? await readTodayTurn(async () => ({ state: "ready" as const, data: await one("interim") }), "interim") : { state: admitted.state as "off" | "unavailable" };
+    const unread = () => new Error("Missing Today admission");
+    const [urgent, facts] = await Promise.allSettled([
+      !urgentOn ? null : viewer ? one("urgent") : Promise.reject(unread()),
+      !repairIds ? {} : viewer ? one("repairs").then(rows => repairFactsFrom(repairIds, rows)) : Promise.reject(unread()),
+    ]);
+    return { bank, monthClose, reply, interim, urgent, facts };
   }
 
   /** The large number: readTodayMonthly, whose three transactions become one snapshot, so the month cannot turn in between. */
-  async function readMonthly(): Promise<TodayMonthly | undefined> {
-    if (!can(session, "stmt.view")) return undefined;
-    try {
-      const monthly = await person.read(async (client, viewer): Promise<TodayMonthly> => {
-        if (!viewer.period || !viewer.currency) throw new Error("Missing monthly context");
+  async function readMonthly(): Promise<TodayFigure<TodayMonthly>> {
+    if (!can(session, "stmt.view")) return off;
+    return readTodayTurn(async () => {
+      const monthly = await person.read(async (client, open): Promise<TodayMonthly> => {
+        const { period, currency } = open.viewer;
+        if (!period || !currency) throw new Error("Missing monthly context");
+        await limited(client, open, "5s");
         const rows = (await client.query<BillRow & { lease_id: string }>(MONTH_BILLS_SQL, [org])).rows;
-        return { rows, month: Number(viewer.period.slice(5)), defaultCurrency: viewer.currency };
-      });
+        return { rows, month: Number(period.slice(5)), defaultCurrency: currency };
+      }, figuresBy);
       const noBills = await todayBillsNotice(session, monthly, id => companySwitchOn(id, "billing_previews")).catch(() => undefined);
-      return noBills ? { ...monthly, noBills } : monthly;
-    } catch (error) {
-      if (!(error instanceof FlowError && error.key === "errors.forbidden")) logServerError("b3_today_monthly", error);
-      return undefined;
-    }
+      return { state: "ready" as const, data: noBills ? { ...monthly, noBills } : monthly };
+    }, "monthly");
   }
 
-  try { return await together(); }
+  try { return await inTurn(); }
   finally { await Promise.all([person.close(), service.close()]); }
 
-  async function together(): Promise<TodayPageData> {
-    // The gateway's own read comes first in its transaction: it needs a fresh snapshot for the lock it takes.
-    let gatewayRead = () => {};
-    const afterGateway = new Promise<void>(resolve => { gatewayRead = () => { repairsNext = false; resolve(); }; });
-    const readRepairs = async () => readTodayTurn(() => todayRepairRows(session, {
-      turns: s => staffRepairTodayTurns(s, { v3: async () => true, transaction: gateway, begun: true }).finally(gatewayRead),
-      facts: async (_session, ids) => ({ enhanced: vendorLinkOn(switches!.vendor_link, switches!.flags, org), facts: await person.read(client => repairFactsOn(client, org, ids)) }),
-    }), "repairs");
-    if (!repairsNext) gatewayRead();
-    const repairs = repairsNext ? readRepairs() : Promise.resolve(absent);
-    const lists = readLists();
-    const urgentRead: Promise<PromiseSettledResult<UrgentItem[] | null>> | undefined = helperUrgentAudience(session)
-      ? readCompanySwitches(org).then(row => ownSwitch(row, "helper_group_test"), () => false)
-        .then(on => on ? person.read(client => urgentItemsOn(client, org)) : null)
-        .then(value => ({ status: "fulfilled" as const, value }), reason => ({ status: "rejected" as const, reason })) : undefined;
-    const signed = afterGateway.then(() => readTodaySignings(session, switches !== null && access.rentalAllowed, work => service.read(async (client, open) => {
-      const rows = await work(client);
-      open.limit = "2s"; // The first signing statement sets it.
-      return rows;
-    }))).catch(reason => { const failed = { status: "rejected" as const, reason }; return { signings: failed, inviteFailures: failed }; });
+  async function inTurn(): Promise<TodayPageData> {
+    // 1. The repairs. Their titles are the signed-in person's to read, so they wait for the next transaction.
+    let askTitles: (ids: string[]) => void = () => {}, answerTitles: (read: PromiseSettledResult<Record<string, RepairJobFacts>>) => void = () => {};
+    const asked = new Promise<string[]>(resolve => { askTitles = resolve; });
+    const titles = new Promise<PromiseSettledResult<Record<string, RepairJobFacts>>>(resolve => { answerTitles = resolve; });
+    const repairs = switches && access.repairAllowed ? readTodayTurn(() => todayRepairRows(session, {
+      turns: s => staffRepairTodayTurns(s, { v3: async () => true, transaction: gateway("5s"), begun: true }),
+      facts: async (_session, ids) => {
+        askTitles(ids);
+        const read = await titles;
+        if (read.status === "rejected") throw read.reason;
+        return { enhanced: vendorLinkOn(switches.vendor_link, switches.flags, org), facts: read.value };
+      },
+    }), "repairs") : Promise.resolve(absent);
+    const repairIds = await Promise.race([asked, repairs.then(() => null)]);
+    await service.close();
 
-    const rest = Promise.all([lists, repairs]);
-    const signing = await signed;
-    // The gateway's lock on the viewer's session row would hold back their next click: do not keep it for a slow list.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const inTime = await Promise.race([rest.then(() => true), new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), HOLD_FOR_SNOOZES_MS); })]);
-    clearTimeout(timer);
-    if (!inTime) await service.close();
-    const [{ monthly, interim, ...read }, repairRows] = await rest;
-    const urgent = await urgentRead;
+    // 2. The signed-in person's lists and figures.
+    const lists = await readLists();
+    const { interim, urgent, facts, ...numbers } = await readNumbers(repairIds);
+    answerTitles(facts);
+    const monthly = await readMonthly();
     await person.close();
 
+    // 3. The signings, and last 「稍後再說」 for the rows that are there: its lock on the session row ends with the commit.
+    const signing = await readTodaySignings(session, switches !== null && access.rentalAllowed, (work, sets = false) => sets
+      ? service.read(async (client, open) => { const rows = await work(client); open.limit = "2s"; return rows; })
+      : gateway("2s")(session.userId, work));
     const inviteFailures = switches && access.rentalAllowed
       ? await readTodayTurn(async () => { if (signing.inviteFailures.status === "rejected") throw signing.inviteFailures.reason; return signing.inviteFailures.value; }, "invites") : off;
-    const turns: TodayTurns = { ...read, repairs: repairRows, ...(inviteFailures.state !== "off" ? { inviteFailures } : {}) };
+    const turns: TodayTurns = { ...lists, ...numbers, repairs: await repairs, ...(inviteFailures.state !== "off" ? { inviteFailures } : {}) };
     // B-077 / MGT-142-AC7: after the lists, one read for the viewer's current candidates; a failure fails open.
-    const snoozes = async () => readTodaySnoozes(session, snoozeCandidates(turns).map(x => x.candidate), { transaction: snoozeGateway, begun: true });
+    const snoozes = async () => readTodaySnoozes(session, snoozeCandidates(turns).map(x => x.candidate), { transaction: gateway("2s"), begun: true });
     // In its own transaction this read waited for a parallel page load of the same viewer; here it asks once more instead.
     const withSnoozes = switches ? { ...turns, snoozes: await readTodayTurn(() => snoozes().catch(error => { if (conflict(error)) return snoozes(); throw error; }), "snoozes") } : turns;
     await service.close();
     return {
-      turns: withSnoozes, monthly, interim,
+      turns: withSnoozes, monthly: monthly.state === "ready" ? monthly.data : undefined, interim: interim.state === "ready" ? interim.data : undefined,
+      failed: { monthly: monthly.state === "unavailable", interim: interim.state === "unavailable" },
       signings: await readTodayTurn(async () => { if (signing.signings.status === "rejected") throw signing.signings.reason; return signing.signings.value; }, "signings"),
-      ...(urgent ? { urgent: async () => { if (urgent.status === "rejected") throw urgent.reason; return urgent.value; } } : {}),
+      ...(helperUrgentAudience(session) ? { urgent: async () => { if (urgent.status === "rejected") throw urgent.reason; return urgent.value; } } : {}),
     };
   }
 }
