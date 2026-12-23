@@ -18,7 +18,7 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 | ticket photo redirect/bytes | src/app/api/tickets/photos/[id]/route.ts:7 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: ticket photo redirect/bytes |
 | repair photo metadata + URL + byte route | src/server/repairs.ts:513 | Accountant / foreign staff; own Admin/Manager | forbidden/null/404; no storage call; own filename and bytes | B027 Accountant photo readers deny metadata URLs and bytes |
 | company audit screen/history + direct RLS | src/server/audit-read.ts:746 | Manager / Accountant / Staff=maintenance / foreign Admin; own Admin | empty entries; own Admin sees fixture | B027 company audit excludes every non-Admin role |
-| ID document URL and decrypted bytes readers | src/server/id-docs.ts:1083 | foreign staff / Accountant; own Admin/Manager | forbidden/null; own watermarked image bytes | B027 ID document bytes and URLs are scoped |
+| ID document URL and decrypted bytes readers | src/server/id-docs.ts:1085 | foreign staff / Accountant; own Admin/Manager | forbidden/null; own watermarked image bytes | B027 ID document bytes and URLs are scoped |
 | ID document photo API | src/app/api/id-documents/photo/route.ts:49 | foreign staff / Accountant; own Admin/Manager | 404 empty; own 200 image bytes | B027 HTTP ID photo reauthorizes known document and signed token |
 | vendor persisted document bytes | src/server/vendor-receipt.ts:843 | foreign staff / Accountant; own Admin/Manager | notFound/forbidden; own exact PDF bytes and hash | B027 vendor document reader denies foreign org and Accountant |
 | direct photo file metadata and legacy attachment bytes | src/server/b027-denial-inventory.integration.test.ts:239 | foreign staff; own Admin/Manager | zero rows; same fixture exact filename/path/bytes | B027 direct photo data remains isolated across organizations |
@@ -31,8 +31,8 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 | public.audit_log catalog | src/server/b027-denial-inventory.integration.test.ts:391 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.audit_log |
 | public.consents catalog | src/server/b027-denial-inventory.integration.test.ts:392 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.consents |
 | public.platform_settings catalog | src/server/b027-denial-inventory.integration.test.ts:393 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.platform_settings |
-| public.files catalog | src/server/b027-denial-inventory.integration.test.ts:394 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT/INSERT/UPDATE/DELETE; RLS ON; FORCE false | B027 grants: public.files |
-| public.vendor_document_pdf_bytes catalog | src/server/b027-denial-inventory.integration.test.ts:396 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE true | B027 grants: public.vendor_document_pdf_bytes |
+| public.files catalog | src/server/b027-denial-inventory.integration.test.ts:395 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT/INSERT/UPDATE/DELETE; RLS ON; FORCE false | B027 grants: public.files |
+| public.vendor_document_pdf_bytes catalog | src/server/b027-denial-inventory.integration.test.ts:397 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE true | B027 grants: public.vendor_document_pdf_bytes |
 
 ## Seven-table grants contract
 
@@ -46,7 +46,7 @@ All seven tables are in `public`. Each checks effective table and every column p
 | public.audit_log | company activity and sensitive row snapshots | SELECT; anon none | Admin SELECT only + B-017 RESTRICTIVE b017_company_audit_floor | false |
 | public.consents | user legal consent evidence | SELECT; anon none | own-user SELECT; no client mutation | false |
 | public.platform_settings | global control plane and rollout settings | SELECT; anon none | authenticated SELECT intentionally global; no client mutation | false |
-| public.files | private object paths and filenames | SELECT, INSERT, UPDATE, DELETE; anon none | member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor | false |
+| public.files | private object paths and filenames | SELECT, INSERT, UPDATE, DELETE; anon none | member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor + PLT-77 RESTRICTIVE plt77_files_detached (no file of a contact whose join was cancelled) | false |
 
 These seven existing migrations enable RLS but do not FORCE it. The test pins that fact rather than claiming owner isolation. Supplemental `vendor_document_pdf_bytes` asserts ENABLE + FORCE and no client grants, exercising the forced expectation where the migration requires it. Service roles and table owners remain trusted. `platform_settings` reads are intentionally global; they are not an org-denial surface. Files' Accountant ticket-photo metadata exposure (GAP-01) is closed by 20261106232000.
 
@@ -181,6 +181,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/m/leases/[id]/signed/[pdfId]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/m/leases/[id]/signed/route.ts:1 | HTTP handler executed above |
 | src/app/m/reports/export/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/o/leases/signing/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/s/[token]/photos/[id]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/signup/unit-qr/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/t/history/[leaseId]/signed/[pdfId]/route.ts:1 | Enumerated only; outside representative selection |

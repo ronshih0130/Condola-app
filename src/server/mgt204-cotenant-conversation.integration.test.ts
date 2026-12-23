@@ -504,7 +504,7 @@ test("MGT-204: what the migration does to a lease that has two people already", 
   for (const t of [a, b]) await postMessage(main.s, t, "Before");
   assert.equal(await reporter(shared.id), null);
 
-  const sql = readFileSync(new URL("../../supabase/migrations/20261231235380_mgt204_cotenant_conversation.sql", import.meta.url), "utf8");
+  const sql = readFileSync(new URL("../../supabase/migrations/20261231235465_mgt204_cotenant_conversation.sql", import.meta.url), "utf8");
   await db.query(sql.slice(sql.indexOf("-- BACKFILL"), sql.indexOf("-- END BACKFILL")));
   for (const t of [a, b]) await postMessage(main.s, t, "After");
   assert.deepEqual(await texts(second, a), ["After"], "could read nothing: joins now");

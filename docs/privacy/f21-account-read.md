@@ -127,7 +127,7 @@ The red-on-base expect string is `F21_FULL_READ_LOG_COUNT|F21_MASKED_SUFFIX_DISC
 J2 already logs direct disclosures. A five-digit account distinguishes
 the merged path from J2 alone by exposing just two digits on the same row.
 
-The MGT-176 eligibility predicate reads `clock_timestamp()` with a hard cutoff
-at 2027-02-01 08:00 UTC. PostgreSQL's transaction timestamp cannot pin that
+The MGT-176 eligibility predicate compares `clock_timestamp()` with the
+setting's `expires_at`. PostgreSQL's transaction timestamp cannot pin that
 wall clock. The integration fixture retains the production expiry of
 2027-02-01 07:59:59 UTC and requires a database clock before it.

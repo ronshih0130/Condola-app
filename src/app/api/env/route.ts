@@ -4,7 +4,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { ENV_COOKIE, ORG_COOKIE } from "@/server/org-scope";
-import { appCookieOptions, sameAppPath } from "@/server/public-origin";
+import { appCookieOptions, orgCookieOptions, sameAppPath } from "@/server/public-origin";
 import { ensureSandbox, liveModeEnabled } from "@/server/sandbox";
 import { readSession } from "@/server/session";
 
@@ -26,11 +26,11 @@ export async function GET(request: Request) {
   if (set === "live" && !(await liveModeEnabled(session.liveOrgId))) {
     await ensureSandbox(session);
     jar.set(cookieName(ENV_COOKIE), "sandbox", sessionCookie);
-    jar.set(cookieName(ORG_COOKIE), session.liveOrgId, sessionCookie);
+    jar.set(cookieName(ORG_COOKIE), session.liveOrgId, orgCookieOptions({ httpOnly: false }));
     redirect("/m");
   }
   if (set === "sandbox") await ensureSandbox(session);
   jar.set(cookieName(ENV_COOKIE), set, sessionCookie);
-  jar.set(cookieName(ORG_COOKIE), session.liveOrgId, sessionCookie);
+  jar.set(cookieName(ORG_COOKIE), session.liveOrgId, orgCookieOptions({ httpOnly: false }));
   redirect(next);
 }

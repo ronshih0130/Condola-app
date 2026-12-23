@@ -8,6 +8,7 @@ import { PDFDocument } from "pdf-lib";
 import { depositHoldEnabled, svc } from "../db";
 import { checkSigningTerms, signingTermsOn } from "./lease-terms";
 import { FlowError } from "../errors";
+import { reinviteClosedOn } from "../join-records";
 import { issuePortalInvite } from "../portal-invite";
 import type { Session } from "../types";
 import { EsignDenied, esignEnabled, requireEsign, requireManagement } from "./access";
@@ -90,6 +91,11 @@ export async function sendSigning3(
           AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date)
         ORDER BY 2, 1`,
       [session.orgId, input.leaseId, input.pair === "owner_tenant"]);
+    // PLT-77-AC9: a contact a cancelled join left something on cannot be invited yet. Say so before phase 1 invites
+    // anyone else. The database refuses that invitation as well.
+    for (const party of rows.rows) {
+      if (await reinviteClosedOn(c, session.orgId, party.contact_id)) throw new EsignDenied("Invitation unavailable: errors.joinInviteClosed");
+    }
     // MGT-172 option 1: main's signing-invite trigger refuses a live owner
     // invitation already bound to another version. Refuse a known conflict
     // before phase 1 creates any new tenant invite for the kept lease.
