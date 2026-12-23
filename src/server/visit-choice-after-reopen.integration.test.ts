@@ -157,11 +157,11 @@ const tenantVisit = async (f: Fixture) => (await svc(lease.user, async client =>
 const recorded = (r: unknown) => { assert.equal((r as { status: string }).status, "recorded", JSON.stringify(r)); return (r as { appointmentId: string }).appointmentId; };
 const forbidden = (e: unknown) => e instanceof FlowError && e.key === "errors.forbidden";
 const sqlRefused = (e: unknown) => ((e as { cause?: { code?: string } }).cause?.code ?? (e as { code?: string }).code) === "42501";
-/** What the vendor, the company and the tenant each read, in that order. */
+/** What the vendor, the company and the seeded tenant each read, in that order; null for that tenant when the repair is somebody else's. */
 async function sides(f: Fixture) {
   const vendor = await loadVendorVisit(f.token), staff = await loadStaffVisit(admin, f.ticket), tenant = await tenantVisit(f);
   const at = (v: string | null | undefined) => (v ? new Date(v).toISOString() : null);
-  return { states: [vendor?.state ?? null, staff!.state, tenant.state], starts: [at(vendor?.start), at(staff!.start), at(tenant.start)],
+  return { states: [vendor?.state ?? null, staff!.state, tenant?.state ?? null], starts: [at(vendor?.start), at(staff!.start), at(tenant?.start)],
     blockers: [vendor?.blocker ?? null, staff!.blocker], vendor, staff: staff!, tenant };
 }
 async function all(f: Fixture, state: string, start: string | null, label = state) {
@@ -801,10 +801,12 @@ const page = async (f: Fixture, who?: Who) => {
   assert.ok(view.state === "progress", view.state);
   return view.repair.visit!;
 };
-/** Entered by staff and naming nobody, on a lease with two tenants, reopened: both open it. */
-async function shared() {
-  const f = await fixture({ choice: null }), stays = await second();
-  await db.query("UPDATE public.maintenance_tickets SET reported_by_user=$2,reported_by_contact_id=NULL WHERE id=$1", [f.ticket, USERS.admin]);
+/** Entered by staff on a lease with two tenants, for one of them (the first by default), and reopened. */
+// Spec-Change: MGT-204-AC9b (#679): such a repair always names one tenant. Before, it could name nobody and both opened it;
+// now these tests hand it over in between.
+async function shared(contact = lease.contact) {
+  const stays = await second(), f = await fixture({ choice: null });
+  await enteredByStaff(f, contact);
   await save(f, "closed"); await save(f, "in_progress");
   return { f, stays };
 }
@@ -889,23 +891,23 @@ test("the times of the tenant who stays count, whatever somebody who left asks o
   await save(own, "closed"); await save(own, "in_progress");
   assert.equal((await answer(own, { who: stays, slots: ["weekend"] })).status, "recorded");
   const ownOffer = recorded(await propose(own));
-  // Shared: the one who leaves asked for weekday times while living there.
-  const { f: before } = await shared();
+  // The one who leaves had the repair for a while, and asked for weekday times.
+  const { f: before } = await shared(stays.contact);
   assert.equal((await answer(before, { who: stays, slots: ["weekend"] })).status, "recorded");
   const beforeOffer = recorded(await propose(before));
+  await enteredByStaff(before, lease.contact);
   assert.equal(await asks(before, beforeOffer, ["weekday_day"]), "recorded");
   assert.deepEqual([(await sides(before)).states[0], (await sides(before)).vendor?.slots], ["waiting", ["weekday_day"]], "while both live there the newest counts");
-  // Shared: the one who left opens the page afterwards.
-  const { f: after } = await shared();
-  assert.equal((await answer(after, { who: stays, slots: ["weekend"] })).status, "recorded");
-  const afterOffer = recorded(await propose(after));
 
   await withLease(async renew => {
     await firstLeft(renew, stays);
+    // Still theirs: the question is over for them, and they read no answer.
+    assert.deepEqual((await tenantVisits(asTenant(), lease.id, [before.ticket])).map(v => [v.state, v.appointmentId, v.choice, v.currentSlots]), [["none", null, null, []]], "the answer isn't theirs to change");
+    assert.deepEqual([(await page(before)).state, (await page(before)).appointmentId, (await page(before)).chooseAgain], ["none", null, undefined]);
+    await assert.rejects(accepts(before, beforeOffer), refused);
+    await enteredByStaff(before, stays.contact);
     assert.deepEqual((await tenantVisits(asTenant(), lease.id, [own.ticket])), [], "not their repair");
-    assert.deepEqual((await tenantVisits(asTenant(), lease.id, [after.ticket])).map(v => [v.state, v.appointmentId, v.choice, v.currentSlots]), [["none", null, null, []]], "the answer isn't theirs to change");
-    assert.deepEqual([(await page(after)).state, (await page(after)).appointmentId, (await page(after)).chooseAgain], ["none", null, undefined]);
-    for (const [f, offer] of [[own, ownOffer], [after, afterOffer], [before, beforeOffer]] as const) {
+    for (const [f, offer] of [[own, ownOffer], [before, beforeOffer]] as const) {
       await assert.rejects(asks(f, offer, ["weekday_day"]), refused);
       await assert.rejects(accepts(f, offer), refused);
       const vendor = await loadVendorVisit(f.token);
@@ -929,6 +931,7 @@ test("the one who answered left: the tenant who stays is asked on the page and b
   recorded(await propose(visited, dayAt(false)));
   await withLease(async renew => {
     await firstLeft(renew, stays);
+    for (const f of [plain, offered, visited]) await enteredByStaff(f, stays.contact);
     for (const f of [plain, offered]) {
       const asked = await page(f, stays);
       assert.deepEqual([asked.chooseAgain, asked.state, asked.choice, asked.appointmentId], [await latestReopen(f), "none", null, null]);
@@ -1023,13 +1026,13 @@ test("an occupant opens the repair they reported, chooses the times and agrees t
 });
 
 test("a repair staff entered, never reopened: its tenant who has joined gets the question and the visit can be agreed", async () => {
-  const f = await fixture({ choice: null });
+  const other = await second(), f = await fixture({ choice: null });
   await enteredByStaff(f);
   assert.equal((await loadVendorVisit(f.token))?.blocker, "no_choice");
   assert.equal(await tenantVisitReopen(asTenant(), lease.id, f.ticket), "", "it waits, and was never reopened");
   assert.equal((await page(f)).chooseAgain, "");
   const card = await loadStaffAnswer(admin, f.ticket);
-  assert.deepEqual([card?.waits, card?.reopened, card?.canRecord, card?.tenants.map(t => t.contactId)], [true, false, true, [lease.contact]]);
+  assert.deepEqual([card?.waits, card?.reopened, card?.canRecord, card?.tenants.map(t => t.contactId)], [true, false, true, [lease.contact, other.contact]], "staff can ask either tenant while nobody has said whose repair it is");
   assert.equal(await vendorVisitWaits(f.token), false, "the vendor's sentence is about a reopened repair only");
   const input = { ticketId: f.ticket, requestId: randomUUID(), reopenId: "", slots: ["weekend" as const] };
   assert.equal(await chooseVisitAgain(asTenant(), input), "recorded");
@@ -1067,7 +1070,7 @@ test("past the end date with nothing recorded, the visit can be agreed and a new
     for (const set of [`moved_out_on=${day(-1)}`, "status='ended'", `moved_out_on=NULL,status='terminated',terminated_on=${day(-1)}`]) {
       await setLease(set);
       const before = await count();
-      await assert.rejects(file(), (e: unknown) => e instanceof FlowError && e.key === "errors.repairMovedOut", set);
+      assert.equal(await file().then(() => "saved", (e: unknown) => e instanceof FlowError ? e.key : String(e)), "errors.repairMovedOut", set);
       await assert.rejects(insert(), sqlRefused, `${set}: straight at the table`);
       assert.equal(await count(), before, `${set}: nothing half done`);
       const old = await tenantRepairView(asTenant(), lease.id, ticket);

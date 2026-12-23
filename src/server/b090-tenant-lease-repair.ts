@@ -105,7 +105,8 @@ export function repairVisit(visit: TenantVisit | undefined, status: string, loca
   const state: TimeState = visit && (timeLeadApplies(status) || reopened) ? visit.state : "none";
   return {
     choice: visit?.choice ?? null, currentSlots: visit?.currentSlots ?? [], state,
-    appointmentId: state === "question" || state === "agreed" ? visit?.appointmentId ?? null : null,
+    // Somebody who has left reads the agreed visit, without the buttons.
+    appointmentId: (state === "question" || state === "agreed") && ask?.livesThere !== false ? visit?.appointmentId ?? null : null,
     when: visit?.start && (state === "question" || state === "agreed" || state === "informed") ? visitWhen(visit.start, visit.timezone, locale) : null,
     ...(ask && ask.chooseAgain !== null && visit ? { chooseAgain: ask.chooseAgain, ...(ask.byStaff ? { byStaff: true as const } : {}) } : {}),
     ...(ask?.mayWithdraw ? { withdraw: ask.livesThere ? "with_times" as const : "without_times" as const } : {}),

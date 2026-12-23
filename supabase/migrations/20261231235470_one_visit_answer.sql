@@ -484,7 +484,7 @@ $q$),
    $q$'state',s.state,$q$,
    $q$'state',CASE WHEN NOT stays AND s.state IN ('question','waiting') THEN 'none' ELSE s.state END,$q$),
    $q$CASE WHEN s.state IN ('question','agreed') THEN s.appointment_id END$q$,
-   $q$CASE WHEN stays AND s.state IN ('question','agreed') THEN s.appointment_id END$q$),
+   $q$CASE WHEN s.state='agreed' OR (stays AND s.state='question') THEN s.appointment_id END$q$),
    $q$'start',CASE WHEN s.state IN ('question','informed','agreed')$q$,
    $q$'start',CASE WHEN (stays OR s.state<>'question') AND s.state IN ('question','informed','agreed')$q$),
    $q$'end',CASE WHEN s.state IN ('question','informed','agreed')$q$,
@@ -497,7 +497,7 @@ $q$),
    $q$AND t.id=ANY(p_tickets);$q$,
    $q$AND t.id=ANY(p_tickets)
   AND coalesce(app.tenant_owns_ticket(t.id),false);$q$);
- IF md5(amended)<>'c06d65816b96efa3332b3fbd2ec3c1d9' THEN RAISE EXCEPTION 'one answer: b088_tenant_visits patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'ab604bd89af7534aa12b7f0f43d4246b' THEN RAISE EXCEPTION 'one answer: b088_tenant_visits patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.rm_reopen_tenant_pending(uuid,uuid,text,uuid,boolean,uuid,uuid)'::regprocedure;
