@@ -5,11 +5,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { governCustomRole } from "./b017-custom-role-governance";
+import { buildStoredConsent } from "./consent";
 import { svc } from "./db";
-import { ORG_ID, USERS } from "./ids";
+import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import type { DeliveryAdapter, DeliveryResult } from "./notification-delivery";
 import { rentReminderHomes, type Home } from "./rent-reminder-homes-fixture";
 import { runRentReminderMail } from "./rent-reminder-mail";
+import { legacyReminderStore, runDueReminders } from "./reminders";
 import { listRemindersNotSent, readRemindersNotSentOn, remindersNotSentTurn } from "./reminders-not-sent";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -63,6 +65,18 @@ const TEN = at("10:00");
 const row = (now = TEN) => svc(null, client => readRemindersNotSentOn(client, ORG_ID, now));
 const none = { state: "ready", people: 0, brokenOn: null }, people = (n: number) => ({ ...none, people: n }), broken = (on: string) => ({ ...none, brokenOn: on });
 const admin = { kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID, userId: USERS.admin, name: "Staff", email: "", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null } as unknown as Session;
+/** Somebody signed in. */
+const session = async (user: string, role: string | null, extra: Partial<Session> = {}) => {
+  const sessionId = randomUUID();
+  await q("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')", [sessionId, user, randomBytes(32).toString("hex")]);
+  return { ...admin, userId: user, sessionId, role, ...extra } as Session;
+};
+const member = async (role: string) => {
+  const user = randomUUID();
+  await q("INSERT INTO auth.users(id,email,email_confirmed_at,role,aud) VALUES($1,$2,now(),'authenticated','authenticated')", [user, `${user}@example.invalid`]);
+  await q("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,$3::org_role,'active')", [ORG_ID, user, role]);
+  return user;
+};
 const missing = async (now = TEN) => (await q("SELECT invoice_id::text invoice,contact_id::text contact FROM app.rent_reminder_mail_missing($1,$2)", [ORG_ID, now.toISOString()])).rows
   .map(found => `${found.invoice} ${found.contact}`).sort();
 const lines = async () => (await q("SELECT run_on::text AS day,sent,failed,left_over FROM app.rent_reminder_mail_runs WHERE org_id=$1 ORDER BY run_on", [ORG_ID])).rows;
@@ -73,11 +87,17 @@ const optOut = (contact: string) => q("INSERT INTO app.b120_handoff_preferences(
 const report = (home: Home, contact: string) => q(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
   SELECT org_id,property_id,id,$2,'TWD',100,now()::date,'bank_transfer','12345','submitted','tenant_portal',(SELECT user_id FROM contacts WHERE id=$2) FROM leases WHERE id=$1`, [home.lease, contact]);
 /** The job with a sender that answers for each address. `stopAfter`: its time is over after that many. */
-async function job({ answer = () => ({ result: "accepted" }), stopAfter = Infinity, limit }: { answer?: (to: string, nth: number) => DeliveryResult; stopAfter?: number; limit?: number } = {}) {
+async function job({ answer = () => ({ result: "accepted" }), stopAfter = Infinity, limit, clock }: { answer?: (to: string, nth: number) => DeliveryResult; stopAfter?: number; limit?: number; clock?: () => Date } = {}) {
   const given: string[] = [];
   const adapter: DeliveryAdapter = { channel: "email", async deliver(request) { given.push(request.message!.to); return answer(given.at(-1)!, given.length); } };
-  await runRentReminderMail(undefined, { adapter, ready: async () => ({ ok: true }) as never, elapsed: () => given.length >= stopAfter ? 200_000 : 0, ...(limit ? { limit } : {}) });
+  await runRentReminderMail(clock, { adapter, ready: async () => ({ ok: true }) as never, elapsed: () => given.length >= stopAfter ? 200_000 : 0, ...(limit ? { limit } : {}) });
   return given;
+}
+/** The older mails to staff, which the same job sends after the tenants' reminders. */
+async function staffMails() {
+  const send = async () => ({ ok: true as const, messageId: randomUUID() });
+  await runDueReminders(undefined, { ready: async () => ({ ok: true }) as never, origin: () => "https://example.invalid", store: legacyReminderStore(undefined, send as never) });
+  return (await q("SELECT target_id::text id FROM email_log WHERE kind='rent_overdue_admin' AND threshold=1")).rows.map(found => found.id as string);
 }
 const REFUSED: DeliveryResult = { result: "failed", failureCode: "mail_refused" };
 
@@ -292,22 +312,124 @@ test("the run's line is written once a day and kept for 35 days, for nobody else
   }
 });
 
+test("a run that starts late: the day until then, afterwards the number or nothing", async () => {
+  const made = await homes(3, 3); // Four people; the third home has two.
+  assert.deepEqual(await row(at("10:00")), broken(today()));
+  assert.deepEqual(await row(at("13:29")), broken(today()));
+  assert.equal((await job({ clock: () => at("13:30"), answer: to => to.startsWith(made[0].contacts[0]) ? REFUSED : { result: "accepted" } })).length, 4);
+  assert.deepEqual(await row(at("13:35")), people(1));
+  assert.deepEqual(await missing(at("13:35")), [`${made[0].invoice} ${made[0].contacts[0]}`]);
+});
+test("a run that starts late and sends every mail leaves nothing to say", async () => {
+  await homes(3, 3);
+  assert.deepEqual(await row(at("13:29")), broken(today()));
+  assert.equal((await job({ clock: () => at("13:30") })).length, 4);
+  assert.deepEqual(await row(at("13:35")), none);
+});
+
+test("planning fails for a bill, staff get their mail about it, and a second start passes over it: its tenant stays in the row", { timeout: 120_000 }, async () => {
+  const [overdue] = await homes(1, -1), [due] = await homes(1, 3);
+  const other = new Client({ connectionString: clone.url });
+  await other.connect();
+  try {
+    await other.query("BEGIN");
+    await other.query("SELECT 1 FROM invoices WHERE id=ANY($1::uuid[]) FOR UPDATE", [[overdue.invoice, due.invoice]]);
+    assert.equal((await job()).length, 0);
+  } finally { await other.query("ROLLBACK"); await other.end(); }
+  assert.deepEqual([await lines(), await row()], [[], broken(today())]);
+  assert.deepEqual(await staffMails(), [overdue.invoice]);
+  assert.deepEqual((await job()).map(to => to.split("@")[0]), due.contacts);
+  assert.equal((await lines()).length, 1);
+  assert.deepEqual(await row(), people(1));
+  assert.deepEqual((await listRemindersNotSent(admin, TEN)).map(one => one.leaseId), [overdue.lease]);
+  await pay(overdue);
+  assert.deepEqual(await row(), none);
+});
+test("on a day without trouble staff get that mail too, and nobody stands in the row for it", async () => {
+  const [sent, paid, noAddress, saidNo, notJoined] = await homes(5, -1); // The third home has two tenants.
+  for (const contact of noAddress.contacts) await q("UPDATE contacts SET email=NULL WHERE id=$1", [contact]);
+  await optOut(saidNo.contacts[0]);
+  const user = (await q("SELECT user_id::text id FROM contacts WHERE id=$1", [notJoined.contacts[0]])).rows[0].id;
+  await plain(["contacts"], () => q("UPDATE contacts SET user_id=NULL WHERE id=$1", [notJoined.contacts[0]]));
+  assert.equal((await job()).length, 2);
+  assert.deepEqual((await staffMails()).sort(), [sent, paid, noAddress, saidNo, notJoined].map(home => home.invoice).sort());
+  assert.deepEqual(await row(), none);
+  // What changes afterwards doesn't bring them in either.
+  await pay(paid);
+  for (const contact of noAddress.contacts) await q("UPDATE contacts SET email=$2 WHERE id=$1", [contact, `${contact}@example.invalid`]);
+  await q("DELETE FROM app.b120_handoff_preferences WHERE contact_id=$1", [saidNo.contacts[0]]);
+  await plain(["contacts"], () => q("UPDATE contacts SET user_id=$2 WHERE id=$1", [notJoined.contacts[0], user]));
+  assert.deepEqual(await row(), none);
+});
+
+test("a report waits while the job runs and is refused later that day: only the late bill's tenant is in the row", async () => {
+  const [late] = await homes(1, -1), [due] = await homes(1, 3);
+  for (const home of [late, due]) await report(home, home.contacts[0]);
+  assert.equal((await job()).length, 0);
+  assert.deepEqual(await staffMails(), [late.invoice]);
+  assert.deepEqual(await row(), none);
+  await plain(["payments"], () => q("UPDATE payments SET status='rejected',rejected_reason='Synthetic' WHERE lease_id=ANY($1::uuid[]) AND source='tenant_portal'", [[late.lease, due.lease]]));
+  assert.deepEqual(await missing(), [`${late.invoice} ${late.contacts[0]}`]);
+});
+test("a run past midnight: its line is for the day it began with; if planning passes midnight there is none", async () => {
+  await homes(2, 3);
+  let next = false;
+  const clock = () => next ? at("00:01", 1) : at("23:59");
+  assert.equal((await job({ clock, answer: () => { next = true; return { result: "accepted" }; } })).length, 2);
+  assert.deepEqual((await lines()).map(line => line.day), [today()]);
+  assert.deepEqual(await row(at("23:59")), none);
+  await q("DELETE FROM app.rent_reminder_mail_runs");
+  let asked = 0;
+  await job({ clock: () => asked++ ? at("00:01", 1) : at("23:59") });
+  assert.deepEqual(await lines(), []);
+});
+
+test("a company without reminders: 今天 names nothing of them, so the page's other lists don't depend on them", async () => {
+  await setting("rent_reminder_mail", { enabled: false, allowed_org_ids: [] });
+  const as = { ...await session(USERS.admin, "admin"), consent: buildStoredConsent("reconsent") } as Session;
+  await q("ALTER FUNCTION app.rent_reminder_mail_missing(uuid,timestamptz) RENAME TO missing_gone");
+  try {
+    const { leaseSteps, turns } = await readTodayPage(as);
+    assert.equal(leaseSteps.state, "ready"); assert.equal("reminders" in turns, false);
+  } finally { await q("ALTER FUNCTION app.missing_gone(uuid,timestamptz) RENAME TO rent_reminder_mail_missing"); }
+});
+
+test("two companies: each one's staff see the number, the day and the list of their own, never the other's", async () => {
+  await remindersOn([ORG_ID, ORG2_ID]);
+  for (const key of ["today_home", "today_dash"]) await setting(key, { enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] });
+  await q("UPDATE organizations SET feature_flags=feature_flags||'{\"today_home\":true,\"today_dash\":true}' WHERE id=$1", [ORG2_ID]);
+  await onSince("20 days");
+  // Their reminders were due yesterday, and both runs left bills over. The page reads its own clock.
+  const ours = await homes(2, 2), theirs = await homes(3, 2, ORG2_ID);
+  await q("INSERT INTO app.rent_reminder_mail_runs(org_id,run_on,sent,failed,left_over) SELECT o,$2::date-1,0,0,9 FROM unnest($1::uuid[]) o", [[ORG_ID, ORG2_ID], today()]);
+  const sides = [
+    { as: await session(USERS.admin, "admin"), own: ours, count: 2 },
+    { as: await session(USERS.coastAdmin, "admin", { orgId: ORG2_ID, liveOrgId: ORG2_ID }), own: theirs, count: 4 },
+  ];
+  const leases = (made: Home[]) => made.map(home => home.lease).sort();
+  for (const { as, own, count } of sides) {
+    assert.deepEqual((await readTodayPage(as)).turns.reminders, people(count), as.orgId);
+    assert.deepEqual(await remindersNotSentTurn(as), people(count), as.orgId);
+    assert.deepEqual([...new Set((await listRemindersNotSent(as)).map(one => one.leaseId))].sort(), leases(own), as.orgId);
+  }
+  // One company's run broke off: only its own staff read the day.
+  for (const [index, side] of sides.entries()) {
+    await q("DELETE FROM app.rent_reminder_mail_runs WHERE org_id=$1", [side.as.orgId]);
+    assert.deepEqual((await readTodayPage(side.as)).turns.reminders, broken(day(-1)), side.as.orgId);
+    if (!index) assert.deepEqual((await readTodayPage(sides[1].as)).turns.reminders, people(sides[1].count), "the other company");
+  }
+  // And one company alone has nothing to say when only the other has reminders.
+  await setting("rent_reminder_mail", { enabled: true, allowed_org_ids: [ORG2_ID] });
+  assert.equal("reminders" in (await readTodayPage(sides[0].as)).turns, false);
+  assert.deepEqual(await listRemindersNotSent(sides[0].as), []);
+  assert.deepEqual([...new Set((await listRemindersNotSent(sides[1].as)).map(one => one.leaseId))].sort(), leases(theirs));
+});
+
 test("MGT-229-AC5: stmt.view and props.view decide; nobody else's page asks for it", async () => {
   await homes(2, 3);
   // The page reads its own clock, so the reminder was due yesterday: past every start and hour.
   await plain(["invoices"], () => q("UPDATE invoices SET due_date=due_date-1 WHERE due_date=$1", [day(3)]));
   const on = { state: "ready", people: 0, brokenOn: day(-1) };
-  const session = async (user: string, role: string | null, extra: Partial<Session> = {}) => {
-    const sessionId = randomUUID();
-    await q("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')", [sessionId, user, randomBytes(32).toString("hex")]);
-    return { ...admin, userId: user, sessionId, role, ...extra } as Session;
-  };
-  const member = async (role: string) => {
-    const user = randomUUID();
-    await q("INSERT INTO auth.users(id,email,email_confirmed_at,role,aud) VALUES($1,$2,now(),'authenticated','authenticated')", [user, `${user}@example.invalid`]);
-    await q("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,$3::org_role,'active')", [ORG_ID, user, role]);
-    return user;
-  };
   for (const role of ["admin", "manager", "accountant"]) {
     const as = await session(await member(role), role);
     assert.deepEqual((await readTodayPage(as)).turns.reminders, on, role);

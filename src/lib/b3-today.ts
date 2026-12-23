@@ -243,8 +243,10 @@ export function todayOverview(turns: TodayTurns) {
   ];
   const othersMore: TodayMore[] = [{ kind: "payments", href: "/m/payments", count: paymentOthers }, { kind: "overdue", href: "/m/rent", count: o?.count ?? 0 },
     { kind: "repairs", href: "/m/tickets", count: repairOthersCount }];
+  // MGT-229: the tenants of a complete run; a run that broke off has no number.
   // T-LINE numbers: the frame's 「回覆 n 則」 and 「對帳 n 筆」 count messages and bank lines; the headline counts matters.
-  const summary = { ...counts, reply: counts.reply ? m!.threads : 0, bank: counts.bank ? b!.count : 0 };
+  const summary = { ...counts, reply: counts.reply ? m!.threads : 0, bank: counts.bank ? b!.count : 0,
+    reminders: remindersRow(turns.reminders)?.brokenOn ? 0 : remindersRow(turns.reminders)?.people ?? 0 };
   return { state: "ready" as const, missing, counts, summary, mineCount, othersCount, waiting, mine: shownMine, others: shownOthers,
     // B-077: collapsing can bring the count to 50 or below while a reader list was truncated; keep the links then.
     mineMore: mineCount > 50 || (collapsed.length > 0 && mineCount > shownMine.length) ? mineMore.filter(item => item.count > 0) : [],

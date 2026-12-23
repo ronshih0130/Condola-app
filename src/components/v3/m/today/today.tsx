@@ -80,7 +80,7 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
     main = mgt172Copy(session.locale).todayFailure.replace("{name}", displaySampleName(item.row.name));
     kind = "invite-send-failed";
   } else if (item.type === "reminders") {
-    main = remindersNotSentLine(item.row, session.locale, date); kind = "reminders";
+    main = remindersNotSentLine(item.row, session.locale); kind = "reminders"; turn = tr("yourStep", { step: copy.contactTenants });
   } else if (item.type === "signing") {
     ({ main, subline, turn, avatar, mine, kind } = signingRow(item.row, copy, session.locale));
   } else if (item.type === "leaseStep") {
@@ -349,7 +349,8 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   let supporting = "";
   if (overview.state === "ready" && !partial) {
     // T-HEAD-VAR: same kind order as the 輪到你 group (MGT-148-AC3, MGT-149-AC4), incl. 「處理中 {n} 件」.
-    const summaries = { companySign: "companySignSummary", payments: "paymentSummary", confirmCost: "confirmCostSummary", dispatch: "dispatchSummary", reEstimate: "reEstimateSummary",
+    const summaries = { companySign: "companySignSummary", payments: "paymentSummary",
+      reminders: overview.summary.reminders ? "contactSummary" : "contactDaySummary", confirmCost: "confirmCostSummary", dispatch: "dispatchSummary", reEstimate: "reEstimateSummary",
       inProgress: "inProgressSummary", reply: "replySummary", leaseCreate: "leaseCreateSummary", leaseInvite: "leaseInviteSummary",
       leaseSign: "leaseSignSummary", bank: "bankSummary", monthClose: "monthCloseSummary", inviteResend: "inviteResendSummary",
       renewal: "renewalSummary", early: "earlySummary", vacant: "vacantSummary" } as const;

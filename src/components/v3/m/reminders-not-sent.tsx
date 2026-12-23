@@ -19,7 +19,8 @@ export function RemindersNotSentList({ rows, locale, calendar }: { rows: Reminde
     <p>{copy.note}</p>
     <section className="card v3-today-group"><ul data-testid="reminders-not-sent">{rows.map(row =>
       <li key={`${row.leaseId}:${row.month}:${row.dueDate}:${row.tenant}`} data-testid="reminder-not-sent">
-        <Link className="v3-today-row" href={`/m/leases/${encodeURIComponent(row.leaseId)}#bill-${row.month}`}>
+        {/* The 繳款 tab has every bill of the lease (as in money-page.ts). */}
+        <Link className="v3-today-row" href={`/m/leases/${encodeURIComponent(row.leaseId)}?tab=ledger#bill-${row.month}`}>
           <span className="v3-today-row-main"><strong>{displaySampleName(row.tenant)}</strong><span>{displaySampleName(row.place)}</span></span>
           <span>{[translate(money, "dueDate", { date: formatDate(row.dueDate, locale, calendar, dictionary(locale)) }),
             row.daysLate > 0 ? translate(today, "overdue", { days: row.daysLate }) : ""].filter(Boolean).join(today.separatorDot)}</span>

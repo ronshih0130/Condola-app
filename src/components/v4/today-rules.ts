@@ -21,9 +21,9 @@ export type TodayGroup = { key: GroupKey; count: number; rows: TodayLine[]; miss
 
 const GROUPS: GroupKey[] = ["money", "repairs", "messages", "leasing"];
 const SOURCE_GROUP: Record<TodaySource, GroupKey> = { payments: "money", overdue: "money", bank: "money", monthClose: "money", repairs: "repairs", reply: "messages", rentals: "leasing", inviteFailures: "leasing", reminders: "money" };
-/** Approved order inside a group (BUILD-NOW.md): late bills first; renewals, empty rooms, rooms about to empty, the steps to a signed
+/** Approved order inside a group (BUILD-NOW.md): tenants to contact about a reminder (MGT-229), then late bills; renewals, empty rooms, rooms about to empty, the steps to a signed
  * lease in MGT-191's order, failed invitation mails. The company's own signature stands first, as on the 3.0 page (MGT-210-AC1). */
-const RANK: Record<string, number> = { overdue: 0, payment: 1, reminders: 1.5, bank: 2, monthClose: 3, signing: -1, renewal_ask: 0, vacant: 1, early_vacancy: 2, create: 3, invite: 4, sign: 5, inviteFailure: 6 };
+const RANK: Record<string, number> = { reminders: -0.5, overdue: 0, payment: 1, bank: 2, monthClose: 3, signing: -1, renewal_ask: 0, vacant: 1, early_vacancy: 2, create: 3, invite: 4, sign: 5, inviteFailure: 6 };
 const LEASING = ["rental", "inviteFailure", "signing", "leaseStep"];
 const groupOf = (item: TodayRow): GroupKey => item.type === "repair" ? "repairs" : item.type === "reply" ? "messages" : LEASING.includes(item.type) ? "leasing" : "money";
 const rank = (item: TodayRow) => RANK[item.type === "rental" || item.type === "leaseStep" ? item.row.kind : item.type] ?? 0;
@@ -46,7 +46,7 @@ export function todayLine(item: TodayRow, { session, roomUnits, today, year, wai
     return { ...base, kind: "month-close", title: old.monthCloseTitle, detail: translate(old, item.row.owners > 0 ? "monthCloseLine" : "monthCloseOnlyLine", { month, count: item.row.owners }).replace("・", "，"), action: copy.close };
   }
   if (item.type === "inviteFailure") return { ...base, kind: "invite-send-failed", title: mgt172Copy(locale).todayFailure.replace("{name}", displaySampleName(item.row.name)), detail: "", action: copy.invite };
-  if (item.type === "reminders") return { ...base, kind: "reminders", title: remindersNotSentLine(item.row, locale, day => formatDate(day, locale, session.calendar, dictionary(locale))), detail: "", action: remindersNotSentCopy(locale).view };
+  if (item.type === "reminders") return { ...base, kind: "reminders", title: remindersNotSentLine(item.row, locale), detail: "", action: remindersNotSentCopy(locale).view };
   const title = displaySampleName(item.row.place);
   if (item.type === "repair") {
     const row = item.row, mine = row.holder === "manager" && row.viewerCanAct;

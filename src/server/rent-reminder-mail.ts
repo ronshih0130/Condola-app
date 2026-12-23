@@ -92,13 +92,14 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
   for (const org of orgs) {
     if (!timeLeft()) { out.companies++; continue; }
     let bills: { id: string }[], through = true, leftOver = 0; // MGT-229: `through` = this company's day is finished; no line is written otherwise.
+    const start = now(); // The day whose bills these are, also when the run passes midnight.
     try {
       bills = (await step(left, () => svc(null, c => c.query<{ id: string }>(
         `SELECT i.id::text FROM public.invoices i JOIN public.organizations o ON o.id=i.org_id
          JOIN pg_catalog.pg_timezone_names z ON z.name=o.timezone
          WHERE i.org_id=$1 AND i.status IN ('open','partially_paid') AND i.balance_minor>0
            AND ($2::timestamptz AT TIME ZONE z.name)::date-i.due_date IN (-3,1)
-         ORDER BY i.due_date,i.id`, [org, now().toISOString()])))).rows;
+         ORDER BY i.due_date,i.id`, [org, start.toISOString()])))).rows;
     } catch (error) { fail("bills", error); broken = true; out.companies++; continue; }
     let planned = 0;
     for (const [index, bill] of bills.entries()) {
@@ -118,6 +119,7 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
       } catch (error) { fail("plan", error); broken = true; through = false; out.bills++; }
     }
     result.planned += planned;
+    const plannedAt = now();
     const before = result.processed, sentBefore = result.accepted, most = Math.max(limit, planned);
     const unstarted: { id: string; token: string }[] = [];
     let stopped = false;
@@ -165,8 +167,8 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
     if (through) {
       const sent = result.accepted - sentBefore;
       try {
-        await step(left, () => svc(null, c => c.query("SELECT app.rent_reminder_mail_through($1,$2,$3,$4,$5)",
-          [org, now().toISOString(), sent, result.processed - before - sent, leftOver])));
+        await step(left, () => svc(null, c => c.query("SELECT app.rent_reminder_mail_through($1,$2,$3,$4,$5,$6)",
+          [org, start.toISOString(), plannedAt.toISOString(), sent, result.processed - before - sent, leftOver])));
       } catch (error) { fail("through", error); }
     }
   }

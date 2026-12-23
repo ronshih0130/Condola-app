@@ -118,6 +118,8 @@ const todayCopy = {
     companySignSummaryOne: "代表公司簽署 1 份", leaseCreateSummaryOne: "建立 1 份租約", leaseInviteSummaryOne: "邀請租客 1 件", leaseSignSummaryOne: "簽約 1 份",
     inviteResendSummary: "再寄 {count} 份邀請", inviteResendSummaryOne: "再寄 1 份邀請",
     replySummary: "回覆 {count} 則", bankSummary: "對帳 {count} 筆", monthCloseSummary: "月結 {count} 個月",
+    // MGT-229: beside 管, and the line under the heading. The second one is for a run that broke off, which has no number.
+    contactTenants: "聯絡租客", contactSummary: "聯絡 {count} 位租客", contactSummaryOne: "聯絡 1 位租客", contactDaySummary: "聯絡租客",
     // T-SETUP (Round 7 batch 3, GS-47; approved 2026-11-16 by standing delegation): new words verbatim from screens.md.
     setupHeadline: "{name}，還有 {k} 個設定步驟尚未完成。", setupHeadlineNoName: "還有 {k} 個設定步驟尚未完成。",
   },
@@ -162,6 +164,7 @@ const todayCopy = {
     companySignSummaryOne: "Sign 1 lease for the company", leaseCreateSummaryOne: "Create 1 lease", leaseInviteSummaryOne: "Invite tenants: 1 lease", leaseSignSummaryOne: "Get 1 lease signed",
     inviteResendSummary: "Resend {count} invitations", inviteResendSummaryOne: "Resend 1 invitation",
     replySummary: "Reply to {count} messages", bankSummary: "Reconcile {count} lines", monthCloseSummary: "Close {count} month",
+    contactTenants: "contact tenants", contactSummary: "Contact {count} tenants", contactSummaryOne: "Contact 1 tenant", contactDaySummary: "Contact tenants",
     setupHeadline: "Good morning, {name}. Steps left before setup is done: {k}.", setupHeadlineNoName: "Steps left before setup is done: {k}.",
   },
 };

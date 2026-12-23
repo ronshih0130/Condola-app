@@ -73,12 +73,15 @@ BEGIN
  EXECUTE replace(pg_get_functiondef(fn),body,amended);
 END $patch$;
 
--- The job is through for this company and day. The latest start of a day counts. Lines are kept for 35 days.
-CREATE FUNCTION app.rent_reminder_mail_through(p_org uuid,p_instant timestamptz,p_sent integer,p_failed integer,p_left_over integer) RETURNS void
+-- The job is through for this company: on the day it began with the bills, also when the last mail went out after midnight.
+-- If planning itself passed midnight, bills were left out as not of that day, so there is no line. The latest start of a day
+-- counts. Lines are kept for 35 days.
+CREATE FUNCTION app.rent_reminder_mail_through(p_org uuid,p_start timestamptz,p_planned timestamptz,p_sent integer,p_failed integer,p_left_over integer) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,app,pg_temp SET lock_timeout='2s' AS $$
- DELETE FROM app.rent_reminder_mail_runs r USING public.organizations o WHERE o.id=p_org AND r.org_id=o.id AND r.run_on<(p_instant AT TIME ZONE o.timezone)::date-35;
+ DELETE FROM app.rent_reminder_mail_runs r USING public.organizations o WHERE o.id=p_org AND r.org_id=o.id AND r.run_on<(p_start AT TIME ZONE o.timezone)::date-35;
  INSERT INTO app.rent_reminder_mail_runs(org_id,run_on,sent,failed,left_over)
-  SELECT o.id,(p_instant AT TIME ZONE o.timezone)::date,p_sent,p_failed,p_left_over FROM public.organizations o WHERE o.id=p_org
+  SELECT o.id,(p_start AT TIME ZONE o.timezone)::date,p_sent,p_failed,p_left_over FROM public.organizations o
+   WHERE o.id=p_org AND (p_planned AT TIME ZONE o.timezone)::date=(p_start AT TIME ZONE o.timezone)::date
   ON CONFLICT (org_id,run_on) DO UPDATE SET through_at=excluded.through_at,sent=excluded.sent,failed=excluded.failed,left_over=excluded.left_over
 $$;
 
@@ -91,12 +94,14 @@ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,app,p
 DECLARE v_zone text; v_since timestamptz;
 BEGIN
  IF p_now IS NULL OR app.rent_reminder_mail_on(p_org) IS NOT TRUE OR app.b028_events_flag(p_org,'notification_delivery_v2') IS NOT TRUE THEN RETURN; END IF;
- SELECT o.timezone INTO v_zone FROM public.organizations o JOIN pg_catalog.pg_timezone_names z ON z.name=o.timezone
+ SELECT o.timezone INTO v_zone FROM public.organizations o
   WHERE o.id=p_org AND coalesce(o.settings->>'email_tenant_rent_overdue','true')<>'false';
  SELECT greatest(s.since,(SELECT max(t.became_on_at) FROM app.b120_admission_epochs t WHERE t.org_id=p_org),
    (SELECT max(t.became_on_at) FROM app.b028_delivery_on_transitions t WHERE t.org_id=p_org))
   INTO v_since FROM app.rent_reminder_mail_since s WHERE s.org_id=p_org;
  IF v_zone IS NULL OR v_since IS NULL THEN RETURN; END IF;
+ -- A zone the database doesn't know: the job has no bills there either. Reading its whole list of zones would cost 15 ms.
+ BEGIN PERFORM p_now AT TIME ZONE v_zone; EXCEPTION WHEN invalid_parameter_value THEN RETURN; END;
  RETURN QUERY
  WITH starts AS MATERIALIZED ( -- The job starts at 01:00 UTC (wrangler.jsonc); its result is final an hour later.
   SELECT (s.at AT TIME ZONE v_zone)::date AS day
@@ -129,13 +134,16 @@ BEGIN
      AND NOT EXISTS(SELECT 1 FROM app.b028_delivery_attempts t WHERE t.org_id=p_org AND t.source_kind='b136_rent' AND t.source_id=p.admission
       AND t.recipient_key='tenant:'||p.contact::text AND t.channel='email' AND t.status IN ('accepted','captured'))
      AND NOT EXISTS(SELECT 1 FROM app.b037_rent_push_claims l WHERE l.org_id=p_org AND l.event_id=p.event AND l.recipient_contact_id=p.contact AND l.state='sent')
-    -- Not planned: only a job that didn't get that far. When it was through, the bill had no reminder to get.
-    ELSE (NOT p.done OR p.left_over>0) AND app.mgt172_contact_joined(p_org,p.contact) END
+    -- Not planned: a job that didn't get that far. When it was through, the bill had no reminder to get, unless staff had
+    -- their older mail about it: planning passes over such a bill, so a second start can't make up for the first one.
+    -- On a day without trouble the bill was planned before that mail and stands in the branch above.
+    ELSE (NOT p.done OR p.left_over>0 OR EXISTS(SELECT 1 FROM public.email_log x WHERE x.org_id=p_org
+      AND x.kind='rent_overdue_admin' AND x.target_id=p.id AND x.threshold=p.day-p.due_date)) AND app.mgt172_contact_joined(p_org,p.contact) END
    AND app.b120_category_allowed(p_org,'tenant',p.contact,'handoff_action') IS TRUE;
 END $$;
 
 REVOKE ALL ON FUNCTION app.rent_reminder_mail_named(jsonb,uuid),app.rent_reminder_mail_since_hook(),app.rent_reminder_mail_bill(uuid,uuid,date),
- app.rent_reminder_mail_through(uuid,timestamptz,integer,integer,integer),app.rent_reminder_mail_missing(uuid,timestamptz) FROM PUBLIC,anon,authenticated,service_role;
-GRANT EXECUTE ON FUNCTION app.rent_reminder_mail_through(uuid,timestamptz,integer,integer,integer),app.rent_reminder_mail_missing(uuid,timestamptz) TO service_role;
+ app.rent_reminder_mail_through(uuid,timestamptz,timestamptz,integer,integer,integer),app.rent_reminder_mail_missing(uuid,timestamptz) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.rent_reminder_mail_through(uuid,timestamptz,timestamptz,integer,integer,integer),app.rent_reminder_mail_missing(uuid,timestamptz) TO service_role;
 
 COMMIT;
