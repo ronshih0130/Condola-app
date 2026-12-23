@@ -17,6 +17,7 @@ import { FlowError } from "../errors";
 import { createSessionOn, normalizeEmail, provisionAcceptedLogin, type RequestMeta } from "../auth";
 import { appendConsentOn, buildStoredConsent, consentCoversCurrent, writeConsentSql, type StoredConsent } from "../consent";
 import { hashInviteToken, lockPortalContact, mintedLoginEmail, portalShownEmail } from "../portal-invite";
+import { JOIN_GATE_SQLSTATE } from "../join-records";
 import { acceptedInviteLandingOn } from "../signing-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
@@ -67,6 +68,8 @@ export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise
    if (db.code === "P0033" && ["not_found", "identity_conflict", "already_consumed", "consent_required"].includes(db.message ?? "")) {
     throw new LineError(db.message === "not_found" ? 404 : db.message === "consent_required" ? 403 : 409, db.message!);
    }
+   // PLT-77: a contact that cannot be joined again answers like any dead invitation.
+   if (db.code === JOIN_GATE_SQLSTATE) throw new LineError(404, "not_found");
    if (db.code === "23505" || db.code === "23514") throw new LineError(409, "identity_conflict");
    throw new LineError(503, "line_unavailable");
   }
