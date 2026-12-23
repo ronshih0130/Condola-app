@@ -391,7 +391,8 @@ const grants = [
   { table: "audit_log", privileges: ["SELECT"], forced: false, hash: "8422beb28ab9d3245ce51dd9496873cd", why: "company activity and sensitive row snapshots", policy: "Admin SELECT only + B-017 RESTRICTIVE b017_company_audit_floor" },
   { table: "consents", privileges: ["SELECT"], forced: false, hash: "e432e0ae23c6888ebaf23eab8f96c078", why: "user legal consent evidence", policy: "own-user SELECT; no client mutation" },
   { table: "platform_settings", privileges: ["SELECT"], forced: false, hash: "5b90ddfd20a8d3d42e3f934a87a84a10", why: "global control plane and rollout settings", policy: "authenticated SELECT intentionally global; no client mutation" },
-  { table: "files", privileges: ["SELECT", "INSERT", "UPDATE", "DELETE"], forced: false, hash: "1977a118a0b8f61adf6517606b0615fb", why: "private object paths and filenames", policy: "member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor" },
+  // Spec-Change: PLT-77-AC3 — one more RESTRICTIVE policy, plt77_files_detached: a person whose join was cancelled reads no file of that contact any more.
+  { table: "files", privileges: ["SELECT", "INSERT", "UPDATE", "DELETE"], forced: false, hash: "11036124f6d94d14e4e7c55f3656bc60", why: "private object paths and filenames", policy: "member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor + PLT-77 RESTRICTIVE plt77_files_detached (no file of a contact whose join was cancelled)" },
 ] as const;
 const supplementary = { table: "vendor_document_pdf_bytes", privileges: [], forced: true, hash: "d751713988987e9331980363e24189ce", why: "persisted vendor PDF bytes", policy: "service-only, forced RLS" } as const;
 const operations = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"];
