@@ -139,8 +139,8 @@ export class EsignFlowV3 {
     return { loginEmail: row.rows[0]?.login_email ?? null, lineLinked: row.rows[0]?.line_linked === true };
   }
   /** Current tenant contacts (MGT-158-AC18) or current owner contacts (S3-R17), as DB facts. */
-  private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner", onCreate = false): Promise<Party[]> {
-    const user = `CASE WHEN ${signingJoinedSql(onCreate)} THEN c.user_id::text END`;
+  private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner"): Promise<Party[]> {
+    const user = `CASE WHEN ${signingJoinedSql} THEN c.user_id::text END`;
     const sql = role === "tenant"
       ? `SELECT DISTINCT c.id::text AS contact_id, ${user} AS user_id, c.display_name AS name, c.email::text AS email
            FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
@@ -224,7 +224,7 @@ export class EsignFlowV3 {
       const pending: PendingSigner[] = [];
       const roles: ("tenant" | "owner")[] = input.pair === "owner_tenant" ? ["tenant", "owner"] : ["tenant"];
       for (const role of roles) {
-        const parties = await this.parties(c, session.orgId, leaseId, role, Boolean(createRequestId));
+        const parties = await this.parties(c, session.orgId, leaseId, role);
         ensure(parties.length > 0, role === "tenant" ? "Tenant required" : "Owner required");
         for (const p of parties) {
           if (p.userId) {
@@ -310,7 +310,7 @@ export class EsignFlowV3 {
           const recipient = (await c.query<{ contact_email: string | null; invitation_email: string | null; locale: string }>(
             `SELECT c.email::text AS contact_email, i.email::text AS invitation_email, c.locale
                FROM contacts c JOIN invitations i ON i.contact_id=c.id AND i.org_id=c.org_id
-              WHERE c.org_id=$1 AND c.id=$3 AND c.archived_at IS NULL AND NOT ${signingJoinedSql(false)}
+              WHERE c.org_id=$1 AND c.id=$3 AND c.archived_at IS NULL AND NOT ${signingJoinedSql}
                 AND i.id=$4 AND i.kind::text=$5 AND i.status='pending' AND i.expires_at > clock_timestamp()
                 AND ($5='owner' OR i.lease_id=$2)`,
             [session.orgId, leaseId, p.contactId, p.invitationId, p.role])).rows[0];

@@ -102,7 +102,8 @@ function InviteActions({ inline = false, tenantPage, targetId, kind, contactId, 
     try {
       const result = await actionIssuePortalInvite({ kind: live.kind, contactId: contact, pageId, leaseId: lease, rotate,
         ...(!clipboard && data.state === "pending" ? { qrInviteId: data.inviteId } : {}),
-        ...(onTenant ? {targetId:current.targetId} : {}) });
+        ...(onTenant ? {targetId:current.targetId} : {}),
+        ...(live.kind === "owner" && current.leaseId ? {hostLeaseId:current.leaseId} : {}) });
       if (!result.ok) { rejectLink(new Error("issue")); await copyPromise; setError(errorText(t, result.error)); return null; }
       if (!sameId(result.contactId, contact)) { rejectLink(new Error("mismatch")); await copyPromise; setError(t("i_portal_link_mismatch")); return null; }
       if (result.activated) { setIssuedHere(false); rejectLink(new Error("activated")); await copyPromise; router.refresh(); return null; }
