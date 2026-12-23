@@ -275,7 +275,7 @@ export function issueFields(issue: ImportIssue): ImportField[] {
     im_e_cap: ["rate", "billKwh", "billAmount", "rateReason"],
     im_e_dup: ["unitLabel", "roomLabel"], im_e_mode: ["rentalMode", "unitLabel"],
     im_e_exists: ["propertyName", "address"], im_e_occupied: ["unitLabel", "roomLabel", "startDate", "endDate"],
-    im_e_property_which: ["propertyName", "address"], im_e_other_property: ["propertyName", "address"], im_e_archived: ["unitLabel", "roomLabel"], im_e_tenant_email: ["tenantEmail"], im_e_tenant_email_no_phone: ["tenantEmail"], im_e_saved: ["propertyName", "unitLabel", "roomLabel"],
+    im_e_property_which: ["propertyName", "address"], im_e_other_property: ["propertyName", "address"], im_e_other_property_new: ["propertyName", "address"], im_e_archived: ["unitLabel", "roomLabel"], im_e_tenant_email: ["tenantEmail"], im_e_tenant_email_no_phone: ["tenantEmail"], im_e_saved: ["propertyName", "unitLabel", "roomLabel"],
     im_e_terms: ["rent", "deposit", "dueDay", "startDate", "endDate"],
     im_e_tenant: ["tenantPhone"],
     im_e_owner_property: ["propertyName", "ownerName"], im_e_owner_several: ["ownerName"], im_e_owner_current: ["propertyName", "ownerName"], im_e_owner_current_email: ["ownerEmail"],
@@ -643,6 +643,7 @@ export function issuePreviewColumns(issue: ImportIssue): PreviewColumn[] {
     case "im_e_exists":
     case "im_e_property_which":
     case "im_e_other_property":
+    case "im_e_other_property_new":
     case "im_e_owner_property":
     case "im_e_owner_several":
     case "im_e_owner_current":
@@ -849,9 +850,11 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
   // MGT-222-AC5: the address leads to a unit of another property than the one the row names. The property decides whose
   // report the rent goes into, so the row is refused when there is a property of that name, and says so when there isn't.
   const elsewhere = existingUnit && existingUnit.propertyId !== named?.id ? { a: index.propertyNames.get(existingUnit.propertyId) ?? "", b: row.propertyName } : null;
+  // The way on through the named property holds only when that property is saved already.
+  const refusal = named && !named.id.startsWith("new-property:") ? "im_e_other_property" : "im_e_other_property_new";
   if (elsewhere && (named || index.coming.has(row.propertyName))) {
     issues.push(elsewhere.a === elsewhere.b ? { line: row.line, severity: "error", key: "im_e_property_which", vars: { v: row.propertyName } }
-      : { line: row.line, severity: "error", key: "im_e_other_property", vars: elsewhere });
+      : { line: row.line, severity: "error", key: refusal, vars: elsewhere });
     base.blocked = true;
     return base;
   }
@@ -928,7 +931,7 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
   else if (elsewhere && base.createLease) issues.push({ line: row.line, severity: "warn", key: IMPORT_NOTICE, vars: elsewhere });
   else if (elsewhere) {
     // The notice speaks of a lease. Without one, the row would give the other property a room or an owner.
-    issues.push({ line: row.line, severity: "error", key: "im_e_other_property", vars: elsewhere });
+    issues.push({ line: row.line, severity: "error", key: refusal, vars: elsewhere });
     base.blocked = true;
   }
   return base;

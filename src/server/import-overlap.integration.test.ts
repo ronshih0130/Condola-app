@@ -120,7 +120,7 @@ test("two properties with one name: the row is never put on one of them by chanc
 
 test("MGT-222-AC5: a unit registered under another property than the row names never takes the lease without a word", async () => {
   const address = (at: Made) => `台北市合成路${at.mark}號`;
-  const other = { name: "im_e_other_property", notice: "im_w_other_property" };
+  const other = { name: "im_e_other_property", noSuch: "im_e_other_property_new", notice: "im_w_other_property" };
   // The named property has no address, another one, or the same one; it has the same unit, or not.
   for (const own of ["none", "another", "same"] as const) for (const unit of [true, false]) {
     const there = await place("whole_unit", false), mine = await place("whole_unit", own === "none");
@@ -147,14 +147,14 @@ test("MGT-222-AC5: a unit registered under another property than the row names n
   // Another row makes that property, before or after: then it exists.
   const makes = row(there, { propertyName: nobody, unitLabel: "9F", line: 8, ownerName: `新屋主${there.mark}` });
   const same = { ...file, ownerName: makes.ownerName };
-  for (const rows of [[same, makes], [makes, same]]) await refused(there, rows, [[7, other.name]], "made by the same file");
+  for (const rows of [[same, makes], [makes, same]]) await refused(there, rows, [[7, other.noSuch]], "made by the same file");
   const shown = await previewImport(admin, { fileName: "x.csv", rows: [file] });
   assert.deepEqual(shown.map(issue => [issue.severity, issue.key, issue.vars]), [["warn", other.notice, { a: `合成${there.mark}`, b: nobody }]]);
   const saved = await commitImportBatch(admin, { fileName: "x.csv", rows: [file] });
   assert.deepEqual([named(saved.errors), saved.created.properties, await leases(there)], [[], 0, 1]);
   // Without a lease the row would give the other property a room, so it is refused. A second room with a lease has the notice.
   const rooms = await place("by_room", false), byName = { propertyName: `沒有${rooms.mark}` };
-  await refused(rooms, [roomRow(rooms, { ...byName, roomLabel: "B", tenantName: "", tenantPhone: "", startDate: "", endDate: "", deposit: "" })], [[7, other.name]], "no lease");
+  await refused(rooms, [roomRow(rooms, { ...byName, roomLabel: "B", tenantName: "", tenantPhone: "", startDate: "", endDate: "", deposit: "" })], [[7, other.noSuch]], "no lease");
   assert.deepEqual((await previewImport(admin, { fileName: "x.csv", rows: ["A", "B"].map((roomLabel, at) => roomRow(rooms, { ...byName, roomLabel, line: at + 7 })) })).map(issue => [issue.line, issue.key]),
     [[7, other.notice], [8, other.notice]]);
   // An imported unit keeps the address of its file, also on a property without one; its property may have no other unit.
