@@ -19,10 +19,11 @@ test("邀請租客: 4.0 has the cross, says what is missing beside the field, an
     import {RoomInvitePanel} from './src/components/v3/m/properties/room-invite-panel';
     createRoot(document.getElementById('root')).render(<RoomInvitePanel targetId="room" place="永和中正路公寓 4B" locale="zh-TW"/>);`, resolveDir: process.cwd(), loader: "tsx" },
   bundle: true, write: false, platform: "browser", jsx: "automatic", logLevel: "silent", plugins: [stubs], define: { "process.env.NODE_ENV": '"test"' } });
+  const css = ["src/app/globals.css", "public/brand/v3/property.css", "public/brand/v3/invite-card.css", "public/brand/v4/tokens.css", "public/brand/v4/shell.css"].map(file => readFileSync(file, "utf8")).join("\n");
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   const open = async (v4: boolean, clipboard: string) => {
-    const page = await browser.newPage();
-    await page.setContent(`<!doctype html><html lang="zh-TW" ${v4 ? "data-brand-v4" : ""}><body><div id="root"></div></body></html>`);
+    const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
+    await page.setContent(`<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3="1" ${v4 ? 'data-brand-v4="1"' : ""}><head><style>${css}</style></head><body><div id="root"></div></body></html>`);
     await page.evaluate(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:${clipboard}})`);
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     await page.getByRole("button", { name: "邀請租客" }).click();
@@ -32,6 +33,10 @@ test("邀請租客: 4.0 has the cross, says what is missing beside the field, an
   const classOf = (page: Awaited<ReturnType<typeof open>>, id: string) => page.getByTestId(id).getAttribute("class");
 
   const page = await open(true, allowed);
+  const box = async (id: string) => { const found = await page.getByTestId(id).boundingBox(); assert.ok(found, id); return found; };
+  const phone = await box("mgt172-room-phone"), send = await box("mgt172-room-send");
+  assert.ok(phone.width > 200 && phone.x + phone.width <= 390 - 20, "the number has its place beside the country code");
+  assert.ok(send.width > 300, "the main button is as wide as the fields");
   await page.getByTestId("mgt172-room-send").click();
   assert.equal(await page.getByRole("alert").textContent(), "還有必填欄位沒有填。請補齊後再送出。");
   const name = page.getByTestId("mgt172-room-name");
@@ -76,7 +81,7 @@ test("a unit's and a room's invitation pages lead back to 單位與房間 in 4.0
     import {RoomInviteList} from './src/components/staff-invite/room-invites';
     const page=<RoomInviteList locale="zh-TW" place="3F" rooms={[{roomId:"r",label:"A",currentLeaseId:null}]}/>,root=document.getElementById('root');
     root.innerHTML=renderToString(page);window.served=root.innerHTML;window.before=root.querySelector('h1').getBoundingClientRect().top;hydrateRoot(root,page,{onRecoverableError(e){window.mismatch=String(e)}});`, resolveDir: process.cwd(), loader: "tsx" },
-  bundle: true, write: false, platform: "browser", jsx: "automatic", logLevel: "silent", define: { "process.env.NODE_ENV": '"test"' } });
+  bundle: true, write: false, platform: "browser", jsx: "automatic", logLevel: "silent", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" } });
   const css = [readFileSync("src/components/staff-invite/panel.css", "utf8"), readFileSync("public/brand/v4/shell.css", "utf8")].join("\n");
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
   for (const v4 of [true, false]) {
