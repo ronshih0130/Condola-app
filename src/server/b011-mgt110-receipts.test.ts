@@ -94,6 +94,7 @@ test('MGT-110-AC1/AC8/AC10 read metadata stays behind authorized gateway and bin
    query:async(sql:string,args?:unknown[])=>{
     calls.push({sql,args});
     if(sql.includes('app.b011_receipt_access')) return {rows:[{result:{status:'ready',currency:'USD',amountMinor:'100',agreedMinor:'200',sourceRevision:'1',receipts:[{createdBy:actor}]}}]};
+    if(sql.includes('app.mgt224_deposit_state')) return {rows:[{recordedMinor:'100',unrecordedMinor:'0',openMinor:'100',rest:false}]};
     if(sql.includes('public.leases l')) return {rows:[{address:'A',tenant:'T',start:'2026-11-28',state:'active',minorUnit:2}]};
     if(sql.includes('public.profiles p')) return {rows:[{id:actor,name:'王怡君'}]};
     return {rows:[]};
