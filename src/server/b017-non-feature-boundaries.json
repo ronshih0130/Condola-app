@@ -791,6 +791,10 @@
     "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
     "sha256": "671c22734a037d3106e1e0aa2fc87f35f3555d1144e576b7a8b60c4f5335a239"
   },
+  "src/server/b071-renewal.ts#readRenewals": {
+    "reason": "Brand 4.0 property page: the same requireRenewalAdmission as readRenewal before any business read; one statement calls app.b071_read_renewal per lease, which repeats b071_admission and refuses other organizations' leases. Read only.",
+    "sha256": "c8e0af6924bf334ab2003d5ffaa325870892e8a762b1fcd77ea5ba30a8ce58b9"
+  },
   "src/server/b071-renewal.ts#recordPartyIntent": {
     "reason": "MGT-130 AC9 lazy service: scope validation then b071_admission performs session/consent before strict flags and native/effective authority; accountant read allowed, writes require leases.edit. Every business RPC repeats admission. OFF registry and b071-renewal.test.ts prove no input or business access before admission.",
     "sha256": "b2453e4adf722820dc52898d75f2433a4d421a9ccf689333b030f8dcfee60995"
