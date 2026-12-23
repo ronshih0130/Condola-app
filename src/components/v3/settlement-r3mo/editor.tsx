@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { R3MO_COPY as c } from '../../../i18n/lanes/brand-v3-r3mo';
 import { ImplicitSubmitSink, blockImplicitEnter } from '../../form-enter';
 import { editableLines, removedInLaterVersion, mergeLatest, validateLines, conflictBanner, type EditableLine, type R3moRead, type R3moView } from '../../../lib/r3mo-ui';
@@ -36,7 +36,7 @@ export function dispatchFailedAttempt(attempt:FailedAttempt|null,lines:EditableL
  else if(attempt?.kind==='run')handlers.run(attempt.send);
  else handlers.refresh();
 }
-type SaveResult = {ok:boolean;reason?:string;revision?:string;lastEditorName?:string;rows?:{clientId:string;result:R3moResult}[]};
+type SaveResult = {ok:boolean;reason?:string;settlementId?:string;revision?:string;lastEditorName?:string;rows?:{clientId:string;result:R3moResult}[]};
 const endpoint='/api/settlement-r3mo';
 async function post(command:R3moCommand):Promise<SaveResult> {
   const response=await fetch(command.action==='addElectricity'?endpoint+'?action=addElectricity':endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command)});
@@ -51,6 +51,7 @@ async function read(leaseId:string):Promise<R3moRead> {
   return response.json();
 }
 const uid=()=>crypto.randomUUID();
+const startOf=(r:R3moRead)=>r.state==='none'||r.state==='ready'?r.start??null:null;
 /** Shift the decimal point with strings, including fractional minor-unit rates. */
 function exactRate(minor:string,unit:number) {
  const [whole,fraction='']=minor.split('.');
@@ -63,9 +64,11 @@ function exactRate(minor:string,unit:number) {
 export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId:string;address:string;tenant:string;owner:string|null;initial:R3moRead}) {
   const [view,setView]=useState<R3moView|null>(initial.state==='ready'?initial.view:null);
   const [lines,setLines]=useState<EditableLine[]>(initial.state==='ready'?editableLines(initial.view):[]);
-  const [loading,setLoading]=useState(initial.state==='none'&&initial.canEditTerms===true);
-  const [noPermission,setNoPermission]=useState(initial.state==='none'&&initial.canEditTerms!==true);
-  const [error,setError]=useState(initial.state!=='ready'&&initial.state!=='none');
+  // MGT-193-AC4: nobody is leaving and nothing was entered. 「開始退租結算」 only shows the settlement; it saves nothing.
+  const [start,setStart]=useState(startOf(initial)), [begun,setBegun]=useState(false);
+  const [loading,setLoading]=useState(false);
+  const [noPermission,setNoPermission]=useState(initial.state==='none'&&!initial.start&&initial.canEditTerms!==true);
+  const [error,setError]=useState(initial.state!=='ready'&&!(initial.state==='none'&&(initial.start||initial.canEditTerms!==true)));
   const [busy,setBusy]=useState(false), [saveFailed,setSaveFailed]=useState(false), [conflict,setConflict]=useState<string|null>(null);
   const [fields,setFields]=useState<ReturnType<typeof validateLines>['fields']>({});
   const [confirm,setConfirm]=useState(false), [toast,setToast]=useState('');
@@ -76,23 +79,38 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const lastFailed=useRef<FailedAttempt|null>(null);
   const [sent,setSent]=useState(false), [commandEpoch,setCommandEpoch]=useState(0);
   const [retainedEdits,setRetainedEdits]=useState<EditableLine[]>([]);
-  const lock=useRef(false), openId=useRef(''), sendId=useRef(''), initialized=useRef(false);
-  async function refresh(open:boolean) {
+  const lock=useRef(false), openId=useRef(''), sendId=useRef('');
+  async function refresh() {
     if(lock.current)return; lock.current=true;setLoading(true);setError(false);setNoPermission(false);
     try {
-      let next=await read(leaseId);
-      if(next.state==='none'&&open&&next.canEditTerms===true) {
-        openId.current ||= uid();
-        const result=await post({action:'open',form:{requestId:openId.current,leaseId}});
-        if(!result.ok&&result.reason!=='exists')throw Error('open failed');
-        next=await read(leaseId);
-      }
+      const next=await read(leaseId);
+      setStart(startOf(next));
+      if(next.state==='none'&&next.start)return;
       if(next.state==='none'&&next.canEditTerms!==true){setNoPermission(true);return;}
       if(next.state!=='ready')throw Error('read failed');
       setView(next.view);setLines(editableLines(next.view));setSent(false);
     } catch {setError(true);} finally {setLoading(false);lock.current=false;}
   }
-  useEffect(()=>{if(initial.state==='none'&&initial.canEditTerms===true&&!initialized.current){initialized.current=true;void refresh(true);}},[]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** MGT-193-AC4: the draft is created here, with the first line or on 「先存草稿」, never by opening the tab. The request
+   * id is kept until an answer arrives, so a retry after a lost reply can't create a second one. */
+  async function savedView(current:R3moView):Promise<R3moView|null> {
+    if(!current.unsaved)return current;
+    openId.current ||= uid();
+    const result=await post({action:'open',form:{requestId:openId.current,leaseId}});
+    openId.current='';
+    let next:R3moView|null=null;
+    if(result.ok||result.reason==='exists'){
+      // Show what was saved, not what was previewed: the deposit may have changed since. If this read fails, the page stays
+      // unsaved and the retry finds the draft. Someone else may have begun it first: an empty draft is the same empty page;
+      // anything more goes through 「查看最新內容」. The typed lines stay either way.
+      const fresh=await read(leaseId);
+      if(fresh.state!=='ready'||fresh.view.unsaved)throw Error('read failed');
+      if(fresh.view.draftVersion===1&&!fresh.view.sentVersion&&!fresh.view.lines.length)next=fresh.view;
+      else setConflict(conflictBanner(result));
+    }
+    if(!next){setSaveFailed(true);return null;}
+    setView(next);return next;
+  }
   const unit=Number(view?.minorUnit??0), currency=String(view?.currency??'');
   const amount=(n:string)=>topupMoney(n,currency,unit);
   const draftActive=!!view&&view.draftVersion!=null&&!sent;
@@ -104,18 +122,19 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   const unavailable=error||(!loading&&(!view||deposit===null|| (editable&&view.totals.depositMinor!==deposit)));
   function change(id:string,key:'category'|'amount'|'note',value:string){lastFailed.current=null;setSaveFailed(false);sendId.current='';setLines(ls=>ls.map(l=>l.clientId===id?{...l,[key]:value,dirty:true,requestId:undefined}:l));setToast('');}
   function validate(){const v=validateLines(lines,unit);setFields(v.fields);return Object.keys(v.fields).length===0;}
-  async function save(skipClientId?:string):Promise<{revision:string;lines:EditableLine[]}|null> {
+  async function save(skipClientId?:string):Promise<{settlementId:string;revision:string;lines:EditableLine[]}|null> {
     if(!view||deposit===null||conflict)return null;
     const validation=validateLines(lines.filter(l=>l.clientId!==skipClientId),unit);setFields(validation.fields);
     if(Object.keys(validation.fields).length)return null;
     const dirty=lines.filter(l=>l.dirty&&l.clientId!==skipClientId);
-    if(!dirty.length)return {revision:view.revision,lines};
+    const base=await savedView(view);if(!base)return null;
+    if(!dirty.length)return {settlementId:base.settlementId,revision:base.revision,lines};
     const prepared=lines.map(l=>l.dirty&&l.clientId!==skipClientId?{...l,requestId:l.requestId??uid()}:l);
     setLines(prepared);
     const rows=prepared.filter(l=>l.dirty&&l.clientId!==skipClientId).map(l=>{
       const parsed=parseR3moAmount(l.amount,unit);
       if(!parsed.ok)throw Error('invalid');
-      return {clientId:l.clientId,form:{op:'save_line' as const,requestId:l.requestId!,leaseId,settlementId:view.settlementId,expectedRevision:view.revision,lineId:l.lineId??null,category:l.category.trim(),amountMinor:parsed.amountMinor,note:l.note}};
+      return {clientId:l.clientId,form:{op:'save_line' as const,requestId:l.requestId!,leaseId,settlementId:base.settlementId,expectedRevision:base.revision,lineId:l.lineId??null,category:l.category.trim(),amountMinor:parsed.amountMinor,note:l.note}};
     });
     const result=await post({action:'saveDraft',lines:rows});
     let stale: string|null=null;
@@ -128,10 +147,10 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       return {...l,failed:true};
     });
     setLines(updated);
-    const revision=result.revision??view.revision;setView({...view,revision});
+    const revision=result.revision??base.revision;setView({...base,revision});
     if(stale||result.reason==='stale'||result.reason==='conflict')setConflict(stale??conflictBanner(result));
     if(!result.ok||updated.some(l=>l.dirty&&l.clientId!==skipClientId)){setSaveFailed(true);return null;}
-    return {revision,lines:updated};
+    return {settlementId:base.settlementId,revision,lines:updated};
   }
   async function addElectricity(registrationId:string,frozen?:AddElectricityCommand) {
     if(lock.current||busy||confirm||uploadsPending||conflict||!view||!editable||unavailable)return;
@@ -141,7 +160,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     const failed=()=>{lastFailed.current={kind:'add',registrationId,command:attempt.current??undefined};setSaveFailed(true);};
     try {
       const saved=await save();if(!saved){lastFailed.current={kind:'add',registrationId};return;}
-      const {result}=await settleAttempt<AddElectricityCommand,SaveResult>(attempt,()=>({action:'addElectricity',form:{requestId:uid(),leaseId,settlementId:view.settlementId,registrationId,expectedRevision:saved.revision}}),post);
+      const {result}=await settleAttempt<AddElectricityCommand,SaveResult>(attempt,()=>({action:'addElectricity',form:{requestId:uid(),leaseId,settlementId:saved.settlementId,registrationId,expectedRevision:saved.revision}}),post);
       if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));failed();return;}
       try{const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');setView(next.view);setLines(editableLines(next.view));}catch{setError(true);}
     }catch{failed();}finally{setBusy(false);lock.current=false;}
@@ -160,7 +179,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     lock.current=true;setBusy(true);
     try {
       const saved=await save(line.clientId);if(!saved){lastFailed.current={kind:'remove',lineId};return;}
-      const {result}=await settleAttempt<RemoveLineCommand,SaveResult>(attempt,()=>({action:'edit',form:{op:'remove_line',requestId:uid(),leaseId,settlementId:view.settlementId,lineId,expectedRevision:saved.revision}}),post);
+      const {result}=await settleAttempt<RemoveLineCommand,SaveResult>(attempt,()=>({action:'edit',form:{op:'remove_line',requestId:uid(),leaseId,settlementId:saved.settlementId,lineId,expectedRevision:saved.revision}}),post);
       if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));failed();return;}
       try{const next=await read(leaseId);if(next.state!=='ready')throw Error('read failed');setView(next.view);setLines(editableLines(next.view));}catch{setError(true);}
     }catch{failed();}finally{setBusy(false);lock.current=false;}
@@ -174,7 +193,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       const saved=await save();if(!saved){lastFailed.current={kind:'run',send};return;}
       if(!send){setToast(c.draftSaved);return;}
       sendId.current ||= uid();
-      const result=await post({action:'send',uploadsPending,form:{requestId:sendId.current,leaseId,settlementId:view.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length,expectedReceiptSourceRevision:view.receiptSourceRevision==null?undefined:String(view.receiptSourceRevision)}});
+      const result=await post({action:'send',uploadsPending,form:{requestId:sendId.current,leaseId,settlementId:saved.settlementId,expectedRevision:saved.revision,expectedDepositMinor:deposit!,expectedTotalDeductionMinor:total,expectedLineCount:saved.lines.length,expectedReceiptSourceRevision:view.receiptSourceRevision==null?undefined:String(view.receiptSourceRevision)}});
       sendId.current='';
       if(!result.ok){if(result.reason==='stale'||result.reason==='conflict')setConflict(conflictBanner(result));lastFailed.current={kind:'run',send};setSaveFailed(true);return;}
       // The accepted send is not a fresh read. Keep the old draft off-screen until the server returns the authoritative view.
@@ -188,9 +207,11 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     lastFailed.current=null;linkCommands.current.clear();attachCommands.current.clear();
     sendId.current='';openId.current='';evidenceRevision.current='';setCommandEpoch(n=>n+1);
     try{const fresh=await read(leaseId);if(fresh.state!=='ready')throw Error('read failed');
-      const replaced=fresh.view.draftVersion!==view?.draftVersion||fresh.view.settlementId!==view?.settlementId
+      // Before the first save there is no settlement id to compare: what was typed joins the first draft while it is open.
+      // Once that draft was sent (no draft, or a correction), the typed lines are kept below for recovery.
+      const replaced=fresh.view.draftVersion!==view?.draftVersion||!view?.unsaved&&(fresh.view.settlementId!==view?.settlementId
         || lines.some(l=>l.dirty&&l.lineId&&(!fresh.view.lines.some(f=>f.lineId===l.lineId)
-          || fresh.view.lines.some(f=>f.lineId===l.lineId&&view?.lines.some(old=>old.lineId===l.lineId&&(old.category!==f.category||old.amountMinor!==f.amountMinor||old.note!==f.note)))));
+          || fresh.view.lines.some(f=>f.lineId===l.lineId&&view?.lines.some(old=>old.lineId===l.lineId&&(old.category!==f.category||old.amountMinor!==f.amountMinor||old.note!==f.note))))));
       // Old line IDs must never be sent into a replacement draft. Keep their values visible for recovery.
       if(replaced){setRetainedEdits(ls=>[...ls,...lines.filter(l=>l.dirty).map(l=>({...l,requestId:undefined}))]);setLines(editableLines(fresh.view));}
       else setLines(mergeLatest(fresh.view,lines).map(l=>({...l,requestId:undefined})));
@@ -202,7 +223,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
     lastFailed.current=null;
     lock.current=true;setUploadsPending(true);setSaveFailed(false);
     try{const saved=await save();if(!saved){lastFailed.current={kind:'run',send:false};return null;}const line=saved.lines.find(l=>l.clientId===clientId);if(!line?.lineId)return null;
-      evidenceRevision.current=saved.revision;return {leaseId,settlementId:view.settlementId,lineId:line.lineId,expectedRevision:saved.revision};
+      evidenceRevision.current=saved.revision;return {leaseId,settlementId:saved.settlementId,lineId:line.lineId,expectedRevision:saved.revision};
     }catch{lastFailed.current={kind:'run',send:false};setSaveFailed(true);return null;}
   }
   function evidenceFinish(){lock.current=false;setUploadsPending(false);}
@@ -253,7 +274,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
   }
   const row=(label:string,value:string)=><p className="r3mo-kv"><span>{label}</span><b>{value}</b></p>;
   return <main className="r3mo"><div className="r3mo-crumb"><a href={`/m/leases/${leaseId}`}>{c.lease}</a> › {address}</div><h1>{c.title}・{tenant}</h1><p className="r3mo-muted">{c.owner}：{owner??'—'}</p>
-    {loading?<div className="r3mo-skeleton" aria-busy="true"><span/><span/><span/></div>:noPermission?<div className="r3mo-card" role="alert">{c.noPermission}</div>:unavailable?<div className="r3mo-card" role="alert">{c.readFailed} <button type="button" onClick={()=>void refresh(!sent)}>{c.retry}</button></div>:<>
+    {start&&!begun&&!loading&&!error?<div className="r3mo-card r3mo-start" data-testid="r3mo-start"><p>{c.noNotice}</p>{start.canStart&&<button type="button" className="r3mo-primary" onClick={()=>setBegun(true)}>{c.start}</button>}{start.canStart&&start.recordNotice&&<a className="r3mo-text" href={`/m/handover/${leaseId}`}>{c.recordNotice}</a>}</div>:loading?<div className="r3mo-skeleton" aria-busy="true"><span/><span/><span/></div>:noPermission?<div className="r3mo-card" role="alert">{c.noPermission}</div>:unavailable?<div className="r3mo-card" role="alert">{c.readFailed} <button type="button" onClick={()=>void refresh()}>{c.retry}</button></div>:<>
     {conflict&&<div className="r3mo-banner" role="alert">{conflict}<button type="button" disabled={busy} onClick={()=>void latest()}>{c.latest}</button></div>}
     {editable&&!!view?.sentVersion&&<div className="r3mo-banner" role="status">{c.correcting.replaceAll('{N}',String(view.sentVersion)).replace('{N+1}',String(Number(view.sentVersion)+1))}<button type="button" disabled={busy||uploadsPending} onClick={()=>void correction('cancel_correction')}>{c.cancelCorrection}</button></div>}
     {!!view?.postLeaseElectricity?.length&&<section className="r3mo-card r3mo-electricity"><h2>{c.postLeaseElectricity}</h2>
@@ -288,7 +309,7 @@ export function SettlementEditor({leaseId,address,tenant,owner,initial}:{leaseId
       {!draftActive&&!!view?.sentVersion&&<>{view.canEditTerms&&<button type="button" disabled={busy} onClick={()=>void correction('begin_correction')}>{c.correct}</button>}<p>{c.refundPosition.replace('{a}',amount((net!==null&&net>0?net:BigInt(0)).toString())).replace('{b}',amount(view.totals.refundedMinor))}</p><button type="button" disabled={busy} onClick={()=>setRefund(true)}>{c.refund}</button></>}
       {toast&&<p role="status">{toast}</p>}
     </form><aside className="r3mo-card"><h2>{c.sharedVersion}</h2>{row(c.tenant,tenant)}{row(c.owner,owner??'—')}{row(c.version,view?.sentVersion?String(view.sentVersion):c.unpublished)}<p className="r3mo-muted">{c.sharedHint}</p>{view&&view.versions.length>0&&<><h2>{c.history}</h2>{[...view.versions].reverse().map(version=><section key={version.versionNo}><h3>{c.version} {version.versionNo}</h3>{version.lines.map(line=>{const removed=removedInLaterVersion(view,version.versionNo,line.lineId);return <div className="r3mo-kv" key={line.lineId}><span>{removed?<><s>{line.category}</s> <ManagerStatusTag status={c.deleted}>{c.deleted}</ManagerStatusTag></>:line.category}</span>{removed?<s>{amount(line.amountMinor)}</s>:<b>{amount(line.amountMinor)}</b>}</div>;})}</section>)}</>}</aside></div>
-    {refund&&view&&<RefundSheet leaseId={leaseId} view={view} context={`${address}・${tenant}`} close={()=>setRefund(false)} saved={async text=>{setRefund(false);setToast(text);await refresh(false);}}/>}
+    {refund&&view&&<RefundSheet leaseId={leaseId} view={view} context={`${address}・${tenant}`} close={()=>setRefund(false)} saved={async text=>{setRefund(false);setToast(text);await refresh();}}/>}
     {editable&&confirm&&<div className="r3mo-scrim"><section role="dialog" aria-modal="true" aria-labelledby="r3mo-confirm" className="r3mo-card r3mo-dialog"><h2 id="r3mo-confirm">{c.sendTitle}</h2><p className="r3mo-muted">{address}・{tenant}</p><p>{c.sendBody}</p><div className="r3mo-actions"><button type="button" onClick={()=>setConfirm(false)}>{c.cancel}</button><button className="r3mo-primary" type="button" onClick={()=>void run(true)}>{c.send}</button></div></section></div>}
     </>}
   </main>;

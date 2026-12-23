@@ -29,6 +29,7 @@ async function admitted() {
 }
 function refresh(leaseId: string) {
   revalidatePath("/m/leases/" + leaseId);
+  revalidatePath("/m/leases/" + leaseId + "/esign");
   revalidatePath("/t/lease");
   revalidatePath("/o/leases/" + leaseId + "/esign");
 }
@@ -108,7 +109,8 @@ export async function actionEsignSign3(input: { caseId: string; versionId: strin
   } catch (error) {
     // MGT-190-AC7. A refresh can select a different live lease. Re-admit the
     // signer to this exact version before returning the cancellation signal.
-    if (input && (session.kind === "tenant" || session.kind === "owner")) {
+    // signerView admits only a signer of this version, the company's included (MGT-158-AC6).
+    if (input && ["tenant", "owner", "staff"].includes(session.kind)) {
       const view = await esignFlowV3.signerView(session, input.caseId, input.versionId).catch(() => null);
       if (view?.cancelled && view.versionStatus === "voided") return { ok: false, error: "errors.staleLease", cancelled: true };
     }
