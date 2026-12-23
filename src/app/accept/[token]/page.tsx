@@ -8,7 +8,6 @@ import { redirect } from "next/navigation";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import { openPhoneReturn, phoneCookieNames, phoneReturnFallback } from "@/server/line/phone-return";
 import { phoneOutsideLine } from "@/lib/line-phone";
-import { PRIVACY_VERSION, TERMS_VERSION } from "@/server/legal-versions";
 import { shownTerms } from "@/server/shown-terms";
 import { TERMS_CHANGED } from "@/lib/shown-terms";
 import { makeT } from "@/i18n";
@@ -138,7 +137,7 @@ export default async function AcceptPage({
           <InviteAcceptV3 shown={await shownTerms()} termsChanged={query.error === TERMS_CHANGED} {...(v4 && { look: "v4" as const, joinTitle: title })} locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={(signing ? v3Copy.signLead : v3Copy.lead).replaceAll("{company}", company)} identity={identityLine}
             signing={signing ? { label: v3Copy.signDeadline, deadline: signingDate3(signing.signBy, signing.timezone), next: v3Copy.signNext } : null}
-            line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain} joinHere={joinHere ? { terms: TERMS_VERSION, privacy: PRIVACY_VERSION } : undefined}
+            line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain} joinHere={joinHere}
             email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} company={company} held={held} />
       );
       if (v4) return <InviteFrameV4 locale={prefs.locale}>{card}</InviteFrameV4>;

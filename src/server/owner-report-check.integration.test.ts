@@ -199,6 +199,27 @@ test("AC9: a payment reversed after its report holds the month until the report 
   assert.deepEqual(await c.closed(), [nov]);
 });
 
+test("an archived owner: a report that was never made doesn't hold the month; a report that no longer matches does, and can be corrected", async () => {
+  const archive = (id: string, on: boolean) => db.query("UPDATE contacts SET archived_at=CASE WHEN $2 THEN now() END WHERE id=$1", [id, on]);
+  const c = await company(), o = await c.owner(`${nov}-01`);
+  await c.pay(o.lease, 10000, `${nov}-05`);
+  assert.deepEqual(await c.says(nov), { missing: 1, problems: [], closes: false });
+  await archive(o.id, true);
+  assert.deepEqual(await c.says(nov), FREE);
+  await c.close(nov);
+  assert.deepEqual(await c.closed(), [nov]);
+
+  const d = await company(), p = await d.owner(`${nov}-01`), paid = await d.pay(p.lease, 10000, `${nov}-05`), report = await d.issue(p.id, nov);
+  await archive(p.id, true);
+  assert.deepEqual(await d.says(nov), FREE);
+  await reversePayment(d.accountant, paid, "Synthetic: bounced");
+  assert.deepEqual(await d.says(nov), { missing: 0, problems: [["payment", "me", nov]], closes: false });
+  await assert.rejects(d.close(nov), PENDING);
+  await d.correct(report);
+  await d.close(nov);
+  assert.deepEqual(await d.closed(), [nov]);
+});
+
 test("AC9: only the earliest report is named; correcting it shows the next one, which starts from it", async () => {
   const c = await company(), o = await c.owner(`${nov}-01`), paid = await c.pay(o.lease, 10000, `${nov}-05`);
   await c.pay(o.lease, 10000, `${dec}-05`);

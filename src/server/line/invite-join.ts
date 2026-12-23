@@ -5,7 +5,8 @@ import { mintedLoginEmail } from "../portal-login";
 
 export type JoinAccount = { id: string; has_password: boolean; last_sign_in_at: Date | null };
 export type JoinBranch = "new" | "same_line" | "existing";
-export type JoinView = { lineJoin?: true; joinWithoutCredentials?: boolean; joinTicked?: true; joinIdentity?: string; emailCode?: import("./invite-email-code").EmailCodeView; joinExpired?: boolean; joinDead?: boolean; joinContactCompany?: boolean };
+/** `shownTerms`: checksums of the texts behind the links of the consent box. `termsChange`: a tick made before LINE was about other texts. */
+export type JoinView = { lineJoin?: true; joinWithoutCredentials?: boolean; joinTicked?: true; shownTerms?: string; termsChange?: import("./line-terms").LineTermsRefusal["change"]; joinIdentity?: string; emailCode?: import("./invite-email-code").EmailCodeView; joinExpired?: boolean; joinDead?: boolean; joinContactCompany?: boolean };
 
 /** PLT-59: flag metadata only, held through the enclosing transaction. Missing/malformed is OFF. */
 export async function lineJoinEnabledOn(c: Client, orgId: string): Promise<boolean> {

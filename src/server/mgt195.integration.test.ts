@@ -130,7 +130,7 @@ test("MGT-195-AC1: if someone confirms another payment first, nothing is saved a
   const third = await f.report(1200000);
   assert.equal(await panel(third), undefined, "no bill is left to take it");
   await assert.rejects(confirm(third, now.version), changed);
-  await assert.rejects(confirm(third, undefined), (error: unknown) => error instanceof FlowError && error.key === "errors.amountTooHigh");
+  await assert.rejects(confirmAnother(third, undefined), (error: unknown) => error instanceof FlowError && error.key === "errors.amountTooHigh");
 });
 
 test("MGT-195-AC1: two people who press at the same moment: one payment is saved, the other sees its new plan first", async () => {

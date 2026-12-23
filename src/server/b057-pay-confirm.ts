@@ -2,7 +2,8 @@ import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { confirmPlanOn, type ConfirmPlan } from "./mgt195-confirm-plan";
-import { recordedQuestionOn, type RecordedQuestion } from "./one-transfer";
+import { asService } from "./b109b-run-split";
+import { matchedReportsOn, recordedQuestionOn, type RecordedQuestion } from "./one-transfer";
 import { requireOrgScope } from "./org-guard";
 import { ALLOCATION_BILLS_SQL, type AllocationInvoice } from "./payment-allocation";
 import { paymentReportMonthSql, reportStartSql } from "./payment-report-month";
@@ -84,6 +85,9 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
         const invoices = row.status === "submitted" ? (await client.query<AllocationInvoice>(PLAN_INVOICES_SQL, [admitted.orgId, paymentId])).rows : null;
         const plan = invoices && await confirmPlanOn(client, admitted.orgId, report, invoices);
         const recorded = invoices && await recordedQuestionOn(client, admitted.orgId, report, invoices);
+        // MGT-226-AC11: staff only. An owner's question never gets it.
+        const matched = recorded && await asService(client, () => matchedReportsOn(client, admitted.orgId, row.id, recorded.payments.map(payment => payment.id)));
+        if (recorded && matched?.size) recorded.payments = recorded.payments.map(payment => matched.has(payment.id) ? { ...payment, matched: matched.get(payment.id) } : payment);
         const same = row.status === "rejected" && (await client.query<{ same: boolean }>("SELECT app.staff_report_same($1::uuid,$2::uuid) AS same", [admitted.orgId, paymentId])).rows[0]?.same === true;
         return { state: "ready" as const, ...row, ...(plan ? { plan } : {}), ...(recorded ? { recorded } : {}), ...(same && { same }), ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
       });

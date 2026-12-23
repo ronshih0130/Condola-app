@@ -5,7 +5,7 @@ import type { Locale } from "../../../i18n";
 import { inviteAcceptCopy } from "../../../i18n/lanes/brand-v3-invite-accept";
 import { lineTenantCopy } from "../../../i18n/line-tenant";
 import { LegalConsentCheckbox } from "../../consent-check";
-import { agreePhoneInvite, createInviteHandoff, mintLineInvite, phoneOutsideLine, preparePhoneInvite, runLineInvite, startLineInvite, type HandoffAnchorState, type LegalVersions } from "../../line-invite-entry";
+import { agreePhoneInvite, createInviteHandoff, mintLineInvite, phoneOutsideLine, preparePhoneInvite, runLineInvite, startLineInvite, type HandoffAnchorState, type OtherTerms } from "../../line-invite-entry";
 import { useT } from "../../locale";
 import type { JoinAnswer } from "../../../lib/join-code";
 import { JoinByEmail } from "./join-by-email";
@@ -77,16 +77,17 @@ function CardHandoff({ token, orgId, locale, onUnavailable, retry, look }: { loo
 
 /** PLT-76-AC11: the one card in the window LINE moved to. 「同意並加入」 is itself the link to LINE. It leads there only
  * once the server holds both ticks for exactly this link, and new boxes come with every new trip. */
-function CardJoinHere({ token, from, shown, locale, onUnavailable, retry, look }: { look: Look; token: string; from: string; shown: LegalVersions; retry: boolean; locale: Locale; onUnavailable: (down: boolean) => void }) {
+function CardJoinHere({ token, from, shown: served, locale, onUnavailable, retry, look }: { look: Look; token: string; from: string; shown: string; retry: boolean; locale: Locale; onUnavailable: (down: boolean) => void }) {
   const [handoff, setHandoff] = useState<HandoffAnchorState>({ href: null, failed: false });
   const [line, setLine] = useState(false), [portal, setPortal] = useState(false);
   const [missing, setMissing] = useState(false), [refused, setRefused] = useState(false);
   const [kept, setKept] = useState<string | null>(null);
+  // When the texts are other ones now, nothing was kept, and the next tick is about those.
+  const [shown, setShown] = useState(served), [changed, setChanged] = useState<OtherTerms["change"]>();
   const controller = useRef<ReturnType<typeof createInviteHandoff> | null>(null);
   const queue = useRef<Promise<unknown>>(Promise.resolve()), had = useRef(false), pressed = useRef<string | null>(null);
   const copy = inviteAcceptCopy(locale), lineCopy = lineTenantCopy(locale);
   const { href } = handoff, both = line && portal, down = lineHandoffUnavailable(handoff);
-  const { terms, privacy } = shown;
   useEffect(() => { onUnavailable(down); }, [down, onUnavailable]);
   useEffect(() => {
     controller.current ??= createInviteHandoff(() => preparePhoneInvite(token, retry, from));
@@ -97,13 +98,21 @@ function CardJoinHere({ token, from, shown, locale, onUnavailable, retry, look }
     if (!href && had.current) { setLine(false); setPortal(false); }
     had.current = !!href;
   }, [href]);
-  const tell = useCallback((url: string, agreed: boolean) =>
-    queue.current = queue.current.catch(() => {}).then(() => agreePhoneInvite(url, agreed, { terms, privacy })), [terms, privacy]);
+  const tell = useCallback((url: string, agreed: boolean) => {
+    const answer = queue.current.catch(() => {}).then(() => agreePhoneInvite(url, agreed, shown));
+    queue.current = answer;
+    return answer;
+  }, [shown]);
   useEffect(() => {
     if (!href || !both) return;
     let live = true;
-    tell(href, true).then(() => { if (live) { setKept(href); setRefused(false); } },
-      () => { if (live) { setRefused(true); setLine(false); setPortal(false); } });
+    tell(href, true).then((terms) => {
+      if (!live) return;
+      setRefused(false);
+      setChanged(terms?.change);
+      if (terms) { setShown(terms.shown); setPortal(false); } else setKept(href);
+    },
+      () => { if (live) { setRefused(true); setChanged(undefined); setLine(false); setPortal(false); } });
     return () => { live = false; setKept(null); };
   }, [href, both, tell]);
   function press(url: string | null) {
@@ -112,7 +121,8 @@ function CardJoinHere({ token, from, shown, locale, onUnavailable, retry, look }
       if (goes) pressed.current = url;
       return goes;
     }
-    if (!both) setMissing(true);
+    // Only the newest sentence.
+    if (!both) { setMissing(true); setChanged(undefined); }
     controller.current?.activate(null);
     return false;
   }
@@ -131,7 +141,7 @@ function CardJoinHere({ token, from, shown, locale, onUnavailable, retry, look }
       <input type="checkbox" checked={line} onChange={event => tick(setLine, portal)(event.target.checked)} data-testid="invite-v3-line-consent" />
       <span>{lineCopy.consent}</span>
     </label>
-    <LegalConsentCheckbox shown={null} variant="portal" checked={portal} onChange={tick(setPortal, line)} showError={false} look={look}
+    <LegalConsentCheckbox shown={null} changed={changed} variant="portal" checked={portal} onChange={tick(setPortal, line)} showError={false} look={look}
       labelTestId="invite-v3-consent-label" inputTestId="invite-v3-consent" termsTestId="invite-v3-terms"
       privacyTestId="invite-v3-privacy" errorTestId="invite-v3-consent-error" />
     {missing && !both ? <p className={css.missing} role="alert" data-testid="invite-v3-consent-missing">{copy.agreeMissing}</p> : null}
@@ -155,14 +165,14 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
   company: string;
   /** PLT-81-AC9: the page was loaded again while a code is on its way. */
   held?: JoinAnswer | null;
-  /** Checksums of the texts behind the links of the Email join. */
+  /** Checksums of the texts behind the links, in the Email join and on the one card. */
   shown: string;
   /** The page came back because its form didn't name the text it showed. */
   termsChanged?: boolean;
   /** Brand 4.0 (wave1 `accept*`). `joinTitle` heads the Email form, where the lead is no longer the question. */
   look?: Look; joinTitle?: string;
-  /** PLT-76-AC11: show the one card, with the document versions its boxes point to. */
-  joinHere?: LegalVersions;
+  /** PLT-76-AC11: show the one card. */
+  joinHere?: boolean;
   lineReturn?: string; lineIncomplete?: boolean; lineAgain?: boolean;
   locale: Locale; token: string; action: (formData: FormData) => Promise<TermsRefusal | unknown>;
   lead: string; identity: string | null;
@@ -205,7 +215,7 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
   if (!mode && line && lineReturn && joinHere) {
     return <div className={css.stack} data-testid="invite-v3-join-here">
       {head}
-      <CardJoinHere key={lineReturn} token={token} from={lineReturn} shown={joinHere} retry={lineIncomplete} locale={locale} onUnavailable={setLineDown} look={look} />
+      <CardJoinHere key={lineReturn} token={token} from={lineReturn} shown={shown} retry={lineIncomplete} locale={locale} onUnavailable={setLineDown} look={look} />
       <Links look={look} solo={lineDown}><button className={lineDown ? css.pri : css.txt} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button></Links>
     </div>;
   }

@@ -155,7 +155,8 @@ const sources = (readdirSync("src", { recursive: true }) as string[]).filter(f =
 
 test("guard: every form that accepts one of the two texts sends what it showed", () => {
   const boxes = sources.filter(({ text }) => /<input[^>]*type="checkbox"[^>]*name="(?:consent|partnerConsent)"/.test(text)).map(({ file }) => file).sort();
-  // The lease page's box is the consent to sign, and the boxes of the LINE join name the LINE account; neither is about these texts.
+  // The lease page's box is the consent to sign. In the LINE join this name is the box for the LINE account; its box for these
+  // texts has another name and its own guard (line-shown-terms-browser.test.ts).
   assert.deepEqual(boxes.filter(file => !file.startsWith("src/server/line/")),
     ["src/app/m/leases/[id]/page.tsx", "src/components/consent-check.tsx", "src/components/partner-consent-form.tsx"], "the tick exists in the two shared fields only");
   const uses = sources.filter(({ text }) => /<(?:LegalConsentCheckbox|PartnerConsentFields)\b/.test(text));
