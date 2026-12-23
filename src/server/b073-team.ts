@@ -20,7 +20,7 @@ export type TeamRowV3 = {
   memberId: string | null;
   invitationId: string | null;
   name: string;
-  /** Shown under the name; null when the name already is the address (invitations carry no separate name). */
+  /** Shown under the name; null when the name already is the address (an invitation without a typed name). */
   contact: string | null;
   role: OrgRole;
   status: TeamStatus;
@@ -60,10 +60,10 @@ export async function listTeamWithOffboarding(session: Session) {
   }
   const listed = await (await import("./queries")).listTeam(session);
   const { tx, many } = await import("./db");
-  const facts = await tx(session.userId, client =>
+  const { facts, invited } = await tx(session.userId, client =>
     withEffectiveReadAuthority(client, session, "team.manage", async () => {
       const includeRepairCount = can(session, "tickets.update") && await customAuthorityAllowsOn(client, session, "tickets.update");
-      return many<{ member_id: string; billing_owner: boolean; open_repairs: number }>(
+      const facts = await many<{ member_id: string; billing_owner: boolean; open_repairs: number }>(
         client,
         `SELECT m.id::text AS member_id, m.is_billing_owner AS billing_owner,
                 ${includeRepairCount ? `(SELECT count(*)::int FROM maintenance_tickets t WHERE t.org_id=m.org_id AND t.assigned_member_id=m.id AND ${OPEN_HANDOVER_REPAIRS})` : "0"} AS open_repairs
@@ -72,13 +72,22 @@ export async function listTeamWithOffboarding(session: Session) {
           WHERE m.org_id = $1 AND m.status <> 'removed'`,
         [session.orgId],
       );
+      const invited = await many<{ id: string; name: string }>(
+        client,
+        `SELECT id::text, invited_name AS name FROM invitations
+          WHERE org_id = $1 AND kind = 'team_member' AND status = 'pending' AND invited_name IS NOT NULL`,
+        [session.orgId],
+      );
+      return { facts, invited };
     }), requireOrgScope(session), effectiveReadOptions(session),
   );
+  const typedNames = new Map(invited.map(row => [row.id, row.name]));
   const byMember = new Map(facts.map(fact => [fact.member_id, fact]));
   // A member removed between the two reads is dropped, as listTeam itself hides removed members. Other drift is
   // display-only: setMemberActive re-checks authority, billing ownership and open repairs in its own transaction.
   return listed.flatMap(row => {
-    if (!row.member_id) return [{ ...row, billing_owner: false, open_repairs: 0 }];
+    // MGT-133-AC2a: the name that was typed for a colleague who hasn't joined.
+    if (!row.member_id) return [{ ...row, name: typedNames.get(row.invitation_id ?? "") ?? row.name, billing_owner: false, open_repairs: 0 }];
     const fact = byMember.get(row.member_id);
     return fact ? [{ ...row, billing_owner: fact.billing_owner, open_repairs: fact.open_repairs }] : [];
   });

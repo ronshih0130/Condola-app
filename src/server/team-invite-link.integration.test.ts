@@ -3,8 +3,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  acceptTeamInvite, hashInviteToken, inviteMember, resendInvite, revokeInvite,
+  acceptTeamInvite, hashInviteToken, inviteMember, resendInvite, revokeInvite, teamInviteName,
 } from "./auth";
+import { listTeamWithOffboarding } from "./b073-team";
 import { query, withClient } from "./db";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
@@ -633,3 +634,75 @@ test("standard accepts with four active members and one pending invitation", asy
   );
   assert.equal(after.rows[0].n, 5);
 });
+
+const storedName = async (id: string) =>
+  (await query<{ invited_name: string | null }>(`SELECT invited_name FROM invitations WHERE id = $1`, [id])).rows[0].invited_name;
+
+test("MGT-133-AC2a: the typed name stays with the open invitation, in the list and on the join page, and goes when it is used or withdrawn", async () => {
+  const target = email("named");
+  const invited = await inviteMember(admin(), { email: target, name: "  Synthetic Typed  ", role: "accountant" });
+  assert.equal(await storedName(invited.invitationId), "Synthetic Typed");
+  const listed = async () => (await listTeamWithOffboarding(admin())).find((member) => member.invitation_id === invited.invitationId);
+  assert.deepEqual([(await listed())?.name, (await listed())?.email], ["Synthetic Typed", target]);
+  assert.equal(await teamInviteName(invited.token), "Synthetic Typed");
+
+  // A new link keeps the name; the old link no longer gives it.
+  const renewed = await resendInvite(admin(), invited.invitationId);
+  assert.deepEqual([await teamInviteName(invited.token), await teamInviteName(renewed.token)], ["", "Synthetic Typed"]);
+
+  // The colleague's own correction is what the account keeps.
+  const joined = await withClient((client) => acceptTeamInvite(client, renewed.token, "Synthetic Corrected", password, meta));
+  assert.equal(joined.ok, true);
+  const profile = await query<{ display_name: string }>(`SELECT display_name FROM profiles WHERE lower(email::text) = lower($1)`, [target]);
+  assert.deepEqual(profile.rows, [{ display_name: "Synthetic Corrected" }]);
+  assert.deepEqual([await storedName(invited.invitationId), await teamInviteName(renewed.token)], [null, ""]);
+
+  const withdrawn = await inviteMember(admin(), { email: email("withdrawn"), name: "Synthetic Typed", role: "manager" });
+  await revokeInvite(admin(), withdrawn.invitationId);
+  assert.equal(await storedName(withdrawn.invitationId), null);
+
+  const expired = await inviteMember(admin(), { email: email("late"), name: "Synthetic Typed", role: "manager" });
+  await query(`UPDATE invitations SET expires_at = now() - interval '1 second' WHERE id = $1`, [expired.invitationId]);
+  assert.equal(await teamInviteName(expired.token), "");
+
+  // The log records that something changed, never the name.
+  const logged = await query<{ n: number; named: number }>(
+    `SELECT count(*)::int AS n, count(*) FILTER (WHERE strpos(to_jsonb(a)::text, 'Synthetic Typed') > 0)::int AS named
+       FROM audit_log a WHERE org_id = $1`, [liveOrgId]);
+  assert.ok(logged.rows[0].n >= 6);
+  assert.equal(logged.rows[0].named, 0);
+});
+
+test("MGT-133-AC2a: no name, a long name, and other kinds of invitation", async () => {
+  const blank = await inviteMember(admin(), { email: email("blank"), name: "   ", role: "manager" });
+  assert.equal(await storedName(blank.invitationId), null);
+  const listed = (await listTeamWithOffboarding(admin())).find((member) => member.invitation_id === blank.invitationId);
+  assert.equal(listed?.name, listed?.email);
+  const long = await inviteMember(admin(), { email: email("long"), name: "\u{1F600}".repeat(120), role: "manager" });
+  assert.equal(Array.from((await storedName(long.invitationId)) ?? "").length, 100);
+  await assert.rejects(() => query(`UPDATE invitations SET invited_name = '' WHERE id = $1`, [blank.invitationId]), /invitations_invited_name_check/);
+});
+
+test("MGT-133-AC2a: an Email with an open staff invitation points to that invitation; a colleague's Email keeps its own message", async () => {
+  const target = email("again");
+  const first = await inviteMember(admin(), { email: target, name: "Synthetic", role: "manager" });
+  const before = await row(first.invitationId);
+  await assert.rejects(() => inviteMember(admin(), { email: target.toUpperCase(), name: "Other", role: "admin" }),
+    (error: unknown) => hasKey("errors.teamInviteOpen")(error) && (error as FlowError).vars?.invitationId === first.invitationId);
+  assert.deepEqual([await row(first.invitationId), await storedName(first.invitationId)], [before, "Synthetic"]);
+
+  const member = await createUser("already-member");
+  await query(`INSERT INTO org_members (org_id, user_id, role, status) VALUES ($1, $2, 'manager', 'active')`, [liveOrgId, member.id]);
+  await assert.rejects(() => inviteMember(admin(), { email: member.email, name: "Other", role: "manager" }), hasKey("errors.emailTaken"));
+
+  // Another company's invitation says nothing here.
+  await withOtherOrg(async () => { await inviteMember(admin(otherOrgId), { email: email("elsewhere"), name: "Elsewhere", role: "manager" }); });
+  const elsewhere = emails.at(-1)!;
+  assert.ok((await inviteMember(admin(), { email: elsewhere, name: "Here", role: "manager" })).invitationId);
+});
+
+async function withOtherOrg(run: () => Promise<void>) {
+  const allowed = process.env.TEAM_INVITES_ORG_ALLOWLIST;
+  process.env.TEAM_INVITES_ORG_ALLOWLIST = `${allowed},${otherOrgId}`;
+  try { await run(); } finally { process.env.TEAM_INVITES_ORG_ALLOWLIST = allowed; }
+}
