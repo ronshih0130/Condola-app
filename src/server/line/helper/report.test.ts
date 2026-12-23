@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { answerEvents, type WebhookEvent } from "../webhook";
-import { checkedFields, extractRepair, labelledSlots, NO_FIELDS, type ExtractRepair, type RepairFields } from "./extract";
+import { createAiExtract } from "./ai-extract";
+import { checkedFields, labelledSlots, NO_FIELDS, type ExtractRepair, type RepairFields } from "./extract";
 import { newHandle, readHandle } from "./hashes";
 import { createHelperResponder, type HelperDeps } from "./respond";
 import type { ConfirmResult, HelperDraft, HelperStore } from "./store";
@@ -71,8 +72,8 @@ const ok = (over: Partial<RepairFields>): ExtractRepair => async () => ({ status
 const json = (value: unknown) => JSON.stringify(value);
 const FORM = `"label":"建立報修","uri":"https://liff.line.me/1234567890-local?portal=tenant&org=${org}&next=%2Ft%2Frepair%3Fnew%3Dhelper"`;
 
-test("PLT-60 without AI every start word ends in 「要建立報修嗎？」「建立報修」, once an hour, and the copy is dropped", async () => {
-  assert.deepEqual(await extractRepair("冷氣壞了", { question: "none", known: NO_FIELDS, signal: new AbortController().signal }), { status: "unavailable" });
+test("PLT-60 without an AI key every start word ends in 「要建立報修嗎？」「建立報修」, once an hour, and the copy is dropped", async () => {
+  assert.deepEqual(await createAiExtract({ env })("冷氣壞了", { question: "none", known: NO_FIELDS, signal: new AbortController().signal }), { status: "unavailable" });
   for (const word of REPAIR_WORDS) {
     const g = group();
     const reply = await g.run(say(`房間的東西${word}`));

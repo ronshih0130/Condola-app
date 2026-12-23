@@ -5,7 +5,8 @@ import type { LineReplyMessage } from "../transport";
 import type { WebhookEvent } from "../webhook";
 import { helperWindow } from "./config";
 import { findDanger, type Danger } from "./danger";
-import { extractRepair, type ExtractRepair } from "./extract";
+import { createAiExtract } from "./ai-extract";
+import type { ExtractRepair } from "./extract";
 import { readHelperEvent, type HelperEvent } from "./events";
 import { groupHash, helperEventHash, normalizePhrase, phraseHash } from "./hashes";
 import { dangerMessages, HELPER_REPLY_MAX, joinMessages, setUpMessages } from "./messages";
@@ -27,7 +28,7 @@ export type HelperResponder = {
 };
 export type HelperDeps = {
   env?: LineEnv; now?: () => Date; store?: HelperStore; urgentWaitMs?: number;
-  /** Reads a tenant's words into the four fields. The built-in one always answers "unavailable". */
+  /** Reads a tenant's words into the four fields. The built-in one asks the model, and answers "unavailable" without a key. */
   extract?: ExtractRepair; extractWaitMs?: number; forgetWaitsMs?: readonly number[];
   /** Keeps unfinished work alive after the response. */
   keep?: (work: Promise<unknown>) => void;
@@ -40,7 +41,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
   // Codes only: never the text, a name, or a LINE id, not even a hash.
   const log = deps.log ?? (code => { console.warn("helper_group", code); });
 
-  const report = createRepairReport({ store, extract: deps.extract ?? extractRepair, log, waitMs: deps.extractWaitMs });
+  const report = createRepairReport({ store, extract: deps.extract ?? createAiExtract({ env: deps.env, log: deps.log }), log, waitMs: deps.extractWaitMs });
 
   async function danger(found: Danger, event: HelperEvent, channel: HelperChannel, group: string, person: string | null, fresh: boolean) {
     const read = () => store.context(channel.channelId, group, person);
