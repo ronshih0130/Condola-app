@@ -3,7 +3,9 @@
 // PostgreSQL server, so neither lane sees the other's locks, roles or connections, and every list there starts
 // from a fresh copy of the seeded database.
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 // Lists run about this much slower with a second lane next to them (measured 2026-12-22 on the hosted machines).
 export const SLOWER = 1.15;
@@ -49,19 +51,78 @@ export async function runLanes(segments, { reverse = false, run, copy, log = con
   return code;
 }
 
-/** Runs one list and keeps its output together, so the two lanes do not mix in the log. */
-export function runSegment({ index, tokens: [executable, ...args] }, env, { patience = 600_000, log = console.log } = {}) {
+// A list that takes longer hangs (Ron 2026-12-23). The slowest one took 277 s on the hosted machines on 2026-12-23.
+export const LIMIT = 900_000;
+
+/**
+ * The second reporter of a list (node --test-reporter): one line when a test starts and one when it ends.
+ * The normal output shows a test only once it has ended.
+ */
+export default async function* startsAndEnds(events) {
+  for await (const { type, data } of events) {
+    if (type === 'test:dequeue' || type === 'test:complete') yield `${JSON.stringify([type === 'test:dequeue', data.file, data.name, data.nesting])}\n`;
+  }
+}
+
+/** The last test that started and has not ended. A file is a test too; its name is its path. */
+export function lastStarted(lines) {
+  const open = [];
+  for (const line of lines.split('\n').slice(0, -1)) {
+    const [starts, ...test] = JSON.parse(line);
+    const key = JSON.stringify(test);
+    if (starts) open.push(key);
+    else if (open.includes(key)) open.splice(open.lastIndexOf(key), 1);
+  }
+  if (!open.length) return null;
+  const [file, name] = JSON.parse(open.at(-1));
+  const relative = path.relative(process.cwd(), file ?? name);
+  return { file: relative, name: path.resolve(name) === path.resolve(file ?? name) ? null : name };
+}
+
+/**
+ * Runs one list. Its output is kept together, so that two lanes do not mix in the log, or goes straight to the log (live).
+ * A list that hangs is stopped at the limit with everything it started, and fails with the name of its last test.
+ */
+export function runSegment({ index, tokens: [executable, ...args] }, env, { patience = 600_000, limit = LIMIT, live = false, log = console.log } = {}) {
   return new Promise(resolve => {
     const output = [];
-    const child = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'], env });
+    const notes = mkdtempSync(path.join(tmpdir(), 'ci-list-'));
+    const events = path.join(notes, 'events');
+    const at = args.indexOf('--test') + 1;
+    if (at) args.splice(at, 0, '--test-reporter=tap', '--test-reporter-destination=stdout', `--test-reporter=${import.meta.url}`, `--test-reporter-destination=${events}`);
+    // A process group of its own, so that the limit also ends the test processes.
+    const child = spawn(executable, args, { stdio: live ? 'inherit' : ['ignore', 'pipe', 'pipe'], env, detached: true });
+    const stop = signal => { try { process.kill(-child.pid, signal); } catch { /* already gone */ } };
+    // Not at once: the other lane has a list to stop too.
+    const forward = signal => { stop(signal); setImmediate(() => process.exit(1)); };
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, forward);
+    let hung = null;
+    const end = setTimeout(() => {
+      let last = null;
+      try { last = lastStarted(readFileSync(events, 'utf8')); } catch { /* no test has started */ }
+      const where = !last ? 'No test had started.' : last.name === null ? `Last started: ${last.file}, no test in it by name.` : `Last test started: "${last.name}" in ${last.file}.`;
+      const text = `Segment ${index} took longer than ${limit / 60_000} minutes and was stopped. ${where}`;
+      // The first line puts it in the run's summary, the second in the list of failed files.
+      hung = `\n::error title=A database test hangs::${text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}\n${last ? `# test-file ${last.file} TIMEOUT\n` : ''}`;
+      stop('SIGKILL');
+    }, limit);
     // The longest list takes a few minutes. Show how far a hanging one got, before the step's time limit ends it.
-    const slow = setTimeout(() => log(`segment ${index} is still running. Output so far:\n${Buffer.concat(output)}`), patience);
-    const done = status => { clearTimeout(slow); resolve({ status, output: Buffer.concat(output).toString() }); };
-    for (const stream of [child.stdout, child.stderr]) stream.on('data', data => output.push(data));
+    const slow = live ? undefined : setTimeout(() => log(`segment ${index} is still running. Output so far:\n${Buffer.concat(output)}`), patience);
+    const done = status => {
+      clearTimeout(slow);
+      clearTimeout(end);
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.off(signal, forward);
+      rmSync(notes, { recursive: true, force: true });
+      resolve({ status: hung ? status || 1 : status, output: Buffer.concat(output).toString() + (hung ?? '') });
+    };
+    if (!live) for (const stream of [child.stdout, child.stderr]) stream.on('data', data => output.push(data));
     child.on('error', error => { output.push(Buffer.from(`cannot start ${executable}: ${error.code}\n`)); done(1); });
     child.on('close', status => done(status ?? 1));
     // A process that a test left behind may keep the pipes open. The list itself is over.
-    child.on('exit', status => setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); done(status ?? 1); }, 10_000).unref());
+    child.on('exit', status => {
+      clearTimeout(end);
+      setTimeout(() => { child.stdout?.destroy(); child.stderr?.destroy(); done(status ?? 1); }, 10_000).unref();
+    });
   });
 }
 
