@@ -40,11 +40,11 @@ const flow = new EsignFlowV3({
   },
 });
 
-async function actor(role: Session["role"], orgId: string = ORG_ID): Promise<Session> {
+async function actor(role: Session["role"], orgId: string = ORG_ID, signedIn = true): Promise<Session> {
   const userId = randomUUID();
   const email = userId + "@example.com";
-  await query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,role,aud)
-    VALUES($1,$2,'{}',now(),'authenticated','authenticated')`, [userId, email]);
+  await query(`INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,last_sign_in_at,role,aud)
+    VALUES($1,$2,'{}',now(),CASE WHEN $3 THEN now() END,'authenticated','authenticated')`, [userId, email, signedIn]);
   await query("INSERT INTO profiles(id,display_name) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name", [userId, role ?? "Signer"]);
   if (role) await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,$3,'active')", [orgId, userId, role]);
   return { userId, sessionId: await withClient(c => insertTestAuthSession(c, userId)), kind: role ? "staff" : "tenant",
@@ -72,7 +72,7 @@ test.after(async () => { await harness?.cleanup(); });
 
 async function fixture(joined = true) {
   const leaseId = randomUUID(), property = randomUUID(), unit = randomUUID(), contact = randomUUID();
-  const tenant = await actor(null);
+  const tenant = await actor(null, ORG_ID, joined); // someone who never joined has a login nobody has used
   tenant.leaseId = leaseId;
   await query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,'Fixture','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
   await query("INSERT INTO units(id,org_id,property_id,label) VALUES($1,$2,$3,'A')", [unit, ORG_ID, property]);

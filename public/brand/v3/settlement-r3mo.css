@@ -7,3 +7,5 @@
 @media(max-width:680px){.r3mo-electricity-row>div{flex:1 1 100%}}
 
 .r3mo-remove-item{display:flex;justify-content:flex-end}
+/* MGT-193-AC4: the start page. */
+.r3mo-start p{margin:0 0 16px}.r3mo-start p:last-child{margin:0}.r3mo-start a.r3mo-text{display:flex;align-items:center;width:fit-content;min-height:44px;margin-top:8px;color:var(--c-primary);font-weight:600;text-decoration:underline}

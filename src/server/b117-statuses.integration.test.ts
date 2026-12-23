@@ -69,7 +69,7 @@ async function tenantWithdrew(paymentId: string) {
 
 test("B-117: a tenant-withdrawn report keeps 繳款 readable and never counts; confirm, reject and bank-match approve refuse it with the approved race line", async () => {
   const f = await fixture();
-  const { paymentId } = await recordPayment(f.s, { leaseId: f.lease, amountMajor: 500, paidOn: "2090-04-03", last5: "12345", reference: "" });
+  const { paymentId } = await recordPayment(f.s, { leaseId: f.lease, amountMajor: 500, paidOn: "2026-04-03", last5: "12345", reference: "" });
   await tenantWithdrew(paymentId);
   const read = await tenantPayRead(f.s, f.lease);
   assert.equal(read.state, "ready", "one withdrawn report must not make 繳款 unavailable");

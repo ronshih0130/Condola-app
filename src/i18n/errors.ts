@@ -44,7 +44,7 @@ export const ERRORS: Record<string, string> = {
   "errors.paymentChangedByTenant": "i_pay_changed_by_tenant",
   // MGT-169-AC2 (Ron 2026-11-29, Round 35 「A 全部核准 (Recommended)」): a 不通過 reason over 500 characters.
   "errors.reasonTooLong": "i_reject_reason_too_long",
-  // MGT-169 quiet rejection under payment_results_v2: no approved sentence; the generic text (the panel hides 不通過 there).
+  // MGT-169 quiet rejection under payment_results_v2: no approved sentence; the generic text, for a rejection that skips the quiet path (the money page panel does offer 不通過 there).
   "errors.paymentResultsActive": "i_generic",
   "errors.reportConfirmed": "i_report_confirmed",
   "errors.proxyOwnerConfirmRequired": "i_forbidden",
@@ -94,6 +94,7 @@ export const ERRORS: Record<string, string> = {
   "errors.photoStorage": "i_photo_storage",
   "errors.photoLimit": "i_photo_limit",
   "errors.date": "i_date_invalid",
+  "errors.paidFuture": "i_paid_future",
   "errors.idNumber": "i_idv_bad_number",
   "errors.idPhoto": "i_idv_bad_photo",
   "errors.idPhotoType": "i_id_photo_type",

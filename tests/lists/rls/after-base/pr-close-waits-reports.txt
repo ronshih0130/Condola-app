@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/close-waits-reports.integration.test.ts
