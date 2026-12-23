@@ -11,6 +11,8 @@ import { commitImportBatch } from "./import-batch";
 import { correctImportedLease, importedLeaseFactsOn } from "./imported-lease-terms";
 import { readFullBillPreview } from "./j32-full-bill-preview";
 import { writeMonthlyRent } from "./monthly-rent-writer";
+import { centerSessionOpen, centerSessionPage } from "./notification-center";
+import { sessionLanding } from "./b064-notification-landing";
 import { requireOrgScope } from "./org-guard";
 import { ORG_ID, USERS, scheduleHarness } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
@@ -231,6 +233,81 @@ test("MGT-201-AC1: only a company admin, only an active imported lease, and neve
   await h.db.query("UPDATE leases SET status='ended' WHERE id=$1", [id]);
   assert.deepEqual(await correctImportedLease(admin, input), { state: "stale" });
   assert.equal((await saved(id)).rent, "1000000");
+});
+
+test("MGT-201-AC6: the correction and its notice are saved together, for each joined tenant and, once started, the owner", async () => {
+  await h.db.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='notification_center_v2'`, [ORG_ID]);
+  await h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"notification_center_v2":true,"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]);
+  const company = (await one("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).name as string;
+  async function join(contact: string, kind: "tenant" | "owner"): Promise<Session> {
+    const userId = randomUUID(), sessionId = randomUUID();
+    await h.db.query("INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,role,aud) VALUES($1,$2,'{}'::jsonb,now(),'authenticated','authenticated')", [userId, `mgt201.${userId}@example.test`]);
+    await h.db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, userId, createHash("sha256").update(sessionId).digest("hex")]);
+    await h.db.query("UPDATE contacts SET user_id=$2 WHERE id=$1", [contact, userId]);
+    return { ...admin, userId, sessionId, kind, role: null };
+  }
+  const people = async (id: string) => ({
+    tenant: (await one("SELECT contact_id AS id FROM lease_parties WHERE lease_id=$1 AND role='primary'", [id])).id as string,
+    owner: (await one("SELECT po.owner_contact_id AS id FROM property_owners po JOIN leases l ON l.property_id=po.property_id WHERE l.id=$1", [id])).id as string });
+  const rows = async (who: Session) => (await centerSessionPage(who)).items.filter(i => i.kind === "lease_terms_corrected");
+  const count = async (id: string) => Number((await one("SELECT count(*) AS n FROM app.b028_center_events e JOIN app.mgt201_corrections c ON c.id=e.mgt201_correction_id WHERE c.lease_id=$1", [id])).n);
+
+  const id = await lease(), who = await people(id), place = (await one("SELECT p.name||' '||u.label AS x FROM leases l JOIN properties p ON p.id=l.property_id JOIN units u ON u.id=l.unit_id WHERE l.id=$1", [id])).x;
+  // Nobody has joined yet: the correction is saved and nobody is told.
+  assert.equal((await correctImportedLease(admin, change(id, await facts(id), { dueDay: 6 }))).state, "saved");
+  assert.equal(await count(id), 0);
+  const tenant = await join(who.tenant, "tenant"), owner = await join(who.owner, "owner");
+  const co = (await one("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'合成同住人',true) RETURNING id", [ORG_ID])).id as string;
+  await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, id, co]);
+  const coTenant = await join(co, "tenant");
+  assert.deepEqual(await rows(tenant), []);
+
+  const input = change(id, await facts(id), { rentMinor: 1350000, depositMinor: 2400000, endDate: "2033-05-31", dueDay: 10, reason: "只給公司看的原因" });
+  assert.equal((await correctImportedLease(admin, input)).state, "saved");
+  assert.equal((await correctImportedLease(admin, input)).state, "saved", "the same press again");
+  assert.equal(await count(id), 1);
+  for (const person of [tenant, coTenant]) {
+    const [row, ...more] = await rows(person);
+    assert.deepEqual(more, []);
+    assert.equal(row.title, "租約內容已更正");
+    assert.deepEqual(row.lines, [`${company}更正了${place}的租約：`, "月租由 NT$10,000 改為 NT$13,500", "押金由 NT$20,000 改為 NT$24,000",
+      "到期日由 2032-12-31 改為 2033-05-31", "每月繳租日由 6 日 改為 10 日", "新租金和繳租日從第一張帳單開始適用。", `如與你簽署的租約不同，請聯絡${company}。`]);
+    const opened = await centerSessionOpen(person, row.recipient_id!), landing = await sessionLanding(person, opened, { billCursor: async () => ({ found: false }) });
+    assert.match(landing.location, new RegExp(`^/t/lease\\?.*lease=${id}`));
+    assert.equal(landing.leaseCookie, id);
+    assert.ok((await rows(person))[0].read_at);
+  }
+  const [row] = await rows(owner);
+  assert.deepEqual(row.lines, [`${company}更正了${place}的租約：`, "月租由 NT$10,000 改為 NT$13,500", "到期日由 2032-12-31 改為 2033-05-31", `如有疑問，請聯絡${company}。`]);
+  assert.match((await sessionLanding(owner, await centerSessionOpen(owner, row.recipient_id!), { billCursor: async () => ({ found: false }) })).location, /^\/o\/units\/[0-9a-f-]{36}\?via=n/);
+  assert.equal(await centerSessionOpen(coTenant, row.recipient_id!), null, "someone else's notice");
+  assert.deepEqual((await h.db.query("SELECT 1 FROM app.mgt201_corrections c WHERE to_jsonb(c)::text LIKE '%只給公司看的原因%'")).rows, []);
+
+  // The owner isn't told about the deposit or the due day alone.
+  assert.equal((await correctImportedLease(admin, change(id, await facts(id), { dueDay: 12 }))).state, "saved");
+  assert.deepEqual([(await rows(owner)).length, (await rows(tenant)).length], [1, 2]);
+  // A tenant who left the lease no longer sees it.
+  await h.db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [id, co]);
+  assert.deepEqual(await rows(coTenant), []);
+
+  // A lease that hasn't started: the tenant only.
+  const later = await lease({ startDate: "2031-01-01" }), them = await people(later);
+  const laterTenant = await join(them.tenant, "tenant"), laterOwner = await join(them.owner, "owner");
+  assert.equal((await correctImportedLease(admin, change(later, await facts(later), { rentMinor: 1100000 }))).state, "saved");
+  assert.deepEqual([(await rows(laterTenant)).length, (await rows(laterOwner)).length], [1, 0]);
+
+  // If the notice can't be written, the correction isn't saved either.
+  const before = await saved(later), now = await facts(later);
+  await h.db.query("ALTER TABLE app.mgt201_corrections ADD CONSTRAINT mgt201_test_refuse CHECK (false) NOT VALID");
+  try { await assert.rejects(correctImportedLease(admin, change(later, now, { rentMinor: 1200000 }))); }
+  finally { await h.db.query("ALTER TABLE app.mgt201_corrections DROP CONSTRAINT mgt201_test_refuse"); }
+  assert.deepEqual(await saved(later), before);
+
+  const fns = (await h.db.query(`SELECT proname, prosecdef d, has_function_privilege('anon', oid, 'EXECUTE') a, has_function_privilege('authenticated', oid, 'EXECUTE') b,
+    has_function_privilege('service_role', oid, 'EXECUTE') c FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'mgt201\\_not%' ORDER BY 1`)).rows;
+  assert.deepEqual(fns, [{ proname: "mgt201_notice_content", d: true, a: false, b: false, c: true }, { proname: "mgt201_notice_current", d: true, a: false, b: false, c: false },
+    { proname: "mgt201_notify", d: true, a: false, b: false, c: true }]);
+  for (const role of ["anon", "authenticated", "service_role"]) assert.equal((await one("SELECT has_table_privilege($1,'app.mgt201_corrections','SELECT,INSERT,UPDATE,DELETE') AS x", [role])).x, false);
 });
 
 // Last: turning complete bills on changes what the tests above bill.

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
-import { changedTerms, termsProblems, type ImportedLeaseFacts, type ImportedTerms, type TermsProblem } from "@/lib/imported-lease-terms";
+import { changedTerms, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedTerms, type TermsProblem } from "@/lib/imported-lease-terms";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { asService } from "./b109b-run-split";
 import { EFFECTIVE_MOVE_OUT_NOTICE_SQL } from "./b089-effective-notice";
@@ -31,6 +31,7 @@ export type CorrectedTerms =
   | { state: "overlap"; leaseId: string; startDate: string; endDate: string | null }
   | { state: "fields"; problems: TermsProblem[] };
 
+const NOTICE_FIELD = { rentMinor: "rent", depositMinor: "deposit", startDate: "startDate", endDate: "endDate", dueDay: "dueDay" } as const;
 type Row = Omit<ImportedLeaseFacts, "rentMinor" | "depositMinor" | "blocked" | "plannedMoveOut" | "depositDecides"> & {
   rentMinor: string; depositMinor: string; propertyId: string; renewalId: string | null;
 };
@@ -150,6 +151,10 @@ export async function correctImportedLease(input: Session, change: CorrectImport
           WHERE org_id=$1 AND id=$2 AND status='active' AND esign_status='imported'`,
         [orgId, leaseId, next.rentMinor, next.depositMinor, months, next.startDate, next.endDate, next.dueDay, override, depositReason, session.userId]);
       if (saved.rowCount !== 1) return { state: "stale" };
+      // AC6: the notice for whoever has joined is part of this save, never the reason.
+      const bills = changed.includes("rentMinor") || changed.includes("dueDay") ? termsApplyFrom(facts, next.startDate) : null;
+      await asService(client, () => client.query("SELECT app.mgt201_notify($1,$2,$3::jsonb,$4,$5)", [orgId, leaseId,
+        JSON.stringify(changed.map(field => ({ field: NOTICE_FIELD[field], from: facts[field], to: next[field] }))), bills?.applies ?? null, bills?.month ?? null]));
       await authority();
       return { state: "saved", depositWarn: over === "warn" };
     }), requireOrgScope(session));

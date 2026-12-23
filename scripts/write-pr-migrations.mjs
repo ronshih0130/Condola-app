@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231234996_mgt201_correction_notice.sql": {
+    addOnly: false,
+    reason: "MGT-201-AC6 (CoS 2026-12-22): the in-app notice of a corrected imported lease. One new append-only table without grants, one nullable column on app.b028_center_events, two widened checks, and five notification-center functions replaced after a hash check of their bodies; each only gains the branch for the new source. Two new definer functions for service_role. No Email or LINE, no data or flag change.",
+  },
   "supabase/migrations/20261231234995_mgt201_start_date_hold.sql": {
     addOnly: false,
     reason: "MGT-201 (CoS 2026-12-22): replaces the trigger function app.mgt185a_stamp so a corrected start date of an active imported lease decides again whether its deposit is billed, and adds two definer functions, of which only app.mgt201_lease_facts is executable, by service_role. The body before is checked by hash. No table, data or flag change.",
