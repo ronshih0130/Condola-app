@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
-import { actionApproveMatch, actionImportCsv, actionRecordPayment, actionStatement } from "@/server/actions";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
+import { actionApproveMatch, actionImportCsv, actionRecordByHand, actionRecordPayment, actionStatement } from "@/server/actions";
+import type { WaitingReportRow } from "@/server/waiting-report-rows";
 import { taipeiToday } from "@/server/money";
 import { useLocale, useT } from "./locale";
 import { partialPaymentCopy } from "@/i18n/copy-limits";
+import { StillWaiting, WaitingReports } from "./waiting-reports";
 import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
 
 type ScrollMark = { el: HTMLElement | Window; left: number; top: number };
@@ -68,7 +70,10 @@ export function PayDialog({
   status,
   requestScope,
   ended = false,
+  reports: initialReports = [],
 }: {
+  /** MGT-226-AC1: staff only, the reports of this lease that still wait. */
+  reports?: readonly WaitingReportRow[];
   /** TEN-59-AC1: the lease has ended; the report leads back to its own page. */
   ended?: boolean;
   leaseId: string;
@@ -91,6 +96,23 @@ export function PayDialog({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const scrollMarks = useRef<ScrollMark[]>([]);
+  // MGT-226: null while the question stands before the fields; then the reports the person said are another payment.
+  const [arrived, setArrived] = useState<readonly WaitingReportRow[] | null>(null);
+  const reports = arrived ?? initialReports;
+  const [seen, setSeen] = useState<string[] | null>(null);
+  const asks = returnTo === "staff" && open;
+  const before = asks && seen === null && reports.length > 0 && arrived === null;
+  const unseen = asks ? reports.filter(report => !seen?.includes(report.id)) : [];
+  const [saving, startSaving] = useTransition();
+  /** Not a form action: that one empties the fields, and after a refusal they have to keep what was typed. */
+  function record(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    const data = new FormData(event.currentTarget);
+    data.set("reportsShown", (seen ?? []).join(","));
+    startSaving(async () => { const waiting = await actionRecordByHand(data); if (waiting) setArrived(waiting); });
+  }
+  const other = () => setSeen(reports.map(report => report.id));
   const major = currency === "TWD" ? String(Math.round(dueMinor / 100)) : (dueMinor / 100).toFixed(2);
   const [amount, setAmount] = useState(major);
   const partial = locale === "zh-TW" && returnTo === "staff" && unpaidMinor !== undefined
@@ -149,6 +171,7 @@ export function PayDialog({
       } catch { paymentRequestId.current = ""; setRequestStatus("unavailable"); }
     } else if (!paymentRequestId.current) paymentRequestId.current = crypto.randomUUID();
     if (scrollMarks.current.length === 0) rememberScroll();
+    setSeen(null); setArrived(null);
     setOpen(true);
   }
 
@@ -174,7 +197,7 @@ export function PayDialog({
         if (event.target === event.currentTarget) setOpen(false);
       }}
     >
-      <form className="modal" action={actionRecordPayment} onClick={(event) => event.stopPropagation()}>
+      <form className="modal" {...(returnTo === "staff" ? { onSubmit: record } : { action: actionRecordPayment })} onClick={(event) => event.stopPropagation()}>
         <div className="hd">
           <h3 id={titleId}>{label}</h3>
           <span className="sp" />
@@ -193,6 +216,7 @@ export function PayDialog({
               {status}
             </div>
           ) : null}
+          {before ? <WaitingReports locale={locale} reports={reports} onOther={other} /> : <>
           <div className="fg">
             <label className="f">{t("i_amount_label")}</label>
             <input
@@ -220,12 +244,14 @@ export function PayDialog({
             <input className="inp" name="reference" defaultValue="" />
           </div>
           <p className="small muted">{t("i_pay_direct", { brand: t("i_brand") })}</p>
+          {asks && reports.length > 0 ? unseen.length ? <WaitingReports locale={locale} reports={unseen} onOther={other} /> : <StillWaiting locale={locale} /> : null}
+          </>}
         </div>
-        <div className="ft">
-          <button className="btn pri" type="submit" data-testid="submit-payment" disabled={Boolean(requestScope && requestStatus !== "unknown")}>
+        {unseen.length ? null : <div className="ft">
+          <button className="btn pri" type="submit" data-testid="submit-payment" disabled={saving || Boolean(requestScope && requestStatus !== "unknown")}>
             {label}
           </button>
-        </div>
+        </div>}
       </form>
     </div>
   ) : null;

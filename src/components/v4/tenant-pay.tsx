@@ -12,7 +12,7 @@ import type { TenantPayAccount, TenantPayView } from "@/server/b090-tenant-pay";
 import { groupedMajor, serverErrorField, type ReportField, type ReportProblem } from "@/server/b090-tenant-pay-form";
 import { onlyStopped, type OwnPendingReport, type PayReport } from "@/server/b090-tenant-pay-rules";
 import { tenantNotice } from "@/server/mgt176-copy";
-import { payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
+import { alreadyRecorded, payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
 import { PayCopyButton, ReportDraftSweep, TenantReportForm, type DraftOwner, type ReportAction } from "../v3/tenant/pay-client";
 import { SheetV4 } from "./sheet";
 import { BillFacts, BillLead, BillMonths, ReportedLead, reportedRest } from "./tenant-bill";
@@ -70,7 +70,7 @@ function PendingV4({ reports, today, editable, locale, page }: { reports: readon
   </ul>;
 }
 
-const TONE: Record<PayReport["status"], string> = { confirmed: "ok", submitted: "warn", rejected: "danger", reversed: "mute", withdrawn: "mute", replaced: "mute" };
+const TONE: Record<PayReport["status"], string> = { confirmed: "ok", submitted: "warn", rejected: "danger", recorded: "mute", reversed: "mute", withdrawn: "mute", replaced: "mute" };
 
 /**
  * 「之前的繳款」 (TEN-52-AC3): the payments of each bill month, newest first; the reports listed above are left out. Each line
@@ -100,6 +100,7 @@ function RecordsV4({ view, shown, company, anchorMonth, locale }: { view: Ready;
         return <li key={r.id ?? `r${i}`} data-status={r.status}>
           <div><b className="num">{gone ? <s>{amount}</s> : amount}</b>
             {how ? <><br /><span className="b4-m">{how}</span></> : null}
+            {r.status === "recorded" ? <><br /><span className="b4-m" data-testid="tenant-report-recorded">{alreadyRecorded(r, company, locale)}</span></> : null}
             {r.status === "rejected" ? <><br /><span className="b4-m">{r.rejectionReason ? copy4.reason.replace("{reason}", r.rejectionReason) : bill.rejectionReasonUnavailable}</span></> : null}</div>
           <span className={`b4-st ${TONE[r.status]}`}>{copy.history[r.status]}</span>
         </li>;

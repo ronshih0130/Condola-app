@@ -1,6 +1,7 @@
 import { CompletionCheck } from "./v3/completion-check";
 import { WaitMark } from "./v3/wait-mark";
 import Link from '@/components/link';
+import { mgt226Copy } from '@/i18n/lanes/brand-v3-mgt226';
 import { tenantPaymentHistoryCopy } from '@/i18n/tenant-payment-history';
 import { makeT, type Locale } from '@/i18n';
 import { brandV3TenantPayCopy } from '@/i18n/lanes/brand-v3-tenant-pay';
@@ -45,13 +46,14 @@ export function TenantPaymentHistory({ data, locale, pathname, cursor, selectedR
     <h2 id="tenant-payment-history-title">{t.title}</h2>
     {balance ? <p className="small">{t.currentBillNote}</p> : null}
     {data.reports.length === 0 ? <p>{t.empty}</p> : <ol>{data.reports.map(report => <li key={report.id} id={`report-${report.id}`} style={{ overflowWrap: 'anywhere' }}>
-      <p>{v3 && report.status === 'confirmed' ? <CompletionCheck /> : null}{v3 && report.status === 'submitted' ? <WaitMark /> : null}<strong>{({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, reversed: t.reversed, withdrawn: t.withdrawn, replaced: t.replaced } as Record<string, string>)[report.status]}</strong></p>
+      <p>{v3 && report.status === 'confirmed' ? <CompletionCheck /> : null}{v3 && report.status === 'submitted' ? <WaitMark /> : null}<strong>{({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, recorded: t.recorded, reversed: t.reversed, withdrawn: t.withdrawn, replaced: t.replaced } as Record<string, string>)[report.status]}</strong></p>
       <p>{t.recordedAmount}{locale === "zh-TW" ? "：" : ": "}{amount(report.current.amountMinor, report.current.currency, locale)}</p>
       <p>{t.recordedPaidOn}{locale === "zh-TW" ? "：" : ": "}<time dateTime={report.current.paidOn}>{report.current.paidOn}</time></p>
       <p>{t.submittedAt}{locale === "zh-TW" ? "：" : ": "}<time dateTime={report.submittedAt}>{report.submittedAt}</time></p>
       {report.confirmedAt && <p>{t.confirmedAt}{locale === "zh-TW" ? "：" : ": "}<time dateTime={report.confirmedAt}>{report.confirmedAt}</time></p>}
       {report.original.state === 'unavailable' ? <p className="small">{t.originalUnavailable}</p> : <p>{t.original}{locale === "zh-TW" ? "：" : ": "}{amount(report.original.amountMinor, report.original.currency, locale)} · {t.paidOn}{locale === "zh-TW" ? "：" : ": "}<time dateTime={report.original.paidOn}>{report.original.paidOn}</time></p>}
       {report.status === 'rejected' && <p>{report.rejectionReason ? `${t.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${report.rejectionReason}` : t.rejectionReasonUnavailable}</p>}
+      {report.recorded ? <p data-testid="tenant-report-recorded">{report.recorded.amountMinor === null ? mgt226Copy(locale).tenant(report.recorded.company) : mgt226Copy(locale).tenantAmount(report.recorded.company, amount(report.recorded.amountMinor, report.current.currency, locale))}</p> : null}
       {report.status === 'reversed' && <p>{t.reversalReasonUnavailable}</p>}
       <p><Link href={{ pathname, query: { reportId: report.id }, hash: `report-${report.id}` }}>{t.reportDetails}</Link></p>
       {withdraw && report.status === 'submitted' ? <p><Link href={{ pathname, query: { withdraw: report.id } }} data-testid="tenant-report-withdraw">{brandV3TenantPayCopy(locale).withdraw}</Link></p> : null}

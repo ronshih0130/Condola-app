@@ -8,6 +8,7 @@ import { billWarningsAvailable, billPostingEnabledForOrg, billsView, generateBil
 import { BILLS_PATH, validBillMonth } from "./b169-paths";
 import { FlowError } from "./errors";
 import { rejectReport, type RejectReportResult } from "./b169-reject";
+import { recordSamePayment, type SamePaymentResult } from "./same-payment";
 import { getSession } from "./session";
 
 /**
@@ -20,6 +21,14 @@ export async function rejectReportAction(input: unknown): Promise<RejectReportRe
   const session = await getSession();
   if (!(await dailyOpsPayConfirmEnabledForOrg(session.orgId))) notFound();
   return rejectReport(session, input);
+}
+
+/** MGT-226-AC5: 「確認是同一筆」 in the 3.0 confirm panel, behind the same flag as 「不通過」. */
+export async function samePaymentAction(input: unknown): Promise<SamePaymentResult> {
+  await requireCurrentConsent();
+  const session = await getSession();
+  if (!(await dailyOpsPayConfirmEnabledForOrg(session.orgId))) notFound();
+  return recordSamePayment(session, input);
 }
 
 /**
