@@ -236,8 +236,8 @@
     "sha256": "aa62e92e3279dc332b54b54983d25efebffcc386cc8895c11e5826ea53eb6f8b"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
-    "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
-    "sha256": "f37ef3e0ab428143ab99529d09c300b2a3cedd9f95a21bd922d784ac1d735730"
+    "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority; Brand 4.0 (2026-12-22) reads the same organization's brand switches after the existing redirects, with or without the marker, and only draws the same form in the 4.0 look",
+    "sha256": "4152f5054dba942b80ac918a2f2f5b666778bd62d55fa0ffaf4a4d1cb3cdc0c6"
   },
   "src/server/consent-actions.ts#actionAcceptReconsent": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
@@ -248,8 +248,8 @@
     "sha256": "7f7c6fa41e7fa55c89670294e73c7ff571c28aec1386e1a876e48538756e67fb"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority",
-    "sha256": "9e92195648d9221bc48b6b534b96dbbf685263523c8606c342b432e18cf5f068"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority; the same for the second step, its set-up and the backup codes: same action and fields, no new authority",
+    "sha256": "031819dbacf0d2fa5abde9b79efc7f69d2c810b9c5ef704910d4ca7e5519989f"
   },
   "src/app/m/account/page.tsx#AccountPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first); F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
@@ -260,12 +260,12 @@
     "sha256": "47fa9872f5a068810e82612ff8a2e16cdb1e61cda210d405a26170ab555ca7e7"
   },
   "src/app/reset/[token]/page.tsx#ResetPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "58a8b00643b80af59d67897b4344aa6df510a246bea9455ac7e99acf713ab778"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization, if there is one, only to choose the look; same check of the link, fields and action",
+    "sha256": "2128d51842f3184bf6d5d1358834974d7c92fe16f0f52b813650b9a1cb26168b"
   },
   "src/app/reset/page.tsx#ResetLinkPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "ad9b067dd030ca781024a6b5e466a1bf22534091436e51f773765b4d360dadc0"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization, if there is one, only to choose the look; same check of the link, fields and action",
+    "sha256": "2446825051fcbb25b25d505f8cefc6a78eed4889efa56a693d2970df75cdda6a"
   },
   "src/server/auth.ts#changePassword": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
