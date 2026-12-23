@@ -240,6 +240,20 @@ for (const v4 of [false, true]) {
       assert.ok(after.includes(how === "taken back" ? "已撤回" : "未通過"), `${label}: ${after}`);
       for (const mark of ["待繳", "逾期未繳"]) assert.ok(!after.includes(mark), `${label}: ${after}`);
     }
+    // MGT-224: part of the deposit was recorded before the signing, so the bill has the rest and a sentence that says what is due.
+    for (const due of [9, -10]) for (const by of ["second", "occupant"] as const) {
+      const h = await household("move_in", day(due)), label = `the rest of the deposit, due ${due}, sent by ${by}`, receipt = randomUUID();
+      const rest = "押金 NT$2,400，簽約前已付 NT$1,400，這張帳單應繳 NT$1,000。";
+      await sql(`BEGIN; ALTER TABLE leases DISABLE TRIGGER USER; UPDATE leases SET deposit_amount_minor=240000 WHERE id='${h.id}'; ALTER TABLE leases ENABLE TRIGGER USER; COMMIT`);
+      await sql(`WITH r AS (INSERT INTO app.deposit_receipts(id,org_id,lease_id,receipt_id,revision_no,received_on,amount_minor,currency,minor_unit,created_by,actor_role,request_id)
+        VALUES($1,$2,$3,$1,1,$5,140000,'TWD',2,$4,'admin',$1) RETURNING *) INSERT INTO app.deposit_receipt_heads SELECT org_id,lease_id,receipt_id,id FROM r`, [receipt, ORG_ID, h.id, USERS.admin, day(-20)]);
+      await sql("INSERT INTO app.mgt224_bill_receipts(org_id,lease_id,invoice_id,receipt_id,amount_minor) SELECT org_id,lease_id,id,$2,140000 FROM invoices WHERE lease_id=$1", [h.id, receipt]);
+      for (const [name, html] of Object.entries(await both(h.main, h.id))) assert.ok(text(html).includes(rest), `${label}, before the report: ${name}`);
+      const payment = await sent(h.id, h[by], 100000);
+      await told(h, h.main, label);
+      await rejectPayment(admin, payment, "synthetic");
+      for (const [name, html] of Object.entries(await both(h.main, h.id))) assert.ok(text(html).includes(rest), `${label}, not accepted: ${name}`);
+    }
     // Part of it: the rest is asked for, and it is late.
     for (const due of [9, -10]) { const h = await household("move_in", day(due)); await sent(h.id, h.main, 40000); await asks(h, due < 0 ? /還差 NT\$600[^]*逾期/ : /還差 NT\$600/, `part, due ${due}`); }
     // Two reports that cover it together: both have sent one, so both keep today's page.
