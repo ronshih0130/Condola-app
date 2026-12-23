@@ -1,6 +1,7 @@
 import { brandV3ReadForOrg } from "./brand-v3";
 import { PENDING_TENANT_REPORT_SQL } from "./b3-payment-eligibility";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { countsAndRows } from "./counts-and-rows";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
@@ -86,11 +87,11 @@ WITH open_leases AS (
    WHERE p.org_id = $1
 )`;
 
+const COUNTS = `SELECT holder, step, count(*)::int AS count FROM matters GROUP BY holder, step ORDER BY holder, step`;
 const COUNTS_SQL = `${PAYMENT_TURN_MATTERS_SQL}
-SELECT holder, step, count(*)::int AS count FROM matters GROUP BY holder, step ORDER BY holder, step`;
+${COUNTS}`;
 
-const LISTS_SQL = `${PAYMENT_TURN_MATTERS_SQL}
-SELECT m.id::text, m.rule, m.holder, m.step,
+const LISTS = `SELECT m.id::text, m.rule, m.holder, m.step,
        to_char(m.since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS since, m.since_exact,
        pr.timezone, p.amount_minor::text AS amount, p.currency::text AS currency, p.paid_on::text AS paid_on,
        p.lease_id::text AS lease_id, pr.name || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
@@ -102,12 +103,16 @@ SELECT m.id::text, m.rule, m.holder, m.step,
   LEFT JOIN contacts c ON c.id = p.payer_contact_id
  WHERE m.rn <= $2
  ORDER BY m.holder, m.since, m.id`;
+const LISTS_SQL = `${PAYMENT_TURN_MATTERS_SQL}
+${LISTS}`;
+/** 今天: the same counts and list from one reading of the matters. $1 org, $2 list limit. */
+export const PAYMENT_TURNS_SQL = countsAndRows(PAYMENT_TURN_MATTERS_SQL, COUNTS, LISTS);
 
 /** Exported for the read-only and denial tests only. */
 export const COUNTS_SQL_FOR_TEST = COUNTS_SQL;
 export const LISTS_SQL_FOR_TEST = LISTS_SQL;
 
-type ListRow = {
+export type PaymentTurnListRow = {
   id: string; rule: "P1" | "P2"; holder: TurnHolder; step: TurnStep; since: string; since_exact: boolean;
   timezone: string; amount: string; currency: string; paid_on: string; lease_id: string; place: string; tenant: string | null;
 };
@@ -116,6 +121,21 @@ function safeMinor(value: string): number {
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n < 0) throw new Error("Unsafe amount");
   return n;
+}
+
+export function paymentTurnsFrom(counts: PaymentTurnCount[], rows: PaymentTurnListRow[]): Extract<StaffPaymentTurns, { state: "ready" }> {
+  const matters = rows.map((r): PaymentTurnMatter => ({
+    id: r.id, rule: r.rule, holder: r.holder, step: r.step, since: r.since, sinceExact: r.since_exact,
+    timezone: r.timezone, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on,
+    leaseId: r.lease_id, place: r.place, tenantName: r.tenant,
+  }));
+  return {
+    state: "ready",
+    counts,
+    yourTurn: counts.find((c) => c.holder === "manager" && c.step === "confirm_payment")?.count ?? 0,
+    mine: matters.filter((m) => m.holder === "manager"),
+    others: matters.filter((m) => m.holder === "tenant"),
+  };
 }
 
 type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx };
@@ -151,19 +171,8 @@ export async function staffPaymentTurns(session: Session, deps: Deps = {}): Prom
         const staff = await client.query<{ ok: boolean | null }>(`SELECT app.has_role($1::uuid, $2::org_role[]) AS ok`, [admitted.orgId, STAFF_ROLES]);
         if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
         const counts = (await client.query<PaymentTurnCount>(COUNTS_SQL, [admitted.orgId])).rows;
-        const rows = (await client.query<ListRow>(LISTS_SQL, [admitted.orgId, PAYMENT_TURN_LIST_LIMIT])).rows;
-        const matters = rows.map((r): PaymentTurnMatter => ({
-          id: r.id, rule: r.rule, holder: r.holder, step: r.step, since: r.since, sinceExact: r.since_exact,
-          timezone: r.timezone, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on,
-          leaseId: r.lease_id, place: r.place, tenantName: r.tenant,
-        }));
-        return {
-          state: "ready" as const,
-          counts,
-          yourTurn: counts.find((c) => c.holder === "manager" && c.step === "confirm_payment")?.count ?? 0,
-          mine: matters.filter((m) => m.holder === "manager"),
-          others: matters.filter((m) => m.holder === "tenant"),
-        };
+        const rows = (await client.query<PaymentTurnListRow>(LISTS_SQL, [admitted.orgId, PAYMENT_TURN_LIST_LIMIT])).rows;
+        return paymentTurnsFrom(counts, rows);
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {
