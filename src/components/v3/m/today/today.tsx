@@ -49,8 +49,9 @@ function repairRow(row: Extract<TodayRow, { type: "repair" }>["row"], copy: Toda
     avatar: ({ manager: "m", owner: "o", vendor: "v" } as const)[row.holder as "manager" | "owner" | "vendor"] ?? "m", mine };
 }
 /** MGT-210-AC1/AC2: whose turn it is, then who is still missing; one lease, one row. */
-function signingRow(row: Extract<TodayRow, { type: "signing" }>["row"], copy: TodayCopy) {
-  const date = signingDate3(row.signBy, row.timezone), tenant = row.tenantName ? displaySampleName(row.tenantName) : "";
+function signingRow(row: Extract<TodayRow, { type: "signing" }>["row"], copy: TodayCopy, locale: Locale) {
+  // The shared date ends with a Chinese weekday; English shows the date alone.
+  const day = signingDate3(row.signBy, row.timezone), date = locale === "en" ? day.replace(/（.）$/, "") : day, tenant = row.tenantName ? displaySampleName(row.tenantName) : "";
   const only = row.missing.length === 1 ? row.missing[0].name : null;
   return { main: row.place, kind: row.mine ? "sign-company" : "signing", mine: row.mine,
     subline: row.mine && tenant ? translate(copy, "signLine", { name: tenant, date }) : translate(copy, "signBy", { date }),
@@ -68,7 +69,7 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
     main = mgt172Copy(session.locale).todayFailure.replace("{name}", displaySampleName(item.row.name));
     kind = "invite-send-failed";
   } else if (item.type === "signing") {
-    ({ main, subline, turn, avatar, mine, kind } = signingRow(item.row, copy));
+    ({ main, subline, turn, avatar, mine, kind } = signingRow(item.row, copy, session.locale));
   } else if (item.type === "repair") {
     ({ main, subline, turn, avatar, mine } = repairRow(item.row, copy)); kind = `repair-${item.row.step}`;
   } else if (item.type === "reply") {

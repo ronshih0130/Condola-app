@@ -375,7 +375,7 @@ test("MGT-210-AC1/AC2: one row under 等待他人 says who is missing, and 今�
     assert.match(html, /今天沒有待你處理的事項。/); assert.doesNotMatch(html, /皆已處理完成|today-clear|稍後再說/);
   }
   const english = render({ session: { ...session, locale: "en" }, turns: withSignings(emptyTurns, signing({ mine: true }), signing({ versionId: "b2", missing: both })) });
-  assert.match(english, /Your turn · sign for the company/); assert.match(english, /Waiting for 2 people to sign/);
+  assert.match(english, /陳怡君, sign by 12\/01</); assert.match(english, /Your turn · sign for the company/); assert.match(english, /Waiting for 2 people to sign/);
 });
 
 test("MGT-210: during set-up the signing rows stand above the checklist, and nothing else does", () => {
