@@ -11,7 +11,7 @@ const value = async <T,>(sql: string, args: unknown[] = []) => (await h.db.query
 
 async function lease(dueDay: number, start = "2026-01-01") {
   const property = await value<string>("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Late bill synthetic','TW','TWD','Asia/Taipei') RETURNING id AS v", [ORG_ID]);
-  const unit = await value<string>("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) VALUES($1,$2,'A','whole_unit','self_paid') RETURNING id AS v", [ORG_ID, property]);
+  const unit = await value<string>("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) VALUES($1,$2,'A','whole_unit','tenant_direct') RETURNING id AS v", [ORG_ID, property]);
   const id = await value<string>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor,deposit_amount_minor,due_day)
     VALUES($1,$2,$3,$3,'active','imported',$4,'TWD',3000000,0,$5) RETURNING id AS v`, [ORG_ID, property, unit, start, dueDay]);
   await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,$2,id,'primary' FROM contacts WHERE org_id=$1 AND user_id=$3 AND is_tenant LIMIT 1", [ORG_ID, id, USERS.tenant]);
@@ -30,7 +30,14 @@ async function call<T>(fn: string, args: unknown[]) {
   finally { await h.close(c); }
 }
 
-test.before(async () => { h = await scheduleHarness(); await enableFullBillForTest(h.db, ORG_ID); });
+test.before(async () => {
+  h = await scheduleHarness();
+  for (const key of ["billing_previews", "monthly_rent_posting"]) {
+    await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1", [key, ORG_ID]);
+    await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+  }
+  await enableFullBillForTest(h.db, ORG_ID);
+});
 test.after(async () => { await h?.cleanup(); });
 
 test("MGT-203-AC1: only a bill planned after its payment day moves, to 7 days after that day", async () => {
@@ -53,6 +60,7 @@ test("MGT-203-AC1: the issued bill keeps its rent month and its date, and issuin
       'month',(date_trunc('month',d)-interval '1 month')::date,'monthEnd',date_trunc('month',d)::date-1) AS v
     FROM (SELECT (now() AT TIME ZONE timezone)::date AS d FROM organizations WHERE id=$1) x`, [ORG_ID]);
   const preview = await call<{ status: string; rows: (Plan & { leaseId: string })[] }>("j32_full_bill_preview", [day.month]);
+  assert.equal(preview.status, "ready");
   const row = preview.rows.find(r => r.leaseId === id)!;
   assert.deepEqual([row.state, row.dueDate], ["ready", day.due]);
   const older = await plan(id, day.month, day.yesterday);
