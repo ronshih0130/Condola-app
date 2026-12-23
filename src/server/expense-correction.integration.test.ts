@@ -423,8 +423,18 @@ test("a report from before its amounts were kept is refused, and nothing is writ
   const { runId } = await registered(f);
   assert.deepEqual((await unpaidBillFor(accountant, runId))?.older, [nov]);
   assert.deepEqual(await previewBillCorrection(accountant, { runId, expenseId: randomUUID(), amountMinor: 600000 }), { state: "no_amounts", month: nov });
-  assert.deepEqual(await bills(runId), []);
-  assert.equal(await text("SELECT count(*)::text AS v FROM app.expense_corrections WHERE expense_id=$1", [expense]), "0");
+  // 確認更正 called directly, without the page or 試算: refused on the server for the expense and for the bill.
+  const stored = async () => [await bills(runId), await entries(f), await text("SELECT count(*)::text AS v FROM app.expense_corrections c JOIN expenses e ON e.id=c.expense_id WHERE e.property_id=$1", [f.property]),
+    await text("SELECT amount_minor::text||bill_to::text||xmin::text AS v FROM expenses WHERE id=$1", [expense]), await text("SELECT expenses_minor::text||xmin::text AS v FROM owner_statements WHERE id=$1", [report])];
+  const before = await stored(), direct = { reason: "Synthetic", requestId: randomUUID(), token: "0".repeat(64) };
+  for (const billTo of ["owner", "manager"] as const) assert.deepEqual(await correctReportedExpense(accountant, { expenseId: expense, amountMinor: 100000, billTo, ...direct }), { state: "no_amounts", month: nov });
+  assert.deepEqual(await correctUnpaidBill(accountant, { runId, expenseId: randomUUID(), amountMinor: 600000, ...direct }), { state: "no_amounts", month: nov });
+  // The database refuses such a report by itself too, and keeps nothing of the correction.
+  await assert.rejects(tx(accountant.userId, (c) => c.query("SELECT * FROM app.record_expense_correction($1,$2,100000,'owner','Synthetic',$3,$4::jsonb)",
+    [ORG_ID, expense, randomUUID(), JSON.stringify([{ reportId: report, versionId: null, target: "100000", difference: "-800000", freed: [] }])]), { orgId: ORG_ID, environment: "live" }),
+  (error: { code?: string }) => error.code === "22023");
+  assert.deepEqual([before[0], before[2]], [[], "0"]);
+  assert.deepEqual(await stored(), before);
 });
 
 test("AC8, random orders of issue, correct, new version, reversal and settling: never more is deducted than is right", async () => {
@@ -687,6 +697,9 @@ async function registered(f: Home, billTotalMajor: number | null = 6000, taipowe
 const entries = async (f: Home) => Number(await text("SELECT coalesce(sum(amount_minor),0)::text AS v FROM ledger_entries WHERE property_id=$1 AND account='expense'", [f.property])) / 100;
 const bills = async (runId: string) => (await db.query<{ id: string; bill_to: string }>("SELECT id::text, bill_to::text FROM expenses WHERE utility_run_id=$1 AND status<>'void'", [runId])).rows;
 
+/** What 收支報表 counts as expenses of a home over all months together. */
+const inAll = async (property: string) => { let sum = 0; for (const month of [sep, oct, nov, dec, jan]) sum += (await income(property, month))[0] as number; return sum; };
+
 test("AC8e: a registration left the Taipower bill to the owner, but the company paid it, and the report of its month is out: entered once, on the next report", async () => {
   const f = await home();
   await pay(f, 4000, nov);
@@ -705,6 +718,7 @@ test("AC8e: a registration left the Taipower bill to the owner, but the company 
   assert.equal((await bills(runId)).length, 1);
   assert.deepEqual([await entries(f), await says(f.owner, dec)], [6000, [4000, [[4000, 4000]]]]);
   assert.deepEqual([await income(f.property, nov), await income(f.property, dec)], [[0, []], [6000, [6000]]], "收支報表 has it once, from 0, in an open month");
+  assert.equal(await inAll(f.property), 6000, "all months together have the bill once");
   const { rows } = await incomeExpenseExportData(admin, { month: dec, property: f.property });
   assert.deepEqual(rows.filter((r) => r.sourceId === expenseId).map((r) => [r.kind, r.item]), [["expenseCorrection", "台電帳單"]]);
   assert.equal(await unpaidBillFor(accountant, runId), null);
@@ -715,6 +729,7 @@ test("AC8e: a registration left the Taipower bill to the owner, but the company 
   await fix(expenseId, 6000, "manager");
   assert.deepEqual([await shown(), await says(f.owner, jan)], [["owner", null, expenseId], [-4000, [[-4000, -4000]]]]);
   assert.deepEqual([await income(f.property, dec), await income(f.property, jan), await entries(f)], [[6000, [6000]], [-6000, [-6000]], 0]);
+  assert.equal(await inAll(f.property), 0, "all months together: the owner paid it");
   const overview = (await readExpenseCorrections(accountant, [expenseId])).get(expenseId)!;
   assert.match(correctionText({ amount: "600000", owner: false, bill: true, currency: "TWD" }, overview, "zh-TW").line ?? "", new RegExp(`^已改由屋主繳（.+），這次更正列在 ${inMonth(jan)} 月的屋主報表。$`));
 });
@@ -728,6 +743,7 @@ test("a Taipower bill typed as 60,000 instead of 6,000: 收支報表, its CSV an
   assert.deepEqual(await fix(expense, 6000), [[60000, 6000, -54000]]);
   // The difference is the line, not the new amount: 60,000 stays in November, so both months together have 6,000.
   assert.deepEqual([await income(f.property, nov), await income(f.property, dec)], [[60000, []], [-54000, [-54000]]]);
+  assert.equal(await inAll(f.property), 6000, "all months together have the bill once");
   const csv = async (month: string) => incomeReportCsv(await incomeExpenseExportData(admin, { month, property: f.property }), "zh-TW").split(/\r?\n/).filter((line) => line.includes("台電帳單"));
   const [was, now] = [await csv(nov), await csv(dec)];
   assert.deepEqual([was.length, now.length], [1, 1]);

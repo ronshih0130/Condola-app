@@ -320,7 +320,8 @@ REVOKE ALL ON FUNCTION app.expense_corrections_after_version(uuid, uuid) FROM PU
 GRANT EXECUTE ON FUNCTION app.expense_corrections_after_version(uuid, uuid) TO authenticated;
 
 -- Stores a correction with its difference for each report. p_reports: [{"reportId", "versionId", "target", "difference", "freed"}]. A report that
--- got another version since the amounts were worked out is refused, so an outdated difference is never stored.
+-- got another version since the amounts were worked out is refused, so an outdated difference is never stored. So is one without stored
+-- deductions (AC8n), whoever calls this.
 -- MGT-198-AC8m: the correction's own month is fixed here. Closing a month takes the same lock.
 CREATE FUNCTION app.record_expense_correction(p_org uuid, p_expense uuid, p_amount bigint, p_bill_to text, p_reason text, p_request uuid, p_reports jsonb)
 RETURNS TABLE (correction_id uuid, booked date)
@@ -367,7 +368,8 @@ BEGIN
   SELECT p_org, p_correction, s.id, latest.id, (p_report->>'target')::bigint, (p_report->>'difference')::bigint, coalesce(p_report->'freed', '[]'::jsonb), p_follows
     FROM public.owner_statements s
     LEFT JOIN LATERAL (SELECT v.id FROM app.b014_statement_versions v WHERE v.org_id = s.org_id AND v.statement_id = s.id ORDER BY v.version_no DESC LIMIT 1) latest ON true
-   WHERE s.org_id = p_org AND s.id = (p_report->>'reportId')::uuid AND s.status = 'issued' AND latest.id IS NOT DISTINCT FROM (p_report->>'versionId')::uuid;
+   WHERE s.org_id = p_org AND s.id = (p_report->>'reportId')::uuid AND s.status = 'issued' AND latest.id IS NOT DISTINCT FROM (p_report->>'versionId')::uuid
+     AND app.expense_correction_older(p_org, ARRAY[s.id]) = '{}'; -- AC8n
   IF NOT FOUND THEN RAISE EXCEPTION 'Expense correction refused' USING ERRCODE = '22023'; END IF;
 END $$;
 REVOKE ALL ON FUNCTION app.expense_correction_store(uuid, uuid, jsonb, boolean) FROM PUBLIC, anon, authenticated, service_role;
