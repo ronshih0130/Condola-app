@@ -2,11 +2,13 @@
 
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { actionApproveMatch, actionImportCsv, actionRecordByHand, actionRecordPayment, actionStatement } from "@/server/actions";
+import type { RecordingQuestion } from "@/server/recording-question";
 import type { WaitingReportRow } from "@/server/waiting-report-rows";
 import { taipeiToday } from "@/server/money";
 import { useLocale, useT } from "./locale";
 import { partialPaymentCopy } from "@/i18n/copy-limits";
-import { StillWaiting, WaitingReports } from "./waiting-reports";
+import { mgt226Copy } from "@/i18n/lanes/brand-v3-mgt226";
+import { MaybeRecorded, StillWaiting, WaitingReports } from "./waiting-reports";
 import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
 
 type ScrollMark = { el: HTMLElement | Window; left: number; top: number };
@@ -51,11 +53,11 @@ function restoreAndHold(marks: ScrollMark[]) {
 }
 
 /** The date starts at today each time the dialog opens. Staff see which report a late one counts in (MGT-200-AC1); a tenant sees no note. */
-function PaidOnField({ leaseId }: { leaseId: string | null }) {
+function PaidOnField({ leaseId, disabled }: { leaseId: string | null; disabled: boolean }) {
   const locale = useLocale();
   const [day, setDay] = useState(taipeiToday);
   return <>
-    <input className="inp" type="date" name="paidOn" value={day} onChange={(event) => setDay(event.target.value)} />
+    <input className="inp" type="date" name="paidOn" disabled={disabled} value={day} onChange={(event) => setDay(event.target.value)} />
     {leaseId ? <PaymentMonthNote locale={locale} of={{ leaseId }} day={day} /> : null}
   </>;
 }
@@ -104,13 +106,22 @@ export function PayDialog({
   const before = asks && seen === null && reports.length > 0 && arrived === null;
   const unseen = asks ? reports.filter(report => !seen?.includes(report.id)) : [];
   const [saving, startSaving] = useTransition();
+  /** AC10: money that already counts and may be what was typed. Any change of the fields asks again. */
+  const [maybe, setMaybe] = useState<{ question: RecordingQuestion; answer: "other" | "same" | null } | null>(null);
+  const maybeRecorded = asks && !unseen.length && maybe?.answer === null, notAgain = asks && maybe?.answer === "same";
+  const restart = () => { setSeen(null); setArrived(null); setMaybe(null); };
   /** Not a form action: that one empties the fields, and after a refusal they have to keep what was typed. */
   function record(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving) return;
-    const data = new FormData(event.currentTarget);
+    if (saving || maybeRecorded || notAgain) return;
+    const form = event.currentTarget, data = new FormData(form);
     data.set("reportsShown", (seen ?? []).join(","));
-    startSaving(async () => { const waiting = await actionRecordByHand(data); if (waiting) setArrived(waiting); });
+    if (maybe?.answer === "other") data.set("recordedShown", maybe.question.shown);
+    startSaving(async () => {
+      const refused = await actionRecordByHand(data);
+      if (!form.isConnected) return; // Closed meanwhile: opened again, the fields hold other values than the question.
+      if (Array.isArray(refused)) setArrived(refused); else if (refused) setMaybe({ question: refused, answer: null });
+    });
   }
   const other = () => setSeen(reports.map(report => report.id));
   const major = currency === "TWD" ? String(Math.round(dueMinor / 100)) : (dueMinor / 100).toFixed(2);
@@ -171,7 +182,7 @@ export function PayDialog({
       } catch { paymentRequestId.current = ""; setRequestStatus("unavailable"); }
     } else if (!paymentRequestId.current) paymentRequestId.current = crypto.randomUUID();
     if (scrollMarks.current.length === 0) rememberScroll();
-    setSeen(null); setArrived(null);
+    restart();
     setOpen(true);
   }
 
@@ -197,7 +208,7 @@ export function PayDialog({
         if (event.target === event.currentTarget) setOpen(false);
       }}
     >
-      <form className="modal" {...(returnTo === "staff" ? { onSubmit: record } : { action: actionRecordPayment })} onClick={(event) => event.stopPropagation()}>
+      <form className="modal" {...(returnTo === "staff" ? { onSubmit: record, onChange: () => setMaybe(null) } : { action: actionRecordPayment })} onClick={(event) => event.stopPropagation()}>
         <div className="hd">
           <h3 id={titleId}>{label}</h3>
           <span className="sp" />
@@ -216,7 +227,10 @@ export function PayDialog({
               {status}
             </div>
           ) : null}
-          {before ? <WaitingReports locale={locale} reports={reports} onOther={other} /> : <>
+          {notAgain ? <div className="waiting-reports" role="status"><p data-testid="not-recorded-again">{mgt226Copy(locale).notAgain}</p>
+            <button className="btn pri" type="button" onClick={() => { restart(); setAmount(""); }}>{mgt226Copy(locale).again}</button>
+            <button className="btn txt" type="button" onClick={() => setOpen(false)}>{mgt226Copy(locale).back}</button></div>
+          : before ? <WaitingReports locale={locale} reports={reports} onOther={other} /> : <>
           <div className="fg">
             <label className="f">{t("i_amount_label")}</label>
             <input
@@ -224,6 +238,7 @@ export function PayDialog({
               name="amount"
               data-testid="pay-amount"
               data-minor={dueMinor}
+              disabled={saving}
               value={amount}
               inputMode="decimal"
               onChange={(event) => setAmount(event.target.value)}
@@ -233,21 +248,22 @@ export function PayDialog({
           </div>
           <div className="fg">
             <label className="f">{t("i_paid_on")}</label>
-            <PaidOnField leaseId={returnTo === "staff" ? leaseId : null} />
+            <PaidOnField leaseId={returnTo === "staff" ? leaseId : null} disabled={saving} />
           </div>
           <div className="fg">
             <label className="f">{t("i_last5")}</label>
-            <input className="inp" name="last5" data-testid="pay-last5" defaultValue="" placeholder={t("i_ph_last5")} inputMode="numeric" />
+            <input className="inp" name="last5" data-testid="pay-last5" disabled={saving} defaultValue="" placeholder={t("i_ph_last5")} inputMode="numeric" />
           </div>
           <div className="fg">
             <label className="f">{t("i_reference")}</label>
-            <input className="inp" name="reference" defaultValue="" />
+            <input className="inp" name="reference" disabled={saving} defaultValue="" />
           </div>
           <p className="small muted">{t("i_pay_direct", { brand: t("i_brand") })}</p>
           {asks && reports.length > 0 ? unseen.length ? <WaitingReports locale={locale} reports={unseen} onOther={other} /> : <StillWaiting locale={locale} /> : null}
+          {maybeRecorded ? <MaybeRecorded key={maybe.question.shown} locale={locale} question={maybe.question} onSame={() => setMaybe({ ...maybe, answer: "same" })} onOther={() => setMaybe({ ...maybe, answer: "other" })} /> : null}
           </>}
         </div>
-        {unseen.length ? null : <div className="ft">
+        {unseen.length || maybeRecorded || notAgain ? null : <div className="ft">
           <button className="btn pri" type="submit" data-testid="submit-payment" disabled={saving || Boolean(requestScope && requestStatus !== "unknown")}>
             {label}
           </button>

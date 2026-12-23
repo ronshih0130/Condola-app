@@ -14,6 +14,7 @@ import { buildStoredConsent } from "./consent";
 import { changeTenantReport } from "./b117-report-change";
 import { brandPayConfirm } from "./b057-pay-confirm";
 import { FlowError } from "./errors";
+import { recordingQuestion } from "./recording-question";
 import { ownerCollectedPaymentIds } from "./payment-request-status";
 import { lockPaymentResultContext } from "./payment-result-events";
 import type { Session } from "./types";
@@ -939,6 +940,8 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
         last5: lease.currency === "TWD" ? "12345" : "", reference: "",
         // MGT-226: what the form shows, the reports that the parts above left waiting.
         reportsShown: (await c.query<{ id: string }>(`SELECT id::text FROM payments WHERE lease_id=$1 AND source='tenant_portal' AND status='submitted'`, [lease.id])).rows.map(row => row.id),
+        // MGT-226-AC10: this is another payment than the ones confirmed above.
+        recordedShown: (await recordingQuestion(manager, { leaseId: lease.id, amountMajor: 10, paidOn: "2026-10-30" }, "zh-TW"))?.shown,
       };
       await assert.rejects(
         recordPayment(manager, { ...input, requestId: randomUUID() }),

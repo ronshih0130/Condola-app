@@ -43,7 +43,7 @@ import type { Session } from "./types";
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 Object.assign(globalThis, { React });
 const FLAGS = ["today_home", "today_dash", "bank_matching", "tenant_thread_create", "vendor_link", "room_invite_v1", "billing_previews",
-  "payment_results_v2", "photo_repair_v1", "maint_unit_assign", "pricing_trial", "move_out_notice", "lease_renewal", "today_pipeline"];
+  "payment_results_v2", "photo_repair_v1", "maint_unit_assign", "pricing_trial", "move_out_notice", "lease_renewal", "today_pipeline", "rent_reminder_mail"];
 const ENV = { ESIGN_ENABLED: "true", ESIGN_V3_MAIL_ENABLED: "true", MOVE_OUT_NOTICE_ENABLED: "true" };
 type Role = "admin" | "manager" | "accountant" | "maintenance";
 type Actor = { session: Session; token: string };
@@ -271,6 +271,7 @@ test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資�
     assert.ok(turns.reply?.state === "ready" && turns.reply.threads > 0);
     assert.ok(turns.inviteFailures?.state === "ready" && turns.inviteFailures.rows.length > 0);
     assert.ok(turns.snoozes?.state === "ready" && turns.snoozes.today);
+    assert.equal(turns.reminders?.state, "ready"); // MGT-229: nobody is missing a reminder here, and the page asked.
     assert.ok(turns.leaseSteps?.state === "ready" && turns.leaseSteps.rows.length > 0, `${role}: a lease that needs a step`);
     // MGT-210: the administrator has to sign; the manager who sent it sees whom it waits for.
     assert.deepEqual(turns.signings?.rows.map(row => [row.mine, row.companySigner !== null, row.missing.length]), [[role === "admin", role !== "admin", 2]]);
@@ -395,6 +396,7 @@ const FAULTS: Record<string, { match: (text: string, values: unknown[]) => boole
   signings: { match: esignLists(2), change: () => ({ signings: unavailable }) },
   invites: { match: esignLists(3), change: () => ({ turns: { inviteFailures: unavailable as never } }) },
   steps: { match: esignLists(4), change: () => ({ leaseSteps: unavailable }) },
+  reminders: { match: (text, values) => text.includes("AS invites") && values[5] != null, change: () => ({ turns: { reminders: unavailable as never } }) },
   snoozes: { match: text => text.includes("app.b077_snooze_list("), change: () => ({ turns: { snoozes: unavailable as never } }) },
   urgent: { match: number(6), change: () => ({ urgent: { error: "errors.generic" } }) },
 };
