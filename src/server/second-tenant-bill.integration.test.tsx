@@ -12,6 +12,7 @@ import { brandV3TenantHomeCopy } from "../i18n/lanes/brand-v3-tenant-home";
 import { actionRecordPayment } from "./actions";
 import { prepareScreenshot } from "./b086-screenshots";
 import { actionWithdrawTenantReport } from "./b117-report-actions";
+import { stopLeaseEndBill } from "./b124-lease-end";
 import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { tenantHomeRead } from "./b090-tenant-home-reader";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
@@ -342,6 +343,58 @@ const OCCUPANT_PAGES: Record<string, string[][]> = {
 for (const v4 of [false, true]) test(`somebody who lives there without having signed: the server's answer and both pages are what they were before (${v4 ? "4.0" : "3.0"})`, async () => {
   await flags(true, true, [ORG_ID], v4);
   for (const [name, due, step] of OCCUPANT) assert.deepEqual(await occupantSees(day(due), step), { ...OCCUPANT_ANSWER(name), pages: OCCUPANT_PAGES[name][v4 ? 1 : 0] }, name);
+});
+
+// TEN-59-AC2 beside MGT-204-AC7: a bill that was stopped keeps a line for the person it was addressed to. Everybody else reads the
+// lease as if that bill had never been there. The tenants moved out, the lease still runs: that is when a bill can be stopped.
+for (const v4 of [false, true]) test(`TEN-59-AC2 a stopped bill says nothing to the second signer or to somebody who only lives there (${v4 ? "4.0" : "3.0"})`, async () => {
+  await flags(true, true, [ORG_ID], v4);
+  await sql("INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"lease_end_invoices\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  // Stopping a bill checks the staff member's session in the database.
+  const staff: Session = { ...admin, sessionId: randomUUID() };
+  await sql("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [staff.sessionId, staff.userId, randomUUID()]);
+  type Home = Awaited<ReturnType<typeof household>>;
+  const old = day(-40), LINE = 'data-testid="tenant-pay-stopped"', AMOUNT = /NT\$300(?!\d)/;
+  const moved = async (kind: "void" | "written_off" | null, step: (h: Home) => Promise<unknown> = async () => {}) => {
+    const h = await household(); await sql("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [h.id, day(-5)]);
+    const stop = async (month: string, how: string) => {
+      const ids = (await sql("SELECT id::text FROM invoices WHERE lease_id=$1 AND status='open' AND period_start=$2::date", [h.id, `${month}-01`])).rows.map(row => row.id as string);
+      assert.deepEqual(await stopLeaseEndBill(staff, { leaseId: h.id, month, kind: how, reason: "Synthetic secret reason", requestId: randomUUID(), invoiceIds: ids }), { ok: true, status: "stopped", replayed: false });
+    };
+    await step(h);
+    if (kind) { await bill(h.id, h.main, "utility", old, 30000); await stop(old.slice(0, 7), kind); }
+    return { ...h, stop };
+  };
+  /** The server's whole answer and both whole pages. */
+  const sees = async (who: Tenant, id: string) => {
+    const pages = await both(who, id), server = [await tenantHomeRead(session(who), id), await tenantPayRead(session(who), id)];
+    for (const value of [pages.home, pages.pay, JSON.stringify(server)]) assert.ok(!value.includes("Synthetic secret reason"));
+    return { pages: [text(pages.home), text(pages.pay)].map(value => value.replace(/P [\da-f]{8}/g, "place")), server, line: pages.pay.includes(LINE) };
+  };
+  const paid = async (h: Home) => confirmPayment(admin, await sent(h.id, h.main, 100000));
+  for (const [name, step] of Object.entries({ open: async () => {}, paid })) {
+    const never = await moved(null, step), second = await sees(never.second, never.id), occupant = await sees(never.occupant, never.id);
+    assert.ok(second.pages[1].includes(name === "paid" ? "已繳清" : never.by), `${name}: ${second.pages[1]}`);
+    for (const kind of ["void", "written_off"] as const) {
+      const h = await moved(kind, step), label = `${name}, ${kind}`, mine = await sees(h.main, h.id);
+      assert.ok(mine.line && AMOUNT.test(mine.pages[1]), `${label}: the person it was addressed to keeps the line`);
+      assert.deepEqual(await sees(h.second, h.id), second, `${label}: the second signer`);
+      assert.deepEqual(await sees(h.occupant, h.id), occupant, `${label}: somebody who lives there`);
+    }
+  }
+  // Every bill was stopped: nobody is told that one was paid, and the others learn no month, date or amount.
+  const none = await moved("written_off"); await none.stop(day(9).slice(0, 7), "written_off");
+  assert.equal(lead((await both(none.main, none.id)).pay), "目前沒有要繳的。");
+  for (const who of [none.second, none.occupant]) {
+    const seen = await sees(who, none.id); assert.equal(seen.line, false);
+    for (const page of seen.pages) { assert.ok(page.startsWith("目前沒有已開立的帳單。"), page); assert.doesNotMatch(page, /已繳清|月帳單|NT\$|停止向你收取|已作廢/); }
+  }
+  // A bill without an addressee was open to the second signer before it was stopped, so the line is too. Still not to the occupant.
+  const open = await moved(null); await bill(open.id, open.main, "utility", old, 30000);
+  await sql("UPDATE invoices SET bill_to_contact_id=NULL WHERE lease_id=$1", [open.id]); await open.stop(old.slice(0, 7), "void");
+  assert.equal((await sees(open.second, open.id)).line, true);
+  const occupant = await sees(open.occupant, open.id); assert.equal(occupant.line, false); assert.doesNotMatch(occupant.pages.join(), AMOUNT);
 });
 
 test("MGT-204-AC7 what the database hands out: one row of state, month and due date, to the other signers of a running lease only", async () => {
