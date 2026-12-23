@@ -67,7 +67,7 @@ CREATE TABLE app.expense_correction_offsets (
 );
 CREATE INDEX expense_correction_offsets_statement ON app.expense_correction_offsets (org_id, statement_id);
 
--- Settled by hand, once: the owner has no next report, or paid what a report left open. It moves no money.
+-- Settled by hand, once, while the owner has no next report. It moves no money.
 CREATE TABLE app.expense_correction_settlements (
   org_id uuid NOT NULL,
   difference_id uuid NOT NULL,
@@ -128,7 +128,7 @@ BEGIN
       AND p_permission = ANY (app.b017_effective((SELECT coalesce(o.live_org_id, o.id) FROM public.organizations o WHERE o.id = p_org), auth.uid())), false)
     OR EXISTS (SELECT 1 FROM unnest(ARRAY['public.owner_statements','public.owner_statement_lines','public.expenses','app.owner_statement_offsets',
       'app.owner_statement_details','app.b014_statement_versions','app.expense_corrections','app.expense_correction_differences',
-      'app.expense_correction_offsets','app.expense_correction_settlements']::regclass[]) t WHERE row_security_active(t)) THEN
+      'app.expense_correction_offsets','app.expense_correction_settlements','public.audit_log']::regclass[]) t WHERE row_security_active(t)) THEN
     RAISE EXCEPTION 'Expense corrections unavailable' USING ERRCODE = '42501';
   END IF;
 END $$;
@@ -152,6 +152,16 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.expense_correction_next(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- The category an expense had at that moment. Only utilities may use the money for utilities, so what a report could deduct depends on it, and
+-- the report doesn't store it. It is read from the change log: the first change after that moment says what it was before.
+CREATE FUNCTION app.expense_correction_category(p_org uuid, p_expense uuid, p_at timestamptz) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce((SELECT a.old_row->>'category' FROM public.audit_log a WHERE a.org_id = e.org_id AND a.table_name = 'expenses' AND a.row_id = e.id::text
+      AND a.action = 'update' AND a.occurred_at > p_at AND 'category' = ANY (a.changed_cols) ORDER BY a.occurred_at, a.id LIMIT 1), e.category)
+    FROM public.expenses e WHERE e.org_id = p_org AND e.id = p_expense;
+$$;
+REVOKE ALL ON FUNCTION app.expense_correction_category(uuid, uuid, timestamptz) FROM PUBLIC, anon, authenticated, service_role;
+
 -- One issued report as it stands now, for working out a correction of one of its expenses.
 --   month     what its current version deducted, as stored: rent, utilities, the fee, its expenses, and the corrections of earlier reports it
 --             holds. Null when a report from before those details were kept doesn't have them.
@@ -165,11 +175,11 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     'month', (SELECT jsonb_build_object('rent', d.detail#>>'{snapshot,company_rent_minor}',
         'utility', (SELECT coalesce(sum(r.utility), 0)::text FROM jsonb_to_recordset(d.detail->'receipts') r(collector text, utility numeric) WHERE r.collector = 'company'),
         'fee', jsonb_build_object('assessed', f.assessed_minor::text, 'applied', f.applied_minor::text),
-        'costs', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'name', coalesce(nullif(btrim(e.description), ''), e.category), 'category', e.category, 'incurred_on', e.incurred_on,
+        'costs', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'name', coalesce(nullif(btrim(e.description), ''), e.category), 'category', app.expense_correction_category(p_org, e.id, coalesce(latest.created_at, st.issued_at)), 'incurred_on', e.incurred_on,
             'utility_run_id', e.utility_run_id, 'amount_minor', o.assessed_minor::text, 'applied', o.applied_minor::text)), '[]'::jsonb)
           FROM app.owner_statement_offsets o JOIN public.expenses e ON e.org_id = o.org_id AND e.id = o.expense_id
          WHERE o.org_id = p_org AND o.statement_id = st.id AND o.version_id IS NOT DISTINCT FROM latest.id),
-        'carried', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'reported_id', x.statement_id, 'category', e.category,
+        'carried', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'reported_id', x.statement_id, 'category', app.expense_correction_category(p_org, e.id, coalesce(latest.created_at, st.issued_at)),
             'incurred_on', e.incurred_on, 'amount_minor', o.assessed_minor::text, 'applied', o.applied_minor::text) ORDER BY x.seq), '[]'::jsonb)
           FROM app.expense_correction_offsets o JOIN app.expense_correction_differences x ON x.org_id = o.org_id AND x.id = o.difference_id
           JOIN app.expense_corrections c ON c.org_id = x.org_id AND c.id = x.correction_id
@@ -188,7 +198,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         WHERE d.org_id = p_org AND d.statement_id = st.id ORDER BY c.expense_id, c.seq DESC) x),
     'deducted', since.deducted::text, 'waiting', since.waiting::text)
   FROM public.owner_statements st
-  LEFT JOIN LATERAL (SELECT v.id FROM app.b014_statement_versions v WHERE v.org_id = st.org_id AND v.statement_id = st.id
+  LEFT JOIN LATERAL (SELECT v.id, v.created_at FROM app.b014_statement_versions v WHERE v.org_id = st.org_id AND v.statement_id = st.id
     ORDER BY v.version_no DESC LIMIT 1) latest ON true
   CROSS JOIN LATERAL (
     SELECT coalesce(sum(coalesce(held.applied_minor, 0) + coalesce(z.amount_minor, 0)), 0) AS deducted,
@@ -389,8 +399,9 @@ END $$;
 REVOKE ALL ON FUNCTION app.record_expense_correction_return(uuid, jsonb) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.record_expense_correction_return(uuid, jsonb) TO authenticated;
 
--- Staff settled this with the owner themselves; no money moves. What is left of a difference is all of it while no report holds it, else the part
--- that report couldn't deduct. 'recorded' (also for the same press again), 'invalid', or 'changed' when the amount isn't what is left now.
+-- Staff settled this with the owner themselves; no money moves. Only a difference that waits and has no next report to go to: one that stands on
+-- a report, or still can, is settled there. 'recorded' (also for the same press again), 'invalid', or 'changed' when it isn't so any more or the
+-- amount is another one. Issuing a report takes the same lock.
 CREATE FUNCTION app.settle_expense_corrections(p_org uuid, p_differences uuid[], p_amount bigint, p_settled_on date, p_note text, p_request uuid) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -398,21 +409,20 @@ DECLARE
   f record;
 BEGIN
   PERFORM app.expense_correction_admit(p_org, 'stmt.generate');
+  PERFORM app.lock_owner_months(p_org);
   WITH open AS (
     SELECT d.id, st.owner_contact_id::text || ' ' || st.currency::text AS owner, z.difference_id IS NOT NULL AS settled,
-           d.amount_minor - coalesce(held.applied_minor, 0) AS amount,
+           d.amount_minor AS amount, EXISTS (SELECT 1 FROM app.expense_correction_on_report(d.org_id, d.id)) OR app.expense_correction_next(p_org, st.id) IS NOT NULL AS placed,
            coalesce(z.request_id = p_request AND z.note = p_note AND z.settled_on = p_settled_on, false) AS mine
       FROM app.expense_correction_differences d JOIN public.owner_statements st ON st.org_id = d.org_id AND st.id = d.statement_id
       LEFT JOIN app.expense_correction_settlements z ON z.org_id = d.org_id AND z.difference_id = d.id
-      LEFT JOIN LATERAL app.expense_correction_on_report(d.org_id, d.id) held ON true
      WHERE d.org_id = p_org AND d.id = ANY (ids))
-  SELECT count(*) AS n, count(DISTINCT owner) AS owners, bool_and(mine) AS mine, bool_or(settled OR amount = 0) AS gone, sum(amount) AS total INTO f FROM open;
+  SELECT count(*) AS n, count(DISTINCT owner) AS owners, bool_and(mine) AS mine, bool_or(settled OR placed OR amount = 0) AS gone, sum(amount) AS total INTO f FROM open;
   IF f.n = 0 OR f.n <> cardinality(ids) OR f.owners <> 1 THEN RETURN 'invalid'; END IF;
   IF f.mine THEN RETURN 'recorded'; END IF;
   IF f.gone OR f.total <> p_amount THEN RETURN 'changed'; END IF;
   INSERT INTO app.expense_correction_settlements (org_id, difference_id, amount_minor, settled_on, note, request_id, actor_user_id)
-  SELECT p_org, d.id, d.amount_minor - coalesce(held.applied_minor, 0), p_settled_on, p_note, p_request, auth.uid()
-    FROM app.expense_correction_differences d LEFT JOIN LATERAL app.expense_correction_on_report(d.org_id, d.id) held ON true
+  SELECT p_org, d.id, d.amount_minor, p_settled_on, p_note, p_request, auth.uid() FROM app.expense_correction_differences d
    WHERE d.org_id = p_org AND d.id = ANY (ids);
   RETURN 'recorded';
 END $$;

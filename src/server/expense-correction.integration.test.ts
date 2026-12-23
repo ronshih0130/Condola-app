@@ -31,7 +31,7 @@ let correctReportedExpense: Corrections["correctReportedExpense"], correctUnpaid
 let correctionRow: typeof import("./correction-notes").correctionRow, correctionText: typeof import("./expense-correction-view").correctionText;
 let db: Client, admin: Session, accountant: Session;
 // Five months that have ended, the oldest first. The names are only names.
-let sep: string, oct: string, nov: string, dec: string, jan: string;
+let sep: string, oct: string, nov: string, dec: string, jan: string, after: string;
 const text = async (sql: string, values: unknown[] = []) => (await db.query<{ v: string }>(sql, values)).rows[0]?.v;
 
 test.before(async () => {
@@ -51,7 +51,7 @@ test.before(async () => {
   };
   [admin, accountant] = [await session(USERS.admin, "admin"), await session(USERS.accountant, "accountant")];
   const back = (n: number) => text("SELECT to_char(date_trunc('month', clock_timestamp() AT TIME ZONE 'Asia/Taipei') - make_interval(months => $1), 'YYYY-MM') AS v", [n]);
-  [sep, oct, nov, dec, jan] = [await back(5), await back(4), await back(3), await back(2), await back(1)];
+  [sep, oct, nov, dec, jan, after] = [await back(5), await back(4), await back(3), await back(2), await back(1), await back(0)];
 });
 test.beforeEach(async () => { await db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]); });
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
@@ -346,20 +346,74 @@ test("a correction and the next report at once: that report has the line, or the
   }
 });
 
+/** 記錄已退還 or 記錄已收取 for every difference of a report, or for the ones named. */
+const settleAll = async (report: string, major: number, requestId: string = randomUUID(), note = "Synthetic: transferred", differenceIds?: string[]) =>
+  (await settleExpenseCorrections(accountant, { differenceIds: differenceIds ?? await differences(report), amountMinor: major * 100, settledOn: `${dec}-01`, note, requestId }));
+
 test("AC8i: no next report: settled by hand once, with the right amount, and no later report has the line", async () => {
-  const f = await home();
+  const f = await home(undefined, "2020-01-01", `${dec}-01`);
   await pay(f, 50000, nov);
   const expense = await spend(f, 9000, nov), report = await issue(f.owner, nov);
   await fix(expense, 1000);
-  const settle = (major: number, requestId: string = randomUUID(), note = "Synthetic: transferred") => differences(report).then((differenceIds) =>
-    settleExpenseCorrections(accountant, { differenceIds, amountMinor: major * 100, settledOn: `${dec}-01`, note, requestId }));
+  const settle = (major: number, requestId?: string, note?: string) => settleAll(report, major, requestId, note);
   assert.equal((await settle(-7000)).state, "changed");
   assert.equal((await settle(-8000, randomUUID(), " ")).state, "invalid");
   const press = randomUUID();
   assert.deepEqual((await Promise.all([settle(-8000, press), settle(-8000, press)])).map((x) => x.state).sort(), ["recorded", "recorded"]);
   assert.equal((await settle(-8000)).state, "changed", "once");
-  assert.deepEqual(await says(f.owner, dec), [0, []]);
+  // They have a home with the company again: the report that comes after all doesn't have the line.
+  await home(f.owner, `${jan}-01`);
+  assert.deepEqual(await says(f.owner, jan), [0, []]);
   assert.deepEqual(await fix(expense, 3000), [[1000, 3000, 2000]], "a later correction counts only its own difference");
+});
+
+test("AC8i: refused by the server and by the database: a difference whose next report is still to come, and one that stands on a report", async () => {
+  const f = await home(undefined, "2020-01-01", `${jan}-01`);
+  await pay(f, 50000, nov);
+  const expense = await spend(f, 9000, nov), report = await issue(f.owner, nov);
+  await fix(expense, 1000);
+  const [first] = await differences(report), count = () => text("SELECT count(*)::text AS v FROM app.expense_correction_settlements z JOIN app.expense_correction_differences d ON d.id=z.difference_id WHERE d.statement_id=$1", [report]);
+  const direct = (ids: string[], major: number) => tx(accountant.userId, (c) => c.query<{ v: string }>("SELECT app.settle_expense_corrections($1,$2::uuid[],$3,$4,'Synthetic',$5) AS v", [ORG_ID, ids, major * 100, `${dec}-01`, randomUUID()]), { orgId: ORG_ID, environment: "live" }).then((r) => r.rows[0].v);
+  assert.deepEqual([(await settleAll(report, -8000)).state, await direct([first], -8000), await count()], ["changed", "changed", "0"], "December's report is still to come");
+  const next = await issue(f.owner, dec);
+  assert.equal((await reads(next))?.[0], -8000);
+  assert.deepEqual([(await settleAll(report, -8000)).state, await direct([first], -8000), await count()], ["changed", "changed", "0"], "it stands on December's report");
+  // Now without a next report. Charged again: only the new difference is settled, and never together with the one on the report.
+  assert.deepEqual(await fix(expense, 3000), [[1000, 3000, 2000]]);
+  const all = await differences(report), waiting = all.filter((id) => id !== first);
+  assert.deepEqual([(await settleAll(report, -6000)).state, await direct(all, 2000), await count()], ["changed", "changed", "0"]);
+  assert.deepEqual([(await settleAll(report, 2000, randomUUID(), "Synthetic", waiting)).state, await count()], ["recorded", "1"]);
+  // A report that takes 5,000 of 9,000: the 4,000 left over can't be settled this way either.
+  const g = await home(undefined, "2020-01-01", `${jan}-01`);
+  await pay(g, 50000, nov); await pay(g, 5000, dec);
+  const cost = await spend(g, 1000, nov), low = await issue(g.owner, nov);
+  await fix(cost, 10000);
+  assert.deepEqual(await figures(await issue(g.owner, dec)).then((x) => x[0]), 5000);
+  assert.deepEqual([(await settleAll(low, 4000)).state, (await settleAll(low, 9000)).state], ["changed", "changed"]);
+});
+
+test("a category changed after the report: the correction uses the limit the report had, and doesn't call the report too old", async () => {
+  // 1,000 of rent and 500 for utilities came in. Only a utility may use the 500.
+  const reported = async (category: string) => {
+    const f = await home(undefined, "2020-01-01", null, { rent: 1000, utility: 500 });
+    await pay(f, 1500, nov);
+    const expense = await spend(f, 1200, nov, { category });
+    return { expense, report: await issue(f.owner, nov) };
+  };
+  // Written directly: the page and the server may refuse this change (MGT-218-AC6), but it was possible before.
+  const change = (expense: string, category: string) => db.query("UPDATE expenses SET category=$2 WHERE id=$1", [expense, category]);
+  const says3 = async (expense: string, major: number) => { const seen = await preview(expense, major); return seen.state === "ready" ? seen.reports.map((r) => [Number(r.deducted) / 100, Number(r.target) / 100, Number(r.difference) / 100]) : seen; };
+  const repair = await reported("repair");
+  await change(repair.expense, "utility");
+  assert.deepEqual([await says3(repair.expense, 500), await says3(repair.expense, 1400)], [[[1000, 500, -500]], [[1000, 1000, 0]]]);
+  const utility = await reported("utility");
+  await change(utility.expense, "repair");
+  await change(utility.expense, "cleaning");
+  assert.deepEqual([await says3(utility.expense, 500), await says3(utility.expense, 1400)], [[[1200, 500, -700]], [[1200, 1400, 200]]]);
+  // A new version is made with the category as it is then.
+  await reissue(repair.report);
+  assert.deepEqual(await says3(repair.expense, 1400), [[1200, 1400, 200]]);
+  assert.deepEqual(await fix(repair.expense, 500), [[1200, 500, -700]]);
 });
 
 test("AC8j, AC8k: a new version of the old report keeps the amount as issued; with more room it takes too much, and that goes back", async () => {
@@ -449,8 +503,10 @@ test("AC8, random orders of issue, correct, new version, reversal and settling: 
   let state = seed;
   const roll = (n: number) => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >>> 8) % n; };
   const months = [sep, oct, nov, dec, jan], amounts = [0, 500, 1000, 3000, 6000, 20000];
+  const settled = { recorded: 0, changed: 0 };
   for (let run = 0; run < 14; run++) {
-    const f = await home(), log: string[] = [];
+    // Every second owner leaves after the last month: from then on what waits can only be settled by hand.
+    const leaves = run % 2 === 1, f = await home(undefined, "2020-01-01", leaves ? `${after}-01` : null), log: string[] = [];
     const reversed = new Set<string>(), right = new Map<string, { month: string; major: number }>(), reports = new Map<string, string>(), payments: { id: string; month: string }[] = [];
     for (const month of months) {
       const room = [0, 800, 4000, 30000][roll(4)];
@@ -458,7 +514,7 @@ test("AC8, random orders of issue, correct, new version, reversal and settling: 
       for (let n = roll(3); n > 0; n--) { const major = amounts[1 + roll(5)]; right.set(await spend(f, major, month, { day: String(10 + roll(15)), category: roll(3) ? "repair" : "utility" }), { month, major }); }
       log.push(`${month}: room ${room}, expenses ${[...right.values()].filter((x) => x.month === month).map((x) => x.major)}`);
     }
-    for (let step = 0; step < 14; step++) {
+    for (let step = 0; step < (leaves ? 24 : 14); step++) {
       const next = months[reports.size], made = [...reports], what = roll(6);
       if (next && (what < 2 || !made.length)) { reports.set(next, await issue(f.owner, next)); log.push(`issue ${next}`); }
       else if (what === 2) { const [month, id] = made[roll(made.length)]; await reissue(id); log.push(`new version ${month}`); }
@@ -469,16 +525,21 @@ test("AC8, random orders of issue, correct, new version, reversal and settling: 
         payments.splice(payments.indexOf(gone), 1);
         await reversePayment(accountant, gone.id, "Synthetic");
         await reissue(reports.get(gone.month)!);
-        reversed.add(gone.month);
+        // Also the months whose corrections stand on that report: it can take less of them now.
+        for (const [month, id] of reports) if (month === gone.month || await text("SELECT 1::text AS v FROM app.expense_correction_differences d, LATERAL app.expense_correction_on_report(d.org_id,d.id) h WHERE d.statement_id=$1 AND h.statement_id=$2 LIMIT 1", [id, reports.get(gone.month)])) reversed.add(month);
         log.push(`reverse the payment of ${gone.month} and correct its report`);
       } else if (what === 4) {
-        const [month, id] = made[roll(made.length)], open = (await db.query<{ id: string; left: string }>(`SELECT d.id::text, (d.amount_minor-coalesce(h.applied_minor,0))::text AS left
-          FROM app.expense_correction_differences d LEFT JOIN LATERAL app.expense_correction_on_report(d.org_id,d.id) h ON true
-          WHERE d.statement_id=$1 AND NOT EXISTS (SELECT 1 FROM app.expense_correction_settlements z WHERE z.difference_id=d.id) AND d.amount_minor<>coalesce(h.applied_minor,0)`, [id])).rows;
-        const amount = open.reduce((total, x) => total + Number(x.left), 0);
-        if (!open.length || !amount) continue;
-        assert.equal((await settleExpenseCorrections(accountant, { differenceIds: open.map((x) => x.id), amountMinor: amount, settledOn: `${month}-28`, note: "Synthetic", requestId: randomUUID() })).state, "recorded");
-        log.push(`settle ${amount / 100} of ${month}`);
+        // Whatever is asked, only what waits for no report is recorded: neither a line that stands on one nor one whose report is still to come.
+        const all = (await db.query<{ report: string; held: boolean; ids: string[]; amount: string }>(`SELECT d.statement_id::text AS report, h.statement_id IS NOT NULL AS held, array_agg(d.id::text) AS ids, sum(d.amount_minor)::text AS amount
+          FROM app.expense_correction_differences d LEFT JOIN LATERAL app.expense_correction_on_report(d.org_id,d.id) h ON true WHERE d.statement_id=ANY($1::uuid[]) AND d.amount_minor<>0
+            AND NOT EXISTS (SELECT 1 FROM app.expense_correction_settlements z WHERE z.difference_id=d.id) GROUP BY 1,2 HAVING sum(d.amount_minor)<>0`, [[...reports.values()]])).rows
+          .map((x) => ({ ...x, month: made.find(([, id]) => id === x.report)![0] })).sort((x, y) => `${x.month} ${x.held}` < `${y.month} ${y.held}` ? -1 : 1);
+        if (!all.length) continue;
+        const { month, held, ids, amount } = all[roll(all.length)];
+        const { state } = await settleExpenseCorrections(accountant, { differenceIds: ids, amountMinor: Number(amount), settledOn: `${month}-28`, note: "Synthetic", requestId: randomUUID() });
+        log.push(`settle ${Number(amount) / 100} of ${month}, ${held ? "on a report" : "waiting"}: ${state}`);
+        assert.equal(state, leaves && !next && !held ? "recorded" : "changed", `seed ${seed}, run ${run}: ${log.join("; ")}`);
+        settled[state === "recorded" ? "recorded" : "changed"]++;
       } else {
         const known = [...right].filter(([, x]) => reports.has(x.month));
         if (!known.length) continue;
@@ -510,6 +571,7 @@ test("AC8, random orders of issue, correct, new version, reversal and settling: 
       }
     }
   }
+  assert.ok(settled.recorded > 0 && settled.changed > 0, `both answers were tried: ${JSON.stringify(settled)}, seed ${seed}`);
 });
 
 /** The lines of an expense in the income report, as stored: [month, amount]. */
@@ -670,6 +732,68 @@ test("three co-owners with other next reports: one line in the later month, or t
   assert.equal((await figures(await issue(late, nov)))[0], 0);
   const both = await preview(moved, 900);
   assert.deepEqual(both.state === "ready" && both.reports.map((r) => [r.ownerContactId, Number(r.difference) / 100]).sort(), [[g.owner, 900], [late, 900]].sort());
+});
+
+test("two owners with separate reports, and only the first one's report is out: a cost the company bore becomes the owners', and each of them is charged it once", async () => {
+  // By the story: a cost belongs to the reports of its own month. An issued report stays as it is, so what it lacks goes on that owner's next
+  // one; whoever has no report for that month yet simply has the cost on it.
+  const right = { onTime: { first: [6000, 0], second: [6000, 0] }, moved: { first: [0, 6000], second: [6000, 0] } };
+  const shared = async (room = 50000) => {
+    const f = await home(), second = await newOwner();
+    await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, f.property, second]);
+    await pay(f, room, nov); await pay(f, 50000, dec);
+    return { f, second };
+  };
+  const borne = async (f: Home, major: number) => { const id = await spend(f, major, nov); await db.query("UPDATE expenses SET bill_to='manager' WHERE id=$1", [id]); return id; };
+  /** What each of them is charged in November and December: first as a preview, then on the issued report. */
+  const charged = async (f: Home, second: string, firstNov?: string) => {
+    const one = async (owner: string, made?: string) => {
+      const amounts: number[] = [];
+      for (const month of [nov, dec]) {
+        const seen = made && month === nov ? null : (await says(owner, month))[0];
+        const [stored] = await figures(made && month === nov ? made : await issue(owner, month));
+        if (seen !== null) assert.equal(stored, seen, "the report as in its preview");
+        amounts.push(stored);
+      }
+      return amounts;
+    };
+    return { second: await one(second), first: await one(f.owner, firstNov) };
+  };
+  const ordinary = await shared();
+  await spend(ordinary.f, 6000, nov);
+  assert.deepEqual(await charged(ordinary.f, ordinary.second), right.onTime, "entered as the owners' cost before any report");
+
+  const repair = await shared(), cost = await borne(repair.f, 6000), firstNov = await issue(repair.f.owner, nov);
+  assert.deepEqual(await fix(cost, 6000), [[0, 6000, 6000]], "only the first one's report is out");
+  assert.equal(await fix(cost, 6000), "unchanged");
+  assert.deepEqual(await charged(repair.f, repair.second, firstNov), right.moved, "a repair the company bore");
+  // On both reports now, so a further correction reaches both.
+  const both = await preview(cost, 1000);
+  assert.deepEqual(both.state === "ready" && both.reports.map((r) => [r.ownerContactId, Number(r.difference) / 100]).sort(), [[repair.f.owner, -5000], [repair.second, -5000]].sort());
+
+  const bill = await shared(), billNov = await issue(bill.f.owner, nov), { runId } = await registered(bill.f);
+  const expenseId = randomUUID(), input = { runId, expenseId, amountMinor: 600000 }, seen = await previewBillCorrection(accountant, input);
+  assert.ok(seen.state === "ready" && seen.reports.length === 1);
+  assert.equal((await correctUnpaidBill(accountant, { ...input, reason: "Synthetic", requestId: randomUUID(), token: seen.token })).state, "recorded");
+  assert.deepEqual(await charged(bill.f, bill.second, billNov), right.moved, "更正 on the registration of a Taipower bill");
+  assert.equal(await inAll(bill.f.property), 6000, "收支報表 has the bill once");
+
+  // Moved back to the company before the second one's report: they are charged nothing, and the first one is once more even.
+  const undone = await shared(), again = await borne(undone.f, 6000), undoneNov = await issue(undone.f.owner, nov);
+  await fix(again, 6000);
+  await fix(again, 6000, "manager");
+  assert.deepEqual(await charged(undone.f, undone.second, undoneNov), { first: [0, 0], second: [0, 0] });
+
+  // Two costs of one day and room for 8,000 of 11,000: preview, issued report and report list agree on what is deducted and what is left.
+  const tight = await shared(8000), [mine, theirs] = [await spend(tight.f, 5000, nov), await borne(tight.f, 6000)];
+  await issue(tight.f.owner, nov);
+  await fix(theirs, 6000);
+  const split = (await calc(tight.second, nov)).expenses.map((x) => [x.id, Number(x.applied) / 100, Number(x.open) / 100]), report = await issue(tight.second, nov);
+  const stored = (await db.query<{ id: string; applied: string; open: string }>("SELECT expense_id::text AS id, applied_minor::text AS applied, (assessed_minor-applied_minor)::text AS open FROM app.owner_statement_offsets WHERE statement_id=$1 AND expense_id IS NOT NULL", [report])).rows
+    .map((x) => [x.id, Number(x.applied) / 100, Number(x.open) / 100]);
+  assert.deepEqual([stored.sort(), split.map((x) => x[0]).sort(), split.reduce((n, x) => n + Number(x[1]), 0), Number((await ownerReportMarks(accountant, nov)).open[report]) / 100],
+    [split.sort(), [mine, theirs].sort(), 8000, split.reduce((n, x) => n + Number(x[2]), 0)]);
+  assert.equal(split.reduce((n, x) => n + Number(x[2]), 0), 3000);
 });
 
 test("AC8m: corrected to 0 and entered again in the right category: over all months 收支報表 has the right expense, once", async () => {
@@ -847,7 +971,7 @@ test("the tables and functions are private: owner, search path, row security, no
       ARRAY(SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END FROM aclexplode(p.proacl) a WHERE a.grantee<>p.proowner) AS runs
     FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname ~ 'expense_correction|owner_report_marks' ORDER BY 1`)).rows;
   const open = ["expense_correction_bill_month", "expense_correction_facts", "expense_correction_latest", "expense_corrections_after_version", "expense_corrections_booked", "expense_corrections_overview", "record_expense_correction", "record_expense_correction_return", "settle_expense_corrections", "owner_report_marks"];
-  assert.deepEqual(functions.map((x) => x.name), [...open, "expense_correction_admit", "expense_correction_due", "expense_correction_entered", "expense_correction_held", "expense_correction_month", "expense_correction_next", "expense_correction_older", "expense_correction_on_report", "expense_correction_own_month", "expense_correction_report", "expense_correction_store"].sort());
+  assert.deepEqual(functions.map((x) => x.name), [...open, "expense_correction_admit", "expense_correction_category", "expense_correction_due", "expense_correction_entered", "expense_correction_held", "expense_correction_month", "expense_correction_next", "expense_correction_older", "expense_correction_on_report", "expense_correction_own_month", "expense_correction_report", "expense_correction_store"].sort());
   for (const x of functions) assert.deepEqual([x.definer, x.config, x.runs], [true, "search_path=pg_catalog, pg_temp", open.includes(x.name) ? ["authenticated"] : []], x.name);
   await assert.rejects(tx(accountant.userId, (c) => c.query("SELECT app.expense_correction_facts($1,$2,true,NULL)", [ORG2_ID, randomUUID()]), { orgId: ORG_ID, environment: "live" }));
   const f = await home();

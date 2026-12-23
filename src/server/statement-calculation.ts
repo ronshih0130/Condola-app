@@ -170,12 +170,17 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   const companyUtility = propertyAmounts.reduce((s,p) => s+p.utility,zero);
   const companyOther = propertyAmounts.reduce((s,p) => s+p.other,zero);
   const other = companyUtility + companyOther;
+  // MGT-198-AC8: a cost the company bore at first, and by its correction the owners'. One of them may have a report for this month already, so
+  // for the others it is a cost of this month like any other. `corrected` has only what this report doesn't get as a line of a later one.
+  const moved = Object.keys(corrected).filter(id => corrected[id].bill_to === "owner");
   const counted = await many<Expense>(client, `
     SELECT id::text,xmin::text AS version,amount_minor::text,description,category,
            property_id::text,receipt_file_id::text,status::text,incurred_on::text,ticket_id::text,utility_run_id::text
-      FROM expenses WHERE org_id=$1 AND property_id=ANY($2::uuid[]) AND ${STATEMENT_EXPENSE_SQL} AND currency=$5
-       AND ((report_month IS NULL AND incurred_on BETWEEN $3 AND $4 AND property_id=ANY($6::uuid[]))
-         OR (report_month=$3 AND $7::uuid IN (SELECT app.property_owners_on(org_id,property_id,incurred_on))))`, [orgId,propertyIds,bounds.start,bounds.end,currency,heldIds,ownerContactId]);
+      FROM expenses WHERE org_id=$1 AND property_id=ANY($2::uuid[]) AND currency=$5
+       AND (${STATEMENT_EXPENSE_SQL} AND (report_month IS NULL AND incurred_on BETWEEN $3 AND $4 AND property_id=ANY($6::uuid[]))
+         OR ${STATEMENT_EXPENSE_SQL} AND report_month=$3 AND $7::uuid IN (SELECT app.property_owners_on(org_id,property_id,incurred_on))
+         OR status IN ('approved','posted') AND id=ANY($8::uuid[]) AND $7::uuid IN (SELECT app.property_owners_on(org_id,property_id,incurred_on)))`,
+  [orgId,propertyIds,bounds.start,bounds.end,currency,heldIds,ownerContactId,moved]);
   // MGT-198-AC8: an expense corrected before this report counts with its right amount, and only while it is the owner's.
   const sources = counted.map(e => corrected[e.id] ? { ...e, amount_minor: corrected[e.id].amount_minor, correction_id: corrected[e.id].id } : e)
     .filter(e => !corrected[e.id] || corrected[e.id].bill_to === "owner" && corrected[e.id].amount_minor !== "0");

@@ -34,7 +34,7 @@ const sum = <T>(rows: T[], amount: (row: T) => bigint) => rows.reduce((total, ro
 
 /**
  * The month's deductions with the right expenses, under the limit of the report itself. Null when the stored amounts don't give back what
- * the report deducted: made by an older calculation, or an expense got another category since. Then nobody knows its limit.
+ * the report deducted: it was made by an older calculation. Then nobody knows its limit.
  */
 export function rightMonth(month: ReportedMonth, right: RightExpense[]): RightMonth | null {
   const rent = BigInt(month.rent), utility = BigInt(month.utility), fee = BigInt(month.fee.assessed);
