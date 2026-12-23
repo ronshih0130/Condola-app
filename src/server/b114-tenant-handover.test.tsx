@@ -145,7 +145,8 @@ test("TEN-58-AC1/AC10 我的租約 「點交」: shown only when the handover ga
   assert.match(shown, new RegExp(`<a href="/t/handover/${LEASE}" class="t-ls-ho-link">點交</a>`));
   assert.equal(await entry(false).TenantHandoverLeaseEntry({ session, leaseId: LEASE }), null);
   // The lease route renders it between the documents card and the firm line.
-  assert.match(source("src/components/v3/tenant/lease-route.tsx"), /<\/div>\n\s+<TenantHandoverLeaseEntry session=\{session\} leaseId=\{leaseId\} \/>\n\s+<p className="fn">/);
+  // Spec-Change: MGT-203-AC6: the documents card is left out when it would be empty.
+  assert.match(source("src/components/v3/tenant/lease-route.tsx"), /<\/div> : null\}\n\s+<TenantHandoverLeaseEntry session=\{session\} leaseId=\{leaseId\} \/>\n\s+<p className="fn">/);
 });
 
 test("the v3 route shows the skeleton while it reads", () => {

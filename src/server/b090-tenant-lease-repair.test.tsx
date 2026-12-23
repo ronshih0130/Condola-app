@@ -445,13 +445,16 @@ test("TEN-57-AC1 ON: the terms card with PDF, signed copies, first-period summar
   assert.match(out, /<span>物件<\/span><b>«信義路四段 120 號 2 樓»<\/b>/);
   assert.match(out, /<span>租金<\/span><b class="t-ls-num">NT\$18,500／月<\/b>.*<span>繳租日<\/span><b>每月 5 日<\/b>.*<span>押金<\/span><b class="t-ls-num">NT\$37,000<\/b>/);
   assert.match(out, /<span>租期<\/span><b>2026年5月1日～2027年4月30日<\/b>/);
-  assert.match(out, /<i data-stub="first-period"><\/i><div class="t-ls-card t-ls-docs"><p><i data-stub="pdf" data-href="\/api\/pdf\/leases\/lease-a" data-testid="download-lease-pdf"><\/i><\/p><section aria-label="已簽署">/);
+  // Spec-Change: MGT-203-AC6: signed copies on the page replace the unsigned file; without one the download stays (below).
+  assert.match(out, /<i data-stub="first-period"><\/i><div class="t-ls-card t-ls-docs"><section aria-label="已簽署">/);
+  assert.doesNotMatch(out, /download-lease-pdf/);
   assert.match(out, /href="\/t\/lease\/signed\/pdf1" target="_blank" rel="noopener noreferrer">看<\/a> · <a href="\/t\/lease\/signed\/pdf1" download="">下載<\/a>.*href="\/t\/lease\/signed\/pdf0" target="_blank"/, "today's links kept");
   assert.match(out, /<p class="fn">i_firm_uses:\{&quot;firm&quot;:&quot;安居物業&quot;,&quot;brand&quot;:&quot;i_brand&quot;\}<\/p><\/section>$/);
   assert.doesNotMatch(out, /idv-gate|btn pri|<h2>i_rich_lease/);
   assert.doesNotMatch(out, OMITTED);
   const unsigned = await renderLeaseRoute({ signed: [] });
   assert.match(unsigned, /我的租約.*tenant-lease-terms/);
+  assert.match(unsigned, /<i data-stub="first-period"><\/i><div class="t-ls-card t-ls-docs"><p><i data-stub="pdf" data-href="\/api\/pdf\/leases\/lease-a" data-testid="download-lease-pdf"><\/i><\/p><\/div>/);
   assert.doesNotMatch(unsigned, /aria-label="已簽署"|idv-gate|\/t\/id/);
   assert.equal(await renderLeaseRoute({ money: null }), "<p>i_empty</p>");
   assert.equal(await quietly(() => renderLeaseRoute({ fail: true })), renderToStaticMarkup(<TenantLeaseError locale="zh-TW" />));
