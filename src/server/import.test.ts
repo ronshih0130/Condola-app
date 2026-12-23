@@ -190,6 +190,8 @@ test("row checks cover deposit cap, ended leases, duplicates, due day, and phone
   // The amount decides, not months rounded to two decimals: 20,001 on a rent of 10,000 is above two months.
   const justOver = validateImportRows([lease({ deposit: "20001" })], today)[0];
   assert.ok(justOver.issues.some((issue) => issue.key === "im_e_dep" && issue.vars?.v === 2.01));
+  const justOverExplained = validateImportRows([lease({ rent: "12000", deposit: "24050", depositReason: "屋主同意" })], today)[0];
+  assert.deepEqual(justOverExplained.issues.filter((issue) => issue.vars?.cap).map((issue) => [issue.key, issue.vars?.v]), [["im_w_dep", 2.01]]);
 
   const bound = (row: ReturnType<typeof lease>) => validateImportRows([row], today)[0].issues.filter((issue) => issue.key === "im_e_bound").map((issue) => issue.vars?.f);
   assert.deepEqual(bound(lease({ deposit: "15000.4" })), ["押金"]);
