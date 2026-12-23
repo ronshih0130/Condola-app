@@ -463,6 +463,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235406_plt77_withdraw_accounts.sql", // PLT-77-AC3: a bank account the cancelled owner added is no longer shown
     "20261231235407_plt77_email_taken.sql", // PLT-77-AC4: the record still names the cancelled account's Email
     "20261231235408_plt77_time_state.sql", // PLT-77-AC11: a time agreed before the join was cancelled no longer stands
+    "20261231235460_feature_end_dates.sql", // MGT-172, MGT-176, OWN-38, OPR: no fixed end date in the functions (CoS 12/22)
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

@@ -1239,6 +1239,10 @@ const added = {
     addOnly: false,
     reason: "MGT-198 / Ron and CoS 2026-12-22: one private table for who pays each property's Taipower bill with a role-checked reader and writer; three nullable columns on expenses (the bill's days and the later month it counts in); fn_expense_locks checks the month an expense counts in. Function and privilege review required. No backfill or flag change.",
   },
+  "supabase/migrations/20261231235460_feature_end_dates.sql": {
+    addOnly: false,
+    reason: "MGT-172, MGT-176, OWN-38, OPR (CoS 12/22): replaces app.b005_resend_claim, app.m176_enabled, app.b062_enabled and app.owner_payment_reminders_enabled without their fixed 2027-02-01 end date; the switches and each setting's own expires_at still decide. Same signatures, SECURITY DEFINER, search_path, owner and grants; the bodies before are checked by hash. No table, policy, trigger, data or flag change.",
+  },
   "supabase/migrations/20261231235408_plt77_time_state.sql": {
     addOnly: false,
     reason: "PLT-77-AC11 B4a: replaces app.b088_time_state so a cancelled join ends every earlier proposal and agreement, also one without an estimate version. Starts from the body of 20261231235320 (preflight pins it); same signature, owner, grants and search path. Without a join_cancelled row every existing answer is unchanged.",
