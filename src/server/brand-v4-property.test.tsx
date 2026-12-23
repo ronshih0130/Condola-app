@@ -113,5 +113,7 @@ test("no permission, read failure, loading; archived and plain companies keep th
   assert.equal(propertyFitsV4(ready), true);
   assert.equal(propertyFitsV4({ ...ready, data: { ...ready.data, archived: true } as Props["data"] }), false);
   assert.equal(propertyFitsV4({ ...ready, roomRows: undefined }), false);
+  const leasesOnly = { ...ready, legacy: { ...ready.legacy!, session: { ...session, role: "manager" as const, customRole: { id: "r", name: "r", keys: ["props.view", "leases.edit"] } } } } as unknown as Props;
+  assert.equal(propertyFitsV4(leasesOnly), false, "may edit leases but not open the room page: keeps the 3.0 links");
   assert.equal(propertyFitsV4({ ...ready, data: { state: "forbidden" } }), true);
 });

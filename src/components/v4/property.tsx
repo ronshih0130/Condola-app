@@ -52,7 +52,9 @@ export async function PropertyV4Page(props: { session: Session; id: string; quer
   return propertyFitsV4(data) ? <PropertyV4 {...data} /> : view;
 }
 export function propertyFitsV4({ data, roomRows, legacy }: View) {
-  return data.state !== "ready" || (!data.archived && !!roomRows && !!legacy);
+  if (data.state !== "ready") return true;
+  // Rooms open the room page here. Someone who may edit leases but not open that page keeps the 3.0 rows and their links.
+  return !data.archived && !!roomRows && !!legacy && (!roomRows.manage || can(legacy.session, "props.edit"));
 }
 
 /** Brand 4.0 物件頁 (hub first-wave.md 「物件頁」; kit.html 「樓層圖」). */
