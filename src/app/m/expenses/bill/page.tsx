@@ -18,9 +18,9 @@ export const dynamic = "force-dynamic";
 /** MGT-198-AC8e, 3.0 only: 更正 on a registration whose Taipower bill was left to the owner. It has no expense yet. */
 export default async function CorrectBillPage({ searchParams }: { searchParams: Promise<{ run?: string }> }) {
   await requireCurrentConsent(undefined, "page");
-  const session = await getSession(), { run = "" } = await searchParams;
+  const session = await getSession();
   if (!await brandV3EnabledForOrg(session.orgId)) notFound();
-  const bill = await unpaidBillFor(session, run);
+  const { run = "" } = await searchParams, bill = await unpaidBillFor(session, run);
   if (!bill) redirect("/m/rent/utilities");
   const t = makeT(session.locale), c = expenseCorrectStaffCopy(session.locale), tc = taipowerCopy(session.locale);
   return <>

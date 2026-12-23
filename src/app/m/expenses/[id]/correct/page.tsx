@@ -19,9 +19,9 @@ export const dynamic = "force-dynamic";
 /** MGT-198-AC8f, 3.0 only: 更正 for an expense on an issued owner report. */
 export default async function CorrectExpensePage({ params }: { params: Promise<{ id: string }> }) {
   await requireCurrentConsent(undefined, "page");
-  const session = await getSession(), { id } = await params;
+  const session = await getSession();
   if (!await brandV3EnabledForOrg(session.orgId)) notFound();
-  const row = await getExpense(session, id);
+  const { id } = await params, row = await getExpense(session, id);
   if (!row) notFound();
   const overview = (await readExpenseCorrections(session, [row.id])).get(row.id);
   if (!overview?.reported.length || !["approved", "posted"].includes(row.status) || Number(row.amount_minor) <= 0) redirect(`/m/expenses/${row.id}`);
