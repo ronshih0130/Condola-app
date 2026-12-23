@@ -142,7 +142,7 @@ test("AC2: 「記下租客的回覆」 saves once; a refusal says so; a conflict
 const visit = (over: Partial<StaffVisit> = {}): StaffVisit => ({ choice: "home", slots: ["weekend"], chosenAt: AT, chosenBy: "第一位租客", currentSlots: ["weekend"], state: "none",
   start: null, proposedAt: null, phoneAgreed: false, recordedBy: null, recordedByName: null, recordedAt: null, timezone: "Asia/Taipei", blocker: null, autoSlot: null, ...over });
 const answered = (over: Partial<StaffAnswer> = {}): StaffAnswer => ({ leaseId: LEASE, canRecord: true, reopened: false, reopenId: null, tenants: [one],
-  recorded: { slots: ["weekday_day", "weekend"], at: AT, by: "示範員工", name: "第一位租客" }, joined: [], tenantLeft: false, waits: false, withdrawn: null, agreedByLeft: null, recordedForOther: false, ...over });
+  recorded: { slots: ["weekday_day", "weekend"], at: AT, by: "示範員工", name: "第一位租客" }, joined: [], tenantLeft: false, waits: false, withdrawn: null, agreedByLeft: null, agreedByNobody: null, recordedForOther: false, ...over });
 const invite = (contactId: string): TenantInviteCard => ({ contactId, name: "x", role: "primary", data: { state: "none" } });
 async function block(name: "VisitAnswer" | "VisitAnswerCard", answer: StaffAnswer | null | Error, v: StaffVisit, cards: TenantInviteCard[] | null = [], locale: "zh-TW" | "en" = "zh-TW") {
   let asked = 0; const dialogs: unknown[] = [];
@@ -222,6 +222,13 @@ test("a visit agreed by somebody who has moved out stays, and the company reads 
   assert.ok((await say(false)).includes("到訪時間仍然有效，但同意此時間的第一位租客已搬離，目前沒有租客居住。請安排人員到場開門。"));
   assert.ok((await say(true, "en")).includes("The visit time still stands, but 第一位租客, who agreed to it, has moved out. Check it with the current tenant."));
   assert.ok((await say(false, "en")).includes("has moved out and nobody lives there now. Arrange for someone to open the door."));
+  // Design, 2026-12-23: nobody who lived there had agreed. No name, in either case.
+  const nobody = async (livedIn: boolean, locale: "zh-TW" | "en" = "zh-TW") => (await block("VisitAnswer", answered({ recorded: null, canRecord: false, agreedByNobody: { livedIn } }), ahead, [], locale)).html;
+  assert.ok((await nobody(true)).includes("到訪時間仍然有效，但目前的租客尚未同意此時間。請與目前的租客確認。"));
+  assert.ok((await nobody(false)).includes("到訪時間仍然有效，但目前沒有租客居住。請安排人員到場開門。"));
+  assert.ok((await nobody(true, "en")).replaceAll("&#x27;", "'").includes("The visit time still stands, but the current tenant hasn't agreed to it. Check it with them."));
+  assert.ok((await nobody(false, "en")).includes("The visit time still stands, but nobody lives there now. Arrange for someone to open the door."));
+  assert.doesNotMatch(await nobody(true) + await nobody(false), /已搬離/);
   const card = renderToStaticMarkup(<TicketVisitCard visit={ahead} ticketId={T1} subject="漏水" vendor="示範廠商" nowIso={AT} answer={<p>answer</p>} />);
   assert.match(card, /<p>answer<\/p>/, "the agreed visit is still on the page although no answer counts any more");
   assert.equal(renderToStaticMarkup(<TicketVisitCard visit={{ ...ahead, state: "none", start: null }} ticketId={T1} subject="漏水" vendor="示範廠商" nowIso={AT} answer={<p>answer</p>} />), "");
@@ -261,11 +268,12 @@ test("the dialog asks for the times, and for the tenant only when there are seve
 
 test("the reader is decoded strictly", () => {
   const raw = { leaseId: LEASE, canRecord: true, reopened: false, reopenId: null, tenants: [one], joined: [C1], tenantLeft: false, waits: false, recordedForOther: true,
-    recorded: { slots: ["weekend"], at: AT, by: null, name: "第一位租客" }, withdrawn: { at: AT, name: "第二位租客" }, agreedByLeft: { name: "第二位租客", livedIn: true } };
+    recorded: { slots: ["weekend"], at: AT, by: null, name: "第一位租客" }, withdrawn: { at: AT, name: "第二位租客" }, agreedByLeft: { name: "第二位租客", livedIn: true }, agreedByNobody: null };
+  assert.deepEqual(parseStaffAnswer({ ...raw, agreedByNobody: { livedIn: false } }).agreedByNobody, { livedIn: false });
   assert.deepEqual(parseStaffAnswer(raw), raw);
   for (const bad of [null, { ...raw, extra: 1 }, { ...raw, canRecord: 1 }, { ...raw, reopened: null }, { ...raw, reopenId: "x" }, { ...raw, tenants: [{ contactId: C1 }] }, { ...raw, recorded: { ...raw.recorded, slots: [] } },
     { ...raw, recorded: { ...raw.recorded, slots: ["night"] } }, { ...raw, recorded: { slots: ["weekend"], at: AT, by: null } }, { ...raw, joined: [C2] }, { ...raw, waits: undefined }, { ...raw, tenantLeft: "no" }, { ...raw, recordedForOther: undefined },
-    { ...raw, withdrawn: { at: "x", name: "" } }, { ...raw, agreedByLeft: { name: "", livedIn: 1 } }]) assert.throws(() => parseStaffAnswer(bad), /Malformed/);
+    { ...raw, withdrawn: { at: "x", name: "" } }, { ...raw, agreedByLeft: { name: "", livedIn: 1 } }, { ...raw, agreedByNobody: undefined }, { ...raw, agreedByNobody: {} }, { ...raw, agreedByNobody: { livedIn: true, name: "x" } }]) assert.throws(() => parseStaffAnswer(bad), /Malformed/);
 });
 
 // ---------- the tenant and the vendor ----------

@@ -1,10 +1,11 @@
 -- After 20261231235620_one_visit_answer.sql (PLT-60-AC14f-4, MGT-205-AC8; CoS and Design, 2026-12-23):
--- * A tenant who has left reads a visit that was agreed while they still lived there, never one agreed after that: on their
---   own repair, on 首頁 and on the short card of another tenant's repair. Who lives there is one rule, now also for an earlier day.
--- * Staff read whether the tenant they spoke with is somebody else than the one the repair belongs to.
+-- * Nobody reads a visit time that was agreed after the day they left: on their own repair, on 首頁 and on the short card of
+--   another tenant's repair. Who lives there is one rule, now also for an earlier day.
+-- * Who agreed to a visit is somebody who lived there that day. Staff read when there is nobody, and whether the tenant they spoke
+--   with is somebody else than the one the repair belongs to.
 --
 -- Changed functions, each compared by MD5 before the change (signature, owner, grants, settings and returned fields stay):
---   app.b088_lives_there, app.b088_tenant_visits, app.mgt204_shared_repairs: 20261231235620_one_visit_answer.sql
+--   app.b088_lives_there, app.b088_agreed_by, app.b088_tenant_visits, app.mgt204_shared_repairs: 20261231235620_one_visit_answer.sql
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -13,6 +14,8 @@ DO $preflight$
 BEGIN
  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b088_lives_there(uuid,uuid,uuid)'::regprocedure)
    IS DISTINCT FROM 'd4ece9f1a581d7a9ad1ba79377065b43' THEN RAISE EXCEPTION 'after leaving: b088_lives_there changed' USING ERRCODE='23514'; END IF;
+ IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b088_agreed_by(uuid,uuid)'::regprocedure)
+   IS DISTINCT FROM '6c8927d13350530250b24e945dd585a2' THEN RAISE EXCEPTION 'after leaving: b088_agreed_by changed' USING ERRCODE='23514'; END IF;
 END $preflight$;
 
 -- The rule of app.b088_lives_there on a given day by the property's calendar (internal). What is recorded about the leases now
@@ -50,31 +53,67 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
    JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id WHERE l.org_id=p_org AND l.id=p_lease),false)
 $$;
 
--- app.b088_time_state as the signed-in tenant may read it (internal; the callers check that they are on the lease): 'none' for a
--- visit that was agreed after they left. What they agreed to themselves stays, also when their move-out is recorded later for an
--- earlier day. Agreed when: the 「可以」, else the first agreement by phone or by the slots, else, for 授權進入, when the time was sent.
+-- An agreed visit, or one the tenant was told of after 授權進入 (internal): on which day by the property's calendar it was agreed,
+-- and by whose word. Agreed when: the 「可以」, else when it was recorded by phone or by the slots, else, for 授權進入, when the
+-- permission and the time were both there. agreed_by: who said 「可以」, else like app.b088_answer at that moment the newest answer of this turn that it can rest on (for
+-- a time inside the chosen slots one that has the slot), always of somebody who lived there that day. NULL: nobody who did.
+CREATE FUNCTION app.b088_agreement(p_org uuid,p_ticket uuid,p_state text,p_appointment uuid,OUT agreed_on date,OUT agreed_by uuid)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE home record; said record; agreed_at timestamptz; turn_at timestamptz;
+BEGIN
+ IF coalesce(p_state NOT IN ('agreed','informed'),true) THEN RETURN; END IF;
+ SELECT t.lease_id,p.timezone INTO home FROM public.maintenance_tickets t JOIN public.properties p ON p.org_id=t.org_id AND p.id=t.property_id
+  WHERE t.org_id=p_org AND t.id=p_ticket;
+ SELECT r.occurred_at AS at,r.actor_contact_id AS contact_id,NULL::text AS slot INTO said FROM app.b088_time_responses r
+  WHERE r.org_id=p_org AND r.ticket_id=p_ticket AND r.appointment_id=p_appointment AND r.response='accepted' ORDER BY r.occurred_at DESC,r.id DESC LIMIT 1;
+ IF said.at IS NOT NULL THEN
+  agreed_on:=(said.at AT TIME ZONE home.timezone)::date;
+  IF app.b088_lived_there(p_org,home.lease_id,said.contact_id,agreed_on) THEN agreed_by:=said.contact_id; END IF;
+  RETURN;
+ END IF;
+ SELECT g.at,NULL::uuid AS contact_id,g.slot INTO said FROM (
+   SELECT a.recorded_at AS at,NULL::text AS slot FROM app.b095_time_agreements a WHERE a.org_id=p_org AND a.ticket_id=p_ticket AND a.appointment_id=p_appointment
+   UNION ALL SELECT a.recorded_at,a.slot_kind FROM app.b118_slot_agreements a WHERE a.org_id=p_org AND a.ticket_id=p_ticket AND a.appointment_id=p_appointment) g
+  ORDER BY g.at LIMIT 1;
+ agreed_at:=coalesce(said.at,greatest((SELECT a.occurred_at FROM app.b013_repair_appointments a WHERE a.org_id=p_org AND a.ticket_id=p_ticket AND a.id=p_appointment),
+  (SELECT max(e.occurred_at) FROM app.b088_visit_events e WHERE e.org_id=p_org AND e.ticket_id=p_ticket AND e.choice='authorised_entry' AND p_state='informed')));
+ agreed_on:=(agreed_at AT TIME ZONE home.timezone)::date;
+ turn_at:=greatest((SELECT o.reopened_at FROM app.b088_reopened(p_org,p_ticket) o),app.b088_join_cancelled_at(p_org,p_ticket));
+ SELECT x.contact_id INTO agreed_by FROM (
+   SELECT e.actor_contact_id AS contact_id,e.occurred_at,e.id,e.choice,e.slots FROM app.b088_visit_events e
+    WHERE e.org_id=p_org AND e.ticket_id=p_ticket AND e.reason<>'join_cancelled'
+   UNION ALL SELECT r.actor_contact_id,r.occurred_at,r.id,'home',r.slots FROM app.b088_time_responses r
+    WHERE r.org_id=p_org AND r.ticket_id=p_ticket AND r.response='change_requested') x
+  WHERE x.occurred_at<=agreed_at AND (turn_at IS NULL OR x.occurred_at>turn_at)
+   AND x.choice=CASE WHEN p_state='informed' AND said.at IS NULL THEN 'authorised_entry' ELSE 'home' END
+   AND (said.slot IS NULL OR said.slot=ANY(x.slots)) AND app.b088_lived_there(p_org,home.lease_id,x.contact_id,agreed_on)
+  ORDER BY x.occurred_at DESC,x.id DESC LIMIT 1;
+END $$;
+REVOKE ALL ON FUNCTION app.b088_agreement(uuid,uuid,text,uuid) FROM PUBLIC,anon,authenticated,service_role;
+
+-- Who agreed to the visit that is still ahead (internal). NULL: no such visit, or nobody who lived there on the day it was agreed.
+CREATE OR REPLACE FUNCTION app.b088_agreed_by(p_org uuid,p_ticket uuid) RETURNS uuid
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT g.agreed_by FROM app.b088_time_state(p_org,p_ticket) s CROSS JOIN LATERAL app.b088_agreement(p_org,p_ticket,s.state,s.appointment_id) g
+  WHERE coalesce(s.end_at,s.start_at)>clock_timestamp()
+$$;
+
+-- app.b088_time_state as the signed-in tenant may read it (internal; the callers check that they are on the lease). Nobody reads a
+-- visit time that was agreed after the day they left, whoever agreed to it and whenever the move-out was recorded; an agreed visit
+-- is read by who lives there now or lived there on the day of the agreement. Any other time is read by who lives there now.
 CREATE FUNCTION app.b088_time_state_shown(p_org uuid,p_ticket uuid,
  OUT state text,OUT appointment_id uuid,OUT version_id uuid,OUT start_at timestamptz,OUT end_at timestamptz)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE s record; home record; agreed_at timestamptz;
+DECLARE s record; agreed_on date;
 BEGIN
  SELECT x.* INTO s FROM app.b088_time_state(p_org,p_ticket) x;
  state:=s.state; appointment_id:=s.appointment_id; version_id:=s.version_id; start_at:=s.start_at; end_at:=s.end_at;
- IF s.state NOT IN ('agreed','informed') THEN RETURN; END IF;
- SELECT t.lease_id,p.timezone INTO home FROM public.maintenance_tickets t JOIN public.properties p ON p.org_id=t.org_id AND p.id=t.property_id
-  WHERE t.org_id=p_org AND t.id=p_ticket;
- IF EXISTS(SELECT 1 FROM public.lease_parties lp JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
-   WHERE lp.org_id=p_org AND lp.lease_id=home.lease_id AND c.user_id=auth.uid()
-    AND (app.b088_lives_there(p_org,home.lease_id,c.id) OR c.id=app.b088_agreed_by(p_org,p_ticket))) THEN RETURN; END IF;
- SELECT coalesce(
-   (SELECT max(r.occurred_at) FROM app.b088_time_responses r WHERE r.org_id=p_org AND r.ticket_id=p_ticket AND r.appointment_id=s.appointment_id AND r.response='accepted'),
-   least((SELECT min(g.recorded_at) FROM app.b095_time_agreements g WHERE g.org_id=p_org AND g.ticket_id=p_ticket AND g.appointment_id=s.appointment_id),
-    (SELECT min(g.recorded_at) FROM app.b118_slot_agreements g WHERE g.org_id=p_org AND g.ticket_id=p_ticket AND g.appointment_id=s.appointment_id)),
-   (SELECT a.occurred_at FROM app.b013_repair_appointments a WHERE a.org_id=p_org AND a.ticket_id=p_ticket AND a.id=s.appointment_id)) INTO agreed_at;
- IF NOT EXISTS(SELECT 1 FROM public.lease_parties lp JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
-   WHERE lp.org_id=p_org AND lp.lease_id=home.lease_id AND c.user_id=auth.uid()
-    AND (app.b088_lived_there(p_org,home.lease_id,c.id,(agreed_at AT TIME ZONE home.timezone)::date) OR EXISTS(SELECT 1 FROM app.b088_time_responses r
-     WHERE r.org_id=p_org AND r.ticket_id=p_ticket AND r.appointment_id=s.appointment_id AND r.response='accepted' AND r.actor_contact_id=c.id))) THEN
+ IF s.state='none' THEN RETURN; END IF;
+ SELECT g.agreed_on INTO agreed_on FROM app.b088_agreement(p_org,p_ticket,s.state,s.appointment_id) g;
+ IF NOT EXISTS(SELECT 1 FROM public.maintenance_tickets t JOIN public.lease_parties lp ON lp.org_id=t.org_id AND lp.lease_id=t.lease_id
+   JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+   WHERE t.org_id=p_org AND t.id=p_ticket AND c.user_id=auth.uid()
+    AND (app.b088_lives_there(p_org,t.lease_id,c.id) OR (agreed_on IS NOT NULL AND app.b088_lived_there(p_org,t.lease_id,c.id,agreed_on)))) THEN
   state:='none'; appointment_id:=NULL; version_id:=NULL; start_at:=NULL; end_at:=NULL; END IF;
 END $$;
 REVOKE ALL ON FUNCTION app.b088_time_state_shown(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
@@ -97,8 +136,10 @@ BEGIN
  END LOOP;
 END $patch$;
 
--- app.b088_staff_answer, which does every check, and one more yes or no for the page, `recordedForOther`: the recorded answer is of
--- a tenant the repair doesn't belong to, so that tenant can't open it and gets no notice.
+-- app.b088_staff_answer, which does every check, and two more facts for the page. `recordedForOther`: the recorded answer is of a
+-- tenant the repair doesn't belong to, so that tenant can't open it and gets no notice. `agreedByNobody`: a visit is ahead and
+-- somebody answered about it, but nobody who lived there when it was agreed; livedIn: a tenant lives there now. It ends when
+-- somebody who lives there agrees, when the time is changed or cancelled, when the repair ends and when the visit has begun.
 CREATE FUNCTION app.b088_staff_answer_read(p_org uuid,p_live uuid,p_env text,p_session uuid,p_env_v2 boolean,p_ticket uuid) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE answer jsonb;
@@ -106,7 +147,13 @@ BEGIN
  answer:=app.b088_staff_answer(p_org,p_live,p_env,p_session,p_env_v2,p_ticket);
  IF answer IS NULL THEN RETURN NULL; END IF;
  RETURN answer||jsonb_build_object('recordedForOther',EXISTS(SELECT 1 FROM app.b088_staff_recorded(p_org,p_ticket) e
-   JOIN public.maintenance_tickets t ON t.org_id=p_org AND t.id=p_ticket WHERE e.id IS NOT NULL AND e.actor_contact_id IS DISTINCT FROM t.reported_by_contact_id));
+   JOIN public.maintenance_tickets t ON t.org_id=p_org AND t.id=p_ticket WHERE e.id IS NOT NULL AND e.actor_contact_id IS DISTINCT FROM t.reported_by_contact_id),
+  'agreedByNobody',CASE WHEN app.b088_agreed_by(p_org,p_ticket) IS NULL
+    AND EXISTS(SELECT 1 FROM app.b088_time_state(p_org,p_ticket) s WHERE s.state IN ('agreed','informed') AND s.start_at>clock_timestamp())
+    AND EXISTS(SELECT 1 FROM public.maintenance_tickets t WHERE t.org_id=p_org AND t.id=p_ticket AND t.status::text NOT IN ('resolved','closed','cancelled'))
+    AND (EXISTS(SELECT 1 FROM app.b088_visit_events e WHERE e.org_id=p_org AND e.ticket_id=p_ticket AND e.reason<>'join_cancelled')
+     OR EXISTS(SELECT 1 FROM app.b088_time_responses r WHERE r.org_id=p_org AND r.ticket_id=p_ticket))
+   THEN jsonb_build_object('livedIn',app.b088_home_lived_in(p_org,p_ticket)) END);
 END $$;
 REVOKE ALL ON FUNCTION app.b088_staff_answer_read(uuid,uuid,text,uuid,boolean,uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.b088_staff_answer_read(uuid,uuid,text,uuid,boolean,uuid) TO service_role;

@@ -38,6 +38,8 @@ export type StaffAnswer = {
   withdrawn: { at: string; name: string } | null;
   /** The visit ahead was agreed by somebody who has moved out; livedIn: a tenant lives there now. */
   agreedByLeft: { name: string; livedIn: boolean } | null;
+  /** The visit ahead was agreed when nobody who had answered lived there any more; livedIn as above. */
+  agreedByNobody: { livedIn: boolean } | null;
 };
 export type StaffAnswerInput = { ticketId: string; requestId: string; contactId: string | null; reopenId: string | null; slots: SlotKind[] };
 export type StaffAnswerResult = VisitWriteResult | "busy";
@@ -60,20 +62,22 @@ const person = (raw: unknown): RepairTenant => {
 /** Strict decode of app.b088_staff_answer_read; anything else is a read failure, never a guess. */
 export function parseStaffAnswer(raw: unknown): StaffAnswer {
   const row = object(raw);
-  only(row, "agreedByLeft,canRecord,joined,leaseId,recorded,recordedForOther,reopenId,reopened,tenantLeft,tenants,waits,withdrawn");
+  only(row, "agreedByLeft,agreedByNobody,canRecord,joined,leaseId,recorded,recordedForOther,reopenId,reopened,tenantLeft,tenants,waits,withdrawn");
   if (typeof row.canRecord !== "boolean" || typeof row.reopened !== "boolean" || typeof row.waits !== "boolean" || typeof row.recordedForOther !== "boolean" || typeof row.tenantLeft !== "boolean" || typeof row.leaseId !== "string" || !isUuid(row.leaseId) || !Array.isArray(row.tenants)) return malformed();
   const reopenId = row.reopenId === null || (typeof row.reopenId === "string" && isUuid(row.reopenId)) ? row.reopenId : malformed();
   const tenants = row.tenants.map(person);
   const joined = Array.isArray(row.joined) ? row.joined.map(id => (tenants.some(t => t.contactId === id) ? id as string : malformed())) : malformed();
   const recorded = row.recorded === null ? null : object(row.recorded), withdrawn = row.withdrawn === null ? null : object(row.withdrawn);
-  const left = row.agreedByLeft === null ? null : object(row.agreedByLeft);
+  const left = row.agreedByLeft === null ? null : object(row.agreedByLeft), nobody = row.agreedByNobody === null ? null : object(row.agreedByNobody);
   if (recorded) only(recorded, "at,by,name,slots");
   if (withdrawn) only(withdrawn, "at,name");
   if (left) only(left, "livedIn,name");
+  if (nobody) only(nobody, "livedIn");
   return { leaseId: row.leaseId, canRecord: row.canRecord, waits: row.waits, reopened: row.reopened, reopenId, tenants, joined, tenantLeft: row.tenantLeft, recordedForOther: row.recordedForOther,
     recorded: recorded && { slots: slotsOf(recorded.slots), at: when(recorded.at), by: recorded.by === null ? null : named(recorded.by), name: named(recorded.name) },
     withdrawn: withdrawn && { at: when(withdrawn.at), name: named(withdrawn.name) },
-    agreedByLeft: left && { name: named(left.name), livedIn: typeof left.livedIn === "boolean" ? left.livedIn : malformed() } };
+    agreedByLeft: left && { name: named(left.name), livedIn: typeof left.livedIn === "boolean" ? left.livedIn : malformed() },
+    agreedByNobody: nobody && { livedIn: typeof nobody.livedIn === "boolean" ? nobody.livedIn : malformed() } };
 }
 
 function context(session: Session) {

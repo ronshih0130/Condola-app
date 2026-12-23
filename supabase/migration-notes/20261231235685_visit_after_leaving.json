@@ -1,4 +1,4 @@
 {
   "addOnly": false,
-  "reason": "A tenant who has left reads a visit agreed while they lived there, never one agreed later (repair page, home page and the short card of another tenant's repair), and staff read whether the recorded answer is of another tenant than the repair's (MGT-205-AC8). Three new functions: two private ones and one service-only read. Three existing functions read the new rule: bodies are checked by MD5 first, and signatures, owner, grants, settings and returned fields stay. Function review required. No table, policy, data or flag change."
+  "reason": "Nobody reads a visit time that was agreed after the day they left (repair page, home page and the short card of another tenant's repair). Who agreed to a visit is somebody who lived there that day, and staff read when there is nobody, and whether the recorded answer is of another tenant than the repair's (MGT-205-AC8). Four new functions: three private ones and one service-only read. Four existing functions read the new rule: bodies are checked by MD5 first, and signatures, owner, grants, settings and returned fields stay. Function review required. No table, policy, data or flag change."
 }

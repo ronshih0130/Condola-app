@@ -33,9 +33,10 @@ function Unavailable({ ticketId }: { ticketId: string }) {
 
 /** What the company has to know about somebody who has moved out: who agreed to the visit ahead, who took 授權進入 back. */
 export function VisitFacts({ answer, visit, session }: { answer: StaffAnswer; visit: StaffVisit; session: Session }) {
-  const copy = staffVisitAnswerCopy(session.locale), left = answer.agreedByLeft, back = answer.withdrawn;
+  const copy = staffVisitAnswerCopy(session.locale), left = answer.agreedByLeft, nobody = answer.agreedByNobody, back = answer.withdrawn;
   return <>
     {left ? <p role="status" data-testid="visit-agreed-by-left">{fill(left.livedIn ? copy.leftLivedIn : copy.leftEmpty, { name: displaySampleName(left.name) })}</p> : null}
+    {nobody ? <p role="status" data-testid="visit-agreed-by-nobody">{nobody.livedIn ? copy.nobodyLivedIn : copy.nobodyEmpty}</p> : null}
     {back ? <p data-testid="visit-withdrawn">{brandV3TenantVisitCopy(session.locale).withdraw} {displaySampleName(back.name)}・{visitDisplay(back.at, visit.timezone)}</p> : null}
   </>;
 }
