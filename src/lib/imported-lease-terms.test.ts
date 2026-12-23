@@ -5,7 +5,7 @@ import { changedTerms, depositAfterStart, termsApplyFrom, termsProblems, type Im
 const facts = (over: Partial<ImportedLeaseFacts> = {}): ImportedLeaseFacts => ({
   rentMinor: 1200000, depositMinor: 2400000, startDate: "2025-05-01", endDate: "2027-04-30", dueDay: 5, version: "v", currency: "TWD",
   depositReason: null, today: "2026-12-22", entryMonth: "2026-10", rentMonths: [], billed: false, billedMonth: null,
-  leftOn: null, plannedMoveOut: null, entryDay: "2026-10-20", depositHeld: true, depositDecides: true, blocked: null, ...over,
+  leftOn: null, plannedMoveOut: null, entryDay: "2026-10-20", depositHeld: true, depositDecides: true, otherLease: false, blocked: null, ...over,
 });
 const problems = (over: Partial<ImportedLeaseFacts>, next: Partial<ImportedTerms>) => {
   const f = facts(over);

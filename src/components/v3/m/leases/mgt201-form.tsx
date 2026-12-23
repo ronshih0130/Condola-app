@@ -23,7 +23,8 @@ export function blockedRefusal(blocked: NonNullable<ImportedLeaseForm["facts"]["
 
 /** MGT-201: the correction of an imported lease, inside 租約條件. The server checks everything again. */
 export function ImportedLeaseTermsForm({ leaseId, form, settlementOn, changedMeanwhile = false, idempotencyKey, action }: Props) {
-  const t = makeT("zh-TW"), { facts, policy } = form;
+  const t = makeT("zh-TW"), { facts } = form;
+  const [policy, setPolicy] = useState(form.policy);
   const [rent, setRent] = useState(major(facts.rentMinor, facts.currency));
   const [deposit, setDeposit] = useState(major(facts.depositMinor, facts.currency));
   const [startDate, setStartDate] = useState(facts.startDate);
@@ -68,11 +69,16 @@ export function ImportedLeaseTermsForm({ leaseId, form, settlementOn, changedMea
     const result = await action({ ...next, leaseId, version: facts.version, reason, depositReason: askReason ? depositReason : "", idempotencyKey });
     const page = "/m/leases/" + encodeURIComponent(leaseId);
     if (result.state === "saved") { window.location.replace(page + "?saved=terms"); return ""; }
-    if (result.state === "stale") { window.location.replace(page + "?edit=terms&changed=1#lease-terms"); return ""; }
+    if (result.state === "stale") {
+      // A new address each time: the same one with its #anchor would only scroll.
+      window.location.replace(`${page}?edit=terms&changed=${Date.now()}#lease-terms`);
+      return "";
+    }
     if (result.state === "failed") return result.error ? errorText(t, result.error) : renewalV3Copy("zh-TW").saveFailed;
     // Everything typed stays; the dialog gives way to the sentence on the form.
     setConfirming(false);
     if (result.state === "fields") setProblems(result.problems);
+    else if (result.state === "deposit") { setPolicy(result.policy); setRefusal({ text: t("lease_deposit_cap") }); }
     else if (result.state === "overlap") setRefusal({ text: copy.overlap(result.startDate, result.endDate), href: `/m/leases/${encodeURIComponent(result.leaseId)}`, link: copy.viewLease });
     else setRefusal(blockedRefusal(result.state === "renewal" ? { by: "renewal", leaseId: result.leaseId } : { by: result.state }));
     return "";

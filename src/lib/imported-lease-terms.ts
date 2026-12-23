@@ -26,6 +26,8 @@ export type ImportedLeaseFacts = ImportedTerms & {
   depositHeld: boolean;
   /** Whether a new start date decides again if the deposit goes on the first bill (AC8). */
   depositDecides: boolean;
+  /** The same tenant has another lease in this unit, which can hold the deposit too. Only the database knows for which dates. */
+  otherLease: boolean;
   blocked: { by: "signing" | "signed" | "settlement" } | { by: "renewal"; leaseId: string } | null;
 };
 export type TermsProblem =
@@ -36,7 +38,7 @@ export type TermsProblem =
   | { field: "endDate"; why: "beforeMoveOut"; on: string };
 
 /** What the form needs besides the facts. */
-export type ImportedLeaseForm = { facts: ImportedLeaseFacts; policy: DepositPolicy; paper: boolean; fullBill: boolean; joined: { tenant: boolean; owner: boolean } };
+export type ImportedLeaseForm = { facts: ImportedLeaseFacts; policy: DepositPolicy; paper: boolean; fullBill: boolean; notices: boolean; joined: { tenant: boolean; owner: boolean } };
 
 export const IMPORTED_TERMS_MONEY_MAX = 100_000_000_00;
 const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -103,11 +105,13 @@ export function termsApplyFrom(facts: ImportedLeaseFacts, startDate: string): Te
 export function depositAfterStart(facts: ImportedLeaseFacts, next: ImportedTerms): "held" | "billed" | null {
   if (!facts.depositDecides || next.startDate === facts.startDate || next.depositMinor === 0) return null;
   const held = next.startDate < facts.entryDay;
-  return held === facts.depositHeld ? null : held ? "held" : "billed";
+  if (held === facts.depositHeld) return null;
+  return held ? "held" : facts.otherLease ? null : "billed";
 }
 
 /** AC6: the owner's page shows rent and dates, once the lease has started. app.mgt201_notify decides the same while saving. */
-export function toldOnSave(form: Pick<ImportedLeaseForm, "facts" | "joined">, next: ImportedTerms) {
+export function toldOnSave(form: Pick<ImportedLeaseForm, "facts" | "notices" | "joined">, next: ImportedTerms) {
+  if (!form.notices) return { tenant: false, owner: false };
   return { tenant: form.joined.tenant, owner: form.joined.owner && next.startDate <= form.facts.today
     && changedTerms(form.facts, next).some(field => field === "rentMinor" || field === "startDate" || field === "endDate") };
 }

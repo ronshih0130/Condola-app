@@ -2,6 +2,7 @@ import { exactDepositMonths, depositMonthsShown } from "../../lib/deposit-months
 import { changedTerms, depositAfterStart, termsApplyFrom, toldOnSave, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type TermsProblem } from "../../lib/imported-lease-terms";
 import { moneyLabel } from "../../server/format";
 import { mgt180Copy } from "./brand-v3-mgt180";
+import { mgt190 } from "./brand-v3-mgt190";
 import { brandV3TenantPayCopy } from "./brand-v3-tenant-pay";
 import { correctionMonth } from "./imported-lease-correction";
 
@@ -36,14 +37,17 @@ export function termsEffects(form: Pick<ImportedLeaseForm, "facts" | "fullBill">
   if (changed.has("rentMinor") || changed.has("dueDay")) {
     const item = !changed.has("dueDay") ? "新租金" : changed.has("rentMinor") ? "新租金和繳租日" : "新繳租日";
     const apply = termsApplyFrom(facts, next.startDate);
-    lines.push(apply.applies === "none" ? "這份租約之後不會再開立帳單，修改只會更新租約內容。"
+    if (apply.applies !== "none" || !apply.gaps.length) lines.push(apply.applies === "none" ? "這份租約之後不會再開立帳單，修改只會更新租約內容。"
       : apply.applies === "first" ? `${item}從第一張帳單開始適用。` : `${item}從 ${month(apply.month!)} 月的帳單開始適用。已開立的帳單不會更動。`);
     if (apply.gaps.length) lines.push(`${monthList(apply.gaps, year)} 月尚未在租多啦開立帳單，如有開立，也會適用。如租金已在其他地方收取，請勿開立。`);
   }
   const deposit = depositAfterStart(facts, next);
-  if (deposit) lines.push(deposit === "held" ? "起租日早於匯入日，因此押金改為待確認，不會列入帳單。" : "押金會列入第一張帳單。");
-  if (changed.has("endDate") && next.endDate) {
-    if (form.fullBill && !facts.leftOn) lines.push("修改到期日不會停止開立帳單，最後一個月也以整月計算。");
+  // With complete bills off, no bill ever carries the deposit.
+  if (deposit === "held") lines.push("起租日早於匯入日，因此押金改為待確認，不會列入帳單。");
+  else if (deposit === "billed" && form.fullBill) lines.push("押金會列入第一張帳單。");
+  // A planned or recorded move-out is where bills stop, so neither sentence holds then.
+  if (changed.has("endDate") && next.endDate && !facts.leftOn && !facts.plannedMoveOut) {
+    if (form.fullBill) lines.push("修改到期日不會停止開立帳單，最後一個月也以整月計算。");
     const nextDay = new Date(Date.parse(`${next.endDate}T00:00:00Z`) + 86_400_000).toISOString().slice(8, 10);
     if (facts.rentMonths.includes(next.endDate.slice(0, 7)) && nextDay !== "01") lines.push(`${month(next.endDate.slice(0, 7))} 月的帳單已依整月開立，不會更動。`);
   }
@@ -78,7 +82,8 @@ export function termsChanges(facts: ImportedLeaseFacts, next: ImportedTerms): { 
   return changedTerms(facts, next).map(key => ({ label: label[key], before: text(key, facts), after: text(key, next) }));
 }
 
-export function toldText(form: Pick<ImportedLeaseForm, "facts" | "joined">, next: ImportedTerms): string {
+export function toldText(form: Pick<ImportedLeaseForm, "facts" | "notices" | "joined">, next: ImportedTerms): string {
+  if (!form.notices) return mgt190.manual;
   const told = toldOnSave(form, next);
   return told.tenant ? "儲存後，已加入的租客會在租多啦收到通知，內容包含修改前後的條件，不含修改原因。" + (told.owner ? "屋主也會收到通知，只包含月租、起租日和到期日。" : "")
     : "租客尚未加入，不會收到通知，請自行告知。" + (told.owner ? "屋主會收到通知，只包含月租、起租日和到期日。" : "");

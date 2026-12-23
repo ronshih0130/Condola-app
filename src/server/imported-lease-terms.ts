@@ -6,7 +6,7 @@ import { asService } from "./b109b-run-split";
 import { EFFECTIVE_MOVE_OUT_NOTICE_SQL } from "./b089-effective-notice";
 import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { tx } from "./db";
-import { depositPolicyState, resolveDepositPolicy } from "./deposit-rules";
+import { depositPolicyState, resolveDepositPolicy, type DepositPolicy } from "./deposit-rules";
 import { FlowError, isDbTimeout } from "./errors";
 import { lockLeaseBrandOn, lockLeaseSigningOn } from "./lease-signing-void";
 import { requireOrgScope } from "./org-guard";
@@ -29,10 +29,12 @@ export type CorrectedTerms =
   | { state: "stale" | "signing" | "signed" | "settlement" }
   | { state: "renewal"; leaseId: string }
   | { state: "overlap"; leaseId: string; startDate: string; endDate: string | null }
+  /** The deposit limit for the new start date asks for a reason, or refuses. */
+  | { state: "deposit"; policy: DepositPolicy }
   | { state: "fields"; problems: TermsProblem[] };
 
 const NOTICE_FIELD = { rentMinor: "rent", depositMinor: "deposit", startDate: "startDate", endDate: "endDate", dueDay: "dueDay" } as const;
-type Row = Omit<ImportedLeaseFacts, "rentMinor" | "depositMinor" | "blocked" | "plannedMoveOut" | "depositDecides"> & {
+type Row = Omit<ImportedLeaseFacts, "rentMinor" | "depositMinor" | "blocked" | "plannedMoveOut" | "depositDecides" | "otherLease"> & {
   rentMinor: string; depositMinor: string; propertyId: string; renewalId: string | null;
 };
 // billed counts every bill row, as app.mgt201_deposit_decides in the database does. entryDay is the day mgt185a_stamp compares with.
@@ -60,18 +62,18 @@ async function readOn(client: Client, orgId: string, leaseId: string) {
   const row = (await client.query<Row>(FACTS_SQL, [orgId, leaseId])).rows[0];
   if (!row) return null;
   const more = await asService(client, async () => (await client.query<{ open: boolean; signed: boolean; settled: boolean; planned: string | null; decides: boolean;
-    paper: boolean; fullBill: boolean; tenantJoined: boolean; ownerJoined: boolean }>(
+    paper: boolean; fullBill: boolean; notices: boolean; otherLease: boolean; tenantJoined: boolean; ownerJoined: boolean }>(
     `SELECT coalesce(s.open, false) AS open, coalesce(s.signed, false) AS signed,
        (SELECT n.planned_on::text FROM ${EFFECTIVE_MOVE_OUT_NOTICE_SQL}($1,$2,$3::date) n) AS planned,
        m.settlement_sent AS settled, m.deposit_decides AS decides,
-       m.paper, m.full_bill AS "fullBill", m.tenant_joined AS "tenantJoined", m.owner_joined AS "ownerJoined"
+       m.paper, m.full_bill AS "fullBill", m.notices, m.other_lease AS "otherLease", m.tenant_joined AS "tenantJoined", m.owner_joined AS "ownerJoined"
        FROM app.mgt201_lease_facts($1,$2) m, (SELECT bool_or(${SIGNING_OPEN_SQL}) AS open, bool_or(v.status IN ('fully_signed','superseded') OR v.completed_at IS NOT NULL) AS signed
          FROM esign_cases ec JOIN esign_versions v ON v.case_id=ec.id WHERE ec.org_id=$1 AND ec.lease_id=$2) s`, [orgId, leaseId, row.today])).rows[0]);
   const { propertyId, renewalId, ...rest } = row;
   const facts: ImportedLeaseFacts = { ...rest, rentMinor: Number(row.rentMinor), depositMinor: Number(row.depositMinor),
-    plannedMoveOut: more.planned, depositDecides: more.decides,
+    plannedMoveOut: more.planned, depositDecides: more.decides, otherLease: more.otherLease,
     blocked: more.open ? { by: "signing" } : more.signed ? { by: "signed" } : more.settled ? { by: "settlement" } : renewalId ? { by: "renewal", leaseId: renewalId } : null };
-  return { facts, propertyId, paper: more.paper, fullBill: more.fullBill, joined: { tenant: more.tenantJoined, owner: more.ownerJoined } };
+  return { facts, propertyId, paper: more.paper, fullBill: more.fullBill, notices: more.notices, joined: { tenant: more.tenantJoined, owner: more.ownerJoined } };
 }
 
 /** For the lease page, inside its own admitted read. The caller has checked that this is an admin; null means no 「修改」. */
@@ -144,7 +146,7 @@ export async function correctImportedLease(input: Session, change: CorrectImport
       const policy = await resolveDepositPolicy(client, orgId, read.propertyId, next.startDate);
       const over = depositPolicyState(policy, months ?? next.depositMinor / next.rentMinor);
       const basis = changed.some(field => field === "rentMinor" || field === "depositMinor" || field === "startDate");
-      if (basis && (over === "block" || (over === "reason" && !depositReason))) throw new FlowError("errors.depositCap");
+      if (basis && (over === "block" || (over === "reason" && !depositReason))) return { state: "deposit", policy };
       const override = basis && over === "reason";
       await client.query("SELECT set_config('app.change_reason',$1,true), set_config('app.request_id',$2,true)",
         [reason, over === "warn" ? `${request}:warn` : request]);

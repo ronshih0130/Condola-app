@@ -153,7 +153,7 @@ test("MGT-201-AC8: a corrected start date decides the deposit again; a recorded 
   const earlier = await lease({ ...shared, address: "台北市大安區舊約路" + tel, startDate: START, endDate: "2030-12-31" });
   const next = await lease({ ...shared, address: "台北市大安區舊約路" + tel, startDate: "2031-01-01" }, earlier);
   assert.equal((await saved(next)).hold, "pending");
-  assert.equal((await facts(next)).depositDecides, false);
+  assert.deepEqual([(await facts(next)).depositDecides, (await facts(next)).otherLease, (await facts(recorded)).otherLease], [false, true, false]);
   assert.equal(await move(next, "2031-01-15"), "pending");
 
   const fns = (await h.db.query(`SELECT proname, prosecdef, proconfig::text AS config, has_function_privilege('authenticated', oid, 'EXECUTE') a,
@@ -166,8 +166,7 @@ test("MGT-201-AC8: a corrected start date decides the deposit again; a recorded 
 
 test("MGT-201-AC3: the deposit is an amount; above two months it needs a reason, also when only the rent went down", async () => {
   const id = await lease(), f = await facts(id);
-  await assert.rejects(correctImportedLease(admin, change(id, f, { rentMinor: 900000 })), { key: "errors.depositCap" });
-  await assert.rejects(correctImportedLease(admin, change(id, f, { depositMinor: 2000100 })), { key: "errors.depositCap" });
+  for (const over of [{ rentMinor: 900000 }, { depositMinor: 2000100 }]) assert.equal((await correctImportedLease(admin, change(id, f, over))).state, "deposit");
   assert.equal((await saved(id)).rent, "1000000");
   assert.deepEqual(await correctImportedLease(admin, change(id, f, { rentMinor: 900000, depositReason: "屋主同意" })), { state: "saved", depositWarn: false });
   assert.deepEqual([(await saved(id)).deposit, (await saved(id)).why], ["2000000", "屋主同意"]);
@@ -269,7 +268,7 @@ test("MGT-201-AC6: the correction and its notice are saved together, for each jo
   // Nobody has joined yet: the correction is saved and nobody is told.
   assert.equal((await correctImportedLease(admin, change(id, await facts(id), { dueDay: 6 }))).state, "saved");
   assert.equal(await count(id), 0);
-  assert.deepEqual((await form(id)).joined, { tenant: false, owner: false });
+  assert.deepEqual([(await form(id)).joined, (await form(id)).notices], [{ tenant: false, owner: false }, true]);
   const tenant = await join(who.tenant, "tenant"), owner = await join(who.owner, "owner");
   const co = (await one("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'合成同住人',true) RETURNING id", [ORG_ID])).id as string;
   await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, id, co]);
@@ -304,6 +303,15 @@ test("MGT-201-AC6: the correction and its notice are saved together, for each jo
   // A tenant who left the lease no longer sees it.
   await h.db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [id, co]);
   assert.deepEqual(await rows(coTenant), []);
+
+  // A former owner loses it, and the center being off means nobody is told, now or later.
+  await h.db.query("UPDATE property_owners SET effective_to=effective_from+1 WHERE owner_contact_id=$1", [who.owner]);
+  assert.deepEqual(await rows(owner), []);
+  await h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"notification_center_v2":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+  assert.equal((await form(id)).notices, false);
+  assert.equal((await correctImportedLease(admin, change(id, await facts(id), { dueDay: 13 }))).state, "saved");
+  assert.equal(await count(id), 2);
+  await h.db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"notification_center_v2":true}'::jsonb WHERE id=$1`, [ORG_ID]);
 
   // A lease that hasn't started: the tenant only.
   const later = await lease({ startDate: "2031-01-01" }), them = await people(later);

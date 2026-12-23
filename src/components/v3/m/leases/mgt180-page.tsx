@@ -325,7 +325,7 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
             startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={editing.version} />
         : query.edit === "terms" && lease.correction ? lease.correction.facts.blocked ? <ImportedLeaseTermsBlocked blocked={lease.correction.facts.blocked} />
           : <ImportedLeaseTermsForm key={lease.correction.facts.version} leaseId={id} form={lease.correction} settlementOn={settlementTab}
-              changedMeanwhile={query.changed === "1"} idempotencyKey={randomUUID()} action={actionCorrectImportedLease} />
+              changedMeanwhile={query.changed !== undefined} idempotencyKey={randomUUID()} action={actionCorrectImportedLease} />
         : query.saved === "terms" && lease.correction ? <LeaseTermsSaved text={t("i_saved")} />
         : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined} />
     {successor && <Mgt180Successor leaseId={successor} />}

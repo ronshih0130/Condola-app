@@ -18,9 +18,9 @@ const source = `
 type W = { calls: { input: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[]; mount: (props: unknown) => void };
 const facts: ImportedLeaseFacts = { version: "v1", currency: "TWD", rentMinor: 1200000, depositMinor: 2500000, startDate: "2025-05-01", endDate: "2027-04-30", dueDay: 5,
   depositReason: "屋主同意", today: "2026-12-22", entryMonth: "2026-10", entryDay: "2026-10-03", rentMonths: [], billed: false, billedMonth: null, leftOn: null,
-  plannedMoveOut: null, depositHeld: true, depositDecides: true, blocked: null };
+  plannedMoveOut: null, depositHeld: true, depositDecides: true, otherLease: false, blocked: null };
 const form = (over: Partial<ImportedLeaseFacts> = {}, rest: Partial<ImportedLeaseForm> = {}): ImportedLeaseForm => ({ facts: { ...facts, ...over },
-  policy: { regionalEnabled: false, ruleId: null, maxMonths: null, enforcement: null }, paper: false, fullBill: true, joined: { tenant: true, owner: true }, ...rest });
+  policy: { regionalEnabled: false, ruleId: null, maxMonths: null, enforcement: null }, paper: false, fullBill: true, notices: true, joined: { tenant: true, owner: true }, ...rest });
 
 test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep what was typed, one save", { timeout: 180000 }, async t => {
   const { build } = await import("esbuild");
@@ -38,7 +38,12 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
   assert.doesNotMatch(bundle.outputFiles[0].text, /pg_advisory|mgt201_notify/, "no server code in the browser bundle");
   const browser = await launchMountedBrowser();
   t.after(() => browser.close());
-  const open = async (props: { form: ImportedLeaseForm; settlementOn?: boolean; changedMeanwhile?: boolean }) => {
+  type Shown = { form: ImportedLeaseForm; settlementOn?: boolean; changedMeanwhile?: boolean };
+  const mount = async (page: Awaited<ReturnType<typeof browser.newPage>>, props: Shown) => {
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.evaluate(p => (window as unknown as W).mount(p), { settlementOn: false, ...props });
+  };
+  const open = async (props: Shown) => {
     const page = await browser.newPage({ viewport: { width: 390, height: 900 } });
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
@@ -46,8 +51,7 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
       return route.fulfill({ contentType: "text/html", body: '<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3><body><div id="root"></div></body></html>' });
     });
     await page.goto("http://127.0.0.1/m/leases/x?edit=terms");
-    await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    await page.evaluate(p => (window as unknown as W).mount(p), { settlementOn: false, ...props });
+    await mount(page, props);
     return page;
   };
   const calls = (page: Awaited<ReturnType<typeof open>>) => page.evaluate(() => (window as unknown as W).calls.map(c => c.input));
@@ -141,6 +145,33 @@ test("MGT-201 form mounted: effects, field errors, dialog, refusals that keep wh
     await save().click();
     await expect(page.getByRole("alert")).toHaveText("請填大於 0 的金額。");
     assert.deepEqual(await calls(page), []);
+
+    // Stale twice in a row: each answer loads the page again, so the dialog never hangs.
+    for (const at of [0, 1]) {
+      await page.getByLabel("月租", { exact: true }).fill("13000");
+      await save().click();
+      await page.getByRole("dialog").getByLabel("修改原因（必填）").fill("匯入時填錯");
+      await page.getByRole("dialog").getByRole("button", { name: "確認修改" }).click();
+      const before = page.url();
+      await Promise.all([page.waitForEvent("load"), answer(page, 0, { state: "stale" })]);
+      assert.match(page.url(), /\?edit=terms&changed=\d+#lease-terms$/);
+      assert.notEqual(page.url(), before);
+      if (at === 0) await mount(page, { form: form(), changedMeanwhile: true });
+    }
+    await page.close();
+  });
+
+  await t.test("a limit that only applies from the new start date asks for its reason; typed values stay", async () => {
+    page = await open({ form: form({ depositMinor: 2400000 }, { policy: { regionalEnabled: true, ruleId: "r", maxMonths: 3, enforcement: "override_required" } }) });
+    await page.getByLabel("起租日").fill("2026-11-01");
+    await save().click();
+    await page.getByRole("dialog").getByLabel("修改原因（必填）").fill("匯入時填錯");
+    await page.getByRole("dialog").getByRole("button", { name: "確認修改" }).click();
+    await answer(page, 0, { state: "deposit", policy: { regionalEnabled: true, ruleId: "s", maxMonths: 1, enforcement: "override_required" } });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByLabel("起租日")).toHaveValue("2026-11-01");
+    await page.getByLabel("超過設定上限的原因").fill("屋主同意");
+    await expect(save()).toBeEnabled();
     await page.close();
   });
 });

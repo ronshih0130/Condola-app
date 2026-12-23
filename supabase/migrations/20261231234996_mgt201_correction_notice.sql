@@ -513,9 +513,11 @@ BEGIN
   -- Only inside the correction itself: its audit row carries this transaction's request id.
   IF p_org::text IS DISTINCT FROM current_setting('app.active_org_id',true) OR NOT EXISTS (SELECT 1 FROM public.audit_log a
       WHERE a.org_id=p_org AND a.table_name='leases' AND a.row_id::text=p_lease::text AND a.action='update' AND a.actor_user_id=actor
-        AND a.request_id=current_setting('app.request_id',true) AND a.request_id LIKE 'mgt201:%') THEN
+        AND a.request_id=current_setting('app.request_id',true) AND a.request_id LIKE 'mgt201:%' AND a.xmin=pg_current_xact_id()::xid) THEN
     RAISE EXCEPTION 'MGT-201: no correction to tell about' USING ERRCODE='42501';
   END IF;
+  -- Without the center nobody could open it, and an old notice must not appear when it is turned on later. The dialog says so.
+  IF NOT app.j32_flag_on(p_org,'notification_center_v2') THEN RETURN; END IF;
   INSERT INTO app.mgt201_corrections(org_id,lease_id,actor_id,changes,applies,month,owner_told)
     SELECT p_org,p_lease,actor,p_changes,p_applies,p_month,
       -- The owner's unit page shows a lease once it has started.
