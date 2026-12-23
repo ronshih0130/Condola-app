@@ -2,6 +2,7 @@ import type { Client } from "pg";
 import { brandV2Enabled } from "../brand-v2";
 import { equalHash, lineHash, rejectLine } from "./login-token";
 import { HOLD_LIMIT } from "../person-lock";
+import { vendorLinkEnabledOn } from "../vendor-repair";
 import { channelOn, lineFlowColumns, type BrowserProof, type LineFlow } from "./login-link";
 
 /** Consumed OAuth flows authorize only V-LINK, never a token-only list or account session. */
@@ -19,9 +20,13 @@ export async function vendorMatchContextOn(c: Client, handle: string, proof: Bro
  return { f, jobToken: job?.token, back: job ? `/v/${encodeURIComponent(job.token)}` : "/v/liff" };
 }
 export type VendorMatchReview = { jobs: { id: string; description: string }[]; userId: string; identityId: string; orgId: string; snapshot?: string };
-/** remove/confirm must carry the snapshot digest the rendered V-LINK received; app.b101_review rejects any other. */
+/** remove/confirm must carry the snapshot digest the rendered V-LINK received; app.b101_review rejects any other.
+ * VEN-01: only while the company's vendor_link is in effect. Asked after the gateway, whose locks keep the answer the
+ * same until this transaction ends; a refusal takes back whatever the gateway wrote. */
 export async function vendorMatchReviewOn(c: Client, f: LineFlow, action: "list" | "remove" | "confirm", jobId?: string, snapshot?: string) {
  if (f.kind === "esign_identity") rejectLine(404, "not_found");
- return (await c.query<{ result: VendorMatchReview }>(`SELECT ${HOLD_LIMIT}, app.b101_review($1,$2,$3,$4,$5) result`,
+ const review = (await c.query<{ result: VendorMatchReview }>(`SELECT ${HOLD_LIMIT}, app.b101_review($1,$2,$3,$4,$5) result`,
   [f.id, brandV2Enabled(), action, jobId ?? null, snapshot ?? null])).rows[0].result;
+ if (!(await vendorLinkEnabledOn(c, f.org_id))) rejectLine(404, "not_found");
+ return review;
 }

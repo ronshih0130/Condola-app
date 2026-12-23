@@ -20,7 +20,7 @@ import { lineLoginEnabled } from "./demo";
 import { errorLogFields, FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
-import { answerInTime, connectionLost, dropSetUpsOn, dropStepsOn, endSessionsOn, HOLD_LIMIT, lockPersonOn, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
+import { answerInTime, connectionLost, dropSetUpsOn, dropStepsOn, endSessionsOn, HOLD_LIMIT, lockPersonOn, MAY_RESET, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
 import { authEmailTaken } from "./portal-login";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "./portal-tenant-gate";
 import {
@@ -802,6 +802,56 @@ export async function verifyRecoveryTokenHash(tokenHash: string) {
   return { ok: true as const, token };
 }
 
+/** The account that may set a new password: it has one, or its person proved this address with our code. Any other account
+ * signs in with LINE or joins with its invitation, so it is treated like an address without an account. A failed read
+ * sends nothing. */
+async function resettableAccount(email: string) {
+  try {
+    const row = await query<{ id: string }>(
+      `SELECT u.id::text AS id FROM auth.users u WHERE lower(u.email::text) = lower($1) AND ${MAY_RESET}`,
+      [email],
+    );
+    if (!row.rows[0]) return null;
+    if (await sandboxOnlyAccount(email)) {
+      console.warn("password reset skipped: sandbox org");
+      return null;
+    }
+    return row.rows[0].id;
+  } catch (error) {
+    console.error("password reset account", error instanceof Error ? error.message : "failed");
+    return null;
+  }
+}
+
+/** Admin generate_link does not send. The message goes out through our mail module. Never throws: a missing address,
+ * a failed call and a sent message all look the same to the caller. */
+async function sendRecoveryLink(url: string, service: string, email: string, requestOrigin: string, held?: MailHold) {
+  try {
+    if (!await resettableAccount(email)) return;
+    const response = await fetch(`${url.replace(/\/$/, "")}/auth/v1/admin/generate_link`, {
+      method: "POST",
+      headers: {
+        apikey: service,
+        Authorization: `Bearer ${service}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        type: "recovery",
+        email,
+        options: { redirect_to: passwordResetUrl(requestOrigin) },
+      }),
+    });
+    const link = response.ok ? parseGenerateLink(await response.json().catch(() => ({}))) : null;
+    if (!link) return;
+    const landing = new URL(passwordResetUrl(requestOrigin));
+    landing.searchParams.set("token_hash", link.hashedToken);
+    landing.searchParams.set("type", "recovery");
+    await deliverResetLink(email, landing.toString(), link.userId, held);
+  } catch (error) {
+    console.error("password reset", error instanceof Error ? error.message : "failed");
+  }
+}
+
 export async function requestPasswordReset(emailRaw: string, requestOrigin = "", meta: { ip?: string | null } = {}) {
   const email = normalizeEmail(emailRaw);
   if (!email) return { token: null as string | null };
@@ -817,55 +867,24 @@ export async function requestPasswordReset(emailRaw: string, requestOrigin = "",
     if (slot === "limit") return { token: null, limited: true as const };
     if (typeof slot === "object") held = slot;
   }
-  if (await sandboxOnlyAccount(email)) {
-    console.warn("password reset skipped: sandbox org");
-    return { token: null };
-  }
   const url = supabaseUrl();
   const service = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
   if (url && service) {
-    // Admin generate_link does not send. The message goes out through our mail module.
-    // A missing address, a failed call, and a sent message all look the same to the caller.
-    try {
-      const response = await fetch(`${url.replace(/\/$/, "")}/auth/v1/admin/generate_link`, {
-        method: "POST",
-        headers: {
-          apikey: service,
-          Authorization: `Bearer ${service}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          type: "recovery",
-          email,
-          options: { redirect_to: passwordResetUrl(requestOrigin) },
-        }),
-      });
-      const link = response.ok ? parseGenerateLink(await response.json().catch(() => ({}))) : null;
-      if (link) {
-        const landing = new URL(passwordResetUrl(requestOrigin));
-        landing.searchParams.set("token_hash", link.hashedToken);
-        landing.searchParams.set("type", "recovery");
-        await deliverResetLink(email, landing.toString(), link.userId, held);
-      }
-    } catch (error) {
-      console.error("password reset", error instanceof Error ? error.message : "failed");
-    }
+    // After the answer on Workers: how long it takes does not tell whether the address has an account.
+    await finishAfterResponse(sendRecoveryLink(url, service, email, requestOrigin, held));
     return { token: null };
   }
-  const user = await query<{ id: string }>(
-    `SELECT id::text AS id FROM auth.users WHERE lower(email) = lower($1)`,
-    [email],
-  );
-  if (!user.rows[0]) return { token: null };
+  const userId = await resettableAccount(email);
+  if (!userId) return { token: null };
   const token = newToken();
   await query(
     `INSERT INTO auth_password_resets (user_id, token_hash, expires_at) VALUES ($1, $2, now() + make_interval(mins => $3))`,
-    [user.rows[0].id, sha256(token), RESET_MINUTES],
+    [userId, sha256(token), RESET_MINUTES],
   );
-  await writeAudit(await primaryOrg(user.rows[0].id), user.rows[0].id, "password_reset_requested", {});
+  await writeAudit(await primaryOrg(userId), userId, "password_reset_requested", {});
   const link = `${passwordResetUrl(requestOrigin)}/${encodeURIComponent(token)}`;
   try {
-    await deliverResetLink(email, link, user.rows[0].id, held);
+    await deliverResetLink(email, link, userId, held);
   } catch (error) {
     console.error("password reset", error instanceof Error ? error.message : "failed");
   }
@@ -887,6 +906,8 @@ export async function completePasswordReset(input: {
     if ((input.type ?? "").trim() !== "recovery" || !(input.tokenHash ?? "").trim()) {
       return { ok: false as const, error: "expired" as const };
     }
+    // Before the provider spends the link: it would also count this as a sign-in.
+    if ((await describeRecoveryHash(input.tokenHash ?? "", "recovery")) !== "ready") return { ok: false as const, error: "expired" as const };
     const verified = await verifyRecoveryTokenHash(input.tokenHash ?? "");
     if (!verified.ok) return { ok: false as const, error: "expired" as const };
     token = verified.token;
@@ -894,17 +915,28 @@ export async function completePasswordReset(input: {
   return resetPassword(token, input.password, input.confirm);
 }
 
+/** A link of ours that may still be used. A failed read refuses it like an old link; only the log tells them apart. */
+async function openReset(token: string) {
+  try {
+    const row = await query<{ user_id: string; expires_at: Date; used_at: Date | null; may_reset: boolean }>(
+      `SELECT user_id::text, expires_at, used_at,
+              EXISTS (SELECT 1 FROM auth.users u WHERE u.id = user_id AND ${MAY_RESET}) AS may_reset
+         FROM auth_password_resets WHERE token_hash = $1`,
+      [sha256(token)],
+    );
+    const reset = row.rows[0];
+    return reset?.may_reset && !reset.used_at && reset.expires_at.getTime() > Date.now() ? reset : null;
+  } catch (error) {
+    console.error("reset link", error instanceof Error ? error.message : "failed");
+    return null;
+  }
+}
+
 export async function resetPassword(token: string, password: string, confirm: string) {
   if (password !== confirm) return { ok: false as const, error: "mismatch" as const };
   if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const };
-  const row = await query<{ id: string; user_id: string; expires_at: Date; used_at: Date | null }>(
-    `SELECT id::text, user_id::text, expires_at, used_at FROM auth_password_resets WHERE token_hash = $1`,
-    [sha256(token)],
-  );
-  const reset = row.rows[0];
-  if (!reset || reset.used_at || reset.expires_at.getTime() <= Date.now()) {
-    return { ok: false as const, error: "expired" as const };
-  }
+  const reset = await openReset(token);
+  if (!reset) return { ok: false as const, error: "expired" as const };
   await setUserPassword(reset.user_id, password);
   await query(`UPDATE auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, [reset.user_id]);
   const account = await query<{ email: string }>(`SELECT email FROM auth.users WHERE id = $1`, [reset.user_id]);
@@ -914,13 +946,7 @@ export async function resetPassword(token: string, password: string, confirm: st
 }
 
 export async function describeReset(token: string) {
-  const row = await query<{ expires_at: Date; used_at: Date | null }>(
-    `SELECT expires_at, used_at FROM auth_password_resets WHERE token_hash = $1`,
-    [sha256(token)],
-  );
-  const reset = row.rows[0];
-  if (!reset || reset.used_at || reset.expires_at.getTime() <= Date.now()) return "expired" as const;
-  return "ready" as const;
+  return await openReset(token) ? "ready" as const : "expired" as const;
 }
 
 /** A recovery hash is ready only while its sent time is inside the 60-minute window. */
@@ -941,8 +967,9 @@ function pgCode(error: unknown) {
  */
 async function readRecoverySentAt(sql: string, hash: string, now: number): Promise<"ready" | "expired" | "missing"> {
   try {
-    const row = await query<{ sent_at: Date | null }>(sql, [hash]);
+    const row = await query<{ sent_at: Date | null; may_reset: boolean }>(sql, [hash]);
     if (!row.rows[0]) return "missing";
+    if (!row.rows[0].may_reset) return "expired";
     return recoverySentAtStatus(row.rows[0].sent_at, now);
   } catch (error) {
     const code = pgCode(error);
@@ -958,13 +985,13 @@ export async function describeRecoveryHash(tokenHash: string, type: string, now 
   if (!hash || type.trim().toLowerCase() !== "recovery") return "expired";
   if (!process.env.DATABASE_URL) return "expired";
   const fromUser = await readRecoverySentAt(
-    `SELECT recovery_sent_at AS sent_at FROM auth.users WHERE recovery_token = $1 AND recovery_token <> ''`,
+    `SELECT recovery_sent_at AS sent_at, ${MAY_RESET} AS may_reset FROM auth.users u WHERE recovery_token = $1 AND recovery_token <> ''`,
     hash,
     now,
   );
   if (fromUser !== "missing") return fromUser;
   const fromToken = await readRecoverySentAt(
-    `SELECT coalesce(u.recovery_sent_at, t.created_at AT TIME ZONE 'UTC') AS sent_at
+    `SELECT coalesce(u.recovery_sent_at, t.created_at AT TIME ZONE 'UTC') AS sent_at, ${MAY_RESET} AS may_reset
        FROM auth.one_time_tokens t
        JOIN auth.users u ON u.id = t.user_id
       WHERE t.token_hash = $1 AND t.token_type::text = 'recovery_token'`,

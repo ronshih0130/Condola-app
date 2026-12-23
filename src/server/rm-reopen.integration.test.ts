@@ -538,7 +538,8 @@ function changedTables(before: Map<string, string>, after: Map<string, string>) 
 // Spec-Change: CoS 2026-12-11 RM-REOPEN bell
 test("PLT-55-AC5: center ON, handoff OFF, all other send flags ON gives just one vendor bell", async () => {
   await bellFlags(false);
-  const f = await fixture(), vendor = await vendorAccount();
+  const f = await fixture(), vendor = await vendorAccount(), privateTitle = "示範房客 0900-000-000 廚房水龍頭漏水";
+  await db.query("UPDATE public.maintenance_tickets SET title=$2 WHERE id=$1", [f.ticket, privateTitle]);
   await claimJob(f, vendor);
   await close(f);
   const keys = sendFlags();
@@ -576,10 +577,21 @@ test("PLT-55-AC5: center ON, handoff OFF, all other send flags ON gives just one
   assert.ok(row.bell);
   assert.deepEqual([row.job, row.contact, row.principal, row.persona, row.center_persona],
     [f.job, f.contact, vendor.user, "vendor", "vendor_job"]);
-  const expected = `${row.company}已於 ${row.date} 重開「${row.title}」，請再約時間。`;
-  const items = (await centerVendorAccountPage(vendor.credential, ORG_ID)).items.filter(i => i.kind === "vendor_case_reopened");
-  assert.deepEqual(items.map(i => [i.recipient_id, i.title]), [[row.bell, expected]]);
-  assert.equal((await centerVendorAccountOpen(vendor.credential, ORG_ID, row.bell))?.destination?.ref, f.job);
+  // Spec-Change: VEN-01, the message names the repair by the shared text, else by its category; the title is the tenant's own words.
+  assert.equal(row.title, privateTitle);
+  await db.query("UPDATE public.maintenance_tickets SET repair_category='漏水' WHERE id=$1", [f.ticket]);
+  for (const [shared, words] of [["廚房水龍頭漏水", "廚房水龍頭漏水"], ["廚房漏水\n先關水", "廚房漏水 先關水"], [null, "漏水"]]) {
+    await db.query("UPDATE public.repair_vendor_jobs SET shared_description=$2,sharing_approved_by=$3 WHERE id=$1", [f.job, shared, USERS.admin]);
+    const list = await centerVendorAccountPage(vendor.credential, ORG_ID);
+    assert.deepEqual(list.items.filter(i => i.kind === "vendor_case_reopened").map(i => [i.recipient_id, i.title, i.read_at]),
+      [[row.bell, `${row.company}已於 ${row.date} 重開「${words}」，請再約時間。`, null]], "listing marks nothing as read");
+    assert.doesNotMatch(JSON.stringify(list), /示範房客|0900-000-000/);
+  }
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM app.b028_center_reads WHERE recipient_id=$1", [row.bell])).rows[0].n, 0);
+  const opened = await centerVendorAccountOpen(vendor.credential, ORG_ID, row.bell);
+  assert.equal(opened?.destination?.ref, f.job);
+  assert.equal(opened?.item.title, `${row.company}已於 ${row.date} 重開「漏水」，請再約時間。`);
+  assert.doesNotMatch(JSON.stringify(opened), /示範房客|0900-000-000/);
   assert.equal(await centerVendorAccountOpen(vendor.credential, ORG2_ID, row.bell), null);
   const tenant: Session = { ...admin, kind: "tenant", role: null, userId: lease.user, sessionId: tenantSession, leaseId: lease.id };
   const ownerUser = (await db.query(`SELECT c.user_id FROM public.property_owners po JOIN public.contacts c

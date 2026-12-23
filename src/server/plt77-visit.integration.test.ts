@@ -266,10 +266,12 @@ test("PLT-77-AC11: a time without an estimate ends the same way, and a new one c
   assert.equal(await notice(agreed), null);
 });
 
-test("PLT-77-AC11: an older link without a sharing step ends, because it shows the repair's own text", async () => {
+// Spec-Change: VEN-01 — without `vendor_link` the link is the waiting page, also before the join is cancelled; that it ends then is as before.
+test("PLT-77-AC11: an older link without a sharing step ends", async () => {
   const f = await joined(), r = await repair(f, { choice: "authorised_entry" });
   await linkFlag(false);
-  assert.ok((await vendorSees(r)).oldText);
+  assert.equal((await vendorSees(r)).oldText, false);
+  assert.equal((await loadVendorJob(r.token))?.vendorLink?.sharingApproved, false);
   await cancel(f);
   assert.equal((await one("SELECT active FROM repair_vendor_jobs WHERE id=$1", [r.job])).active, false);
   assert.equal(await loadVendorJob(r.token), null);
