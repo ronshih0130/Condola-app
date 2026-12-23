@@ -4,6 +4,7 @@ import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
 import React from "react";
@@ -102,7 +103,7 @@ for (const place of PLACES) {
     for (const [shown, change] of [[`${now.terms}.${other}`, "privacy"], [`${other}.${now.privacy}`, "terms"], [`${other}.${other}`, "both"]]) {
       assert.deepEqual(await send(shown), { change, shown: current });
     }
-    // A page from before this check sends nothing, and gets the text again.
+    // A form that doesn't name its text comes back with the current one.
     for (const shown of [undefined, "", "tampered"]) assert.equal(await send(shown), place.again);
     assert.deepEqual(at.written, []);
     // The next click sends what the refusal gave back.
@@ -195,57 +196,97 @@ test("guard: every server entry that reads one of the two ticks compares the tex
 
 // ---- what the page says ----
 test("the sentences: each text by its own name, in both languages, and only the current ones", () => {
-  assert.deepEqual([zh.i_terms_changed_both, zh.i_terms_changed_terms, zh.i_terms_changed_privacy, partnerConsentStrings["zh-TW"].changed], [
+  assert.deepEqual([zh.i_terms_changed_both, zh.i_terms_changed_terms, zh.i_terms_changed_privacy, zh.i_terms_changed_unknown, partnerConsentStrings["zh-TW"].changed, partnerConsentStrings["zh-TW"].unnamed], [
     "《服務條款》或《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選。", "《服務條款》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選。",
-    "《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選。", "《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選兩個方框。"]);
-  assert.deepEqual([en.i_terms_changed_both, en.i_terms_changed_terms, en.i_terms_changed_privacy, partnerConsentStrings.en.changed], [
+    "《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選。", "尚未儲存你的同意。請閱讀《服務條款》與《隱私權政策》後再勾選。",
+    "《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選兩個方框。", "尚未儲存你的同意。請閱讀《隱私權政策》後再勾選兩個方框。"]);
+  assert.deepEqual([en.i_terms_changed_both, en.i_terms_changed_terms, en.i_terms_changed_privacy, en.i_terms_changed_unknown, partnerConsentStrings.en.changed, partnerConsentStrings.en.unnamed], [
     "The Terms of Service or the Privacy Policy have been updated, so your agreement wasn't saved. Please read them again, then check the box.",
     "The Terms of Service have been updated, so your agreement wasn't saved. Please read them again, then check the box.",
     "The Privacy Policy has been updated, so your agreement wasn't saved. Please read it again, then check the box.",
-    "The Privacy Policy has been updated, so your agreement wasn't saved. Please read it again, then check both boxes."]);
+    "Your agreement wasn't saved. Please read the Terms of Service and the Privacy Policy, then check the box.",
+    "The Privacy Policy has been updated, so your agreement wasn't saved. Please read it again, then check both boxes.",
+    "Your agreement wasn't saved. Please read the Privacy Policy, then check both boxes."]);
 });
 
-test("a page that was opened again shows the sentence, an empty tick, the links and the current checksum", async () => {
+test("a page that was opened again says that nothing was saved, not that a text changed; empty tick, links, current checksum", async () => {
   const page = renderToStaticMarkup(<ConsentGateForm shown={current} action={async () => {}} variant="service" next="/m" error="terms" titleKey="i_reconsent_title" />);
-  assert.ok(page.includes(zh.i_terms_changed_both)); assert.ok(!page.includes(zh.i_reconsent_error));
+  assert.ok(page.includes(zh.i_terms_changed_unknown)); assert.ok(!page.includes(zh.i_reconsent_error)); assert.ok(!page.includes("已更新"));
   assert.ok(page.includes(`name="shownTerms" value="${current}"`)); assert.match(page, /href="\/terms"/); assert.match(page, /href="\/privacy"/);
   assert.doesNotMatch(page, /checked=""/);
   const documents = (await verifiedPartnerDocuments("en", partnerTestRuntime()))!;
   const screen = (error?: string) => renderToStaticMarkup(<PartnerConsentScreen locale="en" documents={documents} admin name="Mei" action={async () => {}} logout={async () => {}} error={error} />);
-  assert.match(screen("terms"), /data-testid="terms-changed"/); assert.doesNotMatch(screen(), /terms-changed/);
+  assert.match(screen("terms"), /data-testid="terms-changed"/); assert.doesNotMatch(screen("terms"), /has been updated/); assert.doesNotMatch(screen(), /terms-changed/);
   assert.ok(!screen("terms").includes(partnerConsentStrings.en.required), "one sentence, not two");
   assert.ok(screen().includes(`name="shownPrivacy" value="${documents[0].sha256}"`));
 });
 
-// ---- a page from before a release ----
-const post = (path: string, body = "1_name=Mei", more: Record<string, string> = {}) => new Request(`https://app.test${path}`, { method: "POST", body,
-  headers: { "next-action": "4".repeat(42), "content-length": String(body.length), ...more } });
+// ---- a page of an earlier release ----
+/** The request as React's own client writes it: a form's fields get a number in front, other values are JSON. */
+Object.assign(globalThis, { __webpack_require__: Object.assign(() => {}, { u: () => "" }) }); // the client expects a bundler
+const { encodeReply } = createRequire(import.meta.url)("next/dist/compiled/react-server-dom-webpack/client.browser") as { encodeReply(args: unknown[]): Promise<string | FormData> };
+const post = async (path: string, ...args: unknown[]) => {
+  const body = await encodeReply(args), plain = new Request("https://app.test/", { method: "POST", body }), bytes = await plain.clone().arrayBuffer();
+  return new Request(`https://app.test${path}`, { method: "POST", body: bytes, headers: { "next-action": "4".repeat(42),
+    "content-type": plain.headers.get("content-type")!, "content-length": String(bytes.byteLength) } });
+};
 const unknownAction = () => new Response("Server action not found.", { status: 404, headers: { "x-nextjs-action-not-found": "1", "content-type": "text/plain" } });
+const same = async (request: Request, response = unknownAction()) => assert.ok(await staleForms(async () => response)(request, {}, {}) === response, "another answer than the server's");
+const TICKS = { consent: "on" }, BOTH = { partnerConsent: "on", partnerAuthority: "on" };
+/** Every form that accepts a text, with what it sends. The two 3.0 sign-up forms also send their last answer. */
+const ACCEPTING: [path: string, args: unknown[]][] = [
+  ["/signup", [form({ email: "a@example.test", password: "Fresh1234", ...TICKS })]],
+  ["/signup", ["", form({ email: "a@example.test", password: "Fresh1234", ...TICKS })]],
+  ["/signup/firm?error=consent", [form({ kind: "firm", name: "North", ...BOTH })]],
+  ["/signup/firm", ["", form({ name: "North", ...BOTH })]],
+  ["/consent?next=%2Fm", [form({ next: "/m", ...TICKS })]],
+  ["/consent/portal?next=%2Ft&v=3", [form({ next: "/t", v: "3", ...TICKS })]],
+  ["/accept/abc?mode=create", [form({ token: "abc", mode: "create", ...TICKS })]],
+  ["/partner-consent", [form({ consenterName: "Mei", ...BOTH })]],
+];
 
-test("an earlier page's form ends in the same page, loaded anew, not in an error", async () => {
-  for (const path of ["/partner-consent", "/consent?next=%2Fm", "/consent/portal?next=%2Ft&v=3", "/signup", "/signup/firm?error=consent", "/accept/abc?mode=create"]) {
-    const answer = await staleForms(async () => unknownAction())(post(path), {}, {});
+test("a form with a tick that doesn't name its text ends in the same page, loaded anew, not in an error", async () => {
+  for (const [path, args] of ACCEPTING) {
+    const answer = await staleForms(async () => unknownAction())(await post(path, ...args), {}, {});
     const [to, how] = answer.headers.get("x-action-redirect")!.split(";"), was = new URL(path, "https://app.test"), url = new URL(to, was);
     assert.deepEqual([answer.status, how, url.pathname, url.searchParams.get("error"), url.searchParams.get("next")], [303, "replace", was.pathname, "terms", was.searchParams.get("next")]);
     assert.deepEqual([answer.headers.get("x-nextjs-action-not-found"), answer.headers.get("content-type"), await answer.text()], [null, null, ""]);
   }
 });
 
-test("a page that sends what it showed handles an unknown form itself; all other answers go through untouched", async () => {
-  const same = async (request: Request, response: Response) => assert.equal(await staleForms(async () => response)(request, {}, {}), response);
-  await same(post("/signup", 'name="1_shownTerms"'), unknownAction());
-  await same(post("/partner-consent", 'name="1_shownPrivacy"'), unknownAction());
-  await same(post("/m/leases"), unknownAction());
-  await same(post("/join"), unknownAction());
+test("checking a partner code on the sign-up page gets the server's own answer", async () => {
+  await same(await post("/signup", "FRIEND"));
+  await same(await post("/signup", "consent")); // whatever is typed as the code
+});
+
+test("signing in on an invitation gets the server's own answer", async () => {
+  await same(await post("/accept/abc", form({ token: "abc", mode: "signin", email: "a@example.test", password: "Fresh1234" })));
+  await same(await post("/accept/abc", form({ token: "abc", mode: "signin", email: "consent", password: "partnerConsent" })));
+});
+
+test("signing out on the company's confirmation gets the server's own answer", async () => {
+  await same(await post("/partner-consent", new FormData()));
+  await same(await post("/partner-consent"));
+});
+
+test("a form that names its text handles an unknown answer itself; all other answers go through untouched", async () => {
+  for (const [path, args] of ACCEPTING) {
+    const named = args.at(-1) as FormData, data = new FormData();
+    data.set(named.has("consent") ? lib.SHOWN_TERMS_FIELD : lib.SHOWN_PRIVACY_FIELD, current);
+    for (const [name, value] of named) data.set(name, value);
+    await same(await post(path, ...args.slice(0, -1), data));
+  }
+  await same(await post("/m/leases", form(TICKS)));
+  await same(await post("/join", form(TICKS)));
   await same(new Request("https://app.test/consent"), new Response("page"));
-  await same(post("/consent"), new Response("flight", { headers: { "x-action-redirect": "/m;push" } }));
-  await same(post("/consent"), new Response("flight", { headers: { "x-action-redirect": "/consent?next=%2Fm&error=consent;push" } }));
+  await same(await post("/consent", form(TICKS)), new Response("flight", { headers: { "x-action-redirect": "/m;push" } }));
+  await same(await post("/consent", form(TICKS)), new Response("flight", { headers: { "x-action-redirect": "/consent?next=%2Fm&error=consent;push" } }));
 });
 
 test("the page is loaded anew when the text it had shown is unknown; cookies stay", async () => {
   const headers = new Headers({ "x-action-redirect": "/consent?next=%2Fm&error=terms;push", "content-type": "text/x-component" });
   headers.append("set-cookie", "a=1"); headers.append("set-cookie", "b=2");
-  const answer = await staleForms(async () => new Response("flight", { status: 303, headers }))(post("/consent"), {}, {});
+  const answer = await staleForms(async () => new Response("flight", { status: 303, headers }))(await post("/consent", form(TICKS)), {}, {});
   assert.deepEqual([answer.headers.get("x-action-redirect"), answer.headers.get("content-type"), answer.headers.getSetCookie(), await answer.text()],
     ["/consent?next=%2Fm&error=terms;push", null, ["a=1", "b=2"], ""]);
 });

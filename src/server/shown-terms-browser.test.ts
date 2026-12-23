@@ -25,6 +25,7 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
         partner: l => <PartnerConsentScreen locale={l} documents={doc} admin name="Stored" action={act} logout={act} />,
         firm: () => <FirmSteps partnerCode="" partnerDocuments={doc} />, firm3: () => <FirmV3 partnerDocuments={doc} />, join: () => <TeamJoin shown={old} />,
         accept: l => <InviteAcceptV3 shown={old} locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
+        signin: l => <InviteAcceptV3 shown={old} locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="signin" error="" />,
       };
       let root; window.calls = []; window.mount = (what, locale = "zh-TW") => { root?.unmount(); window.calls = []; window.answer = "refuse";
         root = createRoot(document.getElementById("root")); root.render(<LocaleProvider locale={locale}>{forms[what](locale)}</LocaleProvider>); };
@@ -126,5 +127,30 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
   await page.waitForFunction(() => document.querySelector<HTMLInputElement>('form [name="email"]')?.value === "mei@example.test");
   assert.deepEqual([await field("password").inputValue(), await field("consent").isChecked(), await page.evaluate(() => sessionStorage.length)], ["", false, 0]);
   await open("/signup"); await mount("signup"); assert.equal(await field("email").inputValue(), "");
+
+  // The company form of two steps: what was typed waits until its fields are there.
+  const details = async () => { for (const step of ["kind-firm", "kind-next"]) await page.getByTestId(step).click(); };
+  const company = { name: "North", contactName: "Mei", phone: "0912345678", partnerCode: "FRIEND" };
+  await open("/signup/firm"); await mount("firm"); await page.evaluate(() => { (window as unknown as Page).answer = "unknown"; });
+  await details();
+  for (const [name, value] of Object.entries(company)) await field(name).fill(value);
+  for (const tick of ["partnerConsent", "partnerAuthority"]) await field(tick).check();
+  const again = page.waitForEvent("load");
+  await page.locator("[data-testid=firm-submit]:not([disabled])").click(); await again;
+  await page.addScriptTag({ content: bundle.outputFiles[0].text }); await mount("firm"); await page.waitForTimeout(50);
+  await details();
+  await page.waitForFunction(() => document.querySelector<HTMLInputElement>('form [name="name"]')?.value === "North");
+  for (const [name, value] of Object.entries(company)) assert.equal(await field(name).inputValue(), value, `company ${name}`);
+  for (const tick of ["partnerConsent", "partnerAuthority"]) assert.equal(await field(tick).isChecked(), false);
+
+  // Signing in on an invitation stays signing in, with the Email and without a word about the texts.
+  await open("/accept/t"); await mount("signin"); await page.evaluate(() => { (window as unknown as Page).answer = "unknown"; });
+  await field("email").fill("mei@example.test"); await field("password").fill("Synthetic1234");
+  const signin = page.waitForEvent("load");
+  await page.locator("form button[type=submit]").click(); await signin;
+  assert.equal(new URL(page.url()).search, "?mode=signin");
+  await page.addScriptTag({ content: bundle.outputFiles[0].text }); await mount("signin");
+  await page.waitForFunction(() => document.querySelector<HTMLInputElement>('form [name="email"]')?.value === "mei@example.test");
+  assert.deepEqual([await field("password").inputValue(), await page.getByTestId("terms-changed").count()], ["", 0]);
   assert.deepEqual(failures, []);
 });

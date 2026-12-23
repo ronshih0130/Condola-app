@@ -136,7 +136,7 @@ export type InviteAcceptMode = "create" | "signin";
 export function InviteAcceptV3({ shown, termsChanged = false, locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false, joinHere }: {
   /** Checksums of the texts behind the links of the Email join. */
   shown: string;
-  /** The page came back because the text it was opened with is unknown. */
+  /** The page came back because its form didn't name the text it showed. */
   termsChanged?: boolean;
   /** PLT-76-AC11: show the one card, with the document versions its boxes point to. */
   joinHere?: LegalVersions;
@@ -208,7 +208,7 @@ export function InviteAcceptV3({ shown, termsChanged = false, locale, token, act
       <span>{t("i_password_confirm")}</span>
       <input className="inv-v3-inp" name="confirm" type="password" required autoComplete="new-password" data-testid="invite-v3-confirm" />
     </label> : null}
-    {create ? <LegalConsentCheckbox shown={terms.shown} changed={terms.refusal?.change ?? (termsChanged ? "both" : undefined)}
+    {create ? <LegalConsentCheckbox shown={terms.shown} changed={terms.refusal?.change ?? (termsChanged ? "unknown" : undefined)}
       variant="portal" checked={agreed} onChange={setAgreed} showError={terms.reopened && !agreed}
       labelTestId="invite-v3-consent-label" inputTestId="invite-v3-consent" termsTestId="invite-v3-terms"
       privacyTestId="invite-v3-privacy" errorTestId="invite-v3-consent-error" /> : null}

@@ -1585,6 +1585,7 @@
  "i_terms_changed_both": "The Terms of Service or the Privacy Policy have been updated, so your agreement wasn't saved. Please read them again, then check the box.",
  "i_terms_changed_terms": "The Terms of Service have been updated, so your agreement wasn't saved. Please read them again, then check the box.",
  "i_terms_changed_privacy": "The Privacy Policy has been updated, so your agreement wasn't saved. Please read it again, then check the box.",
+ "i_terms_changed_unknown": "Your agreement wasn't saved. Please read the Terms of Service and the Privacy Policy, then check the box.",
  "i_signup_have": "Already have an account? Sign in",
  "i_signup_dup": "This email is already registered",
  "i_signup_verify_title": "Confirm your email",

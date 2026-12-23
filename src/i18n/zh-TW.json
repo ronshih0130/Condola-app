@@ -1585,6 +1585,7 @@
  "i_terms_changed_both": "《服務條款》或《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選。",
  "i_terms_changed_terms": "《服務條款》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選。",
  "i_terms_changed_privacy": "《隱私權政策》已更新，因此尚未儲存你的同意。請重新閱讀後再勾選。",
+ "i_terms_changed_unknown": "尚未儲存你的同意。請閱讀《服務條款》與《隱私權政策》後再勾選。",
  "i_signup_have": "已經有帳號？登入",
  "i_signup_dup": "這個電子郵件已經註冊過了",
  "i_signup_verify_title": "請到信箱確認電子郵件",

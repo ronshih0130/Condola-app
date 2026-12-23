@@ -114,7 +114,7 @@ export function SignupForm({ shown, error, unitQr }: { shown: string; error?: st
       </div>
       <LegalConsentCheckbox
         shown={terms.shown}
-        changed={terms.refusal?.change ?? (error === TERMS_CHANGED ? "both" : undefined)}
+        changed={terms.refusal?.change ?? (error === TERMS_CHANGED ? "unknown" : undefined)}
         variant="service"
         checked={agreed}
         onChange={(value) => {

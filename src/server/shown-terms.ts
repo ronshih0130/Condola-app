@@ -26,8 +26,8 @@ export async function compareShownTerms(shown: unknown): Promise<TermsRefusal | 
 
 /**
  * Call it before anything is read or written for a ticked box. Null: go on. Otherwise return the refusal to the form,
- * which stays as it is, with an empty tick. A page from before this check doesn't send the field: `again` redirects to
- * that page with `error=terms`, and stale-form.mjs makes the browser load it anew.
+ * which stays as it is, with an empty tick. When the form doesn't name its text, as on a page of an earlier release,
+ * `again` redirects to that page with `error=terms`, and stale-form.mjs makes the browser load it anew.
  */
 export async function refuseOtherTerms(form: FormData, again: () => never): Promise<TermsRefusal | null> {
   if (form.get("consent") !== "on") return null;

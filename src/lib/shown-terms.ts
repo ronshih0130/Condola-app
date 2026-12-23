@@ -8,7 +8,8 @@ export type LegalChecksums = { terms: string; privacy: string };
 export const SHOWN_TERMS_FIELD = "shownTerms";
 /** The hidden field of the company's confirmation, which is about the privacy policy alone. */
 export const SHOWN_PRIVACY_FIELD = "shownPrivacy";
-/** `error=` of a page that comes back because the text it was opened with is unknown. */
+/** `error=` of a page that comes back because its form didn't name the text it showed. Whether a text changed isn't
+ * known then, so the page says only that nothing was saved. */
 export const TERMS_CHANGED = "terms";
 
 export const isChecksum = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);

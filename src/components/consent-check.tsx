@@ -33,8 +33,8 @@ export function LegalConsentCheckbox({
 }: {
   /** Checksums of the texts behind the two links; the form sends them back. Null only where the tick isn't sent by a form. */
   shown: string | null;
-  /** The last submit was refused because this text is another one now. */
-  changed?: TermsChange;
+  /** The last submit saved nothing: this text is another one now, or the form didn't name it. */
+  changed?: TermsChange | "unknown";
   variant: "service" | "portal";
   checked?: boolean;
   onChange?: (checked: boolean) => void;
@@ -147,7 +147,7 @@ export function ConsentGateForm({
       {marker ? <input type="hidden" name="v" value={marker} /> : null}
       <LegalConsentCheckbox
         shown={terms.shown}
-        changed={terms.refusal?.change ?? (error === TERMS_CHANGED ? "both" : undefined)}
+        changed={terms.refusal?.change ?? (error === TERMS_CHANGED ? "unknown" : undefined)}
         variant={variant}
         checked={agreed}
         onChange={(value) => {

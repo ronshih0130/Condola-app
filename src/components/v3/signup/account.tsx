@@ -37,7 +37,7 @@ export function AccountV3({ shown, error: opened }: { shown: string; error?: str
       if (revision.current===rev) setNote(state==="empty" ? "" : state==="valid" ? c.valid : state==="invalid" ? c.invalid : c.unavailable);
     }} /></label>
     <p className="hint">{c.codeHint}</p><p aria-live="polite">{note}</p>
-    <LegalConsentCheckbox shown={terms.shown} changed={terms.refusal?.change ?? (opened === TERMS_CHANGED ? "both" : undefined)} showError={terms.reopened && !agreed} variant="service" labelTestId="signup-consent-label" inputTestId="signup-consent" termsTestId="signup-terms" privacyTestId="signup-privacy" errorTestId="signup-consent-error" checked={agreed} onChange={setAgreed} />
+    <LegalConsentCheckbox shown={terms.shown} changed={terms.refusal?.change ?? (opened === TERMS_CHANGED ? "unknown" : undefined)} showError={terms.reopened && !agreed} variant="service" labelTestId="signup-consent-label" inputTestId="signup-consent" termsTestId="signup-terms" privacyTestId="signup-privacy" errorTestId="signup-consent-error" checked={agreed} onChange={setAgreed} />
     <button type="submit" data-testid="signup-primary" className="btn pri" disabled={pending || !agreed}>{error ? c.retry : c.createAccount}</button>
     <a href="/login">{c.login}</a>
   </form></SignupShell>;

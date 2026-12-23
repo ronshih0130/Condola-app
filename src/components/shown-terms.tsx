@@ -16,15 +16,21 @@ function typed(form: HTMLFormElement): Typed {
       ? [[field.name, field.value] as [string, string]] : []);
 }
 
-function putBack(form: HTMLFormElement, values: Typed) {
+/** Returns what has no field in the form yet. */
+function putBack(form: HTMLFormElement, values: Typed): Typed {
+  const waiting: Typed = [];
   for (const [name, value] of values) {
     const field = form.elements.namedItem(name);
-    if (!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement)) continue;
+    if (!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement)) {
+      waiting.push([name, value]);
+      continue;
+    }
     if (field.value === value || field instanceof HTMLInputElement && field.readOnly) continue;
     // React keeps its own value of a controlled field: set the element's, then tell it.
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
     field.dispatchEvent(new Event(field instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
   }
+  return waiting;
 }
 
 /**
@@ -38,6 +44,10 @@ export function useShownTerms<R extends TermsRefusal = TermsRefusal>(served: str
   const [refused, setRefused] = useState(false);
   const [reopened, setReopened] = useState(false);
   const form = useRef<HTMLFormElement | null>(null);
+  const waiting = useRef<Typed>([]);
+  const fill = useCallback(() => {
+    if (form.current && waiting.current.length) waiting.current = putBack(form.current, waiting.current);
+  }, []);
 
   // A form of an earlier release: the page was loaded again, once, and what was typed waits for it here.
   const ref = useCallback((node: HTMLFormElement | null) => {
@@ -49,12 +59,17 @@ export function useShownTerms<R extends TermsRefusal = TermsRefusal>(served: str
       window.sessionStorage.removeItem(DRAFT);
     } catch { /* no storage: the form is empty, nothing else */ }
     if (draft?.page !== window.location.pathname) return;
-    const { values } = draft;
+    waiting.current = draft.values;
     setTimeout(() => {
-      putBack(node, values);
+      fill();
       setReopened(true);
     });
-  }, []);
+  }, [fill]);
+
+  /** For the part of a form that appears later: its fields get what was typed when they are there. */
+  const later = useCallback((node: HTMLElement | null) => {
+    if (node) setTimeout(fill);
+  }, [fill]);
 
   const send = useCallback(async <T,>(action: () => Promise<T>): Promise<Exclude<T, TermsRefusal> | undefined> => {
     const values = form.current ? typed(form.current) : [];
@@ -80,5 +95,5 @@ export function useShownTerms<R extends TermsRefusal = TermsRefusal>(served: str
   }, [untick, reopen]);
 
   /** `current`: the texts of the last refusal, for the next click. `refusal`: only until that click. */
-  return { ref, send, shown: current?.shown ?? served, current, refusal: refused ? current : null, reopened };
+  return { ref, later, send, shown: current?.shown ?? served, current, refusal: refused ? current : null, reopened };
 }

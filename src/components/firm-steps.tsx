@@ -100,7 +100,7 @@ export function FirmSteps({ partnerCode, error, partnerDocuments: served }: { pa
           </button>
         </fieldset>
       ) : (
-        <div key="signup-details" className="col" data-testid="signup-details">
+        <div key="signup-details" ref={terms.later} className="col" data-testid="signup-details">
           <div className="fg">
             <label className="f">{t("i_signup_name_firm")}</label>
             <input
@@ -138,7 +138,7 @@ export function FirmSteps({ partnerCode, error, partnerDocuments: served }: { pa
           </div>
           <p className="small" data-testid="signup-admin-note">{t("i_signup_admin_note")}</p>
           {partnerDocuments?.length ? (
-            <PartnerConsentFields changed={Boolean(terms.refusal) || error === TERMS_CHANGED} again={terms.reopened} locale={locale} documents={partnerDocuments} checked={partnerChecked} authority={partnerAuthority} onChange={setPartnerChecked} onAuthorityChange={setPartnerAuthority} />
+            <PartnerConsentFields changed={terms.refusal ? "privacy" : error === TERMS_CHANGED ? "unknown" : undefined} again={terms.reopened} locale={locale} documents={partnerDocuments} checked={partnerChecked} authority={partnerAuthority} onChange={setPartnerChecked} onAuthorityChange={setPartnerAuthority} />
           ) : null}
           <PendingSubmit className="btn pri" idle={t("i_signup_create")} pending={t("i_portal_working")} testId="firm-submit" disabled={!submitReady} />
         </div>
