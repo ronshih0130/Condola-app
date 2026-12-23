@@ -1,3 +1,4 @@
+import Link from "@/components/link";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { makeT } from "@/i18n";
 import { ErrorBanner, PageHeader, statusClass, statusKey } from "@/components/ui";
@@ -12,10 +13,14 @@ import { displaySampleName } from "@/server/sandbox-data";
 
 import type { Session } from "@/server/types";
 
-export async function LegacyPaymentsList({ session, error, returnTo, v3 }: { session: Session; v3?: boolean; error?: string; returnTo?: "/m/payments/list" }) {
+export async function LegacyPaymentsList({ session, error, returnTo, v3, panelLinks }: { session: Session; v3?: boolean; error?: string; returnTo?: "/m/payments/list";
+  /** daily_ops_pay_confirm ON: confirming goes through the panel that shows the bills (payment id → its address). */
+  panelLinks?: (session: Session, paymentIds: string[]) => Promise<Map<string, string>> }) {
   const t = makeT(session.locale);
   const rows = await listPayments(session);
-  const ownerCollected = await ownerCollectedPaymentIds(session, rows.filter((r) => r.status === "submitted").map((r) => r.id));
+  const waiting = rows.filter((r) => r.status === "submitted").map((r) => r.id);
+  const links = await panelLinks?.(session, waiting);
+  const ownerCollected = links ? new Set<string>() : await ownerCollectedPaymentIds(session, waiting);
   const canAct = can(session, "pay.record");
   const canReverse = can(session, "pay.reverse");
   const roleLabel: Record<string, string> = {
@@ -82,14 +87,14 @@ export async function LegacyPaymentsList({ session, error, returnTo, v3 }: { ses
                     ) : null}
                     {canAct && row.status === "submitted" ? (
                       <div className="row">
-                        <form action={actionConfirmPayment}>
+                        {links ? <Link className="btn sm pri" href={links.get(row.id)!} data-testid="confirm-payment">{t("i_confirm_received")}</Link> : <form action={actionConfirmPayment}>
                           <input type="hidden" name="paymentId" value={row.id} />
                           {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
                           {ownerCollected.has(row.id) ? <ProxyOwnerConfirmField required /> : null}
                           <button className="btn sm pri" type="submit" data-testid="confirm-payment">
                             {t("i_confirm_received")}
                           </button>
-                        </form>
+                        </form>}
                         <form action={actionRejectPayment}>
                           <input type="hidden" name="paymentId" value={row.id} />
                           {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}

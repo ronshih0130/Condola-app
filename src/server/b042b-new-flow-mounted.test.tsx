@@ -92,7 +92,8 @@ test("B-042b 新增物件 mounted: step 1 validation, rooms, owner step, saving,
   // u-owner: three options and the skip link; no 我自己就是屋主.
   await page.click('[data-testid="b042b-next"]');
   const body = await page.textContent("body") ?? "";
-  for (const text of ["屋主之後也能補。想快點開始，直接選第一項或先跳過。", "選現有屋主", "從已建立的屋主挑一位", "新增屋主（只要姓名）", "只填姓名，手機、Email 選填", "先跳過，之後再補"])
+  // Spec-Change: MGT-54 set-up list (adopted 2026-12-22) — the skip button says what it does.
+  for (const text of ["屋主之後也能補。想快點開始，直接選第一項或先跳過。", "選現有屋主", "從已建立的屋主挑一位", "新增屋主（只要姓名）", "只填姓名，手機、Email 選填", "先跳過屋主，建立物件"])
     assert.ok(body.includes(text), `B042B_NEW_FLOW_V3 u-owner ${text}`);
   assert.ok(!body.includes("我自己就是屋主"), "B042B_NEW_FLOW_V3 「我自己就是屋主」 is out of B-042b");
   // 建立物件 with no option chosen asks for one; nothing sent.

@@ -90,7 +90,8 @@ export function tenantHomeHeadline(bill: TenantHomeBill, facts: TenantHomeFacts)
   // 已繳清 (and its tick) needs an explicit zero balance on a settled bill; inconsistent input never claims it.
   if (bill.balanceMinor === 0 && bill.state === "paid" && facts.paidMonth) return { kind: "paid", month: facts.paidMonth };
   if (bill.balanceMinor <= 0) return { kind: "none", state: bill.state };
-  if (facts.leaseTotalOnly) return { kind: "total_due", amountMinor: bill.balanceMinor };
+  // Somebody who sees only the lease's total also sees how much of it waits, never whose, so that nobody pays twice (TEN-52-AC3).
+  if (facts.leaseTotalOnly) return facts.pendingMinor >= bill.balanceMinor ? { kind: "reported", amountMinor: facts.pendingMinor } : { kind: "total_due", amountMinor: bill.balanceMinor };
   if (!facts.nextDue) return { kind: "none", state: bill.state === "paid" ? "due" : bill.state };
   if (facts.pendingMinor >= bill.balanceMinor) return { kind: "reported", amountMinor: facts.pendingMinor };
   if (bill.overdue && facts.overdue && facts.pendingMinor === 0 && bill.paidMinor === 0) {
