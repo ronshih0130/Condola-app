@@ -6,6 +6,7 @@ import { consentCoversCurrent, readConsent } from "./consent";
 import { svc } from "./db";
 import { normalizePhone } from "./lease-rules";
 import { requireOrgScope } from "./org-guard";
+import { HOLD_LIMIT } from "./person-lock";
 import { portalInviteOrigin } from "./portal-invite";
 import type { Session } from "./types";
 
@@ -139,7 +140,7 @@ export async function completeUnitQr(userId: string, contextId: string, name: st
   if (!consentCoversCurrent(await readConsent(userId))) return null;
   return svc(userId, async client => {
     const hit = (await client.query<{ id: string; org_id: string; created: boolean }>(
-      `SELECT * FROM app.b005_unit_qr_complete($1,$2,$3,$4)`, [contextId, userId, name.trim(), normalized])).rows[0];
+      `SELECT ${HOLD_LIMIT}, hit.* FROM app.b005_unit_qr_complete($1,$2,$3,$4) hit`, [contextId, userId, name.trim(), normalized])).rows[0];
     if (!hit) return null;
     if (hit.created) await recordAudit({ orgId: hit.org_id, actorUserId: userId, actorRole: "applicant" },
       { table: "b005_unit_qr_applicants", rowId: hit.id, action: "insert", eventType: "unit_qr_applied", newRow: { state: "pending" } }, client);

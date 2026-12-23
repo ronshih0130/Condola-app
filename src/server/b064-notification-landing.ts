@@ -11,7 +11,7 @@ import type { Session } from "./types";
  * the item. The open route reads nothing beyond the gateway (and, for staff money, one keyset positioning query and an edited report's bill month);
  * the landing page re-validates scope and item on its own GET (PLT-43-AC2, AC8).
  */
-export type Landing = { location: string; leaseCookie?: string; orgCookie?: string; noticeCookie?: boolean };
+export type Landing = { location: string; leaseCookie?: string; /** No lease chosen. */ noLease?: boolean; orgCookie?: string; noticeCookie?: boolean };
 export type LandingDeps = { billCursor: (month: string, leaseId: string) => Promise<{ found: boolean; cursor?: string }>;
   /** The lease and bill month of an edited report as it stands now (moneyReportBill); null keeps the gateway's month. */
   reportBill?: (reportId: string) => Promise<{ lease: string; month: string } | null> };
@@ -86,12 +86,12 @@ export function landingResponse(landing: Landing, headers: Record<string, string
       o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : "", maxAge === null ? "" : `Max-Age=${maxAge}`].filter(Boolean).join("; "));
   };
   // The picker's own cookie (actionPickLease sets it with httpOnly false and no Max-Age; keep that shape).
-  if (landing.leaseCookie) {
+  if (landing.leaseCookie || landing.noLease) {
     const o = appCookieOptions({ httpOnly: false });
-    out.append("Set-Cookie", [`${cookieName(LEASE_COOKIE)}=${encodeURIComponent(landing.leaseCookie)}`, `Path=${o.path}`, "SameSite=Lax",
-      o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : ""].filter(Boolean).join("; "));
+    out.append("Set-Cookie", [`${cookieName(LEASE_COOKIE)}=${encodeURIComponent(landing.leaseCookie ?? "")}`, `Path=${o.path}`, "SameSite=Lax",
+      o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : "", landing.leaseCookie ? "" : "Max-Age=0"].filter(Boolean).join("; "));
   }
-  // OWN-37-AC1: the owner's portal has no lease picker; the remembered company decides what it opens.
+  // OWN-37-AC1: the owner's portal has no lease picker; the remembered company decides what it opens. TEN-64-AC7: also for a tenant without a chosen lease.
   if (landing.orgCookie) {
     const o = orgCookieOptions();
     out.append("Set-Cookie", [`${cookieName(ORG_COOKIE)}=${encodeURIComponent(landing.orgCookie)}`, `Path=${o.path}`, "SameSite=Lax", "HttpOnly",

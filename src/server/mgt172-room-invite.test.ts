@@ -154,8 +154,9 @@ test("MGT172 describe retains byte-identical legacy SQL and statement sequence",
   const end=auth.indexOf("/** Hosted team logins",start);
   assert.ok(start>=0 && end>start);
   // Spec-Change: Hyperdrive staging — statement_timeout is SET LOCAL inside the invite transaction (transaction pooling).
+  // Spec-Change: Brand 4.0 — the same SELECT also reads the organization's brand_v4 flag, for looks only.
   assert.equal(createHash("sha256").update(auth.slice(start,end)).digest("hex"),
-    "fbda5016e789abc000c6fd44a1c8d398a2a93d2a023e8b51c68b5ad1b85839f8");
+    "c0971256f8d25209ea9f5292a2843b5f3c14d899856128e2cc348e7707f8ca93");
 });
 
 // Spec-Change: MGT-172 — the start is part of the lease commit; no follow-up

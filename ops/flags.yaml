@@ -637,7 +637,7 @@ flags:
     ring: internal
     global_kill: "CUSTOM_ROLES_ORG_ALLOWLIST absent/malformed/without selected org disables runtime admission without SQL; admitted orgs additionally require platform_settings.custom_roles.enabled strict boolean true and valid allowed_org_ids containing selected org"
     org_override: "organizations.feature_flags.custom_roles must be strict boolean true; SQL gateways independently repeat and lock both durable gates"
-    activation: "OFF; deployment admission list must be provisioned before durable opt-in and removed only after durable disable; local synthetic validation only"
+    activation: "OFF; not for any company before removing a member and a LINE sign-in or join of the same person can no longer clash; deployment admission list must be provisioned before durable opt-in and removed only after durable disable; local synthetic validation only"
 
   notification_events_v2:
     owner: Ron
@@ -816,7 +816,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.tenant_visit requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261121150000_b088_ten_visit.sql)"
     org_override: "organizations.feature_flags.tenant_visit must be boolean true; effective brand_v3 (with brand_v2) must also be on (PR-008: both flags ON)"
-    activation: "B-088 TEN-VISIT (TEN-56-AC1…AC4, AC9): the tenant visit choice on 新增報修 (在家 + slots / 授權進入), 取消授權進入, and the tenant's 「可以」 / 「換個時間」 answer to a vendor-proposed time, plus the RT-REPAIR / RT-HOME time lines. OFF: the 3.0 報修 pages are exactly the B-090 read parts (today's form, four steps, no visit read); the three server actions 404 before reading any form field; app.b088_* writers answer rejected_disabled and the reader NULL; nothing is written. The question is inert on real orgs until B-095 (vendor 約時間) and repair approvals + vendor dispatch are on. 0 outbound. Activation Ron decides (CEO Q5 ruling 2026-11-21 16:55 PST); rollback = platform_settings / org override to OFF (rows kept); B-095 S1: a time recorded as agreed by phone (vendor or staff) reads as agreed (app.b088_time_state); B-095's writers need tenant_visit AND vendor_job_v3, and while both are ON the legacy vendor proposal path is closed, so turn the two ON together (OQ-B095-2)"
+    activation: "B-088 TEN-VISIT (TEN-56-AC1…AC4, AC9): the tenant visit choice on 新增報修 (在家 + slots / 授權進入), 取消授權進入, and the tenant's 「可以」 / 「換個時間」 answer to a vendor-proposed time, plus the RT-REPAIR / RT-HOME time lines. OFF: the 3.0 報修 pages are exactly the B-090 read parts (today's form, four steps, no visit read); the three server actions 404 before reading any form field; app.b088_* writers answer rejected_disabled and the reader NULL; nothing is written. The question is inert on real orgs until B-095 (vendor 約時間) and repair approvals + vendor dispatch are on. 0 outbound. Activation Ron decides (CEO Q5 ruling 2026-11-21 16:55 PST); rollback = platform_settings / org override to OFF (rows kept); B-095 S1: a time recorded as agreed by phone (vendor or staff) reads as agreed (app.b088_time_state); B-095's writers need tenant_visit AND vendor_job_v3, and while both are ON the legacy vendor proposal path is closed, so turn the two ON together (OQ-B095-2). Needs vendor_job_v3: without it the company's repair page has no 「來訪」 block, so staff don't see an answer to a repair that was never reopened"
 
   tenant_mobile_required:
     owner: PE

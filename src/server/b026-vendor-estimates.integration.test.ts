@@ -260,7 +260,28 @@ import { estimateDay } from "@/lib/b066-estimate";
         assert.equal(source.split(attr).length, 3, "exact reviewed PLT-55 PR 4 attribute occurs twice");
         return source.split(attr).join("");
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(source))))))
+      // Spec-Change: VEN-29-AC6 (CoS 2026-12-22): on the RV case one more token read, whether the reopened case waits for the
+      // tenant's new answer; then the page has no way to a visit time. Undo exactly those four edits first.
+      const withoutVisitWaits = (source: string) => {
+        for (const [before, after] of [
+          ['import { loadVendorVisit, vendorVisitWaits } from', 'import { loadVendorVisit } from'],
+          [`      ? await Promise.all([stage === "open" && vendorVisitWaits(token),loadVendorVisit(token)])
+        .then(([waits,value])=>({value,waits:waits&&value?.blocker!==null,failed:false})).catch(()=>({value:null,waits:false,failed:true}))
+      : {value:null,waits:false,failed:false};
+`, `      ? await loadVendorVisit(token).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
+      : {value:null,failed:false};
+`],
+          [`    // After a reopen neither does anything until the tenant has chosen again (VEN-29-AC6).
+    const reopenCanSchedule = stage === "open" && !!reopened && !visitRead.waits && (`,
+            '    const reopenCanSchedule = stage === "open" && !!reopened && ('],
+          [" visitWaits={visitRead.waits}", ""],
+        ]) {
+          assert.equal(source.split(before).length, 2, `exact reviewed VEN-29-AC6 edit occurs once: ${before}`);
+          source = source.replace(before, after);
+        }
+        return source;
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(source)))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')
