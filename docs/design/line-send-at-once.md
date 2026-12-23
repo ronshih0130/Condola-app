@@ -51,7 +51,7 @@ A message with a reservation is never closed this way: LINE may already have it.
 ## Limits
 
 - **Age.** A payment result is sent for 25 hours at most, then closed as `suppressed / too_old`. So switching LINE on, or linking later, never sends old results. It is one hour more than a day because the daily run isn't exact to the minute: every message meets one run. The repair messages keep their 72 hours.
-- **A day.** `platform_settings.line_push.daily_limit` (a whole number, 0 to 9999) refuses every message above that number on one day in Taipei, for all kinds of LINE messages together. A refused message waits or goes by Email, as with the monthly limit. No value means no daily limit. A value that can't be read refuses everything. A second try of the same message isn't counted again.
+- **A day.** `platform_settings.line_push.daily_limit` (a whole number, 0 to 9999) refuses every message above that number on one day in Taipei, for all kinds of LINE messages together. A refused message waits or goes by Email, as with the monthly limit. No value means no daily limit, so the value must be set before LINE is switched on anywhere. A value that can't be read refuses everything. A second try of the same message isn't counted again.
 
 ## Rollback
 

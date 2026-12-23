@@ -545,7 +545,7 @@ flags:
     expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "LINE_PLATFORM_ENABLED must be exactly true; platform_settings.line_push requires strict boolean enabled and allowed_org_ids array containing the organization; missing/malformed is OFF. Optional daily_limit (whole number, 0 to 9999) refuses LINE messages above that number a day; malformed refuses all"
+    global_kill: "LINE_PLATFORM_ENABLED must be exactly true; platform_settings.line_push requires strict boolean enabled and allowed_org_ids array containing the organization; missing/malformed is OFF. Optional daily_limit (whole number, 0 to 9999) refuses LINE messages above that number a day; malformed refuses all; missing means no daily limit, so set it BEFORE LINE is switched on anywhere"
     org_override: "organizations.feature_flags.line_push must be strict boolean true"
     activation: "Local captured transport only. LINE_PUSH_QUOTA_GUARD default ON; missing, disabled or malformed guard blocks push and claims Email fallback. B-137 scheduled runner and live transport additionally require B137_LINE_PUSH_ENABLED exactly true (default false, same owner and expiry as line_push); separate RD-08 activation required."
 
