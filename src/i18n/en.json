@@ -1825,6 +1825,7 @@
  "i_tenant_signing_open_ask_admin": "This tenant has a signing in progress, so the phone and Email can’t be changed yet. Ask an admin to void that signing, then correct them. Until then, the original invitation still works, so please do this soon.",
  "i_expense_void_done": "This expense is already void. Please add a new expense.",
  "i_expense_locked": "This expense is in an issued owner statement. Please leave its amount, date and property as they are for now; it can't be voided either.",
+ "i_expense_category_locked": "This expense is in an issued owner statement, so its category can't be changed to or from Utilities. Please keep the category as it is.",
  "i_owner_replace": "The owner can't be changed at the moment. Please contact Condola if you need to change it.",
  "i_expense_closed_hint": "This month is closed, so it cannot be edited, approved, or voided.",
  "i_expense_issued_hint": "This expense is in an issued owner statement. Please leave its amount, date and property as they are for now; it can't be voided either.",
