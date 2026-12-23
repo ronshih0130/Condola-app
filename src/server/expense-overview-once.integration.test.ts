@@ -137,19 +137,24 @@ test("a page of expenses goes through the reports once, not once for each expens
       return ["owner_statements", "owner_statement_offsets"].map((name) => Number(rows.find((row: { name: string }) => row.name === name)?.n ?? 0));
     };
     const rowsRead = async (client: Client, work: () => Promise<unknown>) => { const before = await counters(client); await work(); return (await counters(client)).map((n, i) => n - before[i]); };
-    const [ofReports, ofDeductions] = await asStaff((client) => rowsRead(client, () => overview(client, "expense_corrections_overview", ids)));
-    // The owner's next report, by itself: once for each report that a correction of these expenses reached.
-    await q("BEGIN");
-    let reached = 0;
-    const [ofNext] = await rowsRead(db, async () => { reached = (await q("SELECT app.expense_correction_next($1, x.id) FROM (SELECT DISTINCT d.statement_id AS id FROM app.expense_correction_differences d JOIN app.expense_corrections c ON c.id=d.correction_id WHERE d.org_id=$1 AND c.expense_id=ANY($2::uuid[])) x", [ORG_ID, ids])).length; });
-    await q("ROLLBACK");
-    t.diagnostic(`${statistics}: ${ids.length} expenses, ${reports} reports: ${ofReports} rows of the reports read, ${ofNext} of them for the next report of ${reached} reports; ${deductions} deductions: ${ofDeductions} read`);
-    assert.ok(reached > 10 && ofDeductions > 0 && ofNext > 0 && ofNext <= ofReports, "the page has corrections, both were counted, and the lookup is a part of the whole");
-    // Not a handful of passes in all: each corrected expense still costs about one pass over the company's reports, to find the owner's next one
-    // (app.expense_correction_next): 21,522 rows for 730 reports with one expense in ten corrected, and more on old statistics. That lookup is
-    // as it was and is counted apart; what is left doesn't grow with the number of expenses.
-    assert.ok(ofReports - ofNext < reports * 15, `${statistics}, ${ids.length} expenses and ${reports} reports: ${ofReports} rows of the reports were read`);
-    assert.ok(ofDeductions < deductions * 10, `${statistics}, ${ids.length} expenses and ${deductions} deductions: ${ofDeductions} rows of the deductions were read`);
+    for (const page of [ids.slice(0, 15), ids.slice(0, 30), ids]) {
+      const [ofReports, ofDeductions] = await asStaff((client) => rowsRead(client, () => overview(client, "expense_corrections_overview", page)));
+      // Two older functions are called for corrected expenses only, and each can go through all reports for every call while the statistics are
+      // old: the owner's next report, once for each report a correction reached, and where a difference was carried to, once for each difference.
+      // That cost grows with the corrections, not with the expenses. Both are counted by themselves here.
+      const differences = "FROM app.expense_correction_differences d JOIN app.expense_corrections c ON c.id=d.correction_id WHERE d.org_id=$1 AND c.expense_id=ANY($2::uuid[])";
+      let reached = 0, carried = 0;
+      await q("BEGIN");
+      const [ofNext] = await rowsRead(db, async () => { reached = (await q(`SELECT app.expense_correction_next($1, x.id) FROM (SELECT DISTINCT d.statement_id AS id ${differences}) x`, [ORG_ID, page])).length; });
+      const [ofCarried] = await rowsRead(db, async () => { carried = (await q(`SELECT held.statement_id FROM (SELECT d.id ${differences}) x LEFT JOIN LATERAL app.expense_correction_on_report($1, x.id) held ON true`, [ORG_ID, page])).length; });
+      await q("ROLLBACK");
+      const own = ofReports - ofNext - ofCarried, said = `${statistics}, ${page.length} expenses and ${reports} reports: ${ofReports} rows of the reports were read, ${ofNext} for the next report of ${reached} reports, ${ofCarried} for where ${carried} differences were carried, ${own} by the function itself`;
+      t.diagnostic(`${said}; ${deductions} deductions: ${ofDeductions} read`);
+      assert.ok(reached > 2 && carried > 2 && ofDeductions > 0 && ofNext > 0 && own > 0, `the page has corrections, and the two are a part of the whole: ${said}`);
+      // The function itself reads the reports three times, for any number of expenses: those that hold one, those a correction reached, and the names of their months.
+      assert.ok(own < reports * 5, said);
+      assert.ok(ofDeductions < deductions * 10, `${statistics}, ${page.length} expenses and ${deductions} deductions: ${ofDeductions} rows of the deductions were read`);
+    }
   }
 });
 
