@@ -584,6 +584,9 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/esign/flow": { esignFlow: { list: read("esign_list", { versions: [] }) } },
     "@/components/esign-section": { EsignSection: stub("esign-section") },
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
+    // MGT-207: each message with its sender and time, and the line for a shared lease, are not behind the flag; this lease has no conversation and no roommate.
+    "@/components/conversation": { ConversationMessages: () => null }, "@/i18n/lanes/brand-v3-messages": {},
+    "@/server/conversations": { conversationMessages: () => assert.fail("no conversation to read"), sharesLease: async () => false },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
     "@/server/ended-lease-bills": recordingDependency("v3:@/server/ended-lease-bills", calls), "@/components/v3/tenant/ended-bills": {}, "@/lib/tenant-pay-home": {},

@@ -15,6 +15,7 @@ import { buildStoredConsent } from "./consent";
 import { withClient } from "./db";
 import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { ORG_ID, USERS } from "./ids";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -263,6 +264,55 @@ for (const [look, v3, v4] of [["4.0", true, true], ["3.0", true, false], ["befor
   });
 }
 
+for (const [look, v3, v4] of [["4.0", true, true], ["3.0", true, false], ["before 3.0", false, false]] as const) {
+  test(`TEN-64: a report sent while the lease ran can be taken back on the ended lease's page by its sender, who sees nothing else of the lease (${look})`, async () => {
+    await flags(v3);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ brand_v4: v4 })]);
+    const t = await tenant(), occupant = await tenant(), second = await tenant(), id = await lease(t, "active", [123400]), home = `/t/history/${id}`;
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'occupant'),($1,$2,$4,'occupant')", [ORG_ID, id, occupant.contact, second.contact]);
+    const send = async (p: Tenant, amount: string) => { as(p); assert.equal(await report(form({ leaseId: id, returnTo: "tenant", amount, paidOn: "2025-07-02", last5: "12345", reference: "" })), "redirect /t/pay?done=1"); };
+    await send(occupant, "56"); await send(t, "78"); await send(second, "91");
+    const sent = await rows(id), [own, ...others] = [5600, 7800, 9100].map(amount => sent.find(r => r.amount === amount)!.id);
+    await sql("UPDATE leases SET status='ended',start_date='2024-01-01',end_date='2025-06-30' WHERE id=$1", [id]);
+    as(occupant);
+    /** Their own report only: no bill, balance, total of what waits, account, form, 修改, or report of somebody else. */
+    const only = (html: string, label: string) => {
+      closed(html, label);
+      for (const mark of ["1,234", "1,009", "1,178", "NT$78", "NT$91", "NT$225", "tenant-payment-summary", "tenant-payment-balance", "tenant-pay-wait", "此餘額", "?edit=", ...others]) assert.ok(!html.includes(mark), `${label}: ${mark}`);
+      assert.match(html, /NT\$56(?!\d)/, label);
+    };
+    const withdraw = () => form({ paymentId: own, requestId: randomUUID(), endedLease: id });
+    const page = await history(id), link = `${home}?withdraw=${own}`, SHEET = "tenant-withdraw-sheet";
+    only(page, "the page"); assert.match(page, /已回報，待管理方確認/);
+    // 撤回 is part of Brand 3.0, as on 繳款.
+    assert.equal(page.includes(link), v3); assert.ok(!page.includes(SHEET));
+    const asked = await history(id, { withdraw: own });
+    only(asked, "the question"); assert.equal(asked.includes(SHEET), v3);
+    if (!v3) return assert.equal(await outcome(() => actionWithdrawTenantReport(withdraw())), "404");
+    assert.match(asked, new RegExp(`name="paymentId"[^>]*value="${own}"`)); assert.match(asked, new RegExp(`name="endedLease"[^>]*value="${id}"`));
+    for (const other of [...others, randomUUID(), "x"]) {
+      const html = (await history(id, { withdraw: other })).replaceAll(other, "");
+      only(html, "another report"); assert.ok(!html.includes(SHEET), "another report");
+    }
+    // A failed try keeps the question open and says so once.
+    const failed = await history(id, { withdraw: own, error: "errors.generic" });
+    assert.ok(failed.includes("tenant-withdraw-failed")); assert.ok(!failed.includes("error-banner"));
+    // Without 修改／撤回 for this company there is neither the link nor the question.
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"tenant_report_edit\":false}' WHERE id=$1", [ORG_ID]);
+    const off = await history(id, { withdraw: own });
+    only(off, "switched off"); assert.ok(!off.includes(link) && !off.includes(SHEET));
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"tenant_report_edit\":true}' WHERE id=$1", [ORG_ID]);
+    assert.equal(await outcome(() => actionWithdrawTenantReport(withdraw())), `redirect ${home}?done=1`);
+    const done = await history(id, { done: "1" });
+    only(done, "withdrawn"); assert.ok(!done.includes("?withdraw="), "nothing is left to take back"); assert.ok(!(await history(id, { withdraw: own })).includes(SHEET));
+    assert.deepEqual((await rows(id)).sort((a, b) => a.amount - b.amount).map(r => [r.amount, r.status]), [[5600, "withdrawn"], [7800, "submitted"], [9100, "submitted"]]);
+    // Confirmed in between: the page says so.
+    as(second); await confirmPayment(admin, others[1]);
+    const late = await history(id, { withdraw: others[1], error: "errors.reportConfirmed" });
+    assert.ok(late.includes("error-banner") && !late.includes(SHEET)); closed(late, "confirmed");
+  });
+}
+
 for (const status of ["ended", "terminated"]) {
   test(`TEN-59-AC1, TEN-64: on a lease that is ${status}, a report by somebody who didn't sign gets one refusal, whether or not an amount is open`, async () => {
     await flags(true);
@@ -275,7 +325,7 @@ for (const status of ["ended", "terminated"]) {
       await c.query("BEGIN");
       try {
         await c.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [p.user, ORG_ID]);
-        await c.query("SET LOCAL ROLE service_role");
+        await asApiRole(c, "service_role");
         const result = (await c.query(`SELECT ${call} AS result`, [ORG_ID, p.session, ...values])).rows[0].result as Record<string, unknown>;
         await c.query("COMMIT"); return result;
       } catch (error) { await c.query("ROLLBACK"); throw error; }

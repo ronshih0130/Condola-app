@@ -1,8 +1,9 @@
 -- TEN-64, TEN-59-AC1 (hub 04-journeys/user-stories.md; CoS, 2026-12-23): on a lease that has ended or was terminated, the
 -- people who signed it, its main tenant and co-tenants, report a payment, with or without a screenshot, and change their
 -- report. Anybody else on that lease gets one refusal, the same whether or not an amount is open, because who signed is
--- decided before a bill is read. Whoever has a report of their own waiting can withdraw it, also when nothing is owed any
--- more. Leases that are active or waiting for signatures are unchanged.
+-- decided before a bill is read. The main tenant, a co-tenant or an occupant can withdraw a report of their own that waits,
+-- also when nothing is owed any more; a guarantor can't, on a running lease either. Leases that are active or waiting for
+-- signatures are unchanged.
 --
 -- Changed functions, each compared by MD5 before the change (owner, grants and settings stay):
 --   app.tenant_lease_reportable, app.b117_change_report: 20261231235495_ended_lease_reports.sql

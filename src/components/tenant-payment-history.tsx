@@ -3,6 +3,7 @@ import { WaitMark } from "./v3/wait-mark";
 import Link from '@/components/link';
 import { tenantPaymentHistoryCopy } from '@/i18n/tenant-payment-history';
 import { makeT, type Locale } from '@/i18n';
+import { brandV3TenantPayCopy } from '@/i18n/lanes/brand-v3-tenant-pay';
 import { chargeKey } from '@/components/ui';
 import { electricityMonthLabel } from '@/server/format';
 import type { tenantPaymentHistory } from '@/server/tenant-payment-history';
@@ -38,7 +39,7 @@ export function TenantBillSummary({ data, locale, showLines = false }: { data: R
   </section>;
 }
 
-export function TenantPaymentHistory({ data, locale, pathname, cursor, selectedReport, allowReport = true, balance = true, v3 = false }: { data: Ready; locale: Locale; pathname: string; cursor?: string; selectedReport?: string; allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; v3?: boolean }) {
+export function TenantPaymentHistory({ data, locale, pathname, cursor, selectedReport, allowReport = true, balance = true, withdraw = false, v3 = false }: { data: Ready; locale: Locale; pathname: string; cursor?: string; selectedReport?: string; allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; /** TEN-64: 撤回 beside each report that waits. */ withdraw?: boolean; v3?: boolean }) {
   const t = tenantPaymentHistoryCopy(locale);
   return <section aria-labelledby="tenant-payment-history-title" data-testid="tenant-payment-history">
     <h2 id="tenant-payment-history-title">{t.title}</h2>
@@ -53,6 +54,7 @@ export function TenantPaymentHistory({ data, locale, pathname, cursor, selectedR
       {report.status === 'rejected' && <p>{report.rejectionReason ? `${t.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${report.rejectionReason}` : t.rejectionReasonUnavailable}</p>}
       {report.status === 'reversed' && <p>{t.reversalReasonUnavailable}</p>}
       <p><Link href={{ pathname, query: { reportId: report.id }, hash: `report-${report.id}` }}>{t.reportDetails}</Link></p>
+      {withdraw && report.status === 'submitted' ? <p><Link href={{ pathname, query: { withdraw: report.id } }} data-testid="tenant-report-withdraw">{brandV3TenantPayCopy(locale).withdraw}</Link></p> : null}
       {report.status === 'rejected' && allowReport && data.lease.canReport && <p><a href="/t/pay#report-payment">{t.reportAgain}</a> <span className="small">{t.reportAgainNote}</span></p>}
     </li>)}</ol>}
     {data.nextCursor && <Link href={{ pathname, query: { cursor: data.nextCursor } }}>{t.next}</Link>}
