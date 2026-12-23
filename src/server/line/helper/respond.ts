@@ -48,7 +48,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
   async function danger(found: Danger, event: HelperEvent, channel: HelperChannel, group: string, person: string | null, fresh: boolean) {
     const read = () => store.context(channel.channelId, group, person);
     let context: HelperContext | null;
-    // One quick second try: a dropped connection must not cost the safety lines.
+    // One quick second try: a dropped connection must not cost the answer.
     try { context = await read(); } catch { context = await read(); }
     if (!context) return [];
     const saving = store.saveUrgent(channel.channelId, group, helperEventHash(channel.channelId, event.eventId), found.word)
@@ -62,7 +62,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     })]);
     clearTimeout(timer);
     if (urgent === "unknown") { log("urgent_slow"); keep(saving); }
-    return dangerMessages(found, { name: context.company, phone: context.phone }, urgent);
+    return dangerMessages({ name: context.company, phone: context.phone }, urgent);
   }
 
   /** What LINE tells us once and we must not lose is tried again. Never throws; null and a code when it failed for good. */
@@ -93,7 +93,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
       const found = findDanger(event.raw);
       if (found) {
         const reply = await danger(found, event, channel, group, person, fresh);
-        // The edited words are no repair any more: the draft made from the old ones stops. The safety lines do not wait for it.
+        // The edited words are no repair any more: the draft made from the old ones stops. The answer does not wait for it.
         if (event.kind === "edit") keep(forget(event.messageId, true, at));
         if (person && fresh) keep(seen(channel, group, person, event.at));
         return reply;
