@@ -277,26 +277,34 @@ function phonePostOptions(flow) {
 
 /** PLT-55. Inside LINE only the page can ask whether this person has added the official account. One question beside the
  * sign-in: nothing waits for it and nothing fails with it. Only LINE's own yes or no is sent, with the ID token that
- * proves who it is. An error, no permission or no answer within three seconds sends nothing. */
+ * proves who it is and with the time since the question. An error, no permission or no answer within three seconds sends nothing. */
 function askFriendship(config, sdk) {
- let answer = Promise.resolve(null);
+ let answer = Promise.resolve(null), age = () => -1;
  try {
-  if (config.askFriend === true && sdk && sdk.isLoggedIn()) answer = Promise.race([
-   Promise.resolve(sdk.getFriendship()).then(result => result?.friendFlag),
-   new Promise(resolve => setTimeout(resolve, 3000)),
-  ]).catch(() => null);
+  if (config.askFriend === true && sdk && sdk.isLoggedIn()) {
+   // One of the two clocks can stand still while the phone sleeps, the other can be set.
+   const ticks = performance.now(), clock = Date.now();
+   age = () => Math.ceil(Math.max(performance.now() - ticks, Date.now() - clock));
+   answer = Promise.race([
+    Promise.resolve(sdk.getFriendship()).then(result => result?.friendFlag),
+    new Promise(resolve => setTimeout(resolve, 3000)),
+   ]).catch(() => null);
+  }
  } catch { /* No answer. */ }
  return flow => {
   void answer.then(friend => {
    if (typeof friend !== "boolean" || !flow) return;
    return fetch("/api/line/friendship", { method: "POST", credentials: "same-origin", cache: "no-store", keepalive: true,
-    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow, csrf: config.csrf, idToken: sdk.getIDToken() || "", friend: String(friend) }) });
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow, csrf: config.csrf, idToken: sdk.getIDToken() || "", friend: String(friend), age: String(age()) }) });
   }).catch(() => {});
  };
 }
 
 async function runLinePortal(config, sdk) {
- const reportFriendship = askFriendship(config, sdk);
+ // A page that waits for a form asks when the form is sent: an answer from the opening of the page would be too old by then.
+ const form = !config.verified && (config.purpose === "invite" && !config.lineJoin
+  || config.persona === "tenant" && ["bind", "manage"].includes(config.purpose));
+ const reportFriendship = form ? () => {} : askFriendship(config, sdk);
  // LINE has already confirmed the person and the page waits for them to agree. Otherwise the sign-in below reports.
  if (config.verified) reportFriendship(config.flow);
  if (config.lineJoin && (config.joinDead || config.joinContactCompany)) return;
@@ -447,6 +455,7 @@ async function runLinePortal(config, sdk) {
               liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
               return;
             }
+            const reportFriendship = askFriendship(config, sdk);
             let handle = config.flow;
             if (config.purpose === "manage") {
               await verifyPassword(form);

@@ -9,6 +9,7 @@ import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_CO
 import { randomProof } from "./line/login-link";
 import { resolveBoundLineEntry, resolveLiffEntry, unifiedEntryAdmission } from "./line/entry";
 import { providerUserHash } from "./line/identity-hash";
+import { createWebhookPost } from "./line/webhook";
 import { phoneCookieNames, phoneSlot } from "./line/phone-return";
 import { decryptRecipient } from "./line/recipient-crypto";
 import { resetAndSeed } from "./seed";
@@ -237,13 +238,13 @@ test("PLT-55 opening the app inside LINE asks nothing by itself", async () => {
 });
 
 /** What the page inside LINE does: a sign-in with an ID token, then its answer with the same token. */
-async function insidePage(friend: string, over: { token?: () => string; browser?: string; csrf?: string; company?: string } = {}) {
+async function insidePage(friend: string, over: { token?: () => string; browser?: string; csrf?: string; age?: string | null } = {}) {
   const jar = new Map([[LINE_BROWSER_COOKIE, randomProof()], [LINE_CSRF_COOKIE, randomProof()]]), csrf = jar.get(LINE_CSRF_COOKIE)!;
   const handlers = createLineHandlers({ resolveSecret: resolve });
   const { flow } = await (await handlers.flows(post("/api/line/flows", jar, csrf, { purpose: "login", orgId: ORG_ID, persona: "tenant" }))).json();
   assert.equal((await handlers.session(post("/api/line/session", jar, csrf, { flow, idToken: idToken() }))).status, 200);
   if (over.browser) jar.set(LINE_BROWSER_COOKIE, over.browser);
-  return handlers.friendship(post("/api/line/friendship", jar, over.csrf ?? csrf, { flow, idToken: (over.token ?? idToken)(), friend }));
+  return handlers.friendship(post("/api/line/friendship", jar, over.csrf ?? csrf, { flow, idToken: (over.token ?? idToken)(), friend, ...(over.age === null ? {} : { age: over.age ?? "40" }) }));
 }
 const known = async () => { const now = await state(); return [now.friend_state, now.is_friend, now.recipient_id !== null]; };
 
@@ -283,6 +284,130 @@ test("PLT-55 inside LINE a block that LINE reported stays, whatever the page say
   assert.deepEqual(await known(), [false, false, false]);
 });
 
+test("PLT-55 inside LINE a page that says no age, or one that is too old or impossible, changes nothing", async () => {
+  answer = says(true);
+  await (await returned("phone")).join();
+  // They opened the page, left the account, and sent the page's form a minute and a half later.
+  await db.query("UPDATE line_account_links SET friend_event_at=friend_event_at-interval '1 hour' WHERE contact_id=$1", [contact]);
+  await db.query("SELECT app.b033_webhook_record($1,$2,'unfollow',clock_timestamp()-interval '90 seconds',$3,false)", [channel, randomProof(), hash()]);
+  for (const age of [null, "-1", "", "1.5", "1e3", "+5", " 5", "NaN", "10001", "95000", "9".repeat(30)]) {
+    assert.equal((await insidePage("true", { age })).status, 200, String(age));
+    assert.deepEqual(await known(), [false, false, false], String(age));
+  }
+  // A fresh answer is newer than that event: they came back, and LINE's own event about it is still on its way.
+  await insidePage("true", { age: "10000" });
+  assert.deepEqual(await known(), [true, true, true]);
+});
+
+test("PLT-55 inside LINE the page's answer counts from before its question, however late it arrives", async () => {
+  answer = () => Response.json({}, { status: 403 });
+  await (await returned("phone")).join();
+  await insidePage("true", { age: "8000" });
+  const { rows: [{ seconds }] } = await db.query("SELECT extract(epoch FROM clock_timestamp()-friend_event_at)::float AS seconds FROM line_account_links WHERE contact_id=$1", [contact]);
+  assert.ok(seconds >= 68 && seconds < 90, String(seconds));
+});
+
+/** The same person joins a further company on the same LINE channel, through the real join. */
+async function joinsAnother() {
+  const org = (await db.query("INSERT INTO organizations(name,country_code,default_currency,feature_flags) SELECT 'Joined later','TW','TWD',feature_flags-'line_friend_check' FROM organizations WHERE id=$1 RETURNING id", [ORG_ID])).rows[0].id;
+  await db.query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',(value->'allowed_org_ids')||to_jsonb($1::text)) WHERE key IN ('line_platform','line_tenant_portal')", [org]);
+  const user = (await db.query("SELECT user_id FROM app.b033_line_identities WHERE provider_user_hash=$1", [hash()])).rows[0].user_id;
+  const person = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name,user_id) VALUES($1,true,'Synthetic',$2) RETURNING id", [org, user])).rows[0].id;
+  const flow = (await db.query(`INSERT INTO app.b033_line_flows(line_channel_id,state_hash,nonce_hash,kind,expires_at,org_id,contact_id,persona,verified_hash,verified_at,browser_hash,csrf_hash,flow_hash)
+    VALUES($1,md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text),md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text),'bind',now()+interval '5 minutes',$2,$3,'tenant',$4,now(),$5,$5,md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text)) RETURNING id`,
+    [channel, org, person, hash(), "0".repeat(64)])).rows[0].id;
+  const link = (await db.query("SELECT app.b033_link($1,$2,$3,'line.binding.v1') AS id", [flow, hash(), user])).rows[0].id;
+  return (await db.query("SELECT is_friend FROM line_account_links WHERE id=$1", [link])).rows[0].is_friend as boolean;
+}
+const reported = (type: "follow" | "unfollow", ago = 0) => db.query("SELECT app.b033_webhook_record($1,$2,$3,clock_timestamp()-$6*interval '1 minute',$4,$5)",
+  [channel, randomProof(), type, hash(), type === "follow", ago]);
+
+test("PLT-55 a company joined later starts with a yes only from LINE itself, never from a page", async () => {
+  answer = () => Response.json({}, { status: 403 });
+  await (await returned("phone")).join();
+  assert.equal(await joinsAnother(), false, "nobody said anything");
+  await insidePage("true");
+  assert.deepEqual(await known(), [true, true, true]);
+  assert.equal(await joinsAnother(), false, "only the page of another company said yes");
+  await reported("follow");
+  assert.equal(await joinsAnother(), true, "LINE reported it");
+  await reported("unfollow");
+  assert.equal(await joinsAnother(), false);
+});
+
+test("PLT-55 a company joined later follows LINE's own answer to the server, the last one", async () => {
+  answer = says(true);
+  await (await returned("phone")).join();
+  assert.equal(await joinsAnother(), true);
+  answer = says(false);
+  await signIn();
+  assert.equal((await state()).friend_state, true, "only an event says no for all companies");
+  assert.equal(await joinsAnother(), false, "LINE's later no counts for a new company as well");
+  await reported("follow", 30);
+  assert.equal(await joinsAnother(), false, "an event from before that answer changes nothing");
+  await reported("follow");
+  assert.equal(await joinsAnother(), true);
+});
+
+test("PLT-55 a page's yes before the join proves nothing to the next company either", async () => {
+  answer = () => Response.json({}, { status: 403 });
+  const joining = await returned("phone");
+  const flow = (await db.query("SELECT id FROM app.b033_line_flows WHERE verified_hash=$1", [hash()])).rows[0].id;
+  assert.equal((await db.query("SELECT app.line_friend_answered($1,$2,true,clock_timestamp(),true) AS ok", [flow, hash()])).rows[0].ok, false);
+  await joining.join();
+  assert.equal((await state()).is_friend, true);
+  assert.equal(await joinsAnother(), false);
+});
+
+/** Events as LINE delivers them, signed. */
+function delivered(events: { user: string; type: string }[]) {
+  const raw = JSON.stringify({ destination: "fixture", events: events.map(({ user, type }) => ({ webhookEventId: randomProof(), type, timestamp: Date.now(), source: { type: "user", userId: user } })) });
+  const request = () => new Request(`${origin}/api/line/webhook?org=${ORG_ID}&channel=${channel}`,
+    { method: "POST", headers: { "x-line-signature": createHmac("sha256", secret).update(raw).digest("base64") }, body: raw });
+  const webhook = createWebhookPost({ resolveSecret: resolve, transport: { reply: () => assert.fail("nothing is answered") } });
+  return async () => (await webhook(request())).status;
+}
+/** A sign-in that is being finished keeps its own row until the work is done. */
+async function whileSigningIn<T>(user: string, work: () => Promise<T>): Promise<T> {
+  const other = new Client({ connectionString: process.env.DATABASE_URL }); await other.connect();
+  try {
+    await other.query("BEGIN");
+    assert.ok((await other.query("SELECT 1 FROM app.b033_line_flows WHERE verified_hash=$1 FOR UPDATE", [providerUserHash(provider, user, pepper)])).rowCount);
+    return await work();
+  } finally { await other.query("ROLLBACK"); await other.end(); }
+}
+
+test("PLT-55 with the switch off LINE's events lock no sign-in and wait for none", async () => {
+  for (const off of [{ enabled: false, allowed_org_ids: [ORG_ID] }, { enabled: true, allowed_org_ids: [] }]) {
+    await on();
+    sub = "U" + randomBytes(16).toString("hex");
+    await returned("phone");
+    await friendSwitch(off);
+    assert.equal(await whileSigningIn(sub, delivered([{ user: sub, type: "follow" }])), 200);
+  }
+});
+
+test("PLT-55 one delivery with several people: one who can't be saved now doesn't cost the others theirs", async () => {
+  await returned("phone");
+  const busy = sub, people = [busy, ...[1, 2].map(() => "U" + randomBytes(16).toString("hex"))];
+  // Two others who have joined; the busy person signs in at this moment.
+  for (const user of people.slice(1)) {
+    const own = (await db.query("INSERT INTO auth.users(id,email) VALUES(gen_random_uuid(),$1) RETURNING id", [`friend-${randomProof().toLowerCase()}@example.test`])).rows[0].id;
+    await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona) VALUES($1,$2,$3,'tenant')", [channel, providerUserHash(provider, user, pepper), own]);
+  }
+  const friends = async () => (await db.query("SELECT provider_user_hash,friend_state FROM app.b033_line_identities")).rows.filter(row => row.friend_state).map(row => row.provider_user_hash).sort();
+  const others = people.slice(1).map(user => providerUserHash(provider, user, pepper)).sort();
+  const events = () => db.query("SELECT 1 FROM app.b033_webhook_events").then(result => result.rowCount);
+  const send = delivered([people[1], busy, people[2]].map(user => ({ user, type: "follow" })));
+  assert.equal(await whileSigningIn(busy, send), 503, "LINE sends it again");
+  assert.deepEqual(await friends(), others);
+  assert.equal(await events(), 2);
+  // The same delivery again: only the missing event is new.
+  assert.equal(await send(), 200);
+  assert.equal(await events(), 3);
+  assert.equal((await db.query("SELECT friend_answer FROM app.b033_line_flows WHERE verified_hash=$1", [providerUserHash(provider, busy, pepper)])).rows[0].friend_answer, true);
+});
+
 /** The same person in a second company on the same LINE channel. */
 async function secondCompany(own: boolean, friend: boolean) {
   const other = (await db.query("INSERT INTO organizations(name,country_code,default_currency,feature_flags) VALUES('Other company','TW','TWD',$1) RETURNING id",
@@ -293,7 +418,7 @@ async function secondCompany(own: boolean, friend: boolean) {
     SELECT $1,$2,line_channel_id,status,linked_at,$4,login_identity_id,identity_verified_at,true,consented_at,consent_text_key,persona FROM line_account_links WHERE contact_id=$3`, [other, contactId, contact, friend]);
   return async () => (await db.query("SELECT is_friend,friend_event_at IS NOT NULL AS dated FROM line_account_links WHERE contact_id=$1", [contactId])).rows[0];
 }
-/** The next answer of the page is dated by its sign-in, so an earlier one must be older. */
+/** The page's answer is dated a minute before its question, so an earlier one must be older. */
 const age = () => db.query("UPDATE line_account_links SET friend_event_at=friend_event_at-interval '1 hour' WHERE contact_id=$1", [contact]);
 
 test("PLT-55 the page's yes and no count in its own company only, also where the other company's switch is on", async () => {
@@ -446,7 +571,7 @@ test("PLT-55 only the server may ask or write", async () => {
   const flow = "10000000-0000-4000-8000-000000000001";
   const calls = [`app.line_friend_check_on('${ORG_ID}')`, `app.line_friend_answered('${flow}','${hash()}',true,now())`, `app.line_friend_joined('${flow}')`,
     `app.line_friend_event('${channel}','${hash()}',true,now())`];
-  const inner = `app.line_friend_write('${channel}','${hash()}',true,now(),NULL)`;
+  const inner = `app.line_friend_write('${channel}','${hash()}',true,now(),NULL,false)`;
   for (const role of ["anon", "authenticated", "service_role"] as const) for (const call of [...calls, inner]) {
     await db.query("BEGIN");
     try {
@@ -460,12 +585,16 @@ test("PLT-55 only the server may ask or write", async () => {
 /** The database as it is before the migration: no function and no column of the check. */
 async function withoutTheCheck(run: () => Promise<void>) {
   const functions = (await db.query("SELECT p.oid::regprocedure::text AS f,p.proname AS name FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname LIKE 'line\\_friend\\_%'")).rows;
-  assert.equal(functions.length, 5);
-  const columns = ["friend_answer", "friend_answered_at"];
+  assert.equal(functions.length, 6);
+  const columns = [["flows", "friend_answer"], ["flows", "friend_answered_at"], ["flows", "friend_by_page"], ["identities", "friend_answer"], ["identities", "friend_answered_at"], ["identities", "friend_opened_at"]];
+  const link = (await db.query("SELECT pg_get_functiondef('app.b033_link(uuid,text,uuid,text)'::regprocedure) AS text")).rows[0].text as string;
+  assert.equal(link.split("app.line_friend_proven(ident.id)").length, 2);
+  await db.query(link.replace("app.line_friend_proven(ident.id)", "ident.friend_state"));
   for (const { f, name } of functions) await db.query(`ALTER FUNCTION ${f} RENAME TO absent_${name}`);
-  for (const column of columns) await db.query(`ALTER TABLE app.b033_line_flows RENAME COLUMN ${column} TO absent_${column}`);
+  for (const [table, column] of columns) await db.query(`ALTER TABLE app.b033_line_${table} RENAME COLUMN ${column} TO absent_${column}`);
   try { await run(); } finally {
-    for (const column of columns) await db.query(`ALTER TABLE app.b033_line_flows RENAME COLUMN absent_${column} TO ${column}`);
+    await db.query(link);
+    for (const [table, column] of columns) await db.query(`ALTER TABLE app.b033_line_${table} RENAME COLUMN absent_${column} TO ${column}`);
     for (const { f, name } of functions) await db.query(`ALTER FUNCTION ${f.replace("app.", "app.absent_")} RENAME TO ${name}`);
   }
 }

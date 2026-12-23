@@ -24,7 +24,7 @@ import { createLineCodeExchange } from "./oauth-exchange";
 import type { SecretResolver } from "./webhook";
 import { LineError, lineHash, rejectLine, type LinePersona } from "./login-token";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
- inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, reportFriendship, preparePhoneLogin, recoverPhoneInvite, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
+ inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, pageAnswerAge, reportFriendship, preparePhoneLogin, recoverPhoneInvite, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
 
 export { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE };
 export const privateHeaders = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
@@ -369,8 +369,9 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
   /** PLT-55. Always the same answer: the page has nothing to do with it, and joining or signing in never depends on it. */
   friendship: (request: Request) => lineResponse(async () => {
    envGate(); const b = await body(request), proof = browserProof(request); csrfCheck(request, proof, b.csrf);
-   if (!["true", "false"].includes(b.friend) || Object.keys(b).some(k => !["flow", "idToken", "friend", "csrf"].includes(k))) rejectLine(400, "invalid_request");
-   await reportFriendship(b.flow ?? "", proof, b.idToken ?? "", b.friend === "true", resolve);
+   if (!["true", "false"].includes(b.friend) || Object.keys(b).some(k => !["flow", "idToken", "friend", "age", "csrf"].includes(k))) rejectLine(400, "invalid_request");
+   const age = pageAnswerAge(b.age);
+   if (age !== null) await reportFriendship(b.flow ?? "", proof, b.idToken ?? "", b.friend === "true", age, resolve);
    return response({ status: "ok" });
   }),
   bind: (request: Request) => link(request, "bind"),

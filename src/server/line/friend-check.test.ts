@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { linePermissions } from "../../lib/line-permissions";
 import { createLineFriendship } from "./friend-check";
+import { pageAnswerAge } from "./login-link";
 import { lineAuthorizationUrl } from "./oauth-authorize";
 
 const token = "fixture-token";
@@ -41,4 +42,9 @@ test("PLT-55 `profile` is asked for only with the switch, and the Email address 
   const input = { channelId: "1", redirectUri: "https://app.condola.app/x", state: "s", nonce: "n", verifier: "v" };
   assert.equal(new URL(lineAuthorizationUrl(input)).searchParams.get("scope"), "openid", "signing a contract asks for no more than before");
   assert.equal(new URL(lineAuthorizationUrl({ ...input, permissions: linePermissions("tenant", true) })).searchParams.get("scope"), "openid profile");
+});
+
+test("PLT-55 a page's answer needs its age: whole milliseconds, ten seconds at most", () => {
+  assert.deepEqual(["0", "1", "10000"].map(pageAnswerAge), [0, 1, 10_000]);
+  for (const age of [undefined, null, 0, 5, "", "-1", "+1", "1.5", "1e3", " 1", "0x1", "NaN", "Infinity", "10001", "9".repeat(20)]) assert.equal(pageAnswerAge(age), null, String(age));
 });

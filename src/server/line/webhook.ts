@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { finishAfterResponse } from "../after-response";
 import { svc } from "../db";
 import type { HelperChannel, HelperResponder } from "./helper/respond";
+import { FRIEND_CHECK_POSSIBLE } from "./friend-check";
 import { providerUserHash } from "./identity-hash";
 import { rememberVerifiedRecipientOn } from "./recipient";
 export { providerUserHash } from "./identity-hash";
@@ -106,7 +107,7 @@ export function createWebhookPost(deps: Answering & { resolveSecret: SecretResol
       const events = parseEvents(body, secrets.destination);
       if (!events) return response(400);
       // Recheck flags and hold their locks through the entire persistence transaction.
-      const applied = await svc(null, async c => {
+      const save = (events: readonly Event[]) => svc(null, async c => {
         if ((await c.query("SELECT app.b033_selected_channel($1) AS id", [org])).rows[0].id !== channel) return null;
         const recorded: Recorded[] = [];
         const hashedEvents = events.map(e => ({
@@ -115,9 +116,9 @@ export function createWebhookPost(deps: Answering & { resolveSecret: SecretResol
         // Acquire distinct owner locks in canonical hash order, then preserve event order.
         const hashes = [...new Set(hashedEvents.flatMap(({ hash }) => hash ? [hash] : []))].sort();
         // PLT-55: before those locks, the sign-ins that wait for these people to join. A join locks its own row before the person.
-        // A database without the friend check has nothing to record there, and the events go on as before.
+        // Without the friend check in the database, or with its switch off, there is nothing to record there and nobody to wait for.
         const changes = hashes.flatMap(hash => hashedEvents.filter(event => event.hash === hash && friendAfter(event.e.type) !== null));
-        if (changes.length && (await c.query("SELECT to_regprocedure('app.line_friend_event(uuid,text,boolean,timestamptz)') IS NOT NULL AS present")).rows[0].present)
+        if (changes.length && (await c.query(`SELECT ${FRIEND_CHECK_POSSIBLE} AS possible`)).rows[0].possible)
           for (const { e, hash } of changes) await c.query("SELECT app.line_friend_event($1,$2,$3,$4)", [channel, hash, friendAfter(e.type), new Date(e.timestamp)]);
         for (const hash of hashes) await c.query("SELECT app.lock_line_owner('line',$1)", [hash]);
         for (const { e, hash } of hashedEvents) {
@@ -138,11 +139,27 @@ export function createWebhookPost(deps: Answering & { resolveSecret: SecretResol
         }
         return recorded;
       });
+      let applied: Recorded[] | null, failed = false;
+      try { applied = await save(events); } catch (error) {
+        // Each person by themselves, so that one who can't be saved now doesn't cost the others theirs. LINE gets a 503 and
+        // sends the delivery again; what is saved then is neither saved nor answered twice.
+        const people = Map.groupBy(events, e => e.source?.userId ?? "");
+        if (people.size < 2) throw error;
+        applied = [];
+        for (const own of people.values()) {
+          try {
+            const saved = await save(own);
+            if (!saved) return response(404);
+            applied.push(...saved);
+          } catch { failed = true; }
+        }
+        applied.sort((a, b) => events.indexOf(a.e) - events.indexOf(b.e));
+      }
       if (!applied) return response(404);
       // On Workers this goes on after the 200, so a slow answer never makes LINE send the events again.
       await finishAfterResponse(answerEvents(applied, { channelId: channel, providerId: context.line_provider_id,
         identityPepper: secrets.identityPepper, destination: secrets.destination }, deps));
-      return response(200);
+      return response(failed ? 503 : 200);
     } catch { return response(503); } // Never log raw DB/provider errors or private webhook material.
   };
 }

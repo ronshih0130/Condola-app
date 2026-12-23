@@ -824,17 +824,21 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
  if (ask) await finishAfterResponse(ask());
  return result;
 }
+/** How old the page's answer may be when it leaves the page, in milliseconds. */
+const PAGE_ANSWER_MAX_AGE = 10_000;
+/** The age the page sends: whole milliseconds since it asked LINE. Null: missing, negative, unreadable or too old. */
+export const pageAnswerAge = (value: unknown) => typeof value === "string" && /^[0-9]{1,5}$/.test(value) && Number(value) <= PAGE_ANSWER_MAX_AGE ? Number(value) : null;
 /** PLT-55. The page inside LINE asked LINE whether this person has added the official account, and sends yes or no with
  * the ID token. Checked against the sign-in that this browser holds; any doubt means nothing is written, and the page
  * is told nothing. LINE's keys are fetched and the answer is written without an open transaction. */
-export async function reportFriendship(handle: string, proof: BrowserProof, idToken: string, friend: boolean, resolve: SecretResolver) {
+export async function reportFriendship(handle: string, proof: BrowserProof, idToken: string, friend: boolean, age: number, resolve: SecretResolver) {
  const known = await lineTransaction(async c => {
   const f = await flowRowOn(c, handle, false);
   if (!browserMatches(f, proof) || !f.verified_hash || !await friendCheckOn(c, f.org_id)) return null;
   const ch = await channelOn(c, f.org_id, f.persona);
   if (ch.id !== f.line_channel_id) return null;
-  // The page asked at most moments before the ID token was checked. A minute earlier counts, so that no later event is overwritten.
-  const { at } = (await c.query<{ at: Date }>("SELECT verified_at-interval '1 minute' AS at FROM app.b033_line_flows WHERE id=$1", [f.id])).rows[0];
+  // The answer counts from a minute before the page asked: its way here takes time, and an event that LINE reported since then must stay.
+  const { at } = (await c.query<{ at: Date }>("SELECT clock_timestamp()-$1*interval '1 millisecond'-interval '1 minute' AS at", [age])).rows[0];
   return { f, ch, at };
  });
  if (!known) return;
