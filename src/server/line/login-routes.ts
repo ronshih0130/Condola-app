@@ -75,7 +75,7 @@ function rememberedCompany(request: Request) {
 }
 export async function lineResponse(work: () => Promise<Response>) {
  try { return await work(); }
- catch (error) { return error instanceof LineError ? response({ error: error.code, ...(error.code === "contact_company" && error.company ? { company: error.company } : {}), ...(error.linked ? { linked: true } : {}), ...(error instanceof LineTermsError ? { terms: error.terms } : {}) }, error.status) : response({ error: "line_unavailable" }, 503); }
+ catch (error) { return error instanceof LineError ? response({ error: error.code, ...((error.code === "contact_company" || error.code === "cannot_join") && error.company ? { company: error.company } : {}), ...(error.linked ? { linked: true } : {}), ...(error instanceof LineTermsError ? { terms: error.terms } : {}) }, error.status) : response({ error: "line_unavailable" }, 503); }
 }
 export function envGate() { if (!readLineConfig().platformEnabled) rejectLine(404, "not_found"); }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -417,8 +417,9 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
     const view = b.emailAction === "send" ? await sendInviteEmailCode(b.flow ?? "", proof, deps.sendJoinMail) : await lineTransaction(async c => {
      const f = await flowOn(c, b.flow ?? "", proof);
      const join = await inviteJoinViewOn(c, b.flow ?? "", proof);
-     if (!join.emailCode) rejectLine(404, "not_found");
      const company = (await c.query("SELECT name FROM organizations WHERE id=$1", [f.org_id])).rows[0].name;
+     if (join.joinContactCompany) rejectLine(409, "contact_company", company);
+     if (!join.emailCode) rejectLine(404, "not_found");
      return { ...join, verified: true, company };
     });
     if (b.emailError === "send_locked" && view.emailCode?.resendBlocked) view.emailCode.state = "send_locked";

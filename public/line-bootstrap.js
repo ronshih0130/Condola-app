@@ -741,7 +741,7 @@ function sayTermsChanged(form, sentence, change) {
 
 function lineResponseError(result) {
  const error = new Error(result?.error || "line_unavailable");
- if (result?.error === "contact_company" && typeof result.company === "string") error.company = result.company;
+ if (["contact_company", "cannot_join"].includes(result?.error) && typeof result.company === "string") error.company = result.company;
  if (result?.linked === true) error.linked = true;
  if (result?.error === "terms_changed" && /^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(result.terms?.shown)) error.terms = result.terms;
  return error;
@@ -751,6 +751,10 @@ function showLineStatus(status, error) {
  const copy = status.dataset;
  if (error?.message === "contact_company" && error.company?.trim() && copy?.contactCompany) {
   status.textContent = copy.contactCompany.replace("{company}", () => error.company);
+ } else if (error?.message === "cannot_join" && error.company?.trim() && copy?.cannotJoin) {
+  status.textContent = copy.cannotJoin.replace("{company}", () => error.company);
+  // Nothing on this card can help.
+  for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = true;
  } else if (error?.message === "identity_conflict" && error.linked && copy?.linked) {
   status.textContent = copy.linked;
   // Nothing else on this card can help: only the sentence and the way to Email stay.

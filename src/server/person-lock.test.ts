@@ -88,7 +88,7 @@ test("every statement that takes the person's row limits how long a silent conne
     // The pooler gives the connection to somebody else, so it is never set for the connection.
     assert.doesNotMatch(source, /\bSET (?!LOCAL\b)(?:SESSION )?idle_in_transaction|'idle_in_transaction_session_timeout'[^)]*false\)/i, file);
   }
-  assert.equal(found, 8);
+  assert.equal(found, 7);
 });
 
 /** An UPDATE of the row without the limit, and why it needs none. The pattern stands in the same function, before the UPDATE. */

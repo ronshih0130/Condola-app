@@ -1,17 +1,21 @@
 import { withClient } from "../db";
 import { hashInviteToken, portalShownEmail } from "../portal-invite";
 import { readLineConfig } from "./config";
+import { lineInviteJoinOn } from "./invite-join";
 
 /** Read-only display gate. Acceptance always revalidates the original invitation inside B-033.
  * Tenant and owner portal invites share the same whitelisted-org gate; the persona comes from
- * the invitation kind so the accept page can bootstrap the correct portal entry. */
+ * the invitation kind so the accept page can bootstrap the correct portal entry.
+ * Only where LINE alone finishes the join. Otherwise 「用 Email 加入」 is the way (PLT-59-AC10, PLT-74-AC5). */
 export async function lineInviteEntry(token: string): Promise<{ orgId: string; persona: "tenant" | "owner" } | null> {
  if (!readLineConfig().platformEnabled) return null;
  return withClient(async c => {
-  const row = (await c.query<{ org_id: string; kind: "tenant" | "owner" }>(`SELECT org_id,kind FROM invitations
-   WHERE code_hash=$1 AND kind IN ('tenant','owner') AND status='pending' AND expires_at>now()
-   AND app.b033_portal_enabled(org_id,kind::text)`, [hashInviteToken(token)])).rows[0];
-  return row ? { orgId: row.org_id, persona: row.kind } : null;
+  const row = (await c.query<{ org_id: string; kind: "tenant" | "owner" }>(`SELECT i.org_id,i.kind FROM invitations i
+   JOIN contacts c ON c.org_id=i.org_id AND c.id=i.contact_id
+   WHERE i.code_hash=$1 AND i.kind IN ('tenant','owner') AND i.status='pending' AND i.expires_at>now()
+   AND (c.user_id IS NOT NULL OR coalesce(btrim(i.email),btrim(c.email),'')<>'')
+   AND app.b033_portal_enabled(i.org_id,i.kind::text)`, [hashInviteToken(token)])).rows[0];
+  return row && await lineInviteJoinOn(c, row.org_id, row.kind) ? { orgId: row.org_id, persona: row.kind } : null;
  });
 }
 /** Thin compatibility wrapper: the original tenant-only display gate. */

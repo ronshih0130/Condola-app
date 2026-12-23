@@ -18,6 +18,11 @@ export async function lineJoinEnabledOn(c: Client, orgId: string): Promise<boole
   || !Number.isFinite(Date.parse(setting.expires_at)) || Date.parse(setting.expires_at) <= Date.now()) return false;
  return (await c.query("SELECT feature_flags->'plt59_line_join' AS enabled FROM organizations WHERE id=$1 FOR SHARE", [orgId])).rows[0]?.enabled === true;
 }
+/** Joining by invitation with LINE has one form: without a password, for tenants of a company whose switch is on. The page,
+ * the card and the join all ask here. Everybody else joins by Email (PLT-59-AC10, PLT-74-AC5). */
+export async function lineInviteJoinOn(c: Client, orgId: string, persona: LineFlow["persona"]): Promise<boolean> {
+ return persona === "tenant" && lineJoinEnabledOn(c, orgId);
+}
 export function inviteFlowSeconds(kind: LineFlow["kind"], persona: LineFlow["persona"], enabled: boolean) {
  return enabled && kind === "invite" && persona === "tenant" ? 900 : 300;
 }
@@ -79,6 +84,27 @@ export async function noPasswordAnswerOn(c: Client, email: string, kind: "owner"
    AND ($2<>'tenant' OR NOT EXISTS(SELECT 1 FROM contacts x WHERE x.org_id=$3 AND x.user_id=u.id AND x.is_tenant AND x.archived_at IS NULL AND x.id<>$4)) LIMIT 1`,
  [email, kind, orgId, contactId]);
  return linked.rowCount ? "line" : "company";
+}
+
+/** PLT-59: nobody has used this account yet, and it holds something beside this contact: another contact, a membership or a
+ * vendor link. It opens with its own invitation, not with this one. The caller holds the account's row. */
+export async function waitsForAnotherInvitationOn(c: Client, userId: string, contactId: string | null): Promise<boolean> {
+ return (await c.query(`SELECT 1 FROM auth.users u WHERE u.id=$1 AND coalesce(btrim(u.encrypted_password),'')='' AND u.last_sign_in_at IS NULL
+  AND NOT EXISTS(SELECT 1 FROM auth_sessions WHERE user_id=$1)
+  AND NOT EXISTS(SELECT 1 FROM invitations WHERE accepted_by=$1)
+  AND NOT EXISTS(SELECT 1 FROM app.b033_line_identities WHERE user_id=$1)
+  AND NOT EXISTS(SELECT 1 FROM app.staff_line_bindings WHERE user_id=$1)
+  AND NOT EXISTS(SELECT 1 FROM auth.identities WHERE user_id=$1)
+  AND NOT EXISTS(SELECT 1 FROM user_mfa WHERE user_id=$1)
+  AND (EXISTS(SELECT 1 FROM contacts WHERE user_id=$1 AND id IS DISTINCT FROM $2::uuid)
+   OR EXISTS(SELECT 1 FROM org_members WHERE user_id=$1)
+   OR EXISTS(SELECT 1 FROM app.b026_vendor_accounts WHERE user_id=$1))`, [userId, contactId])).rowCount === 1;
+}
+
+/** One account is a tenant of a company once (contacts_org_user_tenant_uniq). */
+export async function tenantHereAlreadyOn(c: Client, orgId: string, userId: string, contactId: string | null): Promise<boolean> {
+ return (await c.query(`SELECT 1 FROM contacts WHERE org_id=$1 AND user_id=$2 AND id IS DISTINCT FROM $3::uuid
+  AND is_tenant AND archived_at IS NULL LIMIT 1`, [orgId, userId, contactId])).rowCount === 1;
 }
 
 /** PLT-81-AC8 for staff: an account that was made once, that nobody has used and that holds nothing: no contact, and with it

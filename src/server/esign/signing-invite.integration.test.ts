@@ -1,6 +1,7 @@
 // OWN-37-AC4 / TEN-60-AC8: an invitation that carries a pending signing says so, and joining lands on step 1.
 // Synthetic rows in a disposable clone. No mail, LINE or storage call leaves this process.
 import { provedJoin } from "../join-code-test-helper";
+import "../legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -35,6 +36,7 @@ import { testMailCatalog } from "./mail-v3-fixture";
 import { sendSigning3 } from "./send3";
 import { signerLeaseUI3, signerVoidedUI3 } from "./signer-ui";
 import { EsignFlowV3 } from "./v3";
+import { shownTerms } from "../shown-terms";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const savedEsign = process.env.ESIGN_ENABLED, savedMail = process.env.ESIGN_V3_MAIL_ENABLED;
@@ -135,10 +137,12 @@ for (const kind of ["owner", "tenant"] as const) {
     await atStepOne(f);
   });
 
-  test(`OWN-37-AC4 / TEN-60-AC8 ${kind}: joining by LINE lands on step 1`, async () => {
+  test(`OWN-37-AC4 / TEN-60-AC8 ${kind}: ${kind === "tenant" ? "joining by LINE lands on step 1" : "LINE leaves the invitation for the join by Email"}`, async () => {
     const f = (await signing())[kind], entry = await line(f);
+    // Spec-Change: PLT-74-AC5, an owner joins by Email and connects LINE after signing in.
+    if (kind === "owner") { assert.equal(await entry.run(), 409); return assert.equal((await v3(f)).kind, "session"); }
     assert.equal(await entry.run(), 200);
-    assert.equal(entry.landed(), `/consent/portal?next=${encodeURIComponent(step1(f))}&v=3`);
+    assert.equal(entry.landed(), step1(f), "the card in LINE has the consent");
     await atStepOne(f);
   });
 
@@ -182,8 +186,8 @@ for (const kind of ["owner", "tenant"] as const) {
     const out = await v3(f);
     assert.ok(out.kind === "session"); assert.equal(out.destination, home[kind]);
     const g = await fixture(kind), entry = await line(g);
-    assert.equal(await entry.run(), 200);
-    assert.equal(entry.landed(), `/consent/portal?next=${encodeURIComponent(home[kind])}&v=3`);
+    assert.equal(await entry.run(), kind === "tenant" ? 200 : 409);
+    assert.equal(entry.landed(), kind === "tenant" ? home[kind] : undefined);
   });
 }
 
@@ -377,13 +381,16 @@ const seen = (user: string, address: string, org?: string, lease?: string) => wi
 });
 /** The earlier tests' wrong passwords count against this process's one address. */
 const account = async (f: Fixture) => { await query("DELETE FROM portal_invite_attempts"); const user = await withClient(c => upsertInvitedUser(c, f.email, "Member", password)); assert.ok(user); return user; };
-/** The real LINE join route. `held` is what the browser sends besides its proof. */
+/** The real LINE join route, for a tenant with an account: the code from the mail. `held` is what the browser sends besides its proof. */
 async function lineJoin(f: Fixture, held: Record<string, string>, wrong = false) {
   const entry = await line(f), handlers = createLineHandlers({ resolveSecret: entry.resolve });
+  await entry.callback(await entry.start());
+  await query("UPDATE app.plt59_email_codes SET sent_at=sent_at-interval '2 minutes'"); // The minute between two mails has passed.
+  const code = await entry.code(), emailCode = wrong ? (code === "000000" ? "111111" : "000000") : code;
   const cookie = Object.entries({ [LINE_BROWSER_COOKIE]: entry.proof.browser, [LINE_CSRF_COOKIE]: entry.proof.csrf, ...held }).map(([key, value]) => `${key}=${value}`).join("; ");
   const response = await handlers.accept(new Request("https://app.condola.app/api/line/invites/accept", { method: "POST",
     headers: { "content-type": "application/json", origin: "https://app.condola.app", cookie },
-    body: JSON.stringify({ flow: entry.flow, idToken: entry.jwt(), password: wrong ? `${password}-wrong` : password, consentTextKey: "line.binding.v1", csrf: entry.proof.csrf }) }));
+    body: JSON.stringify({ flow: entry.flow, emailCode, portalConsent: "true", shownTerms: await shownTerms(), consentTextKey: "line.binding.v1", csrf: entry.proof.csrf }) }));
   const lines = response.headers.getSetCookie(), written = (key: string) => lines.find(value => value.startsWith(`${key}=`));
   return { status: response.status, next: (await response.json() as { next?: string }).next, org: written(ORG_COOKIE), lease: written(LEASE_COOKIE), role: written(PORTAL_ROLE_COOKIE) };
 }
@@ -458,13 +465,13 @@ for (const kind of ["owner", "tenant"] as const) {
     }
   });
 
-  test(`PLT-34 staff of two companies who joins a third as ${kind} by LINE keeps the remembered company; a refused join writes nothing`, async () => {
+  if (kind === "tenant") test(`PLT-34 staff of two companies who joins a third as ${kind} by LINE keeps the remembered company; a refused join writes nothing`, async () => {
     const f = (await signing())[kind], user = await account(f);
     const first = await elsewhere(user, "staff", "0", "2026-01-01"), second = await elsewhere(user, "staff", "f", "2026-06-01");
     const refused = await lineJoin(f, { [ORG_COOKIE]: second.org }, true);
-    assert.notEqual(refused.status, 200); assert.deepEqual([refused.org, refused.lease, refused.role], [undefined, undefined, undefined]);
+    assert.equal(refused.status, 401); assert.deepEqual([refused.org, refused.lease, refused.role], [undefined, undefined, undefined]);
     const done = await lineJoin(f, { [ORG_COOKIE]: second.org });
-    assert.equal(done.status, 200); assert.equal(done.next, `/consent/portal?next=${encodeURIComponent(step1(f))}&v=3`);
+    assert.equal(done.status, 200); assert.equal(done.next, step1(f));
     // Written again for this host: the same company, and the lease stays.
     const kept = (org: string) => `${ORG_COOKIE}=${org}; Path=/; Secure; HttpOnly; SameSite=lax`;
     assert.deepEqual([done.org, done.lease], [kept(second.org), undefined]); assert.match(done.role!, new RegExp(`=${kind};`));
@@ -481,13 +488,15 @@ for (const kind of ["owner", "tenant"] as const) {
       const other = await elsewhere(user, past === "only joined" ? "tenant" : "staff", "0", "2026-01-01");
       if (past === "left") await query("UPDATE org_members SET status='removed' WHERE org_id=$1", [other.org]);
       const held = past === "none" ? randomUUID() : past === "not an id" ? "x" : other.org;
-      const done = await lineJoin(f, { [ORG_COOKIE]: held });
-      assert.equal(done.status, 200, past);
-      // This host only, like the Email join; production's wide lease choice is cleared in its own scope.
-      assert.match(done.org!, new RegExp(`^${ORG_COOKIE}=${ORG_ID}; Path=/; Secure; HttpOnly; SameSite=lax$`), past);
-      assert.match(done.lease!, /Max-Age=0/);
-      const next = new Request("https://app.condola.app/", { headers: { cookie: done.org!.split(";")[0] } });
-      assert.equal(cookieFrom(next, ORG_COOKIE), ORG_ID);
+      if (kind === "tenant") {
+        const done = await lineJoin(f, { [ORG_COOKIE]: held });
+        assert.equal(done.status, 200, past);
+        // This host only, like the Email join; production's wide lease choice is cleared in its own scope.
+        assert.match(done.org!, new RegExp(`^${ORG_COOKIE}=${ORG_ID}; Path=/; Secure; HttpOnly; SameSite=lax$`), past);
+        assert.match(done.lease!, /Max-Age=0/);
+        const next = new Request("https://app.condola.app/", { headers: { cookie: done.org!.split(";")[0] } });
+        assert.equal(cookieFrom(next, ORG_COOKIE), ORG_ID);
+      }
       const g = (await signing())[kind]; await account(g);
       const { jar, submit } = browser({ [ORG_COOKIE]: held });
       await submit("actionAcceptInviteV3", { token: g.token, mode: "signin", password, confirm: password, consent: "on" });
