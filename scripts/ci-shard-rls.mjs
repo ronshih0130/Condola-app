@@ -208,7 +208,9 @@ if (mode === '--list') {
 
     if (status !== 0) {
       console.error(`ci-shard-rls: segment ${segment.index} failed`);
-      process.exit(status);
+      // Not process.exit(), as above.
+      process.exitCode = status;
+      break;
     }
   }
 }

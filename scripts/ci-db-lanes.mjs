@@ -94,7 +94,7 @@ export function runSegment({ index, tokens: [executable, ...args] }, env, { pati
     const child = spawn(executable, args, { stdio: live ? 'inherit' : ['ignore', 'pipe', 'pipe'], env, detached: true });
     const stop = signal => { try { process.kill(-child.pid, signal); } catch { /* already gone */ } };
     // Not at once: the other lane has a list to stop too.
-    const forward = signal => { stop(signal); setImmediate(() => process.exit(1)); };
+    const forward = signal => { stop(signal); rmSync(notes, { recursive: true, force: true }); setImmediate(() => process.exit(1)); };
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, forward);
     let hung = null;
     const end = setTimeout(() => {

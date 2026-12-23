@@ -158,30 +158,35 @@ async function until(done) {
 const gone = pid => { try { process.kill(pid, 0); return false; } catch { return true; } };
 
 test('a hanging list fails at the limit with the name of its last test, and nothing of it keeps running', async t => {
-  const start = oneList(t, 3000, ['node', '--test', '--test-concurrency=1'], 'a.test.mjs', `
+  // Node must have started the last test by then, also on a busy machine.
+  const limit = 15_000;
+  const start = oneList(t, limit, ['node', '--test', '--test-concurrency=1'], 'a.test.mjs', `
     import test from 'node:test';
     console.log('pid ' + process.pid);
     test('ends', () => {});
     test('waits', async t => { await t.test('inner ends', () => {}); await t.test('for a lock: 100%', () => new Promise(done => setTimeout(done, 60_000))); });
     test('never starts', () => {});`);
-  await Promise.all(['', '2'].map(async two => {
+  const ends = async two => {
     const { status, output } = await start(two).ended;
     assert.equal(status, 1, output);
-    assert.match(output, /^::error title=A database test hangs::Segment 1 took longer than 0\.05 minutes and was stopped\. Last test started: "for a lock: 100%25" in a\.test\.mjs\.\n# test-file a\.test\.mjs TIMEOUT$/m);
+    assert.match(output, /^::error title=A database test hangs::Segment 1 took longer than 0\.25 minutes and was stopped\. Last test started: "for a lock: 100%25" in a\.test\.mjs\.\n# test-file a\.test\.mjs TIMEOUT$/m);
     assert.match(output, /^# Subtest: ends$/m);
     assert.match(output, /::endgroup::\n(ci-shard-rls: segment 1 failed\n)?$/);
-    assert.ok(gone(Number(/pid (\d+)/.exec(output)[1])));
-  }));
+    await until(() => gone(Number(/pid (\d+)/.exec(output)[1])));
+  };
+  // A busy loop cannot report its name, but its file is known.
+  const spins = async () => {
+    const { status, output } = await oneList(t, limit, ['node', '--test'], 'b.test.mjs', "import test from 'node:test'; test('spins', () => { for (;;); });")('').ended;
+    assert.equal(status, 1, output);
+    assert.match(output, /Last started: b\.test\.mjs, no test in it by name\.\n# test-file b\.test\.mjs TIMEOUT/);
+  };
+  await Promise.all([ends(''), ends('2'), spins()]);
 });
 
-test('a hang outside a named test names the file, and a list without tests still ends', async t => {
-  const [spins, empty] = await Promise.all([
-    oneList(t, 3000, ['node', '--test'], 'b.test.mjs', "import test from 'node:test'; test('spins', () => { for (;;); });")('').ended,
-    oneList(t, 1000, ['node'], 'c.mjs', 'setTimeout(() => {}, 60_000);')('').ended,
-  ]);
-  assert.match(spins.output, /Last started: b\.test\.mjs, no test in it by name\.\n# test-file b\.test\.mjs TIMEOUT/);
-  assert.match(empty.output, /was stopped\. No test had started\.\n/);
-  assert.deepEqual([spins.status, empty.status], [1, 1]);
+test('a hanging list without tests ends too', async t => {
+  const { status, output } = await oneList(t, 1000, ['node'], 'c.mjs', 'setTimeout(() => {}, 60_000);')('').ended;
+  assert.equal(status, 1);
+  assert.match(output, /was stopped\. No test had started\.\n/);
 });
 
 test('a list that ends in time prints what it printed before, and its exit code is its own', async () => {
@@ -207,8 +212,7 @@ test('stopping the script stops the lists of both lanes', async t => {
   await until(() => /pid \d+/.test(output));
   child.kill('SIGTERM');
   assert.equal((await ended).status, 1);
-  await wait(200);
-  assert.ok(gone(Number(/pid (\d+)/.exec(output)[1])));
+  await until(() => gone(Number(/pid (\d+)/.exec(output)[1])));
   // Two at once: the first one's exit must leave time to stop the second.
   const both = spawn(process.execPath, ['--input-type=module', '-e', `
     import { runSegment } from ${JSON.stringify(new URL('ci-db-lanes.mjs', import.meta.url).href)};
@@ -219,8 +223,7 @@ test('stopping the script stops the lists of both lanes', async t => {
   await until(() => pids.trim().split('\n').length === 2);
   both.kill('SIGTERM');
   await once(both, 'exit');
-  await wait(200);
-  assert.deepEqual(pids.trim().split('\n').map(pid => gone(Number(pid))), [true, true]);
+  await until(() => pids.trim().split('\n').every(pid => gone(Number(pid))));
 });
 
 test('a slow log reader still gets the end of a long output', async t => {
