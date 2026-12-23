@@ -493,10 +493,10 @@ async function report(contactId: string, amount = 100_000) {
 const refuse = (id: string) => db.query("UPDATE payments SET status='rejected',rejected_reason='Synthetic' WHERE id=$1", [id]);
 /** The same rows as if the plan had been made the day before. */
 async function nextDay() {
-  await db.query("SET session_replication_role=replica");
+  for (const table of ["app.b010_source_events", "invoices"]) await db.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
   await db.query("UPDATE app.b010_source_events SET local_date=local_date-1");
   await db.query("UPDATE invoices SET due_date=due_date-1 WHERE id=$1", [bill.invoice]);
-  await db.query("SET session_replication_role=origin");
+  for (const table of ["app.b010_source_events", "invoices"]) await db.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
 }
 
 test("a payment report waiting before planning: nothing is planned, for either tenant's report and any amount", async () => {
