@@ -312,7 +312,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "src/server/utility-posting.ts": [2, "utility bills / runs status"],
   "src/server/domain.ts": [3, "utility bills and owner_statements status"],
   "src/server/utility-expense.ts": [3, "expenses status"],
-  "src/server/expenses.ts": [4, "expenses / statements status"],
+  "src/server/expenses.ts": [5, "expenses / statements status; Spec-Change: the fifth is the repeated-press check on the expense itself, no invoice read"],
   "supabase/migrations/20261018120000_schema.sql": [2, "invoice CHECK + a utility reader"],
   "supabase/migrations/20261028130000_utility_charge_posting.sql": [10, "utility runs / allocation lines"],
   "supabase/migrations/20261028150000_utility_vacant_expense.sql": [1, "expenses"],

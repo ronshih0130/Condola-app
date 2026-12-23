@@ -22,6 +22,10 @@ const added = {
     addOnly: false,
     reason: "MGT-201 (CoS 2026-12-22): replaces the trigger function app.mgt185a_stamp so a corrected start date of an active imported lease decides again whether its deposit is billed, and adds two definer functions, of which only app.mgt201_lease_facts is executable, by service_role. The body before is checked by hash. No table, data or flag change.",
   },
+  "supabase/migrations/20261231234990_imported_paper_void.sql": {
+    addOnly: false,
+    reason: "MGT-158-AC25 (CoS 2026-12-22): replaces app.b001s3b_paper_void so an admin can also void the paper file on an imported lease, which stays imported. Same signature, SECURITY DEFINER, search_path, owner and grants; the body before is checked by hash. No table, data or flag change.",
+  },
   "supabase/migrations/20261231234940_plt75_return_seal.sql": {
     addOnly: false,
     reason: "PLT-75-AC7: nullable sealed invitation, partial unique index and invoker trigger for cleanup on verification or consumption. No client grant or backfill.",

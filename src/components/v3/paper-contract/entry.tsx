@@ -39,5 +39,5 @@ export async function PaperContractEntry({ session, leaseId, esign, status, arch
   // A voided or expired latest version must not offer a new send over an earlier open or completed signing.
   const showPanel = view.upload === "allowed" || online || (read?.mode === "online" && read.state === "completed");
   return <><PaperStyles /><PaperCard electronic={showPanel ? electronic : undefined} key={leaseId} leaseId={leaseId} view={view} role={session.role} today={context.today} dates={dates} subtitle={[place, tenant].filter(Boolean).join("・")}
-    online={eligible && view.upload === "open" ? online : null} imported={imported} canUpload={canUpload} canVoid={session.role === "admin" && !!view.contract && status === "active" && !archived && esign !== "imported"} /></>;
+    online={eligible && view.upload === "open" ? online : null} imported={imported} canUpload={canUpload} canVoid={session.role === "admin" && !!view.contract && status === "active" && !archived} /></>;
 }
