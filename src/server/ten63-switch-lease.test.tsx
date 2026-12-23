@@ -63,6 +63,9 @@ test("the link opens the list with a lease chosen, and only in 3.0 and 4.0", asy
   // Without the link, with another value, or with one lease: 首頁 of the chosen lease, as before.
   for (const query of [undefined, { leases: "1" }, { leases: ["choose", "choose"] }]) assert.equal(await home(TWO, { v3: true, leaseId: "b", query }), '<i data-home="b"></i>');
   assert.equal(await home([lease("a")], { v3: true, leaseId: "a", query: CHOOSE }), '<i data-home="a"></i>');
+  // 首頁 in the bottom menu, without choosing in the list: the lease from before; with none chosen before, the list again.
+  for (const leaseId of ["a", "b"]) assert.equal(await home([lease("a"), lease("b", "樂居管理")], { v3: true, leaseId }), `<i data-home="${leaseId}"></i>`);
+  assert.match(await home(TWO, { v3: true, leaseId: null }), PICKER);
   // 2.0 is untouched.
   assert.doesNotMatch(await home(TWO, { v3: false, leaseId: "a", query: CHOOSE }), PICKER);
   assert.equal(await home(TWO, { v3: false, leaseId: "a", query: CHOOSE }), await home(TWO, { v3: false, leaseId: "a" }));
@@ -89,13 +92,15 @@ test("on a phone: 更多, 切換租約, the list, in 3.0 and 4.0", { timeout: 12
       attributes: Object.entries(root.attributes).map(([name, value]) => `${name}="${value}"`).join(" ") };
   };
   const two = [lease("a"), lease("b", "樂居管理", "5 樓")], shot = process.env.LEASE_SHOT;
-  const pages = { "/t/lease": "<h2>我的租約</h2>", "/t?leases=choose": await home(two, { v3: true, leaseId: "a", query: CHOOSE }) } as Record<string, string>;
+  const pages = { "/t/lease": "<h2>我的租約</h2>", "/t": "<h2>home</h2>", "/t/pay": "<h2>pay</h2>", "/t?leases=choose": await home(two, { v3: true, leaseId: "a", query: CHOOSE }) } as Record<string, string>;
   const view = async (leases: Lease[]) => JSON.stringify(await shellView(leases));
   const views = { two: await view(two), one: await view([two[0]]) };
   const browser = await launchMountedBrowser(); t.after(() => browser.close());
+  const sent: string[] = [];
   const open = async (on: boolean, leases: keyof typeof views) => {
     const page = await browser.newPage({ viewport: { width: 390, height: 780 } }), { css, attributes } = look(on);
     await page.route("**/*", route => {
+      if (route.request().method() !== "GET") sent.push(route.request().url());
       const url = new URL(route.request().url()), body = pages[url.pathname + url.search];
       return body === undefined ? route.fulfill({ status: 204, body: "" }) : route.fulfill({ contentType: "text/html",
         body: `<!doctype html><html lang="zh-Hant-TW" ${attributes}><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>${css}</style><body><div id="root"></div><script>window.view=${views[leases]};window.body=${JSON.stringify(body)}</script><script>${code.replaceAll("</script", "<\\/script")}</script></body></html>` });
@@ -117,6 +122,25 @@ test("on a phone: 更多, 切換租約, the list, in 3.0 and 4.0", { timeout: 12
     assert.equal(await page.getByTestId("lease-picker").getByRole("button").count(), 2);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     if (shot) await page.screenshot({ path: `${shot}-${on ? "40" : "30"}-list.png` });
+    // Every row looks the same, also under the pointer; the focused one has the usual ring.
+    const rows = page.getByTestId("lease-picker").getByRole("button");
+    const looks = () => rows.evaluateAll(all => all.map(row => { const s = getComputedStyle(row); return [s.backgroundColor, s.borderColor, s.borderWidth, s.color, s.boxShadow].join(" "); }));
+    const [first, second] = await looks();
+    assert.equal(first, second);
+    assert.match(first, /^rgb\(255, 255, 255\) /);
+    if (!on) { await rows.first().hover(); assert.deepEqual(await looks(), [first, first]); }
+    await rows.first().focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    assert.notEqual(await rows.first().evaluate(row => getComputedStyle(row).outlineColor), "rgb(255, 255, 255)");
+    // 繳款 or 首頁 without choosing: their own pages, and no choice is sent.
+    for (const [name, path, text] of [["繳款", "/t/pay", "pay"], ["首頁", "/t", "home"]]) {
+      await page.goto("http://127.0.0.1/t?leases=choose");
+      await page.locator(".tabbar").getByRole("link", { name }).click();
+      await page.getByRole("heading", { name: text, exact: true }).waitFor();
+      assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, path);
+    }
+    assert.deepEqual(sent, []);
     await page.close();
     const single = await open(on, "one");
     assert.equal(await single.getByRole("menuitem", { name: "切換租約" }).count(), 0);
