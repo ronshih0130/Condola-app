@@ -184,19 +184,25 @@ export function todayOverview(turns: TodayTurns) {
 export function bankHref(oldestMonth: string | null): string {
   return oldestMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(oldestMonth) ? `/m/bank?month=${oldestMonth}` : "/m/bank";
 }
-/** The bill's own month, as the lease page links it. The confirm panel opens only for one report on one bill month, and
- * only with pay.record. No known bill month: the money page as it opens by itself, never a guessed month. */
+/** One bill's row in its month. `bill` lets the money page find a row past its first page, and send a bill it does not list
+ * to the lease page (readMoneyPage). */
+function billRowHref(month: string, leaseId: string): string {
+  const lease = encodeURIComponent(leaseId);
+  return `/m/payments?month=${encodeURIComponent(month)}&tab=all&bill=${lease}#bill-${lease}`;
+}
+/** The bill's own month. The confirm panel opens only when that one month takes the whole report, and only with
+ * pay.record. No known bill month: 待你處理, which lists the reports without a bill, never a guessed month. */
 function paymentHref({ id, leaseId, step, bill }: Extract<TodayRow, { type: "payment" }>["row"], payRecord: boolean): string {
-  if (!bill) return "/m/payments";
-  return mgt180BillHref({ month: bill.month, status: "reported", leaseId, reportId: id }, payRecord && step === "confirm_payment" && bill.only);
+  if (!bill) return "/m/payments?tab=yours";
+  if (payRecord && step === "confirm_payment" && bill.only) return mgt180BillHref({ month: bill.month, status: "reported", leaseId, reportId: id }, true);
+  return billRowHref(bill.month, leaseId);
 }
 export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>, payRecord = false): string {
   // 待你回覆 is one row for every waiting conversation (MGT-148-AC2): with several, the list is where they all are.
   if (item.type === "reply" && item.row.onlyThread) return `/m/messages/${encodeURIComponent(item.row.onlyThread)}`;
   switch (item.type) {
     case "payment": return paymentHref(item.row, payRecord);
-    case "overdue": return item.row.oldestPeriod
-      ? mgt180BillHref({ month: item.row.oldestPeriod, status: "overdue", leaseId: item.row.leaseId, reportId: null }, payRecord) : "/m/rent";
+    case "overdue": return item.row.oldestPeriod ? billRowHref(item.row.oldestPeriod, item.row.leaseId) : "/m/rent";
     case "repair": return `/m/tickets/${encodeURIComponent(item.row.ticketId)}`;
     case "bank": return bankHref(item.row.oldestMonth);
     case "monthClose": return `/m/close?month=${encodeURIComponent(item.row.period)}`;

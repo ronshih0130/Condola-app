@@ -128,11 +128,11 @@ type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx;
   leaseEnd?: (orgId: string) => Promise<boolean> };
 
 /** The bill month only decides where a row's link opens. If this read fails, the rows and counts still stand. */
-async function billsOrNone(client: Client, orgId: string, ids: string[], leaseEnd: boolean, now: Date): Promise<Map<string, ReportBill>> {
-  if (!ids.length) return new Map();
+async function billsOrNone(client: Client, orgId: string, reports: { id: string; lease: string }[], leaseEnd: boolean, now: Date): Promise<Map<string, ReportBill>> {
+  if (!reports.length) return new Map();
   await client.query("SAVEPOINT b3_turn_bills");
   try {
-    const bills = await reportBillsOn(client, orgId, ids, leaseEnd, now);
+    const bills = await reportBillsOn(client, orgId, reports, leaseEnd, now);
     await client.query("RELEASE SAVEPOINT b3_turn_bills");
     return bills;
   } catch (error) {
@@ -175,7 +175,7 @@ export async function staffPaymentTurns(session: Session, deps: Deps = {}): Prom
         if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
         const counts = (await client.query<PaymentTurnCount>(COUNTS_SQL, [admitted.orgId])).rows;
         const rows = (await client.query<ListRow>(LISTS_SQL, [admitted.orgId, PAYMENT_TURN_LIST_LIMIT])).rows;
-        const bills = await billsOrNone(client, admitted.orgId, rows.map((r) => r.id), leaseEnd, (deps.now ?? (() => new Date()))());
+        const bills = await billsOrNone(client, admitted.orgId, rows.map((r) => ({ id: r.id, lease: r.lease_id })), leaseEnd, (deps.now ?? (() => new Date()))());
         const matters = rows.map((r): PaymentTurnMatter => ({
           id: r.id, rule: r.rule, holder: r.holder, step: r.step, since: r.since, sinceExact: r.since_exact,
           timezone: r.timezone, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on,

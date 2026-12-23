@@ -31,7 +31,7 @@ function rowLink(row: PaymentTurnMatter, role: Session["role"] = "manager") {
   return links[0];
 }
 const january = { month: "2027-01", only: true };
-const JANUARY = `/m/payments?month=2027-01&tab=all#bill-${LEASE}`;
+const JANUARY = `/m/payments?month=2027-01&tab=all&bill=${LEASE}#bill-${LEASE}`;
 
 test("確認已繳款: January's bill reported in December opens January with the confirm panel", () => {
   for (const role of ["admin", "manager", "accountant"] as const)
@@ -43,7 +43,7 @@ test("without pay.record the row opens the bill's month and no confirm panel", (
   assert.equal(todayRowHref({ type: "payment", row: report(january) }, {}), JANUARY, "a caller that does not say so gets no panel");
 });
 
-test("a report covering several months opens the oldest one without the confirm panel", () => {
+test("a report larger than its bill opens the bill's month without the confirm panel", () => {
   assert.equal(rowLink(report({ month: "2027-01", only: false })), JANUARY);
 });
 
@@ -52,8 +52,8 @@ test("重新回報: the waiting-for-tenant row opens the bill's month, never a c
 });
 
 test("a report with no known bill month is not given one from its dates", () => {
-  assert.equal(rowLink(report(null)), "/m/payments");
-  assert.equal(rowLink(report(undefined)), "/m/payments");
+  assert.equal(rowLink(report(null)), "/m/payments?tab=yours");
+  assert.equal(rowLink(report(undefined)), "/m/payments?tab=yours");
 });
 
 /** Every link 今天 renders for these sources. */
@@ -66,7 +66,7 @@ function links(turns: Partial<TodayTurns>) {
 test("逾期未繳 opens the oldest overdue bill's own month at its row, not the current month or the due date's", () => {
   const overdue = { leaseId: LEASE, currency: "TWD", amountMinor: "1200000", oldestDueDate: "2026-10-29", oldestMonth: 11, oldestPeriod: "2026-11", singleRentInvoice: true,
     dayNumber: 54, tenantName: "Synthetic A", place: "Road 3F", reminderCount: null };
-  assert.deepEqual(links({ overdue: { state: "ready", count: 1, others: [overdue] } }), [`/m/payments?month=2026-11&tab=all#bill-${LEASE}`]);
+  assert.deepEqual(links({ overdue: { state: "ready", count: 1, others: [overdue] } }), [`/m/payments?month=2026-11&tab=all&bill=${LEASE}#bill-${LEASE}`]);
 });
 test("待你回覆 opens the conversation when one waits; several stay one row that opens the list (MGT-148-AC2)", () => {
   const oldest = "2026-12-21T00:00:00Z";

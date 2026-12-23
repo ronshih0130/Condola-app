@@ -53,7 +53,7 @@ function compile(text: string, mocks: Record<string, unknown>) {
   return exports;
 }
 const model = compile(source("src/server/money-page.ts"), {
-  "./b3-money-month": {}, "./errors": { FlowError, logServerError: () => {} }, "./perms": perms,
+  "./b3-money-month": {}, "./errors": { FlowError, logServerError: () => {} }, "./perms": perms, "./repair-rules": requireHere("./repair-rules"),
   // B-117: the change-line reader is only the default dependency; these tests pass their own readers.
   "./b117-money-lines": { moneyMonthChangeLines: async () => assert.fail("tests pass explicit readers") },
 }) as typeof Model;
@@ -681,6 +681,7 @@ test("MGT-136-AC1: live mount uses only the single recurring invoice projection,
   let readerDeps: Parameters<typeof model.readMoneyPage>[2] = viewDeps;
   let leaseEndOn = false;
   const page = compile(source("src/components/v3/m/money/page.tsx"), {
+    "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": {}, "./screenshot": {}, "./money": { MoneyPage: view },
     "./reject-feedback": { MoneyRejectFeedback },
     "../../../../server/money-page": { ...model, readMoneyPage: (s: Session, p: Model.MoneyParams) => model.readMoneyPage(s, p, readerDeps) },

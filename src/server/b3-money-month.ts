@@ -612,14 +612,18 @@ export async function moneyMonthReports(session: Session, input: ReportsInput, d
  * with ONE keyset query over the reader's own population (POPULATION_SQL, unchanged) — the key of the row just
  * before the target in the list order (due_date, lease_id) becomes the cursor. Same admission as moneyMonthBills.
  * `found: false` (void invoice, ended lease, no such row) means: open the month's first page without a highlight.
+ * The money page passes its own lease_end_invoices decision (`deps.leaseEnd`); without it the base rows are searched.
  */
-export const BILL_CURSOR_SQL_FOR_TEST = `${POPULATION_SQL}
-, target AS (SELECT b.due_date, b.lease_id FROM selected_bills b WHERE b.lease_id = $4::uuid)
+const billCursorSql = (population: string, rows: "selected_bills" | "b124_rows") => `${population}
+, target AS (SELECT b.due_date, b.lease_id FROM ${rows} b WHERE b.lease_id = $4::uuid)
 SELECT EXISTS (SELECT 1 FROM target) AS found,
-       (SELECT to_char(p.due_date, 'YYYY-MM-DD') FROM selected_bills p, target t
+       (SELECT to_char(p.due_date, 'YYYY-MM-DD') FROM ${rows} p, target t
          WHERE (p.due_date, p.lease_id) < (t.due_date, t.lease_id) ORDER BY p.due_date DESC, p.lease_id DESC LIMIT 1) AS before_date,
-       (SELECT p.lease_id::text FROM selected_bills p, target t
+       (SELECT p.lease_id::text FROM ${rows} p, target t
          WHERE (p.due_date, p.lease_id) < (t.due_date, t.lease_id) ORDER BY p.due_date DESC, p.lease_id DESC LIMIT 1) AS before_id`;
+export const BILL_CURSOR_SQL_FOR_TEST = billCursorSql(POPULATION_SQL, "selected_bills");
+/** The rows the page lists with lease_end_invoices ON: ended leases and stopped months too. */
+const B124_BILL_CURSOR_SQL = billCursorSql(B124_POPULATION_SQL, "b124_rows");
 export type MoneyBillCursor = { found: false } | { found: true; cursor: string | undefined };
 export async function moneyMonthBillCursor(session: Session, month: string, leaseId: string, deps: Deps = {}): Promise<MoneyBillCursor> {
   const v3 = deps.v3 ?? brandV3ReadForOrg;
@@ -628,6 +632,7 @@ export async function moneyMonthBillCursor(session: Session, month: string, leas
   const admitted = await guardEffectiveSession(session, "stmt.view");
   assertPerm(admitted, "stmt.view");
   const first = inputMonth(month);
+  const leaseEnd = await deps.leaseEnd?.(admitted.orgId).catch(() => false) === true;
   const scope = { kind: "bills" as const, org: admitted.orgId, month, status: null };
   const now = (deps.now ?? (() => new Date()))().toISOString();
   return transaction(admitted.userId, async client => {
@@ -638,7 +643,7 @@ export async function moneyMonthBillCursor(session: Session, month: string, leas
         "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
       if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
       const row = (await client.query<{ found: boolean; before_date: string | null; before_id: string | null }>(
-        BILL_CURSOR_SQL_FOR_TEST, [admitted.orgId, first, now, leaseId.toLowerCase()])).rows[0];
+        leaseEnd ? B124_BILL_CURSOR_SQL : BILL_CURSOR_SQL_FOR_TEST, [admitted.orgId, first, now, leaseId.toLowerCase()])).rows[0];
       if (!row?.found) return { found: false as const };
       return { found: true as const, cursor: row.before_date && row.before_id ? cursorFor({ v: 1, ...scope, date: row.before_date, id: row.before_id }) : undefined };
     });
@@ -665,29 +670,39 @@ SELECT i.id::text AS invoice_id
  ORDER BY b.due_date, b.month, i.due_date, i.id LIMIT 1`;
 }
 
-/** The bill month a report belongs to. `month` is the oldest one; `only` is false when the report covers several. */
+/** The bill month a report belongs to: the oldest unpaid one. `only` is true when that one month's open amount takes the
+ * whole report; a larger report also pays later bills, or is more than is owed. */
 export type ReportBill = { month: string; only: boolean };
 /**
  * The month THIS page lists each report's bill under, for links that open the report (今天, the bell). Reused, never a
  * second rule: a pending report through the page's own `attachments`, a rejected one through the bill stored with the
- * rejection (rejectedTargetsCte). A report that belongs to no bill returns no row. $1 org, $2 any first-of-month
- * (unused by these parts), $3 the captured instant, $4 the report ids.
+ * rejection (rejectedTargetsCte). Allocations are written only when a report is confirmed, so a pending one is attached to
+ * one month at most and only its amount shows whether that month takes all of it. A report that belongs to no bill returns
+ * no row. The population is narrowed to these reports' leases, so the organization's other bills and payments are not read.
+ * $1 org, $2 any first-of-month (unused by these parts), $3 the captured instant, $4 the report ids, $5 their lease ids.
  */
-export function reportBillsSql(leaseEnd: boolean): string {
-  return `${leaseEnd ? B124_POPULATION_SQL : POPULATION_SQL}, ${rejectedTargetsCte(" AND p.id = ANY($4::uuid[])")}, report_months AS (
-  SELECT a.report_id AS id, a.month FROM attachments a
+const reportLeases = (sql: string) => anchored(anchored(anchored(sql,
+  "   WHERE pa.org_id = $1 GROUP BY pa.invoice_id\n",
+  "   WHERE pa.org_id = $1 AND pa.invoice_id = ANY(ARRAY(SELECT x.id FROM invoices x WHERE x.org_id = $1 AND x.lease_id = ANY($5::uuid[])))\n   GROUP BY pa.invoice_id\n"),
+  "   WHERE l.org_id = $1 AND l.status IN (", "   WHERE l.org_id = $1 AND l.id = ANY($5::uuid[]) AND l.status IN ("),
+  `SELECT p.* FROM payments p WHERE ${PENDING_TENANT_REPORT_SQL}\n`, `SELECT p.* FROM payments p WHERE ${PENDING_TENANT_REPORT_SQL} AND p.id = ANY($4::uuid[])\n`);
+const reportBillsText = (population: string) => `${reportLeases(population)}, ${rejectedTargetsCte(" AND p.id = ANY($4::uuid[])")}, report_months AS (
+  SELECT a.report_id AS id, a.month, b.currency = r.currency AND r.amount_minor <= b.remaining AS fits
+    FROM attachments a
     JOIN payments r ON r.org_id = $1 AND r.id = a.report_id AND r.lease_id = a.lease_id
-   WHERE a.report_id = ANY($4::uuid[])
+    JOIN bill_rows b ON b.lease_id = a.lease_id AND b.month = a.month
   UNION
-  SELECT t.id, t.month FROM rejected_targets t
+  SELECT t.id, t.month, false FROM rejected_targets t
 )
-SELECT id::text, to_char(min(month), 'YYYY-MM') AS month, count(*) = 1 AS only FROM report_months GROUP BY id`;
-}
+SELECT id::text, to_char(min(month), 'YYYY-MM') AS month, count(*) = 1 AND bool_and(fits) AS only FROM report_months GROUP BY id`;
+const REPORT_BILLS_SQL = reportBillsText(POPULATION_SQL), B124_REPORT_BILLS_SQL = reportBillsText(B124_POPULATION_SQL);
+export const reportBillsSql = (leaseEnd: boolean) => leaseEnd ? B124_REPORT_BILLS_SQL : REPORT_BILLS_SQL;
 /** Runs inside the caller's pay.record snapshot; it opens no transaction and checks no permission of its own. */
-export async function reportBillsOn(client: Client, orgId: string, reportIds: string[], leaseEnd: boolean, now: Date): Promise<Map<string, ReportBill>> {
-  if (!reportIds.length) return new Map();
+export async function reportBillsOn(client: Client, orgId: string, reports: { id: string; lease: string }[], leaseEnd: boolean, now: Date): Promise<Map<string, ReportBill>> {
+  if (!reports.length) return new Map();
   const at = now.toISOString();
-  const rows = (await client.query<ReportBill & { id: string }>(reportBillsSql(leaseEnd), [orgId, `${at.slice(0, 7)}-01`, at, reportIds])).rows;
+  const rows = (await client.query<ReportBill & { id: string }>(reportBillsSql(leaseEnd),
+    [orgId, `${at.slice(0, 7)}-01`, at, reports.map(r => r.id), [...new Set(reports.map(r => r.lease))]])).rows;
   return new Map(rows.map(row => [row.id, { month: row.month, only: row.only }]));
 }
 /** The tenant may edit a report more than once; a notice names the version it replaced. $1 org, $2 any version. */
@@ -713,7 +728,7 @@ export async function moneyReportBill(session: Session, reportId: string, deps: 
       if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
       const live = (await client.query<{ id: string; lease: string }>(LIVE_REPORT_SQL, [admitted.orgId, reportId])).rows[0];
       if (!live) return null;
-      const bill = (await reportBillsOn(client, admitted.orgId, [live.id], leaseEnd, (deps.now ?? (() => new Date()))())).get(live.id);
+      const bill = (await reportBillsOn(client, admitted.orgId, [live], leaseEnd, (deps.now ?? (() => new Date()))())).get(live.id);
       return bill ? { lease: live.lease, month: bill.month } : null;
     });
   }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });

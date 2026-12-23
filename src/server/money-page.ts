@@ -1,14 +1,17 @@
-import { moneyMonthBills, moneyMonthReports, type MoneyMonthBill, type MoneyMonthBills, type MoneyMonthReports, type MoneyMonthFilterStatus } from "./b3-money-month";
+import { moneyMonthBillCursor, moneyMonthBills, moneyMonthReports, type MoneyMonthBill, type MoneyMonthBills, type MoneyMonthReports, type MoneyMonthFilterStatus } from "./b3-money-month";
 import { FlowError, logServerError } from "./errors";
 import { can } from "./perms";
 import { moneyMonthChangeLines, type MoneyChangeLines } from "./b117-money-lines";
+import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
 
 export type MoneyBills = MoneyMonthBills | { state: "forbidden" };
 export type MoneyReports = MoneyMonthReports | { state: "forbidden" };
 export type MoneySummaryTab = "needs_overdue" | "needs_reported" | "needs_due_today";
 export type MoneyTab = "all" | "yours" | "overdue" | "future" | "paid" | MoneySummaryTab;
-export type MoneyParams = { month?: string; tab?: string; error?: string; cursor?: string; billLog?: string; billAfter?: string };
+export type MoneyParams = { month?: string; tab?: string; error?: string; cursor?: string; billLog?: string; billAfter?: string;
+  /** The lease whose bill row the link is for (今天, the bell). */
+  bill?: string; via?: string };
 // MGT-165: distinguish summary selections from the existing tabs so only the summary resets on month change.
 export function isMoneySummaryTab(tab: string): tab is MoneySummaryTab {
   return tab === "needs_overdue" || tab === "needs_reported" || tab === "needs_due_today";
@@ -50,7 +53,7 @@ async function safeRead<T>(read: () => Promise<T>): Promise<T | { state: "forbid
 }
 // Each list is one reader snapshot. Only org-calendar correction may repeat a read.
 // The default month is month selection, not due/overdue, so it stays on the organization calendar (PLT-54-AC3).
-type MoneyPageDeps = { bills: typeof moneyMonthBills; reports: typeof moneyMonthReports; now: () => Date;
+type MoneyPageDeps = { bills: typeof moneyMonthBills; reports: typeof moneyMonthReports; position: typeof moneyMonthBillCursor; now: () => Date;
   /** B-124: the request's one lease_end_invoices decision, handed to both readers so the lists and the page renderer
    * never disagree (payment review 2 SHOULD). Absent → each reader looks the flag up itself (today's behaviour). */
   leaseEnd?: boolean;
@@ -60,8 +63,12 @@ type MoneyPageDeps = { bills: typeof moneyMonthBills; reports: typeof moneyMonth
   rejected?: boolean;
   fullBill?: typeof import("./j32-full-bill-preview").fullBillEnabledForOrg;
   marks?: typeof import("./b076-record-history").billHistoryMarks };
-export async function readMoneyPage(session: Session, params: MoneyParams, given: Partial<MoneyPageDeps> = {}) {
-  const deps: MoneyPageDeps = { bills: moneyMonthBills, reports: moneyMonthReports, now: () => new Date(),
+type MoneyPageData = { month: string; tab: MoneyTab; bills: MoneyBills; reports: MoneyReports; cursor: string | undefined;
+  changes?: MoneyChangeLines; markedInvoices?: Set<string>;
+  /** Where the linked bill is instead, when this page does not list it. */
+  elsewhere?: string };
+export async function readMoneyPage(session: Session, params: MoneyParams, given: Partial<MoneyPageDeps> = {}): Promise<MoneyPageData> {
+  const deps: MoneyPageDeps = { bills: moneyMonthBills, reports: moneyMonthReports, position: moneyMonthBillCursor, now: () => new Date(),
     ...(given.bills || given.reports ? {} : { changes: moneyMonthChangeLines }), ...given };
   const flag = deps.leaseEnd === undefined ? undefined : { leaseEnd: async () => deps.leaseEnd === true };
   // 輪到你 exists only for viewers whose reports read is allowed: it filters bills to `reported`, which
@@ -70,10 +77,11 @@ export async function readMoneyPage(session: Session, params: MoneyParams, given
   let tab = requested;
   if ((tab === "yours" || tab === "needs_reported") && !can(session, "pay.record")) tab = "all";
   let month = validMoneyMonth(params.month) ? params.month : deps.now().toISOString().slice(0, 7);
+  let billCursor = params.cursor;
   const reportCursor = () => tab === "yours" ? params.cursor : undefined;
   const readBills = () => safeRead(async (): Promise<MoneyBills> => can(session, "stmt.view")
     ? deps.bills(session, { month, status: moneyReadStatus(tab),
-      cursor: tab === "yours" || tab !== requested ? undefined : params.cursor }, flag) : { state: "forbidden" });
+      cursor: tab === "yours" || tab !== requested ? undefined : billCursor }, flag) : { state: "forbidden" });
   const readReports = () => safeRead(async (): Promise<MoneyReports> => can(session, "pay.record")
     ? deps.reports(session, { month, cursor: reportCursor() }, flag) : { state: "forbidden" });
   // Reports first: an effective denial (e.g. a custom role without pay.record) also drops 輪到你 before bills are filtered.
@@ -88,6 +96,17 @@ export async function readMoneyPage(session: Session, params: MoneyParams, given
     if (tab === "yours" && reports.state === "forbidden") tab = "all";
     if (tab === "needs_reported" && reports.state !== "ready") tab = "all";
     bills = await readBills();
+  }
+  // A 今天 row names its bill's lease (billRowHref in lib/b3-today). A row past the first page: start the list at it, as the
+  // bell does. A bill this page does not list (ended lease, archived property, voided bill): the lease page's 繳款 tab has
+  // it (tab=ledger is that tab on both lease pages). The bell (via=n) has already looked its row up.
+  const target = tab === "all" && params.via !== "n" && params.cursor === undefined && typeof params.bill === "string" && isUuid(params.bill)
+    && month === params.month ? params.bill.toLowerCase() : undefined;
+  if (target && bills.state === "ready" && !bills.rows.some(row => row.leaseId === target)) {
+    const position = bills.nextCursor === null ? { found: false as const }
+      : await deps.position(session, month, target, flag).catch(error => { logServerError("b3_money_page_bill", error); return undefined; });
+    if (position?.found) { billCursor = position.cursor; bills = await readBills(); }
+    else if (position && can(session, "props.view")) return { month, tab, bills, reports, cursor: undefined, elsewhere: `/m/leases/${target}?tab=ledger#bill-${month}` };
   }
   if (bills.state === "ready" && reports.state === "ready") {
     const visibleBills = new Map(bills.rows.map(row => [row.leaseId, row]));
@@ -118,5 +137,5 @@ export async function readMoneyPage(session: Session, params: MoneyParams, given
     .flatMap(row => row.billInvoiceId ? [row.billInvoiceId] : []))] : [];
   const fullBill = invoiceIds.length > 0 && await (deps.fullBill ?? (await import("./j32-full-bill-preview")).fullBillEnabledForOrg)(session.orgId).catch(() => false) === true;
   const markedInvoices = fullBill ? await (deps.marks ?? (await import("./b076-record-history")).billHistoryMarks)(session, invoiceIds) : new Set<string>();
-  return { month, tab, bills, reports, ...(markedInvoices.size ? { markedInvoices } : {}), cursor: tab === requested ? params.cursor : undefined, ...(changes ? { changes } : {}) };
+  return { month, tab, bills, reports, ...(markedInvoices.size ? { markedInvoices } : {}), cursor: tab === requested ? billCursor : undefined, ...(changes ? { changes } : {}) };
 }

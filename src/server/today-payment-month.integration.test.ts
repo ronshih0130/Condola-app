@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
 import { todayRowHref } from "../lib/b3-today";
+import { stopLeaseEndBill } from "./b124-lease-end";
 import { brandPayConfirm } from "./b057-pay-confirm";
 import * as moneyMonth from "./b3-money-month";
 import { staffOverdueTurns } from "./b3-overdue-turns";
@@ -14,6 +15,7 @@ import { tx } from "./db";
 import { confirmPayment, rejectPayment } from "./domain";
 import { FlowError } from "./errors";
 import { readMoneyPage } from "./money-page";
+import { readMgt180Bills } from "./mgt180-lease-page";
 import { can } from "./perms";
 import { threadMessages } from "./queries";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -56,16 +58,25 @@ async function fixture() {
     VALUES($1,$2,$3,$3,'active','imported','2027-01-01','2027-12-31','TWD',1200000,29) RETURNING id::text`, [org, property, unit]);
   const tenant = await one("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic A',true) RETURNING id::text", [org]);
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, tenant]);
-  const bill = async (month: string, due: string) => {
+  const bill = async (month: string, due: string, on = lease) => {
     const invoice = await one(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status)
-      VALUES($1,$2,$3,$4,'TWD',$5,$6,'open') RETURNING id::text`, [org, property, lease, randomUUID(), due, `${month}-01`]);
+      VALUES($1,$2,$3,$4,'TWD',$5,$6,'open') RETURNING id::text`, [org, property, on, randomUUID(), due, `${month}-01`]);
     await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',1200000,1200000)`, [org, invoice]);
     return invoice;
   };
-  const report = (amount = 1200000) => one(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source)
-    VALUES($1,$2,$3,$4,'TWD',$5,'2026-12-22','bank_transfer','54321','submitted','tenant_portal') RETURNING id::text`, [org, property, lease, tenant, amount]);
+  /** Another lease in the building with one bill. */
+  const neighbour = async (month: string, due: string) => {
+    const space = await one(`INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'whole_unit') RETURNING id::text`, [org, property, randomUUID().slice(0, 8)]);
+    const other = await one(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor,due_day)
+      VALUES($1,$2,$3,$3,'active','imported','2027-01-01','2027-12-31','TWD',1200000,29) RETURNING id::text`, [org, property, space]);
+    await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, other, tenant]);
+    await bill(month, due, other);
+    return other;
+  };
+  const report = (amount = 1200000, on = lease) => one(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source)
+    VALUES($1,$2,$3,$4,'TWD',$5,'2026-12-22','bank_transfer','54321','submitted','tenant_portal') RETURNING id::text`, [org, property, on, tenant, amount]);
   const january = await bill("2027-01", "2026-12-29");
-  return { org, staff, property, lease, tenant, january, bill, report };
+  return { org, staff, property, lease, tenant, january, bill, neighbour, report };
 }
 /** The one payment row this viewer sees on 今天, and where it goes. */
 async function row(session: Session, group: "mine" | "others") {
@@ -75,8 +86,15 @@ async function row(session: Session, group: "mine" | "others") {
   return todayRowHref({ type: "payment", row: turns[group][0] }, {}, can(session, "pay.record"));
 }
 /** The money page's own readers, for the address the row opens. */
-const open = (session: Session, href: string) => readMoneyPage(session, Object.fromEntries(new URL(href, "http://127.0.0.1").searchParams),
-  { bills: (s, input) => moneyMonthBills(s, input, ON), reports: (s, input) => moneyMonthReports(s, input, ON), now: ON.now });
+const open = (session: Session, href: string, leaseEnd = false) => readMoneyPage(session, Object.fromEntries(new URL(href, "http://127.0.0.1").searchParams),
+  { bills: (s, input, deps) => moneyMonthBills(s, input, { ...ON, ...deps }), reports: (s, input, deps) => moneyMonthReports(s, input, { ...ON, ...deps }),
+    position: (s, month, lease, deps) => moneyMonth.moneyMonthBillCursor(s, month, lease, { ...ON, ...deps }), leaseEnd, now: ON.now });
+async function overdueHref(session: Session) {
+  const turns = await staffOverdueTurns(session, { ...ON, gates: async () => ({ enabled: true }) });
+  if (turns.state !== "ready") return assert.fail(turns.state);
+  assert.equal(turns.others.length, 1);
+  return todayRowHref({ type: "overdue", row: turns.others[0] }, {});
+}
 
 test("from 今天 to confirmed: January's bill, due and reported in December, opens January and is confirmed there", async () => {
   const f = await fixture(), report = await f.report();
@@ -104,21 +122,33 @@ test("a viewer without pay.record gets no payment row, and the row's own link wo
   await assert.rejects(staffPaymentTurns(f.staff.maintenance, ON), forbidden);
   const turns = await staffPaymentTurns(f.staff.manager, ON);
   if (turns.state !== "ready") assert.fail(turns.state);
-  assert.equal(todayRowHref({ type: "payment", row: turns.mine[0] }, {}, can(f.staff.maintenance, "pay.record")), `/m/payments?month=2027-01&tab=all#bill-${f.lease}`);
+  assert.equal(todayRowHref({ type: "payment", row: turns.mine[0] }, {}, can(f.staff.maintenance, "pay.record")), `/m/payments?month=2027-01&tab=all&bill=${f.lease}#bill-${f.lease}`);
 });
 
-test("a report covering two months opens the oldest one without the panel", async () => {
-  const f = await fixture(), february = await f.bill("2027-02", "2027-01-29"), report = await f.report(2400000);
-  for (const invoice of [february, f.january])
-    await db.query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,1200000)", [f.org, report, invoice]);
-  assert.equal(await row(f.staff.manager, "mine"), `/m/payments?month=2027-01&tab=all#bill-${f.lease}`);
+test("a report larger than its bill opens the oldest month without the panel, and confirming it does pay two months", async () => {
+  const f = await fixture(), manager = f.staff.manager, february = await f.bill("2027-02", "2027-01-29"), report = await f.report(2400000);
+  assert.equal((await db.query("SELECT 1 FROM payment_allocations WHERE payment_id=$1", [report])).rowCount, 0, "a pending report has no allocation");
+  assert.equal(await row(manager, "mine"), `/m/payments?month=2027-01&tab=all&bill=${f.lease}#bill-${f.lease}`);
+  await confirmPayment(manager, report, { source: "staff_ui" });
+  const paid = (await db.query("SELECT invoice_id::text AS id FROM payment_allocations WHERE payment_id=$1", [report])).rows.map(r => r.id);
+  assert.deepEqual(paid.sort(), [f.january, february].sort());
+});
+
+test("a part-paid bill: only a report of up to the amount still open offers the panel", async () => {
+  const f = await fixture(), manager = f.staff.manager; await f.bill("2027-02", "2027-01-29");
+  await confirmPayment(manager, await f.report(700000), { source: "staff_ui" }); // 500000 of January is still open
+  const exact = await f.report(500000);
+  assert.equal(await row(manager, "mine"), `/m/payments?month=2027-01&tab=yours&confirm=${exact}`);
+  await rejectPayment(manager, exact, "Synthetic reason", { quiet: true });
+  await f.report(500001);
+  assert.equal(await row(manager, "mine"), `/m/payments?month=2027-01&tab=all&bill=${f.lease}#bill-${f.lease}`);
 });
 
 test("重新回報: after the manager rejects the report, the waiting row opens January", async () => {
   const f = await fixture(), report = await f.report();
   await rejectPayment(f.staff.manager, report, "Synthetic reason", { quiet: true });
   const href = await row(f.staff.manager, "others");
-  assert.equal(href, `/m/payments?month=2027-01&tab=all#bill-${f.lease}`);
+  assert.equal(href, `/m/payments?month=2027-01&tab=all&bill=${f.lease}#bill-${f.lease}`);
   const page = await open(f.staff.manager, href);
   assert.ok(page.bills.state === "ready" && page.bills.rows.some(r => r.leaseId === f.lease));
 });
@@ -133,7 +163,7 @@ test("a rejection stored without a bill gets no month, and a failed month read l
   const turns = await staffPaymentTurns(f.staff.manager, { ...ON, transaction: failing });
   assert.ok(turns.state === "ready" && turns.yourTurn === 1 && turns.mine[0].bill === null);
   await db.query("UPDATE payments SET status='rejected', rejected_reason='Synthetic reason' WHERE id=$1", [report]);
-  assert.equal(await row(f.staff.manager, "others"), "/m/payments");
+  assert.equal(await row(f.staff.manager, "others"), "/m/payments?tab=yours");
 });
 
 test("bell: an edited report resolves to the live version's bill month; no permission, no answer; another organization, nothing", async () => {
@@ -164,11 +194,8 @@ test("bell: an edited report resolves to the live version's bill month; no permi
 test("逾期未繳: a November bill due in October opens November, where the money page lists it as overdue", async () => {
   const f = await fixture(), manager = f.staff.manager;
   await f.bill("2026-12", "2026-11-29"); await f.bill("2026-11", "2026-10-29"); // the oldest one is not the first one written
-  const turns = await staffOverdueTurns(manager, { ...ON, gates: async () => ({ enabled: true }) });
-  if (turns.state !== "ready") assert.fail(turns.state);
-  assert.equal(turns.others.length, 1);
-  const href = todayRowHref({ type: "overdue", row: turns.others[0] }, {});
-  assert.equal(href, `/m/payments?month=2026-11&tab=all#bill-${f.lease}`);
+  const href = await overdueHref(manager);
+  assert.equal(href, `/m/payments?month=2026-11&tab=all&bill=${f.lease}#bill-${f.lease}`);
   const page = await open(manager, href);
   assert.ok(page.bills.state === "ready" && page.month === "2026-11");
   assert.deepEqual(page.bills.rows.map(r => [r.leaseId, r.status]), [[f.lease, "overdue"]]);
@@ -199,4 +226,78 @@ test("待你回覆: one waiting conversation opens itself; two open the list; th
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [f.org, lease, second]);
   await thread(lease, second, "Another question");
   assert.equal(await href(), "/m/messages");
+});
+
+/** The lease page's 繳款 tab: does it list this month? */
+const leaseMonths = async (session: Session, lease: string, leaseEnd = false) => {
+  const bills = await readMgt180Bills(session, lease, { now: ON.now, leaseEnd: async () => leaseEnd });
+  return bills.state === "ready" ? bills.months.map(m => m.month) : assert.fail(bills.state);
+};
+
+test("逾期未繳 on an ended lease or an archived property: the money page does not list the bill, so its link opens the lease's 繳款 tab", async () => {
+  for (const [what, sql] of [["ended lease", "UPDATE leases SET status='ended' WHERE id=$1"],
+    ["archived property", "UPDATE properties SET archived_at=now() WHERE id=(SELECT property_id FROM leases WHERE id=$1)"]]) {
+    const f = await fixture(), manager = f.staff.manager; await f.bill("2026-11", "2026-10-29");
+    const href = await overdueHref(manager);
+    assert.equal((await open(manager, href)).elsewhere, undefined, `${what}: still listed before`);
+    await db.query(sql, [f.lease]);
+    assert.equal(await overdueHref(manager), href, `${what}: 今天 still shows the debt`);
+    const page = await open(manager, href);
+    assert.ok(page.bills.state === "ready" && page.bills.rows.length === 0, `${what}: the month is empty`);
+    assert.equal(page.elsewhere, `/m/leases/${f.lease}?tab=ledger#bill-2026-11`, what);
+    assert.ok((await leaseMonths(manager, f.lease)).includes("2026-11"), `${what}: the lease page lists it`);
+    assert.equal((await open(manager, `${href.split("#")[0]}&via=n`)).elsewhere, undefined, "the bell keeps its own landing");
+    if (what === "ended lease") { // lease_end_invoices ON lists it, so the link stays
+      const on = await open(manager, href, true);
+      assert.ok(on.elsewhere === undefined && on.bills.state === "ready" && on.bills.rows[0]?.leaseId === f.lease);
+    }
+  }
+});
+
+test("重新回報 for a bill voided since: the link opens the lease's 繳款 tab, or the month where the money page lists the stop", async () => {
+  const f = await fixture(), manager = f.staff.manager;
+  const february = await f.bill("2027-02", "2027-01-29"); // keeps the lease owing, so the row stays on 今天
+  assert.ok(february);
+  await rejectPayment(manager, await f.report(), "Synthetic reason", { quiet: true });
+  const href = await row(manager, "others");
+  await db.query(`UPDATE organizations SET feature_flags = feature_flags || '{"brand_v2":true,"brand_v3":true,"lease_end_invoices":true}' WHERE id=$1`, [f.org]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [f.org]);
+  await db.query("UPDATE leases SET moved_out_on='2026-12-01' WHERE id=$1", [f.lease]);
+  assert.deepEqual(await stopLeaseEndBill(manager, { requestId: randomUUID(), leaseId: f.lease, month: "2027-01", kind: "void", reason: "Synthetic reason", invoiceIds: [f.january] },
+    { enabled: async () => true }), { ok: true, status: "stopped", replayed: false });
+  assert.equal(await row(manager, "others"), href);
+  assert.equal((await open(manager, href)).elsewhere, `/m/leases/${f.lease}?tab=ledger#bill-2027-01`);
+  const on = await open(manager, href, true);
+  assert.ok(on.elsewhere === undefined && on.bills.state === "ready");
+  assert.deepEqual(on.bills.rows.map(r => [r.leaseId, r.status]), [[f.lease, "stopped"]]);
+});
+
+test("a bill past the first page: the link opens the list at that bill, with lease_end_invoices off and on", async () => {
+  const f = await fixture(), manager = f.staff.manager;
+  await rejectPayment(manager, await f.report(), "Synthetic reason", { quiet: true });
+  for (let n = 0; n < moneyMonth.MONEY_MONTH_LIST_LIMIT; n++) await f.neighbour("2027-01", "2026-12-01");
+  const href = await row(manager, "others");
+  for (const leaseEnd of [false, true]) {
+    const first = await open(manager, "/m/payments?month=2027-01&tab=all", leaseEnd);
+    assert.ok(first.bills.state === "ready" && first.bills.nextCursor && !first.bills.rows.some(r => r.leaseId === f.lease), "not on the first page");
+    const page = await open(manager, href, leaseEnd);
+    assert.ok(page.elsewhere === undefined && page.bills.state === "ready" && page.cursor);
+    assert.deepEqual(page.bills.rows.map(r => r.leaseId), [f.lease]);
+  }
+});
+
+test("the bill month reads the payments of the listed reports' leases only, not the organization's history", async () => {
+  const f = await fixture(), manager = f.staff.manager, other = await f.neighbour("2027-01", "2026-12-01");
+  await confirmPayment(manager, await f.report(100000), { source: "staff_ui" });
+  await confirmPayment(manager, await f.report(100000, other), { source: "staff_ui" });
+  const report = await f.report(100000);
+  const scanned = async (leases: string[]) => {
+    const plan = (await db.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${moneyMonth.reportBillsSql(false)}`, [f.org, "2026-12-01", ON.now().toISOString(), [report], leases])).rows[0]["QUERY PLAN"][0].Plan;
+    type Node = { "Subplan Name"?: string; "Actual Rows": number; Plans?: Node[] };
+    const find = (node: Node): Node | undefined => node["Subplan Name"] === "CTE confirmed_allocations" ? node : node.Plans?.map(find).find(Boolean);
+    return find(plan)?.["Actual Rows"];
+  };
+  assert.equal(await scanned([f.lease]), 1);
+  assert.equal(await scanned([f.lease, other]), 2, "the probe does see the other lease's payment when it is asked for");
 });
