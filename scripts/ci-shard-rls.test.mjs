@@ -192,7 +192,7 @@ test('a hanging list fails at the limit with the name of its last test, and noth
 test('a hanging list without tests ends too', async t => {
   const { status, output } = await oneList(t, 1000, ['node'], 'c.mjs', 'setTimeout(() => {}, 60_000);')('').ended;
   assert.equal(status, 1);
-  assert.match(output, /was stopped\. No test had started\.\n/);
+  assert.match(output, /was stopped\. No test was running\.\n/);
 });
 
 test('a list that ends in time prints what it printed before, and its exit code is its own', async () => {
@@ -265,7 +265,9 @@ test('a cancelled run shows what the lists of both lanes printed, to the end, an
     writeFileSync(file, `import { runSegment } from ${JSON.stringify(new URL('ci-db-lanes.mjs', import.meta.url).href)};
       const list = (index, size) => runSegment({ index, tokens: [process.execPath, '-e',
         "process.on('SIGINT', () => {}); console.log('x'.repeat(" + size + ") + '\\\\nlast line of " + index + ", pid ' + process.pid); setTimeout(() => {}, 60_000)"] }, process.env, { patience: 3_000 });
-      process.argv.slice(2).forEach((size, i) => list(i + 1, size).then(() => console.log('the next list starts')));`);
+      process.argv.slice(2).forEach((size, i) => list(i + 1, size).then(() => console.log('the next list starts')));
+      // The other lane may be about to start its next list just then.
+      process.once('SIGINT', () => runSegment({ index: 3, tokens: [process.execPath, '-e', 'console.log("a late list starts")'] }, process.env, { live: true }));`);
     for (const sizes of [[200_000, 200_000], [100, 400_000], [400_000, 100]]) await cancelled(sizes);
   } finally { rmSync(join(file, '..'), { recursive: true, force: true }); }
 });

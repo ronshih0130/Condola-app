@@ -103,6 +103,8 @@ function cancel() {
  */
 export function runSegment({ index, tokens: [executable, ...args] }, env, { patience = 600_000, limit = LIMIT, live = false, log = console.log } = {}) {
   return new Promise(resolve => {
+    // The other lane may get here while the output of a cancelled run is being written.
+    if (cancelled) return;
     const output = [];
     const notes = mkdtempSync(path.join(tmpdir(), 'ci-list-'));
     const events = path.join(notes, 'events');
@@ -120,7 +122,7 @@ export function runSegment({ index, tokens: [executable, ...args] }, env, { pati
     const end = setTimeout(() => {
       let last = null;
       try { last = lastStarted(readFileSync(events, 'utf8')); } catch { /* no test has started */ }
-      const where = !last ? 'No test had started.' : last.name === null ? `It hung in ${last.file}, outside a test with a name.` : `Last test started: "${last.name}" in ${last.file}.`;
+      const where = !last ? 'No test was running.' : last.name === null ? `It hung in ${last.file}, outside a test with a name.` : `Last test started: "${last.name}" in ${last.file}.`;
       const text = `Segment ${index} took longer than ${limit / 60_000} minutes and was stopped. ${where}`;
       // The first line puts it in the run's summary, the second in the list of failed files.
       hung = `\n::error title=A database test hangs::${text.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}\n${last ? `# test-file ${last.file} TIMEOUT\n` : ''}`;
