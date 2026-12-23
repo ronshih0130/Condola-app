@@ -9,9 +9,10 @@ import TenantHistoryPage from "../app/t/history/[leaseId]/page";
 import TenantPayPage from "../app/t/pay/page";
 import { actionRecordPayment } from "./actions";
 import { actionEditTenantReport, actionWithdrawTenantReport } from "./b117-report-actions";
+import { prepareScreenshot, uploadScreenshot } from "./b086-screenshots";
 import { buildStoredConsent } from "./consent";
 import { withClient } from "./db";
-import { confirmPayment, rejectPayment } from "./domain";
+import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -230,25 +231,19 @@ test("TEN-59-AC1 a running lease and an old one: each page pays its own lease, a
 test("TEN-59-AC1 a report with a screenshot follows the same rule", async () => {
   await flags(true);
   const t = await tenant(), old = await lease(t, "ended"), voided = await lease(t, "cancelled"), clear = await lease(t, "ended", []);
-  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
-  const gateway = (name: string, args: unknown[]) => withClient(async client => {
-    await client.query("BEGIN");
-    try {
-      await client.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [t.user, ORG_ID]);
-      await client.query("SET LOCAL ROLE service_role");
-      const all = [ORG_ID, ORG_ID, "live", t.session, ...args];
-      const result = (await client.query(`SELECT app.${name}(${all.map((_, n) => `$${n + 1}`).join(",")}) AS r`, all)).rows[0].r as Record<string, string> | null;
-      await client.query("COMMIT"); return result;
-    } catch (error) { await client.query("ROLLBACK"); throw error; }
-  });
-  const prepare = (id: string) => gateway("b086_prepare", [randomUUID(), id, null, "image/png", bytes.length]);
+  const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0]);
+  const session: Session = { userId: t.user, sessionId: t.session, email: "", name: "Synthetic", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+  const prepare = async (leaseId: string) => (await prepareScreenshot(session, { requestId: randomUUID(), leaseId, mime: "image/png", size: bytes.length })).intentId as string;
+  const send = (screenshotIntentId: string, amountMajor: number) => recordPayment(session, { leaseId: old, screenshotIntentId, amountMajor, paidOn: "2025-07-02", last5: "12345", reference: "" });
   for (const id of [voided, clear]) await assert.rejects(prepare(id));
-  const intent = (await prepare(old))!.intentId, spare = (await prepare(old))!.intentId;
-  for (const one of [intent, spare]) await gateway("b086_bytes", [one, sha(bytes.toString("binary"))]);
-  const sent = await gateway("b086_submit", [old, intent, 100000, "2025-07-02", "12345", ""]);
-  assert.equal(sent?.status, "submitted");
-  await assert.rejects(gateway("b086_submit", [old, spare, 100, "2025-07-02", "12345", ""]), "nothing is left to report");
-  await confirmPayment(admin, sent!.paymentId);
+  const intent = await prepare(old), spare = await prepare(old);
+  for (const one of [intent, spare]) await uploadScreenshot(session, one, async () => bytes, { seal: async () => {} });
+  const sent = await send(intent, 1000);
+  assert.equal(sent.status, "submitted");
+  assert.equal((await send(intent, 1000)).paymentId, sent.paymentId, "the same press again is the same report");
+  await assert.rejects(send(spare, 1), "nothing is left to report");
+  assert.equal((await rows(old)).length, 1);
+  await confirmPayment(admin, sent.paymentId);
   await assert.rejects(prepare(old), "the last bill is paid");
 });
 
