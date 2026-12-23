@@ -22,6 +22,7 @@ import { ledgerPanelView } from "./owner-net-ledger-presentation";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as format from "./format";
 import * as statementFormat from "./statement-format";
+import * as statementGroupsModule from "./statement-groups";
 import * as moneyCopy from "../i18n/lanes/brand-v3-money";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
@@ -60,8 +61,10 @@ const lines = [{ line_type: "rent", description: "A", amount: "1500000" }, { lin
 const link = { __esModule: true, default: "a" };
 // Spec-Change: CALC-1 (hub b4142bfe calc-rows-proposed.md CALC-1/CALC-RPR; CoS 2026-12-10)
 // Execute the actual statement formatter while keeping the baseline on the shared formatter.
-const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat };
+const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat,
+  "@/components/v3/m/wide-list-format": listFormat, "@/server/statement-groups": statementGroupsModule };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
+const previewRows = { "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule };
 const pageHeader = compile(source("src/components/ui.tsx"), { "@/i18n/errors": {} });
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
@@ -212,7 +215,8 @@ test("O-RPT-SRC / D14: disclosure only within rent; hidden on unavailable or inc
     const html = renderToStaticMarkup(<OwnerReportView data={data} locale="zh-TW" />);
     if (data.reports[0].source) {
       assert.equal((html.match(/查來源/g) ?? []).length, 1);
-      assert.match(html, /<td>租金收入<details[^>]*data-testid="report-rent-source"/);
+      // Spec-Change: MGT-213-AC1 (adopted 2026-12-22) — the sum's line has the name of the heading below it, 「租金」.
+      assert.match(html, /<td>租金<details[^>]*data-testid="report-rent-source"/);
       assert.match(html, /2 筆已確認的繳款・2026-10-05/);
     } else assert.doesNotMatch(html, /查來源|report-rent-source/);
     assert.match(html, /statement-rent/);
@@ -529,7 +533,7 @@ async function renderPreview(input: typeof row & { directRent: string }, locale:
   const code = baseline ? execFileSync("git", ["show", `092dbc28:${path}`], { encoding: "utf8" }) : source(path);
   const Preview = compile<{ default: (props: unknown) => Promise<React.ReactNode> }>(code, {
     "@/components/link": link, "next/navigation": { redirect: () => assert.fail("unexpected redirect") },
-    "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/i18n/billing-preview": billingPreview, "@/i18n/lanes/brand-v3-owner-fee": ownerFee,
+    "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/i18n/billing-preview": billingPreview, ...previewRows, "@/i18n/lanes/brand-v3-owner-fee": ownerFee,
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
     "@/server/statement-format": statementFormat, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "@/server/session": { getSession: async () => ({...actor, locale}) },
@@ -538,7 +542,7 @@ async function renderPreview(input: typeof row & { directRent: string }, locale:
     "@/server/queries": {statementRoster: async () => [{owner_id:ownerId,period_start:"2026-10-01"}]},
     "@/server/statement-preview": {statementPreview: async () => ({
       ...input, start:input.period_start, end:input.period_end, directRent:BigInt(input.directRent), payouts:BigInt(input.payouts),
-      expenseTotal:BigInt(input.expenses), netInput:{prepayDraws:BigInt(prepay)}, propertyAmounts:[],payments,
+      fee:BigInt(input.fee), rule:null, expenses:[], expenseTotal:BigInt(input.expenses), netInput:{prepayDraws:BigInt(prepay)}, propertyAmounts:[],payments,
     })},
   }).default;
   return renderToStaticMarkup(await Preview({searchParams:Promise.resolve({owner:ownerId,month:"2026-10"})}));
@@ -692,7 +696,7 @@ test("V1B-R4 / MGT-25 / OWN-02: ledger OFF keeps v1 and corrected documents visi
         "@/server/session": { getSession: async () => side === "o" ? actor : { ...actor, kind: "staff", role: "manager" } },
         "@/server/b017-custom-role-governance": statementGuard, "@/server/queries": queries,
         "@/server/auth": { ownerPrivacy: async () => ({ showName: true }) }, "@/server/privacy": privacy,
-        "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
+        "@/server/brand-v2": { brandV2EnabledForOrg: async () => true }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => side === "m" },
         "@/server/owner-net-ledger": { ownerNetLedgerView: async () => null },
         "@/server/owner-net-ledger-presentation": { ledgerPanelView: () => assert.fail("ledger OFF") },
         "@/server/owner-finance-replies": { ownerTransferHistory: async () => null, reportRepliesView: async () => null },
@@ -741,7 +745,7 @@ test("MGT-27 / D8: manager pins the displayed version and refuses mixed ledger o
       "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy,
       "@/server/session": { getSession: async () => ({ ...actor, role: "manager", kind: "staff" }) },
       "@/server/consent-gate": { requireCurrentConsent: async () => {} },
-      "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
+      "@/server/brand-v2": { brandV2EnabledForOrg: async () => true }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
       "@/server/queries": { statementDetail: async () => {
         if (mismatch === "read") throw new Error("unavailable");
         return { statement: current, lines: [{ line_type: "rent", amount: current.rent, description: "Corrected rent" }] };
@@ -909,7 +913,7 @@ test("V1B-R3 / MGT-25: another owner or currency's unavailable statement cannot 
   const owner = "00000000-0000-4000-8000-000000000011";
   const Page = compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
     ...listMocks, "next/navigation": { redirect: () => assert.fail("unrelated redirect") },
-    "@/i18n/billing-preview": billingPreview, "@/i18n/lanes/brand-v3-owner-fee": ownerFee, "@/server/perms": { can: () => true },
+    "@/i18n/billing-preview": billingPreview, ...previewRows, "@/i18n/lanes/brand-v3-owner-fee": ownerFee, "@/server/perms": { can: () => true },
     "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
     "@/server/queries": { statementRoster: async () => [unavailableRow, { ...unavailableRow, owner_id: owner },
       { ...row, id: null, owner_id: owner, generated: false }] },
@@ -924,15 +928,100 @@ test("V1B-R3 / MGT-25: another owner or currency's unavailable statement cannot 
   assert.match(html, /data-testid="issue"/);
 });
 
+// One calculation, as `calculateStatement` returns it. A move-in bill's line is stored with its type as its description (move-in-invoice.ts).
+const big = BigInt;
+const calculated = {
+  propertyAmounts: [
+    { propertyId: "p1", name: "測試物件", rent: big(1200000), directRent: big(0), utility: big(30000), other: big(0) },
+    { propertyId: "p2", name: "乙物件", rent: big(300000), directRent: big(0), utility: big(0), other: big(0) }],
+  fee: big(150000), rule: { name: "租金百分比 10%", kind: "percent", percent_bp: 1000, hybrid_mode: null, fixed_amount_minor: null, minimum_minor: null },
+  expenses: [
+    { id: "e1", property_id: "p1", description: "更換水龍頭", category: "repair", receipt_file_id: null, incurred_on: "2026-10-20", applied: big(200000) },
+    { id: "e2", property_id: "p1", description: null, category: "cleaning", receipt_file_id: null, incurred_on: "2026-10-05", applied: big(50000) },
+    { id: "e3", property_id: "p1", description: "尚未扣款", category: "repair", receipt_file_id: null, incurred_on: "2026-10-06", applied: big(0) }],
+} as unknown as Parameters<typeof statementGroupsModule.statementLines>[0];
+const groupsOf = (html: string) => [...html.matchAll(/<table[^>]*data-testid="statement-group"[^>]*><caption[^>]*>(.*?)<\/caption><tbody>(.*?)<\/tbody>/g)].map(([, heading, body]) =>
+  [heading, ...[...body.matchAll(/<td data-testid="statement-line">(.*?)<\/td><td[^>]*>(.*?)<\/td>/g)].map(([, label, amount]) => `${label.replace(/<div[^>]*>(.*?)<\/div>/, "｜$1")}｜${amount}`)]);
+
+test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and amounts, and no stored code", async () => {
+  const owner = "00000000-0000-4000-8000-000000000011", figures = { ...row, opening: "0", rent: "1500000", other: "30000", fee: "150000", expenses: "250000", payouts: "0", closing: "1130000", calculationPolicy: "calc-s3-v1" };
+  const line = { id: "l1", charge_type: "rent", description: "rent", quantity: "1", unit_amount_minor: "1200000", amount_minor: "1200000", service_period: null };
+  const allocation = { id: "a1", lines: [line], residual: big(0), attributed: { rent: big(1200000), utility: big(0), deposit: big(2400000), other: big(0) } };
+  const expected = {
+    "zh-TW": [["租金", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["代收水電及其他費用", "電費｜NT$300"], ["管理費", "已確認租金的 10%｜NT$1,500"],
+      ["代墊", `${i18n.makeT("zh-TW")("i_exp_cat_cleaning")}｜10/5｜NT$500`, "更換水龍頭｜10/20｜NT$2,000"]],
+    en: [["Rent", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["Utilities and other charges", "Electricity｜NT$300"], ["Management fee", "10% of confirmed rent｜NT$1,500"],
+      ["Advances", `${i18n.makeT("en")("i_exp_cat_cleaning")}｜10/5｜NT$500`, "更換水龍頭｜10/20｜NT$2,000"]],
+  };
+  for (const locale of ["zh-TW", "en"] as const) {
+    const preview = renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+      ...listMocks, "@/i18n/billing-preview": billingPreview, ...previewRows, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+      "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "admin", locale }) }, "@/server/perms": { can: () => true },
+      "@/components/dialogs": { PreviewGenerateForm: () => null },
+      "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
+      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calculated, start: row.period_start, end: row.period_end, expenseTotal: big(250000), netInput: { prepayDraws: "0" },
+        payments: [{ id: "x1", is_deposit: false, unallocated: big(0), allocations: [allocation] }] }) },
+    }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
+    // What issuing stores, read back in any order.
+    const stored = statementGroupsModule.statementLines(calculated).map(({ line_type, description, amount, date }) => ({ line_type, description, amount, date })).reverse();
+    const report = { ...figures, feeKind: "percent", feePercentBp: "1000" };
+    const finished = renderToStaticMarkup(<document.StatementDocument v2 headings t={i18n.makeT(locale)} locale={locale} row={report} lines={stored} />);
+    assert.deepEqual(groupsOf(finished), expected[locale]);
+    assert.deepEqual(groupsOf(preview), expected[locale]);
+    assert.doesNotMatch(preview + finished, />(rent|deposit|cleaning|fee)[<｜]|尚未扣款/);
+    assert.match(preview, new RegExp(`<tr class="muted"><td>${billingPreview.billingPreviewExceptions(locale).deposit}</td><td class="num">NT\\$24,000<`), "a deposit keeps its words and stands in no group");
+    // Each group adds up to its line in the sum.
+    const total = (text: string) => Number(text.split("NT$").at(-1)!.replaceAll(",", "")), sum = tableRows(finished);
+    for (const [heading, ...rows] of groupsOf(finished)) assert.equal(rows.reduce((n, text) => n + total(text), 0), total(sum.find(([label]) => label === heading)![1]), heading);
+    const pdf = buildStatementPdf({ ...report, orgId: "org", ownerName: "Owner", headings: true, audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+      lines: stored.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, locale, "gregorian", i18n.makeT(locale));
+    assert.deepEqual(pdf.blocks.filter(block => block.kind === "rows" && block.heading).map(block => [block.heading, ...block.kind === "rows" ? block.rows.map(item => item.value) : []]),
+      expected[locale].map(([heading, ...rows]) => [heading, ...rows.map(text => text.split("｜").at(-1))]));
+    assert.match(JSON.stringify(pdf.blocks), /更換水龍頭 · [^"]*20/);
+  }
+});
+
+test("MGT-213-AC1: an older report's sum has the names of the headings; without Brand 3.0 page and PDF keep their words, order and one list", () => {
+  const t = i18n.makeT("zh-TW"), older = { ...row, opening: "0", rent: "1500000", other: "0", fee: "150000", expenses: "200000", payouts: "0", closing: "1150000", calculationPolicy: null, feeKind: "percent", feePercentBp: "1000" };
+  const stored = [{ line_type: "expense", description: "更換水龍頭", amount: "200000", date: "2026-10-20" }, { line_type: "management_fee", description: "租金百分比 10%", amount: "150000", date: null },
+    { line_type: "rent", description: "測試物件", amount: "1500000", date: null }];
+  const page = (headings: boolean) => renderToStaticMarkup(<document.StatementDocument v2 headings={headings} t={t} locale="zh-TW" row={older} lines={stored} />);
+  const pdf = (headings: boolean) => buildStatementPdf({ ...older, headings, orgId: "org", ownerName: "Owner", audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+    lines: stored.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, "zh-TW", "gregorian", t).blocks.flatMap(block => block.kind === "rows" ? [[block.heading, ...block.rows.map(item => item.label)]] : []);
+  const sum = (html: string) => tableRows(html).map(([label]) => label).filter(label => ["租金", "已繳租金", "代墊", "支出"].includes(label));
+  assert.deepEqual(sum(page(true)), ["租金", "代墊"]);
+  assert.deepEqual(sum(page(false)), ["已繳租金", "支出"]);
+  assert.deepEqual(groupsOf(page(true)).map(([heading]) => heading), ["租金", "管理費", "代墊"]);
+  assert.deepEqual(pdf(true).slice(1).map(([heading]) => heading), ["租金", "管理費", "代墊"]);
+  assert.ok(pdf(true)[0].includes("租金") && pdf(true)[0].includes("代墊"));
+  assert.ok(pdf(false)[0].includes("已繳租金") && pdf(false)[0].includes("支出"));
+  assert.deepEqual(pdf(false).slice(1), [[t("pdf_lines"), "更換水龍頭", "租金百分比 10%", "測試物件"]]);
+});
+
+test("MGT-213-AC1: the fee's row by how that report was charged; a report without the new fields keeps its stored words", () => {
+  const fee = (terms: object, description: string | null = "規則名稱") => statementGroupsModule.statementGroups([{ line_type: "management_fee", description, amount: "1" }], terms, "zh-TW")[0].rows[0].label;
+  assert.equal(fee({ feeKind: "percent", feePercentBp: "850" }), "已確認租金的 8.5%");
+  assert.equal(fee({ feeKind: "fixed" }), "固定金額");
+  assert.equal(fee({ feeKind: "hybrid", feePercentBp: "1000" }), "規則名稱");
+  assert.equal(fee({}), "規則名稱");
+  assert.equal(fee({}, "fee"), "管理費");
+  const cost = (description: string | null, date?: string) => statementGroupsModule.statementGroups([{ line_type: "expense", description, amount: "-1", date }], {}, "zh-TW")[0];
+  assert.deepEqual(cost("租客"), { key: "expense", heading: "代墊", rows: [{ label: "租客", date: null, amount: "-1" }] });
+  assert.equal(cost(null).rows[0].label, i18n.makeT("zh-TW")("i_expenses"));
+  assert.deepEqual(statementGroupsModule.statementGroups([{ line_type: "other_income", description: "A", amount: "5" }], {}, "zh-TW").map(group => group.heading), [i18n.makeT("zh-TW")("i_other_income")],
+    "an older report's sum calls it that");
+  assert.deepEqual(statementGroupsModule.statementGroups([], {}, "zh-TW"), []);
+});
+
 test("MGT-197-AC5: a report without a fee setting is refused on the preview; only an administrator gets the link", async () => {
   const owner = "00000000-0000-4000-8000-000000000011";
   const show = async (role: string, rule: unknown, v3 = true, customRole?: { assigned: boolean }) => renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
-    ...listMocks, "@/i18n/billing-preview": billingPreview, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+    ...listMocks, "@/i18n/billing-preview": billingPreview, ...previewRows, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role, customRole }) }, "@/server/perms": { can: () => role !== "manager" },
     "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
     "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
     "@/server/statement-preview": { statementPreview: async () => ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
-      netInput: { prepayDraws: "0" }, propertyAmounts: [], payments: [], rule }) },
+      netInput: { prepayDraws: "0" }, propertyAmounts: [], expenses: [], payments: [], rule }) },
   }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
   const admin = await show("admin", null);
   assert.match(admin, /尚未設定王屋主的管理費，無法產生報表。/);
