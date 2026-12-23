@@ -22,7 +22,7 @@ import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-tran
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
 import { assertPaidOn } from "./paid-date";
-import { latePaymentOwnerSql, paymentMonthDaySql, paymentReportMonthSql, reportStartSql } from "./payment-report-month";
+import { latePaymentOwnerSql, paymentMonthDaySql, paymentReportMonthSql, placeLateCost, reportStartSql } from "./payment-report-month";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
@@ -1438,6 +1438,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
         currency: space.currency,
         incurredOn: input.periodEnd,
         amountMinor: ownerMinor,
+        reportMonth: ownerMinor ? await placeLateCost(client, { orgId: session.orgId, propertyId: space.property_id, currency: space.currency, day: input.periodEnd }) : null,
       });
       tenantAmount = shares.find((share) => parts[shares.indexOf(share)]?.leaseId === lease.id)?.amount ?? 0;
     }

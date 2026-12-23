@@ -10,7 +10,7 @@ import { assertPerm } from "./perms";
 import type { Session } from "./types";
 import { requireOrgScope } from "./org-guard";
 import { lockOwnerMonths } from "./owner-open-month";
-import { previewPaymentMonth, reportStartSql, type MonthItem } from "./payment-report-month";
+import { placeLateCost, reportStartSql } from "./payment-report-month";
 
 /** Statuses the owner monthly statement includes. Keep this list in the SQL fragment below. */
 export const STATEMENT_EXPENSE_STATUSES = ["approved", "posted"] as const;
@@ -250,15 +250,6 @@ async function insertReceipt(client: Client, session: Session, name: string) {
   return file.id;
 }
 
-/**
- * MGT-200-AC7: an expense dated before the owner's first report counts in the first report that can still change. Null for every other
- * expense typed here: it counts in its own month, and a closed month is refused as before. Call lockOwnerMonths first.
- */
-async function firstReportMonth(client: Client, item: MonthItem) {
-  const late = await previewPaymentMonth(client, item);
-  return late?.start ? `${late.month}-01` : null;
-}
-
 async function firstOpenDay(client: Client, orgId: string) {
   const closed = await closedThrough(client, orgId);
   const today = taipeiToday();
@@ -437,8 +428,7 @@ export async function createExpense(session: Session, input: ExpenseDraft) {
     const property = await loadProperty(client, session.orgId, fields.propertyId);
     const unitId = await loadUnit(client, session.orgId, fields.propertyId, fields.unitId);
     const incurred = fields.incurredOn ?? (await firstOpenDay(client, session.orgId));
-    await lockOwnerMonths(client, session.orgId);
-    const reportMonth = await firstReportMonth(client, { orgId: session.orgId, propertyId: fields.propertyId, currency: property.currency, day: incurred });
+    const reportMonth = await placeLateCost(client, { orgId: session.orgId, propertyId: fields.propertyId, currency: property.currency, day: incurred });
     const closed = await closedThrough(client, session.orgId);
     if (monthIsClosed(reportMonth ?? incurred, closed)) throw new FlowError("errors.monthClosed");
     const vendorId = await vendorIdFor(client, session.orgId, fields.vendorName);
@@ -556,7 +546,7 @@ export async function updateExpense(session: Session, expenseId: string, input: 
     if (sameProperty) property.currency = current.currency;
     // The same date and property keep the month they were given; anything else is placed again. A draft is placed on every edit and once more on approval.
     const reportMonth = sameProperty && incurred === current.incurred_on && (current.period_start || !expenseCanBeApproved(current.status)) ? current.report_month
-      : current.bill_to !== "owner" ? null : await firstReportMonth(client, { orgId: session.orgId, propertyId: fields.propertyId, currency: property.currency, day: incurred });
+      : current.bill_to !== "owner" ? null : await placeLateCost(client, { orgId: session.orgId, propertyId: fields.propertyId, currency: property.currency, day: incurred });
     if (monthIsClosed(reportMonth ?? incurred, closed)) throw new FlowError("errors.monthClosed");
     const financial =
       fields.amount !== Number(current.amount_minor) ||
@@ -698,10 +688,13 @@ export async function insertPostedRepairExpense(
   if (!Number.isInteger(input.amountCents) || input.amountCents <= 0 || input.amountCents > MAX_EXPENSE_CENTS) {
     throw new FlowError("errors.expenseAmount");
   }
+  const monthOf = (day: string) => placeLateCost(client, { orgId: session.orgId, propertyId: input.propertyId, currency: input.currency, day });
+  let incurred = input.incurredOn, reportMonth = await monthOf(incurred);
   const closed = await closedThrough(client, session.orgId);
-  await lockOwnerMonths(client, session.orgId);
-  const reportMonth = await firstReportMonth(client, { orgId: session.orgId, propertyId: input.propertyId, currency: input.currency, day: input.incurredOn });
-  const incurred = !reportMonth && monthIsClosed(input.incurredOn, closed) ? await firstOpenDay(client, session.orgId) : input.incurredOn;
+  if (!reportMonth && monthIsClosed(incurred, closed)) {
+    incurred = await firstOpenDay(client, session.orgId);
+    reportMonth = await monthOf(incurred);
+  }
   if (monthIsClosed(reportMonth ?? incurred, closed)) throw new FlowError("errors.monthClosed");
   await setReason(client, "repair_vendor_confirm");
   const vendorId = await vendorIdFor(client, session.orgId, input.vendorName);
@@ -760,7 +753,7 @@ export async function approveExpense(session: Session, expenseId: string) {
     current.bill_to = (await maybe<{ payer: string }>(client,
       `SELECT cost_bearer::text AS payer FROM maintenance_tickets WHERE org_id = $1 AND expense_id = $2`, [session.orgId, expenseId]))?.payer ?? current.bill_to;
     current.report_month = current.bill_to !== "owner" ? null : current.period_start ? current.report_month
-      : await firstReportMonth(client, { orgId: session.orgId, propertyId: current.property_id, currency: current.currency, day: current.incurred_on });
+      : await placeLateCost(client, { orgId: session.orgId, propertyId: current.property_id, currency: current.currency, day: current.incurred_on });
     const closed = await closedThrough(client, session.orgId);
     if (monthIsClosed(countsIn(current), closed)) throw new FlowError("errors.monthClosed");
     if (current.bill_to === "undecided") throw new FlowError("errors.expensePayerApprove");
