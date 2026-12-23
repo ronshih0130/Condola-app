@@ -57,7 +57,7 @@ export async function expenseReportMonth(client: Client, item: MonthItem, place:
 
 /**
  * MGT-200: the later month a cost dated `day` counts in, because that owner's report is delivered or starts later. Null: its own month, also when
- * the company closed that month, which has its own rules (a typed cost is refused, a vendor's is dated on the first open day).
+ * the company closed that month, where a typed cost is refused.
  */
 export async function lateCostMonth(client: Client, item: MonthItem): Promise<LateMonth | null> {
   const late = await previewPaymentMonth(client, item);

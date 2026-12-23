@@ -10,7 +10,7 @@ import { assertPerm } from "./perms";
 import type { Session } from "./types";
 import { requireOrgScope } from "./org-guard";
 import { lockOwnerMonths } from "./owner-open-month";
-import { placeLateCost, reportStartSql } from "./payment-report-month";
+import { expenseReportMonth, placeLateCost, reportStartSql } from "./payment-report-month";
 
 /** Statuses the owner monthly statement includes. Keep this list in the SQL fragment below. */
 export const STATEMENT_EXPENSE_STATUSES = ["approved", "posted"] as const;
@@ -670,7 +670,7 @@ async function releaseRepairLink(client: Client, orgId: string, expenseId: strin
 /**
  * Posted owner repair from a confirmed vendor cost.
  * Same shape as a staff expense: bill_to owner, status posted, ledger entry.
- * A closed month moves the date to the first open day, matching other repairs.
+ * The date stays the real one. When its month is closed or that owner's report is delivered, it counts in the next open month.
  */
 export async function insertPostedRepairExpense(
   client: Client,
@@ -690,14 +690,7 @@ export async function insertPostedRepairExpense(
   if (!Number.isInteger(input.amountCents) || input.amountCents <= 0 || input.amountCents > MAX_EXPENSE_CENTS) {
     throw new FlowError("errors.expenseAmount");
   }
-  const monthOf = (day: string) => placeLateCost(client, { orgId: session.orgId, propertyId: input.propertyId, currency: input.currency, day });
-  let incurred = input.incurredOn, reportMonth = await monthOf(incurred);
-  const closed = await closedThrough(client, session.orgId);
-  if (!reportMonth && monthIsClosed(incurred, closed)) {
-    incurred = await firstOpenDay(client, session.orgId);
-    reportMonth = await monthOf(incurred);
-  }
-  if (monthIsClosed(reportMonth ?? incurred, closed)) throw new FlowError("errors.monthClosed");
+  const reportMonth = await expenseReportMonth(client, { orgId: session.orgId, propertyId: input.propertyId, currency: input.currency, day: input.incurredOn }, true);
   await setReason(client, "repair_vendor_confirm");
   const vendorId = await vendorIdFor(client, session.orgId, input.vendorName);
   const description = input.description.trim().slice(0, 2000);
@@ -721,7 +714,7 @@ export async function insertPostedRepairExpense(
       description,
       input.currency.trim(),
       input.amountCents,
-      incurred,
+      input.incurredOn,
       session.userId,
       reportMonth,
     ],
@@ -730,11 +723,11 @@ export async function insertPostedRepairExpense(
     expenseId: expense.id,
     propertyId: input.propertyId,
     currency: input.currency.trim(),
-    incurred: reportMonth ?? incurred,
+    incurred: reportMonth ?? input.incurredOn,
     memo: description || "repair",
     amount: input.amountCents,
   });
-  return { expenseId: expense.id, incurred };
+  return { expenseId: expense.id, incurred: input.incurredOn };
 }
 
 /**
