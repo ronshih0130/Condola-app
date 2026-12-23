@@ -313,7 +313,7 @@ test("the completion of an approved estimate sends the photos that are there, wi
 const svcRow = (sql: string, params: unknown[]) => svc(USERS.admin, async client => (await client.query<{ r: Record<string, unknown> }>(sql, params)).rows[0].r);
 
 test("photos that are there when the rule begins stay visible and are kept, unless their job is open and has sent nothing yet", async () => {
-  const sql = readFileSync("supabase/migrations/20261231235700_vendor_page_photos.sql", "utf8");
+  const sql = readFileSync("supabase/migrations/20261231235740_vendor_page_photos.sql", "utf8");
   const start = sql.indexOf("INSERT INTO app.b097_sent_photos(attachment_id,sent_with)\n SELECT a.id,'earlier'"), fill = sql.slice(start, sql.indexOf(";", start) + 1);
   assert.ok(start > 0);
   const going = await fixture(), waits = await photo(going, "after");

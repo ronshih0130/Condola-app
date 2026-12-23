@@ -8,7 +8,7 @@ import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
 /**
  * VEN-29-AC4a: a photo of the finished work belongs to the vendor alone until a step sends it. The rule itself is
- * app.b097_photo_shown (20261231235700_vendor_page_photos.sql). Here: 「移除」, and the clean-up after a job that ended without
+ * app.b097_photo_shown (20261231235740_vendor_page_photos.sql). Here: 「移除」, and the clean-up after a job that ended without
  * a photo being sent, and the refusal of an upload that no step would send any more (app.b097_upload_over). The database takes
  * the photo off the repair, or notes the refusal, first; then the picture is deleted, and one that could not be deleted is
  * tried again by the daily run.
