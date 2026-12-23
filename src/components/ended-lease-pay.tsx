@@ -3,11 +3,17 @@ import { makeT } from "@/i18n";
 import { leaseEndCopy } from "@/i18n/lanes/b124-lease-end";
 import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
 import { PayDialog } from "@/components/dialogs";
+import { ErrorBanner } from "@/components/ui";
 import { TenantPayee } from "@/components/tenant-payee";
+import { TenantPaymentHistory } from "@/components/tenant-payment-history";
+import { TenantWithdrawForm } from "@/components/v3/tenant/pay";
 import { TenantPayV3Route } from "@/components/v3/tenant/pay-route";
 import { actionRecordPayment } from "@/server/actions";
 import { actionEditTenantReport, actionWithdrawTenantReport } from "@/server/b117-report-actions";
+import { tenantReportEditEnabledForOrg } from "@/server/b117-report-change";
 import { moneyLabel } from "@/server/format";
+import { tenantPaymentHistory } from "@/server/tenant-payment-history";
+import { endedLeaseHome } from "@/lib/tenant-pay-home";
 import type { Session } from "@/server/types";
 
 /**
@@ -40,5 +46,24 @@ export function EndedLeasePay({ session, leaseId, due, bill }: {
     <TenantPayee session={session} leaseId={leaseId} />
     {rest > 0 ? <div id="report-payment"><PayDialog leaseId={leaseId} dueMinor={rest} currency={due.currency} label={t("i_report_pay")} returnTo="tenant" ended /></div> : null}
     <p className="fn">{t("i_pay_direct", { brand: t("i_brand") })}</p>
+  </>;
+}
+
+/**
+ * TEN-64: somebody who lived there without signing sees the reports of their own, and takes one back that still waits
+ * (the gate of 修改／撤回 on 繳款). Nothing here reads or names the lease's bill.
+ */
+export async function EndedLeaseOwnReports({ session, leaseId, data, cursor, selectedReport, withdraw, errorKey }: {
+  session: Session; leaseId: string; data: Extract<Awaited<ReturnType<typeof tenantPaymentHistory>>, { state: "ready" }>; cursor?: string; selectedReport?: string;
+  withdraw: string | string[] | undefined; errorKey: string | undefined;
+}) {
+  const page = endedLeaseHome(leaseId), can = await tenantReportEditEnabledForOrg(session.orgId), target = can ? text(withdraw) : undefined;
+  // The reader finds a report of the caller's own only; any other id shows no question.
+  const found = target ? await tenantPaymentHistory(session, leaseId, { view: "ended", reportId: target }) : null;
+  const report = found?.state === "ready" ? found.reports.find(r => r.status === "submitted") : undefined;
+  return <>
+    {report ? <div className="v3-tenant-pay"><TenantWithdrawForm report={{ id: report.id, ...report.current }} locale={session.locale} errorKey={errorKey} renderId={globalThis.crypto.randomUUID()}
+      action={actionWithdrawTenantReport} leaseId={leaseId} home={page} /></div> : <ErrorBanner t={makeT(session.locale)} error={errorKey} />}
+    <TenantPaymentHistory data={data} locale={session.locale} pathname={page} cursor={cursor} selectedReport={selectedReport} allowReport={false} balance={false} withdraw={can} />
   </>;
 }
