@@ -610,6 +610,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/pay-note": { tenantPayeeVisible: () => true, unsignedRentNoteKey: () => null },
     "@/server/format": { moneyLabel: () => "NT$1", electricityMonthLabel: () => "m", signedMoney: () => "NT$1", formatDate: () => "d" },
     "@/server/sandbox-data": { displaySampleName: (x: string) => x },
+    "@/server/esign/signer-ui": { leasesToSign3: async () => [] },
     "@/i18n": { makeT: () => (key: string) => key, dictionary: () => ({}) },
     "@/i18n/lanes/reminders": { reminderCopy: () => ({ tenantTitle: "x" }) },
     "@/i18n/tenant-payment-history": { tenantPaymentHistoryCopy: () => ({ unavailable: "x" }) },

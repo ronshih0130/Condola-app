@@ -67,6 +67,7 @@ async function render(t: TestContext, mode: Mode, view: "selected" | "picker" | 
     "@/server/tenant-account": account,
     "@/server/queries": queries,
     "@/server/sandbox-data": { displaySampleName: String },
+    "@/server/esign/signer-ui": { leasesToSign3: async () => [] },
     "@/i18n": { makeT: () => (key: string) => key },
     "@/i18n/tenant-account": { tenantAccountCopy: () => ({ homeLink: "Account" }) },
     "@/components/v3/tenant/home-route": { TenantHomeV3Route: ({ company }: { company: string }) => company },
