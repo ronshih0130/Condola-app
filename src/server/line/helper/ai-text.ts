@@ -156,13 +156,13 @@ export function saidSlots(text: string, asked: boolean): Set<SlotKind> {
 const DAYS = "(?:平日|平常日|上班日|[週周]末|假日|(?:星期|禮拜|[週周])(?:[六日天]日?|[一二三四五][到至](?:星期|禮拜|[週周])?[五六日天]))";
 const HOURS = "(?:白天|早上|上午|中午|下午|晚上|傍晚|下班)", AFTER = "(?:以後|之後|過後|後)";
 const HOUR = `(?:[0-9一二三四五六七八九十兩]{1,3}(?:點半?|:[0-9]{2})${AFTER}?)`, TIME = `(?:${DAYS}的?${HOURS}?|${HOURS})${AFTER}?${HOUR}?`;
-/** One whole part of a message: a named time, then "I am home", and nothing else. */
+/** One whole clause, from one comma to the end: a named time, then "I am home", and nothing else. */
 const HOME_THEN = new RegExp(`^我?${TIME}(?:(?:或者?|跟|和|與|還有)${TIME})*我?(?:都|也|就|會|都會|通常)?(?:在家?|有空)[喔哦唷啦]?$`);
-const CONDITION = /如果|要是|除非|只要|時候|當時|[?？]|請問|說|今[天晚]|明[天早晚]|後天|[0-9]\s*[號日]|[下這][週周個]|不用[來修]|別來/, SOMEBODY = /室友|鄰居|隔壁|樓[上下]|屋主|管理|師傅|水電|廠商|[他她你妳]/;
+const CONDITION = /如果|要是|除非|只要|時候|當時|[?？]|請問|說|今[天晚]|明[天早晚]|後天|[0-9一二三四五六七八九十]\s*[號日](?!開始)|[下這本][週周個]|不用|不必|取消|修好|好了/, SOMEBODY = /室友|鄰居|隔壁|樓[上下]|屋主|管理|師傅|水電|廠商|[他她你妳]/;
 /** The model left the times out. They are taken from the words only when the message ends with a plain "at this time I am home", and nothing in it
  * rules a time out, sets a condition or names another time. 「七點後我在」 may be morning or evening, so the helper asks. A question too many is better than a wrong time. */
 function plainSlots(text: string, times: Set<SlotKind>): SlotKind[] {
-  const all = plain(text), parts = pieces(all).filter(part => bare(part) && !/^(?:謝謝|感謝)/.test(bare(part))), last = parts.at(-1)?.replace(/[^\p{L}\p{N}:]/gu, "") ?? "";
+  const all = plain(text), parts = clauses(all).filter(part => bare(part) && !/^(?:謝謝|感謝)/.test(bare(part))), last = parts.at(-1)?.replace(/[^\p{L}\p{N}:]/gu, "") ?? "";
   if (parts.slice(0, -1).some(part => [WEEKEND, WEEKDAY, DAY, EVENING, CLOCK].some(time => time.test(part)))
     || EXCEPT.test(all) || DENIED.test(all) || WORK.test(all) || CONDITION.test(all) || !HOME_THEN.test(last) || !last.includes("我") && SOMEBODY.test(all)) return [];
   const said = named(last);
