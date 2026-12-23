@@ -1,0 +1,1 @@
+{ "addOnly": false, "reason": "Two new tables and four new functions, and one existing function: planning a reminder asks its rule through a new function and plans the same bills. The app version before this works with it unchanged; it only leaves the new tables empty. Rent reminder mails are off." }

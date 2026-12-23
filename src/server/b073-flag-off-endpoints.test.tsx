@@ -17,6 +17,7 @@ import { ASSIGN_BODY_LIMIT, maintUnitAssignEnabledForOrg } from "./b059-maint-un
 import { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from "./b062-owner-overview";
 import { importGridEnabledForOrg } from "./b058-import-grid";
 import { billPreviewEnabledForOrg } from "./b169-bills";
+import { remindersNotSentAllowed } from "./reminders-not-sent";
 import { photoRepairEnabledForOrg } from "./b074-photo-repair";
 import { recordMoneyEnabledForOrg } from "./b074-quick-action-access";
 import { tenantVisitEnabledForOrg } from "./b088-visit";
@@ -92,6 +93,8 @@ const cases = [
   { path: "src/app/m/tickets/new/photo/page.tsx" },
   // MGT-200-AC8, money in no owner's report: brand_v3 OFF or a failed lookup 404s before the list is read.
   { path: "src/app/m/statements/unreported/page.tsx" },
+  // MGT-229-AC3, reminders that weren't sent: brand_v3 OFF or a failed lookup 404s before the list is read.
+  { path: "src/app/m/payments/reminders/page.tsx" },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
@@ -3168,6 +3171,7 @@ test("MGT-172 Today room-invite OFF and failed flag probe precede guard and busi
     const today = compile(read("src/server/today-v3.ts"), name => {
       if (name === "./perms") return {can};
       if (name === "./errors") return {FlowError, logServerError: () => undefined};
+      if (name === "./reminders-not-sent") return {remindersNotSentAllowed};
       return {};
     }) as typeof import("./today-v3");
     const deps = {enabled: async () => true, payments: async () => off, rentals: async () => off,

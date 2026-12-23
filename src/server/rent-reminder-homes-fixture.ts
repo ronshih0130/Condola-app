@@ -1,0 +1,60 @@
+import { randomUUID } from "node:crypto";
+import type { QueryResult } from "pg";
+import { ORG_ID, USERS } from "./ids";
+
+/** Homes with a rent bill on a reminder day, for the tests of the reminder job. On a cloned database after resetAndSeed. */
+export type Home = { lease: string; invoice: string; contacts: string[] };
+export function rentReminderHomes(q: (sql: string, values?: unknown[]) => Promise<QueryResult>) {
+  const setting = (key: string, value: unknown) =>
+    q("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, JSON.stringify(value)]);
+  async function remindersOn() {
+    await q("UPDATE invoices SET due_date=due_date-400 WHERE due_date > now()::date-60"); // No seeded bill is near a reminder day.
+    const listed = { enabled: true, allowed_org_ids: [ORG_ID] };
+    for (const key of ["notification_delivery_v2", "handoff_notifications_v3", "rent_reminder_mail", "notification_center_v2"]) await setting(key, listed);
+    await setting("rent_reminders_v2", { enabled: false, allowed_org_ids: [] });
+    await q(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"notification_delivery_v2":true,"handoff_notifications_v3":true,"notification_center_v2":true,"rent_reminders_v2":false}' WHERE id=$1`, [ORG_ID]);
+    for (const [type, offset] of [["rent_due", -3], ["rent_overdue", 1]]) {
+      await q(`INSERT INTO reminder_rules(org_id,event_type,offsets_days,channels,is_enabled) VALUES($1,$2,ARRAY[$3::smallint],'{email}',true)
+        ON CONFLICT(org_id,event_type) DO UPDATE SET offsets_days=excluded.offsets_days,channels=excluded.channels,is_enabled=true`, [ORG_ID, type, offset]);
+    }
+  }
+
+  /** Rows only, without what the app adds to them (documents, notices, money postings). */
+  async function plain(tables: string[], work: () => Promise<unknown>) {
+    for (const table of tables) await q(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+    try { await work(); } finally { for (const table of tables) await q(`ALTER TABLE ${table} ENABLE TRIGGER USER`); }
+  }
+  const columns = async (table: string) => (await q(`SELECT string_agg('n.'||quote_ident(column_name),',' ORDER BY ordinal_position) n, string_agg(quote_ident(column_name),',' ORDER BY ordinal_position) c
+    FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 AND is_generated='NEVER'`, [table])).rows[0] as { n: string; c: string };
+  /** `count` homes, each with its own lease, joined tenants (one, or two on every third) and a bill due in `days`. */
+  async function homes(count: number, days: number): Promise<Home[]> {
+    const from = (await q(`SELECT l.id::text lease,l.unit_id::text unit,lp.contact_id::text contact FROM leases l JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
+      JOIN contacts c ON c.id=lp.contact_id WHERE l.org_id=$1 AND c.user_id=$2 AND l.status='active'`, [ORG_ID, USERS.tenant2])).rows[0] as { lease: string; unit: string; contact: string };
+    const copy = async (table: string, id: string, change: Record<string, unknown>) => {
+      const { n, c } = await columns(table);
+      await q(`INSERT INTO ${table}(${c}) SELECT ${n} FROM ${table} s,LATERAL jsonb_populate_record(s,$2::jsonb) n WHERE s.id=$1`, [id, JSON.stringify(change)]);
+    };
+    const made: Home[] = [];
+    for (let i = 0; i < count; i++) {
+      const unit = randomUUID(), lease = randomUUID(), contacts: string[] = [];
+      await plain(["units", "leases", "contacts", "lease_parties"], async () => {
+        await copy("units", from.unit, { id: unit, label: `Synthetic ${unit}`, rental_mode: "whole_unit" });
+        await copy("leases", from.lease, { id: lease, unit_id: unit, target_unit_id: unit, target_room_id: null, idempotency_key: null });
+        for (const role of i % 3 === 2 ? ["primary", "co_tenant"] : ["primary"]) {
+          const contact = randomUUID(), user = randomUUID();
+          await q("INSERT INTO auth.users(id,email,last_sign_in_at) VALUES($1,$2,now())", [user, `${user}@example.invalid`]);
+          await copy("contacts", from.contact, { id: contact, user_id: user, email: `${contact}@example.invalid`, line_user_id: null, locale: "zh-TW" });
+          await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, lease, contact, role]);
+          contacts.push(contact);
+        }
+      });
+      const invoice = (await q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,source)
+        SELECT l.org_id,l.property_id,l.id,$2,'TWD',(now() AT TIME ZONE o.timezone)::date+$3::int,'2026-04-01','2026-04-30','open','one_off'
+        FROM leases l JOIN organizations o ON o.id=l.org_id WHERE l.id=$1 RETURNING id::text`, [lease, randomUUID(), days])).rows[0].id as string;
+      await q("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Rent',1850000,1850000)", [ORG_ID, invoice]);
+      made.push({ lease, invoice, contacts });
+    }
+    return made;
+  }
+  return { setting, remindersOn, plain, homes };
+}

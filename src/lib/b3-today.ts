@@ -3,6 +3,7 @@ import type { StaffRentalTurns } from "../server/b3-rental-turns";
 import type { StaffOverdueTurns } from "../server/b3-overdue-turns";
 import type { TodayRepairRow, TodayRepairs } from "../server/b3-today-repairs";
 import type { TodayBank, TodayMonthClose, TodayReply } from "../server/b3-today-kinds";
+import type { RemindersNotSent } from "../server/reminders-not-sent";
 import type { OpenSigningRow } from "../server/esign/v3";
 import { mgt180BillHref } from "../components/v3/m/leases/mgt180-rules";
 import { snoozable } from "./b077-today-snooze";
@@ -19,6 +20,8 @@ export type TodayTurns = {
   snoozes?: TodaySnoozes | Failed;
   /** MGT-172 backend source; Design mockup/UI round will render the approved item. */
   inviteFailures?: import("../server/esign/create-signing-state").InviteFailureTurns;
+  /** MGT-229: tenants who may not have received a payment reminder. */
+  reminders?: RemindersNotSent | Failed;
   /** MGT-210: leases somebody still has to sign. Only when read; the page itself says so when it can't be. */
   signings?: { state: "ready"; rows: OpenSigningRow[] };
   /** MGT-191: what a lease still needs before it is signed. Only when read, as with the signings. */
@@ -41,6 +44,7 @@ export type TodayRow =
   | { type: "repair"; row: TodayRepairRow }
   | { type: "bank"; row: { count: number; oldestMonth: string | null; since: string | null } }
   | { type: "monthClose"; row: NonNullable<Extract<TodayMonthClose, { state: "ready" }>["row"]> }
+  | { type: "reminders"; row: { people: number; brokenOn: string | null } }
   | { type: "reply"; row: { threads: number; oldest: string | null; onlyThread?: string } }
   | { type: "inviteFailure"; row: import("../server/esign/create-signing-state").InviteFailureTurn }
   | { type: "signing"; row: OpenSigningRow }
@@ -56,6 +60,7 @@ export function rowKey(item: TodayRow): string {
     case "bank": return "bank";
     case "monthClose": return `month-close:${item.row.period}`;
     case "reply": return "reply";
+    case "reminders": return "reminders";
     case "inviteFailure": return `invite-failure:${item.row.invitationId}`;
     case "signing": return `signing:${item.row.versionId}`;
     case "leaseStep": return `lease-step:${item.row.leaseId ?? `${item.row.targetId}:${item.row.contactId}`}`;
@@ -70,6 +75,7 @@ function rowDate(item: TodayRow): string | null {
     case "bank": return item.row.since;
     case "monthClose": return item.row.since;
     case "reply": return item.row.oldest;
+    case "reminders": return item.row.brokenOn;
     case "inviteFailure": return item.row.failedAt;
     case "signing": return item.row.signBy;
     case "leaseStep": return item.row.since;
@@ -89,6 +95,7 @@ export function kindRank(item: TodayRow): number {
   if (item.type === "signing") return item.row.mine ? -1 : 10;
   if (item.type === "leaseStep") return STEP_RANK[item.row.kind];
   if (item.type === "payment") return 0;
+  if (item.type === "reminders") return 0.5; // MGT-229-AC1: after the reports to confirm
   if (item.type === "inviteFailure") return 11;
   if (item.type === "overdue") return 1;
   if (item.type === "repair") {
@@ -138,8 +145,10 @@ export const todaySignings = (turns: TodayTurns) => {
 };
 /** Whom a signing waits for, once per lease: the company first, then a tenant, then an owner. */
 const signingParty = (row: OpenSigningRow): WaitingParty => row.companySigner !== null ? "manager" : row.missing.some(x => x.role === "tenant") ? "tenant" : "owner";
+/** MGT-229-AC1: one row for both cases, never a zero. */
+const remindersRow = (read: TodayTurns["reminders"]) => read?.state === "ready" && (read.people > 0 || read.brokenOn) ? { people: read.people, brokenOn: read.brokenOn } : null;
 /** 輪到你 rows exactly as the readers returned them, before the overview's 50-row cap (B-077 snooze candidates). */
-export function todayMineRows({ payments, rentals, repairs, bank, monthClose, reply, inviteFailures, signings, leaseSteps: steps }: TodayTurns): TodayRow[] {
+export function todayMineRows({ payments, rentals, repairs, bank, monthClose, reply, inviteFailures, reminders, signings, leaseSteps: steps }: TodayTurns): TodayRow[] {
   const p = payments.state === "ready" ? payments : undefined;
   const r = rentals.state === "ready" ? rentals : undefined;
   const fix = repairs?.state === "ready" ? repairs : undefined;
@@ -152,13 +161,14 @@ export function todayMineRows({ payments, rentals, repairs, bank, monthClose, re
     ...(m && m.threads > 0 ? [{ type: "reply" as const, row: { threads: m.threads, oldest: m.oldest, ...(m.onlyThread ? { onlyThread: m.onlyThread } : {}) } }] : []),
     ...(b && b.count > 0 ? [{ type: "bank" as const, row: { count: b.count, oldestMonth: b.oldestMonth, since: b.since } }] : []),
     ...(c?.row ? [{ type: "monthClose" as const, row: c.row }] : []),
+    ...(remindersRow(reminders) ? [{ type: "reminders" as const, row: remindersRow(reminders)! }] : []),
     ...(inviteFailures?.state === "ready" ? inviteFailures.rows.map(row => ({ type: "inviteFailure" as const, row })) : []),
     ...signingRows({ signings, leaseSteps: steps, inviteFailures }, true), ...stepRows({ signings, leaseSteps: steps, inviteFailures }, true),
   ];
 }
 export type TodayCollapsed = { item: TodayRow; until: string };
 /** MGT-193-AC1: the sources 今天 names when one can't be read, in the order their lines appear. */
-export const TODAY_SOURCES = ["payments", "rentals", "overdue", "repairs", "bank", "monthClose", "reply", "inviteFailures"] as const;
+export const TODAY_SOURCES = ["payments", "rentals", "overdue", "repairs", "bank", "monthClose", "reply", "inviteFailures", "reminders"] as const;
 export type TodaySource = typeof TODAY_SOURCES[number];
 export function todayOverview(turns: TodayTurns) {
   const { payments, rentals, overdue, repairs, bank, monthClose, reply, inviteFailures } = turns;
@@ -183,7 +193,7 @@ export function todayOverview(turns: TodayTurns) {
     inProgress: repairMine("in_progress"), reply: m && m.threads > 0 ? 1 : 0, bank: b && b.count > 0 ? 1 : 0, monthClose: c?.row ? 1 : 0,
     renewal: r?.counts.renewalAsk ?? 0, early: r?.counts.earlyVacancy ?? 0, vacant: r?.counts.vacant ?? 0,
     companySign: signingRows(turns, true).length, leaseCreate: leaseStep("create"), leaseInvite: leaseStep("invite"), leaseSign: leaseStep("sign"),
-    inviteResend: inviteFailures?.state === "ready" ? inviteFailures.rows.length : 0,
+    inviteResend: inviteFailures?.state === "ready" ? inviteFailures.rows.length : 0, reminders: remindersRow(turns.reminders) ? 1 : 0,
   };
   // Every 管 matter this viewer can act on counts once; uncapped (MGT-125-AC1, MGT-148-AC4). The repair total is the
   // gateway's own uncapped yourTurn, so a step outside the four approved words is still counted, never dropped.
@@ -208,7 +218,7 @@ export function todayOverview(turns: TodayTurns) {
     else if (item.type === "bank") counts.bank = 0;
     else if (item.type === "monthClose") counts.monthClose = 0;
   }
-  const mineCount = counts.payments + (fix?.yourTurn ?? 0) - repairCollapsed + counts.reply + counts.bank + counts.monthClose + counts.renewal + counts.early + counts.vacant + counts.inviteResend + counts.companySign + steps.length;
+  const mineCount = counts.payments + (fix?.yourTurn ?? 0) - repairCollapsed + counts.reply + counts.bank + counts.monthClose + counts.renewal + counts.early + counts.vacant + counts.inviteResend + counts.companySign + counts.reminders + steps.length;
   const paymentOthers = p?.counts.filter(x => x.holder === "tenant").reduce((sum, x) => sum + x.count, 0) ?? 0;
   const repairOthers = (holder: WaitingParty) => fix?.counts.filter(x => x.holder === holder && !(holder === "manager" && x.canAct)).reduce((n, x) => n + x.count, 0) ?? 0;
   const waiting: Record<WaitingParty, number> = { tenant: paymentOthers + (o?.count ?? 0), owner: repairOthers("owner"), vendor: repairOthers("vendor"), manager: repairOthers("manager") };
@@ -269,6 +279,7 @@ export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>, 
     case "bank": return bankHref(item.row.oldestMonth);
     case "monthClose": return `/m/close?month=${encodeURIComponent(item.row.period)}`;
     case "reply": return "/m/messages";
+    case "reminders": return "/m/payments/reminders";
     case "inviteFailure": return `/m/leases/${encodeURIComponent(item.row.leaseId)}#tenant-invite`;
     case "signing": return `/m/leases/${encodeURIComponent(item.row.leaseId)}${item.row.mine ? "/esign" : ""}`;
     case "leaseStep": return item.row.kind === "create" ? `/m/leases/new?roomId=${encodeURIComponent(item.row.targetId!)}&tenantId=${encodeURIComponent(item.row.contactId)}`

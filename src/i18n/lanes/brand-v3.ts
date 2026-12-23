@@ -76,7 +76,7 @@ const todayCopy = {
     // 「待你處理・{count} 件」／「等待他人・{count} 件」 without the count, which isn't known then.
     sourceFailed: "{item}目前無法載入，請再試一次。", setupFailed: "目前無法載入，請再試一次。", minePartial: "待你處理", othersPartial: "等待他人",
     sourcePayments: "繳款", sourceRentals: "租約", sourceOverdue: "逾期", sourceRepairs: "維修", sourceBank: "銀行對帳",
-    sourceMonthClose: "月結", sourceReply: "訊息", sourceInvites: "邀請",
+    sourceMonthClose: "月結", sourceReply: "訊息", sourceInvites: "邀請", sourceReminders: "繳款提醒", // MGT-229-AC3
     sandbox: "此處的人名、地址和金額皆為範例。", mine: "待你處理・{count} 件", others: "等待他人・{count} 件",
     paymentSummary: "確認 {count} 筆繳款", vacantSummary: "找新租客 {count} 件",
     renewalSummary: "詢問 {count} 份續約", earlySummary: "提早找租客 {count} 件",
@@ -128,7 +128,7 @@ const todayCopy = {
     sourceFailed: "{item}: temporarily unavailable. Please try again.", setupFailed: "This is temporarily unavailable. Please try again.",
     minePartial: "Your turn", othersPartial: "Waiting on others",
     sourcePayments: "Payments", sourceRentals: "Leases", sourceOverdue: "Overdue", sourceRepairs: "Maintenance", sourceBank: "Bank reconciliation",
-    sourceMonthClose: "Month close", sourceReply: "Messages", sourceInvites: "Invitations",
+    sourceMonthClose: "Month close", sourceReply: "Messages", sourceInvites: "Invitations", sourceReminders: "Payment reminders",
     sandbox: "The names, addresses and amounts here are examples.", mine: "Your turn · {count} items", others: "Waiting on others · {count} items",
     paymentSummary: "Confirm {count} payments", vacantSummary: "Find new tenants: {count} items",
     renewalSummary: "Ask about renewal: {count} items", earlySummary: "Find tenants early: {count} items",

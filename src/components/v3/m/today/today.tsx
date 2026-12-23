@@ -22,6 +22,7 @@ import { SignupNotice } from "./signup-notice";
 import { SnoozeControl, SnoozedList, SnoozeProvider, type SnoozedRow } from "./snooze";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
+import { remindersNotSentLine } from "../../../../i18n/lanes/reminders-not-sent";
 import { BILLS_PATH } from "../../../../server/b169-paths";
 
 type TodayCopy = ReturnType<typeof brandV3TodayCopy>;
@@ -78,6 +79,8 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
   if (item.type === "inviteFailure") {
     main = mgt172Copy(session.locale).todayFailure.replace("{name}", displaySampleName(item.row.name));
     kind = "invite-send-failed";
+  } else if (item.type === "reminders") {
+    main = remindersNotSentLine(item.row, session.locale, date); kind = "reminders";
   } else if (item.type === "signing") {
     ({ main, subline, turn, avatar, mine, kind } = signingRow(item.row, copy, session.locale));
   } else if (item.type === "leaseStep") {
@@ -148,7 +151,7 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
 }
 /** MGT-193-AC1: one line in place of each source that couldn't be read, with its own retry (a plain reload of 今天). */
 const SOURCE_NAME: Record<TodaySource, keyof TodayCopy> = { payments: "sourcePayments", rentals: "sourceRentals", overdue: "sourceOverdue", repairs: "sourceRepairs",
-  bank: "sourceBank", monthClose: "sourceMonthClose", reply: "sourceReply", inviteFailures: "sourceInvites" };
+  bank: "sourceBank", monthClose: "sourceMonthClose", reply: "sourceReply", inviteFailures: "sourceInvites", reminders: "sourceReminders" };
 function MissingSources({ missing, setupFailed, copy }: { missing: TodaySource[]; setupFailed: boolean; copy: TodayCopy }) {
   const lines = [...missing.map(source => ({ id: source as string, text: translate(copy, "sourceFailed", { item: copy[SOURCE_NAME[source]] as string }) })),
     ...(setupFailed ? [{ id: "setup", text: copy.setupFailed }] : [])];
