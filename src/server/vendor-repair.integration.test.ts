@@ -17,9 +17,9 @@ import {
   confirmVendorCost,
   confirmVendorPhoto,
   dispatchVendor,
-  findVendorPhoto,
   loadVendorDispatch,
   loadVendorJob,
+  streamVendorPhoto,
   revokeVendorJob,
   submitVendorReport,
 } from "./vendor-repair";
@@ -266,9 +266,8 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
         (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden",
       );
       const page = await loadVendorJob(token);
-      assert.equal(page?.title, title);
-      assert.equal(page?.window, "週三 14:00-17:00");
-      assert.match(page?.address ?? "", /\S/);
+      // Spec-Change: VEN-01, without vendor_link the open link is the waiting page and shows nothing of the repair.
+      assert.deepEqual([page?.title, page?.window, page?.address, page?.vendorLink?.sharingApproved], ["", "", "", false]);
       assert.equal(page?.reported, false);
 
       const own = await tx(USERS.admin, (client) =>
@@ -355,19 +354,20 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
           [ORG, ticketId, fileId, internalId, otherTicket, otherFile],
         );
       });
-      const visible = await findVendorPhoto(token, (
+      // Spec-Change: VEN-01, nothing is shared here, so no photo is delivered by address.
+      const ordinary = (
         await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [fileId]))
-      ).rows[0].id);
-      assert.equal(visible?.path, path);
+      ).rows[0].id;
+      assert.equal(await streamVendorPhoto(token, ordinary), null);
       const internalAttachment = (
         await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [internalId]))
       ).rows[0].id;
       const otherAttachment = (
         await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [otherFile]))
       ).rows[0].id;
-      assert.equal(await findVendorPhoto(token, internalAttachment), null);
-      assert.equal(await findVendorPhoto(token, otherAttachment), null);
-      assert.equal(await findVendorPhoto("not-a-token", visible?.path ? (await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [fileId]))).rows[0].id : ""), null);
+      assert.equal(await streamVendorPhoto(token, internalAttachment), null);
+      assert.equal(await streamVendorPhoto(token, otherAttachment), null);
+      assert.equal(await streamVendorPhoto("not-a-token", ordinary), null);
       assert.equal(await loadVendorJob("not-a-token"), null);
 
       await svc(null, async (client) => {
@@ -527,7 +527,7 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
       await assert.rejects(() => submitVendorReport(token, { done: true, cost: "2400" }), (error: unknown) => {
         return error instanceof FlowError && error.key === "errors.notFound";
       });
-      assert.equal(await findVendorPhoto(token, (await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [fileId]))).rows[0].id), null);
+      assert.equal(await streamVendorPhoto(token, (await svc(null, (client) => client.query<{ id: string }>(`SELECT id::text FROM ticket_attachments WHERE file_id = $1`, [fileId]))).rows[0].id), null);
 
       const again = await dispatchVendor(admin, ticketId, {
         vendorName: "陳水電",

@@ -2,6 +2,7 @@ import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import React from "react";
@@ -348,7 +349,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(source(file))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutVendorLinkOff(source(file)))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
   }
@@ -381,6 +382,26 @@ function withoutContactMatch(text: string) {
 }
 
 // Spec-Change: MGT-218-AC4, a reported cost can be confirmed after the repair was closed or reopened, and the owner's month is locked first.
+// Spec-Change: VEN-01, a link shows what staff shared or waits. The new loader is pinned; the earlier one stands in for it, so
+// every other byte is still compared.
+function withoutVendorLinkOff(text: string) {
+  const prior = execFileSync("git", ["show", "3cb0c1d3c:src/server/vendor-repair.ts"], { encoding: "utf8" });
+  const block = (value: string, start: string, end?: string) => {
+    const from = value.indexOf(start), to = end ? value.indexOf(end, from) : value.length;
+    assert.ok(from >= 0 && to > from, start);
+    return value.slice(from, to);
+  };
+  const report = "export async function submitVendorReport(", stream = "/** Authorize and deliver private bytes in one transaction";
+  const loader = block(text, "/** The open link of a repair of which nothing is shared", report);
+  assert.equal(createHash("sha256").update(loader).digest("hex"), "cf616cb841bc8c421462e1e1beb61d70ecb1a7efc42ed2e2e58f7e92ce1d8277");
+  return text
+    .replace("export async function vendorLinkEnabledOn(", "async function vendorLinkEnabledOn(")
+    .replace("  removeRepairObject,\n  signRepairUpload,\n", "  removeRepairObject,\n  signRepairUpload,\n  signTicketPhotoUrls,\n")
+    .replace(loader, () => block(prior, "/** Internal: caller owns", report))
+    .replace(stream, () => block(prior, "export async function findVendorPhoto(", stream) + stream)
+    .replace("export const openVendorPhoto = streamVendorPhoto;\n", () => block(prior, "export async function openVendorPhoto("));
+}
+
 function withoutClosedCost(text: string) {
   for (const [from, to] of [
     ["import { lockOwnerMonths } from \"./owner-open-month\";\n", ""],

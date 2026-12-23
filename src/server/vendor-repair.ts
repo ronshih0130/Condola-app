@@ -33,7 +33,6 @@ import {
   issueVendorUploadGrant,
   removeRepairObject,
   signRepairUpload,
-  signTicketPhotoUrls,
   vendorUploadGrantMatches,
 } from "./ticket-photos";
 import type { Session } from "./types";
@@ -208,7 +207,7 @@ export async function repairDispatchAllowed(client: Client, orgId: string, versi
   return row?.r === true;
 }
 
-async function vendorLinkEnabledOn(client: Client, orgId: string) {
+export async function vendorLinkEnabledOn(client: Client, orgId: string) {
   const row = await maybe<{ feature_flags: unknown; vendor_link: unknown }>(
     client,
     `SELECT feature_flags,
@@ -773,7 +772,29 @@ export async function loadVendorJob(token: string): Promise<VendorJobPage | null
   return svc(null, client => loadVendorJobOn(client, token, job));
 }
 
-/** Internal: caller owns the transaction and admitted token lookup. No secret cleanup. */
+/** The open link of a repair of which nothing is shared: whether the job can still be answered, and no word of the repair. */
+async function waitingVendorJob(client: Client, job: OpenJob): Promise<VendorJobPage | null> {
+  const ticket = await maybe<{ status: string; currency: string }>(
+    client,
+    `SELECT t.status::text, btrim(p.currency) AS currency FROM maintenance_tickets t
+       JOIN properties p ON p.id = t.property_id AND p.org_id = t.org_id WHERE t.id = $1 AND t.org_id = $2`,
+    [job.ticket_id, job.org_id],
+  );
+  if (!ticket) return null;
+  const capability = vendorLinkCapability({ ticketStatus: ticket.status, active: true, revokedAt: null, expiresAt: job.expires_at, now: new Date() });
+  if (capability === "invalid") return null;
+  return {
+    title: "", description: "", address: "", place: "", window: "", issuePhotos: [], donePhotos: [],
+    currency: ticket.currency,
+    reported: Boolean(job.reported_at),
+    vendorLink: { capability, sharingApproved: false, typeFields: [] },
+  };
+}
+
+/**
+ * Internal: caller owns the transaction and admitted token lookup. No secret cleanup. A vendor reads what staff shared through
+ * vendor_link, and nothing else of the repair: while the switch is not in effect, every open link is the waiting page.
+ */
 export async function loadVendorJobOn(client: Client, token: string, job: OpenJob): Promise<VendorJobPage | null> {
     const enhanced = await vendorLinkEnabledOn(client, job.org_id);
     if (enhanced) await lockTicketThenJobs(client, job.org_id, job.ticket_id);
@@ -781,27 +802,21 @@ export async function loadVendorJobOn(client: Client, token: string, job: OpenJo
       hashVendorToken(token),
     ]);
     if (!still || still.job_id !== job.job_id) return null;
-    // Preserve the flag-OFF path: only enhanced loads invoke the resolver / planner.
-    let resolution: Awaited<ReturnType<typeof resolveVendorIdentity>> = null;
-    if (enhanced) {
-      resolution = await resolveVendorIdentity({
-        query: <T extends Record<string, unknown>>(query: string, params?: unknown[]) =>
-          client.query<T>(query, params),
-      }, { token, now: new Date(), linkedUserId: null });
-      if (!resolution ||
-          resolution.jobId !== job.job_id || resolution.orgId !== job.org_id ||
-          resolution.ticketId !== job.ticket_id) return null;
-    }
+    if (!enhanced) return waitingVendorJob(client, job);
+    const resolution = await resolveVendorIdentity({
+      query: <T extends Record<string, unknown>>(query: string, params?: unknown[]) =>
+        client.query<T>(query, params),
+    }, { token, now: new Date(), linkedUserId: null });
+    if (!resolution ||
+        resolution.jobId !== job.job_id || resolution.orgId !== job.org_id ||
+        resolution.ticketId !== job.ticket_id) return null;
     const ticket = await maybe<{
-      title: string;
-      description: string | null;
       address: string;
       place: string;
       currency: string;
     }>(
       client,
-      `SELECT t.title, t.description,
-              coalesce(nullif(btrim(p.address_display), ''), p.name) AS address,
+      `SELECT coalesce(nullif(btrim(p.address_display), ''), p.name) AS address,
               btrim(coalesce(u.label, '') || ' ' || coalesce(r.label, '')) AS place,
               btrim(p.currency) AS currency
          FROM maintenance_tickets t
@@ -812,86 +827,63 @@ export async function loadVendorJobOn(client: Client, token: string, job: OpenJo
       [job.ticket_id, job.org_id],
     );
     if (!ticket) return null;
-    // Keep the OFF query literal intact; closed enhanced jobs require explicit sharing even for their own uploads.
+    // A closed job requires explicit sharing even for the vendor's own uploads.
     const photos = await client.query<{ id: string; name: string; vendor_job_id: string | null }>(
-      enhanced ?
       `SELECT a.id::text, f.file_name AS name, a.vendor_job_id::text
          FROM ticket_attachments a
          JOIN files f ON f.id = a.file_id AND f.org_id = a.org_id
         WHERE a.ticket_id = $1 AND a.org_id = $2 AND NOT a.is_internal
           AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $3)
-          AND (NOT $4::boolean OR (a.vendor_job_id = $3 AND EXISTS (
+          AND ((a.vendor_job_id = $3 AND EXISTS (
             SELECT 1 FROM maintenance_tickets t WHERE t.id = a.ticket_id AND t.org_id = a.org_id
               AND t.status IN ('open', 'triaged', 'assigned', 'in_progress', 'on_hold', 'resolved'))) OR EXISTS (
             SELECT 1 FROM repair_vendor_job_shared_photos s
              WHERE s.org_id = a.org_id AND s.job_id = $3 AND s.attachment_id = a.id))
-        ORDER BY a.created_at` :
-      `SELECT a.id::text, f.file_name AS name, a.vendor_job_id::text
-         FROM ticket_attachments a
-         JOIN files f ON f.id = a.file_id AND f.org_id = a.org_id
-        WHERE a.ticket_id = $1 AND a.org_id = $2 AND NOT a.is_internal
-          AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $3)
-          AND (NOT $4::boolean OR a.vendor_job_id = $3 OR EXISTS (
-            SELECT 1 FROM repair_vendor_job_shared_photos s
-             WHERE s.org_id = a.org_id AND s.job_id = $3 AND s.attachment_id = a.id))
         ORDER BY a.created_at`,
-      [job.ticket_id, job.org_id, job.job_id, enhanced],
+      [job.ticket_id, job.org_id, job.job_id],
     );
     const issuePhotos = photos.rows.filter((row) => !row.vendor_job_id).map((row) => ({ id: row.id, name: row.name }));
     const donePhotos = photos.rows.filter((row) => row.vendor_job_id === job.job_id).map((row) => ({ id: row.id, name: row.name }));
-    if (enhanced) {
-      const state = await maybe<LinkState & { status: string; sharing_approved_at: string | null; shared_description: string | null }>(
-        client,
-        `SELECT t.status::text, j.active, j.revoked_at::text, j.expires_at::text,
-                j.sharing_approved_at::text, j.shared_description
-           FROM maintenance_tickets t
-           JOIN repair_vendor_jobs j ON j.ticket_id = t.id AND j.org_id = t.org_id
-          WHERE t.id = $1 AND t.org_id = $2 AND j.id = $3 AND j.token_hash = $4
-            AND j.vendor_contact_id = t.assigned_vendor_contact_id
-            AND j.scope = 'case_collaboration' AND app.vendor_dispatch_enabled(j.org_id)`,
-        [job.ticket_id, job.org_id, job.job_id, hashVendorToken(token)],
-      );
-      if (!state) return null;
-      const capability = vendorLinkCapability({
-        ticketStatus: state.status,
-        active: state.active,
-        revokedAt: state.revoked_at,
-        expiresAt: state.expires_at,
-        now: new Date(),
-      });
-      if (capability === "invalid") return null;
-      // PROP-10 r2 / V-13 ordering: plan attribution only after the post-state capability
-      // recompute succeeds, so expiry during the read yields no plan. Still inert (void; no writes).
-      if (resolution) void planVendorAttribution(resolution, null, new Date(), true);
-      const sharingApproved = Boolean(state.sharing_approved_at);
-      const safe = vendorLinkSafeView({
-        title: "",
-        description: sharingApproved ? state.shared_description ?? "" : "",
-        address: sharingApproved ? (ticket.place ? `${ticket.address} ${ticket.place}` : ticket.address) : "",
-        place: sharingApproved ? ticket.place : "",
-        window: sharingApproved ? job.contact_window : "",
-        status: state.status,
-        expiresAt: state.expires_at,
-        issuePhotos: sharingApproved ? issuePhotos : [],
-        donePhotos: sharingApproved ? donePhotos : [],
-      });
-      return {
-        ...safe,
-        currency: ticket.currency,
-        reported: Boolean(job.reported_at),
-        vendorLink: { capability, sharingApproved, typeFields: renderableTypeFields(null, null) },
-      };
-    }
+    const state = await maybe<LinkState & { status: string; sharing_approved_at: string | null; shared_description: string | null }>(
+      client,
+      `SELECT t.status::text, j.active, j.revoked_at::text, j.expires_at::text,
+              j.sharing_approved_at::text, j.shared_description
+         FROM maintenance_tickets t
+         JOIN repair_vendor_jobs j ON j.ticket_id = t.id AND j.org_id = t.org_id
+        WHERE t.id = $1 AND t.org_id = $2 AND j.id = $3 AND j.token_hash = $4
+          AND j.vendor_contact_id = t.assigned_vendor_contact_id
+          AND j.scope = 'case_collaboration' AND app.vendor_dispatch_enabled(j.org_id)`,
+      [job.ticket_id, job.org_id, job.job_id, hashVendorToken(token)],
+    );
+    if (!state) return null;
+    const capability = vendorLinkCapability({
+      ticketStatus: state.status,
+      active: state.active,
+      revokedAt: state.revoked_at,
+      expiresAt: state.expires_at,
+      now: new Date(),
+    });
+    if (capability === "invalid") return null;
+    // PROP-10 r2 / V-13 ordering: plan attribution only after the post-state capability
+    // recompute succeeds, so expiry during the read yields no plan. Still inert (void; no writes).
+    void planVendorAttribution(resolution, null, new Date(), true);
+    const sharingApproved = Boolean(state.sharing_approved_at);
+    const safe = vendorLinkSafeView({
+      title: "",
+      description: sharingApproved ? state.shared_description ?? "" : "",
+      address: sharingApproved ? (ticket.place ? `${ticket.address} ${ticket.place}` : ticket.address) : "",
+      place: sharingApproved ? ticket.place : "",
+      window: sharingApproved ? job.contact_window : "",
+      status: state.status,
+      expiresAt: state.expires_at,
+      issuePhotos: sharingApproved ? issuePhotos : [],
+      donePhotos: sharingApproved ? donePhotos : [],
+    });
     return {
-      title: ticket.title,
-      description: ticket.description ?? "",
-      address: ticket.place ? `${ticket.address} ${ticket.place}` : ticket.address,
-      place: ticket.place,
-      window: job.contact_window,
+      ...safe,
       currency: ticket.currency,
       reported: Boolean(job.reported_at),
-      issuePhotos,
-      donePhotos,
+      vendorLink: { capability, sharingApproved, typeFields: renderableTypeFields(null, null) },
     };
 }
 
@@ -1221,25 +1213,6 @@ export async function confirmVendorPhoto(
   }
 }
 
-export async function findVendorPhoto(token: string, attachmentId: string) {
-  if (!isUuid(attachmentId)) return null;
-  const job = await openJob(token);
-  if (!job) return null;
-  if (await vendorLinkEnabledForOrg(job.org_id)) return null;
-  return svc(null, (client) =>
-    maybe<{ name: string; mime: string | null; path: string }>(
-      client,
-      `SELECT f.file_name AS name, f.mime_type AS mime, f.storage_path AS path
-         FROM ticket_attachments a
-         JOIN files f ON f.id = a.file_id
-        WHERE a.id = $1 AND a.ticket_id = $2 AND a.org_id = $3
-          AND NOT a.is_internal
-          AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $4)`,
-      [attachmentId, job.ticket_id, job.org_id, job.job_id],
-    ),
-  );
-}
-
 /** Authorize and deliver private bytes in one transaction; never issue a storage URL. */
 export async function streamVendorPhoto(token: string, attachmentId: string) {
   try {
@@ -1285,14 +1258,4 @@ export async function streamVendorPhoto(token: string, attachmentId: string) {
   }
 }
 
-export async function openVendorPhoto(token: string, attachmentId: string) {
-  const job = await openJob(token);
-  if (!job) return null;
-  if (await vendorLinkEnabledForOrg(job.org_id)) return streamVendorPhoto(token, attachmentId);
-  const row = await findVendorPhoto(token, attachmentId);
-  if (!row || !isTicketPhotoPath(row.path, job.org_id, job.ticket_id)) return null;
-  const signed = await signTicketPhotoUrls(job.org_id, job.ticket_id, [row.path]);
-  const url = signed[row.path];
-  if (!url) return null;
-  return { url, name: row.name, mime: row.mime || "application/octet-stream" };
-}
+export const openVendorPhoto = streamVendorPhoto;
