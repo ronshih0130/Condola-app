@@ -1288,6 +1288,14 @@ const added = {
     addOnly: false,
     reason: "PLT-77 B1: two private tables (who joined which contact, who cancelled it), service-only readers, and triggers on invitations, contacts.user_id and app.unit_bindings that record a join and refuse inviting again while a cancelled join's data is on the contact. Backfills joins that existing rows prove. No existing function, grant, policy or flag changes; with no cancellation recorded the gate never refuses.",
   },
+  "supabase/migrations/20261231235470_visit_choice_after_reopen.sql": {
+    addOnly: false,
+    reason: "VEN-29-AC6 / TEN-56-AC12 / MGT-205-AC8: one private table of reopens written by a trigger on the repair status and filled from recorded reopens, one nullable column with two CHECKs, a foreign key and an index on the tenant's visit answers (the list of reasons keeps join_cancelled and gains reopened), eight private helpers (one follows the renewals of a lease: who still lives there), a staff, a tenant and a vendor read of the reopen that waits, and for the forms two reads and three writes that refuse an answer or a phone agreement from before the latest reopen. Patches nine functions; owner, grants and settings stay. Function and trigger review required. No flag change.",
+  },
+  "supabase/migrations/20261231235475_staff_records_visit_answer.sql": {
+    addOnly: false,
+    reason: "MGT-205-AC1 to AC5 and AC8: two new kinds of visit answer with one CHECK, one private table of repairs whose tenant staff named, five private helpers, one staff write (it also says whose repair it is), one tenant write that names the reopen it answers, and four reads. Staff may record the answer only for a tenant who still lives there, and after a reopen only while the tenant has not joined (MGT-205-AC8), checked on the locked contact. Patches app.b088_record_visit and app.b088_time_state; owner, grants and settings stay. Function review required. No flag change, no row changed.",
+  },
 };
 
 const functions = [

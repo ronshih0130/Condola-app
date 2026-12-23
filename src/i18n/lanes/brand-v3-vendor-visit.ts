@@ -1,3 +1,5 @@
+import type { Locale } from "../index";
+
 // Round 13 (hub #69; Ron D1–D6 = A), VEN-27-AC7…AC10.
 // New copy remains the approved zh-TW text until its EN review.
 export const vendorVisitCopy = {
@@ -10,6 +12,8 @@ export const vendorVisitCopy = {
   submit:"送出時間", sent:"已送出時間", retry:"再試一次",
   // MGT-146-AC11 (adopted, CoS 2026-12-22): the company's card while the vendor's estimate is missing.
   estimateFirst:"等師傅送出估價，之後才能約到場時間。",
+  // MGT-146-AC11: the estimate is there and not approved.
+  estimateApproval:"估價核准後才能約到場時間。",
   waiting:"已送出 {when}，待租客確認。", waitingBadge:"等租客確認",
   changed:"租客希望更換時間，方便的時段為 {slots}，請重新挑選。",
   agreed:"{when} 到場。", agreedBadge:"時間已確認", arrival:"到場時間", beforePhoto:"拍處理前照片",
@@ -18,3 +22,21 @@ export const vendorVisitCopy = {
   phoneSave:"記下這個時間", cancel:"取消",
   unavailable:"目前無法載入，請再試一次。", invalid:"請再確認日期和時間。",
 } as const;
+
+// MGT-205-AC8 (adopted, CoS 2026-12-22): the company's card while a reopened repair waits for the tenant's new times.
+// vendor: the same wait on the vendor's page (VEN-29-AC6).
+const again = {
+  "zh-TW": {
+    joined: "本案已重開。請租客在報修頁重新選擇方便的時段，廠商才能約時間。",
+    notJoined: "本案已重開，先前的時段不再適用。{name}尚未加入租多啦，請打電話詢問，再記下對方的回覆。",
+    nobody: "目前沒有可以回覆的租客，請確認本案的租客資料。",
+    vendor: "本案已重開，請等候租客重新選擇到場時間。",
+  },
+  en: {
+    joined: "This repair was reopened. The tenant needs to choose times again on the repair page before the vendor can offer one.",
+    notJoined: "This repair was reopened, so the earlier times no longer count. {name} hasn't joined Condola. Call them, then record their answer.",
+    nobody: "No tenant can answer right now. Please check the tenant on this repair.",
+    vendor: "This repair was reopened. Please wait for the tenant to choose a time again.",
+  },
+};
+export function visitAgainCopy(locale: Locale) { return again[locale]; }

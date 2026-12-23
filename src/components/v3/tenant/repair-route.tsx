@@ -5,7 +5,7 @@ import { TenantLandingNotice, tenantLanding, type TenantLandingParams } from "..
 import { makeT, type T } from "../../../i18n";
 import { brandV3TenantVisitCopy } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { SLOT_KINDS, canonicalSlots, type RepairDraft, type SlotKind } from "../../../server/b088-visit-rules";
-import { actionRespondTime, actionTenantRepairV3, actionWithdrawEntry } from "../../../server/b088-visit-actions";
+import { actionChangeAnswer, actionChooseVisitAgain, actionRespondTime, actionTenantRepairV3, actionWithdrawEntry } from "../../../server/b088-visit-actions";
 import type { TenantRepairProgress } from "../../../server/b090-tenant-lease-repair";
 import { NewRepairVisitForm, type NewRepairLabels } from "./repair-new-visit";
 import { REPAIR_CAT_KEY } from "../../../lib/repair-labels";
@@ -46,12 +46,12 @@ function NewRepairForm({ t, leaseId, action, prefill, helperDraft }: { t: T; lea
  * field words are the same keys as the form above; the visit words are the B-088 lane's (P52); the GS-02 pair is the
  * lane's save-error line and 「再試一次」. The approved 發生什麼事／照片 arrangement is B-090's (named AC1 dependency).
  */
-export function newRepairLabels(t: T, locale: Session["locale"]): NewRepairLabels {
+export function newRepairLabels(t: T, locale: Session["locale"], company: string): NewRepairLabels {
   const v = brandV3TenantVisitCopy(locale);
   return {
     heading: t("i_repair_new"),
     short: t("i_repair_short"), titlePlaceholder: t("i_ph_title"), detail: t("i_repair_detail_optional"), submit: t("i_submit_repair"),
-    required: t("i_required"), visitLabel: v.visitLabel, home: v.home, entry: v.entry, entryNote: v.entryNote, slotsLabel: v.slotsLabel,
+    required: t("i_required"), visitLabel: v.visitLabel, home: v.home, nobodyHome: v.nobodyHome.replace("{company}", () => company), slotsLabel: v.slotsLabel,
     slots: SLOT_KINDS.map(value => ({ value, label: v.slots[value] })), saveFailed: v.saveFailed, retry: v.retry,
   };
 }
@@ -114,7 +114,7 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
       </>}
       empty={{ title: t("i_repair_tenant_empty"), hint: t("i_repair_tenant_empty_hint") }}
       newForm={view.visitsOn
-        ? <NewRepairVisitForm leaseId={formLease} prefill={prefill} helperDraft={helper?.draftId} requestId={globalThis.crypto.randomUUID()} action={actionTenantRepairV3} labels={newRepairLabels(t, session.locale)} />
+        ? <NewRepairVisitForm leaseId={formLease} prefill={prefill} helperDraft={helper?.draftId} requestId={globalThis.crypto.randomUUID()} action={actionTenantRepairV3} labels={newRepairLabels(t, session.locale, company)} />
         : <NewRepairForm t={t} leaseId={formLease} prefill={prefill} helperDraft={helper?.draftId} action={actions.ticket} />} /></>;
   }
   const { repair } = view;
@@ -124,7 +124,7 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
   const sheet = confirming ? null : params.change === "1" ? "change" as const : params.withdraw === "1" ? "withdraw" as const : null;
   const visitCopy = brandV3TenantVisitCopy(session.locale);
   return <>{notice(true)}<TenantRepairProgressV3 repair={shown} locale={session.locale} calendar={session.calendar} company={company}
-    controls={repair.visit ? { sheet, keep, requestId: globalThis.crypto.randomUUID(), respond: actionRespondTime, withdraw: actionWithdrawEntry } : undefined}
+    controls={repair.visit ? { sheet, keep, requestId: globalThis.crypto.randomUUID(), respond: actionRespondTime, withdraw: actionWithdrawEntry, chooseAgain: actionChooseVisitAgain, changeAnswer: actionChangeAnswer } : undefined}
     category={{ label: t("i_repair_type"), value: t(REPAIR_CAT_KEY[repair.category] ?? "i_cat_other") }}
     notices={<>
       <ErrorBanner t={t} error={params.error} />

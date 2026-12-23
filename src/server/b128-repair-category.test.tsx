@@ -83,7 +83,9 @@ test("TEN-56-AC11: clicking switches the actual chip state/tip; clicking again c
 
 const form = (value?: string) => {
   const f = new FormData();
-  for (const [key, text] of Object.entries({ leaseId: "lease", title: "Synthetic repair", description: "", visit: "authorised_entry", requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" })) f.set(key, text);
+  for (const [key, text] of Object.entries({ leaseId: "lease", title: "Synthetic repair", description: "", visit: "home", requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" })) f.set(key, text);
+  // Spec-Change: MGT-205-AC9 (CoS 2026-12-22): the tenant's form offers 在家 only, with its times.
+  f.set("slots", "weekend");
   if (value !== undefined) f.set("repairCategory", value);
   return f;
 };
@@ -140,7 +142,7 @@ test("TEN-56-AC11 / GS-02: a failed visit save retains the category, selection a
   const state = await call(form("熱水器"));
   assert.equal(state.draft.repairCategory, "熱水器");
   const html = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease" requestId="request" action={async () => null}
-    labels={newRepairLabels(makeT("zh-TW"), "zh-TW")} initial={state} />);
+    labels={newRepairLabels(makeT("zh-TW"), "zh-TW", "安居物業")} initial={state} />);
   assert.ok(html.includes(expected[3][1]));
   assert.match(html, /name="repairCategory" value="熱水器"/);
   assert.match(html, /aria-pressed="true">熱水器/);

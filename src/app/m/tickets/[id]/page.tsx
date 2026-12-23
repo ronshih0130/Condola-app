@@ -23,6 +23,8 @@ import { TicketRelayV3 } from "@/components/v3/m/tickets/ticket-relay";
 import { TicketDocumentsV3 } from "@/components/v3/m/tickets/ticket-documents";
 import { loadTicketDocuments } from "@/server/gs32-vendor-docs";
 import { EstimateApproverRemoved, TicketEstimatesV3 } from "@/components/v3/m/tickets/ticket-estimates";
+import { VisitAgainCard } from "@/components/v3/m/tickets/visit-again";
+import { VisitAnswer, VisitAnswerCard } from "@/components/v3/m/tickets/visit-answer";
 import { TicketVisitCard } from "@/components/v3/m/tickets/ticket-visit";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
 import { loadStaffVisit } from "@/server/b095-vendor-visit";
@@ -73,6 +75,8 @@ async function TicketDetailBody({
     ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
     : {value:null,failed:false};
   const visit=visitRead.value;
+  // MGT-205-AC8: the answer after a reopen came from a tenant who has left, so a tenant is asked again.
+  const asksAgain = visit?.blocker==="no_choice" && visit.reopenId!==undefined && !["agreed","informed"].includes(visit.state);
   // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.
   const visitNotice = brandV3 && canWrite && session.kind==="staff" ? await joinVisitNotice(session,ticket.id).catch(()=>null) : null;
   // GS-32 DOC-VOID (m-docs): vendor_docs_v3 + brand_v3 + vendor_documents; OFF renders nothing.
@@ -105,10 +109,14 @@ async function TicketDetailBody({
       />}
       {visitRead.failed?<section className="card pad" role="alert"><p>{vendorVisitCopy.unavailable}</p>
         <Link className="btn" href={`/m/tickets/${ticket.id}`}>{vendorVisitCopy.retry}</Link></section>:null}
-      {visit||visitNotice?<>{/* eslint-disable-next-line @next/next/no-css-tags */}
+      {(visit&&!asksAgain)||visitNotice?<>{/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/ticket-visit.css"/>
         <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}
-          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()} notice={visitNotice}/></>:null}
+          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()} locale={session.locale} notice={visitNotice}
+          answer={visit?<VisitAnswer session={session} ticketId={ticket.id} visit={visit}/>:null}/></>:null}
+      {relay&&canWrite&&session.kind==="staff"&&["admin","manager"].includes(session.role??"")&&!visitRead.failed&&(!visit?.choice||visit.blocker==="no_choice")
+        ?<VisitAgainCard session={session} ticketId={ticket.id}/>:null}
+      {visit&&!visit.choice?<VisitAnswerCard session={session} ticketId={ticket.id} visit={visit}/>:null}
       <ErrorBanner t={t} error={query.error} />
       {relay ? null : <h2>
         #{ticket.number} {ticket.title}

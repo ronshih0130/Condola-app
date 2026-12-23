@@ -49,7 +49,7 @@ import { testMailWithheld } from "./mail";
 import { closeMonth, reversePayment } from "./domain";
 import { addExpense, approveExpense, createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError, isDbTimeout } from "./errors";
-import { portalPageTarget, sameId, tenantInvitePageMatches } from "@/lib/portal-page";
+import { portalPageTarget, sameId, tenantInvitePageMatches, ticketInvitePageMatches } from "@/lib/portal-page";
 import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
 import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneReturnSeconds, sealPhoneReturn } from "./line/phone-return";
 import { acceptInviteV3Core } from "./invite-accept-v3";
@@ -491,6 +491,8 @@ export async function actionIssuePortalInvite(input: {
   leaseId?: string;
   /** The owner's signer row sits on this lease's page (MGT-158-AC19). */
   hostLeaseId?: string;
+  /** The tenant's invitation sits on the page of a reopened repair that waits for their answer (MGT-205-AC8). */
+  hostTicketId?: string;
   targetId?: string;
   qrInviteId?: string;
   rotate?: boolean;
@@ -528,7 +530,13 @@ export async function actionIssuePortalInvite(input: {
     }
     const page = portalPageTarget(path);
     const signingHost = kind === "owner" && page?.kind === "tenant" && sameId(page.pageId, input.hostLeaseId ?? "") ? page.pageId : undefined;
-    if (!tenantPage && !signingHost && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
+    let ticketHost = false;
+    if (kind === "tenant" && input.hostTicketId && ticketInvitePageMatches(path, input.hostTicketId)) {
+      const { loadStaffVisitAgain } = await import("./b095-vendor-visit");
+      const again = await loadStaffVisitAgain(session, input.hostTicketId);
+      ticketHost = again !== null && sameId(again.leaseId, input.leaseId ?? "") && again.tenants.some(t => sameId(t.contactId, input.contactId));
+    }
+    if (!tenantPage && !signingHost && !ticketHost && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
       return { ok: false as const, error: "errors.portalMismatch" };
     }
     if (kind === "owner" && !sameId(input.pageId, input.contactId)) {

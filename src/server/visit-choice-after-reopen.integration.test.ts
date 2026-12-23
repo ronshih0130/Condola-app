@@ -1,0 +1,764 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { Client } from "pg";
+import { loadStaffVisit, loadStaffVisitAgain, loadVendorVisit, proposeVendorVisit, recordStaffPhone, recordVendorPhone, vendorVisitWaits } from "./b095-vendor-visit";
+import { svc } from "./db";
+import { chooseVisitAgain, tenantVisitReopen } from "./b088-visit";
+import { tenantRepairView } from "./b090-tenant-lease-repair";
+import { FlowError } from "./errors";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { saveRepairRecord } from "./repairs";
+import { resetAndSeed } from "./seed";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import { asApiRole } from "./esign/line-source-guard.test";
+import type { Session } from "./types";
+import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
+
+// The tenant chooses the visit again after a reopen: VEN-29-AC6, TEN-56-AC12, MGT-205-AC8.
+// Run: CONDOLA_RLS_DISPOSABLE=YES DATABASE_URL=… (never staging). Synthetic users only; nothing is sent.
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+let db: Client;
+type Q = Pick<Client, "query">;
+const ORG_FLAGS = { vendor_dispatch: true, vendor_link: true, brand_v2: true, brand_v3: true, vendor_job_v3: true, tenant_visit: true,
+  repair_approvals: true, notification_center_v2: true, handoff_notifications_v3: true,
+  notification_delivery_v2: true };
+const ON = { enabled: true, allowed_org_ids: [ORG_ID] };
+const admin: Session = { userId: USERS.admin, sessionId: randomUUID(), orgId: ORG_ID, liveOrgId: ORG_ID, role: "admin", kind: "staff",
+  name: "Staff", email: "staff@example.test", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+let tenantSession = "";
+let lease: { id: string; property: string; unit: string | null; room: string | null; contact: string; user: string; phone: string; name: string };
+const brandEnv = process.env.BRAND_V2;
+// Outside the tenant's slots, so the tenant is asked.
+const T1 = new Date(Date.now() + 8 * 86400000).toISOString().slice(0, 10) + "T14:00:00.000Z";
+const T2 = new Date(Date.now() + 9 * 86400000).toISOString().slice(0, 10) + "T15:00:00.000Z";
+type Fixture = { ticket: string; job: string; token: string; contact: string };
+
+async function setPlatform(key: string, value: unknown, client: Q = db) {
+  await client.query(`INSERT INTO public.platform_settings(key,value) VALUES($1,$2::jsonb)
+    ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [key, JSON.stringify(value)]);
+}
+async function orgFlags(org: string, patch: Record<string, unknown>, client: Q = db) {
+  await client.query("UPDATE public.organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [org, JSON.stringify(patch)]);
+}
+async function session(user: string, extra = "") {
+  const id = randomUUID();
+  await db.query(`INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at${extra ? ",revoked_at" : ""})
+    VALUES($1,$2,$3,clock_timestamp()+interval '1 hour'${extra ? ",clock_timestamp()" : ""})`, [id, user, hash(randomUUID())]);
+  return id;
+}
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: process.env.DATABASE_URL });
+  await db.connect();
+  const demo = process.env.DEMO_MODE, key = process.env.ID_DOC_ENCRYPTION_KEY;
+  try {
+    process.env.DEMO_MODE = "true";
+    process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+    await resetAndSeed();
+  } finally {
+    if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo;
+    if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key;
+  }
+  delete process.env.BRAND_V2;
+  await db.query("UPDATE public.organizations SET plan_tier='beta' WHERE id=ANY($1::uuid[])", [[ORG_ID, ORG2_ID]]);
+  for (const org of [ORG_ID, ORG2_ID]) await orgFlags(org, ORG_FLAGS);
+  for (const k of ["vendor_job_v3", "vendor_link", "tenant_visit", "repair_approvals", "notification_center_v2", "handoff_notifications_v3",
+    "notification_delivery_v2"]) await setPlatform(k, ON);
+  const row = (await db.query(`SELECT l.id,l.property_id,l.unit_id,l.target_room_id,c.id contact,c.user_id::text uid,c.phone_e164,c.display_name
+    FROM public.leases l JOIN public.lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
+    JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id AND c.is_tenant AND c.archived_at IS NULL
+     AND c.phone_e164 IS NOT NULL AND c.user_id IS NOT NULL
+    WHERE l.org_id=$1 AND l.status::text<>'draft' ORDER BY l.id LIMIT 1`, [ORG_ID])).rows[0];
+  assert.ok(row, "a seeded lease with a signed-up primary tenant who has a phone");
+  lease = { id: row.id, property: row.property_id, unit: row.unit_id, room: row.target_room_id, contact: row.contact, user: row.uid,
+    phone: row.phone_e164, name: row.display_name };
+  // One current owner with an approval threshold (as in the B-097 test), so an estimate over it waits for the owner.
+  const owner = (await db.query(`SELECT po.id FROM public.property_owners po WHERE po.org_id=$1 AND po.property_id=$2
+    ORDER BY po.id LIMIT 1`, [ORG_ID, lease.property])).rows[0];
+  assert.ok(owner, "the lease property has an owner");
+  await db.query(`UPDATE public.property_owners SET effective_from=CURRENT_DATE-1,effective_to=CURRENT_DATE
+    WHERE org_id=$1 AND property_id=$2 AND id<>$3`, [ORG_ID, lease.property, owner.id]);
+  await db.query(`UPDATE public.property_owners SET repair_approval_threshold_minor=500000,effective_from=CURRENT_DATE-1,effective_to=NULL
+    WHERE id=$1`, [owner.id]);
+  await db.query(`INSERT INTO public.auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')`,
+    [admin.sessionId, USERS.admin, hash(randomUUID())]);
+  tenantSession = await session(lease.user);
+});
+
+test.after(async () => {
+  if (brandEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = brandEnv;
+  try { if (db) await db.end(); } finally { await clone?.cleanup(); }
+});
+
+async function vendorContact(org: string) {
+  const user = randomUUID();
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, `${user}@example.invalid`]);
+  const contact = (await db.query(`INSERT INTO public.contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade,locale,email)
+    VALUES($1,true,$2,'+886900000095','plumbing','zh-TW',$3) RETURNING id::text`, [org, `Synthetic vendor ${user.slice(0, 6)}`, `${user}@example.invalid`])).rows[0].id as string;
+  // The vendor's sign-in account, so the time-confirmed notice has someone to reach.
+  const invite = (await db.query(`INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at)
+    VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id`, [org, contact, user, hash(randomUUID()), USERS.admin])).rows[0].id;
+  await db.query("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [org, contact, user, invite]);
+  return contact;
+}
+/** An accepted, shared job for `contact` on the repair. */
+async function dispatch(org: string, ticket: string, contact: string) {
+  const job = randomUUID(), token = newVendorToken();
+  await db.query(`INSERT INTO public.repair_vendor_jobs
+    (id,org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_by,
+     scope,sharing_approved_at,sharing_approved_by,shared_description,vendor_contact_id)
+    VALUES($1,$2,$3,'Synthetic vendor','+886900000095','平日白天',$4,clock_timestamp()+interval '1 day',$6,
+     'case_collaboration',clock_timestamp(),NULL,'廚房水龍頭漏水',$5)`, [job, org, ticket, hashVendorToken(token), contact, USERS.admin]);
+  await db.query("INSERT INTO public.repair_vendor_secrets(job_id,token) VALUES($1,$2)", [job, token]);
+  await db.query("INSERT INTO app.b105_vendor_job_decisions(vendor_job_id,org_id,ticket_id,decision,request_id) VALUES($1,$2,$3,'accepted',$4)",
+    [job, org, ticket, randomUUID()]);
+  return { job, token };
+}
+/** A repair with an accepted vendor job and no estimate; on the seeded lease (reported by its tenant) in the first company. */
+async function fixture(opts: { choice?: "home" | "authorised_entry" | null; org?: string } = {}): Promise<Fixture> {
+  const org = opts.org ?? ORG_ID, ticket = randomUUID(), contact = await vendorContact(org), onLease = org === ORG_ID;
+  const place = onLease ? lease.property
+    : (await db.query("SELECT id FROM public.properties WHERE org_id=$1 AND archived_at IS NULL ORDER BY id LIMIT 1", [org])).rows[0].id;
+  await db.query(`INSERT INTO public.maintenance_tickets
+    (id,org_id,ticket_number,property_id,unit_id,room_id,lease_id,reported_by_contact_id,reported_by_user,category,priority,status,title,cost_bearer,owner_approval,assigned_vendor_contact_id)
+    SELECT $1,$2,(SELECT coalesce(max(ticket_number),0)+1 FROM public.maintenance_tickets WHERE org_id=$2),
+      $3,$5,$6,$7,$8,$9,category,priority,'assigned','廚房水龍頭漏水',cost_bearer,owner_approval,$4
+    FROM public.maintenance_tickets WHERE org_id=$10 ORDER BY id LIMIT 1`,
+  [ticket, org, place, contact, onLease ? lease.unit : null, onLease ? lease.room : null, onLease ? lease.id : null,
+    onLease ? lease.contact : null, onLease ? lease.user : null, ORG_ID]);
+  const choice = opts.choice === undefined ? "home" : opts.choice;
+  if (choice && onLease) await db.query(`INSERT INTO app.b088_visit_events(org_id,ticket_id,lease_id,choice,slots,reason,actor_user_id,actor_contact_id,request_id)
+    VALUES($1,$2,$3,$4,$5,'reported',$6,$7,$8)`, [ORG_ID, ticket, lease.id, choice, choice === "home" ? ["weekday_day", "weekend"] : [], lease.user, lease.contact, randomUUID()]);
+  return { ticket, contact, ...await dispatch(org, ticket, contact) };
+}
+const propose = (f: Fixture, start = T1, reason: string | null = null, requestId = randomUUID()) =>
+  proposeVendorVisit(f.token, { requestId, start, reason });
+const latestReopen = async (f: Fixture) => (await db.query("SELECT (app.b088_reopened($1,$2)).id::text id", [ORG_ID, f.ticket])).rows[0].id as string | null;
+const vendorPhone = async (f: Fixture, start = T1, reopenId?: string | null) => recordVendorPhone(f.token, { requestId: randomUUID(), start,
+  reopenId: (reopenId === undefined ? await latestReopen(f) : reopenId) ?? undefined });
+const staffPhone = async (f: Fixture, start = T1, reopenId?: string | null) => recordStaffPhone(admin, { ticketId: f.ticket, requestId: randomUUID(), start,
+  reopenId: (reopenId === undefined ? await latestReopen(f) : reopenId) ?? undefined });
+const respondSql = "SELECT app.b088_respond_time($1,$1,'live',$2,false,$3,$4,$5,$6,$7::text[]) r";
+const respond = async (f: Fixture, appointment: string, response: "accepted" | "change_requested") => (await svc(lease.user, async client =>
+  (await client.query(respondSql, [ORG_ID, tenantSession, f.ticket, randomUUID(), appointment, response, response === "accepted" ? [] : ["weekday_evening"]])).rows[0].r)).status as string;
+const tenantVisit = async (f: Fixture) => (await svc(lease.user, async client => (await client.query(
+  "SELECT app.b088_tenant_visits($1,$1,'live',$2,false,$3,$4::uuid[]) r", [ORG_ID, tenantSession, lease.id, [f.ticket]])).rows[0].r))[0];
+const recorded = (r: unknown) => { assert.equal((r as { status: string }).status, "recorded", JSON.stringify(r)); return (r as { appointmentId: string }).appointmentId; };
+const forbidden = (e: unknown) => e instanceof FlowError && e.key === "errors.forbidden";
+const sqlRefused = (e: unknown) => ((e as { cause?: { code?: string } }).cause?.code ?? (e as { code?: string }).code) === "42501";
+/** What the vendor, the company and the tenant each read, in that order. */
+async function sides(f: Fixture) {
+  const vendor = await loadVendorVisit(f.token), staff = await loadStaffVisit(admin, f.ticket), tenant = await tenantVisit(f);
+  const at = (v: string | null | undefined) => (v ? new Date(v).toISOString() : null);
+  return { states: [vendor?.state ?? null, staff!.state, tenant.state], starts: [at(vendor?.start), at(staff!.start), at(tenant.start)],
+    blockers: [vendor?.blocker ?? null, staff!.blocker], vendor, staff: staff!, tenant };
+}
+async function all(f: Fixture, state: string, start: string | null, label = state) {
+  const s = await sides(f);
+  assert.deepEqual([s.states, s.starts], [[state, state, state], [start, start, start]], label);
+  return s;
+}
+/** The vendor finishes and closes the repair (an after photo is required). */
+async function close(f: Fixture) {
+  const file = randomUUID();
+  await db.query("INSERT INTO public.files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes) VALUES($1,$2,'ticket-photos-private',$3,'after.jpg','image/jpeg',100)",
+    [file,ORG_ID,`org/${ORG_ID}/tickets/${f.ticket}/${file}.jpg`]);
+  await db.query("INSERT INTO public.ticket_attachments(org_id,ticket_id,file_id,is_internal,vendor_job_id,phase) VALUES($1,$2,$3,false,$4,'after')",
+    [ORG_ID,f.ticket,file,f.job]);
+  const r = await svc(null, async c => (await c.query("SELECT app.b097_vendor_complete($1,false,$2,NULL) r",
+    [hashVendorToken(f.token),randomUUID()])).rows[0].r);
+  assert.equal(r.status,"recorded");
+}
+/** Staff save the repair page's record form with this status. */
+const save = (f: Fixture, status: string) => saveRepairRecord(admin, f.ticket, { status, note: "", internal: false, estimated: "", finalCost: "",
+  costBearer: "undecided", scheduledOn: "", completedOn: "", postExpense: false });
+const statusOf = async (f: Fixture) => (await db.query("SELECT status::text s FROM public.maintenance_tickets WHERE id=$1", [f.ticket])).rows[0].s as string;
+/** The approved 重開 of the vendor's completed repair. */
+async function reopen(f: Fixture) {
+  assert.equal((await svc(USERS.admin, async c => (await c.query("SELECT app.b097_staff_reopen($1,$1,'live',$2,false,$3,$4,'Synthetic reason') r",
+    [ORG_ID, admin.sessionId, f.ticket, randomUUID()])).rows[0].r)).status, "reopened");
+}
+const REOPENS: [string, (f: Fixture) => Promise<void>][] = [
+  ["重開", async f => { await close(f); await reopen(f); }],
+  ["status field, from closed", async f => { await save(f, "closed"); await save(f, "in_progress"); }],
+  ["status field, from resolved", async f => { await save(f, "resolved"); await save(f, "assigned"); }],
+  ["status field, after the vendor's completion", async f => { await close(f); await save(f, "in_progress"); }],
+  ["status field, from cancelled", async f => { await save(f, "cancelled"); await save(f, "open"); }],
+];
+type Who = { user: string; session: string };
+const recordSql = "SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,$5,$6,$7::text[]) r";
+/** The database function itself, as the tenant's request reaches it. */
+const answer = async (f: Fixture, over: { who?: Who; reason?: string; choice?: string; slots?: string[]; request?: string } = {}) => {
+  const who = over.who ?? { user: lease.user, session: tenantSession };
+  return (await svc(who.user, async c => (await c.query(recordSql, [ORG_ID, who.session, f.ticket, over.request ?? randomUUID(),
+    over.reason ?? "reopened", over.choice ?? "home", over.slots ?? ["weekday_evening"]])).rows[0].r)) as { status: string; replayed?: boolean };
+};
+const asTenant = (who: Who = { user: lease.user, session: tenantSession }): Session => ({ ...admin, kind: "tenant", role: null, userId: who.user,
+  sessionId: who.session, leaseId: lease.id });
+const events = async (f: Fixture) => (await db.query("SELECT * FROM app.b088_visit_events WHERE ticket_id=$1 ORDER BY occurred_at,id", [f.ticket])).rows;
+const written = async (f: Fixture) => (await db.query(`SELECT (SELECT count(*) FROM app.b013_repair_appointments WHERE ticket_id=$1)
+  +(SELECT count(*) FROM app.b095_time_agreements WHERE ticket_id=$1)+(SELECT count(*) FROM app.b095_requests WHERE ticket_id=$1) n`, [f.ticket])).rows[0].n as string;
+let coTenant: (Who & { contact: string }) | undefined;
+/** Signed up, a tenant of the company, on no lease yet. */
+async function person(name: string): Promise<Who & { contact: string }> {
+  const user = randomUUID();
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, `${user}@example.invalid`]);
+  const contact = (await db.query(`INSERT INTO public.contacts(org_id,is_tenant,display_name,locale,email,user_id)
+    VALUES($1,true,$4,'zh-TW',$2,$3) RETURNING id::text`, [ORG_ID, `${user}@example.invalid`, user, name])).rows[0].id as string;
+  return { user, contact, session: await session(user) };
+}
+/** A second signed-up tenant on the same lease. */
+async function second() {
+  if (coTenant) return coTenant;
+  coTenant = await person("Synthetic second tenant");
+  await db.query("INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, lease.id, coTenant.contact]);
+  return coTenant;
+}
+/** Entered by staff for this tenant. Always named: a repair on a shared lease that names nobody is the main tenant's (MGT-204-AC9b). */
+const enteredByStaff = (f: Fixture, contact = lease.contact) =>
+  db.query("UPDATE public.maintenance_tickets SET reported_by_contact_id=$3,reported_by_user=$2 WHERE id=$1", [f.ticket, USERS.admin, contact]);
+async function nothingBeforeTheAnswer(f: Fixture, label: string) {
+  const before = await written(f);
+  for (const call of [() => propose(f, T2), () => vendorPhone(f, T2), () => staffPhone(f, T2)])
+    assert.deepEqual(await call(), { status: "rejected_state" }, label);
+  assert.equal(await written(f), before, `${label}: nothing written`);
+}
+
+test("staff can take an ended repair back with the status field", async () => {
+  for (const [from, to] of [["closed", "in_progress"], ["resolved", "assigned"], ["cancelled", "open"]]) {
+    const f = await fixture();
+    await save(f, from);
+    assert.equal(await statusOf(f), from);
+    await save(f, to);
+    assert.equal(await statusOf(f), to);
+  }
+});
+
+test("after any reopen the earlier answer and time are void until the tenant answers again", async () => {
+  for (const [label, run] of REOPENS) {
+    const f = await fixture(), old = recorded(await propose(f));
+    assert.equal(await respond(f, old, "accepted"), "recorded");
+    await all(f, "agreed", T1, label);
+    const history = await events(f);
+    await run(f);
+    const s = await all(f, "none", null, label);
+    assert.deepEqual(s.blockers, ["no_choice", "no_choice"], label);
+    assert.deepEqual([s.vendor?.choice, s.staff.choice, s.tenant.choice], [null, null, null], label);
+    assert.deepEqual([s.vendor?.slots, s.staff.slots, s.staff.currentSlots, s.tenant.slots, s.tenant.current_slots], [[], null, [], null, []], label);
+    await nothingBeforeTheAnswer(f, label);
+    assert.equal(await respond(f, old, "change_requested"), "rejected_conflict", label);
+    assert.equal(await respond(f, old, "accepted"), "rejected_conflict", label);
+    assert.deepEqual(await events(f), history, `${label}: the earlier answer stays as history`);
+
+    assert.deepEqual(await answer(f), { status: "recorded", replayed: false }, label);
+    const fresh = await all(f, "none", null, label);
+    assert.deepEqual(fresh.blockers, [null, null], label);
+    assert.deepEqual([fresh.vendor?.choice, fresh.vendor?.slots, fresh.staff.currentSlots, fresh.tenant.current_slots],
+      ["home", ["weekday_evening"], ["weekday_evening"], ["weekday_evening"]], label);
+    const next = recorded(await propose(f, T2));
+    await all(f, "question", T2, label);
+    assert.equal(await respond(f, next, "accepted"), "recorded", label);
+    await all(f, "agreed", T2, label);
+  }
+});
+
+test("a repair that didn't end keeps its answer and time through other status changes", async () => {
+  const f = await fixture(), id = recorded(await propose(f));
+  assert.equal(await respond(f, id, "accepted"), "recorded");
+  for (const status of ["triaged", "in_progress", "on_hold", "assigned", "open"]) {
+    await save(f, status);
+    await all(f, "agreed", T1, status);
+  }
+  await save(f, "resolved");
+  await save(f, "closed");
+  assert.equal((await tenantVisit(f)).choice, "home", "ended, not reopened");
+  assert.equal((await answer(f)).status, "rejected_conflict", "no second answer without a reopen");
+});
+
+// Spec-Change: review of #676 (CoS 2026-12-22): a time the tenant accepted without an answer counts too.
+test("a cancelled repair that is opened again asks again only when it had an answer or an offered time", async () => {
+  const reopens = async (f: Fixture) => (await db.query("SELECT count(*)::int n FROM app.b088_visit_reopens WHERE ticket_id=$1", [f.ticket])).rows[0].n as number;
+  const answered = await fixture();
+  await save(answered, "cancelled"); await save(answered, "open");
+  assert.equal(await reopens(answered), 1);
+  assert.deepEqual((await all(answered, "none", null)).blockers, ["no_choice", "no_choice"]);
+  assert.deepEqual(await loadStaffVisitAgain(admin, answered.ticket).then(r => r?.leaseId), lease.id);
+
+  const none = await fixture({ choice: null });
+  const before = await sides(none);
+  await save(none, "cancelled"); await save(none, "open");
+  assert.equal(await reopens(none), 0, "nothing is noted");
+  assert.deepEqual(await sides(none), before, "the vendor, the company and the tenant read the same as before");
+  assert.equal(await loadStaffVisitAgain(admin, none.ticket), null);
+  assert.equal((await answer(none)).status, "rejected_conflict");
+  // No answer, but a time that the tenant accepted: opened again, that time no longer stands either.
+  const accepted = await fixture({ choice: null });
+  const offered = (await db.query(`INSERT INTO app.b013_repair_appointments(org_id,ticket_id,version_id,repair_vendor_job_id,event_kind,proposed_start,actor_id)
+    VALUES($1,$2,NULL,$3,'vendor_proposed',$4,$5) RETURNING id`, [ORG_ID, accepted.ticket, accepted.job, T1, USERS.admin])).rows[0].id as string;
+  assert.equal(await respond(accepted, offered, "accepted"), "recorded");
+  await all(accepted, "agreed", T1);
+  await save(accepted, "cancelled"); await save(accepted, "open");
+  assert.equal(await reopens(accepted), 1);
+  assert.deepEqual((await all(accepted, "none", null)).blockers, ["no_choice", "no_choice"]);
+  assert.equal((await answer(accepted)).status, "recorded");
+  await all(accepted, "none", null, "the new answer does not bring the old time back");
+  recorded(await propose(accepted, T2));
+  await all(accepted, "question", T2);
+  // A reopen that still waits for its answer keeps waiting when the repair is cancelled and opened again.
+  const waiting = await fixture();
+  await save(waiting, "closed"); await save(waiting, "in_progress");
+  await save(waiting, "cancelled"); await save(waiting, "open");
+  assert.equal(await reopens(waiting), 1);
+  assert.equal((await answer(waiting)).status, "recorded");
+});
+
+test("授權進入 from before a reopen no longer lets anybody in, and can't be given again here", async () => {
+  const f = await fixture({ choice: "authorised_entry" });
+  assert.equal((await sides(f)).tenant.choice, "authorised_entry");
+  await save(f, "closed");
+  await save(f, "in_progress");
+  const s = await all(f, "none", null);
+  assert.deepEqual([s.staff.choice, s.tenant.choice, s.blockers], [null, null, ["no_choice", "no_choice"]]);
+  assert.equal((await answer(f, { reason: "authorisation_withdrawn" })).status, "rejected_conflict", "nothing left to withdraw");
+  assert.equal((await answer(f, { choice: "authorised_entry", slots: [] })).status, "rejected_invalid");
+  assert.equal((await answer(f, { reason: "reported" })).status, "rejected_conflict");
+  assert.equal((await answer(f, { slots: [] })).status, "rejected_invalid");
+  assert.equal((await events(f)).length, 1);
+  assert.equal((await answer(f)).status, "recorded");
+  assert.deepEqual((await sides(f)).blockers, [null, null]);
+});
+
+test("one answer for each reopen; a repeated request is the same answer; two at once leave one", async () => {
+  const f = await fixture(), request = randomUUID();
+  await close(f); await reopen(f);
+  assert.deepEqual(await answer(f, { request }), { status: "recorded", replayed: false });
+  assert.deepEqual(await answer(f, { request }), { status: "recorded", replayed: true });
+  assert.equal((await answer(f, { request, slots: ["weekend"] })).status, "rejected_invalid");
+  assert.equal((await answer(f)).status, "rejected_conflict");
+  assert.equal((await events(f)).length, 2);
+
+  await save(f, "resolved");
+  assert.equal((await answer(f)).status, "rejected_conflict", "the repair has ended");
+  await save(f, "in_progress");
+  assert.deepEqual((await sides(f)).blockers, ["no_choice", "no_choice"], "a second reopen asks again");
+  await enteredByStaff(f);
+  // Spec-Change: CoS 2026-12-22: the repair names its tenant, so these are one person's two devices, not two tenants (MGT-204-AC9b).
+  const both = await Promise.all([answer(f), answer(f, { who: { user: lease.user, session: await session(lease.user) } })]);
+  assert.deepEqual(both.map(r => r.status).sort(), ["recorded", "rejected_conflict"]);
+  assert.equal((await events(f)).length, 3);
+  assert.deepEqual((await sides(f)).blockers, [null, null]);
+});
+
+test("only a tenant who can open the full repair can answer, also straight at the database function", async () => {
+  const other = await second(), f = await fixture();
+  await close(f); await reopen(f);
+  const before = await events(f);
+  await assert.rejects(answer(f, { who: other }), sqlRefused, "the repair is the first tenant's");
+  const input = { ticketId: f.ticket, requestId: randomUUID(), reopenId: (await latestReopen(f))!, slots: ["weekend" as const] };
+  await assert.rejects(chooseVisitAgain(asTenant(other), input), (e: unknown) => e instanceof FlowError && e.key === "errors.notFound");
+  await assert.rejects(answer(f, { who: { user: USERS.admin, session: admin.sessionId } }), sqlRefused, "staff");
+  await assert.rejects(answer(f, { who: { user: lease.user, session: other.session } }), sqlRefused, "another person's session");
+  await assert.rejects(answer(f, { who: { user: lease.user, session: await session(lease.user, "revoked") } }), sqlRefused, "a revoked session");
+  const outsider = USERS.tenant2 === lease.user ? USERS.tenant : USERS.tenant2;
+  await assert.rejects(answer(f, { who: { user: outsider, session: await session(outsider) } }), sqlRefused, "a tenant of another lease");
+  for (const role of ["anon", "authenticated"] as const) {
+    await assert.rejects(svc(lease.user, async c => {
+      await asApiRole(c, role);
+      await c.query(recordSql, [ORG_ID, tenantSession, f.ticket, randomUUID(), "reopened", "home", ["weekend"]]);
+    }), sqlRefused, role);
+  }
+  assert.deepEqual(await events(f), before, "nothing written");
+  assert.equal(await chooseVisitAgain(asTenant(), input), "recorded");
+  // The same refusal must not depend on whether an answer is still missing.
+  await assert.rejects(answer(f, { who: other, request: input.requestId }), sqlRefused);
+});
+
+test("a form from before another reopen is refused and writes nothing: the tenant's answer and both phone records", async () => {
+  const f = await fixture();
+  await close(f); await reopen(f);
+  const view = await tenantRepairView(asTenant(), lease.id, f.ticket);
+  const old = view.state === "progress" ? view.repair.visit!.chooseAgain! : "";
+  assert.equal(old, await latestReopen(f));
+  await save(f, "closed"); await save(f, "in_progress");
+  const now = (await latestReopen(f))!;
+  assert.notEqual(now, old);
+  const history = await events(f), slots = ["weekend" as const];
+  assert.equal(await chooseVisitAgain(asTenant(), { ticketId: f.ticket, requestId: randomUUID(), reopenId: old, slots }), "rejected_conflict");
+  assert.deepEqual(await events(f), history); assert.deepEqual((await sides(f)).blockers, ["no_choice", "no_choice"], "it still waits");
+  const input = { ticketId: f.ticket, requestId: randomUUID(), reopenId: now, slots };
+  assert.equal(await chooseVisitAgain(asTenant(), input), "recorded");
+  assert.equal(await chooseVisitAgain(asTenant(), input), "recorded", "the same request again");
+  assert.equal(await chooseVisitAgain(asTenant(), { ...input, reopenId: old }), "rejected_conflict");
+  assert.equal((await events(f)).length, history.length + 1);
+
+  const before = await written(f);
+  for (const reopenId of [old, null]) for (const call of [vendorPhone, staffPhone]) assert.deepEqual(await call(f, T1, reopenId), { status: "rejected_conflict" });
+  assert.equal(await written(f), before, "nothing written");
+  assert.deepEqual([(await loadVendorVisit(f.token))?.reopenId, (await loadStaffVisit(admin, f.ticket))?.reopenId], [now, now]);
+  recorded(await staffPhone(f, T1, now));
+  await all(f, "agreed", T1);
+  const never = await fixture();
+  assert.equal((await loadVendorVisit(never.token))?.reopenId, undefined);
+  recorded(await vendorPhone(never, T1, null));
+});
+
+test("an answer and another reopen at the same moment: the answer waits, then is refused", async () => {
+  const f = await fixture();
+  await close(f); await reopen(f);
+  const other = new Client({ connectionString: process.env.DATABASE_URL });
+  await other.connect();
+  try {
+    for (const commit of [true, false]) {
+      const reopenId = (await latestReopen(f))!, count = (await events(f)).length;
+      await other.query("BEGIN");
+      await other.query("UPDATE public.maintenance_tickets SET status='closed' WHERE id=$1", [f.ticket]);
+      await other.query("UPDATE public.maintenance_tickets SET status='in_progress' WHERE id=$1", [f.ticket]);
+      const pending = chooseVisitAgain(asTenant(), { ticketId: f.ticket, requestId: randomUUID(), reopenId, slots: ["weekend"] });
+      assert.equal(await Promise.race([pending, new Promise(done => setTimeout(() => done("waits"), 400))]), "waits");
+      await other.query(commit ? "COMMIT" : "ROLLBACK");
+      assert.equal(await pending, commit ? "rejected_conflict" : "recorded");
+      assert.equal((await events(f)).length, count + (commit ? 0 : 1));
+    }
+  } finally { await other.end(); }
+  // The other way round: an answer that came first ends with the reopen, like any earlier answer.
+  assert.deepEqual((await sides(f)).blockers, [null, null]);
+  await save(f, "closed"); await save(f, "assigned");
+  assert.deepEqual((await sides(f)).blockers, ["no_choice", "no_choice"]);
+});
+
+test("with the visit choice on and the vendor's case page off, a reopened repair still asks the tenant", async () => {
+  const f = await fixture();
+  await orgFlags(ORG_ID, { vendor_job_v3: false });
+  try {
+    await save(f, "closed"); await save(f, "in_progress");
+    const asking = await tenantRepairView(asTenant(), lease.id, f.ticket);
+    assert.ok(asking.state === "progress" && asking.repair.visit?.choice === null && asking.repair.visit.chooseAgain);
+    assert.equal((await loadStaffVisitAgain(admin, f.ticket))?.leaseId, lease.id, "staff read who has to answer");
+    assert.equal((await answer(f)).status, "recorded");
+    const answered = await tenantRepairView(asTenant(), lease.id, f.ticket);
+    assert.ok(answered.state === "progress" && answered.repair.visit?.choice === "home" && !answered.repair.visit.chooseAgain);
+    assert.equal(await loadStaffVisitAgain(admin, f.ticket), null);
+    await orgFlags(ORG_ID, { tenant_visit: false });
+    assert.equal(await tenantVisitReopen(asTenant(), lease.id, f.ticket), null);
+  } finally { await orgFlags(ORG_ID, { vendor_job_v3: true, tenant_visit: true }); }
+});
+
+/** The row that cancelling a tenant's join writes (PLT-77, app.plt77_end_visit). */
+const cancelJoin = (f: Fixture) => db.query(`INSERT INTO app.b088_visit_events(org_id,ticket_id,lease_id,choice,slots,reason,actor_user_id,actor_contact_id,request_id)
+  VALUES($1,$2,$3,'home','{}','join_cancelled',$4,$5,$6)`, [ORG_ID, f.ticket, lease.id, USERS.admin, lease.contact, randomUUID()]);
+test("a cancelled join ends the answer for a reopen and its coming time; the same reopen is answered again", async () => {
+  const f = await fixture();
+  await close(f); await reopen(f);
+  assert.equal((await answer(f)).status, "recorded");
+  const offered = recorded(await propose(f));
+  assert.equal(await respond(f, offered, "change_requested"), "recorded");
+  await cancelJoin(f);
+  assert.deepEqual((await all(f, "none", null)).blockers, ["no_choice", "no_choice"]);
+  assert.deepEqual((await db.query("SELECT app.b088_current_slots($1,$2) s", [ORG_ID, f.ticket])).rows[0].s, [], "the times asked for go too");
+  await nothingBeforeTheAnswer(f, "cancelled join");
+  // A time that reaches the table while no answer stands never counts.
+  await db.query(`INSERT INTO app.b013_repair_appointments(org_id,ticket_id,version_id,repair_vendor_job_id,event_kind,proposed_start,actor_id)
+    VALUES($1,$2,NULL,$3,'vendor_proposed',$4,$5)`, [ORG_ID, f.ticket, f.job, T1, USERS.admin]);
+  await all(f, "none", null);
+  const both = await Promise.all([answer(f, { slots: ["weekend"] }), answer(f, { slots: ["weekend"] })]);
+  assert.deepEqual(both.map(r => r.status).sort(), ["recorded", "rejected_conflict"]);
+  await all(f, "none", null, "the earlier times stay ended");
+  recorded(await propose(f, T2));
+  await all(f, "question", T2);
+
+  // A visit that is over stays the visit it was, as on a repair that was never reopened.
+  const over = await fixture();
+  await close(over); await reopen(over);
+  assert.equal((await answer(over)).status, "recorded");
+  const past = (await db.query(`INSERT INTO app.b013_repair_appointments(org_id,ticket_id,version_id,repair_vendor_job_id,event_kind,proposed_start,proposed_end,actor_id)
+    VALUES($1,$2,NULL,$3,'vendor_proposed',now()-interval '2 hours',now()-interval '1 hour',$4) RETURNING id`, [ORG_ID, over.ticket, over.job, USERS.admin])).rows[0].id as string;
+  assert.equal(await respond(over, past, "accepted"), "recorded");
+  await cancelJoin(over);
+  assert.equal((await sides(over)).blockers[0], "no_choice");
+  assert.equal((await db.query("SELECT state FROM app.b088_time_state($1,$2)", [ORG_ID, over.ticket])).rows[0].state, "agreed");
+});
+
+const day = (n: number) => `(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date${n < 0 ? n : `+${n}`}`;
+const setLease = (set: string, id = lease.id) => db.query(`UPDATE public.leases SET ${set} WHERE id=$1`, [id]);
+const OVER = `start_date=${day(-400)},end_date=${day(-30)},renewal_status='renewed'`;
+/** The seeded lease with other dates, and its renewals; afterwards it is as it was, for the other tests. */
+async function withLease(run: (renew: (previous: string, contacts: string[], from: number, to: number) => Promise<string>, restore: () => Promise<unknown>) => Promise<void>) {
+  const kept = JSON.stringify((await db.query("SELECT to_jsonb(l) r FROM public.leases l WHERE id=$1", [lease.id])).rows[0].r), renewals: string[] = [];
+  const restore = () => db.query(`UPDATE public.leases l SET status=r.status,start_date=r.start_date,end_date=r.end_date,terminated_on=r.terminated_on,moved_out_on=r.moved_out_on,
+    renewal_status=r.renewal_status FROM jsonb_populate_record(NULL::public.leases,$2::jsonb) r WHERE l.id=$1`, [lease.id, kept]);
+  await db.query("ALTER TABLE public.leases DISABLE TRIGGER USER"); // the lease's own rules are not under test
+  try {
+    await run(async (previous, contacts, from, to) => {
+      const id = randomUUID();
+      renewals.push(id);
+      const cols = (await db.query(`SELECT string_agg(quote_ident(column_name),',') c FROM information_schema.columns WHERE table_schema='public' AND table_name='leases'
+        AND is_generated='NEVER' AND column_name NOT IN ('id','start_date','end_date','previous_lease_id','idempotency_key','renewal_status')`)).rows[0].c;
+      await db.query("BEGIN"); // the main tenant is checked at the end
+      try {
+        await db.query(`INSERT INTO public.leases(id,start_date,end_date,previous_lease_id,renewal_status,${cols}) SELECT $2,${day(from)},${day(to)},id,'none',${cols}
+          FROM public.leases WHERE id=$1`, [previous, id]);
+        for (const [i, contact] of contacts.entries())
+          await db.query("INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, id, contact, i ? "co_tenant" : "primary"]);
+        await db.query("COMMIT");
+      } catch (error) { await db.query("ROLLBACK"); throw error; }
+      return id;
+    }, restore);
+  } finally {
+    for (const id of renewals.reverse()) {
+      await db.query("DELETE FROM public.lease_parties WHERE lease_id=$1", [id]);
+      await db.query("DELETE FROM public.leases WHERE id=$1", [id]);
+    }
+    await restore();
+    await db.query("ALTER TABLE public.leases ENABLE TRIGGER USER");
+  }
+}
+
+test("only a lease that is current today: a tenant who has left can't choose times for the home", async () => {
+  const f = await fixture();
+  await close(f); await reopen(f);
+  const before = await events(f);
+  await withLease(async (_renew, restore) => {
+    for (const [label, set] of [["past its end date", `start_date=${day(-400)},end_date=${day(-30)}`], ["ended", `status='ended',end_date=${day(-30)}`],
+      ["moved out", `moved_out_on=${day(-1)}`], ["terminated", `terminated_on=${day(-1)}`], ["not begun", `start_date=${day(1)},end_date=${day(300)}`]]) {
+      await setLease(set);
+      await assert.rejects(answer(f), sqlRefused, label);
+      // Spec-Change: CoS 2026-12-22 (second review): staff read that no tenant can answer; before, they read nothing.
+      assert.deepEqual([await loadStaffVisitAgain(admin, f.ticket), await tenantVisitReopen(asTenant(), lease.id, f.ticket)], [{ leaseId: lease.id, tenants: [] }, null], label);
+      assert.deepEqual(await events(f), before, label);
+      await restore();
+    }
+    await setLease(`start_date=${day(-400)},end_date=${day(-30)},renewal_status='month_to_month'`);
+    assert.equal((await answer(f)).status, "recorded", "a lease that goes on month to month");
+  });
+});
+
+for (const renewals of [1, 2]) test(`a renewed lease (${renewals}): the tenant of both leases answers for the earlier repair, a new roommate neither sees nor answers it`, async () => {
+  const f = await fixture(), roommate = await person("Synthetic new roommate");
+  await save(f, "closed"); await save(f, "in_progress");
+  await withLease(async renew => {
+    await setLease(OVER);
+    const nobody = { leaseId: lease.id, tenants: [] };
+    assert.deepEqual(await loadStaffVisitAgain(admin, f.ticket), nobody, "over and not renewed");
+    let previous = lease.id;
+    if (renewals === 2) {
+      previous = await renew(previous, [lease.contact], -29, -2);
+      assert.deepEqual(await loadStaffVisitAgain(admin, f.ticket), nobody, "the renewal is over too");
+    }
+    const running = await renew(previous, [lease.contact, roommate.contact], -1, 300);
+    await setLease("status='cancelled'", running);
+    await assert.rejects(answer(f), sqlRefused, "a cancelled renewal");
+    await setLease("status='active'", running);
+
+    assert.deepEqual(await loadStaffVisitAgain(admin, f.ticket), { leaseId: lease.id, tenants: [{ contactId: lease.contact, name: lease.name }] });
+    for (const reason of ["reopened", "reported"]) await assert.rejects(answer(f, { who: roommate, reason }), sqlRefused, "only on the renewal");
+    for (const id of [lease.id, running]) {
+      const read = await tenantVisitReopen({ ...asTenant(roommate), leaseId: id }, id, f.ticket).catch(() => "refused");
+      assert.ok(read === null || read === "refused", "the roommate isn't asked");
+      const view = await tenantRepairView({ ...asTenant(roommate), leaseId: id }, id, f.ticket);
+      assert.ok(view.state !== "progress" && !JSON.stringify(view).includes(f.ticket), "nor sees the repair");
+    }
+    assert.equal((await svc(roommate.user, async c => (await c.query("SELECT app.tenant_owns_ticket($1) ok", [f.ticket])).rows[0].ok)), false);
+
+    const page = await tenantRepairView(asTenant(), lease.id, f.ticket);
+    assert.ok(page.state === "progress" && page.repair.visit?.chooseAgain === await latestReopen(f), "the tenant's page asks");
+    assert.equal((await chooseVisitAgain(asTenant(), { ticketId: f.ticket, requestId: randomUUID(), reopenId: (await latestReopen(f))!, slots: ["weekend"] })), "recorded");
+    assert.deepEqual((await sides(f)).blockers, [null, null]);
+    recorded(await propose(f, T2));
+  });
+});
+
+test("the tenant of the earlier lease who didn't renew can't answer for the home any more", async () => {
+  const f = await fixture(), other = await second();
+  await save(f, "closed"); await save(f, "in_progress");
+  await withLease(async renew => {
+    await setLease(OVER);
+    await renew(lease.id, [other.contact], -29, 300);
+    await assert.rejects(answer(f), sqlRefused);
+    assert.deepEqual([await loadStaffVisitAgain(admin, f.ticket), await tenantVisitReopen(asTenant(), lease.id, f.ticket)], [{ leaseId: lease.id, tenants: [] }, null]);
+  });
+});
+
+test("an answer doesn't outlive the tenancy: no new time on the word of somebody who left, offered, recorded or accepted", async () => {
+  // Inside the tenant's times (平日白天 at Taipei), where an offered time is agreed at once.
+  let ahead = 3;
+  while ([0, 6].includes(new Date(Date.now() + ahead * 86400000).getUTCDay())) ahead += 1;
+  const inside = new Date(Date.now() + ahead * 86400000).toISOString().slice(0, 10) + "T02:00:00.000Z";
+  const never = await fixture(), entry = await fixture({ choice: "authorised_entry" }), again = await fixture(), asked = await fixture(), agreed = await fixture(), other = await second();
+  await save(again, "closed"); await save(again, "in_progress");
+  assert.equal((await answer(again, { slots: ["weekday_day"] })).status, "recorded");
+  const offer = recorded(await propose(asked)); recorded(await propose(agreed, inside));
+  assert.deepEqual([(await sides(asked)).states[1], (await sides(agreed)).states[1]], ["question", "agreed"]);
+  await withLease(async renew => {
+    const refused = async (label: string) => {
+      for (const f of [never, entry, again]) {
+        const before = await written(f);
+        for (const call of [() => propose(f, inside), () => propose(f, T2), () => vendorPhone(f, T2), () => staffPhone(f, T2)])
+          assert.deepEqual(await call(), { status: "rejected_state" }, label);
+        assert.equal(await written(f), before, `${label}: nothing written`);
+        assert.deepEqual([(await sides(f)).blockers, (await sides(f)).states[1]], [["no_choice", "no_choice"], "none"], label);
+      }
+      assert.equal(await respond(asked, offer, "accepted"), "rejected_conflict", label);
+      assert.equal((await sides(asked)).states[1], "question", label);
+      const kept = await sides(agreed);
+      assert.deepEqual([kept.states, kept.starts], [["agreed", "agreed", "agreed"], [inside, inside, inside]], `${label}: a time agreed before stays`);
+    };
+    await setLease(OVER);
+    await refused("the lease is over");
+    const renewal = await renew(lease.id, [other.contact], -29, 300);
+    await refused("somebody else renewed it");
+
+    // The repair is the other tenant's now. After a reopen that tenant is asked; without one nobody is.
+    await enteredByStaff(again, other.contact); await enteredByStaff(never, other.contact);
+    assert.equal(await loadStaffVisitAgain(admin, never.ticket), null);
+    assert.deepEqual((await loadStaffVisitAgain(admin, again.ticket))?.tenants.map(t => t.contactId), [other.contact]);
+    assert.equal(await vendorVisitWaits(again.token), true);
+    assert.equal((await answer(again, { who: other, slots: ["weekday_day"] })).status, "recorded");
+    assert.equal(await vendorVisitWaits(again.token), false);
+    recorded(await propose(again, inside));
+    assert.equal((await sides(again)).states[1], "agreed");
+
+    // With the first tenant on the renewal too, everything works as before.
+    await db.query("INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, renewal, lease.contact]);
+    assert.equal(await respond(asked, offer, "accepted"), "recorded");
+    recorded(await propose(never, inside));
+    assert.deepEqual([(await sides(asked)).states[1], (await sides(never)).states[1]], ["agreed", "agreed"]);
+  });
+});
+
+test("the vendor's page knows that a reopened case waits, also while an estimate comes first; not for a link that opens nothing", async () => {
+  const f = await fixture(), never = await fixture({ choice: null });
+  assert.deepEqual([await vendorVisitWaits(f.token), await vendorVisitWaits(never.token)], [false, false], "never reopened");
+  await save(f, "closed"); assert.equal(await vendorVisitWaits(f.token), false, "ended");
+  await save(f, "in_progress"); assert.equal(await vendorVisitWaits(f.token), true);
+  await setPlatform("vendor_estimates", ON); await orgFlags(ORG_ID, { vendor_estimates: true });
+  try {
+    assert.equal((await loadVendorVisit(f.token))?.blocker, "no_version");
+    assert.equal(await vendorVisitWaits(f.token), true);
+  } finally { await orgFlags(ORG_ID, { vendor_estimates: false }); }
+  await orgFlags(ORG_ID, { tenant_visit: false });
+  try { assert.equal(await vendorVisitWaits(f.token), false, "OFF"); } finally { await orgFlags(ORG_ID, { tenant_visit: true }); }
+  assert.deepEqual([await vendorVisitWaits(newVendorToken()), await vendorVisitWaits("x")], [false, false]);
+  assert.equal((await answer(f)).status, "recorded");
+  assert.equal(await vendorVisitWaits(f.token), false, "answered");
+});
+
+// Spec-Change: CoS 2026-12-22: the repair names the second tenant; before, it named nobody and either could answer (MGT-204-AC9b).
+test("a repair entered by staff for one tenant of a shared lease: only that tenant answers after a reopen", async () => {
+  const f = await fixture({ choice: null }), other = await second();
+  await enteredByStaff(f, other.contact);
+  assert.equal((await answer(f, { who: other })).status, "rejected_conflict", "not reopened");
+  await save(f, "closed"); await save(f, "in_progress");
+  await assert.rejects(answer(f), sqlRefused, "the main tenant");
+  assert.equal((await answer(f, { who: other })).status, "recorded");
+  assert.deepEqual((await sides(f)).blockers, [null, null]);
+});
+
+test("staff read who has to answer; the tenant's page asks, then shows the answer", async () => {
+  const f = await fixture();
+  assert.equal(await loadStaffVisitAgain(admin, f.ticket), null, "not reopened");
+  assert.ok(await tenantRepairView(asTenant(), lease.id, f.ticket).then(v => v.state === "progress" && !v.repair.visit?.chooseAgain));
+  await save(f, "closed");
+  assert.equal(await loadStaffVisitAgain(admin, f.ticket), null, "ended");
+  await save(f, "assigned");
+  assert.deepEqual(await loadStaffVisitAgain(admin, f.ticket), { leaseId: lease.id, tenants: [{ contactId: lease.contact, name: lease.name }] });
+  const asking = await tenantRepairView(asTenant(), lease.id, f.ticket);
+  assert.ok(asking.state === "progress" && asking.repair.reopened === true && typeof asking.repair.visit?.chooseAgain === "string");
+  await assert.rejects(loadStaffVisitAgain(asTenant(), f.ticket), forbidden);
+  await assert.rejects(loadStaffVisitAgain({ ...admin, userId: USERS.accountant, sessionId: await session(USERS.accountant), role: "accountant" }, f.ticket), forbidden);
+
+  const other = await second();
+  // Spec-Change: CoS 2026-12-22: the repair names its tenant, so staff read that one, not both (MGT-204-AC9b).
+  for (const contact of [other.contact, lease.contact]) {
+    await enteredByStaff(f, contact);
+    assert.deepEqual((await loadStaffVisitAgain(admin, f.ticket))!.tenants.map(t => t.contactId), [contact]);
+  }
+  assert.equal((await answer(f, { slots: ["weekend"] })).status, "recorded");
+  assert.equal(await loadStaffVisitAgain(admin, f.ticket), null, "answered");
+  const answered = await tenantRepairView(asTenant(), lease.id, f.ticket);
+  assert.ok(answered.state === "progress" && !answered.repair.visit?.chooseAgain && answered.repair.visit?.choice === "home");
+  // A new time shows on the tenant's page after a status-field reopen too, whatever the status is.
+  await save(f, "in_progress");
+  recorded(await propose(f, T2));
+  const asked = await tenantRepairView(asTenant(), lease.id, f.ticket);
+  assert.ok(asked.state === "progress" && asked.repair.visit?.state === "question");
+});
+
+// Spec-Change: CoS review of #676 (2026-12-22): every copied reopen asks again. Before, one with any later visit row was exempt.
+test("the copy of earlier reopens: the tenant is asked again, whatever happened after the reopen", async () => {
+  const sql = readFileSync(new URL("../../supabase/migrations/20261231235470_visit_choice_after_reopen.sql", import.meta.url), "utf8");
+  const copy = /INSERT INTO app\.b088_visit_reopens\(org_id,ticket_id,reopened_at\)\n SELECT[^;]+;/.exec(sql)?.[0];
+  assert.ok(copy, "the migration's own statement");
+  /** A repair reopened while the database did not note it, as before the migration. */
+  const earlier = async (choice: "home" | "authorised_entry") => {
+    const f = await fixture({ choice });
+    await close(f); await reopen(f);
+    await db.query("DELETE FROM app.b088_visit_reopens WHERE ticket_id=$1", [f.ticket]);
+    return f;
+  };
+  const appointment = (f: Fixture, kind: string, start: string | null, version: string | null = null) => db.query(`INSERT INTO app.b013_repair_appointments
+    (org_id,ticket_id,version_id,repair_vendor_job_id,event_kind,proposed_start,actor_id,response_reason) VALUES($1,$2,$7,$3,$4,$5,$6,$8)`,
+  [ORG_ID, f.ticket, f.job, kind, start, USERS.admin, version, version && "Synthetic"]);
+  const rejected = await earlier("home");
+  // A rejection belongs to an estimate.
+  const estimate = randomUUID();
+  await db.query("BEGIN");
+  await db.query("INSERT INTO app.b013_estimate_heads(org_id,ticket_id,current_version_id) VALUES($1,$2,$3)", [ORG_ID, rejected.ticket, estimate]);
+  await db.query(`INSERT INTO app.b013_estimate_versions(id,org_id,ticket_id,property_id,version_no,currency,minor_unit,amount_minor,work_scope,
+    designated_ownership_id,designated_contact_id,designated_principal_id,captured_threshold_minor,threshold_source,threshold_provenance_sha256,payload_sha256,submitted_by)
+    VALUES($1,$2,$3,$4,1,'TWD',0,100,'Synthetic scope',$5,$5,$5,100000,'regional_default',sha256('t'),sha256('p'),$6)`, [estimate, ORG_ID, rejected.ticket, lease.property, randomUUID(), USERS.admin]);
+  await db.query("COMMIT");
+  await appointment(rejected, "vendor_rejected", null, estimate);
+  const changed = await earlier("home");
+  recorded(await propose(changed));
+  const vendor = await vendorContact(ORG_ID);
+  await db.query("UPDATE public.repair_vendor_jobs SET active=false,revoked_at=clock_timestamp() WHERE id=$1", [changed.job]);
+  await db.query("UPDATE public.maintenance_tickets SET assigned_vendor_contact_id=$2 WHERE id=$1", [changed.ticket, vendor]);
+  Object.assign(changed, { contact: vendor }, await dispatch(ORG_ID, changed.ticket, vendor));
+  const entry = await earlier("authorised_entry");
+  await appointment(entry, "vendor_proposed", T2);
+  const untouched = await earlier("home");
+  const cases: [string, Fixture][] = [["only a rejection", rejected], ["another vendor", changed], ["授權進入 and a newer time", entry], ["nothing later", untouched]];
+  const read = async (f: Fixture) => (await db.query(`SELECT s.state,app.b095_blocker($1,$2,'in_progress',NULL) blocker,
+    (SELECT v.choice FROM app.b088_current_visit($1,$2) v) choice FROM app.b088_time_state($1,$2) s`, [ORG_ID, f.ticket])).rows[0];
+  assert.equal((await read(entry)).state, "informed", "before the copy the old permission still let the vendor in");
+
+  await db.query("BEGIN");
+  try {
+    await db.query("ALTER TABLE app.b088_visit_events DISABLE TRIGGER USER"); // the other tests' answers go, until the rollback
+    await db.query("DELETE FROM app.b088_visit_events WHERE reopen_id IS NOT NULL");
+    await db.query("DELETE FROM app.b088_visit_reopens");
+    await db.query(copy);
+    const missed = await db.query(`SELECT c.ticket_id FROM app.b097_completions c WHERE c.reopened_at IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM app.b088_visit_reopens o WHERE o.ticket_id=c.ticket_id AND o.reopened_at=c.reopened_at)`);
+    assert.deepEqual(missed.rows, [], "every recorded reopen is copied");
+    for (const [label, f] of cases) assert.deepEqual(await read(f), { state: "none", blocker: "no_choice", choice: null }, label);
+  } finally { await db.query("ROLLBACK"); }
+  // The same three, copied for good: the tenant answers and the vendor can offer a time.
+  await db.query(copy.replace("reopened_at IS NOT NULL", "reopened_at IS NOT NULL AND c.ticket_id=ANY($1::uuid[])"), [cases.map(c => c[1].ticket)]);
+  for (const [label, f] of cases) {
+    await nothingBeforeTheAnswer(f, label);
+    assert.equal((await answer(f)).status, "recorded", label);
+    recorded(await propose(f, T2));
+    await all(f, "question", T2, label);
+  }
+});
+
+test("the reopen record and its helpers are private", async () => {
+  for (const role of ["anon", "authenticated", "service_role"]) {
+    assert.equal((await db.query("SELECT has_table_privilege($1,'app.b088_visit_reopens','SELECT,INSERT,UPDATE,DELETE') ok", [role])).rows[0].ok, false, role);
+    for (const fn of ["app.b088_reopened(uuid,uuid)", "app.b088_current_visit(uuid,uuid)", "app.b088_note_reopen()", "app.b088_lease_current(uuid,uuid)",
+      "app.b088_tenant_stays(uuid,uuid,uuid)", "app.b088_answer_stands(uuid,uuid)", "app.b088_waits_again(uuid,uuid)"])
+      assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, false, `${role} ${fn}`);
+    for (const fn of ["app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)", "app.b088_tenant_reopen(uuid,uuid,text,uuid,boolean,uuid,uuid)",
+      "app.b088_vendor_reopen(text)", "app.b088_vendor_waits(text,boolean)", "app.b088_staff_reopen(uuid,uuid)", "app.b088_choose_again(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text[])",
+      "app.b088_vendor_phone(text,boolean,uuid,timestamptz,uuid)", "app.b088_staff_phone(uuid,uuid,text,uuid,boolean,uuid,uuid,timestamptz,uuid)"])
+      assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, role === "service_role", `${role} ${fn}`);
+  }
+  assert.equal((await db.query("SELECT relrowsecurity r FROM pg_class WHERE oid='app.b088_visit_reopens'::regclass")).rows[0].r, true);
+});

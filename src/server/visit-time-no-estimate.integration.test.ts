@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { VendorCaseView } from "../components/v3/vendor/vendor-case";
 import { loadStaffVisit, loadVendorVisit, proposeVendorVisit, recordStaffPhone, recordVendorPhone } from "./b095-vendor-visit";
+import { loadVendorCase, vendorCaseStage } from "./b105-vendor-case";
 import { svc } from "./db";
 import { FlowError } from "./errors";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
@@ -352,6 +356,34 @@ test("an estimate made after the time was agreed: the time must be agreed again,
   }
 });
 
+test("MGT-146-AC11: an estimate that waits on the vendor's page always waits for the owner, and that page says so", async () => {
+  const page = async (f: Fixture) => {
+    const read = await loadVendorCase(f.token);
+    assert.ok(read?.state === "ready");
+    const value = read.value, stage = vendorCaseStage(value);
+    return { stage, html: renderToStaticMarkup(createElement(VendorCaseView, { locale: "zh-TW", token: f.token, heading: "Site", company: value.company, stage,
+      presetDate: null, scheduledOn: null, ownerWaitVersion: value.ownerWaitVersion, estimates: value.estimates, visit: await loadVendorVisit(f.token) })) };
+  };
+  const ownerLine = "在等屋主核准估價，核准後就可以約時間。";
+  // An estimate waits exactly when its version requires the owner's decision, with estimates switched on or not.
+  const check = async () => {
+    const over = await fixture();
+    await estimate(over.ticket, OVER_LIMIT);
+    assert.equal((await loadStaffVisit(admin, over.ticket))!.blocker, "work_not_allowed");
+    const waiting = await page(over);
+    assert.equal(waiting.stage, "owner_wait");
+    assert.equal(waiting.html.split(ownerLine).length, 2);
+    assert.doesNotMatch(waiting.html, /估價核准後才能約到場時間/);
+    // One the owner doesn't decide never waits, so there is nothing to say.
+    const under = await fixture();
+    await estimate(under.ticket);
+    assert.equal((await loadStaffVisit(admin, under.ticket))!.blocker, null);
+    assert.equal((await page(under)).stage, "open");
+  };
+  await check();
+  await estimatesOn(check);
+});
+
 test("a reopened repair starts the visit over: the same vendor's earlier time does not come back", async () => {
   const f = await fixture(), old = recorded(await propose(f));
   assert.equal(await respond(f, old, "accepted"), "recorded");
@@ -359,8 +391,12 @@ test("a reopened repair starts the visit over: the same vendor's earlier time do
   assert.equal((await svc(USERS.admin, async c => (await c.query("SELECT app.b097_staff_reopen($1,$1,'live',$2,false,$3,$4,'Synthetic reason') r",
     [ORG_ID, admin.sessionId, f.ticket, randomUUID()])).rows[0].r)).status, "reopened");
   const s = await all(f, "none", null);
-  assert.deepEqual(s.blockers, [null, null]);
+  // Spec-Change: VEN-29-AC6 / TEN-56-AC12 (CoS 2026-12-22): the tenant's earlier answer no longer counts either.
+  assert.deepEqual(s.blockers, ["no_choice", "no_choice"]);
   assert.equal(await respond(f, old, "change_requested"), "rejected_conflict");
+  assert.deepEqual(await propose(f, T2), { status: "rejected_state" });
+  assert.equal((await svc(lease.user, async c => (await c.query("SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,'reopened','home',$5::text[]) r",
+    [ORG_ID, tenantSession, f.ticket, randomUUID(), ["weekday_day"]])).rows[0].r)).status, "recorded");
   const next = recorded(await propose(f, T2));
   await all(f, "question", T2);
   assert.equal(await respond(f, next, "accepted"), "recorded");

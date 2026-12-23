@@ -1,7 +1,7 @@
 import { loadTenantReopenPending } from "./b097-vendor-close";
 import { logServerError } from "./errors";
 import { timeLeadApplies, visitWhen, type SlotKind, type TimeState, type TenantVisit, type VisitChoice } from "./b088-visit-rules";
-import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
+import { tenantRecordedAnswer, tenantVisitEnabledForOrg, tenantVisitReopen, tenantVisits, type RecordedAnswer } from "./b088-visit";
 import { homeRepairStep } from "./b090-tenant-home-rules";
 import { tenantLeaseMoney, tenantRepairs, tenantSignedLeasePdfs, ticketDetail } from "./queries";
 import { isUuid } from "./repair-rules";
@@ -69,11 +69,15 @@ export type TenantRepairVisit = {
   proposalReason?: string | null;
   phoneAgreed?: boolean;
   autoSlot?: SlotKind | null;
+  /** TEN-56-AC12: the repair was reopened and the tenant has not answered again: the reopen that waits for the answer. */
+  chooseAgain?: string;
+  /** MGT-205-AC3: the answer is the company's note, never shown as the tenant's own. */
+  recorded?: RecordedAnswer;
 };
 export type TenantRepairProgress = {
   id: string; number: string; title: string; description: string | null; category: string; status: string;
   stage: RepairStage; steps: RepairStep[]; visit?: TenantRepairVisit;
-  /** RM-REOPEN: a tenant-safe B097 signal, never the staff reason. */
+  /** RM-REOPEN: a tenant-safe signal of a reopen, never the staff reason. */
   reopened?: true;
 };
 export type TenantRepairView =
@@ -84,15 +88,17 @@ export type TenantRepairView =
       uploadRecovery: Awaited<ReturnType<typeof ticketPhotoRecovery>> };
 
 export type RepairDeps = { repairs?: typeof tenantRepairs; detail?: typeof ticketDetail; recovery?: typeof ticketPhotoRecovery;
-  visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg; reopenPending?: typeof loadTenantReopenPending };
+  visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg; recorded?: typeof tenantRecordedAnswer; reopenPending?: typeof loadTenantReopenPending;
+  visitReopen?: typeof tenantVisitReopen };
 
 /** Time leads before work starts or during a reopened turn; proposal id only where the tenant may answer. */
-export function repairVisit(visit: TenantVisit | undefined, status: string, locale: "zh-TW" | "en", reopened = false): TenantRepairVisit {
+export function repairVisit(visit: TenantVisit | undefined, status: string, locale: "zh-TW" | "en", reopened = false, waiting: string | null = null): TenantRepairVisit {
   const state: TimeState = visit && (timeLeadApplies(status) || reopened) ? visit.state : "none";
   return {
     choice: visit?.choice ?? null, currentSlots: visit?.currentSlots ?? [], state,
     appointmentId: state === "question" || state === "agreed" ? visit?.appointmentId ?? null : null,
     when: visit?.start && (state === "question" || state === "agreed" || state === "informed") ? visitWhen(visit.start, visit.timezone, locale) : null,
+    ...(waiting && visit && visit.choice === null ? { chooseAgain: waiting } : {}),
     ...(visit?.proposalReason!==undefined ? {proposalReason:state==="question"?visit.proposalReason:null,
       phoneAgreed:state==="agreed"&&visit.phoneAgreed===true,autoSlot:state==="agreed"?visit.autoSlot??null:null}:{}),
   };
@@ -117,10 +123,14 @@ export async function tenantRepairView(session: Session, leaseId: string, select
       const t = own.ticket;
       const stage = repairStage(t.status);
       if (!stage) return { state: "error" };
-      const reopenPending = stage === "working" ? await (deps.reopenPending ?? loadTenantReopenPending)(session, leaseId, t.id) : null;
+      // Staff can reopen a repair into any open status, so every open repair asks (VEN-29-AC6).
+      const reopenPending = stage !== "done" && stage !== "cancelled" ? await (deps.reopenPending ?? loadTenantReopenPending)(session, leaseId, t.id) : null;
+      // Read before the visit: if staff reopen it in between, the form carries the older reopen and is refused.
+      const waiting = visitsOn && stage !== "done" && stage !== "cancelled" ? await (deps.visitReopen ?? tenantVisitReopen)(session, leaseId, t.id) : null;
       const currentVisit = visitsOn ? (await readVisits(session, leaseId, [t.id])).find(v => v.ticketId === t.id) : undefined;
       const reopenedTurn = reopenPending !== null;
-      const visit = visitsOn ? repairVisit(currentVisit, t.status, session.locale, reopenedTurn) : undefined;
+      const recorded = currentVisit?.choice === "home" ? await (deps.recorded ?? tenantRecordedAnswer)(session, leaseId, t.id) : null;
+      const visit = visitsOn ? { ...repairVisit(currentVisit, t.status, session.locale, reopenedTurn, waiting), ...(recorded ? { recorded } : {}) } : undefined;
       // If the time changed between reads, use the same filtered visit for both the lead and the time.
       const reopened = reopenedTurn && (currentVisit
         ? currentVisit.state !== "agreed" && currentVisit.state !== "informed"

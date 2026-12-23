@@ -68,7 +68,7 @@ import { addressKey } from "./owner-import";
 import { assertPerm } from "./perms";
 import { leaseIdentityReady } from "./id-docs";
 import { identityRequiredForSigning } from "./id-sign-gate";
-import { recordInitialVisitOn } from "./b088-visit";
+import { recordInitialVisitOn, recordStaffReporterOn, type StaffReporter } from "./b088-visit";
 import type { VisitInput } from "./b088-visit-rules";
 import { authEmailTaken, mintPortalLoginEmail, portalLoginEmail } from "./portal-login";
 import { leaseTermsFactsOn } from "./lease-terms";
@@ -2962,11 +2962,14 @@ export async function createTicket(
   input: { leaseId: string; category: string; title: string; description: string; priority?: string; repairCategory?: unknown; helperDraft?: string },
   visit?: VisitInput & { requestId: string },
   receipt?: { requestId: string; digest: string },
+  reporter?: StaffReporter,
 ) {
   // B-088 (TEN-56-AC1): only the tenant 3.0 form passes a visit choice; without one, every statement below is unchanged.
   if (visit && session.kind !== "tenant") throw new FlowError("errors.forbidden");
   // B-074 A3 (MGT-143-AC3): only the staff photo-first repair passes a request receipt; without one, nothing changes.
   if (receipt && session.kind !== "staff") throw new FlowError("errors.forbidden");
+  // MGT-205 (AC1, AC5): only the staff 3.0 forms say whose repair it is and when that tenant is home; without it, nothing changes.
+  if (reporter && session.kind !== "staff") throw new FlowError("errors.forbidden");
   session = await guardEffectiveSession(session, "tickets.update");
   const repairCategory = parseRepairCategory(input.repairCategory);
   if (repairCategory !== undefined && (session.kind !== "tenant" || !(await brandV3EnabledForOrg(session.orgId)))) throw new FlowError("errors.notFound");
@@ -3070,6 +3073,7 @@ export async function createTicket(
     );
     await client.query(`SELECT app.note_ticket_opened($1::uuid)`, [ticket.id]);
     if (receipt) await client.query(`SELECT app.b074_photo_repair_store($1,$2,$3,$4)`, [session.orgId, receipt.requestId, receipt.digest, ticket.id]);
+    if (reporter) await recordStaffReporterOn(client, session, ticket.id, reporter);
     await assertCurrentArchiveCaller(client,session);
     return { ticketId: ticket.id, tryoutOrgId: null };
   }), requireOrgScope(session));

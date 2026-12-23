@@ -9,7 +9,7 @@ import { createTicket } from "./domain";
 import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { getSession } from "./session";
-import { respondTime, tenantVisitEnabledForOrg, withdrawEntry, type VisitWriteResult } from "./b088-visit";
+import { changeRecordedAnswer, chooseVisitAgain, respondTime, tenantVisitEnabledForOrg, withdrawEntry, type VisitWriteResult } from "./b088-visit";
 import { helperDraftInput, repairDraft, sheetSlots, visitFormInput, type RepairCreateState } from "./b088-visit-rules";
 import type { Session } from "./types";
 
@@ -108,6 +108,39 @@ export async function actionWithdrawEntry(formData: FormData) {
   if (result === "rejected_disabled") bounce("/t/repair", new FlowError("errors.notFound"));
   if (result !== "recorded") failed(ticketId, result === "rejected_conflict" ? null : "withdraw", slots);
   redirect(progress(ticketId));
+}
+
+/** 「送出」 on a form with only the three times: 在家 with at least one. `sheet` is where a refused form opens again. */
+async function saveTimes(formData: FormData, write: typeof chooseVisitAgain, sheet: "change" | null): Promise<never> {
+  let session: Session;
+  try { session = await tenantV3(); } catch (error) { bounce("/t/repair", error); }
+  const ticketId = text(formData.get("ticketId"));
+  if (!isUuid(ticketId)) bounce("/t/repair", new FlowError("errors.notFound"));
+  const slots = sheetSlots(formData.getAll("slots").map(String)), back = `${progress(ticketId)}${sheet ? `&${sheet}=1` : ""}`;
+  if (slots === "required") bounce(back, new FlowError("errors.required"));
+  if (slots === "invalid") bounce(back, new FlowError("errors.generic"));
+  let result: VisitWriteResult;
+  try {
+    result = await write(session, { ticketId, requestId: text(formData.get("requestId")), reopenId: text(formData.get("reopenId")), slots });
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.notFound") bounce("/t/repair", error);
+    failed(ticketId, sheet, slots);
+  }
+  if (result === "rejected_disabled") bounce("/t/repair", new FlowError("errors.notFound"));
+  if (result !== "recorded") failed(ticketId, result === "rejected_conflict" ? null : sheet, slots);
+  redirect(progress(ticketId));
+}
+
+/** The times the tenant chooses again after a reopen (TEN-56-AC12). */
+export async function actionChooseVisitAgain(formData: FormData) {
+  await requireCurrentConsent();
+  await saveTimes(formData, chooseVisitAgain, null);
+}
+
+/** The 「修改時段」 sheet: the tenant's own times instead of the ones the company wrote down (MGT-205-AC4). */
+export async function actionChangeAnswer(formData: FormData) {
+  await requireCurrentConsent();
+  await saveTimes(formData, changeRecordedAnswer, "change");
 }
 
 /** 「可以」 (accepted) or the 「換個時間」 sheet's 「送出」 (change_requested, slot kinds only) (TEN-56-AC3, AC9). */

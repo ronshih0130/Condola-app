@@ -44,7 +44,7 @@ const pageSource = source("src/app/v/[token]/page.tsx");
 const legacyNotificationSource = execFileSync("git", ["show", "3e87c93:src/components/notification-center-entry.tsx"], { encoding: "utf8" });
 const baseline = execFileSync("git", ["show", "3e87c93:src/app/v/[token]/page.tsx"], { encoding: "utf8" });
 
-type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; visit?: VendorVisit; reopenFacts?: VendorReopenFacts; renderCase?: boolean };
+type Scenario = { admission?: "enabled" | "busy" | "disabled" | "denied"; enabled?: boolean; v2?: boolean; locale?: i18n.Locale; job?: VendorJobPage | null; state?: Record<string, unknown> | null; line?: boolean; match?: boolean; vendorCase?: unknown; visit?: VendorVisit; visitWaits?: boolean; vendorPhone?: { phone: string } | null; reopenFacts?: VendorReopenFacts; renderCase?: boolean };
 function page(text: string, scenario: Scenario) {
   const locale = scenario.locale ?? "zh-TW";
   const v2 = scenario.v2 ?? false;
@@ -103,12 +103,12 @@ function page(text: string, scenario: Scenario) {
     // B095 OFF for these parity scenarios; do not hit a real database.
     "@/server/b095-vendor-visit": { loadVendorVisit: async (value:string) => {
       assert.equal(value,token); return scenario.visit ?? null;
-    } },
+    }, vendorVisitWaits: async (value: string) => { assert.equal(value, token); return scenario.visitWaits ?? false; } },
     "@/server/b097-vendor-close": { loadVendorReopenFacts: async (value: string) => {
       assert.equal(value, token); calls.push("reopen-facts"); return scenario.reopenFacts ?? null;
     } },
     "@/server/b098-vendor-phone": { vendorTenantPhone: async (value: string) => {
-      assert.equal(value, token); calls.push("reopen-phone"); return null;
+      assert.equal(value, token); calls.push("reopen-phone"); return scenario.vendorPhone ?? null;
     } },
     // B-066: the estimate props from the same case read; these scenarios add none.
     "@/server/b066-estimate-versions": { b066CaseProps: () => ({}) },
@@ -131,6 +131,29 @@ test("RM-REOPEN: 07:30 Asia/Taipei renders the property-local M/D when the visit
   reopenFacts: { date: "2026-12-01T23:30:00Z", reason: "仍漏水", timezone: "Asia/Taipei" } });
   assert.match(await current.html(), /<h1>安居物業已於 12\/2 重開本案：仍漏水<\/h1>/);
   assert.ok(current.calls.includes("reopen-facts"));
+});
+
+test("VEN-29-AC6: after a reopen the vendor's page offers no time until the tenant has chosen again", async () => {
+  const fixture: VendorJobPage = { ...job, vendorLink: { capability: "write", sharingApproved: true, typeFields: [] } };
+  const none: VendorVisit = { choice: null, state: "none", start: null, slots: [], phoneAgreed: false, timezone: "Asia/Taipei", blocker: "no_choice" };
+  const shown = (over: Partial<Scenario>) => page(pageSource, { enabled: true, job: fixture, vendorPhone: { phone: "0900000000" }, visitWaits: true, visit: none,
+    vendorCase: { state: "ready", value: { decision: "accepted", company: "安居物業", scheduledOn: null, ownerWaitVersion: null, estimates: false } },
+    reopenFacts: { date: "2026-12-01T23:30:00Z", reason: "仍漏水", timezone: "Asia/Taipei" }, ...over }).html();
+  const waits = "本案已重開，請等候租客重新選擇到場時間。";
+  // Also while an estimate comes first, and when the visit can't be read because the work is not allowed yet.
+  for (const visit of [none, { ...none, blocker: "no_version" as const }, undefined]) {
+    const html = await shown({ visit });
+    assert.match(html, /<h1>安居物業已於 12\/2 重開本案：仍漏水<\/h1>/);
+    assert.ok(html.includes(`<p role="status">${waits}</p>`));
+    assert.doesNotMatch(html, /b095-case-visit|\/time"|約時間/);
+  }
+  assert.ok((await shown({ locale: "en" })).includes("This repair was reopened. Please wait for the tenant to choose a time again."));
+  // The tenant answered: the button is back and the sentence is gone. An answer between the two reads counts too.
+  for (const visitWaits of [false, true]) {
+    const html = await shown({ visitWaits, visit: { ...none, choice: "home", slots: ["weekend"], blocker: null } });
+    assert.match(html, /data-testid="b095-case-visit">約時間<\/a>/);
+    assert.ok(!html.includes(waits));
+  }
 });
 
 test("OFF parity: actual page serialization is byte-identical to 3e87c93, including photo useId and all existing states", async () => {
