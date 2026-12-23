@@ -227,7 +227,8 @@ test("AC6, AC9: after a correction of the cost what is left follows it, and a co
 
 test("AC11: a report from before its deductions were kept says so on the list, on itself and on 支出", async () => {
   const f = await home("older"), expense = await spend(f, 3000, `${m1}-10`), { id } = await issue(f);
-  await query("SET session_replication_role = replica; DELETE FROM app.owner_statement_offsets WHERE statement_id='" + id + "'; SET session_replication_role = origin");
+  await query(`BEGIN; ALTER TABLE app.owner_statement_offsets DISABLE TRIGGER USER; DELETE FROM app.owner_statement_offsets WHERE statement_id='${id}';
+    ALTER TABLE app.owner_statement_offsets ENABLE TRIGGER USER; COMMIT`);
   assert.equal(await listed(m1, id), "older");
   assert.deepEqual(await line9(expense), ["這份報表是舊版，未保存扣款明細，因此無法顯示未扣的金額。"]);
   const report = await reads.readReportLeft(staff, id);
