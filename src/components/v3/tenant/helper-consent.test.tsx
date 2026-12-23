@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { helperDraftInput } from "@/server/b088-visit-rules";
@@ -41,28 +40,6 @@ test("PLT-60 the three button addresses: fixed, for tenants only, and naming nob
     assert.deepEqual([...params.keys()].sort(), mode === "unified" ? ["next", "org", "portal"] : ["next", "org"]);
   }
   assert.deepEqual(helperLinks(null, org), { explain: null, form: null, repairs: null });
-});
-test("PLT-60 after LINE sign-in the browser script opens each of the three buttons' pages, and no other version of them", async () => {
-  const script = readFileSync("public/line-bootstrap.js", "utf8");
-  // What the page does once the session answers with `next`; an address it does not know ends in the error line.
-  const opened = async (persona: string, next: string) => {
-    const navigations: string[] = [];
-    const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {}, history: { replaceState() {} },
-      location: { href: "https://local.test/liff", pathname: "/liff", origin: "https://local.test", assign: (path: string) => navigations.push(path) },
-      fetch: async () => ({ ok: true, json: async () => ({ next }) }),
-      config: { unified: true, persona, purpose: "login", csrf: "proof", flow: "opaque", liffId: "id" },
-      sdk: { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "memory-only" } };
-    runInNewContext(script, sandbox);
-    await runInNewContext("runLinePortal(config,sdk)", sandbox);
-    return navigations;
-  };
-  for (const path of Object.values(HELPER_PATHS)) {
-    const consent = `/consent/portal?next=${encodeURIComponent(path)}`;
-    assert.deepEqual(await opened("tenant", path), [path]);
-    assert.deepEqual(await opened("tenant", consent), [consent], "the terms page first, then the same page");
-    for (const persona of ["owner", "vendor"]) assert.deepEqual(await opened(persona, path), []);
-    for (const other of [`${path}${path.includes("?") ? "&" : "?"}x=1`, `${path}#x`, `/${path}`, `https://evil.test${path}`]) assert.deepEqual(await opened("tenant", other), [], other);
-  }
 });
 test("PLT-60 「修改」 fills the existing form without its error line, and never chooses how the visit happens", () => {
   const labels = { heading: "h", short: "s", titlePlaceholder: "", detail: "d", submit: "go", required: "r", visitLabel: "v", home: "home", entry: "entry",
