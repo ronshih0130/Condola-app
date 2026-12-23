@@ -22,7 +22,7 @@ const t = makeT("zh-TW");
 const headers = templateHeaders("zh-TW").map(header => header === "備註" ? "備註欄位" : header);
 const NOTE = headers.indexOf("備註欄位");
 function row(n: number, note: string, overrides: Record<string, string> = {}) {
-  const values: Record<string, string> = { 物件名稱: `大樓${n}`, 地址: `台北市測試路 ${n} 號`, 屋主姓名: "屋主", 出租型態: "整層", "戶別／樓層": `${n}F`,
+  const values: Record<string, string> = { 物件名稱: `大樓${n}`, 地址: `台北市測試路 ${n} 號`, 屋主姓名: `屋主${n}`, 出租型態: "整層", "戶別／樓層": `${n}F`,
     月租: "12000", 備註欄位: note, ...overrides };
   return headers.map(header => values[header] ?? "");
 }

@@ -11,14 +11,16 @@ import type { Session } from "./types";
 type Bill = { invoice: string; lease: string; contact: string };
 type Kind = "rent_due" | "rent_overdue";
 
+// The seeded bill by its number: the first by random id may be one that earlier suites left in the shared database.
 async function bill(db: Client, org: string): Promise<Bill> {
   const result = await db.query<Bill>(`
     SELECT i.id AS invoice,i.lease_id AS lease,lp.contact_id AS contact
     FROM public.invoices i
     JOIN public.lease_parties lp ON lp.org_id=i.org_id AND lp.lease_id=i.lease_id AND lp.role='primary'
-    WHERE i.org_id=$1 ORDER BY i.id LIMIT 1
-  `, [org]);
-  assert.ok(result.rows[0]);
+    JOIN public.leases l ON l.org_id=i.org_id AND l.id=i.lease_id AND l.status='active'
+    WHERE i.org_id=$1 AND i.invoice_number=$2
+  `, [org, org === ORG2_ID ? "INV-COAST-001" : "INV-SEED-001"]);
+  assert.equal(result.rowCount, 1);
   return result.rows[0];
 }
 
