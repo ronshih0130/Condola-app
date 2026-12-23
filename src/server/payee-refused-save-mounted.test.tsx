@@ -22,7 +22,7 @@ const source = `
         accounts={[{ id: "a1", label: "A" }, { id: "a2", label: "B" }]} />
     : <PayeeAccountForm locale={locale} country={country} account={kind === "edit" ? old : null} owners={[{ id: "o1", display_name: "Owner" }]} failed="${FAILED}" save={window.save} />);
 `;
-type Call = { entries: Record<string, string>; resolve: (value: unknown) => void };
+type Call = { entries: Record<string, string>; resolve: (value: unknown) => void; reject: (error: unknown) => void };
 type W = { calls: Call[]; mount: (kind: string, locale?: string, country?: string) => void };
 
 test("MGT-176 a refused payee save says why and keeps the form", { timeout: 180_000 }, async t => {
@@ -81,6 +81,14 @@ test("MGT-176 a refused payee save says why and keeps the form", { timeout: 180_
     assert.equal(await page.inputValue('[name="bankCode"]'), "0");
     assert.equal(await page.inputValue('[name="accountNumber"]'), "5550001111");
     assert.equal(await page.isChecked('[name="isDefault"]'), false);
+    // The connection drops: the same sentence, and the form is still there.
+    await page.fill('[name="branchCode"]', "777");
+    await page.click("button");
+    await page.waitForFunction(() => (window as unknown as W).calls.length === 2);
+    await page.evaluate(() => (window as unknown as W).calls[1].reject(new TypeError("Failed to fetch")));
+    await page.waitForFunction(() => !document.querySelector("button")!.disabled);
+    assert.equal(await page.textContent('[data-testid="payee-refused"]'), FAILED);
+    assert.equal(await page.inputValue('[name="branchCode"]'), "777"); assert.equal(await page.inputValue('[name="bankCode"]'), "0");
     await page.close();
   });
 

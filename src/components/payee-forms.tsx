@@ -4,6 +4,7 @@ import { Fragment, useActionState } from "react";
 import { payeeStrings } from "@/i18n/payee";
 import type { PayeeAccount, PayeeSaveRefusal } from "@/server/payee-rules";
 import { PayeeAccountFields } from "./payee-account-fields";
+import { isNextRedirect } from "./submit-once";
 
 type Save = (form: FormData) => Promise<PayeeSaveRefusal>;
 /** A refused save and what was in the form. It lives in this page only: the server never sends an account number back. */
@@ -11,7 +12,8 @@ type Refused = { error: PayeeSaveRefusal["error"]; typed: FormData; attempt: num
 
 function useKeptForm(save: Save) {
   return useActionState(async (previous: Refused, form: FormData): Promise<Refused> => {
-    const result = await save(form);
+    // A save that never got an answer keeps the form too. A finished save leaves by redirect.
+    const result = await save(form).catch((error: unknown): PayeeSaveRefusal => { if (isNextRedirect(error)) throw error; return { error: "failed" }; });
     return { error: result.error, typed: form, attempt: (previous?.attempt ?? 0) + 1 };
   }, null);
 }
