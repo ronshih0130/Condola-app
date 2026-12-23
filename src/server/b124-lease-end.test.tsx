@@ -298,6 +298,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "src/server/taipower-bill.ts": [5, "Spec-Change: MGT-198 AC2 to AC4b, status of expenses (4) and of one electricity registration, not invoices"],
   "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": [2, "Spec-Change: MGT-198-AC4, fn_expense_locks as before (owner_statements status) and the one-bill-per-day constraint (expenses status), not invoices"],
   "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": [1, "Spec-Change: MGT-185-AC2, a written-off deposit bill was issued, so the deposit is never asked for or billed again"],
+  "supabase/migrations/20261231235590_mgt224_deposit_before_signing.sql": [3, "Spec-Change: MGT-224-AC2, which deposit was billed, not who owes it: a written-off bill was issued, so its deposit is never billed again (as MGT-185-AC2); the bill that is being made now is never written off"],
   "src/server/imported-lease-terms.ts": [1, "MGT-201: a written-off bill was issued too, so it locks the start date and bounds the end date; no balance"],
   "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],
   "supabase/migrations/20261215090000_j32_c_deposit.sql": [2, "MGT-169-AC6 amended: app.deposit_settlement_records status filters, not invoices"],
