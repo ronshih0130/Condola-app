@@ -368,13 +368,13 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
             assert.deepEqual(statements.filter(q => /^(BEGIN|COMMIT)/.test(q)),["BEGIN","COMMIT"]);
             assert.match(statements[statements.indexOf("BEGIN")+2],/FROM auth\.users WHERE id = \$1::uuid FOR NO KEY UPDATE$/);
             // Spec-Change: B-041 S-a2.4 (DESIGN-r3 §5): one read-only context probe (app.b041_account_grants) precedes the
-            // session INSERT; with no grant it writes no context and opens no transaction.
+            // session INSERT; with no grant it writes no context.
             assert.equal(statements.filter(q => q.includes("app.b041_account_grants")).length,1);
             // Spec-Change: an account without a company also gets the second-step check, two reads (its own setting, its
             // company's rule) before the session INSERT.
-            // Spec-Change: person-lock.ts adds eight: the password's mark, BEGIN, the lock wait, the person's row (twice: the
-            // sign-in and the session), the access and the second step read again, COMMIT.
-            assert.equal(statements.length,21,statements.join("\n"));
+            // Spec-Change: person-lock.ts adds nine: the password's mark, BEGIN, the lock wait, the person's row (twice: the
+            // sign-in and the session), the access (two reads) and the second step read again, COMMIT.
+            assert.equal(statements.length,22,statements.join("\n"));
           } finally { spy.mock.restore(); }
         }
       } finally {
