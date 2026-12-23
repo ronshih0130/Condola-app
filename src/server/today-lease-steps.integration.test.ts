@@ -111,6 +111,12 @@ test("after signing, only the invitation rows stay, for 14 days; cancelled, impo
     [[out], "active", "not_sent", null], [[out], "cancelled", "not_sent", null], [[out], "ended", "fully_signed", "1 day"]] as const)
     assert.equal(await step({ lease: await lease([...people], status, esign, signed) }), null, `${status} ${esign} ${signed}`);
   assert.deepEqual(await step({ lease: await lease([joined], "active", "not_sent", "20 days") }), ["sign", "已加入", false], "the paper contract was voided");
+  // Recorded again after that: signed_at keeps the first day, the contract's own signatures have the new one.
+  const again = await lease([out], "active", "fully_signed", "40 days");
+  await query("INSERT INTO lease_signatures(org_id,lease_id,signer_role,contact_id,status,signed_at) VALUES($1,$2,'tenant',$3,'signed',now()-interval '30 days')", [ORG_ID, again, out.id]);
+  assert.equal(await step({ lease: again }), null);
+  await query("UPDATE lease_signatures SET signed_at=now()-interval '1 day' WHERE lease_id=$1", [again]);
+  assert.deepEqual(await step({ lease: again }), ["invite", "未加入", false]);
 });
 
 test("a tenant who joined a room: the row names the room, and a lease for them there answers it, also once it is cancelled", async () => {
@@ -134,9 +140,22 @@ test("a tenant who joined a room: the row names the room, and a lease for them t
   finally { await query("UPDATE organizations SET feature_flags=feature_flags || '{\"room_invite_v1\":true}' WHERE id=$1", [ORG_ID]); }
 });
 
+test("a room somebody has a lease for, and a tenant whose last lease ended after they joined, ask for no new lease", async () => {
+  const at = await room(), first = await tenant("先簽的人", true), second = await tenant("另一位", true);
+  for (const person of [first, second]) await query(`INSERT INTO invitations(org_id,kind,contact_id,target_room_id,code_hash,status,expires_at,accepted_at,accepted_by,invited_by)
+    VALUES($1,'tenant',$2,$3,$4,'accepted',now()+interval '1 day',now()-interval '30 days',$5,$6)`, [ORG_ID, person.id, at.id, randomUUID().replaceAll("-", "").repeat(2), person.userId, admin.userId]);
+  assert.deepEqual([await step({ person: first.id }), await step({ person: second.id })], [["create", "先簽的人", false], ["create", "另一位", false]]);
+  const id = await lease([first], "active", "fully_signed", "20 days", at);
+  assert.equal(await step({ person: second.id }), null, "the room is let");
+  // The lease is older than the day they joined the room, and is over.
+  await query("UPDATE leases SET status='ended',created_at=now()-interval '60 days',start_date=current_date-400,end_date=current_date-1 WHERE id=$1", [id]);
+  assert.equal(await step({ person: first.id }), null, "a former tenant");
+  assert.deepEqual(await step({ person: second.id }), ["create", "另一位", false]);
+});
+
 test("administrators and managers of this company only; the page's one read answers the same, without electronic signing too", async () => {
   const other = randomUUID();
-  await query("INSERT INTO organizations(id,name,feature_flags) VALUES($1,'別家公司','{\"brand_v2\":true,\"brand_v3\":true}')", [other]);
+  await query("INSERT INTO organizations(id,name,country_code,default_currency,feature_flags) VALUES($1,'別家公司','TW','TWD','{\"brand_v2\":true,\"brand_v3\":true}')", [other]);
   const theirs = await lease([await tenant("別家租客", true, other)], "pending_signature", "not_sent", null, undefined, other);
   const rows = await steps(); assert.ok(typeof rows !== "string"); assert.ok(rows.length > 3); assert.ok(!rows.some(row => row.leaseId === theirs));
   assert.deepEqual((await steps(await staff("admin", other)) as { leaseId: string }[]).map(row => row.leaseId), [theirs]);
@@ -150,6 +169,17 @@ test("administrators and managers of this company only; the page's one read answ
     const session = await staff(role);
     assert.equal(await steps(session), "off", role); assert.deepEqual((await inRequest(() => readTodayPage(session))).leaseSteps, { state: "off" }, role);
   }
+  // The page's one read and the list on its own refuse the same people.
+  const refusedBoth = async (session: Session, label: string) => {
+    assert.equal(await steps(session), "off", label); assert.deepEqual((await inRequest(() => readTodayPage(session))).leaseSteps, { state: "off" }, label);
+  };
+  await refusedBoth({ ...manager, consent: null }, "without the current consent");
+  // Who is paused is b056-pause's subject; here only that both readers ask.
+  await query(`CREATE OR REPLACE FUNCTION app.b056_member_paused(p_org uuid, p_user uuid) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN p_user='${manager.userId}'::uuid; END $$`);
+  await refusedBoth(manager, "paused");
+  await query(`CREATE OR REPLACE FUNCTION app.b056_member_paused(p_org uuid, p_user uuid) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN false; END $$`);
   await query("UPDATE auth_sessions SET revoked_at=now() WHERE id=$1", [manager.sessionId]);
   assert.equal(await steps(manager).catch(() => "refused") instanceof Array, false, "a session that ended reads nothing");
 });

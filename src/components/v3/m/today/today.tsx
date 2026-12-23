@@ -297,6 +297,7 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
       {(signings.mine.length > 0 || signings.others.length > 0) && <div className="card v3-today-groups">
         <TurnGroup holder="mine" count={signings.mine.length} rows={signings.mine} more={[]} session={session} roomUnits={turns.roomUnits} now={now} />
         <TurnGroup holder="others" count={signings.others.length} rows={signings.others} more={[]} session={session} roomUnits={turns.roomUnits} now={now} /></div>}
+      {setupFailed && <MissingSources missing={[]} setupFailed copy={copy} />}
       <SetupCard setup={setup} locale={session.locale} only />
     </div>;
   }

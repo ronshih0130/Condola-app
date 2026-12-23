@@ -9,6 +9,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { readSetupStep } from "@/server/onboarding-progress";
+import { withLeaseTurns } from "@/lib/b3-today";
 import { resolveEmptyCta } from "@/lib/empty-cta";
 import { dashboard } from "@/server/queries";
 import { getSession } from "@/server/session";
@@ -24,7 +25,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       session.role === "admin" || session.role === "manager" ? readTodayTurn(async () => ({ state: "ready" as const, setup: await readSetupStep(session) }), "setup") : undefined,
       searchParams,
     ]);
-    return <><UrgentItemsSection session={session} read={urgent} /><TodayPage session={session} turns={{ ...turns, ...(signings.state === "ready" ? { signings } : {}), ...(leaseSteps.state === "ready" ? { leaseSteps } : {}) }} monthly={monthly} interim={interim} figuresFailed={failed} setup={setup?.state === "ready" ? setup.setup : undefined} setupFailed={setup?.state === "unavailable" || signings.state === "unavailable" || leaseSteps.state === "unavailable"} query={query} /></>;
+    return <><UrgentItemsSection session={session} read={urgent} /><TodayPage session={session} turns={withLeaseTurns(turns, signings, leaseSteps)} monthly={monthly} interim={interim} figuresFailed={failed} setup={setup?.state === "ready" ? setup.setup : undefined} setupFailed={setup?.state === "unavailable" || signings.state === "unavailable" || leaseSteps.state === "unavailable"} query={query} /></>;
   }
   const [v2, query, data, setup] = await Promise.all([
     brandV2EnabledForOrg(session.orgId), searchParams, dashboard(session), readSetupStep(session),

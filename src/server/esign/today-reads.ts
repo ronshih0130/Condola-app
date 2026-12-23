@@ -72,7 +72,7 @@ export async function readTodaySignings(input: Session, wantInvites: boolean, re
     await read(client => client.query(SIGNING_AUTHORIZE_SQL, [session.orgId, session.userId, session.sessionId]));
     return true;
   });
-  const allowed = named.status === "fulfilled" && named.value === true, signable = allowed && signs, steppable = allowed && admission.caller;
+  const allowed = named.status === "fulfilled" && named.value === true, signable = allowed && signs, steppable = allowed && admission.caller && !session.needsSandbox;
   const lists = (signings: boolean, invites: boolean, steps: boolean) => read(async client =>
     (await client.query<Lists>(LISTS_SQL, [session.orgId, session.userId, signings, invites, steps])).rows[0]);
   // All in one statement; only when that fails is each asked alone, so that one failure costs one list.

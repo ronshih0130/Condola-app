@@ -454,6 +454,15 @@ test("MGT-191: during set-up only the leases to sign stand above the checklist; 
   const during = { ...setup(2), hasUnits: true }, lease = signing().leaseId;
   const html = render({ setup: during, turns: withSteps(withSignings(turns, signing()), step("sign"), step("invite"), step("create"), step("join", { leaseId: lease, signingOpen: true })) });
   assert.deepEqual(kinds(html), ["lease-sign", "signing"]);
+  const failed = render({ setup: during, turns, setupFailed: true });
+  assert.match(failed, /data-setup-only=""[^]*data-testid="today-missing"[^]*目前無法載入，請再試一次。[^]*v3-today-setup-only/, "leases that could not be read are not left out silently");
+});
+
+test("MGT-191: with electronic signing switched off, a signing still open hides no lease; when it could not be read it does", () => {
+  const steps_ = { state: "ready" as const, rows: [step("sign", { signingOpen: true })] };
+  assert.deepEqual(kinds(render({ turns: model.withLeaseTurns(emptyTurns, { state: "off" }, steps_) })), ["lease-sign"]);
+  assert.deepEqual(kinds(render({ turns: model.withLeaseTurns(emptyTurns, { state: "unavailable" }, steps_), setupFailed: true })), []);
+  assert.deepEqual(kinds(render({ turns: model.withLeaseTurns(emptyTurns, { state: "ready", rows: [signing({ leaseId: "lease-sign" })] }, steps_) })), ["signing"]);
 });
 
 test("signup notices retain existing copy and consume only their two result parameters", () => {
@@ -478,7 +487,7 @@ test("flag OFF /m is byte-identical to the exact branch base, including reads an
       "@/server/b017-custom-role-governance": { guardEffectiveSession: async (value: Session, key: string) => { calls.push(key); return value; } },
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => { calls.push("v2"); return true; } },
       "@/server/onboarding-progress": { readSetupStep: async () => { calls.push("setup"); return setup(0); } },
-      "@/lib/empty-cta": emptyCta, "@/server/queries": { dashboard: async () => { calls.push("dashboard"); return { fixture: true }; } },
+      "@/lib/b3-today": model, "@/lib/empty-cta": emptyCta, "@/server/queries": { dashboard: async () => { calls.push("dashboard"); return { fixture: true }; } },
       "@/server/session": { getSession: async () => session }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/server/today-v3": { readTodayTurns: () => assert.fail("OFF must not read turns"), readTodayMonthly: () => assert.fail("OFF must not read monthly") },
       "@/server/today-page-load": { readTodayPage: () => assert.fail("OFF must not read the 3.0 page") },
@@ -593,7 +602,7 @@ test("v3 route preserves consent/dashboard guard; accountant skips setup and eve
     const mocks = {
       "@/components/notification-center-entry": {}, "@/components/dashboard-content": {},
       "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => null },
-      "@/components/v3/m/today/today": { TodayPage }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+      "@/lib/b3-today": model, "@/components/v3/m/today/today": { TodayPage }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
       "@/components/esign-signer-v3-route": {},
       "@/server/today-page-load": { readTodayPage: async () => ({ turns: emptyTurns, monthly, interim: undefined, signings: off, leaseSteps: off }) },
       "@/server/today-v3": { readTodayTurn: api.readTodayTurn },

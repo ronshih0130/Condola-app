@@ -24,6 +24,12 @@ export type TodayTurns = {
   /** MGT-191: what a lease still needs before it is signed. Only when read, as with the signings. */
   leaseSteps?: { state: "ready"; rows: LeaseStepRow[] };
 };
+type Read<T> = { state: "ready"; rows: T[] } | { state: "off" } | { state: "unavailable" };
+/** The two lists as the page uses them. With electronic signing switched off an open signing has no row of its own, so it
+ * must not hide the lease's 「待你處理・簽約」; when the signings could not be read it still does. */
+export const withLeaseTurns = (turns: TodayTurns, signings: Read<OpenSigningRow>, steps: Read<LeaseStepRow>): TodayTurns => ({ ...turns,
+  ...(signings.state === "ready" ? { signings } : {}),
+  ...(steps.state === "ready" ? { leaseSteps: signings.state === "off" ? { ...steps, rows: steps.rows.map(row => ({ ...row, signingOpen: false })) } : steps } : {}) });
 /** MGT-191-AC1. `create`: a tenant joined a room and has no lease; `invite`: nobody invited this tenant, or the invitation
  * is no longer valid (`lapsed`); `join`: invited, not joined; `sign`: joined, not signed. `signingOpen`: a signing is out. */
 export type LeaseStepRow = { kind: "create" | "invite" | "join" | "sign"; leaseId: string | null; targetId: string | null; contactId: string;
