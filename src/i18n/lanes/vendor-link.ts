@@ -9,6 +9,8 @@ const copy = {
     photos: "選擇可分享的照片",
     approve: "確認並分享",
     approved: "已確認分享內容。再次送出將取代先前分享的說明與照片。",
+    // MGT-184-AC8: staff read this where the link would be, while the company's vendor_link is not in effect.
+    unreachable: "{廠商}目前無法用連結查看本案，也不會收到通知，請直接聯絡。",
   },
   en: {
     waiting: "Waiting for the company to share work details.",
@@ -18,9 +20,12 @@ const copy = {
     photos: "Select photos to share",
     approve: "Approve and share",
     approved: "Sharing approved. Submitting again replaces the shared description and selected photos.",
+    unreachable: "{廠商} can't open this work order with a link right now and won't be notified. Please contact them directly.",
   },
 } as const;
 
 export function vendorLinkCopy(locale: Locale) {
   return copy[locale];
 }
+/** MGT-184-AC8: one sentence for the dispatch card and for the panel right after dispatching. */
+export const vendorUnreachable = (locale: Locale, vendor: string) => copy[locale].unreachable.replace("{廠商}", () => vendor);

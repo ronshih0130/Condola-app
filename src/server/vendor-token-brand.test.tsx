@@ -399,6 +399,11 @@ function withoutVendorLinkOff(text: string) {
   assert.equal(createHash("sha256").update(loader).digest("hex"), "cf616cb841bc8c421462e1e1beb61d70ecb1a7efc42ed2e2e58f7e92ce1d8277");
   return text
     .replace("export async function vendorLinkEnabledOn(", "async function vendorLinkEnabledOn(")
+    // Spec-Change: MGT-184-AC8, staff get no link while the vendor can't open it.
+    .replace("  /** An open job whose vendor reads nothing and gets no message, because the company's vendor_link is not in effect. No link is given. */\n  unreachable?: boolean;\n", "")
+    .replace("  const unreachable = job.link_open && !(await vendorLinkEnabledForOrg(session.orgId));\n", "")
+    .replace('      link: unreachable ? "" : link,\n', "      link,\n")
+    .replace("      ...(unreachable ? { unreachable: true } : {}),\n", "")
     .replace("  removeRepairObject,\n  signRepairUpload,\n", "  removeRepairObject,\n  signRepairUpload,\n  signTicketPhotoUrls,\n")
     .replace(loader, () => block(prior, "/** Internal: caller owns", report))
     .replace(stream, () => block(prior, "export async function findVendorPhoto(", stream) + stream)

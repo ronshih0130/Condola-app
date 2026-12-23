@@ -259,8 +259,9 @@ describe("vendor repair dispatch", { concurrency: false }, () => {
       assert.equal(readOnly?.job?.linkOpen, false);
       assert.equal(JSON.stringify(readOnly).includes(token), false);
       const editable = await loadVendorDispatch(admin, ticketId, ORIGIN);
-      assert.equal(editable?.job?.link, issued.url);
-      assert.equal(editable?.job?.linkOpen, true);
+      // Spec-Change: MGT-184-AC8, without vendor_link staff get no link; the job is open and says that the vendor can't open it.
+      assert.deepEqual([editable?.job?.link, editable?.job?.linkOpen, editable?.job?.unreachable], ["", true, true]);
+      assert.equal(JSON.stringify(editable).includes(token), false);
       await assert.rejects(
         () => dispatchVendor(accountant, ticketId, { vendorName: "陳水電", vendorPhone: "0912000111", contactWindow: "週三" }, ORIGIN),
         (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden",
