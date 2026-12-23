@@ -59,7 +59,8 @@ test("R35-REJ-ENTRY (MGT-169-AC1): P-ADM / P-MGR / P-ACC see 「不通過」 bot
     const foot = html.slice(html.indexOf("v3-r169-foot"));
     assert.ok(foot.indexOf("不通過") < foot.indexOf("取消") && foot.indexOf("取消") < foot.indexOf("確認已繳款"), "不通過 left, 取消 then the solid confirm");
     // Spec-Change: MGT-169-AC6 Deposit Q6 (hub 106545cd); hidden drawer return marker.
-    assert.deepEqual([...html.matchAll(/<input [^>]*name="([^"]+)"/g)].map(m => m[1]), ["paymentId", "confirmPanel", "returnTo"], "no reason field before 不通過");
+    // Spec-Change: MGT-195-AC1 — the panel always says which bills it showed, or that it showed none.
+    assert.deepEqual([...html.matchAll(/<input [^>]*name="([^"]+)"/g)].map(m => m[1]), ["paymentId", "confirmPanel", "returnTo", "confirmPlan"], "no reason field before 不通過");
     for (const text of ["確認已繳款．王小明", "民生 3F 房間 A・王小明", "金額", "NT$10,000", "繳款日期", "帳號末五碼", "54321", "備註"]) assert.ok(html.includes(text), text);
     assert.match(html, /href="\/brand\/v3\/mgt169\.css"/);
   }
