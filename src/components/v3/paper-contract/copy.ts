@@ -3,7 +3,7 @@ export const paperCopy = {
   title: "簽約", method: "方式", signed: "已簽約（紙本）", done: "租約已完成簽署。",
   entry: "改用紙本：上傳已簽署的租約", uploadTitle: "上傳已簽署的紙本租約",
   choose: "點此上傳 PDF 或照片", limits: "可上傳 PDF、JPG、PNG、WebP，每個檔案 8 MB 以內，最多 20 個。",
-  date: "簽約日", dateHint: "不能晚於今天。", visibility: "租客與屋主皆可查看及下載此份租約。",
+  date: "簽約日", dateHint: "不能晚於今天。", visibility: "租客可以查看及下載這份租約。屋主在租約開始後也可以。",
   upload: "上傳", uploaded: "已上傳", remove: "移除", cancel: "取消", download: "下載", missing: "未填",
   old: "（舊資料）", blocked: "線上簽署尚在進行中，須先作廢該份簽署，才能改用紙本。",
   onlineVoid: "作廢線上簽署", onlineManager: "請由管理員作廢線上簽署。",
