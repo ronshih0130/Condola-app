@@ -231,6 +231,24 @@ test("row checks cover deposit cap, ended leases, duplicates, due day, and phone
   assert.ok(whole.issues.some((issue) => issue.key === "im_e_whole_room"));
 });
 
+test("MGT-202: a row over days that a recorded move-out date takes is named in the preview", () => {
+  const key = (row: ImportRequestRow, taken: ReturnType<typeof emptyIndex>["taken"]) => {
+    const [parsed] = validateImportRows([row], "2026-10-21"), index = emptyIndex();
+    index.properties.set(parsed.propertyName, { id: "prop-1", addressKey: parsed.addressKey });
+    index.units.set(`${parsed.addressKey}\n${parsed.unitLabel}`, { id: "unit-1", propertyId: "prop-1", mode: parsed.kind });
+    index.taken = taken;
+    const plan = planOne(parsed, index);
+    assert.equal(plan.createLease, !plan.blocked);
+    return plan.issues.filter(issue => issue.severity === "error").map(issue => [issue.line, issue.key]);
+  };
+  const days = (over: Partial<ReturnType<typeof emptyIndex>["taken"][number]> = {}) => [{ unitId: "unit-1", roomLabel: null, from: "2025-01-01", to: "2026-11-01", ...over }];
+  assert.deepEqual(key(lease(), days()), [[2, "im_e_occupied"]]);
+  assert.deepEqual(key(lease(), days({ to: "2026-10-31" })), [], "from the day after");
+  assert.deepEqual(key(lease(), days({ unitId: "unit-2" })), []);
+  const room = lease({ rentalMode: "分租", roomLabel: "A", roomType: "套房" });
+  assert.deepEqual([key(room, days({ roomLabel: "A" })), key(room, days({ roomLabel: "B" })), key(room, days())], [[[2, "im_e_occupied"]], [], [[2, "im_e_occupied"]]]);
+});
+
 test("an existing unit, tenant, and lease are reused and counted as already present", () => {
   const [parsed] = validateImportRows([lease()], "2026-10-21");
   const index = emptyIndex();

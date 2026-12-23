@@ -16,7 +16,8 @@ async function TenantHomeBody({ session, leaseId, company, legacy }: { session: 
   const [view, handover] = await Promise.all([tenantHomeView(session, leaseId), handoverCards(session, leaseId)]);
   const { signing, signed } = await TenantSigningHome3(session, leaseId);
   const intent = view.state !== "error" ? (await tenantIntentEntry(session, leaseId, company, true))?.node : null;
-  if (tenantHomeFitsV4(view, [signing, intent, ...handover]) && await pageBrandV4(session.orgId)) return <TenantHomeV4 view={view} locale={session.locale} />;
+  const waitsForOthers = view.state === "ready" && view.headline.kind === "none" && view.headline.state === "unsigned" && signed;
+  if (tenantHomeFitsV4(view, [signing, intent, waitsForOthers, ...handover]) && await pageBrandV4(session.orgId)) return <TenantHomeV4 view={view} locale={session.locale} company={company} />;
   return <TenantHomeState view={view} locale={session.locale} name={session.name} company={company} legacy={view.state === "off" ? await legacy(signing, signed) : null}
     handover={handover} leaseId={leaseId} intent={intent} signing={signing} signed={signed} />;
 }
