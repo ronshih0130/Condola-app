@@ -6,6 +6,15 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
+-- Only a function we know is replaced: the one of 20261231235675, or this one when the file runs a second time.
+DO $preflight$
+DECLARE body text;
+BEGIN
+  SELECT f.prosrc INTO body FROM pg_catalog.pg_proc f WHERE f.oid = to_regprocedure('app.expense_corrections_overview(uuid,uuid[])');
+  IF body IS NULL THEN RAISE EXCEPTION 'expense overview: the function is missing' USING ERRCODE = '23514'; END IF;
+  IF md5(body) NOT IN ('8197a0c16a852ba7dbd4edda45509731', '9399ff043b19b351705bcb1f97c7429c') THEN RAISE EXCEPTION 'expense overview: the function has changed' USING ERRCODE = '23514'; END IF;
+END $preflight$;
+
 CREATE OR REPLACE FUNCTION app.expense_corrections_overview(p_org uuid, p_expenses uuid[]) RETURNS TABLE (expense_id uuid, overview jsonb)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN

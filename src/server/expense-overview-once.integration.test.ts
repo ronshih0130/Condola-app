@@ -29,6 +29,9 @@ test.before(async () => {
   assert.ok(from > 0 && to > from);
   await q(source.slice(from, to).replace("app.expense_corrections_overview(", "app.overview_before("));
   await q("GRANT EXECUTE ON FUNCTION app.overview_before(uuid, uuid[]) TO authenticated");
+  // From here on the statistics are those of a company that has just begun, until a case refreshes them.
+  for (const t of TABLES) await q(`ALTER TABLE ${t} SET (autovacuum_enabled=false)`);
+  await q("ANALYZE");
   const sessionId = randomUUID();
   await q("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')", [sessionId, USERS.accountant, randomUUID()]);
   accountant = { userId: USERS.accountant, sessionId, email: "", name: "accountant", kind: "staff", role: "accountant", orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
@@ -124,15 +127,21 @@ test("random companies: the same answer as the function before, expense for expe
 test("a page of expenses goes through the reports once, not once for each expense", async (t) => {
   let state = 7; const pick = (n: number) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor(state / 65536) % n; };
   const ids = await world(pick, { owners: 10, months: 6, expenses: 60 });
-  await q("ANALYZE");
-  const reports = Number((await q<{ n: string }>("SELECT count(*) AS n FROM owner_statements"))[0].n);
-  const read = await asStaff(async (client) => {
-    await overview(client, "expense_corrections_overview", ids);
-    return Number((await client.query("SELECT seq_tup_read + coalesce(idx_tup_fetch, 0) AS n FROM pg_stat_xact_user_tables WHERE relid='public.owner_statements'::regclass")).rows[0].n);
-  });
-  t.diagnostic(`${ids.length} expenses, ${reports} reports: ${read} rows of the reports read`);
-  // Each corrected expense may still look at the later months of its owner; that is a handful of rows, not every report.
-  assert.ok(read < reports * 15, `${ids.length} expenses and ${reports} reports: ${read} rows of the reports were read`);
+  const count = async (table: string) => Number((await q<{ n: string }>(`SELECT count(*) AS n FROM ${table}`))[0].n);
+  const reports = await count("public.owner_statements"), deductions = await count("app.owner_statement_offsets");
+  for (const statistics of ["old statistics", "fresh statistics"]) {
+    if (statistics === "fresh statistics") await q("ANALYZE");
+    const [ofReports, ofDeductions] = await asStaff(async (client) => {
+      await overview(client, "expense_corrections_overview", ids);
+      const { rows } = await client.query("SELECT relname AS name, seq_tup_read + coalesce(idx_tup_fetch, 0) AS n FROM pg_stat_xact_user_tables WHERE relid IN ('public.owner_statements'::regclass,'app.owner_statement_offsets'::regclass)");
+      return ["owner_statements", "owner_statement_offsets"].map((name) => Number(rows.find((row: { name: string }) => row.name === name)?.n ?? NaN));
+    });
+    t.diagnostic(`${statistics}: ${ids.length} expenses, ${reports} reports: ${ofReports} rows of the reports read; ${deductions} deductions: ${ofDeductions} read`);
+    // Each corrected expense still costs about one pass over the company's reports, to find the owner's next one (app.expense_correction_next):
+    // 21,522 rows for 730 reports with one expense in ten corrected. The others cost nothing by themselves.
+    assert.ok(ofReports < reports * 15, `${statistics}, ${ids.length} expenses and ${reports} reports: ${ofReports} rows of the reports were read`);
+    assert.ok(ofDeductions < deductions * 10, `${statistics}, ${ids.length} expenses and ${deductions} deductions: ${ofDeductions} rows of the deductions were read`);
+  }
 });
 
 test("another company's expenses and a person without the permission are refused", async () => {
@@ -145,4 +154,20 @@ test("another company's expenses and a person without the permission are refused
   assert.equal(await answer(asStaff, ORG2_ID), "42501");
   assert.equal(await answer((work) => tx(USERS.tenant, work, { orgId: ORG_ID, environment: "live" }), ORG_ID), "42501");
   assert.equal((await readExpenseCorrections(accountant, [randomUUID()])).size, 0);
+});
+
+test("the migration replaces only a function it knows", async () => {
+  const file = readFileSync("supabase/migrations/20261231235750_mgt228_expense_overview_once.sql", "utf8");
+  const body = async () => (await q<{ body: string }>("SELECT prosrc AS body FROM pg_proc WHERE oid=to_regprocedure('app.expense_corrections_overview(uuid,uuid[])')"))[0]?.body;
+  const run = () => db.query(file).then(() => "ran", async (error: { code: string; message: string }) => { await q("ROLLBACK"); return `${error.code} ${error.message}`; });
+  const ours = await body();
+  assert.equal(await run(), "ran", "a second time");
+  assert.equal(await body(), ours);
+  await q("CREATE OR REPLACE FUNCTION app.expense_corrections_overview(p_org uuid, p_expenses uuid[]) RETURNS TABLE (expense_id uuid, overview jsonb) LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 'SELECT NULL::uuid, NULL::jsonb WHERE false'");
+  const other = await body();
+  assert.equal(await run(), "23514 expense overview: the function has changed");
+  assert.equal(await body(), other);
+  await q("DROP FUNCTION app.expense_corrections_overview(uuid, uuid[])");
+  assert.equal(await run(), "23514 expense overview: the function is missing");
+  assert.equal(await body(), undefined);
 });
