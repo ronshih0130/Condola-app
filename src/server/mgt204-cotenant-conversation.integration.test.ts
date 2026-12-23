@@ -6,12 +6,14 @@ import { Client } from "pg";
 import { tenantRepairView } from "./b090-tenant-lease-repair";
 import { loadTenantReopenPending } from "./b097-vendor-close";
 import { buildStoredConsent } from "./consent";
+import { conversationHead, conversationMessages, listConversations, sharesLease } from "./conversations";
 import { tx } from "./db";
 import { createTicket, postMessage } from "./domain";
 import { ensureThread } from "./move-in-invoice";
 import { requireOrgScope } from "./org-guard";
-import { listThreads, tenantRepairs, threadMessages, ticketDetail } from "./queries";
+import { tenantRepairs, ticketDetail } from "./queries";
 import { addTicketComment, cancelTenantRepair, findRepairPhoto, readRepairPhoto, repairPhotoTarget } from "./repairs";
+import { TODAY_REPLY_SQL_FOR_TEST } from "./b3-today-kinds";
 import { cloneTestDatabase } from "./test-database-clone";
 import { openTicketPhoto, ticketPhotoResponse } from "./ticket-photos";
 import type { Session } from "./types";
@@ -47,7 +49,7 @@ async function lease(...people: Tenant[]) {
 const add = (l: string, p: Tenant, role = "co_tenant", c: Client = db) =>
   c.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [org, l, p.contact, role]);
 const thread = (l: string) => id("SELECT id::text FROM message_threads WHERE lease_id=$1", [l]);
-const texts = async (p: Tenant, t: string) => (await threadMessages(p.s, t)).map(m => m.body);
+const texts = async (p: Tenant, t: string) => (await conversationMessages(p.s, t)).map(m => m.body);
 
 /** The tenant's own database role and rules, as every page and route has them. */
 const as = <T>(p: Tenant, fn: (c: Pick<Client, "query">) => Promise<T>) => tx(p.s.userId, c => fn(c), requireOrgScope(p.s));
@@ -109,7 +111,7 @@ test.before(async () => {
   clone = await cloneTestDatabase();
   db = new Client({ connectionString: clone.url });
   await db.connect();
-  org = await id("INSERT INTO organizations(name,country_code,default_currency) VALUES('MGT-204','TW','TWD') RETURNING id::text");
+  org = await id("INSERT INTO organizations(name,country_code,default_currency) VALUES('MGT-207 company','TW','TWD') RETURNING id::text");
   property = await id("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'MGT-204','TW','TWD','Asia/Taipei') RETURNING id::text", [org]);
   staff = await session("staff", randomUUID());
   member = await id("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active') RETURNING id::text", [org, staff.userId]);
@@ -153,8 +155,8 @@ test("MGT-204-AC9: somebody added later never gets an earlier message or attachm
   await add(l, second);
 
   const earlierIsClosed = async () => {
-    assert.ok(!(await texts(second, t)).some(body => body.startsWith("Earlier")));
-    assert.ok(!JSON.stringify(await listThreads(second.s)).includes("Earlier"), "the inbox preview");
+    assert.ok(!(await texts(second, t)).some(body => body?.startsWith("Earlier")));
+    assert.ok(!JSON.stringify(await listConversations(second.s)).includes("Earlier"), "the inbox preview");
     assert.deepEqual(await seen(second, "SELECT id FROM messages WHERE id=$1", [before.message]), []);
     assert.deepEqual(await seen(second, "SELECT id FROM message_attachments WHERE id=$1", [before.file]), []);
     assert.deepEqual(await seen(second, "SELECT id FROM messages WHERE body ILIKE '%earlier%'", []), [], "a search");
@@ -169,7 +171,7 @@ test("MGT-204-AC9: somebody added later never gets an earlier message or attachm
   assert.deepEqual(await texts(second, t), ["Later from the main", "Later from the second"]);
   assert.equal((await seen(second, "SELECT id FROM message_attachments WHERE id=$1", [after.file])).length, 1);
   assert.deepEqual(await texts(main, t), ["Earlier from the company", "Earlier from the main", "Later from the main", "Later from the second"]);
-  assert.deepEqual((await threadMessages(staff, t)).length, 4);
+  assert.deepEqual((await conversationMessages(staff, t)).length, 4);
 
   // The tenant's own way to start a conversation doesn't open the earlier part either.
   await db.query(`UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='tenant_thread_create'`, [org]);
@@ -237,6 +239,76 @@ test("MGT-204-AC9: who is no tenant of the lease doesn't join: a guarantor, an a
   const l = await lease(main), t = await ensureThread(db, l);
   await add(l, guarantor, "guarantor"); await add(l, archived); await add(l, other);
   assert.deepEqual((await db.query("SELECT contact_id::text AS c FROM thread_participants WHERE thread_id=$1 AND contact_id IS NOT NULL", [t])).rows, [{ c: main.contact }]);
+});
+
+test("MGT-207-AC1/AC2: a tenant sees the company, no name on their own messages and a masked roommate; staff see full names", async () => {
+  const main = await tenant("測試甲乙"), second = await tenant("Synthetic Second"), stranger = await tenant("Stranger");
+  await db.query("UPDATE contacts SET phone_e164='+886900000001' WHERE id=$1", [main.contact]);
+  await db.query("INSERT INTO profiles(id,display_name,locale) VALUES($1,'Synthetic Staff','zh-TW') ON CONFLICT (id) DO UPDATE SET display_name=excluded.display_name", [staff.userId]);
+  const l = await lease(main, second), t = await ensureThread(db, l);
+  await postMessage(main.s, t, "From the main");
+  await postMessage(staff, t, "From the company");
+  await postMessage(second.s, t, "From the second");
+  const names = async (s: Session) => (await conversationMessages(s, t)).map(m => [m.from, m.roommate, m.mine]);
+  assert.deepEqual(await names(second.s), [["測○乙", true, false], ["MGT-207 company", false, false], [null, false, true]]);
+  assert.deepEqual(await names(main.s), [[null, false, true], ["MGT-207 company", false, false], ["S○d", true, false]]);
+  assert.deepEqual(await names(staff), [["測試甲乙", false, false], ["Synthetic Staff", false, true], ["Synthetic Second", false, false]]);
+  for (const m of await conversationMessages(second.s, t)) assert.match(`${m.at} ${m.timezone}`, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ Asia\/Taipei$/);
+
+  // PLT-60-AC14f-5: nothing of another tenant, also after they have read the conversation, and also from the function itself.
+  await db.query("UPDATE thread_participants SET last_read_at='2096-05-05T05:05:05Z' WHERE thread_id=$1", [t]);
+  const answers = JSON.stringify([await conversationMessages(second.s, t), await conversationHead(second.s, t), await sharesLease(second.s, l),
+    await seen(second, "SELECT * FROM app.mgt207_message_senders($1)", [t])]);
+  for (const hidden of ["測試甲乙", main.contact, main.s.userId, "+886900000001", "900000001", "2096-05-05", "Synthetic Staff"]) assert.ok(!answers.includes(hidden), hidden);
+
+  assert.equal(await sharesLease(main.s, l), true);
+  assert.equal(await sharesLease(stranger.s, l), false);
+  assert.equal(await sharesLease(stranger.s, await lease(stranger)), false, "alone on a lease");
+  assert.deepEqual(await conversationMessages(stranger.s, t), []);
+  assert.deepEqual(await seen(stranger, "SELECT * FROM app.mgt207_message_senders($1)", [t]), []);
+  assert.deepEqual(await conversationMessages(second.s, "not-an-id"), []);
+  await assert.rejects(seen(second, "SELECT app.mgt207_masked_name('Synthetic')", []));
+  for (const [name, masked] of [["王明", "王○"], ["王", "○"], ["", "○"], ["歐陽小美", "歐○美"], ["王小明〔範例資料〕", "王○明"]]) {
+    assert.equal((await one("SELECT app.mgt207_masked_name($1) AS m", [name])).m, masked, name);
+  }
+});
+
+test("MGT-207: names stay right after somebody left, and a later tenant gets neither the earlier messages nor who wrote them", async () => {
+  const main = await tenant("Main tenant"), left = await tenant("Left tenant"), later = await tenant("Later tenant");
+  const l = await lease(main, left), t = await ensureThread(db, l);
+  await postMessage(left.s, t, "Before leaving");
+  await db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [l, left.contact]);
+  assert.deepEqual((await conversationMessages(main.s, t)).map(m => [m.from, m.roommate]), [["L○t", true]]);
+  assert.deepEqual((await conversationMessages(staff, t)).map(m => m.from), ["Left tenant"]);
+  assert.deepEqual((await conversationHead(staff, t))?.tenants, ["Main tenant"]);
+  assert.equal(await sharesLease(main.s, l), false, "alone again");
+  assert.equal(await sharesLease(left.s, l), false);
+  await add(l, later);
+  assert.deepEqual(await conversationMessages(later.s, t), []);
+  assert.deepEqual(await seen(later, "SELECT * FROM app.mgt207_message_senders($1)", [t]), []);
+  assert.equal(await sharesLease(main.s, l), true);
+});
+
+test("MGT-207-AC3/AC4: staff see whose conversation it is; the latest message comes first, and who waits is marked as in 今天", async () => {
+  const people = [await tenant("First tenant"), await tenant("Second tenant"), await tenant("Roommate")];
+  const a = await lease(people[0], people[2]), b = await lease(people[1]);
+  const ta = await ensureThread(db, a), tb = await ensureThread(db, b);
+  const rows = async () => (await listConversations(staff)).filter(r => r.id === ta || r.id === tb).map(r => [r.id, r.waiting, r.preview]);
+  await postMessage(people[0].s, ta, "Question");
+  await postMessage(staff, tb, "Company");
+  assert.deepEqual(await rows(), [[tb, false, "Company"], [ta, true, "Question"]]);
+  await postMessage(people[2].s, ta, "Another question");
+  assert.deepEqual(await rows(), [[ta, true, "Another question"], [tb, false, "Company"]], "a tenant's message moves it up");
+  await postMessage(staff, ta, "Answer");
+  assert.deepEqual(await rows(), [[ta, false, "Answer"], [tb, false, "Company"]]);
+  const waiting = (await listConversations(staff)).filter(r => r.waiting).length;
+  assert.equal((await db.query(TODAY_REPLY_SQL_FOR_TEST, [org])).rows[0].threads, waiting, "the same count as 今天");
+
+  const head = await conversationHead(staff, ta);
+  assert.deepEqual([head?.leaseId, head?.tenants], [a, ["First tenant", "Roommate"]]);
+  assert.match(head?.place ?? "", /^MGT-204 F\d+$/);
+  assert.equal(await conversationHead(staff, randomUUID()), null);
+  assert.equal(await conversationHead(people[0].s, ta), null, "a tenant has no staff header");
 });
 
 test("MGT-204-AC9b: a repair staff entered is the main tenant's once a second person is added, and closed to that person by address", async () => {

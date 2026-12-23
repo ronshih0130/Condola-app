@@ -16,7 +16,7 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 const added = {
   "supabase/migrations/20261231235350_mgt204_cotenant_conversation.sql": {
     addOnly: false,
-    reason: "MGT-204-AC9 and AC9b (CoS 2026-12-22): every tenant on a lease is in its one conversation and reads what is written after they were added; on a lease with two or more people a repair that names no tenant is recorded as the main tenant's. Five private helpers and trigger functions on lease_parties, message_threads, thread_participants and maintenance_tickets, two functions for authenticated (message reading rule, short repair list), two policies narrowed. Backfill: missing participants join now, unnamed repairs on leases with two or more people get a contact. No flag change; the previous app version keeps working.",
+    reason: "MGT-204-AC9 and AC9b (CoS 2026-12-22): every tenant on a lease is in its one conversation and reads what is written after they were added; on a lease with two or more people a repair that names no tenant is recorded as the main tenant's. Five private helpers and trigger functions on lease_parties, message_threads, thread_participants and maintenance_tickets, two functions for authenticated (message reading rule, short repair list), two policies narrowed. MGT-207: one private helper that masks a name and two functions for authenticated (who wrote each readable message, whether the lease is shared). Backfill: missing participants join now, unnamed repairs on leases with two or more people get a contact. No flag change; the previous app version keeps working.",
   },
   "supabase/migrations/20261231235210_helper_repair_drafts.sql": {
     addOnly: false,

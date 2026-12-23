@@ -1,4 +1,4 @@
--- MGT-204-AC9 / AC9b (TEN-55-AC2, PLT-60-AC14f). One conversation per lease for every tenant on it, whoever started it.
+-- MGT-204-AC9 / AC9b and MGT-207 (TEN-55-AC2, PLT-60-AC14f). One conversation per lease for every tenant on it, whoever started it.
 -- A person added later reads what is written after that. A repair that names no tenant is recorded as the main tenant's
 -- once the lease has a second person, who gets its category, progress and visit time only.
 -- Everything hangs on public.lease_parties: any path that adds or removes a row there gets these rules.
@@ -162,6 +162,42 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
 $$;
 REVOKE ALL ON FUNCTION app.mgt204_shared_repairs(uuid, uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.mgt204_shared_repairs(uuid, uuid, boolean) TO authenticated;
+
+-- ---------- Who wrote a message, for a tenant (MGT-207-AC1, PLT-60-AC14f-2) ----------
+
+-- First and last character, 「林○美」; of two characters only the first. One ○ always, so it doesn't tell the length.
+CREATE FUNCTION app.mgt207_masked_name(p_name text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT CASE WHEN length(n) < 2 THEN '○' WHEN length(n) = 2 THEN left(n, 1) || '○' ELSE left(n, 1) || '○' || right(n, 1) END
+    FROM (SELECT btrim(regexp_replace(coalesce(p_name, ''), '〔範例資料〕|（範例資料）|\[Sample data\]', '', 'g')) AS n) clean
+$$;
+REVOKE ALL ON FUNCTION app.mgt207_masked_name(text) FROM PUBLIC, anon, authenticated, service_role;
+
+-- For each message the caller may read as a tenant: their own, the company's, or a roommate's with the masked name.
+-- The full name of another tenant doesn't leave the database. A roommate who left the lease keeps the name on old messages.
+CREATE FUNCTION app.mgt207_message_senders(p_thread uuid) RETURNS TABLE (message_id uuid, sender text, masked_name text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT m.id, s.sender, CASE WHEN s.sender = 'roommate' THEN app.mgt207_masked_name(c.display_name) END
+    FROM public.messages m
+    LEFT JOIN public.contacts c ON c.org_id = m.org_id AND c.id = m.sender_contact_id
+    CROSS JOIN LATERAL (SELECT CASE WHEN m.sender_member_id IS NOT NULL THEN 'company'
+      WHEN c.user_id = auth.uid() OR m.sender_user_id = auth.uid() THEN 'me'
+      WHEN m.sender_contact_id IS NOT NULL THEN 'roommate' ELSE 'system' END AS sender) s
+   WHERE m.thread_id = p_thread AND m.deleted_at IS NULL AND app.mgt204_reads_message(m.thread_id, m.created_at)
+$$;
+REVOKE ALL ON FUNCTION app.mgt207_message_senders(uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION app.mgt207_message_senders(uuid) TO authenticated;
+
+-- MGT-207-AC2: does the caller share this lease with another tenant? A yes or no, no names or numbers.
+CREATE FUNCTION app.mgt207_shares_lease(p_org uuid, p_lease uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT app.esign_context_matches(p_org) AND count(*) > 1 AND coalesce(bool_or(c.user_id = auth.uid()), false)
+    FROM public.lease_parties lp JOIN public.contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id
+   WHERE lp.org_id = p_org AND lp.lease_id = p_lease AND lp.role IN ('primary','co_tenant','occupant')
+     AND c.is_tenant AND c.archived_at IS NULL
+$$;
+REVOKE ALL ON FUNCTION app.mgt207_shares_lease(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION app.mgt207_shares_lease(uuid, uuid) TO authenticated;
 
 -- ---------- Leases that have two or more people today ----------
 

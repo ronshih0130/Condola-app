@@ -88,10 +88,17 @@ const withR41OwnerEdits = once("R41 propertyDetail", [
    "         FROM property_owners po JOIN contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id\n        WHERE po.property_id = $1 AND po.org_id = $2 AND ${CURRENT_PRIMARY_OWNER_SQL}\n        ORDER BY po.id LIMIT 1`,\n      [id, session.orgId],"],
 ]);
 
+// Spec-Change: MGT-207-AC4. The conversation list moved to conversations.ts, ordered by the latest message. Exactly this reader is gone.
+function withMgt207Edits(text: string) {
+  const start = text.indexOf("export async function listThreads"), end = text.indexOf("export async function threadMessages", start);
+  if (start < 0 || end < 0 || createHash("sha256").update(text.slice(start, end)).digest("hex") !== "ae23a4e86ebf7f9c66b804e837b27bba5e4bbb0f0112080619632a648243f175") throw new Error("MGT-207 queries.ts edit does not apply");
+  return text.slice(0, start) + text.slice(end);
+}
+
 export const withQueriesEdits = (baseline: string) => [
   withB078QueriesEdits, withB124QueriesEdits, withB117QueriesEdits, withB079S0aQueriesEdits,
   withUx1207QueriesEdits, withCalc1bStatementQueriesEdits, withStatementVersionEdits,
-  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits,
+  withR2RoomOwnerQueriesEdits, withF20TenantMoney, withF21FirmEdits, withR41OwnerEdits, withMgt207Edits,
 ].reduce((text, apply) => apply(text), baseline);
 
 export const B117_TENANT_HISTORY_EDITS: ReadonlyArray<readonly [string, string]> = [[
