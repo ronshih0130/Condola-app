@@ -34,9 +34,10 @@ export async function tenantDepositRest(input: Session, leaseId: string): Promis
   }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
 }
 
-/** The bill with its explanation. Without an answer the amounts still stand, only the sentence is missing. */
+/** The bill with its explanation. Without an answer the amounts still stand, only the sentence is missing. While somebody else
+ * reported all of it, nothing asks the reader for money (MGT-204-AC7a), and this sentence says what is due. */
 export async function withDepositRest(detail: TenantBillDetail | undefined, session: Session, leaseId: string, read = tenantDepositRest): Promise<TenantBillDetail | undefined> {
-  if (!detail?.rows.some(row => row.key === "deposit")) return detail;
+  if (!detail || detail.othersReport || !detail.rows.some(row => row.key === "deposit")) return detail;
   try {
     const depositRest = await read(session, leaseId);
     return depositRest ? { ...detail, depositRest } : detail;
