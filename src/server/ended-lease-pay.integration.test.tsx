@@ -235,18 +235,30 @@ test("TEN-59-AC1 a running lease and an old one: each page pays its own lease, a
   }
 });
 
-for (const v3 of [true, false]) {
-  test(`TEN-59-AC1 an occupant of an ended lease sees the bill and can report a payment, without the account (brand_v3 ${v3 ? "on" : "off"})`, async () => {
+// Spec-Change: TEN-59-AC1 / TEN-64 (CoS, 2026-12-23) — after the end only the people who signed see the bill, the amount, the
+// payment page and the account; before, somebody who lived there without signing saw the bill and its report form.
+for (const [look, v3, v4] of [["4.0", true, true], ["3.0", true, false], ["before 3.0", false, false]] as const) {
+  test(`TEN-59-AC1, TEN-64: an ended lease's page has no bill, amount, form or account for somebody who didn't sign (${look})`, async () => {
     await flags(v3);
-    const t = await tenant(), roommate = await tenant(), occupant = await tenant(), old = await lease(t, "ended");
-    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant')", [ORG_ID, old, roommate.contact, occupant.contact]);
-    as(roommate); assert.match(await history(old), new RegExp(ACCOUNT), "a co-tenant sees it");
+    await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ brand_v4: v4 })]);
+    const t = await tenant(), roommate = await tenant(), occupant = await tenant(), guarantor = await tenant(), old = await lease(t, "ended", [123400]);
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant'),($1,$2,$5,'guarantor')", [ORG_ID, old, roommate.contact, occupant.contact, guarantor.contact]);
+    for (const signer of [t, roommate]) { as(signer); const page = await history(old); assert.match(page, new RegExp(ACCOUNT)); assert.match(page, /1,234/); assert.equal(page.includes("b4-"), v4, "the look under test"); }
+    for (const person of [occupant, guarantor]) {
+      as(person);
+      for (const query of [{}, { via: "n" }, ...(v3 ? [{ report: "1" }] : [])] as Record<string, string>[]) {
+        const page = await history(old, query);
+        assert.ok(page.includes("TEN59"), "the lease itself is still there"); closed(page, JSON.stringify(query));
+        for (const mark of [...NO_ACCOUNT, "1,234", "tenant-payment-summary", "tenant-payment-history", "tenant-pay-bill", "目前無法載入"]) assert.ok(!page.includes(mark), mark);
+      }
+    }
+    // What they reported themselves stays theirs to read, without the lease's balance.
+    await sql(`INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
+      SELECT org_id,property_id,id,'TWD',5600,'2025-05-02','bank_transfer','12345','submitted','tenant_portal',$2 FROM leases WHERE id=$1`, [old, occupant.user]);
     as(occupant);
-    const page = await history(old);
-    assert.ok(page.includes(LABEL)); assert.doesNotMatch(page, new RegExp(ACCOUNT));
-    for (const mark of NO_ACCOUNT) assert.ok(!page.includes(mark), `the account is left out, not called missing: ${mark}`);
-    assert.equal(await report(filled(await history(old, v3 ? { report: "1" } : {}), 100, old)), `redirect /t/history/${old}?done=1`);
-    assert.deepEqual((await rows(old)).map(r => r.amount), [10000]);
+    const own = await history(old);
+    assert.ok(own.includes("tenant-payment-history")); assert.match(own, /NT\$56(?!\d)/); closed(own, "own report");
+    for (const mark of ["1,234", "1,178", "tenant-payment-summary", "tenant-payment-balance", "此餘額"]) assert.ok(!own.includes(mark), mark);
   });
 }
 
@@ -335,6 +347,11 @@ for (const look of ["3.0", "4.0"] as const) {
     assert.match(none, /目前沒有要繳的。/); assert.doesNotMatch(none, /已繳清|Synthetic secret reason|NT\$777/);
     as(others);
     assert.deepEqual(lines(await history(theirs)), ["void"], "each lease has only its own");
+    // As for the bill itself (TEN-64): for the people who signed, not for somebody who only lived there or stood surety.
+    const roommate = await tenant(), occupant = await tenant(), guarantor = await tenant();
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant'),($1,$2,$5,'guarantor')", [ORG_ID, old, roommate.contact, occupant.contact, guarantor.contact]);
+    as(roommate); assert.deepEqual(lines(await history(old)), ["written_off", "void", "written_off"], "the second tenant");
+    for (const person of [occupant, guarantor]) { as(person); const page = await history(old); closed(page, "not signed"); assert.deepEqual(lines(page), []); assert.doesNotMatch(page, /停止向你收取|已作廢|NT\$(?:3,000|1,240|500)(?!\d)/); }
     await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   });
 }

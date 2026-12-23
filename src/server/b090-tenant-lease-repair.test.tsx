@@ -565,6 +565,7 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     "@/server/consent-gate": { requireCurrentConsent: rec("consent", undefined) },
     "@/server/session": { getSession: rec("session", currentSession) },
     "@/server/brand-v3": { brandV3EnabledForOrg: rec("flag", options.brandV3 ?? true) },
+    "@/lib/lease-open": { openLeaseCompany: (s: unknown, opened: unknown) => { assert.equal(options.brandV3 ?? true, true, "TEN-64-AC7 is Brand 3.0 only"); assert.equal(s, currentSession); assert.equal(opened, lease); } },
     "@/lib/tenant-lease": { selectedLease: async (s: unknown) => { calls.push(s === currentSession ? "lease(session)" : "lease(?)"); return { session: currentSession, lease }; } },
     // B-064: not a notification landing (no via=n) → the page uses selectedLease as before.
     "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
@@ -620,6 +621,7 @@ test("PLT-78-AC4 a tenant with two leases: whatever the app has selected, the gr
       "@/components/v3/illustrations": {}, "@/i18n": { makeT: tFn }, "@/components/link": link, "@/server/repair-rules": repairRules, "@/server/actions": { actionTicket: "/ticket", actionCancelRepair: "/cancel" },
       "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => ({ ...session, leaseId: "lease-a" }) },
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => true }, "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
+      "@/lib/lease-open": { openLeaseCompany: (_s: unknown, lease: { lease_id: string }) => assert.equal(lease.lease_id, "lease-a", "only the lease the page chose itself") },
       "@/lib/tenant-lease": { selectedLease: async (s: Session) => { calls.push("selected"); return { session: s, lease: leases[0] }; } }, "@/components/v3/tenant/repair-route": route }).default as (p: unknown) => Promise<React.ReactElement>;
     const html = await prerender(await Page({ searchParams: Promise.resolve(params) }));
     return { calls, seen, html, lease: html.match(/name="leaseId" value="([^"]+)"/)?.[1] ?? null };

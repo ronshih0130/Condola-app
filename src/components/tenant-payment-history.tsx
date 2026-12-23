@@ -38,11 +38,11 @@ export function TenantBillSummary({ data, locale, showLines = false }: { data: R
   </section>;
 }
 
-export function TenantPaymentHistory({ data, locale, pathname, cursor, selectedReport, allowReport = true, v3 = false }: { data: Ready; locale: Locale; pathname: string; cursor?: string; selectedReport?: string; allowReport?: boolean; v3?: boolean }) {
+export function TenantPaymentHistory({ data, locale, pathname, cursor, selectedReport, allowReport = true, balance = true, v3 = false }: { data: Ready; locale: Locale; pathname: string; cursor?: string; selectedReport?: string; allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; v3?: boolean }) {
   const t = tenantPaymentHistoryCopy(locale);
   return <section aria-labelledby="tenant-payment-history-title" data-testid="tenant-payment-history">
     <h2 id="tenant-payment-history-title">{t.title}</h2>
-    <p className="small">{t.currentBillNote}</p>
+    {balance ? <p className="small">{t.currentBillNote}</p> : null}
     {data.reports.length === 0 ? <p>{t.empty}</p> : <ol>{data.reports.map(report => <li key={report.id} id={`report-${report.id}`} style={{ overflowWrap: 'anywhere' }}>
       <p>{v3 && report.status === 'confirmed' ? <CompletionCheck /> : null}{v3 && report.status === 'submitted' ? <WaitMark /> : null}<strong>{({ submitted: t.submitted, confirmed: t.confirmed, rejected: t.rejected, reversed: t.reversed, withdrawn: t.withdrawn, replaced: t.replaced } as Record<string, string>)[report.status]}</strong></p>
       <p>{t.recordedAmount}{locale === "zh-TW" ? "：" : ": "}{amount(report.current.amountMinor, report.current.currency, locale)}</p>

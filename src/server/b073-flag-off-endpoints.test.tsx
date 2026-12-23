@@ -523,6 +523,8 @@ const tenantCases = [
   // B-090 slice 3 (RT-REPAIR / RT-LEASE, read parts): 報修 list, one repair's progress (and its cancel step), 我的租約.
   { path: "src/app/t/repair/page.tsx", kind: "page", at: ["/t/repair", `/t/repair?id=${TICKET}`, `/t/repair?id=${TICKET}&cancel=1`, "/t/repair?done=1"] },
   { path: "src/app/t/lease/page.tsx", kind: "page", at: ["/t/lease"] },
+  // TEN-64-AC7: 訊息 opens the company of the lease it shows; OFF it is today's page.
+  { path: "src/app/t/messages/page.tsx", kind: "page", at: ["/t/messages", "/t/messages?error=errors.generic"] },
   // WALK-1222 E11: the e-sign section under 我的租約. A nested layout that reads in a page's order; OFF keeps the section, also empty.
   { path: "src/app/t/lease/layout.tsx", kind: "page", at: ["/t/lease"] },
   // B-114 (TEN-58, TEN-58-AC10): the tenant handover page, with and without the phase parameter (OFF ignores it).
@@ -553,7 +555,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
   const lease = { lease_id: UNIT, firm_name: "Firm", property_name: "P", unit_label: "2F", room_label: null, address_display: null, lease_status: "active" };
   const mocks: Record<string, unknown> = {
     "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => { throw new Error("B089 gate while brand_v3 OFF"); } },
-    "@/server/tenant-lease-history": { tenantLatestClosedLeaseForHandover: async () => { assert.fail("closed handover history while brand_v3 OFF"); }, tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
+    "@/server/tenant-lease-history": { tenantCancelledThreads: async () => [], tenantLatestClosedLeaseForHandover: async () => { assert.fail("closed handover history while brand_v3 OFF"); }, tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
     "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
     "@/server/brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async id => {
       calls.push("flag"); lookups.push(id);
@@ -584,6 +586,8 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
+    "@/server/ended-lease-bills": recordingDependency("v3:@/server/ended-lease-bills", calls), "@/components/v3/tenant/ended-bills": {}, "@/lib/tenant-pay-home": {},
+    "@/lib/lease-open": { openLeaseCompany: () => assert.fail("TEN-64-AC7 is Brand 3.0 only") },
     "@/components/pdf-download-button": { PdfDownloadButton: stub("pdf") },
     "@/components/first-period-summary": { FirstPeriodSummary: stub("first-period") },
     "@/i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({ title: "x", notice: "x", current: "x", historical: "x", uploaded: "x", view: "x", download: "x" }) },
@@ -604,8 +608,9 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/components/tenant-payment-history": { TenantBillSummary: stub("bill-summary"), TenantPaymentHistory: stub("history") },
     "@/components/brand": { BrandImage: () => null },
     // The report action is passed to the v3 form only: touching it at all counts as a v3 read.
-    "@/server/actions": recordingDependency("v3:@/server/actions", calls, { actionPickLease: "/pick", actionTicket: "/ticket", actionCancelRepair: "/cancel" }),
+    "@/server/actions": recordingDependency("v3:@/server/actions", calls, { actionPickLease: "/pick", actionTicket: "/ticket", actionCancelRepair: "/cancel", actionMessage: "/message", actionStartTenantThread: "/thread" }),
     "@/components/v3/wait-mark": { WaitMark: stub("wait-mark") },
+    "@/server/tenant-thread": { tenantThreadCreateEnabled: read("thread_create", true) }, "@/server/errors": { logServerError() {} }, "@/i18n/lanes/brand-v3-mgt190": {}, "node:crypto": { randomUUID: () => UNIT },
     "@/components/dialogs": { PayDialog: stub("pay-dialog") },
     "@/components/ui": { ErrorBanner: stub("error-banner"), chargeKey: (k: string) => k, statusClass: (k: string) => k, statusKey: (k: string) => k },
     "@/components/tenant-payee": { TenantPayee: stub("payee") },

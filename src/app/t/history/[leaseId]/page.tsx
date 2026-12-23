@@ -34,6 +34,8 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
     ? await tenantPaymentHistory(session, leaseId, { view: 'ended', cursor, reportId }) : initialPayments;
   // TEN-59-AC1: while a bill of this lease is open, the bill, the payment account and the report form of 繳款 show here.
   const due = result.state === 'unavailable' ? null : await endedLeaseDue(session, leaseId);
+  // CoS, 2026-12-23: somebody who lived there without signing sees no bill, amount or payment page; only reports of their own.
+  const hidden = due?.state === 'hidden';
   const open = due?.state === 'ready' && due.balanceMinor > 0 ? due : null;
   // A report that is still waiting when the last bill has been paid another way: its state and 撤回 stay, as on 繳款.
   const waiting = due?.state === 'ready' && due.pendingMinor > 0;
@@ -49,7 +51,7 @@ export default async function TenantHistoryDetail({ params, searchParams }: { pa
     {context && <><NotificationStyles /><NotificationContextLine context={context} locale={session.locale} now={new Date()} /></>}
     {open && <EndedLeaseLabel session={session} />}
     {!bodyV3 && <ErrorBanner t={makeT(session.locale)} error={error} />}
-    {payments?.state === 'unavailable' || due?.state === 'unavailable' ? <p role="status">{tenantPaymentHistoryCopy(session.locale).unavailable}</p> : bodyV3 && result.state === 'ready' ? <EndedLeasePayV3 session={session} leaseId={leaseId} company={(await ownerPrivacy(session.orgId)).name} params={query}
+    {hidden ? (payments?.state === 'ready' && payments.reports.length > 0 ? <TenantPaymentHistory data={payments} locale={session.locale} pathname={`/t/history/${leaseId}`} cursor={cursor} selectedReport={reportId} allowReport={false} balance={false} /> : null) : payments?.state === 'unavailable' || due?.state === 'unavailable' ? <p role="status">{tenantPaymentHistoryCopy(session.locale).unavailable}</p> : bodyV3 && result.state === 'ready' ? <EndedLeasePayV3 session={session} leaseId={leaseId} company={(await ownerPrivacy(session.orgId)).name} params={query}
       place={[result.lease.propertyLabel, result.lease.unitLabel, result.lease.roomLabel].filter(Boolean).join(' ')} /> : payments?.state === 'ready' ? <>{open ? <EndedLeasePay session={session} leaseId={leaseId} due={open} bill={<TenantBillSummary data={payments} locale={session.locale} showLines />} /> : <TenantBillSummary data={payments} locale={session.locale} />}<TenantPaymentHistory data={payments} locale={session.locale} pathname={`/t/history/${leaseId}`} cursor={cursor} selectedReport={reportId} allowReport={false} /></> : open ? <EndedLeasePay session={session} leaseId={leaseId} due={open} bill={null} /> : null}
     <h2>{t.papers}</h2>{result.pdfAvailability === 'unavailable' ? <p>{t.papersUnavailable}</p> : result.pdfs.length === 0 ? <p>{t.noPapers}</p> : <ul>{result.pdfs.map(pdf => { const uploaded = signedPdfUploadedAt(pdf.uploadedAt, session.locale, session.calendar); return <li key={pdf.id}>{pdf.current ? t.current : t.prior} — {t.uploaded}{session.locale === "zh-TW" ? "：" : ": "}<time dateTime={pdf.uploadedAt}>{uploaded?.label ?? t.papersUnavailable}</time> — <Link href={`/t/history/${result.lease.leaseId}/signed/${pdf.id}`}>{t.download}</Link></li>; })}</ul>}
   </>}</main>;
