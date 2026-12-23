@@ -22,6 +22,7 @@ import { CompletionCheck } from "../../completion-check";
 import { WideStatus } from "../wide-status";
 import type { LeaseEndView } from "./lease-end";
 import { fill, mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
+import { mgt226Copy } from "../../../../i18n/lanes/brand-v3-mgt226";
 import { ownStatusCopy } from "../../../../i18n/lanes/brand-v3-own-status";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import type { ProxyMoneyAudit } from "../../../../server/b010-f1-audit";
@@ -53,7 +54,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   /** MGT-195-AC2/AC3: the line after confirming a payment in the panel. */
   confirmed?: React.ReactNode;
   /** MGT-169-AC3 (R35-REJ-DONE, set with payConfirm): the one-shot 「此筆回報未通過，租客會在 App 看到原因。」. */
-  rejectedToast?: boolean;
+  rejectedToast?: boolean | "same";
   rejectedRetryHref?: string;
   /** MGT-169-AC3 (set with payConfirm): the open row's 看紀錄 of reports that were not accepted (?rlog=<leaseId>). */
   rejectedHistory?: { leaseId: string; data: RejectedHistory } | null;
@@ -85,6 +86,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const rejectedSource = (bill: MoneyMonthBill) => <span className="v3-r169-rejected" data-testid="money-rejected">{rejectedLine(rejectedAt(bill)!)}</span>;
   // MGT-169-AC3 / R10-PAY-SHOT-HIST: the row's 看紀錄 of rejected reports STAYS whenever the lease has one, whatever came
   // after; open (?rlog=), the grey 「未通過」 lines with the reason and the time.
+  const c226 = mgt226Copy(locale), role = t;
   const rejectedLog = (bill: MoneyMonthBill) => {
     if (!payConfirm || !zone || !changes?.rejectedLog?.includes(bill.leaseId)) return null;
     const c169 = mgt169Copy(locale), open = rejectedHistory?.leaseId === bill.leaseId ? rejectedHistory.data : null;
@@ -96,10 +98,11 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
           {open.lines.map(line => { const t = historyTime(line.at); return <span className="v3-r169-history-line" key={line.id} data-report-id={line.id}>
             {line.screenshot ? <ConfirmScreenshot paymentId={line.id} view="history" /> : null}
             <b>{fill(c169.historyLine, { tenant: displaySampleName(line.tenant ?? ""), amount: moneyLabel(line.amountMinor, line.currency, locale) })}{line.screenshot ? c169.historyShot : ""}</b>{" "}
-            <ManagerStatusTag status="未通過" data-testid="money-rejected-tag">{c169.rejectedTag}</ManagerStatusTag>
-            <span className="v3-money-sub" data-testid="money-rejected-reason">{line.reason}</span>
-            {line.lineNote && <span className="v3-money-sub" data-testid="money-rejected-line-note">{line.lineNote}</span>}
-            <span className="v3-money-sub">{`${t.month}/${t.day} ${t.hour}:${t.minute}`}</span></span>; })}</span> : null}
+            {line.same ? <ManagerStatusTag status="已撤回" data-testid="money-same-tag">{c226.tag}</ManagerStatusTag> : <ManagerStatusTag status="未通過" data-testid="money-rejected-tag">{c169.rejectedTag}</ManagerStatusTag>}
+            {line.same ? <span className="v3-money-sub" data-testid="money-same-payments">{c226.recorded}{locale === "zh-TW" ? "：" : ": "}{line.same.payments.map(payment => c226.received(moneyLabel(payment.amountMinor, line.currency, locale), date(payment.paidOn), payment.months.map(month => Number(month.slice(5))))).join(locale === "zh-TW" ? "；" : "; ")}</span>
+              : <span className="v3-money-sub" data-testid="money-rejected-reason">{line.reason}</span>}
+            {!line.same && line.lineNote ? <span className="v3-money-sub" data-testid="money-rejected-line-note">{line.lineNote}</span> : null}
+            <span className="v3-money-sub">{line.same && line.actor ? `${role(`i_role_${line.actor.role}`)} ${displaySampleName(line.actor.name)}・` : ""}{`${t.month}/${t.day} ${t.hour}:${t.minute}`}</span></span>; })}</span> : null}
     </span>;
   };
   const rejectedLine = (at: string) => fill(mgt169Copy(locale).rejectedLine, { date: date(new Intl.DateTimeFormat("en-CA", { timeZone: zone!, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(at))) });

@@ -20,6 +20,7 @@ export const ERRORS: Record<string, string> = {
   "errors.leaseSigningOpen": "i_lease_signing_open",
   "errors.leaseSigningOpenAskAdmin": "i_lease_signing_open_ask_admin",
   "errors.staleLease": "lease_terms_stale",
+  "errors.taipowerBillChanged": "i_taipower_bill_changed",
   "errors.helperDraftChanged": "i_helper_draft_changed",
   "errors.lineId": "lease_line_invalid",
   "errors.pdf": "lease_pdf_invalid",
@@ -33,10 +34,15 @@ export const ERRORS: Record<string, string> = {
   "errors.monthClosed": "i_month_locked",
   "errors.monthCloseRetry": "i_month_close_retry",
   "errors.monthClosePending": "i_month_close_pending",
+  // MGT-182 (Design 2026-12-23): an unreadable owner report is confirmed before the month is closed.
+  "errors.reportsUnread": "i_reports_unread",
+  // The preview page the form returns to says which month and links to it, so this general text only shows for a caller without a page.
+  "errors.earlierReportMissing": "i_generic",
   "errors.expensePayer": "i_expense_payer",
   "errors.expensePayerApprove": "i_expense_payer_approve",
   "errors.expenseVoid": "i_expense_void_done",
   "errors.expenseLocked": "i_expense_locked",
+  "errors.expenseCategoryLocked": "i_expense_category_locked",
   "errors.ownerReplace": "i_owner_replace",
   "errors.expenseState": "i_expense_state",
   "errors.reportRange": "i_report_range",
@@ -49,6 +55,9 @@ export const ERRORS: Record<string, string> = {
   "errors.paymentChangedByTenant": "i_pay_changed_by_tenant",
   // MGT-195-AC1: the bills changed while the 確認已繳款 panel was open. The owner page's approved sentence for the same case (OWN-38).
   "errors.paymentPlanChanged": "i_pay_plan_changed",
+  // MGT-226-AC7, AC9 (string 9): recording while a report waits, or confirming what may be recorded, where no question can be shown.
+  "errors.paymentMaybeRecorded": "i_pay_maybe_recorded",
+  "errors.paymentReportWaiting": "i_pay_maybe_recorded",
   // MGT-169-AC2 (Ron 2026-11-29, Round 35 「A 全部核准 (Recommended)」): a 不通過 reason over 500 characters.
   "errors.reasonTooLong": "i_reject_reason_too_long",
   // MGT-169 quiet rejection under payment_results_v2: no approved sentence; the generic text, for a rejection that skips the quiet path (the money page panel does offer 不通過 there).
@@ -87,6 +96,9 @@ export const ERRORS: Record<string, string> = {
   "errors.utilityOverlap": "i_utility_overlap",
   "errors.utilityPeriod": "i_utility_period",
   "errors.taipowerPayer": "i_taipower_missing",
+  // MGT-220-AC1: the form shows its own sentence beside the question. AC2: the registration changed after the 試算 was shown.
+  "errors.utilityAgain": "i_required",
+  "errors.utilityStale": "i_pay_plan_changed",
   "errors.taipowerAnswered": "i_taipower_answered",
   "errors.taipowerOwnerPays": "i_taipower_owner_pays",
   "errors.taipowerBillExists": "i_taipower_bill_exists",

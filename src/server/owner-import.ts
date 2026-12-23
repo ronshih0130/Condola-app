@@ -46,7 +46,6 @@ export const IMPORT_FIELDS = [
   "rate",
   "billKwh",
   "billAmount",
-  "opening",
   "depositReason",
   "rateReason",
   "notes",
@@ -91,7 +90,6 @@ const ZH_HEADERS: Record<ImportField, string> = {
   rate: "每度電價",
   billKwh: "台電帳單度數",
   billAmount: "台電帳單金額",
-  opening: "期初欠款",
   depositReason: "押金超過上限原因",
   rateReason: "電價超過上限原因",
   notes: "備註",
@@ -119,7 +117,6 @@ const EN_HEADERS: Record<ImportField, string> = {
   rate: "Rate",
   billKwh: "Bill kWh",
   billAmount: "Bill amount",
-  opening: "Opening balance",
   depositReason: "Deposit reason",
   rateReason: "Rate reason",
   notes: "Notes",
@@ -155,7 +152,6 @@ const EXTRA_ALIASES: Partial<Record<ImportField, string[]>> = {
   rate: ["電價", "per kwh"],
   billKwh: ["度數", "kwh"],
   billAmount: ["電費金額", "taipower"],
-  opening: ["欠款", "opening arrears"],
   depositReason: ["押金原因", "deposit cap reason"],
   rateReason: ["電價原因", "rate cap reason"],
   notes: ["note", "備註說明"],
@@ -218,6 +214,25 @@ function isNationalIdHeader(key: string) {
   return key.includes("身分證") || key.includes("nationalid") || key.includes("idnumber") || key === "tenantid";
 }
 
+/** A column about debts from before Condola (MGT-185a-AC5): never read, and never taken for another field. */
+export const isDebtHeader = (header: string) => /欠款|openingbalance|(?<!(?:paid|payable)in)arrears/.test(normHeader(header));
+
+/** The rows that have something other than 0 in such a column, readable or not, so the page can say so. */
+export function openingBalanceRows(table: string[][]): number {
+  const columns = (table[0] ?? []).flatMap((header, at) => (isDebtHeader(header) && !/(?:備註|說明|原因|日期|notes?|reason|(?<!to|asof)date)$/.test(normHeader(header).replace(/\(.*?\)|[^\p{L}\p{N})]+$/gu, "")) ? [at] : []));
+  return table.slice(1).filter((cells) => columns.some((at) => {
+    const text = String(cells[at] ?? "").normalize("NFKC").replace(/[\s()]/g, "");
+    return /[1-9]/.test(text) || (!text.includes("0") && !/^(?:[-–—/]*|[無零否]|零元|[無没沒未]有?欠款?|沒有|已?(?:結|繳|付)清|no(?:ne)?|n\/?a)$/i.test(text));
+  })).length;
+}
+
+/** Leases a file adds that began before today and have a deposit: it stays unconfirmed and off every bill (MGT-186-AC8). */
+export const hasOpenDeposit = (row: ParsedImportRow, today: string) => row.lease && row.startDate !== null && row.startDate < today && row.depositMinor > 0;
+
+/** Leases that start in this month or later, on another day than the 1st: an import bills that month in full. */
+export const hasFullFirstMonth = (row: ParsedImportRow, today: string) =>
+  row.lease && row.startDate !== null && row.startDate >= `${today.slice(0, 7)}-01` && !row.startDate.endsWith("-01") && row.rentMinor > 0;
+
 export function missingRequired(mapping: ColumnMapping) {
   return REQUIRED_FIELDS.filter((field) => mapping[field] === null);
 }
@@ -275,7 +290,7 @@ export function issueFields(issue: ImportIssue): ImportField[] {
     im_e_cap: ["rate", "billKwh", "billAmount", "rateReason"],
     im_e_dup: ["unitLabel", "roomLabel"], im_e_mode: ["rentalMode", "unitLabel"],
     im_e_exists: ["propertyName", "address"], im_e_occupied: ["unitLabel", "roomLabel", "startDate", "endDate"],
-    im_e_property_which: ["propertyName", "address"], im_e_archived: ["unitLabel", "roomLabel"], im_e_tenant_email: ["tenantEmail"], im_e_tenant_email_no_phone: ["tenantEmail"], im_e_saved: ["propertyName", "unitLabel", "roomLabel"],
+    im_e_property_which: ["propertyName", "address"], im_e_other_property: ["propertyName", "address"], im_e_other_property_new: ["propertyName", "address"], im_e_archived: ["unitLabel", "roomLabel"], im_e_tenant_email: ["tenantEmail"], im_e_tenant_email_no_phone: ["tenantEmail"], im_e_saved: ["propertyName", "unitLabel", "roomLabel"],
     im_e_terms: ["rent", "deposit", "dueDay", "startDate", "endDate"],
     im_e_tenant: ["tenantPhone"],
     im_e_owner_property: ["propertyName", "ownerName"], im_e_owner_several: ["ownerName"], im_e_owner_current: ["propertyName", "ownerName"], im_e_owner_current_email: ["ownerEmail"],
@@ -351,7 +366,6 @@ export type ParsedImportRow = {
   rate: number | null;
   billKwh: number | null;
   billAmountMinor: number | null;
-  openingMinor: number;
   depositReason: string | null;
   rateReason: string | null;
   notes: string | null;
@@ -489,7 +503,6 @@ export function validateImportRows(
     const rate = numberField(raw.line, ZH_HEADERS.rate, raw.rate, issues, true, IMPORT_RATE_MAX);
     const billKwh = numberField(raw.line, ZH_HEADERS.billKwh, raw.billKwh, issues, true, IMPORT_KWH_MAX);
     const billAmount = numberField(raw.line, ZH_HEADERS.billAmount, raw.billAmount, issues, true, IMPORT_MONEY_MAX);
-    const opening = numberField(raw.line, ZH_HEADERS.opening, raw.opening, issues, true, IMPORT_MONEY_MAX);
     const deposit = numberField(raw.line, ZH_HEADERS.deposit, raw.deposit, issues, true, IMPORT_MONEY_MAX);
     const ownerEmail = emailField(raw.line, "ownerEmail", raw.ownerEmail, issues);
     const tenantEmail = emailField(raw.line, "tenantEmail", raw.tenantEmail, issues);
@@ -540,11 +553,6 @@ export function validateImportRows(
     } else if (rate !== null) {
       issues.push({ line: raw.line, severity: "warn", key: "im_w_nobill" });
     }
-    let openingMinor = opening === null ? 0 : toMinor(opening);
-    if (!lease && openingMinor > 0) {
-      issues.push({ line: raw.line, severity: "warn", key: "im_w_bal_vacant" });
-      openingMinor = 0;
-    }
     const key = propertyName && address && unitLabel ? `${unitKey(address, unitLabel)}\n${kind === "room" ? roomLabel : ""}` : "";
     if (key) {
       const first = seenSpace.get(key);
@@ -585,7 +593,6 @@ export function validateImportRows(
       rate,
       billKwh,
       billAmountMinor: billAmount === null ? null : toMinor(billAmount),
-      openingMinor,
       depositReason: blank(boundedText(raw.line, ZH_HEADERS.depositReason, raw.depositReason, issues)),
       rateReason: blank(boundedText(raw.line, ZH_HEADERS.rateReason, raw.rateReason, issues)),
       notes: blank(boundedText(raw.line, ZH_HEADERS.notes, raw.notes, issues)),
@@ -600,6 +607,9 @@ export function validateImportRows(
 export function rowHasError(row: ParsedImportRow) {
   return row.issues.some((issue) => issue.severity === "error");
 }
+
+/** The one notice that stands beside a row which can still be imported: its lease goes to another property (MGT-222-AC5). */
+export const IMPORT_NOTICE = "im_w_other_property";
 
 /** Columns on the confirm-step preview. Other errors stay on the status cell. */
 export type PreviewColumn = "property" | "space" | "tenant" | "rent";
@@ -639,6 +649,8 @@ export function issuePreviewColumns(issue: ImportIssue): PreviewColumn[] {
       return ["tenant"];
     case "im_e_exists":
     case "im_e_property_which":
+    case "im_e_other_property":
+    case "im_e_other_property_new":
     case "im_e_owner_property":
     case "im_e_owner_several":
     case "im_e_owner_current":
@@ -661,9 +673,13 @@ export type ExistingIndex = {
   properties: Map<string, { id: string; addressKey: string }>;
   /** Only names that more than one property has. */
   namesakes: Map<string, { id: string; addressKey: string }[]>;
+  /** Property id → its name, also for units that an address finds in a property the file doesn't name. */
+  propertyNames: Map<string, string>;
+  /** Names of properties this file makes, whichever row comes first (planRows). */
+  coming: Set<string>;
   units: Map<string, { id: string; propertyId: string; mode: SpaceKind }>;
   /** The same units by property and label: a property made on the 3.0 page has no address yet, so no address finds its units. */
-  unitsByLabel: Map<string, { id: string; propertyId: string; mode: SpaceKind }>;
+  unitsByLabel: Map<string, { id: string; propertyId: string; mode: SpaceKind; addressKey?: string }>;
   rooms: Map<string, { id: string; unitId: string }>;
   /** Labels, exactly as saved, that an archived unit (`property id\nlabel`) or room (`unit id\nlabel`) still holds. */
   archived: Set<string>;
@@ -710,6 +726,8 @@ export function emptyIndex(): ExistingIndex {
   return {
     properties: new Map(),
     namesakes: new Map(),
+    propertyNames: new Map(),
+    coming: new Set(),
     units: new Map(),
     unitsByLabel: new Map(),
     rooms: new Map(),
@@ -748,6 +766,9 @@ export type RowPlan = {
 
 export function planRows(rows: ParsedImportRow[], index: ExistingIndex, sameOwners?: SameOwners): RowPlan[] {
   const plans: RowPlan[] = [];
+  for (const row of rows) {
+    if (!rowHasError(row) && row.propertyName && row.addressKey && row.unitLabel && !index.properties.has(row.propertyName) && !index.units.has(`${row.addressKey}\n${row.unitLabel}`)) index.coming.add(row.propertyName);
+  }
   for (const row of rows) {
     const plan = planOne(row, index, sameOwners);
     if (!plan.blocked) rememberPlan(index, plan);
@@ -829,16 +850,21 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     return base;
   }
   const own = named && (!named.addressKey || named.addressKey === row.addressKey) ? named.id : "";
-  const labelled = own ? index.unitsByLabel.get(unitLabelKey(own, row.unitLabel)) : undefined;
-  // Two properties can stand at one address: the one the row names comes first.
-  const atAddress = labelled && named?.addressKey === row.addressKey ? labelled : index.units.get(ukey);
-  if (atAddress && labelled && atAddress.id !== labelled.id) {
-    // The name leads to one unit and the address to another.
-    issues.push({ line: row.line, severity: "error", key: "im_e_exists", vars: { v: row.propertyName } });
+  const namedUnit = named ? index.unitsByLabel.get(unitLabelKey(named.id, row.unitLabel)) : undefined;
+  // Two properties can stand at one address: the one the row names comes first. An imported unit keeps the address of its file.
+  const atAddress = namedUnit && (named?.addressKey === row.addressKey || namedUnit.addressKey === row.addressKey) ? namedUnit : index.units.get(ukey);
+  const existingUnit = atAddress ?? (own ? namedUnit : undefined);
+  // MGT-222-AC5: the address leads to a unit of another property than the one the row names. The property decides whose
+  // report the rent goes into, so the row is refused when there is a property of that name, and says so when there isn't.
+  const elsewhere = existingUnit && existingUnit.propertyId !== named?.id ? { a: index.propertyNames.get(existingUnit.propertyId) ?? "", b: row.propertyName } : null;
+  // The way on through the named property holds only when that property is saved already.
+  const refusal = named && !named.id.startsWith("new-property:") ? "im_e_other_property" : "im_e_other_property_new";
+  if (elsewhere && (named || index.coming.has(row.propertyName))) {
+    issues.push(elsewhere.a === elsewhere.b ? { line: row.line, severity: "error", key: "im_e_property_which", vars: { v: row.propertyName } }
+      : { line: row.line, severity: "error", key: refusal, vars: elsewhere });
     base.blocked = true;
     return base;
   }
-  const existingUnit = atAddress ?? labelled;
   if (existingUnit && existingUnit.mode !== row.kind) {
     issues.push({ line: row.line, severity: "error", key: "im_e_mode" });
     base.blocked = true;
@@ -909,6 +935,12 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     }
   } else base.vacant = true;
   if (planIsDuplicate(base)) issues.push({ line: row.line, severity: "warn", key: "im_row_exists" });
+  else if (elsewhere && base.createLease) issues.push({ line: row.line, severity: "warn", key: IMPORT_NOTICE, vars: elsewhere });
+  else if (elsewhere) {
+    // The notice speaks of a lease. Without one, the row would give the other property a room or an owner.
+    issues.push({ line: row.line, severity: "error", key: refusal, vars: elsewhere });
+    base.blocked = true;
+  }
   return base;
 }
 
@@ -959,8 +991,7 @@ function remember(index: ExistingIndex, plan: RowPlan) {
     propertyId = propertyId ?? `new-property:${row.propertyName}`;
     plan.propertyId = propertyId;
     index.properties.set(row.propertyName, { id: propertyId, addressKey: row.addressKey });
-  } else if (propertyId && !index.properties.has(row.propertyName)) {
-    index.properties.set(row.propertyName, { id: propertyId, addressKey: row.addressKey });
+    index.propertyNames.set(propertyId, row.propertyName);
   }
   const ukey = `${row.addressKey}\n${row.unitLabel}`;
   let unitId = plan.unitId;
@@ -1067,7 +1098,6 @@ export type ImportResult = {
   reused: { units: number; tenants: number; leases: number };
   /** Confirmed rows that already existed and were not inserted again. */
   duplicateRows: number;
-  openingMinor: number;
   errors: ImportIssue[];
   warnings: ImportIssue[];
 };
@@ -1077,7 +1107,6 @@ export function totalsFromPlans(plans: RowPlan[], fileName: string, dryRun: bool
   const reused = { units: 0, tenants: 0, leases: 0 };
   const errors: ImportIssue[] = [];
   const warnings: ImportIssue[] = [];
-  let openingMinor = 0;
   let duplicateRows = 0;
   // A confirmed file is one write. One blocked row means none of the counts were saved.
   const writeNothing = !dryRun && plans.some((plan) => plan.blocked);
@@ -1098,9 +1127,8 @@ export function totalsFromPlans(plans: RowPlan[], fileName: string, dryRun: bool
     if (plan.reuseLease) reused.leases += 1;
     if (plan.vacant) created.vacant += 1;
     if (planIsDuplicate(plan)) duplicateRows += 1;
-    openingMinor += plan.row.openingMinor;
   }
-  return { dryRun, fileName, created, reused, duplicateRows, openingMinor, errors, warnings };
+  return { dryRun, fileName, created, reused, duplicateRows, errors, warnings };
 }
 
 /** A confirmed row that matched data already stored, so this import does not insert it again. */
@@ -1175,36 +1203,24 @@ function dateField(line: number, field: "startDate" | "endDate", raw: string, is
     return null;
   }
   if (!text) return null;
-  const serial = excelSerialDate(text);
-  if (serial) return serial;
-  const roc = rocDate(text);
-  if (roc) {
-    if (roc === "invalid") issues.push({ line, severity: "error", key: "im_e_date", vars: { v: shown(text) }, fields: [field] });
-    return roc === "invalid" ? null : roc;
-  }
-  const western = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(text);
-  const iso = western ? calendarDate(Number(western[1]), Number(western[2]), Number(western[3])) : null;
-  if (!iso || iso === "invalid") {
-    issues.push({ line, severity: "error", key: "im_e_date", vars: { v: shown(text) }, fields: [field] });
-    return null;
-  }
+  const iso = importDateIso(text);
+  if (!iso) issues.push({ line, severity: "error", key: "im_e_date", vars: { v: shown(text) }, fields: [field] });
   return iso;
 }
 
+/** ROC 80. A two-digit year such as 「26/12/1」 reads as ROC 26, 1937: no lease here is that old, so the person corrects the cell. */
+const LEASE_DATE_FROM = "1991-01-01";
+
 /**
- * B-058 grid display: one of the importer's own accepted date forms (Excel serial, the regional year form, Y-M-D)
- * as ISO, or null when the text is none of them. Same readers as dateField; nothing new is accepted here.
+ * A lease's start or end in one of the accepted forms (Excel serial, the regional year form, Y-M-D) as ISO, or null.
+ * The import and the B-058 grid both read with it.
  */
 export function importDateIso(raw: string): string | null {
   const text = raw.normalize("NFKC").trim().replace(/\s+/g, "");
   if (!text || text.length > IMPORT_FIELD_MAX) return null;
-  const serial = excelSerialDate(text);
-  if (serial) return serial;
-  const roc = rocDate(text);
-  if (roc) return roc === "invalid" ? null : roc;
   const western = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(text);
-  const iso = western ? calendarDate(Number(western[1]), Number(western[2]), Number(western[3])) : null;
-  return iso && iso !== "invalid" ? iso : null;
+  const iso = excelSerialDate(text) ?? rocDate(text) ?? (western ? calendarDate(Number(western[1]), Number(western[2]), Number(western[3])) : null);
+  return iso && iso !== "invalid" && iso >= LEASE_DATE_FROM ? iso : null;
 }
 
 function excelSerialDate(text: string) {

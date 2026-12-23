@@ -63,7 +63,7 @@ export async function rejectReport(input: Session, body: unknown, deps: Deps = {
       if (error.key === "errors.paymentState") {
         // The report is no longer waiting: an earlier attempt whose reply was lost succeeded, or someone else acted.
         const now = await (deps.read ?? brandPayConfirm)(session, paymentId).catch(() => null);
-        if (now?.state === "ready" && now.status === "rejected") return { ok: true };
+        if (now?.state === "ready" && now.status === "rejected") return now.same ? { ok: false, reason: "changed" } : { ok: true };
         if (now?.state === "ready" && (now.status === "withdrawn" || now.status === "replaced")) return { ok: false, reason: "changed" };
         return { ok: false, reason: "failed" };
       }

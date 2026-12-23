@@ -86,7 +86,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   } : undefined;
   // B-057 S4 (daily_ops_pay_confirm ON only): the 確認已繳款 panel for ?confirm=, and the empty-month line.
   let bannerError = moneyConfirmBannerError(session, undefined, params.error);
-  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; confirmed?: React.ReactNode; rejectedToast: boolean; rejectedRetryHref?: string;
+  let ops: { payConfirm: true; panel: React.ReactNode; emptyMonth: string; confirmed?: React.ReactNode; rejectedToast: boolean | "same"; rejectedRetryHref?: string;
     rejectedHistory: { leaseId: string; data: RejectedHistory } | null; proxyAudit?: ProxyMoneyAudit } | null = null;
   if (payConfirm) {
     let panel: React.ReactNode = null;
@@ -106,7 +106,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
         ? (await paymentLineNotes(session, [confirmedPanel.id])).get(confirmedPanel.id) : undefined;
       panel = <PayConfirmDrawer lineNote={lineNote} error={params.error} screenshot={screenshot} session={session} panel={confirmedPanel} closeHref={closeHref}
         retryHref={`${closeHref}&confirm=${encodeURIComponent(params.confirm)}`} returnTo={moneyHref(data.month, data.tab)} action={actionConfirmPayment}
-        reject={rejectable ? { doneHref: `${closeHref}&done=rejected` } : undefined} />;
+        reject={rejectable ? { doneHref: `${closeHref}&done=rejected` } : undefined} sameHref={`${closeHref}&done=same`} />;
     }
     const proxyDone = params.proxyDone && isUuid(params.proxyDone) ? params.proxyDone : undefined;
     const leases = data.bills.state === "ready" ? data.bills.rows.map(row => row.leaseId) : [];
@@ -117,9 +117,9 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
     const confirmedNote = confirmed && confirmedId ? (await paymentLineNotes(session, [confirmedId])).get(confirmedId.toLowerCase()) : undefined;
     ops = { ...(proxyAudit ? { proxyAudit } : {}), payConfirm: true, panel,
       ...(confirmed ? { confirmed: <ConfirmedLine payment={confirmed} locale={session.locale} lineNote={confirmedNote} proxied={params.confirmed === undefined} /> } : {}), emptyMonth: payConfirmCopy(session.locale).emptyMonth.replace("{月}", String(Number(data.month.slice(5)))),
-      rejectedToast: params.done === "rejected",
+      rejectedToast: params.done === "same" ? "same" : params.done === "rejected",
       // An unavailable reports read can fall back to the all tab. Retry the requested view instead.
-      ...(params.done === "rejected" ? { rejectedRetryHref: moneyHref(data.month, moneyTab(params.tab), params.cursor) } : {}),
+      ...(params.done === "rejected" || params.done === "same" ? { rejectedRetryHref: moneyHref(data.month, moneyTab(params.tab), params.cursor) } : {}),
       // MGT-169-AC3: the 看紀錄 of a row's reports that were not accepted, read only for ?rlog=<leaseId>.
       rejectedHistory: params.rlog && isUuid(params.rlog) ? { leaseId: params.rlog.toLowerCase(), data: await rejectedReportHistory(session, params.rlog, data.month) } : null };
   }

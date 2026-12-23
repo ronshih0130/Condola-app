@@ -9,6 +9,7 @@ import postcss from "postcss";
 import { ACCOUNT_PHONE_MASK, accountRead, type AccountRead } from "./b073-account";
 import { FlowError } from "./errors";
 import { brandV3AcctCopy } from "../i18n/lanes/brand-v3-r5-acct";
+import { passwordOtherDevicesCopy } from "../i18n/lanes/password-other-devices";
 import { brandV3NotifyCopy } from "../i18n/lanes/brand-v3-r5-notify";
 import { makeT } from "../i18n";
 import { ACCOUNT_CSS_HREF, AccountError, AccountLayout, AccountLoading, accountLocaleHref } from "../components/v3/m/settings/account";
@@ -194,6 +195,7 @@ function pageMocks(read: AccountRead, cookies: Record<string, string> = {}) {
     "../../../password-field": { PasswordFields: box("password-fields") },
     "../../../../i18n": requireHere("../i18n"),
     "../../../../i18n/lanes/brand-v3-r5-acct": { brandV3AcctCopy },
+    "../../../../i18n/lanes/password-other-devices": requireHere("../i18n/lanes/password-other-devices"),
     "../../../../i18n/staff-profile": requireHere("../i18n/staff-profile"),
     "../../../../server/b073-account": { accountRead: async (session: Session, options: unknown) => { calls.session = session; calls.options = options; return read; } },
     "../../../../server/auth-actions": { actionBeginMfa: "actionBeginMfa", actionChangePassword: "actionChangePassword", actionConfirmMfa: "actionConfirmMfa",
@@ -278,6 +280,35 @@ test("MGT-137 v3 page shell: own stylesheet, the lead as the header, today's res
   assert.match(renderToStaticMarkup(suspense.props.fallback), /data-testid="account-loading"/);
   // The stylesheet is loaded only by the v3 page; the flag-OFF page never references it.
   assert.doesNotMatch(read("src/app/m/account/page.tsx"), /settings-account\.css/);
+});
+
+test("a saved password whose other devices are still signed in has its own sentence, and an empty form", async () => {
+  const { mod } = await section(staff("admin"), ready());
+  const shell = (saved?: string) => {
+    const tree = mod.AccountV3Page({ session: staff("admin"), params: saved ? { saved } : {} });
+    return renderToStaticMarkup(<>{(tree.props as { children: React.ReactElement[] }).children.slice(0, -1)}</>);
+  };
+  const sentence = "密碼已更新，但其他裝置可能仍在登入狀態。請按「登出其他裝置」。";
+  assert.ok(shell("devices").includes(`<div class="alert warn" role="status">${sentence}</div>`));
+  assert.doesNotMatch(shell("devices"), /alert ok/);
+  assert.ok(!shell("1").includes(sentence) && !shell().includes(sentence));
+  assert.equal(passwordOtherDevicesCopy("zh-TW").account, sentence);
+  assert.ok(sentence.includes(`「${makeT("zh-TW")("i_sign_out_others")}」`), "the name of the button");
+  // The sentences name the buttons as every shell shows them.
+  for (const key of ["i_sign_out", "s_66ab2dd", "i_logout"]) {
+    assert.ok(passwordOtherDevicesCopy("zh-TW").login.includes(`「${makeT("zh-TW")(key)}」`), key);
+    assert.ok(passwordOtherDevicesCopy("en").login.includes(`"${makeT("en")(key)}"`), key);
+  }
+  assert.ok(passwordOtherDevicesCopy("en").account.includes(`"${makeT("en")("i_sign_out_others")}"`));
+  // The fields: never a value from the server, and a new form after each kind of saved password.
+  const html = (await section(staff("admin"), ready(), { saved: "devices" })).html;
+  const current = html.match(/<input[^>]*name="current"[^>]*>/)?.[0];
+  assert.ok(current && !current.includes("value="), current);
+  for (const file of ["src/components/v3/m/settings/account-page.tsx", "src/app/m/account/page.tsx"]) {
+    assert.match(read(file), /<form key=\{params\.saved\}[^>]*action=\{actionChangePassword\}/, file);
+  }
+  // Both versions of the page say it.
+  assert.match(read("src/app/m/account/page.tsx"), /params\.saved === "devices"[^\n]*passwordOtherDevicesCopy\(session\.locale\)\.account/);
 });
 
 test("MGT-137-AC2 sources: the v3 page imports no company-wide control and no reminder read; no new API route", () => {

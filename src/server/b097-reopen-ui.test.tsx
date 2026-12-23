@@ -80,6 +80,29 @@ test("RV-REOPENED (VEN-29-AC5, row 990): reason, 待約時間 and one scheduling
   assert.doesNotMatch(html, /data-testid="vendor-case-report"/);
 });
 
+test("VEN-29-AC6: a reopened case that waits for the tenant says so, and nothing else about a time", async () => {
+  const { VendorCaseView } = await import("../components/v3/vendor/vendor-case");
+  type Props = Parameters<typeof VendorCaseView>[0];
+  const show = (over: Partial<Props>) => renderToStaticMarkup(<VendorCaseView locale="zh-TW" token={token} heading="漏水" company="安居物業"
+    stage="open" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} report visitWaits {...over} />);
+  const waits = "本案已重開。租客確認方便的時段後，即可再約時間。";
+  const agreed: Props["visit"] = { choice: "home", slots: ["weekend"], state: "agreed", start: "2026-12-10T02:00:00Z", phoneAgreed: false, timezone: "Asia/Taipei", blocker: "no_choice" };
+  const reopened = { date: "12/2", reason: "仍漏水" }, dispatch = { address: "台北市", contactWindow: "", status: "處理中" };
+  // Whatever the page still knows: a visit that is over, an approved estimate, a reopen without recorded facts.
+  for (const over of [{ reopened }, { reopened, dispatch }, {}, { visit: agreed, dispatch }, { visit: agreed, reopened }, { estimate: { kind: "approved" } }] as Partial<Props>[]) {
+    const html = show(over);
+    assert.equal(html.split(waits).length, 2, JSON.stringify(over));
+    assert.doesNotMatch(html.replace(waits, ""), /href="[^"]*\/time"|約時間|2026-12-10|到場。|時間已確認/, JSON.stringify(over));
+  }
+  assert.match(show({}), new RegExp(`<h1>${waits}</h1>`));
+  assert.ok(!show({ stage: "accept", reopened }).includes(waits), "first the vendor takes the work");
+  // Not waiting: a time agreed with a tenant who left since stays on the page, with no new one to offer.
+  const kept = show({ visitWaits: false, visit: agreed, dispatch });
+  assert.match(kept, /2026-12-10 10:00/);
+  assert.doesNotMatch(kept, /b095-case-visit/);
+  assert.doesNotMatch(show({ visitWaits: false, visit: { ...agreed, state: "none", start: null }, dispatch }), /b095-case-visit/);
+});
+
 test("VEN-29-AC5: the re-dispatched case shows its reopen lead and still requires acceptance", async () => {
   const { VendorCaseView } = await import("../components/v3/vendor/vendor-case");
   const html = renderToStaticMarkup(<VendorCaseView locale="zh-TW" token={token} heading="漏水" company="安居物業"

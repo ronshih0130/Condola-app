@@ -1,3 +1,4 @@
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import * as crypto from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -7,7 +8,10 @@ import * as names from "../lib/cookie-names";
 import * as auth from "./auth";
 import * as card from "./invite-accept-v3";
 import { phoneAlias } from "./line/phone-return";
+import * as person from "./person-lock";
 import * as origin from "./public-origin";
+import * as terms from "./shown-terms";
+import * as shown from "../lib/shown-terms";
 import * as entry from "./sign-out";
 import * as totp from "./totp";
 
@@ -29,6 +33,7 @@ test("PLT-34 an enabled factor takes precedence over company enrolment", async (
     if (sql.includes("FROM user_mfa")) return { rows: [{ enabled, totp_secret: enabled ? totp.randomBase32() : null }] };
     if (sql.includes("FROM org_members")) return { rows: [{ required }] };
     if (sql.includes("SELECT email FROM auth.users")) return { rows: [] };
+    if (/^(BEGIN|COMMIT|SET LOCAL lock_timeout = '3s')$/.test(sql) || sql.endsWith("FOR NO KEY UPDATE")) return { rows: [] };
     if (sql.includes("INSERT INTO auth_challenges")) {
       assert.match(sql, /interval '10 minutes'/);
       assert.match(sql, /'email'/);
@@ -38,7 +43,8 @@ test("PLT-34 an enabled factor takes precedence over company enrolment", async (
     if (sql.includes("FROM auth_challenges")) return { rows: [challenges.get(args[0])] };
     assert.fail("unexpected sign-in operation");
   };
-  const core = load<typeof auth>("./auth.ts", { "node:crypto": crypto, "./totp": totp, "./db": { query } });
+  const core = load<typeof auth>("./auth.ts", { "node:crypto": crypto, "./totp": totp, "./person-lock": person,
+    "./db": { query, withClient: (run: (client: unknown) => unknown) => run({ query }) } });
   const decide = () => core.signInChallenge(user, "", true, { invitationId });
   const first = await decide();
   assert.ok(first?.step === "2fa");
@@ -76,7 +82,7 @@ function request(kind: "tenant" | "owner" | "team_member" = "tenant", step = "2f
     "./org-scope": { clearStoredEnvChoice: () => {} }, "./portal-role": names, "./joined-company": { staysAtStaffCompany: async () => false },
     "./session": { readSession: async () => null },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
-    "./invite-accept-v3": card, "./line/phone-return": { phoneAlias },
+    "./invite-accept-v3": card, "./line/phone-return": { phoneAlias }, "./shown-terms": terms, "../lib/shown-terms": shown,
     "./auth": {
       ...auth,
       describeInvite: async () => ({ kind, state: "ready" }),
@@ -111,6 +117,7 @@ test("PLT-56 owner and tenant actions set only a challenge before continuing", a
   for (const mode of ["create", "signin"]) {
     form.set("mode", mode);
     form.set("consent", "on");
+    form.set(shown.SHOWN_TERMS_FIELD, await terms.shownTerms());
     const v3 = request("owner");
     await v3.expectStep(v3.actions.actionAcceptInviteV3(form), "/consent/portal?next=%2Fo%2Fstatements&v=3");
   }
@@ -144,7 +151,7 @@ test("OWN-37-AC4 an Email join opens the invitation's company, also after the se
 test("PLT-34 staff join opens enrolment before staff entry", async () => {
   const { actions, expectStep } = request("team_member", "enroll");
   await expectStep(actions.actionAcceptTeamJoin({ token: crypto.randomBytes(32).toString("base64url"),
-    name: "", password: "", confirm: "", consent: true }));
+    name: "", password: "", confirm: "", consent: true, shown: await terms.shownTerms() }));
 });
 
 test("MGT-159 signup and confirmation actions return to firm setup after the second step", async () => {

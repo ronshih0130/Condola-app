@@ -1,7 +1,8 @@
-// Crons: 09:00 reminders and LINE, 03:00 ID-photo purge (Taipei); every 15 min waiting LINE messages.
-// Under 4 KB, no database driver. TTFs: watermark.
+// Taipei: 09:00 reminders and LINE, 03:00 ID-photo purge; every 15 min waiting LINE.
+// Under 4 KB, no database driver.
 import { default as handler } from "./.open-next/worker.js";
 import { coldStart } from "./cold-start.mjs";
+import { staleForms } from "./stale-form.mjs";
 import cjkFont from "./public/fonts/DroidSansFallback-subset.ttf";
 import latinFont from "./src/server/fonts/DejaVuSans.ttf";
 
@@ -19,7 +20,7 @@ function siteRequest(env, pathname) {
   });
 }
 
-// PLT-34: also expire a .condola.app copy of condola_org.
+// PLT-34: also expire a .condola.app copy.
 async function site(request, env, ctx) {
   const response = await handler.fetch(request, env, ctx);
   if (env.CONDOLA_ENV === "production" && response.headers.getSetCookie()
@@ -30,7 +31,7 @@ async function site(request, env, ctx) {
 }
 
 const worker = coldStart({
-  fetch: site,
+  fetch: staleForms(site),
   async scheduled(controller, env, ctx) {
     const secret = env.CRON_SECRET || "";
     if (controller.cron === REMINDER_CRON) {

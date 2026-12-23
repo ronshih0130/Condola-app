@@ -111,6 +111,15 @@ function withoutReportMonth(name: string, entries: TraceEntry[]): TraceEntry[] {
     ? { ...entry, text: parts.reduce((text, [now, before]) => { assert.equal(text.split(now).length, 2, now); return text.replace(now, before); }, String(entry.text)) } : entry);
 }
 
+/** MGT-226 came after the fixture: the lease's report lock, and the read of the reports that still wait. */
+function withoutReportCheck(name: string, entries: TraceEntry[]): TraceEntry[] {
+  const lock = "SELECT pg_advisory_xact_lock(hashtextextended('b087:' || $1::uuid::text || ':' || $2::uuid::text, 0))";
+  const isRead = (entry: TraceEntry) => /^SELECT p\.id::text, p\.lease_id::text AS "leaseId",[\s\S]* AND p\.source='tenant_portal' AND p\.status='submitted' ORDER BY p\.submitted_at,p\.id$/.test(String(entry.text));
+  const recorded = name === "success" || name === "first";
+  assert.deepEqual([entries.filter((entry) => entry.text === lock).length, entries.filter(isRead).length], [1, recorded ? 1 : 0], `${name}: one report lock, one read before a new payment`);
+  return entries.filter((entry) => entry.text !== lock && !isRead(entry));
+}
+
 async function tenant() {
   const userId = randomUUID(), sessionId = randomUUID(), consent = buildStoredConsent("signup");
   await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [userId, `${randomUUID()}@example.test`]);
@@ -211,7 +220,7 @@ test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query t
     const r = await spied("observe", fn);
     assert.equal(r.result.status, expect, `${name}: ${r.result.status === "rejected" ? String(r.result.reason) : "fulfilled"}`);
     assert.ok(r.trace.length > 5, `${name}: the spy recorded the call`);
-    traces[name] = normalizeTrace(withoutReportMonth(name, withoutPaidDateCheck(r.trace)));
+    traces[name] = normalizeTrace(withoutReportCheck(name, withoutReportMonth(name, withoutPaidDateCheck(r.trace))));
   };
   await results(false);
   const a = await lease("TWD", "b0780000-0000-4000-8000-0000000000a1");

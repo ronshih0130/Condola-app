@@ -70,7 +70,8 @@ test("B-041 S-a2.5 server lineage: Email challenges say email, MFA completion is
   const auth = readFileSync("src/server/auth.ts", "utf8"), line = readFileSync("src/server/line/login-link.ts", "utf8");
   // Challenge provenance is written when the challenge opens; the Email sign-in path passes its (Email) lineage.
   assert.match(auth, /INSERT INTO auth_challenges \(user_id, purpose, remember, totp_secret, expires_at, b041_auth_method, b041_owner_id, b041_owner_generation, b041_flow_id\)/);
-  assert.equal(auth.match(/openChallenge\(userId, "(?:2fa|enroll)", remember, (?:undefined|secret), challengeLineage\(context\)\)/g)?.length, 2);
+  // Spec-Change: person-lock.ts. The challenge also carries what the sign-in relied on, compared under the person's row.
+  assert.equal(auth.match(/openChallenge\(userId, "(?:2fa|enroll)", remember, (?:undefined|secret), challengeLineage\(context\), context\)/g)?.length, 2);
   // completeSecondFactor: no autocommit query() and no separately committed createSession/writeAudit.
   const complete = auth.slice(auth.indexOf("export async function completeSecondFactor"), auth.indexOf("async function sandboxOnlyAccount"));
   assert.match(complete, /client\.query\("BEGIN"\)/);

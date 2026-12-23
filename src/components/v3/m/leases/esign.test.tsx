@@ -478,6 +478,7 @@ test("MGT-172 frame 4: lease page renders leaseCreated and today's send form, ne
     "@/components/v3/m/leases/create-invite-banner-rules": { createInviteBannerData },
     "@/i18n/lanes/brand-v3-mgt172": { mgt172Copy },
     "@/server/room-invite": { roomInviteEnabledForOrg: async () => true },
+    "@/server/waiting-report-rows": { waitingReportRows: async () => [] },
     "@/server/esign/create-signing-state": { readCreateSigningBannerState: async (_session: unknown, leaseId: string) => { receiptReads.push(leaseId); return outcome; } },
     "@/server/real-email-lane": { realEmailLaneEnabled: (orgId: string) => { assert.equal(orgId, session.orgId); return emailEnabled; } },
     "@/components/v3/settlement-r3mo/entry": { SettlementEntry: empty },

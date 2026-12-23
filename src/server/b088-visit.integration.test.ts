@@ -164,7 +164,11 @@ test("B-088 ACLs: tables revoked with RLS on; only service_role executes the thr
   }
   const config = (await db.query(`SELECT proname,proconfig,prosecdef FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname LIKE 'b088\\_%' ORDER BY proname`)).rows;
   for (const row of config) {
-    const writer = row.proname === "b088_record_visit" || row.proname === "b088_respond_time";
+    // Spec-Change: review of #676 (CoS 2026-12-22): the three writes that name the reopen they answer wait 3 s for a lock like the other two.
+    // Spec-Change: MGT-205-AC2, AC4 (CoS 2026-12-22): so do b088_staff_record_answer and b088_change_answer.
+    // Spec-Change: MGT-205-AC8 (CoS 2026-12-23): and b088_staff_agree, which saves that answer together with the time.
+    const writer = ["b088_record_visit", "b088_respond_time", "b088_choose_again", "b088_vendor_phone", "b088_staff_phone",
+      "b088_staff_record_answer", "b088_change_answer", "b088_staff_agree"].includes(row.proname);
     assert.deepEqual(row.proconfig, writer ? ["search_path=pg_catalog, pg_temp", "lock_timeout=3s"] : ["search_path=pg_catalog, pg_temp"], row.proname);
     assert.equal(row.prosecdef, row.proname !== "b088_slots_ok", row.proname);
   }

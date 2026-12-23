@@ -1,6 +1,8 @@
 import React from "react";
 import { redirect } from "next/navigation";
+import { leaseOpenHref } from "../../../lib/lease-open";
 import { endedLeaseHome } from "../../../lib/tenant-pay-home";
+import { tenantOwnLease } from "../../../server/tenant-own-lease";
 import { tenantEndedLeaseDetail } from "../../../server/tenant-lease-history";
 import type { Session } from "../../../server/types";
 import { ownerPrivacy } from "../../../server/auth";
@@ -50,7 +52,9 @@ export function TenantLandingNotice({ session, landing, line }: { session: Sessi
 /** The newest rejected report on this lease, for the 繳款 own-page check (redo shown for exactly that payment). */
 export async function newestRejectedPayment(session: Session, leaseId: string): Promise<string | null> {
   const history = await tenantPaymentHistory(session, leaseId, { view: "current", turn: true });
-  return history.state === "ready" ? history.reports.find(report => report.status === "rejected")?.id ?? null : null;
+  // MGT-226: with a newer report that was already recorded, nobody has to report again.
+  const newest = history.state === "ready" ? history.reports.find(report => report.status === "rejected" || report.status === "recorded") : undefined;
+  return newest?.status === "rejected" ? newest.id : null;
 }
 
 /**
@@ -71,14 +75,19 @@ export async function endedLeasePaymentPath(session: Session, params: TenantLand
  * Page entry for a tenant notification landing (Codex code r1): the notification's lease is resolved BEFORE the picker
  * fallback, so a lost lease is N-DEEP (never 「i_empty」 or a redirect to the lease chooser) and a held lease is shown
  * even with several leases and no picker cookie. `none`: not a notification landing; the page uses selectedLease.
- * `page: "pay"`: a payment link of an ended lease goes on to that lease's own page (TEN-59-AC1).
+ * `page: "pay"`: a payment link of an ended lease goes on to that lease's own page (TEN-59-AC1); one of the tenant's own leases
+ * in another company opens that company first (TEN-64-AC7), since the page reads the open company only.
  */
 export async function tenantNotificationScope(session: Session, searchParams: Promise<TenantLandingParams>, page?: "pay"): Promise<
   { state: "none" } | { state: "ok"; lease: LeaseRow } | { state: "denied"; page: React.ReactNode }> {
   const params = await searchParams;
+  const requested = one(params, "lease");
+  if (page === "pay" && requested && isUuid(requested) && one(params, "opened") !== "1") {
+    const own = await tenantOwnLease(session, requested);
+    if (own && own.orgId !== session.orgId) redirect(leaseOpenHref(own.leaseId, `/t/pay?${new URLSearchParams(Object.entries(params).flatMap(([key, value]) => typeof value === "string" ? [[key, value]] : []))}`));
+  }
   const ended = page === "pay" ? await endedLeasePaymentPath(session, params) : null;
   if (ended) redirect(ended);
-  const requested = one(params, "lease");
   if (one(params, "via") !== "n" || !requested || !isUuid(requested)) return { state: "none" };
   const landed = await tenantLanding(session, params, requested.toLowerCase());
   if (landed.state === "denied") return landed;

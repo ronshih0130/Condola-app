@@ -8,14 +8,16 @@ import type { RepairCreateState, RepairDraft } from "../../../server/b088-visit-
  * B-088 RT-REPAIR-NEW (TEN-56-AC1), used only with brand_v3 and tenant_visit ON.
  * B-128 adds optional category chips (TEN-56-AC11); existing fields and visit requirements stay intact.
  * Existing words arrive in `labels`; category copy is verbatim Round 25. A failed save keeps the draft
- * and shows the existing GS-02 retry line. A missing visit choice/slot shows the required-fields line.
+ * and shows the existing GS-02 retry line. A missing slot shows the required-fields line. 在家 is the only choice until
+ * 授權進入 can name who opens the door (MGT-205-AC9); the form says whom to ask instead.
  * The draft lives only in this page's state.
  */
 export type NewRepairLabels = {
   heading: string;
   short: string; titlePlaceholder: string; detail: string; submit: string; required: string;
-  visitLabel: string; home: string; entry: string; entryNote: string; slotsLabel: string;
+  visitLabel: string; home: string; nobodyHome: string; slotsLabel: string;
   slots: { value: string; label: string }[]; saveFailed: string; retry: string;
+  /** Why this person can't report a repair here, by the key that createTicket refuses with. */ refused: Record<string, string>;
 };
 type Action = (state: RepairCreateState, formData: FormData) => Promise<RepairCreateState>;
 
@@ -37,8 +39,8 @@ export function NewRepairVisitForm({ leaseId, requestId, action, labels, initial
     {helperDraft ? <input type="hidden" name="helperDraft" value={helperDraft} /> : null}
     <h3>{labels.heading}</h3>
     {state ? <div className="alert bad" role="alert" data-testid={state.error === "errors.required" ? "repair-visit-required" : "repair-visit-failed"}>
-      <p>{state.error === "errors.required" ? labels.required : labels.saveFailed}</p>
-      {state.error === "errors.required" ? null : <button className="t-rp-outline" type="submit" disabled={pending} data-testid="repair-visit-retry">{labels.retry}</button>}
+      <p>{state.error === "errors.required" ? labels.required : labels.refused[state.error] ?? labels.saveFailed}</p>
+      {state.error === "errors.required" || labels.refused[state.error] ? null : <button className="t-rp-outline" type="submit" disabled={pending} data-testid="repair-visit-retry">{labels.retry}</button>}
     </div> : null}
     <RepairCategoryField initial={draft?.repairCategory} />
     <div className="fg">
@@ -52,9 +54,9 @@ export function NewRepairVisitForm({ leaseId, requestId, action, labels, initial
     <fieldset className="fg t-rp-visit" data-testid="repair-visit">
       <legend className="f">{labels.visitLabel}</legend>
       <input type="hidden" name="requestId" value={draft?.requestId || requestId} />
-      <label className="t-rp-option"><input type="radio" name="visit" value="home" required defaultChecked={draft?.visit === "home"} /> {labels.home}</label>
-      <label className="t-rp-option"><input type="radio" name="visit" value="authorised_entry" required defaultChecked={draft?.visit === "authorised_entry"} /> {labels.entry}</label>
-      <p className="t-rp-muted">{labels.entryNote}</p>
+      <input type="hidden" name="visit" value="home" />
+      <p>{labels.home}</p>
+      <p className="t-rp-muted">{labels.nobodyHome}</p>
     </fieldset>
     <fieldset className="fg t-rp-visit" data-testid="repair-visit-slots">
       <legend className="f">{labels.slotsLabel}</legend>

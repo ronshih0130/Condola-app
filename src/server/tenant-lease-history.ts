@@ -45,6 +45,10 @@ export async function tenantEndedLeaseList(s:Session,cursor?:string):Promise<Ten
  }),{orgId:s.orgId,environment:s.environment},{readOnly:true});}catch(error){logServerError('tenant_ended_lease_list',error);return unavailable;}
 }
 
+/** TEN-64: the same leases and the same checks for the reader of their open bills (ended-lease-bills.ts). */
+export const endedLeaseScope={valid,args,context,eligibleLease,summarySelect,summaryJoins,currentContext};
+export type EndedLeaseSummaryRow = SummaryRow;
+
 export type TenantLatestClosedLeaseForHandover = {state:'ready';leaseId:string|null}|{state:'unavailable'};
 
 /** Handover only: latest actual closure date first (unknown dates last), then latest id as a stable tie-break. */

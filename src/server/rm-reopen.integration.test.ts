@@ -179,6 +179,13 @@ const tenantRead = (f: Fixture, user = lease.user, sid = tenantSession, org = OR
   await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [org]);
   return (await c.query("SELECT app.rm_reopen_tenant_pending($1,$1,'live',$2,false,$3,$4) r", [org,sid,lease.id,f.ticket])).rows[0].r;
 });
+// Spec-Change: VEN-29-AC6 / TEN-56-AC12 (CoS 2026-12-22): after a reopen the tenant chooses the times again before any time is offered;
+// the answer to a repair that waits has the reason 'answered'.
+async function chooseAgain(f: Fixture) {
+  const r = await svc(lease.user, async c => (await c.query("SELECT app.b088_record_visit($1,$1,'live',$2,false,$3,$4,'answered','home',$5::text[]) r",
+    [ORG_ID, tenantSession, f.ticket, randomUUID(), ["weekday_day"]])).rows[0].r);
+  assert.equal(r.status, "recorded");
+}
 async function reopen(f: Fixture, why = reason, request = randomUUID(), rollback?: Error) {
   return svc(USERS.admin, async c => {
     const r = (await c.query("SELECT app.b097_staff_reopen($1,$1,'live',$2,false,$3,$4,$5) r",
@@ -308,6 +315,8 @@ test("MGT-146-AC5 / VEN-29-AC5: two repeat cycles preserve visits, reopen facts 
   const tenantViews = () => svc(lease.user,async c => (await c.query("SELECT app.b088_tenant_visits($1,$1,'live',$2,false,$3,ARRAY[$4]::uuid[]) r",
     [ORG_ID,tenantSession,lease.id,f.ticket])).rows[0].r);
   assert.doesNotMatch(JSON.stringify([await tenantRead(f),await tenantViews()]),/RM-REOPEN private vendor instruction|reopen_reason|reopenReason/);
+  assert.deepEqual(await proposeVendorVisit(f.token,{requestId:randomUUID(),start:T2,reason:null}),{status:"rejected_state"});
+  await chooseAgain(f);
   const newP = await proposeVendorVisit(f.token,{requestId:randomUUID(),start:T2,reason:null});
   assert.equal(newP.status,"recorded");
   const next = await timeState(f);
@@ -330,7 +339,10 @@ test("MGT-146-AC5 / VEN-29-AC5: two repeat cycles preserve visits, reopen facts 
   assert.equal((await timeState(f)).state,"none"); assert.equal(await tenantRead(f),true);
   assert.equal((await vendorRead(f)).reason,"second cycle");
   assert.deepEqual(await proposals(f),history); assert.deepEqual(await agreements(f),oldAgreements);
-  assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T1})).status,"recorded");
+  assert.deepEqual(await recordVendorPhone(f.token,{requestId:randomUUID(),start:T1}),{status:"rejected_state"});
+  await chooseAgain(f);
+  // Spec-Change: review of #676 (CoS 2026-12-22): the phone record names the reopen its page was read with.
+  assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T1,reopenId:(await loadVendorVisit(f.token))?.reopenId})).status,"recorded");
   assert.equal((await timeState(f)).state,"agreed"); assert.equal(await tenantRead(f),false);
   assert.deepEqual((await agreements(f)).slice(0,1),oldAgreements);
   assert.equal((await db.query("SELECT count(*)::int n FROM public.audit_log WHERE row_id=$1 AND event_type='repair_reopened'",[f.ticket])).rows[0].n,2);
@@ -361,8 +373,9 @@ test("VEN-29-AC2/AC5: the tenant sees only the current turn's agreed visit time"
   const pending = await renderProgress();
   assert.match(pending, /data-stage="working".*安居物業已重開本案，將再安排處理。/);
   assert.doesNotMatch(pending, /師傅將於|22:00|23:00|RM-REOPEN private vendor instruction|RM-REOPEN vendor/);
-
-  assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T2})).status,"recorded");
+  await chooseAgain(f);
+  // Spec-Change: review of #676 (CoS 2026-12-22): the phone record names the reopen its page was read with.
+  assert.equal((await recordVendorPhone(f.token,{requestId:randomUUID(),start:T2,reopenId:(await loadVendorVisit(f.token))?.reopenId})).status,"recorded");
   const rescheduled = await renderProgress();
   assert.match(rescheduled, /data-stage="working"/);
   assert.ok(rescheduled.indexOf(agreedLine(T2, "23:00")) > rescheduled.indexOf('data-stage="working"'));
@@ -416,6 +429,7 @@ test("B118: automatic slot agreement after reopen is current, old automatic agre
   const old = await slotRows(); assert.equal(old.length,1);
   await close(f); assert.equal((await reopen(f)).status,"reopened");
   assert.equal((await timeState(f)).state,"none"); assert.deepEqual(await slotRows(),old);
+  await chooseAgain(f);
   assert.equal((await proposeVendorVisit(f.token,{requestId:randomUUID(),start,reason:null})).status,"recorded");
   assert.equal((await timeState(f)).state,"agreed"); assert.equal(await tenantRead(f),false);
   assert.equal((await slotRows()).length,2); assert.deepEqual((await slotRows()).slice(0,1),old);
@@ -515,7 +529,8 @@ async function reopenBells(f: Fixture) {
     WHERE e.org_id=$1 AND e.ticket_id=$2 AND e.kind='vendor_case_reopened' ORDER BY c.reopened_at,e.id`, [ORG_ID, f.ticket])).rows;
 }
 
-const reopenWrites = ["app.b097_completions", "app.b097_requests", "public.audit_log", "public.maintenance_tickets", "public.ticket_comments"];
+// Spec-Change: VEN-29-AC6 (CoS 2026-12-22): a reopen also writes the private row that voids the earlier visit answer.
+const reopenWrites = ["app.b088_visit_reopens", "app.b097_completions", "app.b097_requests", "public.audit_log", "public.maintenance_tickets", "public.ticket_comments"];
 function changedTables(before: Map<string, string>, after: Map<string, string>) {
   return [...after.keys()].filter(k => after.get(k) !== before.get(k)).sort();
 }
