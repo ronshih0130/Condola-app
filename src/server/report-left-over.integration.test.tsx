@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { closeStatus, monthCloseReadiness } from "./b3-month-close";
 import { query } from "./db";
-import { closeMonth, generateStatement, recordPayment } from "./domain";
+import { closeMonth, confirmPayment, generateStatement, recordPayment } from "./domain";
 import { createExpense } from "./expenses";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { recordStatementVersion } from "./owner-net-ledger";
@@ -184,9 +184,9 @@ test("AC8: the unpaid rent is named only when the company collects it, it is due
   const left = ["尚有 NT$4,200 未扣", cost(f, "Repair unpaid", at, "15,000", "10,800", "4,200"), one, unpaid("12,000")];
   assert.deepEqual(words((await preview(f)).note), left);
   // The tenant reported it, nobody confirmed it: still unpaid.
-  await insert("INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source) VALUES($1,$2,$3,'TWD',1200000,$4::date,'bank_transfer','submitted','tenant_portal')", [ORG_ID, f.property, f.lease, `${m1}-25`]);
+  const reported = await insert("INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source) VALUES($1,$2,$3,'TWD',1200000,$4::date,'bank_transfer','submitted','tenant_portal')", [ORG_ID, f.property, f.lease, `${m1}-25`]);
   assert.deepEqual(words((await preview(f)).note), left);
-  await pay(f, 12000, `${m1}-25`);
+  await confirmPayment(staff, reported);
   assert.equal((await preview(f)).note, null, "confirmed with a date in the month: the cost is covered");
 
   const direct = await home("direct", null, { collector: "owner" });
