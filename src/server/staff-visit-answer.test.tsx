@@ -18,7 +18,7 @@ import { tenantRepairView } from "./b090-tenant-lease-repair";
 import type { StaffVisit } from "./b095-vendor-visit";
 import type { TenantInviteCard } from "./invite-card";
 import type { StaffRepairState } from "./staff-visit-actions";
-import { parseStaffAnswer, staffAnswerFields, type StaffAnswer } from "./staff-visit-answer";
+import { askable, parseStaffAnswer, staffAnswerFields, type StaffAnswer } from "./staff-visit-answer";
 import type { Session } from "./types";
 
 // Staff write down when the tenant is home: MGT-205-AC1 to AC7 and AC10 to AC12. Synthetic names only.
@@ -150,7 +150,7 @@ async function block(name: "VisitAnswer" | "VisitAnswerCard", answer: StaffAnswe
     "@/components/link": { default: (p: object) => <a {...p} />, __esModule: true },
     "../../../../server/invite-card": { leaseInviteCardsV3: async (_s: unknown, lease: string) => { asked++; assert.equal(lease, LEASE); return cards; } },
     "../../../../server/staff-visit-actions": { actionRecordStaffAnswer: "/record" },
-    "../../../../server/staff-visit-answer": { loadStaffAnswer: async () => { if (answer instanceof Error) throw answer; return answer; } },
+    "../../../../server/staff-visit-answer": { askable, loadStaffAnswer: async () => { if (answer instanceof Error) throw answer; return answer; } },
     "./record-answer": { RecordAnswerDialog: (p: { tenants: unknown[]; slots: string[] }) => { dialogs.push([p.tenants, p.slots]); return <i>dialog</i>; } },
   }) as Record<string, (p: object) => Promise<React.ReactElement | null>>;
   const el = await mod[name]({ session: { ...staff, locale }, ticketId: T1, visit: v });

@@ -7,7 +7,7 @@ import { vendorVisitCopy, visitAgainCopy } from "../../../../i18n/lanes/brand-v3
 import { loadStaffVisitAgain } from "../../../../server/b095-vendor-visit";
 import { leaseInviteCardsV3 } from "../../../../server/invite-card";
 import { actionRecordStaffAnswer } from "../../../../server/staff-visit-actions";
-import { loadStaffAnswer } from "../../../../server/staff-visit-answer";
+import { askable, loadStaffAnswer } from "../../../../server/staff-visit-answer";
 import { displaySampleName } from "../../../../sample-name";
 import type { Session } from "../../../../server/types";
 import { InviteCardV3 } from "../invite-card";
@@ -17,10 +17,10 @@ async function load(session: Session, ticketId: string) {
   const again = await loadStaffVisitAgain(session, ticketId);
   if (!again) return null;
   const answer = await loadStaffAnswer(session, ticketId), waits = answer?.canRecord === true && answer.reopened;
-  const tenant = waits ? answer.tenants[0] : undefined;
+  const tenants = answer ? askable(answer) : [], tenant = waits ? tenants[0] : undefined;
   // cards null: this person may not see invitations.
   const cards = tenant && !answer?.tenantLeft ? await leaseInviteCardsV3(session, again.leaseId) : null;
-  return { leaseId: again.leaseId, nobody: !again.tenants.length && !tenant, left: answer?.tenantLeft === true, reopenId: answer?.reopenId ?? null, tenants: answer?.tenants ?? [], tenant,
+  return { leaseId: again.leaseId, nobody: !again.tenants.length && !tenant, left: answer?.tenantLeft === true, reopenId: answer?.reopenId ?? null, tenants, tenant,
     invite: cards?.find(c => c.contactId === tenant?.contactId) };
 }
 

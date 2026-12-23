@@ -87,6 +87,10 @@ export async function staffAnswerFormOn(session: Session): Promise<boolean> {
   return staffAnswerRole(session) && await brandV3EnabledForOrg(session.orgId) && await tenantVisitEnabledForOrg(session.orgId);
 }
 
+/** Whose answer staff can write down: after a reopen not of a tenant who has joined, unless the repair's tenant has left (AC8, AC12). */
+export const askable = (answer: StaffAnswer) => answer.reopenId === null || answer.tenantLeft ? answer.tenants
+  : answer.tenants.filter(tenant => !answer.joined.includes(tenant.contactId));
+
 /** null: OFF, or a repair without a lease. Throws FlowError("errors.forbidden") when not admitted. */
 export async function loadStaffAnswer(session: Session, ticketId: string): Promise<StaffAnswer | null> {
   session = await guardEffectiveSession(session, "tickets.update");

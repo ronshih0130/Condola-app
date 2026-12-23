@@ -213,7 +213,7 @@ let coTenant: (Who & { contact: string }) | undefined;
 /** Signed up, a tenant of the company, on no lease yet. */
 async function person(name: string): Promise<Who & { contact: string }> {
   const user = randomUUID();
-  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, `${user}@example.invalid`]);
+  await db.query("INSERT INTO auth.users(id,email,role,aud,last_sign_in_at) VALUES($1,$2,'authenticated','authenticated',now())", [user, `${user}@example.invalid`]);
   const contact = (await db.query(`INSERT INTO public.contacts(org_id,is_tenant,display_name,locale,email,user_id)
     VALUES($1,true,$4,'zh-TW',$2,$3) RETURNING id::text`, [ORG_ID, `${user}@example.invalid`, user, name])).rows[0].id as string;
   return { user, contact, session: await session(user) };
@@ -774,7 +774,7 @@ test("the reopen record and its helpers are private", async () => {
     for (const fn of ["app.b088_reopened(uuid,uuid)", "app.b088_note_reopen()", "app.b088_lives_there(uuid,uuid,uuid)", "app.b088_join_cancelled_at(uuid,uuid)",
       "app.b088_answer(uuid,uuid)", "app.b088_entry_open(uuid,uuid)", "app.b088_waits(uuid,uuid)", "app.b088_waits_again(uuid,uuid)", "app.b088_staff_recorded(uuid,uuid)",
       "app.b088_answer_changeable(uuid,uuid)", "app.b088_entered_by_staff(uuid,uuid)", "app.b088_repair_tenant(uuid,uuid)", "app.b088_tenant_left(uuid,uuid)",
-      "app.b088_repair_tenants(uuid,uuid)", "app.b088_tenant_chooses(uuid,uuid)", "app.b088_staff_may_record(uuid,uuid)", "app.b088_agreed_by(uuid,uuid)",
+      "app.b088_repair_tenants(uuid,uuid)", "app.b088_tenant_chooses(uuid,uuid,uuid)", "app.b088_staff_may_record(uuid,uuid)", "app.b088_agreed_by(uuid,uuid)",
       "app.b088_home_lived_in(uuid,uuid)", "app.b088_tenant_actor(uuid,uuid,text,uuid,uuid,boolean,boolean)"])
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, fn])).rows[0].ok, false, `${role} ${fn}`);
     for (const fn of ["app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)", "app.b088_tenant_ask(uuid,uuid,text,uuid,boolean,uuid,uuid)",

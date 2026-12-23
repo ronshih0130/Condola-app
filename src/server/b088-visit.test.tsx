@@ -450,7 +450,7 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
   // Spec-Change: CoS 2026-12-22. Remove only the check that a tenant who has moved out reports nothing new (exactly once). It reads one
   // yes or no before the repair; DB behaviour: visit-choice-after-reopen.integration.test.ts.
   for (const line of [
-    "      // Somebody who has moved out reports nothing new; the insert policy says the same.\n",
+    "      // Somebody who has moved out reports nothing new; the insert policy says the same. First: after a terminated lease they can't read the home either.\n",
     "      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) throw new FlowError(\"errors.repairMovedOut\");\n",
   ]) {
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);

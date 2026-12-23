@@ -3001,13 +3001,13 @@ export async function createTicket(
         [input.leaseId, session.userId],
       );
       if (!contact) throw new FlowError("errors.forbidden");
+      // Somebody who has moved out reports nothing new; the insert policy says the same. First: after a terminated lease they can't read the home either.
+      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) throw new FlowError("errors.repairMovedOut");
       const target = await admitLeaseArchiveAncestry(client, lease.org_id, input.leaseId);
       await assertCurrentArchiveCaller(client, session);
       if (target.property_id !== lease.property_id || target.unit_id !== lease.unit_id || target.target_room_id !== lease.target_room_id) throw new FlowError("errors.notFound");
       const stillAuthorized = await maybe<{ id: string }>(client, `SELECT c.id FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id WHERE lp.lease_id = $1 AND c.user_id = $2`, [input.leaseId, session.userId]);
       if (!stillAuthorized || stillAuthorized.id !== contact.id) throw new FlowError("errors.forbidden");
-      // Somebody who has moved out reports nothing new; the insert policy says the same.
-      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) throw new FlowError("errors.repairMovedOut");
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`tickets:${lease.org_id}`]);
       await assertCurrentArchiveCaller(client, session);
       // PLT-60 (staging test): the form ends this tenant's open LINE group draft, so 「確認」 cannot make a second repair. A form

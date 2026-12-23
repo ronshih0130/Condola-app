@@ -624,16 +624,16 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.b088_repair_tenants(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 -- After a reopen a tenant who has joined chooses the times themselves, and staff can't write them down (MGT-205-AC8). It is about
--- who can open the repair: the tenant it names, or anybody on the lease when it names nobody. This is the only place with this
--- rule: SELECT false lifts it. The locks in app.b088_staff_record_answer belong to it.
-CREATE FUNCTION app.b088_tenant_chooses(p_org uuid,p_ticket uuid) RETURNS boolean
+-- p_contact, the person staff spoke with; NULL, for the page: the tenant the repair names, or anybody on the lease when it names
+-- nobody. This is the only place with this rule: SELECT false lifts it. The locks in app.b088_staff_record_answer belong to it.
+CREATE FUNCTION app.b088_tenant_chooses(p_org uuid,p_ticket uuid,p_contact uuid) RETURNS boolean
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT EXISTS(SELECT 1 FROM app.b088_reopened(p_org,p_ticket) o WHERE o.id IS NOT NULL) AND NOT app.b088_tenant_left(p_org,p_ticket)
   AND EXISTS(SELECT 1 FROM app.b088_repair_tenants(p_org,p_ticket) r
-   JOIN public.maintenance_tickets t ON t.org_id=p_org AND t.id=p_ticket AND coalesce(t.reported_by_contact_id,r.contact_id)=r.contact_id
+   JOIN public.maintenance_tickets t ON t.org_id=p_org AND t.id=p_ticket AND coalesce(p_contact,t.reported_by_contact_id,r.contact_id)=r.contact_id
    WHERE app.mgt172_contact_joined(p_org,r.contact_id))
 $$;
-REVOKE ALL ON FUNCTION app.b088_tenant_chooses(uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+REVOKE ALL ON FUNCTION app.b088_tenant_chooses(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 
 -- Whether staff may write the answer down now (internal), shared by the page and the write; both also need somebody in
 -- app.b088_repair_tenants. Only while no tenant's own answer counts, and no agreed visit is ahead.
@@ -641,7 +641,7 @@ CREATE FUNCTION app.b088_staff_may_record(p_org uuid,p_ticket uuid) RETURNS bool
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  SELECT EXISTS(SELECT 1 FROM public.maintenance_tickets t WHERE t.org_id=p_org AND t.id=p_ticket AND t.lease_id IS NOT NULL
    AND t.status::text IN ('open','triaged','assigned','in_progress','on_hold'))
-  AND NOT app.b088_tenant_chooses(p_org,p_ticket)
+  AND NOT app.b088_tenant_chooses(p_org,p_ticket,NULL)
   AND NOT EXISTS(SELECT 1 FROM app.b088_answer(p_org,p_ticket) e WHERE e.id IS NOT NULL AND e.reason NOT IN ('staff_recorded','join_cancelled'))
   AND ((SELECT s.state FROM app.b088_time_state(p_org,p_ticket) s) NOT IN ('agreed','informed') OR app.b088_waits(p_org,p_ticket))
 $$;
@@ -695,6 +695,7 @@ BEGIN
  IF p_contact IS NULL AND people>1 THEN RETURN '{"status":"rejected_invalid"}'::jsonb; END IF;
  SELECT r.contact_id INTO tenant FROM app.b088_repair_tenants(p_org,p_ticket) r WHERE p_contact IS NULL OR r.contact_id=p_contact;
  IF tenant IS NULL THEN RETURN '{"status":"rejected_invalid"}'::jsonb; END IF;
+ IF app.b088_tenant_chooses(p_org,p_ticket,tenant) THEN RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
  -- The repair of somebody who has left stays theirs: the person who was asked doesn't get to see it (MGT-205-AC12).
  gone:=app.b088_tenant_left(p_org,p_ticket);
  IF NOT gone THEN UPDATE public.maintenance_tickets SET reported_by_contact_id=tenant

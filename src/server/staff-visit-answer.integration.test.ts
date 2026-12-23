@@ -209,7 +209,7 @@ test("AC1, AC3, AC5: a repair staff enter is the one tenant's, with the answer m
   const ticket = await create({ slots: ["weekday_day", "weekend"] });
   assert.equal(await reporter(ticket), lease.contact);
   assert.deepEqual(await events(ticket), [{ choice: "home", slots: ["weekday_day", "weekend"], reason: "staff_recorded", who: USERS.admin, tenant: lease.contact }]);
-  assert.deepEqual(await audits(ticket, "repair_visit_answer_recorded"), [{ who: USERS.admin, new_row: { tenantContactId: lease.contact, slots: ["weekday_day", "weekend"] } }]);
+  assert.deepEqual(await audits(ticket, "repair_visit_answer_recorded"), [{ who: USERS.admin, new_row: { tenantContactId: lease.contact, askedContactId: lease.contact, slots: ["weekday_day", "weekend"] } }]);
   const staff = (await loadStaffAnswer(admin, ticket))!;
   const by = (await db.query("SELECT display_name n FROM public.profiles WHERE id=$1", [USERS.admin])).rows[0].n;
   assert.deepEqual([staff.canRecord, staff.tenants, staff.recorded?.slots, staff.recorded?.by], [true, [{ contactId: lease.contact, name: lease.name }], ["weekday_day", "weekend"], by]);
