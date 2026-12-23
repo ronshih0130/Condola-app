@@ -6,7 +6,7 @@ import test from "node:test";
 import { Client } from "pg";
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { TenantBillDetails } from "../components/v3/tenant/home";
+import { TenantBillDetails, tenantHomeSentence } from "../components/v3/tenant/home";
 import { BillFacts } from "../components/v4/tenant-bill";
 import { tenantHomeView } from "./b090-tenant-home";
 import { tenantPayView } from "./b090-tenant-pay";
@@ -257,23 +257,41 @@ test("MGT-224-AC2: the tenant sees how the rest was worked out, and nothing extr
   }
 });
 
-test("MGT-224-AC2: on a shared lease both signers read what was paid before; somebody who only lives there gets the same bill without it", async () => {
+test("MGT-224-AC2: on a shared lease only a signer who may read the bill reads what was paid before it", async () => {
   const { lease } = await active("a paper contract", PART);
-  for (const [role, told] of [["primary", true], ["co_tenant", true], ["occupant", false]] as const) {
-    const person = await reads(lease, role);
-    for (const [page, view] of [["首頁", await tenantHomeView(person, lease)], ["繳款", await tenantPayView(person, lease)]] as const) {
-      if (view.state !== "ready" || !view.detail) assert.fail(`${role} ${page}: ${view.state}`);
-      assert.equal(view.detail.balanceMinor, RENT + REST, `${role} ${page}`);
-      assert.deepEqual(view.detail.rows.find(row => row.key === "deposit")?.amountMinor, REST, `${role} ${page}: the deposit on the bill`);
-      for (const [design, View] of [["3.0", TenantBillDetails], ["4.0", BillFacts]] as const) {
+  const people = { primary: await reads(lease, "primary"), co_tenant: await reads(lease, "co_tenant"), occupant: await reads(lease, "occupant") };
+  const sentence = "押金 NT$20,000，簽約前已付 NT$14,000，這張帳單應繳 NT$6,000。";
+  /** The deposit on the bill, as one person sees it on both pages, and the sentence in both designs. Null: only the lease's total. */
+  const sees = async (role: keyof typeof people) => {
+    const seen = [];
+    for (const view of [await tenantHomeView(people[role], lease), await tenantPayView(people[role], lease)]) {
+      if (view.state !== "ready") assert.fail(`${role}: ${view.state}`);
+      if (!view.detail) {
+        const headline = "headline" in view ? view.headline : view.pay.headline;
+        assert.deepEqual(headline, { kind: "total_due", amountMinor: RENT + REST }, `${role}: the total`);
+        assert.match(tenantHomeSentence(headline, "TWD", "zh-TW", "Synthetic", "Synthetic"), /NT\$16,000/, role);
+        // Everything the page is drawn from: no part of the deposit is in it.
+        for (const amount of [PART, DEPOSIT, REST]) assert.doesNotMatch(JSON.stringify(view), new RegExp(`\\b${amount}\\b`), `${role} gets ${amount / 100}`);
+        seen.push(null);
+        continue;
+      }
+      assert.equal(view.detail.balanceMinor, RENT + REST, role);
+      for (const View of [TenantBillDetails, BillFacts]) {
         const html = renderToStaticMarkup(createElement(View, { detail: view.detail, currency: "TWD", locale: "zh-TW" }));
-        assert.match(html, /NT\$6,000/, `${role} ${page} ${design}`);
-        assert.equal(html.includes("押金 NT$20,000，簽約前已付 NT$14,000，這張帳單應繳 NT$6,000。"), told,
-          `${role} ${page} ${design}: ${told ? "a signer isn't told" : "somebody who didn't sign reads what a signer paid"}`);
-        if (!told) assert.doesNotMatch(html, /簽約前|14,000|20,000/, `${role} ${page} ${design}`);
+        seen.push({ deposit: view.detail.rows.find(row => row.key === "deposit")?.amountMinor, told: html.includes(sentence) });
+        if (!html.includes(sentence)) assert.doesNotMatch(html, /簽約前|14,000|20,000/, role);
       }
     }
-  }
+    return seen;
+  };
+  const told = { deposit: REST, told: true }, bill = { deposit: REST, told: false };
+  // The first bill is addressed to the first signer. The others may read only the lease's total (F-20).
+  assert.deepEqual(await sees("primary"), [told, told, told, told], "the signer the bill is for isn't told");
+  for (const role of ["co_tenant", "occupant"] as const) assert.deepEqual(await sees(role), [null, null], `${role} reads somebody else's bill`);
+  // A bill that is addressed to nobody can be read by everybody on the lease.
+  await h.db.query("UPDATE invoices SET bill_to_contact_id=NULL WHERE lease_id=$1", [lease]);
+  for (const role of ["primary", "co_tenant"] as const) assert.deepEqual(await sees(role), [told, told, told, told], `${role} isn't told`);
+  assert.deepEqual(await sees("occupant"), [bill, bill, bill, bill], "the occupant, who didn't sign, reads what a signer paid");
 });
 
 for (const way of all) for (const [amount, due] of [[DEPOSIT, 0], [PART, REST]]) test(`MGT-224-AC4: ${way} waits for a receipt of ${amount / 100} that is being saved, and the bill counts it`, async () => {
