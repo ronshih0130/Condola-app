@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/zz-hang-1.integration.test.ts
