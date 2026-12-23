@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/rent-reminder-left-out.integration.test.tsx

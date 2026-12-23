@@ -656,6 +656,36 @@ test("the older tenant mail and the new one never both go, in either order", asy
   assert.equal(mine().length, 2, "Brand 3.0 on the same day");
 });
 
+test("MGT-216: whom the staff lease page names gets no mail, and every other tenant on the lease does", async () => {
+  const named = async () => (await db.query<{ contact_id: string; reason: string }>("SELECT contact_id::text,reason FROM app.rent_reminder_mail_left_out($1,$2)", [ORG_ID, bill.lease])).rows;
+  const rule = (type: string, on: boolean) => db.query("UPDATE reminder_rules SET is_enabled=$3 WHERE org_id=$1 AND event_type=$2", [ORG_ID, type, on]);
+  const second = await coTenant(SECOND);
+  const user = (await db.query<{ id: string }>("SELECT user_id::text AS id FROM contacts WHERE id=$1", [second])).rows[0].id;
+  const off = "INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action) SELECT org_id,'tenant',id,false FROM contacts WHERE id=$1";
+  const older = "INSERT INTO app.b010_tenant_due_preferences(org_id,user_id,due_enabled) SELECT org_id,user_id,false FROM contacts WHERE id=$1";
+  for (const [name, change, overdue, reason, before, after] of [
+    ["nothing", "SELECT $1::uuid", true, null, true, true],
+    ["never joined", "UPDATE auth.users SET last_sign_in_at=NULL WHERE id=(SELECT user_id FROM contacts WHERE id=$1)", true, "not_joined", false, false],
+    ["turned off", off, true, "turned_off", false, false],
+    ["the older switch, with an overdue reminder", older, true, null, false, true],
+    ["the older switch, without an overdue reminder", older, false, "turned_off", false, false],
+    ["no Email", "UPDATE contacts SET email=NULL WHERE id=$1", true, "no_email", false, false],
+  ] as const) {
+    await db.query(change, [second]); await rule("rent_overdue", overdue);
+    assert.deepEqual(await named(), reason ? [{ contact_id: second, reason }] : [], `MGT216_JOB ${name}`);
+    for (const [days, reached] of [[3, before], [-1, after]] as const) {
+      mails = []; await resetRows(); await due(bill.invoice, days); await run();
+      const everybody = days === 3 || overdue ? [TENANT] : [];
+      assert.deepEqual(to(), reached ? [...everybody, SECOND].sort() : everybody, `MGT216_JOB ${name}, ${days} days before the due date`);
+    }
+    await rule("rent_overdue", true);
+    await db.query("DELETE FROM app.b120_handoff_preferences WHERE contact_id=$1", [second]);
+    await db.query("DELETE FROM app.b010_tenant_due_preferences WHERE user_id=$1", [user]);
+    await db.query("UPDATE contacts SET email=$2 WHERE id=$1", [second, SECOND]);
+    await db.query("UPDATE auth.users SET last_sign_in_at=now() WHERE id=$1", [user]);
+  }
+});
+
 test("this setting opens Email only, and only the service can plan or claim", async () => {
   await run();
   assert.deepEqual((await db.query("SELECT line_planned,email_planned FROM app.b136_rent_admissions")).rows, [{ line_planned: false, email_planned: true }]);
@@ -665,7 +695,9 @@ test("this setting opens Email only, and only the service can plan or claim", as
     FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'rent_reminder_mail%' ORDER BY 1`)).rows;
   assert.deepEqual(rights, [
     { name: "rent_reminder_mail_allows", service: false, others: false },
-    { name: "rent_reminder_mail_claim", service: true, others: false }, { name: "rent_reminder_mail_fence", service: false, others: false },
+    // Spec-Change: MGT-216 — two new functions: the reminder days (private) and who is left out (read by the service for the staff lease page).
+    { name: "rent_reminder_mail_claim", service: true, others: false }, { name: "rent_reminder_mail_days", service: false, others: false },
+    { name: "rent_reminder_mail_fence", service: false, others: false }, { name: "rent_reminder_mail_left_out", service: true, others: false },
     { name: "rent_reminder_mail_on", service: false, others: false }, { name: "rent_reminder_mail_release", service: true, others: false },
     { name: "rent_reminder_mail_report_waiting", service: false, others: false },
     { name: "rent_reminder_mail_schedule", service: true, others: false }, { name: "rent_reminder_mail_tenants", service: false, others: false },

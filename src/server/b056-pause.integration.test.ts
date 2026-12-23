@@ -250,7 +250,7 @@ const CLASSIFIED: Record<string, Entry> = {
   // the session, sender and lease party, not membership. A paused staff member must stay refused, so no predicate.
   // Its second 'active' literal is the lease status (active/pending_signature).
   // B-086 (#355): 13-argument overload adds only the screenshot intent; still a tenant-path staff exclusion (non-author code review PASS).
-  "app.b117_change_report(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid, p_payment uuid, p_kind text, p_amount_minor bigint, p_paid_on date, p_last5 text, p_reference text, p_env_v2 boolean, p_intent uuid)": { cls: "staff_exclusion", active: 2, guarded: 0, fp: "bf16f853b420297a42dc70307fe4ac2f" },
+  "app.b117_change_report(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid, p_payment uuid, p_kind text, p_amount_minor bigint, p_paid_on date, p_last5 text, p_reference text, p_env_v2 boolean, p_intent uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "5de32ffcb4581d938f35e6e512ab2cf1" },
   // invariant: raises when no usable native admin would remain; grants nothing. It calls the
   // guarded app.b017_effective, so a paused admin does not count as usable.
   "app.b017_preserve_admin(p_org uuid)": { cls: "invariant", active: 2, guarded: 0, fp: "d79c4ec436784e12e988a94cd5b626e9" },

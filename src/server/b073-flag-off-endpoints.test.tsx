@@ -675,6 +675,7 @@ async function runB117Action(name: (typeof B117_ACTIONS)[number], gate: "v3_off"
     "@/server/session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "tenant", role: null }; } },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
     "@/server/errors": { FlowError: class extends Error { constructor(public key: string) { super(key); } } },
+    "@/lib/tenant-pay-home": { tenantPayHome: (form: FormData) => { form.get("endedLease"); return "/t/pay"; } },
     "@/server/b117-report-change": {
       changeTenantReport: async () => { calls.push("write"); return { state: "changed" }; },
       tenantReportEditEnabledForOrg: (orgId: string) => tenantReportEditEnabledForOrg(orgId,
