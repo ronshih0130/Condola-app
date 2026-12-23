@@ -32,7 +32,7 @@ function environment(t: TestContext, value?: string) {
 
 const cleared = ["session", "challenge", "env", "org", "tenant_focus", "backup", "portal_role"];
 const all = [...cleared, "lease", "persona", "reset_flash", "notice", "unit_qr", "line_browser", "line_csrf",
-  "line_flow", "line_pkce", "line_job", "line_external", "line_join_recovery", "line_joined",
+  "line_flow", "line_pkce", "line_ticks", "line_job", "line_external", "line_join_recovery", "line_joined",
   "esign_line_flow", "esign_line_browser", "esign_line_csrf", "esign_line_pkce"].map(key => "condola_" + key);
 
 // The exported constants are keys, not wire names. A key may only be handed to a function that resolves it at request time.

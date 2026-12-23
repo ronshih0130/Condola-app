@@ -16,13 +16,13 @@ export function InviteOtherAccountV3({ locale, company, inviteEmail, currentEmai
   return <InviteShellV3 brand={copy.brand} context={fill(copy.context, company)} title={fill(copy.title, company)}>
     <div className="inv-v3-stack">
       <h2 className="inv-v3-lead" data-testid="portal-invite-title">{t("i_portal_invite_title", { firm: company })}</h2>
-      <label className="inv-v3-field">
+      {inviteEmail ? <><label className="inv-v3-field">
         <span>{t("i_portal_login_email")}</span>
         <input className="inv-v3-inp" type="email" value={inviteEmail} readOnly data-testid="portal-email" autoComplete="off" />
       </label>
       <div className="inv-v3-note" data-testid="portal-other-account">
         {t("i_portal_signed_in_other", { current: currentEmail, invite: inviteEmail })}
-      </div>
+      </div></> : null}
       <form action={signOutAction} method="post">
         <button className="inv-v3-btn pri" type="submit" data-testid="portal-sign-out-continue">{t("i_portal_sign_out_continue")}</button>
       </form>

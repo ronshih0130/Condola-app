@@ -1516,3 +1516,52 @@ test("PLT-75 AC7 localized invitation, other account guard and neutral fallback 
     recovery = true;
   }
 });
+
+test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never brings it back by itself", async () => {
+  const real = createRequire(import.meta.url);
+  const alias = "line-" + "a".repeat(24), phone = "iPhone Mobile Safari";
+  let trip = 1, session: { userId: string; email: string } | null = null, elsewhere = false, agent = phone, email = "fixture";
+  const page = compileInviteReader("../app/accept/[token]/page.tsx", {
+    "next/headers": { headers: async () => new Headers({ "user-agent": agent }), cookies: async () => ({ get: () => undefined }) },
+    "next/navigation": { redirect: (path: string) => { throw Error(path); } },
+    "@/server/line/phone-return": { ...await import("./line/phone-return"), openPhoneReturn: () => ({ token: TOKEN, created: 0, trip }) },
+    "@/server/auth": { describeInviteForPage: async () => ({ view: { state: "ready", kind: "tenant", email, collectEmail: !email }, page: { brandV3: true, firm: "Example" } }) },
+    "@/server/session": { readSession: async () => session, requestPrefs: async () => ({ locale: "zh-TW" }) },
+    "@/server/invite-identity": { describeInviteIdentity: async () => ({ places: ["Room 1"] }) },
+    "@/server/line/tenant-entry": { lineInviteEntry: async () => ({ persona: "tenant", orgId: "fixture" }), signedInElsewhere: async () => elsewhere },
+    "@/server/line/card-gate": { lineCardEnabled: async () => true },
+    "@/server/line/invite-handoff": { handoffSecretReady: () => true },
+    "@/server/auth-actions": { actionAcceptInviteV3: noop },
+  }, name => real(name.startsWith("@/") ? fileURLToPath(new URL("../" + name.slice(2), import.meta.url)) : name));
+  const accept = page.default as typeof import("../app/accept/[token]/page").default;
+  const show = async (query: Record<string, string>, token = alias) => renderToStaticMarkup(await accept({ params: Promise.resolve({ token }), searchParams: Promise.resolve(query) }));
+  const inOrder = ["Example邀請你加入租多啦", "租客・Room 1", "LINE 換了一個瀏覽器視窗，請在這裡完成加入。按「同意並加入」後，會再短暫開啟 LINE 一次。",
+    "我同意將 LINE 帳號綁定至此公司的聯絡人並接收通知。", 'data-testid="invite-v3-consent"', ">同意並加入<", ">用 Email 加入<"];
+  const isCard = (html: string) => {
+    const at = inOrder.map(part => html.indexOf(part));
+    assert.ok(at.every((n, i) => n >= 0 && (!i || n > at[i - 1])), at.join());
+    assert.equal(html.match(/type="checkbox"/g)?.length, 2);
+    assert.doesNotMatch(html, /checked=""|已確認|其他 LINE|用 LINE 加入|已有帳號|href="https/);
+  };
+  isCard(await show({ line: "again" }));
+  // The first page is unchanged.
+  const first = await show({}, TOKEN);
+  assert.ok(first.includes("用 LINE 加入") && !first.includes("checkbox") && !first.includes("同意並加入"));
+  // Inside LINE or on a computer there is no such trip: today's page.
+  agent = "iPhone Mobile Line/14.0";
+  assert.ok((await show({ line: "again" })).includes("請在這裡再按一次「用 LINE 加入」"));
+  agent = phone;
+  trip = 2;
+  isCard(await show({ line: "incomplete" }));
+  for (const query of [{}, { line: "again" }] as Record<string, string>[]) await assert.rejects(show(query), /\/accept\/line-return$/);
+  assert.ok((await show({ mode: "create", error: "weak" })).includes("invite-v3-form-create"), "the Email form keeps its errors");
+  // Signed in as someone else: said before anybody ticks, and signing out returns to the same card.
+  session = { userId: "other", email: "other@example.test" }; elsewhere = true; email = "";
+  for (const [n, line] of [[1, "again"], [2, "incomplete"]] as const) {
+    trip = n;
+    const html = await show({ line });
+    assert.ok(html.includes(encodeURIComponent("/accept/" + alias + "?line=" + line)) && !html.includes("checkbox") && !html.includes("portal-email"));
+  }
+  elsewhere = false; email = session.email;
+  isCard(await show({ line: "incomplete" }));
+});

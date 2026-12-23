@@ -157,3 +157,38 @@ test("PLT-59 AC8 legacy invitation shows G3 via textContent, otherwise generic",
   assert.equal(status.hidden, false);
  }
 });
+
+test("PLT-76 AC11: boxes ticked before LINE finish the join with no further card; a refusal never offers a button that cannot work", async () => {
+ const slot = "a".repeat(24), flow = "line-" + slot;
+ const view = { lineJoin: true as const, verified: true, joinWithoutCredentials: true, company: "Example" };
+ const plain = inviteJoinPanel(view, "zh-TW")!, ticked = inviteJoinPanel({ ...view, joinTicked: true }, "zh-TW")!;
+ assert.doesNotMatch(plain, /line-finishing|<form id="line-confirm"[^>]* hidden/);
+ assert.match(ticked, /id="line-finishing" aria-busy="true"/);
+ assert.match(ticked, /<form id="line-confirm"[^>]* hidden>/);
+ for (const [error, expected] of [
+  [null, { calls: 2, to: "/t", form: true, status: true }],
+  ["consent_required", { calls: 1, to: "", form: false, status: false }],
+  ["line_unavailable", { calls: 1, to: "", form: false, status: false }],
+  ["identity_conflict", { calls: 1, to: "", form: true, status: false }],
+  ["contact_company", { calls: 1, to: "", form: true, status: false }],
+  ["account_mismatch", { calls: 1, to: "/accept/" + flow + "?line=incomplete", form: true, status: true }],
+  ["flow_expired", { calls: 1, to: "/accept/" + flow, form: true, status: true }],
+  ["already_consumed", { calls: 1, to: "/accept/" + flow, form: true, status: true }],
+ ] as const) {
+  const calls: { path: string; body?: unknown }[] = [];
+  let to = "";
+  const form = { hidden: true, elements: { consent: {}, portalConsent: {} } }, waiting = { hidden: false };
+  const status = { hidden: true, textContent: "", dataset: { unavailable: "請重新登入或開啟邀請。" } };
+  const nodes: Record<string, unknown> = { "line-confirm": form, "line-finishing": waiting, "line-status": status, "line-submit": { disabled: true } };
+  const go = (path: string) => { to = path; };
+  await runInNewContext(script + `\nrunLinePortal(${JSON.stringify({ persona: "tenant", purpose: "invite", unified: true, flow, csrf: "proof", ...view, joinTicked: true })}, null);`, {
+   document: { getElementById: (id: string) => nodes[id] }, window: {}, location: { assign: go, replace: go },
+   fetch: async (path: string, init: RequestInit) => {
+    calls.push({ path, body: init.body && JSON.parse(String(init.body)) });
+    return error ? { ok: false, json: async () => ({ error }) } : { ok: true, json: async () => ({ next: "/t" }) };
+   },
+  });
+  assert.deepEqual(calls[0], { path: "/api/line/invites/accept", body: { flow, ticked: "true", csrf: "proof" } });
+  assert.deepEqual({ calls: calls.length, to, form: form.hidden, status: status.hidden }, expected, String(error));
+ }
+});

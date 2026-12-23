@@ -303,6 +303,24 @@ async function runLinePortal(config, sdk) {
       busy = true;
       try { await work(); } catch (error) { if (!recoverPhoneJoin(config.flow, error)) showError(error); } finally { busy = false; }
     }
+    async function finishTicked() {
+      const waiting = document.getElementById("line-finishing");
+      let joined = false;
+      try {
+        const result = await post("/api/line/invites/accept", { flow: config.flow, ticked: "true" });
+        joined = true;
+        await confirmSession();
+        next(result.next || "/t");
+      } catch (error) {
+        if (recoverPhoneJoin(config.flow, error)) return;
+        // Someone else is signed in here: their own page says so and offers to sign out.
+        if (error?.message === "account_mismatch") { location.replace("/accept/" + config.flow + "?line=incomplete"); return; }
+        if (waiting) waiting.hidden = true;
+        showError(error);
+        // Another person's LINE cannot be helped by asking again. Anything else can: show the last step.
+        if (!joined && !["identity_conflict", "contact_company"].includes(error?.message)) form.hidden = false;
+      }
+    }
     // Recovery management remains usable without a LINE SDK or live provider availability.
     if (config.purpose === "manage") {
       for (const [id, global] of [["line-unlink", false], ["line-revoke", true]]) {
@@ -355,6 +373,8 @@ async function runLinePortal(config, sdk) {
           }
           submit.disabled = false;
         }
+        // PLT-76-AC11: both boxes were ticked in this window before LINE. The server holds them; finish without a card.
+        if (config.joinTicked === true && config.purpose === "invite" && config.joinWithoutCredentials) await finishTicked();
         return;
       }
       if (config.flow) { startOAuth(config.flow); return; }

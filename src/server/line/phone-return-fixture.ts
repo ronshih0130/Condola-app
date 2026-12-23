@@ -59,21 +59,29 @@ export function phoneFixture(t: TestContext) {
  });
  const link = {
   randomProof,
-  async preparePhoneLogin(invite: string, proof: BrowserProof, origin: string, retry: boolean) {
-   if (invite !== token || retry) throw Error("unexpected invitation or web retry");
+  async preparePhoneLogin(invite: string, proof: BrowserProof, origin: string, retry: boolean, card = false) {
+   if (invite !== token || (retry && !card)) throw Error("unexpected invitation or web retry");
    const state = "p75_" + randomProof(), verifier = randomProof(), flow = randomProof();
    attempts.set(state, { proof, verifier, flow });
-   issue(state);
+   // PLT-76-AC11: a second trip stores no seal and finishes only in its own window.
+   if (!card) issue(state);
    calls.mints++;
-   const url = lineAuthorizationUrl({ state, verifier, nonce: randomProof(), channelId: "fixture", redirectUri: origin + "/api/line/login/callback" });
-   return { url, state, verifier, flow, cookieMaxAge: 900, recovery: sealPhoneReturn(phoneSlot(state), token) };
+   const url = lineAuthorizationUrl({ state, verifier, nonce: randomProof(), channelId: "fixture", redirectUri: origin + "/api/line/login/callback", disableAutoLogin: retry });
+   return { url, state, verifier, flow, cookieMaxAge: 900, recovery: sealPhoneReturn(phoneSlot(state), token, Date.now(), card ? 2 : 0) };
+  },
+  lineTransaction: (work: (c: typeof client) => unknown) => work(client),
+  flowOn: async (_: unknown, handle: string, proof: BrowserProof) => {
+   const attempt = [...attempts.values()].find(a => a.flow === handle);
+   if (!attempt || attempt.proof.browser !== proof.browser || attempt.proof.csrf !== proof.csrf) throw new LineError(404, "not_found");
+   return { verified_hash: null };
   },
   recoverPhoneInvite,
-  async callbackLineLogin(input: { state: string; flow: string; verifier: string }, proof: BrowserProof) {
+  async callbackLineLogin(input: { state: string; flow: string; verifier: string; error?: string }, proof: BrowserProof) {
    calls.callbacks++;
    const attempt = attempts.get(input.state);
    if (!attempt || attempt.flow !== input.flow || attempt.verifier !== input.verifier ||
     proof.browser !== attempt.proof.browser || proof.csrf !== attempt.proof.csrf || proof.phoneSlot !== phoneSlot(input.state)) throw Error("wrong proof");
+   if (input.error) throw new LineError(400, "cancelled");
    if (ended.has(lineHash(input.state))) throw new LineError(409, "already_consumed");
    live.delete(lineHash(input.state));
    calls.exchanges++;

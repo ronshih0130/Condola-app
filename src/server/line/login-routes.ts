@@ -3,7 +3,8 @@ import {
  LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_JOINED_COOKIE,
 } from "@/lib/cookie-names";
 import { phoneOutsideLine } from "@/lib/line-phone";
-import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneLoginFailure, phoneReturnFallback, phoneReturnPrefix, phoneReturnSeconds, phoneSlot, phoneState, sealPhoneReturn } from "./phone-return";
+import { PRIVACY_VERSION, TERMS_VERSION } from "../legal-versions";
+import { openPhoneReturn, openPhoneTicks, phoneAlias, phoneCookieNames, phoneLoginFailure, phoneReturnFallback, phoneReturnPrefix, phoneReturnSeconds, phoneSlot, phoneState, phoneTicksSeconds, sealPhoneReturn, sealPhoneTicks } from "./phone-return";
 import { sendInviteEmailCode } from "./invite-email-code";
 import { inviteJoinPanel } from "./invite-join-panel";
 import { buildLiffFlowPath } from "./liff-url";
@@ -18,7 +19,7 @@ import { readLineConfig } from "./config";
 import { resolveLocalLineSecret } from "./secrets";
 import { createLineCodeExchange } from "./oauth-exchange";
 import type { SecretResolver } from "./webhook";
-import { LineError, rejectLine, type LinePersona } from "./login-token";
+import { LineError, lineHash, rejectLine, type LinePersona } from "./login-token";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
  inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, preparePhoneLogin, recoverPhoneInvite, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
 
@@ -110,7 +111,14 @@ async function prepareInvite(request: Request, b: Record<string, string>) {
  const origin = new URL(request.url).origin;
  if (b.purpose !== "invite" || !phoneOutsideLine(request.headers.get("user-agent") ?? "")
   || !/^[\w-]{43}$/.test(b.inviteToken) || (b.retry !== undefined && b.retry !== "true")
-  || Object.keys(b).some(k => !["purpose", "inviteToken", "handoff", "csrf", "retry"].includes(k))) rejectLine(400, "invalid_request");
+  || Object.keys(b).some(k => !["purpose", "inviteToken", "handoff", "csrf", "retry", "again"].includes(k))) rejectLine(400, "invalid_request");
+ // PLT-76-AC11: only the window LINE moved to, or one that came from its card, may start the second trip.
+ const from = b.again === undefined ? undefined : phoneAlias.exec(b.again)?.[1];
+ if (b.again !== undefined) {
+  if (!from) rejectLine(400, "invalid_request");
+  const card = openPhoneReturn(from, cookie(request, phoneCookieNames(from).recovery));
+  if (!card?.trip || card.token !== b.inviteToken) rejectLine(410, "flow_expired");
+ }
  const browser = cookie(request, LINE_BROWSER_COOKIE), csrf = cookie(request, LINE_CSRF_COOKIE);
  let proof: BrowserProof;
  if (browser && csrf) {
@@ -122,12 +130,13 @@ async function prepareInvite(request: Request, b: Record<string, string>) {
    || (request.headers.get("sec-fetch-site") && !["same-origin", "none"].includes(request.headers.get("sec-fetch-site")!))) rejectLine(403, "csrf");
   proof = { browser: randomProof(), csrf: randomProof() };
  }
- const prepared = await preparePhoneLogin(b.inviteToken, proof, origin, b.retry === "true");
+ const prepared = await preparePhoneLogin(b.inviteToken, proof, origin, b.retry === "true", from !== undefined);
  const slot = phoneSlot(prepared.state), names = phoneCookieNames(slot);
  const res = response({ url: prepared.url, expiresIn: prepared.cookieMaxAge }, 201);
  // Keep the newest previous tab. Cookie header order and recovery renewals do not indicate mint order.
  const previous = [];
  for (const prior of phoneSlots(request)) {
+  if (prior === from) continue; // the page being shown
   const old = phoneCookieNames(prior);
   const saved = openPhoneReturn(prior, cookie(request, old.recovery));
   if (saved?.token === b.inviteToken) previous.push({ names: old, created: saved.created });
@@ -145,6 +154,32 @@ async function prepareInvite(request: Request, b: Record<string, string>) {
  lineCookie(res, names.pkce, prepared.verifier, true, ttl);
  lineCookie(res, names.recovery, prepared.recovery, true, phoneReturnSeconds);
  return res;
+}
+
+/** PLT-76-AC11. The boxes of the one card, for the attempt its button leads to. Nothing is recorded here. */
+async function tickInvite(request: Request, b: Record<string, string>) {
+ if (b.purpose !== "invite" || !phoneState.test(b.state ?? "") || !["true", "false"].includes(b.agreed)
+  || Object.keys(b).some(k => !["purpose", "handoff", "state", "agreed", "terms", "privacy", "csrf"].includes(k))) rejectLine(400, "invalid_request");
+ const slot = phoneSlot(b.state), names = phoneCookieNames(slot), proof = browserProof(request, false, slot);
+ csrfCheck(request, proof, b.csrf);
+ const card = openPhoneReturn(slot, cookie(request, names.recovery));
+ if (card?.trip !== 2) rejectLine(403, "csrf");
+ const agreed = b.agreed === "true";
+ if (agreed) {
+  if (b.terms !== TERMS_VERSION || b.privacy !== PRIVACY_VERSION) rejectLine(409, "consent_required");
+  await lineTransaction(async c => {
+   if ((await flowOn(c, cookie(request, names.flow) ?? "", proof)).verified_hash) rejectLine(409, "already_consumed");
+  });
+ }
+ const res = response({ agreed });
+ lineCookie(res, names.ticks, agreed ? sealPhoneTicks(slot, card.token) : "", true, agreed ? phoneTicksSeconds : 0);
+ return res;
+}
+/** Ticks this window may still use: same attempt, same invitation, current documents, under 15 minutes old. */
+export function phoneTicks(request: Request, slot: string) {
+ const names = phoneCookieNames(slot), card = openPhoneReturn(slot, cookie(request, names.recovery));
+ const ticks = openPhoneTicks(slot, cookie(request, names.ticks));
+ return card?.trip === 2 && ticks?.invite === lineHash(card.token) ? ticks : null;
 }
 
 /** A person opening the address, as opposed to a script, frame or subresource. A hint from the client, never proof of who it is. */
@@ -182,16 +217,18 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
    const token = await recoverPhoneInvite(state);
    if (!token) return redirect(phoneReturnFallback);
    const res = redirect("/accept/line-" + slot + "?line=again");
-   lineCookie(res, names.recovery, sealPhoneReturn(slot, token, Date.now(), true), true, phoneReturnSeconds);
+   lineCookie(res, names.recovery, sealPhoneReturn(slot, token, Date.now(), 1), true, phoneReturnSeconds);
    return res;
   } catch { return redirect(phoneReturnFallback); }
  }
  const invited = openPhoneReturn(slot, cookie(request, names.recovery));
  if (!invited) return redirect(phoneLoginFailure);
- const back = "/accept/line-" + slot;
- const failed = back + "?line=incomplete";
+ // PLT-76-AC11: a second trip that ends too late goes to the neutral page, never back to the card.
+ const card = invited.trip === 2;
+ const back = card ? phoneReturnFallback : "/accept/line-" + slot;
+ const failed = "/accept/line-" + slot + "?line=incomplete";
  const flow = cookie(request, names.flow);
- if (!flow) return redirect(!single ? phoneReturnFallback : invited.again ? back + "?line=again" : back);
+ if (!flow) return redirect(!single ? phoneReturnFallback : invited.trip === 1 ? back + "?line=again" : back);
  // Any website can open this address in the person's browser. A repeated state is not LINE's answer: go back
  // without charging, or that site could use up the invitation's attempts.
  if (!single) return redirect(failed);
@@ -199,6 +236,7 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
  const finish = (path: string) => {
   const res = redirect(path);
   lineCookie(res, names.pkce, "", true, 0);
+  if (card && !path.startsWith("/liff?")) lineCookie(res, names.ticks, "", true, 0);
   return res;
  };
  try {
@@ -216,7 +254,7 @@ async function phoneCallback(request: Request, url: URL, resolve: SecretResolver
    lineCookie(res, names.browser, proof.browser, true, result.cookieMaxAge);
    lineCookie(res, names.csrf, proof.csrf, false, result.cookieMaxAge);
    lineCookie(res, names.flow, flow, true, result.cookieMaxAge);
-   lineCookie(res, names.recovery, sealPhoneReturn(slot, invited.token, invited.created), true, phoneReturnSeconds);
+   lineCookie(res, names.recovery, sealPhoneReturn(slot, invited.token, invited.created, invited.trip), true, phoneReturnSeconds);
    return res;
   }
  } catch (error) {
@@ -298,6 +336,7 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
   flows: (request: Request) => lineResponse(async () => {
    envGate(); const b = await body(request);
    if (b.handoff === "authorize") return prepareInvite(request, b);
+   if (b.handoff === "agree") return tickInvite(request, b);
    const { result, proof } = await createFlowForRequest(request, b);
    if (result.handoffUrl) return response({ handoffUrl: result.handoffUrl }, 201);
    const res = response({ flow: result.flow, expiresAt: result.expiresAt, liffUrl: buildLiffFlowPath(result.persona, result.flow, result.mode) }, 201);
@@ -314,7 +353,15 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    return "token" in result && result.token ? response({ next: result.next }, 200, result.token, result) : response(result);
   }),
   bind: (request: Request) => link(request, "bind"),
-  accept: (request: Request) => link(request, "invite"),
+  accept: async (request: Request) => {
+   const res = await link(request, "invite");
+   // PLT-76-AC11: ticks serve one join. Any answer uses them up, so a reload never joins by itself again.
+   for (const slot of phoneSlots(request)) {
+    const { ticks } = phoneCookieNames(slot);
+    if (cookie(request, ticks) !== undefined) lineCookie(res as NextResponse, ticks, "", true, 0);
+   }
+   return res;
+  },
   unlink: (request: Request, id: string) => lineResponse(async () => {
    envGate(); const b = await body(request), proof = browserProof(request); csrfCheck(request, proof, b.csrf);
    if (!uuid.test(id)) rejectLine(404, "not_found");
@@ -334,6 +381,7 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
     if (b.emailAction === "restart" || b.idToken) rejectLine(400, "invalid_request");
     b.flow = cookie(request, phoneCookieNames(slot).flow) ?? "";
    }
+   if (b.ticked !== undefined && (!slot || b.ticked !== "true" || Object.keys(b).some(k => !["flow", "ticked", "csrf"].includes(k)))) rejectLine(400, "invalid_request");
    await lineTransaction(c => flowOn(c, b.flow ?? "", proof, false, purpose === "invite" && b.emailAction === "restart")); csrfCheck(request, proof, b.csrf);
    if (purpose === "invite" && b.emailAction) {
     if (b.emailAction === "restart") {
@@ -353,7 +401,11 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
     if (b.emailError === "send_locked" && view.emailCode?.resendBlocked) view.emailCode.state = "send_locked";
     return response({ emailCode: view.emailCode, panel: inviteJoinPanel(view, cookie(request, "condola_locale") === "en" ? "en" : "zh-TW") });
    }
-   const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b) }, proof, resolve, meta(request), purpose);
+   // The consent of the one card comes from its sealed ticks, never from the body.
+   const ticks = slot && b.ticked ? phoneTicks(request, slot) : undefined;
+   if (ticks === null) rejectLine(403, "consent_required");
+   const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b),
+    ...(ticks ? { consentTextKey: "line.binding.v1", portalConsent: "true" } : {}) }, proof, resolve, meta(request), purpose, ticks);
    const res = response(purpose === "bind" ? { linkId: result.linkId, status: result.status } : { next: result.next, linkId: result.linkId }, 200, result.token, result);
    if (slot) {
     const names = phoneCookieNames(slot);
