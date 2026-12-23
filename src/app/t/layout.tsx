@@ -37,6 +37,8 @@ export default async function TenantLayout({ children }: { children: React.React
   if (path === "/t/helper") return <>
     {/* eslint-disable-next-line @next/next/no-css-tags -- the tenant page sheet, as in the v3 shell */}
     <link rel="stylesheet" href="/brand/v3/tenant.css" />
+    {/* eslint-disable-next-line @next/next/no-css-tags -- as above */}
+    <link rel="stylesheet" href="/brand/v3/helper.css" />
     <main className="v3-tenant-repair-frame" data-testid="helper-frame">{children}</main>
   </>;
   const lineEnabled = await tenantLineEntryEnabled(session.orgId);
