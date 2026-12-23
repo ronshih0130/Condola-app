@@ -216,6 +216,9 @@ test("T-REPAIR: 輪到你 is step-first across every page of one snapshot; rows 
   const inProgress: string[] = [];
   for (let i = 0; i < 55; i++) inProgress.push(await ticket(o, "assigned", new Date(Date.UTC(2026, 0, 1, i)).toISOString(), `舊工單 ${i}`));
   const dispatch = [await ticket(o, "open", "2026-11-10T00:00:00Z", "浴室天花板滴水"), await ticket(o, "open", "2026-11-11T00:00:00Z", "冷氣不冷")];
+  // The second one was reported by a tenant; the others name nobody.
+  const reporter = (await query<{ id: string }>("INSERT INTO contacts (org_id, display_name, is_tenant) VALUES ($1, '王小明', true) RETURNING id::text", [o.orgId])).rows[0].id;
+  await query("UPDATE maintenance_tickets SET reported_by_contact_id = $1 WHERE id = $2", [reporter, dispatch[1]]);
   const expired = await ticket(o, "assigned", "2026-11-12T00:00:00Z", "門鎖卡住"); await job(o, expired, "-1 day");
   await query("UPDATE repair_vendor_jobs SET created_at = '2026-11-12T00:00:00Z' WHERE ticket_id = $1", [expired]);
   const closed = await ticket(o, "closed", "2026-11-01T00:00:00Z");
@@ -231,6 +234,7 @@ test("T-REPAIR: 輪到你 is step-first across every page of one snapshot; rows 
   assert.deepEqual(today.mine.slice(0, 3).map(m => m.ticketId), [...dispatch, expired]);
   assert.deepEqual(today.mine.slice(0, 3).map(m => m.step), ["dispatch", "dispatch", "dispatch"]);
   assert.deepEqual(today.mine.slice(0, 3).map(m => [m.title, m.why]), [["浴室天花板滴水", null], ["冷氣不冷", null], ["門鎖卡住", "link"]]);
+  assert.deepEqual(today.mine.filter(m => "tenant" in m).map(m => [m.ticketId, m.tenant]), [[dispatch[1], "王小明"]], "only the repair somebody reported names a tenant");
   assert.equal(today.mine[2].rule, "R8-blocked");
   assert.deepEqual(today.mine.slice(3).map(m => m.ticketId), inProgress.slice(0, 47));
   assert.ok(today.mine.every(m => m.place.startsWith("景興路套房") && m.dayNumber === null && !m.sinceExact));

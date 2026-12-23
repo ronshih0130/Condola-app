@@ -117,6 +117,7 @@ test("PLT-59 AC7: tenant home renders the approved joined message only for its a
   const mocks: Record<string, unknown> = {
    "next/headers": { cookies: async () => ({ get: () => flash ? { value: flash } : undefined }) },
    "@/lib/cookie-names": await import("../../lib/cookie-names"),
+   "@/lib/lease-open": { openLeaseCompany: () => {} },
    "@/components/line-join-notice": { LineJoinNotice },
    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
    "@/server/session": { getSession: async () => ({ orgId: "org", locale: "zh-TW", leaseId: "lease" }) },

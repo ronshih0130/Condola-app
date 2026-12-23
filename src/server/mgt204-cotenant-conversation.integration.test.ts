@@ -476,6 +476,11 @@ test("PLT-60-AC14f-4: the agreed visit time reaches the other tenant, an open qu
   };
   const time = { date: "2/3（五）", time: "10:30" };
   assert.deepEqual(await both("agreed"), { own: null, roommate: null, stage: "working" }, "work has started, not reopened");
+  // Spec-Change: VEN-29-AC6 / TEN-56-AC12 (CoS 2026-12-22): a reopen is noted when the closed repair opens again, whoever does it, so
+  // the fixture closes and reopens the repair. Staff reopening it without a vendor's completion shows the time as well.
+  const reopen = async () => { for (const status of ["resolved", "in_progress"]) await db.query("UPDATE maintenance_tickets SET status=$2 WHERE id=$1", [again.id, status]); };
+  await reopen();
+  assert.deepEqual(await both("agreed"), { own: time, roommate: time, stage: "working" }, "reopened by staff, no vendor completion");
   await completed(3, true);
   assert.deepEqual(await both("agreed"), { own: time, roommate: time, stage: "working" });
   await db.query("UPDATE maintenance_tickets SET status='on_hold' WHERE id=$1", [again.id]);
@@ -483,7 +488,9 @@ test("PLT-60-AC14f-4: the agreed visit time reaches the other tenant, an open qu
   assert.equal((await both("question")).roommate, null);
   assert.deepEqual(await both("waiting"), { own: null, roommate: null, stage: "working" });
   await completed(1, false);
-  assert.deepEqual(await both("agreed"), { own: null, roommate: null, stage: "working" }, "the latest completion was not reopened");
+  // Spec-Change: as above. A repair that was completed again is closed, so it shows no visit time to either.
+  await db.query("UPDATE maintenance_tickets SET status='closed' WHERE id=$1", [again.id]);
+  assert.deepEqual(await both("agreed"), { own: null, roommate: null, stage: "done" }, "the latest completion was not reopened");
 });
 
 test("MGT-204-AC9b: a repair by a tenant who is not on the lease stays closed when somebody is added", async () => {

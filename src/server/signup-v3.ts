@@ -40,6 +40,7 @@ export async function startSignupV3(_previous: string, form: FormData): Promise<
   try { result = await startSignup({ entryCheck:SIGNUP_ENTRY_CHECKED,email: value(form,"email"), password: String(form.get("password") ?? ""), confirm: String(form.get("confirm") ?? ""), partnerCode: value(form,"partnerCode"), consent: form.get("consent")==="on", origin, meta, v3: true }); }
   catch { return "save"; }
   if ("step" in result) redirect(startSignInStep(await cookies(), result, "/signup/firm"));
+  if (!result.ok && result.error === "unavailable") redirect("/login?error=unavailable");
   if (!result.ok) return result.error;
   if (result.status === "firm") {
     const jar = await cookies(); const cookie = sessionCookie(result.token,true);

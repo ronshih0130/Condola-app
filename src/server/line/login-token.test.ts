@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
-import { lineHash, returnPath, verifyLoginToken } from "./login-token";
+import { inspect } from "node:util";
+import { lineHash, returnPath, verifyLoginClaims, verifyLoginToken } from "./login-token";
 const secret = "local-jwt-secret";
 const now = 1800000000000;
 const noFetch: typeof fetch = async () => { throw new Error("unexpected JWKS fetch"); };
@@ -22,6 +23,18 @@ test("JWT rejects algorithm confusion, signature tampering and malformed input",
  for (const value of [token(claims, { alg: "none", typ: "JWT" }), token(claims, undefined, "wrong"), "bad", token(claims) + "="]) {
   await assert.rejects(() => verifyLoginToken(value, secret, claims.aud, undefined, now, noFetch), /invalid_line_token/);
  }
+});
+test("PLT-55 a token that carries name, picture and Email gives only the account; a refusal says none of it", async t => {
+ const lines = (["log", "warn", "error"] as const).map(name => t.mock.method(console, name, () => {}));
+ const personal = { name: "王小美", picture: "https://profile.example.invalid/p.jpg", email: "someone@example.invalid" };
+ assert.deepEqual(await verifyLoginClaims(token({ ...claims, ...personal }), secret, claims.aud, lineHash("nonce"), now, noFetch),
+  { sub: claims.sub, iat: claims.iat, authTime: undefined });
+ for (const wrong of [token({ ...claims, ...personal, nonce: "other" }), token({ ...claims, ...personal, sub: "arbitrary" }), token({ ...claims, ...personal }, undefined, "wrong")]) {
+  const error = await verifyLoginToken(wrong, secret, claims.aud, lineHash("nonce"), now, noFetch).then(() => assert.fail(), e => e as Error);
+  assert.equal(error.message, "invalid_line_token");
+  assert.doesNotMatch(inspect(error, { depth: null, showHidden: true }), /王小美|profile\.example|someone@/);
+ }
+ assert.deepEqual(lines.map(line => line.mock.callCount()), [0, 0, 0]);
 });
 test("return paths are exact portal allowlists", () => {
  assert.equal(returnPath("vendor"), "/vendor-account");

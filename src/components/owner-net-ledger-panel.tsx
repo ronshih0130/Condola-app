@@ -83,7 +83,7 @@ export function OwnerNetLedgerPanel({ view, locale, negativeLabel }: { view: Led
         </table>
       </>}
       {view.canRecord && (
-        <form onSubmit={record}>
+        <form onSubmit={record} id="correct">
           <label>{t.reason}<input className="inp" value={reason} maxLength={500} disabled={pending || !!requestId} onChange={(e) => setReason(e.target.value)} required /></label>
           {tooMuch && <div role="alert" data-testid="version-too-much">{tooMuch.notes.map((note) => <p key={note}>{note}</p>)}</div>}
           <button className="btn pri" disabled={pending}>{requestId ? t.retry : t.record}</button>

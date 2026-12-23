@@ -21,6 +21,7 @@ import { taipowerView } from "./taipower-bill";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
+import { confirmElectricityReview, reviewElectricity } from "./utility-correction";
 import { confirmUtilityRun, prepareUtilityRun } from "./utility-posting";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -944,6 +945,25 @@ test("what staff see: the open 2,000 on the report's row, 待退還 until it is 
   assert.match(after.settled[0], /^已退還 NT\$7,000。.+記錄。Synthetic transfer$/);
   await brand3(false);
   try { assert.deepEqual(await ownerReportMarks(accountant, jan), { settle: [], open: {} }, "2.0 shows none of it"); } finally { await brand3(true); }
+});
+
+test("MGT-220: a month whose Taipower bill was corrected is registered again: the tenants' part can change, the corrected bill can't", async () => {
+  const f = await home();
+  await pay(f, 50000, nov);
+  const { runId, last } = await registered(f, 6000, "company"), [bill] = await bills(runId);
+  await issue(f.owner, nov);
+  await fix(bill.id, 5000);
+  const { unit_id: unit, rooms } = (await db.query<{ unit_id: string; rooms: string[] }>("SELECT unit_id::text, ARRAY(SELECT id::text FROM rooms WHERE unit_id=r.unit_id ORDER BY label) AS rooms FROM utility_allocation_runs r WHERE id=$1", [runId])).rows[0];
+  const again = (billTotalMajor: number) => reviewElectricity(admin, { unitId: unit, periodStart: `${nov}-01`, periodEnd: last, rateMajor: 5, totalKwh: null, billTotalMajor, overrideReason: "",
+    readings: [{ spaceId: rooms[0], kwh: 800 }, { spaceId: rooms[1], kwh: 100 }] }, "correct");
+  const stored = async () => [await bills(runId), await lines(bill.id), await says(f.owner, dec)], before = await stored();
+  const panel = async () => { const { tenantsMinor, billMinor } = (await taipowerView(accountant, f.property, runId))!.effect!; return [tenantsMinor, billMinor]; };
+  assert.deepEqual(await panel(), [450000, 500000]);
+  for (const amount of [5000, 7000]) await assert.rejects(again(amount), refused("errors.expenseLocked"));
+  const { review } = await again(6000);
+  await confirmElectricityReview(admin, runId, review);
+  assert.deepEqual(await stored(), before);
+  assert.deepEqual(await panel(), [400000, 500000]);
 });
 
 test("更正 is for 3.0 only: a company without it is refused on the server; what was corrected before still counts", async () => {

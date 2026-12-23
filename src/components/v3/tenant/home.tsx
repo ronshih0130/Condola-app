@@ -5,6 +5,8 @@ import { brandV3TenantPayCopy } from "../../../i18n/lanes/brand-v3-tenant-pay";
 import { signedHomeCopy3, signerCopy3, type SignedWait3 } from "../../../i18n/lanes/brand-v3-signer";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
+import { brandV4TenantCopy } from "../../../i18n/lanes/brand-v4-tenant";
+import { mgt224Copy } from "../../../i18n/lanes/brand-v3-mgt224";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
 import { moneyLabel, signedMoneyLabel } from "../../../server/format";
 import type { TenantBillDetail } from "../../../server/b090-tenant-bill-detail";
@@ -45,6 +47,11 @@ export function tenantHomeSentence(headline: TenantHomeHeadline, currency: strin
     return copy.billLatePartial.replace("{month}", copy.month(detail.month)).replace("{amount}", money(detail.balanceMinor))
       .replace("{days}", copy.days(detail.overdueDays));
   }
+  // What is left of several months belongs to none of them alone, so no month is named.
+  if (detail && !detail.month && headline.kind === "partial") {
+    return (detail.pendingMinor > 0 ? brandV4TenantCopy(locale).reportedRest.replace("{pending}", money(detail.pendingMinor)).replace("{rest}", "{amount}")
+      : brandV3TenantPayCopy(locale).badge.partial).replace("{amount}", money(headline.restMinor));
+  }
   switch (headline.kind) {
     case "total_due": return `${tenantPaymentHistoryCopy(locale).dueTotal} ${money(headline.amountMinor)}`;
     case "due": return (name.trim() ? copy.due : copy.dueNoName).replace("{name}", name.trim()).replace("{month}", copy.month(headline.month))
@@ -76,6 +83,12 @@ function billDisplayRows(rows: TenantBillDetail["rows"]) {
     Array.from(amounts, ([key, amountMinor]) => ({ month, key, amountMinor })));
 }
 
+/** MGT-224-AC2: how the deposit on this bill is worked out, when part of it was paid before the signing. */
+export function DepositRestLine({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }) {
+  const rest = detail.depositRest, money = (minor: number) => moneyLabel(minor, currency, locale);
+  return rest ? <p data-testid="tenant-deposit-rest">{mgt224Copy(locale).rest(money(rest.paidMinor + rest.restMinor), money(rest.paidMinor), money(rest.restMinor))}</p> : null;
+}
+
 export function TenantBillDetails({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }) {
   const copy = brandV3TenantHomeCopy(locale);
   const date = copy.date(detail.dueOn);
@@ -84,7 +97,9 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
   const asked = detail.pendingMinor < detail.balanceMinor || detail.overdueDays > 0;
   return <div className="t-bill-detail">
     {asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
-      {detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
+      {/* With several months, which one is late: the total above holds months that are not due yet. */}
+      {detail.overdueDays && detail.lateMonth ? brandV4TenantCopy(locale).lateDays.replace("{month}", copy.month(detail.lateMonth)).replace("{days}", copy.days(detail.overdueDays))
+        : detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
     </div> : null}
     <details><summary>{copy.details}</summary>
       <dl>
@@ -94,6 +109,7 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
         </div>)}
         <div><dt>{copy.total}</dt><dd className="num">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div>
       </dl>
+      <DepositRestLine detail={detail} currency={currency} locale={locale} />
     </details>
   </div>;
 }

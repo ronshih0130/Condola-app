@@ -98,6 +98,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/line/bind/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/entry/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/flows/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/line/friendship/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/handoff/redeem/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/identity/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/line/invites/accept/route.ts:1 | Enumerated only; outside representative selection |
@@ -189,6 +190,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/signup/unit-qr/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/t/history/[leaseId]/signed/[pdfId]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/t/lease/closed-handover/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/t/lease/open/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/t/lease/signed/[pdfId]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/t/lease/signing/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/vendor-account/jobs/[jobId]/route.ts:1 | Enumerated only; outside representative selection |

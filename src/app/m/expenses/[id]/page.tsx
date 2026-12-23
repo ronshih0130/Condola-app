@@ -2,7 +2,8 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { archiveCopy } from "@/i18n/record-archive";
-import { makeT } from "@/i18n";
+import { dictionary, makeT } from "@/i18n";
+import { againCopy } from "@/i18n/lanes/brand-v3-electricity-again";
 import { lateMoneyText } from "@/i18n/lanes/brand-v3-late-payment";
 import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-staff";
 import { fill, taipowerCopy } from "@/i18n/lanes/brand-v3-taipower";
@@ -17,9 +18,10 @@ import { can } from "@/server/perms";
 import { readExpenseCorrections } from "@/server/statement-corrections";
 import { actionApproveExpense, actionUpdateExpense, actionVoidExpense } from "@/server/auth-actions";
 import { EXPENSE_CATEGORIES, expenseCanBeApproved, expenseFormOptions, getExpense, majorInput } from "@/server/expenses";
-import { moneyLabel } from "@/server/format";
+import { formatDate, moneyLabel } from "@/server/format";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
+import { costChanges } from "@/server/utility-correction";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +40,8 @@ export default async function ExpenseDetailPage({
   const row = await getExpense(session, id);
   if (!row) notFound();
   const choices = await expenseFormOptions(session, id);
+  // MGT-220-AC5 (3.0): what the cost was before the electricity was registered again.
+  const changes = await costChanges(session, id);
   const known = (EXPENSE_CATEGORIES as readonly string[]).includes(row.category);
   const categories = [
     ...(known ? [] : [{ value: row.category, label: row.category }]),
@@ -91,6 +95,8 @@ export default async function ExpenseDetailPage({
         {v3 && bill && row.period_start ? <p className="small">{fill(tc.period, { from: row.period_start, to: row.period_end! })} · {tc.question} {ownerBears ? tc.company : tc.owner}</p> : null}
         {row.vendor_name ? <p className="small">{row.vendor_name}</p> : null}
         {row.description ? <p>{row.description}</p> : null}
+        {changes.map((change, i) => <p className="small" key={i} data-testid="expense-electricity-again">{fill(againCopy(session.locale).changed, { amount: moneyLabel(change.amountMinor, row.currency, session.locale), name: change.name,
+          day: formatDate(change.day, session.locale, session.calendar, dictionary(session.locale)) })}</p>)}
         {row.ticket_id && row.ticket_number ? (
           <p>
             <Link href={`/m/tickets/${row.ticket_id}`} data-testid="expense-ticket">

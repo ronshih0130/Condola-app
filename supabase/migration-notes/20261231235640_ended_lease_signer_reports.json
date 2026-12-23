@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "TEN-64, TEN-59-AC1 (CoS 2026-12-23): one private helper without grants, app.ended_lease_signer, and two changed functions. On a lease that has ended or was terminated only its main tenant and co-tenants report a payment or change a report; the refusal does not depend on what is owed. Withdrawing one's own waiting report stays open to its sender. Bodies are checked by MD5 before and after; signatures, owners, grants and settings stay. No table, data or flag change."
+}

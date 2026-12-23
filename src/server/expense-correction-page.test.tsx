@@ -10,6 +10,7 @@ import * as i18n from "../i18n";
 import * as errorTexts from "../i18n/errors";
 import * as archive from "../i18n/record-archive";
 import * as staff from "../i18n/lanes/brand-v3-expense-correct-staff";
+import * as again from "../i18n/lanes/brand-v3-electricity-again";
 import * as late from "../i18n/lanes/brand-v3-late-payment";
 import * as taipower from "../i18n/lanes/brand-v3-taipower";
 import * as errors from "./errors";
@@ -42,6 +43,7 @@ async function page(file: string, { v3 = true, item = row, found = overview(), q
     "@/server/consent-gate": { requireCurrentConsent: async () => null }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
     "next/navigation": { notFound: () => { throw gone("404"); }, redirect: (to: string) => { throw gone(to); } },
     "@/i18n": i18n, "@/i18n/record-archive": archive, "@/i18n/lanes/brand-v3-late-payment": late, "@/i18n/lanes/brand-v3-expense-correct-staff": staff, "@/i18n/lanes/brand-v3-taipower": taipower,
+    "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { costChanges: async () => [] },
     "@/components/expense-form": { ExpenseForm: () => <b>expense form</b> }, "@/components/v3/m/expenses/correct-form": { SettleCorrection: shown("settle"), CorrectForm: shown("correct") },
     "@/components/ui": { ErrorBanner: none, PageHeader: ({ title, crumb }: { title: string; crumb: React.ReactNode }) => <h1>{title}{crumb}</h1>, expenseCategoryKey: parts.keys, expenseStatusClass: () => "", expenseStatusKey: () => "i_save" },
     "@/server/brand-v3": { brandV3ReadForOrg: async () => v3, brandV3EnabledForOrg: async () => v3 }, "@/server/expense-correction-action": {}, "@/server/expense-correction-view": view, "@/server/money": { taipeiToday: () => "2027-01-09" },

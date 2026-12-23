@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { buildStoredConsent } from "./consent";
 import { commitImportBatch, dryRunImport, previewImport } from "./import-batch";
-import type { ImportRequestRow } from "./owner-import";
+import { csvDocument, readSpreadsheet } from "../lib/spreadsheet";
+import { IMPORT_FIELDS, matchColumns, tableToRows, templateHeaders, type ImportRequestRow } from "./owner-import";
 import { ORG_ID, USERS, scheduleHarness } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 
@@ -40,7 +41,7 @@ let phone = 912300000;
 const row = (at: { mark: string }, over: Partial<ImportRequestRow> = {}): ImportRequestRow => ({
   line: 7, propertyName: `合成${at.mark}`, address: `台北市合成路${at.mark}號`, ownerName: `屋主${at.mark}`, ownerEmail: "", rentalMode: "整層", unitLabel: "5F", roomLabel: "", roomType: "",
   area: "", rent: "20000", tenantName: `新租客${at.mark}`, tenantPhone: `0${phone++}`, tenantEmail: "", startDate: "2026-06-01", endDate: "2033-05-31", deposit: "0", dueDay: "5",
-  electricity: "", rate: "", billKwh: "", billAmount: "", opening: "", depositReason: "", rateReason: "", notes: "", ...over,
+  electricity: "", rate: "", billKwh: "", billAmount: "", depositReason: "", rateReason: "", notes: "", ...over,
 });
 const roomRow = (at: Made, over: Partial<ImportRequestRow> = {}) => row(at, { rentalMode: "分租", roomLabel: "A", roomType: "套房", ...over });
 const named = (issues: { line: number; key: string; severity: string }[]) => issues.filter(issue => issue.severity === "error").map(issue => [issue.line, issue.key]);
@@ -120,7 +121,7 @@ test("two properties with one name: the row is never put on one of them by chanc
 
 test("MGT-222-AC5: a unit registered under another property than the row names never takes the lease without a word", async () => {
   const address = (at: Made) => `台北市合成路${at.mark}號`;
-  const other = { name: "im_e_other_property", notice: "im_w_other_property" };
+  const other = { name: "im_e_other_property", noSuch: "im_e_other_property_new", notice: "im_w_other_property" };
   // The named property has no address, another one, or the same one; it has the same unit, or not.
   for (const own of ["none", "another", "same"] as const) for (const unit of [true, false]) {
     const there = await place("whole_unit", false), mine = await place("whole_unit", own === "none");
@@ -147,14 +148,14 @@ test("MGT-222-AC5: a unit registered under another property than the row names n
   // Another row makes that property, before or after: then it exists.
   const makes = row(there, { propertyName: nobody, unitLabel: "9F", line: 8, ownerName: `新屋主${there.mark}` });
   const same = { ...file, ownerName: makes.ownerName };
-  for (const rows of [[same, makes], [makes, same]]) await refused(there, rows, [[7, other.name]], "made by the same file");
+  for (const rows of [[same, makes], [makes, same]]) await refused(there, rows, [[7, other.noSuch]], "made by the same file");
   const shown = await previewImport(admin, { fileName: "x.csv", rows: [file] });
   assert.deepEqual(shown.map(issue => [issue.severity, issue.key, issue.vars]), [["warn", other.notice, { a: `合成${there.mark}`, b: nobody }]]);
   const saved = await commitImportBatch(admin, { fileName: "x.csv", rows: [file] });
   assert.deepEqual([named(saved.errors), saved.created.properties, await leases(there)], [[], 0, 1]);
   // Without a lease the row would give the other property a room, so it is refused. A second room with a lease has the notice.
   const rooms = await place("by_room", false), byName = { propertyName: `沒有${rooms.mark}` };
-  await refused(rooms, [roomRow(rooms, { ...byName, roomLabel: "B", tenantName: "", tenantPhone: "", startDate: "", endDate: "", deposit: "" })], [[7, other.name]], "no lease");
+  await refused(rooms, [roomRow(rooms, { ...byName, roomLabel: "B", tenantName: "", tenantPhone: "", startDate: "", endDate: "", deposit: "" })], [[7, other.noSuch]], "no lease");
   assert.deepEqual((await previewImport(admin, { fileName: "x.csv", rows: ["A", "B"].map((roomLabel, at) => roomRow(rooms, { ...byName, roomLabel, line: at + 7 })) })).map(issue => [issue.line, issue.key]),
     [[7, other.notice], [8, other.notice]]);
   // An imported unit keeps the address of its file, also on a property without one; its property may have no other unit.
@@ -192,6 +193,23 @@ test("the preview names a row with the Email of another tenant, saved or in the 
   const first = row(at, { tenantEmail: email, unitLabel: "7F" });
   const saved = await commitImportBatch(admin, { fileName: `${at.mark}.csv`, rows: [first, { ...first, line: 8, unitLabel: "6F" }] });
   assert.deepEqual([named(saved.errors), saved.created.leases, saved.created.tenants], [[], 2, 1]);
+});
+
+test("a file with two-digit years: the preview names each row, and a direct save without the preview is refused too", async () => {
+  const at = { mark: randomUUID().slice(0, 8) }, floor = (label: string, over: Partial<ImportRequestRow>) => row(at, { unitLabel: label, tenantName: `租客${at.mark}${label}`, ...over });
+  const typed = [floor("1F", { startDate: "115/6/1" }), floor("2F", { startDate: "26/12/1" }), floor("3F", { startDate: "12/1/26" }), floor("4F", { startDate: "民國26年12月1日" }), floor("5F", { startDate: "1937/12/1" }), floor("6F", { startDate: "99/3/1" })];
+  const file = await readSpreadsheet("a.csv", new TextEncoder().encode(csvDocument([templateHeaders("zh-TW"), ...typed.map(item => IMPORT_FIELDS.map(key => item[key]))])));
+  const rows = tableToRows(file.rows, matchColumns(file.rows[0]), file.rowNumbers), wrong: [number, string][] = [[3, "im_e_date"], [4, "im_e_date"], [5, "im_e_date"], [6, "im_e_date"]];
+  assert.deepEqual(named(await previewImport(admin, { fileName: "a.csv", rows })), wrong, "preview");
+  const count = async () => (await one("SELECT count(*)::int AS n FROM properties WHERE org_id=$1 AND name=$2", [ORG_ID, `合成${at.mark}`])).n;
+  const saved = await commitImportBatch(admin, { fileName: "a.csv", rows });
+  assert.deepEqual([named(saved.errors), saved.created.leases, await count()], [wrong, 0, 0], "a direct save of the whole file");
+  const alone = await commitImportBatch(admin, { fileName: "b.csv", rows: [rows[1]] });
+  assert.deepEqual([named(alone.errors), await count()], [[[3, "im_e_date"]], 0], "a direct save of one such row");
+  const good = await commitImportBatch(admin, { fileName: "c.csv", rows: rows.filter(item => !wrong.some(([line]) => line === item.line)) });
+  assert.deepEqual([good.errors, good.created.leases], [[], 2]);
+  const dates = await h.db.query("SELECT l.start_date::text AS start FROM leases l JOIN properties p ON p.id=l.property_id WHERE p.org_id=$1 AND p.name=$2 ORDER BY 1", [ORG_ID, `合成${at.mark}`]);
+  assert.deepEqual(dates.rows.map(item => item.start), ["2010-03-01", "2026-06-01"]);
 });
 
 test("a refusal that only shows at saving names its row too, also with a reason for the deposit", async () => {

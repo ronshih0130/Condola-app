@@ -207,6 +207,7 @@ function inviteClient(account?: { id: string; has_password: boolean; matches: bo
           code_hash: hashInviteToken("token"), status: "pending", unexpired: true,
         }] };
       }
+      if (sql.includes("AS mark FROM auth.users")) return { rows: account ? [{ has: account.has_password, mark: "" }] : [] };
       if (sql.includes("SELECT id::text")) return { rows: account ? [account] : [] };
       if (sql.includes("INSERT INTO auth.users")) return { rows: [{ id: INVITEE_ID }] };
       if (/^(BEGIN|ROLLBACK)$/.test(sql) || sql.includes("INSERT INTO profiles") || sql.includes("UPDATE auth.users")) {

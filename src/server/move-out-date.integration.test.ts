@@ -346,7 +346,7 @@ test("MGT-202: the import preview names the row whose lease starts on days of an
   const mark = randomUUID().slice(0, 8);
   const row = (over: Partial<ImportRequestRow>): ImportRequestRow => ({ line: 2, propertyName: `合成匯入${mark}`, address: `台北市大安區合成路${mark}號`, ownerName: `合成屋主${mark}`, ownerEmail: "", rentalMode: "整層", unitLabel: "5F",
     roomLabel: "", roomType: "", area: "12", rent: "30000", tenantName: "合成租客一", tenantPhone: "0912000221", tenantEmail: "", startDate: "2025-01-01", endDate: "2032-12-31", deposit: "0", dueDay: "5", electricity: "",
-    rate: "", billKwh: "", billAmount: "", opening: "", depositReason: "", rateReason: "", notes: "", ...over });
+    rate: "", billKwh: "", billAmount: "", depositReason: "", rateReason: "", notes: "", ...over });
   const next1 = (startDate: string) => row({ line: 7, tenantName: "合成租客二", tenantPhone: "0912000222", startDate });
   assert.deepEqual((await commitImportBatch(admin, { fileName: `a-${mark}.csv`, rows: [row({})] })).errors, []);
   const { id } = await one("SELECT l.id FROM leases l JOIN properties p ON p.id=l.property_id WHERE p.name=$1", [`合成匯入${mark}`]);
