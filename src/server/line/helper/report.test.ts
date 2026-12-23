@@ -201,6 +201,23 @@ test("PLT-65-AC1 a question and its answer that are danger only together raise t
   }
 });
 
+test("PLT-65-AC1 what is joined with the open draft: the answer, a bare 「漏水」 after the card or as a correction; not a second repair, an ordinary answer or somebody else's words", async () => {
+  const began = async (item: string, symptom: string | null, slots: RepairFields["slots"] = []) => {
+    const saved: string[] = [], g = group({ extract: ok({ item, symptom, slots }), store: { saveUrgent: async (_c, _g, _e, word) => { saved.push(word); return true; } } });
+    await g.run(say(`${item}壞了`, tenant, "m-first")); return { g, saved };
+  };
+  const card = await began("插座", "鬆了", ["weekend"]); assert.equal(card.g.draft()?.state, "review");
+  await card.g.run(say("在漏水")); assert.deepEqual([card.saved, card.g.draft()], [["漏水"], null], "after the card");
+  const fixed = await began("插座", null); await fixed.g.run(edit("漏水", "m-first")); assert.deepEqual([fixed.saved, fixed.g.draft()], [["漏水"], null], "a correction");
+  for (const [item, symptom, text, who] of [["插座", null, "馬桶漏水", tenant], ["插座", null, "漏水", roommate], ["冷氣", "漏水", "整個週末都在", tenant], ["冷氣", "漏水", "到了按電鈴", tenant],
+    ["冷氣", "漏水", "不嚴重，週末都可以", tenant], ["瓦斯爐", "點不著", "來之前先說一聲", tenant]] as const) {
+    const { g, saved } = await began(item, symptom); await g.run(say(text, who)); assert.deepEqual(saved, [], text);
+  }
+  const other = await began("插座", "鬆了", ["weekend"]); await other.g.run(say("浴室漏水")); assert.deepEqual(other.saved, [], "after the card, another place");
+  const failed = group({ extract: ok({ item: "插座" }), store: { saveUrgent: async () => false } });
+  await failed.run(say("插座壞了")); assert.match(json(await failed.run(say("漏水"))), /尚未通知管理方，請直接聯絡/);
+});
+
 test("PLT-78-AC2 who else writes: unknown people get the form and are never read; staff, a paused group and another party: silence", async () => {
   for (const who of ["unknown", "staff", "outsider", "paused", null] as const) {
     const asked: unknown[] = [];

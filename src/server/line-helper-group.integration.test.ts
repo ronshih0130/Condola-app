@@ -2,12 +2,14 @@
 // real signed webhook; the transport is a local capture. All ids are made up.
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Client } from "pg";
 import { tx } from "./db";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { helperGroupTestEnabledForOrg } from "./helper-urgent";
+import { DANGER_WORDS } from "./line/helper/danger";
 import { groupHash, phraseHash } from "./line/helper/hashes";
 import { createHelperResponder } from "./line/helper/respond";
 import { createCapturedLineTransport } from "./line/transport";
@@ -257,6 +259,22 @@ test("purge removes old links and replay keys, never an urgent item", async () =
   await db.query("UPDATE app.helper_urgent_events SET created_at=now()-interval '32 days'");
   assert.equal(await service(async c => (await c.query("SELECT app.helper_purge() n")).rows[0].n), 2);
   assert.equal((await items()).length, 1);
+});
+
+test("PLT-65-AC1 the database takes every word the helper can save and no other, and its migration refuses an unexpected list", async () => {
+  await prepare();
+  const h = harness(); await h.send([say(phrase)]);
+  for (const word of DANGER_WORDS) assert.equal(await service(async c => (await c.query("SELECT app.helper_urgent_save($1,$2,$3,$4) v",
+    [channel, (await db.query("SELECT group_hash h FROM app.helper_group_setups")).rows[0].h, randomBytes(32).toString("hex"), word])).rows[0].v), true, word);
+  assert.deepEqual((await items()).map(row => row.word).sort(), [...DANGER_WORDS].sort());
+  for (const [text, word] of [["家裡淹水了", "淹水"], ["有人困在電梯裡", "受困"], ["好像食物中毒", "中毒"], ["天花板掉下來", "掉落危險"]]) {
+    await db.query("DELETE FROM app.helper_urgent_items"); assert.match((await h.send([say(text)])).replies[0], /急件已建立/, text);
+    assert.deepEqual((await items()).map(row => row.word), [word]);
+  }
+  await assert.rejects(db.query("UPDATE app.helper_urgent_items SET word='掉落'"), /helper_urgent_items_word_check/);
+  const read = async () => (await db.query("SELECT pg_get_constraintdef(oid) d FROM pg_constraint WHERE conname='helper_urgent_items_word_check'")).rows, before = await read();
+  await assert.rejects(db.query(readFileSync("supabase/migrations/20261231235710_helper_urgent_words.sql", "utf8")), /the list is not the one of/);
+  await db.query("ROLLBACK"); assert.deepEqual(await read(), before);
 });
 
 test("LINE's event log and danger records go after 90 days: what is counted is what is deleted, at 89, 90 and 91 days", async () => {
