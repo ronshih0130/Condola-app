@@ -9,7 +9,7 @@ import { createAiExtract } from "./ai-extract";
 import type { ExtractRepair } from "./extract";
 import { readHelperEvent, type HelperEvent } from "./events";
 import { groupHash, helperEventHash, normalizePhrase, phraseHash } from "./hashes";
-import { dangerMessages, HELPER_REPLY_MAX, joinMessages, setUpMessages } from "./messages";
+import { dangerMessages, HELPER_REPLY_MAX, joinMessages } from "./messages";
 import { createRepairReport, type Where } from "./report";
 import { helperStore, type HelperContext, type HelperStore } from "./store";
 
@@ -81,7 +81,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
     // LINE gives no reply to an unsend. Our copy goes even when LINE repeats the event.
     if (event.kind === "unsend") { await forget(event.messageId, false, at); return []; }
     if (event.kind === "message" || event.kind === "edit") {
-      // Danger first, from anyone, on every message and edit, before consent and without a model.
+      // Danger first, from anyone, on every message and edit, before the AI notice and without a model.
       const found = findDanger(event.raw);
       if (found) {
         const reply = await danger(found, event, channel, group, person, fresh);
@@ -97,7 +97,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
       const phrase = normalizePhrase(event.text);
       if (phrase) {
         const code = person ? await store.redeem(channel.channelId, group, person, phraseHash(phrase)) : "no_user_id";
-        if (code === "linked") return setUpMessages((await report.links(at)).explain);
+        if (code === "linked") return report.linked(at);
         log(`phrase_${code}`);
         return [];
       }

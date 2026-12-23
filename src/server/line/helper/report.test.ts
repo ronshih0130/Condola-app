@@ -25,16 +25,16 @@ const edit = (text: string, id: string, who: string | null = tenant) => event("m
 const tap = (data: string, who: string | null = tenant) => event("postback", { postback: { data } }, who);
 const fields = (over: Partial<RepairFields> = {}): RepairFields => ({ ...NO_FIELDS, ...over });
 
-function group(over: { agreed?: boolean; extract?: ExtractRepair; store?: Partial<HelperStore>; deps?: Partial<HelperDeps> } = {}) {
-  let draft: (HelperDraft & { sources: Set<string> }) | null = null, tenantHash = "";
+function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair; store?: Partial<HelperStore>; deps?: Partial<HelperDeps> } = {}) {
+  let draft: (HelperDraft & { sources: Set<string> }) | null = null, tenantHash = "", told = over.told ?? true;
   const quiet = new Set<string>(), confirms: unknown[][] = [], read: string[] = [], logs: string[] = [], order: string[] = [];
   const store: HelperStore = {
-    joinReady: async () => true, redeem: async () => "linked", saveUrgent: async () => true, left: async () => {},
+    joinReady: async () => true, redeem: async () => "linked", saveUrgent: async () => true, left: async () => {}, told: async () => { told = true; order.push("told"); },
     context: async () => ({ setupId: "s", orgId: org, company: "範例物業", phone: "02-2700-1234", isTenant: false }),
     entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
     async turn(_c, _g, person, message) {
       tenantHash ||= person; // The first speaker of each test is the group's own tenant.
-      return person === tenantHash ? { place, agreed: over.agreed ?? true, draft: draft && { ...draft, hasMessage: draft.sources.has(message) } } : null;
+      return person === tenantHash ? { place, reads: over.reads ?? told, tell: !told, draft: draft && { ...draft, hasMessage: draft.sources.has(message) } } : null;
     },
     async begin(_c, _g, _p, message, text, _at, edited) {
       if (edited && !draft?.sources.has(message)) return null;
@@ -66,7 +66,7 @@ function group(over: { agreed?: boolean; extract?: ExtractRepair; store?: Partia
     await answerEvents([{ e: raw, fresh }], channel, { helper: respond, transport: { reply: async (_token, messages) => { said = messages; return { status }; } } });
     return said;
   };
-  return { run, draft: () => draft, confirms, read, logs, order, kept };
+  return { run, store, draft: () => draft, confirms, read, logs, order, kept };
 }
 const ok = (over: Partial<RepairFields>): ExtractRepair => async () => ({ status: "ok", fields: fields(over) });
 const json = (value: unknown) => JSON.stringify(value);
@@ -236,8 +236,34 @@ test("PLT-60 「先不用報修」, unsend and edit", async () => {
   assert.deepEqual(await waiting, [], "PLT-69-AC3: a late result after an unsend is refused");
 });
 
-test("PLT-69-AC1 before the tenant agreed, and for a message without a person, the words are never read", async () => {
-  const no = group({ agreed: false, extract: async () => assert.fail("read before consent") });
+test("PLT-69 a group that was not told yet is told first; the words that caused it stay unread, the next ones are read", async () => {
+  const g = group({ told: false, extract: ok({ item: "冷氣", symptom: "不冷" }) });
+  const first = await g.run(say("冷氣不冷"));
+  assert.match(json(first[0]), /我是租多啦小幫手。在這裡說.*外部 AI 服務整理，資料可能傳到美國.*群組裡的人都看得到/);
+  assert.match(json(first[1]), /要建立報修嗎？/, "nobody is left without a way");
+  assert.deepEqual([g.read, g.draft(), g.order], [[], null, ["told"]]);
+  assert.match(json(await g.run(say("冷氣不冷"))), /你什麼時候在家/);
+  assert.deepEqual(g.read, ["冷氣不冷"]);
+});
+test("PLT-69 the same words right after the notice are always answered, also when AI cannot help", async () => {
+  const g = group({ told: false, extract: async () => ({ status: "unavailable" }) });
+  assert.match(json(await g.run(say("冷氣不冷"))), /外部 AI 服務整理.*要建立報修嗎？/);
+  assert.match(json(await g.run(say("冷氣不冷"))), /要建立報修嗎？/);
+});
+test("PLT-69 a draft from before the notice: neither the answer nor an edit is read until the group was told", async () => {
+  let reads = true, asked = 0;
+  const g = group({ extract: async () => { asked++; return { status: "ok", fields: fields({ item: "冷氣", symptom: "不冷" }) }; } });
+  await g.run(say("冷氣不冷", tenant, "m-old"));
+  assert.equal(asked, 1);
+  const turn = g.store.turn; g.store.turn = async (...args) => { const now = await turn(...args); return now && { ...now, reads, tell: !reads }; };
+  reads = false;
+  assert.match(json(await g.run(say("週末在家"))), /外部 AI 服務整理.*要建立報修嗎？/);
+  g.store.begin = async () => null; // The database refuses an edit it may not read, and ends the draft.
+  assert.deepEqual(await g.run(edit("冷氣很吵", "m-old")), []);
+  assert.equal(asked, 1);
+});
+test("PLT-69 before the group was told, after an earlier 「改用自行填寫」, and for a message without a person, the words are never read", async () => {
+  const no = group({ reads: false, extract: async () => assert.fail("read too early") });
   assert.match(json(await no.run(say("冷氣不冷"))), /要建立報修嗎？/);
   assert.equal(no.draft(), null);
   const nobody = group({ extract: async () => assert.fail("read without a person") });

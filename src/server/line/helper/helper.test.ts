@@ -33,6 +33,7 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
     context: record("context", over.context ?? (async () => ({ setupId: "s", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "02-2700-1234", isTenant: false }))),
     saveUrgent: record("saveUrgent", over.saveUrgent ?? (async () => true)),
     left: record("left", over.left ?? (async () => {})),
+    told: record("told", over.told ?? (async () => {})),
     turn: record("turn", over.turn ?? (async () => null)),
     begin: record("begin", over.begin ?? (async (_channel, _group, _person, _message, text) => ({ id: "d", version: 1, text }))),
     answer: record("answer", over.answer ?? (async (_draft, version) => version + 1)),
@@ -48,6 +49,8 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
   const respond = createHelperResponder({ env, now: () => now, store, log: code => logs.push(code), keep: work => { kept.push(work); }, ...deps });
   return { calls, logs, kept, respond, run: async (raw: WebhookEvent, fresh = true) => (await respond.answer(raw, channel, fresh)).messages };
 }
+const NOTICE = "我會讀取此群組的訊息，並把報修訊息和後續回覆交給外部 AI 服務整理，資料可能傳到美國。僅保存處理事項所需的內容。";
+const VISIBLE = "報修內容和你方便的時段，群組裡的人都看得到。";
 const texts = (messages: readonly { type: string }[]) => JSON.stringify(messages);
 
 test("PLT-60 the helper runs only on staging, before its end time, at most 31 days ahead", async () => {
@@ -69,18 +72,33 @@ test("PLT-60 the helper runs only on staging, before its end time, at most 31 da
   assert.ok(helperWindow({ ...env, HELPER_GROUP_TEST_UNTIL: at(HELPER_WINDOW_MAX_MS) }, now));
 });
 
-test("PLT-60-AC5 join: the two approved sentences, no button, only while a phrase is waiting", async () => {
+test("PLT-60-AC5 join: the approved sentences and the AI notice, no button, only while a phrase is waiting", async () => {
   assert.deepEqual(await setup().run(event("join")), [{ type: "text",
-    text: "我是租多啦小幫手。此群組完成設定後，我可協助處理租約、繳款與報修等事項。\n我會讀取此群組的訊息，僅保存處理事項所需的內容。" }]);
+    text: `我是租多啦小幫手。此群組完成設定後，在這裡說哪裡壞了，我會幫你整理成報修單。\n${NOTICE}` }]);
   assert.deepEqual(await setup({ joinReady: async () => false }).run(event("join")), []);
 });
 
+test("PLT-69 told, not asked: the reply to the phrase always says it, and counts only once LINE took it", async () => {
+  const told = (s: ReturnType<typeof setup>) => s.calls.filter(call => call[0] === "told");
+  const joining = setup(), join = await joining.respond.answer(event("join"), channel, true);
+  assert.ok(texts(join.messages).includes(NOTICE));
+  assert.equal(join.accepted, undefined, "the tenant may join the group later, so the joining message does not count");
+  const s = setup(), answer = await s.respond.answer(say(phrase), channel, true);
+  assert.ok(texts(answer.messages).includes(NOTICE)); assert.equal(answer.messages.length, 1);
+  assert.deepEqual(told(s), []); await answer.accepted!();
+  assert.equal(told(s).length, 1); assert.match(String(told(s)[0][2]), /^[0-9a-f]{64}$/);
+  // Not noted, even at the second try: a code, no error. The group is then told again before anything is read.
+  let tries = 0;
+  const down = setup({ told: async () => { tries++; throw new Error("private"); } });
+  await (await down.respond.answer(say(phrase), channel, true)).accepted!();
+  assert.deepEqual([tries, down.logs], [2, ["notice_not_saved"]]);
+});
 test("PLT-60 phrase: only the right result is answered; every other result is silence and a code without any id", async () => {
   const ok = setup();
   const reply = await ok.run(say(` ${phrase.toUpperCase()} `));
   assert.equal(reply.length, 1);
-  assert.match(texts(reply), /此群組已完成設定。需要協助時，請 @租多啦小幫手。\\n租客請先看一次說明，之後直接說哪裡壞了就可以。\\n報修內容和你方便的時段，群組裡的人都看得到。/);
-  assert.match(texts(reply), /"label":"AI 如何協助你","uri":"https:\/\/liff\.line\.me\/1234567890-local\?portal=tenant&org=[0-9a-f-]+&next=%2Ft%2Fhelper"/);
+  assert.ok(texts(reply).includes(`此群組已完成設定。需要協助時，請 @租多啦小幫手。\\n東西壞了，直接在這裡說就可以。例如：「冷氣不冷，平日晚上在家」。\\n${NOTICE}\\n${VISIBLE}`), texts(reply));
+  assert.match(texts(reply), /"label":"小幫手可以幫你做什麼","uri":"https:\/\/liff\.line\.me\/1234567890-local\?portal=tenant&org=[0-9a-f-]+&next=%2Ft%2Fhelper"/);
   assert.doesNotMatch(JSON.stringify(ok.calls), new RegExp(`${phrase}|${person}|${groupId}`), "only hashes reach the store");
   for (const code of ["wrong", "used", "expired", "locked", "other_identity", "already_linked", "lease_not_ready", "tenant_not_joined"]) {
     const s = setup({ redeem: async () => code });
@@ -278,16 +296,21 @@ test("PLT-60 no path from the helper to push, multicast, a direct message, Email
   assert.doesNotMatch(route, /selectLineTransport|createLiveLineTransport/);
 });
 
-test("PLT-60 the daily purge runs on staging only and never breaks the cron request", async () => {
-  let runs = 0;
-  await purgeHelper({ CONDOLA_ENV: "production" }, async () => { runs++; });
-  await purgeHelper({ CONDOLA_ENV: "staging" }, async () => { runs++; });
-  assert.equal(runs, 1);
+test("PLT-60 the purge runs on staging only, twice a day, words first, each step tried twice, and never breaks the cron request", async () => {
+  const ran: string[] = [], step = (name: string, fail = false) => async () => { ran.push(name); if (fail) throw new Error("down"); };
+  await purgeHelper({ CONDOLA_ENV: "production" }, [step("words"), step("rows")]);
+  assert.deepEqual(ran, []);
+  await purgeHelper({ CONDOLA_ENV: "staging" }, [step("words"), step("rows")]);
+  assert.deepEqual(ran.splice(0), ["words", "rows"]);
   const { error } = console; console.error = () => {};
-  try { await purgeHelper({ CONDOLA_ENV: "staging" }, async () => { throw new Error("down"); }); } finally { console.error = error; }
+  try { await purgeHelper({ CONDOLA_ENV: "staging" }, [step("words", true), step("rows")]); } finally { console.error = error; }
+  assert.deepEqual(ran, ["words", "words", "rows"], "the rest still runs");
+  assert.match(readFileSync("src/server/line/helper/purge.ts", "utf8"), /helper_words_expire\(\)"\), sql\("SELECT app\.helper_purge\(\)/);
   const route = readFileSync("src/app/api/cron/purge-id-documents/route.ts", "utf8");
   // On its own and first: a failing lease expiry or ID purge cannot skip it, because both only start after it.
   const at = route.indexOf('  if (!dryRun && params.get("maintenance") === "1") await purgeHelper();\n  try {');
   assert.ok(at > route.indexOf("if (!cronAuthorized(") && at < route.indexOf("await expireLeases()") && at < route.indexOf("await runDueIdDocuments("));
   assert.equal(route.split("await purgeHelper()").length, 2);
+  const morning = readFileSync("src/app/api/cron/reminders/route.ts", "utf8"), second = morning.indexOf("  await purgeHelper();\n  try {");
+  assert.ok(second > morning.indexOf("if (!cronAuthorized(") && second < morning.indexOf("await runLocalRentReminders()"));
 });
