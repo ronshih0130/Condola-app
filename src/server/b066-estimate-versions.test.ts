@@ -184,6 +184,21 @@ test("MGT-123-AC6: RV-JOB-WAIT names this job's own version; another job's waiti
   assert.deepEqual(returned.estimate, { kind: "returned", state: "rejected", reason: "想先看看只換墊片要多少。", jobVersionNo: 2, amount: "NT$7,600", day: "11/19" });
 });
 
+test("MGT-206-AC1: 回報完工 waits only for a 處理後 photo or an estimate that allows the work", () => {
+  const need = (over: Partial<VendorCase>) => b066CaseProps({ ...base, ...over }).completion;
+  const after = [{ ...before[0], phase: "after" as const }];
+  assert.deepEqual(need({}), { need: "photo" });
+  assert.deepEqual(need({ photos: before }), { need: "photo" }, "a 處理前 photo is neither needed nor enough");
+  assert.deepEqual(need({ photos: after }), { need: null });
+  assert.deepEqual(need({ photos: after, estimates: true, estimate: null }), { need: null }, "none sent in: the server allows it");
+  assert.deepEqual(need({ photos: after, ownerWaitVersion: 1 }), { need: "pending_approval" });
+  for (const state of ["rejected", "more_information"] as const) {
+    assert.deepEqual(need({ photos: after, estimates: true, estimate: caseEstimate({ state, workAllowed: false }) }), { need: state });
+    assert.deepEqual(need({ photos: after, estimates: true, estimate: caseEstimate({ state, workAllowed: true }) }), { need: null }, "authorised as an emergency");
+  }
+  for (const over of [{ closed: true, estimate: null }, { decision: null }, { decision: "declined" as const }]) assert.equal(need({ ...over, photos: after }), null);
+});
+
 test("VEN-19-AC6 / §5.6: exact amounts for minor units 0, 2 and 4 and the bigint bounds; never through Number", () => {
   const cases: [string, string, number, string][] = [["7600", "TWD", 0, "NT$7,600"], ["760000", "TWD", 2, "NT$7,600"], ["760050", "TWD", 2, "NT$7,600.50"],
     ["0", "TWD", 2, "NT$0"], ["76000000", "TWD", 4, "NT$7,600"], ["76000001", "TWD", 4, "NT$7,600.0001"], ["760050", "USD", 2, "USD 7,600.50"],

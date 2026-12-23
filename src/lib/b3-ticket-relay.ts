@@ -19,7 +19,7 @@ export type RelayNode = { party: RelayParty; step: RelayStep; state: "done" | "n
 /** Grey end pill after the last step (TK-RELAY-END). Never a tick. */
 export type RelayEnd = "resolved" | "closed" | "cancelled";
 export type RelayWhy =
-  | "blocked_declined" | "blocked_link"
+  | "blocked_declined" | "blocked_link" | "blocked_unshared"
   | "emergency_open" | "emergency_back"
   | "resolved_owner" | "resolved_vendor" | "resolved_vendor_repair" | "resolved_manager_cost" | "resolved_manager_redispatch"
   | "resolved_need_cost" | "resolved_need_redispatch"
@@ -40,7 +40,9 @@ export type EstimateFacts = {
   /** Current active job reported a cost that is not confirmed. */
   pendingCost: boolean;
   /** Public job facts (RLS) for blocked and end states. */
-  jobs?: { currentCreatedAt: string | null; any: boolean; latestRevoked: boolean; reported: boolean; confirmed: boolean };
+  jobs?: { currentCreatedAt: string | null;
+    /** The current job's link has never been shared and hasn't expired (MGT-206-AC4). */
+    currentUnshared?: boolean; any: boolean; latestRevoked: boolean; reported: boolean; confirmed: boolean };
   names: { tenant: string | null; vendor: string | null; owner: string | null };
 };
 export type EstimateRelay = {
@@ -79,13 +81,14 @@ function consistent(f: EstimateFacts): boolean {
  * 派工 means no usable capability or a rejection: an event on the current version newer than the
  * current job's creation belongs to that job (one active job at a time); otherwise the link failed.
  */
-function blockedKind(f: EstimateFacts, jobs: NonNullable<EstimateFacts["jobs"]>): "declined" | "link" | null {
+function blockedKind(f: EstimateFacts, jobs: NonNullable<EstimateFacts["jobs"]>): "declined" | "link" | "unshared" | null {
   if (f.turn.rule === "R6") return "declined";
   if (f.turn.rule !== "R8-blocked" || f.turn.step !== "dispatch") return null;
   if (f.turn.jobDeclined === true) return "declined";
   if (jobs.currentCreatedAt) {
     const at = f.current?.eventAt ? Date.parse(f.current.eventAt) : NaN;
-    return f.current?.eventKind === "vendor_rejected" && at >= Date.parse(jobs.currentCreatedAt) ? "declined" : "link";
+    return f.current?.eventKind === "vendor_rejected" && at >= Date.parse(jobs.currentCreatedAt) ? "declined"
+      : jobs.currentUnshared ? "unshared" : "link";
   }
   return jobs.any && jobs.latestRevoked ? "link" : null;
 }
@@ -109,7 +112,7 @@ export function estimateRelay(f: EstimateFacts): EstimateRelay {
   // TK-WHY-RULE: one line only, by priority blocked → 已緊急處理 → 已標成已解決 → 費用還不能核對.
   const why: (RelayWhy | null)[] = [];
   if (!TERMINAL.includes(rule)) {
-    why.push(blocked === "declined" ? "blocked_declined" : blocked === "link" ? "blocked_link" : null);
+    why.push(blocked === "declined" ? "blocked_declined" : blocked === "link" ? "blocked_link" : blocked === "unshared" ? "blocked_unshared" : null);
     if (c?.emergency && c.requiresOwner && c.decision === null) why.push("emergency_open");
     if (c?.emergency && (c.decision === "rejected" || c.decision === "more_information")) why.push("emergency_back");
     if (f.status === "resolved") {
