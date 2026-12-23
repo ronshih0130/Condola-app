@@ -210,6 +210,7 @@ function inviteClient(account?: { id: string; has_password: boolean; matches: bo
         }] };
       }
       if (sql.includes("AS eligible")) return { rows: [{ eligible: !account?.claimed }] };
+      if (sql.includes("FROM app.b033_line_identities")) return { rows: [], rowCount: 0 }; // No LINE on it.
       if (sql.includes("FROM app.plt59_email_codes")) return { rows: [CODE.row] };
       if (sql.includes("UPDATE app.plt59_email_codes")) return { rows: [] };
       if (sql.includes("AS mark FROM auth.users")) return { rows: account ? [{ has: account.has_password, mark: "" }] : [] };
@@ -302,7 +303,7 @@ test("a passwordless login that serves a contact or a firm never gets a password
       const proved = inviteClient(claimed);
       assert.deepEqual(
         await acceptTeamInvite(proved.client, "token", "新人", "Fresh1234", { ua: null, ip: null }, "", CODE.proof),
-        { ok: false, error: "line", kind: "team_member" },
+        { ok: false, error: "company", kind: "team_member" },
       );
       for (const { statements } of [accept, proved]) {
         assert.equal(statements.at(-1), "ROLLBACK");

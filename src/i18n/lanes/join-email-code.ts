@@ -16,6 +16,7 @@ const zh = {
   day: "寄送次數過多，請 24 小時後再試。", dayLine: "寄送次數過多，請改用 LINE 加入，或 24 小時後再試。",
   hasAccount: "這個 Email 已經有租多啦帳號", existsHelp: "請輸入原本的密碼，登入並加入。",
   lineAccount: "這個帳號使用 LINE 登入，請改用 LINE 加入。", lineAccountContact: "這個帳號使用 LINE 登入，請聯絡{company}。",
+  cannotJoin: "目前無法用這個 Email 加入，請聯絡{company}。",
 };
 const en: typeof zh = {
   mailSubject: "Your Condola verification code",
@@ -32,6 +33,7 @@ const en: typeof zh = {
   day: "Too many codes were sent. Please try again in 24 hours.", dayLine: "Too many codes were sent. Please join with LINE instead, or try again in 24 hours.",
   hasAccount: "This email already has a Condola account", existsHelp: "Please enter your existing password to sign in and join.",
   lineAccount: "You sign in to this account with LINE. Please join with LINE instead.", lineAccountContact: "You sign in to this account with LINE. Please contact {company}.",
+  cannotJoin: "You can't join with this email right now. Please contact {company}.",
 };
 export type JoinEmailCopy = typeof zh;
 export const joinEmailCopy = (locale: Locale): JoinEmailCopy => locale === "en" ? en : zh;

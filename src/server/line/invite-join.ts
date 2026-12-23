@@ -68,11 +68,28 @@ async function unusedOn(c: Client, userId: string, contactId: string | null): Pr
  return guard?.eligible === true;
 }
 
-/** PLT-81-AC8 for staff: an account that was made once and that nobody uses. Takes no lock, because the caller then asks
- * the sign-in service to write this very row. */
+/** PLT-81-AC8: what the right code says about an account without a password that can't join here. LINE is named only when
+ * it is connected, and to a tenant only where LINE can join: without a password, and once in a company. Everybody else asks
+ * the company. */
+export async function noPasswordAnswerOn(c: Client, email: string, kind: "owner" | "tenant" | "team_member", orgId: string, contactId: string | null = null): Promise<"line" | "company"> {
+ if (kind === "owner" || (kind === "tenant" && !await lineJoinEnabledOn(c, orgId))) return "company";
+ const linked = await c.query(`SELECT 1 FROM app.b033_line_identities i JOIN auth.users u ON u.id=i.user_id
+  WHERE lower(u.email)=lower($1) AND i.status='linked' AND i.unlinked_at IS NULL
+   AND ($2<>'tenant' OR NOT EXISTS(SELECT 1 FROM contacts x WHERE x.org_id=$3 AND x.user_id=u.id AND x.is_tenant AND x.archived_at IS NULL AND x.id<>$4)) LIMIT 1`,
+ [email, kind, orgId, contactId]);
+ return linked.rowCount ? "line" : "company";
+}
+
+/** PLT-81-AC8 for staff: an account that was made once, that nobody has used and that holds nothing: no contact, and with it
+ * no lease or ownership, no vendor link, no membership, at any company. Takes no lock, because the caller then asks the
+ * sign-in service to write this very row. */
 export async function unusedAccountOn(c: Client, email: string): Promise<boolean> {
  const account = (await c.query<{ id: string }>(`SELECT id::text FROM auth.users WHERE lower(email)=lower($1)
-  AND coalesce(encrypted_password,'')='' AND last_sign_in_at IS NULL`, [email])).rows[0];
+  AND coalesce(encrypted_password,'')='' AND last_sign_in_at IS NULL
+  AND NOT EXISTS(SELECT 1 FROM auth_sessions s WHERE s.user_id=auth.users.id)
+  AND NOT EXISTS(SELECT 1 FROM invitations i WHERE i.accepted_by=auth.users.id)
+  AND NOT EXISTS(SELECT 1 FROM app.unit_bindings b WHERE b.user_id=auth.users.id)
+  AND NOT EXISTS(SELECT 1 FROM app.line_identity_owners o WHERE o.live_user_id=auth.users.id)`, [email])).rows[0];
  return Boolean(account) && unusedOn(c, account.id, null);
 }
 

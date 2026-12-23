@@ -5,8 +5,9 @@ export type JoinError =
   | "mail" | "hour" | "day" | "wait"
   | "expired" | "timeout" | "bound" | "seat" | "failed";
 export type JoinAnswer = {
-  /** `exists`: the right code, and the address has an account with a password. `line`: one without a password. */
-  step: "form" | "code" | "exists" | "line";
+  /** After the right code. `exists`: the address has an account with a password. `line`: one that signs in with LINE.
+   * `company`: one that can't join with this invitation, so the company has to help. Why isn't said. */
+  step: "form" | "code" | "exists" | "line" | "company";
   error?: JoinError;
   email?: string;
   state?: "code" | "code_wrong" | "code_expired" | "code_locked";

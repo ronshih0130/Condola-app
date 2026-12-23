@@ -26,7 +26,8 @@ export function JoinByEmail({ terms, css, look, locale, company, token, lineRetu
   head: React.ReactNode; title: "h1" | "h2"; facts: React.ReactNode;
   action: (formData: FormData) => Promise<unknown>; onSignIn: () => void; existing: string; signIn: string;
   lineButton: React.ReactNode;
-  /** The card shows the LINE button. The sentences that name LINE follow it. */
+  /** The card shows the LINE button, and it is for a tenant. The sentences that send somebody to LINE follow it; an owner's
+   * way with LINE comes later (PLT-74). */
   offersLine: boolean;
 }) {
   const t = useT(), copy = joinEmailCopy(locale);
@@ -58,7 +59,7 @@ export function JoinByEmail({ terms, css, look, locale, company, token, lineRetu
         if (what !== "join") setCode("");
       }
       // The password was for a new account. It never replaces the old one.
-      if (next?.step === "exists" || next?.step === "line") { setPassword(""); setConfirm(""); }
+      if (next && next.step !== "form" && next.step !== "code") { setPassword(""); setConfirm(""); }
       setAnswer(next);
     });
   }
@@ -74,6 +75,7 @@ export function JoinByEmail({ terms, css, look, locale, company, token, lineRetu
       <input className={css.inp} name="confirm" type="password" required autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} data-testid="invite-v3-confirm" />
     </label>
   </>;
+  const changeEmail = () => { setAnswer(null); setCode(""); };
   const notMine = <button className={css.txt} type="button" onClick={() => setWrongEmail(true)} data-testid="join-not-mine">{copy.notMine}</button>;
 
   let body: React.ReactNode;
@@ -88,7 +90,7 @@ export function JoinByEmail({ terms, css, look, locale, company, token, lineRetu
     body = <JoinCodeCard look={cardLook} copy={copy} answer={answer!} identity={facts} code={code} onCode={setCode} passwords={askPassword ? passwords : null}
       error={answer!.error === "hour" || answer!.error === "day" ? "" : problem} limit={limit ? joinErrorText(limit, copy, t, offersLine) : ""}
       busy={busy} working={working} focus={answer !== held} onResend={() => send("resend")}
-      out={collectEmail ? { label: copy.change, onClick: () => { setAnswer(null); setCode(""); } } : { label: copy.notMine, onClick: () => setWrongEmail(true) }} />;
+      out={collectEmail ? { label: copy.change, onClick: changeEmail } : { label: copy.notMine, onClick: () => setWrongEmail(true) }} />;
   } else if (step === "exists") body = <>
     <Title className={css.title} data-testid="join-exists">{copy.hasAccount}</Title>
     <p style={{ margin: 0 }}>{copy.existsHelp}</p>
@@ -110,6 +112,11 @@ export function JoinByEmail({ terms, css, look, locale, company, token, lineRetu
     <p style={{ margin: 0 }} role="status" data-testid="join-line-text">{lineAccountText(copy, company, offersLine)}</p>
     {facts}
     {lineButton}
+  </>;
+  else if (step === "company") body = <>
+    {head}
+    <p style={{ margin: 0 }} role="status" data-testid="join-cannot">{copy.cannotJoin.replaceAll("{company}", () => company)}</p>
+    {collectEmail ? <button className={css.txt} type="button" onClick={changeEmail} data-testid="join-change-email">{copy.change}</button> : null}
   </>;
   else {
     const shownError = problem || (answer ? "" : error);

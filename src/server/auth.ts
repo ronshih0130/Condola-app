@@ -40,7 +40,7 @@ import { assertSeatAvailableOn, lockSeatOrganization } from "./seats";
 import { clearSecondStep, releaseSecondStep, reserveSecondStep } from "./second-step-limit";
 import { inviteBrandV3 } from "./invite-brand";
 import { joinCodeFits, markEmailProvedOn, spendJoinCodeOn, type JoinInvitation, type JoinProof } from "./join-code";
-import { pristineWizardUserOn, unusedAccountOn } from "./line/invite-join";
+import { noPasswordAnswerOn, pristineWizardUserOn, unusedAccountOn } from "./line/invite-join";
 import { acceptedInviteLanding } from "./signing-invite";
 import { assertTeamInvitesAllowed, teamInvitesAllowedForOrg } from "./team-invites";
 
@@ -1560,7 +1560,8 @@ async function acceptPortalInvite(
   // PLT-81-AC8: the mailbox is theirs, so they may know that it has an account. The typed password never replaces the old one.
   if (proof && existing && (existing.has_password || existing.id !== row.user_id)) {
     if (!(await joinCodeFits(proof, { id: row.id, orgId: row.org_id }))) return { ok: false as const, error: "code_expired" as const, kind };
-    return { ok: false as const, error: existing.has_password ? "exists" as const : "line" as const, kind };
+    return { ok: false as const, error: existing.has_password ? "exists" as const
+      : await withClient((client) => noPasswordAnswerOn(client, target, kind, row.org_id, row.contact_id)), kind };
   }
   if (existing?.has_password && !existing.matches) {
     await notePortalReject(token, meta.ip);
@@ -1582,7 +1583,7 @@ async function acceptPortalInvite(
     return { ok: false as const, error: "auth" as const, kind };
   }
 
-  let saved: { userId: string; mark?: string } | { conflict: true } | { refused: "code_expired" | "exists" | "line" } | null = null;
+  let saved: { userId: string; mark?: string } | { conflict: true } | { refused: "code_expired" | "exists" | "line" | "company" } | null = null;
   try {
     saved = await withClient(async (client) => {
       try {
@@ -1657,13 +1658,13 @@ async function acceptPortalInvite(
           );
           if (!login.rows[0] || login.rows[0].has_password || elsewhere.rows[0]) {
             await client.query("ROLLBACK");
-            return proof ? { refused: login.rows[0]?.has_password ? "exists" as const : "line" as const } : { conflict: true as const };
+            return proof ? { refused: login.rows[0]?.has_password ? "exists" as const : await noPasswordAnswerOn(client, target, kind, row.org_id, row.contact_id) } : { conflict: true as const };
           }
           // PLT-81-AC8: a first password only for the unused account that was made for this contact, not for one that
           // somebody uses already, for one with LINE. A new link for the same contact changes nothing about that.
           if (!(await pristineWizardUserOn(client, userId, row.contact_id))) {
             await client.query("ROLLBACK");
-            return proof ? { refused: "line" as const } : { conflict: true as const };
+            return proof ? { refused: await noPasswordAnswerOn(client, target, kind, row.org_id, row.contact_id) } : { conflict: true as const };
           }
           await client.query(
             `UPDATE auth.users
@@ -1891,7 +1892,7 @@ export async function acceptTeamInvite(
     // The code comes first: only who has it hears about an account. A refusal rolls back, so the code stays good.
     const refused = proof
       ? normalizeEmail(row.email) !== proof.email || !(await spendJoinCodeOn(client, proof, { id: row.id, orgId: row.org_id })) ? "code_expired" as const
-        : before?.has ? "exists" as const : before && !(await unusedAccountOn(client, row.email)) ? "line" as const : null
+        : before?.has ? "exists" as const : before && !(await unusedAccountOn(client, row.email)) ? await noPasswordAnswerOn(client, row.email, "team_member", row.org_id) : null
       : before?.has ? null : "code" as const;
     if (refused) {
       await client.query("ROLLBACK");

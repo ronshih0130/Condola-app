@@ -19,7 +19,7 @@ test("PLT-81 the code card for tenants, owners and staff", { timeout: 120_000 },
       const card = { shown: ${JSON.stringify(SHOWN)}, locale: "zh-TW", token: "${TOKEN}", action: act, lead: "", identity: "租客，南京西路 88 號 3F-1", company: "松信租賃", initialMode: "create", error: "" };
       let root; window.calls = []; window.answers = []; window.mount = (what, held) => { root?.unmount(); window.calls = []; window.answers = []; window.held = held ?? null;
         root = createRoot(document.getElementById("root")); root.render(<LocaleProvider locale="zh-TW">{
-          what === "team" ? <TeamJoin shown={card.shown} /> : <div className="b4"><InviteAcceptV3 {...card} look="v4" joinTitle="加入松信租賃" email="${EMAIL}" collectEmail={what === "choose"} held={held ?? undefined} line={what === "withLine" ? { orgId: "o", persona: "owner" } : null} /></div>}</LocaleProvider>); };
+          what === "team" ? <TeamJoin shown={card.shown} /> : <div className="b4"><InviteAcceptV3 {...card} look="v4" joinTitle="加入松信租賃" email="${EMAIL}" collectEmail={what === "choose"} held={held ?? undefined} line={what === "withLine" ? { orgId: "o", persona: "tenant" } : what === "ownerLine" ? { orgId: "o", persona: "owner" } : null} /></div>}</LocaleProvider>); };
     ` },
     bundle: true, write: false, platform: "browser", jsx: "automatic", define: { "process.env.NODE_ENV": '"test"', "process.env": "{}" }, alias: { "@": `${process.cwd()}/src` },
     plugins: [{ name: "stubs", setup(b) {
@@ -148,6 +148,18 @@ test("PLT-81 the code card for tenants, owners and staff", { timeout: 120_000 },
     assert.equal(await page.locator("input[type=password]:visible").count(), 0);
     await shot(`${what}-line`);
 
+    // One that can't join with this invitation: one sentence, and nothing about LINE.
+    await open(what, undefined, ids.path);
+    await fill();
+    await next(CODE); await at(ids.submit).click(); await at("join-code-input").fill("654321");
+    await next({ step: "company", email: EMAIL }); await at("join-code-submit").click();
+    await page.getByText("目前無法用這個 Email 加入，請聯絡松信租賃。", { exact: true }).waitFor();
+    assert.doesNotMatch(await page.locator("#root").innerText(), /LINE/);
+    assert.equal(await page.locator("input:visible").count(), 0);
+    await shot(`${what}-company`);
+    // An address that staff entered stays.
+    assert.equal(await at("join-change-email").count(), 0);
+
     // Loaded again while reading the mail: the card is back, sends nothing, and asks for the password.
     await open(what, CODE);
     await at("join-code-input").waitFor();
@@ -201,6 +213,22 @@ test("PLT-81 the code card for tenants, owners and staff", { timeout: 120_000 },
     await page.getByText("這個帳號使用 LINE 登入，請改用 LINE 加入。", { exact: true }).waitFor();
     assert.equal(await at("invite-v3-line").isVisible(), true);
     await shot("card-line-button");
+  });
+  await t.test("an owner isn't sent to LINE", async () => {
+    await open("ownerLine", { ...CODE, blocked: "day", wait: 0 });
+    assert.equal(await at("join-code-limit").innerText(), "寄送次數過多，請 24 小時後再試。");
+  });
+  await t.test("whoever typed the address can change it", async () => {
+    await open("choose", CODE);
+    await at("join-code-input").fill("654321");
+    await at("invite-v3-password").fill("Synthetic1234"); await at("invite-v3-confirm").fill("Synthetic1234");
+    await next({ step: "company", email: EMAIL }); await at("join-code-submit").click();
+    await page.getByText("目前無法用這個 Email 加入，請聯絡松信租賃。", { exact: true }).waitFor();
+    assert.equal(await at("join-change-email").innerText(), "修改 Email");
+    await shot("choose-company");
+    await at("join-change-email").click();
+    assert.equal(await at("invite-v3-email-input").isEditable(), true);
+    assert.equal(await at("invite-v3-email-input").inputValue(), EMAIL);
   });
   assert.deepEqual(failures, []);
 });

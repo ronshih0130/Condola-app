@@ -3,6 +3,7 @@ import { joinEmailCopy } from "@/i18n/lanes/join-email-code";
 import type { JoinAnswer, JoinError } from "@/lib/join-code";
 import type { TermsRefusal } from "@/lib/shown-terms";
 import { acceptInvite, joinTarget, type RequestMeta } from "./auth";
+import { errorLogFields } from "./errors";
 import { checkJoinCode, joinCodeCookie, joinCodeSlot, noteDelivery, openJoinCode, readJoinCode, reserveJoinCode, type HeldJoinCode, type JoinCodeView, type JoinInvitation } from "./join-code";
 import { deliverJoinCode } from "./line/invite-email-code";
 import { SERVICE_EMAIL, type MailMessage, type sendMail } from "./mail";
@@ -72,7 +73,7 @@ async function send(request: JoinRequest, { held, locale, mail }: JoinContext, {
   try {
     reserved = await reserveJoinCode(invitation, email);
   } catch (error) {
-    console.error("join code not made", error instanceof Error ? error.name : "failed");
+    console.error("join code not made", errorLogFields(error));
     return { answer: again ? card(email, await readJoinCode(mine!, invitation), "mail") : form("mail") };
   }
   if ("closed" in reserved) return { closed: true };
@@ -103,7 +104,7 @@ async function join(request: JoinRequest, { meta, sessionEmail }: JoinContext, h
   const result = await acceptInvite(request.token, held.name ?? "", request.password, request.confirm, meta, email, sessionEmail, true, false,
     { id: held.id, email, code: request.code, agreedAt: new Date(held.agreedAt) });
   if (result.ok || "step" in result) return { accepted: result };
-  if (result.error === "exists" || result.error === "line") return { answer: { step: result.error, email } };
+  if (result.error === "exists" || result.error === "line" || result.error === "company") return { answer: { step: result.error, email } };
   if (result.error === "code_expired") return again();
   const error = JOIN_ERRORS[result.error];
   return error ? again(error) : { closed: true };

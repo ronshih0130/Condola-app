@@ -338,7 +338,7 @@ test("team invite: an admin cannot set a password on another firm's unactivated 
         attackerPasswordSignsIn: (await signIn(email, ATTACKER_PASSWORD, false, meta)).ok,
       },
       {
-        result: { ok: false, error: "line", sessionToken: false },
+        result: { ok: false, error: "company", sessionToken: false },
         passwordHashChanged: false,
         sessionsAdded: 0,
         member: null,
