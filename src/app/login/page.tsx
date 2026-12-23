@@ -1,7 +1,5 @@
 import { cookieName } from "@/lib/cookie-names";
-import { lineCardEnabled } from "@/server/line/card-gate";
-import { unifiedEntryAdmission } from "@/server/line/entry";
-import { buildLiffUrl, LIFF_ID } from "@/server/line/liff-url";
+import { loginLineUrl } from "@/server/line/login-url";
 import { lineTenantCopy } from "@/i18n/line-tenant";
 import { cookies } from "next/headers";
 import type { Metadata } from "next";
@@ -35,15 +33,8 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 async function loginLineEntry(locale: Parameters<typeof lineTenantCopy>[0]) {
-  // Fails closed: any flag, DB or configuration error hides the LINE link and leaves Email login working.
-  try {
-    if (!await lineCardEnabled()) return null;
-    const liffId = (await unifiedEntryAdmission())?.channel?.liff_id;
-    if (!liffId || !LIFF_ID.test(liffId)) return null;
-    return <a className="btn block" href={buildLiffUrl({ liffId })} data-testid="login-line-entry">{lineTenantCopy(locale).login}</a>;
-  } catch {
-    return null;
-  }
+  const href = await loginLineUrl();
+  return href ? <a className="btn block" href={href} data-testid="login-line-entry">{lineTenantCopy(locale).login}</a> : null;
 }
 
 export default async function LoginPage({
