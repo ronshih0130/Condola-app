@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useT } from "./locale";
+import { OnceSubmit } from "./once-submit";
 
 type Option = { id: string; name: string };
 type UnitOption = { id: string; propertyId: string; label: string };
@@ -138,9 +139,7 @@ export function ExpenseForm({
         <label className="f">{t("i_note")}</label>
         <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />
       </div>
-      <button className="btn pri" type="submit" data-testid="expense-save">
-        {submitLabel}
-      </button>
+      <OnceSubmit className="btn pri" testId="expense-save" label={submitLabel} />
     </form>
   );
 }

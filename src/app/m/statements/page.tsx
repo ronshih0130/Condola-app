@@ -9,6 +9,7 @@ import { StatementForm } from "@/components/dialogs";
 import { StatementChangedChip } from "@/components/statement-changed-chip";
 import { Cell, RfTable } from "@/components/rf";
 import { ErrorBanner, PageHeader } from "@/components/ui";
+import { OnceSubmit } from "@/components/once-submit";
 import { actionAddExpense } from "@/server/auth-actions";
 import { actionStatement } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
@@ -112,9 +113,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
             <label className="f">{t("i_receipt")}</label>
             <input className="inp" name="receipt" data-testid="expense-receipt" required />
           </div>
-          <button className={roster.length ? "btn pri" : "btn"} type="submit">
-            {t("i_add_expense")}
-          </button>
+          <OnceSubmit className={roster.length ? "btn pri" : "btn"} label={t("i_add_expense")} />
         </form>
         </>
       ) : null}
