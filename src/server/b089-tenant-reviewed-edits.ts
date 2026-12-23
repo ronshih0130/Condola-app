@@ -1,6 +1,9 @@
 /** TEN-57 S2: reverse only the gated no-lease copy branch to prove the fixed pre-S2 source. */
 export function withoutB089TenantLeasePageEdits(text: string) {
   const edits = [
+    // TEN-64-AC7: the lease's own company opens first, Brand 3.0 only.
+    ['', 'import { openLeaseCompany } from "@/lib/lease-open";\n'],
+    ['', '  if (v3) openLeaseCompany(session, lease, "/t/lease");\n'],
     ['', 'import { tenantIntentEnabledForOrg } from "@/server/b089-tenant-intent";\n'],
     ['', 'import { tenantLatestClosedLeaseForHandover } from "@/server/tenant-lease-history";\n'],
     ['', 'import { B089_COPY } from "@/i18n/lanes/brand-v3-b089";\n'],

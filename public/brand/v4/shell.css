@@ -50,6 +50,9 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-tenant h1 .b4-say { display:block; line-height:1.4; }
 .b4.b4.b4.b4 .b4-tenant h1 .b4-bill-by { display:block; font-size:var(--fs-text); font-weight:400; line-height:var(--lh-body); color:var(--c-text-2); }
 .b4.b4.b4.b4 .b4-tenant .b4-facts dd { overflow-wrap:anywhere; min-width:0; }
+/* A short label never breaks beside a long value, and a value on two lines keeps its distance from the rules. */
+.b4.b4.b4.b4 .b4-tenant .b4-facts dt { flex:none; max-width:60%; }
+.b4.b4.b4.b4 .b4-tenant .b4-facts > div { padding-block:8px; }
 .b4.b4.b4.b4 .b4-tenant section > .b4-h2 { margin-bottom:8px; }
 .b4.b4.b4.b4 .b4-tenant .b4-facts + p { margin-top:10px; }
 .b4.b4.b4.b4 .b4-tenant header > .b4-h1 + p { margin-top:12px; }
@@ -166,6 +169,10 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-codes li { display:flex; align-items:center; min-height:44px; border-bottom:1px solid var(--c-border); font-size:1.0625rem; font-weight:600; }
 .b4.b4.b4.b4 .b4-gate-lks .b4-lk,.b4.b4.b4.b4 .b4-key .b4-lk { display:inline-flex; align-items:center; min-height:44px; }
 @media (max-width:760px) { .b4.b4.b4.b4 .b4-two-phone { display:inline-flex; } .b4.b4.b4.b4 .b4-two-wide { display:none; } .b4.b4.b4.b4 a.b4-two-phone { margin-bottom:12px; } }
+/* invitation pages: opened by link, so the page draws the name itself */
+body:has(.b4-invite[data-brand-v4]) > :is(.top,.env-banner) { display:none; }
+.b4-invite[data-brand-v4] { min-height:100dvh; background:var(--c-bg); overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-facts dt { flex:none; }
 /* room panel */
 .b4.b4.b4.b4 .b4-pn .hd h2:focus { outline:none; }
 .b4.b4.b4.b4 .b4-dlg .b4-say { margin:0; }

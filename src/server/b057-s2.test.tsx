@@ -243,6 +243,10 @@ test("/m/tickets v2 flag OFF matches the base page; v3 uses the assigned contact
       "@/server/b057-daily-ops-flags": { dailyOpsPanelEnabledForOrg: async () => { trace.push("flag"); return ops; } },
       "@/components/v3/m/tickets/ops-page": { RepairsV3Page: () => { trace.push("v3"); return <div data-v3 />; } },
       "@/components/v3/m/tickets/ops": { RepairsLoading: () => <div data-loading /> },
+      // MGT-205: with tenant_visit OFF the form is the one above; its ON path is in staff-visit-answer.test.tsx.
+      "@/components/v3/m/tickets/new-repair-form": { StaffRepairForm: () => assert.fail("tenant_visit is OFF") },
+      "@/server/staff-visit-actions": { actionStaffRepair: "/staff-repair" },
+      "@/server/staff-visit-answer": { staffAnswerFormOn: async () => false, leaseTenants: async () => assert.fail("tenant_visit is OFF") },
     }).default as (p: unknown) => Promise<React.ReactElement>;
     return { html: renderToStaticMarkup(await page({ searchParams: Promise.resolve(query) })), trace };
   };

@@ -51,13 +51,14 @@ export function todayLine(item: TodayRow, { session, roomUnits, today, year, wai
     const step = ({ confirm_cost: old.repairConfirm, dispatch: old.repairDispatch, re_estimate: old.repairReEstimate, in_progress: old.repairInProgress,
       approve_estimate: old.repairApprove, do_repair: old.repairDo, report_cost: old.repairReport } as Record<string, string>)[row.step];
     if (!step) throw new Error("Unapproved repair step");
-    const why = row.why === "declined" ? old.whyDeclined : row.why === "link" ? old.whyLink : row.why === "unshared" ? old.whyUnshared : "";
-    const day = row.dayNumber !== null ? translate(old, "repairDay", { days: row.dayNumber }) : "";
+    const why = row.why === "declined" ? copy.declined : row.why === "link" ? old.whyLink : row.why === "unshared" ? old.whyUnshared : "";
+    const day = row.dayNumber !== null ? translate(old, "repairDay", { days: row.dayNumber }).replace(/ /g, "\u00a0") : ""; // never broken over two lines
     // 「尚未把連結傳給廠商。請先確認分享內容。」 is two sentences of its own: it stands last, never inside the list.
+    const ops = repairsOpsCopy(locale), state = why ? !/[。.]$/.test(why) && why : ({ dispatch: ops.dispatch, in_progress: ops.progress, confirm_cost: copy.checkCost, re_estimate: copy.reEstimate } as Record<string, string>)[row.step];
     const full = /[。.]$/.test(why), end = (text: string) => full ? `${text}${text ? locale === "en" ? ". " : "。" : ""}${why}` : text;
-    return { ...base, kind: `repair-${row.step}`, title, detail: end(say(row.title, !full && why, mine && day)),
-      ...(mine ? { action: row.why === "declined" && row.step === "dispatch" ? copy.again : row.step === "in_progress" ? repairsOpsCopy(locale).actProgress : button(step), heading: row.title, facts: facts([copy.room, title], [copy.status, end(say(!full && why, day))]) }
-        : { wait: translate(old, row.holder === "owner" ? "waitOwner" : row.holder === "vendor" ? "waitVendor" : "waitManager", { step }) }) };
+    return { ...base, kind: `repair-${row.step}`, title, detail: end(say(row.title, mine ? state : !full && why, mine && day)),
+      ...(mine ? { action: row.why === "declined" && row.step === "dispatch" ? copy.again : row.step === "in_progress" ? ops.actProgress : button(step), heading: row.title, facts: facts([copy.room, title], [copy.tenant, row.tenant ? displaySampleName(row.tenant) : ""], [copy.status, end(say(state, day))]) }
+        : { wait: say(translate(old, row.holder === "owner" ? "waitOwner" : row.holder === "vendor" ? "waitVendor" : "waitManager", { step }), day) }) };
   }
   if (item.type === "signing" || item.type === "leaseStep") {
     const row = item.type === "signing" ? signingRow(item.row, old, locale) : { ...leaseStepRow(item.row, old, locale), date: "" }, detail = row.subline.replace(locale === "en" ? " · " : "・", comma);

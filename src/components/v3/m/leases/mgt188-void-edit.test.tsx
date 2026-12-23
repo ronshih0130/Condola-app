@@ -307,7 +307,7 @@ test("MGT-188-AC6 activation rejects the old calculation and the move-in plan us
     assert.throws(() => validateFirstPeriodSource(lease, true), { key: "errors.staleLease" });
     const corrected = { ...lease, first_period_basis: { ...basis, monthlyRentMinor: 1500000 } };
     validateFirstPeriodSource(corrected, true);
-    const plan = planMoveInSource({ lease: corrected, allocation: null });
+    const plan = planMoveInSource({ lease: corrected, allocation: null, deposit: { agreedMinor: Number(corrected.deposit_amount_minor), paidMinor: 0, dueMinor: Number(corrected.deposit_amount_minor) } });
     assert.deepEqual(plan.lines.map(({ type, amount }) => [type, amount]), [["rent", prorate ? 750000 : 1500000], ["deposit", 2250000]]);
   }
 });
