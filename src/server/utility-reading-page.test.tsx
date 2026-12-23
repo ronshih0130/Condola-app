@@ -19,9 +19,11 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|"
 const requireHere = createRequire(import.meta.url);
 
 /** 電費登記 itself, with its data given here. */
-async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number } | null = null) {
+async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number } | null = null, others = 0) {
   const noop = () => null;
   const space = { unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", space_id: ROOM, space_label: "A", method: "by_reading", rate: "4", lease_id: null, tenant: null };
+  // The list has 48 units a page; this one is the last of them, and is listed as well when it is asked for.
+  const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked);
   const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4,
     correctionSpaces: [], correctionAvailable: false, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
     lines: [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
@@ -34,14 +36,16 @@ async function page(reading: ReadingView | null, params: Record<string, string> 
     "@/server/perms": { can: () => true }, "@/server/session": { getSession: async () => ({ orgId: UNIT, locale: "zh-TW" }) },
     "@/components/v3/m/utilities/taipower-form": { TaipowerChoice: noop }, "@/components/v3/m/utilities/taipower-panel": { TaipowerPanel: noop }, "@/i18n/lanes/brand-v3-taipower": { taipowerCopy: () => ({}) },
     "@/server/taipower-bill": { taipowerView: async () => null }, "@/server/taipower-action": {},
-    "@/server/utility-posting": { listUtilityBoard: async () => ({ spaces: [space], runs: [], page: 1, runPage: 1, hasMore: false, runHasMore: false }), utilityRunDetail: async () => detail },
-    "@/components/v3/m/utilities/prev-reading": { PrevReading }, "@/components/v3/m/utilities/reading-refusal": { ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/utility-last-reading": { readingView: async () => reading },
+    "@/server/utility-posting": { listUtilityBoard: async (...args: unknown[]) => ({ spaces: spaces(args[7] as string | undefined), runs: [], page: 1, runPage: 1, hasMore: false, runHasMore: false }), utilityRunDetail: async () => detail },
+    "@/components/v3/m/utilities/prev-reading": { PrevReading }, "@/components/v3/m/utilities/reading-refusal": { ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading },
+    "@/server/utility-last-reading": { readingView: async (_: unknown, request: { typed?: string; rate?: string; error?: string }) => { asked.push(request); return reading && { ...reading, rate: reading.rate ?? (request.error ? request.rate ?? null : null) }; } },
   };
   const { outputText } = ts.transpileModule(readFileSync("src/app/m/rent/utilities/page.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } });
   const exports: { default?: (props: unknown) => Promise<React.ReactElement> } = {};
   new Function("require", "exports", outputText)((name: string) => name.startsWith("react") ? requireHere(name) : mocks[name] ?? assert.fail(name), exports);
   return renderToStaticMarkup(await exports.default!({ searchParams: Promise.resolve({ month: "2026-12", ...params, ...(run ? { run: RUN } : {}) }) }));
 }
+const asked: { typed?: string; rate?: string }[] = [];
 const view = (over: Partial<ReadingView> = {}): ReadingView => ({ last: { [ROOM]: { kwh: 1100, month: "2026-11", sameTenant: true } }, billed: null, typed: {}, rate: null, ...over });
 const field = (html: string, testId: string) => html.match(new RegExp(`<input[^>]*data-testid="${testId}"[^>]*>`))?.[0].match(/ value="([^"]*)"/)?.[1] ?? null;
 
@@ -73,7 +77,7 @@ test("a billed registration: next month where that is true, support where it isn
   assert.ok(next.includes(`href="/m/rent/utilities?unit=${UNIT}&amp;month=2027-01"`));
   assert.doesNotMatch(next, /banner|作廢，不能/);
   assert.equal(field(next, "utility-rate"), "5");
-  assert.match(renderToStaticMarkup(<ReadingRefusal locale="zh-TW" error="errors.utilityBilled" billed={{ kind: "next", month: "2027-01", runId: RUN }} unitId={UNIT} />), new RegExp(`run=${RUN}`));
+  assert.match(renderToStaticMarkup(<ReadingRefusal locale="zh-TW" error="errors.utilityBilled" billed={{ kind: "next", month: "2027-01", runId: RUN }} unit={{ id: UNIT, label: "1F" }} />), new RegExp(`run=${RUN}`));
   for (const billed of [{ kind: "contact" }, null] as const) {
     const html = await page(view({ billed }), { error: "errors.utilityBilled" });
     assert.match(text(html), /此筆電費已列入帳單，不能再修改。如需更正，請聯絡租多啦。\|聯絡租多啦\|/);
@@ -87,7 +91,7 @@ test("a reading below the billed one, and the price check, say how to go on", as
   assert.match(lower, /請在本期度數填入與上期相同的度數，本期電費為 0；等電表超過該度數後，再依實際度數登記。如已更換電表，請將上期度數改為新電表的起始度數。/);
   assert.doesNotMatch(lower, /banner/);
   assert.match(text(await page(view(), { error: "errors.capReason" })), /banner errors\.capReason\|如果本期度數包含上期的補正，請先將台電帳單金額留空。/);
-  assert.match(renderToStaticMarkup(<ReadingRefusal locale="en" error="errors.utilityLower" billed={null} unitId={UNIT} />), /so this month&#x27;s electricity is 0\./);
+  assert.match(renderToStaticMarkup(<ReadingRefusal locale="en" error="errors.utilityLower" billed={null} unit={null} />), /so this month&#x27;s electricity is 0\./);
 });
 
 test("outside 3.0 the page is as before", async () => {
@@ -105,4 +109,32 @@ test("typed readings survive a refusal, each in its own room, and nothing else i
   assert.equal(typedReading(params[0], UNIT), null);
   for (const raw of [undefined, "", "x", `${ROOM.slice(-12)}_1`, `${ROOM.slice(-12)}_1_2_3`]) assert.equal(typedReading(raw, ROOM), null);
   assert.equal(typedReading(`${ROOM.slice(-12)}_${"9".repeat(99)}_1`, ROOM)?.prev.length, 16);
+});
+
+test("the 49th unit: its own form, named in the refusal, or no form at all; never another unit's", async () => {
+  const form = (html: string) => html.match(/name="unitId" value="([^"]*)"/)?.[1] ?? null;
+  const typed = { month: "2026-12", rate: "9", bill: "777", kwh: "55", typed: "x_1_2", error: "errors.utilityLower" };
+  const link = await page(view(), { unit: UNIT }, null, 48);
+  assert.equal(form(link), UNIT);
+  assert.equal(field(link, "kwh-prev-A"), "1100");
+  const refusal = await page(view(), { ...typed, unit: UNIT }, null, 48);
+  assert.equal(form(refusal), UNIT);
+  assert.match(text(refusal), /^\|Synthetic · 1F\|本期度數低於上期度數。/);
+  assert.deepEqual(["utility-rate", "utility-bill", "utility-total-kwh"].map(id => field(refusal, id)), ["9", "777", "55"]);
+  assert.equal(asked.at(-1)!.typed, "x_1_2");
+
+  const gone = await page(view(), { ...typed, unit: "00000000-0000-4000-8000-0000000000ff" }, null, 48);
+  assert.equal(form(gone), null);
+  assert.match(gone, /data-testid="reading-lower"/);
+  assert.doesNotMatch(gone, /utility-form|other 0\|/);
+  assert.equal(form(await page(view(), {}, null, 48)), "other-0", "nothing asked for: the first one, as before");
+});
+
+test("typed values go back only into the form of the same unit and month", async () => {
+  const typed = { rate: "9", bill: "777", kwh: "55", typed: "x_1_2", error: "errors.utilityLower" };
+  for (const params of [{ month: "2026-12" }, { unit: UNIT, month: "2026-11", run: RUN }] as Record<string, string>[]) {
+    const html = await page(view(), { ...typed, ...params }, params.run ? { status: "draft", previousKwh: 1100 } : null);
+    assert.deepEqual(["utility-rate", "utility-bill", "utility-total-kwh"].map(id => field(html, id)), ["4", "", ""]);
+    assert.deepEqual([asked.at(-1)!.typed, asked.at(-1)!.rate], [undefined, undefined]);
+  }
 });

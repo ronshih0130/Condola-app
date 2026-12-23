@@ -119,6 +119,8 @@ export async function listUtilityBoard(
   pageSize = BOARD_PAGE,
   runPage = 1,
   historyUnit?: string,
+  /** 3.0: the unit asked for, listed as well when it is on another page of the list. */
+  unitId?: string,
 ) {
   session = await guardEffectiveSession(session, "stmt.view");
   assertPeriod(periodStart, periodEnd);
@@ -138,6 +140,7 @@ export async function listUtilityBoard(
       rate: string | null;
       lease_id: string | null;
       tenant: string | null;
+      listed: boolean;
     }>(
       client,
       `WITH places AS MATERIALIZED (
@@ -153,17 +156,20 @@ export async function listUtilityBoard(
             AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL)
             AND coalesce(r.electricity_method, u.electricity_method) IN ('submeter', 'by_reading', 'even')
        ),
+       listed AS MATERIALIZED (
+         SELECT unit_id FROM (SELECT DISTINCT unit_id, property_name, unit_label FROM places) units
+          ORDER BY property_name, unit_label, unit_id LIMIT $4 OFFSET $5
+       ),
        shown AS MATERIALIZED (
-         SELECT * FROM places WHERE unit_id IN (
-           SELECT unit_id FROM (SELECT DISTINCT unit_id, property_name, unit_label FROM places) units
-            ORDER BY property_name, unit_label, unit_id LIMIT $4 OFFSET $5)
+         SELECT p.*, p.unit_id IN (SELECT unit_id FROM listed) AS listed FROM places p
+          WHERE p.unit_id IN (SELECT unit_id FROM listed) OR p.unit_id = $6::uuid
        ),
        stays AS MATERIALIZED (
          SELECT s.unit_id, s.room_id, s.lease_id, s.first_day
            FROM app.electricity_stays($1, ARRAY(SELECT DISTINCT unit_id FROM shown), $2::date, $3::date) s
        )
        SELECT o.unit_id::text, o.property_id, o.property_name, o.unit_label, o.currency,
-              o.space_id, o.space_label, o.method, o.rate, lease.id::text AS lease_id, lease.tenant
+              o.space_id, o.space_label, o.method, o.rate, lease.id::text AS lease_id, lease.tenant, o.listed
          FROM shown o
          LEFT JOIN LATERAL (
            SELECT s.lease_id AS id, c.display_name AS tenant
@@ -175,7 +181,7 @@ export async function listUtilityBoard(
             LIMIT 1
          ) lease ON true
         ORDER BY o.property_name, o.unit_label, o.space_label`,
-      [session.orgId, periodStart, periodEnd, safeSize + 1, (safePage - 1) * safeSize],
+      [session.orgId, periodStart, periodEnd, safeSize + 1, (safePage - 1) * safeSize, isUuid(unitId ?? "") ? unitId : null],
     );
     const runs = await many<{
       id: string;
@@ -203,10 +209,10 @@ export async function listUtilityBoard(
     );
     const unitOrder: string[] = [];
     for (const space of spaces) {
-      if (!unitOrder.includes(space.unit_id)) unitOrder.push(space.unit_id);
+      if (space.listed && !unitOrder.includes(space.unit_id)) unitOrder.push(space.unit_id);
     }
     const hasMore = unitOrder.length > safeSize;
-    const keep = new Set(unitOrder.slice(0, safeSize));
+    const keep = new Set([...unitOrder.slice(0, safeSize), ...(unitId ? [unitId] : [])]);
     return {
       spaces: spaces.filter((space) => keep.has(space.unit_id)),
       runs: runs.slice(0,20),
