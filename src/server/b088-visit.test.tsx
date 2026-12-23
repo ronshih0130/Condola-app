@@ -463,6 +463,8 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
   const staffLock = "    // The tenant's form and the helper wait at this lock too: without it, two repairs saved at the same moment read the same number and the later one is refused.\n" +
     "    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`tickets:${session.orgId}`]);\n";
   assert.equal(stripped.split(staffLock).length, 2);
+  assert.ok(head.indexOf(staffLock) > head.indexOf("app.b074_photo_repair_lookup") && head.indexOf(staffLock) < head.indexOf("coalesce(max(ticket_number), 1000)"),
+    "the lock comes after the look for an earlier attempt and before the number is read");
   stripped = stripped.replace(staffLock, "");
   assert.equal(stripped, base, "every other character of createTicket (all SQL text and parameters) equals the baseline");
   assert.ok(head.indexOf("if (visit) await recordInitialVisitOn") > head.indexOf("app.note_ticket_opened") && head.indexOf("if (visit) await recordInitialVisitOn") < head.indexOf("tryoutOrgId: lease.org_id"),
