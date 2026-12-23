@@ -90,6 +90,7 @@ test("OWN-37-AC4 the invitation form follows the server to the signing in both L
       sdk: { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "unused" } });
     await runInNewContext("runLinePortal(config,sdk)", sandbox);
     assert.ok(form.onsubmit); await form.onsubmit({ preventDefault() {} });
-    assert.deepEqual(visited, expected ? [path] : [], `${unified ? "unified" : "separate"} ${persona} ${path}`);
+    // Joined and signed in, but the address is another role's: LINE's own entry goes to the person's start page.
+    assert.deepEqual(visited, expected ? [path] : unified ? ["/t"] : [], `${unified ? "unified" : "separate"} ${persona} ${path}`);
   }
 });

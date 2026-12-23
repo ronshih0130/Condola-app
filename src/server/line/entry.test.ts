@@ -159,7 +159,7 @@ test("PLT-34-AC4 unified owner adapter does not initialize twice and rejects ten
  };
  runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
  await runInNewContext("runLinePortal(config,sdk)", sandbox);
- assert.deepEqual(calls, []); assert.deepEqual(navigations, []);
+ assert.deepEqual(calls, []); assert.deepEqual(navigations, ["/o/statements"], "never the tenant page: the owner's own start page");
 });
 test("PLT-34-AC4 OAuth-verified invitation reuses verified flow without sending an SDK token", async () => {
  const sent: Record<string, unknown>[] = [];
@@ -198,10 +198,10 @@ test("PLT-60 the browser and the server accept exactly the same return addresses
   assert.equal(browser(persona, value), handoffReturnPath(persona, value), `${persona} ${value}`);
  for (const path of good.flatMap(one => changed(one[1])).concat(bad)) assert.equal(handoffReturnPath("tenant", path), null, path);
  // After sign-in: `next` is the page, or the terms page with that page inside.
- const opened = async (persona: string, next: string) => {
+ const opened = async (persona: string, next: string, refused?: string) => {
   const navigations: string[] = [];
   const sandbox = { ...loaded(), location: { href: "https://local.test/liff", pathname: "/liff", origin: "https://local.test", assign: (path: string) => navigations.push(path) }, history: { replaceState() {} },
-   fetch: async () => ({ ok: true, json: async () => ({ next }) }),
+   fetch: async (path: string) => ({ ok: path !== refused, status: path === refused ? 401 : 200, json: async () => path === refused ? { error: "refused" } : { next } }),
    config: { unified: true, persona, purpose: "login", csrf: "proof", flow: "opaque", liffId: "id" }, sdk: { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "memory-only" } };
   runInNewContext(script, sandbox);
   await runInNewContext("runLinePortal(config,sdk)", sandbox);
@@ -209,9 +209,14 @@ test("PLT-60 the browser and the server accept exactly the same return addresses
  };
  for (const path of helper) {
   const terms = `/consent/portal?next=${encodeURIComponent(path)}`;
-  for (const next of [path, terms]) { assert.deepEqual(await opened("tenant", next), [next]); for (const persona of ["owner", "vendor"]) assert.deepEqual(await opened(persona, next), [], `${persona} ${next}`); }
-  for (const next of [...changed(path), `${terms}&x=1`, `/consent/portal?next=${encodeURIComponent(terms)}`, `/consent/portal?next=${encodeURIComponent(`${path}#x`)}`]) assert.deepEqual(await opened("tenant", next), [], next);
+  for (const next of [path, terms]) { assert.deepEqual(await opened("tenant", next), [next]); for (const [persona, start] of [["owner", "/o/statements"], ["vendor", "/vendor-account"]]) assert.deepEqual(await opened(persona, next), [start], `${persona} ${next}`); }
+  for (const next of [...changed(path), `${terms}&x=1`, `/consent/portal?next=${encodeURIComponent(terms)}`, `/consent/portal?next=${encodeURIComponent(`${path}#x`)}`]) assert.deepEqual(await opened("tenant", next), ["/t"], next);
  }
+ // Signed in, but the address is unknown: the person's own start page, never "sign in again" and never that address.
+ for (const [persona, start] of [["tenant", "/t"], ["owner", "/o/statements"], ["vendor", "/vendor-account"]]) for (const next of ["https://evil.test/", "//evil.test", "/m", "javascript:alert(1)"])
+  assert.deepEqual(await opened(persona, next), [start], `${persona} ${next}`);
+ // Not signed in after all (the session answer is refused, or the cookie did not stay): no navigation.
+ for (const persona of ["tenant", "owner", "vendor"]) for (const refused of ["/api/line/session", "/api/line/links"]) assert.deepEqual(await opened(persona, "/unknown", refused), [], `${persona} ${refused}`);
 });
 test("PLT-34-AC4 missing SDK cannot reinterpret primary state or bare open as web OAuth", async () => {
  for (const query of ["", "?liff.state=%3Fflow%3Dx", `?portal=tenant&flow=${"a".repeat(43)}&liff.state=x`]) {

@@ -291,7 +291,7 @@ async function runLinePortal(config, sdk) {
       if (!response.ok) throw new Error("cookie_unavailable");
     }
     function next(path) {
-      if (config.unified) { if (lineLandingAllowed(config.persona, path)) location.assign(path); else showError(); return; }
+      if (config.unified) { location.assign(signedInLanding(config.persona, path)); return; }
       // The server picks the landing route; guard navigation even against a malformed response.
       if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || signingLanding(config.persona, path) || handoffReturnPath(config.persona, path)) location.assign(path);
       else showError();
@@ -501,6 +501,8 @@ async function runLinePortal(config, sdk) {
       if (landings.includes(result.next) || handoffReturnPath(config.persona, result.next)) {
         if (config.unified && result.next !== "/v/liff/job" && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
         location.assign(result.next);
+      } else if (config.unified && result.next && (await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) {
+        location.assign(signedInLanding(config.persona, result.next));
       }
     } catch { /* Existing Email entry remains available; no tokens enter URLs/storage/logs. */ }
   }
@@ -514,7 +516,7 @@ async function runLinePortal(config, sdk) {
         return response.json();
       };
       const navigate = function (result) {
-        if (config.unified) { if (lineLandingAllowed(config.persona, result?.next)) location.assign(result.next); return; }
+        if (config.unified) { if (result?.next) location.assign(signedInLanding(config.persona, result.next)); return; }
         if (result && typeof result.next === "string" &&
             (/^\/(t|o\/statements|vendor-account)$/.test(result.next) ||
              /^\/consent(?:\/portal)?\?next=%2F(?:t|o%2Fstatements|vendor-account)$/.test(result.next) || handoffReturnPath(config.persona, result.next))) {
@@ -576,6 +578,12 @@ function lineLandingAllowed(persona, value) {
  if (value === "/login" || landings.includes(value) || signingLanding(persona, value) || handoffReturnPath(persona, value)) return true;
  const prefix = persona === "vendor" ? "/consent?next=" : "/consent/portal?next=";
  return landings.some(path => value === prefix + encodeURIComponent(path) || (persona !== "vendor" && value === prefix + encodeURIComponent(path) + "&v=3"));
+}
+/** The person IS signed in here. An address this page does not know leads to their own start page, never to
+ * "sign in again" and never to that address. The start page checks the session and the terms itself. */
+function signedInLanding(persona, value) {
+ if (lineLandingAllowed(persona, value)) return value;
+ return persona === "tenant" ? "/t" : persona === "owner" ? "/o/statements" : "/vendor-account";
 }
 /** A known flow can retain the existing web OAuth path when the SDK is unavailable.
  * Pending SDK state and bare discovery must not resume as web OAuth. */
