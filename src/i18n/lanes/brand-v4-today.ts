@@ -1,4 +1,5 @@
 import type { Locale } from "..";
+import { brandV3NavigationCopy } from "./brand-v3";
 
 /**
  * 今天 in 4.0: the today-a drawings, approved by Ron 2026-12-22 (hub brand-4.0/wave1/BUILD-NOW.md). Row sentences that
@@ -7,7 +8,8 @@ import type { Locale } from "..";
  */
 const zh = {
   headline: "今天有 {count} 件事待你處理",
-  money: "收款", repairs: "維修", messages: "訊息", leasing: "出租與租約", waiting: "等待他人", items: "{count} 件",
+  /** The menu's own name for the area. */
+  money: brandV3NavigationCopy("zh-TW").money, repairs: "維修", messages: "訊息", leasing: "出租與租約", waiting: "等待他人", items: "{count} 件",
   more: "再看 {count} 件", room: "房間", tenant: "租客", amount: "金額", status: "狀態",
   lease: "看租約", confirm: "去確認", match: "去對帳", close: "開始月結", answer: "去回覆",
   intent: "記下意向", find: "找新租客", again: "重新派工", invite: "看邀請",
