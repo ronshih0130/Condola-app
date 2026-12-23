@@ -118,6 +118,21 @@ test("signed webhook dedupes, orders friendship, preserves consent and never cre
   assert.equal(req.channelId, channel);
 });
 
+test("PLT-55 a database without the friend check loses no follow, unfollow or other event", async () => {
+  await fixture();
+  const { post, transport } = handler();
+  const kept = async () => (await db.query("SELECT i.friend_state,l.is_friend FROM app.b033_line_identities i JOIN line_account_links l ON l.login_identity_id=i.id")).rows;
+  await db.query("ALTER FUNCTION app.line_friend_event(uuid,text,boolean,timestamptz) RENAME TO line_friend_event_absent");
+  try {
+    assert.equal((await post(request([event("left", "unfollow", 3000), event("said", "message", 3500)]))).status, 200);
+    assert.deepEqual(await kept(), [{ friend_state: false, is_friend: false }]);
+    assert.equal((await post(request([event("back", "follow", 4000)]))).status, 200);
+    assert.deepEqual(await kept(), [{ friend_state: true, is_friend: true }]);
+  } finally { await db.query("ALTER FUNCTION app.line_friend_event_absent(uuid,text,boolean,timestamptz) RENAME TO line_friend_event"); }
+  assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_webhook_events")).rows[0].n, 3);
+  assert.equal(transport.calls.length, 1);
+});
+
 test("reply-only for message/postback at full quota; duplicate/expired/used token never pushes", async () => {
   await usage(180);
   for (const mode of ["accepted", "failed", "timeout"] as const) {

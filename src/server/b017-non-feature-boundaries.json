@@ -600,6 +600,11 @@
     "reason": "Selects a portal for which the session user owns a contact; preferences create no authority",
     "sha256": "9b0a509a454be65cb3f20df05b495028a3585bac1993928f5ce0153fe7393fe3"
   },
+  "src/app/api/line/friendship/route.ts#POST": {
+    "classification": "identity-establishment",
+    "reason": "Keeps LINE's yes or no about the official account for the person this browser's verified sign-in and the ID token prove; no session, no feature data",
+    "sha256": "4e96dc7347eea3a0c345b225bada2600e54ce3dd1c0243413b0f48ce47584b3f"
+  },
   "src/app/api/line/reauth/route.ts#POST": {
     "classification": "identity-establishment",
     "reason": "Step-up re-authentication with the session user's own password and required MFA",
