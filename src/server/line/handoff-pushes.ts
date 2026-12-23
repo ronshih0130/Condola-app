@@ -1,3 +1,4 @@
+import type { Client } from "pg";
 import { buildLiffUrl, type LiffMode } from "./liff-url";
 import type { LinePersona } from "./login-token";
 import { eventSentence, outboundRepairLabel, repairTextWithheld } from "../b129-email-copy";
@@ -56,6 +57,19 @@ export function handoffLiffUrl(liffId: string, orgId: string, path: string, pers
 }
 /** B-137 P0.1: tenant payment results (TEN-53-AC7) and repair handoffs for the LINE-only runner. */
 export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"]);
+
+// PLT-55 H3. Both send hooks run under dispatcher lock 33. The shared
+// authorization predicate also serves already-admitted Email.
+async function pendingHandoff(c: Client, orgId: string, recipient: string, claim: string, envV2: boolean, flags: string[] = []) {
+ await c.query("SELECT set_config('app.active_org_id',coalesce(nullif(current_setting('app.active_org_id',true),''),$1),true)", [orgId]);
+ const result = await c.query<{ ok: boolean }>(`SELECT app.b120_line_authorized($1,$2,$3,$4) AND NOT EXISTS (
+   SELECT 1 FROM unnest($5::text[]) AS required(key) WHERE NOT EXISTS (
+    SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key=required.key
+    WHERE o.id=$1 AND o.feature_flags->required.key='true'::jsonb AND f.value->'enabled'='true'::jsonb
+     AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text))) AS ok`,
+   [orgId, recipient, claim, envV2, flags]);
+ return result.rows[0]?.ok === true ? "ok" as const : "off" as const;
+}
 
 /**
  * B-137 P0.1 LINE-only mode. Check the pending row before b120_context, which writes
@@ -129,12 +143,7 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
     const flags = ctx.kind === "payment_confirmed" || ctx.kind === "payment_rejected" ? ["line_rent_push"]
      : ctx.kind === "dispatch_assigned" ? ["line_dispatch_push"]
      : ctx.kind === "vendor_time_confirmed" ? ["line_repair_push", "line_dispatch_push"] : ["line_repair_push"];
-    return (await c.query<{ ok: boolean }>(`SELECT app.b120_authorized($1,$2,$3) AND NOT EXISTS (
-     SELECT 1 FROM unnest($4::text[]) AS required(key) WHERE NOT EXISTS (
-      SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key=required.key
-      WHERE o.id=$1 AND o.feature_flags->required.key='true'::jsonb AND f.value->'enabled'='true'::jsonb
-       AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text))) AS ok`,
-     [orgId, row.recipient_id, envV2, flags])).rows[0]?.ok ? "ok" : "off"; } });
+    return pendingHandoff(c, orgId, row.recipient_id, ctx.claimId, envV2, flags); } });
    // A settled reservation replays as "accepted", so a retry after a failed b120_sent still marks it.
    if (outcome.status === "accepted") await transaction(null, c => c.query("SELECT app.b120_sent($1,$2)", [orgId, ctx.claimId]));
    results.push({ claimId: row.claim_id, status: outcome.status });
@@ -197,7 +206,7 @@ export async function runHandoffPushes(orgId: string, deps: HandoffDeps) {
     messages: [{ type: "text", text: handoffLineText(content.text, ctx.locale, ctx.persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin!, content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path, ctx.persona, ctx.liffMode)) }] },
    deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c => {
     if (ctx.persona === "vendor") await vendorScopeOn(c, hashVendorToken(content.path.slice(3)), orgId, true);
-    return (await c.query<{ ok: boolean }>("SELECT app.b120_authorized($1,$2,$3) AS ok", [orgId, row.recipient_id, envV2])).rows[0]?.ok ? "ok" : "off"; } });
+    return pendingHandoff(c, orgId, row.recipient_id, ctx.claimId, envV2); } });
    if (outcome.status === "accepted") await transaction(null, c => c.query("SELECT app.b120_sent($1,$2)", [orgId, ctx.claimId]));
    results.push({ claimId: row.claim_id, status: outcome.status });
   } catch { console.error("b120_dispatch_skip"); results.push({ claimId: row.claim_id, status: "unavailable" }); }
