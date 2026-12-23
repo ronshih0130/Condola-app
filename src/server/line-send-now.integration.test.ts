@@ -22,7 +22,7 @@ async function visitStarts(id: string, inside: string) {
 
 lineNowWorld();
 const PAY_NOT_SENT = async () => payLine(NOT_SENT, await nameOf()), PAY_UNSURE = async () => payLine(UNSURE, await nameOf());
-const one = async (id: string, expected: string) => assert.deepEqual(await rows({ source: id }), [`payment_confirmed:${expected}`]);
+const one = async (id: string, expected: string) => assert.deepEqual(await rows({ source: id }), [`payment_confirmed:${expected}`], JSON.stringify(line.logs));
 
 // Who is told ---------------------------------------------------------------------------------------------------------------
 
@@ -338,7 +338,7 @@ test("C8 all runs missed", async () => {
 });
 
 for (const [name, change, back] of [
-  ["blocked", () => linkIs("status='blocked',is_friend=false"), linkIsWell],
+  ["blocked", () => linkIs("status='blocked',is_friend=false,notification_opt_in=false"), linkIsWell],
   ["no friend any more", () => linkIs("is_friend=false"), linkIsWell],
   ["disconnected", () => linkIs("status='unlinked',unlinked_at=now(),notification_opt_in=false"), linkIsWell],
   ["what was sent can't be read", () => db.query("UPDATE app.line_now_texts SET sealed='v1:'||repeat('A',80)"), async () => {}],
@@ -361,8 +361,9 @@ test("C11 cut off before the request", async () => {
   const before = await usage(), id = await paidThenCutOff();
   assert.equal(await note.payment(id), undefined, "it only waits for its first request");
   // Its place is taken already, but no request has started.
+  await failing("app.line_now_start(uuid,uuid,integer,boolean,uuid,text)", run);
   const { claim_id } = await row({ source: id });
-  const taken = await db.query("SELECT r.status FROM app.b120_handoff_deliveries d, LATERAL app.b033_push_reserve($2,d.claim_id,d.org_id,d.notification_id,900) r WHERE d.claim_id=$1", [claim_id, it.channel]);
+  const taken = await db.query("SELECT r.status FROM app.b120_handoff_deliveries d, LATERAL app.b033_push_reserve($2,d.claim_id,d.org_id,d.notification_id,180) r WHERE d.claim_id=$1", [claim_id, it.channel]);
   assert.equal(taken.rows[0].status, "reserved");
   await run();
   await one(id, "sent");
@@ -395,6 +396,9 @@ test("C13 the repeat is the same request", async () => {
   await db.query("UPDATE contacts SET locale='en',display_name='Another Name' WHERE id=$1", [lease.contact]);
   await db.query("UPDATE organizations SET name='Another Company' WHERE id=$1", [ORG_ID]);
   await db.query("SELECT app.b033_liff_configure($1,'other-tenant','other-vendor','other-owner')", [it.channel]);
+  await db.query("SELECT app.b033_channel_verify($1)", [it.channel]);
+  // The database forgets every address with the old setup. This person has signed in again.
+  await linkIsWell();
   line.answer = () => 200;
   try { await nextRun({ source: id }); }
   finally {
@@ -402,6 +406,7 @@ test("C13 the repeat is the same request", async () => {
     await db.query("UPDATE organizations SET name=$2 WHERE id=$1", [ORG_ID, old.company]);
     await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [it.channel]);
     await db.query("SELECT app.b033_channel_verify($1)", [it.channel]);
+    await linkIsWell();
   }
   await one(id, "sent");
   assert.deepEqual(line.pushes[1], line.pushes[0]);
@@ -479,8 +484,8 @@ test("C16 one bad row", async () => {
 const noAddress = () => db.query("DELETE FROM app.b137_line_recipients x USING line_account_links l WHERE l.id=x.link_id AND l.contact_id=$1", [lease.contact]);
 for (const [name, off, on] of [
   ["no friend", () => linkIs("is_friend=false"), linkIsWell],
-  ["blocked", () => linkIs("status='blocked',is_friend=false"), linkIsWell],
-  ["not known", () => linkIs("is_friend=NULL"), linkIsWell],
+  ["blocked", () => linkIs("status='blocked',is_friend=false,notification_opt_in=false"), linkIsWell],
+  ["not known", () => linkIs("is_friend=false,friend_event_at=NULL"), linkIsWell],
   ["not agreed yet", () => linkIs("notification_opt_in=false,consented_at=NULL,consent_text_key=NULL"), linkIsWell],
   ["no address stored", noAddress, () => link(lease.contact, lease.user, "tenant")],
 ] as [string, () => Promise<unknown>, () => Promise<unknown>][]) for (const email of [false, true])
@@ -501,7 +506,7 @@ for (const [name, off, on] of [
 
 for (const email of [false, true]) test(`D4 not connected${email ? ", with an Email address" : ""}`, async () => {
   const filed = await emails();
-  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [lease.contact]);
+  await linkIs("status='unlinked',unlinked_at=now(),notification_opt_in=false");
   let id = "";
   try {
     if (email) await withEmail(lease.contact, async () => { id = await paid(); }); else id = await paid();
@@ -544,10 +549,11 @@ test("D7 several months", async () => {
 });
 
 const page = (id: string | null) => db.query("SELECT app.b033_liff_configure($1,$2,'local-vendor','local-owner')", [it.channel, id])
-  .then(() => db.query("SELECT app.b033_channel_verify($1)", [it.channel]));
+  .then(() => db.query("SELECT app.b033_channel_verify($1)", [it.channel]))
+  .then(() => linkIsWell()); // The database forgets every address with the old setup. This person's came again.
 for (const [name, env, off, on] of [
-  ["no link address", { CONDOLA_SITE_URL: undefined }],
-  ["a link address that can't be used", { CONDOLA_SITE_URL: "http://staging.condola.app" }],
+  ["no link address", { CONDOLA_SITE_URL: undefined, CONDOLA_ENV: undefined }],
+  ["a link address that can't be used", { CONDOLA_SITE_URL: "http://staging.condola.app", CONDOLA_ENV: undefined }],
   ["no monthly limit", { LINE_PUSH_MONTHLY_LIMIT: undefined }],
   ["a monthly limit that can't be read", { LINE_PUSH_MONTHLY_LIMIT: "many" }],
   ["no quota guard", { LINE_PUSH_QUOTA_GUARD: undefined }],
@@ -633,6 +639,8 @@ test("E2 a place gets free", async () => {
 });
 
 for (const email of [false, true]) test(`E3 held by the limit${email ? ", with an Email address" : ""}`, async () => {
+  await paid(); // The month's limit can't be 0.
+  line.pushes = [];
   const filed = await emails(), used = await usage();
   const work = async () => {
     for (const limit of [{ LINE_PUSH_MONTHLY_LIMIT: String(used.pushed + used.reserved) }, {}]) {

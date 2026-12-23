@@ -14,7 +14,7 @@ import { createLineRecipientResolver } from "./line/recipient";
 import { resolveLineAccessToken } from "./line/secrets";
 import { decideEstimate, submitEstimate } from "./repair-approval";
 import { admin, age, allowPeople, askLine, at, bill, cancelVisit, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
-  LATE1, LATE2, lease, line, lineNowWorld, link, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
+  LATE1, LATE2, lease, line, lineNowWorld, link, neverConnected, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
   payment, people, person, place, propose, repair, respond, row, rows, run, sentence, setPlatform, settled, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
   withEmail, withEnv, type Repair } from "./test-line-now";
 import { revokeVendorJob } from "./vendor-repair";
@@ -31,7 +31,7 @@ async function visitStarts(id: string, inside: string) {
 lineNowWorld();
 const PAY_NOT_SENT = async () => payLine(NOT_SENT, await nameOf()), PAY_UNSURE = async () => payLine(UNSURE, await nameOf());
 const VISIT_NOT_SENT = async () => visitLine(NOT_SENT, await nameOf());
-const one = async (id: string, expected: string) => assert.deepEqual(await rows({ source: id }), [`payment_confirmed:${expected}`]);
+const one = async (id: string, expected: string) => assert.deepEqual(await rows({ source: id }), [`payment_confirmed:${expected}`], JSON.stringify(line.logs));
 /** The tenant's messages about one repair, oldest first. */
 const visits = (r: Repair) => rows({ ticket: r.ticket }, "tenant");
 const phone = async (r: Repair, start: string) => { const id = await staffPhone(r, start); await settled(); return id; };
@@ -222,7 +222,8 @@ test("F8 a payment confirmed by bank matching", async () => {
   assert.deepEqual(line.pushes.map(p => p.to), [people.get(lease.contact)]);
   // The same payment is one notice in the app.
   assert.equal((await db.query(`SELECT count(*)::int n FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.id=r.event_id
-    WHERE r.contact_id=$1 AND e.source_id=$2 AND e.kind='payment_confirmed'`, [lease.contact, id])).rows[0].n, 1);
+    LEFT JOIN app.b010_source_events b ON b.id=e.b010_event_id LEFT JOIN app.b017_occurrences o ON o.id=e.neutral_source_id
+    WHERE r.contact_id=$1 AND coalesce(b.payment_id,o.payment_id)=$2 AND e.kind='payment_confirmed'`, [lease.contact, id])).rows[0].n, 1);
 });
 
 // G. The matter is gone, or the visit is over ---------------------------------------------------------------------------------------
@@ -245,14 +246,14 @@ for (const [name, first, then, about] of GONE) for (const unclear of [false, tru
     const id = unclear ? await first(r) : await noPlace(async () => { const made = await first(r); await settled(); return made; });
     await settled();
     assert.ok(await note[about](r), "a line was shown");
-    const asked = toTenant().length;
+    const asked = toTenant().length, key = toTenant()[0]?.key;
     line.answer = () => 200;
     await cutOff(() => then(r, id));
     assert.equal((await visits(r))[0].split(":")[1], "suppressed/not_needed", "with the save");
     if (about === "question" || !/changed$/.test(name)) assert.equal(await note[about](r), undefined, "the line goes");
     await db.query("UPDATE app.b120_handoff_deliveries d SET next_try_at=NULL WHERE d.status='pending'");
     await run();
-    assert.equal(toTenant().filter(p => p.key === line.pushes[0]?.key && unclear).length, asked, "not repeated");
+    assert.equal(toTenant().filter(p => p.key === key && unclear).length, asked, "not repeated");
   });
 test("G1 not needed any more: the payment is corrected", async () => {
   const id = await noPlace(() => paid());
@@ -283,7 +284,7 @@ test("G1 the same time under a new number", async () => {
 });
 test("G2 not needed after an unclear answer: while a request is on its way", async () => {
   for (const [status, end] of [[500, "visit_agreed:suppressed/not_needed"], [200, "visit_agreed:sent"]] as const) {
-    const r = await repair(), answer = onItsWay(status);
+    const r = await repair(), answer = onItsWay(status, people.get(lease.contact));
     await cutOff(() => staffPhone(r, LATE1));
     const running = run();
     await answer.asked;
@@ -311,7 +312,7 @@ test("G4 no longer the person", async () => {
     (t: Awaited<ReturnType<typeof coTenant>>) => t.leave(),
     (t: Awaited<ReturnType<typeof coTenant>>) => db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [t.contact]),
     async (t: Awaited<ReturnType<typeof coTenant>>) => {
-      await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [t.contact]);
+      await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE contact_id=$1", [t.contact]);
       await db.query("UPDATE contacts SET user_id=NULL WHERE id=$1", [t.contact]);
     },
   ]) {
@@ -322,6 +323,7 @@ test("G4 no longer the person", async () => {
     await nextRun({ source: id });
     await one(id, "suppressed/not_needed");
     assert.deepEqual(line.pushes, []);
+    await t.leave();
   }
 });
 
@@ -345,6 +347,7 @@ test("G5 notice cancelled", async () => {
     if (unclear) assert.equal((await place(claim_id)).status, "expired", "LINE may have used this place, so it stays counted");
     await nextRun({ source: id });
     assert.deepEqual(line.pushes, []);
+    await t.leave();
   }
 });
 
@@ -363,8 +366,8 @@ test("G7 the purge isn't blocked", async () => {
   await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1::uuid,$1::text||'@example.invalid',now())", [user]);
   await db.query("INSERT INTO app.b005_unit_qr_contacts(contact_id) VALUES($1)", [contact]);
   await db.query("INSERT INTO contacts(id,org_id,is_tenant,display_name,phone_e164,locale) VALUES($1,$2,true,'Applicant fixture','+12025550100','zh-TW')", [contact, ORG_ID]);
-  await db.query(`INSERT INTO app.b005_unit_qr_applicants(id,org_id,unit_id,user_id,contact_id,submitted_name,submitted_phone,submitted_email,created_at)
-    SELECT $1,$2,l.unit_id,$3::uuid,$4,'Applicant fixture','+12025550100',$3::text||'@example.invalid',${old} FROM leases l WHERE l.id=$5`, [applicant, ORG_ID, user, contact, lease.id]);
+  await db.query(`INSERT INTO app.b005_unit_qr_applicants(id,org_id,unit_id,user_id,contact_id,submitted_name,submitted_phone,submitted_email,created_at,last_correspondence_at)
+    SELECT $1,$2,l.unit_id,$3::uuid,$4,'Applicant fixture','+12025550100',$3::text||'@example.invalid',${old},${old} FROM leases l WHERE l.id=$5`, [applicant, ORG_ID, user, contact, lease.id]);
   await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [session, USERS.admin, randomUUID()]);
   await db.query("BEGIN");
   await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [USERS.admin, ORG_ID]);
@@ -380,7 +383,11 @@ test("G7 the purge isn't blocked", async () => {
   } finally { await db.query("ALTER TABLE app.b120_handoff_deliveries ENABLE TRIGGER line_now_saved"); }
   await one(id, "pending");
   await setPlatform("APPLICANT_PURGE_ENABLED", "on");
-  try { await svc(null, c => c.query("SELECT * FROM public.purge_due_applicants(false)")); } finally { await setPlatform("APPLICANT_PURGE_ENABLED", "off"); }
+  try { await svc(null, async c => {
+    await c.query("SET LOCAL statement_timeout='10s'");
+    await c.query("SET LOCAL idle_in_transaction_session_timeout='10s'");
+    await c.query("SELECT * FROM public.purge_due_applicants(false)");
+  }); } finally { await setPlatform("APPLICANT_PURGE_ENABLED", "off"); }
   assert.equal((await db.query("SELECT 1 FROM app.b005_unit_qr_applicants WHERE id=$1", [applicant])).rowCount, 0);
   assert.equal((await db.query("SELECT 1 FROM contacts WHERE id=$1 AND (display_name='Applicant fixture' OR phone_e164 IS NOT NULL)", [contact])).rowCount, 0, "nothing personal is left");
   await run();
@@ -648,10 +655,14 @@ test("I3 an address changes nothing", async () => {
   assert.equal(await emails(), filed);
 });
 
-/** Refused by staff, so that its bill stays open, and closed with a line. Every other bill of the lease is settled first. */
+/** Refused by staff, so that its bill stays open, and closed with a line. Every other bill of the lease is settled first,
+ * and each of these bills has a month of its own. */
+let months = 0;
 async function refusedReport() {
-  await db.query("UPDATE invoices SET status='void' WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid')", [ORG_ID, lease.id]);
-  const id = await payment();
+  const back = new Date(`${day(0).slice(0, 7)}-01T00:00:00Z`);
+  back.setUTCMonth(back.getUTCMonth() - ++months);
+  await db.query("UPDATE invoices SET status='paid' WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid')", [ORG_ID, lease.id]);
+  const id = await payment({ periods: [back.toISOString().slice(0, 10)] });
   line.answer = () => 400;
   await rejectPayment(admin, id, "Synthetic reason", { quiet: true, bell: true });
   await settled();
@@ -679,14 +690,14 @@ test("I5 the same bill", async () => {
   const other = await refusedReport(), more = await payment({ report: true });
   await bill();
   assert.equal(await note.payment(other.id), await PAY_NOT_SENT());
-  await db.query("UPDATE invoices SET status='void' WHERE org_id=$1 AND lease_id=$2 AND status='open' AND id<>$3", [ORG_ID, lease.id, other.bill]);
+  await db.query("UPDATE invoices SET status='paid' WHERE org_id=$1 AND lease_id=$2 AND status='open' AND id<>$3", [ORG_ID, lease.id, other.bill]);
   await confirmPayment(admin, more);
   await settled();
   assert.equal(await note.payment(other.id), undefined);
 });
 test("I5 the only open bill is another one", async () => {
   const { id, bill: mine } = await refusedReport(), another = await bill();
-  await db.query("UPDATE invoices SET status='void' WHERE id=$1", [mine]);
+  await db.query("UPDATE invoices SET status='paid' WHERE id=$1", [mine]);
   assert.deepEqual((await db.query("SELECT id::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid')", [ORG_ID, lease.id])).rows, [{ id: another }]);
   await payment({ report: true });
   assert.equal(await note.payment(id), await PAY_NOT_SENT());
@@ -803,12 +814,12 @@ async function secondCompany() {
   for (const key of FLAGS) await setPlatform(key, { enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] });
   await db.query("UPDATE organizations SET plan_tier='beta',feature_flags=feature_flags||$2::jsonb WHERE id=$1",
     [ORG2_ID, JSON.stringify({ ...Object.fromEntries(FLAGS.map(key => [key, true])), brand_v2: true, brand_v3: true })]);
-  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,900)", [it.channel, ORG2_ID]);
+  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [it.channel, ORG2_ID]);
   const property = (await db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'第二間公司的物件','TW','TWD','Asia/Taipei') RETURNING id", [ORG2_ID])).rows[0].id;
   const unit = (await db.query("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'A') RETURNING id", [ORG2_ID, property])).rows[0].id;
   const theirLease = (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor)
     VALUES($1,$2,$3,$3,'active','2026-01-01','TWD',1000) RETURNING id`, [ORG2_ID, property, unit])).rows[0].id;
-  const user = (await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$1||'@example.invalid','authenticated','authenticated') RETURNING id", [randomUUID()])).rows[0].id;
+  const user = (await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1::uuid,$1::text||'@example.invalid','authenticated','authenticated') RETURNING id", [randomUUID()])).rows[0].id;
   const contact = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name,user_id,locale) VALUES($1,true,'第二位租客',$2,'zh-TW') RETURNING id::text", [ORG2_ID, user])).rows[0].id;
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG2_ID, theirLease, contact]);
   await link(contact, user, "tenant", 60, ORG2_ID);
@@ -875,7 +886,11 @@ test("J5 closed rows don't block the rent messages", async () => {
   await db.query("UPDATE app.b033_push_reservations SET notification_deadline=now()-interval '3 days',retry_until=now()-interval '2 days' WHERE status='unknown' AND app.line_now_claim(claim_id)");
   for (const id of ids) await age({ source: id }, "2 days");
   // One rent message whose key is over.
-  const event = (await db.query(`INSERT INTO app.b010_source_events(org_id,kind,lease_id,invoice_id) VALUES($1,'rent_due',$2,$3) RETURNING id`, [ORG_ID, lease.id, await bill()])).rows[0].id;
+  const invoice = await bill();
+  const event = (await db.query(`INSERT INTO app.b010_source_events(org_id,kind,lease_id,invoice_id,occurrence_key,local_date) VALUES($1,'rent_due',$2,$3,'local-test',current_date) RETURNING id`, [ORG_ID, lease.id, invoice])).rows[0].id;
+  await db.query("INSERT INTO app.b136_rent_event_owners(org_id,event_id) VALUES($1,$2)", [ORG_ID, event]);
+  await db.query(`INSERT INTO app.b136_rent_admissions(org_id,event_id,invoice_id,contact_id,kind,line_bound,line_planned,email_planned)
+    VALUES($1,$2,$3,$4,'rent_due',true,true,false)`, [ORG_ID, event, invoice, lease.contact]);
   const notice = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,lease_id,event_type,template_key,locale) VALUES($1,$2,$3,'rent_due','local-test','zh-TW') RETURNING id`,
     [ORG_ID, lease.contact, lease.id])).rows[0].id;
   const claim = (await db.query(`INSERT INTO app.b037_rent_push_claims(org_id,event_id,kind,version,recipient_contact_id,reminder_offset,lease_id,notification_id,state)
@@ -938,7 +953,7 @@ const estimate = async (r: Repair, before: string | null = null, amountMinor = 6
 };
 test("K4 approval not sent", async () => {
   const o = await owner(), LINE = `${NOT_SENT}請直接聯絡${o.name}核准估價。`, bare = await repair();
-  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [o.contact]);
+  await neverConnected(o.contact);
   await estimate(bare);
   assert.deepEqual(await rows({ ticket: bare.ticket }, "owner"), ["repair_approval_requested:suppressed/not_connected"]);
   assert.deepEqual(await note.approval(bare), [], "a company that doesn't use LINE never reads it");
@@ -1004,7 +1019,7 @@ test("K6 record not sent", async () => {
   assert.deepEqual(await note.handover(second), [], "the tenant has replied");
   await linkIs("notification_opt_in=false");
   try { assert.deepEqual(await note.handover(await handover()), [], "the tenant said no"); } finally { await linkIsWell(); }
-  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [lease.contact]);
+  await linkIs("status='unlinked',unlinked_at=now(),notification_opt_in=false");
   try { const bare = await handover(); assert.deepEqual([await rows({ source: bare }), await note.handover(bare)], [["handover_published:suppressed/not_connected"], []]); }
   finally { await link(lease.contact, lease.user, "tenant"); }
   assert.deepEqual(line.pushes, []);

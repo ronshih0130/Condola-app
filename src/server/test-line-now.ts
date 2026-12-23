@@ -29,7 +29,7 @@ export const LATE1 = day(8) + "T14:00:00.000Z", LATE2 = day(9) + "T14:00:00.000Z
 export const inMinutes = (n: number) => new Date(Math.ceil((Date.now() + n * 60_000) / 60_000) * 60_000).toISOString();
 export const pepper = randomBytes(32).toString("hex");
 export const switches: Record<string, string> = { LINE_PLATFORM_ENABLED: "true", B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true",
-  LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "900", BRAND_V2: "true", CONDOLA_SITE_URL: "https://staging.condola.app", CONDOLA_ENV: "staging",
+  LINE_PUSH_QUOTA_GUARD: "true", LINE_PUSH_MONTHLY_LIMIT: "180", BRAND_V2: "true", CONDOLA_SITE_URL: "https://staging.condola.app", CONDOLA_ENV: "staging",
   LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64"), LINE_MESSAGING_TOKENS: JSON.stringify({ "local-token": "synthetic-token" }),
   LINE_CHANNEL_SECRETS: JSON.stringify({ "local-ref": { secret: "synthetic", identityPepper: pepper, destination: "synthetic" } }) };
 export const OUR_SWITCHES = ["LINE_PLATFORM_ENABLED", "B137_LINE_PUSH_ENABLED", "LINE_LIVE_TRANSPORT"] as const;
@@ -72,21 +72,30 @@ export async function newUser() {
 /** Connected two months ago, so that a message moved into the past still finds the connection it was made for. `since` 0: just now. */
 export async function link(contact: string, user: string, persona: "tenant" | "vendor" | "owner", since = 60, org = ORG_ID) {
   const to = "U" + randomBytes(16).toString("hex");
-  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
+  await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=clock_timestamp(),notification_opt_in=false WHERE contact_id=$1 AND unlinked_at IS NULL", [contact]);
   const identity = (await db.query(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state)
     VALUES($1,$2,$3,$4,true) RETURNING id`, [it.channel, providerUserHash(it.provider, to, pepper), user, persona])).rows[0].id;
   await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,
     notification_opt_in,consented_at,consent_text_key,persona) VALUES($1,$2,$3,'linked',clock_timestamp()-interval '1 day'*$6,true,$4,now(),true,now(),'line.binding.v1',$5)`,
   [org, contact, it.channel, identity, persona, since]);
-  assert.equal(await svc(null, c => rememberVerifiedRecipientOn(c, { orgId: org, channelId: it.channel, contactId: contact, persona,
-    providerId: it.provider, subject: to, identityPepper: pepper })), 1);
   people.set(contact, to);
+  await remember(contact, persona, org);
   await allowPeople();
 }
-export const linkIs = (change: string, contact = lease.contact) => db.query(`UPDATE line_account_links SET ${change} WHERE contact_id=$1`, [contact]);
+/** Changes this contact's newest connection. */
+export const linkIs = (change: string, contact = lease.contact) => db.query(`UPDATE line_account_links SET ${change}
+  WHERE id=(SELECT id FROM line_account_links WHERE contact_id=$1 ORDER BY created_at DESC,id LIMIT 1)`, [contact]);
+/** On the list of people LINE may be used for, but never connected. */
+export const neverConnected = (contact: string) => { people.set(contact, ""); return allowPeople(); };
+/** The address LINE gave us, as a sign-in stores it. The database deletes it when the connection ends. */
+const remember = async (contact: string, persona: "tenant" | "vendor" | "owner", org: string) => assert.equal(await svc(null, c =>
+  rememberVerifiedRecipientOn(c, { orgId: org, channelId: it.channel, contactId: contact, persona, providerId: it.provider, subject: people.get(contact)!, identityPepper: pepper })), 1);
 /** Connected, a friend, and agreed, as before. */
-export const linkIsWell = (contact = lease.contact) =>
-  linkIs("status='linked',unlinked_at=NULL,is_friend=true,notification_opt_in=true,consented_at=now(),consent_text_key='line.binding.v1'", contact);
+export const linkIsWell = async (contact = lease.contact) => {
+  await linkIs("status='linked',unlinked_at=NULL,is_friend=true,notification_opt_in=true,consented_at=now(),consent_text_key='line.binding.v1'", contact);
+  const { org_id, persona } = (await db.query("SELECT org_id,persona FROM line_account_links WHERE contact_id=$1 AND unlinked_at IS NULL", [contact])).rows[0];
+  await remember(contact, persona, org_id);
+};
 /** For the time of `work` this contact has an Email address. It must change nothing. */
 export async function withEmail<T>(contact: string, work: () => Promise<T>): Promise<T> {
   await db.query("UPDATE contacts SET email='payer@example.invalid' WHERE id=$1", [contact]);
@@ -117,7 +126,7 @@ export function lineNowWorld() {
     await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [it.channel]);
     await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref',messaging_access_token_ref='local-token' WHERE id=$1", [it.channel]);
     await db.query("SELECT app.b033_channel_verify($1)", [it.channel]);
-    await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,900)", [it.channel, ORG_ID]);
+    await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [it.channel, ORG_ID]);
     const l = (await db.query(`SELECT l.id,l.property_id,l.unit_id,l.target_room_id,c.id contact,c.user_id::text uid FROM leases l
       JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
       JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id AND c.is_tenant AND c.archived_at IS NULL AND c.user_id IS NOT NULL
@@ -167,15 +176,18 @@ async function everyMessageEnds() {
     JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE d.status NOT IN ('sent','withheld','suppressed') OR (d.status<>'sent' AND d.reason IS NULL)`)).rows, []);
   assert.deepEqual((await db.query("SELECT claim_id FROM app.line_now_texts")).rows, []);
   assert.deepEqual((await db.query("SELECT claim_id FROM app.b033_push_reservations WHERE status IN ('reserved','dispatching','unknown') AND app.line_now_claim(claim_id)")).rows, []);
+  // The month begins again for the next case, so that no case waits because of the ones before.
+  await db.query("UPDATE app.b033_org_push_budgets SET used=0,reserved=0");
+  await db.query("UPDATE line_push_usage SET pushed_count=0,reserved_count=0");
 }
 
 export const settled = () => Promise.all(line.work);
 /** The next request stays on its way to LINE until `release`; LINE then answers it with `status`, and the others with 200. */
-export function onItsWay(status: number) {
+export function onItsWay(status: number, to?: string) {
   let release = () => {}, arrived = () => {}, first = true;
   const wait = new Promise<void>(resolve => { release = resolve; }), asked = new Promise<void>(resolve => { arrived = resolve; });
-  line.answer = async () => {
-    if (!first) return 200;
+  line.answer = async push => {
+    if (!first || (to && push.to !== to)) return 200;
     first = false;
     arrived();
     await wait;
@@ -296,7 +308,7 @@ export async function repair(opts: { shared?: boolean; accepted?: boolean; linke
   const invite = (await db.query(`INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at)
     VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id`, [ORG_ID, vendor, user, sha(randomUUID()), USERS.admin])).rows[0].id;
   await db.query("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, vendor, user, invite]);
-  if (opts.linked !== false) await link(vendor, user, "vendor");
+  if (opts.linked === false) await neverConnected(vendor); else await link(vendor, user, "vendor");
   await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,unit_id,room_id,lease_id,reported_by_contact_id,reported_by_user,
       category,priority,status,title,cost_bearer,owner_approval,assigned_vendor_contact_id)
     SELECT $1,$2,(SELECT max(ticket_number)+1 FROM maintenance_tickets WHERE org_id=$2),$3,$4,$5,$6,$7,$8,'plumbing',priority,'assigned','廚房水龍頭漏水',

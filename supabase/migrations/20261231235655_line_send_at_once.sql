@@ -79,7 +79,7 @@ ALTER TABLE app.owner_payment_reminders ADD COLUMN line_quota_day date;
 -- the end is written, when the LINE connection ends, and after 24 hours at the latest.
 CREATE TABLE app.line_now_texts (
  claim_id uuid PRIMARY KEY REFERENCES app.b120_handoff_deliveries(claim_id) ON DELETE CASCADE,
- link_id uuid NOT NULL, sealed text NOT NULL CHECK(sealed ~ '^v1:[A-Za-z0-9_-]{40,16000}$'),
+ link_id uuid NOT NULL, sealed text NOT NULL CHECK(sealed ~ '^v1:[A-Za-z0-9_-]+$' AND length(sealed) BETWEEN 43 AND 16003),
  stored_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 ALTER TABLE app.line_now_texts ENABLE ROW LEVEL SECURITY;
@@ -184,7 +184,7 @@ $$;
 CREATE FUNCTION app.line_now_link(p_org uuid,p_contact uuid,p_persona text,p_since timestamptz,
  OUT link_id uuid,OUT channel_id uuid,OUT said_no boolean,OUT reachable boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT l.id,l.line_channel_id,l.notification_opt_in IS FALSE AND l.consented_at IS NOT NULL,
+ SELECT l.id,l.line_channel_id,l.status='linked' AND l.notification_opt_in IS FALSE AND l.consented_at IS NOT NULL,
   l.status='linked' AND l.persona IS NOT DISTINCT FROM p_persona AND l.is_friend IS TRUE AND l.notification_opt_in IS TRUE
    AND l.identity_verified_at IS NOT NULL AND EXISTS(SELECT 1 FROM app.b137_line_recipients x WHERE x.link_id=l.id)
  FROM public.line_account_links l WHERE l.org_id=p_org AND l.contact_id=p_contact AND l.status IN ('linked','blocked') AND l.unlinked_at IS NULL
@@ -227,9 +227,9 @@ BEGIN
  SELECT * INTO e FROM app.b120_handoff_events x WHERE x.org_id=h.org_id AND x.id=h.event_id;
  IF h.id IS NULL OR app.line_now_kind(e.kind)='inform' THEN RETURN false; END IF;
  SELECT * INTO c FROM public.contacts x WHERE x.org_id=h.org_id AND x.id=h.contact_id AND x.archived_at IS NULL;
- IF NOT FOUND OR NOT CASE h.persona WHEN 'tenant' THEN c.is_tenant WHEN 'owner' THEN c.is_owner ELSE c.is_vendor END THEN RETURN true; END IF;
- IF h.principal_id IS NOT NULL AND h.principal_id IS DISTINCT FROM CASE h.persona WHEN 'vendor' THEN
-   (SELECT a.user_id FROM app.b026_vendor_accounts a WHERE a.org_id=c.org_id AND a.contact_id=c.id) ELSE c.user_id END THEN RETURN true; END IF;
+ IF NOT FOUND OR NOT (CASE h.persona WHEN 'tenant' THEN c.is_tenant WHEN 'owner' THEN c.is_owner ELSE c.is_vendor END) THEN RETURN true; END IF;
+ IF h.principal_id IS NOT NULL AND h.principal_id IS DISTINCT FROM (CASE h.persona WHEN 'vendor' THEN
+   (SELECT a.user_id FROM app.b026_vendor_accounts a WHERE a.org_id=c.org_id AND a.contact_id=c.id) ELSE c.user_id END) THEN RETURN true; END IF;
  v_today:=(clock_timestamp() AT TIME ZONE (SELECT o.timezone FROM public.organizations o WHERE o.id=e.org_id))::date;
 
  IF e.kind IN ('payment_confirmed','payment_rejected') THEN
@@ -942,7 +942,7 @@ $q$,
   $q$ SELECT d.* INTO v_now FROM app.b120_handoff_deliveries d WHERE d.org_id=r.org_id AND d.claim_id=p_claim AND app.line_now_claim(p_claim);
  -- Sent right after the save: six requests, and none before its time.
  IF v_now.next_try_at>clock_timestamp() THEN RETURN 'busy'; END IF;
- IF r.attempt_count>=CASE WHEN v_now.claim_id IS NULL THEN 3 ELSE 6 END THEN RETURN 'unknown'; END IF;
+ IF r.attempt_count>=(CASE WHEN v_now.claim_id IS NULL THEN 3 ELSE 6 END) THEN RETURN 'unknown'; END IF;
 $q$),$q$  attempt_count=attempt_count+1,completed_at=NULL WHERE claim_id=p_claim;
 $q$,
   $q$  attempt_count=attempt_count+1,completed_at=NULL,tokens=tokens||p_owner WHERE claim_id=p_claim;
@@ -954,7 +954,7 @@ $q$,
    WHERE d.claim_id=p_claim;
  END IF;
 $q$);
- IF md5(amended)<>'d25c43f80cd1b4905fb790a24e92c4e3' THEN RAISE EXCEPTION 'send at once: b033_push_start patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'eff136124ed6b3a3d2deaf3216284303' THEN RAISE EXCEPTION 'send at once: b033_push_start patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b033_push_settle(uuid,uuid)'::regprocedure;
