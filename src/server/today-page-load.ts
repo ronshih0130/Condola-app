@@ -161,9 +161,8 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
 
   let paymentsNext = switches !== null && access.paymentAllowed;
   const person = new SharedRead<{ viewer: Admission; limit: Limit }>(
-    async work => tx(session.userId, work, requireOrgScope(session), { isolation: "repeatable read", readOnly: true }),
+    async work => tx(session.userId, work, requireOrgScope(session), { isolation: "repeatable read", readOnly: true, statementLimitMs: 2_000 }),
     async client => {
-      await client.query("SET LOCAL statement_timeout = '2s'");
       const viewer = (await client.query<Admission>(ADMISSION_SQL,
         [org, session.sessionId, session.userId, session.environment, session.liveOrgId, paymentsNext ? "off" : "on"])).rows[0];
       if (!viewer) throw new Error("Missing Today admission");
