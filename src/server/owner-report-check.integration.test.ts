@@ -10,8 +10,6 @@ import { closeStatus, monthCloseReadiness, type CloseChecks } from "./b3-month-c
 import { closeMonth, generateStatement, recordPayment, reversePayment } from "./domain";
 import { FlowError } from "./errors";
 import { ownerNetLedgerView, recordStatementVersion } from "./owner-net-ledger";
-import { previewEarlierMissing } from "./owner-report-check";
-import { unreadKey } from "./owner-report-problem";
 import { recordOwnerTransfer, reverseOwnerTransfer } from "./owner-transfers";
 import { calculateStatement } from "./statement-calculation";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -35,6 +33,10 @@ test.before(async () => {
   [nov, dec, jan] = [await back(3), await back(2), await back(1)];
 });
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
+
+/** Loaded when used, so that the other cases also run on a version without it. */
+const previewEarlierMissing = async (session: Session, owner: string, month: string) => (await import("./owner-report-check")).previewEarlierMissing(session, owner, month);
+const unreadKey = ({ ownerId, month }: { ownerId: string; month: string }) => `${ownerId}:${month}`;
 
 type Flag = "statement_money_check" | "owner_net_ledger" | "monthly_report_delivery" | "owner_transfers" | "custom_roles";
 async function turn(org: string, flag: Flag, on: boolean) {
@@ -114,7 +116,7 @@ const spoil = (statement: string) => db.query(`BEGIN; SET LOCAL session_replicat
 test("AC1: a report that wasn't made holds the month, also with report delivery off, until it is made", async () => {
   const c = await company(), o = await c.owner(`${nov}-01`);
   await c.pay(o.lease, 10000, `${nov}-05`);
-  assert.deepEqual(await c.says(nov), { missing: 1, problems: [], closes: false });
+  assert.deepEqual(await c.says(nov), { missing: 1, problems: [], closes: false }, "月結 doesn't say that a report was never made");
   await assert.rejects(c.close(nov), PENDING);
   await c.issue(o.id, nov);
   assert.deepEqual(await c.says(nov), FREE);

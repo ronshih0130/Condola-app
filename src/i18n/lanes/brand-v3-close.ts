@@ -22,7 +22,7 @@ const zh = {
   askColleague: "{month} 月報表尚未處理完成，請由管理員，或可以製作屋主報表的同事處理。",
   correctOff: "報表製作後，資料已有變動，但目前無法在租多啦更正。請聯絡租多啦。",
   correctAmounts: "報表製作後，資料已有變動，但系統無法算出更正後的金額。請聯絡租多啦。", contact: "聯絡租多啦",
-  unread: "目前無法讀取{owner}的 {month} 月報表，因此無法確認是否需要更正。", retry: "再試一次",
+  unread: "目前無法讀取{owner}的 {month} 月報表，因此無法確認是否需要更正。請再試一次。", retry: "再試一次",
   confirmUnread: "我知道{owner}的報表尚未確認，仍要月結。", confirmUnreadAll: "我知道以上 {n} 位屋主的報表尚未確認，仍要月結。", tickFirst: "請先勾選，再月結。",
   leadWarnings: "可以月結，但還有 {n} 項請先查看",
 };
@@ -47,7 +47,7 @@ const en: typeof zh = {
   askColleague: "The {month} report still needs work. Please ask an administrator, or a colleague who can prepare owner reports.",
   correctOff: "Something changed after this report was made, but it can't be corrected in Condola right now. Please contact Condola support.",
   correctAmounts: "Something changed after this report was made, but Condola can't work out the corrected amounts. Please contact Condola support.", contact: "Contact Condola support",
-  unread: "{owner}'s {month} report can't be read right now, so it isn't known whether it needs a correction.", retry: "Try again",
+  unread: "{owner}'s {month} report can't be read right now, so it isn't known whether it needs a correction. Please try again.", retry: "Try again",
   confirmUnread: "I understand that {owner}'s report hasn't been checked, and I still want to close the month.",
   confirmUnreadAll: "I understand that the reports of the {n} owners above haven't been checked, and I still want to close the month.", tickFirst: "Please tick the box before closing the month.",
   leadWarnings: "You can close this month, but please look at {n} more item(s) first",

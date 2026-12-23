@@ -58,7 +58,7 @@ test("what nobody can put right only warns, and the page never says that everyth
     [problem("mixed", "nobody"), "物件幣別不同，目前無法產生報表。", null],
     [problem("payment", "nobody", { why: "off" }), "報表製作後，資料已有變動，但目前無法在租多啦更正。請聯絡租多啦。", 'href="mailto:service@condola.app">聯絡租多啦<'],
     [problem("opening", "nobody", { why: "amounts" }), "報表製作後，資料已有變動，但系統無法算出更正後的金額。請聯絡租多啦。", ">聯絡租多啦<"],
-    [problem("unreadable", "nobody"), "目前無法讀取林屋主的 11 月報表，因此無法確認是否需要更正。", 'href="/m/close?month=2030-11">再試一次<'],
+    [problem("unreadable", "nobody"), "目前無法讀取林屋主的 11 月報表，因此無法確認是否需要更正。請再試一次。", 'href="/m/close?month=2030-11">再試一次<'],
   ];
   for (const [item, sentence, link] of cases) {
     const html = render({ reportProblems: [item] });
