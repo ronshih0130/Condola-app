@@ -86,7 +86,7 @@ const inside = (a: Pair, b: Pair | null | undefined) => !!b && a[0] >= b[0] && a
 const dice = (seed: number) => () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
 class Broken extends Error { constructor(readonly kind: string, message: string) { super(message); } }
-type Seen = { sequences: number; steps: number; registered: number; corrected: number; voided: number; refused: number; warned: number; twoMeters: number; laterFirst: number; replaced: number };
+type Seen = { sequences: number; steps: number; registered: number; corrected: number; voided: number; refused: number; warned: number; twoMeters: number; laterFirst: number; replaced: number; /** Confirmed beside a month that was corrected after its 試算 and then put back to the figures it had named. */ putBack: string[] };
 
 /** One unit, three months: the months' first registrations in the order of the seed, then anything. After every step the rule is checked. */
 async function sequence(seed: number, count: Seen) {
@@ -108,7 +108,7 @@ async function sequence(seed: number, count: Seen) {
   const registered = new Map<number, Typed & { runId: string; at: number }>();
   /** Per space and two months: the kWh in both that a person confirmed after the page had named the other month. */
   const accepted = new Map<string, Pair>(), key = (i: number, a: number, b: number) => `${i} ${Math.min(a, b)} ${Math.max(a, b)}`;
-  type Open = Review & { k: number; before: Map<number, number>; own: number | undefined };
+  type Open = Review & { k: number; before: Map<number, Typed & { runId: string; at: number }>; own: number | undefined };
   const open: Open[] = [];
   let at = 0;
   /** Two months of one meter: always for a room, whose reading is its own. The sum of two main meters says nothing about one of them. */
@@ -142,30 +142,34 @@ async function sequence(seed: number, count: Seen) {
 
   const reviewed = async (k: number) => {
     const own = registered.get(k), meters = chance(.3) ? 2 : 1, one = typed(k, meters), answer = !own ? undefined : meters === 2 && chance(.8) ? "second" as const : "correct" as const;
-    const result = { ...await review(x, MONTHS[k], one, answer), k, own: own?.at, before: new Map([...registered].map(([month, other]) => [month, other.at])) };
+    const result = { ...await review(x, MONTHS[k], one, answer), k, own: own?.at, before: new Map(registered) };
     if (!own) open.splice(0, open.length, ...open.filter(other => other.k !== k || other.id)); // one draft a month
     open.push(result);
     log.push(`review ${say(k, one)}${answer ? ` as ${answer}` : ""}, named ${JSON.stringify(result.named)}`);
     await check();
     return result;
   };
+  /** What stands in the other month is what stood there when the page named it: the same registration with the same figures, also when it was corrected and put back in between. */
+  const asNamed = (one: Open, k: number, i: number, other: Typed & { runId: string }) => { const then = one.before.get(k);
+    return one.named[i].includes(MONTHS[k]) && then?.runId === other.runId && String(then.pairs[i]) === String(other.pairs[i]); };
   const confirmed = async (one: Open) => {
     const own = registered.get(one.k), others = [...registered].filter(([k]) => k !== one.k);
     const clashes = one.pairs.flatMap((pair, i) => others.flatMap(([k, other]) => { const kwh = alike(one, other) ? both(pair, other.pairs[i]) : null; return kwh ? [{ i, k, kwh, other,
-      shown: one.named[i].includes(MONTHS[k]) && one.before.get(k) === other.at, kept: !!own && alike(own, other) && inside(kwh, both(own.pairs[i], other.pairs[i])) }] : []; }));
+      shown: asNamed(one, k, i, other), kept: !!own && alike(own, other) && inside(kwh, both(own.pairs[i], other.pairs[i])) }] : []; }));
     const error = await confirm(one).then(() => null, (e: unknown) => e);
     log.push(`confirm ${say(one.k, one)}: ${error ? (error as FlowError).key ?? String(error) : "registered"}`);
     if (error) {
       if (!flow("errors.utilityOrder", "errors.utilityStale")(error)) throw error;
       count.refused++;
       // Nothing is refused for nothing: right after its 試算 only a later month from the same 上期度數 is.
-      const fresh = own?.at === one.own && others.length + (own ? 1 : 0) === one.before.size && others.every(([k, other]) => one.before.get(k) === other.at);
+      const fresh = own?.at === one.own && others.length + (own ? 1 : 0) === one.before.size && others.every(([k, other]) => one.before.get(k)?.at === other.at);
       if (fresh && clashes.every(clash => clash.shown && !(clash.k > one.k && clash.other.pairs[clash.i][0] === one.pairs[clash.i][0]))) throw new Broken("refused without a reason", (error as FlowError).key);
     } else {
       if (own?.at !== one.own) throw new Broken("an outdated review was registered", say(one.k, one));
       const wrong = clashes.find(clash => !clash.shown && !clash.kept);
       if (wrong) throw new Broken([x.rooms ? "room" : "whole unit", one.meters === wrong.other.meters ? "same number of main meters" : "another number of main meters", wrong.k > one.k ? "a later month" : "an earlier month"].join(", "),
         `${wrong.kwh.join("-")} of space ${wrong.i} is charged again beside ${say(wrong.k, wrong.other)}, and nothing was said`);
+      for (const { i, k, other } of clashes.filter(clash => clash.shown && !clash.kept && one.before.get(clash.k)!.at !== clash.other.at)) count.putBack.push(`seed ${seed}, space ${i}: ${say(one.k, one)} beside ${say(k, other)}`);
       for (const name of [...accepted.keys()]) if (name.split(" ").slice(1).includes(String(one.k))) accepted.delete(name);
       for (const clash of clashes) accepted.set(key(clash.i, one.k, clash.k), clash.kwh);
       count[own ? "corrected" : "registered"]++;
@@ -208,13 +212,14 @@ async function sequence(seed: number, count: Seen) {
 
 const FIRST = 20261223, SEQUENCES = 240;
 test(`${SEQUENCES} random sequences of three months: no kWh is charged in two months unless the page had named the other month`, async t => {
-  const count: Seen = { sequences: 0, steps: 0, registered: 0, corrected: 0, voided: 0, refused: 0, warned: 0, twoMeters: 0, laterFirst: 0, replaced: 0 }, broken: { kind: string; story: string }[] = [];
+  const count: Seen = { sequences: 0, steps: 0, registered: 0, corrected: 0, voided: 0, refused: 0, warned: 0, twoMeters: 0, laterFirst: 0, replaced: 0, putBack: [] }, broken: { kind: string; story: string }[] = [];
   for (let n = 0; n < SEQUENCES; n++) { const found = await sequence(FIRST + n, count); if (found) broken.push(found); }
   t.diagnostic(`seeds ${FIRST} to ${FIRST + SEQUENCES - 1}: ${JSON.stringify(count)}`);
   const kinds = new Map<string, string[]>();
   for (const { kind, story } of broken) kinds.set(kind, [...kinds.get(kind) ?? [], story]);
   assert.equal(broken.length, 0, `${broken.length} of ${SEQUENCES} sequences\n${[...kinds].map(([kind, stories]) => `${stories.length} x ${kind}\n  ${stories[0]}`).join("\n")}`);
-  for (const [what, n] of Object.entries(count)) assert.ok(n >= 20, `too few: ${what} ${n}`);
+  const { putBack: _, ...numbers } = count;
+  for (const [what, n] of Object.entries(numbers)) assert.ok(n >= 20, `too few: ${what} ${n}`);
 });
 
 /** How often electricity of the unit was taken off the next bill again. */
