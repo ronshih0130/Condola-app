@@ -115,6 +115,7 @@ export function TenantHomeV3({ view, locale, name, company, handover = [], lease
       {headline.kind === "paid" ? <> <span className="t-home-ok" data-testid="tenant-home-tick"><CompletionCheck />{tenantPaymentHistoryCopy(locale).confirmed}</span></> : null}
     </h1></header>}
     {view.detail ? <TenantBillDetails detail={view.detail} currency={view.currency} locale={locale} /> : null}
+    {view.lateDay ? <p className="t-bill-detail" data-testid="tenant-bill-late">{copy.lateBill(view.lateDay)}</p> : null}
     {signing}
     {intent}
     {view.waiting ? <p className="t-home-wait" data-testid="tenant-home-wait"><WaitMark />{copy.waiting}</p> : null}

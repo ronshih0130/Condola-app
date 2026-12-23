@@ -295,6 +295,8 @@ test("the server action applies consent first and delegates to the flag-first ga
 // T-SWEEP: a void-only invoice predicate (status <> 'void' / NOT IN ('draft','void')) would count a written-off bill as
 // owed. Every remaining occurrence is reviewed below (file → count, with why it is safe); a new one fails the build.
 const REVIEWED: Record<string, [number, string]> = {
+  "src/server/taipower-bill.ts": [5, "Spec-Change: MGT-198 AC2 to AC4b, status of expenses (4) and of one electricity registration, not invoices"],
+  "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": [2, "Spec-Change: MGT-198-AC4, fn_expense_locks as before (owner_statements status) and the one-bill-per-day constraint (expenses status), not invoices"],
   "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": [1, "Spec-Change: MGT-185-AC2, a written-off deposit bill was issued, so the deposit is never asked for or billed again"],
   "src/server/imported-lease-terms.ts": [1, "MGT-201: a written-off bill was issued too, so it locks the start date and bounds the end date; no balance"],
   "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],

@@ -477,3 +477,8 @@ test("TEN-52 / PLT-46: brand_v3 OFF, /t/pay renders byte-for-byte what origin/ma
   assert.equal(await on(cases[2], { report: "1" }), `<i data-stub="tenant-pay-v3" data-props="${JSON.stringify(["action", "brand", "change", "company", "edit", "errorKey", "leaseId", "legacy", "place", "report", "session", "withdraw"]).replace(/"/g, "&quot;")}"></i>`);
   assert.equal(await on(cases[0], {}), "<p>i_empty</p>");
 });
+
+test("MGT-203-AC1: the payment page shows the same sentence as the home page", () => {
+  assert.match(payHtml(ready(state(), { lateDay: 5 })), /data-testid="tenant-bill-late">這張帳單的期限是開立後 7 天。之後每月 5 日前繳。</);
+  assert.doesNotMatch(payHtml(ready(state())), /tenant-bill-late/);
+});

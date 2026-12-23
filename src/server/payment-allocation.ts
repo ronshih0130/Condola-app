@@ -9,7 +9,7 @@ export type PaymentAllocation = {
   status: "paid" | "partially_paid";
 };
 
-/** OWN-38-AC3: inputs are already ordered by due_date, created_at, id.
+/** OWN-38-AC3: inputs are already ordered by due_date, period_start, created_at, id.
  * Exact minor-unit arithmetic; the same plan is used for preview and writes. */
 export function planPaymentAllocation(amountMinor: string, invoices: readonly AllocationInvoice[]): PaymentAllocation[] {
   let left = BigInt(amountMinor);
