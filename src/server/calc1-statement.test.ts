@@ -73,7 +73,7 @@ async function splitReceipt({
         assert.match(sql,/JOIN payments p ON p\.org_id = \$1 AND p\.id = a\.payment_id AND p\.status = 'confirmed'/);
         assert.match(sql,/p\.lease_id = i\.lease_id AND p\.currency = i\.currency/);
         assert.match(sql,/sum\(amount_minor\) FILTER \(WHERE NOT is_deposit\) OVER/);
-        assert.match(sql,/ORDER BY paid_on, confirmed_at ASC NULLS LAST, payment_id, allocation_id\s+ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING/);
+        assert.match(sql,/ORDER BY month_day, paid_on, confirmed_at ASC NULLS LAST, payment_id, allocation_id\s+ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING/);
       }
       return {rows:receipts.filter(p=>args.flat().includes(p.id)).map(p=>({
         id:"allocation-"+p.id,payment_id:p.id,invoice_id:"shared",amount_minor:p.amount_minor,
