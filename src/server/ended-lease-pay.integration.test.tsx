@@ -236,14 +236,15 @@ test("TEN-59-AC1 a running lease and an old one: each page pays its own lease, a
 });
 
 // Spec-Change: TEN-59-AC1 / TEN-64 (CoS, 2026-12-23) — after the end only the people who signed see the bill, the amount, the
-// payment page and the account; before, somebody who lived there without signing saw the bill and its report form.
+// payment page and the account, and only they report a payment. This test and the refusal test under it take the place of the
+// one that let an occupant report.
 for (const [look, v3, v4] of [["4.0", true, true], ["3.0", true, false], ["before 3.0", false, false]] as const) {
   test(`TEN-59-AC1, TEN-64: an ended lease's page has no bill, amount, form or account for somebody who didn't sign (${look})`, async () => {
     await flags(v3);
     await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ brand_v4: v4 })]);
     const t = await tenant(), roommate = await tenant(), occupant = await tenant(), guarantor = await tenant(), old = await lease(t, "ended", [123400]);
     await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant'),($1,$2,$5,'guarantor')", [ORG_ID, old, roommate.contact, occupant.contact, guarantor.contact]);
-    for (const signer of [t, roommate]) { as(signer); const page = await history(old); assert.match(page, new RegExp(ACCOUNT)); assert.match(page, /1,234/); assert.equal(page.includes("b4-"), v4, "the look under test"); }
+    for (const signer of [t, roommate]) { as(signer); const page = await history(old); assert.match(page, new RegExp(ACCOUNT)); assert.match(page, /1,234/); assert.equal(/class="b4-/.test(page), v4, "the look under test"); }
     for (const person of [occupant, guarantor]) {
       as(person);
       for (const query of [{}, { via: "n" }, ...(v3 ? [{ report: "1" }] : [])] as Record<string, string>[]) {
@@ -259,6 +260,71 @@ for (const [look, v3, v4] of [["4.0", true, true], ["3.0", true, false], ["befor
     const own = await history(old);
     assert.ok(own.includes("tenant-payment-history")); assert.match(own, /NT\$56(?!\d)/); closed(own, "own report");
     for (const mark of ["1,234", "1,178", "tenant-payment-summary", "tenant-payment-balance", "此餘額"]) assert.ok(!own.includes(mark), mark);
+  });
+}
+
+for (const status of ["ended", "terminated"]) {
+  test(`TEN-59-AC1, TEN-64: on a lease that is ${status}, a report by somebody who didn't sign gets one refusal, whether or not an amount is open`, async () => {
+    await flags(true);
+    const t = await tenant(), roommate = await tenant(), occupant = await tenant(), guarantor = await tenant();
+    const owed = await lease(t, "active", [123400]), clear = await lease(t, "active", []);
+    for (const id of [owed, clear]) await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant'),($1,$2,$5,'guarantor')", [ORG_ID, id, roommate.contact, occupant.contact, guarantor.contact]);
+    const session = (p: Tenant): Session => ({ userId: p.user, sessionId: p.session, email: "", name: "Synthetic", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null });
+    /** A database function called directly, as its signed-in person; its own error comes back. */
+    const gateway = (p: Tenant, call: string, values: unknown[]) => withClient(async c => {
+      await c.query("BEGIN");
+      try {
+        await c.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [p.user, ORG_ID]);
+        await c.query("SET LOCAL ROLE service_role");
+        const result = (await c.query(`SELECT ${call} AS result`, [ORG_ID, p.session, ...values])).rows[0].result as Record<string, unknown>;
+        await c.query("COMMIT"); return result;
+      } catch (error) { await c.query("ROLLBACK"); throw error; }
+    });
+    const refused = { code: "42501", message: "errors.forbidden" };
+    const prepare = (p: Tenant, id: string) => gateway(p, "app.b086_prepare($1,$1,'live',$2,$3,$4,NULL,'image/png',9,false)", [randomUUID(), id]);
+    const change = (p: Tenant, payment: string, kind: "edit" | "withdraw", amount = 100) => gateway(p, "app.b117_change_report($1,$1,'live',$2,$3,$4,$5,$6,$7,$8,NULL,false,NULL)",
+      [randomUUID(), payment, kind, ...(kind === "edit" ? [amount, "2025-07-02", "12345"] : [null, null, null])]);
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0]);
+    const waiting = async (id: string, p: Tenant) => (await sql(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
+      SELECT org_id,property_id,id,$2,'TWD',100,'2025-05-02','bank_transfer','12345','submitted','tenant_portal',$3 FROM leases WHERE id=$1 RETURNING id::text`, [id, p.contact, p.user])).rows[0].id as string;
+    // While the lease ran, the occupant sent a report and added a picture to another one.
+    const own = new Map<string, string>(), pictures = new Map<string, string>();
+    for (const id of [owed, clear]) {
+      own.set(id, await waiting(id, occupant));
+      pictures.set(id, (await prepareScreenshot(session(occupant), { requestId: randomUUID(), leaseId: id, mime: "image/png", size: bytes.length })).intentId as string);
+      await uploadScreenshot(session(occupant), pictures.get(id)!, async () => bytes, { seal: async () => {} });
+      await sql("UPDATE leases SET status=$2::lease_status,start_date='2024-01-01',end_date='2025-06-30' WHERE id=$1", [id, status]);
+    }
+    const before = [await rows(owed), await rows(clear)];
+    for (const person of [occupant, guarantor]) {
+      as(person);
+      for (const id of [owed, clear]) {
+        const label = `${person === occupant ? "occupant" : "guarantor"}, ${id === owed ? "open" : "nothing open"}`;
+        // The page's own action: under, exactly, over the amount and far over it, today or a day to come, and without the digits.
+        for (const amount of ["1", "1234", "1235", "999999"]) for (const [paidOn, last5] of [["2025-07-02", "12345"], ["2999-01-01", "12345"], ["2025-07-02", ""]]) {
+          assert.equal(await report(form({ leaseId: id, endedLease: id, returnTo: "tenant", amount, paidOn, last5, reference: "" })), `redirect /t/history/${id}?error=errors.forbidden`, `${label}: ${amount} ${paidOn}`);
+        }
+        await assert.rejects(prepareScreenshot(session(person), { requestId: randomUUID(), leaseId: id, mime: "image/png", size: bytes.length }), { message: "errors.generic" }, label);
+        // The database functions themselves.
+        await assert.rejects(prepare(person, id), refused, label);
+        for (const amount of [100, 123400, 123500]) {
+          await assert.rejects(gateway(person, "app.b086_submit($1,$1,'live',$2,$3,$4,$5,'2025-07-02','12345','',false)", [id, pictures.get(id), amount]), refused, `${label}: ${amount}`);
+          await assert.rejects(change(person, own.get(id)!, "edit", amount), refused, `${label}: change to ${amount}`);
+        }
+      }
+    }
+    await assert.rejects(gateway(occupant, "app.b086_bytes($1,$1,'live',$2,$3,NULL,false)", [pictures.get(owed)]), refused);
+    await assert.rejects(gateway(occupant, "app.b086_bytes($1,$1,'live',$2,$3,NULL,false)", [pictures.get(clear)]), refused);
+    assert.deepEqual([await rows(owed), await rows(clear)], before, "nothing was written");
+    // Their own waiting report can still be taken back, with or without an open amount.
+    for (const id of [owed, clear]) assert.equal((await change(occupant, own.get(id)!, "withdraw")).status, "changed");
+    // The people who signed report as before: the main tenant and the co-tenant share the amount.
+    for (const [signer, amount] of [[t, "1000"], [roommate, "234"]] as const) {
+      as(signer);
+      assert.equal(await report(form({ leaseId: owed, endedLease: owed, returnTo: "tenant", amount, paidOn: "2025-07-02", last5: "12345", reference: "" })), `redirect /t/history/${owed}?done=1`);
+      assert.equal((await prepare(signer, owed)).status, "prepared");
+    }
+    assert.deepEqual((await rows(owed)).filter(r => r.status === "submitted").map(r => r.amount).sort(), [100000, 23400]);
   });
 }
 
@@ -323,8 +389,10 @@ test("TEN-59-AC1 a report with a screenshot follows the same rule", async () => 
   await assert.rejects(prepare(old), "the last bill is paid");
 });
 
-test("TEN-59-AC1 the shared check has no grants", async () => {
+test("TEN-59-AC1 the shared checks have no grants", async () => {
   for (const role of ["anon", "authenticated", "service_role"]) {
-    assert.equal((await sql("SELECT has_function_privilege($1,'app.tenant_lease_reportable(uuid,uuid,public.lease_status)','EXECUTE') AS ok", [role])).rows[0].ok, false, role);
+    for (const check of ["app.tenant_lease_reportable(uuid,uuid,public.lease_status)", "app.ended_lease_signer(uuid,uuid,uuid)"]) {
+      assert.equal((await sql("SELECT has_function_privilege($1,$2,'EXECUTE') AS ok", [role, check])).rows[0].ok, false, `${role} ${check}`);
+    }
   }
 });
