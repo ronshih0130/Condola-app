@@ -16,6 +16,8 @@ export type OverdueTurnRow = {
   oldestDueDate: string;
   /** Month of the oldest overdue invoice's period, not its due date. */
   oldestMonth: number;
+  /** That same invoice's period as YYYY-MM: the month the money page lists the bill under (its date_trunc rule). */
+  oldestPeriod?: string;
   /** True when the row is exactly one invoice whose lines are all rent (T-ROWS subline choice). */
   singleRentInvoice: boolean;
   /** Elapsed property-calendar days; yesterday is 1 (no inclusive +1). */
@@ -77,6 +79,7 @@ const MATTERS_SQL = `${PAYMENT_TURN_MATTERS_SQL}, matter_leases AS MATERIALIZED 
   SELECT lease_id, currency, sum(balance_minor)::text AS amount_minor,
          min(due_date) AS oldest_due_date,
          (array_agg(extract(month FROM period_start)::int ORDER BY due_date, period_start, id))[1] AS oldest_month,
+         (array_agg(to_char(period_start, 'YYYY-MM') ORDER BY due_date, period_start, id))[1] AS oldest_period,
          today - min(due_date) AS day_number,
          count(*)::int AS invoice_count,
          -- Subline choice (hub screens.md T-ROWS, PR #15): exactly one invoice with rent lines only.
@@ -89,7 +92,7 @@ const COUNTS = "SELECT count(*)::int AS count FROM overdue";
 export const COUNTS_SQL_FOR_TEST = `${MATTERS_SQL}
 ${COUNTS}`;
 const LISTS = `SELECT m.lease_id::text, m.currency::text, m.amount_minor, m.oldest_due_date::text,
-       m.oldest_month, m.day_number, (m.invoice_count = 1 AND m.rent_only) AS single_rent_invoice, tenant.display_name AS tenant_name,
+       m.oldest_month, m.oldest_period, m.day_number, (m.invoice_count = 1 AND m.rent_only) AS single_rent_invoice, tenant.display_name AS tenant_name,
        pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place
   FROM (SELECT * FROM overdue ORDER BY oldest_due_date, lease_id, currency LIMIT $4) m
   JOIN leases l ON l.id = m.lease_id AND l.org_id = $1
@@ -111,7 +114,7 @@ export const OVERDUE_TURNS_SQL = countsAndRows(MATTERS_SQL, COUNTS, LISTS);
 
 export type OverdueTurnListRow = {
   lease_id: string; currency: string; amount_minor: string; oldest_due_date: string;
-  oldest_month: number | null; day_number: number; tenant_name: string | null; place: string; single_rent_invoice: boolean;
+  oldest_month: number | null; oldest_period?: string; day_number: number; tenant_name: string | null; place: string; single_rent_invoice: boolean;
 };
 
 export function overdueTurnsFrom(count: number | undefined, rows: OverdueTurnListRow[]): Extract<StaffOverdueTurns, { state: "ready" }> {
@@ -124,7 +127,7 @@ export function overdueTurnsFrom(count: number | undefined, rows: OverdueTurnLis
     }
     return {
       leaseId: r.lease_id, currency: r.currency, amountMinor: r.amount_minor,
-      oldestDueDate: r.oldest_due_date, oldestMonth: r.oldest_month, dayNumber: r.day_number,
+      oldestDueDate: r.oldest_due_date, oldestMonth: r.oldest_month, ...(r.oldest_period ? { oldestPeriod: r.oldest_period } : {}), dayNumber: r.day_number,
       singleRentInvoice: r.single_rent_invoice === true,
       tenantName: r.tenant_name, place: r.place,
       // B010 events/B028 claims and delivery attempts are definer-only. Phase 3 rule

@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/payee-lease-dates.integration.test.ts

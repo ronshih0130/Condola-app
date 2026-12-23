@@ -17,6 +17,8 @@ const strings = {
     inherit: "Use company default",
     assign: "Assign payee",
     notSet: "Payment details have not been set up yet. Please contact your management company.",
+    assignRefused: "This account can't be used for this lease's property. Choose another account.",
+    saveRefused: "Some account details are missing or not valid. Check the account holder, bank code, branch code and account number.",
   },
   "zh-TW": {
     title: "匯款資訊",
@@ -36,6 +38,8 @@ const strings = {
     inherit: "使用公司預設帳戶",
     assign: "指定匯款帳戶",
     notSet: "匯款資訊尚未設定，請聯絡管理公司",
+    assignRefused: "這個帳戶不適用於此租約的物件，請選擇其他帳戶。",
+    saveRefused: "帳戶資料不完整或格式不正確，請確認戶名、銀行代碼、分行代碼和帳號。",
   },
 } as const;
 

@@ -237,6 +237,8 @@ test("R6 uncapped count >50, oldest due first then stable lease/currency, with t
   // The later month is written first, so neither the id nor the time of writing gives this answer.
   await invoice(l, { period: "2030-03-01" }); await invoice(l, { period: "2030-02-01" });
   assert.equal((await ready(other.staff.admin)).others[0].oldestMonth, 2);
+  // The month the row links to belongs to the same bill as the month it shows.
+  assert.equal((await ready(other.staff.admin)).others[0].oldestPeriod, "2030-02");
 });
 
 test("pay.record admission: accountant allowed, maintenance/nonstaff/nonmember and suspended dual-role staff refused", async () => {
