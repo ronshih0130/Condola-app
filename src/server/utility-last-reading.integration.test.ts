@@ -774,6 +774,11 @@ test("MGT-219: a replaced sub-meter is never told to continue from a figure of t
   await assert.rejects(confirmUtilityRun(admin, later.runId), again);
   assert.deepEqual(await order(y, M3), { kind: "earlier", restart: true, month: M3, other: M1, runId: old.runId, spaces: [y.unit] });
   await register(y, M3, [[0, 50]]);
+
+  const z = await home(), before = await prepare(z, M1, [[0, 90]]), sold = await register(z, M3, [[0, 50]]);
+  await bill(z, addMonth(M3));
+  await assert.rejects(confirmUtilityRun(admin, before.runId), again);
+  assert.deepEqual(await order(z, M1), { kind: "later", restart: true, billed: true, month: M1, other: M3, runId: sold, spaces: [z.unit] });
 });
 
 test("reading order: with a later month registered, the review still says that it starts below the last registered figure", async () => {

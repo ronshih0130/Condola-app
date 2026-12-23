@@ -25,6 +25,13 @@ const zh = {
   // AC3.
   orderEarlier: "{this}試算後，{other}的電費已登記，兩個月的度數重疊，再確認會重複收費。",
   orderEarlierDo: "請將{this}的上期度數改為{other}的本期度數，再重新試算並確認登記電費。",
+  // AC4: the later month ends below the earlier one. `restartContact` until a registered month can be voided (MGT-220-AC8).
+  restart: "{other}的電費已從相同的上期度數登記，本期度數卻低於{this}。",
+  restartContact: "如果更換過電表，且兩個月的度數都正確，請勿修改，請聯絡租多啦。",
+  restartBilled: "{other}的電費已列入帳單，請勿修改，請聯絡租多啦。",
+  restartEarlier: "{this}試算後，{other}的電費已登記，{this}的本期度數卻低於{other}。",
+  restartAgain: "如果更換過電表，且兩個月的度數都正確，請重新試算並確認登記電費。",
+  restartCheck: "如果沒有更換電表，請核對兩個月的度數。",
 };
 const en: typeof zh = {
   billed: "This electricity is already on a bill and can't be changed. Correct it in next month's registration: keep this month's current reading as the previous reading, and the next bill makes up the difference.",
@@ -45,6 +52,12 @@ const en: typeof zh = {
   orderOther: "If the tenants are different, don't change anything and contact Condola support.",
   orderEarlier: "After {this} was reviewed, {other} was registered. The readings of the two months overlap, so confirming would charge the same electricity twice.",
   orderEarlierDo: "Change {this}'s previous reading to {other}'s current reading. Then review and confirm again.",
+  restart: "{other} is already registered from the same previous reading, but its current reading is lower than {this}'s.",
+  restartContact: "If the meter was replaced and both months are right, don't change anything and contact Condola support.",
+  restartBilled: "The electricity for {other} is already on a bill. Don't change anything and contact Condola support.",
+  restartEarlier: "After {this} was reviewed, {other} was registered, and {this}'s current reading is lower than {other}'s.",
+  restartAgain: "If the meter was replaced and both months are right, review and confirm again.",
+  restartCheck: "If the meter wasn't replaced, check the readings of both months.",
 };
 
 export type ReadingCopy = typeof zh;

@@ -186,6 +186,12 @@ test("a registration for the wrong unit can be corrected to 0 kWh without a bill
   assert.deepEqual([await bill(x, M2), await deducted(x, M1)], [0, 0]);
   assert.deepEqual((await costs(x)).map(row => row.status), ["void"]);
   assert.equal((await utilityRunDetail(admin, run))!.run.status, "posted");
+  // 平均分攤 has no readings: the bill amount is what is split, so it can't stay empty. 0 is the same way out.
+  const even = await home("even");
+  await register(even, M1, { bill: 1000 });
+  await assert.rejects(review(even, M1, {}, "correct"), flow("errors.amount"));
+  await again(even, M1, { bill: 0 }, "correct");
+  assert.deepEqual([await bill(even, M2), await deducted(even, M1), (await costs(even)).map(row => row.status)], [0, 0, ["void"]]);
 });
 
 test("the same correction pressed twice, one after the other and at the same moment, is one correction", async () => {

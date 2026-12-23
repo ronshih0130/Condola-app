@@ -14,6 +14,7 @@ type Props = {
   copy: AgainCopy; labels: { bill: string; total: string; rooms: string; evenHelp: string; prev: string; curr: string };
   kind: SplitKind; spaces: Space[];
   /** The registration of this month in one sentence, or null when there is none. */ registered: string | null;
+  /** For a month that no correction here puts right. */ support?: ReactNode;
   /** AC6: this month's registration, or the last one before it, was one of two meters. */ sums: string | null; one: boolean;
   again: AgainAnswer | null; refused: boolean;
   /** What the registration has, or the figures to continue from. */ values: FieldValues; /** What was typed before. */ typed: FieldValues;
@@ -21,7 +22,7 @@ type Props = {
 };
 
 /** The fields of 電費登記 in 3.0. MGT-220: for a registered month, first whether this corrects it or adds the unit's other meter. */
-export function ElectricityFields({ copy, labels, kind, spaces, registered, sums, values, head, children, ...start }: Props) {
+export function ElectricityFields({ copy, labels, kind, spaces, registered, sums, values, head, children, support, ...start }: Props) {
   const [again, setAgain] = useState(start.again), [one, setOne] = useState(start.one), [missing, setMissing] = useState(start.refused);
   const alert = useRef<HTMLParagraphElement>(null);
   /** The registration's figures, or the last ones. The second meter's sums and a meter that is alone again start empty: those figures belong to something else. */
@@ -54,6 +55,7 @@ export function ElectricityFields({ copy, labels, kind, spaces, registered, sums
       <p className="muted">{copy.replaces}</p>
       <p ref={alert} id="electricity-again-missing" role="alert" className="v3-taipower-missing">{missing ? copy.missing : ""}</p>
       <p role="status" className="v3-electricity-guide" data-testid="electricity-second">{again === "second" ? copy[kind === "whole" ? "sumWhole" : kind === "rooms" ? "sumRooms" : "sumEven"] : ""}</p>
+      {support && <p>{support}</p>}
     </fieldset>}
     <input type="hidden" name="meters" value={twoMeters ? "2" : "1"} />
     {head}

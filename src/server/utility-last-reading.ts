@@ -21,7 +21,7 @@ export type BilledHelp = { kind: "next"; month: string; runId: string | null } |
  *  same kWh twice. later: it can still be corrected. billed: it is a later month on a bill; `tenant` says whether the same tenant has both
  *  months, or null when that isn't certain. earlier: an earlier month, registered after `month` was reviewed. restart: whichever of
  *  the two is later ends below the other, so its sub-meter was replaced and no figure of one month continues in the other. */
-export type OrderHelp = { month: string; other: string; runId: string; spaces: string[] } & ({ kind: "later" | "earlier"; restart?: true } | { kind: "billed"; tenant: "same" | "other" | null });
+export type OrderHelp = { month: string; other: string; runId: string; spaces: string[] } & ({ kind: "later" | "earlier"; restart?: true; /** With restart: the later month is on a bill. */ billed?: true } | { kind: "billed"; tenant: "same" | "other" | null });
 /** below: a later month is registered, and the month reviewed here starts below the last registered 本期度數 in these spaces. */
 export type ReadingView = { last: Record<string, LastReading>; /** MGT-220-AC6: the month whose registration was one of two meters: this one, or else the last one before it. */ sums?: string; /** The draft of this month says that there is one meter now. */ one?: true; below?: string[]; billed: BilledHelp | null; order?: OrderHelp | null; typed: Record<string, { prev: string; curr: string }>; rate: string | null };
 type Request = { unitId: string; spaceIds: string[]; month: string; error?: string; typed?: string | string[]; rate?: string; /** MGT-220: the figures of a 試算 of a registered month, which aren't registered. */ reviewed?: unknown };
@@ -196,7 +196,7 @@ export async function readingView(session: Session, request: Request): Promise<R
       for (const { run: month, spaces } of chargedTwice(run, runs)) {
         const other = runs.find(other => other.id === month.id)!, later = other.month > run.month, found = { month: run.month, other: other.month, runId: other.id, spaces };
         const [first, next] = (later ? [run, other] : [other, run]).map(month => spans(month.inputs));
-        if (spaces.some(id => next.get(id)!.to < first.get(id)!.to)) return { ...found, kind: later ? "later" : "earlier", restart: true };
+        if (spaces.some(id => next.get(id)!.to < first.get(id)!.to)) return { ...found, kind: later ? "later" : "earlier", restart: true, ...(later && spaces.some(id => other.billed?.includes(id)) && { billed: true as const }) };
         if (!later) return { ...found, kind: "earlier" };
         if (!spaces.some(id => other.billed?.includes(id))) return { ...found, kind: "later" };
         const then = await tenants(client, session.orgId, request.unitId, other.month);

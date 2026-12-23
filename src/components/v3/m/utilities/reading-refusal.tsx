@@ -18,10 +18,11 @@ export function ReadingRefusal({ locale, error, billed, order = null, rooms = []
   if (error === "errors.utilityOrder") {
     if (!order || !unit) return null;
     // MGT-219: the reason and each way out are paragraphs of their own, under the room names.
-    const months = { this: readingMonth(order.month, locale), other: readingMonth(order.other, locale) }, say = (key: "order" | "orderDo" | "orderNext" | "orderBilled" | "orderSame" | "orderOther" | "orderEarlier" | "orderEarlierDo") => fill(c[key], months);
+    const months = { this: readingMonth(order.month, locale), other: readingMonth(order.other, locale) }, say = (key: "order" | "orderDo" | "orderNext" | "orderBilled" | "orderSame" | "orderOther" | "orderEarlier" | "orderEarlierDo" | "restart" | "restartContact" | "restartBilled" | "restartEarlier" | "restartAgain" | "restartCheck") => fill(c[key], months);
     const query = new URLSearchParams({ unit: unit.id, month: order.other, run: order.runId });
     return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-order"><p><b>{[unit.label, ...rooms].join(" · ")}</b></p>
-      {order.kind !== "billed" && order.restart ? <><p>{say(order.kind === "earlier" ? "orderEarlier" : "order")}</p><p>{contact}</p></>
+      {order.kind !== "billed" && order.restart ? order.kind === "earlier" ? <><p>{say("restartEarlier")}</p><p>{say("restartAgain")}</p><p>{say("restartCheck")}</p></>
+        : <><p>{say("restart")}</p><p>{say(order.billed ? "restartBilled" : "restartContact")} {contact}</p>{!order.billed && <p>{say("restartCheck")}</p>}</>
         : order.kind === "earlier" ? <><p>{say("orderEarlier")}</p><p>{say("orderEarlierDo")}</p></>
         : order.kind === "billed" ? <><p>{say("orderBilled")}</p>
           {order.tenant !== "other" && <p>{say("orderSame")}</p>}

@@ -219,7 +219,7 @@ export default async function UtilityPostingPage({
           {correctionDetail && <input type="hidden" name="sourceRunId" value={correctionDetail.run.id} />}
           <input type="hidden" name="periodStart" value={formPeriod.start} />
           <input type="hidden" name="periodEnd" value={formPeriod.end} />
-          {v3 ? <ElectricityFields copy={ec} kind={kind} head={head} again={again === "correct" || again === "second" ? again : null} refused={params.error === "errors.utilityAgain"}
+          {v3 ? <ElectricityFields copy={ec} kind={kind} head={head} support={<a href="mailto:service@condola.app">{rc.contact}</a>} again={again === "correct" || again === "second" ? again : null} refused={params.error === "errors.utilityAgain"}
             labels={{ bill: t("i_bill_total"), total: t("i_utility_total_kwh"), rooms: t("i_utility_section_rooms"), evenHelp: t("i_utility_even_help"), prev: t("i_utility_prev_kwh"), curr: t("i_utility_curr_kwh") }}
             registered={registered && fill(registeredBill === null ? ec.registeredNoBill : ec.registered, { month: readingMonth(monthValue, session.locale), bill: money(registeredBill ?? 0, registered.run.currency),
               tenants: money(registered.lines.reduce((sum, line) => line.bearer === "tenant" ? sum + Number(line.amount) : sum, 0), registered.run.currency) })}

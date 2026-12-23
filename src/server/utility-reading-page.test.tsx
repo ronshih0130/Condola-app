@@ -20,13 +20,13 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|"
 const requireHere = createRequire(import.meta.url);
 
 /** 電費登記 itself, with its data given here. */
-async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number } | null = null, others = 0, review: object | null = null) {
+async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true } | null = null, others = 0, review: object | null = null) {
   const noop = () => null;
   const space = { unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", space_id: ROOM, space_label: "A", method: "by_reading", rate: "4", lease_id: null, tenant: null };
   // The list has 48 units a page; this one is the last of them, and is listed as well when it is asked for.
   const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked);
   const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4,
-    correctionSpaces: [], correctionAvailable: false, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
+    correctionSpaces: run.open ? [space] : [], correctionAvailable: !!run.open, correctionBillMajor: null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
     lines: [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
   const mocks: Record<string, unknown> = {
     "next/server": { connection: async () => {} }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
@@ -129,11 +129,18 @@ test("MGT-219: the same electricity a second time: both months by name, only the
   assert.equal(en(earlier), "|1F · A|After December 2026 was reviewed, November 2026 was registered. The readings of the two months overlap, so confirming would charge the same electricity twice.|Change December 2026's previous reading to November 2026's current reading. Then review and confirm again.|");
 });
 
-test("MGT-219: a replaced sub-meter gets the reason and support, never the figure of the other month", async () => {
+test("MGT-219-AC4: the later month ends below the earlier one: both ways, support where nobody can change it, never the figure of the other month", async () => {
   const base = { month: "2026-12", other: "2027-01", runId: RUN, spaces: [ROOM], restart: true as const };
-  for (const [kind, reason] of [["later", "2027 年 1 月的電費已從相同的上期度數登記，再確認會重複收費。"], ["earlier", "2026 年 12 月試算後，2027 年 1 月的電費已登記，兩個月的度數重疊，再確認會重複收費。"]] as const) {
-    const html = await page(view({ order: { ...base, kind } }), { error: "errors.utilityOrder" }, { status: "draft", previousKwh: 0 });
-    assert.equal(text(html.match(/<div[^>]*data-testid="reading-order">[\s\S]*?<\/div>/)![0]), `|Synthetic · 1F · A|${reason}|聯絡租多啦|`);
+  const later = "2027 年 1 月的電費已從相同的上期度數登記，本期度數卻低於2026 年 12 月。", check = "如果沒有更換電表，請核對兩個月的度數。";
+  for (const [order, says] of [
+    [{ ...base, kind: "later" }, [later, "如果更換過電表，且兩個月的度數都正確，請勿修改，請聯絡租多啦。 ", "聯絡租多啦", check]],
+    [{ ...base, kind: "later", billed: true }, [later, "2027 年 1 月的電費已列入帳單，請勿修改，請聯絡租多啦。 ", "聯絡租多啦"]],
+    [{ ...base, kind: "earlier", other: "2026-11" }, ["2026 年 12 月試算後，2026 年 11 月的電費已登記，2026 年 12 月的本期度數卻低於2026 年 11 月。", "如果更換過電表，且兩個月的度數都正確，請重新試算並確認登記電費。", check]],
+  ] as [ReadingView["order"], string[]][]) {
+    const html = await page(view({ order }), { error: "errors.utilityOrder" }, { status: "draft", previousKwh: 0 });
+    const notice = text(html.match(/<div[^>]*data-testid="reading-order">[\s\S]*?<\/div>/)![0]);
+    assert.equal(notice, `|Synthetic · 1F · A|${says.join("|")}|`);
+    assert.doesNotMatch(notice, /作廢/, "no page can void a registered month yet");
   }
 });
 
@@ -207,4 +214,7 @@ test("MGT-220: a correction that isn't confirmed is shown as one: which bill it 
   const left = await page(view({ last: {} }), {}, posted, 0, review);
   assert.match(left, /data-testid="utility-status">電費已登記</);
   assert.doesNotMatch(left, /會作廢|<i>confirm/);
+  // A month that no correction here puts right isn't a dead end; a month that isn't registered doesn't need it.
+  assert.match((await page(view({ last: {} }), {}, { ...posted, open: true })).match(/data-testid="electricity-again">[\s\S]*?<\/fieldset>/)![0], /<a href="mailto:service@condola\.app">聯絡租多啦<\/a>/);
+  assert.doesNotMatch(await page(view({ last: {} })), /mailto:/);
 });
