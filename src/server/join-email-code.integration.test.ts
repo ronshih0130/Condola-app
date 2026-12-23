@@ -11,8 +11,9 @@ import { buildStoredConsent } from "./consent";
 import { query, withClient } from "./db";
 import { createLease } from "./domain";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
-import { emailHash, type HeldJoinCode } from "./join-code";
-import { joinByCode, heldJoinAnswer, type JoinContext, type JoinOutcome, type JoinRequest } from "./join-by-code";
+import { emailHash, joinCodeCookie, joinCodeSlot, openJoinCode, sealJoinCode, type HeldJoinCode } from "./join-code";
+import { joinByCode, heldJoinAnswer, heldJoinOn, type JoinContext, type JoinOutcome, type JoinRequest } from "./join-by-code";
+import { PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions";
 import { hashInviteToken, issuePortalInvite } from "./portal-invite";
 import { shownTerms } from "./shown-terms";
 import { ownerPropertyNames, tenantLeases } from "./queries";
@@ -68,10 +69,9 @@ function countQueries() {
   return () => { Client.prototype.query = real; return count; };
 }
 
-/** One browser on the page of one invitation. */
-function browser({ token, email }: Link, name?: string) {
+/** One browser on the page of one invitation. `held`: from its cookie, when the page is opened again. */
+function browser({ token, email }: Link, name?: string, held: HeldJoinCode | null = null) {
   const mails: { to: string; code: string }[] = [];
-  let held: HeldJoinCode | null = null;
   const press = async (step: JoinRequest["step"], over: Partial<JoinRequest> = {}): Promise<JoinOutcome> => {
     const context: JoinContext = { meta, sessionEmail: "", locale: "zh-TW", held, mail: async message => {
       mails.push({ to: String(message.to), code: /(\d{6})/.exec(message.text)![1] });
@@ -218,6 +218,38 @@ for (const kind of kinds) {
     const out = await page.press("join", { code: page.code() });
     assert.ok("accepted" in out && out.accepted.ok, JSON.stringify(out));
     await made(link);
+  });
+
+  test(`PLT-81-AC2/AC4 ${kind}: the code is typed on a second visit, and what is on record is the text this person was shown and ticked`, async () => {
+    const old = `${"0".repeat(64)}.${shown.split(".")[1]}`; // The terms of before.
+    for (const first of [shown, old]) {
+      const link = await LINKS[kind](), name = kind === "staff" ? "Member" : undefined, page = browser(link, name), before = await state(link);
+      await page.press("send", { shown: first });
+      // The page is closed. Only its cookie stays. The tick was nine minutes ago.
+      const slot = joinCodeSlot(link.token), cookie = sealJoinCode(slot, { ...page.held()!, agreedAt: Date.now() - 9 * 60_000 });
+      const jar = { get: (key: string) => key === joinCodeCookie(slot) ? { value: cookie } : undefined };
+      const card = await heldJoinOn(jar, link.token, link.email, "", null), second = browser(link, name, openJoinCode(slot, cookie, link.token));
+      const code = page.code(), opened = Date.now();
+      if (first === shown) assert.equal(card?.step, "code");
+      else {
+        // The text changed in between: the form is there again, and the right code alone does nothing.
+        assert.equal(card, null);
+        assert.deepEqual(await second.press("join", { code }), { answer: { change: "terms", shown } });
+        assert.deepEqual(answer(await second.press("send", { consent: false })), { step: "form", error: "consent" });
+        assert.deepEqual(await second.press("join", { code }), { answer: { change: "terms", shown } });
+        assert.deepEqual(await state(link), before);
+        // Ticked for the text of now. No other mail goes out.
+        const ticked = answer(await second.press("send"));
+        assert.deepEqual([ticked.step, ticked.state, second.mails.length], ["code", "code", 0]);
+      }
+      assert.equal(second.held()!.shown, shown);
+      const out = await second.press("join", { code });
+      assert.ok("accepted" in out && out.accepted.ok, JSON.stringify(out));
+      const records = (await query("SELECT terms_version, privacy_version, accepted_at FROM consents WHERE user_id=$1", [await made(link)])).rows;
+      assert.deepEqual(records.map(row => [row.terms_version, row.privacy_version]), [[TERMS_VERSION, PRIVACY_VERSION]]);
+      const tick = new Date(records[0].accepted_at).getTime();
+      assert.ok(first === shown ? tick < opened - 8 * 60_000 : tick >= opened, "the time of the tick for this text, not of another one");
+    }
   });
 
   test(`PLT-81-AC10 ${kind}: the join itself refuses a code of another invitation, a used one and one for the address of before`, async () => {
