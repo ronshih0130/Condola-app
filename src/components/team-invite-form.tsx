@@ -6,17 +6,21 @@ import { errorText } from "@/i18n/errors";
 import { actionCreateTeamInviteLink } from "@/server/auth-actions";
 import { brandV3TeamCopy } from "@/i18n/lanes/brand-v3-r5-team";
 import { useLocale, useT } from "./locale";
+import { teamInviteRowHref } from "./v3/m/settings/team-focus-state";
 import { TeamInviteLinkDisplay, type TeamInviteLink } from "./team-invite-link-button";
 
 /** `linkOnly` (Brand 3.0, MGT-133-AC9): no sender exists, so the form says it makes a link the administrator passes on.
- * Without it the form is unchanged. */
-export function TeamInviteForm({ linkOnly = false }: { linkOnly?: boolean }) {
+ * Without it the form is unchanged. `rowLinks` (3.0): an Email that already has an open invitation leads to that person's
+ * row and its 「重新產生連結」 (MGT-133-AC2a). */
+export function TeamInviteForm({ linkOnly = false, rowLinks = false }: { linkOnly?: boolean; rowLinks?: boolean }) {
   const t = useT();
   const locale = useLocale();
-  const words = linkOnly ? brandV3TeamCopy(locale) : null;
+  const team = brandV3TeamCopy(locale);
+  const words = linkOnly ? team : null;
   const pathname = usePathname();
   const [link, setLink] = useState<TeamInviteLink | null>(null);
   const [error, setError] = useState("");
+  const [open, setOpen] = useState<{ id: string; email: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
 
@@ -24,6 +28,7 @@ export function TeamInviteForm({ linkOnly = false }: { linkOnly?: boolean }) {
     generation.current += 1;
     setLink(null);
     setError("");
+    setOpen(null);
     setBusy(false);
     function clear() {
       generation.current += 1;
@@ -47,11 +52,13 @@ export function TeamInviteForm({ linkOnly = false }: { linkOnly?: boolean }) {
         setBusy(true);
         setLink(null);
         setError("");
+        setOpen(null);
         try {
           const result = await actionCreateTeamInviteLink(fields);
           if (current !== generation.current) return;
           if (!result.ok) {
             setError(errorText(t, result.error));
+            if ("openInvitationId" in result && result.openInvitationId) setOpen({ id: result.openInvitationId, email: String(fields.get("email") ?? "").trim() });
             return;
           }
           setLink({ url: result.url, expiresAt: result.expiresAt, email: result.email });
@@ -63,7 +70,8 @@ export function TeamInviteForm({ linkOnly = false }: { linkOnly?: boolean }) {
         }
       }}>
         <h3>{t("s_f320582")}</h3>
-        {error ? <div className="alert bad" role="alert">{error}</div> : null}
+        {error ? <div className="alert bad" role="alert">{open ? `${open.email} · ` : null}{open && rowLinks ? team.statusInvited : error}
+          {open && rowLinks ? <> · <a href={teamInviteRowHref(open.id)} data-testid="team-invite-open">{team.resend}</a></> : null}</div> : null}
         <div className="fg">
           <label className="f">{words?.linkEmail ?? t("i_invite_email")}</label>
           <input className="inp" name="email" type="email" required data-testid="invite-email" placeholder={t("i_ph_email")} />

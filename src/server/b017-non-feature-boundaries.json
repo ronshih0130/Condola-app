@@ -224,8 +224,8 @@
     "sha256": "ee397baf58170ce61b69adf809de561c5ca3775a0bfdcdb4d389d82d881f92eb"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
-    "sha256": "b2603db1861cfb10e5452c906b369ccaa0e6ea18de3537cc9c5c3f93aee10c52"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-23: also returns the name typed for this open invitation, to its bearer",
+    "sha256": "4d037472ed3c126db70886376dce8aad5aea9a4f237aaf9465caa936882bbe48"
   },
   "src/server/auth-actions.ts#actionAcceptTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
@@ -822,6 +822,11 @@
   "src/server/b071-renewal-save.ts#recordRenewalCreated": {
     "reason": "MGT-130 AC6 private transaction helper: opaque DB handoff id, called only inside createLease with effective leases.edit and archive ancestry admission. Same-connection service RPC repeats scope/session/consent/flags/native/effective authority, locks the private handoff and validates actor, expiry, terms and replay. No standalone route; B071 source/provenance tests cover its calls.",
     "sha256": "82dbcf7ba9388f75c4fe6b4b627e3da70f28b6528bfd563636d22aa2b558b7a4"
+  },
+  "src/app/(line)/liff/sheet/route.ts#GET": {
+    "classification": "identity-establishment",
+    "reason": "PLT-78-AC4: the PLT-34-AC4 entry for the second LIFF app, 404 without its setting; gate before input, browser/session proof and current tenant authority; one tenant page, no flow, invitation or handoff",
+    "sha256": "a70666c1d9ad2af5da29a260fb8d8fccca2c09fec2ea35c1b98036be36bf3a7e"
   },
   "src/app/(line)/liff/route.ts#GET": {
     "classification": "identity-establishment",
