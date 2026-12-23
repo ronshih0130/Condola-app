@@ -3,25 +3,44 @@
 import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { mock } from "node:test";
+import nextHeaders from "next/headers";
 import { Client } from "pg";
+import { allowTestMail } from "../../tests/mail-env";
+import { SHOWN_TERMS_FIELD } from "../lib/shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { DEMO_PASSWORD } from "./demo-password";
-import { acceptInvite, provisionAcceptedLogin } from "./auth";
-import type { MailMessage } from "./mail";
+import { acceptInvite, provisionAcceptedLogin, SESSION_COOKIE } from "./auth";
+import { actionAcceptInviteV3 } from "./auth-actions";
+import { buildStoredConsent } from "./consent";
+import { cookieName } from "@/lib/cookie-names";
+import { createLease } from "./domain";
+import { resolveIdentity } from "./identity";
+import { cancelJoin, joinVersionOn } from "./join-cancel";
+import { connectLine } from "./line/test-connect-line";
+import { useEmailBinding as setEmailBinding, type MailMessage } from "./mail";
+import { tx } from "./db";
+import { requireOrgScope } from "./org-guard";
+import { issuePortalInvite } from "./portal-invite";
+import { tenantLeases } from "./queries";
+import { directoryContactEditView, editDirectoryContact } from "./tenant-directory-edit";
+import { insertTestAuthSession } from "./test-auth-session";
+import type { Session } from "./types";
 import { lineHash } from "./line/login-token";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
+import { openPhoneReturn, phoneCookieNames, phoneReturnPrefix } from "./line/phone-return";
 import { createLiffBootstrap } from "./line/bootstrap";
 import { lineInviteEntry } from "./line/tenant-entry";
 import { shownTerms } from "./shown-terms";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", previousEnv = { ...process.env }, originalFetch = globalThis.fetch;
-const secret = randomBytes(32).toString("hex"), pepper = randomBytes(32).toString("hex"), sub = `U${randomBytes(16).toString("hex")}`;
+const secret = randomBytes(32).toString("hex"), pepper = randomBytes(32).toString("hex"), person = () => `U${randomBytes(16).toString("hex")}`;
+let sub = person();
 const mails: MailMessage[] = [];
 const handlers = createLineHandlers({ sendJoinMail: async message => { mails.push(message); return { ok: true, messageId: "local", provider: "cloudflare" }; }, resolveSecret: async () => ({ secret, identityPepper: pepper, destination: "line-join-local" }) });
 let db: Client, clone: Awaited<ReturnType<typeof cloneTestDatabase>>, browser: string, csrf: string, company: string;
@@ -143,8 +162,8 @@ async function refused(invitation: Awaited<ReturnType<typeof invite>>, typed: st
  for (const fields of [...typed.map(password => ({ password })), ...typed.map(password => ({ password, portalConsent: "true" })), {}, { portalConsent: "true" }]) {
   await db.query("DELETE FROM app.b033_line_limits"); await db.query("UPDATE app.b033_line_flows SET attempts=0 WHERE flow_hash=$1", [lineHash(flow)]); // The number of attempts is another test's question.
   const answer = await join(flow, fields);
-  assert.deepEqual(await passwords(invitation.address), accounts, "joining with LINE sets no password");
-  assert.deepEqual([answer.status, answer.body], [409, { error: "contact_company", company }]);
+  assert.deepEqual([answer.status, answer.body], [409, { error: "contact_company", company }], "one answer for everybody");
+  assert.deepEqual(await passwords(invitation.address), accounts);
   assert.doesNotMatch(answer.cookies, /condola_session=[^;]/);
  }
  assert.deepEqual(await written(), before, "nothing is written");
@@ -302,4 +321,197 @@ test("PLT-59-AC10 one LINE account is a tenant of a company once: a second conta
  const before = await written(), answer = await join(flow, { portalConsent: "true", emailCode: code() });
  assert.deepEqual([answer.status, answer.body], [409, { error: "contact_company", company }]);
  assert.deepEqual(await written(), before);
+});
+
+// ---- LINE itself refuses at the last step: who reads what, and what the company can do then ----
+const jar = new Map<string, string>();
+mock.method(nextHeaders, "cookies", async () => ({ get: (name: string) => jar.has(name) ? { value: jar.get(name) } : undefined,
+ set: (name: string, value: string) => { if (value) jar.set(name, value); else jar.delete(name); }, delete: (name: string) => { jar.delete(name); } }));
+mock.method(nextHeaders, "headers", async () => new Headers());
+test.after(() => { mock.restoreAll(); });
+
+type Company = { org: string; name: string; admin: Session };
+/** Both companies as the app runs them: 3.0, LINE for tenants, and an administrator who is signed in. */
+async function companies(): Promise<{ here: Company; there: Company }> {
+ process.env.BRAND_V2 = "true";
+ const at = async (org: string, userId: string): Promise<Company> => {
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"line_platform":true,"line_tenant_portal":true,"plt59_line_join":true,"brand_v2":true,"brand_v3":true,"tenant_directory_edit":true,"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [org]);
+  const sessionId = await insertTestAuthSession(db, userId);
+  return { org, name: (await db.query("SELECT name FROM organizations WHERE id=$1", [org])).rows[0].name, admin: { userId, sessionId, email: "staff@example.com", name: "Staff", kind: "staff", role: "admin", orgId: org, liveOrgId: org,
+   environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("reconsent") } };
+ };
+ for (const key of ["line_platform", "line_tenant_portal", "plt59_line_join", "tenant_directory_edit"])
+  await db.query("UPDATE platform_settings SET value=value||jsonb_build_object('enabled',true,'allowed_org_ids',$2::jsonb) WHERE key=$1", [key, JSON.stringify([ORG_ID, ORG2_ID])]);
+ return { here: await at(ORG_ID, USERS.admin), there: await at(ORG2_ID, USERS.coastAdmin) };
+}
+/** A lease and its invitation, made by the app. */
+async function lease(at: Company, email: string) {
+ const property = randomUUID(), unit = randomUUID(), room = randomUUID();
+ await db.query("INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES($1,$2,$3,'TW','TWD','Asia/Taipei')", [property, at.org, property]);
+ await db.query("INSERT INTO units(id,org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'U','by_room')", [unit, at.org, property]);
+ await db.query("INSERT INTO rooms(id,org_id,unit_id,label,room_type) VALUES($1,$2,$3,'R','suite')", [room, at.org, unit]);
+ const made = await createLease(at.admin, { roomId: room, tenantName: "Fixture", tenantPhone: "+12025550101", tenantEmail: email, lineUserId: "", startDate: "2027-03-01", endDate: "2028-02-29",
+  rentMajor: 9000, depositMonths: 2, depositReason: "", dueDay: 5, splitMethod: "even", periodStart: "2027-03-01", periodEnd: "2027-03-31", billTotalMajor: null, usageKwh: null, rateMajor: null,
+  rateSource: "fixed_rate", overrideReason: "", subUsages: [], idempotencyKey: randomUUID() });
+ const contact = (await db.query("SELECT contact_id::text AS id FROM lease_parties WHERE lease_id=$1 AND role='primary'", [made.leaseId])).rows[0].id as string;
+ const link = async (rotate = false) => {
+  const issued = await issuePortalInvite(at.admin, { kind: "tenant", contactId: contact, pageId: made.leaseId, leaseId: made.leaseId, rotate }, origin);
+  assert.ok(!issued.activated);
+  return issued.token;
+ };
+ return { at, lease: made.leaseId, contact, email, link };
+}
+type Rented = Awaited<ReturnType<typeof lease>>;
+/** The pause between two mails is another test's question. */
+const noPause = () => db.query("UPDATE app.plt59_email_codes SET sent_at=sent_at-interval '2 hours'");
+/** The card in LINE up to its last press. `code`: the address has an account, so the card asks for the mail. */
+async function byLine(token: string, withCode: boolean) {
+ const flow = await start(token);
+ await verified(flow);
+ await noPause();
+ if (withCode) assert.equal((await sendCode(flow)).status, 200);
+ return { flow, press: () => join(flow, { portalConsent: "true", ...(withCode ? { emailCode: code() } : {}) }) };
+}
+/** The page for joining by Email, through its own action. */
+async function byEmail(t: Parameters<typeof allowTestMail>[0], token: string, email: string, password: string, kept?: [string, string]) {
+ let mailed = "";
+ jar.clear(); allowTestMail(t, email);
+ if (kept) jar.set(...kept);
+ const lineReturn = kept ? { lineReturn: "line-" + kept[0].slice(phoneReturnPrefix().length) } : {};
+ t.after(() => setEmailBinding(undefined));
+ setEmailBinding({ send: async mail => { mailed = /(\d{6})/.exec(mail.text!)![1]; return { messageId: "test" }; } });
+ await noPause();
+ const press = async (fields: Record<string, string>) => {
+  const form = new FormData();
+  for (const [key, value] of Object.entries({ token, password, confirm: password, consent: "on", [SHOWN_TERMS_FIELD]: await shownTerms(), ...lineReturn, ...fields })) form.set(key, value);
+  try { return await actionAcceptInviteV3(form) as Record<string, unknown>; } catch (error) {
+   const to = /^NEXT_REDIRECT;[a-z]+;(.*);\d+;$/.exec((error as { digest?: string }).digest ?? "")?.[1];
+   if (to === undefined) throw error;
+   return to;
+  }
+ };
+ return { send: () => press({ mode: "create", step: "send" }), join: () => press({ mode: "create", step: "join", code: mailed }), signIn: () => press({ mode: "signin" }) };
+}
+/** The leases this browser opens after joining at a company. */
+async function sees(at: Company) {
+ const user = (await db.query("SELECT user_id::text AS id FROM auth_sessions WHERE token_hash=$1 AND revoked_at IS NULL", [lineHash(jar.get(cookieName(SESSION_COOKIE)) ?? "")])).rows[0]?.id as string;
+ assert.ok(user, "signed in");
+ const who = await resolveIdentity(db, user, { preferredOrg: at.org, envCookie: null, path: "/t", portalCookie: null, leaseId: null });
+ assert.deepEqual([who?.kind, who?.orgId], ["tenant", at.org]);
+ return (await tenantLeases({ ...at.admin, ...who, userId: user, locale: "zh-TW", calendar: "gregorian" } as Session)).filter(row => row.org_id === at.org).map(row => row.lease_id); // The list goes over all companies.
+}
+async function cancel(home: Rented) {
+ const { admin } = home.at, version = (await tx(admin.userId, c => joinVersionOn(c, admin, home.contact), requireOrgScope(admin)))!;
+ await cancelJoin(admin, { contactId: home.contact, version, reason: "Fixture", idempotencyKey: randomUUID() });
+}
+async function newAddress(home: Rented) {
+ const { admin } = home.at, email = `second.${randomUUID()}@example.test`, view = await directoryContactEditView(admin, home.contact, "v3");
+ assert.ok(view.state === "enabled", view.state);
+ const saved = await editDirectoryContact(admin, { contactId: home.contact, requestId: randomUUID(), expected: view.expected, name: view.name, phone: view.phone ?? "", email }, "v3");
+ assert.equal(saved.status, "recorded");
+ return email;
+}
+/** The last press is refused, nothing is written, and the invitation stays good. */
+async function refusedInLine(last: Awaited<ReturnType<typeof byLine>>, expected: Record<string, unknown>, others: string[] = []) {
+ const before = await written(); delete before["audit_log"];
+ const answer = await last.press();
+ const { way, ...body } = answer.body;
+ assert.deepEqual([answer.status, body], [409, expected]);
+ assert.doesNotMatch(answer.cookies, /condola_session=[^;]/);
+ const after = await written(); delete after["audit_log"];
+ assert.deepEqual(after, before);
+ const html = await card("tenant", last.flow);
+ for (const other of others) assert.ok(!html.includes(other) && !JSON.stringify(answer.body).includes(other), "the other company isn't named");
+ return { way, cookies: answer.cookies, answer: JSON.stringify(answer.body) };
+}
+const address = () => `rents.${randomUUID()}@example.test`;
+const LINKED = { error: "identity_conflict", linked: true };
+
+test("PLT-59-AC10 a tenant with a lease at two companies who joined the first with LINE: the second company's sentence, and a second Email joins", async t => {
+ const { here, there } = await companies(), email = address(), first = await lease(there, email);
+ assert.equal((await (await byLine(await first.link(), false)).press()).status, 200);
+ const second = await lease(here, email);
+ assert.notEqual(await contactUser(second.contact), await contactUser(first.contact), "the second lease has an account of its own");
+ const token = await second.link();
+ await refusedInLine(await byLine(token, false), { error: "contact_company", company: here.name }, [there.name]);
+ // By Email the same address leads back to LINE.
+ const same = await byEmail(t, token, email, PASSWORD);
+ await same.send();
+ assert.deepEqual(await same.join(), { step: "line", email });
+ // What the company can do: another Email for the contact, and a new invitation.
+ const other = await newAddress(second), next = await byEmail(t, await second.link(), other, PASSWORD);
+ await next.send();
+ assert.match(String(await next.join()), /^\/consent\/portal\?next=%2Ft/);
+ assert.deepEqual(await sees(here), [second.lease]);
+});
+
+test("PLT-76-AC11 the same tenant with a password reads that Email works, and it does: code, password, the second company's lease", async t => {
+ const { here, there } = await companies(), email = address(), first = await lease(there, email);
+ const joined = await byEmail(t, await first.link(), email, PASSWORD);
+ await joined.send();
+ assert.match(String(await joined.join()), /^\/consent\/portal\?next=%2Ft/);
+ const user = (await contactUser(first.contact))!;
+ await connectLine(db, handlers, { user, org: there.org, contact: first.contact, idToken: jwt(), password: PASSWORD });
+ const second = await lease(here, email), prepared = await contactUser(second.contact);
+ assert.ok(prepared && prepared !== user, "the second lease has an account of its own");
+ const token = await second.link();
+ await refusedInLine(await byLine(token, false), LINKED, [there.name]);
+ const page = await byEmail(t, token, email, PASSWORD);
+ assert.equal((await page.send() as { step?: string }).step, "code");
+ assert.deepEqual(await page.join(), { step: "exists", email });
+ assert.match(String(await page.signIn()), /^\/consent\/portal\?next=%2Ft/);
+ assert.equal(await contactUser(second.contact), user);
+ assert.deepEqual(await sees(here), [second.lease]);
+ assert.deepEqual(await sees(there), [first.lease]);
+});
+
+test("PLT-76-AC11 another person's LINE: the sentence about the other account", async () => {
+ const { here, there } = await companies(), theirs = await lease(there, address());
+ assert.equal((await (await byLine(await theirs.link(), false)).press()).status, 200);
+ await refusedInLine(await byLine(await (await lease(here, address())).link(), false), LINKED, [there.name]);
+});
+
+test("PLT-59-AC10 a contact who has another LINE already: the company's sentence, and a new invitation after cancelling the join", async () => {
+ const { here } = await companies(), home = await lease(here, address());
+ assert.equal((await (await byLine(await home.link(), false)).press()).status, 200);
+ sub = person();
+ await refusedInLine(await byLine(await home.link(true), true), { error: "contact_company", company: here.name });
+ await cancel(home);
+ const answer = await (await byLine(await home.link(true), true)).press();
+ assert.equal(answer.status, 200, JSON.stringify(answer.body));
+});
+
+test("PLT-59-AC10 a LINE that was disconnected everywhere, with a password: the card leads to the same invitation, and the person joins by Email", async t => {
+ const { here } = await companies(), email = address(), home = await lease(here, email), joined = await byEmail(t, await home.link(), email, PASSWORD);
+ await joined.send(); await joined.join();
+ const user = (await contactUser(home.contact))!, { token } = await connectLine(db, handlers, { user, org: here.org, contact: home.contact, idToken: jwt(), password: PASSWORD });
+ const revoked = await handlers.revoke(new Request(`${origin}/api/line/links/revoke`, { method: "POST", body: JSON.stringify({ csrf }), headers: { "Content-Type": "application/json", Origin: origin,
+  Cookie: `${LINE_BROWSER_COOKIE}=${browser}; ${LINE_CSRF_COOKIE}=${csrf}; ${cookieName(SESSION_COOKIE)}=${token}` } }));
+ assert.equal(revoked.status, 200, await revoked.clone().text());
+ await cancel(home);
+ const again = await home.link(true);
+ const { way, cookies, answer } = await refusedInLine(await byLine(again, true), { error: "join_by_email", company: here.name });
+ // The card's link, in the same browser: the address is private to it, and the invitation itself is nowhere to read.
+ const slot = /^line-([a-f0-9]{24})$/.exec(String(way))![1], name = phoneCookieNames(slot).recovery;
+ const kept = new RegExp(`${name}=([^;]+)`).exec(cookies)![1];
+ assert.match(cookies, new RegExp(`${name}=[^;]+; Path=/;(?: Expires=[^;]+;)?[^,]*HttpOnly`, "i"));
+ assert.ok(!answer.includes(again) && !cookies.includes(again));
+ const opened = openPhoneReturn(slot, kept)!.token; // what the page behind the link puts into its form
+ assert.equal(opened, again);
+ const page = await byEmail(t, opened, email, PASSWORD, [name, kept]);
+ assert.match(String(await page.signIn()), /^\/consent\/portal\?next=%2Ft/);
+ assert.deepEqual(await sees(here), [home.lease]);
+});
+
+test("PLT-59-AC10 a LINE that was disconnected by hand, without a password: only the company can help", async t => {
+ const { here } = await companies(), email = address(), home = await lease(here, email);
+ assert.equal((await (await byLine(await home.link(), false)).press()).status, 200);
+ await cancel(home);
+ // What a disconnected LINE looks like. The person can't do it alone: that asks for a password.
+ await db.query("UPDATE app.b033_line_identities SET status='revoked',unlinked_at=now() WHERE user_id=(SELECT id FROM auth.users WHERE lower(email)=$1)", [email]);
+ const again = await home.link(true), { way, cookies } = await refusedInLine(await byLine(again, true), { error: "contact_company", company: here.name });
+ assert.deepEqual([way, cookies.includes(phoneReturnPrefix())], [undefined, false]);
+ const page = await byEmail(t, again, email, PASSWORD);
+ await page.send();
+ assert.deepEqual(await page.join(), { step: "company", email }, "by Email it is the company too");
 });

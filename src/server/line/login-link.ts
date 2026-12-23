@@ -17,7 +17,7 @@ import { requireEffectivePerm } from "../b017-custom-role-governance";
 import { FlowError } from "../errors";
 import { createSessionOn, normalizeEmail, provisionAcceptedLogin, type RequestMeta } from "../auth";
 import { appendConsentOn, buildStoredConsent, consentCoversCurrent, writeConsentSql, type StoredConsent } from "../consent";
-import { hashInviteToken, lockPortalContact, mintedLoginEmail, portalShownEmail } from "../portal-invite";
+import { hashInviteToken, lockPortalContact, mintedLoginEmail, portalShownEmail, readPortalTokenForSigning } from "../portal-invite";
 import { JOIN_GATE_SQLSTATE } from "../join-records";
 import { acceptedInviteLandingOn } from "../signing-invite";
 import { lockActive } from "../lockout";
@@ -34,7 +34,7 @@ import { linePermissions } from "../../lib/line-permissions";
 import { rememberVerifiedRecipientOn } from "./recipient";
 import { applyFriendshipOn, askFriendship, createLineFriendship, friendCheckOn, friendPromptOn, pageFriendship, type LineFriendship } from "./friend-check";
 import { decryptRecipient, encryptRecipient } from "./recipient-crypto";
-import { equalHash, lineHash, LineError, rejectLine, returnPath, type LinePersona, verifyLoginToken } from "./login-token";
+import { equalHash, JoinByEmailError, lineHash, LineError, rejectLine, returnPath, type LinePersona, verifyLoginToken } from "./login-token";
 
 export const randomProof = () => randomBytes(32).toString("base64url");
 export type BrowserProof = { browser: string; csrf: string; phoneSlot?: string };
@@ -600,10 +600,33 @@ export async function lineLinkedToAnother(c: Client, f: Pick<LineFlow, "line_cha
   WHERE line_channel_id=$1 AND provider_user_hash=$2 AND user_id<>$3 AND status='linked' AND unlinked_at IS NULL`, [f.line_channel_id, f.verified_hash, userId])).rows[0];
 }
 
+/** PLT-59-AC10: what the login of this LINE account can do with the invitation, if both have one address. With a password it
+ * joins by Email. Without one, Email would send it back to LINE, so only the company can help. `connected`: this LINE still
+ * signs that login in. */
+async function ownLoginOn(c: Client, f: LineFlow, invitation: Invite): Promise<{ connected: boolean; password: boolean } | null> {
+ const row = (await c.query<{ login: string | null; shown: string | null; other: string; connected: boolean; password: boolean }>(`SELECT own.email AS login, coalesce($3::text,k.email) AS shown, u.email AS other,
+   i.status='linked' AND i.unlinked_at IS NULL AS connected, coalesce(btrim(u.encrypted_password),'')<>'' AS password
+  FROM app.b033_line_identities i JOIN auth.users u ON u.id=i.user_id, contacts k LEFT JOIN auth.users own ON own.id=k.user_id
+  WHERE i.line_channel_id=$1 AND i.provider_user_hash=$2 AND k.id=$4`, [f.line_channel_id, f.verified_hash, invitation.email, invitation.contact_id])).rows[0];
+ const address = normalizeEmail(portalShownEmail(row?.login ?? null, row?.shown ?? null) ?? "");
+ return address && address === normalizeEmail(row!.other) ? { connected: row!.connected, password: row!.password } : null;
+}
+
 export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string, invitation: Invite | null,
  consentTextKey: string, meta: RequestMeta, sessionToken?: string, joinedWithoutCredentials = false, agreedAt?: Date) {
-  if (invitation && await lineLinkedToAnother(c, f, userId)) throw new LineError(409, "identity_conflict", undefined, true);
-  const linkId = (await c.query("SELECT app.b033_link($1,$2,$3,$4) AS id", [f.id, f.verified_hash, userId, consentTextKey])).rows[0].id as string;
+  // Read first: a refusal by the database ends the transaction.
+  const company = invitation ? await joinCompanyOn(c, f.org_id) : "", login = invitation ? await ownLoginOn(c, f, invitation) : null;
+  const byEmail = invitation && login && !login.connected && login.password
+   ? new JoinByEmailError(company, await readPortalTokenForSigning(c, f.org_id, invitation.id)) : null;
+  if (invitation && await lineLinkedToAnother(c, f, userId)) {
+   if (login?.connected && !login.password) rejectLine(409, "contact_company", company);
+   throw new LineError(409, "identity_conflict", undefined, true);
+  }
+  const linkId = (await c.query("SELECT app.b033_link($1,$2,$3,$4) AS id", [f.id, f.verified_hash, userId, consentTextKey]).catch((error: { code?: string; message?: string }) => {
+   // The contact has another LINE account, or this one was disconnected everywhere. Opening the invitation again changes neither.
+   if (invitation && error.code === "P0033" && error.message === "identity_conflict") throw byEmail ?? new LineError(409, "contact_company", company);
+   throw error;
+  })).rows[0].id as string;
   await applyFriendshipOn(c, f);
   await refreshVerifiedRecipientOn(c, f);
   if (invitation) {

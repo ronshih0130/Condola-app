@@ -547,7 +547,7 @@ test("missing consent and shared invite attempt lock are enforced", async () => 
  await db.query("INSERT INTO portal_invite_attempts(ip,failed_count,locked_until) VALUES($1,5,now()+interval '15 minutes')", [`token:${lineHash(f.token)}`]);
  await parsed(await acceptFlow(f.flow), 429); await unconsumed(f.id);
 });
-// Spec-Change: PLT-59-AC10, an address typed into the card is not looked at: 409 and the company's sentence instead of 401.
+// Spec-Change: PLT-59-AC10, an address typed into the card is not looked at: the answer is the company's sentence.
 test("new accounts cannot treat an unverified collected email as a recovered identity", async () => {
  const f = await inviteFlow({ user: false });
  await db.query("UPDATE invitations SET email=NULL WHERE id=$1", [f.id]);

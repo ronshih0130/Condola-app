@@ -21,7 +21,8 @@ import { readLineConfig } from "./config";
 import { resolveLocalLineSecret } from "./secrets";
 import { createLineCodeExchange } from "./oauth-exchange";
 import type { SecretResolver } from "./webhook";
-import { LineError, lineHash, rejectLine, type LinePersona } from "./login-token";
+import { randomBytes } from "node:crypto";
+import { JoinByEmailError, LineError, lineHash, rejectLine, type LinePersona } from "./login-token";
 import { LineTermsError, requireShownTerms } from "./line-terms";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
  inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, pageAnswerAge, reportFriendship, preparePhoneLogin, recoverPhoneInvite, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
@@ -395,6 +396,14 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    return response(await revokeLineIdentity(cookie(request, SESSION_COOKIE), b.identityId));
   }),
  };
+ /** PLT-59-AC10: the sentence and the way to the same invitation. A page inside LINE gets the invitation's private address with this
+  * answer, the way an invitation opened on a phone keeps its own: sealed in a cookie, never in the answer. */
+ function emailWay(error: JoinByEmailError, own?: string) {
+  const slot = own ?? randomBytes(12).toString("hex");
+  const res = response({ error: error.code, company: error.company, ...(own || error.invite ? { way: "line-" + slot } : {}) }, error.status);
+  if (!own && error.invite) lineCookie(res, phoneCookieNames(slot).recovery, sealPhoneReturn(slot, error.invite), true, phoneReturnSeconds);
+  return res;
+ }
  function link(request: Request, purpose: "bind" | "invite") {
   return lineResponse(async () => {
    envGate(); const b = await body(request);
@@ -431,7 +440,9 @@ export function createLineHandlers(deps: LineHandlerDeps = {}) {
    // Never from the body: only LINE's own answer to this browser sets this cookie.
    const subject = slot ? phoneCookieNames(slot).subject : cookieName(LINE_SUBJECT_COOKIE), sealedSubject = cookie(request, subject);
    const result = await acceptLineLink({ ...b, flow: b.flow ?? "", ...auth(request, b), sealedSubject,
-    ...(ticks ? { consentTextKey: "line.binding.v1", portalConsent: "true" } : {}) }, proof, resolve, meta(request), purpose, ticks);
+    ...(ticks ? { consentTextKey: "line.binding.v1", portalConsent: "true" } : {}) }, proof, resolve, meta(request), purpose, ticks)
+    .catch((error: unknown) => { if (error instanceof JoinByEmailError) return error; throw error; });
+   if (result instanceof JoinByEmailError) return emailWay(result, slot);
    // Joining as an owner or tenant leaves a person who works at the remembered company there, as an Email join does.
    // The company is written again, so that a browser with two copies ends with the one it opens.
    const remembered = rememberedCompany(request);
