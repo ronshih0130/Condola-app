@@ -118,7 +118,7 @@ export function Mgt180TermsCard({ id, lease, lessor, room, edit, locked, deposit
 /** AC4 繳款: one card, every bill of this lease, newest month first: month (link) | amount due | the money page's status word. */
 export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signingLink, noReminder }: {
   id: string; bills: Mgt180Bill[]; payRecord: boolean; signingComplete: boolean; signingLink: boolean;
-  /** MGT-216: tenants who get no rent reminder, by reason. Named under each unpaid bill. */
+  /** MGT-216: tenants who get no rent reminder, by reason. Named under each unpaid bill with rent. */
   noReminder?: RentReminderLeftOut;
 }) {
   const m = moneyPageCopy(L), pay = brandV3TenantPayCopy(L), leftOut = rentReminderLines(noReminder, L);
@@ -138,7 +138,7 @@ export function Mgt180BillsCard({ id, bills, payRecord, signingComplete, signing
           <span className="v3-lease-status">{owned ?? (word && <ManagerStatusTag status={word}>{word}</ManagerStatusTag>)}<LeaseEndChip bill={bill} locale={L} /></span>
           {partPaid && <span className="v3-lease-sub num">{m.partialAmounts
             .replace("{paid}", moneyLabel(bill.confirmedMinor, bill.currency, L)).replace("{balance}", moneyLabel(bill.remainingMinor, bill.currency, L))}</span>}
-          {!["paid", "reported", "stopped"].includes(bill.status) && leftOut.map(line => <span key={line.reason} className="v3-lease-sub v3-lease-noreminder" data-testid="bill-no-reminder" data-reason={line.reason}>
+          {!["paid", "reported", "stopped"].includes(bill.status) && noReminder?.months.includes(bill.month) && leftOut.map(line => <span key={line.reason} className="v3-lease-sub v3-lease-noreminder" data-testid="bill-no-reminder" data-reason={line.reason}>
             {line.text}{line.fill && <> <Link href={line.fill.href}>{line.fill.label}</Link></>}</span>)}
         </div>;
       })}

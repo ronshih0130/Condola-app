@@ -124,8 +124,8 @@
     "sha256": "6aec5c012d5c464a08838ff5106066db39b0d6a087d1e2f813ebf98cb325a518"
   },
   "src/server/tenant-reminder-preferences.ts#tenantDuePreference": {
-    "reason": "Tenant portal only, no staff authority",
-    "sha256": "d52ee9135a6987b1dcb38f34790549c774c6af2a86e22ab721cdcd8bb230aa24"
+    "reason": "Tenant portal only, no staff authority; re-reviewed 2026-12-23 (TEN-65): answers null while the company has the rent reminder mails on, so the older choice is not offered; no more is read or written",
+    "sha256": "57fb2af0bf55bb26177b361cf41e03d5e43e05f71ab19d1a8746350bc1b32db7"
   },
   "src/app/api/notification-center/vendor-mark/route.ts#POST": {
     "reason": "Vendor bearer authority; no member session",
