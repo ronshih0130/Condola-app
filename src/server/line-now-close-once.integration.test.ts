@@ -16,6 +16,8 @@ const waiting = async () => (await db.query("SELECT count(*)::int n FROM app.b12
 /** Next to one waiting payment message: `more` copies of it, of these kinds in turn. Nothing of it stays after `work`.
  *  `only`: no other message was ever written, and the statistics are from this one. */
 async function among<T>(more: number, kinds: string[], work: () => Promise<T>, only = false): Promise<T> {
+  // The copies of an earlier round leave empty pages behind. A table with its first message has none.
+  if (only) await db.query(`VACUUM FULL ${TABLES.slice(0, 3).join(",")}`);
   await db.query("BEGIN");
   try {
     if (only) {
