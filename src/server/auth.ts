@@ -1186,7 +1186,7 @@ export async function describeInvite(token: string, meta?: { ip: string | null }
  * invitation. All unavailable states return state and kind only, with no organization-specific context.
  * Brand flags come from the same describe SELECT; no extra statement.
  */
-export type InvitePageContext = { orgId: string; firm: string; brandV3: boolean };
+export type InvitePageContext = { orgId: string; firm: string; brandV3: boolean; /** Looks only, and only on top of brandV3. */ brandV4?: boolean };
 
 export async function describeInviteForPage(
   token: string,
@@ -1226,10 +1226,12 @@ async function describeInviteOnce(
         inviter: string | null;
         brand_v2: unknown;
         brand_v3: unknown;
+        brand_v4: unknown;
       }>(
         `SELECT i.status::text, i.expires_at, i.expires_at > clock_timestamp() AS unexpired,
                 i.kind::text, i.email::text, c.email::text AS contact_email,
                 i.org_id::text AS org_id, o.environment::text, i.role::text, o.name AS firm, p.display_name AS inviter,
+                o.feature_flags -> 'brand_v4' AS brand_v4,
                 o.feature_flags -> 'brand_v2' AS brand_v2, o.feature_flags -> 'brand_v3' AS brand_v3
            FROM invitations i
            JOIN organizations o ON o.id = i.org_id
@@ -1272,6 +1274,7 @@ async function describeInviteOnce(
   if (kind === "owner" || kind === "tenant") {
     const email = portalShownEmail(invite.email, invite.contact_email);
     const page: InvitePageContext = { orgId: invite.org_id, firm: invite.firm,
+      ...(invite.brand_v4 === true ? { brandV4: true } : {}),
       brandV3: inviteBrandV3({ v2: invite.brand_v2, v3: invite.brand_v3 }) };
     return { view: { state: "ready", kind, email, firm: invite.firm, collectEmail: email === "" }, page };
   }
