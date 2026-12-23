@@ -1101,14 +1101,14 @@ for (const [kind, propertyLabel] of [
     assert.ok(!JSON.stringify(first.calls).includes(propertyLabel), "OPR_UNSAFE_PROPERTY: private property label reached LINE");
     assertPush(first.calls, f.binding!.subject, f.payment, (await stages(f.payment))[0].id,
       "12 月租金 NT$100，租客回報已繳，請確認是否已收到。");
-    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["delivered", "pending"]);
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["completed", "pending"]);
     assert.equal((await run()).result.claimed, 0);
     assert.equal(warning.mock.callCount(), 1, "OPR unsafe label logged once for reported stage");
     await advanceToDay3(f.payment);
     const later = await run();
     assert.ok(!JSON.stringify(later.calls).includes(propertyLabel), "OPR_UNSAFE_PROPERTY: private property label reached day-3 LINE");
     assertPush(later.calls, f.binding!.subject, f.payment, (await stages(f.payment))[1].id, "12 月租金 NT$100 尚待你確認是否已收到。");
-    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["delivered", "delivered"]);
+    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["completed", "completed"]);
     assert.equal((await run()).result.claimed, 0);
     assert.deepEqual(warning.mock.calls.map(call => call.arguments), [
       ["owner_payment_reminder_unsafe_property_label"], ["owner_payment_reminder_unsafe_property_label"],
