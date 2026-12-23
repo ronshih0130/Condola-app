@@ -306,7 +306,8 @@ test("PLT-34-AC4 L3 unified OFF never writes a last-used preference or adds a sa
  const mod = load<typeof import("./login-link")>("src/server/line/login-link.ts");
  assert.equal(await mod.lineSessionOn(c, { kind: "login", entry_unified: false } as import("./login-link").LineFlow, "user", "identity", {} as import("../auth").RequestMeta, "old-session"), "old-session");
  // Spec-Change: DESIGN-r3 §4/§10 B-041 S-a2.5: the reuse adds one read-only LINE-lineage reuse check (2 statements, was 1).
- assert.equal(sqls.length, 2); assert.match(sqls[1], /AS reusable/); assert.doesNotMatch(sqls.join("\n"), /b033_liff_remember|SAVEPOINT/);
+ // Spec-Change: person-lock.ts. The person's row is taken first (3 statements, was 2).
+ assert.equal(sqls.length, 3); assert.match(sqls[0], /FROM auth\.users WHERE id = \$1::uuid FOR NO KEY UPDATE$/); assert.match(sqls[2], /AS reusable/); assert.doesNotMatch(sqls.join("\n"), /b033_liff_remember|SAVEPOINT/);
 });
 
 test("PLT-34-AC4 M1 prepare retains a legacy ID if rollout turns OFF before link selection", () => {

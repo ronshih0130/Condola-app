@@ -5,6 +5,7 @@ import { svc, svcOn, withClient } from "./db";
 import { FlowError } from "./errors";
 import { b017ManagementEnabled, validateB017Keys } from "./b017-custom-role-policy";
 import { can, type PermKey } from "./perms";
+import { dropStepsOn, lockPersonOn } from "./person-lock";
 import { assertSeatAvailableOn, lockSeatOrganization } from "./seats";
 import type { Session } from "./types";
 
@@ -109,7 +110,14 @@ export async function changeCustomRoleMember(session: Session, memberId: string,
       await client.query("SELECT public.b017_change_member($1,$2,$3,$4,$5,$6)",
         [actor.orgId,actor.userId,actor.sessionId,memberId,change.role ?? null,change.active === undefined ? null : change.active ? "active" : "suspended"]);
     } catch (error) { governanceError(error); }
-  });
+  }, change.active !== false ? undefined : { first: async client => {
+    // Whoever loses the membership comes first (person-lock.ts), with what waits for their code.
+    const leaving = (await client.query<{ user_id: string }>(
+      "SELECT user_id::text FROM org_members WHERE org_id=$1 AND id=$2", [actor.orgId, memberId])).rows[0]?.user_id;
+    if (!leaving) return;
+    await lockPersonOn(client, leaving);
+    await dropStepsOn(client, leaving);
+  } });
   return true;
 }
 
