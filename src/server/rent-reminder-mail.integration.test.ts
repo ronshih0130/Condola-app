@@ -728,13 +728,18 @@ test("this setting opens Email only, and only the service can plan or claim", as
     FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'rent_reminder_mail%' ORDER BY 1`)).rows;
   assert.deepEqual(rights, [
     { name: "rent_reminder_mail_allows", service: false, others: false },
+    // Spec-Change: MGT-229 — five new functions: the one rule for a bill, who may not have got a reminder and the line of a run (both for the
+    // service), and since when the setting names a company.
+    { name: "rent_reminder_mail_bill", service: false, others: false },
     // Spec-Change: MGT-216 — two new functions: the reminder days (private) and who is left out (read by the service for the staff lease page).
     { name: "rent_reminder_mail_claim", service: true, others: false }, { name: "rent_reminder_mail_days", service: false, others: false },
     { name: "rent_reminder_mail_fence", service: false, others: false }, { name: "rent_reminder_mail_left_out", service: true, others: false },
+    { name: "rent_reminder_mail_missing", service: true, others: false },
     // Spec-Change: TEN-65-AC2 and MGT-216-AC5 — the tenant's and the staff lease page ask the service whether reminders are on and for which months.
-    { name: "rent_reminder_mail_months", service: true, others: false },
+    { name: "rent_reminder_mail_months", service: true, others: false }, { name: "rent_reminder_mail_named", service: false, others: false },
     { name: "rent_reminder_mail_on", service: true, others: false }, { name: "rent_reminder_mail_release", service: true, others: false },
     { name: "rent_reminder_mail_report_waiting", service: false, others: false },
-    { name: "rent_reminder_mail_schedule", service: true, others: false }, { name: "rent_reminder_mail_tenants", service: false, others: false },
+    { name: "rent_reminder_mail_schedule", service: true, others: false }, { name: "rent_reminder_mail_since_hook", service: false, others: false },
+    { name: "rent_reminder_mail_tenants", service: false, others: false }, { name: "rent_reminder_mail_through", service: true, others: false },
   ]);
 });
