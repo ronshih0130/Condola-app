@@ -415,6 +415,38 @@ test("G4 no longer the person", async () => {
   }
 });
 
+test("G4 two rooms in one unit: one message about the repair's room, and none once that room's lease has ended", async () => {
+  const before = { ...lease };
+  const unit = (await db.query("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,$3,'by_room') RETURNING id::text", [ORG_ID, lease.property, `G4 ${randomUUID().slice(0, 6)}`])).rows[0].id as string;
+  const rented = async (label: string) => {
+    const room = (await db.query("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,$3) RETURNING id::text", [ORG_ID, unit, label])).rows[0].id as string;
+    const id = (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,start_date,currency,rent_amount_minor)
+      SELECT org_id,property_id,$2,$3,'active',start_date,currency,rent_amount_minor FROM leases WHERE id=$1 RETURNING id::text`, [before.id, unit, room])).rows[0].id as string;
+    await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, id, lease.contact]);
+    return { room, id };
+  };
+  const a = await rented("A"), b = await rented("B");
+  Object.assign(lease, { unit, room: a.room, id: a.id });
+  try {
+    const both = await repair();
+    await propose(both, LATE1);
+    await settled();
+    assert.equal(toTenant().length, 1);
+    assert.ok(sentence(toTenant()[0]).includes(await at(LATE1)));
+    // Room A is given up, room B stays. The repair is in room A.
+    const gone = await repair();
+    await cutOff(() => propose(gone, LATE2));
+    await db.query("UPDATE leases SET status='ended' WHERE id=$1", [a.id]);
+    await run();
+    assert.equal(toTenant().length, 1);
+    assert.deepEqual(await visits(gone), ["visit_proposed:suppressed/not_needed"]);
+    assert.equal(await note.question(gone), undefined);
+  } finally {
+    Object.assign(lease, before);
+    await db.query("UPDATE leases SET status='ended' WHERE id=ANY($1::uuid[])", [[a.id, b.id]]);
+  }
+});
+
 test("G5 notice cancelled", async () => {
   for (const unclear of [false, true]) {
     const t = await coTenant();
