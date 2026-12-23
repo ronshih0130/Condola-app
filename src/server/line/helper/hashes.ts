@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { plainText } from "./words";
 
 /** Keyed like the LINE user hash (identity-hash.ts), in its own domain, so a group can never equal a person. */
 export function groupHash(providerId: string, groupId: string, pepper: string): string {
@@ -27,6 +28,11 @@ export function phraseHash(phrase: string): string {
 /** A message id, keyed, so our copy of a message can be found again when it is edited or unsent. */
 export function messageHash(channelId: string, messageId: string, pepper: string): string {
   return createHmac("sha256", pepper).update(JSON.stringify(["helper-message", channelId, messageId])).digest("hex");
+}
+
+/** The sentence a button posts, keyed: only this is kept. Spaces and full-width characters do not matter. */
+export function sentenceHash(channelId: string, sentence: string, pepper: string): string {
+  return createHmac("sha256", pepper).update(JSON.stringify(["helper-sentence", channelId, plainText(sentence)])).digest("hex");
 }
 
 /** What was already offered once, keyed, so the few characters it is made from cannot be guessed back. */

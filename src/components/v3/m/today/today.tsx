@@ -56,9 +56,18 @@ function signingRow(row: Extract<TodayRow, { type: "signing" }>["row"], copy: To
   return { main: row.place, kind: row.mine ? "sign-company" : "signing", mine: row.mine,
     subline: row.mine && tenant ? translate(copy, "signLine", { name: tenant, date }) : translate(copy, "signBy", { date }),
     turn: row.mine ? translate(copy, "yourStep", { step: copy.signCompany })
-      : row.companySigner !== null ? translate(copy, "waitCompanySign", { name: displaySampleName(row.companySigner) })
+      : row.companySigner !== null ? translate(copy, "waitCompanySign", { name: displaySampleName(row.companySigner) || copy.colleague })
       : only ? translate(copy, "waitSign", { name: displaySampleName(only) }) : translate(copy, "waitSignMany", { count: row.missing.length }),
     avatar: (row.mine || row.companySigner !== null ? "m" : row.missing.some(x => x.role === "tenant") ? "t" : "o") as Avatar };
+}
+/** MGT-191-AC1: what a lease still needs before it is signed. */
+function leaseStepRow(row: Extract<TodayRow, { type: "leaseStep" }>["row"], copy: TodayCopy, locale: Locale) {
+  const name = displaySampleName(row.name), mine = row.kind !== "join";
+  const subline = row.kind === "join" ? mgt172Copy(locale).invited
+    : translate(copy, row.kind === "invite" && row.lapsed ? "stepLapsed" : ({ create: "stepCreateLine", invite: "stepInviteLine", sign: "stepSignLine" } as const)[row.kind], { name, room: row.room ?? "" });
+  return { main: row.place, subline, mine, kind: `lease-${row.kind}`,
+    turn: row.kind === "join" ? translate(copy, "stepJoin", { name })
+      : translate(copy, "yourStep", { step: copy[({ create: "stepCreate", invite: "stepInvite", sign: "stepSign" } as const)[row.kind]] }), avatar: (mine ? "m" : "t") as Avatar };
 }
 function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayRow; session: Session; roomUnits: Record<string, string>; now: Date; choices?: SnoozeChoice[] }) {
   const copy = brandV3TodayCopy(session.locale);
@@ -70,6 +79,8 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
     kind = "invite-send-failed";
   } else if (item.type === "signing") {
     ({ main, subline, turn, avatar, mine, kind } = signingRow(item.row, copy, session.locale));
+  } else if (item.type === "leaseStep") {
+    ({ main, subline, turn, avatar, mine, kind } = leaseStepRow(item.row, copy, session.locale));
   } else if (item.type === "repair") {
     ({ main, subline, turn, avatar, mine } = repairRow(item.row, copy)); kind = `repair-${item.row.step}`;
   } else if (item.type === "reply") {
@@ -286,6 +297,7 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
       {(signings.mine.length > 0 || signings.others.length > 0) && <div className="card v3-today-groups">
         <TurnGroup holder="mine" count={signings.mine.length} rows={signings.mine} more={[]} session={session} roomUnits={turns.roomUnits} now={now} />
         <TurnGroup holder="others" count={signings.others.length} rows={signings.others} more={[]} session={session} roomUnits={turns.roomUnits} now={now} /></div>}
+      {setupFailed && <MissingSources missing={[]} setupFailed copy={copy} />}
       <SetupCard setup={setup} locale={session.locale} only />
     </div>;
   }
@@ -301,11 +313,12 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   let supporting = "";
   if (overview.state === "ready" && !partial) {
     // T-HEAD-VAR: same kind order as the 輪到你 group (MGT-148-AC3, MGT-149-AC4), incl. 「處理中 {n} 件」.
-    const summaries = { payments: "paymentSummary", confirmCost: "confirmCostSummary", dispatch: "dispatchSummary", reEstimate: "reEstimateSummary",
-      inProgress: "inProgressSummary", reply: "replySummary", bank: "bankSummary", monthClose: "monthCloseSummary",
+    const summaries = { companySign: "companySignSummary", payments: "paymentSummary", confirmCost: "confirmCostSummary", dispatch: "dispatchSummary", reEstimate: "reEstimateSummary",
+      inProgress: "inProgressSummary", reply: "replySummary", leaseCreate: "leaseCreateSummary", leaseInvite: "leaseInviteSummary",
+      leaseSign: "leaseSignSummary", bank: "bankSummary", monthClose: "monthCloseSummary", inviteResend: "inviteResendSummary",
       renewal: "renewalSummary", early: "earlySummary", vacant: "vacantSummary" } as const;
     const actions = (Object.keys(summaries) as (keyof typeof summaries)[]).flatMap(kind => overview.counts[kind]
-      ? [translate(copy, summaries[kind], { count: overview.summary[kind] })] : []);
+      ? [translate(copy, overview.summary[kind] === 1 && `${summaries[kind]}One` in copy ? `${summaries[kind]}One` : summaries[kind], { count: overview.summary[kind] })] : []);
     supporting = (actions.length ? actions.join(copy.separator) + copy.summaryEnd : "")
       + (overview.othersCount ? translate(copy, "waitingSummary", { count: overview.othersCount, parties: waitingParties(copy, overview.waiting) }) : "");
   }

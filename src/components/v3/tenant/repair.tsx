@@ -54,7 +54,7 @@ export function TenantRepairListV3({ repairs, shared, locale, calendar, notices,
       {repair.when ? <p>{fill(brandV3TenantVisitCopy(locale).agreed, repair.when)}</p> : null}
       <RepairSteps steps={repair.steps} locale={locale} calendar={calendar ?? "gregorian"} />
     </div>)}
-    <div className="t-rp-card t-rp-form" id="new-repair">{newForm}</div>
+    {newForm ? <div className="t-rp-card t-rp-form" id="new-repair">{newForm}</div> : null}
   </section>;
 }
 

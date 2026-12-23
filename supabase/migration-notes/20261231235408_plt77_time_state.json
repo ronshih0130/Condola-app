@@ -1,4 +1,0 @@
-{
-  "addOnly": false,
-  "reason": "PLT-77-AC11 B4a: replaces app.b088_time_state so a cancelled join ends every earlier proposal and agreement, also one without an estimate version. Starts from the body of 20261231235320 (preflight pins it); same signature, owner, grants and search path. Without a join_cancelled row every existing answer is unchanged."
-}

@@ -4,8 +4,9 @@ import { canonicalSlots, type SlotKind } from "../../b088-visit-rules";
 export type RepairFields = { item: string | null; symptom: string | null; started: string | null; slots: SlotKind[] };
 /** `known` = what this draft already holds; `question` = what the helper asked last. Nothing else about the person or the lease. */
 export type RepairContext = { question: "none" | "symptom" | "time"; known: RepairFields; signal: AbortSignal };
-/** unclear = nothing usable was said. unavailable = off, failed, too slow or over budget. */
-export type RepairExtraction = { status: "ok"; fields: RepairFields } | { status: "unclear" } | { status: "unavailable" };
+/** `broken` = the message is about something in the home that does not work; asked only for the added start words (PLT-78-AC8).
+ * unclear = nothing usable was said. unavailable = off, failed, too slow or over budget. */
+export type RepairExtraction = { status: "ok"; fields: RepairFields; broken?: boolean } | { status: "unclear"; broken?: boolean } | { status: "unavailable" };
 export type ExtractRepair = (text: string, context: RepairContext) => Promise<RepairExtraction>;
 
 export const NO_FIELDS: RepairFields = { item: null, symptom: null, started: null, slots: [] };

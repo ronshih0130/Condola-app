@@ -28,10 +28,12 @@ type Props = {
   data: CardData; requestId: string; locale: Locale;
 };
 
-/** PLT-77-AC9: inviting this contact again is refused, so there is a sentence and nothing to press. */
-function InviteClosed({ title, inline, locale }: Pick<Props, "title" | "inline" | "locale">) {
+/** PLT-77-AC9: inviting this contact again is refused, so there is a sentence and nothing to press. On a lease the
+ * tenant's card first says who has not joined (MGT-191-AC1): 今天 gives no row for a person nobody can invite. */
+function InviteClosed({ title, inline, locale, unjoined }: Pick<Props, "title" | "inline" | "locale"> & { unjoined?: string }) {
   return <section className={inline ? "v3-invite-inline" : "v3-invite"} data-testid="v3-invite-closed">
     {!inline && <h2>{title}</h2>}
+    {unjoined !== undefined && <p className="v3-invite-line" data-testid="v3-invite-not-joined">{inviteCardCopy(locale).notJoined.replace("{name}", () => unjoined)}</p>}
     <p className="v3-invite-line">{makeT(locale)("i_join_invite_closed")}</p>
   </section>;
 }
@@ -57,7 +59,8 @@ function InviteElsewhere({ title, name, data, locale, inline }: { inline?: boole
  */
 export function InviteCardV3(props: Props) {
   if (props.data.state === "elsewhere") return <InviteElsewhere inline={props.inline} title={props.title} name={props.name} data={props.data} locale={props.locale} />;
-  if (props.data.state === "none" && props.data.closed) return <InviteClosed title={props.title} inline={props.inline} locale={props.locale} />;
+  if (props.data.state === "none" && props.data.closed) return <InviteClosed title={props.title} inline={props.inline} locale={props.locale}
+    unjoined={props.kind === "tenant" && props.leaseId && !props.inline && !props.tenantPage ? props.name : undefined} />;
   return <InviteActions {...props} data={props.data} />;
 }
 

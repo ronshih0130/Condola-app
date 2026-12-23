@@ -60,8 +60,15 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['async function TicketDetailBody({\n', 'export default async function TicketDetailPage({\n'],
     ['vendor={dispatch?.job?.vendorName??assignedVendorName}', 'vendor={dispatch?.job?.vendorName??ticket.vendor_name??null}'],
     // Spec-Change: CoS 2026-12-22 repair costs need a payer: the same checkbox, now stopped in the browser when none is chosen.
-    ['import { RepairPostExpense } from "@/components/repair-post-expense";\n', ''],
-    ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} payerMessage={t("i_expense_payer")} />\n',
+    // Spec-Change: MGT-215 (stories.md, 2026-12-22): the missing payer is named under 「費用負擔」 and a save says so by its button.
+    ['import { RepairPayerNote, RepairPostExpense } from "@/components/repair-post-expense";\nimport { RepairSaved } from "@/components/repair-saved";\n', ''],
+    ['import { moneyLabel } from "@/server/format";\n', ''],
+    [' vendor?: string; saved?: string; expense?: string }>;', ' vendor?: string }>;'],
+    [' aria-describedby="repair-payer-note" data-testid="repair-bearer">', ' data-testid="repair-bearer">'],
+    ['            <RepairPayerNote message={t("i_expense_payer")} />\n', ''],
+    ['  // MGT-215-AC1: only the expense this repair is linked to, with the cost it was made from.\n  const savedExpense = canPost && query.expense && query.expense === ticket.expense_id && ticket.final_cost ? ticket.expense_id : null;\n', ''],
+    ['            <RepairSaved stamp={canWrite && query.saved ? query.saved : null}>\n              {savedExpense ? <>\n                {t("i_repair_saved_expense", { amount: moneyLabel(ticket.final_cost!, currency, session.locale) })}{" "}\n                <Link href={`/m/expenses/${savedExpense}`} data-testid="repair-saved-expense">{t("i_repair_saved_view")}</Link>\n              </> : t("i_saved")}\n            </RepairSaved>\n', ''],
+    ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} />\n',
       '            <label className="small">\n              <input type="checkbox" name="postExpense" data-testid="repair-post-expense" /> {t("i_repair_post_expense")}\n              <div className="tiny muted">{t("i_repair_expense_hint", { amount: draftAmount })}</div>\n            </label>\n'],
     [vendorDisplay.join('\n'), vendorDisplay.slice(6, 10).map(line => line.slice(2)).join('\n')],
   ]) {

@@ -24,6 +24,8 @@ test("move-out action passes validated org and environment pins to the notice", 
   assert.match(noticeInput, /\bactorUserId:\s*session\.userId\b/);
   assert.match(noticeInput, /\bliveOrgId:\s*session\.liveOrgId\b/);
   assert.doesNotMatch(action, /\btxForSession\s*\(/);
+  // MGT-202: a day another lease already has is answered with that reason, not with a failure.
+  assert.match(action, /error\.code === "23P01"\) return \{ ok: false as const, reason: "occupied" as const \}/);
 });
 
 test("requireOrgScope preserves valid org and environment pins for move-out", () => {

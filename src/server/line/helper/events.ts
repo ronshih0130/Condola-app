@@ -3,13 +3,17 @@ import type { WebhookEvent } from "../webhook";
 type Common = { eventId: string; at: Date; groupId: string; userId: string | null };
 export type HelperEvent = Common & (
   | { kind: "join" } | { kind: "leave" }
+  /** People, not the helper, joined or left. */
+  | { kind: "joined"; people: string[] } | { kind: "parted"; people: string[] }
   /** `mentioned` = the helper itself was called; `others` = somebody else was. `text` has the @ names removed. */
   | { kind: "message" | "edit"; messageId: string; text: string; raw: string; mentioned: boolean; others: boolean }
+  /** A photo, a sticker, …: only who sent it matters. */
+  | { kind: "seen" }
   | { kind: "postback"; data: string }
   | { kind: "unsend"; messageId: string });
 
 export const HELPER_NAME = "租多啦小幫手";
-const GROUP_ID = /^C[0-9a-f]{32}$/;
+const GROUP_ID = /^C[0-9a-f]{32}$/, USER_ID = /^U[0-9a-f]{32}$/;
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const id = (value: unknown): string | null => typeof value === "string" && value.length >= 1 && value.length <= 200 ? value : null;
@@ -40,6 +44,11 @@ export function readHelperEvent(event: WebhookEvent, destination: string): Helpe
   const common: Common = { eventId: event.webhookEventId, at: new Date(event.timestamp), groupId, userId: event.source?.userId ?? null };
   const body = event as unknown as Record<string, unknown>;
   if (event.type === "join" || event.type === "leave") return { ...common, kind: event.type };
+  if (event.type === "memberJoined" || event.type === "memberLeft") {
+    const joined = event.type === "memberJoined", members = record(joined ? body.joined : body.left)?.members;
+    const people = (Array.isArray(members) ? members.slice(0, 100) : []).map(one => record(one)?.userId).filter((one): one is string => typeof one === "string" && USER_ID.test(one));
+    return joined ? { ...common, kind: "joined", people } : { ...common, kind: "parted", people };
+  }
   if (event.type === "postback") {
     const data = record(body.postback)?.data;
     return typeof data === "string" && data.length <= 300 ? { ...common, kind: "postback", data } : null;
@@ -52,6 +61,7 @@ export function readHelperEvent(event: WebhookEvent, destination: string): Helpe
   const edit = event.type === "messageEdited";
   if (event.type !== "message" && !edit) return null;
   const message = record(body.message);
+  if (typeof message?.type === "string" && message.type !== "text" && !edit) return { ...common, kind: "seen" };
   if (message?.type !== "text" || typeof message.text !== "string") return null;
   const messageId = id(message.id);
   if (!messageId || message.text.length > 10_000) return null;

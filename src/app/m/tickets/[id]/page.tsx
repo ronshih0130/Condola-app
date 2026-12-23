@@ -3,7 +3,8 @@ import Link from "@/components/link";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { makeT } from "@/i18n";
-import { RepairPostExpense } from "@/components/repair-post-expense";
+import { RepairPayerNote, RepairPostExpense } from "@/components/repair-post-expense";
+import { RepairSaved } from "@/components/repair-saved";
 import { RepairThread } from "@/components/repair-thread";
 import { VendorDispatch } from "@/components/vendor-dispatch";
 import { ErrorBanner, PageHeader, statusKey } from "@/components/ui";
@@ -12,6 +13,7 @@ import { actionSaveRepair } from "@/server/actions";
 import { canTicketPhotos, can } from "@/server/perms";
 import { isUuid, minorToInput } from "@/server/repair-rules";
 import { ticketDetail } from "@/server/queries";
+import { moneyLabel } from "@/server/format";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
 import { loadVendorDispatch } from "@/server/vendor-repair";
@@ -45,7 +47,7 @@ async function TicketDetailBody({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; vendor?: string }>;
+  searchParams: Promise<{ error?: string; vendor?: string; saved?: string; expense?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const { id } = await params;
@@ -68,6 +70,8 @@ async function TicketDetailBody({
   const currency = ticket.currency || ticket.property_currency;
   const readonly = t("i_repair_readonly_role");
   const draftAmount = minorToInput(ticket.final_cost) || minorToInput(ticket.estimated_cost) || "0";
+  // MGT-215-AC1: only the expense this repair is linked to, with the cost it was made from.
+  const savedExpense = canPost && query.expense && query.expense === ticket.expense_id && ticket.final_cost ? ticket.expense_id : null;
   // MGT-150 (TK-RELAY / TK-RELAY-MNT): brand_v3 only; the relay reader owns its own admission.
   const relay = brandV3 ? await loadTicketRelay(session, ticket.id) : null;
   const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, session, ticketId: ticket.id, status: ticket.status }) : null;
@@ -178,13 +182,14 @@ async function TicketDetailBody({
           </div>
           <div className="fg">
             <label className="f">{t("i_repair_bearer")}</label>
-            <select className="inp" name="costBearer" defaultValue={ticket.cost_bearer} disabled={!canWrite} data-testid="repair-bearer">
+            <select className="inp" name="costBearer" defaultValue={ticket.cost_bearer} disabled={!canWrite} aria-describedby="repair-payer-note" data-testid="repair-bearer">
               {Object.entries(COST_BEARER_KEY).map(([value, key]) => (
                 <option key={value} value={value}>
                   {t(key)}
                 </option>
               ))}
             </select>
+            <RepairPayerNote message={t("i_expense_payer")} />
           </div>
           <div className="fg">
             <label className="f">{t("i_repair_scheduled")}</label>
@@ -207,7 +212,7 @@ async function TicketDetailBody({
           {ticket.expense_id && ticket.expense_status !== "void" ? (
             <p data-testid="repair-expense-linked">{t("i_repair_expense_linked")}</p>
           ) : canPost && canWrite ? (
-            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} payerMessage={t("i_expense_payer")} />
+            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} />
           ) : null}
           <div style={{ marginTop: 12 }}>
             <button
@@ -220,6 +225,12 @@ async function TicketDetailBody({
             >
               {t("i_repair_save")}
             </button>
+            <RepairSaved stamp={canWrite && query.saved ? query.saved : null}>
+              {savedExpense ? <>
+                {t("i_repair_saved_expense", { amount: moneyLabel(ticket.final_cost!, currency, session.locale) })}{" "}
+                <Link href={`/m/expenses/${savedExpense}`} data-testid="repair-saved-expense">{t("i_repair_saved_view")}</Link>
+              </> : t("i_saved")}
+            </RepairSaved>
           </div>
           {canWrite ? null : <p className="tiny muted">{readonly}</p>}
         </form>
