@@ -13,7 +13,7 @@ const root = new URL("../../", import.meta.url);
 const SHA256 = {
   terms: "2f6dfd97970e31009c36d7d6f4724f6b9621858740ca2d7052b02a221f7aa7e5",
   // Privacy v3.0. Only the ship-date script should move this pin at release.
-  privacy: "74876c91e935f27ec84472e69589d6a0b95e604148d60c865f342e454919b7d6",
+  privacy: "149a499e928fbcf295403ef506fa302df7581d04831bbf1b43eb31e25b38b33c",
   refund: "02456b6c219235fccc95d25eda926dbd99d93a003a3648c72ea4c8f0bf53828d",
 } as const;
 
