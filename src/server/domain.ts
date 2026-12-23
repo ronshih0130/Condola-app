@@ -22,7 +22,7 @@ import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-tran
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
 import { assertPaidOn } from "./paid-date";
-import { latePaymentOwnerSql, paymentMonthDaySql, paymentReportMonthSql } from "./payment-report-month";
+import { latePaymentOwnerSql, paymentMonthDaySql, paymentReportMonthSql, reportStartSql } from "./payment-report-month";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
@@ -2249,8 +2249,8 @@ export async function recordPayment(
       digest=sha256(stableStringify(recordDigestPayload(input,amount,lease.currency,method)));
       const prior=await one<{id:string | null}>(client,`SELECT app.b010_payment_command_lookup($1,$2,$3,$4,$5,$6,$7,$8)::text AS id`,[session.orgId,session.liveOrgId,session.environment,session.sessionId,input.leaseId,session.role,input.requestId,digest]);
       if (prior.id) {
-        const saved=await one<{month:string | null}>(client,`SELECT to_char(report_month,'YYYY-MM') AS month FROM payments WHERE id=$1 AND org_id=$2`,[prior.id,session.orgId]);
-        return {paymentId:prior.id,enabled,reportMonth:saved.month};
+        const saved=await one<{month:string | null;start:string | null}>(client,`SELECT to_char(report_month,'YYYY-MM') AS month, ${reportStartSql("org_id", "property_id", "currency", "paid_on")} AS start FROM payments WHERE id=$1 AND org_id=$2`,[prior.id,session.orgId]);
+        return {paymentId:prior.id,enabled,reportMonth:saved.month,reportStart:saved.start};
       }
     }
     const newPaymentId=randomUUID();
@@ -2273,6 +2273,7 @@ export async function recordPayment(
       amount_minor: string;
       payer_contact_id: string | null;
       report_month: string | null;
+      report_start: string | null;
     }>(
       client,
       `INSERT INTO payments (
@@ -2280,7 +2281,7 @@ export async function recordPayment(
          payer_account_last5, reference, status, source, submitted_by, confirmed_by, confirmed_at, report_month
        ) VALUES (
          $12,$1,$2,$3,$4,$5,$6,$7,$8::payment_method,$9,$10,'confirmed','manager_entry',$11,$11,now(),${paymentReportMonthSql("$1::uuid", "$2::uuid", "$5::bpchar", "$7::date")}
-       ) RETURNING id, org_id::text, property_id::text, lease_id::text, currency, amount_minor::text, payer_contact_id::text, to_char(report_month, 'YYYY-MM') AS report_month`,
+       ) RETURNING id, org_id::text, property_id::text, lease_id::text, currency, amount_minor::text, payer_contact_id::text, to_char(report_month, 'YYYY-MM') AS report_month, ${reportStartSql("org_id", "property_id", "currency", "paid_on")} AS report_start`,
       [
         session.orgId,
         lease.property_id,
@@ -2310,10 +2311,10 @@ export async function recordPayment(
     if (enabled) {
       await client.query(`SELECT app.b010_payment_command_store($1,$2,$3,$4)`,[session.orgId,input.requestId,digest,payment.id]);
     }
-    return {paymentId:payment.id,enabled,reportMonth:payment.report_month};
+    return {paymentId:payment.id,enabled,reportMonth:payment.report_month,reportStart:payment.report_start};
   }), requireOrgScope(session));
   if (!result.enabled) await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => queueDemoNotice(client, input.leaseId, "payment_confirmed")));
-  return { paymentId:result.paymentId, status: "confirmed" as const, reportMonth:result.reportMonth };
+  return { paymentId:result.paymentId, status: "confirmed" as const, reportMonth:result.reportMonth, reportStart:result.reportMonth ? result.reportStart : null };
 }
 
 /** B-117 (TEN-53-AC8): statuses a tenant change leaves behind; staff writers refuse them with the approved race line. */

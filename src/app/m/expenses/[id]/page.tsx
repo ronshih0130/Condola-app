@@ -3,6 +3,7 @@ import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { archiveCopy } from "@/i18n/record-archive";
 import { makeT } from "@/i18n";
+import { lateMoneyText } from "@/i18n/lanes/brand-v3-late-payment";
 import { ExpenseForm } from "@/components/expense-form";
 import { ErrorBanner, PageHeader, expenseCategoryKey, expenseStatusClass, expenseStatusKey } from "@/components/ui";
 import { actionApproveExpense, actionUpdateExpense, actionVoidExpense } from "@/server/auth-actions";
@@ -43,6 +44,7 @@ export default async function ExpenseDetailPage({
       {query.saved === "1" ? (
         <div className="alert ok" data-testid="expense-saved">
           {t("i_expense_saved")}
+          {row.report_start && row.report_month ? <p data-testid="expense-month-saved">{lateMoneyText(session.locale, "saved", { day: row.incurred_on, month: row.report_month.slice(0, 7), start: row.report_start, item: "expense" })}</p> : null}
         </div>
       ) : null}
       {query.voided === "1" ? (
@@ -99,6 +101,7 @@ export default async function ExpenseDetailPage({
             vendors={choices.vendors}
             categories={categories}
             lockFinancial={row.on_issued}
+            locale={session.locale}
             submitLabel={t("i_save")}
             defaults={{
               id: row.id,

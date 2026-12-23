@@ -1,0 +1,146 @@
+// MGT-200-AC7: money dated before an owner's first report counts in the first report that can still change. Real writers, disposable database, synthetic data.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { closeMonth, generateStatement, recordPayment } from "./domain";
+import { tx } from "./db";
+import { approveExpense, createExpense, updateExpense } from "./expenses";
+import { ORG_ID, USERS } from "./ids";
+import { moneyMonth } from "./payment-month-note";
+import { expenseReportMonth } from "./payment-report-month";
+import { statementRoster } from "./queries";
+import { calculateStatement } from "./statement-calculation";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import type { Session } from "./types";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+let db: Client, admin: Session;
+const text = async (sql: string, values: unknown[] = []) => (await db.query<{ v: string }>(sql, values)).rows[0].v;
+// Three months that have ended, whatever day the test runs on. The comments call them November, December and January.
+let nov: string, dec: string, jan: string;
+
+const ownerContact = () => text("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,$2,true) RETURNING id::text AS v", [ORG_ID, `Synthetic owner ${randomUUID()}`]);
+const owns = (property: string, contact: string, from: string, to: string | null = null) => db.query(
+  "INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from,effective_to) VALUES($1,$2,$3,$4,$5)", [ORG_ID, property, contact, from, to]);
+/** A property with one lease and November's rent of 10,000. */
+async function home(owner?: string, from?: string) {
+  const property = await text("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text AS v", [ORG_ID, `First ${randomUUID()}`]);
+  const unit = await text("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'A') RETURNING id::text AS v", [ORG_ID, property]);
+  const tenant = await text("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'Synthetic tenant') RETURNING id::text AS v", [ORG_ID]);
+  const lease = await text("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported','2026-01-01','TWD',0) RETURNING id::text AS v", [ORG_ID, property, unit]);
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
+  const invoice = await text(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,status,period_start,period_end)
+    VALUES($1,$2,$3,$4,'TWD',$5,'open',$5::date,($5::date+interval '1 month - 1 day')::date) RETURNING id::text AS v`, [ORG_ID, property, lease, randomUUID(), `${nov}-01`]);
+  await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',1000000,1000000)", [ORG_ID, invoice]);
+  if (owner && from) await owns(property, owner, from);
+  return { property, lease };
+}
+const pay = (lease: string, amountMajor: number, paidOn: string) => recordPayment(admin, { leaseId: lease, amountMajor, paidOn, last5: "12345", reference: "", requestId: randomUUID() });
+const spend = (propertyId: string, amount: string, incurredOn: string) => createExpense(admin, { propertyId, category: "repair", amountText: amount, incurredOn, description: "Synthetic repair" });
+const row = async (table: "payments" | "expenses", id: string) => (await db.query<{ day: string; month: string | null }>(
+  `SELECT ${table === "payments" ? "paid_on" : "incurred_on"}::text AS day, to_char(report_month,'YYYY-MM') AS month FROM ${table} WHERE id=$1`, [id])).rows[0];
+/** [rent, expenses] the report of a month counts now, in dollars. */
+const sums = async (contact: string, month: string) => {
+  const c = await tx(admin.userId, (client) => calculateStatement(client, ORG_ID, contact, month), { orgId: ORG_ID, environment: "live" });
+  return [Number(c.rent) / 100, c.expenses.reduce((n, e) => n + Number(e.amount_minor), 0) / 100];
+};
+const none = [0, 0];
+const listed = async (contact: string, month: string) => (await statementRoster(admin, month)).some((r) => r.owner_id === contact);
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: process.env.DATABASE_URL });
+  await db.connect();
+  await db.query(`UPDATE organizations SET feature_flags = feature_flags || '{"brand_v2":true,"brand_v3":false,"billing_previews":false,"payment_results_v2":true,"notification_events_v2":false,"notification_center_v2":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+  await db.query("INSERT INTO platform_settings(key,value) VALUES('payment_results_v2',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [ORG_ID]);
+  const sessionId = randomUUID();
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, USERS.admin, randomUUID()]);
+  admin = { userId: USERS.admin, sessionId, email: "", name: "admin", kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+  const back = (n: number) => text("SELECT to_char(date_trunc('month', clock_timestamp() AT TIME ZONE 'Asia/Taipei') - make_interval(months => $1), 'YYYY-MM') AS v", [n]);
+  [nov, dec, jan] = [await back(3), await back(2), await back(1)];
+});
+test.beforeEach(async () => { await db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]); });
+test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
+
+test("imported 20 December, November still open: a payment, a typed expense and a Taipower bill of 28 November all count in December, once", async () => {
+  const owner = await ownerContact(), f = await home(owner, `${dec}-20`);
+  assert.deepEqual([await listed(owner, nov), await listed(owner, dec)], [false, true]);
+  assert.deepEqual(await moneyMonth(admin, { leaseId: f.lease }, `${nov}-28`), { month: dec, start: dec });
+  assert.deepEqual(await moneyMonth(admin, { propertyId: f.property }, `${nov}-28`), { month: dec, start: dec });
+  const paid = await pay(f.lease, 4000, `${nov}-28`), spent = await spend(f.property, "300", `${nov}-28`);
+  assert.deepEqual([paid.status === "confirmed" && paid.reportMonth, paid.status === "confirmed" && paid.reportStart], [dec, dec]);
+  assert.deepEqual(await row("payments", paid.paymentId), { day: `${nov}-28`, month: dec });
+  assert.deepEqual(await row("expenses", spent.expenseId), { day: `${nov}-28`, month: dec });
+  assert.equal(await tx(admin.userId, (c) => expenseReportMonth(c, { orgId: ORG_ID, propertyId: f.property, currency: "TWD", day: `${nov}-28` }, true), { orgId: ORG_ID, environment: "live" }), `${dec}-01`, "the rule the Taipower bill asks");
+  assert.deepEqual([await sums(owner, nov), await sums(owner, dec), await sums(owner, jan)], [none, [4000, 300], none]);
+  // In the owner's first month, but before the day they were added: December's own money.
+  await pay(f.lease, 1000, `${dec}-05`);
+  assert.deepEqual(await sums(owner, dec), [5000, 300]);
+});
+
+test("the first month is closed or reported: the next one, and the note says both", async () => {
+  const owner = await ownerContact(), f = await home(owner, `${dec}-20`);
+  await generateStatement(admin, { ownerContactId: owner, month: dec });
+  assert.deepEqual(await moneyMonth(admin, { propertyId: f.property }, `${nov}-28`), { month: jan, start: dec });
+  const spent = await spend(f.property, "300", `${nov}-28`), paid = await pay(f.lease, 4000, `${nov}-28`);
+  assert.deepEqual([(await row("expenses", spent.expenseId)).month, (await row("payments", paid.paymentId)).month], [jan, jan]);
+  assert.deepEqual(await sums(owner, jan), [4000, 300]);
+
+  const second = await ownerContact(), g = await home(second, `${dec}-20`);
+  await closeMonth(admin, nov, "Synthetic");
+  assert.deepEqual(await row("expenses", (await spend(g.property, "300", `${nov}-28`)).expenseId), { day: `${nov}-28`, month: dec }, "a closed November no longer refuses it");
+  await db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2,$3)", [ORG_ID, `${dec}-01`, USERS.admin]);
+  assert.deepEqual(await row("expenses", (await spend(g.property, "200", `${nov}-28`)).expenseId), { day: `${nov}-28`, month: jan });
+  await assert.rejects(spend(g.property, "100", `${dec}-28`), /monthClosed/, "in the owner's own closed month nothing changes");
+});
+
+test("a change of owner: money from before it stays with the owner of that date", async () => {
+  const [before, after] = [await ownerContact(), await ownerContact()], f = await home();
+  await owns(f.property, before, "2020-01-01", `${dec}-20`);
+  await owns(f.property, after, `${dec}-20`);
+  assert.equal(await moneyMonth(admin, { leaseId: f.lease }, `${nov}-28`), null);
+  const paid = await pay(f.lease, 4000, `${nov}-28`), spent = await spend(f.property, "300", `${nov}-28`);
+  assert.deepEqual([(await row("payments", paid.paymentId)).month, (await row("expenses", spent.expenseId)).month], [null, null]);
+  assert.deepEqual([await sums(before, nov), await sums(after, dec)], [[4000, 300], none]);
+});
+
+test("two properties imported in different months: the first month is the owner's, not the property's", async () => {
+  const owner = await ownerContact(), old = await home(owner, `${nov}-10`), added = await home(owner, `${jan}-20`);
+  assert.equal(await moneyMonth(admin, { leaseId: old.lease }, `${nov}-05`), null);
+  const paid = await pay(added.lease, 4000, `${nov}-28`), spent = await spend(added.property, "300", `${nov}-28`);
+  assert.deepEqual([(await row("payments", paid.paymentId)).month, (await row("expenses", spent.expenseId)).month], [null, null]);
+  assert.deepEqual([await sums(owner, nov), await sums(owner, dec), await sums(owner, jan)], [[4000, 300], none, none]);
+});
+
+test("an expense moved to another date or property is placed again; a repair approved later follows the same rule", async () => {
+  const owner = await ownerContact(), f = await home(owner, `${dec}-20`), g = await home(await ownerContact(), "2020-01-01");
+  const fields = { propertyId: f.property, category: "repair", amountText: "300", description: "Synthetic repair" };
+  const { expenseId } = await spend(f.property, "300", `${nov}-28`);
+  await updateExpense(admin, expenseId, { ...fields, incurredOn: `${dec}-22` });
+  assert.deepEqual(await row("expenses", expenseId), { day: `${dec}-22`, month: null });
+  await updateExpense(admin, expenseId, { ...fields, incurredOn: `${nov}-27` });
+  assert.deepEqual(await row("expenses", expenseId), { day: `${nov}-27`, month: dec });
+  await updateExpense(admin, expenseId, { ...fields, propertyId: g.property, incurredOn: `${nov}-27` });
+  assert.deepEqual(await row("expenses", expenseId), { day: `${nov}-27`, month: null });
+
+  const draft = await text(`INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status,created_by)
+    VALUES($1,$2,'repair','Synthetic draft','TWD',50000,$3,'manager_firm','owner','draft',$4) RETURNING id::text AS v`, [ORG_ID, f.property, `${nov}-15`, USERS.admin]);
+  await approveExpense(admin, draft);
+  assert.deepEqual(await row("expenses", draft), { day: `${nov}-15`, month: dec });
+  assert.deepEqual(await sums(owner, dec), [0, 500]);
+});
+
+test("the report list and the rule ask the same question: every month the rule gives has the owner on its list", async () => {
+  const owner = await ownerContact(), f = await home();
+  // Two ownerships with a gap: gone in December, back in January.
+  await owns(f.property, owner, `${nov}-05`, `${dec}-01`);
+  const g = await home(owner, `${jan}-15`);
+  for (const [property, day] of [[f.property, `${nov}-28`], [g.property, `${dec}-10`]] as const) {
+    const month = (await moneyMonth(admin, { propertyId: property }, day))?.month ?? day.slice(0, 7);
+    assert.equal(await listed(owner, month), true, `${day} counts in ${month}`);
+  }
+  assert.equal(await listed(owner, dec), false);
+});
