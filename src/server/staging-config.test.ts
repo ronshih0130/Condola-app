@@ -124,6 +124,7 @@ test("the production wrangler env serves app.condola.app and keeps demo mode off
     "ID_DOC_HMAC_KEY",
     "ID_DOC_SIGNING_SECRET",
     "CRON_SECRET",
+    "ESIGN_EMAIL_SECRET",
   ]);
   assert.deepEqual(production.triggers?.crons, ["0 1 * * *", "0 19 * * *"]);
   assert.equal(production.services?.[0]?.service, "condola-prod");
