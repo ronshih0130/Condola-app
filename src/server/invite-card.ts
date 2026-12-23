@@ -218,7 +218,7 @@ export const tenantRoomAssociationSql = (directory: boolean) => `
         WHERE l.org_id=$1 AND lp.contact_id=$2 AND ${tenantHistoryPartySql(directory)} AND l.status IN ('ended','terminated')
       ), targets AS (
         SELECT coalesce(r.id,u.id) AS id, u.id AS unit_id, r.id AS room_id,
-          concat_ws(' ',p.name,u.label,r.label) AS place
+          concat_ws(' ',p.name,u.label,r.label) AS place, p.timezone
         FROM units u JOIN properties p ON p.org_id=u.org_id AND p.id=u.property_id
         LEFT JOIN rooms r ON r.org_id=u.org_id AND r.unit_id=u.id AND r.archived_at IS NULL AND u.rental_mode='by_room'
         WHERE u.org_id=$1 AND u.archived_at IS NULL AND p.archived_at IS NULL
@@ -226,24 +226,24 @@ export const tenantRoomAssociationSql = (directory: boolean) => `
           AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.org_id=u.org_id AND l.status NOT IN ('ended','terminated','cancelled')
             AND (l.target_room_id=r.id OR l.target_unit_id=u.id OR (r.id IS NULL AND l.unit_id=u.id)))
       ), associations AS (
-        SELECT t.id,t.place,i.created_at AS at
+        SELECT t.id,t.place,t.timezone,i.created_at AS at
         FROM invitations i JOIN targets t ON t.id=coalesce(i.target_room_id,i.target_unit_id)
         WHERE i.org_id=$1 AND i.contact_id=$2 AND i.kind='tenant' AND ${roomInviteTargetSql("i")}
         UNION ALL
-        SELECT t.id,t.place,b.bound_at FROM app.unit_bindings b
+        SELECT t.id,t.place,t.timezone,b.bound_at FROM app.unit_bindings b
         JOIN targets t ON t.unit_id=b.unit_id AND (b.room_id=t.room_id OR (b.room_id IS NULL AND t.room_id IS NULL))
         JOIN contacts c ON c.org_id=b.org_id AND c.id=b.contact_id AND c.user_id=b.user_id
         WHERE b.org_id=$1 AND b.contact_id=$2 AND b.status='pending'
         UNION ALL
-        SELECT t.id,t.place,NULL::timestamptz FROM targets t
+        SELECT t.id,t.place,t.timezone,NULL::timestamptz FROM targets t
         CROSS JOIN LATERAL app.mgt172_unit_qr_joined($1,t.unit_id) a
         WHERE t.room_id IS NULL AND a.contact_id=$2
       )
-      SELECT id::text AS "targetId",place,(at AT TIME ZONE 'Asia/Taipei')::date::text AS "associationDate"
+      SELECT id::text AS "targetId",place,(at AT TIME ZONE timezone)::date::text AS "associationDate"
       FROM associations CROSS JOIN former
       -- The QR helper exposes no timestamp; it cannot prove a new association
       -- after a known move-out. Preserve it only when no former lease exists.
-      WHERE ended_on IS NULL OR (at AT TIME ZONE 'Asia/Taipei')::date > ended_on
+      WHERE ended_on IS NULL OR (at AT TIME ZONE timezone)::date > ended_on
       ORDER BY at DESC NULLS LAST,id LIMIT 1`;
 
 /** MGT-174: a lease card is a selection of the existing MGT-160 list, never

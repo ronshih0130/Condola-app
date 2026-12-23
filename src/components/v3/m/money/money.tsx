@@ -32,7 +32,7 @@ import type { RejectedHistory } from "../../../../server/b169-history";
 import { ManagerStatusTag } from "../status-tag";
 
 const tabs = ["all", "yours", "overdue", "future", "paid"] as const;
-export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit, close }: {
+export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, confirmed = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit, close }: {
   /** MGT-200-AC6: the closing month (YYYY-MM) when 月結 sent staff here: 「前往月結」 goes back to it. */
   close?: string;
   proxyAudit?: ProxyMoneyAudit;
@@ -50,6 +50,8 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   panel?: React.ReactNode;
   /** B-057 S4 (MGT-126-AC6): the line for a month with no bills, e.g. 「11 月沒有應繳的帳單。」 (set with payConfirm). */
   emptyMonth?: string | null;
+  /** MGT-195-AC2/AC3: the line after confirming a payment in the panel. */
+  confirmed?: React.ReactNode;
   /** MGT-169-AC3 (R35-REJ-DONE, set with payConfirm): the one-shot 「此筆回報未通過，租客會在 App 看到原因。」. */
   rejectedToast?: boolean;
   rejectedRetryHref?: string;
@@ -164,6 +166,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
         previous={month !== "0001-01" && <Link href={moneyHref(adjacentMoneyMonth(month, -1), monthTab)} aria-label={adjacentMoneyMonth(month, -1)}>‹</Link>}
         next={month !== "9999-12" && <Link href={moneyHref(adjacentMoneyMonth(month, 1), monthTab)} aria-label={adjacentMoneyMonth(month, 1)}>›</Link>} />
     </div>
+    {confirmed}
     <ErrorBanner t={t} error={error} />
     {error && error !== "errors.firstBillCustodianMissing" && error !== "errors.firstBillDepositReversalRefused" && <Link href={returnTo}>{brandV3TodayCopy(locale).retry}</Link>}
     {close && can(session, "month.close") && <Link href={`/m/close?month=${close}`} data-testid="money-to-close">{copy.toClose}</Link>}

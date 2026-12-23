@@ -1,4 +1,0 @@
-{
-  "addOnly": false,
-  "reason": "PLT-77-AC3: a cancelled join as an owner stops showing the bank accounts that login added; the rows stay. Replaces app.plt77_detach_effects and app.m176_resolve (same signature, owner, grants and settings; preflight pins the replaced body; the only change is that an owner's pick made by a cancelled login stays the current choice when its account is hidden). One new service-only read for the owner's page. No table, constraint, policy or flag changes; without a cancelled join every answer is the same."
-}

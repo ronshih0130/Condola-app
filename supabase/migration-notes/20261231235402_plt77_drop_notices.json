@@ -1,4 +1,0 @@
-{
-  "addOnly": false,
-  "reason": "PLT-77 B3: replaces app.plt77_detach_effects (the empty extension point of B2, same grants) so a cancelled join also ends that contact's LINE link, its helper group link and its waiting notices, codes and half-finished links, in the same transaction. Rows a sender holds are skipped, never waited for. No other existing function, grant, policy or flag changes; nothing runs until an administrator cancels a join."
-}

@@ -1,4 +1,0 @@
-{
-  "addOnly": false,
-  "reason": "PLT-77 B1: two private tables (who joined which contact, who cancelled it), service-only readers, and triggers on invitations, contacts.user_id and app.unit_bindings that record a join and refuse inviting again while a cancelled join's data is on the contact. Backfills joins that existing rows prove. No existing function, grant, policy or flag changes; with no cancellation recorded the gate never refuses."
-}

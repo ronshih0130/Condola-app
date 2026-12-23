@@ -48,6 +48,8 @@
         "MAIL_PROVIDER": "cloudflare",
         // Each company also needs its own paper_contract_v3 switch.
         "PAPER_CONTRACT_V3_ENABLED": "true",
+        // Move-out dates (MGT-202). Each company also needs its own move_out_notice switch.
+        "MOVE_OUT_NOTICE_ENABLED": "true",
         // In-app signing. Each company also needs its own esign switch.
         "ESIGN_ENABLED": "true",
         "ESIGN_V3_MAIL_ENABLED": "true",

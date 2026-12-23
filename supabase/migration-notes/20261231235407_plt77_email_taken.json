@@ -1,4 +1,0 @@
-{
-  "addOnly": false,
-  "reason": "PLT-77-AC4: one new service-only read (whether a record still names the cancelled account's own Email). No table, write, existing function, grant, policy or flag changes."
-}

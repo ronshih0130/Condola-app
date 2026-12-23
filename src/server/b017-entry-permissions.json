@@ -503,7 +503,6 @@
   "src/server/b169-actions.ts#rejectReportAction": "pay.record",
   "src/server/b169-actions.ts#generateBillsAction": "stmt.generate",
   "src/server/helper-urgent-actions.ts#actionTakeUrgent": "tickets.update",
-  "src/server/helper-report-actions.ts#actionHelperConsent": "tickets.update",
   "src/server/b169-reject.ts#rejectReport": "pay.record",
   "src/server/b169-bills.ts#readBillPreview": "stmt.generate",
   "src/server/b169-bills.ts#generateBills": "stmt.generate",

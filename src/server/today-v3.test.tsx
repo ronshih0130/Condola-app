@@ -27,7 +27,7 @@ import type { Session } from "./types";
 import type { PaymentTurnMatter, StaffPaymentTurns } from "./b3-payment-turns";
 import type { RentalTurnRow, StaffRentalTurns } from "./b3-rental-turns";
 import type { OverdueTurnRow, StaffOverdueTurns } from "./b3-overdue-turns";
-import type { TodayMonthly, TodayTurns } from "../lib/b3-today";
+import type { LeaseStepRow, TodayMonthly, TodayTurns } from "../lib/b3-today";
 import * as signerView from "../lib/esign-signer-v3";
 import type { OpenSigningRow } from "./esign/v3";
 
@@ -380,6 +380,12 @@ test("MGT-210-AC1/AC2: one row under 等待他人 says who is missing, and 今�
   assert.match(english, /陳怡君, sign by 12\/01</); assert.match(english, /Your turn · sign for the company/); assert.match(english, /Waiting for 2 people to sign/);
 });
 
+test("MGT-210-AC1: a colleague without a name is 「同事」, never an id", () => {
+  const nameless = withSignings(emptyTurns, signing({ companySigner: "" }));
+  assert.match(rowText(render({ turns: nameless }), "signing")!, /等待同事代表公司簽署/);
+  assert.match(render({ session: { ...session, locale: "en" }, turns: nameless }), /Waiting for a colleague to sign for the company/);
+});
+
 test("MGT-210: during set-up the signing rows stand above the checklist, and nothing else does", () => {
   const during = { ...setup(2), hasUnits: true };
   const html = render({ setup: during, turns: withSignings(turns, signing({ mine: true }), signing({ versionId: "b2", place: "和平路 5 樓" })) });
@@ -398,6 +404,88 @@ test("MGT-210: signings that wait for others are not repairs in 看全部, and n
     assert.equal(model.snoozable({ type: "signing", row }), false);
     assert.deepEqual(model.snoozeChoices({ type: "signing", row }, "2026-11-20"), []);
   }
+});
+
+const step = (kind: LeaseStepRow["kind"], patch: Partial<LeaseStepRow> = {}): LeaseStepRow => ({ kind, leaseId: kind === "create" ? null : `lease-${kind}`, targetId: kind === "create" ? "room-9" : null,
+  contactId: "contact-9", name: "陳怡君", place: "信義路 2 樓 A 室", room: kind === "create" ? "A 室" : null, lapsed: false, since: "2026-11-10T00:00:00Z", signingOpen: false, ...patch });
+const withSteps = (base: TodayTurns, ...rows: LeaseStepRow[]): TodayTurns => ({ ...base, leaseSteps: { state: "ready", rows } });
+const kinds = (html: string) => [...html.matchAll(/data-turn-kind="([^"]+)"/g)].map(m => m[1]);
+
+test("MGT-191-AC1: each step of a lease says whose turn it is and opens its place", () => {
+  for (const [row, line, turn, href] of [
+    [step("create"), "陳怡君已加入・A 室", "待你處理・建立租約", "/m/leases/new?roomId=room-9&amp;tenantId=contact-9"],
+    [step("invite"), "租約已建立，尚未邀請陳怡君", "待你處理・邀請租客", "/m/leases/lease-invite#tenant-invite"],
+    [step("invite", { lapsed: true }), "陳怡君的邀請已失效", "待你處理・邀請租客", "/m/leases/lease-invite#tenant-invite"],
+    [step("join"), "已邀請・尚未加入", "待陳怡君加入", "/m/leases/lease-join#tenant-invite"],
+    [step("sign"), "陳怡君已加入・尚未簽約", "待你處理・簽約", "/m/leases/lease-sign#lease-signing"],
+  ] as const) {
+    const html = render({ turns: withSteps(emptyTurns, row) });
+    assert.match(rowText(html, `lease-${row.kind}`)!, new RegExp(`信義路 2 樓 A 室\\|${line}\\|.*${turn}`)); assert.ok(html.includes(`href="${href}"`), href);
+    assert.match(html, row.kind === "join" ? /今天沒有待你處理的事項。[^]*另外 1 件在等租客。/ : /今天有 1 件待你處理。/);
+    assert.doesNotMatch(html, /皆已處理完成|today-clear|稍後再說/);
+    assert.equal(model.snoozable({ type: "leaseStep", row }), false);
+  }
+  assert.equal(render({ turns: withSteps(emptyTurns) }), render({ turns: emptyTurns }), "no row, no change");
+  const english = render({ session: { ...session, locale: "en" }, turns: withSteps(emptyTurns, step("create"), step("invite"), step("invite", { leaseId: "lapsed", lapsed: true }), step("join"), step("sign")) }).replaceAll("&#x27;", "'");
+  for (const text of ["Your turn · create the lease", "陳怡君 has joined · A 室", "Your turn · invite the tenant", "Lease created. 陳怡君 hasn't been invited yet", "陳怡君's invitation is no longer valid",
+    "Waiting for 陳怡君 to join", "Invited · not yet joined", "Your turn · get the lease signed", "陳怡君 has joined · lease not yet signed"]) assert.ok(english.includes(text), text);
+});
+
+test("MGT-191-AC1: one row per lease, and never at the cost of the company's own signature", () => {
+  const lease = signing().leaseId, unjoined = step("join", { leaseId: lease, signingOpen: true }), joined = step("sign", { leaseId: lease, signingOpen: true });
+  for (const [turns_, expected] of [
+    [withSteps(withSignings(emptyTurns, signing()), unjoined), ["lease-join"]],
+    [withSteps(withSignings(emptyTurns, signing()), joined), ["signing"]],
+    [withSteps(withSignings(emptyTurns, signing({ mine: true })), unjoined), ["sign-company"]],
+    // Only the signer keeps the company's row; a colleague sees whom the lease waits for first (Design, 2026-12-22).
+    [withSteps(withSignings(emptyTurns, signing({ companySigner: "林管理" })), unjoined), ["lease-join"]],
+    [withSteps(withSignings(emptyTurns, signing({ companySigner: "林管理" })), joined), ["signing"]],
+    // The signings could not be read: an open one is not called unsigned.
+    [withSteps(emptyTurns, joined), []],
+    [withSteps({ ...emptyTurns, inviteFailures: { state: "ready", rows: [{ invitationId: "i1", leaseId: lease, name: "陳怡君", failedAt: "2026-11-10T00:00:00Z", kind: "invite_send_failed" }] } }, unjoined), ["invite-send-failed"]],
+    [withSteps(withSignings({ ...emptyTurns, inviteFailures: { state: "ready", rows: [{ invitationId: "i1", leaseId: lease, name: "陳怡君", failedAt: "2026-11-10T00:00:00Z", kind: "invite_send_failed" }] } }, signing()), unjoined), ["invite-send-failed"]],
+  ] as const) {
+    assert.deepEqual(kinds(render({ turns: turns_ })), expected);
+    const counts = model.todayTurnCounts(turns_); assert.ok(counts.state === "ready"); assert.equal(counts.mine + counts.others, expected.length);
+  }
+});
+
+test("MGT-191-AC4: after 安排點交 and before 開始對帳 in the table's order; 待…加入 right before the signing rows", () => {
+  const bank = { ...emptyTurns, bank: { state: "ready" as const, count: 1, oldestMonth: "2026-10", since: "2026-10-01T00:00:00Z" } };
+  const mixed = withSteps(withSignings({ ...bank, payments: turns.payments }, signing()), step("sign"), step("join"), step("invite"), step("create"));
+  assert.deepEqual(kinds(render({ turns: mixed })).filter(kind => /^(lease|bank|signing|P1)/.test(kind)), ["P1", "lease-create", "lease-invite", "lease-sign", "bank", "lease-join", "signing"]);
+});
+
+test("MGT-191-AC4: the line under the headline names the leases' rows, each at its row's place, and only those there are", () => {
+  const bank = { ...emptyTurns, payments: turns.payments, bank: { state: "ready" as const, count: 3, oldestMonth: "2026-10", since: "2026-10-01T00:00:00Z" } };
+  const mixed = withSteps(withSignings(bank, signing({ leaseId: "own", mine: true })), step("sign"), step("join"), step("invite"), step("invite", { leaseId: "lapsed", lapsed: true }), step("create"));
+  const line = (locale: "zh-TW" | "en", rows: TodayTurns) => render({ session: { ...session, locale }, turns: rows });
+  assert.match(line("zh-TW", mixed), /今天有 7 件待你處理。[^]*>代表公司簽署 1 份、確認 1 筆繳款、建立 1 份租約、邀請租客 2 件、簽約 1 份、對帳 3 筆。另外 \d+ 件在等租客。/);
+  assert.match(line("en", mixed), />Sign 1 lease for the company, Confirm 1 payments, Create 1 lease, Invite tenants: 2 leases, Get 1 lease signed, Reconcile 3 lines\. /);
+  assert.match(line("en", withSteps(emptyTurns, step("invite"), step("create"), step("create", { targetId: "room-8" }), step("sign"), step("sign", { leaseId: "other" }))), />Create 2 leases, Invite tenants: 1 lease, Get 2 leases signed\. /);
+  assert.doesNotMatch(line("zh-TW", withSteps(emptyTurns, step("join"))), /簽署 \d|份租約|邀請租客|簽約 \d/, "a row under 等待他人 has no phrase of its own");
+});
+
+test("MGT-191-AC4: a failed invitation mail is named too, after 月結 and before 續約", () => {
+  const failed = (id: string) => ({ invitationId: id, leaseId: id, name: "陳怡君", failedAt: "2026-11-10T00:00:00Z", kind: "invite_send_failed" as const });
+  const rows = (...ids: string[]): TodayTurns => ({ ...turns, inviteFailures: { state: "ready", rows: ids.map(failed) } });
+  assert.match(render({ turns: rows("a", "b") }), /今天有 6 件待你處理。[^]*>確認 1 筆繳款、再寄 2 份邀請、詢問 1 份續約、/);
+  assert.match(render({ session: { ...session, locale: "en" }, turns: rows("a") }), />Confirm 1 payments, Resend 1 invitation, Ask about renewal: 1 items, /);
+});
+
+test("MGT-191: during set-up only the leases to sign stand above the checklist; inviting is a step of the checklist itself", () => {
+  const during = { ...setup(2), hasUnits: true }, lease = signing().leaseId;
+  const html = render({ setup: during, turns: withSteps(withSignings(turns, signing()), step("sign"), step("invite"), step("create"), step("join", { leaseId: lease, signingOpen: true })) });
+  assert.deepEqual(kinds(html), ["lease-sign", "signing"]);
+  const failed = render({ setup: during, turns, setupFailed: true });
+  assert.match(failed, /data-setup-only=""[^]*data-testid="today-missing"[^]*目前無法載入，請再試一次。[^]*v3-today-setup-only/, "leases that could not be read are not left out silently");
+});
+
+test("MGT-191: with electronic signing switched off, a signing still open hides no lease; when it could not be read it does", () => {
+  const steps_ = { state: "ready" as const, rows: [step("sign", { signingOpen: true })] };
+  assert.deepEqual(kinds(render({ turns: model.withLeaseTurns(emptyTurns, { state: "off" }, steps_) })), ["lease-sign"]);
+  assert.deepEqual(kinds(render({ turns: model.withLeaseTurns(emptyTurns, { state: "unavailable" }, steps_), setupFailed: true })), []);
+  assert.deepEqual(kinds(render({ turns: model.withLeaseTurns(emptyTurns, { state: "ready", rows: [signing({ leaseId: "lease-sign" })] }, steps_) })), ["signing"]);
 });
 
 test("signup notices retain existing copy and consume only their two result parameters", () => {
@@ -422,7 +510,7 @@ test("flag OFF /m is byte-identical to the exact branch base, including reads an
       "@/server/b017-custom-role-governance": { guardEffectiveSession: async (value: Session, key: string) => { calls.push(key); return value; } },
       "@/server/brand-v2": { brandV2EnabledForOrg: async () => { calls.push("v2"); return true; } },
       "@/server/onboarding-progress": { readSetupStep: async () => { calls.push("setup"); return setup(0); } },
-      "@/lib/empty-cta": emptyCta, "@/server/queries": { dashboard: async () => { calls.push("dashboard"); return { fixture: true }; } },
+      "@/lib/b3-today": model, "@/lib/empty-cta": emptyCta, "@/server/queries": { dashboard: async () => { calls.push("dashboard"); return { fixture: true }; } },
       "@/server/session": { getSession: async () => session }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => false },
       "@/server/today-v3": { readTodayTurns: () => assert.fail("OFF must not read turns"), readTodayMonthly: () => assert.fail("OFF must not read monthly") },
       "@/server/today-page-load": { readTodayPage: () => assert.fail("OFF must not read the 3.0 page") },
@@ -537,9 +625,9 @@ test("v3 route preserves consent/dashboard guard; accountant skips setup and eve
     const mocks = {
       "@/components/notification-center-entry": {}, "@/components/dashboard-content": {},
       "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => null },
-      "@/components/v3/m/today/today": { TodayPage }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+      "@/lib/b3-today": model, "@/components/v3/m/today/today": { TodayPage }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
       "@/components/esign-signer-v3-route": {},
-      "@/server/today-page-load": { readTodayPage: async () => ({ turns: emptyTurns, monthly, interim: undefined, signings: off }) },
+      "@/server/today-page-load": { readTodayPage: async () => ({ turns: emptyTurns, monthly, interim: undefined, signings: off, leaseSteps: off }) },
       "@/server/today-v3": { readTodayTurn: api.readTodayTurn },
       "@/server/consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
       "@/server/b017-custom-role-governance": { guardEffectiveSession: async (value: Session, key: string) => { calls.push(key); return value; } },
