@@ -2048,7 +2048,7 @@
  "i_portal_regenerate": "Create a new link",
  "i_portal_regenerate_confirm": "The current invite link will stop working. Continue?",
  "i_portal_renew": "This link can't be copied again. Use Create a new link.",
- "i_join_invite_closed": "That didn't finish. Please check the fields and try again.",
+ "i_join_invite_closed": "The earlier join left messages, maintenance requests, ID documents, payment details or other records, so this person can't be invited again for now. If you need help, please contact Condola.",
  "i_join_changed": "The status has changed. Please refresh the page.",
  "i_portal_copy_failed": "The link was not copied. Press Copy, or long-press the link to copy it yourself.",
  "i_portal_issuing": "Creating the invite link…",

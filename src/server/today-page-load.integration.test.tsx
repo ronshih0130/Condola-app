@@ -33,6 +33,7 @@ import { sessionTokenHash } from "./session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { readTodayPage, type TodayPageData } from "./today-page-load";
+import { readLeaseSteps } from "./today-lease-steps";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns } from "./today-v3";
 import type { Session } from "./types";
 
@@ -189,25 +190,25 @@ async function open(as: Actor) {
 
 const LIMIT = 40, AT_ONCE = 4;
 type Turns = TodayPageData["turns"];
-type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; monthly: unknown; failed: TodayPageData["failed"]; urgent: unknown; html: string };
+type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; leaseSteps: unknown; monthly: unknown; failed: TodayPageData["failed"]; urgent: unknown; html: string };
 /** A refusal or a database failure is an answer to compare; anything else is a broken test and is thrown. */
 const outcome = async <T,>(read: () => Promise<T>) => { try { return { value: await read() }; } catch (error) { if (error instanceof FlowError) return { error: error.key }; throw error; } };
 const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
 /** What the page shows, in one comparable value; the money figure by its totals, because the old reader also returned empty rooms. */
-function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings">, urgent: unknown): Load {
-  const { turns, monthly, interim, failed, signings } = load;
-  return { turns, interim, failed, signings, urgent,
+function shown(session: Session, load: Pick<TodayPageData, "turns" | "monthly" | "interim" | "failed" | "signings" | "leaseSteps">, urgent: unknown): Load {
+  const { turns, monthly, interim, failed, signings, leaseSteps } = load;
+  return { turns, interim, failed, signings, leaseSteps, urgent,
     monthly: monthly && { month: monthly.month, currency: monthly.defaultCurrency, noBills: monthly.noBills, totals: monthlyBillTotals(monthly.rows, monthly.defaultCurrency) },
-    html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={signings.state === "ready" ? { ...turns, signings } : turns} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
-      setupFailed={signings.state === "unavailable"} /></AppRouterContext.Provider>) };
+    html: renderToStaticMarkup(<AppRouterContext.Provider value={router}><TodayPage session={session} turns={{ ...turns, ...(signings.state === "ready" ? { signings } : {}), ...(leaseSteps.state === "ready" ? { leaseSteps } : {}) }} monthly={monthly} interim={interim} figuresFailed={failed} query={{}}
+      setupFailed={signings.state === "unavailable" || leaseSteps.state === "unavailable"} /></AppRouterContext.Provider>) };
 }
 /** The page before this change: every reader for itself, as in the old src/app/m/page.tsx. */
 const separate = (session: Session) => inRequest(async () => {
   const turns = await readTodayTurns(session), monthly = await readTodayMonthlyTurn(session);
   const legacy = await readTodayTurn(async () => ({ state: "ready" as const, data: await dashboard(session) }));
-  const signings = await readTodayTurn(() => companySigningsToday3(session));
+  const signings = await readTodayTurn(() => companySigningsToday3(session)), leaseSteps = await readTodayTurn(() => readLeaseSteps(session));
   const interim = legacy.state === "ready" ? { tickets: legacy.data.tickets, rooms: legacy.data.rooms, occupied: legacy.data.occupied } : undefined;
-  return shown(session, { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, interim, signings,
+  return shown(session, { turns, monthly: monthly.state === "ready" ? monthly.data : undefined, interim, signings, leaseSteps,
     failed: { monthly: monthly.state === "unavailable", interim: legacy.state === "unavailable" } }, await outcome(() => readUrgentItems(session)));
 });
 const together = (session: Session) => inRequest(async () => {

@@ -60,6 +60,15 @@ function signingRow(row: Extract<TodayRow, { type: "signing" }>["row"], copy: To
       : only ? translate(copy, "waitSign", { name: displaySampleName(only) }) : translate(copy, "waitSignMany", { count: row.missing.length }),
     avatar: (row.mine || row.companySigner !== null ? "m" : row.missing.some(x => x.role === "tenant") ? "t" : "o") as Avatar };
 }
+/** MGT-191-AC1: what a lease still needs before it is signed. */
+function leaseStepRow(row: Extract<TodayRow, { type: "leaseStep" }>["row"], copy: TodayCopy, locale: Locale) {
+  const name = displaySampleName(row.name), mine = row.kind !== "join";
+  const subline = row.kind === "join" ? mgt172Copy(locale).invited
+    : translate(copy, row.kind === "invite" && row.lapsed ? "stepLapsed" : ({ create: "stepCreateLine", invite: "stepInviteLine", sign: "stepSignLine" } as const)[row.kind], { name, room: row.room ?? "" });
+  return { main: row.place, subline, mine, kind: `lease-${row.kind}`,
+    turn: row.kind === "join" ? translate(copy, "stepJoin", { name })
+      : translate(copy, "yourStep", { step: copy[({ create: "stepCreate", invite: "stepInvite", sign: "stepSign" } as const)[row.kind]] }), avatar: (mine ? "m" : "t") as Avatar };
+}
 function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayRow; session: Session; roomUnits: Record<string, string>; now: Date; choices?: SnoozeChoice[] }) {
   const copy = brandV3TodayCopy(session.locale);
   const tr = (key: keyof typeof copy, vars: Record<string, string | number> = {}) => translate(copy, key, vars);
@@ -70,6 +79,8 @@ function TurnRow({ item, session, roomUnits, now, choices = [] }: { item: TodayR
     kind = "invite-send-failed";
   } else if (item.type === "signing") {
     ({ main, subline, turn, avatar, mine, kind } = signingRow(item.row, copy, session.locale));
+  } else if (item.type === "leaseStep") {
+    ({ main, subline, turn, avatar, mine, kind } = leaseStepRow(item.row, copy, session.locale));
   } else if (item.type === "repair") {
     ({ main, subline, turn, avatar, mine } = repairRow(item.row, copy)); kind = `repair-${item.row.step}`;
   } else if (item.type === "reply") {

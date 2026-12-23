@@ -86,6 +86,9 @@ const todayCopy = {
     // MGT-210 (hub stories.md, 2026-12-22), verbatim.
     signCompany: "代表公司簽署", signLine: "{name}・簽署期限 {date}", signBy: "簽署期限 {date}", waitCompanySign: "等待{name}代表公司簽署",
     waitSign: "等待{name}簽署", waitSignMany: "等待 {count} 位簽署",
+    // MGT-191-AC1 (hub stories.md, 2026-12-22), verbatim.
+    stepCreate: "建立租約", stepInvite: "邀請租客", stepSign: "簽約", stepJoin: "待{name}加入",
+    stepCreateLine: "{name}已加入・{room}", stepInviteLine: "租約已建立，尚未邀請{name}", stepLapsed: "{name}的邀請已失效", stepSignLine: "{name}已加入・尚未簽約",
     confirm: "確認已繳款", vacant: "找新租客", renewal: "詢問續約意願", early: "提早找租客",
     yourStep: "待你處理・{step}", reReport: "等租客{name}重新回報", overdueTurn: "等租客{name}繳款",
     reported: "已回報・待確認", vacantBadge: "待出租", earlyBadge: "即將空出",
@@ -130,6 +133,8 @@ const todayCopy = {
     rentals: "Rentals and leases", checked: "{areas} have been checked. Nothing needs action.",
     signCompany: "sign for the company", signLine: "{name}, sign by {date}", signBy: "Sign by {date}", waitCompanySign: "Waiting for {name} to sign for the company",
     waitSign: "Waiting for {name} to sign", waitSignMany: "Waiting for {count} people to sign",
+    stepCreate: "create the lease", stepInvite: "invite the tenant", stepSign: "get the lease signed", stepJoin: "Waiting for {name} to join",
+    stepCreateLine: "{name} has joined · {room}", stepInviteLine: "Lease created. {name} hasn't been invited yet", stepLapsed: "{name}'s invitation is no longer valid", stepSignLine: "{name} has joined · lease not yet signed",
     confirm: "Confirm payment", vacant: "Find a new tenant", renewal: "Ask about renewal", early: "Find a tenant early",
     yourStep: "Your turn · {step}", reReport: "Waiting for the tenant{name} to submit payment details again", overdueTurn: "Waiting for the tenant{name} to pay",
     reported: "Payment details submitted · awaiting confirmation", vacantBadge: "Vacant", earlyBadge: "Available soon",

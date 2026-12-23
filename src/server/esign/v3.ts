@@ -97,6 +97,9 @@ export const SIGNING_AUTHORIZE_SQL = "SELECT public.b017_authorize($1::uuid,$2::
  * `missing` = the tenants and owners who have not signed, joined or not. */
 export type OpenSigningRow = { leaseId: string; versionId: string; place: string; tenantName: string | null; signBy: string; timezone: string;
   mine: boolean; companySigner: string | null; missing: { role: "tenant" | "owner"; name: string | null }[] };
+/** A signing (alias v) that people can still sign now. */
+export const OPEN_VERSION_SQL = `v.state->>'v3'='true' AND v.status IN ('sent','partially_signed')
+            AND v.sign_by > clock_timestamp() AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb`;
 /** $1 org, $2 the viewer: every signing of the company that somebody still has to sign, the viewer's own first. */
 export const OPEN_SIGNINGS_SQL = `SELECT ec.lease_id::text AS "leaseId", v.id::text AS "versionId", concat_ws(' ', p.name, u.label, r.label) AS place,
                 (SELECT string_agg(tc.display_name, '、' ORDER BY lp.role, tc.id) FROM lease_parties lp
@@ -117,8 +120,7 @@ export const OPEN_SIGNINGS_SQL = `SELECT ec.lease_id::text AS "leaseId", v.id::t
                    UNION SELECT w->>'role', w->>'contactId'
                      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.state->'pendingSigners')='array' THEN v.state->'pendingSigners' ELSE '[]'::jsonb END) w) w
              LEFT JOIN contacts c ON c.id=CASE WHEN w.contact ~ '^[0-9a-f-]{36}$' THEN w.contact::uuid END AND c.org_id=ec.org_id) others
-          WHERE ec.org_id=$1 AND v.state->>'v3'='true' AND v.status IN ('sent','partially_signed')
-            AND v.sign_by > clock_timestamp() AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
+          WHERE ec.org_id=$1 AND ${OPEN_VERSION_SQL}
             AND (company.id IS NOT NULL OR jsonb_array_length(others.missing)>0)
           ORDER BY mine DESC, v.sign_by, v.id LIMIT 200`;
 

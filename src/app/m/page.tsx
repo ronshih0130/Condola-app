@@ -19,12 +19,12 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const session = await guardEffectiveSession(await getSession(), "dash.view");
   if (await brandV3EnabledForOrg(session.orgId)) {
     // B3A-TODAY-NUM interim rule: 未結餘額, 報修 and 出租 stay below the large number until their destination pages show them.
-    const [{ turns, monthly, interim, failed, signings, urgent }, setup, query] = await Promise.all([
+    const [{ turns, monthly, interim, failed, signings, leaseSteps, urgent }, setup, query] = await Promise.all([
       readTodayPage(session),
       session.role === "admin" || session.role === "manager" ? readTodayTurn(async () => ({ state: "ready" as const, setup: await readSetupStep(session) }), "setup") : undefined,
       searchParams,
     ]);
-    return <><UrgentItemsSection session={session} read={urgent} /><TodayPage session={session} turns={signings.state === "ready" ? { ...turns, signings } : turns} monthly={monthly} interim={interim} figuresFailed={failed} setup={setup?.state === "ready" ? setup.setup : undefined} setupFailed={setup?.state === "unavailable" || signings.state === "unavailable"} query={query} /></>;
+    return <><UrgentItemsSection session={session} read={urgent} /><TodayPage session={session} turns={{ ...turns, ...(signings.state === "ready" ? { signings } : {}), ...(leaseSteps.state === "ready" ? { leaseSteps } : {}) }} monthly={monthly} interim={interim} figuresFailed={failed} setup={setup?.state === "ready" ? setup.setup : undefined} setupFailed={setup?.state === "unavailable" || signings.state === "unavailable" || leaseSteps.state === "unavailable"} query={query} /></>;
   }
   const [v2, query, data, setup] = await Promise.all([
     brandV2EnabledForOrg(session.orgId), searchParams, dashboard(session), readSetupStep(session),
