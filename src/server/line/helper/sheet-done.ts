@@ -8,6 +8,8 @@ export function helperSheetLiffId(env: Env = process.env, now = new Date()): str
   const id = env.HELPER_SHEET_LIFF_ID ?? "";
   return LIFF_ID.test(id) && helperWindow(env, now) ? id : null;
 }
+/** The page behind the sheet. Its query names the group and, for a card, the repair. */
+export const HELPER_SHEET_PATH = "/t/repair/new";
 export const SHEET_DONE_PATH = "/liff/sheet/done";
 /** 「回到群組」 is only for LINE's own browser: elsewhere there is no window to close. */
 export const inLine = (userAgent: string | null) => / Line\/\d/.test(userAgent ?? "");

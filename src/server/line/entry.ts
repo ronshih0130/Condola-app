@@ -18,6 +18,7 @@ import { unifiedChannelOn, parseLiffSelectors, type LiffSelectors } from "./liff
 import { resolveLocalLineSecret } from "./secrets";
 import { vendorScopeOn } from "./vendor-scope";
 import { providerUserHash, type SecretResolver } from "./webhook";
+import { HELPER_SHEET_PATH, helperSheetLiffId } from "./helper/sheet-done";
 import { rememberVerifiedRecipientOn } from "./recipient";
 
 export type EntryAdmission = { scopes: { org_id: string; persona: LinePersona }[];
@@ -139,12 +140,15 @@ export async function resolveLiffEntry(input: { selectors: LiffSelectors; admiss
  return config;
 }
 const absent = () => new NextResponse(null, { status: 404, headers: privateHeaders });
-export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntryAdmission; resolve?: typeof resolveLiffEntry; legacyPersona?: LinePersona } = {}) {
- const admit = deps.admission ?? unifiedEntryAdmission, resolve = deps.resolve ?? resolveLiffEntry;
+export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntryAdmission; resolve?: typeof resolveLiffEntry; legacyPersona?: LinePersona;
+ /** PLT-78-AC4: the second LIFF app at /liff/sheet. Returns its own id, or null = there is no such address. */
+ sheet?: () => string | null } = {}) {
+ const admit = deps.admission ?? unifiedEntryAdmission, resolve = deps.resolve ?? resolveLiffEntry, sheetId = deps.sheet ?? helperSheetLiffId;
  return {
   GET: (request: Request) => lineResponse(async () => {
+   const sheet = deps.sheet ? sheetId() : null; if (deps.sheet && !sheet) return absent();
    const admission = await admit().catch(() => null); if (!admission) return absent();
-   let liffId = admission.channel.liff_id;
+   let liffId = sheet ?? admission.channel.liff_id;
    if (deps.legacyPersona) {
     const legacy = await lineTransaction(async c => (await c.query<{ liff_id: string }>(`SELECT CASE $2 WHEN 'tenant' THEN liff_id_tenant WHEN 'owner' THEN liff_id_owner WHEN 'vendor' THEN liff_id_vendor END liff_id FROM line_channels WHERE id=$1`, [admission.channel.id, deps.legacyPersona])).rows[0]);
     if (!legacy?.liff_id) return absent();
@@ -157,7 +161,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    }
    let externalStaff = false;
    const externalMarker = cookie(request, LINE_EXTERNAL_COOKIE);
-   if (externalMarker && proof && !recovered) {
+   if (externalMarker && !sheet && proof && !recovered) {
     const { staffExternalProof } = await import("./switch");
     const token = cookie(request, SESSION_COOKIE) ?? "";
     if (externalMarker === staffExternalProof(proof, token)) externalStaff = await lineTransaction(async c => {
@@ -168,22 +172,22 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW", copy = lineTenantCopy(locale);
    const fallbackPanel = `<a href="/login">${escapeLineHtml(copy.fallback)}</a><p id="line-status" role="status">${escapeLineHtml(copy.unavailable)}</p>`;
    const loadCopy = brandV3TenantHomeCopy(locale);
-   const loadFailedPanel = `<p role="status">${escapeLineHtml(loadCopy.readFailed)}</p><a id="line-load-retry" class="line-primary" href="/liff">${escapeLineHtml(loadCopy.retry)}</a>`;
-   const joinCsrfPrefix = !deps.legacyPersona && request.headers.get("cookie")?.includes(phoneCsrfPrefix()) ? phoneCsrfPrefix() : undefined;
-   const payload = JSON.stringify({ unified: true, externalStaff, fallbackPanel, loadFailedPanel, liffId, joinCsrfPrefix, ...(deps.legacyPersona ? { alias: deps.legacyPersona } : {}), csrf: proof?.csrf ?? "", ...(recovered ? { recoveredProof: true } : {}), reauthCopy: lineManageReauthCopy() }).replace(/</g, "\\u003c");
+   const loadFailedPanel = `<p role="status">${escapeLineHtml(loadCopy.readFailed)}</p><a id="line-load-retry" class="line-primary" href="${sheet ? "/liff/sheet" : "/liff"}">${escapeLineHtml(loadCopy.retry)}</a>`;
+   const joinCsrfPrefix = !deps.legacyPersona && !sheet && request.headers.get("cookie")?.includes(phoneCsrfPrefix()) ? phoneCsrfPrefix() : undefined;
+   const payload = JSON.stringify({ unified: true, ...(sheet ? { entry: "sheet" } : {}), externalStaff, fallbackPanel, loadFailedPanel, liffId, joinCsrfPrefix, ...(deps.legacyPersona ? { alias: deps.legacyPersona } : {}), csrf: proof?.csrf ?? "", ...(recovered ? { recoveredProof: true } : {}), reauthCopy: lineManageReauthCopy() }).replace(/</g, "\\u003c");
    const html = `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="stylesheet" href="/brand/v2/theme.css"><link rel="stylesheet" href="/line-bootstrap.css"><title>${escapeLineHtml(makeT(locale)("i_login_title"))}</title></head><body><main class="auth-wrap"><div class="card pad" id="line-panel"><span class="line-entry-skeleton" aria-hidden="true"></span><span class="line-entry-skeleton short" aria-hidden="true"></span></div><noscript><div class="card pad">${fallbackPanel}</div></noscript></main><script type="application/json" id="line-bootstrap">${payload}</script><script src="/line-bootstrap.js" defer></script></body></html>`;
    const response = new NextResponse(html, { headers: { ...privateHeaders, "Content-Type": "text/html; charset=utf-8",
     // LIFF SDK (Ron 2026-11-28): allow only the LINE paths the pinned SDK loads itself (its extension scripts and
     // LUI bundle) and its translation host. LINE's analytics endpoint (uts) stays blocked on purpose.
     "Content-Security-Policy": "default-src 'none'; script-src 'self' https://static.line-scdn.net/liff/edge/2/ https://static.line-scdn.net/lui/edge/versions/1.13.0/; style-src 'self'; img-src 'self'; connect-src 'self' https://api.line.me https://access.line.me https://liff.line.me https://liffsdk.line-scdn.net; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" } });
-   if (externalMarker) response.cookies.set(cookieName(LINE_EXTERNAL_COOKIE), "", { path: "/liff", maxAge: 0, secure: true, httpOnly: true, sameSite: "lax" });
+   if (externalMarker && !sheet) response.cookies.set(cookieName(LINE_EXTERNAL_COOKIE), "", { path: "/liff", maxAge: 0, secure: true, httpOnly: true, sameSite: "lax" });
    if (proof && !recovered) { lineCookie(response, LINE_BROWSER_COOKIE, proof.browser); lineCookie(response, LINE_CSRF_COOKIE, proof.csrf, false); }
    return response;
   }),
   POST: (request: Request) => lineResponse(async () => {
    const admission = await admit().catch(() => null); if (!admission) return absent();
    const b = await body(request);
-   if (Object.keys(b).some(key => !["query", "csrf", "idToken", "alias"].includes(key))) rejectLine(400, "invalid_request");
+   if (Object.keys(b).some(key => !["query", "csrf", "idToken", "alias", "entry"].includes(key))) rejectLine(400, "invalid_request");
    if (b.alias !== undefined && !["tenant", "owner", "vendor"].includes(b.alias)) rejectLine(400, "invalid_request");
    // Only this exact callback marker can resume without the SDK. Resolve the real
    // handle from HttpOnly cookies and require the same browser and verified tenant invite.
@@ -204,6 +208,10 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    }
    const selectors = parseLiffSelectors(b.query ?? "", b.alias as LinePersona | undefined);
    if (selectors.kind === "handoff") rejectLine(400, "invalid_request");
+   // The sheet starts one sign-in only: a tenant, one company, the helper's form. No flow, invitation or other page passes through it.
+   if (b.entry !== undefined && (b.entry !== "sheet" || b.alias !== undefined || selectors.kind !== "portal" || selectors.portal !== "tenant" || selectors.mode
+    || !selectors.next?.startsWith(`${HELPER_SHEET_PATH}?`))) rejectLine(400, "invalid_request");
+   if (b.entry !== undefined && !sheetId()) return absent();
    let proof: BrowserProof, fresh = false, recovered = false;
    try { proof = browserProof(request); } catch {
     if (selectors.kind === "flow") {
@@ -226,3 +234,4 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
  };
 }
 export const unifiedLiffHandlers = createUnifiedLiffHandlers();
+export const sheetLiffHandlers = createUnifiedLiffHandlers({ sheet: helperSheetLiffId });

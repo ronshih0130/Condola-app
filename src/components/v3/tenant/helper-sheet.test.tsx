@@ -4,6 +4,8 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { helperSheetCopy } from "@/i18n/lanes/line-helper";
+import { handoffReturnPath } from "@/server/line/handoff-return";
+import { helperLinks, helperSheetPath } from "@/server/line/helper/links";
 import { helperSheetLiffId, inLine, sheetDonePage } from "@/server/line/helper/sheet-done";
 import { HelperSheet, type HelperSheetProps } from "./helper-sheet";
 
@@ -32,4 +34,18 @@ test("PLT-78-AC4 「回到群組」: only inside LINE, only during the test, and
   const page = sheetDonePage(env, now), html = await page.text();
   assert.equal(page.status, 200); assert.match(html, /報修已送出/); assert.match(html, /data-liff="1234567890-sheet"/); assert.match(page.headers.get("cache-control")!, /no-store/);
   assert.match(readFileSync("public/helper-sheet-done.js", "utf8"), /isInClient\(\)\) liff\.closeWindow\(\)/);
+});
+test("PLT-78-AC4 the link names one group and one card, for tenants only; the sheet's own LIFF app opens it once that has an id", () => {
+  const one = "11111111-1111-4111-8111-111111111111", two = "22222222-2222-4222-8222-222222222222", found = { orgId: one, setupId: two };
+  for (const path of [helperSheetPath(two), helperSheetPath(two, one)]) {
+    assert.equal(handoffReturnPath("tenant", path), path); for (const persona of ["owner", "vendor"] as const) assert.equal(handoffReturnPath(persona, path), null);
+  }
+  for (const bad of ["/t/repair/new", "/t/repair/new?card=" + one, "/t/repair/new?group=1", `/t/repair/new?group=${two}&card=`, `/t/repair/new?group=${two}&card=1`, `/t/repair/new?group=${two}&card=${one}&x=1`,
+    `/t/repair/new?group=${two}&group=${one}`, `/t/repair/new?group=${two}&lease=${one}`, `/t/repair/new/?group=${two}`, `/t/repair/newer?group=${two}`, `/t/repair/new?group=${two}0`, `/t/repair/new?group=%20${two}`])
+    assert.equal(handoffReturnPath("tenant", bad), null, bad);
+  const entry = { mode: "unified" as const, liffId: "1234567890-main" }, form = (...rest: [string | null, string | null]) => new URL(helperLinks(entry, found, ...rest).form!);
+  assert.equal(form(one, null).pathname, "/1234567890-main"); assert.equal(form(one, "1234567890-sheet").pathname, "/1234567890-sheet");
+  assert.equal(form(one, null).searchParams.get("next"), `/t/repair/new?group=${two}&card=${one}`); assert.equal(form(null, null).searchParams.get("next"), `/t/repair/new?group=${two}`);
+  const all = helperLinks(entry, found, one, "1234567890-sheet"); for (const url of [all.explain, all.repairs]) assert.equal(new URL(url!).pathname, "/1234567890-main", "only the form is a sheet");
+  assert.equal(new URL(helperLinks({ mode: "legacy", liffId: "1234567890-main" }, found, one, "1234567890-sheet").form!).pathname, "/1234567890-main");
 });

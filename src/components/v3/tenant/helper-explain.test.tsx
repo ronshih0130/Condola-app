@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { helperDraftInput } from "@/server/b088-visit-rules";
 import { helperTenantAudience } from "@/server/helper-report";
 import { handoffReturnPath } from "@/server/line/handoff-return";
-import { HELPER_PATHS, helperLinks } from "@/server/line/helper/links";
+import { HELPER_PATHS, helperLinks, helperSheetPath } from "@/server/line/helper/links";
 import { helperExplainCopy } from "@/i18n/lanes/line-helper";
 import type { Session } from "@/server/types";
 import { HelperExplainPage } from "./helper-explain";
@@ -38,19 +38,19 @@ test("PLT-69 only a tenant, on staging, before the end of the test", () => {
   for (const over of [{ CONDOLA_ENV: "production" }, { HELPER_GROUP_TEST_UNTIL: undefined }, { HELPER_GROUP_TEST_UNTIL: "2026-12-21T00:00:00Z" }])
     assert.equal(helperTenantAudience(person("tenant"), { ...env, ...over }, now), false);
 });
-test("PLT-60 the three button addresses: fixed, for tenants only, and naming nobody", () => {
+test("PLT-60 the button addresses: fixed, for tenants only, and naming nobody", () => {
   const org = "11111111-1111-4111-8111-111111111111";
   for (const path of Object.values(HELPER_PATHS)) {
     assert.equal(handoffReturnPath("tenant", path), path);
     assert.equal(handoffReturnPath("owner", path), null); assert.equal(handoffReturnPath("vendor", path), null);
     assert.equal(handoffReturnPath("tenant", `${path}${path.includes("?") ? "&" : "?"}x=1`), null);
   }
-  for (const mode of ["unified", "legacy"] as const) for (const [name, url] of Object.entries(helperLinks({ mode, liffId: "1234567890-local" }, org))) {
+  for (const mode of ["unified", "legacy"] as const) for (const [name, url] of Object.entries(helperLinks({ mode, liffId: "1234567890-local" }, { orgId: org, setupId: org }))) {
     const params = new URL(url!).searchParams;
-    assert.equal(params.get("next"), HELPER_PATHS[name as keyof typeof HELPER_PATHS]);
+    assert.equal(params.get("next"), { ...HELPER_PATHS, form: helperSheetPath(org) }[name]);
     assert.deepEqual([...params.keys()].sort(), mode === "unified" ? ["next", "org", "portal"] : ["next", "org"]);
   }
-  assert.deepEqual(helperLinks(null, org), { explain: null, form: null, repairs: null });
+  assert.deepEqual(helperLinks(null, { orgId: org, setupId: org }), { explain: null, form: null, repairs: null });
 });
 test("PLT-60 「修改」 fills the existing form without its error line, and never chooses how the visit happens", () => {
   const labels = { heading: "h", short: "s", titlePlaceholder: "", detail: "d", submit: "go", required: "r", visitLabel: "v", home: "home", entry: "entry",
