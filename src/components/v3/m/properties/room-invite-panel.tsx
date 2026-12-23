@@ -7,6 +7,7 @@ import { staffInviteCopy } from "../../../../i18n/staff-invite";
 import { errorText } from "../../../../i18n/errors";
 import { PhoneField } from "../../../phone-field";
 import { actionMgt172RoomInvite } from "../../../../server/mgt172-actions";
+import { normalizePhone } from "../../../../server/lease-rules";
 import { startPortalCopy } from "../../../../lib/portal-copy";
 import { inviteQrSvg } from "../../../../lib/staff-invite-qr";
 import { RoomInviteHeadV4, RoomInviteLinkV4 } from "../../../v4/room-invite";
@@ -24,8 +25,8 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
   const [result, setResult] = useState<{url:string;name:string} | null>(null);
   const [copied, setCopied] = useState(false), [qr, setQr] = useState(false), [copyFailed,setCopyFailed]=useState(false);
   // Read when it opens, so the first paint is the same in both looks.
-  const [v4, setV4] = useState(false), [noName, setNoName] = useState(false);
-  function close() { dialog.current?.close(); trigger.current?.focus(); setResult(null); setCopied(false); setQr(false); setCopyFailed(false); setError(""); setNoName(false); router.refresh(); }
+  const [v4, setV4] = useState(false), [noName, setNoName] = useState(false), [badPhone, setBadPhone] = useState("");
+  function close() { dialog.current?.close(); trigger.current?.focus(); setResult(null); setCopied(false); setQr(false); setCopyFailed(false); setError(""); setNoName(false); setBadPhone(""); router.refresh(); }
   return <>
     <button ref={trigger} className="btn o" type="button" data-testid="mgt172-room-invite-open" onClick={() => { setV4(document.documentElement.hasAttribute("data-brand-v4")); dialog.current?.showModal(); }}>{invite.text("invite")}</button>
     <dialog ref={dialog} className="v3-invite-dialog mgt172-invite-dialog" aria-label={invite.text("title", {place})}
@@ -40,9 +41,15 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
         <button type="button" className="btn pri" data-testid="mgt172-room-done" onClick={close}>{t("s_7ec846c")}</button>
       </> : <>
         {v4 ? <RoomInviteHeadV4 title={invite.text("title", {place})} locale={locale} disabled={pending} onClose={close} /> : <h2>{invite.text("title", {place})}</h2>}
-        <form data-testid="mgt172-room-invite-form" onSubmit={async event => {
+        <form data-testid="mgt172-room-invite-form" onInput={event => { if ((event.target as HTMLInputElement).name === "tenantPhone") setBadPhone(""); }} onSubmit={async event => {
           event.preventDefault();
           if (busy.current) return;
+          const phone = String(new FormData(event.currentTarget).get("tenantPhone") ?? "");
+          if (v4 && !normalizePhone(phone, code)) {
+            setBadPhone(t(!phone.trim() ? "i_required" : code === "+886" ? "i_phone_mobile" : "i_phone"));
+            event.currentTarget.querySelector<HTMLInputElement>('[name="tenantPhone"]')?.focus();
+            return;
+          }
           busy.current = true; setPending(true); setError("");
           try {
             const next = await actionMgt172RoomInvite(new FormData(event.currentTarget));
@@ -62,7 +69,8 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
               onInvalid: (event: React.FormEvent<HTMLInputElement>) => { event.preventDefault(); setNoName(true); event.currentTarget.focus(); } } : {})}/>
           {noName && <p className="v3-invite-field-err" id={`mgt172-name-err-${targetId}${instance}`} role="alert">{t("i_required")}</p>}
           <label className="f">{t("s_522cf12")}</label>
-          <PhoneField name="tenantPhone" testId="mgt172-room-phone" callingCode={code} onCallingCode={setCode} />
+          <PhoneField name="tenantPhone" testId="mgt172-room-phone" callingCode={code} onCallingCode={next => { setCode(next); setBadPhone(""); }} invalid={Boolean(badPhone)} />
+          {badPhone && <p className="v3-invite-field-err" role="alert" data-testid="mgt172-room-phone-error">{badPhone}</p>}
           {/* MGT-177-AC2: Email is optional (audit P-7); existing key i_owner_email_opt 「（選填）」. */}
           <label className="f" htmlFor={`mgt172-email-${targetId}${instance}`}>Email{locale === "en" ? " " : ""}{t("i_owner_email_opt")}</label>
           <input id={`mgt172-email-${targetId}${instance}`} type="email" className="inp" name="tenantEmail" data-testid="mgt172-room-email"/>
