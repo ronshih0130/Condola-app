@@ -16,6 +16,7 @@ import { addCoTenant, coTenantOptions, removeCoTenant, type AddCoTenant } from "
 import { query, tx, withClient } from "./db";
 import { createTicket, postMessage } from "./domain";
 import { testMailCatalog } from "./esign/mail-v3-fixture";
+import { EsignFlow } from "./esign/flow";
 import { EsignFlowV3 } from "./esign/v3";
 import { ORG_ID, ORG2_ID } from "./ids";
 import { commitImportBatch } from "./import-batch";
@@ -36,8 +37,9 @@ import type { Session } from "./types";
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, cleanup: Awaited<ReturnType<typeof setup>>;
 let manager: Session, pdf: Uint8Array;
 const prior = { paper: process.env.PAPER_CONTRACT_V3_ENABLED, esign: process.env.ESIGN_ENABLED, mail: process.env.ESIGN_V3_MAIL_ENABLED };
+let code = "";
 const flow = new EsignFlowV3({ font: () => readFile("public/fonts/DroidSansFallback-subset.ttf"), enabled: () => true, secret: randomUUID(),
-  catalog: { code: testMailCatalog.code, signing: null }, mail: async () => ({ ok: true, provider: "cloudflare", messageId: randomUUID() }) });
+  catalog: { code: testMailCatalog.code, signing: null }, mail: async message => { code = /TEST (\d{6})/.exec(message.text ?? "")?.[1] ?? code; return { ok: true, provider: "cloudflare", messageId: randomUUID() }; } });
 const one = async (sql: string, args: unknown[] = []) => (await query(sql, args)).rows[0];
 const id = async (sql: string, args: unknown[] = []) => (await one(sql, args)).id as string;
 const flag = (on: boolean) => query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('cotenant_portal_invite',$2::boolean) WHERE id=$1", [ORG_ID, on]);
@@ -87,20 +89,28 @@ const card = async (l: string, by = staff) => { const page = await readMgt180Lea
 /** The tenant's own database role and rules, as every page and route has them. */
 const rows = (who: Session, sql: string, args: unknown[]) => tx(who.userId, async c => (await c.query(sql, args)).rows, requireOrgScope(who));
 const flowError = (key: string) => (error: unknown) => (error as { key?: string }).key === key || assert.fail(String((error as Error)?.message));
-const fixtureBytes = Buffer.from("Fixture"), fixtureDigest = createHash("sha256").update(fixtureBytes).digest("hex");
-/** A signing as it stands in `status`; how it got there is the signing tests' business, so the transition rules rest here. */
-async function signing(l: Made, status: string, on?: Client) {
-  const c = on ?? new Client({ connectionString: clone.url });
-  if (!on) { await c.connect(); await c.query("BEGIN"); }
-  try {
-    const caseId = (await c.query("INSERT INTO esign_cases(org_id,lease_id,created_by,retention_until) VALUES($1,$2,$3,'infinity') RETURNING id::text", [ORG_ID, l.id, staff.userId])).rows[0].id, version = randomUUID();
-    await c.query("SET LOCAL session_replication_role = replica");
-    await c.query(`INSERT INTO esign_versions(id,case_id,status,body,pdf_bytes,content_digest,state,retention_until,void_reason,voided_by,voided_at)
-      VALUES($1,$2,$3::text,'Fixture',$4,$5,$6::jsonb,'infinity',CASE WHEN $3::text='voided' THEN 'Fixture' END,CASE WHEN $3::text='voided' THEN $7::uuid END,CASE WHEN $3::text='voided' THEN now() END)`,
-      [version, caseId, status, fixtureBytes, fixtureDigest, JSON.stringify({ id: version, body: "Fixture", documentDigest: fixtureDigest, status: status === "partially_signed" ? "signing" : status }), staff.userId]);
-    await c.query("SET LOCAL session_replication_role = DEFAULT");
-    if (!on) await c.query("COMMIT");
-  } finally { if (!on) await c.end(); }
+const send = async (l: Made) => ({ leaseId: l.id, pair: "company_tenant" as const, foreign: [], pdf, preparedTerms: (await flow.sendForm(staff, l.id)).preparedTerms });
+/** A signing that was started and never sent. */
+async function draft(l: Made, c: Pick<Client, "query">) {
+  const caseId = (await c.query("INSERT INTO esign_cases(org_id,lease_id,created_by,retention_until) VALUES($1,$2,$3,'infinity') RETURNING id::text", [ORG_ID, l.id, staff.userId])).rows[0].id, version = randomUUID();
+  const bytes = Buffer.from("Fixture"), digest = createHash("sha256").update(bytes).digest("hex");
+  await c.query("INSERT INTO esign_versions(id,case_id,body,pdf_bytes,content_digest,state,retention_until) VALUES($1,$2,'Fixture',$3,$4,$5::jsonb,'infinity')",
+    [version, caseId, bytes, digest, JSON.stringify({ id: version, body: "Fixture", documentDigest: digest, status: "draft" })]);
+}
+/** A real signing between the company and the lease's tenants, as far as `status`. */
+async function signing(l: Made, status: "sent" | "partially_signed" | "voided") {
+  await flow.send(staff, await send(l));
+  const made = await one(`SELECT c.id::text AS "caseId", v.id::text AS "versionId" FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id WHERE c.lease_id=$1`, [l.id]) as { caseId: string; versionId: string };
+  if (status === "voided") await flow.step(staff, { ...made, type: "void", reason: "Fixture" });
+  if (status === "partially_signed") {
+    await flow.step(staff, { ...made, type: "consent" });
+    await flow.step(staff, { ...made, type: "email" });
+    await flow.step(staff, { ...made, type: "confirm", response: code });
+    const { digest } = await new EsignFlow({ enabled: () => true }).pdf(staff, made.caseId, made.versionId, false, 1);
+    await flow.step(staff, { ...made, type: "review" });
+    await flow.step(staff, { ...made, type: "sign", digest, ip: "127.0.0.1", userAgent: "fixture", strokes: [[{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 5 }]] });
+  }
+  assert.equal((await one("SELECT status FROM esign_versions WHERE id=$1", [made.versionId])).status, status);
 }
 /** Waits until something is really blocked by this connection. */
 async function waiting(c: Client) {
@@ -175,8 +185,9 @@ test("MGT-204-AC4/AC5: which leases take another tenant, and the one reason why 
     ["not sent, as the wizard saves it", await lease({ status: "pending_signature", esign: "sent" }), { add: { paper: false }, remove: {}, invited: [] }],
     ["imported", await lease(), { add: { paper: true }, remove: {}, invited: [] }],
   ];
-  for (const status of ["draft", "sent", "partially_signed"]) {
-    const l = await lease({ status: "pending_signature", esign: "sent" }); await signing(l, status);
+  for (const status of ["draft", "sent", "partially_signed"] as const) {
+    const l = await lease({ status: "pending_signature", esign: "sent" });
+    if (status === "draft") await withClient(c => draft(l, c)); else await signing(l, status);
     cases.push([`signing ${status}`, l, { add: { blocked: "unfinished", paper: false }, remove: {}, invited: [] }]);
   }
   const voided = await lease({ status: "pending_signature", esign: "sent" }); await signing(voided, "voided");
@@ -455,7 +466,6 @@ test("MGT-204-AC11: pressing twice, or two people at once, adds one person", asy
 });
 
 test("MGT-204-AC5: adding while a signing is being sent: whichever is first wins, and no signing goes out without a tenant", async () => {
-  const send = async (l: Made) => ({ leaseId: l.id, pair: "company_tenant" as const, foreign: [], pdf, preparedTerms: (await flow.sendForm(staff, l.id)).preparedTerms });
   const first = await lease({ status: "pending_signature", esign: "sent" }), prepared = await send(first);
   await add(first, fresh());
   await assert.rejects(flow.send(staff, prepared), "the text was prepared for one tenant");
@@ -468,7 +478,7 @@ test("MGT-204-AC5: adding while a signing is being sent: whichever is first wins
   const third = await lease({ status: "pending_signature", esign: "sent" });
   const late = await during(async c => {
     await c.query("SELECT 1 FROM leases WHERE id=$1 FOR UPDATE", [third.id]);
-    await signing(third, "draft", c);
+    await draft(third, c);
   }, () => addCoTenant(staff, input(third, fresh())));
   assert.equal(late.state, "unfinished");
   assert.equal((await people(third.id)).length, 1);
