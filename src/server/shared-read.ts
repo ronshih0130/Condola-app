@@ -1,5 +1,5 @@
 import type { Client } from "pg";
-import { FlowError, logServerError, sqlStateForLog } from "./errors";
+import { FlowError, logServerError } from "./errors";
 import type { PageTransaction } from "./page-connection";
 
 type Open<P> = { client: Client; prepared: P; startedAt: number; settings: ReadSettings; end: (error?: unknown) => void; done: Promise<void> };
@@ -20,8 +20,6 @@ export type Answers<T> = { [K in keyof T]?: PromiseSettledResult<T[K]> };
 
 const rejected = (reason: unknown) => ({ status: "rejected", reason }) as const;
 const sameSettings = (a: ReadSettings, b: ReadSettings) => a.limit === b.limit && a.seqscan === b.seqscan;
-/** The transaction had already failed, so the database did not run this statement. */
-const notRun = (error: unknown) => sqlStateForLog(error) === "25P02";
 
 /**
  * One transaction that several reads of one page load share, one statement at a time.
@@ -88,8 +86,9 @@ export class SharedRead<P> {
 
   /**
    * Several lists, in the order given. On a pipelined connection they are sent together; otherwise one after the other.
-   * Each gets its own answer. When one fails, the lists before it keep their rows and those behind it, which the database
-   * did not run, are asked again in a new transaction, with its own permission answers.
+   * Each gets its own answer. When one fails, the lists before it keep their rows and those behind it are asked again in
+   * a new transaction, with its own permission answers. Whatever came back for them is thrown away: PostgreSQL does not
+   * run them, but a pooler that lost its connection may run them on another one, without this person's user and role.
    * `then`: the settings the caller's next statement will need, set along with the last list.
    */
   all<T>(asks: Asks<P, T>, then?: ReadSettings): Promise<Answers<T>> {
@@ -114,16 +113,16 @@ export class SharedRead<P> {
         });
         left = [];
         const results = await this.send(open, sending, then);
-        const errors = results.flatMap((result, i) => result.status === "rejected" ? [i] : []);
-        // The one that broke the transaction; the others did not run.
-        const broke = errors.find(i => !notRun((results[i] as PromiseRejectedResult).reason)) ?? errors[0];
-        results.forEach((result, i) => {
-          const { key } = sending[i];
-          if (result.status === "rejected") { if (i !== broke) left.push(key); return; }
+        for (const [i, { key }] of sending.entries()) {
+          const result = results[i];
+          if (result.status === "rejected") {
+            answers[key] = rejected(await this.fail(open, result.reason));
+            left = sending.slice(i + 1).map(list => list.key);
+            break;
+          }
           try { answers[key] = { status: "fulfilled", value: asks[key]!.from(result.value as never, prepared) }; }
           catch (reason) { answers[key] = rejected(reason); }
-        });
-        if (broke !== undefined) answers[sending[broke].key] = rejected(await this.fail(open, (results[broke] as PromiseRejectedResult).reason));
+        }
       }
       return answers;
     });
@@ -141,12 +140,15 @@ export class SharedRead<P> {
         if (!rows[0]) throw new Error("Missing shared read row");
         return rows[0];
       }));
-      return (await Promise.all(asked)).at(-1);
+      const settled = await Promise.allSettled(asked), failed = settled.find(result => result.status === "rejected");
+      if (failed) throw failed.reason;
+      return (settled.at(-1) as PromiseFulfilledResult<unknown>).value;
     });
     if (open.client.pipeline) results.push(...await Promise.allSettled(sent.map(send => send())));
     else for (const send of sent) {
-      const failed = results.some(result => result.status === "rejected");
-      results.push(failed ? rejected(Object.assign(new Error("Not sent"), { code: "25P02" })) : (await Promise.allSettled([send()]))[0]);
+      const [result] = await Promise.allSettled([send()]);
+      results.push(result);
+      if (result.status === "rejected") break; // The rest is not sent.
     }
     if (lists.length) open.settings = then ?? lists[lists.length - 1].settings;
     return results;

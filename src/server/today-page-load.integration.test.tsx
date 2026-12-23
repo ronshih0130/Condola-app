@@ -37,6 +37,7 @@ import { disposableDbUrl } from "./test-disposable-db";
 import { readTodayPage, type TodayPageData } from "./today-page-load";
 import { readLeaseSteps } from "./today-lease-steps";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns } from "./today-v3";
+import { SharedRead, type Ask } from "./shared-read";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -477,18 +478,79 @@ test("合併的數字讀取失敗、重讀前角色改了：每個數字照新�
 
 test("維修和前面幾張清單慢到超過 10 秒：還沒開始的清單讀不到，數字和當月帳單照常，兩種送法一樣", async () => {
   const healthy = await together(staff.admin.session);
-  const sleeps: [match: (text: string, values: unknown[]) => boolean, seconds: number][] = [[FAULTS.repairs.match, 4.8], [FAULTS.overdue.match, 1.75], [FAULTS.payments.match, 1.75], [FAULTS.rentals.match, 1.75]];
-  const seconds = (text: string) => sleeps.find(([match]) => match(text, []))?.[1];
+  // The repairs' answer arrives after 6.4 s and three lists take 1.4 s each: the last of them starts at about 9.2 s and
+  // ends at about 10.6 s, so every limit here is at least half a second away.
+  const lists = (text: string) => (["overdue", "payments", "rentals"] as const).some(name => FAULTS[name].match(text, []));
   for (const on of [false, true]) {
     await pipeline(ORG_ID, on);
-    const load = await broken(text => seconds(text) !== undefined,
-      text => `SELECT q.* FROM (SELECT pg_sleep(${seconds(text)})) s, LATERAL (${text}) q`, () => together(staff.admin.session));
+    const original = Client.prototype.query;
+    let late = 0;
+    const watched = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
+      const answer = Reflect.apply(original, this, args);
+      if (!FAULTS.repairs.match(String(args[0]), [])) return answer;
+      late += 1;
+      return (answer as unknown as Promise<unknown>).then(async value => { await new Promise(resolve => setTimeout(resolve, 6_400)); return value; });
+    } as never);
+    let load: Load;
+    try {
+      load = await broken(lists, text => `SELECT q.* FROM (SELECT pg_sleep(1.4)) s, LATERAL (${text}) q`, () => together(staff.admin.session));
+    } finally { watched.mock.restore(); }
+    assert.equal(late, 1);
     for (const key of ["payments", "overdue", "rentals"] as const) assert.deepEqual(load.turns[key], healthy.turns[key], `${key}, ${on}`);
     // Their time to start (10 s) had passed; the figures' (15 s) had not.
     for (const key of ["bank", "monthClose", "reply", "repairs"] as const) assert.equal(load.turns[key]?.state, "unavailable", `${key}, ${on}`);
     assert.deepEqual([load.interim, load.monthly, load.failed], [healthy.interim, healthy.monthly, healthy.failed], `${on}`);
     assert.deepEqual([load.signings, load.urgent], [healthy.signings, { error: "too late" }]);
   }
+});
+
+test("連線中途換掉：出錯之後才回來的答案全部不用，重新問過，每張清單仍照這個人的身分", async () => {
+  await pipeline(ORG_ID, true);
+  const healthy = await together(staff.admin.session), original = Client.prototype.query;
+  // Behind a pooler that lost its server connection, the rest of a batch may land on another one: no BEGIN, user or role.
+  const other = new Client({ connectionString: process.env.DATABASE_URL });
+  await other.connect();
+  const lost = new WeakSet<Client>();
+  let cut = false;
+  const moved: string[] = [];
+  const watched = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
+    const text = String(args[0]);
+    if (lost.has(this) && text !== "ROLLBACK") { moved.push(text); return Reflect.apply(original, other, args); }
+    if (!cut && FAULTS.overdue.match(text, [])) {
+      cut = true; lost.add(this);
+      return (Reflect.apply(original, this, ["SELECT 1/0"]) as unknown as Promise<unknown>)
+        .catch(() => { throw Object.assign(new Error("terminating connection"), { code: "57P01" }); });
+    }
+    return Reflect.apply(original, this, args);
+  } as never);
+  let load: Load;
+  try { load = await together(staff.admin.session); } finally { watched.mock.restore(); await other.end(); }
+  assert.ok(moved.some(text => text.includes(RENTAL_TURNS_SQL)), "the rentals ran on the other connection");
+  assert.deepEqual(load.turns.overdue, unavailable);
+  assert.equal(load.turns.snoozes?.state, "ready");
+  assert.deepEqual(data(load), { ...data(healthy), turns: { ...data(healthy).turns, overdue: unavailable, snoozes: load.turns.snoozes } });
+});
+
+test("出錯之後的答案不算數：後面的清單在新的交易再問一次，前面的留著", async () => {
+  const sent: string[] = [];
+  let transactions = 0;
+  const shared = new SharedRead<string>(async work => {
+    const at = ++transactions;
+    const client = { pipeline: true, query: async (sql: string) => {
+      const name = /one|two|three|four/.exec(sql)?.[0] ?? "";
+      if (name) sent.push(`${name} ${at}`);
+      if (at === 1 && name === "two") throw Object.assign(new Error("lost"), { code: "57P01" });
+      if (at === 1 && name === "four") throw Object.assign(new Error("lost"), { code: "08006" });
+      return { rows: [{ v: `${name} ${at}` }] };
+    } } as unknown as Client;
+    await work({ client, opening: client, opened: async () => {} });
+  }, async () => "", Date.now() + 5_000);
+  const list = (name: string): Ask<string, string> => ({ limit: "2s", seqscan: "on", ask: () => ({ sql: name, values: [] }), from: row => (row as { v: string }).v });
+  const answers = await shared.all({ one: list("one"), two: list("two"), three: list("three"), four: list("four") });
+  await shared.close();
+  assert.deepEqual(sent, ["one 1", "two 1", "three 1", "four 1", "three 2", "four 2"]);
+  assert.equal(answers.two?.status, "rejected");
+  assert.deepEqual([answers.one, answers.three, answers.four].map(answer => answer?.status === "fulfilled" && answer.value), ["one 1", "three 2", "four 2"]);
 });
 
 /** The statements that read a list for someone the role check let through. The month's figure, the small counts and the

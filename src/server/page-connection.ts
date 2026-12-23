@@ -10,7 +10,8 @@ export type PageTransaction = { opening: Client; client: Client; opened: () => P
  * transaction did for itself. So a load holds at most this one, and never waits for a second while it holds it.
  *
  * `pipeline` (pg's own option): statements are sent without waiting for the answer to the one before. The server still
- * runs them one by one in the order sent, and after an error it runs nothing more of that transaction.
+ * runs them one by one in the order sent. PostgreSQL runs nothing more of a transaction after an error; behind a pooler
+ * the caller must not rely on that, and drops every answer that comes after a failed one.
  */
 export class PageConnection {
   private held?: Awaited<ReturnType<typeof openClient>>;
@@ -52,7 +53,9 @@ function sentTogether(client: Client): PageTransaction {
   const opened = async () => {
     const answers = unanswered ?? [];
     unanswered = null;
-    await Promise.all(answers);
+    // Every answer first: nothing is still on its way when the transaction is rolled back.
+    const failed = (await Promise.allSettled(answers)).find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
   };
   return { opening: { query } as unknown as Client, client, opened };
 }
