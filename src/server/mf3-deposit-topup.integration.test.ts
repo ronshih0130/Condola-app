@@ -245,15 +245,17 @@ test("TEN-52-AC3: top-ups are read by the tenants who signed the lease; an occup
     WHERE lp.org_id=$1 AND lp.lease_id=$2 AND c.user_id=$3`, [ORG_ID, otherLease, USERS.tenant2])).rows[0].contact_id as string;
   const signer = await view("tenant", "tenant");
   assert.ok(signer && signer.entries.length > 0, "there is a top-up to hide");
-  const party = (await db.query("INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'occupant') RETURNING id", [ORG_ID, lease, contact])).rows[0].id as string;
+  const join = (role: "occupant" | "co_tenant") => db.query("INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, lease, contact, role]);
+  const leave = () => db.query("DELETE FROM public.lease_parties WHERE org_id=$1 AND lease_id=$2 AND contact_id=$3", [ORG_ID, lease, contact]);
   try {
+    await join("occupant");
     await assert.rejects(view("tenant2", "tenant"), code("42501"));
     assert.deepEqual(await depositTopupView(session("tenant2", "tenant"), lease, { v3 }), { state: "forbidden" });
     // The same person as a second signer reads exactly what the first one does.
-    await db.query("UPDATE public.lease_parties SET role='co_tenant' WHERE id=$1", [party]);
+    await leave(); await join("co_tenant");
     assert.deepEqual(await view("tenant2", "tenant"), signer);
   } finally {
-    await db.query("DELETE FROM public.lease_parties WHERE id=$1", [party]);
+    await leave();
   }
   await assert.rejects(view("tenant2", "tenant"), code("42501"));
 });
