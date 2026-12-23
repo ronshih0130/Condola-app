@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { tenantPayRead } from "./b090-tenant-pay-reader";
+import { payHistoryLines } from "./b090-tenant-pay-rules";
+import { buildStoredConsent } from "./consent";
 import { tx } from "./db";
 import { cloneTestDatabase } from "./test-database-clone";
+import type { Session } from "./types";
 
 // TEN-52-AC3 (W11, H10): what app.tenant_lease_payments gives each tenant of a shared lease. Made-up data only.
 const org = randomUUID(), property = randomUUID(), unit = randomUUID(), lease = randomUUID(), staff = randomUUID();
@@ -104,6 +108,27 @@ test("the second tenant: a roommate's report is an amount and a month, and only 
   assert.deepEqual(short(rows), ["2027-01 roommate confirmed 2500", "2027-01 company confirmed 3000", "2027-01 bank confirmed 4500",
     "2027-02 own submitted 400", "2027-02 bank confirmed 500", "2027-02 own confirmed 1000"]);
   assert.deepEqual(rows.filter(row => row.kind === "roommate"), [{ kind: "roommate", status: "confirmed", id: null, month: "2027-01", amount: 2500, paid_on: null, submitted: false, reason: null }]);
+});
+
+test("the page reads this list: one line per bill month, whoever paid", async () => {
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('tenant_payment_history',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [org]);
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"tenant_payment_history":true}'::jsonb WHERE id=$1`, [org]);
+  const consent = buildStoredConsent("signup"), read: Record<string, unknown[]> = {};
+  for (const [name, one] of [["first", first], ["second", second]] as const) {
+    await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",
+      [one.user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+    const sessionId = randomUUID();
+    await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, one.user, randomUUID()]);
+    const session: Session = { userId: one.user, sessionId, email: "", name: "fixture", kind: "tenant", role: null, orgId: org, liveOrgId: org, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent };
+    const page = await tenantPayRead(session, lease);
+    assert.equal(page.state, "ready");
+    if (page.state !== "ready") return;
+    assert.equal(page.bill.balanceMinor, 8500);
+    read[name] = payHistoryLines(page.pay.months, page.pay.billMonths).map(line => [line.month, line.status, line.amountMinor, line.reports.map(r => r.by)]);
+  }
+  assert.deepEqual(read.first, [["2027-02", "submitted", 2100, ["own", "bank", "own", "roommate"]], ["2027-01", "confirmed", 10000, ["bank", "own", "company", "own", "own"]]]);
+  assert.deepEqual(read.second, [["2027-02", "submitted", 1900, ["own", "own", "bank"]], ["2027-01", "confirmed", 10000, ["bank", "company", "roommate"]]]);
 });
 
 test("nobody else gets a row, and no private column exists to read", async () => {

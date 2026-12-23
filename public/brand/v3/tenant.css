@@ -61,6 +61,9 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary { displa
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow summary::-webkit-details-marker { display:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow ul { margin:0 0 8px; padding:0; list-style:none; display:grid; gap:4px; color:var(--c-text-2); font-size:.875rem; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li { display:flex; justify-content:space-between; gap:12px; overflow-wrap:anywhere; }
+/* TEN-52-AC3: how it was recorded moves to the next line as a whole; the status never breaks. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li [data-by] { display:inline-block; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li > span + span { flex:none; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-reason { color:var(--c-text-2); font-size:.875rem; overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-form { gap:14px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-field { display:grid; gap:4px; font-weight:600; font-size:var(--fs-small); min-width:0; }

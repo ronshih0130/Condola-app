@@ -161,7 +161,8 @@ test("TEN-52 / TEN-53 isolation: two tenants, two orgs; a tenant reads only thei
   const elsewhere = { ...aliceThere.s, sessionId: alice.s.sessionId };
   assert.equal((await tenantPayRead(elsewhere, shared.lease)).state, "unavailable");
   const second = await pay({ ...aliceThere, s: elsewhere }, there.lease);
-  assert.deepEqual([second.leasePendingMinor, second.lastLast5, second.months.map(m => [m.month, m.countedMinor])], [4_000, "44444", [["2090-01", 4_000]]]);
+  assert.deepEqual([second.leasePendingMinor, second.lastLast5, second.months.map(m => [m.month, m.countedMinor])], [4_000, "44444", [["2090-03", 4_000]]],
+    "Spec-Change (TEN-52-AC3, H10): under the month of the bill it is for, not the month of the transfer");
   assert.equal((await pay(carol, there.lease)).lastLast5, "55555");
   // a staff session or a foreign session id reads nothing
   assert.equal((await tenantPayRead({ ...alice.s, kind: "staff" } as Session, shared.lease)).state, "unavailable");

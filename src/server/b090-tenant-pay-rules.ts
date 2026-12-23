@@ -13,7 +13,7 @@ export type TenantPayFacts = {
   lastLast5: string | null;
   /** The property's local date (YYYY-MM-DD): the 匯款日期 default (TEN-53-AC1). */
   today: string;
-  /** TEN-52-AC3: the newest PAY_HISTORY_MONTHS months of the caller's own reports, aggregated in SQL over every report. */
+  /** TEN-52-AC3: the newest PAY_HISTORY_MONTHS bill months with a payment that counts or an own report, aggregated in SQL. */
   months: PayMonthFacts[];
   /** Older months exist beyond the ones listed. */
   olderMonths: boolean;
@@ -50,12 +50,16 @@ export function billMonths(invoices: { status: string; total: number; balance: n
 export const PAY_HISTORY_MONTHS = 12;
 export const PAY_MONTH_REPORTS = 20;
 
-export type PayReport = { id: string; status: "submitted" | "confirmed" | "rejected" | "reversed" | "withdrawn" | "replaced"; amountMinor: number; currency: string; paidOn: string; rejectionReason: string | null };
+/** How a payment was recorded: by the caller, by staff, matched to a bank line, or reported by a roommate. */
+const RECORDED = ["own", "company", "bank", "roommate"] as const;
+export type PayRecordedBy = (typeof RECORDED)[number];
+/** One payment in one month. A roommate's has no id and no day: the server never sends them. */
+export type PayReport = { id: string | null; status: "submitted" | "confirmed" | "rejected" | "reversed" | "withdrawn" | "replaced"; amountMinor: number; currency: string; paidOn: string | null; rejectionReason: string | null; by?: PayRecordedBy };
 /** B-117: a tenant's withdrawn (撤回) or replaced (修改) report. Never counted, never decides a month's status. */
 export const TENANT_CHANGED = ["withdrawn", "replaced"] as const;
 const changed = (status: string) => (TENANT_CHANGED as readonly string[]).includes(status);
 
-/** One month (of 匯款日期) over all of the caller's own reports, computed in SQL by the reader. */
+/** One bill month over everything the caller may see in it, computed in SQL by the reader. */
 export type PayMonthFacts = {
   month: string; count: number; countedMinor: number; anySubmitted: boolean; anyConfirmed: boolean;
   newestStatus: PayReport["status"]; newestAmountMinor: number; currency: string; newestRejectedReason: string | null; reports: PayReport[];
@@ -64,7 +68,7 @@ export type PayMonthFacts = {
 };
 export type PayMonthRow = { ym: string; n: number; currencies: number; counted: string; any_submitted: boolean; any_confirmed: boolean; newest_status: string; newest_amount: string; currency: string; newest_reason: string | null;
   newest_live_status?: string | null; newest_live_amount?: string | null };
-export type PayMonthReportRow = { id: string; status: string; amount: string; currency: string; paid_on: string; rejected_reason: string | null; ym: string };
+export type PayMonthReportRow = { id: string | null; kind?: string; status: string; amount: string; currency: string; paid_on: string | null; rejected_reason: string | null; ym: string };
 
 const STATUSES = ["submitted", "confirmed", "rejected", "reversed", "withdrawn", "replaced"] as const;
 const isStatus = (v: string): v is PayReport["status"] => (STATUSES as readonly string[]).includes(v);
@@ -88,8 +92,11 @@ export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[]):
       if (live === null && !changed(m.newest_status)) return null;
       const reports: PayReport[] = [];
       for (const r of rows.filter(x => x.ym === m.ym)) {
-        if (!isStatus(r.status) || r.currency !== m.currency || !/^\d{4}-\d{2}-\d{2}$/.test(r.paid_on)) return null;
-        reports.push({ id: r.id, status: r.status, amountMinor: minor(r.amount), currency: r.currency, paidOn: r.paid_on, rejectionReason: r.status === "rejected" ? r.rejected_reason : null });
+        const by = r.kind === undefined ? undefined : RECORDED.find(kind => kind === r.kind);
+        if (r.kind !== undefined && !by) return null;
+        const hidden = by === "roommate";
+        if (!isStatus(r.status) || r.currency !== m.currency || (hidden ? r.id !== null || r.paid_on !== null : r.id === null || !/^\d{4}-\d{2}-\d{2}$/.test(r.paid_on ?? ""))) return null;
+        reports.push({ id: r.id, status: r.status, amountMinor: minor(r.amount), currency: r.currency, paidOn: r.paid_on, rejectionReason: r.status === "rejected" ? r.rejected_reason : null, ...(by ? { by } : {}) });
       }
       out.push({
         month: m.ym, count: m.n, countedMinor: minor(m.counted), anySubmitted: m.any_submitted === true, anyConfirmed: m.any_confirmed === true,
@@ -155,8 +162,8 @@ export type PayHistoryStatus = PayReport["status"] | "bill_due" | "bill_overdue"
 export type PayHistoryLine = { month: string; status: PayHistoryStatus; amountMinor: number | null; currency: string; reason: string | null; count: number; reports: PayReport[] };
 
 /**
- * TEN-52-AC3 「之前的繳款」: one line per month, newest first. A report is not tied to a billing month, so the month is
- * the month of its 匯款日期 (paid_on). Status: any waiting → 等待確認; else any confirmed → 已確認; else the newest
+ * TEN-52-AC3 「之前的繳款」: one line per bill month, newest first. A payment stands under the month of the bill it paid, not
+ * the month it was sent in; one that paid two months stands in both, each with its part. Status: any waiting → 等待確認; else any confirmed → 已確認; else the newest
  * report's own status (未通過 with its reason, 確認已撤銷). The amount counts confirmed and waiting reports; a month with
  * only refused ones shows the newest refused amount. Totals come from the SQL aggregate over every report.
  * B-117 (TEN-53-AC9a, Q38): withdrawn and replaced reports never count and never decide the status; when every report in

@@ -12,6 +12,7 @@ import type { Locale } from "../index";
 // 2026-11-21 ~18:45 PT 「all choose A」, screens RT-PAY-EDIT, RT-PAY-WD, R10-PAY-WD-TEN, R10-PAY-MULTI, R10-PAY-EDIT-CAP):
 // edit, withdraw, history withdrawn/replaced, withdrawnLine, confirmedLine, withdraw*, editMax, raceConfirmed, and
 // billOverdue (Q38 「逾期未繳」, Ron's term, PLT-49; the design session confirmed it for this line).
+// by (TEN-52-AC3, walk finding W11): how a payment in the list was recorded; ADOPTED, CoS, 2026-12-22.
 const copy = {
   "zh-TW": {
     place: "物件",
@@ -37,6 +38,7 @@ const copy = {
     historyTitle: "之前的繳款",
     history: { confirmed: "已確認", submitted: "等待確認", rejected: "未通過", reversed: "確認已撤銷", withdrawn: "已撤回", replaced: "已修改" },
     billOverdue: "逾期未繳",
+    by: { own: "你回報的", company: "由{company}記錄", bank: "銀行對帳" },
     edit: "修改",
     withdraw: "撤回",
     withdrawnLine: "已撤回，不計入已繳。",
@@ -87,6 +89,7 @@ const copy = {
     historyTitle: "Earlier payments",
     history: { confirmed: "Confirmed", submitted: "Waiting to be confirmed", rejected: "Not accepted", reversed: "Confirmation reversed", withdrawn: "Withdrawn", replaced: "Edited" },
     billOverdue: "Overdue",
+    by: { own: "Reported by you", company: "Recorded by {company}", bank: "Matched from the bank" },
     edit: "Edit",
     withdraw: "Withdraw",
     withdrawnLine: "Withdrawn, so it does not count as paid.",

@@ -13,7 +13,7 @@ import type { Session } from "./types";
  * Brand 3.0 B-090 slice 2, RT-PAY / RT-REPORT (TEN-52, TEN-53). Called only under brand_v3. Adds no write path and
  * composes three readers for the tenant's own selected lease:
  *  - tenantPayRead (v3-only: the bill, the lease-wide waiting total, the own last 帳號末五碼, the property's date and the
- *    complete per-month totals of the own reports);
+ *    payments of each bill month);
  *  - tenantPaymentHistory (existing, called exactly as it can be called on origin/main: { view: "current", turn: true };
  *    whether the lease can be reported on, whether the payee card shows, and the TEN-51 「輪到你・重新回報」 turn);
  *  - tenantPayee (the payee account the company set for this lease, via the existing payee gateway).

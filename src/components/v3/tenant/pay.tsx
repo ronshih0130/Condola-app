@@ -130,17 +130,19 @@ function HistoryReport({ r, locale, actions }: { r: PayReport; locale: Locale; a
   const copy = brandV3TenantPayCopy(locale);
   const amount = money(r.amountMinor, r.currency, locale);
   const struck = r.status === "withdrawn" || r.status === "replaced";
-  // The four original statuses render exactly as before (TEN-52-AC3); B-117 adds nodes only where they apply.
+  // TEN-52-AC3: how it was recorded. A roommate's payment has neither a day nor a label: only its amount.
+  const recorded = r.by === "own" ? copy.by.own : r.by === "bank" ? copy.by.bank : r.by === "company" && actions?.company ? copy.by.company.replace("{company}", actions.company) : null;
+  // The four original statuses render exactly as before; B-117 adds nodes only where they apply.
   return <li>
-    <span><time dateTime={r.paidOn}>{r.paidOn}</time>　{struck ? <s className="num">{amount}</s> : <span className="num">{amount}</span>}</span>
+    <span>{r.paidOn ? <><time dateTime={r.paidOn}>{r.paidOn}</time>　</> : null}{struck ? <s className="num">{amount}</s> : <span className="num">{amount}</span>}{recorded ? <>　<span data-by={r.by}>{recorded}</span></> : null}</span>
     {struck ? <span className="t-pay-badge t-pay-mute" data-status={r.status}>{copy.history[r.status]}</span> : <span>{copy.history[r.status]}</span>}
     {r.status === "withdrawn" ? <p className="t-pay-reason" data-testid="tenant-report-withdrawn">{copy.withdrawnLine}</p> : null}
-    {actions?.enabled && r.status === "submitted" && actions.pending.has(r.id) ? <ReportActions id={r.id} locale={locale} /> : null}
-    {actions?.enabled && r.status === "confirmed" ? <p className="t-pay-reason" data-testid="tenant-report-confirmed-line">{copy.confirmedLine.replace("{company}", actions.company)}</p> : null}
+    {actions?.enabled && r.status === "submitted" && r.id && actions.pending.has(r.id) ? <ReportActions id={r.id} locale={locale} /> : null}
+    {actions?.enabled && r.status === "confirmed" && (!r.by || r.by === "own") ? <p className="t-pay-reason" data-testid="tenant-report-confirmed-line">{copy.confirmedLine.replace("{company}", actions.company)}</p> : null}
   </li>;
 }
 
-/** TEN-52-AC3: one line per month, newest first; the line opens that month's reports. */
+/** TEN-52-AC3: one line per bill month, newest first; the line opens that month's payments. */
 export function TenantPayHistory({ lines, today, locale, older = false, actions, anchorMonth }: { lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
   if (!lines.length) return null;
   const copy = brandV3TenantPayCopy(locale), bill = tenantPaymentHistoryCopy(locale);
@@ -154,7 +156,7 @@ export function TenantPayHistory({ lines, today, locale, older = false, actions,
           {historyLabel(line.status, locale) === null ? null
             : <span className={`t-pay-badge t-pay-${historyTone[line.status]}`}>{line.status === "confirmed" ? <CompletionCheck /> : line.status === "submitted" ? <WaitMark /> : null}{historyLabel(line.status, locale)}</span>}</summary>
         {line.status === "rejected" ? <p className="t-pay-reason">{line.reason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${line.reason}` : bill.rejectionReasonUnavailable}</p> : null}
-        <ul aria-label={copy.reportsIn.replace("{month}", month)}>{line.reports.map(r => <HistoryReport key={r.id} r={r} locale={locale} actions={actions} />)}</ul>
+        <ul aria-label={copy.reportsIn.replace("{month}", month)}>{line.reports.map((r, i) => <HistoryReport key={r.id ?? `r${i}`} r={r} locale={locale} actions={actions} />)}</ul>
       </details>;
     })}
   </div>;

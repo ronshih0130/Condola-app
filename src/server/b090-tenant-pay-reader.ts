@@ -26,8 +26,9 @@ import type { Session } from "./types";
  *   (any payer on the lease, source tenant_portal, status submitted), so the form's maximum is what the server accepts;
  * - the caller's own newest stored 帳號末五碼 on this lease (never a co-tenant's);
  * - the property's local date (the 匯款日期 default);
- * - 「之前的繳款」: complete per-month aggregates in SQL over every one of the caller's own reports on this lease (month
- *   of 匯款日期), the newest PAY_HISTORY_MONTHS months, plus at most PAY_MONTH_REPORTS rows per shown month for detail.
+ * - 「之前的繳款」 (TEN-52-AC3): every payment that counts, and every one of the caller's own reports, under the month of the
+ *   BILL (app.tenant_lease_payments, which decides what this tenant may see: a roommate's is an amount and a month only).
+ *   Complete per-month aggregates in SQL, the newest PAY_HISTORY_MONTHS months, plus at most PAY_MONTH_REPORTS rows each.
  */
 export type TenantPayRead =
   | { state: "off" }
@@ -71,24 +72,25 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
       const last = await c.query<{ last5: string }>(
         `SELECT p.payer_account_last5::text last5 FROM public.payments p WHERE ${personal} AND p.payer_account_last5 ~ '^[0-9]{5}$' ORDER BY p.submitted_at DESC,p.id DESC LIMIT 1`,
         [s.orgId, s.userId, leaseId]);
-      const own = `WITH own AS (SELECT p.id,p.status::text AS status,p.amount_minor,p.currency::text AS currency,p.paid_on,p.submitted_at,p.rejected_reason,to_char(p.paid_on,'YYYY-MM') AS ym FROM public.payments p WHERE ${personal})`;
-      const order = "o.paid_on DESC,o.submitted_at DESC,o.id DESC";
+      const listed = `WITH listed AS (SELECT t.payment_id AS id,t.kind,t.status,t.amount_minor,t.currency,t.paid_on,t.submitted_at,t.reason AS rejected_reason,to_char(t.month,'YYYY-MM') AS ym FROM app.tenant_lease_payments($1::uuid,$2::uuid) t)`;
+      // A roommate's payment has no day: last in its month.
+      const order = "o.paid_on DESC NULLS LAST,o.submitted_at DESC NULLS LAST,o.id DESC NULLS LAST,o.amount_minor DESC";
       // One month more than shown is read only to know that older months exist.
       const months = await c.query<PayMonthRow>(
-        `${own},months AS (SELECT ym FROM own GROUP BY ym ORDER BY ym DESC LIMIT $4)
+        `${listed},months AS (SELECT ym FROM listed GROUP BY ym ORDER BY ym DESC LIMIT $3)
          SELECT o.ym,count(*)::int AS n,count(DISTINCT o.currency)::int AS currencies,coalesce(sum(o.amount_minor) FILTER (WHERE o.status IN ('submitted','confirmed')),0)::text AS counted,
           bool_or(o.status='submitted') AS any_submitted,bool_or(o.status='confirmed') AS any_confirmed,(array_agg(o.status ORDER BY ${order}))[1] AS newest_status,
           (array_agg(o.amount_minor::text ORDER BY ${order}))[1] AS newest_amount,(array_agg(o.currency ORDER BY ${order}))[1] AS currency,
           (array_agg(o.rejected_reason ORDER BY ${order}) FILTER (WHERE o.status='rejected'))[1] AS newest_reason,
           (array_agg(o.status ORDER BY ${order}) FILTER (WHERE o.status NOT IN ('withdrawn','replaced')))[1] AS newest_live_status,
           (array_agg(o.amount_minor::text ORDER BY ${order}) FILTER (WHERE o.status NOT IN ('withdrawn','replaced')))[1] AS newest_live_amount
-         FROM own o JOIN months m ON m.ym=o.ym GROUP BY o.ym ORDER BY o.ym DESC`,
-        [s.orgId, s.userId, leaseId, PAY_HISTORY_MONTHS + 1]);
+         FROM listed o JOIN months m ON m.ym=o.ym GROUP BY o.ym ORDER BY o.ym DESC`,
+        [s.orgId, leaseId, PAY_HISTORY_MONTHS + 1]);
       const shown = months.rows.slice(0, PAY_HISTORY_MONTHS);
       const rows = shown.length ? await c.query<PayMonthReportRow>(
-        `${own} SELECT x.id::text,x.status,x.amount_minor::text AS amount,x.currency,x.paid_on::text AS paid_on,x.rejected_reason,x.ym
-         FROM (SELECT o.*,row_number() OVER (PARTITION BY o.ym ORDER BY ${order}) AS rn FROM own o WHERE o.ym=ANY($4::text[])) x WHERE x.rn<=$5 ORDER BY x.ym DESC,x.rn`,
-        [s.orgId, s.userId, leaseId, shown.map(m => m.ym), PAY_MONTH_REPORTS]) : { rows: [] as PayMonthReportRow[] };
+        `${listed} SELECT x.id::text,x.kind,x.status,x.amount_minor::text AS amount,x.currency,x.paid_on::text AS paid_on,x.rejected_reason,x.ym
+         FROM (SELECT o.*,row_number() OVER (PARTITION BY o.ym ORDER BY ${order}) AS rn FROM listed o WHERE o.ym=ANY($3::text[])) x WHERE x.rn<=$4 ORDER BY x.ym DESC,x.rn`,
+        [s.orgId, leaseId, shown.map(m => m.ym), PAY_MONTH_REPORTS]) : { rows: [] as PayMonthReportRow[] };
       const history = payMonthFacts(shown, rows.rows);
       if (!history) return unavailable;
       // B-117 TEN-53-AC8: the caller's own waiting reports, for 修改／撤回 and the edit prefill (the actions are gated).

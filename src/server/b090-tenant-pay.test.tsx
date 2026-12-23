@@ -201,6 +201,22 @@ test("TEN-52-AC3: the reader's SQL rows are shaped strictly; mixed currencies or
   assert.equal(payMonthFacts([row()], [{ ...r, currency: "USD" }]), null);
 });
 
+test("TEN-52-AC3 (W11): each payment says how it was recorded; a roommate's is an amount only", () => {
+  const month: PayMonthRow = { ym: "2027-01", n: 4, currencies: 1, counted: "1000000", any_submitted: false, any_confirmed: true, newest_status: "confirmed", newest_amount: "450000", currency: "TWD", newest_reason: null };
+  const r = { status: "confirmed", currency: "TWD", rejected_reason: null, ym: "2027-01" };
+  const rows = [{ ...r, id: "b", kind: "bank", amount: "450000", paid_on: "2027-01-04" }, { ...r, id: "o", kind: "own", amount: "150000", paid_on: "2026-12-30" },
+    { ...r, id: "c", kind: "company", amount: "300000", paid_on: "2026-12-28" }, { ...r, id: null, kind: "roommate", amount: "100000", paid_on: null }];
+  const facts = payMonthFacts([month], rows);
+  assert.deepEqual(facts![0].reports.map(x => [x.by, x.paidOn]), [["bank", "2027-01-04"], ["own", "2026-12-30"], ["company", "2026-12-28"], ["roommate", null]]);
+  const html = renderToStaticMarkup(<TenantPayHistory lines={payHistoryLines(facts!)} today="2027-01-15" locale="zh-TW" actions={{ enabled: true, pending: new Set(), company: "安居物業" }} />);
+  assert.deepEqual([...html.matchAll(/<li>(.*?)<\/li>/g)].map(m => text(m[1])), [
+    "2027-01-04　NT$4,500　銀行對帳已確認", "2026-12-30　NT$1,500　你回報的已確認已確認。如需更正，請傳訊息給安居物業。", "2026-12-28　NT$3,000　由安居物業記錄已確認", "NT$1,000已確認"]);
+  assert.match(html, /1 月　<span class="num">NT\$10,000</, "a January bill paid in December stands under January");
+  // the server must never send more than that, and anything unknown is refused
+  for (const bad of [{ ...rows[3], id: "x" }, { ...rows[3], paid_on: "2027-01-01" }, { ...rows[0], kind: "owner" }, { ...rows[0], id: null }, { ...rows[0], paid_on: null }])
+    assert.equal(payMonthFacts([month], [bad]), null, JSON.stringify(bad));
+});
+
 test("TEN-52-AC4: never 收款 or 入帳 on the tenant pay files or rendered page", () => {
   for (const file of ["src/i18n/lanes/brand-v3-tenant-pay.ts", "src/components/v3/tenant/pay.tsx", "src/components/v3/tenant/pay-client.tsx",
     "src/components/v3/tenant/pay-route.tsx", "src/server/b090-tenant-pay.ts", "src/server/b090-tenant-pay-rules.ts", "src/server/b090-tenant-pay-form.ts", "public/brand/v3/tenant.css"]) {
