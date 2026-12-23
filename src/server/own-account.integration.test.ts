@@ -116,7 +116,7 @@ async function sessionsCannotEnd(run: () => Promise<void>): Promise<number> {
     ALTER SEQUENCE public.own_account_asked RESTART;
     CREATE OR REPLACE FUNCTION public.own_account_busy() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS
       $$ BEGIN PERFORM nextval('public.own_account_asked'); RAISE EXCEPTION 'busy' USING ERRCODE='55P03'; END $$;
-    CREATE TRIGGER own_account_busy BEFORE UPDATE ON auth_sessions FOR EACH STATEMENT WHEN (pg_trigger_depth() = 0) EXECUTE FUNCTION public.own_account_busy()`);
+    CREATE TRIGGER own_account_busy BEFORE UPDATE OF revoked_at ON auth_sessions FOR EACH STATEMENT EXECUTE FUNCTION public.own_account_busy()`);
   const quiet = mock.method(console, "error", () => {});
   try { await run(); } finally {
     quiet.mock.restore();
@@ -143,8 +143,13 @@ test("changing the password when the other devices cannot be signed out: the pag
   assert.deepEqual(await lastAudit(USERS.manager, "password_change"), { event: "password_change" });
 });
 
-/** Somebody who is only a vendor, with an account. */
+/** Somebody who is only a vendor, with an account, in a company that has vendor accounts switched on. */
 async function vendor(): Promise<string> {
+  for (const key of ["vendor_account", "vendor_dispatch"]) {
+    await db.query(`INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)))
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [key, ORG_ID]);
+    await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+  }
   const userId = randomUUID(), email = `${userId}@example.test`, invite = randomUUID();
   await db.query("INSERT INTO auth.users(id,email,email_confirmed_at) VALUES($1,$2,now())", [userId, email]);
   await db.query("INSERT INTO profiles(id,display_name,email) VALUES($1,'Vendor',$2)", [userId, email]);
@@ -177,6 +182,7 @@ for (const [kind, who] of Object.entries(PEOPLE)) {
     // As the sentence says: signs in with the new password, then signs out once, with the button that everybody has.
     const signedIn = await signInByEmail(email, NEW_PASSWORD, false, { ua: "test", ip: null });
     assert.ok("token" in signedIn && signedIn.token, JSON.stringify(signedIn));
+    assert.equal("destination" in signedIn ? signedIn.destination : undefined, kind === "vendor" ? "vendor" : undefined);
     jar.set(cookieName(SESSION_COOKIE), signedIn.token);
     assert.ok((await validSessions(userId)).length >= 3);
     assert.equal((await signOutRoute(new Request("https://example.test/api/auth/sign-out", { method: "POST" }))).status, 303);
