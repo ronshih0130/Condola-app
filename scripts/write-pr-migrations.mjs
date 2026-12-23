@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231234990_imported_paper_void.sql": {
+    addOnly: false,
+    reason: "MGT-158-AC25 (CoS 2026-12-22): replaces app.b001s3b_paper_void so an admin can also void the paper file on an imported lease, which stays imported. Same signature, SECURITY DEFINER, search_path, owner and grants; the body before is checked by hash. No table, data or flag change.",
+  },
   "supabase/migrations/20261231234940_plt75_return_seal.sql": {
     addOnly: false,
     reason: "PLT-75-AC7: nullable sealed invitation, partial unique index and invoker trigger for cleanup on verification or consumption. No client grant or backfill.",
@@ -34,7 +38,7 @@ const added = {
     addOnly: false,
     reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
   },
-  "supabase/migrations/20261231234980_electricity_stays.sql": {
+  "supabase/migrations/20261231235300_electricity_stays.sql": {
     addOnly: false,
     reason: "Electricity after a lease's end date (CoS 12/22): one new STABLE SECURITY DEFINER reader app.electricity_stays, bound to the caller through app.has_role; EXECUTE for authenticated/service_role only. It writes nothing and changes no existing object.",
   },

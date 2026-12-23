@@ -51,7 +51,7 @@ test("an empty pending bill list is replaced by the unsigned note, and a signed 
   assert.equal(posting.includes("pending_signature"), false);
   // Spec-Change: electricity after the end date (CoS 12/22) — one database rule names the leases; an unsigned one is still not among them.
   assert.equal(posting.match(/FROM app\.electricity_stays\(/g)?.length, 2);
-  const stays = readFileSync(new URL("../../supabase/migrations/20261231234980_electricity_stays.sql", import.meta.url), "utf8");
+  const stays = readFileSync(new URL("../../supabase/migrations/20261231235300_electricity_stays.sql", import.meta.url), "utf8");
   assert.match(stays, /l\.status IN \('active','ended','terminated'\)/);
 });
 

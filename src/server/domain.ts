@@ -17,7 +17,7 @@ import { assertCustomAuthorityOn } from "./b017-custom-role-governance";
 import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
-import { assertMonthCloseReadyOn, monthCloseError } from "./b3-month-close";
+import { assertMonthCloseReadyOn, effectiveBrand, monthCloseError } from "./b3-month-close";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
@@ -492,7 +492,8 @@ export async function createProperty(session: Session, input: PropertyInput) {
       [session.orgId, property.id, ownerContactId, input.canViewTenantPhone],
     );
 
-    const rule = await maybe<{ id: string }>(
+    // MGT-197-AC1: 2.0 links the company's first rule as before. Under 3.0 an administrator chooses; nothing is guessed.
+    const rule = await effectiveBrand(client, session.orgId) ? null : await maybe<{ id: string }>(
       client,
       `SELECT id FROM fee_rules
         WHERE org_id = $1 AND purpose = 'management_fee' AND currency = $2 AND archived_at IS NULL
@@ -2874,6 +2875,8 @@ export async function generateStatement(session: Session, input: { ownerContactI
     if ((previewEnabled || input.previewFingerprint) && (!input.previewFingerprint || input.previewFingerprint !== calculation.fingerprint)) {
       throw new FlowError("errors.statementPreviewChanged");
     }
+    // MGT-197-AC5: a report can't be taken back, so one without a fee setting is refused. Only 3.0 has the page that sets it.
+    if (!calculation.rule && await effectiveBrand(client, session.orgId)) throw new FlowError("errors.ownerFeeMissing");
     const { rent, other, fee, expenseTotal, opening, closing } = calculation;
     const rule = calculation.rule ? {
       kind: calculation.rule.kind, hybrid_mode: calculation.rule.hybrid_mode,

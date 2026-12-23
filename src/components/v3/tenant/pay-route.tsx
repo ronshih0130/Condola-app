@@ -4,6 +4,8 @@ import { tenantPayView } from "../../../server/b090-tenant-pay";
 import type { Session } from "../../../server/types";
 import { TenantPayLoading, TenantPayState, type ChangeActions, type TenantPayMode } from "./pay";
 import type { ReportAction } from "./pay-client";
+import { pageBrandV4 } from "../../../server/brand-v4";
+import { TenantPayV4, tenantPayFitsV4 } from "../../v4/tenant-pay";
 import { TenantLandingNotice, newestRejectedPayment, tenantLanding, type TenantLandingParams } from "../notifications/tenant-landing";
 
 type Props = { session: Session; leaseId: string; place: string; company: string; brand: string; report: boolean; errorKey: string | undefined; action: ReportAction; legacy: () => Promise<ReactNode>;
@@ -35,7 +37,10 @@ async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, co
   const screenshots = view.state === "ready" && (report || Boolean(errorKey) || Boolean(editTarget))
     ? await screenshotsEnabledForOrg(session.orgId) : false;
   const existingScreenshot = screenshots && editTarget ? await screenshotListed(session, editTarget.id).catch(() => false) : false;
-  return <>{landed?.state === "ok" ? <TenantLandingNotice session={session} landing={landed} line={Boolean(landed.context) && !own} /> : null}<TenantPayState view={view} locale={session.locale} place={place} company={company} brand={brand} owner={{ userId: session.userId, orgId: session.orgId, leaseId }} mode={mode} action={action} change={change}
+  const notice = landed?.state === "ok" ? <TenantLandingNotice session={session} landing={landed} line={Boolean(landed.context) && !own} /> : null;
+  const owner = { userId: session.userId, orgId: session.orgId, leaseId };
+  if (tenantPayFitsV4(view, mode) && await pageBrandV4(session.orgId)) return <>{notice}<TenantPayV4 view={view} locale={session.locale} company={company} brand={brand} owner={owner} mode={mode} action={action} screenshots={screenshots} anchorMonth={month} /></>;
+  return <>{notice}<TenantPayState view={view} locale={session.locale} place={place} company={company} brand={brand} owner={owner} mode={mode} action={action} change={change}
     screenshots={screenshots} existingScreenshot={existingScreenshot}
     legacy={view.state === "off" ? await legacy() : null} anchorMonth={month} /></>;
 }

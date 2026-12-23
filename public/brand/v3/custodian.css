@@ -1,3 +1,5 @@
+/* The spacing scale of data-tokens.css: the root has none, so without this every gap and padding below is 0. */
+html[data-brand="v2"][data-brand-v3] :is(.v3-custodian, .v3-custodian-dialog, .v3-custodian-toast, .v3-custodian-source) { --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-6:24px; --fs-small:.875rem; --fw-medium:500; }
 html[data-brand="v2"][data-brand-v3] .v3-custodian { display: grid; gap: var(--sp-4); }
 html[data-brand="v2"][data-brand-v3] .v3-custodian p { margin: 0; }
 html[data-brand="v2"][data-brand-v3] .v3-custodian-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
