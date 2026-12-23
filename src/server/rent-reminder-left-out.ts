@@ -32,15 +32,15 @@ async function fillHrefFor(viewer: Session, leaseId: string): Promise<string | n
 
 /**
  * MGT-216: the tenants on this lease who get no rent reminder, main tenant first. The database function reads the reminder
- * job's own switches, days and recipients. For administrators, managers and accountants who may see the bills; for everybody
- * else nothing is read, and a failed read names nobody. That a tenant turned the notifications off is for viewers who may
- * see it on the tenant's page (tenants.contact, PLT-55-AC11). The page checks the lease itself.
+ * job's own switches, days and recipients. For staff with stmt.view and props.view, the rights that show the same facts under
+ * an unpaid bill on the tenant's page (tenantReminderEvidence). For everybody else nothing is read, and a failed read names
+ * nobody. The page checks the lease itself.
  */
 export async function tenantsWithoutRentReminder(session: Session, leaseId: string): Promise<RentReminderLeftOut> {
   try {
     if (session.kind !== "staff" || !isUuid(leaseId)) return nobody();
     const viewer = await guardEffectiveSession(session, "stmt.view");
-    if (!["admin", "manager", "accountant"].includes(viewer.role ?? "") || !can(viewer, "stmt.view")) return nobody();
+    if (!can(viewer, "stmt.view") || !can(viewer, "props.view")) return nobody();
     const rows = (await svc(null, client => client.query<{ id: string; name: string; reason: string; line: boolean }>(
       `SELECT c.id::text AS id, c.display_name AS name, t.reason,
               t.line_bound AND o.feature_flags->'rent_reminders_v2' = 'true'::jsonb AS line
@@ -54,7 +54,7 @@ export async function tenantsWithoutRentReminder(session: Session, leaseId: stri
     for (const row of rows) {
       const name = displaySampleName(row.name);
       if (row.reason === "not_joined") out.notJoined.push(name);
-      else if (row.reason === "turned_off") { if (can(viewer, "tenants.contact")) out.turnedOff.push(name); }
+      else if (row.reason === "turned_off") out.turnedOff.push(name);
       // LINE carries rent reminders only while rent_reminders_v2 is on; the job's check decides.
       else if (row.reason === "no_email" && !(row.line && await reachedInLine(viewer.orgId, row.id))) out.noEmail.push(name);
     }

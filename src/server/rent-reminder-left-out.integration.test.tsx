@@ -197,24 +197,27 @@ test("MGT-216-AC3: turned off by the tenant; each person stands once: not joined
   assert.deepEqual(lines(await page("manager", l.id, "pay")), [zh("林三"), "王一、陳二已關閉通知，不會收到繳款提醒。"]);
   await rule("rent_overdue", [1]); await turnOff(older);
   assert.deepEqual((await leftOut(l.id)).turnedOff, ["王一", "陳二"], "MGT216_BOTH_OFF");
-  // Who may not see the switch on the tenant's page doesn't learn it here (PLT-55-AC11: tenants.contact).
-  assert.deepEqual(await leftOut(l.id, "accountant"), { ...nobody, notJoined: ["林三"] });
-  assert.doesNotMatch(await page("accountant", l.id, "pay"), /已關閉通知/);
+  assert.deepEqual(lines(await page("accountant", l.id, "pay")), [zh("林三"), "王一、陳二已關閉通知，不會收到繳款提醒。"], "MGT216_OFF accountant");
 });
 
-test("MGT-216-AC4: maintenance, a custom role without payment rights, an owner and the tenants get neither the lines nor the names", async () => {
+test("MGT-216-AC4: stmt.view and props.view decide; maintenance, a custom role without them, an owner and the tenants get neither the lines nor the names", async () => {
   const never = await person("未加入甲"), off = await person("關閉乙"), empty = await person("無信箱丙");
   const l = await lease([[off, "primary"], [never, "co_tenant"], [empty, "co_tenant"]]);
   await join(off); await turnOff(off); await join(empty, false);
   process.env.CUSTOM_ROLES_ORG_ALLOWLIST = JSON.stringify([ORG_ID]);
   await setting("custom_roles", true);
   await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"custom_roles\":true}'::jsonb WHERE id=$1", [ORG_ID]);
-  const grants = ["dash.view", "props.view", "props.edit", "leases.edit", "tenants.contact", "tickets.update", "messages.send"];
-  const roleId = (await governCustomRole(staff.admin.session, { operation: "create", grants, requestId: randomUUID() })).roleId!;
+  const base = ["dash.view", "tenants.contact", "tickets.update", "messages.send"];
+  const roleId = (await governCustomRole(staff.admin.session, { operation: "create", grants: [...base, "props.view"], requestId: randomUUID() })).roleId!;
   const memberId = (await sql("SELECT id::text FROM org_members WHERE org_id=$1 AND user_id=$2", [ORG_ID, staff.custom.session.userId])).rows[0].id;
-  await governCustomRole(staff.admin.session, { operation: "assign", roleId, memberId, requestId: randomUUID() });
-  // Assigning a role may end the member's session.
-  await sql("UPDATE auth_sessions SET revoked_at=NULL WHERE id=$1", [staff.custom.session.sessionId]);
+  /** The custom role with these rights, and a new sign-in, since a change of role may end the old one. */
+  const as = async (grants: string[]) => {
+    await governCustomRole(staff.admin.session, { operation: "revise", roleId, grants, requestId: randomUUID() });
+    await governCustomRole(staff.admin.session, { operation: "assign", roleId, memberId, requestId: randomUUID() });
+    const sessionId = randomUUID(), token = randomUUID();
+    await sql("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, staff.custom.session.userId, createHash("sha256").update(token).digest("hex")]);
+    staff.custom = { ...staff.custom, token, session: { ...staff.custom.session, sessionId } };
+  };
 
   // Whether the names were read at all: what no query returned can't be in any page's data.
   let reads = 0;
@@ -228,10 +231,18 @@ test("MGT-216-AC4: maintenance, a custom role without payment rights, an owner a
   try {
     const shown = await page("admin", l.id, "pay");
     assert.ok(reads > 0, "the count works"); assert.equal(lines(shown).length, 3);
-    for (const who of ["maintenance", "custom"] as const) for (const [tab, locale] of [["pay", "zh-TW"], ["summary", "zh-TW"], ["ledger", "en"]] as const) {
-      reads = 0;
-      const html = await page(who, l.id, tab, locale).catch(error => `error ${(error as { digest?: string }).digest ?? (error as { key?: string }).key ?? "other"}`);
-      assert.equal(reads, 0, `MGT216_NOT_READ ${who} ${tab}`); assert.doesNotMatch(html, said, `MGT216_NOT_SHOWN ${who} ${tab}`);
+    assert.equal(lines(await page("accountant", l.id, "pay")).length, 3, "MGT216_SHOWN accountant");
+    // The two rights are enough, without tenants.contact.
+    await as(["dash.view", "stmt.view", "props.view"]);
+    assert.deepEqual(await leftOut(l.id, "custom"), { notJoined: ["未加入甲"], turnedOff: ["關閉乙"], noEmail: ["無信箱丙"], fillHref: null }, "MGT216_BOTH_RIGHTS");
+    for (const [who, grants] of [["maintenance", null], ["custom", [...base, "props.view", "props.edit", "leases.edit"]], ["custom", [...base, "stmt.view"]]] as const) {
+      if (grants) await as([...grants]);
+      reads = 0; assert.deepEqual(await leftOut(l.id, who), nobody, `MGT216_RIGHTS ${who} ${grants}`); assert.equal(reads, 0);
+      for (const [tab, locale] of [["pay", "zh-TW"], ["summary", "zh-TW"], ["ledger", "en"]] as const) {
+        reads = 0;
+        const html = await page(who, l.id, tab, locale).catch(error => `error ${(error as { digest?: string }).digest ?? (error as { key?: string }).key ?? "other"}`);
+        assert.equal(reads, 0, `MGT216_NOT_READ ${who} ${tab}`); assert.doesNotMatch(html, said, `MGT216_NOT_SHOWN ${who} ${tab}`);
+      }
     }
     // The portals have no page that reads it (rent-reminder-left-out.test.tsx); the staff page and the reader give them nothing.
     const owner = randomUUID(); await sql("INSERT INTO auth.users(id,email,role,aud,last_sign_in_at) VALUES($1,$2,'authenticated','authenticated',now())", [owner, `${owner}@example.test`]);
