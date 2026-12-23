@@ -706,6 +706,9 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
   const { url, anon } = supabaseAuth();
   const hash = tokenHash.trim();
   if (!url || !anon || !hash) return { ok: false as const, error: "expired" as const };
+  // The provider would take the token of a reset mail as "email" too. It is for the reset only, and stays usable there.
+  // The mails of a sign-up carry the account's confirmation_token.
+  if ((await query("SELECT 1 FROM auth.users WHERE recovery_token = $1", [hash])).rows[0]) return { ok: false as const, error: "expired" as const };
   const response = await fetch(`${url}/auth/v1/verify`, {
     method: "POST",
     headers: { apikey: anon, "Content-Type": "application/json" },

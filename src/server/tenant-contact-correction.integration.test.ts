@@ -177,7 +177,7 @@ test("MGT-177-AC9 a password set while the correction saves refuses the whole co
       assert.ok(n<100,"the save never reached the contact");
       await new Promise(done=>setTimeout(done,20));
     }
-    // Spec-Change: PLT-81-AC11, a reset can't set this first password any more; it stands for any way that does.
+    // Spec-Change: PLT-81-AC11, a reset link counts as expired for this account, so the password is written directly.
     await setPassword(f.user);
     assert.deepEqual(await saving,{status:"joined"});
   } finally {

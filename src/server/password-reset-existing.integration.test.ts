@@ -16,7 +16,7 @@ import { acceptLineLink } from "./line/login-link";
 import { useEmailBinding as setEmailBinding } from "./mail";
 import { MAIL_DAILY_KEY } from "./mail-limit";
 import { issuePortalInvite } from "./portal-invite";
-import { confirmSupabaseAccessToken, confirmSupabaseTokenHash } from "./signup";
+import { confirmSupabaseAccessToken, confirmSupabaseTokenHash, resendSignup, startSignup } from "./signup";
 import { actionConfirmSupabaseHash } from "./signup-actions";
 import { directoryContactEditView, editDirectoryContact } from "./tenant-directory-edit";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -182,9 +182,9 @@ for (const [way, make] of Object.entries(WAYS)) {
     const account = await make(), before = await state(account.user);
     assert.equal(before.password, "");
     const nobody = { answer: { token: null }, sent: [], asked: [], slots: 1 };
-    assert.deepEqual([await ask(account.email), await ask(address())], [nobody, nobody], "a reset went out, no provider");
+    assert.deepEqual([await ask(account.email), await ask(address())], [nobody, nobody], "answered like an address without an account");
     provider(t);
-    assert.deepEqual([await ask(account.email.toUpperCase()), await ask(address())], [nobody, nobody], "a reset went out through the provider");
+    assert.deepEqual([await ask(account.email.toUpperCase()), await ask(address())], [nobody, nobody], "answered like an address without an account");
     assert.deepEqual(await state(account.user), before);
   });
 
@@ -277,7 +277,96 @@ test("PLT-81-AC11 a code proves the address of then, for that account only", asy
   await refused(t, { user: other.user, email: proved });
 });
 
-test("PLT-81-AC11 the confirmation step of a company sign-up refuses a link of another kind without asking the provider", async t => {
+test("PLT-81-AC11 when the codes can't be read, the reset refuses, with the same answers as ever", async t => {
+  const logged = t.mock.method(console, "error", () => {});
+  const account = await withCode();
+  for (const broken of [
+    "ALTER TABLE app.plt59_email_codes_away RENAME COLUMN email_hash TO away", // No table of this name: 42P01.
+    // The table is there, and reading it fails.
+    "CREATE VIEW app.plt59_email_codes AS SELECT user_id, consumed_at, (1/(length(away)-64))::text AS email_hash FROM app.plt59_email_codes_away",
+  ]) {
+    if (broken.startsWith("ALTER")) await query("ALTER TABLE app.plt59_email_codes RENAME TO plt59_email_codes_away");
+    await query(broken);
+    noProvider();
+    logged.mock.resetCalls();
+    await refused(t, account);
+    assert.ok(logged.mock.callCount() > 0, "the log says so");
+  }
+  await query("DROP VIEW app.plt59_email_codes");
+  await query("ALTER TABLE app.plt59_email_codes_away RENAME COLUMN away TO email_hash");
+  await query("ALTER TABLE app.plt59_email_codes_away RENAME TO plt59_email_codes");
+  noProvider();
+  assert.deepEqual((await ask(account.email)).sent, [account.email]);
+});
+
+test("PLT-81-AC11 a reset token doesn't confirm a company sign-up, whatever it is called, and still resets the password", async t => {
+  const account = await withPassword(), recovery = randomUUID(), before = await state(account.user);
+  await query("UPDATE auth.users SET recovery_token=$2, recovery_sent_at=now() WHERE id=$1", [account.user, recovery]);
+  provider(t, account); asked.length = 0;
+  for (const type of ["email", "signup"] as const) {
+    assert.deepEqual(await confirmSupabaseTokenHash(recovery, type, meta), { ok: false, error: "expired" }, "a reset token confirmed a sign-up");
+  }
+  assert.deepEqual(asked, [], "the token is not spent");
+  assert.deepEqual(await state(account.user), before);
+  assert.equal((await completePasswordReset({ tokenHash: recovery, type: "recovery", password: NEXT, confirm: NEXT })).ok, true);
+  noProvider();
+  assert.equal(await verifyPassword(account.email, NEXT), account.user);
+});
+
+test("PLT-81-AC11 the sign-up mail, a repeated one and one beside a reset mail confirm as before", async t => {
+  Object.assign(process.env, { SUPABASE_URL: "https://auth.example.test", SUPABASE_SERVICE_ROLE_KEY: "synthetic", SUPABASE_ANON_KEY: "synthetic" });
+  // The provider's own rules: a link of a sign-up writes confirmation_token, one of a reset recovery_token, and "email" finds both.
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname, body = JSON.parse(String(init?.body ?? "{}")), made = randomUUID();
+    if (path.endsWith("/generate_link")) {
+      let user = await one("SELECT id::text, email_confirmed_at IS NOT NULL AS confirmed FROM auth.users WHERE email=$1", [body.email]);
+      if (body.type === "signup" && user?.confirmed) return Response.json({ error_code: "email_exists" }, { status: 422 });
+      user ??= await one(`INSERT INTO auth.users(id,email,encrypted_password,raw_user_meta_data,role,aud)
+        VALUES(gen_random_uuid(),$1,crypt($2,gen_salt('bf')),'{}','authenticated','authenticated') RETURNING id::text`, [body.email, body.password]);
+      await query(body.type === "signup" ? "UPDATE auth.users SET confirmation_token=$2 WHERE id=$1"
+        : "UPDATE auth.users SET recovery_token=$2, recovery_sent_at=now() WHERE id=$1", [user.id, made]);
+      return Response.json({ id: user.id, email: body.email, hashed_token: made });
+    }
+    if (path.endsWith("/verify")) {
+      const user = await one(`UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()), recovery_token=CASE WHEN recovery_token=$1 THEN '' ELSE recovery_token END,
+        confirmation_token=CASE WHEN confirmation_token=$1 THEN '' ELSE confirmation_token END
+        WHERE ($2<>'recovery' AND confirmation_token=$1) OR ($2<>'signup' AND recovery_token=$1) RETURNING id::text, email::text`, [body.token_hash, body.type]);
+      return user ? Response.json(user) : Response.json({}, { status: 403 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+  const tokenOf = async (email: string, column: "confirmation_token" | "recovery_token") => (await one(`SELECT ${column} AS token FROM auth.users WHERE email=$1`, [email])).token as string;
+  const signUp = async () => {
+    const email = address();
+    process.env.MAIL_ALLOWED_RECIPIENTS = email;
+    const answer = await startSignup({ email, password, confirm: password, partnerCode: "", origin, meta: { ip: null, ua: null }, consent: true });
+    assert.ok(answer.ok && answer.status === "verify" && !("mail" in answer), JSON.stringify(answer));
+    return email;
+  };
+  const confirms = async (token: string) => (await confirmSupabaseTokenHash(token, "signup", meta)).ok;
+
+  const once = await signUp(), first = await tokenOf(once, "confirmation_token");
+  assert.equal(await confirms(first), true);
+  assert.equal(await confirms(first), false);
+  // The address is registered now: no other link is made, and the resend sends nothing.
+  assert.deepEqual(await startSignup({ email: once, password: NEXT, confirm: NEXT, partnerCode: "", origin, meta: { ip: null, ua: null }, consent: true }), { ok: false, error: "duplicate" });
+  assert.deepEqual(await resendSignup(once, origin), { devToken: null });
+  assert.equal(await tokenOf(once, "confirmation_token"), "");
+
+  const twice = await signUp(), old = await tokenOf(twice, "confirmation_token");
+  await query("UPDATE signup_verifications SET created_at=now()-interval '10 minutes' WHERE email=$1", [twice]);
+  sent.length = 0;
+  assert.equal("mail" in await resendSignup(twice, origin), false);
+  assert.deepEqual(sent, [twice]);
+  const again = await tokenOf(twice, "confirmation_token");
+  assert.notEqual(again, old);
+  // A reset was asked for in between. Its token is for the reset, the one from the sign-up mail confirms.
+  await ask(twice);
+  assert.equal(await confirms(await tokenOf(twice, "recovery_token")), false);
+  assert.deepEqual([await confirms(old), await confirms(again)], [false, true]);
+});
+
+test("PLT-81-AC11 the confirmation step of a company sign-up refuses a link that calls itself another kind, without asking the provider", async t => {
   const account = await withPassword(), before = await state(account.user);
   provider(t, account);
   for (const type of ["recovery", "magiclink", "invite", "email_change", "Recovery "]) {

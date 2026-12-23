@@ -915,19 +915,28 @@ export async function completePasswordReset(input: {
   return resetPassword(token, input.password, input.confirm);
 }
 
+/** A link of ours that may still be used. A failed read refuses it like an old link; only the log tells them apart. */
+async function openReset(token: string) {
+  try {
+    const row = await query<{ user_id: string; expires_at: Date; used_at: Date | null; may_reset: boolean }>(
+      `SELECT user_id::text, expires_at, used_at,
+              EXISTS (SELECT 1 FROM auth.users u WHERE u.id = user_id AND ${MAY_RESET}) AS may_reset
+         FROM auth_password_resets WHERE token_hash = $1`,
+      [sha256(token)],
+    );
+    const reset = row.rows[0];
+    return reset?.may_reset && !reset.used_at && reset.expires_at.getTime() > Date.now() ? reset : null;
+  } catch (error) {
+    console.error("reset link", error instanceof Error ? error.message : "failed");
+    return null;
+  }
+}
+
 export async function resetPassword(token: string, password: string, confirm: string) {
   if (password !== confirm) return { ok: false as const, error: "mismatch" as const };
   if (!passwordAcceptable(password)) return { ok: false as const, error: "weak" as const };
-  const row = await query<{ id: string; user_id: string; expires_at: Date; used_at: Date | null; may_reset: boolean }>(
-    `SELECT id::text, user_id::text, expires_at, used_at,
-            EXISTS (SELECT 1 FROM auth.users u WHERE u.id = user_id AND ${MAY_RESET}) AS may_reset
-       FROM auth_password_resets WHERE token_hash = $1`,
-    [sha256(token)],
-  );
-  const reset = row.rows[0];
-  if (!reset || !reset.may_reset || reset.used_at || reset.expires_at.getTime() <= Date.now()) {
-    return { ok: false as const, error: "expired" as const };
-  }
+  const reset = await openReset(token);
+  if (!reset) return { ok: false as const, error: "expired" as const };
   await setUserPassword(reset.user_id, password);
   await query(`UPDATE auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, [reset.user_id]);
   const account = await query<{ email: string }>(`SELECT email FROM auth.users WHERE id = $1`, [reset.user_id]);
@@ -937,15 +946,7 @@ export async function resetPassword(token: string, password: string, confirm: st
 }
 
 export async function describeReset(token: string) {
-  const row = await query<{ expires_at: Date; used_at: Date | null; may_reset: boolean }>(
-    `SELECT expires_at, used_at,
-            EXISTS (SELECT 1 FROM auth.users u WHERE u.id = user_id AND ${MAY_RESET}) AS may_reset
-       FROM auth_password_resets WHERE token_hash = $1`,
-    [sha256(token)],
-  );
-  const reset = row.rows[0];
-  if (!reset || !reset.may_reset || reset.used_at || reset.expires_at.getTime() <= Date.now()) return "expired" as const;
-  return "ready" as const;
+  return await openReset(token) ? "ready" as const : "expired" as const;
 }
 
 /** A recovery hash is ready only while its sent time is inside the 60-minute window. */
