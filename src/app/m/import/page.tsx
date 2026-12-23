@@ -9,6 +9,8 @@ import { tx } from "@/server/db";
 import { loadImportRegion } from "@/server/import-region-context";
 import type { ImportRegion } from "@/server/import-region";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { billingPreviewsEnabled } from "@/server/billing-preview-rules";
+import { fullBillEnabledForOrg } from "@/server/j32-full-bill-preview";
 import { importGridEnabledForOrg } from "@/server/b058-import-grid";
 import { ImportGridGate } from "@/components/v3/m/import/import-grid";
 
@@ -39,6 +41,9 @@ export default async function ImportPage() {
   // everyone else already got the no-permission line above, with no upload (AC12). Both lookups fail closed, and
   // ai_import_grid is read only while brand_v3 is ON. OFF renders exactly today's wizard.
   const grid = !regionUnavailable && await brandV3EnabledForOrg(session.orgId) && await importGridEnabledForOrg(session.orgId);
+  // What the import says about bills (MGT-185a-AC5, MGT-186-AC8) holds only where bills are made from the full preview.
+  const bills = !regionUnavailable && await fullBillEnabledForOrg(session.orgId) && await tx(session.userId, client => billingPreviewsEnabled(client, session.orgId),
+    { orgId: session.orgId, environment: session.environment }, { readOnly: true }).then(Boolean, () => false);
   return (
     <>
       <PageHeader title={t("im_title")} crumb={t("s_e03a6ec")} />
@@ -46,9 +51,9 @@ export default async function ImportPage() {
         : grid ? <>
           {/* eslint-disable-next-line @next/next/no-css-tags */}
           <link rel="stylesheet" href="/brand/v3/import-grid.css" />
-          <ImportGridGate detailsEnabled={Boolean(region)} region={region} />
+          <ImportGridGate detailsEnabled={Boolean(region)} region={region} bills={bills || undefined} />
         </>
-        : <ImportWizard detailsEnabled={Boolean(region)} region={region} />}
+        : <ImportWizard detailsEnabled={Boolean(region)} region={region} bills={bills || undefined} />}
     </>
   );
 }

@@ -53,7 +53,7 @@ const EMPTY: ImportResult = {
   warnings: [],
 };
 
-export function ImportWizard({ detailsEnabled = false, region = null }: { detailsEnabled?: boolean; region?: ImportRegion | null }) {
+export function ImportWizard({ detailsEnabled = false, region = null, bills = false }: { detailsEnabled?: boolean; region?: ImportRegion | null; bills?: boolean }) {
   const t = useT();
   const locale = useLocale();
   const steps = [t("im_s1"), t("im_s2"), t("im_s3")];
@@ -116,7 +116,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   const reasons = detailsEnabled || refused.length > 0;
   // Without error details `line` counts the rows that were read; the file can have empty lines between them.
   const fileLine = (line: number) => (detailsEnabled ? line : rowNumbers[line - 1] ?? line);
-  const added = previewDone ? importable.filter((row) => !existing.has(row.line)) : [], today = region?.today ?? taipeiToday();
+  const added = bills && previewDone ? importable.filter((row) => !existing.has(row.line)) : [], today = region?.today ?? taipeiToday();
   const leaseNotes = [depositNote(locale, added.filter((row) => hasOpenDeposit(row, today)).length),
     firstMonthNote(locale, added.filter((row) => hasFullFirstMonth(row, today)).map((row) => fileLine(row.line)), step === 3)].filter(Boolean);
   const stepperAt = step >= 2 ? 3 : step + 1;

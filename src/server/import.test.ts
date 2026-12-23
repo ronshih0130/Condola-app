@@ -369,8 +369,8 @@ test("ROC year 115 is 2026-01-05 for era text, separators, and full-width digits
 
 test("MGT-185a-AC5: 期初欠款 is no column of the template, and a file that has it is counted, never read or refused", () => {
   for (const locale of ["zh-TW", "en"] as const) assert.equal(templateHeaders(locale).some((header) => /欠款|opening|arrears/i.test(header)), false, locale);
-  const amounts = ["5000", "３，５００", "NT$ 1,200", "-500", "約五千", "0", "0.00", "NT$0", " ", "無", "-", "（無）", "無欠款", "已繳清", "結清", "未欠", "零元", "/", "NA"];
-  for (const header of ["期初欠款", "期初欠款（元）", "欠款", "Opening balance", "opening arrears", "期初欠款（含電費）", "累計欠款：", "期初欠款*", "租客欠款", "Opening balances NT$", "Arrears to date", "期初欠款（截至日期 10/1）"]) {
+  const amounts = ["5000", "３，５００", "NT$ 1,200", "-500", "約五千", "0", "0.00", "NT$0", " ", "無", "-", "（無）", "無欠款", "已繳清", "結清", "未欠", "零元", "/", "NA", "no"];
+  for (const header of ["期初欠款", "期初欠款（元）", "欠款", "Opening balance", "opening arrears", "期初欠款（含電費）", "累計欠款：", "期初欠款*", "租客欠款", "Opening balances NT$", "Arrears to date", "Rent in arrears", "期初欠款（截至日期 10/1）"]) {
     const table = [[...templateHeaders("zh-TW"), header], ...amounts.map((amount, index) => [...IMPORT_FIELDS.map((field) => lease({ unitLabel: `${index + 1}F` })[field]), amount])];
     assert.equal(openingBalanceRows(table), 5, header);
     const rows = tableToRows(table, matchColumns(table[0]));
@@ -378,7 +378,7 @@ test("MGT-185a-AC5: 期初欠款 is no column of the template, and a file that h
     assert.deepEqual(validateImportRows(rows, "2026-10-21").flatMap((row) => row.issues.filter((issue) => issue.severity === "error")).filter((issue) => issue.key !== "im_e_phone_dup"), [], header);
   }
   assert.equal(openingBalanceRows([[...templateHeaders("zh-TW")], IMPORT_FIELDS.map((field) => lease()[field])]), 0, "without the column");
-  assert.equal(openingBalanceRows([["期初欠款備註", "欠款日期"], ["一月份", "2026-01-01"]]), 0, "a note or a date about a debt is no amount");
+  assert.equal(openingBalanceRows([["期初欠款備註", "欠款日期："], ["一月份", "2026-01-01"]]), 0, "a note or a date about a debt is no amount");
   assert.equal(openingBalanceRows([]), 0);
   assert.equal("openingMinor" in totalsFromPlans([], "a.csv", true), false);
 });

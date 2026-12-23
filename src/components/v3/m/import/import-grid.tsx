@@ -32,18 +32,18 @@ import {
 const DESKTOP = typeof window === "undefined" ? desktopStore(undefined) : desktopStore(window);
 const ACCEPT = ".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/*,.pdf,application/pdf";
 
-type GateProps = { detailsEnabled?: boolean; region?: ImportRegion | null };
+type GateProps = { detailsEnabled?: boolean; region?: ImportRegion | null; bills?: boolean };
 
 export function ImportGridGate(props: GateProps) {
   return <ImportGate mode={gateMode(useSyncExternalStore(DESKTOP.subscribe, DESKTOP.getSnapshot, DESKTOP.getServerSnapshot))} {...props} />;
 }
 
 /** What each gate decision mounts: pending → skeleton only; phone → the notice only; desktop → the grid app. */
-export function ImportGate({ mode, detailsEnabled = false, region = null }: GateProps & { mode: GateMode }) {
+export function ImportGate({ mode, detailsEnabled = false, region = null, bills = false }: GateProps & { mode: GateMode }) {
   const locale = useLocale();
   if (mode === "pending") return <ImportGateSkeleton />;
   if (mode === "phone") return <ImportPhoneNotice locale={locale} onCopy={copyPageLink} />;
-  return <ImportGridApp detailsEnabled={detailsEnabled} region={region} />;
+  return <ImportGridApp detailsEnabled={detailsEnabled} region={region} bills={bills} />;
 }
 
 /** 「複製連結」: this page's URL to the clipboard. Nothing is sent anywhere (no SMS, 0 outbound). */
@@ -63,7 +63,7 @@ type Phase =
   | { kind: "done"; imported: number; skipped: number };
 type Loaded = { fileName: string; source: string[][]; rowNumbers: number[]; signature: string };
 
-export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: boolean; region: ImportRegion | null }) {
+export function ImportGridApp({ detailsEnabled, region, bills = false }: { detailsEnabled: boolean; region: ImportRegion | null; bills?: boolean }) {
   const locale = useLocale();
   const t = useT();
   const c = brandV3ImportGridCopy(locale);
@@ -307,7 +307,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   if (phase.kind === "error") {
     return <ImportErrorView locale={locale} fileName={phase.fileName} notice={phase.notice} picker={picker} onRetry={() => { if (file) void loadFile(file); }} />;
   }
-  const leaseNotes = (rows: GridRow[], done: boolean) => [depositNote(locale, rows.filter(row => row.openDeposit).length),
+  const leaseNotes = (rows: GridRow[], done: boolean) => !bills ? [] : [depositNote(locale, rows.filter(row => row.openDeposit).length),
     firstMonthNote(locale, rows.filter(row => row.fullFirstMonth).map(row => loaded?.rowNumbers[row.index + 1] ?? row.line), done)].filter(Boolean);
   const openingNotice = openingNote(locale, openingBalanceRows(table), phase.kind === "done");
   if (phase.kind === "done") {
