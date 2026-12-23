@@ -289,8 +289,8 @@ test("PLT-55 inside LINE a block that LINE reported stays, whatever the page say
 test("PLT-55 the page's answer counts in its own company only", async () => {
   answer = () => Response.json({}, { status: 403 });
   await (await returned("phone")).join();
-  const other = (await db.query("INSERT INTO organizations(name,slug) VALUES('Other company',$1) RETURNING id", ["other-" + randomBytes(6).toString("hex")])).rows[0].id;
-  const second = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'Synthetic') RETURNING id", [other])).rows[0].id;
+  const other = (await db.query("INSERT INTO organizations(name,country_code,default_currency) VALUES('Other company','TW','TWD') RETURNING id")).rows[0].id;
+  const second = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name,user_id) SELECT $1,true,'Synthetic',user_id FROM app.b033_line_identities WHERE provider_user_hash=$2 RETURNING id", [other, hash()])).rows[0].id;
   await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona)
     SELECT $1,$2,line_channel_id,status,linked_at,false,login_identity_id,identity_verified_at,true,consented_at,consent_text_key,persona FROM line_account_links WHERE contact_id=$3`, [other, second, contact]);
   await insidePage("true");
