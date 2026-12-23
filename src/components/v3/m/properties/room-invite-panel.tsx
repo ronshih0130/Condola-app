@@ -9,6 +9,7 @@ import { PhoneField } from "../../../phone-field";
 import { actionMgt172RoomInvite } from "../../../../server/mgt172-actions";
 import { startPortalCopy } from "../../../../lib/portal-copy";
 import { inviteQrSvg } from "../../../../lib/staff-invite-qr";
+import { RoomInviteHeadV4, RoomInviteLinkV4 } from "../../../v4/room-invite";
 
 export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886", onQueued, instance = "" }: {
   targetId: string; place: string; locale: Locale; callingCode?: string; instance?:string; onQueued?: (maskedEmail: string) => void;
@@ -22,12 +23,14 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
   const [code, setCode] = useState(callingCode);
   const [result, setResult] = useState<{url:string;name:string} | null>(null);
   const [copied, setCopied] = useState(false), [qr, setQr] = useState(false), [copyFailed,setCopyFailed]=useState(false);
-  function close() { dialog.current?.close(); trigger.current?.focus(); setResult(null); setCopied(false); setQr(false); setCopyFailed(false); setError(""); router.refresh(); }
+  // Read when it opens, so the first paint is the same in both looks.
+  const [v4, setV4] = useState(false), [noName, setNoName] = useState(false);
+  function close() { dialog.current?.close(); trigger.current?.focus(); setResult(null); setCopied(false); setQr(false); setCopyFailed(false); setError(""); setNoName(false); router.refresh(); }
   return <>
-    <button ref={trigger} className="btn o" type="button" data-testid="mgt172-room-invite-open" onClick={() => dialog.current?.showModal()}>{invite.text("invite")}</button>
+    <button ref={trigger} className="btn o" type="button" data-testid="mgt172-room-invite-open" onClick={() => { setV4(document.documentElement.hasAttribute("data-brand-v4")); dialog.current?.showModal(); }}>{invite.text("invite")}</button>
     <dialog ref={dialog} className="v3-invite-dialog mgt172-invite-dialog" aria-label={invite.text("title", {place})}
       data-testid="mgt172-room-invite-panel" onCancel={event => {event.preventDefault(); if (!busy.current) close();}}>
-      {result ? <>
+      {result && v4 ? <RoomInviteLinkV4 {...result} title={invite.text("title", {place})} locale={locale} onClose={close} /> : result ? <>
         <h2 data-testid="mgt172-invite-created">{c.inviteCreated}</h2>
         <p>{c.linkSentence.replace("{name}", result.name)}</p>
         <button type="button" className="btn" data-testid="mgt172-room-copy" onClick={() => void startPortalCopy(Promise.resolve(result.url), navigator.clipboard ?? {}).then(outcome => {setCopied(outcome.ok);setCopyFailed(!outcome.ok);})}>{copied ? c.copied : invite.text("copy")}</button>
@@ -36,7 +39,7 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
         {qr && <div className="v3-invite-qr" data-testid="mgt172-room-qr-image" dangerouslySetInnerHTML={{__html:inviteQrSvg(result.url)}} />}
         <button type="button" className="btn pri" data-testid="mgt172-room-done" onClick={close}>{t("s_7ec846c")}</button>
       </> : <>
-        <h2>{invite.text("title", {place})}</h2>
+        {v4 ? <RoomInviteHeadV4 title={invite.text("title", {place})} locale={locale} disabled={pending} onClose={close} /> : <h2>{invite.text("title", {place})}</h2>}
         <form data-testid="mgt172-room-invite-form" onSubmit={async event => {
           event.preventDefault();
           if (busy.current) return;
@@ -54,7 +57,10 @@ export function RoomInvitePanel({ targetId, place, locale, callingCode = "+886",
         }}>
           <input type="hidden" name="targetId" value={targetId} />
           <label className="f" htmlFor={`mgt172-name-${targetId}${instance}`}>{t("s_0c5acea")}</label>
-          <input id={`mgt172-name-${targetId}${instance}`} className="inp" name="tenantName" required data-testid="mgt172-room-name"/>
+          <input id={`mgt172-name-${targetId}${instance}`} className="inp" name="tenantName" required data-testid="mgt172-room-name"
+            {...(v4 ? { "aria-invalid": noName || undefined, "aria-describedby": noName ? `mgt172-name-err-${targetId}${instance}` : undefined, onChange: () => setNoName(false),
+              onInvalid: (event: React.FormEvent<HTMLInputElement>) => { event.preventDefault(); setNoName(true); event.currentTarget.focus(); } } : {})}/>
+          {noName && <p className="v3-invite-field-err" id={`mgt172-name-err-${targetId}${instance}`} role="alert">{t("i_required")}</p>}
           <label className="f">{t("s_522cf12")}</label>
           <PhoneField name="tenantPhone" testId="mgt172-room-phone" callingCode={code} onCallingCode={setCode} />
           {/* MGT-177-AC2: Email is optional (audit P-7); existing key i_owner_email_opt 「（選填）」. */}

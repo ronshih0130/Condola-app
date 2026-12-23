@@ -178,6 +178,56 @@ body:has(.b4-invite[data-brand-v4]) > :is(.top,.env-banner) { display:none; }
 .b4.b4.b4.b4 .b4-room-acts > .btn { background:var(--c-primary); border-color:var(--c-primary); color:var(--c-on-primary); }
 .b4.b4.b4.b4 .b4-room-acts > .b4-lk { display:inline-flex; align-items:center; min-height:44px; }
 @media (max-width:760px) { .b4.b4.b4.b4 dialog.v3-invite-dialog { width:100vw; max-width:100vw; margin:auto 0 0; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } }
+/* 邀請租客: the room's dialog, the invitation card, the pages of a unit and a room. 3.0 pages carry them too, so no .b4 */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog { width:min(420px,100vw); padding:22px 24px 28px; border:0; border-radius:10px; text-align:start; }
+@media (max-width:760px) { html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog { width:100vw; max-width:100vw; margin:auto 0 0; border-radius:var(--r-sheet) var(--r-sheet) 0 0; } }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-hd { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-hd h2 { margin:0; font-size:var(--fs-h2); line-height:1.4; font-weight:700; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-x { display:grid; place-items:center; flex:none; width:44px; height:44px; margin-right:-12px; padding:0; border:0; background:none; color:var(--c-text-2); cursor:pointer; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog label.f { margin:10px 0 0; font-size:.875rem; font-weight:600; color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .inp { width:100%; min-height:var(--h-control); padding:0 12px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .inp[aria-invalid=true] { border-color:var(--c-danger); box-shadow:inset 0 0 0 1px var(--c-danger); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .inp[readonly] { border-color:var(--c-border); background:var(--c-surface-2); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog :is(.v3-invite-field-err,[data-testid="mgt172-room-error"]) { margin:0; color:var(--c-danger); font-size:.875rem; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-dialog-actions { display:grid; gap:6px; margin-top:18px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-dialog-actions > .btn { width:100%; min-height:48px; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-size:1rem; font-weight:600; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-dialog-actions > .btn.pri { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-dialog-actions > .btn.pri:disabled { border-color:var(--c-border); background:var(--c-surface-2); color:var(--c-text-2); opacity:1; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-dialog-actions > :is(.v3-invite-quiet,.btn[data-testid="mgt172-room-cancel"]) { min-height:44px; border:0; background:none; color:var(--c-primary); font:inherit; font-weight:600; cursor:pointer; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-ok { margin:0; text-align:center; color:var(--c-success); font-weight:600; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-ok:empty { display:none; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-warn { padding:14px; border-radius:var(--r-md); background:var(--c-warning-soft); color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] dialog.mgt172-invite-dialog .v3-invite-qr svg { width:200px; height:200px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-kv { gap:0; border-top:1px solid var(--c-border); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-kv > div { align-items:center; min-height:44px; border-bottom:1px solid var(--c-border); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-kv dt { flex:none; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-line { color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-error { padding:14px; border-radius:var(--r-md); background:var(--c-danger-soft); color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-actions { gap:4px 20px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-text { padding:0; color:var(--c-primary); font-weight:600; text-decoration:none; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-text:hover { text-decoration:underline; text-underline-offset:.2em; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-feedback { color:var(--c-success); font-weight:600; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-link { background:var(--c-surface-2); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-dialog { border:0; border-radius:10px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-dialog-actions { display:flex; flex-flow:column-reverse; align-items:stretch; gap:4px; margin-top:18px; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-invite,.v3-invite-inline) .v3-invite-dialog-actions .btn.pri { min-height:48px; border-radius:var(--r-btn); font-weight:600; }
+/* one main button on a card: 「複製連結」; when the sending failed, 「再寄一次 Email」 */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-invite .v3-invite-actions :is(button[data-testid="v3-invite-copy"],button[data-testid="mgt172-mail-retry"]) { flex:1 0 100%; min-height:48px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); text-decoration:none; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-invite[data-state=none] .v3-invite-actions button[data-testid="v3-invite-copy"],html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-invite .v3-invite-actions button[data-testid="mgt172-mail-retry"] { order:-1; border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-invite .v3-invite-actions:has(button[data-testid="mgt172-mail-retry"]) button[data-testid="v3-invite-copy"] { flex:none; min-height:44px; border:0; background:none; color:var(--c-primary); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite { max-width:760px; margin:0; padding:0; border:0; border-radius:0; box-shadow:none; background:none; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite h1 { font-size:var(--fs-h1); line-height:var(--lh-h1); font-weight:700; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite .si-button { min-height:44px; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-weight:600; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite .si-primary { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite.si-room-list > ul,html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite .si-rows { margin:0 0 20px; padding:0; list-style:none; border-top:1px solid var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite.si-room-list > ul > li,html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite .si-rows > li { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:0 14px; min-height:62px; padding:8px 0; border-bottom:1px solid var(--c-border); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite .si-room-label { font-weight:600; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite.si-room-list li > p,html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite .si-rows p { grid-column:1; margin:0; color:var(--c-text-2); font-size:var(--fs-note); line-height:1.6; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite.si-room-list li > .si-button { grid-column:2; grid-row:1 / span 2; border-color:var(--c-line-2); background:var(--c-surface); color:var(--c-text); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite nav { flex-direction:column; align-items:stretch; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite nav .si-button { justify-content:center; min-height:44px; padding:0 14px; border:1px solid var(--c-line-2); text-align:center; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite.si-remove form .si-primary { width:100%; min-height:48px; border-color:var(--c-line-2); background:var(--c-surface); color:var(--c-danger); }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite.si-remove > .si-button { width:100%; margin-top:6px; border:0; background:none; color:var(--c-primary); }
 /* Amounts and dates stay whole. The page lets any text break at any letter, which also lets a table column get narrower
    than its amount. In tables text breaks between words only, so the names wrap and every amount and date keeps its width. */
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content table :is(th,td) { overflow-wrap:break-word; }
