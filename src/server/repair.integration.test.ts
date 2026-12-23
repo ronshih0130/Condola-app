@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Client } from "pg";
 import { query, svc, tx, withClient } from "./db";
 import { insertTestAuthSession } from "./test-auth-session";
 import { createTicket, updateTicket } from "./domain";
@@ -83,6 +84,33 @@ async function cleanup(titlePrefix: string) {
     );
   });
 }
+
+test("a tenant's report holds one database connection at a time and continues the company's numbers", async () => {
+  const title = `測試編號${Date.now()}`;
+  const [first, second] = [tenant(USERS.tenant2), tenant(USERS.tenant)];
+  // Where a pooler lends its connections per transaction, a request that holds one and waits for a second can wait forever.
+  const { connect } = Client.prototype;
+  let open = 0, most = 0;
+  try {
+    for (const actor of [first, second]) actor.sessionId = await withClient((c) => insertTestAuthSession(c, actor.userId));
+    const report = async (session: Session) => createTicket(session, { leaseId: (await leaseFor(session.userId)).id, category: "plumbing", title, description: "漏水" });
+    const a = await report(first);
+    Client.prototype.connect = function (this: Client) { most = Math.max(most, ++open); this.once("end", () => { open -= 1; }); return (connect as () => Promise<unknown>).call(this); } as typeof connect;
+    const b = await report(second);
+    Client.prototype.connect = connect;
+    assert.equal(most, 1);
+    const rows = (await query<{ id: string; ticket_number: number; org_id: string }>(
+      "SELECT id::text, ticket_number, org_id::text FROM maintenance_tickets WHERE id = ANY($1::uuid[]) ORDER BY ticket_number", [[a, b]])).rows;
+    assert.deepEqual(rows.map((row) => row.id), [a, b]);
+    // The second tenant cannot see the first one's repair, but the number goes on from it.
+    assert.equal(Number(rows[1].ticket_number), Number(rows[0].ticket_number) + 1);
+    assert.equal((await tx(second.userId, (c) => c.query("SELECT 1 FROM maintenance_tickets WHERE id = $1", [a]))).rowCount, 0);
+  } finally {
+    Client.prototype.connect = connect;
+    await cleanup(title);
+    await query("DELETE FROM auth_sessions WHERE id = ANY($1::uuid[])", [[first, second].map((s) => s.sessionId).filter((id) => /^[0-9a-f-]{36}$/.test(id))]);
+  }
+});
 
 test("tenants see only their own repairs; staff can record cost, vendor, dates, comments, photos, and a draft expense link", async () => {
   const title = `測試修繕${Date.now()}`;
