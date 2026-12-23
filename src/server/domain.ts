@@ -2987,15 +2987,13 @@ export async function generateStatement(session: Session, input: { ownerContactI
 }
 
 /** On the caller's own connection: a second one waits for a free place in the pool while this transaction keeps its first,
- * and enough reports at once would all wait for each other. A tenant sees only their own repairs, so this one read runs as the service role. */
+ * and enough reports at once would all wait for each other. A tenant sees only their own repairs, so the read runs as the service role. */
 async function nextTicketNumber(client: Client, orgId: string) {
-  await client.query("SET LOCAL ROLE service_role");
-  const row = await one<{ n: string }>(
+  const row = await asService(client, () => one<{ n: string }>(
     client,
     `SELECT (coalesce(max(ticket_number), 1000) + 1)::text AS n FROM maintenance_tickets WHERE org_id = $1`,
     [orgId],
-  );
-  await client.query("SET LOCAL ROLE authenticated");
+  ));
   return Number(row.n);
 }
 
