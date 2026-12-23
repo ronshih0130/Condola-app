@@ -5,13 +5,13 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse, parseDocument } from 'yaml';
-import { decide, MATRIX, reconcile, watch } from './merge-gate.mjs';
+import { decide, MATRIX, reconcile } from './merge-gate.mjs';
 import { listSuite } from './run-test-lists.mjs';
 
 const mac = '.github/workflows/ci-shadow.yml';
 const linux = '.github/workflows/ci-shadow-linux.yml';
 const other = '.github/workflows/other.yml';
-const names = ['shadow (self-hosted macOS)', 'check (shard 1/2)', 'check (shard 2/2)'];
+const names = ['shadow (self-hosted macOS)', ...[1, 2, 3, 4, 5, 6].map(i => `check (shard ${i}/6)`)];
 const repo = 'example/project';
 const sha = 'a'.repeat(40);
 const merge = 'b'.repeat(40);
@@ -20,18 +20,16 @@ const job = (index, conclusion, run = index ? 20 : 10, attempt = 1) => ({
   path: index ? linux : mac, name: names[index], conclusion,
   run_id: run, run_attempt: attempt, html_url: url(run),
 });
-const green = [job(0, 'success'), job(1, 'success'), job(2, 'success')];
-const [macGreen, one, two] = green;
-const shards = Array.from({ length: 6 }, (_, i) => ({
-  ...one, name: `check (shard ${i + 1}/6)`,
-}));
+const green = names.map((_, i) => job(i, 'success'));
+const [macGreen, ...six] = green;
+const [one, two, ...rest] = six;
 const ciChanged = 'CI/gate files changed in PR, approval required';
 
 test('every combination of absent, running, successful, failed and interrupted jobs', () => {
   const cases = [undefined, null, 'success', 'failure', 'cancelled', 'skipped', 'timed_out'];
   for (const m of cases) for (const a of cases) for (const b of cases) {
     const conclusions = [m, a, b];
-    const jobs = conclusions.flatMap((c, i) => c === undefined ? [] : [job(i, c)]);
+    const jobs = [...conclusions.flatMap((c, i) => c === undefined ? [] : [job(i, c)]), ...rest];
     const result = decide(jobs);
     const failed = conclusions.findIndex(c => ['failure', 'cancelled', 'timed_out'].includes(c));
     const expected = failed >= 0 ? 'failure'
@@ -49,8 +47,26 @@ test('every combination of absent, running, successful, failed and interrupted j
   }
 });
 
+test('Linux is green only when all six machines of one run succeeded', () => {
+  assert.equal(decide(six).state, 'success');
+  assert.equal(decide([]).state, 'pending');
+  const old = ['check (shard 1/2)', 'check (shard 2/2)'].map(name => ({ ...one, name }));
+  assert.equal(decide(old).state, 'pending', 'the former summary jobs prove nothing');
+  for (const current of six) {
+    const others = six.filter(j => j !== current);
+    assert.equal(decide([...others, ...old]).state, 'pending', 'missing ' + current.name);
+    assert.equal(decide([...others, { ...current, run_id: 19 }]).state, 'pending', 'only in an older run');
+    for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
+      for (const lane of [[], [macGreen]]) assert.equal(decide([...lane, ...others, { ...current, conclusion }]).state, 'failure');
+    }
+    for (const conclusion of [null, 'skipped', 'neutral', 'stale', 'action_required', 'startup_failure']) {
+      assert.equal(decide([...others, { ...current, conclusion }]).state, 'pending', String(conclusion));
+    }
+  }
+});
+
 test('failure takes precedence and links to the failing run, including a single failed shard', () => {
-  assert.equal(decide([one, two, job(0, 'failure')]).target_url, url(10));
+  assert.equal(decide([...six, job(0, 'failure')]).target_url, url(10));
   assert.equal(decide([macGreen, one, job(2, 'failure')]).target_url, url(20));
   assert.equal(decide([one, job(2, null)]).target_url, url(20));
 });
@@ -59,25 +75,25 @@ test('latest attempt per job wins regardless of response order, including partia
   assert.equal(decide([macGreen, job(0, 'failure', 10, 2)]).state, 'failure');
   assert.equal(decide([job(0, 'success', 10, 3), job(0, 'failure', 10, 2)]).state, 'success');
   assert.equal(decide([job(0, 'cancelled', 10, 2), macGreen]).state, 'failure');
-  assert.equal(decide([one, job(2, 'failure'), job(1, 'success', 20, 2)]).state, 'failure');
-  assert.equal(decide([one, job(2, 'failure'), job(2, 'success', 20, 2)]).state, 'success');
-  assert.equal(decide([one, two, job(1, null, 20, 2)]).state, 'pending');
-  assert.equal(decide([one, two, job(1, 'success', 20, 2), job(2, 'success', 20, 2)]).state, 'success');
+  assert.equal(decide([one, job(2, 'failure'), job(1, 'success', 20, 2), ...rest]).state, 'failure');
+  assert.equal(decide([one, job(2, 'failure'), job(2, 'success', 20, 2), ...rest]).state, 'success');
+  assert.equal(decide([...six, job(1, null, 20, 2)]).state, 'pending');
+  assert.equal(decide([...six, job(1, 'success', 20, 2), job(2, 'success', 20, 2)]).state, 'success');
 });
 
 test('a new run starts at attempt one and cannot borrow a green shard from a different run', () => {
   assert.equal(decide([macGreen, job(0, 'failure', 9, 4)]).state, 'success');
-  assert.equal(decide([one, two, job(2, 'success', 21)]).state, 'pending');
-  assert.equal(decide([job(1, 'success', 20, 2), job(2, 'success', 21, 2)]).state, 'pending');
-  assert.equal(decide([{ ...one, run_id: undefined }, { ...two, run_id: undefined }]).state, 'pending');
-  assert.equal(decide([job(1, 'failure', 21), one, two]).state, 'failure');
+  assert.equal(decide([...six, job(2, 'success', 21)]).state, 'pending');
+  assert.equal(decide([job(1, 'success', 20, 2), job(2, 'success', 21, 2), ...rest]).state, 'pending');
+  assert.equal(decide(six.map(j => ({ ...j, run_id: undefined }))).state, 'pending');
+  assert.equal(decide([job(1, 'failure', 21), ...six]).state, 'failure');
   assert.equal(decide([macGreen, job(0, 'cancelled', 11)]).state, 'failure');
-  assert.equal(decide([one, two, job(1, 'cancelled', 21), job(2, 'cancelled', 21)]).state, 'failure');
+  assert.equal(decide([...six, job(1, 'cancelled', 21), job(2, 'cancelled', 21)]).state, 'failure');
 });
 
 test('only exact (path, job name) pairs count, and workflow edits veto even two green lanes', () => {
   assert.equal(decide([{ ...macGreen, path: other }, { ...macGreen, path: linux },
-    { ...one, path: mac }, two, { ...macGreen, name: names[0] + ' extra' }]).state, 'pending');
+    { ...one, path: mac }, two, ...rest, { ...macGreen, name: names[0] + ' extra' }]).state, 'pending');
   assert.equal(decide([...green, { ...job(0, 'failure', 30), path: other }]).state, 'success');
   const veto = decide(green, { workflowChanged: true });
   assert.equal(veto.state, 'failure');
@@ -137,29 +153,16 @@ function fixture({
   return {
     calls, posts, request,
     go: () => reconcile({
-      eventName: event.pull_request ? 'pull_request_target' : 'workflow_run', event, repo, runId: '99', request,
+      eventName: 'workflow_run', event, repo, runId: '99', request,
     }),
   };
 }
 
-test('plain pull_request events cannot use the writer', async () => {
-  await assert.rejects(reconcile({
-    eventName: 'pull_request', event: { pull_request: pr }, repo, runId: '99',
+test('only completed-run events can use the writer', async () => {
+  for (const eventName of ['pull_request', 'pull_request_target', 'push']) await assert.rejects(reconcile({
+    eventName, event: { pull_request: pr, workflow_run: macRun }, repo, runId: '99',
     request: () => assert.fail('unexpected API call'),
   }), /Unexpected event/);
-});
-
-test('PR initialization reconciles late events, and never keys on the synthetic merge SHA', async () => {
-  const event = { pull_request: pr };
-  const empty = fixture({ event, runs: [], jobs: {} });
-  await empty.go();
-  assert.deepEqual(empty.posts, [{
-    state: 'pending', context: 'condola/merge-gate', description: 'Mac absent, Linux absent', target_url: url(99),
-  }]);
-  const late = fixture({ event });
-  await late.go();
-  assert.equal(late.posts[0].state, 'success');
-  assert.equal(late.posts[0].target_url, url(10));
 });
 
 // GET /actions/runs/{run_id}/jobs?filter=all returns individual job records.
@@ -174,10 +177,11 @@ const shardRow = (shard, attempt, conclusion) => {
 for (const [scenario, rows, expected] of [
   ['full rerun', [
     shardRow(1, 2, 'success'), shardRow(2, 2, 'success'),
-    shardRow(1, 1, 'failure'), shardRow(2, 1, 'failure'),
+    shardRow(1, 1, 'failure'), shardRow(2, 1, 'failure'), ...[3, 4, 5, 6].map(i => shardRow(i, 2, 'success')),
   ], 'success'],
   ['partial rerun', [
     shardRow(2, 2, 'success'), shardRow(1, 1, 'success'), shardRow(2, 1, 'failure'),
+    ...[3, 4, 5, 6].map(i => shardRow(i, 1, 'success')),
   ], 'success'],
   ['partial rerun still failing despite green Mac', [
     shardRow(1, 1, 'failure'), shardRow(2, 1, 'success'), shardRow(1, 2, 'failure'),
@@ -201,7 +205,7 @@ test('different Linux run IDs cannot supply a missing shard', async () => {
   const newer = run(21, linux, { conclusion: 'success' });
   const f = fixture({
     event: { workflow_run: newer }, runs: [newer, linuxRun],
-    jobs: { 20: [row(one), row(two)], 21: [row(job(2, 'success', 21))] },
+    jobs: { 20: six.map(j => row(j)), 21: [row(job(2, 'success', 21))] },
   });
   await f.go();
   assert.equal(f.posts[0].state, 'pending');
@@ -254,7 +258,7 @@ test('a completed failure cannot be masked by stale job or run pages and a green
   for (const stale of [failed, { ...failed, status: 'in_progress', conclusion: null }]) {
     const f = fixture({
       event: { workflow_run: failed }, runs: [stale, linuxRun],
-      jobs: { 10: [row(macGreen)], 20: [row(one), row(two)] },
+      jobs: { 10: [row(macGreen)], 20: six.map(j => row(j)) },
     });
     await assert.rejects(f.go, /Incomplete|missing/);
     assert.equal(f.posts[0].state, 'failure');
@@ -266,7 +270,7 @@ test('all pages count, including a late failure and a rerun newer than the trigg
   const ignored = Array.from({ length: 99 }, () => row(macGreen, { name: 'other' }));
   const f = fixture({
     runs: [...unrelated, run(10, mac, { run_attempt: 2 }), linuxRun],
-    jobs: { 10: [row(macGreen), ...ignored, row(job(0, 'failure', 10, 2))], 20: [row(one), row(two)] },
+    jobs: { 10: [row(macGreen), ...ignored, row(job(0, 'failure', 10, 2))], 20: six.map(j => row(j)) },
   });
   await f.go();
   assert.equal(f.posts.length, 1);
@@ -306,14 +310,12 @@ test('CI and gate changes veto a green result, including either side of a rename
       { status: 'renamed', filename: ordinary, previous_filename: filename },
     ]) {
       const files = [...Array(100).fill({ filename: ordinary }), file];
-      for (const event of [{ workflow_run: macRun }, { action: 'synchronize', pull_request: pr }]) {
-        const f = fixture({ event, files });
-        await f.go();
-        assert.deepEqual(f.posts, [{
-          state: 'failure', context: 'condola/merge-gate', description: ciChanged, target_url: url(99),
-        }], JSON.stringify(file));
-        assert.ok(f.calls.every(p => !p.startsWith('/actions/')));
-      }
+      const f = fixture({ files });
+      await f.go();
+      assert.deepEqual(f.posts, [{
+        state: 'failure', context: 'condola/merge-gate', description: ciChanged, target_url: url(99),
+      }], JSON.stringify(file));
+      assert.ok(f.calls.every(p => !p.startsWith('/actions/')));
     }
   }
 });
@@ -341,7 +343,7 @@ test('wrong SHA, fork and unknown workflow results cannot affect a valid Linux r
       'scripts/sub/merge-gate.mjs', 'docs/scripts/ci-test.mjs'].map(filename => ({ filename })),
     runs: [run(11, mac, { head_sha: merge }), run(12, mac, { head_repository: { full_name: 'fork/project' } }),
       run(13, other, { name: 'CI shadow (self-hosted)' }), linuxRun],
-    jobs: { 20: [row(one), row(two), row(job(0, 'failure', 20))] },
+    jobs: { 20: [...six.map(j => row(j)), row(job(0, 'failure', 20))] },
   });
   await f.go();
   assert.equal(f.posts[0].state, 'success');
@@ -350,7 +352,6 @@ test('wrong SHA, fork and unknown workflow results cannot affect a valid Linux r
 
 test('fork events and unknown workflow paths are ignored before any API access', async () => {
   for (const event of [
-    { pull_request: { ...pr, head: { sha, repo: { full_name: 'fork/project' } } } },
     { workflow_run: { ...macRun, head_repository: { full_name: 'fork/project' } } },
     { workflow_run: { ...macRun, path: other } },
   ]) {
@@ -360,16 +361,11 @@ test('fork events and unknown workflow paths are ignored before any API access',
   }
 });
 
-test('reject malformed SHAs before any API access on both events', async () => {
+test('reject malformed SHAs before any API access', async () => {
   for (const bad of ['short', 'z'.repeat(40), sha + '/extra']) {
-    for (const event of [
-      { pull_request: { ...pr, head: { ...pr.head, sha: bad } } },
-      { workflow_run: { ...macRun, head_sha: bad } },
-    ]) {
-      const f = fixture({ event });
-      await assert.rejects(f.go, /Invalid head SHA/);
-      assert.deepEqual(f.calls, []);
-    }
+    const f = fixture({ event: { workflow_run: { ...macRun, head_sha: bad } } });
+    await assert.rejects(f.go, /Invalid head SHA/);
+    assert.deepEqual(f.calls, []);
   }
 });
 
@@ -392,7 +388,7 @@ test('incomplete PR diff, missing triggering run or inconsistent job data fails 
     { fresh: { ...pr, changed_files: 3001 } },
     { files: [{ status: 'renamed', filename: 'src/ordinary.ts' }] },
     { files: [{ status: 'removed' }] },
-    { runs: [linuxRun], jobs: { 20: [row(one), row(two)] } },
+    { runs: [linuxRun], jobs: { 20: six.map(j => row(j)) } },
     { jobs: { 10: [row(macGreen, { run_id: 99 })] } },
     { jobs: { 10: [row(macGreen, { head_sha: merge })] } },
   ]) {
@@ -421,8 +417,8 @@ test('CLI exits red on an API error with one safe line for the PR head and no st
   const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(setup), script], {
     encoding: 'utf8',
     env: {
-      GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: 'event.json',
-      EVENT: JSON.stringify({ pull_request: pr }), GITHUB_REPOSITORY: repo, GITHUB_TOKEN: 'unused',
+      GITHUB_EVENT_NAME: 'workflow_run', GITHUB_EVENT_PATH: 'event.json',
+      EVENT: JSON.stringify({ workflow_run: { ...macRun, head_repository: { full_name: repo } } }), GITHUB_REPOSITORY: repo, GITHUB_TOKEN: 'unused',
     },
   });
   assert.ifError(result.error);
@@ -431,7 +427,7 @@ test('CLI exits red on an API error with one safe line for the PR head and no st
   assert.equal(result.stderr, `ApiError: Merge gate API read failed for ${sha} HTTP 429\n`);
 });
 
-test('API errors and rate limits leave the gate untouched and reject the watch', async () => {
+test('API errors and rate limits leave the gate untouched and fail the run', async () => {
   for (const status of [403, 429, 503, undefined]) {
     const writes = [];
     let reads = 0;
@@ -440,9 +436,9 @@ test('API errors and rate limits leave the gate untouched and reject the watch',
       reads++;
       throw Object.assign(new Error('read unavailable'), { status });
     };
-    await assert.rejects(watch({
+    await assert.rejects(reconcile({
       eventName: 'workflow_run', event: { workflow_run: macRun }, repo, runId: '99', request,
-    }, () => assert.fail('must stop on API error')), { name: 'ApiError' });
+    }), { name: 'ApiError' });
     assert.equal(reads, 1);
     assert.deepEqual(writes, []);
   }
@@ -470,15 +466,10 @@ test('gate follows the real lane names and checks out only the main script', () 
     assert.ok(gate.includes(path));
   }
   assert.ok(read(mac).includes('name: ' + names[0]));
-  for (const name of names.slice(1)) {
-    assert.ok(read(linux).includes('name: ' + name.replace(/[12]\/2/, '${{ matrix.shard }}/2')));
-  }
   assert.match(gate, /runs-on: ubuntu-latest/);
   assert.match(gate, /ref: refs\/heads\/main/);
   assert.match(gate, /persist-credentials: false/);
   assert.match(gate, /sparse-checkout: scripts\/merge-gate.mjs/);
-  assert.ok(gate.includes('[[ "$HEAD_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || exit 1'));
-  assert.match(gate, /-f context=condola\/merge-gate -f state=pending/);
   assert.doesNotMatch(gate, /condola\/merge-check/);
 });
 
@@ -494,6 +485,7 @@ test('six hosted Linux shards match the gate inventory and cover every real RLS 
   const other = /^node scripts\/ci-shard-rls\.mjs --shard "(.+)" --other-seconds ([\d,]+) --run$/m.exec(step.run);
   assert.equal(other?.[1], fraction);
   assert.deepEqual(MATRIX, matrix.map(i => check.name.replace(shard, String(i))));
+  assert.deepEqual(MATRIX, names.slice(1));
 
   const expected = listSuite('rls').map(({ prefix, files }, i) => `${i + 1}: ${[...prefix, ...files].join(' ')}`);
   const actual = matrix.flatMap(i => {
@@ -545,16 +537,12 @@ test('machines without a browser have no test that uses one', () => {
 
 test('status writers run only trusted workflow definitions and never execute PR content', () => {
   const gate = parse(readFileSync(new URL('../.github/workflows/merge-gate.yml', import.meta.url), 'utf8'));
-  assert.ok(!Object.hasOwn(gate.on, 'pull_request'));
-  assert.deepEqual(Object.keys(gate.on).sort(), ['pull_request_target', 'workflow_run']);
-  assert.deepEqual(gate.on.pull_request_target, {
-    branches: ['main'], types: ['opened', 'synchronize', 'reopened'],
-  });
-  assert.deepEqual(gate.on.workflow_run.types, ['completed', 'in_progress']);
-  assert.match(gate.jobs.reconcile.if, /github\.event\.action == 'completed'/);
-  assert.match(gate.jobs.reconcile.concurrency.group, /pull_request\.head\.sha .*workflow_run\.head_sha/);
+  // GitHub blocks pull_request_target in public repositories, and pull_request would run the PR's definition.
+  assert.deepEqual(Object.keys(gate.on), ['workflow_run']);
+  assert.deepEqual(gate.on.workflow_run.types, ['completed']);
+  assert.equal(gate.jobs.reconcile.concurrency.group, 'condola-merge-gate-${{ github.event.workflow_run.head_sha }}');
   assert.equal(gate.jobs.reconcile.concurrency['cancel-in-progress'], false);
-  assert.equal(gate.jobs.reconcile['timeout-minutes'], 35);
+  assert.equal(gate.jobs.reconcile['timeout-minutes'], 5);
   assert.deepEqual(gate.on.workflow_run.workflows, [mac, linux].map(path =>
     parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8')).name));
   const writers = [];
@@ -566,8 +554,8 @@ test('status writers run only trusted workflow definitions and never execute PR 
         statuses: 'write', actions: 'read', contents: 'read', 'pull-requests': 'read',
       });
       assert.equal(job['runs-on'], 'ubuntu-latest');
-      assert.match(job.if, /github\.event_name == 'pull_request_target'/);
-      assert.match(job.if, /github\.event_name == 'workflow_run'/);
+      assert.match(job.if, /workflow_run\.event != 'push' &&/);
+      assert.match(job.if, /workflow_run\.head_repository\.full_name == github\.repository &&/);
     }
     assert.ok(!job.uses, 'no reusable workflows');
     for (const step of job.steps) {
@@ -584,16 +572,13 @@ test('status writers run only trusted workflow definitions and never execute PR 
   assert.deepEqual(writers, ['reconcile']);
   const { steps } = gate.jobs.reconcile;
   assert.equal(steps.filter(step => step.uses).length, 1);
-  const init = steps.find(step => step.env?.HEAD_SHA);
-  assert.equal(init.if, "github.event_name == 'pull_request_target'");
-  assert.equal(init.env.HEAD_SHA, '${{ github.event.pull_request.head.sha }}');
   assert.equal(steps.at(-1).run, 'node scripts/merge-gate.mjs');
   assert.ok(!steps.at(-1)['continue-on-error'] && !gate.jobs.reconcile['continue-on-error']);
 });
 
-test('a red Linux shard beats green Mac while siblings run and compatibility jobs wait', async () => {
+test('a red Linux shard beats green Mac while siblings run', async () => {
   for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
-    const partial = shards.map((j, i) => ({ ...j, conclusion: i === 3 ? conclusion : null }));
+    const partial = six.map((j, i) => ({ ...j, conclusion: i === 3 ? conclusion : null }));
     const f = fixture({ runs: [macRun, { ...linuxRun, status: 'in_progress' }],
       jobs: { 10: [row(macGreen)], 20: partial.map(j => row(j)) } });
     await f.go();
@@ -603,107 +588,58 @@ test('a red Linux shard beats green Mac while siblings run and compatibility job
 });
 
 test('either complete lane passes unless a required job has finished red', () => {
-  const all = [...green, ...shards];
-  assert.equal(decide(all).state, 'success');
-  const skipped = [one, two, ...shards].map(j => ({ ...j, conclusion: 'skipped' }));
-  assert.equal(decide([macGreen, ...skipped]).state, 'success');
-  assert.equal(decide([macGreen, { ...shards[0], conclusion: null }]).state, 'success');
-  assert.equal(decide([job(0, null), one, two]).state, 'success');
-  assert.equal(decide([job(0, null), ...shards]).state, 'pending');
-  assert.equal(decide([job(0, null), { ...shards[0], conclusion: null }]).state, 'pending');
-  assert.equal(decide([macGreen, { ...shards[0], conclusion: 'failure' }]).state, 'failure');
-  assert.equal(decide([job(0, 'failure'), one, two]).state, 'failure');
-  for (const current of all) {
-    assert.equal(decide(all.filter(j => j !== current)).state, 'success');
-    assert.equal(decide([...all, { ...current, conclusion: null, run_attempt: 2 }]).state, 'success');
+  assert.equal(decide(green).state, 'success');
+  assert.equal(decide([macGreen, ...six.map(j => ({ ...j, conclusion: 'skipped' }))]).state, 'success');
+  assert.equal(decide([macGreen, { ...one, conclusion: null }]).state, 'success');
+  assert.equal(decide([job(0, null), ...six]).state, 'success');
+  assert.equal(decide([job(0, null), { ...one, conclusion: null }]).state, 'pending');
+  assert.equal(decide([macGreen, { ...one, conclusion: 'failure' }]).state, 'failure');
+  assert.equal(decide([job(0, 'failure'), ...six]).state, 'failure');
+  for (const current of green) {
+    assert.equal(decide(green.filter(j => j !== current)).state, 'success');
+    assert.equal(decide([...green, { ...current, conclusion: null, run_attempt: 2 }]).state, 'success');
     for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
-      assert.equal(decide([...all, { ...current, conclusion, run_attempt: 2 }]).state, 'failure');
+      assert.equal(decide([...green, { ...current, conclusion, run_attempt: 2 }]).state, 'failure');
     }
   }
 });
 
-test('watch observes shard failure without waiting for workflow completion', async () => {
-  const event = { workflow_run: { ...linuxRun, status: 'in_progress' } };
-  const rows = [row({ ...shards[0], conclusion: null }, { status: 'in_progress' })];
-  const f = fixture({ event, runs: [macRun, event.workflow_run], jobs: { 10: [row(macGreen)], 20: rows } });
-  let polls = 0;
-  await watch({ eventName: 'workflow_run', event, repo, runId: '99', request: f.request }, ms => {
-    assert.equal(ms, 90_000);
-    assert.ok(++polls <= 2);
-    if (polls === 2) Object.assign(rows[0], { status: 'completed', conclusion: 'failure' });
-  });
-  assert.deepEqual(f.posts.map(p => p.state), ['success', 'failure']);
-  assert.equal(f.calls.filter(p => p.startsWith('/pulls/42/files')).length, 1);
-  assert.ok(!f.calls.some(p => p.startsWith('/pulls?')));
-});
-
-test('a mid-watch rate limit leaves the last successful status alone', async () => {
-  const event = { workflow_run: { ...linuxRun, status: 'in_progress' } };
-  const f = fixture({ event, runs: [macRun, event.workflow_run], jobs: {
-    10: [row(macGreen)], 20: [row({ ...shards[0], conclusion: null }, { status: 'in_progress' })],
-  } });
-  let waits = 0;
-  await assert.rejects(watch({ eventName: 'workflow_run', event, repo, runId: '99', request(path, body) {
-    if (waits && !body) throw Object.assign(new Error('rate limit'), { status: 403 });
-    return f.request(path, body);
-  } }, () => assert.equal(++waits, 1)), { name: 'ApiError' });
-  assert.equal(waits, 1);
-  assert.deepEqual(f.posts.map(p => p.state), ['success']);
-});
-
-test('watch propagates scheduler errors separately from API errors', async () => {
-  const event = { workflow_run: { ...linuxRun, status: 'in_progress' } };
-  const f = fixture({ event, runs: [event.workflow_run],
-    jobs: { 20: [row({ ...shards[0], conclusion: null }, { status: 'in_progress' })] } });
-  await assert.rejects(watch({ eventName: 'workflow_run', event, repo, runId: '99', request: f.request },
-    () => { throw new Error('scheduler error'); }), /scheduler error/);
-  assert.deepEqual(f.posts.map(p => p.state), ['pending']);
-});
-
-test('a partial real shard retry can recover while retaining only current-run successes', async () => {
-  const run = { ...linuxRun, run_attempt: 2, status: 'in_progress' };
-  const jobs = [one, two, ...shards].map(j => row(j));
-  jobs[4].conclusion = 'failure';
-  const retry = { ...jobs[4], conclusion: null, run_attempt: 2 };
-  const compat = { ...jobs[1], conclusion: null, run_attempt: 2 };
-  jobs.push(retry, compat);
-  const f = fixture({ event: { workflow_run: run }, runs: [run], jobs: { 20: jobs } });
-  await f.go();
-  retry.conclusion = 'success';
-  compat.conclusion = 'success';
-  await f.go();
-  assert.deepEqual(f.posts.map(p => p.state), ['pending', 'success']);
-  assert.equal(decide([one, two, ...shards, { ...retry, path: linux, run_id: 21 }]).state, 'pending');
-});
-
-test('watch ends when Linux shards stop even if Mac runs and compatibility jobs wait', async () => {
-  const active = { ...linuxRun, status: 'in_progress' };
-  const event = { workflow_run: active };
-  for (const status of ['queued', 'in_progress', 'completed']) {
-    const shard = row(shards[0], { status, conclusion: status === 'completed' ? 'success' : null });
-    const f = fixture({ event, runs: [{ ...macRun, status: 'in_progress' }, active],
-      jobs: { 10: [row(job(0, null), { status: 'in_progress' })], 20: [shard, row(job(1, null), { status: 'queued' })] } });
-    let polls = 0;
-    await watch({ eventName: 'workflow_run', event, repo, runId: '99', request: f.request }, () => {
-      assert.equal(++polls, 1);
-      Object.assign(shard, { status: 'completed', conclusion: 'success' });
-    });
-    assert.equal(polls, status === 'in_progress' ? 1 : 0);
-    assert.equal(f.posts[0].state, 'pending');
+test('a completed Linux run with a missing, cancelled or failed machine blocks the PR', async () => {
+  const judge = async (rows, conclusion) => {
+    const done = { ...linuxRun, conclusion };
+    const f = fixture({ event: { action: 'completed', workflow_run: done }, runs: [done], jobs: { 20: rows } });
+    await f.go();
+    assert.equal(f.posts.length, 1);
+    return f.posts[0].state;
+  };
+  assert.equal(await judge(six.map(j => row(j)), 'success'), 'success');
+  assert.equal(await judge([], 'cancelled'), 'pending');
+  for (const current of six) {
+    const others = six.filter(j => j !== current).map(j => row(j));
+    assert.equal(await judge(others, 'success'), 'pending', 'missing ' + current.name);
+    for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
+      assert.equal(await judge([...others, row({ ...current, conclusion })], conclusion === 'cancelled' ? 'cancelled' : 'failure'), 'failure');
+    }
   }
 });
 
-test('watch is bounded to 30 minutes of active Linux shards and suppresses duplicate statuses', async () => {
-  const event = { workflow_run: { ...linuxRun, status: 'in_progress' } };
-  const f = fixture({ event, runs: [event.workflow_run],
-    jobs: { 20: [row({ ...shards[0], conclusion: null }, { status: 'in_progress' })] } });
-  let elapsed = 0;
-  await watch({ eventName: 'workflow_run', event, repo, runId: '99', request: f.request }, ms => {
-    assert.equal(ms, 90_000);
-    elapsed += ms;
-    assert.ok(elapsed <= 30 * 60_000);
-  }, () => elapsed);
-  assert.equal(elapsed, 30 * 60_000);
-  assert.equal(f.posts.length, 1);
-  assert.equal(f.calls.filter(p => p.startsWith('/pulls/42/files')).length, 1);
+test('a retry of one machine recovers with the successes of the same run only', async () => {
+  const run = { ...linuxRun, run_attempt: 2 };
+  const jobs = six.map(j => row(j));
+  jobs[2].conclusion = 'failure';
+  const retry = { ...jobs[2], conclusion: null, run_attempt: 2 };
+  jobs.push(retry);
+  const f = fixture({ event: { workflow_run: run }, runs: [run], jobs: { 20: jobs } });
+  await f.go();
+  retry.conclusion = 'success';
+  await f.go();
+  assert.deepEqual(f.posts.map(p => p.state), ['pending', 'success']);
+  assert.equal(decide([...six, { ...retry, path: linux, run_id: 21 }]).state, 'pending');
+});
+
+test('main has one Linux run at a time, only the newest waits, and a started one is never cancelled', () => {
+  const { concurrency, jobs } = parse(readFileSync(new URL('../' + linux, import.meta.url), 'utf8'));
+  assert.equal(concurrency.group, "ci-shadow-linux-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'main-push' || github.run_id }}");
+  assert.equal(concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
+  assert.deepEqual(Object.keys(jobs), ['check'], 'no job that waits for a second machine');
 });
