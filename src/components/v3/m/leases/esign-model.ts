@@ -1,6 +1,6 @@
 import { renewalV3Copy } from "../../../../i18n/lanes/brand-v3-renewal";
 import { esignCopy, esignText } from "../../../../i18n/lanes/brand-v3-esign";
-import type { Locale } from "../../../../i18n";
+import { makeT, type Locale } from "../../../../i18n";
 import type { CalendarMode } from "../../../../server/types";
 import type { SigningFailureReason } from "../../../../server/esign/failure-v3";
 import { paperSignedDay, paperTime } from "../../paper-contract/dates";
@@ -50,6 +50,7 @@ export function refusalSentence(reason: string | undefined, name = "", company =
     case "company": return name && company ? esignText(c.companyFailure, { name, company }) : c.saveFailure;
     case "deadline": return c.deadlineFailure;
     case "resend_too_soon": return seconds && seconds > 0 ? esignText(c.resendSoon, { n: Math.ceil(seconds) }) : c.saveFailure;
+    case "join_closed": return makeT(locale)("i_join_invite_closed");
     case "resend_limit": return company ? esignText(c.resendLimit, { company }) : c.saveFailure;
     case "recipient": return c.recipientFailure;
     case "mail_limit": return c.mailLimitFailure;

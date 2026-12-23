@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { writeConsent } from "./consent";
+import { isJoinGateRefusal } from "./join-records";
 import { teamInviteBlocked } from "./consent-gate";
 import { query, withClient } from "./db";
 import { insertLineSessionOn, insertMintContextOn, pickMintContextOn, type MintContext, type MintPick } from "./b041-session-context";
@@ -1593,6 +1594,7 @@ async function acceptPortalInvite(
       return { ok: false as const, error: bind, kind };
     }
     if (bind === "bound") return { ok: false as const, error: "bound" as const, kind };
+    if (isJoinGateRefusal(error)) return { ok: false as const, error: "invalid" as const, kind };
     console.error("portal accept failed", error);
     return { ok: false as const, error: "failed" as const, kind };
   }
