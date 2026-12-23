@@ -94,9 +94,10 @@ async function whileWaiting<T>(work: () => Promise<T>, act: (waiting: number) =>
     await db.query("SELECT 1 FROM auth.users WHERE id=$1 FOR NO KEY UPDATE", [USERS.manager]);
     result = work();
     let waiting: number | undefined;
-    for (let i = 0; waiting === undefined && i < 100; i++) {
+    for (let i = 0; waiting === undefined && i < 500; i++) {
       await new Promise((resolve) => setTimeout(resolve, 20));
-      waiting = (await db.query<{ pid: number }>("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))")).rows[0]?.pid;
+      // Not pg_stat_activity: a transaction keeps the first list it reads, so a connection opened after that would never be seen.
+      waiting = (await db.query<{ pid: number }>("SELECT pid FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))")).rows[0]?.pid;
     }
     assert.ok(waiting !== undefined, "the sign-in waits");
     await act(waiting);
