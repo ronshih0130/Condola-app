@@ -11,7 +11,7 @@ import type { Session } from "./types";
  * permission and never business rows. React's `cache` keeps the answer for this request and this company only; outside a
  * render every call reads again. A failed read THROWS: each caller keeps its own rule for that.
  */
-const PAIRED = ["maint_unit_assign", "payment_results_v2", "photo_repair_v1", "billing_previews"] as const;
+const PAIRED = ["maint_unit_assign", "payment_results_v2", "photo_repair_v1", "billing_previews", "lease_end_invoices"] as const;
 export type CompanySwitch = (typeof PAIRED)[number];
 export type CompanySwitches = {
   name: string;
@@ -52,6 +52,9 @@ export async function trialSwitchOn(orgId: string): Promise<boolean> {
   const row = await readCompanySwitches(orgId);
   return pricingTrialOn(row.pricing_trial, row.flags, orgId);
 }
+/** leaseEndFlagOn's rule (b124-lease-end.ts): the item flag and its allow list, and the company's own brand_v3. */
+export const leaseEndSwitchOn = (switches: Pick<CompanySwitches, "on" | "flags">): boolean =>
+  switches.on.lease_end_invoices === true && ownSwitch(switches, "brand_v3");
 /** Company switch alone, exactly true. */
 export function ownSwitch(switches: Pick<CompanySwitches, "flags">, key: string): boolean {
   const flags = switches.flags;
