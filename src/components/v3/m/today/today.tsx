@@ -49,11 +49,11 @@ function repairRow(row: Extract<TodayRow, { type: "repair" }>["row"], copy: Toda
     avatar: ({ manager: "m", owner: "o", vendor: "v" } as const)[row.holder as "manager" | "owner" | "vendor"] ?? "m", mine };
 }
 /** MGT-210-AC1/AC2: whose turn it is, then who is still missing; one lease, one row. */
-function signingRow(row: Extract<TodayRow, { type: "signing" }>["row"], copy: TodayCopy, locale: Locale) {
+export function signingRow(row: Extract<TodayRow, { type: "signing" }>["row"], copy: TodayCopy, locale: Locale) {
   // The shared date ends with a Chinese weekday; English shows the date alone.
   const day = signingDate3(row.signBy, row.timezone), date = locale === "en" ? day.replace(/（.）$/, "") : day, tenant = row.tenantName ? displaySampleName(row.tenantName) : "";
   const only = row.missing.length === 1 ? row.missing[0].name : null;
-  return { main: row.place, kind: row.mine ? "sign-company" : "signing", mine: row.mine,
+  return { main: row.place, date, kind: row.mine ? "sign-company" : "signing", mine: row.mine,
     subline: row.mine && tenant ? translate(copy, "signLine", { name: tenant, date }) : translate(copy, "signBy", { date }),
     turn: row.mine ? translate(copy, "yourStep", { step: copy.signCompany })
       : row.companySigner !== null ? translate(copy, "waitCompanySign", { name: displaySampleName(row.companySigner) || copy.colleague })
@@ -61,7 +61,7 @@ function signingRow(row: Extract<TodayRow, { type: "signing" }>["row"], copy: To
     avatar: (row.mine || row.companySigner !== null ? "m" : row.missing.some(x => x.role === "tenant") ? "t" : "o") as Avatar };
 }
 /** MGT-191-AC1: what a lease still needs before it is signed. */
-function leaseStepRow(row: Extract<TodayRow, { type: "leaseStep" }>["row"], copy: TodayCopy, locale: Locale) {
+export function leaseStepRow(row: Extract<TodayRow, { type: "leaseStep" }>["row"], copy: TodayCopy, locale: Locale) {
   const name = displaySampleName(row.name), mine = row.kind !== "join";
   const subline = row.kind === "join" ? mgt172Copy(locale).invited
     : translate(copy, row.kind === "invite" && row.lapsed ? "stepLapsed" : ({ create: "stepCreateLine", invite: "stepInviteLine", sign: "stepSignLine" } as const)[row.kind], { name, room: row.room ?? "" });

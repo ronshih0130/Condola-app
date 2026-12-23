@@ -53,9 +53,9 @@ function Panel({ line, close, snooze, onClose }: { line: TodayLine; close: strin
     return () => dialog.close();
   }, []);
   return <dialog ref={box} className="b4-dlg" aria-labelledby="b4-today-title" data-testid="b4-today-panel"
-    onClose={onClose} onClick={event => { if (event.target === box.current) box.current.close(); }}>
+    onClose={() => { if (!box.current?.open) onClose(); }} onClick={event => { if (event.target === box.current) box.current.close(); }}>
     <div className="b4-pn">
-      <div className="hd"><h2 id="b4-today-title" className="b4-h1" ref={heading} tabIndex={-1}>{line.title}</h2>
+      <div className="hd"><h2 id="b4-today-title" className="b4-h1" ref={heading} tabIndex={-1}>{line.heading || line.title}</h2>
         <button type="button" className="b4-x" aria-label={close} onClick={() => box.current?.close()}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
       {line.late ? <p className="b4-say b4-st danger">{line.late}</p> : null}
       {line.facts ? <dl className="b4-facts">{line.facts.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl> : <p>{line.detail}</p>}
