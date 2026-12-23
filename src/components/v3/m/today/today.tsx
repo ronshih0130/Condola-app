@@ -323,7 +323,8 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
  * dashboard (same labels, values and links); each leaves 今天 in the PR that adds it to its page. 已繳 and 待確認 are not
  * shown (the large number replaces 已繳; the to-confirm count is on the money page).
  * 未結餘額 moved to the money month page in phase 3 PR 2. */
-export type InterimNumbers = { outstanding: string | number; owingCount: number; tickets: number; occupied: number; rooms: number };
+/** The money totals of the older dashboard are accepted but never shown here, so 今天 no longer reads them. */
+export type InterimNumbers = { outstanding?: string | number; owingCount?: number; tickets: number; occupied: number; rooms: number };
 export function InterimCards({ data, locale }: { data: InterimNumbers; locale: Locale }) {
   const t = makeT(locale);
   const cards = [

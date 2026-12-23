@@ -189,8 +189,10 @@ for (const party of ['t', 'o'] as const) {
       assert.equal(calls, 1);
       assert.equal(nodes.find(n => n.type === 'h1')!.props.children, completion === 'done' ? '你已完成簽署。' : '租約已完成簽署。');
       assert.equal(nodes.some(n => n.props.onSubmit), false);
-      assert.ok(nodes.some(n => n.props.children === (completion === 'done'
-        ? '所有簽署人完成後，即可在「我的租約」下載已簽署的租約。' : '下載已簽署的租約')));
+      // Spec-Change: TEN-60-AC3 / OWN-37-AC3, WALK-1222 E6: 「我的租約」 is a tenant page, so an owner is not sent there.
+      const waiting = nodes.some(n => n.props.children === '所有簽署人完成後，即可在「我的租約」下載已簽署的租約。');
+      assert.equal(waiting, completion === 'done' && party === 't');
+      assert.equal(nodes.some(n => n.props.children === '下載已簽署的租約'), completion === 'complete');
     }
   });
 }

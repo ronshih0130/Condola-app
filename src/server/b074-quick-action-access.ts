@@ -1,6 +1,7 @@
 import type { QuickAction } from "@/components/v3/m/quick-actions/quick-actions";
 import { paymentResultsOn } from "./b169-reject";
 import { photoRepairEnabledForOrg } from "./b074-photo-repair";
+import { companySwitchOn } from "./company-switches";
 import { can, canTicketPhotos } from "./perms";
 import type { Session } from "./types";
 
@@ -26,8 +27,13 @@ export async function recordMoneyEnabledForOrg(orgId: string, lookup: (orgId: st
   try { return (await lookup(orgId)) === true; } catch { return false; }
 }
 
+/** The same two switches, from the one read of the company's switches this render already has. */
+const shellFlags = {
+  recordMoneyEnabledForOrg: (orgId: string) => recordMoneyEnabledForOrg(orgId, id => companySwitchOn(id, "payment_results_v2")),
+  photoRepairEnabledForOrg: (orgId: string) => photoRepairEnabledForOrg(orgId, id => companySwitchOn(id, "photo_repair_v1")),
+};
 /** The shell's 「＋」 actions; reads each item flag only for a viewer with its required permissions. */
-export async function loadQuickActions(session: Session, flags = { recordMoneyEnabledForOrg, photoRepairEnabledForOrg }): Promise<QuickAction[]> {
+export async function loadQuickActions(session: Session, flags = shellFlags): Promise<QuickAction[]> {
   if (session.kind !== "staff") return [];
   return quickActionsFor(session, can(session, "pay.record") && await flags.recordMoneyEnabledForOrg(session.orgId),
     can(session, "tickets.update") && canTicketPhotos(session) && await flags.photoRepairEnabledForOrg(session.orgId));

@@ -56,6 +56,21 @@ export async function readRenewal(session: Session, input: () => RenewalReadInpu
   if (!uuid(form.leaseId) || (form.historyCursor !== undefined && (!Number.isInteger(form.historyCursor) || form.historyCursor<1))) throw new FlowError('errors.required');
   return gateway(s,'b071_read_renewal',[form.leaseId,form.inputs ?? null,form.historyCursor ?? null],deps);
 }
+/** Several leases of one page: the same admission, scope and database function as readRenewal, in one statement.
+ * A lease this person may not read is left out, as its single read would refuse it. */
+export async function readRenewals(session: Session, leaseIds: string[], deps: RenewalDeps = {}): Promise<RenewalResult[]> {
+  const s = await requireRenewalAdmission(session,false,deps);
+  if (!leaseIds.every(uuid)) throw new FlowError('errors.required');
+  if (!leaseIds.length) return [];
+  return (deps.transaction ?? svc)(s.userId,async c => {
+    await c.query("SET LOCAL lock_timeout='3s'");
+    await c.query("SET LOCAL statement_timeout='8s'");
+    await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)",[s.orgId,s.environment]);
+    const { rows } = await c.query<{r:RenewalResult}>(`SELECT app.b071_read_renewal($1,$2,$3,$4,l.id,NULL,NULL,$6) r
+      FROM unnest($5::uuid[]) WITH ORDINALITY l(id,n) ORDER BY l.n`,[...pins(s),leaseIds,brandV2Enabled()]);
+    return rows.map(row => row.r).filter(r => r.status === 'ready');
+  });
+}
 export async function recordPartyIntent(session: Session, input: () => PartyIntentInput, deps: RenewalDeps = {}) {
   const s = await requireRenewalAdmission(session,true,deps);
   const form = input();

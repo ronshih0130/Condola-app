@@ -700,3 +700,11 @@ export function retentionAction(
 export function idPhotoPurgeMayDelete(kind: string): boolean {
   return kind === "id_photo";
 }
+
+/** TEN-60-AC3 on 首頁: who a tenant that has signed still waits for. One other side by role, anything else as others; never a name. */
+export function waitingForAfter(state: Pick<Version, "signers" | "pendingSigners">, signerId: string): "owner" | "company" | "others" | null {
+  const roles = new Set([...(state.pendingSigners ?? []), ...state.signers.filter(s => s.id !== signerId && s.status !== "completed")].map(s => s.role));
+  if (!roles.size) return null;
+  const [role] = roles;
+  return roles.size === 1 && (role === "owner" || role === "company") ? role : "others";
+}

@@ -16,6 +16,8 @@ import { brandV2Enabled } from "@/server/brand-v2";
 import { actionAccept, actionAcceptInviteV3 } from "@/server/auth-actions";
 import { describeInviteForPage } from "@/server/auth";
 import { describeInviteIdentity } from "@/server/invite-identity";
+import { describeInviteSigning } from "@/server/signing-invite";
+import { signingDate3 } from "@/lib/esign-signer-v3";
 import { InviteAcceptV3 } from "@/components/v3/invite/invite-accept";
 import { InviteShellV3 } from "@/components/v3/invite/invite-shell";
 import { InviteOtherAccountV3 } from "@/components/v3/invite/invite-states";
@@ -115,12 +117,16 @@ export default async function AcceptPage({
       }
       const identity = await describeInviteIdentity(token, invite.kind, inviteMeta);
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;
-      const identityLine = identity ? [role, identity.places.join(v3Copy.placeSep)].filter(Boolean).join(v3Copy.roleSep) : null;
+      // OWN-37-AC4: only an invitation sent with a signing that is still open names the property and the deadline.
+      const signing = v3Copy.signLead && identity ? await describeInviteSigning(token, invite.kind) : null;
+      const places = identity?.places.length || !signing ? identity?.places ?? [] : [signing.property];
+      const identityLine = identity ? [role, places.join(v3Copy.placeSep)].filter(Boolean).join(v3Copy.roleSep) : null;
       const mode = query.mode === "create" || query.mode === "signin" ? query.mode : query.error ? "create" : null;
       return (
         <InviteShellV3 brand={v3Copy.brand} context={v3Copy.context.replaceAll("{company}", company)} title={v3Copy.title.replaceAll("{company}", company)}>
           <InviteAcceptV3 locale={prefs.locale} token={token} action={actionAcceptInviteV3}
-            lead={v3Copy.lead.replaceAll("{company}", company)} identity={identityLine}
+            lead={(signing ? v3Copy.signLead : v3Copy.lead).replaceAll("{company}", company)} identity={identityLine}
+            signing={signing ? { label: v3Copy.signDeadline, deadline: signingDate3(signing.signBy, signing.timezone), next: v3Copy.signNext } : null}
             line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain} joinHere={joinHere ? { terms: TERMS_VERSION, privacy: PRIVACY_VERSION } : undefined}
             email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} />
         </InviteShellV3>

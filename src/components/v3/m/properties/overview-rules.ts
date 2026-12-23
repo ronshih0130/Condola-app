@@ -22,18 +22,21 @@ export type Urgency = RoomUrgency & { label: string; tone: "danger" | "warn" } |
   kind: "missing"; count: number; href: string; tone: "warn";
 };
 const priority = ["overdue", "reported", "inviteFailed", "joined", "renewal"] as const;
-export function mostUrgent(rows: {id:string;label:string}[], candidates: RoomUrgency[]): Urgency | undefined {
-  const matched = candidates.filter(item => rows.some(row => row.id === item.roomId)).sort((a,b) =>
+/** Every candidate, most urgent first. The page's one line is the first; the Brand 4.0 page lists them all. */
+export function urgentList(rows: {id:string;label:string}[], candidates: RoomUrgency[]) {
+  return candidates.filter(item => rows.some(row => row.id === item.roomId)).sort((a,b) =>
     priority.indexOf(a.kind) - priority.indexOf(b.kind)
     || (a.date ?? "\uffff").localeCompare(b.date ?? "\uffff")
-    || rows.findIndex(row => row.id === a.roomId) - rows.findIndex(row => row.id === b.roomId))[0];
-  if (matched) {
-    const row = rows.find(row => row.id === matched.roomId)!;
-    return {...matched, label: row.label, tone: matched.kind === "overdue" || matched.kind === "inviteFailed" ? "danger" : "warn"};
-  }
+    || rows.findIndex(row => row.id === a.roomId) - rows.findIndex(row => row.id === b.roomId))
+    .map(item => ({...item, label: rows.find(row => row.id === item.roomId)!.label,
+      tone: item.kind === "overdue" || item.kind === "inviteFailed" ? "danger" as const : "warn" as const}));
 }
-export function propertyUrgency(rows: PropertyRoom[], projection: Mgt172Rooms | undefined, extra: RoomUrgency[], missing: number): Urgency | undefined {
-  const candidates = [...extra];
+export function mostUrgent(rows: {id:string;label:string}[], candidates: RoomUrgency[]): Urgency | undefined {
+  return urgentList(rows, candidates)[0];
+}
+/** What the room rows already say: overdue, reported, and joined without a lease. No read. */
+export function rowUrgencies(projection: Mgt172Rooms | undefined): RoomUrgency[] {
+  const candidates: RoomUrgency[] = [];
   for (const row of projection?.rows ?? []) {
     const status = projection?.money ? row.rent?.status : null;
     if (status === "overdue" || status === "reported") candidates.push({
@@ -44,7 +47,10 @@ export function propertyUrgency(rows: PropertyRoom[], projection: Mgt172Rooms | 
       kind: "joined", roomId: row.id, date:row.invite.joinedAt, href: row.tenantHref ?? (projection?.manage ? `/m/tenants/${encodeURIComponent(row.invite.contactId)}` : undefined),
     });
   }
-  const matched = mostUrgent(rows.map(row => ({id:row.id,label:row.label || row.unitLabel})), candidates);
+  return candidates;
+}
+export function propertyUrgency(rows: PropertyRoom[], projection: Mgt172Rooms | undefined, extra: RoomUrgency[], missing: number): Urgency | undefined {
+  const matched = mostUrgent(rows.map(row => ({id:row.id,label:row.label || row.unitLabel})), [...extra, ...rowUrgencies(projection)]);
   if (matched) return matched;
   return missing ? {kind:"missing",count:missing,href:"#property-missing",tone:"warn"} : undefined;
 }

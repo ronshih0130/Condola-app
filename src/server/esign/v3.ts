@@ -21,6 +21,7 @@ import type { Session } from "../types";
 import { mailLimited, type MailHold, type MailMessage } from "../mail";
 import { EsignDenied, EsignUnavailable, esignEnabled, management, requireEsign, requireEsignOrganization, requireManagement } from "./access";
 import { preserveSigningFailure } from "./failure-v3";
+import { SIGNING_MAIL_PATH } from "../../lib/signing-mail";
 import { requireSelfManagingSigner } from "./self-signer3";
 import { SIGNING_TERMS_SQL, checkSigningTerms, signingTermsOn, TERMS_CORRECTED } from "./lease-terms";
 import { signingDeadline3 } from "./deadline3";
@@ -31,7 +32,7 @@ import { defaultFont } from "./flow";
 import { currentSigningPartySql, lockSigningCase, lockSigningConsentCase, lockSigningLeaseForCreate } from "./lock";
 import { EsignRepo, requireSigningPhotos, signingPhotoGate, type Connection, type TransactionRunner } from "./repo";
 import { requireReviewDelivery } from "./review";
-import type { PendingSigner, SigningPair, Stroke, Version } from "./rules";
+import { waitingForAfter, type PendingSigner, type SigningPair, type Stroke, type Version } from "./rules";
 import { stampSignature } from "./stamp";
 
 export type SendInput3 = {
@@ -85,6 +86,31 @@ function lastSigner(state: Version, signerId: string) {
   return !state.pendingSigners?.length && state.signers.every(s => s.id === signerId || s.status === "completed");
 }
 
+/** Shared by the reads and commands below and by 今天's one read (today-reads.ts). Arguments are SQL parameters. */
+export const liveSessionSql = (id: string, user: string) =>
+  `SELECT 1 FROM auth_sessions WHERE id=${id}::uuid AND user_id=${user}::uuid AND revoked_at IS NULL AND expires_at > clock_timestamp()`;
+export const signingMemberSql = (org: string, user: string) =>
+  `SELECT m.role::text, app.b056_member_paused(m.org_id, m.user_id) AS paused FROM org_members m
+        WHERE m.org_id=${org} AND m.user_id=${user} AND m.status='active'`;
+export const SIGNING_AUTHORIZE_SQL = "SELECT public.b017_authorize($1::uuid,$2::uuid,$3::uuid,'leases.edit',false)";
+export type CompanyAssignmentRow = { leaseId: string; versionId: string; place: string; tenantName: string | null; signBy: string; timezone: string; company: string; assignedBy: string };
+/** $1 org, $2 the viewer: signings of another member's that name the viewer as the company's signer. */
+export const COMPANY_ASSIGNMENTS_SQL = `SELECT ec.lease_id::text AS "leaseId", v.id::text AS "versionId", concat_ws(' ', p.name, u.label, r.label) AS place,
+                (SELECT string_agg(tc.display_name, '、' ORDER BY lp.role, tc.id) FROM lease_parties lp
+                   JOIN contacts tc ON tc.id=lp.contact_id AND tc.org_id=lp.org_id
+                  WHERE lp.lease_id=l.id AND lp.org_id=l.org_id AND lp.role IN ('primary','co_tenant') AND tc.archived_at IS NULL) AS "tenantName",
+                v.state->>'signBy' AS "signBy", o.timezone, s.state->'represents'->>'name' AS company, sender.display_name AS "assignedBy"
+           FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id JOIN organizations o ON o.id=ec.org_id
+           JOIN esign_signers s ON s.version_id=v.id AND s.id=$2 AND s.party_role='company' AND s.signed_at IS NULL
+           JOIN leases l ON l.id=ec.lease_id AND l.org_id=ec.org_id
+           JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
+           JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
+           LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id
+           JOIN profiles sender ON sender.id::text=v.state->>'initiatedBy' AND sender.id<>$2
+          WHERE ec.org_id=$1 AND v.state->>'v3'='true' AND v.status IN ('sent','partially_signed')
+            AND v.sign_by > clock_timestamp() AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
+          ORDER BY v.sign_by, v.id LIMIT 50`;
+
 export class EsignFlowV3 {
   private run: TransactionRunner;
   constructor(private deps: Dependencies = {}) {
@@ -107,7 +133,7 @@ export class EsignFlowV3 {
    * reader, so a revoked or expired session neither acts nor reads. Staff sessions also pass b017_authorize. */
   private async liveSession(c: Connection, session: Session) {
     const row = await c.query(
-      `SELECT 1 FROM auth_sessions WHERE id=$1::uuid AND user_id=$2::uuid AND revoked_at IS NULL AND expires_at > clock_timestamp()`,
+      liveSessionSql("$1", "$2"),
       [uuid(session.sessionId), session.userId]);
     ensure(row.rowCount === 1, "Session ended");
   }
@@ -115,10 +141,9 @@ export class EsignFlowV3 {
   private async staff(c: Connection, session: Session, admin = false) {
     requireManagement(session, admin);
     const row = await c.query<{ role: string; paused: boolean }>(
-      `SELECT m.role::text, app.b056_member_paused(m.org_id, m.user_id) AS paused FROM org_members m
-        WHERE m.org_id=$1 AND m.user_id=$2 AND m.status='active'`, [session.orgId, session.userId]);
+      signingMemberSql("$1", "$2"), [session.orgId, session.userId]);
     ensure(row.rows[0]?.role === session.role && !row.rows[0].paused, "Membership changed");
-    await c.query("SELECT public.b017_authorize($1::uuid,$2::uuid,$3::uuid,'leases.edit',false)",
+    await c.query(SIGNING_AUTHORIZE_SQL,
       [session.orgId, session.userId, uuid(session.sessionId)]);
   }
   private repo(c: Connection, at: string) {
@@ -285,10 +310,12 @@ export class EsignFlowV3 {
       }
       // PR-081 / amendment 1: validate all recipients, then dispatch synchronously inside phase 2.
       if (noticesAdmitted) {
-        const labels = (await c.query<{ company: string; property: string; deadline: string }>(
-          `SELECT o.name AS company, p.name AS property,
+        // TEN-60-AC11 subject: {place} is the property and, for a room lease, the room. A whole unit has no room part.
+        const labels = (await c.query<{ company: string; property: string; place: string; deadline: string }>(
+          `SELECT o.name AS company, p.name AS property, concat_ws(' ', p.name, r.label) AS place,
             (($3::timestamptz - interval '1 microsecond') AT TIME ZONE o.timezone)::date::text AS deadline FROM leases l JOIN organizations o ON o.id=l.org_id
-            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id WHERE l.id=$1 AND l.org_id=$2`,
+            JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
+            LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id WHERE l.id=$1 AND l.org_id=$2`,
           [leaseId, session.orgId, signBy])).rows[0];
         ensure(labels, "Email unavailable");
         const notice = async (to: string, url: string, locale: string, pending = false) => {
@@ -298,7 +325,7 @@ export class EsignFlowV3 {
         for (const s of signers) {
           if (!s.email || s.id === session.userId) continue;
           const email = await this.signerEmail(c, session, versionId, s);
-          const path = s.role === "tenant" ? "/t/lease" : (s.role === "owner" ? "/o" : "/m") + "/leases/" + leaseId + "/esign";
+          const path = s.role === "tenant" ? SIGNING_MAIL_PATH : (s.role === "owner" ? "/o" : "/m") + "/leases/" + leaseId + "/esign";
           const url = new URL(path, portalInviteOrigin(""));
           url.searchParams.set("caseId", caseId);
           url.searchParams.set("versionId", versionId);
@@ -759,22 +786,7 @@ export class EsignFlowV3 {
       await this.liveSession(c, session);
       await this.v3Org(c, session);
       await this.staff(c, session);
-      return (await c.query<{ leaseId: string; versionId: string; place: string; tenantName: string | null; signBy: string; timezone: string; company: string; assignedBy: string }>(
-        `SELECT ec.lease_id::text AS "leaseId", v.id::text AS "versionId", concat_ws(' ', p.name, u.label, r.label) AS place,
-                (SELECT string_agg(tc.display_name, '、' ORDER BY lp.role, tc.id) FROM lease_parties lp
-                   JOIN contacts tc ON tc.id=lp.contact_id AND tc.org_id=lp.org_id
-                  WHERE lp.lease_id=l.id AND lp.org_id=l.org_id AND lp.role IN ('primary','co_tenant') AND tc.archived_at IS NULL) AS "tenantName",
-                v.state->>'signBy' AS "signBy", o.timezone, s.state->'represents'->>'name' AS company, sender.display_name AS "assignedBy"
-           FROM esign_versions v JOIN esign_cases ec ON ec.id=v.case_id JOIN organizations o ON o.id=ec.org_id
-           JOIN esign_signers s ON s.version_id=v.id AND s.id=$2 AND s.party_role='company' AND s.signed_at IS NULL
-           JOIN leases l ON l.id=ec.lease_id AND l.org_id=ec.org_id
-           JOIN properties p ON p.id=l.property_id AND p.org_id=l.org_id
-           JOIN units u ON u.id=l.unit_id AND u.org_id=l.org_id
-           LEFT JOIN rooms r ON r.id=l.target_room_id AND r.org_id=l.org_id
-           JOIN profiles sender ON sender.id::text=v.state->>'initiatedBy' AND sender.id<>$2
-          WHERE ec.org_id=$1 AND v.state->>'v3'='true' AND v.status IN ('sent','partially_signed')
-            AND v.sign_by > clock_timestamp() AND coalesce(v.state->'halted','null'::jsonb)='null'::jsonb
-          ORDER BY v.sign_by, v.id LIMIT 50`, [session.orgId, session.userId])).rows;
+      return (await c.query<CompanyAssignmentRow>(COMPANY_ASSIGNMENTS_SQL, [session.orgId, session.userId])).rows;
     });
   }
 
@@ -884,6 +896,7 @@ export class EsignFlowV3 {
         challenge: s?.emailChallenge ? { issuedAt: s.emailChallenge.issuedAt, expiresAt: s.emailChallenge.expiresAt } : null,
         identityAvailable: { email: s?.status === "pending_identity" ? emailAvailable : await this.emailAvailable(session), line: false },
         identityFailed: s?.identity?.result === "failed" && (!s.emailChallenge || Date.parse(s.identity.at) >= Date.parse(s.emailChallenge.issuedAt)),
+        ...(session.kind === "tenant" && s?.status === "completed" ? { waitingFor: waitingForAfter(loaded.state, s.id) } : {}),
         status: s?.status ?? "pending_consent", identityMethods: s?.identityMethods ?? methods(ownEmail ?? null, pendingFacts?.lineLinked ?? false), signBy: loaded.state.signBy ?? null,
         halted: loaded.state.halted ?? null, expired: !!loaded.sign_by && loaded.sign_by.getTime() <= at,
         pages: (await PDFDocument.load(loaded.pdf_bytes)).getPageCount(),

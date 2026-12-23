@@ -6,6 +6,7 @@ import { HandoverEntry } from "@/components/handover-entry";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
 import { makeT } from "@/i18n";
+import type { SignedWait3 } from "@/i18n/lanes/brand-v3-signer";
 import { actionPickLease } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
@@ -72,14 +73,14 @@ export default async function TenantHome() {
   if (!lease) return withAccount(<p data-v2-page={v2 ? "t-home" : undefined}>{t("i_empty")}</p>);
   // B-090 slice 1, RT-HOME (TEN-54): under brand_v3 the 首頁 sentence and cards. While the tenant payment-history
   // gate is not live for the org the v3 reader answers "off" and the existing body below renders inside the v3 shell.
-  if (v3) return withAccount(<TenantHomeV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} legacy={signing => legacyTenantHome(session, lease, v2, t, signing)} />);
+  if (v3) return withAccount(<TenantHomeV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} legacy={(signing, signed) => legacyTenantHome(session, lease, v2, t, signing, signed)} />);
   return withAccount(await legacyTenantHome(session, lease, v2, t));
 }
 
 type TenantLease = Awaited<ReturnType<typeof tenantHomeLeases>>["leases"][number];
 
 /** The v3 payment-history fallback still uses the admitted signing task, including null for no signing. */
-async function legacyTenantHome(session: Session, lease: TenantLease, v2: boolean, t: ReturnType<typeof makeT>, signing?: ReactNode) {
+async function legacyTenantHome(session: Session, lease: TenantLease, v2: boolean, t: ReturnType<typeof makeT>, signing?: ReactNode, signed?: SignedWait3) {
   const [history, idCheck, reminderPreference] = await Promise.all([
     tenantPaymentHistory(session, lease.lease_id, { view: 'current' }),
     signing === undefined ? loadLeaseIdCheck(session, lease.lease_id) : null,
@@ -92,13 +93,15 @@ async function legacyTenantHome(session: Session, lease: TenantLease, v2: boolea
   const dueMinor = money?.dueMinor ?? 0;
   const currency = money?.lease.currency ?? "TWD";
   const pendingUnsigned = (money?.lease.status ?? lease.lease_status) === "pending_signature";
+  // TEN-60-AC3: the unsigned line below already says who is left to sign.
+  const signedLead = signed && pendingUnsigned && history.state === "off";
   return (
     <div data-v2-page={v2 ? "t-home" : undefined}>
       <h2>{t("i_hello", { name: session.name })}</h2>
       <p>
         {lease.firm_name} · {displaySampleName(`${lease.property_name} ${lease.room_label ?? ""}`)}
       </p>
-      {signing}
+      {signedLead ? null : signing}
       {idCheck && !idCheck.ready && idRequired ? (
         <p>
           <Link className="btn block" href="/t/id" data-testid="idv-home-link">
@@ -108,7 +111,7 @@ async function legacyTenantHome(session: Session, lease: TenantLease, v2: boolea
         </p>
       ) : null}
       {history.state === 'unavailable' ? <p role="status">{tenantPaymentHistoryCopy(session.locale).unavailable}</p> : history.state === 'ready' ? <div data-testid="rent-due-notice"><TenantBillSummary data={history} locale={session.locale} /><Link className="fbtn" href="/t/pay">{t("i_rich_pay")}</Link></div> : pendingUnsigned ? (
-        signing !== undefined ? <UnsignedLease company={lease.firm_name} signing={signing} /> :
+        signing !== undefined ? <UnsignedLease company={lease.firm_name} signing={signing} signed={signed} locale={session.locale} /> :
         <p className="small" data-testid="unsigned-rent-note">{t("i_pay_unsigned_bill")}</p>
       ) : (
         <div className="flex" data-testid="rent-due-notice">

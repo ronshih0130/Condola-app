@@ -30,12 +30,12 @@ export function UrgentItems({ items, locale, now }: { items: UrgentItem[] | null
     </section></>;
 }
 
-/** Nothing is read unless this is staging, a manager, and the company flag is on. */
-export async function UrgentItemsSection({ session }: { session: Session }) {
+/** Nothing is read unless this is staging, a manager, and the company flag is on. `read`: 今天 has the list already. */
+export async function UrgentItemsSection({ session, read = readUrgentItems }: { session: Session; read?: typeof readUrgentItems }) {
   if (!helperUrgentAudience(session)) return null;
   let items: UrgentItem[] | null;
   try {
-    items = await readUrgentItems(session);
+    items = await read(session);
     if (!items) return null;
   } catch (error) {
     // A custom role without repairs sees nothing, as on the repair pages. Any other failure is said in place.
