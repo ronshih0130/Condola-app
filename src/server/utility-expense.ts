@@ -28,6 +28,9 @@ export const PUBLIC_ELECTRICITY_DESCRIPTION = "公共用電";
  */
 export const BILL_GAP_DESCRIPTION = "電費（帳單差額）";
 
+/** MGT-198-AC4: the whole Taipower bill, when the company pays it. It replaces the three descriptions above for its registration. */
+export const TAIPOWER_BILL_DESCRIPTION = "台電帳單";
+
 const SIGNED_OWNER_DESCRIPTIONS = new Set<string>([PUBLIC_ELECTRICITY_DESCRIPTION, BILL_GAP_DESCRIPTION]);
 
 /**
@@ -39,13 +42,16 @@ export async function syncVacantOwnerExpense(
   client: Client,
   session: Session,
   input: {
-    runId: string;
+    /** null: a Taipower bill recorded on its own (MGT-198-AC4b). */
+    runId: string | null;
     propertyId: string;
     unitId: string;
     currency: string;
     incurredOn: string;
     amountMinor: number;
     description?: string;
+    /** MGT-198: the bill's own first and last day, and the later month it counts in (null: its own month). */
+    bill?: { from: string; to: string; reportMonth: string | null };
   },
 ) {
   session = await guardEffectiveSession(session, "leases.edit");
@@ -64,9 +70,10 @@ export async function syncVacantOwnerExpense(
     ledger_transaction_id: string | null;
     status: string;
     description: string;
+    report_month: string | null;
   }>(
     client,
-    `SELECT id::text, amount_minor::text, incurred_on::text, ledger_transaction_id::text, status::text, description
+    `SELECT id::text, amount_minor::text, incurred_on::text, ledger_transaction_id::text, status::text, description, report_month::text
        FROM expenses
       WHERE org_id = $1 AND utility_run_id = $2 AND description = ANY($3::text[]) AND status <> 'void'
       ORDER BY CASE WHEN description = $4 THEN 0 ELSE 1 END
@@ -90,6 +97,9 @@ export async function syncVacantOwnerExpense(
   }
   await client.query(`SELECT set_config('app.change_reason', $1, true)`, ["空房電費"]);
   const currency = input.currency.trim();
+  // Worked out once and kept: a correction never moves the bill to another month.
+  const reportMonth = existing ? existing.report_month : input.bill?.reportMonth ?? null;
+  const counts = reportMonth ?? input.incurredOn;
   if (existing) {
     if (existing.ledger_transaction_id) await reverseExpenseLedger(client, existing.ledger_transaction_id, "更正空房電費");
     await client.query(
@@ -112,7 +122,7 @@ export async function syncVacantOwnerExpense(
       expenseId: existing.id,
       propertyId: input.propertyId,
       currency,
-      incurred: input.incurredOn,
+      incurred: counts,
       amount,
       description: writtenDescription,
     });
@@ -122,9 +132,10 @@ export async function syncVacantOwnerExpense(
     client,
     `INSERT INTO expenses (
        org_id, property_id, unit_id, category, description, currency, amount_minor,
-       incurred_on, paid_by, bill_to, status, approved_by, approved_at, created_by, utility_run_id
+       incurred_on, paid_by, bill_to, status, approved_by, approved_at, created_by, utility_run_id,
+       period_start, period_end, report_month
      ) VALUES (
-       $1,$2,$3,'utility',$4,$5,$6,$7::date,'manager_firm','owner','posted',$8,now(),$8,$9
+       $1,$2,$3,'utility',$4,$5,$6,$7::date,'manager_firm','owner','posted',$8,now(),$8,$9,$10::date,$11::date,$12::date
      ) RETURNING id::text`,
     [
       session.orgId,
@@ -136,13 +147,16 @@ export async function syncVacantOwnerExpense(
       input.incurredOn,
       session.userId,
       input.runId,
+      input.bill?.from ?? null,
+      input.bill?.to ?? null,
+      reportMonth,
     ],
   );
   await postExpenseLedger(client, session, {
     expenseId: expense.id,
     propertyId: input.propertyId,
     currency,
-    incurred: input.incurredOn,
+    incurred: counts,
     amount,
     description: writtenDescription,
   });

@@ -1,0 +1,48 @@
+import React from "react";
+import Link from "../../../link";
+import { fill, monthName, taipowerCopy } from "../../../../i18n/lanes/brand-v3-taipower";
+import type { Locale } from "../../../../i18n";
+import type { TaipowerEffect } from "../../../../server/taipower-bill";
+import { PendingSubmit } from "../../../utility-confirm";
+
+type Money = (minor: number, currency: string) => string;
+type Props = { locale: Locale; effect: TaipowerEffect; money: Money; canPost: boolean; unitId: string; runId: string; record: (form: FormData) => Promise<void> };
+
+/** MGT-198-AC3/AC4b: what this registration does to the owner's report, before anybody confirms it. */
+export function TaipowerPanel({ locale, effect, money, canPost, unitId, runId, record }: Props) {
+  const c = taipowerCopy(locale);
+  const amount = (minor: number) => money(minor, effect.currency);
+  const bill = effect.billMinor;
+  const own = bill === null ? null : bill - effect.tenantsMinor;
+  const month = monthName(effect.billMonth, locale);
+  return <section className="v3-taipower-panel" data-testid="taipower-panel">
+    <h3>{c.title}</h3>
+    <dl>
+      <div><dt>{c.tenants}</dt><dd>{amount(effect.tenantsMinor)}</dd></div>
+      {effect.payer === "owner" ? <div><dt>{c.bill}</dt><dd>{c.notDeducted}</dd></div> : <>
+        <div><dt>{c.deduct}</dt><dd>{bill === null ? c.notEntered : amount(-bill)}</dd></div>
+        {own !== null && <div><dt>{own < 0 ? c.gains : c.bears}</dt><dd><b>{amount(Math.abs(own))}</b></dd></div>}
+      </>}
+    </dl>
+    {effect.payer === "owner" ? <p>{c.ownerPays}</p> : bill !== null ? <>
+      {effect.countsIn && <p>{effect.countsIn > effect.billMonth ? fill(c.countsLater, { m: month, m2: monthName(effect.countsIn, locale) }) : fill(c.counts, { m: month })}</p>}
+      {effect.countsIn && effect.countsIn > effect.billMonth && <p>{c.ownerPays}</p>}
+      <p>{c.cap}</p>
+    </> : effect.recorded ? <p data-testid="taipower-recorded">{c.bill} {amount(effect.recorded.amountMinor)}（{fill(c.period, { from: effect.recorded.from, to: effect.recorded.to })}）</p> : <>
+      <p>{c.noBill}</p>
+      {canPost && <details className="v3-taipower-bill">
+        <summary className="btn">{c.enter}</summary>
+        <form action={record} data-testid="taipower-bill-form">
+          <input type="hidden" name="unitId" value={unitId} /><input type="hidden" name="runId" value={runId} />
+          <label>{c.amount}<input className="inp" name="amount" inputMode="decimal" required autoComplete="off" /></label>
+          <label>{c.from}<input className="inp" type="date" name="from" required /></label>
+          <label>{c.to}<input className="inp" type="date" name="to" required /></label>
+          <PendingSubmit label={c.enter} pendingLabel={c.saving} testId="taipower-bill-save" />
+        </form>
+      </details>}
+    </>}
+    {effect.earlierExpense && <p className="alert warn" data-testid="taipower-first">
+      {fill(c.first, { m: month, text: effect.earlierExpense.description, amount: amount(effect.earlierExpense.amountMinor) })}{" "}
+      <Link href={`/m/expenses/${effect.earlierExpense.id}`}>{c.view}</Link></p>}
+  </section>;
+}

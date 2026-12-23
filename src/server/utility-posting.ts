@@ -10,7 +10,9 @@ import { reserveInvoiceNumbers } from "./invoice-number";
 import { inclusiveDays, monthBounds, taipeiToday, toMinor } from "./money";
 import { assertStaff, type Session } from "./types";
 import { syncVacantOwnerExpense } from "./utility-expense";
-import { BILL_GAP_DESCRIPTION, PUBLIC_ELECTRICITY_DESCRIPTION } from "./utility-expense";
+import { BILL_GAP_DESCRIPTION, PUBLIC_ELECTRICITY_DESCRIPTION, TAIPOWER_BILL_DESCRIPTION } from "./utility-expense";
+import { answerTaipowerPayer, assertTaipowerDaysFree, isTaipowerPayer, readTaipowerPayer, taipowerRecord, taipowerReportMonth, type TaipowerPayer, type TaipowerRecord } from "./taipower-bill";
+import { brandV3ReadForOrg } from "./brand-v3";
 import { isUuid } from "./repair-rules";
 import {
   allocateUtilityMinor,
@@ -85,6 +87,8 @@ export type UtilityRunInput = {
   readings: { spaceId: string; kwh: number; previousKwh?: number | null; currentKwh?: number | null }[];
   billTotalMajor: number | null;
   overrideReason: string;
+  /** MGT-198-AC1: the answer given with this registration, when the property had none. */
+  taipowerPayer?: string;
 };
 
 function scope(session: Session) { return requireOrgScope(session); }
@@ -351,7 +355,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     throw new FlowError("errors.amount", { field: "i_usage" });
   }
   if (input.billTotalMajor != null && (!Number.isFinite(input.billTotalMajor) || input.billTotalMajor < 0 || input.billTotalMajor > MAX_BILL_MAJOR)) {
-    throw new FlowError("errors.amount", { field: "i_bill_total" });
+    throw new FlowError("errors.amount");
   }
 
   return tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
@@ -413,6 +417,11 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       .filter((space) => isPostableMethod(space.method))
       .map((space) => ({ space, people: occupants.get(space.space_id) ?? [] }));
     if (postable.length === 0) throw new FlowError("errors.utilityMethod");
+    // MGT-198 (3.0): a new registration keeps the property's answer; a correction keeps what its registration used, and
+    // one made before MGT-198 keeps its three owner expenses.
+    const taipowerPayer = prior
+      ? taipowerRecord(await runInputs(client, prior.id))?.payer ?? null
+      : await requireTaipowerPayer(client, session, unit.property_id, input.taipowerPayer);
     const evenMode = postable.every((row) => row.space.method === "even");
     const meterRows = postable.filter((row) => row.space.method === "submeter" || row.space.method === "by_reading");
     if (!evenMode && meterRows.some((row) => !readingBySpace.has(row.space.space_id))) {
@@ -552,10 +561,10 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
 
     let remainderMinor = 0;
     if (evenMode) {
-      if (input.billTotalMajor == null) throw new FlowError("errors.amount", { field: "i_bill_total" });
+      if (input.billTotalMajor == null) throw new FlowError("errors.amount");
       const billMinor = toMinor(input.billTotalMajor);
       const split = evenSplitMinor(unit.currency, billMinor, postable.length);
-      if (!split) throw new FlowError("errors.amount", { field: "i_bill_total" });
+      if (!split) throw new FlowError("errors.amount");
       remainderMinor = split.remainderMinor;
       for (const row of postable) {
         const bearer = row.people.length === 0 ? "owner" : "tenant";
@@ -667,7 +676,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
 
     const enteredBill = input.billTotalMajor == null ? null : toMinor(input.billTotalMajor);
     if (enteredBill != null && (!Number.isSafeInteger(enteredBill) || enteredBill < 0)) {
-      throw new FlowError("errors.amount", { field: "i_bill_total" });
+      throw new FlowError("errors.amount");
     }
     const roomTotal = shares.reduce((total, share) => total + share.amountMinor, 0);
     // BILL_GAP_RULE: meter mode posts bill − (room charges + 公共用電) to the owner.
@@ -738,6 +747,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
         currentKwh: share.currentKwh,
       })),
       ...(sharedRecord ? { sharedMeter: sharedRecord } : {}),
+      ...(taipowerPayer ? { taipower: { payer: taipowerPayer, billMinor: enteredBill } satisfies TaipowerRecord } : {}),
     };
     const runId = existing
       ? existing.id
@@ -896,6 +906,9 @@ export async function confirmUtilityRun(session: Session, runId: string) {
     await verifyArchivedUtilitySubjects(client,session.orgId,runId);
     await assertRunCoversOccupied(client, session.orgId, runId);
     const priorStatus = run.status;
+    const taipower = taipowerRecord(await runInputs(client, runId));
+    // MGT-198-AC4: before any invoice row is touched (lock order in owner-open-month.ts).
+    const taipowerBill = taipower?.payer === "company" && taipower.billMinor ? await placeTaipowerBill(client, session, runId) : null;
     // Q7: with full_bill_v1 ON the tenant lines are registered for the complete monthly bill, not invoiced here.
     const fullBill = await syncElectricityRegistrations(client, session, runId, "confirm");
     // OFF: complete-bill lines and all equivalent-period deposit-settled allocations are frozen.
@@ -979,22 +992,31 @@ export async function confirmUtilityRun(session: Session, runId: string) {
     await postChargeLines(client, session, posts);
     const ownerBase = await ownerExpenseInput(client, session.orgId, runId);
     const adjustments = ownerAdjustments(await runInputs(client, runId));
+    // The owner bears the empty rooms, shared use and the difference either inside the whole bill the company pays, or in
+    // the bill they pay themself. A record therefore writes the whole bill or nothing, never these three beside it.
+    const legacy = taipower === null;
     const vacantExpense = await syncVacantOwnerExpense(client, session, {
       ...ownerBase,
-      amountMinor: ownerBase.amountMinor + adjustments.remainderMinor,
+      amountMinor: legacy ? ownerBase.amountMinor + adjustments.remainderMinor : 0,
     });
     const publicExpense = await syncVacantOwnerExpense(client, session, {
       ...ownerBase,
-      amountMinor: adjustments.publicAmountMinor,
+      amountMinor: legacy ? adjustments.publicAmountMinor : 0,
       description: PUBLIC_ELECTRICITY_DESCRIPTION,
     });
     const gapExpense = await syncVacantOwnerExpense(client, session, {
       ...ownerBase,
-      amountMinor: adjustments.billGapMinor,
+      amountMinor: legacy ? adjustments.billGapMinor : 0,
       description: BILL_GAP_DESCRIPTION,
     });
+    const billExpense = legacy ? { changed: false } : await syncVacantOwnerExpense(client, session, {
+      ...ownerBase,
+      amountMinor: taipowerBill ? taipower.billMinor ?? 0 : 0,
+      description: TAIPOWER_BILL_DESCRIPTION,
+      bill: taipowerBill ?? undefined,
+    });
     await verifyArchivedUtilitySubjects(client,session.orgId,runId);
-    if (vacantExpense.changed || publicExpense.changed || gapExpense.changed) changed += 1;
+    if (vacantExpense.changed || publicExpense.changed || gapExpense.changed || billExpense.changed) changed += 1;
     await client.query(`SELECT set_config('app.change_reason', '確認登記電費', true)`);
     await client.query(
       `UPDATE utility_allocation_runs
@@ -1079,6 +1101,7 @@ export async function voidUtilityRun(session: Session, runId: string, reason: st
     await syncVacantOwnerExpense(client, session, cleared);
     await syncVacantOwnerExpense(client, session, { ...cleared, description: PUBLIC_ELECTRICITY_DESCRIPTION });
     await syncVacantOwnerExpense(client, session, { ...cleared, description: BILL_GAP_DESCRIPTION });
+    await syncVacantOwnerExpense(client, session, { ...cleared, description: TAIPOWER_BILL_DESCRIPTION });
     await client.query(
       `UPDATE utility_allocation_runs
           SET status = 'void', void_reason = $2, voided_by = $3, voided_at = now()
@@ -1092,6 +1115,26 @@ export async function voidUtilityRun(session: Session, runId: string, reason: st
     ]);
     return { runId, reversed: lines.length };
   }), scope(session));
+}
+
+/** The whole bill of this registration: its period, and the month it counts in. Refused when the same days are recorded already. */
+async function placeTaipowerBill(client: Client, session: Session, runId: string) {
+  const run = await one<{ from: string; to: string; unit_id: string; property_id: string; currency: string }>(client,
+    `SELECT r.period_start::text AS from, r.period_end::text AS to, r.unit_id::text, u.property_id::text, r.currency
+       FROM utility_allocation_runs r JOIN units u ON u.id = r.unit_id WHERE r.id = $1 AND r.org_id = $2`, [runId, session.orgId]);
+  await assertTaipowerDaysFree(client, { orgId: session.orgId, unitId: run.unit_id, from: run.from, to: run.to, runId });
+  return { from: run.from, to: run.to,
+    reportMonth: await taipowerReportMonth(client, { orgId: session.orgId, propertyId: run.property_id, currency: run.currency, day: run.to }, true) };
+}
+
+/** Null outside 3.0, where registrations stay as they were. */
+async function requireTaipowerPayer(client: Client, session: Session, propertyId: string, answer: string | undefined): Promise<TaipowerPayer | null> {
+  if (!await brandV3ReadForOrg(session.orgId)) return null;
+  const known = await readTaipowerPayer(client, session.orgId, propertyId);
+  if (known) return known;
+  if (!isTaipowerPayer(answer)) throw new FlowError("errors.taipowerPayer");
+  await answerTaipowerPayer(client, session.orgId, propertyId, answer);
+  return answer;
 }
 
 async function runInputs(client: Client, runId: string) {
