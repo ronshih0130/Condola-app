@@ -535,6 +535,7 @@ test("flag OFF /m is byte-identical to the exact branch base, including reads an
       "@/server/today-page-load": { readTodayPage: () => assert.fail("OFF must not read the 3.0 page") },
       "@/components/v3/m/today/today": { TodayPage: () => assert.fail("OFF must not render TodayPage") },
       "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => assert.fail("OFF must not read urgent items") },
+      "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/today": {},
       "@/components/esign-signer-v3-route": {}, "@/server/esign/signer-ui": { companySigningsToday3: () => assert.fail("OFF must not read signings") },
     };
     type Page = (p: { searchParams: Promise<{ dupFirm?: string; code?: string }> }) => Promise<React.ReactNode>;
@@ -649,6 +650,7 @@ test("v3 route preserves consent/dashboard guard; accountant skips setup and eve
       "@/components/notification-center-entry": {}, "@/components/dashboard-content": {},
       "@/components/v3/m/urgent/urgent-items": { UrgentItemsSection: () => null },
       "@/lib/b3-today": model, "@/components/v3/m/today/today": { TodayPage }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+      "@/server/brand-v4": { pageBrandV4: async () => false }, "@/components/v4/today": {},
       "@/components/esign-signer-v3-route": {},
       "@/server/today-page-load": { readTodayPage: async () => ({ turns: emptyTurns, monthly, interim: undefined, signings: off, leaseSteps: off }) },
       "@/server/today-v3": { readTodayTurn: api.readTodayTurn },

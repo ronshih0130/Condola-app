@@ -558,6 +558,9 @@ test("a confirmed import is one transaction and the screen posts it once", () =>
   assert.doesNotMatch(source, /IMPORT_COMMIT_BATCH/);
   assert.equal(wizard.match(/postImport\("commit"/g)?.length, 1);
   assert.match(wizard, /import-ignored-id/);
+  // MGT-222-AC5: a row whose lease goes to another property is shown wherever it is in the file, with the sentence.
+  assert.match(wizard, /viewed\.filter\(\(row, at\) => at < PREVIEW_ROWS \|\| row\.issues\.some\(\(issue\) => issue\.key === IMPORT_NOTICE\)\)/);
+  assert.match(wizard, /t\(notice\.key, notice\.vars\)/);
   assert.match(wizard, /im_progress_n/);
   assert.match(wizard, /previewDone/);
   assert.match(wizard, /im_checking/);
