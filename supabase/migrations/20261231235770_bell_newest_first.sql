@@ -12,6 +12,11 @@
 -- Changed functions: app.b028_center_session (app.b064_center_session lists through it), app.b064_center_vendor_account,
 -- app.b028_center_vendor and app.b026_center_vendor (the vendor's link). Each piece has to be found exactly once, or nothing is applied.
 -- Signatures, owner, grants and settings stay. Opening one entry and marking it as read use none of these pieces.
+--
+-- Second part, speed only: for a repair or a signing, an owner's list asked the database's list of all time zones whether it knows the
+-- company's zone, once in the loop and again in the re-check, for every entry. That list is built anew each time it is asked. The zone belongs to the
+-- company, one call lists one company, and the company's row stays locked from the start of the call to its end, so it is asked once,
+-- before the first entry. A zone the database doesn't know, or an empty one, stays NULL and matches nothing: those entries stay out, as before.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -50,4 +55,22 @@ BEGIN
   EXECUTE body;
  END LOOP;
 END $patch$;
+
+DO $zone$
+DECLARE f constant regprocedure:='app.b028_center_session(uuid,uuid,text,uuid,text,text,uuid,uuid)'::regprocedure;
+ p record; body text:=pg_get_functiondef(f);
+BEGIN
+ FOR p IN SELECT * FROM (VALUES
+   (1,'v_esign boolean:=false;','v_esign boolean:=false; v_zone text;'),
+   (1,' v_esign:=app.b001s3_bell_enabled(p_org);',' v_esign:=app.b001s3_bell_enabled(p_org);
+ SELECT o.timezone INTO v_zone FROM public.organizations o WHERE o.id=p_org AND EXISTS(SELECT 1 FROM pg_timezone_names zn WHERE zn.name=o.timezone);'),
+   -- Once in the loop and twice in the owner's re-check after the last lock.
+   (3,'EXISTS(SELECT 1 FROM pg_timezone_names z WHERE z.name=o.timezone)','o.timezone=v_zone')
+  ) AS x(times,was,becomes) LOOP
+  IF length(body)-length(replace(body,p.was,''))<>p.times*length(p.was) THEN
+   RAISE EXCEPTION 'bell owner zone: % changed',f USING ERRCODE='23514'; END IF;
+  body:=replace(body,p.was,p.becomes);
+ END LOOP;
+ EXECUTE body;
+END $zone$;
 COMMIT;
