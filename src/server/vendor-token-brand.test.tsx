@@ -325,7 +325,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(source(file)))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutLineSend(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(source(file))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
   }
@@ -338,6 +338,15 @@ function withoutPlt55Pr4(file: string, text: string) {
     '\nimport { vendorTokenBrand } from "@/server/vendor-token-brand";\nimport { VendorTokenShell } from "@/components/v3/vendor/token-shell";\nimport { TokenNotificationSignIn } from "@/components/v3/notifications/preferences";\n',
     '  const brand = await vendorTokenBrand(token, false, true);\n  if (brand) return <VendorTokenShell locale={prefs.locale} context={brand} title="" address="" window="" status="" reported={false} canReport={false} notificationOnly\n    caseView={<TokenNotificationSignIn locale={prefs.locale} />}>{null}</VendorTokenShell>;\n',
   ]) {
+    assert.equal(text.split(addition).length, 2, addition);
+    text = text.replace(addition, "");
+  }
+  return text;
+}
+
+// Spec-Change: PLT-55-AC1, after the commit the approved job is handed to the sender of LINE messages.
+function withoutLineSend(text: string) {
+  for (const addition of ['import { scheduleLineSend } from "./line/send-now";\n', '  scheduleLineSend("vendor_job", jobId, session);\n']) {
     assert.equal(text.split(addition).length, 2, addition);
     text = text.replace(addition, "");
   }

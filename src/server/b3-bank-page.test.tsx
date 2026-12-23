@@ -205,7 +205,15 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
     ["      if (flag) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`,[session.userId]);\n", "      // Also without payment results: the owner-month functions (MGT-200) check who is asking, and for a sandbox where.\n      await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)`,[session.userId,session.orgId,session.environment]);\n"],
     ["confirmed_at=now(),bank_transaction_id=$3 WHERE", 'confirmed_at=now(),bank_transaction_id=$3,report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE'],
   ] as const).reduce((out, [from, to]) => { assert.equal(out.split(from).length - 1, 1, from); return out.replace(from, () => to); }, b009);
-  assert.equal(source("src/server/bank-matching.ts"), mgt200);
+  // Spec-Change: PLT-55-AC1 (LINE messages right after the save) — after the commit a matched payment is handed to the
+  // sender, which sends only the message the database wrote. Exactly these four edits, each once.
+  const plt55 = ([
+    ['import { paymentReportMonthSql } from "./payment-report-month";\n', 'import { paymentReportMonthSql } from "./payment-report-month";\nimport { scheduleLineSend } from "./line/send-now";\n'],
+    ["  return retryPaymentRowBusy(() => operation(session,true,async (client) => {\n    if (requestId) {", "  let matchedPayment: string | null = null;\n  const done = await retryPaymentRowBusy(() => operation(session,true,async (client) => {\n    if (requestId) {"],
+    ['suggestion ? "suggestion" : "manual",reason,session.userId,requestId ?? null,requestId ? digest : null]);\n    return true;\n', 'suggestion ? "suggestion" : "manual",reason,session.userId,requestId ?? null,requestId ? digest : null]);\n    matchedPayment = payment.id;\n    return true;\n'],
+    ["    return true;\n  }));\n}\n", '    return true;\n  }));\n  scheduleLineSend("payment", matchedPayment, session);\n  return done;\n}\n'],
+  ] as const).reduce((out, [from, to]) => { assert.equal(out.split(from).length - 1, 1, from); return out.replace(from, () => to); }, mgt200);
+  assert.equal(source("src/server/bank-matching.ts"), plt55);
   // B009 requestId forwarding and the approved J3.2 C refusal keys only.
   assert.equal(source("src/app/api/bank/matching/route.ts"), ('import { FlowError } from "@/server/errors";\n' + baseline("src/app/api/bank/matching/route.ts")).replace(
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined});',
