@@ -561,10 +561,10 @@ test("reading order: the earlier month was registered after the later one was re
   assert.ok(again(b), String(b));
   assert.equal(await registered(z), 360);
 });
-/** Until so many confirmations stand in the unit's queue, in the order they came. */
+/** Until so many of them wait for a lock, whichever one comes first. */
 async function waiting(count: number) {
   for (let tries = 0; tries < 200; tries++) {
-    const { n } = (await h.db.query("SELECT count(*)::int n FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())")).rows[0];
+    const { n } = (await h.db.query("SELECT count(*)::int n FROM pg_stat_activity WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid))>0")).rows[0];
     if (n >= count) return;
     await new Promise(resolve => setTimeout(resolve, 25));
   }
