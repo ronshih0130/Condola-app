@@ -61,6 +61,14 @@ test("coming back to the Email form opens it, with the message just above the fi
   assert.equal(open(page({ params: { reset: "1" } })), true);
 });
 
+test("after a reset whose other devices are still signed in, the form is open with that sentence", () => {
+  const html = page({ params: { reset: "devices" } });
+  assert.equal(open(html), true);
+  assert.ok(html.includes('<p class="b4-note warn" role="status">密碼已更新，請用新密碼登入。其他裝置可能仍在登入狀態；登入後按「登出」，所有裝置都會一起登出。</p>'));
+  assert.ok(!page({ params: { reset: "1" } }).includes("其他裝置"));
+  assert.match(readFileSync("src/app/login/page.tsx", "utf8"), /params\.reset === "devices"[^\n]*passwordOtherDevicesCopy\(prefs\.locale\)\.login/);
+});
+
 test("a LINE problem keeps the phone page closed and says so under the title", () => {
   for (const [error, text] of [["line-incomplete", "LINE 登入沒有完成"], ["line-invite", "請打開管理公司傳給你的邀請連結"]]) {
     const html = page({ params: { error }, errorKey: "i_auth_invalid" });

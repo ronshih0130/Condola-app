@@ -8,6 +8,7 @@ import { BackupCodes } from "../../../backup-codes";
 import { PasswordFields } from "../../../password-field";
 import { makeT } from "../../../../i18n";
 import { brandV3AcctCopy } from "../../../../i18n/lanes/brand-v3-r5-acct";
+import { passwordOtherDevicesCopy } from "../../../../i18n/lanes/password-other-devices";
 import { staffProfileCopy } from "../../../../i18n/staff-profile";
 import { accountRead } from "../../../../server/b073-account";
 import {
@@ -55,7 +56,8 @@ export async function AccountSection({ session, params }: { session: Session; pa
     <input type="hidden" name="version" value={read.profile.version} />
     <PendingSubmit className="btn sm" idle={profileCopy.save} pending={profileCopy.working} />
   </form> : null;
-  const password = <form action={actionChangePassword}>
+  // A new form after a saved password, so its fields are empty.
+  const password = <form key={params.saved} action={actionChangePassword}>
     <div className="fg">
       <label className="f">{t("i_current_password")}</label>
       <input className="inp" name="current" type="password" autoComplete="current-password" />
@@ -114,7 +116,8 @@ export function AccountV3Page({ session, params }: { session: Session; params: A
     <link rel="stylesheet" href={ACCOUNT_CSS_HREF} />
     <PageHeader title={brandV3AcctCopy(session.locale).lead} />
     <ErrorBanner t={t} error={params.error} />
-    {params.saved === "1" ? <div className="alert ok">{t("i_saved")}</div> : null}
+    {params.saved === "1" ? <div className="alert ok">{t("i_saved")}</div>
+      : params.saved === "devices" ? <div className="alert warn" role="status">{passwordOtherDevicesCopy(session.locale).account}</div> : null}
     <Suspense fallback={<AccountLoading locale={session.locale} />}><AccountSection session={session} params={params} /></Suspense>
   </>;
 }
