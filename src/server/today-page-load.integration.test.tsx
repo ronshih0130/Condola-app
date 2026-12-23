@@ -108,8 +108,9 @@ async function fill() {
   // Reported now, for the bill of two months ago.
   await bill(ending, "current_date - 40", 2);
   await report(ending);
-  for (const status of ["open", "triaged", "in_progress"]) await query(`INSERT INTO maintenance_tickets (org_id, ticket_number, property_id, status, title, created_at)
-    VALUES ($1, (SELECT coalesce(max(ticket_number), 0) + 1 FROM maintenance_tickets WHERE org_id = $1), $2, $3::ticket_status, '浴室天花板滴水', now() - interval '3 days')`, [ORG_ID, ending.property, status]);
+  for (const status of ["open", "triaged", "in_progress"]) await query(`INSERT INTO maintenance_tickets (org_id, ticket_number, property_id, status, title, created_at, reported_by_contact_id)
+    VALUES ($1, (SELECT coalesce(max(ticket_number), 0) + 1 FROM maintenance_tickets WHERE org_id = $1), $2, $3::ticket_status, '浴室天花板滴水', now() - interval '3 days', $4)`,
+  [ORG_ID, ending.property, status, status === "open" ? ending.contact : null]);
   const thread = (await query<{ id: string }>("INSERT INTO message_threads (org_id, kind, lease_id, property_id) VALUES ($1, 'lease', $2, $3) RETURNING id::text", [ORG_ID, ending.lease, ending.property])).rows[0].id;
   await query("INSERT INTO messages (org_id, thread_id, sender_contact_id, body) VALUES ($1, $2, $3, 'Synthetic question')", [ORG_ID, thread, ending.contact]);
   const account = (await query<{ id: string }>("INSERT INTO bank_accounts (org_id, nickname, currency) VALUES ($1, 'Synthetic account', 'TWD') RETURNING id::text", [ORG_ID])).rows[0].id;
@@ -263,6 +264,7 @@ test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資�
     if (role === "accountant") continue;
     assert.ok(turns.rentals.state === "ready" && turns.rentals.mine.some(row => row.kind === "renewal_ask"));
     assert.ok(turns.repairs?.state === "ready" && turns.repairs.mine.length > 0);
+    assert.deepEqual(turns.repairs.mine.flatMap(row => row.tenant ?? []), ["Synthetic tenant"], `${role}: who reported the open repair`);
     assert.ok(turns.reply?.state === "ready" && turns.reply.threads > 0);
     assert.ok(turns.inviteFailures?.state === "ready" && turns.inviteFailures.rows.length > 0);
     assert.ok(turns.snoozes?.state === "ready" && turns.snoozes.today);
