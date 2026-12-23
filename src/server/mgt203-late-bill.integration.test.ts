@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { lockAllocationInvoices } from "./domain";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
 
@@ -76,6 +77,21 @@ test("MGT-203-AC1: the issued bill keeps its rent month and its date, and issuin
   assert.deepEqual(await stored(), first);
   const later = await plan(id, day.month, "2040-01-01");
   assert.deepEqual([later.state, later.dueDate], ["generated", day.due], "an issued bill keeps its date");
+});
+
+test("MGT-203-AC1: two late bills made on one day share a due date, and a payment settles the older rent month first", async () => {
+  const id = await lease(1);
+  const months = await value<string[]>(`SELECT jsonb_build_array((date_trunc('month',d)-interval '1 month')::date,(date_trunc('month',d)-interval '2 months')::date) AS v
+    FROM (SELECT (now() AT TIME ZONE timezone)::date AS d FROM organizations WHERE id=$1) x`, [ORG_ID]);
+  for (const month of months) {
+    const shown = (await call<{ rows: (Plan & { leaseId: string })[] }>("j32_full_bill_preview", [month])).rows.find(r => r.leaseId === id)!;
+    assert.equal((await call<{ status: string }>("j32_full_bill_issue", [randomUUID(), id, month, shown.digest])).status, "created");
+  }
+  const bills = (await h.db.query("SELECT due_date::text due, period_start::text ps FROM invoices WHERE lease_id=$1", [id])).rows;
+  assert.equal(new Set(bills.map(b => b.due)).size, 1, "same due date");
+  const order = await lockAllocationInvoices(h.db as never, ORG_ID, id, true) as { period_start?: string }[];
+  assert.deepEqual(order.map(b => b.period_start), [months[1], months[0]], "the newer month was issued first and is settled last");
+  assert.match(await value<string>("SELECT prosrc AS v FROM pg_proc WHERE oid='app.owner_payment_reminder_line_context(uuid,uuid,uuid,uuid)'::regprocedure"), /i\.due_date,i\.period_start,i\.created_at/);
 });
 
 test("MGT-203-AC1: the planners keep their owner, privileges and search path", async () => {

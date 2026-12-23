@@ -229,6 +229,12 @@ test("TEN-54-AC1: facts come from the property's own date; months follow period_
   assert.throws(() => tenantHomeFacts([], "2026-11-08", -1));
 });
 
+test("MGT-203-AC1: a December bill issued late is due after January's; the month paid is still the latest rent month", () => {
+  const paid = (dueOn: string, periodStart: string) => ({ status: "paid", balance: 0, dueOn, periodStart });
+  const f = tenantHomeFacts([paid("2027-01-06", "2026-12-01"), paid("2027-01-05", "2027-01-01")], "2027-01-05", 0);
+  assert.equal(f.paidMonth, "2027-01");
+});
+
 test("PLT-51 / TEN-54-AC1: the tick only when the manager confirmed; the clock when a report is waiting", () => {
   const paid = html(ready({ kind: "paid", month: "2026-11" }));
   assert.match(paid, /<header class="v3-lead"><h1 class="t-home-lead">/);

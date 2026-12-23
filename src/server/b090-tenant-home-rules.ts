@@ -52,7 +52,7 @@ export function tenantHomeFacts(invoices: HomeInvoice[], today: string, pendingM
     .sort((a, b) => a.dueOn.localeCompare(b.dueOn));
   const late = open.find(i => i.dueOn < today);
   const lateDay = open[0] && lateBillDay(open[0]);
-  const paid = invoices.filter(i => i.status === "paid").sort((a, b) => b.dueOn.localeCompare(a.dueOn))[0];
+  const paid = invoices.filter(i => i.status === "paid").sort((a, b) => month(b).localeCompare(month(a)) || b.dueOn.localeCompare(a.dueOn))[0];
   return {
     pendingMinor,
     nextDue: open[0] ? { month: month(open[0]), dueOn: open[0].dueOn, ...(lateDay && { lateDay }) } : null,

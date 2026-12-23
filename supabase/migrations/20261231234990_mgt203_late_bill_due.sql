@@ -26,6 +26,14 @@ BEGIN
   amended := replace(body, 'THEN l.due END,', 'THEN CASE WHEN p_today > l.due THEN p_today + 7 ELSE l.due END END,');
   IF md5(amended) <> 'c2fbabf0a85693c4df026111eea0ee21' THEN RAISE EXCEPTION 'batch planner patch failed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
+
+  -- Two late bills issued on one day share a due date, so a payment settles the older rent month first. The owner's
+  -- reminder names the month by the same order as lockAllocationInvoices.
+  fn := 'app.owner_payment_reminder_line_context(uuid,uuid,uuid,uuid)'::regprocedure;
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  amended := replace(body, 'ORDER BY i.due_date,i.created_at,i.id', 'ORDER BY i.due_date,i.period_start,i.created_at,i.id');
+  IF length(amended) <> length(body) + length('i.period_start,') THEN RAISE EXCEPTION 'owner reminder drift'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
 COMMIT;

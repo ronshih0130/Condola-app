@@ -36,7 +36,7 @@ const added = {
   },
   "supabase/migrations/20261231234990_mgt203_late_bill_due.sql": {
     addOnly: false,
-    reason: "MGT-203-AC1: one line in each full-bill planner: a bill planned after its payment day is due 7 days after today. Fingerprint-checked patches; same signatures, owners, privileges and search paths. No stored bill changes.",
+    reason: "MGT-203-AC1: one line in each full-bill planner: a bill planned after its payment day is due 7 days after today; the owner reminder orders equal due dates by rent month. Fingerprint-checked patches; same signatures, owners, privileges and search paths. No stored bill changes.",
   },
   "supabase/migrations/20261231234970_first_open_month.sql": {
     addOnly: false,
