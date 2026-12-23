@@ -13,18 +13,18 @@ CREATE INDEX payments_report_month_idx ON public.payments (org_id, report_month)
 
 -- Whose report a day's money belongs to. An owner added with the import starts on the day of the import, so when no
 -- ownership covers the day, whoever had it until that day counts, else whoever had it first after it. An archived owner
--- gets no report.
+-- gets no report, and their money isn't given to anybody else.
 CREATE FUNCTION app.property_owners_on(p_org uuid, p_property uuid, p_day date) RETURNS SETOF uuid
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
   WITH held AS (
-    SELECT po.owner_contact_id AS id, CASE
+    SELECT po.owner_contact_id AS id, c.is_owner AND c.archived_at IS NULL AS live, CASE
         WHEN po.effective_from <= p_day AND (po.effective_to IS NULL OR po.effective_to > p_day) THEN date '-infinity'
         WHEN po.effective_from <= p_day THEN p_day ELSE po.effective_from END AS turn
       FROM public.property_owners po
-      JOIN public.contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id AND c.is_owner AND c.archived_at IS NULL
+      JOIN public.contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id
      WHERE po.org_id = p_org AND po.property_id = p_property AND (po.effective_to IS NULL OR po.effective_to >= p_day)
   )
-  SELECT DISTINCT held.id FROM held WHERE held.turn = (SELECT min(h.turn) FROM held h)
+  SELECT DISTINCT held.id FROM held WHERE held.live AND held.turn = (SELECT min(h.turn) FROM held h)
 $$;
 REVOKE ALL ON FUNCTION app.property_owners_on(uuid, uuid, date) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.property_owners_on(uuid, uuid, date) TO authenticated, service_role;

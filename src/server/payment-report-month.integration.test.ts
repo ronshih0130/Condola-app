@@ -10,7 +10,7 @@ import { tx } from "./db";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { lockOwnerMonths } from "./owner-open-month";
-import { previewPaymentMonth } from "./payment-report-month";
+import { expenseReportMonth, previewPaymentMonth } from "./payment-report-month";
 import { statementRoster } from "./queries";
 import { calculateStatement } from "./statement-calculation";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -165,7 +165,7 @@ test("the owner of that day gets the money, not the one who has the property now
   assert.deepEqual([await lastly(f.owner), await lastly(next)], [[dec, 10000, 0], [dec, 9500, 300]]);
 });
 
-test("nobody had the property that day: the first owner after it; an archived owner gets no report and no money", async () => {
+test("nobody had the property that day: the first owner after it; an archived owner gets no report, and nobody else gets the money", async () => {
   const on = async (property: string, day: string) => (await db.query<{ id: string }>("SELECT id::text FROM app.property_owners_on($1,$2,$3) AS id ORDER BY 1", [ORG_ID, property, day])).rows.map((r) => r.id);
   const f = await home("new", `${dec}-20`), next = await ownerContact("Synthetic next owner");
   await db.query("UPDATE property_owners SET effective_to=$3 WHERE org_id=$1 AND property_id=$2", [ORG_ID, f.property, `${dec}-22`]);
@@ -174,7 +174,24 @@ test("nobody had the property that day: the first owner after it; an archived ow
   const both = await ownerContact("Synthetic second owner"); await owns(f.property, both, `${dec}-20`);
   assert.deepEqual(await on(f.property, `${nov}-28`), [f.owner, both].sort(), "two owners from the same day");
   await db.query("UPDATE contacts SET archived_at=now() WHERE id = ANY($1::uuid[])", [[f.owner, both]]);
-  assert.deepEqual(await on(f.property, `${nov}-28`), [next]);
+  assert.deepEqual([await on(f.property, `${nov}-28`), await on(f.property, `${dec}-22`)], [[], [next]]);
+});
+
+test("a late Taipower bill goes to the owner of its last day, once, also after the property changed hands", async () => {
+  // Sold on the 1st, and sold in the middle of the month the bill counts in.
+  for (const sold of [`${dec}-01`, `${dec}-15`]) {
+    const f = await home(), next = await ownerContact("Synthetic next owner");
+    await report(f.owner, nov);
+    await db.query("UPDATE property_owners SET effective_to=$3 WHERE org_id=$1 AND property_id=$2", [ORG_ID, f.property, sold]);
+    await owns(f.property, next, sold); await fee(next, 1000, "2020-01-01");
+    const item = { orgId: ORG_ID, propertyId: f.property, currency: "TWD", day: `${nov}-28` };
+    const month = await tx(admin.userId, (c) => expenseReportMonth(c, item, true), { orgId: ORG_ID, environment: "live" });
+    assert.equal(month, `${dec}-01`);
+    await db.query("INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status,report_month) VALUES($1,$2,'utility','Synthetic bill','TWD',300000,$3,'manager_firm','owner','posted',$4)", [ORG_ID, f.property, item.day, month]);
+    const bills = async (contact: string, at: string) => (await calc(contact, at)).expenses.map((e) => Number(e.amount_minor) / 100);
+    assert.deepEqual([await bills(f.owner, dec), await bills(next, dec), await bills(next, jan)], [[3000], [], []], `sold ${sold}`);
+    assert.equal((await statementRoster(admin, dec)).some((row) => row.owner_id === f.owner), true, "the former owner has a report to get");
+  }
 });
 
 test("an owner added by the import today, two owners, and no owner", async () => {
