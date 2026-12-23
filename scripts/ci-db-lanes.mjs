@@ -51,7 +51,7 @@ export async function runLanes(segments, { reverse = false, run, copy, log = con
   return code;
 }
 
-// A list that takes longer hangs (Ron 2026-12-23). The slowest one took 277 s on the hosted machines on 2026-12-23.
+// A list that takes longer hangs (Ron 2026-12-23). The slowest one took 348 s on the hosted machines on 2026-12-23.
 export const LIMIT = 900_000;
 
 /**
