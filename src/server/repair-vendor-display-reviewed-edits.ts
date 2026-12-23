@@ -17,6 +17,9 @@ const queryEdits = [
 export function withoutRepairVendorDisplayEdits(file: string, source: string) {
   const edits = file === "src/server/queries.ts" ? queryEdits : file === "src/server/actions.ts" ? [
     ['vendorName: formData.has("vendorName") ? text(formData.get("vendorName")) : undefined,', 'vendorName: text(formData.get("vendorName")),', 1] as const,
+    // MGT-215: after a save the page says what was saved, so the action hands over the time and the draft cost.
+    ["    const expense = await saveRepairRecord(session, ticketId, {", "    await saveRepairRecord(session, ticketId, {", 1] as const,
+    ['    // A new value each time, so a second save says so again.\n    redirect(`${back}?saved=${Date.now()}${expense ? `&expense=${expense}` : ""}`);\n', "    redirect(back);\n", 1] as const,
   ] : [];
   for (const [current, legacy, count] of edits) {
     if (source.split(current).length !== count + 1) throw new Error(`${file}: expected ${count} instance(s) of ${current}`);
