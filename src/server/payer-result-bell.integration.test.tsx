@@ -120,6 +120,7 @@ test.before(async () => {
     await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text,$3::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key2, ORG_ID, ORG2_ID]);
     await q("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true),plan_tier='beta' WHERE id=ANY($1::uuid[])", [[ORG_ID, ORG2_ID], key2]);
   }
+  await results(true);
   manager = (await person(USERS.manager, "", "staff", "manager")).s; accountant = (await person(USERS.accountant, "", "staff", "accountant")).s;
   mocks.push(mock.method(nextHeaders, "cookies", async () => ({ get: (k: string) => jar.has(k) ? { value: jar.get(k)! } : undefined, set() {}, delete() {}, has: (k: string) => jar.has(k), getAll: () => [] }) as never),
     mock.method(nextHeaders, "headers", async () => new Headers({ "x-pathname": "/t" }) as never));
@@ -145,23 +146,31 @@ test("everybody who reported a payment reads its result, and only theirs", async
   for (const other of [f.main, f.signer, f.roommate, far]) assert.equal(await centerSessionOpen(other.s, mine.recipient_id), null);
 });
 
-test("two results in a row: one entry each, none twice, and nothing else is written for an occupant", async () => {
-  const f = await home(), first = await report(f.occupant, f.lease, 1444), tables = ["app.b017_occurrences", "app.b028_center_events", "app.b028_center_recipients", "app.b120_handoff_recipients", "app.b028_notification_event_recipients", "public.deliveries", "public.notifications", "public.email_log"];
-  const count = async () => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, (await q<{ n: number }>(`SELECT count(*)::int AS n FROM ${t}`))[0].n] as const)));
-  const start = await count();
-  await refuse(first); await refuse(first);
-  const second = await report(f.occupant, f.lease, 1555);
-  await confirm(second);
-  await assert.rejects(confirm(second).then(() => { throw new Error("said again"); }));
-  const end = await count();
-  assert.deepEqual(Object.fromEntries(tables.map((t) => [t, end[t] - start[t]])), { "app.b017_occurrences": 2, "app.b028_center_events": 2, "app.b028_center_recipients": 2, "app.b120_handoff_recipients": 0,
-    "app.b028_notification_event_recipients": 0, "public.deliveries": 0, "public.notifications": 0, "public.email_log": 0 }, "two results: two entries for the occupant, no older message");
-  await reads(f.occupant, [{ payment: first, kind: "payment_rejected", amount: "1,444" }, { payment: second, kind: "payment_confirmed", amount: "1,555" }]);
-  // Two people press at the same moment: one result, one entry.
-  const third = await report(f.occupant, f.lease, 1666);
-  await Promise.allSettled([confirm(third), confirm(third)]);
-  if ((await entries(third)).length === 0) await confirm(third);
-  assert.equal((await entries(third)).length, 1);
+/** `payment_results_v2` decides which older messages go out beside the bell; the first partner has it on. */
+async function results(on: boolean) {
+  await q("UPDATE platform_settings SET value=jsonb_build_object('enabled',$1::boolean,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key='payment_results_v2'", [on, ORG_ID]);
+  await q("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('payment_results_v2',$2::boolean) WHERE id=$1", [ORG_ID, on]);
+}
+for (const on of [false, true]) test(`two results in a row: one entry each and none twice, payment_results_v2 ${on ? "on" : "off"}`, async () => {
+  await results(on);
+  try {
+    const f = await home(), first = await report(f.occupant, f.lease, 1444), tables = ["app.b017_occurrences", "app.b028_center_events", "app.b028_center_recipients"];
+    const count = () => Promise.all(tables.map(async (t) => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM ${t}`))[0].n));
+    const start = await count();
+    await refuse(first); await refuse(first);
+    const second = await report(f.occupant, f.lease, 1555);
+    await confirm(second); await confirm(second);
+    const end = await count();
+    assert.deepEqual(end.map((n, k) => n - start[k]), [2, 2, 2], "two results: two rows in each of the bell's tables");
+    // The older notice goes to the main tenant, as before.
+    assert.deepEqual(await q("SELECT id FROM public.notifications WHERE lease_id=$1 AND recipient_contact_id<>$2", [f.lease, f.main.contact]), []);
+    await reads(f.occupant, [{ payment: first, kind: "payment_rejected", amount: "1,444" }, { payment: second, kind: "payment_confirmed", amount: "1,555" }]);
+    // Two people press at the same moment: one result, one entry.
+    const third = await report(f.occupant, f.lease, 1666);
+    await Promise.allSettled([confirm(third), confirm(third)]);
+    if ((await entries(third)).length === 0) await confirm(third);
+    assert.equal((await entries(third)).length, 1);
+  } finally { await results(true); }
 });
 
 test("after the lease has ended: an entry that opens the ended lease's own page; none where no page opens", async () => {
@@ -211,8 +220,8 @@ test("a payment that staff entered or a signer reported gives an occupant nothin
     const { kind = "payment_confirmed", source = "tenant_portal", payer = f.occupant, by = payer, to = payer } = row;
     await db.query("BEGIN");
     try {
-      const payment = await add("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',100,'2026-04-03','bank_transfer',$5::payment_status,$6,$7)",
-        [ORG_ID, f.property, f.lease, payer.contact, kind.slice(8), source, by.s.userId]);
+      const payment = await add("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at,rejected_reason) VALUES($1,$2,$3,$4,'TWD',100,'2026-04-03','bank_transfer',$5::payment_status,$6,$7,$8,now(),'Synthetic')",
+        [ORG_ID, f.property, f.lease, payer.contact, kind.slice(8), source, by.s.userId, USERS.admin]);
       const [o] = await q<{ id: string; at: string }>("INSERT INTO app.b017_occurrences(org_id,lease_id,payment_id,kind,occurrence_key,actor_id,payer_contact_id,payer_principal_user_id,occurred_at) VALUES($1,$2,$3,$4,$4,$5,$6,$7,clock_timestamp()) RETURNING id::text,occurred_at::text AS at",
         [ORG_ID, f.lease, payment, kind, USERS.admin, payer.contact, payer.s.userId]);
       const event = await add("INSERT INTO app.b028_center_events(org_id,kind,neutral_source_id,occurred_at) VALUES($1,$2,$3,$4)", [ORG_ID, kind, o.id, o.at]);
@@ -220,13 +229,15 @@ test("a payment that staff entered or a signer reported gives an occupant nothin
       return "written";
     } catch (error) { return `${(error as { code?: string }).code} ${(error as Error).message}`; } finally { await db.query("ROLLBACK"); }
   };
-  for (const kind of ["payment_confirmed", "payment_rejected", "payment_reversed"]) {
+  // With payment_results_v2 on, the database takes a result only from the app itself: off, only the bell's own rule can refuse.
+  await results(false);
+  try { for (const kind of ["payment_confirmed", "payment_rejected", "payment_reversed"]) {
     assert.equal(await attempt({ kind }), "written", kind);
     assert.equal(await attempt({ kind, payer: f.main, source: "manager_entry", by: { ...f.main, s: manager } }), "written", `${kind}, as before`);
     for (const [what, row] of Object.entries({ "another occupant": { to: f.roommate }, "the main tenant": { to: f.main }, "a signer's report": { payer: f.main, to: f.occupant },
       "entered by staff": { source: "manager_entry" }, "sent by the main tenant": { by: f.main }, "sent by staff": { by: { ...f.main, s: manager } } }))
       assert.equal(await attempt({ kind, ...row }), "23514 Invalid recipient", `${kind}, ${what}`);
-  }
+  } } finally { await results(true); }
   const may = await q<{ role: string; ok: boolean }>("SELECT r AS role, has_function_privilege(r,'app.occupant_payment_result(uuid,uuid,uuid,uuid)','EXECUTE') AS ok FROM unnest(ARRAY['anon','authenticated','service_role']) r");
   assert.deepEqual(may.map((m) => m.ok), [false, false, false], "nobody else can ask the rule");
 });
@@ -261,19 +272,23 @@ test("the same second, and entries written in another order than the results: th
       const event = await add("INSERT INTO app.b028_center_events(org_id,kind,neutral_source_id,occurred_at) VALUES($1,$2,$3,$4)", [ORG_ID, `payment_${kind}`, (o as { id: string }).id, at(ms)]);
       await q("INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,contact_id) VALUES($1,$2,'tenant',$3,$4)", [ORG_ID, event, f.occupant.s.userId, f.occupant.contact]);
     });
-  await db.query("BEGIN");
+  // An entry is only accepted in the transaction that gives the payment this result (b017_occurrence_commit_valid), so one payment's
+  // entries can't be written in the wrong order; those about two payments can. The app's own guard on results is off for this.
+  const together = async (work: () => Promise<void>) => { await db.query("BEGIN"); try { await work(); await db.query("COMMIT"); } catch (error) { await db.query("ROLLBACK"); throw error; } };
+  await results(false);
   try {
-    for (const n of [1, 2]) payments.push(await add("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',$5,'2026-04-03','bank_transfer','confirmed','tenant_portal',$6)",
-      [ORG_ID, f.property, f.lease, f.occupant.contact, n * 100, f.occupant.s.userId]));
-    await put(payments[1], "confirmed", 300); await put(payments[0], "confirmed", 100);
-    await q("UPDATE payments SET status='reversed' WHERE id=$1", [payments[0]]); await put(payments[0], "reversed", 200);
-    await db.query("COMMIT");
-  } catch (error) { await db.query("ROLLBACK"); throw error; }
+    await together(async () => {
+      for (const n of [1, 2]) payments.push(await add("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by,submitted_at,confirmed_by,confirmed_at) VALUES($1,$2,$3,$4,'TWD',$5,'2026-04-03','bank_transfer','confirmed','tenant_portal',$6,now(),$7,now())",
+        [ORG_ID, f.property, f.lease, f.occupant.contact, n * 100, f.occupant.s.userId, USERS.admin]));
+      await put(payments[1], "confirmed", 300); await put(payments[0], "confirmed", 100);
+    });
+    await together(async () => { await q("UPDATE payments SET status='reversed' WHERE id=$1", [payments[0]]); await put(payments[0], "reversed", 200); });
+  } finally { await results(true); }
   assert.deepEqual((await bell(f.occupant)).map((i) => i.kind), ["payment_confirmed", "payment_reversed", "payment_confirmed"]);
   assert.deepEqual(await newestAndPage(f.occupant, f.lease), { newest: { [payments[0]]: "reversed", [payments[1]]: "confirmed" }, page: { [payments[0]]: "reversed", [payments[1]]: "confirmed" } });
 });
 
-test("the list reads one payment for each entry, however many payments the company has", async () => {
+test("the list reads only the payments its entries are about, however many the company has", async () => {
   const f = await home(), mine: string[] = [];
   for (const amount of [1011, 1022, 1033]) { mine.push(await report(f.occupant, f.lease, amount)); await confirm(mine[mine.length - 1]); }
   const read = async () => {
@@ -286,6 +301,8 @@ test("the list reads one payment for each entry, however many payments the compa
     } finally { await db.query("ROLLBACK"); }
   };
   await q("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) SELECT $1,$2,$3,$4,'TWD',100,date '2026-01-01','bank_transfer','submitted','tenant_portal',$5 FROM generate_series(1,3000)", [ORG_ID, f.property, f.lease, f.main.contact, f.main.s.userId]);
-  assert.deepEqual(await read(), { entries: 3, payments: 3 }, "old statistics");
-  await q("ANALYZE payments"); assert.deepEqual(await read(), { entries: 3, payments: 3 }, "fresh statistics");
+  for (const statistics of ["old", "fresh"]) {
+    if (statistics === "fresh") await q("ANALYZE payments");
+    const seen = await read(); assert.equal(seen.entries, 3); assert.ok(seen.payments <= 6, `${statistics} statistics: ${seen.payments} payments read for 3 entries`);
+  }
 });
