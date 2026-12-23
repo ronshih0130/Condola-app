@@ -25,6 +25,8 @@ export const R3MO_COPY = {
   sendBody: '送出後，租客和屋主會看到此版本。之後如需修改，請按「更正」，系統會產生新版本並保留紀錄。',
   send: '送出', cancel: '取消', home: '回到首頁',
   empty: '沒有收到押金，也沒有要扣的款項。', evidence: '佐證',
+  // MGT-193-AC4 (adopted 2026-12-22)
+  noNotice: '尚未有退租通知。', start: '開始退租結算', recordNotice: '記下退租通知',
   readFailed: '目前無法載入，請再試一次。',
   saveFailed: '沒有存成功，請再試一次。',
   // B-135(b) PR 3 (MGT-83-AC6; CoS 2026-12-05): a new deposit needs a custodian once the setting is on.
