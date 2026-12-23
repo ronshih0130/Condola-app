@@ -12,8 +12,8 @@
     "sha256": "b1088c80d06a0b1d415e51d92c3ae128b30872dcf896000556678a65f6f95862"
   },
   "src/app/api/cron/reminders/route.ts#POST": {
-    "reason": "Cron secret; scheduled operation without member session",
-    "sha256": "4c1398e268822005ea9153fefc3a255b70f7745dcc954f23974b518cf860b9ac"
+    "reason": "Cron secret; scheduled operation without member session. Since 2026-12-22 (Ron) it also sends the two rent reminders to tenants, before the older mails: only for companies listed in platform_settings.rent_reminder_mail (seeded off), one kind of delivery, never throws.",
+    "sha256": "1870b8e22345c4665c3bbe579487844a83c6cb958a1037e219353a2859794d42"
   },
   "src/app/api/cron/line-push/route.ts#POST": {
     "reason": "The 09:00 Taipei cron calls B-137 after reminders with a cron secret, no demo fallback and no member session. All six lanes require B137_LINE_PUSH_ENABLED (default off), live transport, platform, quota, allowlists and per-org flags. Owner reminders prepare credentials before reservation and recheck readiness before HTTP.",
@@ -240,8 +240,8 @@
     "sha256": "4152f5054dba942b80ac918a2f2f5b666778bd62d55fa0ffaf4a4d1cb3cdc0c6"
   },
   "src/server/consent-actions.ts#actionAcceptReconsent": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
-    "sha256": "eef0f079b06180a1e8f1841693196aa329fcd022856cb6cb1349b9cb4a857d1c"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; re-reviewed 2026-12-22: staff with an assigned custom role accept their own terms too, the account comes from the sign-in only, the session only chooses the next page, no business data and no new authority",
+    "sha256": "1421c168a92e4beeebde6277dc991dbaa863781037fbb38efc3dd18ad23d0837"
   },
   "src/app/consent/page.tsx#ReconsentPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; Brand 4.0 (2026-12-22) only draws the same form in the 4.0 look, chosen after every redirect; no new read of business data, no new authority",

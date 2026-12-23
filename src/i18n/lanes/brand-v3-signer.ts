@@ -5,8 +5,6 @@ export const signerCopy3 = {
   afterSigning: "簽約完成後，帳單會顯示在這裡。",
   photos: "簽署前，請先拍攝身分證件。",
   title: "待簽署的租約", entry: "前往簽署", deadline: "簽署期限", home: "回首頁",
-  /** MGT-158-AC6 / R15-TODAY-SIGN. */
-  assigned: (name: string, company: string) => `${name}指定你代表${company}簽署。`,
   invite: (company: string) => `${company}邀請你簽署租約`,
   consent: (company: string, date: string) => `${company}邀請你以電子方式簽署本租約，簽署期限為 ${date}。如不同意以電子方式簽署，可改為紙本簽約。`,
   agree: "同意並開始簽署", object: "不同意，改為紙本簽約",
@@ -25,6 +23,8 @@ export const signerCopy3 = {
   document: (company: string) => `${company}需要先核對你的護照或居留證。核對完成後，會在 App 內通知你繼續簽署。`,
   review: "閱讀租約內容", pages: (n: number) => `共 ${n} 頁，請閱讀至最後一頁。`, pdf: "下載 PDF", next: "已閱讀，下一步",
   signature: "手寫簽名", draw: "請在框內簽名。", clear: "清除", immutable: "送出後無法修改。", sign: "完成簽署",
+  /** OWN-39-AC3: 租約與合約 while others still have to sign. */
+  waitingHeading: "等待簽署", waitingHome: "回到首頁",
   done: "你已完成簽署。", allDone: "租約已完成簽署。", download: "下載已簽署的租約",
   waiting: "所有簽署人完成後，即可在「我的租約」下載已簽署的租約。",
   codeError: "驗證碼不正確或已逾期，請再試一次，或重新寄送。",
