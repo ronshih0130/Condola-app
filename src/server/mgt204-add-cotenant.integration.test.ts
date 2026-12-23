@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { PDFDocument } from "pdf-lib";
@@ -10,6 +10,7 @@ import { tenantHomeRead } from "./b090-tenant-home-reader";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
 import { tenantLeaseView, tenantRepairView } from "./b090-tenant-lease-repair";
 import { buildStoredConsent } from "./consent";
+import { tenantRecordedAnswer } from "./b088-visit";
 import { conversationMessages } from "./conversations";
 import { addCoTenant, coTenantOptions, removeCoTenant, type AddCoTenant } from "./cotenants";
 import { query, tx, withClient } from "./db";
@@ -24,6 +25,7 @@ import { centerSessionOpen, centerSessionPage } from "./notification-center";
 import { requireOrgScope } from "./org-guard";
 import { paperContractFile3, recordPaperContract3, stagePaperFile3 } from "./paper-contract-v3";
 import { runRentReminderMail } from "./rent-reminder-mail";
+import { leaseTenants } from "./staff-visit-answer";
 import { tenantHomeLeases } from "./tenant-account";
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { insertTestAuthSession } from "./test-auth-session";
@@ -80,17 +82,25 @@ async function add(l: Made | string, who: Parameters<typeof input>[1], by = staf
   return saved.state === "saved" ? saved.contactId : assert.fail();
 }
 const remove = (l: Made | string, contactId: string, by = staff, key: string = randomUUID()) => removeCoTenant(by, { leaseId: typeof l === "string" ? l : l.id, contactId, idempotencyKey: key });
-const people = async (l: string) => (await query("SELECT contact_id::text AS c, role::text FROM lease_parties WHERE lease_id=$1 ORDER BY role, created_at, contact_id", [l])).rows as { c: string; role: string }[];
+const people = async (l: string) => (await query("SELECT contact_id::text AS c, role::text FROM lease_parties WHERE lease_id=$1 ORDER BY lease_parties.role, created_at, contact_id", [l])).rows as { c: string; role: string }[];
 const card = async (l: string, by = staff) => { const page = await readMgt180Lease(by, l); assert.equal(page.state, "ready"); return page.state === "ready" ? page.lease : assert.fail(); };
 /** The tenant's own database role and rules, as every page and route has them. */
 const rows = (who: Session, sql: string, args: unknown[]) => tx(who.userId, async c => (await c.query(sql, args)).rows, requireOrgScope(who));
 const flowError = (key: string) => (error: unknown) => (error as { key?: string }).key === key || assert.fail(String((error as Error)?.message));
-async function signing(l: Made, status: string) {
-  const caseId = await id("INSERT INTO esign_cases(org_id,lease_id,created_by,retention_until) VALUES($1,$2,$3,'infinity') RETURNING id::text", [ORG_ID, l.id, staff.userId]);
-  const version = randomUUID();
-  await query("INSERT INTO esign_versions(id,case_id,body,pdf_bytes,content_digest,state,retention_until) VALUES($1,$2,'Fixture',$3,repeat('a',64),$4::jsonb,'infinity')",
-    [version, caseId, Buffer.from("Fixture"), JSON.stringify({ id: version, body: "Fixture", documentDigest: "a".repeat(64), status: "draft" })]);
-  if (status !== "draft") await query("UPDATE esign_versions SET status=$2 WHERE id=$1", [version, status]);
+const fixtureBytes = Buffer.from("Fixture"), fixtureDigest = createHash("sha256").update(fixtureBytes).digest("hex");
+/** A signing as it stands in `status`; how it got there is the signing tests' business, so the transition rules rest here. */
+async function signing(l: Made, status: string, on?: Client) {
+  const c = on ?? new Client({ connectionString: clone.url });
+  if (!on) { await c.connect(); await c.query("BEGIN"); }
+  try {
+    const caseId = (await c.query("INSERT INTO esign_cases(org_id,lease_id,created_by,retention_until) VALUES($1,$2,$3,'infinity') RETURNING id::text", [ORG_ID, l.id, staff.userId])).rows[0].id, version = randomUUID();
+    await c.query("SET LOCAL session_replication_role = replica");
+    await c.query(`INSERT INTO esign_versions(id,case_id,status,body,pdf_bytes,content_digest,state,retention_until,void_reason,voided_by,voided_at)
+      VALUES($1,$2,$3::text,'Fixture',$4,$5,$6::jsonb,'infinity',CASE WHEN $3::text='voided' THEN 'Fixture' END,CASE WHEN $3::text='voided' THEN $7::uuid END,CASE WHEN $3::text='voided' THEN now() END)`,
+      [version, caseId, status, fixtureBytes, fixtureDigest, JSON.stringify({ id: version, body: "Fixture", documentDigest: fixtureDigest, status: status === "partially_signed" ? "signing" : status }), staff.userId]);
+    await c.query("SET LOCAL session_replication_role = DEFAULT");
+    if (!on) await c.query("COMMIT");
+  } finally { if (!on) await c.end(); }
 }
 /** Waits until something is really blocked by this connection. */
 async function waiting(c: Client) {
@@ -199,12 +209,16 @@ test("MGT-204-AC9/AC9b, PLT-60-AC14f: an existing account sees the lease at once
   const ticket = await createTicket(main, { leaseId: l.id, category: "plumbing", title: "Private earlier repair", description: "Private description" }, { choice: "authorised_entry", slots: [], requestId: randomUUID() });
   const bill = async (to: string | null, amount: number) => {
     const made = await id("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,status) VALUES($1,$2,$3,$4,$5,'TWD',current_date+10,'open') RETURNING id::text", [ORG_ID, l.property, l.id, to, randomUUID()]);
-    await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Fixture',$3,$3)", [ORG_ID, made, amount]);
+    await query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Fixture',$3::bigint,$3::bigint)", [ORG_ID, made, amount]);
     return made;
   };
   const addressed = await bill(l.main.contact, 80000), shared = await bill(null, 20000);
   const payment = await id(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,reference,status,source,submitted_by)
     VALUES($1,$2,$3,$4,'TWD',1000,current_date,'bank_transfer','98765','private-ref','submitted','tenant_portal',$5) RETURNING id::text`, [ORG_ID, l.property, l.id, l.main.contact, main.userId]);
+  // An earlier month the first tenant has paid.
+  const earlier = await bill(l.main.contact, 5000), settled = await id(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by,confirmed_by,confirmed_at)
+    VALUES($1,$2,$3,$4,'TWD',5000,current_date-20,'bank_transfer','98765','confirmed','tenant_portal',$5,$6,now()) RETURNING id::text`, [ORG_ID, l.property, l.id, l.main.contact, main.userId, staff.userId]);
+  await query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,5000)", [ORG_ID, settled, earlier]);
   assert.deepEqual(await rows(him, "SELECT id FROM leases WHERE id=$1", [l.id]), [], "before: no lease");
 
   // The page says what will happen first; without that the row isn't written.
@@ -217,14 +231,20 @@ test("MGT-204-AC9/AC9b, PLT-60-AC14f: an existing account sees the lease at once
   assert.deepEqual((await conversationMessages(him, thread)).map(m => m.body), []);
   assert.deepEqual(await rows(him, "SELECT body FROM messages WHERE thread_id=$1", [thread]), []);
   const repair = await tenantRepairView(him, l.id, ticket);
-  assert.equal(repair.state, "list");
+  assert.ok(repair.state === "list");
   for (const [table, column, key] of [["maintenance_tickets", "id", ticket], ["contacts", "id", l.main.contact], ["lease_parties", "contact_id", l.main.contact], ["payments", "id", payment], ["invoices", "id", addressed],
     ["invoice_lines", "invoice_id", addressed]] as const) assert.deepEqual(await rows(him, `SELECT ${column} FROM ${table} WHERE ${column}=$1`, [key]), [], table);
   // Bills as today for a second signer: the lease's total, and a bill that names nobody.
   const total = "SELECT balance_minor::text AS balance FROM app.f20_lease_due($1,$2)";
   assert.deepEqual(await rows(him, total, [ORG_ID, l.id]), [{ balance: "100000" }]);
   assert.equal((await rows(him, "SELECT id FROM invoices WHERE id=$1", [shared])).length, 1);
-  const told = JSON.stringify([await tenantHomeLeases(him, true), repair]);
+  // TEN-52-AC3: a payment of an earlier month is an amount and a month, never whose or when.
+  const history = await rows(him, "SELECT kind, status, payment_id, amount_minor::text AS amount, paid_on, submitted_at, reason FROM app.tenant_lease_payments($1,$2)", [ORG_ID, l.id]);
+  assert.deepEqual(history, [{ kind: "roommate", status: "confirmed", payment_id: null, amount: "5000", paid_on: null, submitted_at: null, reason: null }]);
+  // PLT-60-AC14f-4: of an earlier repair only category, progress and visit time, in the server's answer too.
+  assert.deepEqual(repair.shared?.map(x => Object.keys(x).sort()), [["category", "repairCategory", "stage", "steps", "when"]]);
+  assert.ok(!JSON.stringify(repair).includes(ticket));
+  const told = JSON.stringify([await tenantHomeLeases(him, true), repair, history]);
   for (const hidden of [l.main.name, l.main.phone, l.main.email, "98765", "private-ref", "Private earlier", "Private description"]) assert.ok(!told.includes(hidden), hidden);
 
   // The first tenant: nothing about the new person, and their own things as before.
@@ -304,7 +324,7 @@ test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing o
     const first = await bill(l);
     await runRentReminderMail();
     assert.deepEqual(mails.map(m => m.to).sort(), [main.email, wrong.email].sort(), "while they are on the lease");
-    const link = new URL(/https?:\/\/\S+/.exec(mails.find(m => m.to === wrong.email)!.text!)![0]);
+    const link = new URL(/https?:\/\/[^\s)]+/.exec(mails.find(m => m.to === wrong.email)!.text!)![0]);
     assert.deepEqual([link.pathname, link.search, link.hash], ["/t/pay", "", ""], "a mail opens the signed-in page and carries no key of its own");
     // A notice in the bell, as the reminder writes it.
     const c = new Client({ connectionString: clone.url });
@@ -350,7 +370,7 @@ test("MGT-204-AC10: only this lease's invitation stops; one for another lease ke
   await add(here, { contactId: typed.contact });
   const f = { contact: typed.contact, lease: here.id, kind: "tenant" } as Fixture, sent = await issue(f);
   assert.ok(!sent.activated);
-  await query(`INSERT INTO notifications(org_id,channel,event_type,recipient_contact_id,lease_id,status,dedupe_key,body) VALUES($1,'email','message_received',$2,$3,'queued',$4,'Fixture')`, [ORG_ID, typed.contact, here.id, randomUUID()]);
+  await query(`INSERT INTO notifications(org_id,event_type,template_key,locale,recipient_contact_id,lease_id,status,dedupe_key) VALUES($1,'message','fixture','zh-TW',$2,$3,'queued',$4)`, [ORG_ID, typed.contact, here.id, randomUUID()]);
   assert.equal((await remove(here, typed.contact)).state, "saved");
   assert.equal((await describeInviteForPage(sent.token)).view.state, "revoked");
   assert.deepEqual((await query("SELECT status::text FROM notifications WHERE recipient_contact_id=$1 AND lease_id=$2", [typed.contact, here.id])).rows, [{ status: "cancelled" }]);
@@ -448,9 +468,7 @@ test("MGT-204-AC5: adding while a signing is being sent: whichever is first wins
   const third = await lease({ status: "pending_signature", esign: "sent" });
   const late = await during(async c => {
     await c.query("SELECT 1 FROM leases WHERE id=$1 FOR UPDATE", [third.id]);
-    const made = (await c.query("INSERT INTO esign_cases(org_id,lease_id,created_by,retention_until) VALUES($1,$2,$3,'infinity') RETURNING id", [ORG_ID, third.id, staff.userId])).rows[0].id;
-    await c.query("INSERT INTO esign_versions(id,case_id,body,pdf_bytes,content_digest,state,retention_until) VALUES($1,$2,'Fixture',$3,repeat('a',64),$4::jsonb,'infinity')",
-      [randomUUID(), made, Buffer.from("Fixture"), JSON.stringify({ body: "Fixture", documentDigest: "a".repeat(64), status: "draft" })]);
+    await signing(third, "draft", c);
   }, () => addCoTenant(staff, input(third, fresh())));
   assert.equal(late.state, "unfinished");
   assert.equal((await people(third.id)).length, 1);
@@ -489,16 +507,26 @@ test("MGT-204, an imported lease from start to end: import, add, the person join
     opening: "", depositReason: "", rateReason: "", notes: "" }] });
   assert.deepEqual([saved.errors.filter(e => e.severity === "error"), saved.created.leases], [[], 1]);
   const l = await one("SELECT l.id::text, l.property_id::text AS property, lp.contact_id::text AS main FROM leases l JOIN properties p ON p.id=l.property_id JOIN lease_parties lp ON lp.lease_id=l.id WHERE p.name=$1", [`合成${mark}`]);
-  const join = async (contactId: string) => {
+  const join = async (contactId: string, email = "") => {
     const sent = await issue({ contact: contactId, lease: l.id, kind: "tenant" } as Fixture);
     assert.ok(!sent.activated);
-    assert.equal((await web({ token: sent.token } as Fixture)).ok, true);
+    assert.deepEqual(await web({ token: sent.token } as Fixture, undefined, email).then(x => x.ok), true);
     return portalPerson(contactId, l.id);
   };
-  const main = await join(l.main), typed = fresh(), added = await add(l.id, typed), other = await join(added);
+  const main = await join(l.main, `main-${mark}@example.com`), typed = fresh(), added = await add(l.id, typed), other = await join(added);
   for (const who of [main, other]) assert.ok((await tenantHomeLeases(who, true)).leases.some(x => x.lease_id === l.id));
   assert.equal((await tx(staff.userId, async c => (await c.query("SELECT count(*)::int AS n FROM lease_parties WHERE lease_id=$1 AND role IN ('primary','co_tenant')", [l.id])).rows[0].n, requireOrgScope(staff))), 2);
-  // MGT-204-AC9b: each repair is its own person's. The question about a visit itself comes with #749.
+  // MGT-205-AC5: a repair that staff enter asks which of the two called, whoever that is gives the times, and only they see them.
+  const names = [{ contactId: l.main, name: `租客${mark}` }, { contactId: added, name: typed.name }];
+  assert.deepEqual((await leaseTenants(staff))[l.id], names, "the main tenant first");
+  const enter = (contactId: string | null) => createTicket(staff, { leaseId: l.id, category: "plumbing", title: "Fixture", description: "" }, undefined, undefined, { requestId: randomUUID(), contactId, slots: ["weekend"], asked: true });
+  await assert.rejects(enter(null), flowError("errors.required"));
+  for (const [contactId, theirs, another] of [[l.main, main, other], [added, other, main]] as const) {
+    const visit = await enter(contactId);
+    assert.deepEqual((await tenantRecordedAnswer(theirs, l.id, visit))?.slots, ["weekend"]);
+    await assert.rejects(tenantRecordedAnswer(another, l.id, visit));
+  }
+  // MGT-204-AC9b: each repair is its own person's.
   const ticket = await createTicket(main, { leaseId: l.id, category: "plumbing", title: "Fixture", description: "Private description" }, { choice: "authorised_entry", slots: [], requestId: randomUUID() });
   assert.equal((await tenantRepairView(main, l.id, ticket)).state, "progress");
   const theirs = await tenantRepairView(other, l.id, ticket);
