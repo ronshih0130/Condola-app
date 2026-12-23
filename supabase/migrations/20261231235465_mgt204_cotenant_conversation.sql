@@ -102,6 +102,7 @@ CREATE TRIGGER mgt204_participant_once BEFORE INSERT ON public.thread_participan
 -- Whose repair it is on a lease with two or more tenants: the one who filed it, else (entered by staff) the main tenant.
 -- A repair a tenant files names that tenant already. NULL on a lease with one tenant: nothing changes there. A guarantor
 -- is no tenant of the lease. NULL too when a tenant who is not on this lease filed it: it stays closed, as tenant_owns_ticket has it.
+-- Somebody who works for the company enters it as staff, also when they rent from it.
 CREATE FUNCTION app.mgt204_repair_tenant(p_org uuid, p_lease uuid, p_reporter uuid) RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH people AS (
@@ -110,9 +111,11 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
      WHERE lp.org_id = p_org AND lp.lease_id = p_lease AND lp.role <> 'guarantor')
   SELECT CASE WHEN (SELECT count(*) FROM people) > 1 THEN coalesce(
     (SELECT contact_id FROM people WHERE user_id = p_reporter ORDER BY place LIMIT 1),
-    (SELECT contact_id FROM people WHERE NOT EXISTS (SELECT 1 FROM public.contacts c
-        WHERE c.org_id = p_org AND c.user_id = p_reporter AND c.is_tenant AND c.archived_at IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM app.plt77_join_cancellations x WHERE x.org_id = p_org AND x.user_id = p_reporter)
+    (SELECT contact_id FROM people WHERE EXISTS (SELECT 1 FROM public.org_members m
+        WHERE m.org_id = p_org AND m.user_id = p_reporter AND m.status = 'active')
+      OR (NOT EXISTS (SELECT 1 FROM public.contacts c
+          WHERE c.org_id = p_org AND c.user_id = p_reporter AND c.is_tenant AND c.archived_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM app.plt77_join_cancellations x WHERE x.org_id = p_org AND x.user_id = p_reporter))
       ORDER BY place LIMIT 1)) END
 $$;
 REVOKE ALL ON FUNCTION app.mgt204_repair_tenant(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;

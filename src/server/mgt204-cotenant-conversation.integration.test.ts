@@ -493,8 +493,10 @@ test("MGT-204-AC9b: a repair by a tenant who is not on the lease stays closed wh
   await add(l, later);
   assert.equal(await reporter(theirs.id), null);
   for (const p of [main, later]) await closedTo(p, l, theirs);
-  // One entered by staff is still the main tenant's.
+  // One entered by staff is still the main tenant's, also when that person rents from the company elsewhere.
   assert.equal(await reporter((await repair(l, "Synthetic private title")).id), main.contact);
+  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [org, gone.s.userId]);
+  assert.equal(await reporter((await repair(l, "Synthetic private title", { user: gone.s.userId })).id), main.contact);
 });
 
 test("MGT-204: what the migration does to a lease that has two people already", async () => {
