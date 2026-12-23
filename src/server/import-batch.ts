@@ -33,6 +33,7 @@ import { admitArchiveBatch } from "./record-archive-admission";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
 import { isUuid } from "./repair-rules";
 import type { ArchiveRef } from "@/lib/record-archive";
+import { exactDepositMonths } from "../lib/deposit-months";
 import { loadImportRegion } from "./import-region-context";
 import type { ImportRegion } from "./import-region";
 import type { Session } from "./types";
@@ -775,7 +776,7 @@ async function insertLeases(client: Client, session: Session, plans: RowPlan[], 
         rows.map((plan) => plan.row.rentMinor),
         rows.map((plan) => String(plan.row.dueDay)),
         rows.map((plan) => plan.row.depositMinor),
-        rows.map((plan) => plan.row.depositMonths),
+        rows.map((plan) => exactDepositMonths(plan.row.depositMinor, plan.row.rentMinor, region?.currency ?? "TWD")),
         rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) ? plan.row.depositReason ?? "" : "")),
         rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) && plan.row.depositReason ? session.userId : "")),
         rows.map((plan) => (depositExceedsCap(plan.row.depositMonths) && plan.row.depositReason ? new Date().toISOString() : "")),

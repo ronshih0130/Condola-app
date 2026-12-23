@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
 import { buildXlsx, csvDocument, decodeBytes, readSpreadsheet, SpreadsheetError } from "../lib/spreadsheet";
+import { exactDepositMonths } from "../lib/deposit-months";
 import { FlowError } from "./errors";
 import { readdirSync, readFileSync } from "node:fs";
 import { HMAC_KEY_REF, hashIdNumber, parseIdHmacKey } from "./id-hash";
@@ -166,6 +167,17 @@ test("column match accepts legacy owner headers and ignores a client org id", ()
   assert.equal(dropped[0].rent, "10000");
 });
 
+test("a deposit that is not a clean number of months keeps its amount and stores no months", () => {
+  // [rent, deposit, months] in minor units. fn_lease_deposit_check refuses months that don't give back the amount.
+  const cases: [number, number, number | null][] = [
+    [1200000, 2400000, 2], [1200000, 1800000, 1.5], [1200000, 2500000, null], [1200000, 2000000, null],
+    [1350000, 2000000, null], [1800000, 3000000, null], [1200000, 0, 0], [0, 0, 0], [0, 100000, null],
+  ];
+  for (const [rent, deposit, months] of cases) assert.equal(exactDepositMonths(deposit, rent, "TWD"), months, `${rent}/${deposit}`);
+  assert.equal(exactDepositMonths(208, 100, "USD"), 2.08);
+  assert.equal(exactDepositMonths(100001, 120000, "USD"), null);
+});
+
 test("row checks cover deposit cap, ended leases, duplicates, due day, and phone", () => {
   const today = "2026-10-21";
   const over = validateImportRows([lease({ deposit: "30000" })], today)[0];
@@ -174,6 +186,10 @@ test("row checks cover deposit cap, ended leases, duplicates, due day, and phone
   const explained = validateImportRows([lease({ deposit: "30000", depositReason: "屋主同意" })], today)[0];
   assert.equal(explained.issues.some((issue) => issue.severity === "error"), false);
   assert.ok(explained.issues.some((issue) => issue.key === "im_w_dep"));
+
+  // The amount decides, not months rounded to two decimals: 20,001 on a rent of 10,000 is above two months.
+  const justOver = validateImportRows([lease({ deposit: "20001" })], today)[0];
+  assert.ok(justOver.issues.some((issue) => issue.key === "im_e_dep" && issue.vars?.v === 2.01));
 
   const ended = validateImportRows([lease({ startDate: "2024-01-01", endDate: "2025-01-01", unitLabel: "6F" })], today)[0];
   assert.ok(ended.issues.some((issue) => issue.key === "im_e_ended"));

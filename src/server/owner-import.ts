@@ -1,4 +1,5 @@
 import type { Locale } from "@/i18n";
+import { depositMonthsShown } from "../lib/deposit-months";
 import { FlowError } from "./errors";
 import { DEPOSIT_CAP_MONTHS, depositExceedsCap, depositReasonOk, normalizePhone } from "./lease-rules";
 import { taipeiToday, toMinor } from "./money";
@@ -489,7 +490,7 @@ export function validateImportRows(
       if (startDate && endDate && endDate < startDate) issues.push({ line: raw.line, severity: "error", key: "im_e_order" });
       if (endDate && endDate < today) issues.push({ line: raw.line, severity: "error", key: "im_e_ended" });
       dueDay = dueField(raw.line, raw.dueDay, issues);
-      depositMonths = rentMinor > 0 ? Math.round((depositMinor / rentMinor) * 100) / 100 : depositMinor > 0 ? 99 : 0;
+      depositMonths = rentMinor > 0 ? depositMonthsShown(depositMinor, rentMinor) : depositMinor > 0 ? 99 : 0;
       if (depositMonths > DEPOSIT_MONTHS_MAX) {
         issues.push({ line: raw.line, severity: "error", key: "im_e_bound", vars: { f: ZH_HEADERS.deposit } });
       }

@@ -305,6 +305,32 @@ test("commit saves an active signed lease, rejects an unexplained deposit, and r
   }
 });
 
+test("a deposit that is not a clean number of months is imported with its exact amount", async () => {
+  const stamp = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}d`;
+  const name = `匯入押金${stamp}`, address = `台北市中山區押金路${stamp}號`, ownerEmail = `deposit.${stamp}@example.com`, fileName = `odd-${stamp}.csv`;
+  const shared = { propertyName: name, address, ownerName: `押金屋主${stamp}`, ownerEmail, rent: "13500" };
+  const phone = (start: number) => `09${String(start + (Date.now() % 9000000)).slice(-8)}`;
+  try {
+    const result = await commitImportBatch(admin, { fileName, rows: [
+      row({ ...shared, line: 2, unitLabel: "1F", tenantPhone: phone(50000000), deposit: "20000" }),
+      row({ ...shared, line: 3, unitLabel: "2F", tenantPhone: phone(60000000), deposit: "27000" }),
+      row({ ...shared, line: 4, unitLabel: "3F", tenantPhone: phone(70000000), deposit: "30000", depositReason: "屋主同意" }),
+    ] });
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.created.leases, 3);
+    const saved = await query<{ unit: string; amount: string; months: string | null; reason: string | null }>(
+      `SELECT u.label AS unit, l.deposit_amount_minor::text AS amount, l.deposit_months::text AS months, l.deposit_override_reason AS reason
+         FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = l.property_id WHERE p.name = $1 ORDER BY u.label`, [name]);
+    assert.deepEqual(saved.rows, [
+      { unit: "1F", amount: "2000000", months: null, reason: null },
+      { unit: "2F", amount: "2700000", months: "2.00", reason: null },
+      { unit: "3F", amount: "3000000", months: null, reason: "屋主同意" },
+    ]);
+  } finally {
+    await cleanup([name], [ownerEmail], [fileName]);
+  }
+});
+
 test("one import batch writes one import_batch audit row", async () => {
   const stamp = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}b`;
   const name = `匯入批次${stamp}`;
