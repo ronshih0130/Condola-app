@@ -960,6 +960,7 @@
  "i_field_incomplete": "{field} is incomplete. Please check it and submit again.",
  "i_step_incomplete": "{field} is incomplete. Please check it before continuing.",
  "i_field_missing": "Please enter {field}.",
+ "i_taipower_bill_changed": "The latest Taipower bill has changed. Reload the page and check it before you edit.",
  "i_deposit_half_step": "Security deposit must be in increments of 0.5 months’ rent.",
  "i_lease_created": "Lease created. Please send the signing link to the tenant.",
  "i_lease_creating": "Creating the lease…",

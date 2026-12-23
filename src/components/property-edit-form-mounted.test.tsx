@@ -10,7 +10,7 @@ const source = `
   import { PropertyEditForm } from "./src/components/property-edit-form";
   window.calls = [];
   const save = form => new Promise((resolve, reject) => window.calls.push({ entries: Object.fromEntries(form), resolve, reject }));
-  const stored = { name: "Old", city: "", district: "", street: "", ownerContactId: "", meterSerial: "", split: "", bill: "", usage: "", rate: "" };
+  const stored = { name: "Old", city: "", district: "", street: "", ownerContactId: "", meterSerial: "", split: "", bill: "980.5", usage: "210.000", rate: "" };
   window.mount = locale => createRoot(document.getElementById("root")).render(<LocaleProvider locale={locale}>
     <PropertyEditForm propertyId="p1" stored={stored} owners={[{ id: "o1", name: "Owner" }]} save={save} /></LocaleProvider>);
 `;
@@ -44,7 +44,7 @@ test("MGT-223 a refused property save names the field and keeps the form", { tim
     await page.click('[data-testid="save-property"]');
     await page.waitForFunction(n => (window as unknown as W).calls.length === n, sent);
     assert.equal(await page.isDisabled('[data-testid="save-property"]'), true, "one send at a time");
-    assert.deepEqual(await page.evaluate(n => (window as unknown as W).calls[n - 1].entries, sent), { propertyId: "p1", ...typed });
+    assert.deepEqual(await page.evaluate(n => (window as unknown as W).calls[n - 1].entries, sent), { propertyId: "p1", openedBill: "980.5", openedUsage: "210.000", ...typed }, "what was typed, and the last bill as it was shown");
     await page.evaluate(([n, value]) => { const call = (window as unknown as W).calls[n - 1]; if (value) call.resolve(value); else call.reject(new TypeError("Failed to fetch")); }, [sent, answer] as const);
     await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('[data-testid="save-property"]')!.disabled);
     for (const [name, value] of Object.entries(typed)) assert.equal(await page.inputValue(`[name="${name}"]`), value, name);
@@ -69,6 +69,17 @@ test("MGT-223 a refused property save names the field and keeps the form", { tim
       assert.equal(await input.evaluate(node => node === document.activeElement), true);
       assert.equal(await page.locator('[data-testid="error-banner"]').count(), 0);
     }
+  }
+
+  // The last bill changed in the meantime: one sentence for the amount and the kWh, below them, and everything typed stays.
+  for (const [locale, sentence] of [["zh-TW", "最近一期台電帳單已有變更。請重新整理頁面，確認後再修改。"], ["en", "The latest Taipower bill has changed. Reload the page and check it before you edit."]] as const) {
+    await open(locale); sent = 0;
+    await fill();
+    await send({ error: "errors.taipowerBillChanged", field: "bill" });
+    assert.deepEqual(await page.locator('[role="alert"]').allInnerTexts(), [sentence]);
+    assert.deepEqual(await page.locator('[aria-invalid="true"][aria-describedby="property-edit-error"]').evaluateAll(nodes => nodes.map(node => node.getAttribute("name"))), ["bill", "usage"]);
+    assert.equal(await page.locator('[name="bill"]').evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.evaluate(() => document.querySelector("#property-edit-error")!.previousElementSibling!.contains(document.querySelector('[name="usage"]'))), true);
   }
 
   // No field to blame, and a connection that drops: the sentence is above the form, which is still there.
