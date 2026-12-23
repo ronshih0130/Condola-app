@@ -275,7 +275,7 @@ export function issueFields(issue: ImportIssue): ImportField[] {
     im_e_cap: ["rate", "billKwh", "billAmount", "rateReason"],
     im_e_dup: ["unitLabel", "roomLabel"], im_e_mode: ["rentalMode", "unitLabel"],
     im_e_exists: ["propertyName", "address"], im_e_occupied: ["unitLabel", "roomLabel", "startDate", "endDate"],
-    im_e_archived: ["unitLabel", "roomLabel"], im_e_tenant_email: ["tenantEmail"], im_e_saved: ["propertyName", "unitLabel", "roomLabel"],
+    im_e_property_which: ["propertyName", "address"], im_e_archived: ["unitLabel", "roomLabel"], im_e_tenant_email: ["tenantEmail"], im_e_tenant_email_no_phone: ["tenantEmail"], im_e_saved: ["propertyName", "unitLabel", "roomLabel"],
     im_e_terms: ["rent", "deposit", "dueDay", "startDate", "endDate"],
     im_e_tenant: ["tenantPhone"],
     im_e_owner_property: ["propertyName", "ownerName"], im_e_owner_several: ["ownerName"], im_e_owner_current: ["propertyName", "ownerName"], im_e_owner_current_email: ["ownerEmail"],
@@ -365,6 +365,15 @@ export function addressKey(value: string) {
 
 export function unitKey(address: string, label: string) {
   return `${addressKey(address)}\n${label.normalize("NFKC").trim()}`;
+}
+
+/** The saved property a row names. Of several with that name: the one at the row's address, or the only one without an address. */
+export function propertyNamed(index: ExistingIndex, row: ParsedImportRow) {
+  const all = index.namesakes.get(row.propertyName);
+  if (!all) return index.properties.get(row.propertyName);
+  const there = all.filter((property) => property.addressKey === row.addressKey);
+  const open = there.length ? there : all.filter((property) => !property.addressKey);
+  return open.length > 1 ? "several" as const : open[0] ?? all[0];
 }
 
 export function unitLabelKey(propertyId: string, label: string) {
@@ -626,9 +635,11 @@ export function issuePreviewColumns(issue: ImportIssue): PreviewColumn[] {
     case "im_e_phone_name":
     case "im_e_tenant":
     case "im_e_tenant_email":
+    case "im_e_tenant_email_no_phone":
     case "im_e_id_dup":
       return ["tenant"];
     case "im_e_exists":
+    case "im_e_property_which":
     case "im_e_owner_property":
     case "im_e_owner_several":
     case "im_e_owner_current":
@@ -649,11 +660,13 @@ export function previewBadColumns(row: ParsedImportRow) {
 
 export type ExistingIndex = {
   properties: Map<string, { id: string; addressKey: string }>;
+  /** Only names that more than one property has. */
+  namesakes: Map<string, { id: string; addressKey: string }[]>;
   units: Map<string, { id: string; propertyId: string; mode: SpaceKind }>;
   /** The same units by property and label: a property made on the 3.0 page has no address yet, so no address finds its units. */
   unitsByLabel: Map<string, { id: string; propertyId: string; mode: SpaceKind }>;
   rooms: Map<string, { id: string; unitId: string }>;
-  /** Labels still held by an archived unit (unitLabelKey) or an archived room (`unit id\nlabel`). */
+  /** Labels, exactly as saved, that an archived unit (`property id\nlabel`) or room (`unit id\nlabel`) still holds. */
   archived: Set<string>;
   /** Owners in Condola, then the ones this file creates (addOwner). By name: the ownerKey. */
   ownersByEmail: Map<string, SavedOwner[]>;
@@ -662,7 +675,7 @@ export type ExistingIndex = {
   propertyOwners: Map<string, SavedOwner[]>;
   tenantsByPhone: Map<string, TenantRef[]>;
   /** One Email belongs to one tenant who isn't archived. */
-  tenantsByEmail: Map<string, TenantRef>;
+  tenantsByEmail: Map<string, TenantRef & { noPhone?: boolean }>;
   tenantsByHash: Map<string, TenantRef[]>;
   leases: IndexedLease[];
   /** MGT-202: days a recorded move-out date takes besides the leases above; roomLabel is null for a whole unit. */
@@ -697,6 +710,7 @@ export type IndexedLease = {
 export function emptyIndex(): ExistingIndex {
   return {
     properties: new Map(),
+    namesakes: new Map(),
     units: new Map(),
     unitsByLabel: new Map(),
     rooms: new Map(),
@@ -809,9 +823,21 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
   };
   if (blockedByFile || !row.propertyName || !row.addressKey || !row.unitLabel) return base;
   const ukey = `${row.addressKey}\n${row.unitLabel}`;
-  const named = index.properties.get(row.propertyName);
-  const labelKey = named && (!named.addressKey || named.addressKey === row.addressKey) ? unitLabelKey(named.id, row.unitLabel) : "";
-  const existingUnit = index.units.get(ukey) ?? index.unitsByLabel.get(labelKey);
+  const named = propertyNamed(index, row);
+  if (named === "several") {
+    issues.push({ line: row.line, severity: "error", key: "im_e_property_which", vars: { v: row.propertyName } });
+    base.blocked = true;
+    return base;
+  }
+  const own = named && (!named.addressKey || named.addressKey === row.addressKey) ? named.id : "";
+  const atAddress = index.units.get(ukey), labelled = own ? index.unitsByLabel.get(unitLabelKey(own, row.unitLabel)) : undefined;
+  if (atAddress && labelled && atAddress.id !== labelled.id) {
+    // The name leads to one unit and the address to another.
+    issues.push({ line: row.line, severity: "error", key: "im_e_exists", vars: { v: row.propertyName } });
+    base.blocked = true;
+    return base;
+  }
+  const existingUnit = atAddress ?? labelled;
   if (existingUnit && existingUnit.mode !== row.kind) {
     issues.push({ line: row.line, severity: "error", key: "im_e_mode" });
     base.blocked = true;
@@ -832,7 +858,7 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     base.createProperty = true;
   }
   if (!existingUnit) base.createUnit = true;
-  if (existingUnit ? row.roomLabel !== null && index.archived.has(`${existingUnit.id}\n${row.roomLabel}`) : index.archived.has(labelKey)) {
+  if (existingUnit ? row.roomLabel !== null && index.archived.has(`${existingUnit.id}\n${row.roomLabel}`) : index.archived.has(`${own}\n${row.unitLabel}`)) {
     issues.push({ line: row.line, severity: "error", key: "im_e_archived" });
     base.blocked = true;
     return base;
@@ -859,15 +885,7 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     if (matched) {
       base.tenantId = matched;
       base.reuseTenant = true;
-    } else {
-      const holder = row.tenantEmail ? index.tenantsByEmail.get(row.tenantEmail) : undefined;
-      if (holder) {
-        issues.push({ line: row.line, severity: "error", key: "im_e_tenant_email", vars: { name: holder.name } });
-        base.blocked = true;
-        return base;
-      }
-      base.createTenant = true;
-    }
+    } else base.createTenant = true;
     const spaceKey = roomSpaceKey(row, base.unitId);
     const overlaps = index.leases.filter((lease) => lease.spaceKey === spaceKey && rangesOverlap(lease.start, lease.end, row.startDate, row.endDate));
     if (overlaps.length === 1 && sameLeaseTerms(overlaps[0], row, base.tenantId)) base.reuseLease = true;
@@ -882,6 +900,12 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
       base.blocked = true;
       return base;
     } else base.createLease = true;
+    const holder = base.createTenant && row.tenantEmail ? index.tenantsByEmail.get(row.tenantEmail) : undefined;
+    if (holder) {
+      issues.push({ line: row.line, severity: "error", key: holder.noPhone ? "im_e_tenant_email_no_phone" : "im_e_tenant_email", vars: { name: holder.name } });
+      base.blocked = true;
+      return base;
+    }
   } else base.vacant = true;
   if (planIsDuplicate(base)) issues.push({ line: row.line, severity: "warn", key: "im_row_exists" });
   return base;
@@ -1234,7 +1258,8 @@ function dueField(line: number, raw: string, issues: ImportIssue[]) {
   return value;
 }
 
-function rentalKind(raw: string): SpaceKind | null {
+/** The words a file may use for the way of renting, the page's own among them. */
+export function rentalKind(raw: string): SpaceKind | null {
   const text = raw.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
   if (["分租", "分房出租", "by_room", "room", "byroom"].includes(text)) return "room";
   if (["整層", "整戶", "整層出租", "whole", "whole_unit", "wholeunit"].includes(text)) return "whole_unit";

@@ -552,7 +552,8 @@ test("a confirmed import is one transaction and the screen posts it once", () =>
   assert.doesNotMatch(source, /NFKC\)/);
   // Spec-Change: savepoints only find which rows the database refused. That function always throws afterwards, so no part of a file is ever kept.
   const from = source.indexOf("async function writeRows"), finder = source.slice(from, source.indexOf("function materializeIds"));
-  assert.doesNotMatch(source.replace(finder, ""), /await client\.query\([^)]*SAVEPOINT/i);
+  assert.doesNotMatch(source.replace(finder, ""), /SAVEPOINT/);
+  assert.doesNotMatch(finder.slice(finder.indexOf("if (all) {")), /\breturn\b/);
   assert.match(finder, /if \(all\) \{[\s\S]*if \(!named\) throw all\.error;\s*throw new RowsRefused\(plans\);\s*\}\s*await client\.query\("RELEASE SAVEPOINT import_rows"\);\s*\}\s*$/);
   assert.doesNotMatch(source, /IMPORT_COMMIT_BATCH/);
   assert.equal(wizard.match(/postImport\("commit"/g)?.length, 1);

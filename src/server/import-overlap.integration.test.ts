@@ -105,15 +105,35 @@ test("the preview names a row whose unit or room is archived", async () => {
   }
 });
 
+test("two properties with one name: the row is never put on one of them by chance", async () => {
+  const at = await place("whole_unit", true), twin = await place("whole_unit", true);
+  await h.db.query("UPDATE properties SET name=$2 WHERE id=$1", [twin.property, `合成${at.mark}`]);
+  await lease(at);
+  for (const unitLabel of ["5F", "9F"]) await refused(at, [row(at, { unitLabel })], [[7, "im_e_property_which"]], `no address, ${unitLabel}`);
+  assert.equal(await leases(twin), 0);
+  // An address decides.
+  await h.db.query("UPDATE properties SET address_display=$2 WHERE id=$1", [at.property, `台北市合成路${at.mark}號`]);
+  await refused(at, [row(at)], [[7, "im_e_occupied"]], "the one at the address");
+  // The name leads to one unit, the address to another.
+  const named = await place("whole_unit", true), there = await place("whole_unit", false);
+  await refused(named, [row(named, { address: `台北市合成路${there.mark}號` })], [[7, "im_e_exists"]], "name against address");
+});
+
 test("the preview names a row with the Email of another tenant, saved or in the same file", async () => {
   const at = await place("whole_unit", false), email = `t.${at.mark}@example.test`;
   await h.db.query("INSERT INTO contacts(org_id,display_name,is_tenant,email) VALUES($1,'合成租客',true,$2)", [ORG_ID, email]);
+  await refused(at, [row(at, { tenantEmail: email.toUpperCase() })], [[7, "im_e_tenant_email_no_phone"]], "saved, no phone");
+  await h.db.query("UPDATE contacts SET phone_e164='+886911000111' WHERE org_id=$1 AND email=$2", [ORG_ID, email]);
   await refused(at, [row(at, { tenantEmail: email.toUpperCase() })], [[7, "im_e_tenant_email"]], "saved");
   const file = `f.${at.mark}@example.test`;
   await refused(at, [row(at, { tenantEmail: file }), row(at, { line: 8, unitLabel: "6F", tenantName: "另一位", tenantEmail: file })], [[8, "im_e_tenant_email"]], "file");
   // The same person on two units, and an archived tenant's Email, are fine.
   await h.db.query("UPDATE contacts SET archived_at=now() WHERE org_id=$1 AND email=$2", [ORG_ID, email]);
-  const first = row(at, { tenantEmail: email });
+  // What stands in the way of the lease is said first.
+  await lease(at);
+  await h.db.query("INSERT INTO contacts(org_id,display_name,is_tenant,email) VALUES($1,'合成租客',true,$2)", [ORG_ID, file]);
+  await refused(at, [row(at, { tenantEmail: file })], [[7, "im_e_occupied"]], "the lease first");
+  const first = row(at, { tenantEmail: email, unitLabel: "7F" });
   const saved = await commitImportBatch(admin, { fileName: `${at.mark}.csv`, rows: [first, { ...first, line: 8, unitLabel: "6F" }] });
   assert.deepEqual([named(saved.errors), saved.created.leases, saved.created.tenants], [[], 2, 1]);
 });
@@ -131,9 +151,14 @@ test("a refusal that only shows at saving names its row too, also with a reason 
     ] as [Partial<ImportRequestRow>, string][]) {
       const saved = await commitImportBatch(admin, { fileName: `${at.mark}.csv`, rows: [row(at, { line: 2, unitLabel: "1F" }), row(at, { line: 3, unitLabel: "2F", ...over }), row(at, { line: 4, unitLabel: "3F" })] });
       assert.deepEqual([named(saved.errors), saved.created.leases, saved.created.units], [[[3, key]], 0, 0]);
-      assert.equal(await leases(at), 0);
-      assert.equal((await one("SELECT count(*)::int AS n FROM units WHERE property_id=$1", [at.property])).n, 1);
+      assert.deepEqual(await one(`SELECT (SELECT count(*)::int FROM leases WHERE property_id=$1) AS leases, (SELECT count(*)::int FROM units WHERE property_id=$1) AS units,
+        (SELECT count(*)::int FROM contacts WHERE org_id=$2 AND display_name=$3) AS tenants, (SELECT count(*)::int FROM import_jobs WHERE column_map->>'fileName'=$4) AS jobs`,
+        [at.property, ORG_ID, `新租客${at.mark}`, `${at.mark}.csv`]), { leases: 0, units: 1, tenants: 0, jobs: 0 });
     }
+    // Rows are written a hundred at a time: a refusal in the second hundred takes the first back too.
+    const many = Array.from({ length: 130 }, (_, i) => row(at, { line: i + 2, unitLabel: `U${i}`, ...(i === 119 ? { rent: "77700" } : {}) }));
+    const saved = await commitImportBatch(admin, { fileName: `${at.mark}.csv`, rows: many });
+    assert.deepEqual([named(saved.errors), await leases(at)], [[[121, "im_e_occupied"]], 0]);
   } finally { for (const table of ["leases", "units"]) await h.db.query(`DROP TRIGGER zz_test_refuse ON public.${table}`); }
 });
 

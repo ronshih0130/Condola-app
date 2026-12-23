@@ -18,6 +18,7 @@ import {
   indexTenantPhone,
   phoneMatchKeys,
   planRows,
+  propertyNamed,
   totalsFromPlans,
   validateImportRows,
   unitKey,
@@ -307,8 +308,10 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
       [orgId, names],
     );
     for (const property of properties.rows) {
-      const key = property.address_key || addressKey(property.address_display ?? "");
-      index.properties.set(property.name, { id: property.id, addressKey: key });
+      const saved = { id: property.id, addressKey: property.address_key || addressKey(property.address_display ?? "") };
+      const other = index.properties.get(property.name);
+      if (other) index.namesakes.set(property.name, [...(index.namesakes.get(property.name) ?? [other]), saved]);
+      else index.properties.set(property.name, saved);
     }
   }
   tick(0.34);
@@ -350,7 +353,7 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
     );
     for (const unit of units.rows) {
       if (unit.archived) {
-        index.archived.add(unitLabelKey(unit.property_id, unit.label));
+        index.archived.add(`${unit.property_id}\n${unit.label}`);
         continue;
       }
       const known = { id: unit.id, propertyId: unit.property_id, mode: unit.rental_mode === "by_room" ? "room" as const : "whole_unit" as const };
@@ -442,12 +445,12 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
   }
   const emails = unique(rows.map((row) => row.tenantEmail).filter((value): value is string => Boolean(value)));
   if (emails.length) {
-    const tenants = await client.query<{ id: string; email: string; display_name: string }>(
-      `SELECT id::text, lower(email::text) AS email, display_name FROM contacts
+    const tenants = await client.query<{ id: string; email: string; display_name: string; no_phone: boolean }>(
+      `SELECT id::text, lower(email::text) AS email, display_name, phone_e164 IS NULL AS no_phone FROM contacts
         WHERE org_id = $1 AND is_tenant AND archived_at IS NULL AND lower(email::text) = ANY($2::text[])`,
       [orgId, emails],
     );
-    for (const tenant of tenants.rows) index.tenantsByEmail.set(tenant.email, { id: tenant.id, name: tenant.display_name });
+    for (const tenant of tenants.rows) index.tenantsByEmail.set(tenant.email, { id: tenant.id, name: tenant.display_name, noPhone: tenant.no_phone });
   }
   if (phones.length) {
     // Same org the session is pinned to (live or that firm's sandbox). RLS hides the other environment.
@@ -472,7 +475,7 @@ async function checkTargetRegions(
   client: Client, orgId: string, rows: ParsedImportRow[], index: ReturnType<typeof emptyIndex>, region: ImportRegion | null,
 ) {
   if (!region) return;
-  const ids = [...new Set([...index.properties.values()].map(property => property.id)
+  const ids = [...new Set([...index.properties.values(), ...[...index.namesakes.values()].flat()].map(property => property.id)
     .concat([...index.units.values()].map(unit => unit.propertyId)))];
   if (!ids.length) return;
   const properties = await client.query<{ id: string; country_code: string; jurisdiction_id: string | null; currency: string; timezone: string }>(
@@ -482,8 +485,8 @@ async function checkTargetRegions(
     && property.jurisdiction_id === region.jurisdictionId && property.currency === region.currency
     && property.timezone === region.timezone).map(property => property.id));
   for (const row of rows) {
-    const propertyId = index.units.get(unitKey(row.address, row.unitLabel))?.propertyId
-      ?? index.properties.get(row.propertyName)?.id;
+    const named = propertyNamed(index, row);
+    const propertyId = index.units.get(unitKey(row.address, row.unitLabel))?.propertyId ?? (named === "several" ? undefined : named?.id);
     if (propertyId && !compatible.has(propertyId)) row.issues.push({ line: row.line, severity: "error",
       key: "im_region_conflict", fields: ["propertyName", "address"] });
   }
