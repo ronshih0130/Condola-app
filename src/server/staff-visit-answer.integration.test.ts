@@ -497,7 +497,7 @@ test("AC8: for a tenant who hasn't joined, staff record the fresh answer and the
 });
 
 // Spec-Change: MGT-205-AC8, VEN-29-AC6, TEN-56-AC12 (Ron 2026-12-22, 23:45 PT, 2A): after a reopen staff can also record what a tenant who has
-// joined said by phone. Before, that was refused, and joining while the sheet was open or being saved refused the answer.
+// joined said by phone, also when the tenant joins while the sheet is open or being saved.
 test("AC8: a joined tenant who is silent after a reopen: staff record the answer, the tenant sees it at once on the repair and changes it", async () => {
   const f = await fixture();
   await save(f, "closed"); await save(f, "in_progress");
@@ -680,7 +680,7 @@ test("AC8: it needs only the visit choice, not the vendor's case page; and a lea
   const kept = (await db.query("SELECT to_jsonb(l) r FROM public.leases l WHERE id=$1", [lease.id])).rows[0].r;
   await db.query("ALTER TABLE public.leases DISABLE TRIGGER USER"); // the lease's own rules are not under test
   try {
-    // Spec-Change: CoS 2026-12-22 (one answer): a recorded move-out that has passed; before, the end date alone was enough.
+    // Spec-Change: CoS 2026-12-22 (one answer): a recorded move-out that has passed; the end date alone says nothing.
     await db.query("UPDATE public.leases SET start_date=current_date-400,moved_out_on=current_date-3 WHERE id=$1", [lease.id]);
     assert.equal((await loadStaffAnswer(admin, f.ticket))?.canRecord, false);
     assert.equal(await record(f.ticket), "rejected_conflict"); assert.deepEqual(await events(f.ticket), before);
@@ -816,7 +816,7 @@ test("AC1, AC2: staff can't record for a tenant whose lease is over, also on a r
   const f = await entered(), answered = await entered();
   assert.equal(await record(answered.ticket, ["weekday_day"], { contactId: lease.contact }), "recorded");
   await withLease(async (_renew, restore) => {
-    // Spec-Change: CoS 2026-12-22 (one answer): a recorded move-out instead of the end date alone.
+    // Spec-Change: CoS 2026-12-22 (one answer): a recorded move-out; the end date alone says nothing.
     for (const set of [`status='ended',start_date=${day(-400)},end_date=${day(-30)},moved_out_on=${day(-30)}`, LEFT]) {
       await setLease(set);
       assert.deepEqual(await canAsk(f.ticket), [false, []], set);

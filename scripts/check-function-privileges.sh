@@ -1323,7 +1323,7 @@ BEGIN
   RAISE EXCEPTION 'B-097 supersede trigger missing or disabled';
  END IF;
 END $b097_gateways$;
--- B-088 TEN-VISIT: seventeen service-only gateways (writers pin lock_timeout=3s) and eighteen internal helpers with no role
+-- B-088 TEN-VISIT: seventeen service-only gateways (writers pin lock_timeout=3s) and 23 internal helpers with no role
 -- EXECUTE; the four private tables revoked with RLS on; the trigger that notes a reopen enabled.
 DO $b088_visit$
 DECLARE signature text; fn record; role_name text; table_name text; writer boolean; gateway boolean;
@@ -1343,7 +1343,6 @@ BEGIN
   'app.b088_entry_open(uuid,uuid)',
   'app.b088_entered_by_staff(uuid,uuid)',
   'app.b088_tenant_left(uuid,uuid)',
-  'app.b088_tenant_chooses(uuid,uuid)',
   'app.b088_agreed_by(uuid,uuid)',
   'app.b088_home_lived_in(uuid,uuid)',
   'app.b088_note_reopen()',

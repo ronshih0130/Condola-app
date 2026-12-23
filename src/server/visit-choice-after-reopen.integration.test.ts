@@ -301,7 +301,7 @@ test("a cancelled repair that is opened again asks again only when it had an ans
   assert.equal(await reopens(none), 0, "nothing is noted");
   assert.deepEqual(await sides(none), before, "the vendor, the company and the tenant read the same as before");
   assert.equal(await loadStaffVisitAgain(admin, none.ticket), null);
-  // Spec-Change: CoS 2026-12-22 (one answer): a repair without any answer asks its tenant, reopened or not; before, only a reopened one did.
+  // Spec-Change: CoS 2026-12-22 (one answer): a repair without any answer asks its tenant, reopened or not.
   assert.equal((await answer(none)).status, "recorded");
   // No answer, but a time that the tenant accepted: opened again, that time no longer stands either.
   const accepted = await fixture({ choice: null });
@@ -526,7 +526,7 @@ async function withLease(run: (renew: (previous: string, contacts: string[], fro
   }
 }
 
-// Spec-Change: CoS 2026-12-22 (one answer): a lease that is only past its end date, or not begun, doesn't say that anybody left. Before, both were refused.
+// Spec-Change: CoS 2026-12-22 (one answer): a lease that is only past its end date, or not begun, doesn't say that anybody left.
 test("a tenant who has left can't choose times for the home; one whose lease only ran out still lives there", async () => {
   const f = await fixture();
   await close(f); await reopen(f);
@@ -618,7 +618,7 @@ test("an answer doesn't outlive the tenancy: no new time on the word of somebody
         assert.equal(await written(f), before, `${label}: nothing written`);
         assert.deepEqual([(await sides(f)).blockers, (await sides(f)).states[1]], [["no_choice", "no_choice"], "none"], label);
       }
-      // Spec-Change: CoS 2026-12-22 (one answer): refused at the shared entrance, and the question of somebody who left is over. Before: a conflict, and the question stayed.
+      // Spec-Change: CoS 2026-12-22 (one answer): refused at the shared entrance, and the question of somebody who left is over.
       await assert.rejects(respond(asked, offer, "accepted"), sqlRefused, label);
       assert.equal((await sides(asked)).states[1], "none", label);
       const kept = await sides(agreed);
@@ -665,11 +665,11 @@ test("the vendor's page knows that a reopened case waits, also while an estimate
   assert.equal(await vendorVisitWaits(f.token), false, "answered");
 });
 
-// Spec-Change: CoS 2026-12-22: the repair names the second tenant; before, it named nobody and either could answer (MGT-204-AC9b).
+// Spec-Change: CoS 2026-12-22: the repair names the second tenant, so the second tenant answers (MGT-204-AC9b).
 test("a repair entered by staff for one tenant of a shared lease: only that tenant answers after a reopen", async () => {
   const f = await fixture({ choice: null }), other = await second();
   await enteredByStaff(f, other.contact);
-  // Spec-Change: CoS 2026-12-22 (one answer): the tenant is asked without a reopen too; before, only after one.
+  // Spec-Change: CoS 2026-12-22 (one answer): the tenant is asked without a reopen too.
   await assert.rejects(answer(f), sqlRefused, "the main tenant, before a reopen");
   assert.equal((await answer(f, { who: other })).status, "recorded");
   await save(f, "closed"); await save(f, "in_progress");
@@ -708,7 +708,7 @@ test("staff read who has to answer; the tenant's page asks, then shows the answe
   assert.ok(asked.state === "progress" && asked.repair.visit?.state === "question");
 });
 
-// Spec-Change: CoS review of #676 (2026-12-22): every copied reopen asks again. Before, one with any later visit row was exempt.
+// Spec-Change: CoS review of #676 (2026-12-22): every copied reopen asks again.
 test("the copy of earlier reopens: the tenant is asked again, whatever happened after the reopen", async () => {
   const sql = readFileSync(new URL("../../supabase/migrations/20261231235620_one_visit_answer.sql", import.meta.url), "utf8");
   const copy = /INSERT INTO app\.b088_visit_reopens\(org_id,ticket_id,reopened_at\)\n SELECT[^;]+;/.exec(sql)?.[0];
@@ -802,8 +802,7 @@ const page = async (f: Fixture, who?: Who) => {
   return view.repair.visit!;
 };
 /** Entered by staff on a lease with two tenants, for one of them (the first by default), and reopened. */
-// Spec-Change: MGT-204-AC9b (#679): such a repair always names one tenant. Before, it could name nobody and both opened it;
-// now these tests hand it over in between.
+// Spec-Change: MGT-204-AC9b (#679): such a repair always names one tenant, so these tests hand it over in between.
 async function shared(contact = lease.contact) {
   const stays = await second(), f = await fixture({ choice: null });
   await enteredByStaff(f, contact);
@@ -938,7 +937,7 @@ test("the one who answered left: the tenant who stays is asked on the page and b
       assert.deepEqual((await loadStaffVisitAgain(admin, f.ticket))?.tenants.map(t => t.contactId), [stays.contact]);
       assert.equal(await vendorVisitWaits(f.token), true);
       assert.deepEqual(await propose(f, dayAt(true)), { status: "rejected_state" });
-      // Spec-Change: MGT-205-AC8 (Ron 2026-12-22, 23:45 PT, 2A): before, staff couldn't record for a joined tenant after a reopen.
+      // Spec-Change: MGT-205-AC8 (Ron 2026-12-22, 23:45 PT, 2A): staff can record for a joined tenant after a reopen.
       const card = await loadStaffAnswer(admin, f.ticket);
       assert.deepEqual([card?.canRecord, card?.tenants.map(t => t.contactId)], [true, [stays.contact]], "staff can ask them by phone too (MGT-205-AC8)");
     }
