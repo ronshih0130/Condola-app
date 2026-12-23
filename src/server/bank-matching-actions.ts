@@ -29,8 +29,10 @@ export async function actionDecideBankMatch(form: FormData) {
     const result = await decideBankMatch(session,{decision,bankId,reason,paymentId:typeof payment === "string" && payment ? payment : undefined,suggestionId:typeof suggestion === "string" && suggestion ? suggestion : undefined,requestId:typeof requestId === "string" && requestId ? requestId : undefined});
     if (!result) throw new Error("Unavailable");
   } catch (error) {
-    const key = error instanceof FlowError && ["errors.firstBillCustodianMissing", "errors.firstBillDepositReversalRefused"].includes(error.key)
+    const key = error instanceof FlowError && ["errors.firstBillCustodianMissing", "errors.firstBillDepositReversalRefused", "errors.paymentMaybeRecorded"].includes(error.key)
       ? error.key : "errors.generic";
+    // MGT-226-AC7: the sentence and 「查看回報」 stand on that row.
+    if (key === "errors.paymentMaybeRecorded") redirect(`/m/bank?recorded=${encodeURIComponent(String(form.get("suggestionId") || form.get("paymentId")))}&line=${encodeURIComponent(String(form.get("bankId")))}`);
     redirect(`/m/bank?error=${key}`);
   }
   revalidatePath("/m/bank");

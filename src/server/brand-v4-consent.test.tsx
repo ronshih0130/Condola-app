@@ -8,7 +8,7 @@ import { GateV4 } from "../components/v4/gate";
 
 (globalThis as { React?: typeof React }).React = React;
 const form = (extra: object = {}) => renderToStaticMarkup(
-  <ConsentGateForm action={async () => {}} variant="service" next="/m" titleKey="i_reconsent_title" {...extra} />,
+  <ConsentGateForm shown="x" action={async () => {}} variant="service" next="/m" titleKey="i_reconsent_title" {...extra} />,
 );
 const bare = (html: string) => html.replace(/ class="[^"]*"/g, "");
 
@@ -31,7 +31,7 @@ test("a refused submit shows the same sentence once, under the tick instead of a
 });
 
 test("the 4.0 frame holds one task with one solid button", () => {
-  const html = renderToStaticMarkup(<GateV4><ConsentGateForm action={async () => {}} variant="service" next="/m" titleKey="i_reconsent_title" look="v4" /></GateV4>);
+  const html = renderToStaticMarkup(<GateV4><ConsentGateForm shown="x" action={async () => {}} variant="service" next="/m" titleKey="i_reconsent_title" look="v4" /></GateV4>);
   assert.match(html, /^<div class="b4"><div class="b4-region"><div class="b4-gate"><div><form class="b4-form"/);
   assert.equal(html.match(/b4-btn pri/g)?.length, 1);
 });

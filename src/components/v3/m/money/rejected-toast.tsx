@@ -2,12 +2,13 @@
 
 import React, { useEffect, useState } from "react";
 
-const ONCE = { done: "rejected", error: "errors.paymentPlanChanged" } as const;
+/** MGT-226-AC5 adds "same": the report was closed because staff had already recorded that payment. */
+const ONCE = { done: ["rejected", "same"], error: ["errors.paymentPlanChanged"] };
 
 export function consumeToastFlag(param: "done" | "proxyDone" | "error") {
   try {
     const url = new URL(window.location.href);
-    if (param === "proxyDone" ? url.searchParams.has(param) : url.searchParams.get(param) === ONCE[param]) {
+    if (param === "proxyDone" ? url.searchParams.has(param) : ONCE[param].includes(url.searchParams.get(param) ?? "")) {
       url.searchParams.delete(param);
       window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
     }

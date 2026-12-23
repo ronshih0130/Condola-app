@@ -123,7 +123,9 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       leaseId: lease.id,
     };
 
-    const makeSubmitted = async (amount = 1000, submitter: string = USERS.tenant) => (await c.query<{ id: string }>(
+    // MGT-226: two equal reports of one tenant on one lease are asked about, so each of these has its own amount.
+    let nextAmount = 1000;
+    const makeSubmitted = async (amount = nextAmount--, submitter: string = USERS.tenant) => (await c.query<{ id: string }>(
       `INSERT INTO payments(
          org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,
          paid_on,method,status,source,submitted_by
@@ -260,7 +262,7 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
     });
     await t.test("F1 owner confirmed first while staff panel was open", async () => {
       await flag(true); await ownerCollector();
-      const id = await makeSubmitted(1);
+      const id = await makeSubmitted(3);
       await confirmPayment(ownerSession,id);
       const before = await confirmations(id);
       await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:owner.id}),keyIs("errors.proxyAlreadyConfirmed"),"F1 owner-first race returns already-confirmed state");
@@ -269,7 +271,7 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
     });
     await t.test("F1 company panel unchanged, owner-to-company change refuses stale proxy", async () => {
       await flag(true); await ownerCollector();
-      const id = await makeSubmitted(1);
+      const id = await makeSubmitted(4);
       assert.equal(await panelOwner(id),owner.display_name,"F1 opened in owner mode");
       await clearCollector();
       await assert.rejects(confirmPayment(manager,id,{confirmPanel:true,proxyOwnerConfirmed:true,proxyOwnerContactId:owner.id}),keyIs("errors.proxyCollectorChanged"),"F1 owner-to-company flip needs fresh explicit confirm");
@@ -284,7 +286,7 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
     });
     await t.test("F1 company-to-owner change requires fresh proxy acknowledgment", async () => {
       await flag(true); await clearCollector();
-      const id = await makeSubmitted(1);
+      const id = await makeSubmitted(5);
       assert.equal(await panelOwner(id),undefined);
       await ownerCollector();
       await assert.rejects(confirmPayment(manager,id,{confirmPanel:true}),keyIs("errors.proxyOwnerConfirmRequired"));
@@ -296,7 +298,7 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
     });
     await t.test("F1 AC11 owner A to owner B swap silently reopens without recording", async () => {
       await flag(true); await ownerCollector();
-      const id = await makeSubmitted(1);
+      const id = await makeSubmitted(6);
       const opened = await brandPayConfirm(manager,id);
       assert.ok(opened.state === "ready");
       assert.equal(opened.proxyOwnerContactId,owner.id,"F1 drawer records owner A displayed");
@@ -935,6 +937,8 @@ test("B-010 payment decisions", { concurrency: false }, async (t) => {
       const input = {
         leaseId: lease.id, amountMajor: 10, paidOn: "2026-10-30",
         last5: lease.currency === "TWD" ? "12345" : "", reference: "",
+        // MGT-226: what the form shows, the reports that the parts above left waiting.
+        reportsShown: (await c.query<{ id: string }>(`SELECT id::text FROM payments WHERE lease_id=$1 AND source='tenant_portal' AND status='submitted'`, [lease.id])).rows.map(row => row.id),
       };
       await assert.rejects(
         recordPayment(manager, { ...input, requestId: randomUUID() }),

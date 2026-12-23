@@ -174,7 +174,9 @@ test("PLT-34 switching the step on at sign-in waits and reopens, separately from
 
 test("PLT-34 switching the step on in settings waits and reopens", async () => {
   const p = await person(false);
-  const session = { userId: p.id, email: p.email, orgId: ORG_ID } as Session;
+  const sessionId = randomUUID();
+  await query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [sessionId, p.id, randomUUID()]);
+  const session = { userId: p.id, email: p.email, orgId: ORG_ID, sessionId } as Session;
   const key = (value: string) => (e: unknown) => e instanceof FlowError && e.key === value;
   for (let n = 0; n < LOCKOUT_LIMIT; n += 1) {
     const started = await beginMfa(session);

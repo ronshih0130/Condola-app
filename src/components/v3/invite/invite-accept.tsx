@@ -4,10 +4,28 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { Locale } from "../../../i18n";
 import { inviteAcceptCopy } from "../../../i18n/lanes/brand-v3-invite-accept";
 import { lineTenantCopy } from "../../../i18n/line-tenant";
+import { brandV4InviteCopy } from "../../../i18n/lanes/brand-v4-invite";
 import { LegalConsentCheckbox } from "../../consent-check";
 import { agreePhoneInvite, createInviteHandoff, mintLineInvite, phoneOutsideLine, preparePhoneInvite, runLineInvite, startLineInvite, type HandoffAnchorState, type LegalVersions } from "../../line-invite-entry";
 import { useT } from "../../locale";
+import { useShownTerms } from "../../shown-terms";
+import type { TermsRefusal } from "../../../lib/shown-terms";
 import { PendingSubmit } from "../../pending-submit";
+
+/** Brand 4.0 changes classes and the head of the card, nothing else: fields, ticks, buttons and what they do are one code. */
+type Look = "v4" | undefined;
+const LOOKS = {
+  v3: { stack: "inv-v3-stack", pri: "inv-v3-btn pri", sec: "inv-v3-btn sec", txt: "inv-v3-btn txt", next: "inv-v3-next", alert: "inv-v3-alert",
+    missing: "inv-v3-missing", field: "inv-v3-field", inp: "inv-v3-inp", link: "inv-v3-link", tick: "radio", help: undefined, status: undefined },
+  v4: { stack: "b4-form", pri: "b4-btn pri wide", sec: "b4-btn wide", txt: "b4-lk", next: "b4-note", alert: "b4-err",
+    missing: "b4-err", field: "b4-f", inp: "b4-inp", link: "b4-lk", tick: "b4-ck", help: "b4-help", status: "b4-note" },
+} as const;
+const looks = (look: Look) => LOOKS[look ?? "v3"];
+/** 4.0 puts text links in their own row. */
+/** `solo`: the button inside is the main one now. The wrapper stays, so a focused button keeps its focus. */
+const Links = ({ look, solo, children }: { look: Look; solo?: boolean; children: React.ReactNode }) => look ? <div className={solo ? undefined : "b4-row b4-gate-lks"}>{children}</div> : <>{children}</>;
+const EmailButton = ({ look, className, onClick, children }: { look: Look; className: string; onClick: () => void; children: React.ReactNode }) =>
+  <button className={look ? looks(look)[className.endsWith("sec") ? "sec" : "pri"] : className} type="button" onClick={onClick} data-testid="invite-v3-email">{children}</button>;
 
 /** PLT-56-AC1/AC5: a failed first mint hides the LINE button (the card shows lineCopy.unavailable and the solid
  * 「用 Email 加入」); while a mint is in flight the anchor is busy. It is never left permanently disabled. */
@@ -15,8 +33,8 @@ export function lineHandoffUnavailable(state: Pick<HandoffAnchorState, "href" | 
   return !state.href && state.failed && !state.needsRefresh;
 }
 
-export function HandoffAnchor({ href, label, needsRefresh, onActivate, onTap }: {
-  href: string | null; label: string; needsRefresh?: boolean;
+export function HandoffAnchor({ href, label, needsRefresh, onActivate, onTap, look }: {
+  look?: Look; href: string | null; label: string; needsRefresh?: boolean;
   onActivate?: (href: string | null) => boolean; onTap?: () => void;
 }) {
   function click(event: React.MouseEvent<HTMLAnchorElement>) {
@@ -30,14 +48,14 @@ export function HandoffAnchor({ href, label, needsRefresh, onActivate, onTap }: 
       onActivate?.(null);
     }
   }
-  return <a className="inv-v3-btn pri" href={href ?? undefined}
+  return <a className={looks(look).pri} href={href ?? undefined}
     referrerPolicy={href?.startsWith("https://access.line.me/") ? "no-referrer" : undefined} aria-disabled={(!href && !needsRefresh) || undefined}
     aria-busy={(!href && !needsRefresh) || undefined} role={needsRefresh ? "button" : undefined} tabIndex={needsRefresh ? 0 : undefined}
     onClick={href || needsRefresh ? click : undefined} onKeyDown={needsRefresh ? keyDown : undefined}
     data-testid="invite-v3-line">{label}</a>;
 }
 
-function CardHandoff({ token, orgId, locale, onUnavailable, retry }: { retry: boolean; token: string; orgId: string; locale: Locale; onUnavailable?: (down: boolean) => void }) {
+function CardHandoff({ token, orgId, locale, onUnavailable, retry, look }: { look: Look; retry: boolean; token: string; orgId: string; locale: Locale; onUnavailable?: (down: boolean) => void }) {
   const [handoff, setHandoff] = useState<HandoffAnchorState>({ href: null, failed: false });
   const failed = handoff.failed;
   const down = lineHandoffUnavailable(handoff);
@@ -50,15 +68,15 @@ function CardHandoff({ token, orgId, locale, onUnavailable, retry }: { retry: bo
     return controller.current.connect(document, setHandoff);
   }, [orgId, token, retry]);
   return <>
-    {down ? null : <HandoffAnchor href={handoff.href} needsRefresh={handoff.needsRefresh} label={copy.line}
+    {down ? null : <HandoffAnchor href={handoff.href} needsRefresh={handoff.needsRefresh} label={copy.line} look={look}
       onActivate={href => controller.current?.activate(href) ?? false} />}
-    {failed ? <p role="status" data-testid="invite-v3-line-failed">{handoff.paused ? lineCopy.paused : lineCopy.unavailable}</p> : null}
+    {failed ? <p className={looks(look).status} role="status" data-testid="invite-v3-line-failed">{handoff.paused ? lineCopy.paused : lineCopy.unavailable}</p> : null}
   </>;
 }
 
 /** PLT-76-AC11: the one card in the window LINE moved to. 「同意並加入」 is itself the link to LINE. It leads there only
  * once the server holds both ticks for exactly this link, and new boxes come with every new trip. */
-function CardJoinHere({ token, from, shown, locale, onUnavailable, retry }: { token: string; from: string; shown: LegalVersions; retry: boolean; locale: Locale; onUnavailable: (down: boolean) => void }) {
+function CardJoinHere({ token, from, shown, locale, onUnavailable, retry, look }: { look: Look; token: string; from: string; shown: LegalVersions; retry: boolean; locale: Locale; onUnavailable: (down: boolean) => void }) {
   const [handoff, setHandoff] = useState<HandoffAnchorState>({ href: null, failed: false });
   const [line, setLine] = useState(false), [portal, setPortal] = useState(false);
   const [missing, setMissing] = useState(false), [refused, setRefused] = useState(false);
@@ -103,20 +121,21 @@ function CardJoinHere({ token, from, shown, locale, onUnavailable, retry }: { to
     // Only a person takes a tick back, and only before pressing: LINE may answer in a new tab that still needs both.
     if (!on && both && href && pressed.current !== href) tell(href, false).catch(() => {});
   };
-  if (down) return <p role="status" data-testid="invite-v3-line-failed">{handoff.paused ? lineCopy.paused : lineCopy.unavailable}</p>;
+  const css = looks(look);
+  if (down) return <p className={css.status} role="status" data-testid="invite-v3-line-failed">{handoff.paused ? lineCopy.paused : lineCopy.unavailable}</p>;
   const go = both && kept === href ? href : null;
   return <>
-    <div className="inv-v3-next" role="status">{lineCopy.joinHere}</div>
-    <label className="radio" data-testid="invite-v3-line-consent-label">
+    <div className={css.next} role="status">{lineCopy.joinHere}</div>
+    <label className={css.tick} data-testid="invite-v3-line-consent-label">
       <input type="checkbox" checked={line} onChange={event => tick(setLine, portal)(event.target.checked)} data-testid="invite-v3-line-consent" />
       <span>{lineCopy.consent}</span>
     </label>
-    <LegalConsentCheckbox variant="portal" checked={portal} onChange={tick(setPortal, line)} showError={false}
+    <LegalConsentCheckbox shown={null} variant="portal" checked={portal} onChange={tick(setPortal, line)} showError={false} look={look}
       labelTestId="invite-v3-consent-label" inputTestId="invite-v3-consent" termsTestId="invite-v3-terms"
       privacyTestId="invite-v3-privacy" errorTestId="invite-v3-consent-error" />
-    {missing && !both ? <p className="inv-v3-missing" role="alert" data-testid="invite-v3-consent-missing">{copy.agreeMissing}</p> : null}
-    <HandoffAnchor href={go} needsRefresh={!go && (!both || handoff.needsRefresh)} label={copy.agree} onActivate={press} />
-    {refused || handoff.failed ? <p role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
+    {missing && !both ? <p className={css.missing} role="alert" data-testid="invite-v3-consent-missing">{copy.agreeMissing}</p> : null}
+    <HandoffAnchor href={go} needsRefresh={!go && (!both || handoff.needsRefresh)} label={copy.agree} onActivate={press} look={look} />
+    {refused || handoff.failed ? <p className={css.status} role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
   </>;
 }
 
@@ -131,11 +150,17 @@ export type InviteAcceptMode = "create" | "signin";
  *   actionAcceptInviteV3. Labels, hints and errors are today's approved portal-accept keys.
  * The token is rendered only in the form's hidden input and handed to the LINE helper in a POST body.
  */
-export function InviteAcceptV3({ locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false, joinHere }: {
+export function InviteAcceptV3({ shown, termsChanged = false, locale, token, action, lead, identity, signing = null, line, email, collectEmail, initialMode, error, lineReturn, lineIncomplete = false, lineAgain = false, joinHere, look, joinTitle }: {
+  /** Checksums of the texts behind the links of the Email join. */
+  shown: string;
+  /** The page came back because its form didn't name the text it showed. */
+  termsChanged?: boolean;
+  /** Brand 4.0 (wave1 `accept*`). `joinTitle` heads the Email form, where the lead is no longer the question. */
+  look?: Look; joinTitle?: string;
   /** PLT-76-AC11: show the one card, with the document versions its boxes point to. */
   joinHere?: LegalVersions;
   lineReturn?: string; lineIncomplete?: boolean; lineAgain?: boolean;
-  locale: Locale; token: string; action: (formData: FormData) => unknown | Promise<unknown>;
+  locale: Locale; token: string; action: (formData: FormData) => Promise<TermsRefusal | unknown>;
   lead: string; identity: string | null;
   /** OWN-37-AC4: the invitation also asks for a signature. */
   signing?: { label: string; deadline: string; next: string } | null;
@@ -149,64 +174,75 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, signing 
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [lineDown, setLineDown] = useState(false);
+  const terms = useShownTerms(shown, useCallback(() => setAgreed(false), []),
+    useCallback(() => window.location.assign(`${window.location.pathname}?mode=${mode ?? "create"}`), [mode]));
   async function joinWithLine() {
     if (!line) return;
     await runLineInvite(() => startLineInvite({ token, orgId: line.orgId, persona: line.persona }), setBusy, setFailed);
   }
-  const head = <>
+  const css = looks(look), v4 = look ? brandV4InviteCopy(locale) : null;
+  const head = look ? <>
+    <h1 className="b4-h1" data-testid="invite-v3-lead">{mode && joinTitle ? joinTitle : lead}</h1>
+    {identity || signing ? <dl className="b4-facts">
+      {identity ? <div data-testid="invite-v3-identity"><dt>{copy.identity}</dt><dd>{identity}</dd></div> : null}
+      {signing ? <div data-testid="invite-v3-sign-by"><dt>{signing.label}</dt><dd>{signing.deadline}</dd></div> : null}
+    </dl> : null}
+    {signing ? <p data-testid="invite-v3-sign-next">{signing.next}</p> : null}
+  </> : <>
     <h2 className="inv-v3-lead" data-testid="invite-v3-lead">{lead}</h2>
     {identity ? <p className="inv-v3-kv" data-testid="invite-v3-identity"><span>{copy.identity}</span><b>{identity}</b></p> : null}
     {signing ? <><p className="inv-v3-kv" data-testid="invite-v3-sign-by"><span>{signing.label}</span><b>{signing.deadline}</b></p>
       <p data-testid="invite-v3-sign-next">{signing.next}</p></> : null}
   </>;
   if (!mode && line && lineReturn && joinHere) {
-    return <div className="inv-v3-stack" data-testid="invite-v3-join-here">
+    return <div className={css.stack} data-testid="invite-v3-join-here">
       {head}
-      <CardJoinHere key={lineReturn} token={token} from={lineReturn} shown={joinHere} retry={lineIncomplete} locale={locale} onUnavailable={setLineDown} />
-      <button className={`inv-v3-btn ${lineDown ? "pri" : "txt"}`} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button>
+      <CardJoinHere key={lineReturn} token={token} from={lineReturn} shown={joinHere} retry={lineIncomplete} locale={locale} onUnavailable={setLineDown} look={look} />
+      <Links look={look} solo={lineDown}><button className={lineDown ? css.pri : css.txt} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button></Links>
     </div>;
   }
   if (!mode) {
-    return <div className="inv-v3-stack">
+    return <div className={css.stack}>
       {head}
-      {lineAgain ? (lineDown ? null : <div className="inv-v3-next" role="status">{lineCopy.again}</div>)
-        : lineIncomplete ? <div className="inv-v3-alert" role="alert">{lineCopy.incomplete}</div> : null}
-      {line?.handoff ? <CardHandoff retry={lineIncomplete} key={line.orgId + ":" + token + (lineReturn ?? "") + lineIncomplete} token={token} orgId={line.orgId} locale={locale} onUnavailable={setLineDown} /> : line ? <button className="inv-v3-btn pri" type="button" disabled={busy} onClick={joinWithLine} data-testid="invite-v3-line">{copy.line}</button> : null}
-      {!line?.handoff && failed ? <p role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
-      <button className={`inv-v3-btn ${line && !lineDown ? "sec" : "pri"}`} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button>
-      <button className="inv-v3-btn txt" type="button" onClick={() => setMode("signin")} data-testid="invite-v3-existing">{copy.existing}</button>
+      {lineAgain ? (lineDown ? null : <div className={css.next} role="status">{lineCopy.again}</div>)
+        : lineIncomplete ? <div className={css.alert} role="alert">{lineCopy.incomplete}</div> : null}
+      {line?.handoff ? <CardHandoff look={look} retry={lineIncomplete} key={line.orgId + ":" + token + (lineReturn ?? "") + lineIncomplete} token={token} orgId={line.orgId} locale={locale} onUnavailable={setLineDown} /> : line ? <button className={css.pri} type="button" disabled={busy} onClick={joinWithLine} data-testid="invite-v3-line">{copy.line}</button> : null}
+      {!line?.handoff && failed ? <p className={css.status} role="status" data-testid="invite-v3-line-failed">{lineCopy.unavailable}</p> : null}
+      <EmailButton look={look} className={`inv-v3-btn ${line && !lineDown ? "sec" : "pri"}`} onClick={() => setMode("create")}>{copy.email}</EmailButton>
+      <Links look={look}><button className={css.txt} type="button" onClick={() => setMode("signin")} data-testid="invite-v3-existing">{copy.existing}</button></Links>
     </div>;
   }
   const create = mode === "create";
-  return <form className="inv-v3-stack" action={async (formData) => { await action(formData); }} data-testid={`invite-v3-form-${mode}`}>
+  return <form ref={terms.ref} className={css.stack} action={async (formData) => { await terms.send(() => action(formData)); }} data-testid={`invite-v3-form-${mode}`}>
     {head}
     <input type="hidden" name="token" value={token} />
     {lineReturn ? <input type="hidden" name="lineReturn" value={lineReturn} /> : null}
     <input type="hidden" name="mode" value={mode} />
-    {error ? <div className="inv-v3-alert" role="alert" data-testid="invite-v3-error">{error}</div> : null}
-    <label className="inv-v3-field">
+    {error && !terms.refusal ? <div className={css.alert} role="alert" data-testid="invite-v3-error">{error}</div> : null}
+    <label className={css.field}>
       <span>{t("i_portal_login_email")}</span>
       {collectEmail
-        ? <input className="inv-v3-inp" name="email" type="email" defaultValue="" autoComplete="email" required data-testid="invite-v3-email-input" />
-        : <input className="inv-v3-inp" name="email" type="email" value={email} readOnly autoComplete="off" data-testid="invite-v3-email-input" />}
-      {collectEmail ? <small>{t("i_portal_choose_email")}</small> : null}
+        ? <input className={css.inp} name="email" type="email" defaultValue="" autoComplete="email" required data-testid="invite-v3-email-input" />
+        : <input className={css.inp} name="email" type="email" value={email} readOnly autoComplete="off" data-testid="invite-v3-email-input" />}
+      {collectEmail ? <small className={css.help}>{t("i_portal_choose_email")}</small> : null}
     </label>
-    <label className="inv-v3-field">
+    <label className={css.field}>
       <span>{t("i_password")}</span>
-      <input className="inv-v3-inp" name="password" type="password" required autoComplete={create ? "new-password" : "current-password"} data-testid="invite-v3-password" />
-      <small>{t("i_portal_password_help")}</small>
+      <input className={css.inp} name="password" type="password" required autoComplete={create ? "new-password" : "current-password"} data-testid="invite-v3-password" />
+      {v4 ? create ? <small className={css.help}>{v4.passwordHelp}</small> : null : <small>{t("i_portal_password_help")}</small>}
     </label>
-    {create ? <label className="inv-v3-field">
+    {create ? <label className={css.field}>
       <span>{t("i_password_confirm")}</span>
-      <input className="inv-v3-inp" name="confirm" type="password" required autoComplete="new-password" data-testid="invite-v3-confirm" />
+      <input className={css.inp} name="confirm" type="password" required autoComplete="new-password" data-testid="invite-v3-confirm" />
     </label> : null}
-    {create ? <LegalConsentCheckbox variant="portal" checked={agreed} onChange={setAgreed} showError={false}
+    {create ? <LegalConsentCheckbox shown={terms.shown} changed={terms.refusal?.change ?? (termsChanged || terms.reopened ? "unknown" : undefined)}
+      variant="portal" checked={agreed} onChange={setAgreed} showError={false} look={look}
       labelTestId="invite-v3-consent-label" inputTestId="invite-v3-consent" termsTestId="invite-v3-terms"
       privacyTestId="invite-v3-privacy" errorTestId="invite-v3-consent-error" /> : null}
-    <PendingSubmit className="inv-v3-btn pri" idle={create ? copy.create : copy.signin} pending={t("i_portal_working")}
+    <PendingSubmit className={css.pri} idle={create ? copy.create : copy.signin} pending={t("i_portal_working")}
       testId="invite-v3-submit" disabled={create && !agreed} />
-    {create
-      ? <button className="inv-v3-btn txt" type="button" onClick={() => setMode("signin")} data-testid="invite-v3-existing">{copy.existing}</button>
-      : <a className="inv-v3-link" href="/forgot" data-testid="invite-v3-forgot">{t("i_portal_forgot")}</a>}
+    <Links look={look}>{create
+      ? <button className={css.txt} type="button" onClick={() => setMode("signin")} data-testid="invite-v3-existing">{copy.existing}</button>
+      : <a className={css.link} href="/forgot" data-testid="invite-v3-forgot">{look ? t("i_forgot") : t("i_portal_forgot")}</a>}</Links>
   </form>;
 }

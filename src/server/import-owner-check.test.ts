@@ -11,7 +11,7 @@ function row(line: number, overrides: Partial<ImportRequestRow>): ImportRequestR
   return {
     line, propertyName: "河岸大樓", address: "台北市大安區河岸路1號", ownerName: "王大明", ownerEmail: "", rentalMode: "整層",
     unitLabel: `${line}F`, roomLabel: "", roomType: "", area: "", rent: "20000", tenantName: "", tenantPhone: "", tenantEmail: "",
-    startDate: "", endDate: "", deposit: "", dueDay: "", electricity: "", rate: "", billKwh: "", billAmount: "", opening: "",
+    startDate: "", endDate: "", deposit: "", dueDay: "", electricity: "", rate: "", billKwh: "", billAmount: "",
     depositReason: "", rateReason: "", notes: "", ...overrides,
   };
 }
@@ -127,15 +127,38 @@ test("two saved owners with one name need an Email", () => {
   assert.deepEqual([errors(plan), plan.ownerId], [[], "own-2"]);
 });
 
+test("a unit of another property: the way on names a property only when it is saved", () => {
+  const index = (names: string[]) => {
+    const known = saved([]);
+    known.propertyNames.set("prop-1", "丙");
+    known.units.set("台北市大安區河岸路1號\n1F", { id: "unit-1", propertyId: "prop-1", mode: "whole_unit" });
+    for (const name of names) known.properties.set(name, { id: `prop-${name}`, addressKey: "" });
+    return known;
+  };
+  const wrong = row(2, { propertyName: "甲", unitLabel: "1F", ownerEmail: "wang@example.com" }), makes = row(3, { propertyName: "甲", unitLabel: "9F", ownerEmail: "wang@example.com" });
+  const plan = (rows: ImportRequestRow[], names: string[] = []) => planRows(validateImportRows(rows, TODAY), index(names)).find((item) => item.row.line === 2)!.issues.filter((issue) => issue.severity === "error").map((issue) => [issue.key, issue.vars]);
+  const vars = { a: "丙", b: "甲" };
+  assert.deepEqual(plan([wrong], ["甲"]), [["im_e_other_property", vars]], "saved");
+  assert.deepEqual(plan([wrong, makes], ["甲"]), [["im_e_other_property", vars]], "saved, and another row names it");
+  for (const rows of [[wrong], [wrong, makes], [makes, wrong]]) assert.deepEqual(plan(rows), [["im_e_other_property_new", vars]], `not saved, ${rows.length} rows`);
+});
+
 test("two names for one saved property under other property names are refused", () => {
-  const index = saved([]);
-  index.units.set("台北市大安區河岸路1號\n1F", { id: "unit-1", propertyId: "prop-1", mode: "whole_unit" });
-  index.units.set("台北市大安區河岸路1號\n2F", { id: "unit-2", propertyId: "prop-1", mode: "whole_unit" });
-  const plans = planRows(validateImportRows([
-    row(2, { propertyName: "甲", unitLabel: "1F", ownerEmail: "wang@example.com" }),
-    row(3, { propertyName: "乙", unitLabel: "2F", ownerName: "李小美", ownerEmail: "li@example.com" }),
-  ], TODAY), index);
-  assert.deepEqual(plans.map(errors), [[], ["im_e_owner_current"]]);
+  const index = () => {
+    const known = saved([]);
+    known.units.set("台北市大安區河岸路1號\n1F", { id: "unit-1", propertyId: "prop-1", mode: "whole_unit" });
+    known.units.set("台北市大安區河岸路1號\n2F", { id: "unit-2", propertyId: "prop-1", mode: "whole_unit" });
+    return known;
+  };
+  const rows = (lease: Partial<ImportRequestRow>[]) => planRows(validateImportRows([
+    row(2, { propertyName: "甲", unitLabel: "1F", ownerEmail: "wang@example.com", ...lease[0] }),
+    row(3, { propertyName: "乙", unitLabel: "2F", ownerName: "李小美", ownerEmail: "li@example.com", ...lease[1] }),
+  ], TODAY), index());
+  const terms = { startDate: "2026-11-01", endDate: "2027-10-31", deposit: "0", dueDay: "5" };
+  // Spec-Change: MGT-222-AC5. Without a lease, a row no longer gives an owner to a property that it doesn't name.
+  assert.deepEqual(rows([{ ...terms, tenantName: "陳一", tenantPhone: "0912345671" }, { ...terms, tenantName: "陳二", tenantPhone: "0912345672" }]).map(errors), [[], ["im_e_owner_current"]]);
+  // Neither 甲 nor 乙 exists, so the sentence doesn't send anyone there.
+  assert.deepEqual(rows([]).map(errors), [["im_e_other_property_new"], ["im_e_other_property_new"]]);
 });
 
 test("the request carries the answers, and a malformed one is refused", async () => {

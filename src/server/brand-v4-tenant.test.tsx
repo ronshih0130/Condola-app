@@ -261,3 +261,10 @@ test("the routes ask for the switch only after the data fits, and fall through t
     assert.ok(at > 0 && at < source.lastIndexOf(old), file);
   }
 });
+
+test("TEN-64-AC4: the line about ended leases stands after the running lease's bill and before its account", () => {
+  const line = <p data-testid="ended-line">LINE</p>, html = payHtml(pay(), mode, { endedLine: line });
+  assert.equal(count(html, "LINE"), 1);
+  assert.ok(html.indexOf("NT$9,960") < html.indexOf("LINE") && html.indexOf("LINE") < html.indexOf("000000000000"));
+  assert.equal(count(payHtml(pay()), "LINE"), 0);
+});

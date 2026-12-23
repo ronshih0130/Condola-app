@@ -222,8 +222,9 @@ test("a bank match fixes the month too, on both pages, with payment results on o
   const imported = await text("INSERT INTO bank_statement_imports(org_id,bank_account_id,file_id,status,uploaded_by) VALUES($1,$2,$3,'completed',$4) RETURNING id::text AS v", [ORG_ID, account, file, USERS.admin]);
   let line = 0;
   const suggested = async () => {
-    const payment = (await pay(f.tenant, f.id, 700, `${nov}-15`)).paymentId;
-    const bank = await text("INSERT INTO bank_transactions(org_id,bank_account_id,import_id,row_number,posted_on,amount_minor,currency,raw,status,dedupe_hash) VALUES($1,$2,$3,$4,$5,70000,'TWD','{}','suggested',$6) RETURNING id::text AS v", [ORG_ID, account, imported, ++line, `${nov}-15`, randomUUID()]);
+    const amount = 700 - ++line; // Each its own: equal ones on one day would be asked about (MGT-226).
+    const payment = (await pay(f.tenant, f.id, amount, `${nov}-15`)).paymentId;
+    const bank = await text("INSERT INTO bank_transactions(org_id,bank_account_id,import_id,row_number,posted_on,amount_minor,currency,raw,status,dedupe_hash) VALUES($1,$2,$3,$4,$5,$7::bigint,'TWD','{}','suggested',$6) RETURNING id::text AS v", [ORG_ID, account, imported, line, `${nov}-15`, randomUUID(), amount * 100]);
     return { payment, bank, suggestion: await text("INSERT INTO bank_match_suggestions(org_id,bank_transaction_id,payment_id,score,reasons,status) VALUES($1,$2,$3,1,'{}','suggested') RETURNING id::text AS v", [ORG_ID, bank, payment]) };
   };
   try {

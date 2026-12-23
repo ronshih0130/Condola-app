@@ -1,12 +1,16 @@
 import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
 import type { Client } from "pg";
 import { tx } from "./db";
+import { sqlStateForLog } from "./errors";
 import { can } from "./perms";
 import { isUuid } from "./repair-rules";
 import { monetarySnapshot, resolveStatements, statementHistory, type StatementLine } from "./statement-current";
 import { calculateStatement, type FeeTerms } from "./statement-calculation";
 import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
 import { lockOwnerMonths } from "./owner-open-month";
+import { FlowError } from "./errors";
+import { tooMuchText } from "./expense-correction-view";
+import { correctAfterVersion, tooMuchToken } from "./statement-corrections";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { produceNotificationEvent } from "./notification-event-producers";
 import { type OwnerNetSnapshot } from "./owner-net-ledger-rules";
@@ -21,11 +25,12 @@ type StatementActor = { version_no: number; actor_role: string | null; actor_nam
 type VersionSummary = { id: string; version_no: number; reason: string; actor_user_id: string; created_at: string; snapshot: OwnerNetSnapshot };
 export type VersionView = VersionSummary & StatementActor & { lines?: StatementLine[]; deposit?: string | null };
 export type DeliveryView = { id: string; version_id: string | null; channel: "email"; result: ReportDeliveryResult; adapter: "mock"; actor_user_id: string; created_at: string };
-export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string; previewFingerprint?: string };
+export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string; previewFingerprint?: string;
+  /** MGT-198-AC8k: the token of what staff read about money that this version deducts too much. */ seen?: string };
 const unavailable = { state: "unavailable" as const };
 function validSession(s: Session) { return !s.needsSandbox && [s.userId,s.orgId].every(isUuid) && ["live","sandbox"].includes(s.environment); }
 function writer(s: Session) { return validSession(s) && s.kind === "staff" && can(s,"stmt.generate"); }
-async function statementFor(client: Client, s: Session, id: string) {
+async function statementFor(client: Client, s: Pick<Session, "orgId">, id: string) {
   return (await client.query<Statement>(`SELECT st.id::text,st.owner_contact_id::text,st.currency::text,st.period_start::text,st.period_end::text,st.status::text,
     cu.minor_unit,st.issued_at::text,
     (SELECT timezone FROM public.organizations WHERE id=$1) AS timezone
@@ -105,11 +110,29 @@ async function issuedFee(client: Client, orgId: string, statementId: string): Pr
   return stored.name === null ? null : undefined;
 }
 
-async function calculateSnapshot(client: Client, session: Session, statement: Statement) {
+async function calculateSnapshot(client: Client, session: Pick<Session, "orgId">, statement: Statement) {
   const calc = await calculateStatement(client,session.orgId,statement.owner_contact_id,statement.period_start.slice(0,7),
     await issuedFee(client,session.orgId,statement.id));
   if (calc.currency !== statement.currency || calc.start !== statement.period_start || calc.end !== statement.period_end) throw new Error("Statement period mismatch");
   return { detail: buildStatementDetail(statement.id, calc), calc };
+}
+
+/** MGT-182-AC9: what a correction of this report would count of each payment, or null when its amounts can't be worked out. It runs the real
+ * calculation and saves nothing, so 月結 never holds a month for a report that nobody can correct, or one that still fits.
+ * A database that is busy or too slow is no answer, so that error goes on. The caller has checked who may read the reports. */
+export async function correctionReceipts(client: Client, orgId: string, statementId: string) {
+  await client.query("SAVEPOINT correction_calculates");
+  try {
+    const statement = await statementFor(client, { orgId }, statementId);
+    if (statement?.status !== "issued") return null;
+    return (await calculateSnapshot(client, { orgId }, statement)).detail.receipts;
+  } catch (error) {
+    await client.query("ROLLBACK TO SAVEPOINT correction_calculates");
+    if (/^(08|40|55|57)/.test(sqlStateForLog(error) ?? "")) throw error;
+    return null;
+  } finally {
+    await client.query("RELEASE SAVEPOINT correction_calculates");
+  }
 }
 
 export async function recordStatementVersion(session: Session, input: RecordStatementVersionInput) {
@@ -118,6 +141,9 @@ export async function recordStatementVersion(session: Session, input: RecordStat
   // An advisory-lock wait does not refresh a repeatable-read snapshot. Retry
   // the whole calculation after a competing version commits, never just INSERT.
   for (let attempt = 0; attempt < 3; attempt++) {
+    // Takes the whole version back. A savepoint can't: the version's amounts are only accepted in the transaction that made it.
+    const stop = new FlowError("errors.statementPreviewChanged");
+    let warning: {state:"too_much";seen:string;notes:string[]} | undefined;
     try {
       return await tx(session.userId,async client => withEffectiveAuthority(client, session, "stmt.generate", async () => {
         if (!await ownerNetLedgerEnabled(client,session.orgId) || !await currentOwnerTransferStaff(client,session)) return unavailable;
@@ -142,10 +168,17 @@ export async function recordStatementVersion(session: Session, input: RecordStat
         const result = await client.query<{id:string}>(`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb)::text AS id`,
           [statement.id,input.requestId,input.reason,JSON.stringify(detail.snapshot)]);
         await appendStatementDetail(client, statement.id, result.rows[0].id, calc, detail);
+        const tooMuch = await correctAfterVersion(client, session.orgId, statement.id);
+        // Staff read it before the version is issued. Until then nothing of it is kept.
+        if (tooMuch.length && input.seen !== tooMuchToken(tooMuch)) {
+          warning = {state:"too_much",seen:tooMuchToken(tooMuch),notes:tooMuch.map(found => tooMuchText(found, session.locale))};
+          throw stop;
+        }
         await produceNotificationEvent(client,session.orgId,"statement_version",result.rows[0].id);
         return {state:"recorded" as const,versionId:result.rows[0].id};
       }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read"});
     } catch (error) {
+      if (error === stop && warning) return warning;
       const cause = error instanceof Error ? error.cause as {code?:string;constraint?:string} | undefined : undefined;
       const concurrentVersion = cause?.code === "23505" && [
         "b014_statement_versions_org_id_statement_id_version_no_key",

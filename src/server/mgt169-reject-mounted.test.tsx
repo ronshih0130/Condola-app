@@ -75,7 +75,7 @@ test("MGT-169 reject panel mounted: entry, validation and focus, cancel, failure
       b.onResolve({ filter: /b169-actions$/ }, () => ({ path: "actions", namespace: "stub" }));
       b.onLoad({ filter: /^next-navigation$/, namespace: "stub" }, () => ({ contents: "export const useRouter = () => ({ replace: href => { window.replaced.push(href); }, refresh() {}, push() {} });", loader: "js" }));
       b.onLoad({ filter: /^next-link$/, namespace: "stub" }, () => ({ contents: "import React from 'react'; export const useLinkStatus = () => ({ pending: false }); export default function Link({ href, scroll, children, ...rest }) { return React.createElement('a', { href, ...rest, onClick: e => e.preventDefault() }, children); }", loader: "js", resolveDir: process.cwd() }));
-      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const rejectReportAction = () => { throw new Error('real action used'); };", loader: "js" }));
+      b.onLoad({ filter: /^actions$/, namespace: "stub" }, () => ({ contents: "export const rejectReportAction = () => { throw new Error('real action used'); }; export const samePaymentAction = rejectReportAction;", loader: "js" }));
     } }],
   });
   assert.doesNotMatch(bundle.outputFiles[0].text, /rejectPayment|SELECT |pg_advisory/, "no server code in the browser bundle");

@@ -36,4 +36,6 @@ test("B137 batch locks distinct owner hashes in sorted order before applying eve
   const locks = source.indexOf("for (const hash of hashes) await c.query");
   const events = source.indexOf("for (const { e, hash } of hashedEvents)");
   assert.ok(locks >= 0 && events > locks, "B137 canonical locks precede original-order event application");
+  const waiting = source.indexOf("app.line_friend_event(");
+  assert.ok(waiting > 0 && waiting < locks, "PLT-55 a join locks its own row before the person, so an event does too");
 });

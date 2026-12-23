@@ -31,6 +31,9 @@ export const BILL_GAP_DESCRIPTION = "電費（帳單差額）";
 /** MGT-198-AC4: the whole Taipower bill, when the company pays it. It replaces the three descriptions above for its registration. */
 export const TAIPOWER_BILL_DESCRIPTION = "台電帳單";
 
+/** MGT-220-AC5: the change log's reason when a month's electricity is registered again. The cost's page finds the change by it. */
+export const REREGISTERED_REASON = "重新登記電費";
+
 const SIGNED_OWNER_DESCRIPTIONS = new Set<string>([PUBLIC_ELECTRICITY_DESCRIPTION, BILL_GAP_DESCRIPTION]);
 
 /**
@@ -50,6 +53,8 @@ export async function syncVacantOwnerExpense(
     incurredOn: string;
     amountMinor: number;
     description?: string;
+    /** For the change log; without it, the texts used so far. */
+    reason?: string;
     /** The later month this cost counts in, from placeLateCost (null: its own). */
     reportMonth?: string | null;
     /** MGT-198: the bill's own first and last day, and the later month it counts in (null: its own month). */
@@ -87,7 +92,7 @@ export async function syncVacantOwnerExpense(
   const writtenDescription = expenseDescriptionToWrite(description, existing?.description ?? null);
   if (amount === 0) {
     if (!existing) return { changed: false };
-    await voidOwnerExpense(client, session.orgId, existing, "作廢空房電費");
+    await voidOwnerExpense(client, session.orgId, existing, input.reason ?? "作廢空房電費");
     return { changed: true };
   }
   if (
@@ -98,7 +103,7 @@ export async function syncVacantOwnerExpense(
   ) {
     return { changed: false };
   }
-  await client.query(`SELECT set_config('app.change_reason', $1, true)`, ["空房電費"]);
+  await client.query(`SELECT set_config('app.change_reason', $1, true)`, [input.reason ?? "空房電費"]);
   const currency = input.currency.trim();
   // Worked out once and kept: a correction never moves the bill to another month.
   const reportMonth = existing ? existing.report_month : input.bill?.reportMonth ?? input.reportMonth ?? null;
@@ -190,9 +195,9 @@ async function voidOwnerExpense(
 }
 
 /** Same shape as a staff expense: expense debit, owner payable credit. */
-async function postExpenseLedger(
+export async function postExpenseLedger(
   client: Client,
-  session: Session,
+  by: { orgId: string; userId: string },
   row: { expenseId: string; propertyId: string; currency: string; incurred: string; amount: number; description: string },
 ) {
   const txn = await one<{ id: string }>(
@@ -200,16 +205,16 @@ async function postExpenseLedger(
     `INSERT INTO ledger_transactions (
        org_id, property_id, kind, currency, effective_date, description, source_table, source_id, created_by
      ) VALUES ($1,$2,'expense',$3,$4,$5,'expenses',$6,$7) RETURNING id::text`,
-    [session.orgId, row.propertyId, row.currency, row.incurred, row.description, row.expenseId, session.userId],
+    [by.orgId, row.propertyId, row.currency, row.incurred, row.description, row.expenseId, by.userId],
   );
   await client.query(
     `INSERT INTO ledger_entries (org_id, transaction_id, account, amount_minor, currency, property_id, memo)
      VALUES ($1,$2,'expense',$3,$4,$5,$6), ($1,$2,'owner_payable',$7,$4,$5,$6)`,
-    [session.orgId, txn.id, row.amount, row.currency, row.propertyId, row.description, -row.amount],
+    [by.orgId, txn.id, row.amount, row.currency, row.propertyId, row.description, -row.amount],
   );
   await client.query(`UPDATE expenses SET ledger_transaction_id = $2 WHERE id = $1 AND org_id = $3`, [
     row.expenseId,
     txn.id,
-    session.orgId,
+    by.orgId,
   ]);
 }

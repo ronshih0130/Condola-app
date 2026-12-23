@@ -44,6 +44,16 @@ test("posts the code and PKCE verifier to the LINE token endpoint and returns id
   assert.equal(params.get("code_verifier"), input.verifier);
 });
 
+test("PLT-55 the access token goes only to a caller that asks for it, and only with a valid answer", async () => {
+  const given: string[] = [], onAccessToken = (value: string) => { given.push(value); };
+  const answer = (body: object) => createLineCodeExchange({ fetch: async () => jsonResponse(body), resolveSecret })({ ...input, onAccessToken });
+  assert.equal(await answer({ id_token: "header.payload.sig", access_token: "short-lived" }), "header.payload.sig");
+  assert.deepEqual(given.splice(0), ["short-lived"]);
+  assert.equal(await answer({ id_token: "header.payload.sig" }), "header.payload.sig");
+  await assert.rejects(answer({ access_token: "short-lived" }));
+  assert.deepEqual(given, []);
+});
+
 test("maps provider failures to 503 line_unavailable", async () => {
   await assertUnavailable(async () => jsonResponse({ error: "invalid_grant" }, 400));
   await assertUnavailable(async () => jsonResponse({ error: "boom" }, 500));

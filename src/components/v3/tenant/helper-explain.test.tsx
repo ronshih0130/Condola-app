@@ -6,21 +6,23 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { helperDraftInput } from "@/server/b088-visit-rules";
 import { helperTenantAudience } from "@/server/helper-report";
 import { handoffReturnPath } from "@/server/line/handoff-return";
-import { HELPER_PATHS, helperLinks } from "@/server/line/helper/links";
+import { HELPER_PATHS, helperLinks, helperSheetPath } from "@/server/line/helper/links";
 import { helperExplainCopy } from "@/i18n/lanes/line-helper";
 import type { Session } from "@/server/types";
 import { HelperExplainPage } from "./helper-explain";
 import { NewRepairVisitForm } from "./repair-new-visit";
 
 test("PLT-69 the page explains and asks nothing: no button, no form, nothing to save", () => {
-  const html = renderToStaticMarkup(<HelperExplainPage />);
-  const { title, say, steps, danger, small, privacy } = helperExplainCopy;
-  for (const text of [title, ...say, ...steps, ...danger, ...small, privacy, 'href="/privacy"']) assert.ok(html.includes(text), text);
-  assert.match(html, /Anthropic.*美國/);
-  assert.doesNotMatch(html, /<(button|form|input|select)\b|使用 AI 整理|改用自行填寫/);
+  for (const [locale, us] of [["zh-TW", /Anthropic.*美國/], ["en", /Anthropic.*United States/]] as const) {
+    const html = renderToStaticMarkup(<HelperExplainPage locale={locale} />).replaceAll("&#x27;", "'").replaceAll("&quot;", '"');
+    const { title, say, steps, danger, small, privacy } = helperExplainCopy[locale];
+    for (const text of [title, ...say, ...steps, ...danger, ...small, privacy, 'href="/privacy"']) assert.ok(html.includes(text), text);
+    assert.match(html, us);
+    assert.doesNotMatch(html, /<(button|form|input|select)\b|使用 AI 整理|改用自行填寫/);
+  }
 });
 test("PLT-78-AC6 the page has no app navigation, and its frame asks for none of the shell's data", () => {
-  const layout = readFileSync("src/app/t/layout.tsx", "utf8"), bare = layout.indexOf('if (path === "/t/helper")');
+  const layout = readFileSync("src/app/t/layout.tsx", "utf8"), bare = layout.indexOf('if (path === "/t/helper" || path === "/t/repair/new")');
   for (const before of ["await requireCurrentConsent(", "await guardEffectiveSession(", "await brandV3EnabledForOrg("]) assert.ok(layout.indexOf(before) > 0 && layout.indexOf(before) < bare, before);
   for (const after of ["await tenantLineEntryEnabled(", "<TenantShellV3"]) assert.ok(layout.indexOf(after) > bare, after);
   assert.doesNotMatch(layout.slice(bare, layout.indexOf("</>;", bare)), /Link|nav|Shell/);
@@ -38,23 +40,23 @@ test("PLT-69 only a tenant, on staging, before the end of the test", () => {
   for (const over of [{ CONDOLA_ENV: "production" }, { HELPER_GROUP_TEST_UNTIL: undefined }, { HELPER_GROUP_TEST_UNTIL: "2026-12-21T00:00:00Z" }])
     assert.equal(helperTenantAudience(person("tenant"), { ...env, ...over }, now), false);
 });
-test("PLT-60 the three button addresses: fixed, for tenants only, and naming nobody", () => {
+test("PLT-60 the button addresses: fixed, for tenants only, and naming nobody", () => {
   const org = "11111111-1111-4111-8111-111111111111";
   for (const path of Object.values(HELPER_PATHS)) {
     assert.equal(handoffReturnPath("tenant", path), path);
     assert.equal(handoffReturnPath("owner", path), null); assert.equal(handoffReturnPath("vendor", path), null);
     assert.equal(handoffReturnPath("tenant", `${path}${path.includes("?") ? "&" : "?"}x=1`), null);
   }
-  for (const mode of ["unified", "legacy"] as const) for (const [name, url] of Object.entries(helperLinks({ mode, liffId: "1234567890-local" }, org))) {
+  for (const mode of ["unified", "legacy"] as const) for (const [name, url] of Object.entries(helperLinks({ mode, liffId: "1234567890-local" }, { orgId: org, setupId: org }))) {
     const params = new URL(url!).searchParams;
-    assert.equal(params.get("next"), HELPER_PATHS[name as keyof typeof HELPER_PATHS]);
+    assert.equal(params.get("next"), { ...HELPER_PATHS, form: helperSheetPath(org) }[name]);
     assert.deepEqual([...params.keys()].sort(), mode === "unified" ? ["next", "org", "portal"] : ["next", "org"]);
   }
-  assert.deepEqual(helperLinks(null, org), { explain: null, form: null, repairs: null });
+  assert.deepEqual(helperLinks(null, { orgId: org, setupId: org }), { explain: null, form: null, repairs: null });
 });
 test("PLT-60 「修改」 fills the existing form without its error line, and never chooses how the visit happens", () => {
   const labels = { heading: "h", short: "s", titlePlaceholder: "", detail: "d", submit: "go", required: "r", visitLabel: "v", home: "home", entry: "entry",
-    entryNote: "n", slotsLabel: "sl", slots: [{ value: "weekend", label: "週末" }, { value: "weekday_day", label: "平日白天" }], saveFailed: "f", retry: "t" };
+    entryNote: "n", nobodyHome: "h", slotsLabel: "sl", slots: [{ value: "weekend", label: "週末" }, { value: "weekday_day", label: "平日白天" }], saveFailed: "f", retry: "t", refused: {} };
   const html = renderToStaticMarkup(<NewRepairVisitForm leaseId="l" requestId="request" action={async state => state} labels={labels}
     prefill={{ repairCategory: "冷氣", category: "", title: "冷氣：不冷", description: "冷氣：不冷，昨天", visit: "", slots: ["weekend"], requestId: "" }} />);
   assert.match(html, /value="冷氣：不冷"/); assert.match(html, />冷氣：不冷，昨天<\/textarea>/); assert.match(html, /name="requestId" value="request"/);

@@ -1,21 +1,29 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
+import { TERMS_CHANGED } from "@/lib/shown-terms";
 import { LegalConsentCheckbox } from "./consent-check";
 import { PendingSubmit } from "./pending-submit";
 import { useT } from "./locale";
+import { useShownTerms } from "./shown-terms";
 import { actionPreviewCode, actionStartSignup } from "@/server/signup-actions";
 
-export function SignupForm({ error, unitQr }: { error?: string; unitQr?: string }) {
+export function SignupForm({ shown, error, unitQr }: { shown: string; error?: string; unitQr?: string }) {
   const t = useT();
   const [code, setCode] = useState("");
   const [note, setNote] = useState("");
   const [bad, setBad] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [consentError, setConsentError] = useState(error === "consent");
+  const untick = useCallback(() => {
+    setAgreed(false);
+    setConsentError(false);
+  }, []);
+  const terms = useShownTerms(shown, untick);
   return (
     <form
-      action={actionStartSignup}
+      ref={terms.ref}
+      action={async (form) => { await terms.send(() => actionStartSignup(form)); }}
       className="col"
       onSubmit={(event) => {
         if (agreed) return;
@@ -41,7 +49,7 @@ export function SignupForm({ error, unitQr }: { error?: string; unitQr?: string 
         <div className="alert bad">{t("i_email")}</div>
       ) : error === "consent" ? (
         <div className="alert bad" data-testid="signup-consent-error">{t("i_signup_consent_error")}</div>
-      ) : error ? (
+      ) : error && error !== TERMS_CHANGED ? (
         <div className="alert bad">{t("i_required")}</div>
       ) : null}
       <div className="fg">
@@ -105,6 +113,8 @@ export function SignupForm({ error, unitQr }: { error?: string; unitQr?: string 
         ) : null}
       </div>
       <LegalConsentCheckbox
+        shown={terms.shown}
+        changed={terms.refusal?.change ?? (error === TERMS_CHANGED || terms.reopened ? "unknown" : undefined)}
         variant="service"
         checked={agreed}
         onChange={(value) => {

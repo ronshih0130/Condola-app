@@ -10,6 +10,7 @@ import { consentCoversCurrent, readConsent } from "@/server/consent";
 import { consentNextPath } from "@/server/consent-gate";
 import { roleHomeForSession } from "@/server/role-home-v3";
 import { readSession, requestPrefs } from "@/server/session";
+import { shownTerms } from "@/server/shown-terms";
 import { InviteShellV3 } from "@/components/v3/invite/invite-shell";
 import { inviteAcceptCopy } from "@/i18n/lanes/brand-v3-invite-accept";
 import { inviteConsentBrand } from "@/server/invite-identity";
@@ -27,10 +28,11 @@ export default async function PortalConsentPage({ searchParams }: { searchParams
   if (consentCoversCurrent(await readConsent(session.userId))) redirect(next);
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
+  const shown = await shownTerms();
   if (await pageBrandV4(session.orgId)) {
     return (
       <GateV4>
-        <ConsentGateForm action={actionAcceptPortalConsent} variant="portal" next={next} error={params.error} titleKey="i_portal_consent_title" marker={params.v === "3" ? "3" : undefined} look="v4" />
+        <ConsentGateForm action={actionAcceptPortalConsent} shown={shown} variant="portal" next={next} error={params.error} titleKey="i_portal_consent_title" marker={params.v === "3" ? "3" : undefined} look="v4" />
       </GateV4>
     );
   }
@@ -42,7 +44,7 @@ export default async function PortalConsentPage({ searchParams }: { searchParams
     return (
       <InviteShellV3 brand={copy.brand} context={copy.context.replaceAll("{company}", v3.firm)} title={copy.title.replaceAll("{company}", v3.firm)}>
         <div className="inv-v3-other">
-          <ConsentGateForm action={actionAcceptPortalConsent} variant="portal" next={next} error={params.error} titleKey="i_portal_consent_title" marker="3" />
+          <ConsentGateForm action={actionAcceptPortalConsent} shown={shown} variant="portal" next={next} error={params.error} titleKey="i_portal_consent_title" marker="3" />
         </div>
       </InviteShellV3>
     );
@@ -50,7 +52,7 @@ export default async function PortalConsentPage({ searchParams }: { searchParams
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />
-      <ConsentGateForm action={actionAcceptPortalConsent} variant="portal" next={next} error={params.error} titleKey="i_portal_consent_title" />
+      <ConsentGateForm action={actionAcceptPortalConsent} shown={shown} variant="portal" next={next} error={params.error} titleKey="i_portal_consent_title" />
     </div>
   );
 }
