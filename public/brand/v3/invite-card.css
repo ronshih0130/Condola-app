@@ -31,3 +31,13 @@ html[data-brand="v2"][data-brand-v3] .v3-invite-qr svg { width:min(280px,100%); 
 
 /* R18-SIGN-WAITJOIN: controls stay within the corresponding signer row, without a second card. */
 html[data-brand="v2"][data-brand-v3] .v3-invite-inline { flex-basis:100%; min-width:0; display:grid; gap:8px; }
+
+/* PLT-77: 「已加入」, 「取消這次加入」 and what stays on the page afterwards. */
+html[data-brand="v2"][data-brand-v3] .v3-join-notice { margin:0; padding:16px; overflow-wrap:anywhere; background:var(--c-tint-soft); border-radius:var(--r-lg); }
+html[data-brand="v2"][data-brand-v3] :is(.v3-join-records,.v3-join-visits) { display:grid; gap:8px; margin:0; padding:0; list-style:none; overflow-wrap:anywhere; }
+html[data-brand="v2"][data-brand-v3] .v3-join-records { color:var(--c-text-2); font-size:14px; }
+html[data-brand="v2"][data-brand-v3] .v3-join-visits li { display:flex; flex-wrap:wrap; gap:4px 16px; align-items:center; justify-content:space-between; }
+html[data-brand="v2"][data-brand-v3] .v3-join-visits a { display:inline-flex; align-items:center; min-height:44px; color:var(--c-primary); text-decoration:underline; }
+html[data-brand="v2"][data-brand-v3] .v3-join-reason { display:grid; gap:8px; margin-bottom:8px; }
+html[data-brand="v2"][data-brand-v3] .v3-join-reason textarea { width:100%; box-sizing:border-box; min-height:88px; padding:10px 12px; font:inherit; color:var(--c-text); background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-md); }
+html[data-brand="v2"][data-brand-v3] .v3-invite-dialog :is(button,textarea):focus-visible { outline:2px solid var(--c-focus); outline-offset:3px; }

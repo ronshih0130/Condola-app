@@ -8,7 +8,8 @@ import type {Locale} from "../../../i18n";
 import type {M176Account,M176StaffView,M176PortalView,PayeeMode,M176Answer} from "../../../server/mgt176-payee";
 import {payeeSuffix} from "../../../server/payee-rules";
 
-import {payeeTitle} from "../../../server/mgt176-copy";
+import {payeeReplaced,payeeTitle,payeeToChoose} from "../../../server/mgt176-copy";
+import {plt77} from "../../../i18n/lanes/brand-v3-plt77";
 const company="匯到公司帳戶", owner="直接匯給屋主", choiceLabel="匯到哪個帳戶";
 const bank=(a:M176Account|null|undefined)=>a ? [a.bank_name??"",a.bank_code ? `（${a.bank_code}）` : ""].join("") : "—";
 const suffix=(a:M176Account)=>payeeSuffix(a.account_last5) ?? "—";
@@ -48,7 +49,8 @@ export function AccountChoices({accounts,selected,onSelect,disabled=false}:{acco
 export function StaffPayeeSettings({view,kind,target,locale}:{view:M176StaffView;kind:"owner"|"property";target:string;locale:Locale}) {
   const router=useRouter(), c=brandV3CustodianCopy(locale);
   const dialog=useRef<HTMLDialogElement>(null),titleId=useId();
-  const initialMode:PayeeMode=view.mode==="inherit"&&view.coowned ? "owner":view.mode;
+  const again=payeeToChoose(view);
+  const initialMode:PayeeMode=view.mode==="inherit"&&(view.coowned||again) ? "owner":view.mode;
   const [mode,setMode]=useState<PayeeMode>(initialMode),[accountId,setAccount]=useState(view.accountId);
   const [accounts,setAccounts]=useState(view.accounts),[add,setAdd]=useState(false),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const next=mode==="owner"?accounts.find(a=>a.id===accountId):mode==="inherit"?view.inherited:view.company;
@@ -56,15 +58,16 @@ export function StaffPayeeSettings({view,kind,target,locale}:{view:M176StaffView
   const needsConfirmation=!!(view.previous?.owner_contact_id || next?.owner_contact_id);
   async function save(confirmed:boolean) {
     setBusy(true);setError("");
-    const r=await post({op:"save",kind,target,mode,accountId:mode==="owner"?accountId:null,version:view.version,previousAccountId:view.previous?.id??null,confirmed});
+    const r=await post({op:"save",kind,target,mode,accountId:mode==="owner"?accountId:null,version:view.version,previousAccountId:payeeReplaced(view),confirmed});
     setBusy(false);setConfirm(false);dialog.current?.close();
     if(r.status==="ok") {router.refresh();}
     else setError(r.status==="conflict"?c.conflict:c.failed);
   }
   return <><CustodianStyles/><section className="card v3-custodian" data-testid="m176-staff">
-    <div className="v3-custodian-row"><h2>{payeeTitle}</h2>{kind==="property"&&<button type="button" role="switch" aria-label={payeeTitle} aria-checked={mode!=="inherit"} disabled={view.coowned||!view.canEdit||busy} className="btn v3-custodian-switch" onClick={()=>{
+    <div className="v3-custodian-row"><h2>{payeeTitle}</h2>{kind==="property"&&<button type="button" role="switch" aria-label={payeeTitle} aria-checked={mode!=="inherit"} disabled={view.coowned||again||!view.canEdit||busy} className="btn v3-custodian-switch" onClick={()=>{
       setMode(mode==="inherit"?(view.resolvedMode==="owner"?"owner":"company"):"inherit");
     }}>{mode==="inherit"?c.follow:c.override}</button>}</div>
+    {again&&<p role="status" data-testid="m176-again">{plt77.payee}</p>}
     {kind==="property"&&<p>{view.coowned?"屋主設定：共有物件需在此設定":("屋主設定："+(view.inherited?.owner_contact_id?owner:company))}</p>}
     {kind==="property"&&mode==="inherit"&&view.previous&&<p>{masked(view.previous)}</p>}
     {(kind==="owner"||mode!=="inherit")&&<fieldset className="v3-custodian-choices" disabled={!view.canEdit||busy}>
