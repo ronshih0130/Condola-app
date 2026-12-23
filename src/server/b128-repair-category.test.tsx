@@ -236,7 +236,15 @@ test("TEN-56-AC11: migration is transactional, bounded, nullable and constrained
   assert.doesNotMatch(sql, /\b(?:UPDATE|GRANT|REVOKE|FUNCTION|NOT NULL|DEFAULT|DISABLE)\b/i);
   const page = "src/app/t/repair/page.tsx";
   // Spec-Change: TEN-64-AC7 — a Brand 3.0 page opens the company of the lease it shows; the page is otherwise the one below.
-  const added = ['import { openLeaseCompany } from "@/lib/lease-open";\n', '    openLeaseCompany(session, lease, "/t/repair");\n'];
+  const added = ['import { openLeaseCompany } from "@/lib/lease-open";\n', '    if (!helper?.lease) openLeaseCompany(session, lease, "/t/repair");\n'];
   for (const line of added) assert.equal(source(page).split(line).length, 2, line);
-  assert.equal(added.reduce((text, line) => text.replace(line, ""), source(page)), execFileSync("git", ["show", `${BASE}:${page}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
+  assert.equal(added.reduce((text, line) => text.replace(line, ""), source(page)), execFileSync("git", ["show", `${BASE}:${page}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";')
+    // Spec-Change: PLT-78-AC4 under brand_v3 only, a link from the LINE group opens the group's lease; the v2 page below is unchanged.
+    .replace('import { TenantRepairV3Route }', 'import { helperLink, type RepairParams, TenantRepairV3Route }')
+    .replace("  const { session, lease } = scope?.state === \"ok\" ? { session: current, lease: scope.lease } : await", `  // PLT-78-AC4: a link from the LINE group is about that group's lease, also for a tenant with several. It never uses the picker's.
+  const asked: RepairParams = scope?.state === "none" ? await searchParams : {};
+  const helper = asked.new === "helper" || asked.view === "list" || asked.id ? await helperLink(current, asked) : null;
+  const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease }
+    : helper?.lease ? { session: current, lease: helper.lease } : await`)
+    .replace("company={lease.firm_name} params={params}\n", "company={lease.firm_name} params={params} {...(helper ? { helper } : {})}\n"));
 });

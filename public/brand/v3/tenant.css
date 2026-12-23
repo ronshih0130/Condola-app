@@ -110,6 +110,7 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dl > div:last
 html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dd,
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dd { margin:0; overflow-wrap:anywhere; }
 
+
 /* ===== B-090 slice 3: RT-REPAIR 報修 list + progress (TEN-56-AC4/AC5, read part) and RT-LEASE 我的租約 (TEN-57-AC1,
    read part). Frames 「報修・進度（師傅想約時間）」 and 「更多・我的租約（快到期）」 (tenant round, approved 2026-11-15).
    Own scopes .v3-tenant-repair / .v3-tenant-lease; tokens only. No solid button of its own on either page. ===== */
@@ -164,3 +165,7 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-category { border:0
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-category-chip { font:inherit; color:var(--c-text); background:var(--c-surface); border:1px solid var(--c-border-strong); border-radius:var(--r-pill); padding:8px 16px; min-height:44px; cursor:pointer; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-category-chip[aria-pressed="true"] { background:var(--c-primary); color:var(--c-on-primary); }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-repair .t-rp-category-chip:focus-visible { outline:2px solid var(--c-focus); outline-offset:3px; }
+
+/* PLT-78-AC6: 「小幫手可以幫你做什麼」, opened from LINE without the app's navigation. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair-frame { box-sizing:border-box; width:100%; max-width:640px; margin:0 auto; padding:16px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-repair-frame h1.t-rp-lead { padding:0; background:none; }

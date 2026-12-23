@@ -2,7 +2,7 @@
 
 import { cookieName, LEASE_COOKIE, TENANT_FOCUS_COOKIE } from "@/lib/cookie-names";
 import { repairCategoryInput } from "./b128-repair-category";
-import { helperDraftInput } from "./b088-visit-rules";
+import { helperDraftInput, repairReturn } from "./b088-visit-rules";
 import { paymentReturnTo } from "./payment-return-to";
 import { tenantPayHome } from "../lib/tenant-pay-home";
 
@@ -454,7 +454,7 @@ export async function actionStatement(formData: FormData) {
 export async function actionTicket(formData: FormData) {
   await requireCurrentConsent();
   const leaseId = text(formData.get("leaseId"));
-  const back = text(formData.get("returnTo")) === "staff" ? "/m/tickets" : "/t/repair";
+  const back = text(formData.get("returnTo")) === "staff" ? "/m/tickets" : repairReturn(formData);
   try {
     const session = await guardEffectiveSession(await getSession(), "tickets.update");
     const id = await createTicket(session, {
@@ -466,7 +466,7 @@ export async function actionTicket(formData: FormData) {
       description: text(formData.get("description")),
       priority: text(formData.get("priority")) || "normal",
     });
-    redirect(back === "/m/tickets" ? `/m/tickets/${id}` : `/t/repair?done=1&id=${id}`);
+    redirect(back === "/m/tickets" ? `/m/tickets/${id}` : repairReturn(formData, id));
   } catch (error) {
     bounce(back, error);
   }

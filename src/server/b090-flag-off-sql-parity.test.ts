@@ -353,6 +353,10 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
       : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';")
+        // Spec-Change: TEN-64 (CoS, 2026-12-23) — on an ended lease somebody who didn't sign reads their own reports without the balance's note.
+        .replace("allowReport = true, v3 = false }:", "allowReport = true, balance = true, v3 = false }:")
+        .replace("allowReport?: boolean; v3?: boolean }", "allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; v3?: boolean }")
+        .replace('    <p className="small">{t.currentBillNote}</p>\n', '    {balance ? <p className="small">{t.currentBillNote}</p> : null}\n')
       : file === "src/server/payee.ts" ? withRefusedPayeeSave(show(PAY_BASE, file))
       : file === "src/components/dialogs.tsx" ? withEndedLeaseDialog(show(PAY_BASE, file))
       // Spec-Change: TEN-59-AC1 — nothing about the account for somebody who may not see it (one edit).
@@ -699,6 +703,10 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         // Spec-Change: PLT-60 (Ron 2026-12-22, one staging test) — forward the LINE group draft a tenant's form was opened from; absent on every other form.
         .replace('import { repairCategoryInput } from "./b128-repair-category";\n', '$&import { helperDraftInput } from "./b088-visit-rules";\n')
         .replace('      ...repairCategoryInput(formData),\n', '$&      ...helperDraftInput(formData),\n')
+        // Spec-Change: PLT-78-AC4 a form opened from the LINE group returns to the group's lease; every other form as before.
+        .replace('import { helperDraftInput } from', 'import { helperDraftInput, repairReturn } from')
+        .replace('"staff" ? "/m/tickets" : "/t/repair";\n  try {\n    const session = await guardEffectiveSession(await getSession(), "tickets.update");\n    const id = await createTicket(', '"staff" ? "/m/tickets" : repairReturn(formData);\n  try {\n    const session = await guardEffectiveSession(await getSession(), "tickets.update");\n    const id = await createTicket(')
+        .replace('`/m/tickets/${id}` : `/t/repair?done=1&id=${id}`', '`/m/tickets/${id}` : repairReturn(formData, id)')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
         // Spec-Change: TEN-59-AC1 — a tenant's report leads back to the page it was sent from: 繳款, or the ended lease's own page.

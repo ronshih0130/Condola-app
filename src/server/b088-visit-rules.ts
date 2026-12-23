@@ -130,6 +130,11 @@ export function helperDraftInput(formData: FormData): { helperDraft?: string } {
   const value = formData.get("helperDraft");
   return typeof value === "string" ? { helperDraft: value } : {};
 }
+/** Where a repair form leads afterwards. One opened from the LINE group stays with the group's lease, also for a tenant with several. */
+export const repairReturn = (formData: FormData, sent?: string) => {
+  const helper = formData.get("from") === "helper";
+  return sent ? `/t/repair?done=1&id=${sent}${helper ? "&new=helper" : ""}` : `/t/repair${helper ? "?new=helper" : ""}`;
+};
 const field = (value: FormDataEntryValue | null) => (typeof value === "string" ? value : "");
 export function repairDraft(formData: FormData): RepairDraft {
   return {
