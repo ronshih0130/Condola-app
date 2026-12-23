@@ -4,6 +4,7 @@ import { logServerError } from "@/server/errors";
 import { runEsignDisposal } from "@/server/esign/disposal-cron";
 import { expireLeases } from "@/server/lease-expiry";
 import { purgeHelper } from "@/server/line/helper/purge";
+import { expireLineRecords } from "@/server/line/retention";
 import { runDueIdDocuments } from "@/server/id-docs";
 import { sweepVendorPhotos } from "@/server/b097-vendor-photos";
 
@@ -48,8 +49,6 @@ export async function POST(request: Request) {
   }
   const params = new URL(request.url).searchParams;
   const dryRun = params.get("dry_run") === "1";
-  // VEN-29-AC4a: photos of finished work that no report sent, after the vendor's job has ended. It never throws.
-  if (!dryRun && params.get("maintenance") === "1") await sweepVendorPhotos();
   // PLT-60: the group helper's expired rows go first and on their own. It never throws, and nothing below can skip it.
   if (!dryRun && params.get("maintenance") === "1") await purgeHelper();
   try {
@@ -59,5 +58,10 @@ export async function POST(request: Request) {
   } catch (error) {
     logServerError("purge-id-documents", error);
     return NextResponse.json({ error: "purge_failed" }, { status: 500 });
+  } finally {
+    // Last, so it cannot delay the work above, and also when that failed. It never throws.
+    if (!dryRun && params.get("maintenance") === "1") await expireLineRecords();
+    // VEN-29-AC4a, after it for the same reason: photos of finished work that no report sent, once the vendor's job has ended. It never throws either.
+    if (!dryRun && params.get("maintenance") === "1") await sweepVendorPhotos();
   }
 }
