@@ -173,7 +173,8 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   const copy = brandV3TenantPayCopy(locale);
   const { pay } = view;
   const badge = badgeOf(pay.badge, view.currency, locale);
-  const single = singleOwnPending(view);
+  // The waiting line carries 修改／撤回 of a single report; once nothing is owed there is no such line and the list carries them.
+  const single = pay.waiting ? singleOwnPending(view) : null;
   // CoS 12/21: a confirmed report is corrected through the company, which relays to an owner-direct payee.
   const actions: HistoryActions = { enabled: view.editEnabled === true, company, home: view.home,
     pending: new Set((view.ownPending ?? []).filter(r => r.id !== single?.id).map(r => r.id)) };

@@ -258,7 +258,7 @@ for (const v3 of [true, false]) {
     as(occupant); assert.match(await pay(), new RegExp(ACCOUNT), "within the days");
     await sql("UPDATE leases SET end_date='2025-06-30' WHERE id=$1", [running]);
     const after = await pay();
-    assert.ok(after.includes(v3 ? "tenant-pay-bill" : "tenant-bill"), "the bill"); assert.doesNotMatch(after, new RegExp(ACCOUNT));
+    assert.ok(after.includes("1,000"), "the bill"); assert.doesNotMatch(after, new RegExp(ACCOUNT));
     for (const mark of NO_ACCOUNT) assert.ok(!after.includes(mark), mark);
     as(t); assert.match(await pay(), new RegExp(ACCOUNT), "the main tenant");
     await sql("UPDATE bank_accounts SET show_to_tenants=false WHERE org_id=$1 AND nickname='Synthetic'", [ORG_ID]);
