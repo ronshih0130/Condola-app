@@ -1,9 +1,11 @@
 // Spec-Change: PLT-59 PR 3 — successful flagged card joins now require both explicit consents.
 import { secondStepKey } from "./second-step-limit";
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
@@ -61,7 +63,7 @@ async function invite() {
  return { ...f, id, cookies: response.headers.get("set-cookie") ?? "" } as { flow: string; expiresAt: string; id: string; cookies: string };
 }
 async function accept(flow: string, fields: Record<string, unknown> = {}) {
- return handlers.accept(req("/api/line/invites/accept", { flow, idToken: jwt(), consentTextKey: "line.binding.v1", ...fields }));
+ return handlers.accept(req("/api/line/invites/accept", { flow, idToken: jwt(), consentTextKey: "line.binding.v1", shownTerms: await shownTerms(), ...fields }));
 }
 async function wizard() {
  const email = `plt59-${randomUUID()}@example.test`;

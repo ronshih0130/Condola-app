@@ -4,7 +4,6 @@ import {
 } from "@/lib/cookie-names";
 import { phoneOutsideLine } from "@/lib/line-phone";
 import { knownPermissionsHeader } from "@/lib/line-permissions";
-import { PRIVACY_VERSION, TERMS_VERSION } from "../legal-versions";
 import { openPhoneReturn, openPhoneTicks, phoneAlias, phoneCookieNames, phoneLoginFailure, phoneReturnFallback, phoneReturnPrefix, phoneReturnSeconds, phoneSlot, phoneState, phoneTicksSeconds, sealPhoneReturn, sealPhoneTicks } from "./phone-return";
 import { sendInviteEmailCode } from "./invite-email-code";
 import { inviteJoinPanel } from "./invite-join-panel";
@@ -23,6 +22,7 @@ import { resolveLocalLineSecret } from "./secrets";
 import { createLineCodeExchange } from "./oauth-exchange";
 import type { SecretResolver } from "./webhook";
 import { LineError, lineHash, rejectLine, type LinePersona } from "./login-token";
+import { LineTermsError, requireShownTerms } from "./line-terms";
 import { acceptLineLink, callbackLineLogin, createLineFlow, exchangeLineSession, flowOn, lineTransaction,
  inviteJoinViewOn, restartInviteJoin, listLineLinks, revokeLineIdentity, startLineLogin, pageAnswerAge, reportFriendship, preparePhoneLogin, recoverPhoneInvite, randomProof, stepUpLine, unlinkLine, type BrowserProof, type LineCodeExchange } from "./login-link";
 
@@ -75,7 +75,7 @@ function rememberedCompany(request: Request) {
 }
 export async function lineResponse(work: () => Promise<Response>) {
  try { return await work(); }
- catch (error) { return error instanceof LineError ? response({ error: error.code, ...(error.code === "contact_company" && error.company ? { company: error.company } : {}), ...(error.linked ? { linked: true } : {}) }, error.status) : response({ error: "line_unavailable" }, 503); }
+ catch (error) { return error instanceof LineError ? response({ error: error.code, ...(error.code === "contact_company" && error.company ? { company: error.company } : {}), ...(error.linked ? { linked: true } : {}), ...(error instanceof LineTermsError ? { terms: error.terms } : {}) }, error.status) : response({ error: "line_unavailable" }, 503); }
 }
 export function envGate() { if (!readLineConfig().platformEnabled) rejectLine(404, "not_found"); }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -171,23 +171,24 @@ async function prepareInvite(request: Request, b: Record<string, string>) {
 /** PLT-76-AC11. The boxes of the one card, for the attempt its button leads to. Nothing is recorded here. */
 async function tickInvite(request: Request, b: Record<string, string>) {
  if (b.purpose !== "invite" || !phoneState.test(b.state ?? "") || !["true", "false"].includes(b.agreed)
-  || Object.keys(b).some(k => !["purpose", "handoff", "state", "agreed", "terms", "privacy", "csrf"].includes(k))) rejectLine(400, "invalid_request");
+  || Object.keys(b).some(k => !["purpose", "handoff", "state", "agreed", "shownTerms", "csrf"].includes(k))) rejectLine(400, "invalid_request");
  const slot = phoneSlot(b.state), names = phoneCookieNames(slot), proof = browserProof(request, false, slot);
  csrfCheck(request, proof, b.csrf);
  const card = openPhoneReturn(slot, cookie(request, names.recovery));
  if (card?.trip !== 2) rejectLine(403, "csrf");
  const agreed = b.agreed === "true";
  if (agreed) {
-  if (b.terms !== TERMS_VERSION || b.privacy !== PRIVACY_VERSION) rejectLine(409, "consent_required");
+  await requireShownTerms(b.shownTerms);
   await lineTransaction(async c => {
    if ((await flowOn(c, cookie(request, names.flow) ?? "", proof)).verified_hash) rejectLine(409, "already_consumed");
   });
  }
  const res = response({ agreed });
- lineCookie(res, names.ticks, agreed ? sealPhoneTicks(slot, card.token) : "", true, agreed ? phoneTicksSeconds : 0);
+ lineCookie(res, names.ticks, agreed ? sealPhoneTicks(slot, card.token, b.shownTerms) : "", true, agreed ? phoneTicksSeconds : 0);
  return res;
 }
-/** Ticks this window may still use: same attempt, same invitation, current documents, under 15 minutes old. */
+/** Ticks this window may still use: same attempt, same invitation, under 15 minutes old. Whether their texts are still
+ * the served ones is for the caller: the page asks again, the join refuses. */
 export function phoneTicks(request: Request, slot: string) {
  const names = phoneCookieNames(slot), card = openPhoneReturn(slot, cookie(request, names.recovery));
  const ticks = openPhoneTicks(slot, cookie(request, names.ticks));
