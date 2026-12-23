@@ -26,7 +26,7 @@ import { verifyTotp } from "../totp";
 import { readLineConfig } from "./config";
 import type { SecretResolver } from "./webhook";
 import { providerUserHash } from "./identity-hash";
-import { captureVerifiedRecipientOn, friendPromptOn, withFriendChecks } from "./friend-check";
+import { captureVerifiedRecipientOn, friendCheckOn, friendPromptOn, withFriendChecks } from "./friend-check";
 import { decryptRecipient, encryptRecipient } from "./recipient-crypto";
 import { equalHash, lineHash, LineError, rejectLine, returnPath, type LinePersona, verifyLoginToken } from "./login-token";
 
@@ -785,7 +785,7 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
    channelId: ch.login_channel_id, secretRef: ch.login_channel_secret_ref });
   await verifyFlowOn(c, f, idToken, resolve, true);
   if (f.kind !== "login") {
-   const subject = await sealSubject(f);
+   const subject = await friendCheckOn(c, f.org_id) ? await sealSubject(f) : null;
    await refreshVerifiedRecipientOn(c, f);
    if (proof.phoneSlot) {
     // The invitation and flow are locked. Recheck both deadlines after provider I/O.

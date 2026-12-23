@@ -23,7 +23,7 @@ A second gap had the same effect. When LINE answers in the browser and the perso
 
 ## What the server does
 
-1. **Address.** After LINE's answer the browser gets the address sealed in an HttpOnly cookie for 15 minutes. It uses the same key and binding as the stored address. The join opens it only when it belongs to the person LINE confirmed. Nothing is added to the pending flow in the database.
+1. **Address.** After LINE's answer to an invitation the browser gets the address sealed in an HttpOnly cookie for 15 minutes. It uses the same key and binding as the stored address. The join opens it only when it belongs to the person LINE confirmed. Nothing is added to the pending flow in the database.
 2. **Question.** After a join or a LINE sign-in has committed, if the person is linked and not known as a friend, the server asks LINE once, after the response. Limit 3 seconds. No message is sent.
 3. **Yes** (200 with the same `userId`): the identity and its links are marked as a friend, with the time taken before the question, and the address is kept. An unfollow event that is newer wins.
 4. **Anything else** changes nothing: no "not a friend" is written from a 404. The next sign-in asks again, and a later follow event counts as before.
@@ -43,4 +43,4 @@ The add-friend setting of the LIFF app is separate and applies inside LINE only.
 
 ## Rollback
 
-Turn the platform row off: no question, and LINE's address is as before. The sealed cookie ends by itself. The three functions can stay.
+Turn the platform row off: no question, no cookie, and LINE's address is as before. The sealed cookie ends by itself. The three functions can stay.

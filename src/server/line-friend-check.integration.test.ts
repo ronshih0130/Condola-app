@@ -162,6 +162,7 @@ test("PLT-55 off: nobody is asked, and LINE's address is as before", async () =>
     await friendSwitch(value, own);
     const joining = await returned("phone");
     assert.equal(joining.address.searchParams.has("bot_prompt"), false, name);
+    assert.equal(joining.jar.has(joining.subject), false, name);
   }
   const joining = await returned("phone");
   await joining.join();

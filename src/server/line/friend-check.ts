@@ -72,6 +72,10 @@ export async function withFriendChecks<T>(work: (join: (c: Client) => void) => P
   return result;
 }
 
+export async function friendCheckOn(c: Client, orgId: string): Promise<boolean> {
+  return (await c.query<{ on: boolean }>('SELECT app.line_friend_check_on($1) AS "on"', [orgId])).rows[0]?.on === true;
+}
+
 /** The option to add the official account on LINE's own consent screen. Off unless the company's check is on and the
  * platform switch also says `prompt`: LINE documents it only for a LINE Login channel with a linked official account. */
 export async function friendPromptOn(c: Client, orgId: string): Promise<boolean> {
