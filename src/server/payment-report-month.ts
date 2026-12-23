@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import { one } from "./db";
+import { lockOwnerMonths } from "./owner-open-month";
 
 /**
  * MGT-200: the month a payment counts in for the owner's reports. `payments.report_month` is empty while that is the month
@@ -13,14 +14,31 @@ export const paymentMonthDaySql = (payment: string) => `coalesce(${payment}.repo
 export const paymentReportMonthSql = (org: string, property: string, currency: string, day: string) =>
   `app.payment_report_month(${org}, ${property}, ${currency}::text, ${day})`;
 
-/** This ownership row is of someone who had the property on the day of a payment that counts in month `start`, also when they no longer have it. */
-export const latePaymentOwnerSql = (ownership: string, start: string) => `EXISTS (SELECT 1 FROM public.payments late
-  WHERE late.org_id=${ownership}.org_id AND late.report_month=${start} AND late.property_id=${ownership}.property_id AND late.status='confirmed'
-    AND ${ownership}.owner_contact_id IN (SELECT app.property_owners_on(late.org_id, late.property_id, late.paid_on)))`;
+/** This ownership row is of someone who had the property on the day of a payment or expense that counts in month `start`, also when they no longer have it. */
+export const latePaymentOwnerSql = (ownership: string, start: string) => `EXISTS (SELECT 1 FROM (
+    SELECT p.org_id, p.property_id, p.paid_on AS day FROM public.payments p WHERE p.report_month=${start} AND p.status='confirmed'
+    UNION ALL SELECT e.org_id, e.property_id, e.incurred_on FROM public.expenses e WHERE e.report_month=${start} AND e.status IN ('approved','posted') AND e.bill_to='owner'
+  ) late WHERE late.org_id=${ownership}.org_id AND late.property_id=${ownership}.property_id
+    AND ${ownership}.owner_contact_id IN (SELECT app.property_owners_on(late.org_id, late.property_id, late.day)))`;
+
+export type MonthItem = { orgId: string; propertyId: string; currency: string; day: string };
 
 /** The month a payment with this date would count in if it is confirmed now, as YYYY-MM; null: the month of its own date. */
-export async function previewPaymentMonth(client: Client, payment: { orgId: string; propertyId: string; currency: string; day: string }) {
+export async function previewPaymentMonth(client: Client, payment: MonthItem) {
   return (await one<{ month: string | null }>(client,
     `SELECT to_char(${paymentReportMonthSql("$1::uuid", "$2::uuid", "$3", "$4::date")}, 'YYYY-MM') AS month`,
     [payment.orgId, payment.propertyId, payment.currency, payment.day])).month;
+}
+
+/**
+ * The same rule for an expense: the first day of the LATER month it counts in, or null when it counts in its own. Without an owner
+ * there is no report, and only a closed month moves it. With `place` the owner months are locked until commit: call it before any
+ * row is locked (see lockOwnerMonths).
+ */
+export async function expenseReportMonth(client: Client, item: MonthItem, place: boolean) {
+  if (place) await lockOwnerMonths(client, item.orgId);
+  return (await one<{ month: string | null }>(client, `SELECT nullif(greatest(date_trunc('month', $4::date::timestamp)::date,
+      ${paymentReportMonthSql("$1::uuid", "$2::uuid", "$3", "$4::date")},
+      (SELECT (max(date_trunc('month', m.period_month::timestamp)) + interval '1 month')::date FROM month_closes m WHERE m.org_id = $1)),
+    date_trunc('month', $4::date::timestamp)::date)::text AS month`, [item.orgId, item.propertyId, item.currency.trim(), item.day])).month;
 }
