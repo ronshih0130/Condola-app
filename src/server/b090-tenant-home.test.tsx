@@ -16,7 +16,7 @@ import { ShellIcon } from "../components/v3/shell/icon";
 import { Illustration } from "../components/v3/illustrations";
 import { TenantHomeError, TenantHomeLoading, TenantHomeState, TenantHomeV3, tenantHomeSentence } from "../components/v3/tenant/home";
 import { tenantShellContext, tenantShellCurrent } from "../components/v3/tenant/shell";
-import { homeRepairStep, homeRepairs, tenantHomeFacts, tenantHomeHeadline, tenantHomeWaiting, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
+import { lateBillDay, lateBillNote, homeRepairStep, homeRepairs, tenantHomeFacts, tenantHomeHeadline, tenantHomeWaiting, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
 import { tenantHomeView, type TenantHomeView } from "./b090-tenant-home";
 import { tenantPayState } from "./b090-tenant-pay-rules";
 import * as leaseDue from "./tenant-lease-due";
@@ -228,6 +228,12 @@ test("TEN-54-AC1: facts come from the property's own date; months follow period_
   assert.equal(tenantHomeFacts([{ status: "open", balance: 1, dueOn: "2026-11-08", periodStart: null }], "2026-11-08", 0).overdue, null, "due today is not overdue");
   assert.throws(() => tenantHomeFacts([], "11/8", 0));
   assert.throws(() => tenantHomeFacts([], "2026-11-08", -1));
+});
+
+test("MGT-203-AC1: a December bill issued late is due after January's; the month paid is still the latest rent month", () => {
+  const paid = (dueOn: string, periodStart: string) => ({ status: "paid", balance: 0, dueOn, periodStart });
+  const f = tenantHomeFacts([paid("2027-01-06", "2026-12-01"), paid("2027-01-05", "2027-01-01")], "2027-01-05", 0);
+  assert.equal(f.paidMonth, "2027-01");
 });
 
 test("PLT-51 / TEN-54-AC1: the tick only when the manager confirmed; the clock when a report is waiting", () => {
@@ -511,4 +517,24 @@ test("TEN-55-AC1 / PLT-46: brand_v3 OFF, the tenant layout is unchanged; ON wrap
   }
   // P-TEN only: anyone else is still sent to /m first, flag ON or OFF.
   for (const v3 of [false, true]) await assert.rejects(render(source("src/app/t/layout.tsx"), layoutMocks({ v3, path: "/t", line: false, kind: "owner" })), /REDIRECT:\/m/);
+});
+
+test("MGT-203-AC1: a bill issued after its payment day tells the tenant why the date differs, and when to pay later on", () => {
+  const issued = (over: Partial<Parameters<typeof lateBillDay>[0]> = {}) => ({ status: "open", balance: 100, dueOn: "2027-01-06", periodStart: "2026-12-01", issuedOn: "2026-12-30", dueDay: 5, ...over });
+  assert.equal(lateBillDay(issued()), 5);
+  assert.equal(lateBillDay(issued({ issuedOn: "2026-12-05", dueOn: "2026-12-05" })), undefined, "issued on the payment day");
+  assert.equal(lateBillDay(issued({ issuedOn: "2026-11-28", dueOn: "2026-12-05" })), undefined, "issued exactly 7 days before the payment day");
+  assert.equal(lateBillDay(issued({ dueOn: "2027-01-05" })), undefined, "another date than 7 days");
+  assert.equal(lateBillDay(issued({ dueDay: 31, issuedOn: "2027-03-01", dueOn: "2027-03-08", periodStart: "2027-02-01" })), 31);
+  assert.equal(lateBillDay(issued({ dueDay: 31, issuedOn: "2026-12-24", dueOn: "2026-12-31" })), undefined);
+  for (const missing of [{ issuedOn: null }, { periodStart: null }, { dueDay: null }]) assert.equal(lateBillDay(issued(missing)), undefined);
+  const f = tenantHomeFacts([issued()], "2026-12-31", 0);
+  assert.deepEqual(f.nextDue, { month: "2026-12", dueOn: "2027-01-06", lateDay: 5 });
+  const headline = tenantHomeHeadline(bill(), f);
+  assert.equal(lateBillNote(headline, f), 5);
+  assert.equal(lateBillNote(tenantHomeHeadline(bill(), { ...f, pendingMinor: 1_850_000 }), { ...f, pendingMinor: 1_850_000 }), undefined, "a waiting report needs no date");
+  assert.match(html(ready(headline, { lateDay: 5 })), /這張帳單的期限是開立後 7 天。之後每月 5 日前繳。/);
+  assert.match(html(ready(headline, { lateDay: 31 })), /之後每月最後一天前繳。/);
+  assert.match(html(ready(headline, { lateDay: 5 }), "en"), /This bill is due 7 days after it was issued\. After that, pay by day 5 of each month\./);
+  assert.doesNotMatch(html(ready(headline)), /tenant-bill-late/);
 });

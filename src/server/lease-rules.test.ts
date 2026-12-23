@@ -451,7 +451,9 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235210_helper_repair_drafts.sql", // PLT-60-AC8, PLT-62-AC1, PLT-69: group repair drafts and AI consent (staging test)
     "20261231235220_helper_ai_spend.sql", // PLT-42-AC1: the US$1 cap of the group test
     "20261231235300_electricity_stays.sql", // electricity after a lease's end date (CoS 12/22)
+    "20261231235310_mgt203_late_bill_due.sql", // MGT-203-AC1
     "20261231235320_visit_time_no_estimate.sql", // VEN-27 / TEN-56-AC3 / MGT-146 without an estimate
+    "20261231235360_mgt198_taipower_payer.sql", // MGT-198
     "20261231235400_plt77_join_records.sql", // PLT-77-AC9: join records and the invite-again gate
     "20261231235401_plt77_detach_access.sql", // PLT-77-AC3: access follows the contact
     "20261231235402_plt77_drop_notices.sql", // PLT-77-AC3: LINE link and waiting notices end with the join
