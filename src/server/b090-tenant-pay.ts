@@ -32,6 +32,8 @@ export type TenantPayView =
   | {
     state: "ready"; currency: string; detail?: TenantBillDetail; /** MGT-203-AC1 */ lateDay?: number; pay: TenantPayState; today: string; lastLast5: string | null;
     redo: { reason: string | null } | null; account: TenantPayAccount | null; history: PayHistoryLine[]; ownOnly?: boolean; olderMonths: boolean;
+    /** MGT-204-AC7a: all of it is reported, and not by the reader. */
+    othersReport?: true;
     /** B-117 TEN-53-AC8: the caller's own waiting reports (修改／撤回, edit prefill). */
     ownPending?: OwnPendingReport[];
     /** B-117 gate (brand_v3 + tenant_report_edit, fail closed): OFF shows no 修改／撤回 and no edit or withdraw screen. */
@@ -98,7 +100,8 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     return {
       state: "ready", currency: facts.bill.currency, pay, ...(detail && { detail }), ...(lateDay && { lateDay }), today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
       // TEN-52-AC3: complete month totals from the v3 reader's SQL aggregate, never from the paged report list.
-      history: payHistoryLines(facts.pay.months, facts.pay.billMonths), ...(facts.pay.ownOnly && { ownOnly: true }), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
+      // MGT-204-AC7a: once somebody else reported all of it, a month whose own reports were withdrawn doesn't ask for it either.
+      history: payHistoryLines(facts.pay.months, facts.facts.othersReport ? facts.pay.billMonths.filter(bill => bill.state === "paid") : facts.pay.billMonths), ...(facts.pay.ownOnly && { ownOnly: true }), ...(facts.facts.othersReport && { othersReport: true as const }), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
       ...(facts.pay.stopped?.length && { stopped: facts.pay.stopped }),
       editEnabled, ...(noticeMonth ? {noticeMonth}:{}), ...home,
     };

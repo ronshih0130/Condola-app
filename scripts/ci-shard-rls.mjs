@@ -1,3 +1,4 @@
+import { freshCopy, laneOf, laneSetting, runLanes, runSegment, SLOWER } from './ci-db-lanes.mjs';
 import { listSuite } from './run-test-lists.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -71,11 +72,12 @@ function parseArgs(args) {
 
 const { shard: [index, count], weights, other, mode } = parseArgs(process.argv.slice(2));
 
-let segments;
+let lanes, segments;
 try {
+  lanes = laneSetting(process.env.CI_DB_LANES);
   segments = listSuite('rls').map(({ prefix, files }, i) => {
     const tokens = [...prefix, ...files];
-    return { index: i + 1, command: tokens.join(' '), tokens, files: files.length, weight: Math.max(1, files.length) };
+    return { index: i + 1, command: tokens.join(' '), tokens, files: files.length, weight: Math.max(1, files.length), lane: lanes.two ? laneOf(files) : 1 };
   });
 } catch (error) {
   fail(error.message);
@@ -85,19 +87,20 @@ try {
 // Many files share one database and depend on its order, so every machine still runs one
 // unbroken stretch of the original list. Only the cut points, and which machine takes which
 // stretch, depend on the timings. Stale timings cost balance, never coverage.
+// With two lanes a machine is done when its longer lane is.
 function planByTime(other) {
   const { seconds } = JSON.parse(readFileSync(new URL('../ci/rls-timings.json', import.meta.url), 'utf8'));
   const known = Object.values(seconds);
   if (!known.length || known.some(v => typeof v !== 'number' || !Number.isFinite(v) || v < 0)) fail('invalid RLS timings');
   const typical = known.sort((a, b) => a - b)[known.length >> 1];
-  const cost = segments.map(s => s.tokens.slice(-s.files).reduce((sum, file) => sum + (seconds[file] ?? typical), 0));
+  const cost = segments.map(s => s.tokens.slice(-s.files).reduce((sum, file) => sum + (seconds[file] ?? typical), 0) * (lanes.two ? SLOWER : 1));
 
   function fill(order, limit) {
     const ends = [];
     let at = 0;
     for (const machine of order) {
-      let load = other[machine];
-      while (at < cost.length && load + cost[at] <= limit) load += cost[at++];
+      const load = { 1: other[machine], 2: other[machine] };
+      while (at < cost.length && load[segments[at].lane] + cost[at] <= limit) load[segments[at].lane] += cost[at++];
       ends.push(at);
     }
     return at === cost.length ? ends : null;
@@ -171,7 +174,8 @@ const selected = slices[index - 1];
 const files = selected.reduce((sum, s) => sum + s.files, 0);
 const summary =
   `shard ${index}/${count}: ${selected.length} segments, ${files} files ` +
-  `(of ${segments.length} segments, ${totalFiles} files total)`;
+  `(of ${segments.length} segments, ${totalFiles} files total)` +
+  (lanes.two ? `, ${selected.filter(s => s.lane === 2).length} segments in lane 2` : '');
 
 if (mode === '--list') {
   for (const segment of selected) {
@@ -187,7 +191,18 @@ if (mode === '--list') {
       path.delimiter + (process.env.PATH ?? ''),
   };
 
-  for (const segment of selected) {
+  if (lanes.two) {
+    if (!process.env.CI_LANE2_DATABASE_URL) fail('two lanes need CI_LANE2_DATABASE_URL');
+    const { default: { Client } } = await import('pg');
+    // Not process.exit(): that would cut off output still waiting for a slow log reader.
+    process.exitCode = await runLanes(selected, {
+      reverse: lanes.reverse,
+      run: (segment, url) => runSegment(segment, url ? { ...env, DATABASE_URL: url } : env),
+      copy: freshCopy(Client, process.env.CI_LANE2_DATABASE_URL),
+    });
+  }
+
+  for (const segment of lanes.two ? [] : selected) {
     const [executable, ...args] = segment.tokens;
     let status = 1;
 

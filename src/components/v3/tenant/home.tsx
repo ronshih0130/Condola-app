@@ -95,13 +95,15 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
   const pay = brandV3TenantPayCopy(locale);
   // All of it is reported and in time: asking for it again could make the tenant pay twice. A late bill still says so (TEN-54-AC6).
   const asked = detail.pendingMinor < detail.balanceMinor || detail.overdueDays > 0;
+  // MGT-204-AC7a: somebody else has reported all of it: that, then the date, never that it is late. Several months have no name.
+  const reported = detail.othersReport && detail.month ? brandV4TenantCopy(locale).monthReported.replace("{month}", copy.month(detail.month)) : null;
   return <div className="t-bill-detail">
-    {asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
+    {detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
       {/* With several months, which one is late: the total above holds months that are not due yet. */}
       {detail.overdueDays && detail.lateMonth ? brandV4TenantCopy(locale).lateDays.replace("{month}", copy.month(detail.lateMonth)).replace("{days}", copy.days(detail.overdueDays))
         : detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
     </div> : null}
-    <details><summary>{copy.details}</summary>
+    {detail.rows.length ? <details><summary>{copy.details}</summary>
       <dl>
         {billDisplayRows(detail.rows).map(row => <div key={`${row.month}-${row.key}`}>
           <dt>{detail.month ? null : pay.monthWithYear.replace("{year}", row.month.slice(0, 4)).replace("{month}", copy.month(row.month)) + " · "}{copy.charges[row.key]}</dt>
@@ -110,7 +112,7 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
         <div><dt>{copy.total}</dt><dd className="num">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div>
       </dl>
       <DepositRestLine detail={detail} currency={currency} locale={locale} />
-    </details>
+    </details> : null}
   </div>;
 }
 
