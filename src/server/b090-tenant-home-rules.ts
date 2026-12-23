@@ -17,6 +17,8 @@ export type TenantHomeFacts = {
   leaseTotalOnly?: true;
   /** MGT-204-AC7: a signer who can't read a bill addressed to another signer knows when it is due, and nothing about its lines. */
   signerBill?: { month: string | null; dueOn: string; overdueDays: number };
+  /** MGT-204-AC7a: reports cover the whole open amount and the reader, who signed the running lease, sent none of them. */
+  othersReport?: true;
   /**
    * Sum of the lease's tenant reports still waiting for the company (source tenant_portal, status submitted), any
    * payer on the lease: the B-087 server limit's predicate, as the 繳款 page counts them (PENDING-RON PR-042 (1) = a).
@@ -84,6 +86,11 @@ export function withSignerBill(bill: TenantHomeBill, facts: TenantHomeFacts, sig
   };
 }
 
+/** MGT-204-AC7a. Whether the reader has a waiting report of their own is all that is asked; whose the others are never leaves the database. */
+export function withOthersReport(facts: TenantHomeFacts, balanceMinor: number, signs: boolean, ownWaiting: boolean): TenantHomeFacts {
+  return signs && !ownWaiting && balanceMinor > 0 && facts.pendingMinor >= balanceMinor ? { ...facts, othersReport: true } : facts;
+}
+
 export type TenantHomeHeadline =
   | { kind: "total_due"; amountMinor: number }
   | { kind: "due"; month: string; amountMinor: number; dueOn: string }
@@ -127,9 +134,9 @@ export function tenantHomeHeadline(bill: TenantHomeBill, facts: TenantHomeFacts)
   return { kind: "due", month: facts.nextDue.month, amountMinor: bill.balanceMinor, dueOn: facts.nextDue.dueOn };
 }
 
-/** The clock line under the headline: shown whenever a report on the lease is waiting. */
+/** The clock line under the headline: shown whenever a report on the lease is waiting. The tick it promises is for whoever sent it. */
 export function tenantHomeWaiting(headline: TenantHomeHeadline, facts: TenantHomeFacts): boolean {
-  return facts.pendingMinor > 0 && (headline.kind === "reported" || headline.kind === "partial" || headline.kind === "total_due");
+  return facts.pendingMinor > 0 && !facts.othersReport && (headline.kind === "reported" || headline.kind === "partial" || headline.kind === "total_due");
 }
 
 /** TEN-53-AC5/AC7: the pay redo line and the home redo card have the same eligibility. */

@@ -1,9 +1,10 @@
--- MGT-204-AC7 (hub 04-journeys/user-stories.md; CoS, 2026-12-23): one lease has one bill, and everybody who signed the lease
--- reads the same state of it. The bill is addressed to one of them, and tenant_invoice_read shows it to that person only.
+-- MGT-204-AC7 (hub 04-journeys/user-stories.md; CoS, 2026-12-23): a running lease has one bill, and everybody who signed the
+-- lease reads the same state of it. The bill is addressed to one of them, and tenant_invoice_read shows it to that person only.
 --
 -- For another signer this returns one row about the lease's bills together: the state, the month and the due date. The amount
 -- and what waits come from app.f20_lease_due, as before. No invoice, number, line, addressed person, payment or report is
--- returned, and nothing at all to an occupant, a guarantor, or somebody who can read every bill of the lease anyway.
+-- returned, and nothing at all to an occupant, a guarantor, or somebody who can read every bill of the lease anyway. Only while
+-- the lease is active: one that waits for signatures, was cancelled, or has ended gives nothing.
 --   state   due | partial (part of it is confirmed as paid) | paid (nothing is open and the last bill was paid)
 --   month   the bill's month; NULL while bills of several months are open
 --   due_on  the earliest due date still open; NULL when paid
@@ -35,7 +36,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
        WHERE x.org_id = l.org_id AND x.lease_id = l.id AND x.status IN ('open', 'partially_paid', 'paid')
     ) i
   ) b
-  WHERE l.org_id = p_org AND l.id = p_lease AND l.status <> 'draft'
+  WHERE l.org_id = p_org AND l.id = p_lease AND l.status = 'active'
     AND app.esign_context_matches(l.org_id) AND app.is_lease_tenant(l.id)
     AND app.ended_lease_signer(l.org_id, l.id, auth.uid())
     AND b.addressed_to_another

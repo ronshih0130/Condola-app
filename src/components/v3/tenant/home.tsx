@@ -4,6 +4,7 @@ import type { Locale } from "../../../i18n";
 import { brandV3TenantPayCopy } from "../../../i18n/lanes/brand-v3-tenant-pay";
 import { signedHomeCopy3, signerCopy3, type SignedWait3 } from "../../../i18n/lanes/brand-v3-signer";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
+import { brandV4TenantCopy } from "../../../i18n/lanes/brand-v4-tenant";
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
 import { moneyLabel, signedMoneyLabel } from "../../../server/format";
@@ -82,8 +83,10 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
   const pay = brandV3TenantPayCopy(locale);
   // All of it is reported and in time: asking for it again could make the tenant pay twice. A late bill still says so (TEN-54-AC6).
   const asked = detail.pendingMinor < detail.balanceMinor || detail.overdueDays > 0;
+  // MGT-204-AC7a: somebody else has reported all of it: that, then the date, never that it is late. Several months have no name.
+  const reported = detail.othersReport && detail.month ? brandV4TenantCopy(locale).monthReported.replace("{month}", copy.month(detail.month)) : null;
   return <div className="t-bill-detail">
-    {asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
+    {detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
       {detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
     </div> : null}
     {detail.rows.length ? <details><summary>{copy.details}</summary>

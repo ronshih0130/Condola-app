@@ -19,8 +19,13 @@ const lateDays = (month: string, days: number, locale: Locale) => {
  * to do. The late month is named only where it is known: with several months all reported, no fact says which one it is.
  */
 function BillWhen({ headline, detail, open, saidLate, locale }: { headline: TenantHomeHeadline; detail: TenantBillDetail | undefined; open: boolean; saidLate: boolean; locale: Locale }) {
-  if (!detail || (!open && detail.overdueDays <= 0)) return null;
-  const copy = brandV3TenantHomeCopy(locale), month = detail.month ?? (headline.kind === "partial" ? headline.month : null);
+  if (!detail) return null;
+  const copy = brandV3TenantHomeCopy(locale);
+  // MGT-204-AC7a: somebody else has reported all of it: that, then the date, never that it is late. Several months have no name.
+  if (detail.othersReport) return <>{detail.month ? <p className="b4-m" data-testid="tenant-bill-reported">{brandV4TenantCopy(locale).monthReported.replace("{month}", copy.month(detail.month))}</p> : null}
+    <p className="b4-m" data-testid="tenant-bill-when">{copy.dueBy.replace("{date}", copy.date(detail.dueOn))}</p></>;
+  if (!open && detail.overdueDays <= 0) return null;
+  const month = detail.month ?? (headline.kind === "partial" ? headline.month : null);
   return detail.overdueDays > 0 && !saidLate
     ? <p className="b4-st danger" data-testid="tenant-bill-when">{month ? lateDays(month, detail.overdueDays, locale) : brandV3TenantPayCopy(locale).billOverdue}</p>
     : <p className="b4-m" data-testid="tenant-bill-when">{copy.dueBy.replace("{date}", copy.date(detail.dueOn))}</p>;

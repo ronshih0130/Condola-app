@@ -30,11 +30,13 @@ export async function readTenantLeaseDueOrNull(client: Client, orgId: string, le
 
 /**
  * MGT-204-AC7: the lease's bills together, for somebody who signed the lease while a bill is addressed to another signer:
- * the state, the month (null while several months are open) and the earliest due date. Null for anybody else.
+ * the state, the month (null while several months are open) and the earliest due date. Null for anybody else, for a lease that
+ * isn't active, and on a database without this function yet: the pages then read as before it.
  */
 export type SignerLeaseBill = { state: "due" | "partial"; month: string | null; dueOn: string } | { state: "paid"; month: string };
 
 export async function readSignerLeaseBill(client: Client, orgId: string, leaseId: string): Promise<SignerLeaseBill | null> {
+  if ((await client.query<{ present: boolean }>("SELECT to_regprocedure('app.signer_lease_bill(uuid,uuid)') IS NOT NULL AS present")).rows[0]?.present !== true) return null;
   const { rows } = await client.query<{ state: string; month: string | null; due_on: string | null }>(
     "SELECT state, month, due_on::text FROM app.signer_lease_bill($1::uuid, $2::uuid)", [orgId, leaseId]);
   if (!rows.length) return null;

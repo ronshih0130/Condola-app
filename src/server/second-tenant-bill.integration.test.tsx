@@ -5,12 +5,14 @@ import nextHeaders from "next/headers";
 import React from "react";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { prerenderToNodeStream } from "react-dom/static";
+import TenantHistoryPage from "../app/t/history/[leaseId]/page";
 import TenantHomePage from "../app/t/page";
 import TenantPayPage from "../app/t/pay/page";
 import { brandV3TenantHomeCopy } from "../i18n/lanes/brand-v3-tenant-home";
 import { actionRecordPayment } from "./actions";
 import { prepareScreenshot } from "./b086-screenshots";
-import { confirmPayment, recordPayment } from "./domain";
+import { actionWithdrawTenantReport } from "./b117-report-actions";
+import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { tenantHomeRead } from "./b090-tenant-home-reader";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
 import type { Session } from "./types";
@@ -182,6 +184,72 @@ for (const v4 of [false, true]) {
     }
   });
 
+  test(`MGT-204-AC7a all of it reported: a signer who sent none of it reads that, then the date, and nothing that asks for money (${brand})`, async () => {
+    await flags(true, true, [ORG_ID], v4);
+    const reported = (h: Awaited<ReturnType<typeof household>>) => `${h.month} 月帳單已回報`;
+    /** 「已回報 …」, 「{月} 月帳單已回報」 and the date, in this order, on 首頁 and the payment page. */
+    const told = async (h: Awaited<ReturnType<typeof household>>, p: Tenant, label: string) => {
+      const seen = await both(p, h.id);
+      assert.match(lead(seen.home), /^已回報 NT\$1,000，等待確認。$/, label); assert.match(lead(seen.pay), /^已回報 NT\$1,000，等.+確認。$/, label);
+      for (const [name, html] of Object.entries(seen)) {
+        const words = text(html), at = [lead(html), reported(h), h.by].map(part => words.indexOf(part));
+        assert.ok(at[0] >= 0 && at[0] < at[1] && at[1] < at[2], `${label} ${name}: ${at} ${words}`);
+        for (const mark of ["應繳", "逾期", "去繳款", "回報已繳", "確認後此處會打勾"]) assert.ok(!words.includes(mark), `${label} ${name}: ${mark}`);
+      }
+    };
+    /** As it reads for every signer while money is still asked for. */
+    const asks = async (h: Awaited<ReturnType<typeof household>>, words: RegExp, label: string) => {
+      const pages = [await both(h.main, h.id), await both(h.second, h.id)];
+      for (const seen of pages) for (const [name, html] of Object.entries(seen)) {
+        assert.match(text(html), words, `${label} ${name}`); assert.ok(!text(html).includes(reported(h)), `${label} ${name}`);
+      }
+      for (const { pay: page } of pages) assert.ok(page.includes(REPORT), label);
+    };
+    for (const due of [9, -10]) for (const kind of ["move_in", "recurring"] as const) for (const by of ["main", "second"] as const) {
+      const h = await household(kind, day(due)), label = `${kind}, due ${due}, sent by ${by}`, other = by === "main" ? h.second : h.main;
+      const payment = await sent(h.id, h[by], 100000);
+      await told(h, other, label);
+      // Whoever sent it keeps the page as it was: the wait, and the late date (TEN-54-AC6).
+      const own = await both(h[by], h.id);
+      for (const [name, html] of Object.entries(own)) { assert.equal(text(html).includes("逾期"), due < 0, `${label}: the sender's ${name}`); }
+      assert.ok(own.home.includes("tenant-home-wait"), label);
+      // Not accepted, or taken back: at the next load the bill asks for money again, and says that it is late.
+      if (by === "main") await rejectPayment(admin, payment, "synthetic");
+      else {
+        as(h.second); const f = new FormData(); f.set("paymentId", payment); f.set("requestId", randomUUID());
+        assert.match(await outcome(() => actionWithdrawTenantReport(f)), /^redirect \/t\/pay/, label);
+      }
+      await asks(h, due < 0 ? /逾期/ : /應繳|月租金/, `${label}, then not any more`);
+    }
+    // Part of it: the rest is asked for, and it is late.
+    for (const due of [9, -10]) { const h = await household("move_in", day(due)); await sent(h.id, h.main, 40000); await asks(h, due < 0 ? /還差 NT\$600[^]*逾期/ : /還差 NT\$600/, `part, due ${due}`); }
+    // Two reports that cover it together: both have sent one, so both keep today's page.
+    const two = await household("move_in", day(-10)); await sent(two.id, two.main, 40000); await sent(two.id, two.second, 60000);
+    for (const p of [two.main, two.second]) for (const html of Object.values(await both(p, two.id))) { assert.match(text(html), /已回報 NT\$1,000/); assert.ok(text(html).includes("逾期")); assert.ok(!text(html).includes(reported(two))); }
+  });
+
+  test(`MGT-204-AC7 only a running lease: ended, it reads for the second signer as without the function, also on a database that hasn't got it (${brand})`, async () => {
+    await flags(true, true, [ORG_ID], v4);
+    const without = async <T,>(work: () => Promise<T>) => {
+      await sql("ALTER FUNCTION app.signer_lease_bill(uuid,uuid) RENAME TO signer_lease_bill_away");
+      try { return await work(); } finally { await sql("ALTER FUNCTION app.signer_lease_bill_away(uuid,uuid) RENAME TO signer_lease_bill"); }
+    };
+    const old = (id: string) => outcome(() => TenantHistoryPage({ params: Promise.resolve({ leaseId: id }), searchParams: Promise.resolve({}) }));
+    for (const status of ["ended", "terminated"]) for (const reportedToo of [false, true]) {
+      const h = await household("move_in", day(-40)); if (reportedToo) await sent(h.id, h.main, 100000);
+      const running = await without(() => both(h.second, h.id));
+      assert.equal(lead(running.pay).startsWith(reportedToo ? "已回報 NT$1,000" : "應繳總額 NT$1,000"), true, "a new page on the old database");
+      for (const html of Object.values(running)) assert.ok(!text(html).includes(`${h.month} 月帳單應繳`) && !text(html).includes("逾期"));
+      if (!reportedToo) assert.match(lead((await both(h.second, h.id)).pay), /逾期/, "while it runs");
+      await sql("UPDATE leases SET status=$2::lease_status,end_date=$3::date,terminated_on=CASE WHEN $2='terminated' THEN $3::date END WHERE id=$1", [h.id, status, day(-1)]);
+      as(h.second);
+      const page = text(await old(h.id));
+      assert.equal(page, text(await without(() => old(h.id))), status);
+      assert.match(page, /NT\$1,000/, status); assert.ok(page.includes(reportedToo ? "已回報 NT$1,000" : v4 ? "應繳總額" : "待繳"), `${status}: ${page}`);
+      for (const mark of ["逾期", "月帳單", h.by]) assert.ok(!page.includes(mark), `${status}: ${mark}: ${page}`);
+    }
+  });
+
   test(`MGT-204-AC7 bills of two months: the total and the first due date (${brand})`, async () => {
     await flags(true, true, [ORG_ID], v4);
     const h = await household(); await bill(h.id, h.main, "utility", day(45), 25000);
@@ -243,7 +311,7 @@ for (const v4 of [false, true]) test(`somebody who lives there without having si
   for (const [name, due, step] of OCCUPANT) assert.deepEqual(await occupantSees(day(due), step), { ...OCCUPANT_ANSWER(name), pages: OCCUPANT_PAGES[name][v4 ? 1 : 0] }, name);
 });
 
-test("MGT-204-AC7 what the database hands out: one row of state, month and due date, to the other signers only", async () => {
+test("MGT-204-AC7 what the database hands out: one row of state, month and due date, to the other signers of a running lease only", async () => {
   const h = await household(), guarantor = await tenant(), stranger = await tenant(); await join(h.id, guarantor, "guarantor");
   const ask = (p: Tenant, org = ORG_ID) => tx(p.user, async c => (await c.query("SELECT * FROM app.signer_lease_bill($1,$2)", [org, h.id])).rows, { orgId: ORG_ID, environment: "live" }, { isolation: "repeatable read", readOnly: true });
   const [row, ...more] = await ask(h.second);
@@ -251,6 +319,11 @@ test("MGT-204-AC7 what the database hands out: one row of state, month and due d
   assert.deepEqual([row.state, row.month], ["due", day(9).slice(0, 7)]);
   for (const [name, person] of Object.entries({ main: h.main, occupant: h.occupant, guarantor, stranger })) assert.deepEqual(await ask(person), [], name);
   assert.deepEqual(await ask(h.second, randomUUID()), [], "another company");
+  for (const status of ["draft", "pending_signature", "ended", "terminated", "cancelled"]) {
+    await sql("UPDATE leases SET status=$2::lease_status WHERE id=$1", [h.id, status]);
+    assert.deepEqual(await ask(h.second), [], status);
+  }
+  await sql("UPDATE leases SET status='active' WHERE id=$1", [h.id]); assert.equal((await ask(h.second)).length, 1);
   for (const role of ["anon", "service_role", "public"]) assert.equal((await sql("SELECT has_function_privilege($1,'app.signer_lease_bill(uuid,uuid)','EXECUTE') AS ok", [role])).rows[0].ok, false, role);
   // The invoice itself stays with the person it is addressed to.
   const visible = (p: Tenant) => tx(p.user, async c => (await c.query("SELECT 1 FROM invoices WHERE lease_id=$1", [h.id])).rowCount, { orgId: ORG_ID, environment: "live" }, { isolation: "repeatable read", readOnly: true });
