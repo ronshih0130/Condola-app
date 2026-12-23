@@ -179,6 +179,8 @@ test("random companies: every bill stands on the same report as with the old sta
         }
       }
     });
+    // For the old statement: with older statistics it takes seconds each time, which is what the cases above count.
+    await q("ANALYZE invoices, payments, payment_allocations, leases, property_owners, owner_statements");
     const some = homes.filter(() => pick(3) > 0).map((h) => h.property);
     for (const properties of [some, homes.map((h) => h.property)]) {
       const [was, is] = [await links(BEFORE, properties), await links(chosen, properties)];
