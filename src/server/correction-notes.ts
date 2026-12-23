@@ -13,7 +13,8 @@ export type CorrectionNote = {
   /** The order the corrections were made in. */ order: number;
   /** It follows a new version of the earlier report, not a correction by staff (AC8k). */ follows: boolean;
   was: string; wasOwner: boolean; now: string; nowOwner: boolean;
-  /** What that month should have deducted in all, this difference, and what was given back before it. */ target: string; difference: string; returned: string;
+  /** An earlier report of this owner already said that they bear this expense. */ readBefore: boolean;
+  /** What that month should have deducted in all, this difference, and what was given back before it. */ target: string; difference: string; returned: string; /** Some of that was returned by staff themselves, not on a report. */ byHand: boolean;
   property: string; unit: string; company: string;
   /** First and last day of a Taipower bill. */ bill: [string, string] | null;
   /** Other expenses of that month that get the room this one leaves. */ others: Array<{ name: string | null; amount: string }>;
@@ -47,7 +48,7 @@ export function correctionRow(lines: readonly CorrectionLine[], currency: string
       if (before === after) return [];
       const values = { month: when, place: [property, unit].filter(Boolean).join(gap), what: named(steps[0].description), company, from: bill ? day(bill[0]) : "", to: bill ? day(bill[1]) : "" };
       const text = !nowOwner ? fill(bill ? copy.billOwner : copy.company, { ...values, amount: money(before) })
-        : !wasOwner && bill ? fill(copy.billCompany, { ...values, amount: money(after) })
+        : !wasOwner ? fill(steps[0].correction.readBefore ? bill ? copy.billCompanyAgain : copy.ownerAgain : bill ? copy.billCompany : copy.owner, { ...values, amount: money(after) })
         : fill(bill ? copy.bill : copy.any, { ...values, was: money(before), now: money(after) });
       const taken = sum(steps, step => step.amount), due = sum(steps, step => step.due ?? step.amount);
       return [taken < due ? text + gap + fill(copy.part, { amount: money(taken) }) : text];
@@ -56,7 +57,7 @@ export function correctionRow(lines: readonly CorrectionLine[], currency: string
     const difference = sum(rows, row => row.correction.difference);
     if (difference === simple) return sentences;
     const returned = BigInt(rows[0].correction.returned), right = BigInt(last.target);
-    const values = { month: when, deducted: money(right - difference), right: money(right), amount: money(-difference), returned: returned > zero ? fill(copy.returned, { amount: money(returned) }) : "" };
+    const values = { month: when, deducted: money(right - difference), right: money(right), amount: money(-difference), returned: returned > zero ? fill(rows[0].correction.byHand ? copy.returnedByHand : copy.returned, { amount: money(returned) }) : "" };
     if (rows.some(row => row.correction.follows) && difference < zero) return [...sentences, fill(copy.version, values)];
     if (difference === zero) return withLast(sentences, fill(copy.same, values), gap);
     const others = new Map<string, bigint>();

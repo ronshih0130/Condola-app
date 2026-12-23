@@ -10,8 +10,8 @@ export type CorrectionFact = {
   id: string; correction_id: string; reported_id: string; reported_month: string; property_id: string; category: string;
   description: string | null; incurred_on: string; amount_minor: string;
   /** For the owner's sentences (correction-notes.ts). `difference_minor` is all of it, also what was settled by hand. */
-  expense_id: string; was_minor: string; was_bill_to: string; now_minor: string; now_bill_to: string; follows: boolean;
-  target_minor: string; difference_minor: string; returned_minor: string; property_name: string; unit_label: string; company: string;
+  expense_id: string; was_minor: string; was_bill_to: string; now_minor: string; now_bill_to: string; read_before: boolean; follows: boolean;
+  target_minor: string; difference_minor: string; returned_minor: string; returned_by_hand: boolean; property_name: string; unit_label: string; company: string;
   bill_start: string | null; bill_end: string | null; others: Array<{ name: string; amount: string }>;
 };
 
@@ -62,12 +62,23 @@ const CORRECTIONS = `
                     'property_id',e.property_id,'category',e.category,'description',e.description,'incurred_on',e.incurred_on,
                     'amount_minor',(d.amount_minor-coalesce(z.amount_minor,0))::text,
                     'expense_id',e.id,'was_minor',c.was_minor::text,'was_bill_to',c.was_bill_to,'now_minor',c.amount_minor::text,'now_bill_to',c.bill_to,
+                    'read_before',(EXISTS (SELECT 1 FROM app.owner_statement_offsets o WHERE o.org_id=d.org_id AND o.statement_id=st.id AND o.expense_id=e.id)
+                       OR EXISTS (SELECT 1 FROM public.owner_statement_lines l WHERE l.org_id=d.org_id AND l.statement_id=st.id AND l.expense_id=e.id)
+                       -- or a later report said so: the last correction it holds of this expense left it with the owner.
+                       OR EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (h.statement_id) k.bill_to,k.amount_minor
+                           FROM app.expense_correction_differences b
+                           JOIN app.expense_corrections k ON k.org_id=b.org_id AND k.id=b.correction_id AND k.expense_id=e.id
+                           JOIN LATERAL app.expense_correction_on_report(b.org_id,b.id) h ON h.statement_id IS DISTINCT FROM own.id
+                          WHERE b.org_id=d.org_id AND b.statement_id=st.id AND NOT b.follows_version AND b.seq<d.seq
+                          ORDER BY h.statement_id,b.seq DESC) said WHERE said.bill_to='owner' AND said.amount_minor>0)),
                     'follows',d.follows_version,'target_minor',d.target_minor::text,'difference_minor',d.amount_minor::text,
                     'returned_minor',(SELECT coalesce(-sum(least(coalesce(h.applied_minor,0)+coalesce(y.amount_minor,0),0)),0)::text
                        FROM app.expense_correction_differences b
                        LEFT JOIN app.expense_correction_settlements y ON y.org_id=b.org_id AND y.difference_id=b.id
                        LEFT JOIN LATERAL app.expense_correction_on_report(b.org_id,b.id) h ON true
                       WHERE b.org_id=d.org_id AND b.statement_id=d.statement_id AND b.seq<d.seq AND h.statement_id IS DISTINCT FROM own.id),
+                    'returned_by_hand',EXISTS (SELECT 1 FROM app.expense_correction_differences b JOIN app.expense_correction_settlements y ON y.org_id=b.org_id AND y.difference_id=b.id
+                      WHERE b.org_id=d.org_id AND b.statement_id=d.statement_id AND b.seq<d.seq AND y.amount_minor<0),
                     'property_name',pr.name,'unit_label',coalesce(u.label,''),'company',org.name,'bill_start',e.period_start,'bill_end',e.period_end,
                     'others',(SELECT coalesce(jsonb_agg(jsonb_build_object('name',coalesce(nullif(btrim(x.description),''),x.category),'amount',f->>'amount') ORDER BY x.incurred_on,x.id),'[]'::jsonb)
                        FROM jsonb_array_elements(d.freed) f JOIN public.expenses x ON x.org_id=d.org_id AND x.id=(f->>'id')::uuid)

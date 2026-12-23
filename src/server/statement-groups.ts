@@ -45,8 +45,8 @@ export function statementLines(calc: Calculated) {
     lines.push({ line_type: "expense", description: c.description?.trim() || c.category, amount: String(c.applied),
       property_id: homes.has(c.property_id) ? c.property_id : null, date: c.incurred_on, difference_id: c.id, due: String(c.assessed), correction: {
         month: c.reported_month.slice(0, 7), expense: corrections.findIndex(x => same(x) === same(c)), order, follows: c.follows,
-        was: c.was_minor, wasOwner: c.was_bill_to === "owner", now: c.now_minor, nowOwner: c.now_bill_to === "owner",
-        target: c.target_minor, difference: c.difference_minor, returned: c.returned_minor, property: c.property_name, unit: c.unit_label, company: c.company,
+        was: c.was_minor, wasOwner: c.was_bill_to === "owner", now: c.now_minor, nowOwner: c.now_bill_to === "owner", readBefore: c.read_before,
+        target: c.target_minor, difference: c.difference_minor, returned: c.returned_minor, byHand: c.returned_by_hand, property: c.property_name, unit: c.unit_label, company: c.company,
         bill: c.bill_start && c.bill_end ? [c.bill_start, c.bill_end] : null, others: c.others } });
   }
   return lines;

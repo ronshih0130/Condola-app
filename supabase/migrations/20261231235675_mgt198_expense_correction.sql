@@ -200,8 +200,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.expense_correction_report(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- The expense as it counts now, and the issued reports a correction of it reaches: those that hold it or a correction of it. When none does
--- and the owner should have paid (p_owner), the report of whoever owned the property on the expense's own date.
+-- The expense as it counts now, and the issued reports a correction of it reaches: those that hold it or a correction of it. When the owner
+-- should have paid (p_owner), also the report of whoever owned the property on the expense's own date: it can have been made while the
+-- company bore the expense, so that nothing on it says so, and with several owners that can be true for one of them only.
 -- prior: this press of the button was stored already.
 CREATE FUNCTION app.expense_correction_facts(p_org uuid, p_expense uuid, p_owner boolean, p_request uuid) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -225,8 +226,8 @@ BEGIN
        OR (latest.id IS NULL AND EXISTS (SELECT 1 FROM public.owner_statement_lines l WHERE l.org_id = st.org_id AND l.statement_id = st.id AND l.expense_id = p_expense))
        OR EXISTS (SELECT 1 FROM app.expense_correction_differences d JOIN app.expense_corrections c ON c.org_id = d.org_id AND c.id = d.correction_id
          WHERE d.org_id = st.org_id AND d.statement_id = st.id AND c.expense_id = p_expense)));
-  IF held = '{}' AND p_owner THEN
-    held := ARRAY(SELECT st.id FROM public.owner_statements st WHERE st.org_id = p_org AND st.status = 'issued' AND st.currency::text = e.currency
+  IF p_owner THEN
+    held := ARRAY(SELECT h FROM unnest(held) h UNION SELECT st.id FROM public.owner_statements st WHERE st.org_id = p_org AND st.status = 'issued' AND st.currency::text = e.currency
       AND st.period_start = e.counts_in AND st.owner_contact_id IN (SELECT app.property_owners_on(p_org, e.property_id, e.incurred_on)));
   END IF;
   RETURN jsonb_build_object('expense', to_jsonb(e),
@@ -360,8 +361,8 @@ DECLARE
     ORDER BY$old$;
   v_line_new constant text := $new$      WHERE e.org_id=s.org_id AND e.id=(l->>'expense_id')::uuid)))
     || CASE WHEN jsonb_typeof(l->'correction')='object' THEN jsonb_build_object('due',l->>'due','correction',
-      (SELECT jsonb_object_agg(k,l->'correction'->k) FROM unnest(ARRAY['month','expense','order','follows','was','wasOwner','now','nowOwner',
-         'target','difference','returned','property','unit','company','bill']) k)
+      (SELECT jsonb_object_agg(k,l->'correction'->k) FROM unnest(ARRAY['month','expense','order','follows','was','wasOwner','now','nowOwner','readBefore',
+         'target','difference','returned','byHand','property','unit','company','bill']) k)
       || jsonb_build_object('others',(SELECT coalesce(jsonb_agg(jsonb_build_object('amount',o->>'amount','name',CASE WHEN p_kind='owner' AND NOT show_names AND EXISTS (
            SELECT 1 FROM public.contacts t WHERE t.org_id=s.org_id AND t.is_tenant AND length(btrim(t.display_name))>=2
              AND strpos(o->>'name',btrim(t.display_name))>0) THEN NULL ELSE o->>'name' END) ORDER BY n),'[]'::jsonb)

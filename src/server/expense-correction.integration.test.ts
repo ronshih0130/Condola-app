@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomInt, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { monthCloseReadiness } from "./b3-month-close";
 import { closeMonth, generateStatement, recordPayment, reversePayment } from "./domain";
 import { tx } from "./db";
 import { createExpense, updateExpense, voidExpense } from "./expenses";
@@ -174,6 +175,64 @@ test("AC8e: who bears it: to the company, all goes back; to the owner after all,
   assert.deepEqual(await says(f.owner, dec), [-3000, [[-3000, -3000]]]);
   await issue(f.owner, dec);
   assert.deepEqual(await fix(expense, 3000), [[0, 3000, 3000]]);
+});
+
+test("to the company, read by the owner, and back: the sentence says so; moved back before anybody read it, it says nothing", async () => {
+  // [room in November, deducted there].
+  for (const [room, taken] of [[50000, 6000], [4000, 4000]]) {
+    const f = await home();
+    await pay(f, room, nov);
+    await pay(f, 50000, jan);
+    const expense = await spend(f, 6000, nov);
+    await issue(f.owner, nov);
+    assert.deepEqual(await fix(expense, 6000, "manager"), [[taken, 0, -taken]]);
+    const away = await issue(f.owner, dec), said = await reads(away);
+    assert.equal(said?.[0], -taken);
+    assert.match(String(said?.[1]), new RegExp(`^更正 ${inMonth(nov)} 月的支出：\\[place\\]，Synthetic NT\\$6,000，由.+負擔，不應扣除。`));
+    const seen = await preview(expense, 6000);
+    assert.equal(seen.state === "ready" && Number(seen.reports[0].costs[0].open) / 100, 6000 - taken, "what stays open for staff");
+    assert.deepEqual(await fix(expense, 6000), [[0, taken, taken]]);
+    const back = `更正 ${inMonth(nov)} 月的支出：[place]，Synthetic NT$6,000，改回由你負擔。`;
+    const why = taken === 6000 ? "" : `${inMonth(nov)} 月的支出合計已扣 NT$0（已減去之前加回的 NT$4,000），應扣 NT$4,000。`;
+    assert.deepEqual(await reads(await issue(f.owner, jan)), [taken, back + why]);
+    assert.deepEqual(await Promise.all([dec, jan].map((month) => income(f.property, month))), [[0, []], [0, []]], "收支報表 counts it all along");
+  }
+  // Both before the next report: nothing to read. And the company's own expense that becomes the owner's, with another amount at once.
+  const f = await home();
+  await pay(f, 50000, nov);
+  await pay(f, 50000, dec);
+  const same = await spend(f, 6000, nov), own = await spend(f, 700, nov);
+  await db.query("UPDATE expenses SET bill_to='manager' WHERE id=$1", [own]);
+  await issue(f.owner, nov);
+  await fix(same, 6000, "manager");
+  await fix(same, 6000);
+  assert.deepEqual(await fix(own, 900), [[6000, 6900, 900]]);
+  assert.deepEqual(await reads(await issue(f.owner, dec)), [900, `更正 ${inMonth(nov)} 月的支出：[place]，Synthetic NT$900，由你負擔，之前沒有扣除。`]);
+  assert.deepEqual(await lines(own), [[dec, 200]]);
+});
+
+test("given back by hand, all of it or a part, then the owner bears it again on a later report: the sentence says 退還", async () => {
+  for (const part of [false, true]) {
+    // The owner's last report is November's, or December's when a part goes back on it.
+    const f = await home(undefined, "2020-01-01", `${part ? jan : dec}-01`);
+    await pay(f, 4000, nov);
+    const expense = await spend(f, 6000, nov), report = await issue(f.owner, nov);
+    if (part) {
+      assert.deepEqual(await fix(expense, 1000), [[4000, 1000, -3000]]);
+      assert.equal((await reads(await issue(f.owner, dec)))?.[0], -3000);
+    }
+    const left = part ? 1000 : 4000, seen = await preview(expense, 6000, "manager");
+    assert.equal(seen.state === "ready" && seen.reports[0].next, null);
+    await fix(expense, 6000, "manager");
+    const open = (await differences(report)).slice(-1);
+    assert.equal((await settleExpenseCorrections(accountant, { differenceIds: open, amountMinor: -left * 100, settledOn: `${jan}-02`, note: "Synthetic", requestId: randomUUID() })).state, "recorded");
+    // They have a home with the company again.
+    const g = await home(f.owner, `${jan}-01`);
+    await pay(g, 50000, jan);
+    assert.deepEqual(await fix(expense, 6000), [[0, 4000, 4000]]);
+    assert.deepEqual(await reads(await issue(f.owner, jan)), [4000,
+      `更正 ${inMonth(nov)} 月的支出：[place]，Synthetic NT$6,000，改回由你負擔。${inMonth(nov)} 月的支出合計已扣 NT$0（已減去之前退還的 NT$4,000），應扣 NT$4,000。`]);
+  }
 });
 
 test("a wrong category: corrected to 0 and entered again in the right one, the owner pays what is right, both ways", async () => {
@@ -523,6 +582,53 @@ test("AC8m: without a next report it stands in the month of 確認更正, or the
   await db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2,$3)", [ORG_ID, `${now}-01`, USERS.admin]);
   await fix(two.expense, 1000);
   assert.deepEqual(await lines(two.expense), [[await text("SELECT to_char($1::date + interval '1 month','YYYY-MM') AS v", [`${now}-01`]), -8000]]);
+});
+
+test("three co-owners with other next reports: one line in the later month, or the first open one after it; closing the earlier month sees nothing wrong", async () => {
+  const now = await text("SELECT to_char(clock_timestamp() AT TIME ZONE 'Asia/Taipei','YYYY-MM') AS v");
+  const shared = async () => {
+    const f = await home();
+    const [second, former] = [await newOwner(), await newOwner()];
+    for (const [owner, to] of [[second, null], [former, `${dec}-01`]]) await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from,effective_to) VALUES($1,$2,$3,'2020-01-01',$4)", [ORG_ID, f.property, owner, to]);
+    await pay(f, 50000, nov);
+    const expense = await spend(f, 9000, nov);
+    for (const owner of [f.owner, second, former]) await issue(owner, nov);
+    await issue(second, dec);
+    return { f, second, former, expense };
+  };
+  const one = await shared(), seen = await preview(one.expense, 1000);
+  const next = seen.state === "ready" && Object.fromEntries(seen.reports.map((r) => [r.ownerContactId, r.next]));
+  assert.deepEqual(next, { [one.f.owner]: dec, [one.second]: jan, [one.former]: null });
+  const before = await monthCloseReadiness(admin, dec);
+  assert.equal(typeof before?.statements, "number", "the checks could be read");
+  await fix(one.expense, 1000);
+  assert.deepEqual(await lines(one.expense), [[jan, -8000]], "the whole difference once, also without a next report for one of them");
+  assert.deepEqual([await income(one.f.property, dec), await income(one.f.property, jan)], [[0, []], [-8000, [-8000]]]);
+  const first = await issue(one.f.owner, dec);
+  assert.equal((await reads(first))?.[0], -8000);
+  // The first owner's report holds the correction, 收支報表 has it a month later: closing the first month finds nothing new.
+  assert.deepEqual(await monthCloseReadiness(admin, dec), before);
+  await close(dec);
+  assert.deepEqual(await lines(one.expense), [[jan, -8000]]);
+  assert.equal((await reads(await issue(one.second, jan)))?.[0], -8000);
+
+  await db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]);
+  const two = await shared();
+  await close(jan);
+  await fix(two.expense, 1000);
+  assert.deepEqual(await lines(two.expense), [[now, -8000]]);
+
+  // One of them got their report while the company bore it. Moved back to the owners, it reaches that report too.
+  await db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]);
+  const g = await home(), late = await newOwner();
+  await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, g.property, late]);
+  await pay(g, 50000, nov);
+  const moved = await spend(g, 900, nov);
+  await issue(g.owner, nov);
+  await fix(moved, 900, "manager");
+  assert.equal((await figures(await issue(late, nov)))[0], 0);
+  const both = await preview(moved, 900);
+  assert.deepEqual(both.state === "ready" && both.reports.map((r) => [r.ownerContactId, Number(r.difference) / 100]).sort(), [[g.owner, 900], [late, 900]].sort());
 });
 
 test("AC8m: corrected to 0 and entered again in the right category: over all months 收支報表 has the right expense, once", async () => {
