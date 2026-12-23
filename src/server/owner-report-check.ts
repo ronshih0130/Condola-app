@@ -84,12 +84,12 @@ type Unreadable = { statementId: string; month: string; fixable: boolean };
 /** The corrected reports nobody can read, by id: the next report can't start from them. The original's closing balance stays readable by itself.
  * `fixable`: a correction in the app makes it readable again, like canRecoverStatement says on its page.
  * One that starts from another fixable report follows once that one is right. */
-async function unreadableReports(client: Client, session: Session, changed: Changed[], corrections: boolean) {
+async function unreadableReports(client: Client, orgId: string, changed: Changed[], corrections: boolean) {
   const found = new Map<string, Unreadable>(), fixable = new Set<string>();
   for (const report of changed) {
     if (report.kind !== "unreadable" || !report.corrected) continue;
     const chain = `${report.ownerId}:${report.currency}`;
-    if (corrections && (fixable.has(chain) || await correctionReceipts(client, session, report.statementId))) fixable.add(chain);
+    if (corrections && (fixable.has(chain) || await correctionReceipts(client, orgId, report.statementId))) fixable.add(chain);
     found.set(report.statementId, { statementId: report.statementId, month: report.month, fixable: fixable.has(chain) });
   }
   return found;
@@ -97,15 +97,14 @@ async function unreadableReports(client: Client, session: Session, changed: Chan
 
 /**
  * Per owner the first thing to do, in the order of the months: putting an earlier report right changes what the later ones start from.
- * What nobody can put right never hides something that somebody can.
+ * What nobody can put right never hides something that somebody can. `may` and the right to see reports are the caller's to check.
  */
-export async function ownerReportCheck(client: Client, session: Session, month: string, may: { make: boolean; setFee: boolean }): Promise<ReportCheck> {
-  await assertCustomAuthorityOn(client, session, "stmt.view");
-  const args = [session.orgId, `${month}-01`];
+export async function ownerReportCheck(client: Client, orgId: string, month: string, may: { make: boolean; setFee: boolean }): Promise<ReportCheck> {
+  const args = [orgId, `${month}-01`];
   const missing = await many<Missing>(client, MISSING(true), [...args, null]);
   const changed = await many<Changed>(client, CHANGED, args);
-  const corrections = await ownerNetLedgerEnabled(client, session.orgId);
-  const unreadable = await unreadableReports(client, session, changed, corrections);
+  const corrections = await ownerNetLedgerEnabled(client, orgId);
+  const unreadable = await unreadableReports(client, orgId, changed, corrections);
   // Nobody can make a report that starts from one nobody can read or correct (CoS 2026-12-23). It is no line of its own: the one about that
   // earlier report says so. Read again at every close, so it holds the month as soon as the earlier report can be corrected.
   const stuck = (item: Missing) => item.previous !== null && unreadable.get(item.previous)?.fixable === false;
@@ -142,7 +141,7 @@ export async function ownerReportCheck(client: Client, session: Session, month: 
         if (fixable) break;
         continue;
       }
-      const receipts = corrections || item.receipts ? await correctionReceipts(client, session, item.statementId) : null;
+      const receipts = corrections || item.receipts ? await correctionReceipts(client, orgId, item.statementId) : null;
       if (item.receipts && receipts && sameReceipts(item.receipts, receipts)) continue;
       const why = !corrections ? "off" as const : receipts ? null : "amounts" as const;
       if (why) { problems.push({ ...found, by: "nobody", why }); continue; }
@@ -167,7 +166,7 @@ async function earlierReportFirst(client: Client, session: Session, ownerId: str
   // A role that may make reports and not see them can't ask which ones are unreadable: the calculation then refuses by itself.
   const changed = can(session, "stmt.view") && missing.some(row => row.previous)
     ? (await many<Changed>(client, CHANGED, [session.orgId, `${month}-01`])).filter(row => row.ownerId === ownerId) : [];
-  const unreadable = await unreadableReports(client, session, changed, await ownerNetLedgerEnabled(client, session.orgId));
+  const unreadable = await unreadableReports(client, session.orgId, changed, await ownerNetLedgerEnabled(client, session.orgId));
   for (const row of missing) {
     const before = unreadable.get(row.previous ?? "");
     // The first report of the owner that can be put right comes first; the ones after it start from it.
@@ -212,7 +211,7 @@ export async function blockedReports(session: Session, month: string): Promise<B
   return tx(s.userId, client => withEffectiveReadAuthority(client, s, "stmt.view", async () => {
     if (!await effectiveBrand(client, s.orgId) || !await statementCheckOn(client, s.orgId)) return [];
     const args = [s.orgId, `${month}-01`], changed = await many<Changed>(client, CHANGED, args);
-    const unreadable = await unreadableReports(client, s, changed, await ownerNetLedgerEnabled(client, s.orgId));
+    const unreadable = await unreadableReports(client, s.orgId, changed, await ownerNetLedgerEnabled(client, s.orgId));
     if (![...unreadable.values()].some(report => !report.fixable)) return [];
     return (await many<Missing>(client, MISSING(true), [...args, null])).flatMap(({ ownerId, currency, previous, month: due, mixed }) => {
       const before = unreadable.get(previous ?? "");

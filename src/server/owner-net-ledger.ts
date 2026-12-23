@@ -1,4 +1,4 @@
-import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
+import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
 import type { Client } from "pg";
 import { tx } from "./db";
 import { sqlStateForLog } from "./errors";
@@ -26,7 +26,7 @@ export type RecordStatementVersionInput = { statementId: string; requestId: stri
 const unavailable = { state: "unavailable" as const };
 function validSession(s: Session) { return !s.needsSandbox && [s.userId,s.orgId].every(isUuid) && ["live","sandbox"].includes(s.environment); }
 function writer(s: Session) { return validSession(s) && s.kind === "staff" && can(s,"stmt.generate"); }
-async function statementFor(client: Client, s: Session, id: string) {
+async function statementFor(client: Client, s: Pick<Session, "orgId">, id: string) {
   return (await client.query<Statement>(`SELECT st.id::text,st.owner_contact_id::text,st.currency::text,st.period_start::text,st.period_end::text,st.status::text,
     cu.minor_unit,st.issued_at::text,
     (SELECT timezone FROM public.organizations WHERE id=$1) AS timezone
@@ -106,7 +106,7 @@ async function issuedFee(client: Client, orgId: string, statementId: string): Pr
   return stored.name === null ? null : undefined;
 }
 
-async function calculateSnapshot(client: Client, session: Session, statement: Statement) {
+async function calculateSnapshot(client: Client, session: Pick<Session, "orgId">, statement: Statement) {
   const calc = await calculateStatement(client,session.orgId,statement.owner_contact_id,statement.period_start.slice(0,7),
     await issuedFee(client,session.orgId,statement.id));
   if (calc.currency !== statement.currency || calc.start !== statement.period_start || calc.end !== statement.period_end) throw new Error("Statement period mismatch");
@@ -115,14 +115,13 @@ async function calculateSnapshot(client: Client, session: Session, statement: St
 
 /** MGT-182-AC9: what a correction of this report would count of each payment, or null when its amounts can't be worked out. It runs the real
  * calculation and saves nothing, so 月結 never holds a month for a report that nobody can correct, or one that still fits.
- * A database that is busy or too slow is no answer, so that error goes on. */
-export async function correctionReceipts(client: Client, session: Session, statementId: string) {
-  await assertCustomAuthorityOn(client, session, "stmt.view");
+ * A database that is busy or too slow is no answer, so that error goes on. The caller has checked who may read the reports. */
+export async function correctionReceipts(client: Client, orgId: string, statementId: string) {
   await client.query("SAVEPOINT correction_calculates");
   try {
-    const statement = await statementFor(client, session, statementId);
+    const statement = await statementFor(client, { orgId }, statementId);
     if (statement?.status !== "issued") return null;
-    return (await calculateSnapshot(client, session, statement)).detail.receipts;
+    return (await calculateSnapshot(client, { orgId }, statement)).detail.receipts;
   } catch (error) {
     await client.query("ROLLBACK TO SAVEPOINT correction_calculates");
     if (/^(08|40|55|57)/.test(sqlStateForLog(error) ?? "")) throw error;

@@ -229,7 +229,7 @@ async function checksOn(client: Client, s: Session, month: string): Promise<Clos
         checks.changed = row.changed;
         return row.statements ?? "retry";
       }
-      const reports = await ownerReportCheck(client, s, month, { make: await allowed("stmt.generate"), setFee: s.role === "admin" && s.customRole?.assigned !== true });
+      const reports = await ownerReportCheck(client, s.orgId, month, { make: await allowed("stmt.generate"), setFee: s.role === "admin" && s.customRole?.assigned !== true });
       checks.reportProblems = reports.problems;
       checks.undelivered = row?.undelivered ?? 0;
       return reports.missing;
