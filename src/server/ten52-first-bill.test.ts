@@ -122,8 +122,12 @@ test("TEN-52-AC6: a rent-only bill that is part paid or reported still says when
   const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
   for (const html of await pages({ rentOnly: true, paid: 280_000 })) assert.match(text(html), /\|11 月還差 NT\$10,000。\|(?:.*\|)?11\/5 前繳。\|查看明細\|租金\|NT\$12,800\|.*合計\|NT\$12,800\|/);
   for (const html of await pages({ rentOnly: true, paid: 280_000, late: true })) assert.match(text(html), /\|11 月帳單尚差 NT\$10,000，已逾期 3 天。\|(?:.*\|)?逾期未繳 · 11\/5\|/);
+  for (const html of await pages({ rentOnly: true, pending: 1_280_000 })) assert.doesNotMatch(html, /應繳|前繳|查看明細/, "all of it is reported in time: nothing asks for it again");
+  for (const shown of [{ paid: 280_000 }, { pending: 280_000 }, { pending: 1_280_000 }]) {
+    for (const html of await pages({ rentOnly: true, hidden: true, late: true, ...shown })) assert.doesNotMatch(html, /查看明細|11\/5/, "somebody who sees only the lease's total");
+  }
+  for (const html of await pages({ rentOnly: true, pending: 280_000 })) assert.match(text(html), /\|11 月帳單應繳 NT\$12,800 · 11\/5 前繳。\|查看明細\|/);
   for (const pending of [280_000, 1_280_000]) {
-    for (const html of await pages({ rentOnly: true, pending })) assert.match(text(html), /\|11 月帳單應繳 NT\$12,800 · 11\/5 前繳。\|查看明細\|/);
     for (const html of await pages({ rentOnly: true, pending, late: true })) assert.match(text(html), /\|11 月帳單應繳 NT\$12,800 · 逾期未繳 · 11\/5\|查看明細\|/);
   }
 });
