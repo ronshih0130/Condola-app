@@ -5,7 +5,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { TenantHomeV4, tenantHomeFitsV4 } from "../components/v4/tenant-home";
-import { TenantPayV4, tenantPayFitsV4 } from "../components/v4/tenant-pay";
+import { TenantPayV4 } from "../components/v4/tenant-pay";
 import type { TenantHomeView } from "./b090-tenant-home";
 import type { TenantPayView } from "./b090-tenant-pay";
 
@@ -22,11 +22,12 @@ const pay = (extra: Partial<Pay> = {}, state: Partial<Pay["pay"]> = {}): Pay => 
 const mode = { report: false, errorKey: undefined, renderId: "r1" }, owner = { userId: "u", orgId: "o", leaseId: "l" };
 const router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} } as never;
 const text = (node: React.ReactNode) => renderToStaticMarkup(<AppRouterContext.Provider value={router}>{node}</AppRouterContext.Provider>).replaceAll("<!-- -->", "");
-const homeHtml = (view: Home) => text(<TenantHomeV4 view={view} locale="zh-TW" />);
-const payHtml = (view: Pay, m: Parameters<typeof tenantPayFitsV4>[1] = mode) => {
-  assert.ok(tenantPayFitsV4(view, m));
-  return text(<TenantPayV4 view={view as Pay & { account: typeof account }} locale="zh-TW" company="示範物業" brand="租多啦" owner={owner} mode={m} action={async () => {}} screenshots={false} />);
-};
+const homeHtml = (view: Home) => text(<TenantHomeV4 view={view} locale="zh-TW" company="示範物業" />);
+type Mode = Parameters<typeof TenantPayV4>[0]["mode"];
+const change = { edit: async () => {}, withdraw: async () => {} };
+const payHtml = (view: Pay, m: Mode = mode, extra: Partial<Parameters<typeof TenantPayV4>[0]> = {}) =>
+  text(<TenantPayV4 view={view} locale="zh-TW" company="示範物業" brand="租多啦" owner={owner} mode={m} action={async () => {}} change={change} screenshots={false} {...extra} />);
+const count = (html: string, part: string) => html.split(part).length - 1;
 const solids = (html: string) => (html.match(/b4-btn pri|t-pay-solid/g) ?? []).length;
 
 test("home: the amount and date, one solid 「去繳款」, only the charges that exist", () => {
@@ -59,18 +60,39 @@ test("home: a repair keeps its words and link; the five-step line is not drawn y
   assert.doesNotMatch(html, /b4-steps/);
 });
 
-test("states Ron has not seen stay in 3.0", () => {
-  assert.equal(tenantHomeFitsV4(home(), [null, undefined]), true);
-  for (const [name, view, extras] of [
-    ["several bills", home({ detail: { ...detail, month: null } }), []], ["paid", home({ headline: { kind: "paid", month: "2027-01" }, detail: undefined }), []],
-    ["no bill", home({ headline: { kind: "none", state: "no_invoice" }, detail: undefined }), []], ["total only", home({ headline: { kind: "total_due", amountMinor: 1 }, detail: undefined }), []],
-    ["refused report", home({ redo: true }), []], ["a task card", home(), [<p key="x" />]], ["off", { state: "off" }, []], ["error", { state: "error" }, []],
-  ] as [string, TenantHomeView, unknown[]][]) assert.equal(tenantHomeFitsV4(view, extras), false, name);
-  assert.equal(tenantPayFitsV4(pay(), mode), true);
-  for (const [name, view, m] of [
-    ["several bills", pay({ detail: { ...detail, month: null } }), mode], ["refused report", pay({ redo: { reason: null } }), mode], ["edit", pay(), { ...mode, edit: "x" }], ["withdraw", pay(), { ...mode, withdraw: "x" }],
-    ["no account", pay({ account: { kind: "none" } }), mode], ["account read failed", pay({ account: { kind: "error" } }), mode], ["an error with nothing left to report", pay({}, { canReport: false }), { ...mode, errorKey: "errors.x" }], ["error", { state: "error" }, mode],
-  ] as [string, TenantPayView, typeof mode][]) assert.equal(tenantPayFitsV4(view, m), false, name);
+test("home: a task card, a read that failed and the gate being off stay in 3.0; every bill state is drawn", () => {
+  assert.equal(tenantHomeFitsV4(home(), [null, undefined, false]), true);
+  assert.equal(tenantHomeFitsV4(home(), [<p key="x" />]), false);
+  assert.equal(tenantHomeFitsV4({ state: "off" }, []), false);
+  assert.equal(tenantHomeFitsV4({ state: "error" }, []), false);
+});
+
+const months = { ...detail, month: null, dueOn: "2026-12-05", overdueDays: 17, balanceMinor: 1992000, totalMinor: 1992000,
+  rows: ["2027-01", "2026-12"].flatMap(month => [{ month, key: "rent" as const, amountMinor: 900000 }, { month, key: "utility" as const, amountMinor: 96000 }]) };
+const lateMonths = { kind: "overdue" as const, month: "2026-12", days: 17 };
+
+test("home: nothing to pay, paid, not signed and a refused report each say so, without NT$0 or a button that does nothing", () => {
+  const none = homeHtml(home({ headline: { kind: "none", state: "no_invoice" }, detail: undefined }));
+  assert.match(none, /目前沒有已開立的帳單。.*href="\/t\/pay"[^>]*>看繳款紀錄</);
+  const paid = homeHtml(home({ headline: { kind: "paid", month: "2027-01" }, detail: undefined }));
+  assert.match(paid, /b4-done.*1 月已繳清。.*看繳款紀錄/);
+  const unsigned = homeHtml(home({ headline: { kind: "none", state: "unsigned" }, detail: undefined }));
+  assert.match(unsigned, /示範物業正在準備租約，會與你確認簽約方式。.*簽約完成後，帳單會顯示在這裡。/);
+  assert.doesNotMatch(unsigned, /看繳款紀錄/);
+  for (const html of [none, paid, unsigned]) { assert.equal(solids(html), 0); assert.doesNotMatch(html, /NT\$/); }
+  const redo = homeHtml(home({ redo: true }));
+  assert.match(redo, /href="\/t\/pay"[^>]*>待你處理，重新回報</);
+  assert.equal(solids(redo), 1);
+});
+
+test("two unpaid months: one total, then each month, oldest first; the same on both pages", () => {
+  for (const html of [homeHtml(home({ headline: lateMonths, detail: months })), payHtml(pay({ detail: months }, { headline: lateMonths, owedMinor: 1992000, restMinor: 1992000 }))]) {
+    assert.match(html, /應繳總額<\/span> <span class="b4-amt num">NT\$19,920<.*12 月已逾期 17 天.*<dt>12 月<\/dt><dd class="num">NT\$9,960<\/dd>.*<dt>1 月<\/dt><dd class="num">NT\$9,960/);
+    assert.equal(solids(html), 1);
+  }
+  const part = homeHtml(home({ headline: { kind: "due", month: "2026-12", amountMinor: 1892000, dueOn: "2026-12-05" }, detail: { ...months, balanceMinor: 1892000 } }));
+  assert.doesNotMatch(part, /tenant-bill-months/, "part is paid: the months no longer add up to the amount");
+  assert.match(part, /12 月 · 租金.*合計/);
 });
 
 test("pay: the amount, the account with 「複製」, one solid 「回報已繳」", () => {
@@ -92,17 +114,79 @@ test("pay: the report form is the 3.0 one, in a sheet that is open without scrip
   assert.match(failed, /金額超過尚未回報的部分。/);
 });
 
-test("pay: while a report waits, 「修改」 and 「撤回」 stay, and nothing is solid", () => {
-  const own = { id: "p1", amountMinor: 996000, currency: "TWD", paidOn: "2026-12-23", last5: "12345", reference: null } as NonNullable<Pay["ownPending"]>[number];
-  const html = payHtml(pay({ editEnabled: true, ownPending: [own] }, { headline: { kind: "reported", amountMinor: 996000 }, pendingMinor: 996000, restMinor: 0, canReport: false, waiting: { pendingMinor: 996000, restMinor: 0 } }));
-  assert.match(html, /已回報 NT\$9,960，等示範物業確認。/);
+const own = { id: "p1", amountMinor: 996000, currency: "TWD", paidOn: "2026-12-23", last5: "12345", reference: "1 月房租" } as NonNullable<Pay["ownPending"]>[number];
+const sent = (extra: Partial<Pay> = {}, state: Partial<Pay["pay"]> = {}) => pay({ editEnabled: true, ownPending: [own], ...extra },
+  { headline: { kind: "reported", amountMinor: 996000 }, pendingMinor: 996000, restMinor: 0, canReport: false, waiting: { pendingMinor: 996000, restMinor: 0 }, ...state });
+const report = (extra: object) => ({ id: "h1", status: "confirmed", amountMinor: 996000, currency: "TWD", paidOn: "2026-12-04", rejectionReason: null, ...extra }) as Pay["history"][number]["reports"][number];
+const line = (month: string, reports: Pay["history"][number]["reports"]) => ({ month, status: "confirmed" as const, amountMinor: 996000, currency: "TWD", reason: null, count: reports.length, reports });
+
+test("pay: while a report waits, 「修改」 and 「撤回」 stand beside it, and nothing is solid", () => {
+  const html = payHtml(sent());
+  assert.match(html, /<h1 class="b4-h1">1 月帳單已回報<\/h1>.*NT\$9,960<\/b><br\/><span class="b4-m">12\/23 匯款，末五碼 12345<.*等待示範物業確認。/);
   assert.match(html, /href="\/t\/pay\?edit=p1"[^>]*>修改</);
   assert.match(html, /href="\/t\/pay\?withdraw=p1"[^>]*>撤回</);
   assert.equal(solids(html), 0);
+  assert.match(payHtml(sent({ account: { ...account, payee: "owner" } })), /等待屋主確認。.*直接匯給屋主/);
+  const rent = payHtml(sent({ detail: undefined }));
+  assert.match(rent, /已回報 NT\$9,960，等示範物業確認。/);
+  assert.doesNotMatch(rent, /tenant-pay-wait/, "the same thing is not said twice");
+  for (const html of [payHtml(sent({ editEnabled: false })), payHtml(sent(), mode, { change: undefined })]) assert.doesNotMatch(html, /edit=|withdraw=/);
+});
+
+test("pay: two reports each keep their own actions; the rest can still be reported; a co-tenant's part is in the total only", () => {
+  const two = payHtml(sent({ ownPending: [{ ...own, amountMinor: 400000, last5: null }, { ...own, id: "p2", amountMinor: 200000, last5: null }] }, { headline: { kind: "partial", month: "2027-01", restMinor: 396000 }, pendingMinor: 600000, restMinor: 396000, canReport: true, waiting: { pendingMinor: 600000, restMinor: 396000 } }));
+  assert.match(two, /已回報 NT\$6,000，還差 NT\$3,960/);
+  for (const id of ["p1", "p2"]) assert.ok(two.includes(`edit=${id}`) && two.includes(`withdraw=${id}`));
+  assert.equal(solids(two), 1);
+  const shared = payHtml(sent({ ownPending: [{ ...own, amountMinor: 100000 }] }));
+  assert.match(shared, /已回報 NT\$9,960，等示範物業確認。.*NT\$1,000/);
+});
+
+test("pay: edit opens the 3.0 form with that report's values and its own limit; withdraw names the report first", () => {
+  const edit = payHtml(sent(), { ...mode, edit: "p1" });
+  assert.match(edit, /b4-sheet-title"[^>]*>修改回報</);
+  for (const part of ['name="paymentId" value="p1"', 'name="requestId" value="r1"', 'name="amount" value="9960"', 'value="2026-12-23"', 'value="12345"', 'value="1 月房租"', "最多 NT$9,960（尚未回報的部分加上此筆）。"]) assert.ok(edit.includes(part), part);
+  const withdraw = payHtml(sent(), { ...mode, withdraw: "p1" });
+  assert.match(withdraw, /撤回此筆回報？.*12\/23 匯款<\/dt><dd class="num">NT\$9,960.*撤回後此筆不計入，可重新回報。.*name="paymentId" value="p1".*name="requestId" value="r1".*確定撤回.*取消/);
+  assert.match(payHtml(sent(), { ...mode, withdraw: "p1", errorKey: "errors.generic" }), /tenant-withdraw-failed.*再試一次/);
+  for (const m of [{ ...mode, edit: "other" }, { ...mode, withdraw: "other" }]) assert.doesNotMatch(payHtml(sent(), m), /<dialog/, "only the caller's own waiting report");
+  assert.doesNotMatch(payHtml(sent({ editEnabled: false }), { ...mode, edit: "p1" }), /<dialog/);
+});
+
+test("pay: the company confirmed first, so the change is refused in words and nothing opens", () => {
+  const paid = pay({ editEnabled: true, detail: undefined, history: [line("2026-12", [report({ id: "p1" })])] }, { headline: { kind: "paid", month: "2026-12" }, owedMinor: null, restMinor: 0, canReport: false });
+  const race = payHtml(paid, { ...mode, edit: "p1", errorKey: "errors.reportConfirmed" });
+  assert.match(race, /role="alert"[^>]*>示範物業已確認此筆，無法再修改。.*12 月已繳清。.*已確認。如需更正，請傳訊息給示範物業。.*href="\/t\/messages"/);
+  assert.match(payHtml(paid, { ...mode, withdraw: "p1" }), /tenant-pay-notice">已確認。如需更正/);
+  for (const html of [race, payHtml(paid, { ...mode, withdraw: "p1" })]) assert.doesNotMatch(html, /<dialog/);
+  assert.match(payHtml(sent(), { ...mode, errorKey: "errors.amountOverUnreported" }), /tenant-pay-notice">金額超過尚未回報的部分。/, "nothing left to report: no form, but the reason is said");
+});
+
+test("pay: a refused report gives its reason first; without an account the page says who to ask", () => {
+  assert.match(payHtml(pay({ redo: { reason: "金額與銀行明細不符。" } })), /待你處理，重新回報<\/b><br\/>未通過原因：金額與銀行明細不符。.*1 月帳單應繳/);
+  assert.match(payHtml(pay({ redo: { reason: null } })), /未通過原因無法顯示。/);
+  const none = payHtml(pay({ account: { kind: "none" } }));
+  assert.match(none, /管理方尚未提供匯款帳戶，請直接向管理方確認。.*href="\/t\/messages"[^>]*>傳訊息</);
+  assert.equal(solids(none), 1);
+  assert.match(payHtml(pay({ account: { kind: "error" } })), /role="alert"><p>目前無法載入，請再試一次。/);
+  assert.doesNotMatch(payHtml(pay({ account: null })), /匯到這個帳戶/);
+});
+
+test("pay: the records keep every report, say what became of it, and never repeat the ones waiting above", () => {
+  const html = payHtml(sent({ history: [
+    line("2026-12", [report({ id: "p1", status: "submitted" }), report({ id: "w", status: "withdrawn", paidOn: "2026-12-10" }), report({ id: "r", status: "replaced" }), report({ id: "n", status: "rejected", rejectionReason: "金額不符" })]),
+    line("2025-11", [report({ id: "c", paidOn: "2025-11-04" }), report({ id: "v", status: "reversed", paidOn: "2025-11-02" })])] }), mode, { anchorMonth: "2025-11" });
+  const list = html.slice(html.indexOf("tenant-pay-history"));
+  assert.equal(count(list, "<li "), 5);
+  assert.match(list, /<s>NT\$9,960<\/s><\/b><br\/><span class="b4-m">12\/10 匯款，已撤回，不計入已繳。/);
+  assert.match(list, /未通過原因：金額不符.*b4-st danger">未通過/);
+  assert.match(list, /id="pay-month-2025-11" data-status="confirmed".*2025\/11\/4 匯款，你回報的.*b4-st ok">已確認/);
+  assert.match(list, /已修改.*確認已撤銷/);
+  assert.doesNotMatch(list, /已繳清/, "a report is not tied to a bill");
 });
 
 test("the routes ask for the switch only after the data fits, and fall through to the 3.0 page", () => {
-  for (const [file, fits, old] of [["home-route", "tenantHomeFitsV4(view, [signing, intent, ...handover])", "return <TenantHomeState"], ["pay-route", "tenantPayFitsV4(view, mode)", "<TenantPayState"]]) {
+  for (const [file, fits, old] of [["home-route", "tenantHomeFitsV4(view, [signing, intent, waitsForOthers, ...handover])", "return <TenantHomeState"], ["pay-route", 'view.state === "ready"', "<TenantPayState"]]) {
     const source = readFileSync(`src/components/v3/tenant/${file}.tsx`, "utf8");
     const at = source.indexOf(`if (${fits} && await pageBrandV4(session.orgId)) return`);
     assert.ok(at > 0 && at < source.lastIndexOf(old), file);

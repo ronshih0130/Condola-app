@@ -2,28 +2,35 @@ import type { ReactNode } from "react";
 import type { Locale } from "@/i18n";
 import { brandV3TenantHomeCopy } from "@/i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantPayCopy } from "@/i18n/lanes/brand-v3-tenant-pay";
+import { signerCopy3 } from "@/i18n/lanes/brand-v3-signer";
+import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
 import { moneyLabel, signedMoneyLabel } from "@/server/format";
 import type { TenantBillDetail } from "@/server/b090-tenant-bill-detail";
 import type { TenantHomeHeadline } from "@/server/b090-tenant-home-rules";
 import { tenantHomeSentence } from "../v3/tenant/home";
 
-/**
- * One bill that is due, late, part-paid or reported. A rent-only bill has no breakdown (b090-tenant-bill-detail.ts), so
- * a missing one is fine; a breakdown without a month spans several bills. Those, and every other state, stay in 3.0.
- */
-export function oneBill(headline: TenantHomeHeadline, detail: TenantBillDetail | undefined): boolean {
-  return detail?.month !== null && ["due", "overdue", "partial", "reported"].includes(headline.kind);
-}
-
-/** How much, by when. The words are the approved 3.0 ones; the amount is set apart in size only. */
-export function BillLead({ headline, detail, currency, locale, company }: {
+/** How much, by when, or where it stands. The amount is set apart in size only. */
+export function BillLead({ headline, detail, currency, locale, company, preparing }: {
   headline: TenantHomeHeadline; detail: TenantBillDetail | undefined; currency: string; locale: Locale;
   /** Who confirms a report; left out on the home page, which cannot know the payee. */
   company?: string;
+  /** The company that prepares the lease, for a tenant whose lease is not signed yet. */
+  preparing: string;
 }) {
-  const copy = brandV3TenantHomeCopy(locale), money = (minor: number) => moneyLabel(minor, currency, locale), late = headline.kind === "overdue";
+  const copy = brandV3TenantHomeCopy(locale), copy4 = brandV4TenantCopy(locale), money = (minor: number) => moneyLabel(minor, currency, locale), late = headline.kind === "overdue";
   if (headline.kind === "reported") {
     return <h1 className="b4-h1">{(company ? copy.reported.replace("{company}", company) : copy.reportedHome).replace("{amount}", money(headline.amountMinor))}</h1>;
+  }
+  if (headline.kind === "paid") {
+    return <h1 className="b4-done b4-h1"><svg viewBox="0 0 100 100" aria-hidden="true"><path className="h" d="M12 50 L50 18 L88 50 V84 H12 Z" /><path className="k" pathLength="1" d="M34 56 L46 68 L68 44" /></svg><span>{copy.paid.replace("{month}", copy.month(headline.month))}</span></h1>;
+  }
+  if (headline.kind === "none" && headline.state === "unsigned" && locale === "zh-TW") {
+    return <header><h1 className="b4-h1">{signerCopy3.preparing(preparing)}</h1><p>{signerCopy3.afterSigning}</p></header>;
+  }
+  if (headline.kind === "total_due") return <Lead words={`${copy4.total} {amount}`} amount={money(headline.amountMinor)} />;
+  if (detail && !detail.month && (headline.kind === "due" || late)) {
+    return <Lead words={`${copy4.total} {amount}`} amount={money(detail.balanceMinor)}
+      note={late ? <span className="b4-st danger">{copy4.lateDays.replace("{month}", copy.month(headline.month)).replace("{days}", copy.days(headline.days))}</span> : copy.dueBy.replace("{date}", copy.date(detail.dueOn))} />;
   }
   if (detail?.month && (headline.kind === "due" || late)) {
     const by = copy.date(detail.dueOn);
@@ -35,7 +42,7 @@ export function BillLead({ headline, detail, currency, locale, company }: {
 }
 
 /** An approved sentence around {amount}, read as one heading. */
-function Lead({ words, amount, note, late = false }: { words: string; amount: string; note?: string; late?: boolean }) {
+function Lead({ words, amount, note, late = false }: { words: string; amount: string; note?: ReactNode; late?: boolean }) {
   const [before, after = ""] = words.split("{amount}"), rest = after.replace(/^[，,\s]+/, "");
   return <header>
     <h1><span className={`b4-say${late ? " b4-st danger" : ""}`}>{before.trim().replace(/[，,]$/, "")}</span> <span className="b4-amt num">{amount}</span>{rest ? <span className="b4-bill-by"> {rest}</span> : null}</h1>
@@ -43,11 +50,29 @@ function Lead({ words, amount, note, late = false }: { words: string; amount: st
   </header>;
 }
 
+/** 「12 月」; with its year only when the same month of another year is on the bill. */
+function monthName(ym: string, all: readonly string[], locale: Locale): string {
+  const month = brandV3TenantHomeCopy(locale).month(ym);
+  return all.some(other => other !== ym && other.slice(5) === ym.slice(5))
+    ? brandV3TenantPayCopy(locale).monthWithYear.replace("{year}", ym.slice(0, 4)).replace("{month}", month)
+    : brandV4TenantCopy(locale).month.replace("{month}", month);
+}
+
+/** Several unpaid months, oldest first. Only while nothing is paid: after that the months no longer add up to the amount above. */
+export function BillMonths({ detail, currency, locale }: { detail: TenantBillDetail | undefined; currency: string; locale: Locale }): ReactNode {
+  if (!detail || detail.month || detail.totalMinor !== detail.balanceMinor) return null;
+  const months = [...new Set(detail.rows.map(row => row.month))].sort();
+  return <dl className="b4-facts" data-testid="tenant-bill-months">
+    {months.map(ym => <div key={ym}><dt>{monthName(ym, months, locale)}</dt>
+      <dd className="num">{signedMoneyLabel(detail.rows.reduce((sum, row) => row.month === ym ? sum + row.amountMinor : sum, 0), currency, locale)}</dd></div>)}
+  </dl>;
+}
+
 /** What the bill is made of. The total shows only when it differs from the amount above (part of it is paid). */
 export function BillFacts({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }): ReactNode {
-  const copy = brandV3TenantHomeCopy(locale);
+  const copy = brandV3TenantHomeCopy(locale), months = detail.rows.map(row => row.month);
   return <dl className="b4-facts" data-testid="tenant-bill-facts">
-    {detail.rows.filter(row => row.amountMinor !== 0).map((row, i) => <div key={`${row.month}-${row.key}-${i}`}><dt>{copy.charges[row.key]}</dt><dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd></div>)}
+    {detail.rows.filter(row => row.amountMinor !== 0).map((row, i) => <div key={`${row.month}-${row.key}-${i}`}><dt>{detail.month ? null : `${monthName(row.month, months, locale)} · `}{copy.charges[row.key]}</dt><dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd></div>)}
     {detail.totalMinor !== detail.balanceMinor ? <div><dt>{copy.total}</dt><dd className="num b4-st">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div> : null}
   </dl>;
 }

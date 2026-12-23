@@ -1,6 +1,45 @@
 import type { Locale } from "..";
 
-/** 「去繳款」: approved by Ron with direction C (hub core-journey-1222/README.md). EN is a draft translation. */
+/**
+ * 「去繳款」: approved by Ron with direction C (hub core-journey-1222/README.md). The rest: the pay-* and home-* drawings,
+ * approved by Ron 2026-12-22 (hub brand-4.0/wave1/BUILD-NOW.md). EN is a draft translation.
+ */
+const copy = {
+  "zh-TW": {
+    goPay: "去繳款",
+    records: "看繳款紀錄",
+    month: "{month} 月",
+    total: "應繳總額",
+    lateDays: "{month} 月已逾期 {days} 天",
+    monthReported: "{month} 月帳單已回報",
+    reportedRest: "已回報 {pending}，還差 {rest}",
+    wait: "等待{company}確認。",
+    transfer: "{date} 匯款",
+    last5: "{date} 匯款，末五碼 {last5}",
+    mine: "{date} 匯款，你回報的",
+    withdrawn: "{date} 匯款，已撤回，不計入已繳。",
+    editTitle: "修改回報",
+    redo: "待你處理，重新回報",
+    reason: "未通過原因：{reason}",
+  },
+  en: {
+    goPay: "Go to payment",
+    records: "View payment records",
+    month: "{month}",
+    total: "Total due",
+    lateDays: "{month} bill: {days} days past due",
+    monthReported: "{month} bill: payment reported",
+    reportedRest: "Reported {pending}, {rest} still to pay",
+    wait: "Waiting for {company} to confirm.",
+    transfer: "Transfer on {date}",
+    last5: "Transfer on {date}, last five digits {last5}",
+    mine: "Transfer on {date}, reported by you",
+    withdrawn: "Transfer on {date}, withdrawn and not counted as paid.",
+    editTitle: "Edit payment details",
+    redo: "Your turn: submit payment details again",
+    reason: "Reason: {reason}",
+  },
+};
 export function brandV4TenantCopy(locale: Locale) {
-  return { goPay: locale === "en" ? "Go to payment" : "去繳款" };
+  return locale === "en" ? copy.en : copy["zh-TW"];
 }
