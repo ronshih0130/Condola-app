@@ -256,9 +256,8 @@ test("D: who is told of a confirmed visit time depends on who already knows it",
   await t.test("the vendor picks a time inside the offered hours: the tenant only", async () => {
     const r = await repair();
     pushes = []; work = [];
-    // The next Saturday at least a week away, 11:00 in Taipei.
-    const start = new Date(Date.parse(day(8) + "T03:00:00.000Z"));
-    while (start.getUTCDay() !== 6) start.setUTCDate(start.getUTCDate() + 1);
+    // 11:00 in Taipei in two days: within the week in which a chosen time counts as agreed. Any day of the week is offered.
+    const start = new Date(day(2) + "T03:00:00.000Z");
     await propose(r, start.toISOString());
     assert.deepEqual(await told(r), [["tenant", await confirmed(start.toISOString())]]);
     assert.deepEqual(await rows({ ticket: r.ticket }), ["visit_agreed_in_slots:sent"]);
