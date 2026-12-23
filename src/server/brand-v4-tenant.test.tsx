@@ -161,6 +161,8 @@ test("a total whose payment is all reported says so, whoever reported it: nobody
   assert.match(both({ total: true, pending: 996000, own: [own] }).pay, /修改<.*tenant-pay-wait">已回報 NT\$9,960・等待示範物業確認/);
   assert.match(both({ total: true, pending: 600000 }).pay, /已回報 NT\$6,000，還差 NT\$3,960.*等待示範物業確認。/);
   assert.doesNotMatch(both({ total: true }).pay, /tenant-pay-wait/);
+  assert.match(roommate.home, /class="b4-btn wide" href="\/t\/pay"[^>]*>去繳款</); assert.equal(solids(roommate.home), 0);
+  assert.equal(solids(both({ total: true }).home), 1);
 });
 
 test("part paid or part reported: both pages still say when it is due, or that it is late", () => {
