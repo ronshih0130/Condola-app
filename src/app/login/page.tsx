@@ -21,6 +21,7 @@ import { CHALLENGE_COOKIE, peekChallenge } from "@/server/auth";
 import { appFooterText, footerHasProductLine } from "@/line-copy";
 import { demoModeEnabled, lineLoginEnabled, showDemoLineCopy } from "@/server/demo";
 import { roleHomeForSession } from "@/server/role-home-v3";
+import { removedCompany } from "@/server/join-removed";
 import { sameAppPath } from "@/server/public-origin";
 import { readSession, requestPrefs } from "@/server/session";
 
@@ -46,7 +47,7 @@ async function loginLineEntry(locale: Parameters<typeof lineTenantCopy>[0]) {
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; step?: string; next?: string; reset?: string; demoReset?: string; email?: string }>;
+  searchParams: Promise<{ other?: string; error?: string; step?: string; next?: string; reset?: string; demoReset?: string; email?: string }>;
 }) {
   const params = await searchParams;
   const prefs = await requestPrefs();
@@ -56,6 +57,9 @@ export default async function LoginPage({
   const demoLine = showDemoLineCopy(null);
   const loginFooter = appFooterText(t("i_login_footer"), demoLine);
   if (session && params.step !== "backup") redirect(await roleHomeForSession(session));
+  // PLT-77-AC5: signed in, but the last access was a cancelled join. Any answer of a sign-in attempt still shows here.
+  if (!session && !params.other && !params.error && !params.step && !params.email && !params.reset
+    && await removedCompany().catch(() => null)) redirect("/no-access");
   const jar = await cookies();
   const challenge = params.step === "2fa" || params.step === "enroll" ? await peekChallenge(jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "") : null;
   const backup = params.step === "backup" ? backupDisplay(jar.get(cookieName(BACKUP_COOKIE))?.value) : null;
