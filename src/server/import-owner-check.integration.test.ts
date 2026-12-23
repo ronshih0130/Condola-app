@@ -106,3 +106,43 @@ test("an Email typed as one owner's name never joins that owner to another", asy
   ])).errors), []);
   assert.deepEqual((await owners("錯欄乙")).map((owner) => owner.name), [`李小美${stamp}`]);
 });
+
+test("an import after an ownership has ended gives the property a current owner: the same one again, or a new one", async () => {
+  const mail = `back.${stamp}@example.com`, name = `吳屋主${stamp}`, back = row(2, "回來", { ownerName: name, ownerEmail: mail });
+  const current = async (property: string) => (await query<{ name: string; is_primary: boolean }>(
+    `SELECT c.display_name AS name, po.is_primary FROM property_owners po JOIN properties p ON p.id=po.property_id JOIN contacts c ON c.id=po.owner_contact_id
+      WHERE p.org_id=$1 AND p.name=$2 AND po.effective_from<=current_date AND (po.effective_to IS NULL OR po.effective_to>current_date)`, [ORG_ID, `${property}${stamp}`])).rows;
+  const end = (property: string, from: string, to: string) => query(`UPDATE property_owners SET effective_from=${from}, effective_to=${to}
+    WHERE property_id=(SELECT id FROM properties WHERE org_id=$1 AND name=$2) AND effective_to IS NULL`, [ORG_ID, `${property}${stamp}`]);
+  const rows = async () => (await query<{ n: number }>(`SELECT count(*)::int AS n FROM property_owners WHERE property_id=(SELECT id FROM properties WHERE org_id=$1 AND name=$2)`, [ORG_ID, `回來${stamp}`])).rows[0].n;
+  assert.deepEqual(keys((await commit("back1", [back])).errors), []);
+  await end("回來", "current_date-10", "current_date-1");
+  assert.deepEqual(keys((await commit("back2", [{ ...back, line: 3, unitLabel: "3F" }])).errors), []);
+  assert.deepEqual(await current("回來"), [{ name, is_primary: true }], "the former owner is the owner again");
+  // Ended on the day it began: the same day can't hold a second row for this owner, so the ownership goes on.
+  await end("回來", "current_date", "current_date");
+  assert.deepEqual(keys((await commit("back3", [{ ...back, line: 4, unitLabel: "4F" }])).errors), []);
+  assert.deepEqual(await current("回來"), [{ name, is_primary: true }]);
+  assert.deepEqual(keys((await commit("back4", [{ ...back, line: 5, unitLabel: "5F" }])).errors), []);
+  assert.equal(await rows(), 2, "a current owner is not added again");
+
+  assert.deepEqual(keys((await commit("next1", [row(2, "換人", { ownerName: name, ownerEmail: mail })])).errors), []);
+  await end("換人", "current_date-10", "current_date-1");
+  const next = `許屋主${stamp}`;
+  assert.deepEqual(keys((await commit("next2", [row(3, "換人", { ownerName: next, ownerEmail: `next.${stamp}@example.com` })])).errors), []);
+  assert.deepEqual(await current("換人"), [{ name: next, is_primary: true }], "the new owner is the main one");
+  const main = async (property: string) => (await query<{ name: string }>(`SELECT c.display_name AS name FROM property_owners po JOIN contacts c ON c.id=po.owner_contact_id
+    WHERE po.is_primary AND po.property_id=(SELECT id FROM properties WHERE org_id=$1 AND name=$2)`, [ORG_ID, `${property}${stamp}`])).rows;
+  assert.deepEqual([await main("換人"), (await main("回來")).length], [[{ name: next }], 1], "no former owner is still marked as the main one");
+});
+
+test("two names in one owner cell save nothing; a saved company with a slash in its name imports (MGT-209-AC12)", async () => {
+  const joined = [row(2, "同格", { ownerName: `王一${stamp}、王二${stamp}` })];
+  assert.deepEqual(keys(await previewImport(admin, { fileName: "p.csv", rows: joined })), ["im_e_owner_property"]);
+  assert.deepEqual(keys((await commit("joined", joined)).errors), ["im_e_owner_property"]);
+  assert.deepEqual(await owners("同格"), []);
+  const company = `A/B資產${stamp}`, mail = `ab.${stamp}@example.com`;
+  await query("INSERT INTO contacts(org_id,display_name,email,is_owner) VALUES($1,$2,$3,true)", [ORG_ID, company, mail]);
+  assert.deepEqual(keys((await commit("company", [row(3, "公司", { ownerName: company, ownerEmail: mail })])).errors), []);
+  assert.deepEqual((await owners("公司")).map((owner) => owner.name), [company]);
+});

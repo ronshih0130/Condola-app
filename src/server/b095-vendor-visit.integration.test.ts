@@ -144,6 +144,15 @@ async function estimate(ticket: string, amount: number) {
   assert.equal(r.status, "recorded");
   return String(r.version_id);
 }
+/** Runs with the company's vendor_estimates switched on. */
+async function estimatesOn(run: () => Promise<void>) {
+  await setPlatform("vendor_estimates", ON);
+  await orgFlags(ORG_ID, { vendor_estimates: true });
+  try { await run(); } finally {
+    await orgFlags(ORG_ID, { vendor_estimates: false });
+    await setPlatform("vendor_estimates", { enabled: false, allowed_org_ids: [] });
+  }
+}
 const propose = (f: Fixture, start = T1, reason: string | null = null, requestId = randomUUID()) =>
   proposeVendorVisit(f.token, { requestId, start, reason });
 const vendorPhone = (f: Fixture, start = T1, requestId = randomUUID()) => recordVendorPhone(f.token, { requestId, start });
@@ -444,7 +453,6 @@ test("R1 writer denials: each one is a 42501 (not found) or a state refusal, and
     ["resolved", async () => { const f = await fixture(); await db.query("UPDATE public.maintenance_tickets SET status='resolved',resolved_at=now() WHERE id=$1", [f.ticket]); return f; }, "rejected_closed"],
     ["cancelled", async () => { const f = await fixture(); await db.query("UPDATE public.maintenance_tickets SET status='cancelled' WHERE id=$1", [f.ticket]); return f; }, "rejected_closed"],
     ["owner wait", () => fixture({ amount: 900000 }), "rejected_state"],
-    ["no estimate version", () => fixture({ estimate: false }), "rejected_state"],
     ["no visit choice", () => fixture({ choice: null }), "rejected_state"],
     ["授權進入", () => fixture({ choice: "authorised_entry" }), "rejected_state"],
   ];
@@ -457,6 +465,14 @@ test("R1 writer denials: each one is a 42501 (not found) or a state refusal, and
     }
     assert.deepEqual(await snapshot(), before, `${label}: nothing written`);
   }
+  // Spec-Change: MGT-146-AC11 / VEN-27-AC12: a missing estimate refuses a time only where the company uses estimates.
+  await estimatesOn(async () => {
+    const f = await fixture({ estimate: false });
+    const before = await snapshot();
+    for (const call of [() => propose(f), () => vendorPhone(f)]) assert.deepEqual(await call(), { status: "rejected_state" }, "no estimate version");
+    assert.deepEqual(await snapshot(), before, "no estimate version: nothing written");
+  });
+  recorded(await propose(await fixture({ estimate: false })));
   // A share link, an unknown hash and a malformed hash are not vendor bearers.
   const f = await fixture();
   const share = newVendorToken();
@@ -503,11 +519,15 @@ test("R1 reader denials: NULL unless admitted, accepted, open and the work allow
     ["owner wait", () => fixture({ amount: 900000 })],
   ];
   for (const [label, make] of nulls) assert.equal(await loadVendorVisit((await make()).token), null, label);
-  for (const [label, opts, blocker] of [["no version", { estimate: false }, "no_version"], ["no choice", { choice: null }, "no_choice"],
+  for (const [label, opts, blocker] of [["no choice", { choice: null }, "no_choice"],
     ["授權進入", { choice: "authorised_entry" }, "authorised_entry"]] as const) {
     const v = await loadVendorVisit((await fixture(opts)).token);
     assert.equal(v?.blocker, blocker, label);
   }
+  // Spec-Change: MGT-146-AC11 / VEN-27-AC12: "no version" is a reason only where the company uses estimates.
+  const bare = await fixture({ estimate: false });
+  await estimatesOn(async () => assert.equal((await loadVendorVisit(bare.token))?.blocker, "no_version", "no version"));
+  assert.equal((await loadVendorVisit(bare.token))?.blocker, null, "no version, estimates off");
 });
 
 test("R3 staff denials: no tickets.update admin/manager seat, other orgs, sessions, and state refusals write nothing", async () => {
@@ -536,12 +556,20 @@ test("R3 staff denials: no tickets.update admin/manager seat, other orgs, sessio
   for (const [label, make] of [["no visit choice", () => fixture({ choice: null })], ["授權進入", () => fixture({ choice: "authorised_entry" })],
     ["undecided vendor", () => fixture({ accept: null })], ["vendor link expired", async () => {
       const g = await fixture(); await db.query("UPDATE public.repair_vendor_jobs SET expires_at=now() WHERE id=$1", [g.job]); return g; }],
-    ["no estimate version", () => fixture({ estimate: false })], ["owner wait", () => fixture({ amount: 900000 })]] as const) {
+    ["owner wait", () => fixture({ amount: 900000 })]] as const) {
     const g = await make();
     const prior = await snapshot();
     assert.deepEqual(await staffPhone(g.ticket), { status: "rejected_state" }, label);
     assert.deepEqual(await snapshot(), prior, label);
   }
+  // Spec-Change: MGT-146-AC11 / VEN-27-AC12: a missing estimate refuses a phone time only where the company uses estimates.
+  const bare = await fixture({ estimate: false });
+  await estimatesOn(async () => {
+    const prior = await snapshot();
+    assert.deepEqual(await staffPhone(bare.ticket), { status: "rejected_state" }, "no estimate version");
+    assert.deepEqual(await snapshot(), prior, "no estimate version");
+  });
+  recorded(await staffPhone(bare.ticket));
 });
 
 test("R3 custom role: a native manager whose custom role lacks tickets.update is refused by the SQL gateway itself", async () => {

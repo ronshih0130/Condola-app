@@ -22,12 +22,14 @@ import { missingPropertyItems, propertySummary, propertyUrgency, type RoomUrgenc
 import { UrgentLine } from "./urgent-line";
 import { sharedMeterCopy } from "../../../../i18n/lanes/brand-v3-shared-meter";
 
-export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing=false,rooms,repairHistoryAllowed,advancedMeter=false}:{
+export function PropertyOverview({data,locale,id,legacy,query,auditHistory,settingsLinks,roomRows,urgencyFacts,moneyMissing,payeeMissing=false,rooms,repairHistoryAllowed,advancedMeter=false,electricity}:{
   data:PropertyReady;locale:Locale;id:string;legacy:LegacyPropertyControls;query:PropertyQuery;
   auditHistory?:React.ReactNode;settingsLinks:{href:string;label:string}[];roomRows?:Mgt172Rooms;
   urgencyFacts:RoomUrgency[];moneyMissing:boolean;payeeMissing?:boolean;rooms:React.ReactNode;repairHistoryAllowed?:boolean;
   /** MGT-173-AC5/AC6 (audit P-2): 「進階設定 · 公用電表」 links to ADV-METER, and the inline 公用電表 form leaves this page. */
   advancedMeter?:boolean;
+  /** MGT-198-AC2: 電費 › 台電帳單由誰繳. */
+  electricity?:React.ReactNode;
 }) {
   const t=makeT(locale), c=propertyCopy(locale), m=moneyPageCopy(locale), copy=mgt173Copy(locale);
   const {session,detail}=legacy;
@@ -95,6 +97,7 @@ export function PropertyOverview({data,locale,id,legacy,query,auditHistory,setti
         {advancedMeter && <div className="v3-property-overview-row" data-testid="property-advanced"><Link href={`${base}/shared-meter`}>{c.advanced}<small className="v3-property-sub">{sharedMeterCopy(locale).title}</small></Link></div>}
       </nav>}
     </div>
+    {electricity}
     {PropertyLegacyForms(legacy,advancedMeter)}
   </section>;
 }
