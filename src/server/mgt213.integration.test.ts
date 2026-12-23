@@ -3,6 +3,7 @@
 // counts: a late payment, a reversal with a correction, a Taipower bill, a move-out settlement, two owners, and another owner.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import test from "node:test";
 import { dictionary, makeT } from "@/i18n";
 import { receiptAction } from "./b011-receipts";
@@ -20,6 +21,12 @@ import { statementPreview } from "./statement-preview";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
+
+/** The one place that puts a report's rows under headings; the code before MGT-213 has none. */
+const headedRows = async () => {
+  assert.ok(existsSync("src/server/statement-groups.ts"), "the report's rows have no headings");
+  return import("./statement-groups");
+};
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const originalUrl = process.env.DATABASE_URL!;
@@ -78,7 +85,7 @@ test("MGT-213-AC1/AC2: preview, finished report for staff and owner, and PDF hav
   const { statementId: id } = await generateStatement(staff, { ownerContactId: owner, month, previewFingerprint: preview.fingerprint });
   assert.equal((await statementDetail(staff, id))?.lines.find(line => line.description === "Synthetic repair")?.date, "2098-10-20", "the finished report has no date for a cost");
   // Loaded here, so that this file also runs, and fails above, on code from before the change.
-  const { statementGroups, statementLines } = await import("./statement-groups");
+  const { statementGroups, statementLines } = await headedRows();
   assert.deepEqual(shown(statementGroups(statementLines(preview), { calculationPolicy: preview.calculationPolicy, feeKind: preview.rule?.kind, feePercentBp: preview.rule?.percent_bp?.toString() }, "zh-TW")), expected);
   const finished = async (session: Session) => {
     const detail = await statementDetail(session, id), pdf = await statementPdfSource(session, id);
@@ -142,7 +149,7 @@ const pay = async (lease: string, amountMajor: number, paidOn: string) => (await
 const issue = async (contact: string, month: string) => (await generateStatement(staff, { ownerContactId: contact, month, previewFingerprint: (await statementPreview(staff, contact, month))?.fingerprint })).statementId;
 /** The groups on screen: the same in the PDF, and each adds up to its own line in the sum. */
 async function groupsOf(session: Session, id: string) {
-  const { statementGroups } = await import("./statement-groups");
+  const { statementGroups } = await headedRows();
   const detail = await statementDetail(session, id), pdf = await statementPdfForSession(session, id);
   assert.ok(detail && pdf);
   const groups = statementGroups(detail.lines, detail.statement, "zh-TW"), sum: Record<string, string> = { rent: detail.statement.rent, other_income: detail.statement.other, management_fee: detail.statement.fee, expense: detail.statement.expenses };
