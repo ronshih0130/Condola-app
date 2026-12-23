@@ -11,6 +11,7 @@ import { actionPickLease } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { TenantHomeV3Route, UnsignedLease } from "@/components/v3/tenant/home-route";
+import { leasesToSign3 } from "@/server/esign/signer-ui";
 import { moneyLabel } from "@/server/format";
 import { loadLeaseIdCheck } from "@/server/id-docs";
 import { identityRequiredForSigningFor } from "@/server/id-sign-gate";
@@ -50,6 +51,7 @@ export default async function TenantHome() {
   };
   if (joinedOrg === session.orgId) joinedCompany = leases[0]?.firm_name;
   if (leases.length > 1 && !session.leaseId) {
+    const toSign = v3 ? await leasesToSign3(session) : [];
     return withAccount(
       <div data-testid="lease-picker" data-v2-page={v2 ? "t-home" : undefined}>
         <h2>{t("i_select_lease")}</h2>
@@ -62,6 +64,7 @@ export default async function TenantHome() {
               <div className="small">
                 {displaySampleName([lease.property_name, lease.unit_label, lease.room_label].filter(Boolean).join(" "))}
               </div>
+              {toSign.includes(lease.lease_id) ? <div className="small" data-testid="lease-to-sign">{t("i_pick_to_sign")}</div> : null}
             </button>
           </form>
         ))}
