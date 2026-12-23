@@ -174,6 +174,7 @@ export function todayOverview(turns: TodayTurns) {
   const paymentOthers = p?.counts.filter(x => x.holder === "tenant").reduce((sum, x) => sum + x.count, 0) ?? 0;
   const repairOthers = (holder: WaitingParty) => fix?.counts.filter(x => x.holder === holder && !(holder === "manager" && x.canAct)).reduce((n, x) => n + x.count, 0) ?? 0;
   const waiting: Record<WaitingParty, number> = { tenant: paymentOthers + (o?.count ?? 0), owner: repairOthers("owner"), vendor: repairOthers("vendor"), manager: repairOthers("manager") };
+  const repairOthersCount = waiting.owner + waiting.vendor + waiting.manager;
   const signingOthers = signingRows(turns, false);
   for (const { row } of signingOthers) waiting[signingParty(row)]++;
   const othersCount = Object.values(waiting).reduce((sum, n) => sum + n, 0);
@@ -191,7 +192,6 @@ export function todayOverview(turns: TodayTurns) {
     { kind: "renewal", href: "/m/leases", count: destination.renewal },
     { kind: "early", href: "/m/units", count: destination.early }, { kind: "vacant", href: "/m/units", count: destination.vacant },
   ];
-  const repairOthersCount = waiting.owner + waiting.vendor + waiting.manager;
   const othersMore: TodayMore[] = [{ kind: "payments", href: "/m/payments", count: paymentOthers }, { kind: "overdue", href: "/m/rent", count: o?.count ?? 0 },
     { kind: "repairs", href: "/m/tickets", count: repairOthersCount }];
   // T-LINE numbers: the frame's 「回覆 n 則」 and 「對帳 n 筆」 count messages and bank lines; the headline counts matters.

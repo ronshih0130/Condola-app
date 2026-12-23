@@ -387,6 +387,17 @@ test("MGT-210: during set-up the signing rows stand above the checklist, and not
   assert.equal(render({ turns: withSignings(emptyTurns) }), render({ turns: emptyTurns }));
 });
 
+test("MGT-210: signings that wait for others are not repairs in 看全部, and no signing row can be snoozed", () => {
+  const many = Array.from({ length: 55 }, (_, i) => signing({ versionId: `b${i}`, companySigner: i % 2 ? "林管理" : null, missing: [{ role: "owner", name: "林屋主" }] }));
+  const view = model.todayOverview(withSignings(emptyTurns, ...many));
+  assert.ok(view.state === "ready");
+  assert.equal(view.othersCount, 55); assert.deepEqual(view.othersMore, []);
+  for (const row of [signing({ mine: true }), signing()]) {
+    assert.equal(model.snoozable({ type: "signing", row }), false);
+    assert.deepEqual(model.snoozeChoices({ type: "signing", row }, "2026-11-20"), []);
+  }
+});
+
 test("signup notices retain existing copy and consume only their two result parameters", () => {
   const html = render({ query: { dupFirm: "1", code: "list" } });
   assert.match(html, /role="status"/); assert.match(html, /data-testid="dup-firm"/); assert.match(html, /data-testid="code-list"/);

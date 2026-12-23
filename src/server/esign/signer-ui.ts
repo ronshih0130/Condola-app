@@ -4,6 +4,7 @@ import { signerCanAct3, signerHasFrame3, signerState3 } from "../../lib/esign-si
 import { brandV3ReadForOrg } from "../brand-v3";
 import type { Session } from "../types";
 import { FlowError, logServerError } from "../errors";
+import { can } from "../perms";
 import { esignAvailableFor, esignEnabled, management } from "./access";
 import { esignFlowV3 } from "./v3";
 
@@ -89,7 +90,11 @@ export type OpenSigning3 = Awaited<ReturnType<typeof esignFlowV3.openSignings>>[
 /** MGT-210: 今天's signing rows. The caller maps a thrown read to 今天's own failure state. */
 export async function companySigningsToday3(session: Session, deps: Omit<SignerReadDeps, "flow"> & { flow: Pick<typeof esignFlowV3, "openSignings"> } = defaults) {
   if (!(await companySigningAvailable3(session, deps))) return { state: "off" as const };
-  try { return { state: "ready" as const, rows: await deps.flow.openSignings(session) }; }
+  try {
+    const rows = await deps.flow.openSignings(session);
+    // A role that may sign but not open leases gets its own signings only: no names it can't see anywhere else.
+    return { state: "ready" as const, rows: can(session, "props.view") ? rows : rows.filter(row => row.mine) };
+  }
   catch (error) { if (refused(error)) return { state: "off" as const }; throw error; }
 }
 export async function ownerLeaseFilesUI3(session: Session, target: Parameters<typeof esignFlowV3.ownerLeaseFiles>[1],

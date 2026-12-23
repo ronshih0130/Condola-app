@@ -433,8 +433,8 @@ test("只剩一條連線時，整頁照樣很快讀完，每張清單都有", as
   const load = await pooled(1, () => open(staff.admin));
   const took = Date.now() - started;
   console.log(`one connection: ${load.statements.length} statements, ${took} ms`);
-  const { turns, monthly, interim, signing } = load.value.today.props as unknown as { turns: Turns; monthly: unknown; interim: unknown; signing: unknown };
-  assert.ok(allRead(turns)); assert.ok(monthly && interim && signing);
+  const { turns, monthly, interim } = load.value.today.props as unknown as { turns: Turns; monthly: unknown; interim: unknown };
+  assert.ok(allRead(turns)); assert.ok(monthly && interim && turns.signings?.rows.length);
   assert.ok(load.statements.length <= LIMIT, `${load.statements.length} statements`);
   assert.ok(took < 3_000, `${took} ms`);
   for (const role of ["manager", "accountant"] as const) {

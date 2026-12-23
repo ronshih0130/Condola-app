@@ -64,6 +64,15 @@ test("staff admission: only management roles, only with e-sign and brand_v3 on; 
   for (const read of [new EsignDenied("Membership changed"), new EsignUnavailable("off")]) {
     assert.equal(await (await run(staff, { read })).page(), null); assert.deepEqual(await (await run(staff, { read })).today(), { state: "off" });
   }
+  // MGT-210: a company role that may sign but not open leases learns nothing about other people's signings.
+  const rows = [{ versionId: "a", mine: true }, { versionId: "b", mine: false }];
+  const custom = (keys: string[]) => ({ ...staff, sessionId: "s", customRole: { orgId: "org", userId: "u", sessionId: "s", nativeRole: "manager", keys, photos: false, audit: false } }) as unknown as Session;
+  const listed = async (session: Session) => {
+    const read = await companySigningsToday3(session, { enabled: () => true, brand: async () => true, available: async () => true, flow: { openSignings: async () => rows as never } });
+    return read.state === "ready" ? read.rows.map(row => row.versionId) : read.state;
+  };
+  assert.deepEqual(await listed(staff), ["a", "b"]); assert.deepEqual(await listed(custom(["leases.edit", "props.view"])), ["a", "b"]);
+  assert.deepEqual(await listed(custom(["leases.edit"])), ["a"]);
   // A setting that can't be read is an error on the staff page and 今天, not "off"; the shared helper still fails closed.
   for (const patch of [{ brand: new Error("lookup") }, { available: new Error("lookup") }]) {
     const r = await run(staff, patch);
