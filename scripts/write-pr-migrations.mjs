@@ -50,7 +50,7 @@ const added = {
     addOnly: false,
     reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
   },
-  "supabase/migrations/20261231235330_visit_choice_after_reopen.sql": {
+  "supabase/migrations/20261231235390_visit_choice_after_reopen.sql": {
     addOnly: false,
     reason: "VEN-29-AC6 / TEN-56-AC12 / MGT-205-AC8: one private table of reopens written by a trigger on the repair status and filled from recorded reopens, one nullable column with two CHECKs, a foreign key and a unique index on the tenant's visit answers, three private helpers and one staff read. Patches eight functions; owner, grants and settings stay. Function and trigger review required. No flag change.",
   },
