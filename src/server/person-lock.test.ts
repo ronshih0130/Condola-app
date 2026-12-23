@@ -72,12 +72,16 @@ test("the database functions that end sessions are called with the person's row 
   assert.match(auth, /return signInTx\(userId, relied, \(client\) => openChallengeOn\(/);
 });
 
+/** Statements that lock the person's row so that a sign-in has to wait: FOR UPDATE, FOR NO KEY UPDATE and FOR SHARE. */
+const locks = (text: string) => [...text.matchAll(/(?:\bFROM|\bJOIN|,)\s+auth\.users\b(?:\s+(?:AS\s+)?(\w+))?[^;`]*?\bFOR\s+(?:NO\s+KEY\s+UPDATE|UPDATE|SHARE)\b(?:\s+OF\s+(\w+(?:\s*,\s*\w+)*))?/gi)]
+  .filter(([, alias, of]) => !of || of.split(",").some(one => one.trim() === alias));
+
 test("every statement that takes the person's row limits how long a silent connection keeps it", () => {
   assert.match(HOLD_LIMIT, /^set_config\('idle_in_transaction_session_timeout', '5s', true\) AS \w+$/, "for the transaction only");
   let found = 0;
   for (const file of files("src").filter(one => /\.tsx?$/.test(one) && !/\.test\.|fixture/.test(one))) {
     const source = readFileSync(file, "utf8");
-    for (const hit of source.matchAll(/\bFROM auth\.users\b(?:(?!\bFROM\b)[^;`])*?\bFOR (?:NO KEY )?UPDATE\b(?! OF)/g)) {
+    for (const hit of locks(source)) {
       found += 1;
       assert.match(source.slice(source.lastIndexOf("SELECT", hit.index), hit.index), /\$\{HOLD_LIMIT\}/, `${file}: ${hit[0]}`);
     }
@@ -97,13 +101,13 @@ const UPDATES: Record<string, { before: RegExp; why: string }> = {
   "portal-invite.ts#replaceWizardEmail": { before: /./, why: "called by correctWizardLoginOn only, see below" },
   "consent.ts#CONSENT_WRITE_SQL": { before: /./, why: "one statement, or finishInviteLinkOn, see below" },
 };
-/** Database functions that take the person's row so that a sign-in has to wait. FOR KEY SHARE doesn't make it wait. */
+/** Database functions that take the person's row. FOR KEY SHARE isn't meant: a sign-in doesn't wait for it. */
 const FUNCTIONS: Record<string, string> = {
   "app.b101_match": "limit", "app.b101_review": "limit",
   "app.b041_lock_principal": "called by the two triggers below only",
   "app.b041_member_status_cleanup": "trigger: whoever ends a membership holds the row with the limit, see above",
   "app.b041_staff_binding_guard": "trigger on app.staff_line_bindings: the app doesn't write that table",
-  "app.b005_unit_qr_complete": "FOR SHARE, no limit", "app.b028_claim_scheduled": "FOR SHARE, no limit",
+  "app.b005_unit_qr_complete": "limit", "app.b028_claim_scheduled": "limit",
 };
 const appFiles = () => files("src").filter(one => /\.tsx?$/.test(one) && !/\.test\.|fixture|\/seed\.ts$/.test(one));
 
@@ -137,8 +141,7 @@ test("a database function that takes the person's row is called with the limit",
     }
   }
   const takes = (body: string) => /\b(UPDATE|DELETE\s+FROM)\s+auth\.users\b|\bapp\.b041_lock_principal\s*\(/i.test(body)
-    || [...body.matchAll(/\bauth\.users\b(?:\s+(?:AS\s+)?(\w+))?[^;]*?\bFOR\s+(?:NO\s+KEY\s+UPDATE|UPDATE|SHARE)\b(?:\s+OF\s+([\w\s,]+?)(?=\s+(?:NOWAIT|SKIP)|\s*[;)]))?/gi)]
-      .some(([, alias, of]) => !of || of.split(",").some(one => one.trim() === alias));
+    || locks(body).length > 0;
   assert.deepEqual([...latest].filter(([, body]) => takes(body)).map(([name]) => name).sort(), Object.keys(FUNCTIONS).sort(),
     "A database function that takes the person's row is called with HOLD_LIMIT in the same statement. Then list it here.");
   let calls = 0;
@@ -146,15 +149,14 @@ test("a database function that takes the person's row is called with the limit",
     const source = readFileSync(file, "utf8");
     for (const [name, how] of Object.entries(FUNCTIONS)) {
       for (const hit of source.matchAll(new RegExp(`\\b${name.replace(".", "\\.")}\\(`, "g"))) {
-        if (how.includes("FOR SHARE")) continue;
         assert.equal(how, "limit", `${file}: ${name}`);
         calls += 1;
-        assert.match(source.slice(source.lastIndexOf("SELECT", hit.index), hit.index), /^SELECT \$\{HOLD_LIMIT\}, $/, `${file}: ${name}`);
+        assert.match(source.slice(source.lastIndexOf("SELECT", hit.index), hit.index), /^SELECT \$\{HOLD_LIMIT\}, (?:\w+\.\* FROM )?$/, `${file}: ${name}`);
       }
     }
     assert.doesNotMatch(source, /\b(?:INSERT\s+INTO|UPDATE)\s+app\.staff_line_bindings\b/i, file);
   }
-  assert.equal(calls, 3);
+  assert.equal(calls, 5);
 });
 
 test("LINE is asked before the LINE account and the person are taken", () => {
