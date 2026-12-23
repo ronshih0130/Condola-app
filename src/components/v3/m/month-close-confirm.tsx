@@ -31,10 +31,10 @@ export function MonthCloseConfirm({ label, disabled, title, text, confirm, cance
   return <>
     <button type="button" ref={trigger} data-testid="close-month-submit" aria-haspopup="dialog" className="btn pri" disabled={disabled}
       aria-describedby={untold ? `${id}-tick` : undefined} onClick={event => {
-        // MGT-182: the box about reports nobody could read. The server refuses without it too.
-        const box = event.currentTarget.form?.querySelector<HTMLInputElement>("input[name=unreadReports]");
-        setUntold(box ? !box.checked : false);
-        if (box && !box.checked) { box.focus(); return; }
+        // MGT-182: the boxes about reports nobody could read or make. The server refuses without them too.
+        const box = event.currentTarget.form?.querySelector<HTMLInputElement>(".close-unread input:not(:checked)");
+        setUntold(Boolean(box));
+        if (box) { box.focus(); return; }
         dialog.current?.showModal(); setOpen(true);
       }}>{label}</button>
     {untold && <p role="alert" className="close-tick-first" id={`${id}-tick`}>{tickFirst}</p>}

@@ -84,9 +84,9 @@ export default async function StatementPreviewPage({
           {params.changed === "1" ? <p className="alert" role="alert">{copy.changed}</p> : null}
           {preview ? <StatementAmounts preview={preview} locale={session.locale} v3={v3} />
             : earlier?.unreadable ? null : <p className="small">{t("i_preview_pending")}</p>}
-          {earlierMonth && earlier?.unreadable ? <div className="alert warn" role="status" data-testid="earlier-report-unreadable"><p>{translate(close, "unread", earlierMonth)}</p>
-            {earlier.unreadable.fixable ? <Link className="btn pri" href={`/m/statements/${earlier.unreadable.statementId}#correct`}>{close.correct}</Link>
-              : <a className="btn" href={`/m/statements/preview?owner=${encodeURIComponent(owner)}&month=${month}`}>{close.retry}</a>}</div>
+          {earlierMonth && earlier?.unreadable ? <div className="alert warn" role="status" data-testid="earlier-report-unreadable"><p>{earlier.unreadable.fixable ? translate(close, "unreadCorrect", earlierMonth)
+              : translate(close, "blocked", { before: earlierMonth.month, month: monthLabel(month, taipeiToday(), session.locale) })}</p>
+            {earlier.unreadable.fixable && <Link className="btn pri" href={`/m/statements/${earlier.unreadable.statementId}#correct`}>{close.correct}</Link>}</div>
             : earlierMonth ? <div className="alert warn" role="status" data-testid="earlier-report-missing"><p>{translate(close, "earlierReport", earlierMonth)}</p>
             <Link className="btn pri" href={`/m/statements/preview?owner=${encodeURIComponent(owner)}&month=${earlier!.month}`}>{translate(close, "goReport", earlierMonth)}</Link></div>
             : unset ? <div className="alert warn" role="status" data-testid="owner-fee-missing"><p>{fee.refused.replace("{owner}", row.owner_name)}</p>

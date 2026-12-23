@@ -20,7 +20,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { assertMonthCloseReadyOn, effectiveBrand, monthCloseError } from "./b3-month-close";
-import { confirmedUnread, earlierReportFirst, statementCheckOn } from "./owner-report-check";
+import { confirmedReports, earlierReportFirst, statementCheckOn } from "./owner-report-check";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
@@ -3272,8 +3272,8 @@ export async function reversePayment(session: Session, paymentId: string, reason
   }),{orgId:session.orgId,environment:session.environment});
 }
 
-/** `confirmedReports`: the unreadable owner reports named beside the ticked box (MGT-182). They are kept with the close. */
-export async function closeMonth(session: Session, month: string, note: string, confirmedReports: readonly string[] = []) {
+/** `confirmed`: the owner reports named beside the ticked boxes (MGT-182). They are kept with the close. */
+export async function closeMonth(session: Session, month: string, note: string, confirmed: readonly string[] = []) {
   session = await guardEffectiveSession(session, "month.close");
   assertPerm(session, "month.close");
   if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
@@ -3292,11 +3292,12 @@ export async function closeMonth(session: Session, month: string, note: string, 
       if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
       throw new FlowError("errors.paymentState");
     }
-    checked = await assertMonthCloseReadyOn(client, session, month);
-    const unread = checked ? await confirmedUnread(client, session.orgId, month, confirmedReports) : null;
+    const checks = await assertMonthCloseReadyOn(client, session, month);
+    checked = checks !== null;
+    const { unread, missing } = confirmedReports(checks?.reportProblems ?? [], confirmed);
     await client.query(
-      `INSERT INTO month_closes (org_id, period_month, closed_by, note, unread_reports) VALUES ($1, $2::date, $3, $4, $5::jsonb)`,
-      [session.orgId, `${month}-01`, session.userId, note.trim() || null, unread],
+      `INSERT INTO month_closes (org_id, period_month, closed_by, note, unread_reports, missing_reports) VALUES ($1, $2::date, $3, $4, $5::jsonb, $6::jsonb)`,
+      [session.orgId, `${month}-01`, session.userId, note.trim() || null, unread, missing],
     );
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
     return checked;

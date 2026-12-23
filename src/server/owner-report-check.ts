@@ -1,14 +1,14 @@
 import type { Client } from "pg";
 import { withEffectiveReadAuthority, guardEffectiveSession } from "./b017-custom-role-governance";
 import { effectiveBrand } from "./b3-month-close";
-import { many, maybe, tx } from "./db";
+import { many, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { requireOrgScope } from "./org-guard";
 import { feeRuleInForceSql } from "./owner-fee-rules";
 import { correctionReceipts } from "./owner-net-ledger";
 import { ownerNetLedgerEnabled } from "./owner-net-ledger-flags";
-import { holdsClose, unreadKey, type ReportProblem } from "./owner-report-problem";
+import { holdsClose, missingKey, toConfirm, unreadKey, type ReportProblem } from "./owner-report-problem";
 import { latePaymentOwnerSql, ownedInMonthSql } from "./payment-report-month";
 import { can } from "./perms";
 import type { Session } from "./types";
@@ -50,7 +50,7 @@ const MISSING = (closing: boolean) => `WITH money AS MATERIALIZED (
       JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id
      WHERE po.org_id=$1 AND (${ownedInMonthSql("po", "$2::date")} OR ${latePaymentOwnerSql("po", "$2::date")})` : ""}
   )
-  SELECT c.id::text AS "ownerId", c.display_name AS owner, to_char(d.period,'YYYY-MM') AS month,
+  SELECT c.id::text AS "ownerId", c.display_name AS owner, to_char(d.period,'YYYY-MM') AS month, d.currency,
          -- The report takes every property of that month at once, so two currencies refuse it.
          (SELECT count(DISTINCT p.currency) FROM public.property_owners po JOIN public.properties p ON p.org_id=po.org_id AND p.id=po.property_id
            WHERE po.org_id=$1 AND po.owner_contact_id=c.id
@@ -64,7 +64,7 @@ const MISSING = (closing: boolean) => `WITH money AS MATERIALIZED (
      AND NOT EXISTS (SELECT 1 FROM public.owner_statements s WHERE s.org_id=$1 AND s.owner_contact_id=c.id AND s.currency=d.currency
        AND s.period_start=d.period AND s.status<>'void')
    ORDER BY d.period, c.display_name, c.id`;
-type Missing = { ownerId: string; owner: string; month: string; mixed: boolean; fee: boolean; previous: string | null };
+type Missing = { ownerId: string; owner: string; month: string; currency: string; mixed: boolean; fee: boolean; previous: string | null };
 type Receipt = { allocation_id: string; rent: string; utility: string; other: string; deposit: string };
 type Changed = { ownerId: string; owner: string; month: string; statementId: string; currency: string; corrected: boolean; receipts: Receipt[] | null;
   kind: "payment" | "transfer" | "opening" | "unreadable" | "recheck" };
@@ -105,7 +105,8 @@ export async function ownerReportCheck(client: Client, session: Session, month: 
   const changed = await many<Changed>(client, CHANGED, args);
   const corrections = await ownerNetLedgerEnabled(client, session.orgId);
   const unreadable = await unreadableReports(client, session, changed, corrections);
-  // Nobody can make a report that starts from one nobody can read. The line about that one says why, and is confirmed.
+  // Nobody can make a report that starts from one nobody can read or correct (CoS 2026-12-23). It is no line of its own: the one about that
+  // earlier report says so. Read again at every close, so it holds the month as soon as the earlier report can be corrected.
   const stuck = (item: Missing) => item.previous !== null && unreadable.get(item.previous)?.fixable === false;
   const by = may.make ? "me" as const : "colleague" as const;
   const owners = new Map<string, (Missing | Changed)[]>();
@@ -122,7 +123,11 @@ export async function ownerReportCheck(client: Client, session: Session, month: 
           saidMixed = true;
           continue;
         }
-        if (stuck(item)) continue;
+        if (stuck(item)) {
+          const before = problems.find(problem => problem.statementId === item.previous);
+          if (before && item.month === month) before.missing = month;
+          continue;
+        }
         if (!may.make) problems.push({ ...place, kind: item.month < month ? "earlier" : "missing", by, statementId: null });
         else if (!item.fee) problems.push({ ...place, kind: "fee", by: may.setFee ? "me" : "admin", statementId: null });
         else if (item.month < month) problems.push({ ...place, kind: "earlier", by, statementId: null });
@@ -182,15 +187,30 @@ export async function previewEarlierReport(session: Session, ownerId: string, mo
 }
 
 /**
- * The reports nobody can read stay a warning, but the person says that they close the month without having seen them. `confirmed` holds the
- * reports the page named beside the box; one that came later isn't among them. Returned: what is kept with the close, null for nothing.
+ * What nobody can put right stays a warning, but the person says that they close the month without it. `problems` is what this close found;
+ * `confirmed` holds what the page named beside the boxes, so a case that came later isn't among them. Returned: what is kept with the close.
  */
-export async function confirmedUnread(client: Client, orgId: string, month: string, confirmed: readonly string[]): Promise<string | null> {
-  if (!await statementCheckOn(client, orgId)) return null;
-  const { found } = await maybe<{ found: { owner: string; month: string }[] | null }>(client,
-    `SELECT jsonb_agg(jsonb_build_object('owner',owner_contact_id,'month',to_char(period_start,'YYYY-MM')) ORDER BY period_start, owner_contact_id) AS found
-       FROM app.owner_report_changes($1,$2::date) WHERE problem='unreadable'`, [orgId, `${month}-01`]) ?? { found: null };
-  if (!found) return null;
-  if (!found.every(row => confirmed.includes(unreadKey({ ownerId: row.owner, month: row.month })))) throw new FlowError("errors.reportsUnread");
-  return JSON.stringify(found);
+export function confirmedReports(problems: ReportProblem[], confirmed: readonly string[]) {
+  const { unread, missing } = toConfirm(problems);
+  if ([...unread.map(unreadKey), ...missing.map(missingKey)].some(key => !confirmed.includes(key))) throw new FlowError("errors.reportsUnread");
+  const kept = (rows: object[]) => rows.length ? JSON.stringify(rows) : null;
+  return { unread: kept(unread.map(({ ownerId, month }) => ({ owner: ownerId, month }))),
+    missing: kept(missing.map(({ ownerId, owner, month, missing: month2 }) => ({ owner: ownerId, name: owner, month: month2, before: month }))) };
+}
+
+export type BlockedReport = { ownerId: string; currency: string; before: string };
+/** 屋主報表: this month's reports nobody can make now, because the one before can't be read and nobody can correct it. A failed read names none. */
+export async function blockedReports(session: Session, month: string): Promise<BlockedReport[]> {
+  const s = await guardEffectiveSession(session, "stmt.view");
+  return tx(s.userId, client => withEffectiveReadAuthority(client, s, "stmt.view", async () => {
+    if (!await effectiveBrand(client, s.orgId) || !await statementCheckOn(client, s.orgId)) return [];
+    const args = [s.orgId, `${month}-01`], changed = await many<Changed>(client, CHANGED, args);
+    const unreadable = await unreadableReports(client, s, changed, await ownerNetLedgerEnabled(client, s.orgId));
+    if (![...unreadable.values()].some(report => !report.fixable)) return [];
+    return (await many<Missing>(client, MISSING(true), [...args, null])).flatMap(({ ownerId, currency, previous, month: due, mixed }) => {
+      const before = unreadable.get(previous ?? "");
+      return due === month && !mixed && before?.fixable === false ? [{ ownerId, currency, before: before.month }] : [];
+    });
+  }), requireOrgScope(s), { isolation: "repeatable read", readOnly: true })
+    .catch(error => { logServerError("blocked_reports", error); return []; });
 }

@@ -305,7 +305,7 @@ const SOURCES = `SELECT
   (SELECT count(*) FROM (SELECT 1 FROM public.invoices WHERE org_id=$1 FOR UPDATE NOWAIT) i),
   (SELECT count(*) FROM (SELECT 1 FROM public.payments WHERE org_id=$1 FOR SHARE NOWAIT) p)`;
 
-/** Caller owns the close transaction and period advisory lock. Only lock
+/** What the checks found, or null for a company without them. Caller owns the close transaction and period advisory lock. Only lock
  * acquisition needs the service role (accountants lack UPDATE on parents).
  * A lock failure aborts the transaction. No business data leaves that role.
  */
@@ -320,7 +320,7 @@ export async function assertMonthCloseReadyOn(client: Client, session: Session, 
       AND NOT pg_catalog.row_security_active('public.organizations'::regclass)
     FOR SHARE`, org));
   if (scope.rowCount !== 1) throw new FlowError("errors.forbidden");
-  if (!await effectiveBrand(client, session.orgId)) return false;
+  if (!await effectiveBrand(client, session.orgId)) return null;
 
   // The org is locked and v3 is confirmed. Map contention here without a
   // second brand lookup against the busy database.
@@ -347,7 +347,7 @@ export async function assertMonthCloseReadyOn(client: Client, session: Session, 
     const checks = await checksOn(client, session, month);
     if (checks.bank === "retry" || checks.statements === "retry") throw new FlowError("errors.monthCloseRetry");
     if (!closeStatus(checks).enabled) throw new FlowError("errors.monthClosePending");
-    return true;
+    return checks;
   } catch (error) {
     throw monthCloseError(error);
   }

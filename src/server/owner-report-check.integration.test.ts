@@ -100,7 +100,9 @@ async function company() {
   };
   const closed = async () => (await db.query<{ m: string }>("SELECT to_char(period_month,'YYYY-MM') AS m FROM month_closes WHERE org_id=$1 ORDER BY 1", [org])).rows.map((r) => r.m);
   const amounts = (ownerId: string, month: string) => tx(accountant.userId, (client) => calculateStatement(client, org, ownerId, month), { orgId: org, environment: "live" });
-  return { org, admin, accountant, owner, setFee, home, pay, issue, correct, close, checks, says, closed, amounts };
+  /** 屋主報表: [owner, the earlier month] of the reports nobody can make. */
+  const blocked = async (month: string) => (await (await import("./owner-report-check")).blockedReports(accountant, month)).map((x) => [x.ownerId, x.before]);
+  return { org, admin, accountant, blocked, owner, setFee, home, pay, issue, correct, close, checks, says, closed, amounts };
 }
 
 const refused = (key: string) => (error: unknown) => error instanceof FlowError && error.key === key;
@@ -303,13 +305,32 @@ test("case 13: a corrected report nobody can read holds the month while it can b
   // Corrections off: nobody can put it right, nor make December's report, which starts from it. Both months close with the tick.
   await turn(c.org, "owner_net_ledger", false);
   assert.equal(await canRecoverStatement(c.accountant, report), false);
-  const warned = { missing: 0, problems: [["unreadable", "nobody", nov]], closes: true };
-  for (const month of [nov, dec]) {
-    assert.deepEqual(await c.says(month), warned, month);
-    await assert.rejects(c.close(month), refused("errors.reportsUnread"));
-    await c.close(month, c.accountant, [key]);
-  }
-  assert.deepEqual(await c.says(jan), warned, "December's report isn't asked for either");
+  const warned = { missing: 0, problems: [["unreadable", "nobody", nov]], closes: true }, UNREAD = refused("errors.reportsUnread");
+  assert.deepEqual(await c.says(nov), warned);
+  await assert.rejects(c.close(nov), UNREAD);
+  await c.close(nov, c.accountant, [key]);
+  assert.deepEqual([await c.says(dec), (await c.checks(dec)).reportProblems?.map((x) => x.missing)], [warned, [dec]]);
+  assert.deepEqual([await c.blocked(nov), await c.blocked(dec)], [[], [[o.id, nov]]]);
+  // Every other report that is missing still holds the month, and only for this owner is it a warning.
+  const other = await c.owner(`${dec}-01`);
+  await c.pay(other.lease, 10000, `${dec}-06`);
+  assert.deepEqual([(await c.says(dec)).missing, (await c.says(dec)).closes, await c.blocked(dec)], [1, false, [[o.id, nov]]]);
+  await assert.rejects(c.close(dec, c.accountant, [key, `${key}:${dec}`]), PENDING);
+  await c.issue(other.id, dec);
+  // Each of the two has a tick of its own.
+  await assert.rejects(c.close(dec, c.accountant, [key]), UNREAD);
+  await assert.rejects(c.close(dec, c.accountant, [`${key}:${dec}`]), UNREAD);
+  // The page is open; November can be corrected again before the button is pressed. Then December's report holds the month as before.
+  await turn(c.org, "owner_net_ledger", true);
+  await assert.rejects(c.close(dec, c.accountant, [key, `${key}:${dec}`]), PENDING, "decided again at the close");
+  assert.deepEqual([await c.says(dec), await c.blocked(dec)], [{ missing: 1, problems: [["unreadable", "me", nov]], closes: false }, []]);
+  await turn(c.org, "owner_net_ledger", false);
+  await c.close(dec, c.accountant, [key, `${key}:${dec}`]);
+  const name = (await db.query<{ v: string }>("SELECT display_name AS v FROM contacts WHERE id=$1", [o.id])).rows[0].v;
+  assert.deepEqual((await db.query("SELECT closed_by::text AS who, unread_reports AS unread, missing_reports AS missing FROM month_closes WHERE org_id=$1 ORDER BY period_month", [c.org])).rows, [
+    { who: c.accountant.userId, unread: [{ owner: o.id, month: nov }], missing: null },
+    { who: c.accountant.userId, unread: [{ owner: o.id, month: nov }], missing: [{ owner: o.id, name, month: dec, before: nov }] }]);
+  assert.deepEqual((await c.says(jan)).problems, [["unreadable", "nobody", nov]], "December's report isn't asked for in January either");
   for (const month of [dec, jan]) {
     assert.deepEqual(await previewEarlier(c.accountant, o.id, month), { ...first, unreadable: { statementId: report, fixable: false } });
     await assert.rejects(c.issue(o.id, month), refused("errors.earlierReportMissing"));
@@ -320,6 +341,7 @@ test("case 13: a corrected report nobody can read holds the month while it can b
   assert.deepEqual((await c.says(jan)).problems, [["earlier", "me", dec]]);
   await c.issue(o.id, dec);
   await c.issue(o.id, jan);
+  await c.issue(other.id, jan);
   await c.close(jan);
 });
 
@@ -411,7 +433,7 @@ test("a tick for a report that can be read after all isn't kept", async () => {
   const c = await company(), o = await c.owner(`${nov}-01`);
   await c.issue(o.id, nov);
   await c.close(nov, c.accountant, [unreadKey({ ownerId: o.id, month: nov })]);
-  assert.deepEqual((await db.query("SELECT unread_reports FROM month_closes WHERE org_id=$1", [c.org])).rows, [{ unread_reports: null }]);
+  assert.deepEqual((await db.query("SELECT unread_reports, missing_reports FROM month_closes WHERE org_id=$1", [c.org])).rows, [{ unread_reports: null, missing_reports: null }]);
 });
 
 test("looking and closing change no amount, no balance and no existing report", async () => {
@@ -437,7 +459,7 @@ test("with the switch off everything is as before: no question, no refusal, and 
   const read: CloseChecks = await c.checks(nov);
   assert.deepEqual([read.statements, read.reportProblems, read.undelivered, closeStatus(read).enabled], ["off", undefined, undefined, true]);
   await c.close(nov);
-  assert.deepEqual((await db.query("SELECT unread_reports FROM month_closes WHERE org_id=$1", [c.org])).rows, [{ unread_reports: null }]);
+  assert.deepEqual((await db.query("SELECT unread_reports, missing_reports FROM month_closes WHERE org_id=$1", [c.org])).rows, [{ unread_reports: null, missing_reports: null }]);
   const other = await c.owner(`${nov}-01`);
   await c.pay(other.lease, 10000, `${dec}-05`);
   await c.issue(other.id, jan);

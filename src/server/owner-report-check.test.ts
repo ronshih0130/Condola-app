@@ -38,7 +38,7 @@ test("each case that somebody can put right holds the month, with Design's sente
     [problem("payment", "me"), "繳款或支出已變動，請更正報表。", 'href="/m/statements/s1#correct">去更正<'],
     [problem("transfer", "me"), "匯給屋主的款項紀錄已變動，請更正報表。", ">去更正<"],
     [problem("opening", "me"), "報表製作後，資料已有變動，請更正報表。", ">去更正<"],
-    [problem("unreadable", "me"), "目前無法讀取林屋主的 11 月報表，因此無法確認是否需要更正。請再試一次。", 'href="/m/statements/s1#correct">去更正<'],
+    [problem("unreadable", "me"), "目前無法讀取林屋主的 11 月報表，請更正報表。", 'href="/m/statements/s1#correct">去更正<'],
     [problem("unreadable", "colleague"), "11 月報表尚未處理完成，請由管理員，或可以製作屋主報表的同事處理。", null],
     [problem("missing", "colleague"), "11 月報表尚未處理完成，請由管理員，或可以製作屋主報表的同事處理。", null],
     [problem("earlier", "colleague", { month: "2030-10" }), "10 月報表尚未處理完成，請由管理員，或可以製作屋主報表的同事處理。", null],
@@ -95,6 +95,21 @@ test("an unreadable report needs the box, not ticked in advance, and the box nam
   assert.equal(box(render({ reportProblems: [problem("unreadable", "me"), problem("unreadable", "colleague")] })), "", "one that can be corrected isn't confirmed away");
   assert.equal(box(render({ reportProblems: [problem("mixed", "nobody")] })), "", "nothing to confirm for the other warnings");
   assert.equal(errorText(makeT("zh-TW"), "errors.reportsUnread"), "請先勾選，再月結。");
+});
+
+test("a report nobody can make, because the one before can't be corrected: one row, and a tick of its own", () => {
+  const stuck = (more: Partial<ReportProblem> = {}) => problem("unreadable", "nobody", { month: "2030-10", missing: "2030-11", ...more });
+  const boxes = (html: string) => [...html.matchAll(/<label class="close-unread"[^]*?name="(\w+)" value="([^"]*)"[^]*?<span>([^<]*)<\/span>/g)].map(found => found.slice(1));
+  const html = render({ reportProblems: [stuck()] });
+  assert.match(line(html), /目前無法讀取林屋主的 10 月報表，因此無法確認是否需要更正。請再試一次。在更正之前，11 月報表也無法製作。/);
+  assert.match(html, /<h1>可以月結，但還有 1 項請先查看<\/h1>/);
+  assert.equal(off(html), false);
+  assert.doesNotMatch(html, /checked/);
+  assert.deepEqual(boxes(html), [["unreadReports", "o1:2030-10", "我知道林屋主的報表尚未確認，仍要月結。"], ["missingReports", "o1:2030-10:2030-11", "我知道林屋主的 11 月報表尚未製作，仍要月結。"]]);
+  const two = render({ reportProblems: [stuck(), stuck({ ownerId: "o2", owner: "王屋主" }), problem("unreadable", "nobody", { ownerId: "o3", owner: "陳屋主" })] });
+  assert.deepEqual(boxes(two), [["unreadReports", "o1:2030-10,o2:2030-10,o3:2030-11", "我知道以上 3 位屋主的報表尚未確認，仍要月結。"],
+    ["missingReports", "o1:2030-10:2030-11,o2:2030-10:2030-11", "我知道以上 2 位屋主的 11 月報表尚未製作，仍要月結。"]]);
+  assert.match(render({ reportProblems: [stuck()] }, "en"), /Until it is corrected, the 2030-11 report can&#x27;t be made either\./);
 });
 
 test("the English page says reports everywhere, never statements (Design 2026-12-23)", () => {

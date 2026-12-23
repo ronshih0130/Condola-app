@@ -90,7 +90,7 @@ test("MGT-203-AC3 mounted: 月結 asks once, by mouse and keyboard, and saves on
   // MGT-182 (Design, 2026-12-23): a report nobody could read is confirmed first, by hand. The box is never ticked in advance.
   const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 844 } });
   await page.setContent(`<!doctype html><html lang="zh-TW" data-brand="v2" data-brand-v3><head><style>${css}</style></head><body><div id="root"></div></body></html>`);
-  await page.evaluate(() => { (window as unknown as { unread: unknown }).unread = [{ kind: "unreadable", by: "nobody", ownerId: "o1", owner: "林屋主", month: "2025-01", statementId: "s1" }]; });
+  await page.evaluate(() => { (window as unknown as { unread: unknown }).unread = [{ kind: "unreadable", by: "nobody", ownerId: "o1", owner: "林屋主", month: "2024-12", statementId: "s1", missing: "2025-01" }]; });
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   const box = page.getByRole("checkbox", { name: "我知道林屋主的報表尚未確認，仍要月結。" }), button = page.getByRole("button", { name: "完成 2025 年 1 月月結", exact: true });
   assert.equal(await box.isChecked(), false);
@@ -101,9 +101,15 @@ test("MGT-203-AC3 mounted: 月結 asks once, by mouse and keyboard, and saves on
   assert.equal(await page.getByRole("dialog").count(), 0);
   assert.equal(await box.evaluate(node => node === document.activeElement), true);
   await page.keyboard.press("Space");
+  // The second one, about the report that can't be made, is asked for by itself.
+  await button.click();
+  const second = page.getByRole("checkbox", { name: "我知道林屋主的 2025 年 1 月報表尚未製作，仍要月結。" });
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await second.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press("Space");
   await button.click();
   await page.getByRole("button", { name: "完成月結", exact: true }).click();
   await page.waitForFunction(() => (window as unknown as Harness).saves.length === 1);
-  assert.deepEqual(await page.evaluate(() => (window as unknown as Harness).saves), [{ month: "2025-01", unreadReports: "o1:2025-01", note: "" }]);
+  assert.deepEqual(await page.evaluate(() => (window as unknown as Harness).saves), [{ month: "2025-01", unreadReports: "o1:2024-12", missingReports: "o1:2024-12:2025-01", note: "" }]);
   assert.equal(await page.getByRole("alert").count(), 0);
 });

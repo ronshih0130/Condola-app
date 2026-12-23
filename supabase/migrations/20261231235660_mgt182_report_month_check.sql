@@ -5,8 +5,10 @@ SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
 -- The reports nobody could read when the month was closed, which the person who closed it confirmed: [{"owner": id, "month": "YYYY-MM"}].
--- Who and when are closed_by and created_at of the same row. Empty for every other close.
-ALTER TABLE public.month_closes ADD COLUMN unread_reports jsonb,
+-- And the reports of that month nobody could make, because the one before can't be corrected: [{"owner": id, "name": the owner's name then,
+-- "month": "YYYY-MM", "before": "YYYY-MM"}]. Who and when are closed_by and created_at of the same row. Both are empty for every other close.
+ALTER TABLE public.month_closes ADD COLUMN unread_reports jsonb, ADD COLUMN missing_reports jsonb,
+  ADD CONSTRAINT month_closes_missing_reports_check CHECK (missing_reports IS NULL OR (jsonb_typeof(missing_reports) = 'array' AND missing_reports <> '[]'::jsonb)),
   ADD CONSTRAINT month_closes_unread_reports_check CHECK (unread_reports IS NULL OR (jsonb_typeof(unread_reports) = 'array' AND unread_reports <> '[]'::jsonb));
 
 -- One row per issued report up to month p_through that needs a look, and nothing for the others. It changes nothing.

@@ -828,13 +828,14 @@ const listMocks = {
 };
 type StatementPage = { default: (props: unknown) => Promise<React.ReactNode> };
 
-async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false, expense = false, unreported: unknown[] | null = []) {
+async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false, expense = false, unreported: unknown[] | null = [], blocked: unknown[] = []) {
   const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
     "@/i18n/lanes/brand-v3-unreported": unreportedWords, "@/server/unreported-items": { listUnreportedItems: async () => unreported ?? Promise.reject(new Error("synthetic")) },
     "@/server/errors": { logServerError: () => {} },
     ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
     "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
-    "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
+    "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": money,
+    "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { blockedReports: async () => v3 ? blocked : assert.fail("only under 3.0") },
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager", locale }) },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
     "@/server/perms": { can: (_s: Session, permission: string) => (generate && permission === "stmt.generate") || (expense && permission === "exp.add"), rolesFor: () => [] },
@@ -851,6 +852,16 @@ test("V1B-R3 / MGT-27: manager roster keeps good money and links a refused row t
   assert.match(bad, /href="\/m\/statements\/legacy"/);
   assert.doesNotMatch(bad, /\$|data-version|chip|<form|已交付/);
   assert.match(good, /NT\$15,000/);
+});
+
+test("MGT-182-AC10: on 屋主報表 a report nobody can make says why, without a button; the others keep theirs", async () => {
+  const pending = { ...row, id: null, generated: false }, year = money.taipeiToday().slice(0, 4);
+  const rows = [{ ...pending, owner_id: "o1", owner_name: "王屋主", period_start: `${year}-10-01` }, { ...pending, owner_id: "o2", owner_name: "林屋主", period_start: `${year}-10-01` }];
+  const [stopped, other] = (await renderManagerRoster(rows, "zh-TW", true, true, false, [], [{ ownerId: "o1", currency: row.currency, before: `${year}-09` }])).split("<tbody>")[1].split("</tr>");
+  assert.match(stopped, /9 月報表目前無法更正，因此 10 月報表也無法製作。請聯絡租多啦。/);
+  assert.doesNotMatch(stopped, /<a |<button/);
+  assert.match(other, /預覽/);
+  assert.doesNotMatch(other, /無法更正/);
 });
 
 test("MGT-193-AC5: under 3.0 屋主報表 has the 支出紀錄 link and no second expense form; v2 is unchanged", async () => {
@@ -1115,9 +1126,11 @@ test("MGT-182-AC6: an earlier month without its report is named on the preview, 
   assert.doesNotMatch(await show(`${year}-03`, "manager"), /報表尚未製作/, "a person who can't make reports isn't asked to");
   // The report before it can't be read: that one is the reason, also when this one can't be calculated.
   const fix = await show(`${year}-03`, "accountant", { statementId: "s9", fixable: true }), stuck = await show(`${year}-03`, "accountant", { statementId: "s9", fixable: false });
-  for (const page of [fix, stuck]) { assert.match(page, /目前無法讀取王屋主的 3 月報表/); assert.doesNotMatch(page, /data-testid="issue"|報表尚未製作/); }
+  assert.match(fix, /目前無法讀取王屋主的 3 月報表，請更正報表。/);
+  assert.match(stuck, /3 月報表目前無法更正，因此 (2026 年 )?10 月報表也無法製作。請聯絡租多啦。/);
+  for (const page of [fix, stuck]) { assert.doesNotMatch(page, /data-testid="issue"|報表尚未製作/); }
   assert.match(fix, /href="\/m\/statements\/s9#correct"[^>]*>去更正</);
-  assert.doesNotMatch(stuck, /去更正/); assert.match(stuck, />再試一次</);
+  assert.doesNotMatch(stuck, /去更正|class="btn/);
 });
 
 test("MGT-197-AC7: 「尚未設定」 is only for a report that isn't made yet; an issued one without a rule shows 「—」", async () => {

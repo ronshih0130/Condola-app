@@ -7,7 +7,7 @@ import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { closeStatus, reconciles, type CloseChecks } from "@/server/b3-month-close";
 import { adjacentMoneyMonth, moneyHref } from "@/server/money-page";
-import { holdsClose, unreadKey, type ReportProblem } from "@/server/owner-report-problem";
+import { holdsClose, missingKey, toConfirm, unreadKey, type ReportProblem } from "@/server/owner-report-problem";
 import { statementSignedMoney } from "@/server/statement-format";
 import { MonthCloseConfirm } from "./month-close-confirm";
 
@@ -31,7 +31,8 @@ function ReportLine({ problem, closing, today, locale }: { problem: ReportProble
   const text = (key: keyof typeof copy) => translate(copy, key, words);
   const preview = `/m/statements/preview?owner=${ownerId}&month=${month}`;
   const [sentence, action] = ((): [string, React.ReactNode] => {
-    if (kind === "unreadable" && by === "nobody") return [text("unread"), <a key="a" className="btn" href={`/m/close?month=${closing}`}>{copy.retry}</a>];
+    if (kind === "unreadable" && by === "nobody") return [`${text("unread")}${problem.missing ? `${locale === "en" ? " " : ""}${translate(copy, "unreadThenMissing", { month: monthLabel(problem.missing, today, locale) })}` : ""}`,
+      <a key="a" className="btn" href={`/m/close?month=${closing}`}>{copy.retry}</a>];
     if (kind === "mixed") return [copy.mixed, null];
     if (problem.why) return [problem.why === "off" ? copy.correctOff : copy.correctAmounts, <a key="a" className="btn" href="mailto:service@condola.app">{copy.contact}</a>];
     if (kind === "fee") {
@@ -41,7 +42,7 @@ function ReportLine({ problem, closing, today, locale }: { problem: ReportProble
     }
     if (by !== "me" || kind === "missing") return [text("askColleague"), null];
     if (kind === "earlier") return [text("earlierReport"), <Link key="a" className="btn" href={preview}>{text("goReport")}</Link>];
-    return [kind === "unreadable" ? text("unread") : copy[kind], <Link key="a" className="btn" href={`/m/statements/${problem.statementId}#correct`}>{copy.correct}</Link>];
+    return [kind === "unreadable" ? text("unreadCorrect") : copy[kind], <Link key="a" className="btn" href={`/m/statements/${problem.statementId}#correct`}>{copy.correct}</Link>];
   })();
   // The sentences about an unreadable report and the fee name the owner themselves.
   const named = kind === "fee" || (kind === "unreadable" && by !== "colleague");
@@ -72,8 +73,16 @@ export function MonthCloseChecklist({ locale, month, today, checks, action }: Pr
   const problems = checks.reportProblems ?? [];
   // CoS 2026-12-23: what nobody in the company can put right only warns.
   const warnings = problems.filter(problem => !holdsClose(problem));
-  const unread = warnings.filter(problem => problem.kind === "unreadable");
-  const unreadOwners = [...new Map(unread.map(problem => [problem.ownerId, problem.owner])).values()];
+  const { unread, missing } = toConfirm(problems);
+  /** A box that is never ticked in advance. It names the owners, and carries exactly the reports it is about. */
+  function tick(name: string, about: ReportProblem[], key: (problem: ReportProblem) => string, one: "confirmUnread" | "confirmMissing", all: "confirmUnreadAll" | "confirmMissingAll") {
+    if (!about.length) return null;
+    const owners = [...new Map(about.map(problem => [problem.ownerId, problem.owner])).values()], value = about.map(key).join();
+    return <label className="close-unread" key={value}>
+      <input type="checkbox" name={name} value={value} data-testid={name === "unreadReports" ? "close-unread" : "close-missing"} />
+      <span>{translate(copy, owners.length === 1 ? one : all, { owner: owners[0], n: owners.length, month: monthLabel(month, today, locale) })}</span>
+    </label>;
+  }
   // Another year is named: 「請先完成 2025 年 3 月月結。」 Another year is one other than this page's month or the current one.
   const earlier = checks.earlier ? { month: monthLabel(checks.earlier, checks.earlier.slice(0, 4) === month.slice(0, 4) ? today : month, locale) } : null;
   // MGT-203-AC4: a month that hasn't ended is never done, so its lead gives the reason instead; nothing is said twice.
@@ -107,10 +116,8 @@ export function MonthCloseChecklist({ locale, month, today, checks, action }: Pr
       <div><h1>{lead}</h1><p>{text("hint")}</p>{earlier ? <p role="note" data-testid="close-month-earlier">{waits ? null : <>{translate(copy, "earlier", earlier)}{" "}</>}
         <Link href={`/m/close?month=${checks.earlier}`}>{translate(copy, "goEarlier", earlier)}</Link></p>
         : checks.notEnded && !waits ? <p role="note" data-testid="close-month-not-ended">{text("notEnded")}</p> : null}</div>
-      {unread.length > 0 && <label className="close-unread" key={unread.map(unreadKey).join()}>
-        <input type="checkbox" name="unreadReports" value={unread.map(unreadKey).join()} data-testid="close-unread" />
-        <span>{unreadOwners.length === 1 ? translate(copy, "confirmUnread", { owner: unreadOwners[0] }) : translate(copy, "confirmUnreadAll", { n: unreadOwners.length })}</span>
-      </label>}
+      {tick("unreadReports", unread, unreadKey, "confirmUnread", "confirmUnreadAll")}
+      {tick("missingReports", missing, missingKey, "confirmMissing", "confirmMissingAll")}
       <MonthCloseConfirm tickFirst={copy.tickFirst} label={text("submit")} disabled={!enabled} title={translate(copy, "confirmTitle", { year: month.slice(0, 4),
         month: locale === "en" ? new Date(`${month}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", timeZone: "UTC" }) : Number(month.slice(5)) })}
         text={copy.confirmText} confirm={copy.confirmClose} cancel={copy.cancel} />
