@@ -6,7 +6,7 @@ const copy = {
     received: (agreed: string) => `押金 ${agreed} 已收，不列入這張帳單。`,
     rest: (agreed: string, paid: string, rest: string) => `押金 ${agreed}，簽約前已付 ${paid}，這張帳單應繳 ${rest}。`,
     unrecorded: (amount: string) => `這張帳單包含其餘押金 ${amount}，尚未記錄收到。`,
-    open: (amount: string) => `押金還差 ${amount}，不會自動列入帳單。收到後，請在這裡記錄。`,
+    open: (amount: string) => `押金還差 ${amount}，不會自動列入帳單。收到後，請在此處記錄。`,
   },
   en: {
     received: (agreed: string) => `The security deposit of ${agreed} was received, so it isn't on this bill.`,

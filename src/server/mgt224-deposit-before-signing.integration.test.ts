@@ -143,9 +143,9 @@ async function tab(leaseId: string) {
 }
 /** The tenant reports the whole first bill, and staff confirm it. */
 async function pay(leaseId: string) {
-  const { id } = (await h.db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,payer_account_last5)
-    SELECT l.org_id,l.property_id,l.id,lp.contact_id,l.currency,i.balance_minor,'2026-12-07','bank_transfer','submitted','manager_entry','12345'
-    FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.role='primary' JOIN invoices i ON i.lease_id=l.id AND i.status='open' WHERE l.id=$1 RETURNING id`, [leaseId])).rows[0];
+  const { id } = (await h.db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,payer_account_last5,submitted_by)
+    SELECT l.org_id,l.property_id,l.id,lp.contact_id,l.currency,i.balance_minor,'2026-12-07','bank_transfer','submitted','tenant_portal','12345',$2
+    FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.role='primary' JOIN invoices i ON i.lease_id=l.id AND i.status='open' WHERE l.id=$1 RETURNING id`, [leaseId, USERS.tenant])).rows[0];
   await confirmPayment(admin, id, { source: "staff_ui" });
   assert.equal((await firstBill(leaseId)).status, "paid");
   return id as string;
@@ -186,7 +186,7 @@ for (const way of all) test(`MGT-224-AC1/AC2: ${way}: the preview shows what the
 async function recordMore(leaseId: string, amount: number) {
   const c = await h.begin();
   try {
-    const current = (await h.db.query("SELECT coalesce((SELECT revision FROM app.deposit_receipt_state WHERE lease_id=$1),0)::text AS revision", [leaseId])).rows[0].revision;
+    const current = (await h.db.query("SELECT coalesce((SELECT source_revision FROM app.deposit_receipt_state WHERE lease_id=$1),0)::text AS revision", [leaseId])).rows[0].revision;
     assert.equal((await h.call(c, "b011_receipt_write", [randomUUID(), leaseId, null, null, "2026-12-05", String(amount), "cash", null, true, current, String(DEPOSIT), null])).status, "saved");
     await c.query("COMMIT");
   } finally { await h.close(c); }
@@ -320,7 +320,16 @@ test("MGT-224-AC5: after a bill without a deposit, a voided or lowered receipt i
 test("MGT-224-AC5: a voided bill doesn't count, an open one does", async () => {
   const { lease } = await active("a paper contract", PART);
   assert.deepEqual(await tab(lease), { open: "0", unrecorded: String(REST), bill: null });
-  await h.db.query("UPDATE invoices SET status='void', voided_at=clock_timestamp(), void_reason='Synthetic' WHERE lease_id=$1", [lease]);
+  // 「不再收這筆」 is the only way to void a bill, and only for a lease that has ended.
+  await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)) WHERE key='lease_end_invoices'", [ORG_ID]);
+  await flags({ brand_v3: true, lease_end_invoices: true });
+  await h.db.query("UPDATE leases SET status='ended', end_date='2032-01-31' WHERE id=$1", [lease]);
+  assert.deepEqual(await tab(lease), { open: "0", unrecorded: String(REST), bill: null });
+  const { id } = (await h.db.query("SELECT id::text FROM invoices WHERE lease_id=$1", [lease])).rows[0], c = await h.begin();
+  try {
+    assert.equal((await h.call(c, "b124_stop_bill", [randomUUID(), lease, "2032-01-01", "void", "Synthetic", [id]])).status, "stopped");
+    await c.query("COMMIT");
+  } finally { await h.close(c); }
   assert.deepEqual(await tab(lease), { open: String(REST), unrecorded: "0", bill: null });
 });
 

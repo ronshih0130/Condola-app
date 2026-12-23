@@ -55,7 +55,7 @@ test("MGT-224-AC5: the 押金 tab says what is open on no bill, and nothing at z
     lease: { address: "民生 3F", tenant: "王小明", start: "2027-01-01", state: "active", minorUnit: 2 } };
   const tab = (extra: Partial<ReceiptView>) => text(renderToStaticMarkup(<DepositView leaseId={id} initial={{ ...view, ...extra } as never} />));
   const open = tab({ billDeposit: { openMinor: "1400000" } });
-  assert.match(open, /\|押金還差 NT\$14,000，不會自動列入帳單。收到後，請在這裡記錄。\|/); assert.doesNotMatch(open, /少收可以先存/);
+  assert.match(open, /\|押金還差 NT\$14,000，不會自動列入帳單。收到後，請在此處記錄。\|/); assert.doesNotMatch(open, /少收可以先存/);
   assert.doesNotMatch(tab({ billDeposit: { openMinor: "0" } }), /不會自動/); assert.match(tab({ billDeposit: { openMinor: "0" } }), /少收可以先存/);
   const both = tab({ billDeposit: { openMinor: "1400000" }, paidDepositBill: { month: "2027-01", amountMinor: "1000000" } });
   assert.match(both, /1 月帳單包含押金 NT\$10,000，已確認繳款。請記錄收到押金。/); assert.match(both, /押金還差 NT\$14,000，不會自動/);
