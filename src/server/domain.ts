@@ -17,7 +17,7 @@ import { assertCustomAuthorityOn } from "./b017-custom-role-governance";
 import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
-import { assertMonthCloseReadyOn, monthCloseError } from "./b3-month-close";
+import { assertMonthCloseReadyOn, effectiveBrand, monthCloseError } from "./b3-month-close";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
@@ -59,6 +59,7 @@ import { authorizeOwnerPaymentConfirm, emitPaymentResult, emitQuietPaymentReject
 import { decideConfirmation } from "./b010-proxy-confirm-rules";
 import { beginPaymentCenter, finalizePaymentCenter, producePaymentResultEvent } from "./payment-center-events";
 import { syncVacantOwnerExpense } from "./utility-expense";
+import { helperWindow } from "./line/helper/config";
 import { depositMinorForFrequency, depositPolicyState, resolveDepositPolicy, type DepositPolicy } from "./deposit-rules";
 import { depositCapSaveAllowed, depositReasonOk, depositWarnFlag, isSignedPdf, leaseTermsEditable, normalizeIdempotencyKey, normalizeLineId, normalizePhone, signedPdfName } from "./lease-rules";
 import { addressKey } from "./owner-import";
@@ -492,7 +493,8 @@ export async function createProperty(session: Session, input: PropertyInput) {
       [session.orgId, property.id, ownerContactId, input.canViewTenantPhone],
     );
 
-    const rule = await maybe<{ id: string }>(
+    // MGT-197-AC1: 2.0 links the company's first rule as before. Under 3.0 an administrator chooses; nothing is guessed.
+    const rule = await effectiveBrand(client, session.orgId) ? null : await maybe<{ id: string }>(
       client,
       `SELECT id FROM fee_rules
         WHERE org_id = $1 AND purpose = 'management_fee' AND currency = $2 AND archived_at IS NULL
@@ -2874,6 +2876,8 @@ export async function generateStatement(session: Session, input: { ownerContactI
     if ((previewEnabled || input.previewFingerprint) && (!input.previewFingerprint || input.previewFingerprint !== calculation.fingerprint)) {
       throw new FlowError("errors.statementPreviewChanged");
     }
+    // MGT-197-AC5: a report can't be taken back, so one without a fee setting is refused. Only 3.0 has the page that sets it.
+    if (!calculation.rule && await effectiveBrand(client, session.orgId)) throw new FlowError("errors.ownerFeeMissing");
     const { rent, other, fee, expenseTotal, opening, closing } = calculation;
     const rule = calculation.rule ? {
       kind: calculation.rule.kind, hybrid_mode: calculation.rule.hybrid_mode,
@@ -2940,7 +2944,7 @@ async function nextTicketNumber(orgId: string) {
 
 export async function createTicket(
   session: Session,
-  input: { leaseId: string; category: string; title: string; description: string; priority?: string; repairCategory?: unknown },
+  input: { leaseId: string; category: string; title: string; description: string; priority?: string; repairCategory?: unknown; helperDraft?: string },
   visit?: VisitInput & { requestId: string },
   receipt?: { requestId: string; digest: string },
 ) {
@@ -2974,6 +2978,13 @@ export async function createTicket(
       if (!stillAuthorized || stillAuthorized.id !== contact.id) throw new FlowError("errors.forbidden");
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`tickets:${lease.org_id}`]);
       await assertCurrentArchiveCaller(client, session);
+      // PLT-60 (staging test): the form ends this tenant's open LINE group draft, so 「確認」 cannot make a second repair. A form
+      // opened from a draft is refused when that draft was already confirmed or closed.
+      if (input.helperDraft !== undefined && !isUuid(input.helperDraft)) throw new FlowError("errors.notFound");
+      if (input.helperDraft !== undefined || helperWindow(process.env, new Date())) {
+        const { open } = await one<{ open: boolean }>(client, "SELECT app.helper_form_sent($1,$2) AS open", [input.leaseId, input.helperDraft ?? null]);
+        if (!open) throw new FlowError("errors.helperDraftChanged");
+      }
       const ticketNumber = await nextTicketNumber(lease.org_id);
       await client.query(
         `INSERT INTO maintenance_tickets (

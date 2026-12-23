@@ -169,7 +169,7 @@ test("MGT-117-AC6: a yellow cell committed unchanged with Enter counts as review
   const proposal = proposeMapping(headers);
   assert.equal(proposal.mapping[5], "rent");
   assert.equal(proposal.pending[5], true);
-  const table = [headers, ["A", "台北市 1 號", "屋主", "整層", "5F", "12000"], ["B", "台北市 2 號", "屋主", "整層", "6F", "9000"]];
+  const table = [headers, ["A", "台北市 1 號", "屋主", "整層", "5F", "12000"], ["B", "台北市 2 號", "另一位屋主", "整層", "6F", "9000"]];
   const parse = (pending: boolean[]) => {
     const first = parseImportTable({ table, mapping: proposal.mapping, pending, region: null, today: TODAY, fieldName: label });
     return parseImportTable({ table, mapping: proposal.mapping, pending, region: null, today: TODAY, fieldName: label,

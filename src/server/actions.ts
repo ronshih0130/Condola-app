@@ -2,6 +2,7 @@
 
 import { cookieName, LEASE_COOKIE, TENANT_FOCUS_COOKIE } from "@/lib/cookie-names";
 import { repairCategoryInput } from "./b128-repair-category";
+import { helperDraftInput } from "./b088-visit-rules";
 import { paymentReturnTo } from "./payment-return-to";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
@@ -452,6 +453,7 @@ export async function actionTicket(formData: FormData) {
     const session = await guardEffectiveSession(await getSession(), "tickets.update");
     const id = await createTicket(session, {
       ...repairCategoryInput(formData),
+      ...helperDraftInput(formData),
       leaseId,
       category: text(formData.get("category")) || "other",
       title: text(formData.get("title")),

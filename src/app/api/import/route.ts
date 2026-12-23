@@ -6,6 +6,7 @@ import { commitImportBatch, dryRunImport, previewImport, readImportBody } from "
 import { readSession } from "@/server/session";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { importGridEnabledForOrg, parseGridAudit, type GridAudit } from "@/server/b058-import-grid";
+import type { SameOwners } from "@/server/owner-import";
 import type { Session } from "@/server/types";
 
 export const dynamic = "force-dynamic";
@@ -17,8 +18,9 @@ export async function POST(request: Request) {
   if (blocked) return blocked;
   try {
     const body = await readImportBody(request);
+    const answers = body.sameOwners ? { sameOwners: body.sameOwners } : {};
     if (body.mode === "preview") {
-      const issues = await previewImport(session, { fileName: body.fileName, rows: body.rows });
+      const issues = await previewImport(session, { fileName: body.fileName, rows: body.rows, ...answers });
       return NextResponse.json({ issues }, { headers: { "cache-control": "no-store" } });
     }
     if (body.mode === "dry") {
@@ -29,13 +31,13 @@ export async function POST(request: Request) {
     // the commit writes exactly what it writes today (design note §7).
     const grid = body.gridFields !== undefined && await brandV3EnabledForOrg(session.orgId) && await importGridEnabledForOrg(session.orgId)
       ? parseGridAudit(body.gridFields) : undefined;
-    return streamCommit(session, { fileName: body.fileName, rows: body.rows, grid });
+    return streamCommit(session, { fileName: body.fileName, rows: body.rows, grid, ...answers });
   } catch (error) {
     return importErrorResponse(error);
   }
 }
 
-function streamCommit(session: Session, body: { fileName: string; rows: unknown; grid?: GridAudit }) {
+function streamCommit(session: Session, body: { fileName: string; rows: unknown; grid?: GridAudit; sameOwners?: SameOwners }) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -43,7 +45,9 @@ function streamCommit(session: Session, body: { fileName: string; rows: unknown;
         controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
       };
       try {
-        const input = body.grid ? { fileName: body.fileName, rows: body.rows, grid: body.grid } : { fileName: body.fileName, rows: body.rows };
+        const input = {
+          fileName: body.fileName, rows: body.rows, ...(body.grid ? { grid: body.grid } : {}), ...(body.sameOwners ? { sameOwners: body.sameOwners } : {}),
+        };
         const result = await commitImportBatch(session, input, (done, total) => {
           send({ type: "progress", done, total });
         });

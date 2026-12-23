@@ -3,7 +3,7 @@
 // are re-checked here; nothing the client sends names an org. Owner links reuse ensureOwner (same org, not archived).
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
-import { assertCustomAuthorityOn, effectiveReadOptions, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { assertCustomAuthorityOn, customAuthorityAllowsOn, effectiveReadOptions, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { b042bStepOneErrors, b042bUnitLabel, type B042bOwnerMode, type B042bRentalMode } from "./b042b-property-new-rules";
 import { many, maybe, one, tx } from "./db";
 import { markTryout, uniqueUnitLabel } from "./domain";
@@ -98,33 +98,6 @@ async function currentOwner(client: Client, orgId: string, propertyId: string) {
   );
 }
 
-/** Same management-agreement default as the legacy create (domain.ts createProperty). */
-async function linkDefaultAgreement(client: Client, orgId: string, ownerId: string, propertyId: string, currency: string) {
-  const rule = await maybe<{ id: string }>(
-    client,
-    `SELECT id FROM fee_rules
-      WHERE org_id = $1 AND purpose = 'management_fee' AND currency = $2 AND archived_at IS NULL
-      ORDER BY created_at LIMIT 1`,
-    [orgId, currency],
-  );
-  if (!rule) return;
-  const agreement = await maybe<{ id: string }>(
-    client,
-    `SELECT id FROM management_agreements
-      WHERE org_id = $1 AND owner_contact_id = $2
-        AND (property_id IS NULL OR property_id = $3)
-        AND (effective_to IS NULL OR effective_to > current_date)
-      LIMIT 1`,
-    [orgId, ownerId, propertyId],
-  );
-  if (agreement) return;
-  await client.query(
-    `INSERT INTO management_agreements (org_id, owner_contact_id, property_id, fee_rule_id, effective_from)
-     VALUES ($1,$2,$3,$4,current_date)`,
-    [orgId, ownerId, propertyId, rule.id],
-  );
-}
-
 /** Step 2: link an existing owner (ensureOwner: this org, not archived), create a name-only owner as the legacy
  * create does (contact + unsent portal invitation row), or skip (no link; R41 lists 補屋主). */
 async function applyOwner(client: Client, session: Session, propertyId: string, currency: string, owner: B042bOwnerChoice,
@@ -161,7 +134,6 @@ async function applyOwner(client: Client, session: Session, propertyId: string, 
     throw error;
   }
   await makePrimaryOwner(client, session.orgId, propertyId, ownerId);
-  await linkDefaultAgreement(client, session.orgId, ownerId, propertyId, currency);
 }
 
 /** Step 2 runs only while the property has no current owner (currentOwner), so any primary link left is archived or
@@ -282,6 +254,29 @@ export async function createPropertyV3(session: Session, raw: B042bInput): Promi
 
   if (!created.replay && rentalMode === "by_room" && input.rooms.length >= 3) await markTryout(session.orgId, "property");
   return created;
+}
+
+/** This org's owners for step 2, each with what tells two of the same name apart: the properties they own now (the primary
+ * owner, as below), and the phone's last digits, left out for a role that may not see contact details. */
+export async function listB042bOwners(session: Session) {
+  session = await guardEffectiveSession(session, "props.edit");
+  return tx(session.userId, async (client) => withEffectiveReadAuthority(client, session, "props.edit", async () => {
+    const contact = await customAuthorityAllowsOn(client, session, "tenants.contact");
+    const owners = await many<{ id: string; name: string; phoneTail?: string | null; properties: string[]; propertyCount: number }>(client,
+    `SELECT c.id::text, c.display_name AS name, nullif(right(c.phone_e164, 3), '') AS "phoneTail",
+            coalesce(owned.names[1:2], '{}') AS properties, coalesce(cardinality(owned.names), 0) AS "propertyCount"
+       FROM contacts c
+       CROSS JOIN LATERAL (
+         SELECT array_agg(p.name ORDER BY p.name, p.id) AS names FROM properties p
+          WHERE p.org_id = c.org_id AND p.archived_at IS NULL
+            AND EXISTS (SELECT 1 FROM property_owners po WHERE po.org_id = p.org_id AND po.property_id = p.id AND po.owner_contact_id = c.id AND po.is_primary
+              AND po.effective_from <= current_date AND (po.effective_to IS NULL OR po.effective_to > current_date))
+       ) owned
+      WHERE c.org_id = $1 AND c.is_owner AND c.archived_at IS NULL
+      ORDER BY c.display_name, c.id`, [session.orgId]);
+    if (!contact) for (const owner of owners) delete owner.phoneTail;
+    return owners;
+  }), requireOrgScope(session), effectiveReadOptions(session));
 }
 
 /** The 物件名稱 autocomplete: this org's active properties, with the owner a new 戶 would inherit. */
