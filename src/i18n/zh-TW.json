@@ -959,6 +959,7 @@
  "i_lease_whole_unit": "此戶為整層出租，請選擇整層而不是房間。",
  "i_field_incomplete": "{field}未完成，請確認後再送出。",
  "i_step_incomplete": "{field}未完成，請確認後再繼續。",
+ "i_field_missing": "請填寫{field}。",
  "i_deposit_half_step": "押金以 0.5 個月為單位",
  "i_lease_created": "租約已建立，請將簽署連結傳給租客",
  "i_lease_creating": "正在建立租約…",

@@ -718,10 +718,10 @@ export async function actionUpdateOwner(formData: FormData) {
   }
 }
 
-export async function actionUpdateProperty(formData: FormData) {
+/** A refusal goes back to the open form, which keeps what was typed; a finished save leaves by redirect. */
+export async function actionUpdateProperty(formData: FormData): Promise<ActionState> {
   await requireCurrentConsent();
   const propertyId = text(formData.get("propertyId"));
-  const back = `/m/properties/${propertyId}/edit`;
   try {
     const session = await guardEffectiveSession(await getSession(), "props.edit");
     await updateProperty(session, propertyId, {
@@ -740,7 +740,8 @@ export async function actionUpdateProperty(formData: FormData) {
     });
     redirect(`/m/properties/${propertyId}`);
   } catch (error) {
-    bounce(back, error);
+    if (!(error instanceof FlowError) && !isRedirect(error)) console.error("action failed:", error instanceof Error ? error.message : String(error));
+    return actionError(error);
   }
 }
 
