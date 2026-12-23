@@ -25,6 +25,7 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
         partner: l => <PartnerConsentScreen locale={l} documents={doc} admin name="Stored" action={act} logout={act} error="terms" />,
         firm: () => <FirmSteps partnerCode="" partnerDocuments={doc} error="terms" />, firm3: () => <FirmV3 partnerDocuments={doc} error="terms" />,
         accept: l => <InviteAcceptV3 shown={old} termsChanged locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
+        accept4: l => <InviteAcceptV3 shown={old} termsChanged look="v4" joinTitle="Join" locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
       };
       const forms = {
         gate: () => <ConsentGateForm shown={old} action={act} variant="service" next="/m" titleKey="i_reconsent_title" />,
@@ -32,6 +33,7 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
         partner: l => <PartnerConsentScreen locale={l} documents={doc} admin name="Stored" action={act} logout={act} />,
         firm: () => <FirmSteps partnerCode="" partnerDocuments={doc} />, firm3: () => <FirmV3 partnerDocuments={doc} />, join: () => <TeamJoin shown={old} />,
         accept: l => <InviteAcceptV3 shown={old} locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
+        accept4: l => <InviteAcceptV3 shown={old} look="v4" joinTitle="Join" locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
         signin: l => <InviteAcceptV3 shown={old} locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="signin" error="" />,
       };
       let root; window.calls = []; window.mount = (what, locale = "zh-TW", loaded = false) => { root?.unmount(); window.calls = []; window.answer = "refuse";
@@ -79,6 +81,7 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
     { what: "signup", typed: { email: "mei@example.test", partnerCode: "FRIEND" }, passwords: true, hidden: "shownTerms", submit: "form button[type=submit]" },
     { what: "signup3", typed: { email: "mei@example.test", partnerCode: "FRIEND" }, passwords: true, hidden: "shownTerms", submit: "[data-testid=signup-primary]" },
     { what: "accept", typed: { email: "mei@example.test" }, passwords: true, hidden: "shownTerms", submit: "form button[type=submit]" },
+    { what: "accept4", typed: { email: "mei@example.test" }, passwords: true, hidden: "shownTerms", submit: "form button[type=submit]" },
     { what: "partner", typed: { consenterName: "Mei Lin" }, both: true, hidden: "shownPrivacy", submit: "[data-testid=partner-consent-submit]" },
     { what: "firm", typed: { name: "North", contactName: "Mei", phone: "0912345678", partnerCode: "FRIEND" }, both: true, hidden: "shownPrivacy", submit: "[data-testid=firm-submit]:not([disabled])", before: ["kind-firm", "kind-next"] },
     { what: "firm3", typed: { name: "North", contactName: "Mei", phone: "0912345678" }, both: true, hidden: "shownPrivacy", submit: "[data-testid=signup-primary]" },

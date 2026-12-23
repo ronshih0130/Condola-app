@@ -258,6 +258,7 @@ function settingsMocks(v3: boolean, trace: string[], session: Session) {
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: Session, key: string) => { trace.push(`guard:${key}`); return s; } },
     "@/server/consent-gate": { requireCurrentConsent: async () => { trace.push("consent"); return null; } },
     "@/i18n": { makeT: () => (key: string) => key },
+    "@/i18n/lanes/password-other-devices": requireHere("../i18n/lanes/password-other-devices"),
     "@/components/ui": { ErrorBanner: box("error"), PageHeader: box("header") },
     "@/server/auth-actions": { actionOrgMail: "actionOrgMail", actionOwnerPrivacy: "actionOwnerPrivacy", actionBeginMfa: "actionBeginMfa", actionChangePassword: "actionChangePassword",
       actionConfirmMfa: "actionConfirmMfa", actionDisableMfa: "actionDisableMfa", actionEmailPrefs: "actionEmailPrefs", actionRequireMfa: "actionRequireMfa",

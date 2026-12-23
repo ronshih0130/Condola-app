@@ -344,7 +344,7 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
         for (const [key,value] of saved) { if (value===undefined) delete process.env[key]; else process.env[key]=value; }
       }
     });
-    await t.test("non-vendor OFF login has legacy query count, no service transaction and no B-026 function dependency", async () => {
+    await t.test("non-vendor OFF login has its known query count, no service transaction and no B-026 function dependency", async () => {
       const envKeys = ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_ANON_KEY", "NEXT_PUBLIC_SUPABASE_ANON_KEY"] as const;
       const saved = envKeys.map(key => [key,process.env[key]] as const);
       const id=randomUUID(), email=`${id}@nonvendor.example.test`;
@@ -365,13 +365,19 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
             const result=await signIn(email,"LocalFixturePassword42!",false,{ ua:null,ip:null });
             assert.ok(result.ok); if (!result.ok) throw new Error("login failed");
             assert.equal(result.destination,"firm");
-            assert.ok(!statements.some(q => /b026_|BEGIN|COMMIT|ROLLBACK|SET LOCAL ROLE/.test(q)));
+            assert.ok(!statements.some(q => /b026_|ROLLBACK|SET LOCAL ROLE/.test(q)));
+            // Spec-Change: person-lock.ts. A sign-in makes its session in one transaction of its own, which begins with the
+            // person's row (before: no transaction). Still no other role and nothing of B-026.
+            assert.deepEqual(statements.filter(q => /^(BEGIN|COMMIT)/.test(q)),["BEGIN","COMMIT"]);
+            assert.match(statements[statements.indexOf("BEGIN")+2],/FROM auth\.users WHERE id = \$1::uuid FOR NO KEY UPDATE$/);
             // Spec-Change: B-041 S-a2.4 (DESIGN-r3 §5): one read-only context probe (app.b041_account_grants) precedes the
-            // session INSERT; with no grant it writes no context and opens no transaction.
+            // session INSERT; with no grant it writes no context.
             assert.equal(statements.filter(q => q.includes("app.b041_account_grants")).length,1);
             // Spec-Change: an account without a company also gets the second-step check, two reads (its own setting, its
             // company's rule) before the session INSERT.
-            assert.equal(statements.length,13,"legacy no-persona login uses twelve queries plus the context probe");
+            // Spec-Change: person-lock.ts adds nine: the password's mark, BEGIN, the lock wait, the person's row (twice: the
+            // sign-in and the session), the access (two reads) and the second step read again, COMMIT.
+            assert.equal(statements.length,22,statements.join("\n"));
           } finally { spy.mock.restore(); }
         }
       } finally {

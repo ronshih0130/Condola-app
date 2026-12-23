@@ -1042,6 +1042,9 @@ import { LoginV4 } from "@/components/v4/login";
       signIn={actionSignIn} lineLogin={actionLineLogin} resend={actionResendSignup} />;
   }
 `, "")
+  // Spec-Change: Design 2026-12-23 — remove only the sentence after a reset whose other devices may still be signed in, before checking both original pins.
+  .replace('import { passwordOtherDevicesCopy } from "@/i18n/lanes/password-other-devices";\n', "")
+  .replace('        {params.reset === "devices" ? <div className="alert warn" role="status">{passwordOtherDevicesCopy(prefs.locale).login}</div> : null}\n', "")
   .replace('import { LoginStepV4 } from "@/components/v4/login-step";\n', "")
   .replace(`  if (!emailForm && await pageBrandV4(session?.orgId)) {
     return <LoginStepV4 locale={prefs.locale} codes={params.step === "backup" ? backup?.codes ?? [] : null} after={sameAppPath(next) || "/auth/continue"}

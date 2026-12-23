@@ -38,7 +38,8 @@ export function createVisitController(deps:{fetch:Fetch; onRecorded:()=>void; on
   };
 }
 
-export type PhoneAgreementScope={type:"vendor";token:string}|{type:"staff";ticketId:string};
+/** reopenId: the repair's latest reopen when the page was read; the server refuses the record after another one. */
+export type PhoneAgreementScope=({type:"vendor";token:string}|{type:"staff";ticketId:string})&{reopenId?:string};
 /** Phone agreement has a separate exact request identity and explicit confirmation.
  * A retry is the same action, not another appointment. */
 export function createPhoneAgreementController(deps:{fetch:Fetch;onRecorded:()=>void;onConflict:()=>void;newId?:()=>string}){
@@ -49,7 +50,7 @@ export function createPhoneAgreementController(deps:{fetch:Fetch;onRecorded:()=>
    if(!confirmed)return "invalid";
    if(busy)return "busy";
    const target=scope.type==="vendor"?{token:scope.token}:{ticketId:scope.ticketId};
-   const payload=JSON.stringify({...target,start,confirmed:true});
+   const payload=JSON.stringify({...target,...(scope.reopenId?{reopenId:scope.reopenId}:{}),start,confirmed:true});
    if(pending&&pending.payload!==payload)return "retry";
    pending??={requestId:(deps.newId??(()=>globalThis.crypto.randomUUID()))(),payload};
    busy=true;

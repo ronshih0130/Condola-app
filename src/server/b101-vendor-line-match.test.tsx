@@ -199,7 +199,9 @@ function scripted(opts: { jobs?: number; managed?: boolean }) {
   if (sql.includes("SELECT * FROM app.b033_line_identities")) return { rows: [{ id: "identity-a", user_id: "user-a", status: "linked", unlinked_at: null }] };
   if (sql.includes("FROM line_account_links l")) return { rows: [{ id: "link-a" }] };
   if (sql.includes("app.b101_identity_managed")) return { rows: [{ managed: opts.managed }] };
-  if (sql.includes("FROM auth.users WHERE id=$1 FOR UPDATE")) return { rows: [{ id: "user-a", email: "line-vendor-a@line.invalid", email_confirmed_at: new Date(), has_password: false, matches: false }] };
+  // Spec-Change: person-lock.ts. The person's row is taken FOR NO KEY UPDATE, before the session is made.
+  if (sql.endsWith("AS mark FROM auth.users WHERE id = $1::uuid FOR NO KEY UPDATE")) return { rows: [{ mark: "" }] };
+  if (sql.includes("FROM auth.users WHERE id=$1 FOR NO KEY UPDATE")) return { rows: [{ id: "user-a", email: "line-vendor-a@line.invalid", email_confirmed_at: new Date(), has_password: false, matches: false }] };
   if (sql.includes("auth_login_attempts") || sql.includes("FROM user_mfa") || sql.includes("public.consents")) return { rows: [] };
   if (sql.includes("FROM org_members")) return { rows: [{ yes: false }] };
   // Spec-Change: B-041 S-a2.4 (DESIGN-r3 §5): the mint first picks the session context from the principal's valid

@@ -13,6 +13,7 @@ import { redeemPartnerCode } from "./partners";
 import { countryByCode } from "@/countries";
 import { normalizePhone } from "./lease-rules";
 import { passwordAcceptable } from "./password";
+import { HOLD_LIMIT, markOf, PERSON_MARK, tryAgain } from "./person-lock";
 import { seedSandboxForNewFirm } from "./sandbox";
 import { writeConsent, type ConsentRepository } from "./consent";
 import { passConsentGate } from "./consent-gate";
@@ -56,7 +57,7 @@ export function gotrueAccessTokenLifetime(
   }
 }
 
-export type SignupError = "duplicate" | "weak" | "mismatch" | "email" | "required" | "consent" | "mail_limit";
+export type SignupError = "duplicate" | "weak" | "mismatch" | "email" | "required" | "consent" | "mail_limit" | "unavailable";
 export type SignupMailFlag = "failed" | "wait";
 
 function sha256(value: string) {
@@ -233,7 +234,7 @@ async function markConfirmed(userId: string, email: string) {
   await inTx(async (client) => {
     const updated = await client.query(
       `UPDATE auth.users SET email_confirmed_at = now(), updated_at = now()
-        WHERE id = $1 AND email_confirmed_at IS NULL`,
+        WHERE id = $1 AND email_confirmed_at IS NULL RETURNING ${HOLD_LIMIT}`,
       [userId],
     );
     if (updated.rowCount === 1) {
@@ -249,10 +250,17 @@ async function markConfirmed(userId: string, email: string) {
   });
 }
 
-async function verifiedSignup(userId: string, email: string, meta: RequestMeta) {
-  const challenge = await signInChallenge(userId, email, true);
-  if (challenge) return challenge;
-  return { ok: true as const, token: await createSession(userId, true, meta) };
+/** `mark`: the password that was checked, or the one the account had when it was confirmed (person-lock.ts). */
+async function verifiedSignup(userId: string, email: string, meta: RequestMeta, mark?: string) {
+  try {
+    const challenge = await signInChallenge(userId, email, true, { mark });
+    if (challenge) return challenge;
+    return { ok: true as const, token: await createSession(userId, true, meta, {}, { mark }) };
+  } catch (error) {
+    // The account itself is ready; only signing in has to wait.
+    if (tryAgain(error)) return { ok: false as const, error: "unavailable" as const };
+    throw error;
+  }
 }
 
 type SignupInput = {
@@ -315,7 +323,7 @@ async function signUp(input: SignupInput, holds: MailHold[]): Promise<SignupResu
           );
         });
         await writeConsent(existing.id, "signup", acceptedAt);
-        const result = await verifiedSignup(existing.id, email, input.meta);
+        const result = await verifiedSignup(existing.id, email, input.meta, markOf(existing.encrypted_password));
         if (!result.ok) return result;
         return { ...result, status: "firm", ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
       }
@@ -410,8 +418,9 @@ async function signUp(input: SignupInput, holds: MailHold[]): Promise<SignupResu
   if (!userId) return { ok: false, error: "required" };
   await writeConsent(userId, "signup", acceptedAt);
   if (confirmed) {
+    const mark = (await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1`, [userId])).rows[0]?.mark;
     await markConfirmed(userId, email);
-    const result = await verifiedSignup(userId, email, input.meta);
+    const result = await verifiedSignup(userId, email, input.meta, mark);
     if (!result.ok) return result;
     return { ...result, status: "firm", ...(input.unitQrHandle ? { unitQrBound: true as const } : {}) };
   }
@@ -530,7 +539,7 @@ async function changeEmail(input: ChangeSignupInput, holds: MailHold[]) {
   }
   const token = await inTx(async (client) => {
     if (!url || !service) {
-      await client.query(`UPDATE auth.users SET email = $2, email_confirmed_at = NULL, updated_at = now() WHERE id = $1`, [checked.id, next]);
+      await client.query(`UPDATE auth.users SET email = $2, email_confirmed_at = NULL, updated_at = now() WHERE id = $1 RETURNING ${HOLD_LIMIT}`, [checked.id, next]);
     }
     await client.query(`UPDATE profiles SET email = $2 WHERE id = $1`, [checked.id, next]);
     return rotateVerification(client, checked.id, next, false);
@@ -595,7 +604,7 @@ async function changeSignupEmailV3Core(input: ChangeSignupInput, holds: MailHold
         }
       }
     } else {
-      await client.query("UPDATE auth.users SET email=$2,updated_at=now() WHERE id=$1 AND email_confirmed_at IS NULL",[existing.id,next]);
+      await client.query(`UPDATE auth.users SET email=$2,updated_at=now() WHERE id=$1 AND email_confirmed_at IS NULL RETURNING ${HOLD_LIMIT}`,[existing.id,next]);
     }
     await client.query("UPDATE profiles SET email=$2 WHERE id=$1",[existing.id,next]);
     await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
@@ -632,13 +641,13 @@ export async function confirmSignupToken(token: string, meta: RequestMeta) {
       AND EXISTS(SELECT 1 FROM auth.users u WHERE u.id=signup_verifications.user_id AND lower(u.email)=lower(signup_verifications.email))
       RETURNING user_id::text,email`,[sha256(raw)]);
     const row=used.rows[0]; if(!row)return null;
-    await client.query("UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()),updated_at=now() WHERE id=$1",[row.user_id]);
+    const mark=(await client.query<{mark:string}>(`UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING ${PERSON_MARK} AS mark,${HOLD_LIMIT}`,[row.user_id])).rows[0]?.mark;
     await recordFunnel("email_confirmed",{userId:row.user_id,email:row.email},client);
     await writeAudit(null,row.user_id,"email_confirmed",{email:row.email},client);
-    return row;
+    return {...row,mark};
   });
   if(!hit)return {ok:false as const,error:"expired" as const};
-  return verifiedSignup(hit.user_id, hit.email, meta);
+  return verifiedSignup(hit.user_id, hit.email, meta, hit.mark);
 }
 
 /** Record a confirm JWT so a second presentation is rejected. The raw token is not stored. */
@@ -685,10 +694,10 @@ export async function confirmSupabaseAccessToken(accessToken: string, meta: Requ
   const body = (await response.json()) as { id?: string; email?: string; email_confirmed_at?: string | null };
   if (!body.id || !body.email_confirmed_at) return { ok: false as const, error: "expired" as const };
   const email = normalizeEmail(body.email || "") || body.email || "";
-  const current = await query("SELECT 1 FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL", [body.id,email]);
+  const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL`, [body.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   await markConfirmed(body.id, email);
-  return verifiedSignup(body.id, email, meta);
+  return verifiedSignup(body.id, email, meta, current.rows[0].mark);
 }
 
 export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup" | "email", meta: RequestMeta) {
@@ -704,10 +713,10 @@ export async function confirmSupabaseTokenHash(tokenHash: string, type: "signup"
   const user = parseGotrueUserId(await response.json().catch(() => ({})));
   if (!user) return { ok: false as const, error: "expired" as const };
   const email = normalizeEmail(user.email) || user.email;
-  const current = await query("SELECT 1 FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL", [user.id,email]);
+  const current = await query<{ mark: string }>(`SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id=$1 AND lower(email)=lower($2) AND email_confirmed_at IS NOT NULL`, [user.id,email]);
   if (!current.rows[0]) return {ok:false as const,error:"expired" as const};
   await markConfirmed(user.id, email);
-  return verifiedSignup(user.id, email, meta);
+  return verifiedSignup(user.id, email, meta, current.rows[0].mark);
 }
 
 export async function readSignupIdentity() {
