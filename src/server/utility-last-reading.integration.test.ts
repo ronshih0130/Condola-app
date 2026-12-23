@@ -1,0 +1,350 @@
+// A billed electricity reading that was wrong is made up in the next month: the page's own readers and commands, the complete
+// monthly bills, the tenant's payments and the owner's reports, on a disposable clone. The meter is true, only one figure is typed wrong.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { typedReadingParams } from "../lib/typed-readings";
+import { recordPayment } from "./domain";
+import { withClient } from "./db";
+import { FlowError } from "./errors";
+import { enableFullBillForTest } from "./fixtures/j32-full-bill";
+import { monthBounds } from "./money";
+import { addMonth } from "./owner-fee-rules";
+import { ORG_ID, scheduleHarness, USERS } from "./r34-handover-schedule-fixtures";
+import { calculateStatement } from "./statement-calculation";
+import { recordTaipowerBill } from "./taipower-bill";
+import type { Session } from "./types";
+import { readingView } from "./utility-last-reading";
+import { confirmUtilityRun, currentUtilityPeriod, listUtilityBoard, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
+
+let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, earlier: { x: Home; run: string };
+const flow = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;
+const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -4), [M2, M3, M4] = [1, 2, 3].map(n => addMonth(M1, n));
+const insert = async (sql: string, values: unknown[]) => (await h.db.query(`${sql} RETURNING id::text`, values)).rows[0].id as string;
+const brand = (on: boolean) => h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('brand_v3',$2::boolean) WHERE id=$1", [ORG_ID, on]);
+
+test.before(async () => {
+  h = await scheduleHarness();
+  admin = { userId: USERS.admin, sessionId: h.sessions.admin, email: "admin@example.invalid", name: "Synthetic", kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID,
+    environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null } as Session;
+  for (const key of ["billing_previews", "monthly_rent_posting"]) {
+    await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1", [key, ORG_ID]);
+    await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+  }
+  await h.db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]);
+  const x = await home();
+  earlier = { x, run: await register(x, M1, [[1000, 1100]]) }; // billed the way it was before complete bills
+  await enableFullBillForTest(h.db, ORG_ID);
+});
+test.after(async () => { await h?.cleanup(); });
+
+/** A whole unit, or a unit with rooms A (let) and B (empty), on its own meters at NT$4. */
+async function home(payer: "company" | "owner" = "owner", rooms = false) {
+  const property = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone,jurisdiction_id) SELECT $1,$2,'TW','TWD','Asia/Taipei',id FROM jurisdictions WHERE code='TW'", [ORG_ID, `Synthetic ${randomUUID()}`]);
+  const owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic owner',true)", [ORG_ID]);
+  await insert("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, property, owner]);
+  await h.db.query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,$3,$4)", [ORG_ID, property, payer, USERS.admin]);
+  await h.db.query("INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id) VALUES($1,$2,'company',$3,$4)", [ORG_ID, property, USERS.admin, randomUUID()]);
+  const unit = await insert("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method,rate_per_kwh) VALUES($1,$2,'1F',$3,'by_reading',4)", [ORG_ID, property, rooms ? "by_room" : "whole_unit"]);
+  const spaces: string[] = [];
+  if (rooms) for (const label of ["A", "B"]) spaces.push(await insert("INSERT INTO rooms(org_id,unit_id,label,electricity_method,rate_per_kwh) VALUES($1,$2,$3,'by_reading',4)", [ORG_ID, unit, label]));
+  else spaces.push(unit);
+  const lease = async (start: string, end = "2090-01-01", contact?: string) => {
+    const id = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+      VALUES($1,$2,$3,$4,$5,'active','imported',$6,$7,'TWD',1000000)`, [ORG_ID, property, unit, rooms ? null : unit, rooms ? spaces[0] : null, start, end]);
+    const tenant = contact ?? await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [ORG_ID]);
+    await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, id, tenant]);
+    return { id, tenant };
+  };
+  return { property, owner, unit, spaces, lease, first: await lease(`${M1}-01`) };
+}
+type Home = Awaited<ReturnType<typeof home>>;
+type Pair = [prev: number, curr: number];
+/** 試算, then 確認登記電費. */
+async function register(x: Home, month: string, pairs: Pair[], bill: number | null = null, over: Partial<Parameters<typeof prepareUtilityRun>[1]> = {}) {
+  const { runId } = await prepare(x, month, pairs, bill, over);
+  await confirmUtilityRun(admin, runId);
+  return runId;
+}
+const prepare = (x: Home, month: string, pairs: Pair[], bill: number | null = null, over: Partial<Parameters<typeof prepareUtilityRun>[1]> = {}) => {
+  const { start, end } = monthBounds(month);
+  return prepareUtilityRun(admin, { unitId: x.unit, periodStart: start, periodEnd: end, rateMajor: 4, totalKwh: null, billTotalMajor: bill, overrideReason: "",
+    readings: pairs.map(([prev, curr], i) => ({ spaceId: x.spaces[i], kwh: Math.max(0, curr - prev), previousKwh: prev, currentKwh: curr })), ...over });
+};
+/** 記入台電帳單, after a registration without the amount. */
+const taipowerBill = (x: Home, month: string, amountMajor: number) => recordTaipowerBill(admin, { unitId: x.unit, amountMajor, from: monthBounds(month).start, to: monthBounds(month).end });
+/** What 電費登記 shows for the month. */
+const page = (x: Home, month: string, over: Partial<Parameters<typeof readingView>[1]> = {}) => readingView(admin, { unitId: x.unit, spaceIds: x.spaces, month, ...over });
+/** What the page says after the correction was refused, with the readings that were typed. */
+const refused = async (x: Home, month: string, pairs: Pair[], over: Partial<Parameters<typeof readingView>[1]> = {}) => (await page(x, month, { error: "errors.utilityBilled", rate: "4",
+  typed: typedReadingParams(pairs.map(([prev, curr], i) => ({ space: x.spaces[i], prev: String(prev), curr: String(curr) }))), ...over }))!.billed;
+/** The month's complete bill, paid in full in that month. Returns its 電費. */
+async function bill(x: Home, month: string, lease = x.first.id) {
+  const c = await h.begin("admin");
+  let invoice: string;
+  try {
+    const preview = await h.call(c, "j32_full_bill_preview", [`${month}-01`]) as unknown as { rows: { leaseId: string; state: string; digest: string }[] };
+    const row = preview.rows.find(row => row.leaseId === lease);
+    assert.equal(row?.state, "ready", JSON.stringify(row));
+    const issued = await h.call(c, "j32_full_bill_issue", [randomUUID(), lease, `${month}-01`, row!.digest]) as unknown as { status: string; invoiceId: string };
+    assert.equal(issued.status, "created");
+    await c.query("COMMIT");
+    invoice = issued.invoiceId;
+  } finally { await h.close(c); }
+  const { electricity, total } = (await h.db.query("SELECT coalesce(sum(amount_minor) FILTER (WHERE charge_type='utility'),0)::int electricity, sum(amount_minor)::int total FROM invoice_lines WHERE invoice_id=$1", [invoice])).rows[0];
+  await recordPayment(admin, { leaseId: lease, amountMajor: total / 100, paidOn: `${month}-10`, last5: "13579", reference: randomUUID() });
+  return electricity / 100;
+}
+/** Over these months, in NT$: electricity received on the owner's reports, and Taipower bills deducted. */
+const reports = (x: Home, months: string[]) => withClient(async c => {
+  const sum = { received: 0, deducted: 0 };
+  for (const month of months) {
+    const report = await calculateStatement(c, ORG_ID, x.owner, month);
+    sum.received += Number(report.companyUtility) / 100;
+    sum.deducted += Number(report.grossExpenses) / 100;
+  }
+  return sum;
+});
+
+// 1000 at the start, 1080 after the first month, 1170 after the second: 170 kWh, NT$680.
+for (const payer of ["owner", "company"] as const) for (const [name, wrong, bills] of [["too high", 1100, [400, 280]], ["too low", 1060, [240, 440]]] as const)
+  test(`a billed reading that was ${name} is made up by the filled-in 上期度數: NT$680 over two months (${payer} pays Taipower)`, async () => {
+    const x = await home(payer);
+    if (wrong === 1100) await assert.rejects(prepare(x, M1, [[1000, wrong]], 320), flow("errors.capReason"), "the price check catches this mistake when the Taipower amount is typed");
+    const run = await register(x, M1, [[1000, wrong]]);
+    if (payer === "company") await taipowerBill(x, M1, 320);
+    const first = await bill(x, M2);
+    // The correction itself is refused, nothing changes, and the page names the way on.
+    await assert.rejects(prepare(x, M1, [[1000, 1080]], null, { sourceRunId: run }), flow("errors.utilityBilled"));
+    await assert.rejects(voidUtilityRun(admin, run, "synthetic"), flow("errors.utilityBilled"));
+    assert.equal((await h.db.query("SELECT status::text s FROM utility_allocation_runs WHERE id=$1", [run])).rows[0].s, "posted");
+    assert.deepEqual(await refused(x, M1, [[1000, 1080]]), { kind: "next", month: M2, runId: null });
+
+    const last = (await page(x, M2))!.last[x.unit];
+    assert.deepEqual(last, { kwh: wrong, month: M1, sameTenant: true });
+    if (wrong === 1060) await assert.rejects(prepare(x, M2, [[last.kwh, 1170]], 360), flow("errors.capReason"), "a catch-up with the Taipower amount typed");
+    await register(x, M2, [[last.kwh, 1170]], payer === "company" && wrong === 1100 ? 360 : null);
+    if (payer === "company" && wrong === 1060) await taipowerBill(x, M2, 360);
+    assert.deepEqual([first, await bill(x, M3)], bills);
+    assert.deepEqual(await reports(x, [M1, M2, M3]), { received: 680, deducted: payer === "owner" ? 0 : 680 });
+  });
+
+test("typing the true reading as 上期度數 overcharges; the filled-in figure avoids it", async () => {
+  const x = await home();
+  await register(x, M1, [[1000, 1100]]);
+  const first = await bill(x, M2);
+  assert.notEqual((await page(x, M2))!.last[x.unit].kwh, 1080);
+  await register(x, M2, [[1080, 1170]]); // allowed: a replaced meter needs it
+  assert.equal(first + await bill(x, M3), 760, "NT$80 more than the meter used");
+});
+
+test("the true reading is below the billed one: 0 kWh until the meter has passed it, and the right amount over four months", async () => {
+  // Typed 1200 for 1080; then 1170, 1260 and 1300: 300 kWh, NT$1,200.
+  for (const payer of ["owner", "company"] as const) {
+    const x = await home(payer);
+    await register(x, M1, [[1000, 1200]]);
+    if (payer === "company") await taipowerBill(x, M1, 320);
+    const bills = [await bill(x, M2)];
+    assert.deepEqual(await refused(x, M1, [[1000, 1080]]), { kind: "next", month: M2, runId: null });
+    await assert.rejects(prepare(x, M2, [[1200, 1170]]), flow("errors.utilityLower"));
+    await register(x, M2, [[1200, 1200]], payer === "company" ? 360 : null);
+    bills.push(await bill(x, M3));
+    assert.deepEqual((await page(x, M3))!.last[x.unit], { kwh: 1200, month: M2, sameTenant: true });
+    await register(x, M3, [[1200, 1260]], payer === "company" ? 360 : null);
+    bills.push(await bill(x, M4));
+    await register(x, M4, [[1260, 1300]], payer === "company" ? 160 : null);
+    bills.push(await bill(x, addMonth(M4, 1)));
+    assert.deepEqual(bills, [800, 0, 240, 160]);
+    assert.deepEqual(await reports(x, [M1, M2, M3, M4, addMonth(M4, 1)]), { received: 1200, deducted: payer === "company" ? 1200 : 0 });
+  }
+});
+
+test("a month of 0 kWh: only with the same number in both fields, and it can still be corrected before it is billed", async () => {
+  const x = await home();
+  const bare = { readings: [{ spaceId: x.unit, kwh: 0 }] };
+  await register(x, M2, [[1000, 1000]], 0); // the amount typed as 0
+  await assert.rejects(prepare(x, M1, [[0, 0]], null, bare), flow("errors.amount"), "no readings at all");
+  await voidUtilityRun(admin, (await h.db.query("SELECT id::text FROM utility_allocation_runs WHERE unit_id=$1", [x.unit])).rows[0].id, "synthetic");
+  const run = await register(x, M1, [[1000, 1000]]);
+  assert.equal((await h.db.query("SELECT total_usage::float8 u FROM utility_allocation_runs WHERE id=$1", [run])).rows[0].u, 0);
+  await register(x, M1, [[1000, 1080]], null, { sourceRunId: run });
+  await register(x, M1, [[1000, 1000]], null, { sourceRunId: run });
+  await register(x, M1, [[1000, 1090]], null, { sourceRunId: run });
+  assert.equal(await bill(x, M2), 360);
+  await brand(false);
+  try {
+    const old = await home();
+    await assert.rejects(prepare(old, M1, [[1000, 1000]]), flow("errors.amount"), "outside 3.0 as before");
+    assert.equal(await page(old, M2), null);
+    await assert.rejects(prepare(x, M1, [[1000, 1080]], null, { sourceRunId: run }), flow("errors.utilityState"));
+  } finally { await brand(true); }
+});
+
+test("electricity billed before complete bills: refused at 試算, so the registration never gets stuck between two readings", async () => {
+  const { x, run } = earlier, status = async () => (await h.db.query("SELECT status::text s FROM utility_allocation_runs WHERE id=$1", [run])).rows[0].s;
+  await assert.rejects(prepare(x, M1, [[1000, 1080]], null, { sourceRunId: run }), flow("errors.utilityBilled"));
+  assert.equal(await status(), "posted");
+  assert.deepEqual(await refused(x, M1, [[1000, 1080]]), { kind: "next", month: M2, runId: null });
+  await register(x, M1, [[1000, 1100]], null, { sourceRunId: run });
+  assert.equal(await status(), "posted", "the same readings again change nothing");
+  assert.equal((await page(x, M2))!.last[x.unit].kwh, 1100);
+});
+
+test("the last registered reading: per room, none yet, a skipped month, a void, not billed yet, a pending correction, 平均分攤", async () => {
+  const x = await home("owner", true), [a, b] = x.spaces;
+  assert.deepEqual((await page(x, M1))!.last, {});
+  const first = await register(x, M1, [[100, 150], [20, 25]]);
+  assert.deepEqual((await page(x, M1))!.last, {}, "never the month's own");
+  const expected = { [a]: { kwh: 150, month: M1, sameTenant: true }, [b]: { kwh: 25, month: M1, sameTenant: true } };
+  assert.deepEqual((await page(x, M2))!.last, expected, "registered, not billed yet");
+  assert.deepEqual((await page(x, M3))!.last, expected, "a skipped month");
+  const second = await register(x, M2, [[150, 170], [25, 25]]);
+  assert.equal((await page(x, M3))!.last[a].kwh, 170);
+  await voidUtilityRun(admin, second, "synthetic");
+  assert.deepEqual((await page(x, M3))!.last, expected, "a void one never counts");
+  await prepare(x, M2, [[150, 180], [25, 25]]);
+  assert.deepEqual((await page(x, M3))!.last, { [a]: { ...expected[a], blank: true }, [b]: { ...expected[b], blank: true } }, "a review nobody confirmed yet may start from the same figures");
+  assert.deepEqual((await page(x, M2))!.last, expected, "its own month still shows them");
+  await prepare(x, M1, [[100, 160], [20, 25]], null, { sourceRunId: first });
+  assert.deepEqual((await page(x, M2))!.last, {}, "a correction not registered yet");
+  await confirmUtilityRun(admin, first);
+  assert.equal((await page(x, M2))!.last[a].kwh, 160);
+  await h.db.query("UPDATE rooms SET electricity_method='even' WHERE id=ANY($1::uuid[])", [x.spaces]);
+  await prepareUtilityRun(admin, { unitId: x.unit, periodStart: monthBounds(M2).start, periodEnd: monthBounds(M2).end, rateMajor: 4, totalKwh: null, billTotalMajor: 400, overrideReason: "", readings: [] })
+    .then(({ runId }) => confirmUtilityRun(admin, runId));
+  assert.deepEqual((await page(x, M3))!.last, {}, "that month was split evenly");
+});
+
+test("another tenant is told to check the figure; the same person's next lease is not", async () => {
+  for (const samePerson of [true, false]) {
+    const x = await home();
+    await register(x, M1, [[1000, 1100]]);
+    await h.db.query("UPDATE leases SET status='ended', end_date=$2, moved_out_on=$2 WHERE id=$1", [x.first.id, monthBounds(M1).end]);
+    await x.lease(`${M2}-01`, undefined, samePerson ? x.first.tenant : undefined);
+    assert.deepEqual((await page(x, M2))!.last[x.unit], { kwh: 1100, month: M1, sameTenant: samePerson });
+  }
+});
+
+test("next month is only named where it makes up the difference", async () => {
+  const contact = { kind: "contact" };
+  const x = await home();
+  const run = await register(x, M1, [[1000, 1100]]);
+  await bill(x, M2);
+  assert.deepEqual(await refused(x, M1, [[1000, 1080]]), { kind: "next", month: M2, runId: null });
+  assert.deepEqual(await refused(x, M1, [[1010, 1100]]), contact, "上期度數 was the wrong one");
+  assert.deepEqual(await refused(x, M1, [[1000, 1080]], { rate: "5" }), contact, "the price was wrong too");
+  assert.deepEqual(await refused(x, M1, [[1000, 1100]]), contact, "no reading changed");
+  const second = await register(x, M2, [[1100, 1170]]);
+  assert.deepEqual(await refused(x, M1, [[1000, 1080]]), { kind: "next", month: M2, runId: second }, "registered but not billed: that one can still be corrected");
+  await bill(x, M3);
+  assert.deepEqual(await refused(x, M1, [[1000, 1080]]), contact, "billed again since");
+  assert.equal((await page(x, M1, { typed: typedReadingParams([{ space: x.unit, prev: "1000", curr: "1080" }]) }))!.typed[x.unit].curr, "1080", "what was typed stays");
+  assert.ok(run);
+
+  const left = await home();
+  await register(left, M1, [[1000, 1100]]);
+  await bill(left, M2);
+  await h.db.query("UPDATE leases SET status='ended', end_date=$2, moved_out_on=$2 WHERE id=$1", [left.first.id, monthBounds(M1).end]);
+  await left.lease(`${M2}-01`);
+  assert.deepEqual(await refused(left, M1, [[1000, 1080]]), contact, "that tenant has left");
+
+  const even = await home("owner", true);
+  await h.db.query("UPDATE rooms SET electricity_method='even' WHERE id=ANY($1::uuid[])", [even.spaces]);
+  const split = (billTotalMajor: number, sourceRunId?: string) => prepareUtilityRun(admin, { unitId: even.unit, periodStart: monthBounds(M1).start, periodEnd: monthBounds(M1).end, rateMajor: 4, totalKwh: null, billTotalMajor, overrideReason: "", readings: [], sourceRunId });
+  const { runId } = await split(400);
+  await confirmUtilityRun(admin, runId);
+  await bill(even, M2);
+  await assert.rejects(split(500, runId), flow("errors.utilityBilled"));
+  assert.deepEqual(await refused(even, M1, []), contact, "平均分攤 has no readings");
+});
+
+test("a month registered out of order gets no figure to continue from", async () => {
+  const x = await home();
+  await register(x, M1, [[1000, 1080]]);
+  assert.equal((await page(x, M3))!.last[x.unit].kwh, 1080);
+  const { runId } = await prepare(x, M3, [[1080, 1260]]);
+  assert.deepEqual((await page(x, M2))!.last[x.unit], { kwh: 1080, month: M1, sameTenant: true, blank: true }, "M3 only reviewed: shown and compared, not filled in");
+  await confirmUtilityRun(admin, runId);
+  assert.deepEqual((await page(x, M2))!.last, {}, "M3 registered: 1080 to 1170 here would charge 90 kWh twice");
+  assert.deepEqual((await page(x, M1))!.last, {});
+  assert.deepEqual((await page(x, M4))!.last[x.unit], { kwh: 1260, month: M3, sameTenant: true }, "after the last one as usual");
+  await voidUtilityRun(admin, runId, "synthetic");
+  assert.equal((await page(x, M2))!.last[x.unit].kwh, 1080, "M3 void: in order again");
+
+  const y = await home();
+  await register(y, M1, [[1000, 1100]]);
+  await bill(y, M2);
+  const later = await prepare(y, M3, [[1100, 1260]]);
+  assert.deepEqual(await refused(y, M1, [[1000, 1080]]), { kind: "contact" }, "M3 reviewed: M2 has no figure to continue from");
+  await confirmUtilityRun(admin, later.runId);
+  assert.deepEqual(await refused(y, M1, [[1000, 1080]]), { kind: "contact" }, "M3 registered");
+});
+
+test("next month is not named for a room on 平均分攤 now, or a lease that ends before that month does", async () => {
+  const contact = { kind: "contact" }, next = { kind: "next", month: M2, runId: null };
+  const billed = async () => { const x = await home(); await register(x, M1, [[1000, 1100]]); await bill(x, M2); return x; };
+  const even = await billed();
+  await h.db.query("UPDATE units SET electricity_method='even' WHERE id=$1", [even.unit]);
+  assert.deepEqual(await refused(even, M1, [[1000, 1080]]), contact, "by reading in the billed month, 平均分攤 now");
+  await h.db.query("UPDATE units SET electricity_method='submeter' WHERE id=$1", [even.unit]);
+  assert.deepEqual(await refused(even, M1, [[1000, 1080]]), next);
+
+  const x = await billed(), { end } = monthBounds(M2), until = (day: string | null) => h.db.query("UPDATE leases SET end_date=$2 WHERE id=$1", [x.first.id, day]);
+  await until(`${M2}-15`);
+  assert.deepEqual(await refused(x, M1, [[1000, 1080]]), contact, "an active lease that ends in the middle of next month");
+  await until(end);
+  assert.deepEqual(await refused(x, M1, [[1000, 1080]]), next, "to its last day");
+  await until(null);
+  assert.deepEqual(await refused(x, M1, [[1000, 1080]]), next, "no end date");
+  await until(`${M2}-15`);
+  await x.lease(`${M2}-16`, undefined, x.first.tenant);
+  assert.deepEqual(await refused(x, M1, [[1000, 1080]]), next, "renewed by the same tenant");
+  await h.db.query("UPDATE leases SET status='ended', moved_out_on=$2 WHERE id=$1", [x.first.id, `${M2}-15`]);
+  assert.deepEqual(await refused(x, M1, [[1000, 1080]]), next);
+
+  const left = await billed();
+  await h.db.query("UPDATE leases SET status='ended', end_date=$2, moved_out_on=$2 WHERE id=$1", [left.first.id, `${M2}-15`]);
+  assert.deepEqual(await refused(left, M1, [[1000, 1080]]), contact, "moved out in the middle of next month");
+});
+
+test("a shared meter never gets the next month as the way on: even or by sub-meter, in the billed month or from the next one", async () => {
+  const flag = (on: boolean) => h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('shared_meter',$2::boolean) WHERE id=$1", [ORG_ID, on]);
+  await h.db.query("INSERT INTO platform_settings(key,value) VALUES('shared_meter',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [ORG_ID]);
+  await flag(true);
+  try {
+    for (const method of ["even", "sub_meter"]) for (const from of [M1, M2]) {
+      const x = await home("owner", true);
+      await h.db.query(`INSERT INTO app.b109_shared_meter_configs(org_id,property_id,revision,space_ids,split_method,start_reading,effective_from,request_id,created_by)
+        VALUES($1,$2,1,$3,$4,0,$5,$6,$7)`, [ORG_ID, x.property, x.spaces, method, `${from}-01`, randomUUID(), USERS.admin]);
+      const meter = await insert(`INSERT INTO meters(org_id,property_id,unit_id,utility,usage_unit,payer,split_method,rate_source,rate_minor_per_unit)
+        VALUES($1,$2,$3,'electricity','kWh','owner','none','fixed_rate',400)`, [ORG_ID, x.property, x.unit]);
+      await h.db.query("INSERT INTO meter_readings(org_id,meter_id,read_on,value,is_estimate) VALUES($1,$2,$3,200,false)", [ORG_ID, meter, monthBounds(M1).end]);
+      const run = await register(x, M1, [[1000, 1100], [500, 550]], null, { totalKwh: 200 });
+      assert.equal((await h.db.query("SELECT inputs->'sharedMeter'->>'method' m FROM utility_allocation_runs WHERE id=$1", [run])).rows[0].m ?? null, from === M1 ? method : null);
+      await bill(x, M2);
+      const asked = () => refused(x, M1, [[1000, 1080], [500, 550]]);
+      assert.deepEqual(await asked(), { kind: "contact" }, `${method} from ${from}`);
+      await flag(false);
+      assert.deepEqual(await asked(), from === M1 ? { kind: "contact" } : { kind: "next", month: M2, runId: null }, "switched off: only the billed month's own split counts");
+      await flag(true);
+    }
+  } finally { await flag(false); }
+});
+
+test("more than 48 units: the unit asked for is listed on every page of the list, and nothing else changes", async () => {
+  const x = await home(), { start, end } = monthBounds(M2);
+  const first = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone,jurisdiction_id) SELECT $1,'\u0020 first in the list','TW','TWD','Asia/Taipei',id FROM jurisdictions WHERE code='TW'", [ORG_ID]);
+  await h.db.query("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method,rate_per_kwh) SELECT $1,$2,lpad(n::text,2,'0'),'whole_unit','by_reading',4 FROM generate_series(1,48) n", [ORG_ID, first]);
+  const ids = async (page: number, unit?: string) => { const board = await listUtilityBoard(admin, start, end, page, undefined, 1, undefined, unit); return { units: [...new Set(board.spaces.map(space => space.unit_id))], hasMore: board.hasMore }; };
+  const plain = await ids(1), named = await ids(1, x.unit);
+  assert.equal(plain.units.length, 48);
+  assert.ok(plain.hasMore && !plain.units.includes(x.unit));
+  assert.deepEqual({ ...named, units: named.units.filter(id => id !== x.unit) }, plain);
+  assert.equal(named.units.length, 49);
+  assert.deepEqual(await ids(1, plain.units[3]), plain, "already on this page");
+  const second = await ids(2);
+  assert.ok(!second.units.includes(plain.units[3]));
+  assert.deepEqual((await ids(2, plain.units[3])).units.sort(), [...second.units, plain.units[3]].sort());
+  assert.deepEqual(await ids(1, randomUUID()), plain, "not a unit of this company");
+  assert.deepEqual(await ids(1, "x"), plain);
+});

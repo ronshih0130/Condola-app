@@ -5,7 +5,7 @@ import { dictionary, makeT, type Locale } from "../../../../i18n";
 import { ownStatusCopy } from "../../../../i18n/lanes/brand-v3-own-status";
 import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { mgt195Copy } from "../../../../i18n/lanes/brand-v3-mgt195";
-import { latePaymentText } from "../../../../i18n/lanes/brand-v3-late-payment";
+import { lateMoneyText } from "../../../../i18n/lanes/brand-v3-late-payment";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import type { ConfirmPlan } from "../../../../server/mgt195-confirm-plan";
 import type { PayConfirmPanel } from "../../../../server/b057-pay-confirm";
@@ -67,7 +67,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
   const label = proxy ? failed ? c.retry : c.proxyConfirm : c.confirm;
   // MGT-200-AC1: under the date. Before confirming it is a note; on a confirmed payment, the month it really counts in.
   const late = panel.state === "ready" && panel.reportMonth && (panel.status === "submitted" || panel.status === "confirmed")
-    ? <p className="v3-ops-note" data-testid="payment-month-note">{latePaymentText(locale, panel.status === "submitted" ? "note" : "saved", panel.paidOn, panel.reportMonth)}</p> : null;
+    ? <p className="v3-ops-note" data-testid="payment-month-note">{lateMoneyText(locale, panel.status === "submitted" ? "note" : "saved", { day: panel.paidOn, month: panel.reportMonth, start: panel.reportStart })}</p> : null;
   const heading = proxy ? proxyCopy.proxyTitle : c.title;
   const title = panel.state === "ready" && panel.tenant ? `${heading}．${displaySampleName(panel.tenant)}` : heading;
   // eslint-disable-next-line @next/next/no-css-tags

@@ -240,8 +240,8 @@
     "sha256": "4152f5054dba942b80ac918a2f2f5b666778bd62d55fa0ffaf4a4d1cb3cdc0c6"
   },
   "src/server/consent-actions.ts#actionAcceptReconsent": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
-    "sha256": "eef0f079b06180a1e8f1841693196aa329fcd022856cb6cb1349b9cb4a857d1c"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; re-reviewed 2026-12-22: staff with an assigned custom role accept their own terms too, the account comes from the sign-in only, the session only chooses the next page, no business data and no new authority",
+    "sha256": "1421c168a92e4beeebde6277dc991dbaa863781037fbb38efc3dd18ad23d0837"
   },
   "src/app/consent/page.tsx#ReconsentPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; Brand 4.0 (2026-12-22) only draws the same form in the 4.0 look, chosen after every redirect; no new read of business data, no new authority",

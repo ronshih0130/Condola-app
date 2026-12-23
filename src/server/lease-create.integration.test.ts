@@ -560,6 +560,13 @@ test("a new tenant lease is saved in live and sandbox, including a whole unit th
         error.vars?.start === "2026-11-01" &&
         error.vars?.end === "2027-10-31",
     );
+    // MGT-202: the days up to a recorded move-out day after the end date are taken too, and the sentence names them.
+    await query(`UPDATE leases SET moved_out_on = '2027-11-05' WHERE id = $1`, [roomLease.leaseId]);
+    await assert.rejects(
+      () => createLeaseFromForm(sandbox, form({ ...base, roomId: byRoom.roomIds[0], tenantName: "衝突租客", tenantEmail: clashEmail, startDate: "2027-11-01" })),
+      (error: unknown) => error instanceof FlowError && error.key === "errors.roomLease" && error.vars?.start === "2026-11-01" && error.vars?.end === "2027-11-05",
+    );
+    await query(`UPDATE leases SET moved_out_on = NULL WHERE id = $1`, [roomLease.leaseId]);
     const renewal = await createLeaseFromForm(
       sandbox,
       form({

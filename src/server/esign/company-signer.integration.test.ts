@@ -19,7 +19,7 @@ import { esignAvailableFor, esignEnabled } from "./access";
 import { EsignFlow } from "./flow";
 import { testMailCatalog } from "./mail-v3-fixture";
 import * as signerUi from "./signer-ui";
-import { EsignFlowV3 } from "./v3";
+import { EsignFlowV3, type OpenSigningRow } from "./v3";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 process.env.ESIGN_ENABLED = "true";
@@ -104,6 +104,11 @@ const state = async (x: Sent) => (await query<{ v: string; l: string }>(`SELECT 
 const fingerprint = async (x: Sent) => (await query<{ f: string }>(`SELECT md5(v.state::text || coalesce((SELECT string_agg(s.state::text,'|' ORDER BY s.id)
   FROM esign_signers s WHERE s.version_id=v.id),'') || (SELECT count(*) FROM esign_audit_events a WHERE a.version_id=v.id)
   || (SELECT count(*) FROM esign_signature_images i WHERE i.version_id=v.id)) AS f FROM esign_versions v WHERE v.id=$1`, [x.versionId])).rows[0].f;
+/** MGT-210: this lease's rows on 今天, as whose turn it is and which colleague is missing. */
+const waiting = async (s: Session, leaseId: string) => {
+  const read = await today(s); assert.ok(read.state === "ready");
+  return read.rows.filter(row => row.leaseId === leaseId).map(row => [row.mine, row.companySigner]);
+};
 /** Every signer command is refused and nothing is written or mailed. */
 async function refusesEverything(s: Session, x: Sent, label: string) {
   const before = await fingerprint(x), sent = mails.length;
@@ -164,11 +169,17 @@ test("only the named signer: other staff, administrators, other roles, another c
     assert.equal(await page(s, l.id, `${x.caseId}/${x.versionId}`), null, `${label}: read with the mail link`);
     await refusesEverything(s, x, label);
   }
-  // Not named, so nothing on 今天; the named signer sees who named them and for which company.
-  assert.deepEqual(await today(sender), { state: "ready", rows: [] });
-  const mine = await today(named);
-  assert.ok(mine.state === "ready" && mine.rows.length === 1);
-  assert.deepEqual([mine.rows[0].leaseId, mine.rows[0].place, mine.rows[0].tenantName, mine.rows[0].assignedBy], [l.id, "信義路 2 樓", "陳怡君", "王怡君"]);
+  // MGT-210-AC1: the named signer's turn; the sender and every other administrator or manager see who has to sign; nobody else reads it.
+  const turn = async (s: Session) => { const read = await today(s); return read.state === "ready" ? read.rows.filter(row => row.leaseId === l.id) : read.state; };
+  const [mine] = await turn(named) as OpenSigningRow[];
+  assert.deepEqual([mine.mine, mine.companySigner, mine.place, mine.tenantName, mine.missing], [true, null, "信義路 2 樓", "陳怡君", [{ role: "tenant", name: "陳怡君" }]]);
+  for (const [label, s] of others.slice(0, 3)) assert.deepEqual((await turn(s) as OpenSigningRow[]).map(row => [row.mine, row.companySigner]), [[false, "陳志明"]], label);
+  await query("UPDATE profiles SET display_name=' ' WHERE display_name='陳志明'");
+  assert.deepEqual((await turn(others[0][1]) as OpenSigningRow[]).map(row => row.companySigner), [""], "no name, and no id in its place");
+  await query("UPDATE profiles SET display_name='陳志明' WHERE display_name=' '");
+  for (const [label, s] of others.slice(3, 5)) assert.equal(await turn(s), "off", label);
+  assert.deepEqual(await turn(others[5][1]), [], "another company's administrator");
+  assert.equal(await turn(others[6][1]), "off", "the named signer's id under another company");
 
   // Deactivated midway: gone from the page, 今天 and every action at once; back only when the membership is.
   await steps.consent(named, x);
@@ -193,7 +204,7 @@ test("AC23: void and send again with another signer: the first loses access at o
   await flow.step(admin, { ...a, type: "void", reason: "fixture" });
   const b = trim(await send(admin, l.id, second.userId));
   assert.equal(await page(first, l.id), null, "no longer named on the current version");
-  assert.deepEqual(await today(first), { state: "ready", rows: [] });
+  assert.deepEqual(await waiting(first, l.id), [[false, "林經理"]], "MGT-210-AC1: the turn moved to the other signer");
   await refusesEverything(first, a, "replaced, old version"); await refusesEverything(first, b, "replaced, current version");
   // The old mail link shows the same company-only notice a tenant gets (TEN-60-AC14), never the document.
   const old = await page(first, l.id, `${a.caseId}/${a.versionId}`);
@@ -219,7 +230,7 @@ test("voided, cancelled and expired midway: the tenant's states, and the pending
   assert.deepEqual(await page(voided.signer, voided.l.id), { company: org, cancelled: false, versionStatus: "voided" });
   assert.deepEqual(await signerUi.signerVoidedUI3(voided.l.tenant, voided.l.id, deps()), { company: org, cancelled: false, versionStatus: "voided" }, "same as the tenant");
   assert.equal(await page(admin, voided.l.id), null, "a voided signing is still not another member's");
-  assert.deepEqual(await today(voided.signer), { state: "ready", rows: [] });
+  for (const s of [voided.signer, admin]) assert.deepEqual(await waiting(s, voided.l.id), [], "a voided signing leaves 今天");
 
   const gone = await ready(), read = await readMgt180Lease(admin, gone.l.id);
   const offer = read.state === "ready" ? read.lease.cancel : undefined;
@@ -228,6 +239,7 @@ test("voided, cancelled and expired midway: the tenant's states, and the pending
   await refusesEverything(gone.signer, gone.x, "cancelled");
   assert.deepEqual(await page(gone.signer, gone.l.id), { company: org, cancelled: true, versionStatus: "voided" });
   assert.deepEqual(await signerUi.signerVoidedUI3(gone.l.tenant, gone.l.id, deps()), { company: org, cancelled: true, versionStatus: "voided" }, "same as the tenant");
+  assert.deepEqual(await waiting(gone.signer, gone.l.id), [], "so does a cancelled lease's");
 
   const expired = await ready();
   const late = new EsignFlowV3({ secret: randomUUID(), now: () => new Date(Date.now() + 40 * 86_400_000) });
@@ -236,16 +248,25 @@ test("voided, cancelled and expired midway: the tenant's states, and the pending
   const before = await fingerprint(expired.x);
   await assert.rejects(late.step(expired.signer, { ...expired.x, type: "sign", digest: view.digest, strokes, ip: "127.0.0.1", userAgent: "fixture" }));
   assert.equal(await fingerprint(expired.x), before, "no signature, no event");
+  assert.deepEqual(await waiting(expired.signer, expired.l.id), [[true, null]]);
+  await steps.object(expired.l.tenant, expired.x);
+  assert.deepEqual(await waiting(expired.signer, expired.l.id), [], "a signing stopped by an objection leaves 今天 too");
 });
 
-test("the sender who signs has no 今天 card; ID photos are never asked of the company signer", async () => {
+test("MGT-210: the sender who signs has the row until they have signed, then it waits for the tenant; ID photos are never asked of the company signer", async () => {
   await query(`UPDATE organizations SET settings=settings || '{"collect_id":true,"require_id_before_sign":true}'::jsonb WHERE id=$1`, [ORG_ID]);
   const signer = await staff("王怡君", "admin"), l = await lease(), x = trim(await send(signer, l.id));
   const view = await page(signer, l.id);
   assert.ok(view && "versionId" in view && !view.needsIdPhotos);
-  assert.deepEqual(await today(signer), { state: "ready", rows: [] });
+  const row = async (s: Session) => { const read = await today(s); assert.ok(read.state === "ready"); return read.rows.filter(r => r.leaseId === l.id).map(r => [r.mine, r.companySigner, r.missing.map(m => m.name)]); };
+  assert.deepEqual(await row(signer), [[true, null, ["陳怡君"]]]);
   const card = await flow.view(signer, l.id);
   assert.ok(card.mode === "online" && card.selfSign, "the lease card asks the sender to sign");
   await signAll(signer, x);
   assert.equal((await state(x)).v, "partially_signed");
+  assert.deepEqual(await row(signer), [[false, null, ["陳怡君"]]], "MGT-210-AC2: now the tenant");
+  assert.deepEqual(await row(await staff("林管理", "admin")), [[false, null, ["陳怡君"]]]);
+  await query(`UPDATE organizations SET settings=settings || '{"collect_id":false,"require_id_before_sign":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+  await signAll(l.tenant, x);
+  assert.deepEqual(await row(signer), [], "everyone has signed");
 });

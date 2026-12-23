@@ -3,6 +3,7 @@ import Link from "@/components/link";
 import { notFound } from "next/navigation";
 import { archiveCopy } from "@/i18n/record-archive";
 import { makeT } from "@/i18n";
+import { lateMoneyText } from "@/i18n/lanes/brand-v3-late-payment";
 import { ExpenseForm } from "@/components/expense-form";
 import { ErrorBanner, PageHeader, expenseCategoryKey, expenseStatusClass, expenseStatusKey } from "@/components/ui";
 import { actionApproveExpense, actionUpdateExpense, actionVoidExpense } from "@/server/auth-actions";
@@ -36,6 +37,8 @@ export default async function ExpenseDetailPage({
   const categoryLabel = expenseCategoryKey(row.category) ? t(expenseCategoryKey(row.category)) : row.category;
   const editable = row.status !== "void" && !row.month_closed;
   const canApprove = expenseCanBeApproved(row.status) && !row.month_closed;
+  // MGT-200-AC7: where it really counts, once it is saved or approved.
+  const counted = row.report_start && row.report_month ? <p data-testid="expense-month-saved">{lateMoneyText(session.locale, "saved", { day: row.incurred_on, month: row.report_month.slice(0, 7), start: row.report_start, item: "expense" })}</p> : null;
   return (
     <>
       <PageHeader title={categoryLabel} crumb={<Link href="/m/expenses">{t("i_nav_expenses")}</Link>} />
@@ -43,6 +46,7 @@ export default async function ExpenseDetailPage({
       {query.saved === "1" ? (
         <div className="alert ok" data-testid="expense-saved">
           {t("i_expense_saved")}
+          {counted}
         </div>
       ) : null}
       {query.voided === "1" ? (
@@ -53,6 +57,7 @@ export default async function ExpenseDetailPage({
       {query.approved === "1" ? (
         <div className="alert ok" data-testid="expense-approved">
           {t("i_expense_approved")}
+          {counted}
         </div>
       ) : null}
       <div className="card pad" style={{ maxWidth: 640, margin: "16px 0" }} data-testid="expense-summary">
@@ -99,6 +104,8 @@ export default async function ExpenseDetailPage({
             vendors={choices.vendors}
             categories={categories}
             lockFinancial={row.on_issued}
+            locale={session.locale}
+            monthNote={row.bill_to !== "owner" || row.period_start ? "off" : expenseCanBeApproved(row.status) ? "always" : "changed"}
             submitLabel={t("i_save")}
             defaults={{
               id: row.id,
