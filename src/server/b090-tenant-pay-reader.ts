@@ -87,9 +87,11 @@ export async function tenantPayRead(s: Session, leaseId: string): Promise<Tenant
          FROM listed o JOIN months m ON m.ym=o.ym GROUP BY o.ym ORDER BY o.ym DESC`,
         [s.orgId, leaseId, PAY_HISTORY_MONTHS + 1]);
       const shown = months.rows.slice(0, PAY_HISTORY_MONTHS);
+      // Waiting reports are never the ones left out: 修改／撤回 stands on them.
       const rows = shown.length ? await c.query<PayMonthReportRow>(
         `${listed} SELECT x.id::text,x.kind,x.status,x.amount_minor::text AS amount,x.currency,x.paid_on::text AS paid_on,x.rejected_reason,x.ym
-         FROM (SELECT o.*,row_number() OVER (PARTITION BY o.ym ORDER BY ${order}) AS rn FROM listed o WHERE o.ym=ANY($3::text[])) x WHERE x.rn<=$4 ORDER BY x.ym DESC,x.rn`,
+         FROM (SELECT o.*,row_number() OVER (PARTITION BY o.ym ORDER BY ${order}) AS rn,row_number() OVER (PARTITION BY o.ym ORDER BY o.status='submitted' DESC,${order}) AS keep
+               FROM listed o WHERE o.ym=ANY($3::text[])) x WHERE x.keep<=$4 ORDER BY x.ym DESC,x.rn`,
         [s.orgId, leaseId, shown.map(m => m.ym), PAY_MONTH_REPORTS]) : { rows: [] as PayMonthReportRow[] };
       const history = payMonthFacts(shown, rows.rows);
       if (!history) return unavailable;

@@ -53,7 +53,7 @@ export const PAY_MONTH_REPORTS = 20;
 /** How a payment was recorded: by the caller, by staff, matched to a bank line, or reported by a roommate. */
 const RECORDED = ["own", "company", "bank", "roommate"] as const;
 export type PayRecordedBy = (typeof RECORDED)[number];
-/** One payment in one month. A roommate's has no id and no day: the server never sends them. */
+/** One payment in one month. Only an own report has an id, and a roommate's has no day either: the server never sends them. */
 export type PayReport = { id: string | null; status: "submitted" | "confirmed" | "rejected" | "reversed" | "withdrawn" | "replaced"; amountMinor: number; currency: string; paidOn: string | null; rejectionReason: string | null; by?: PayRecordedBy };
 /** B-117: a tenant's withdrawn (撤回) or replaced (修改) report. Never counted, never decides a month's status. */
 export const TENANT_CHANGED = ["withdrawn", "replaced"] as const;
@@ -94,8 +94,9 @@ export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[]):
       for (const r of rows.filter(x => x.ym === m.ym)) {
         const by = r.kind === undefined ? undefined : RECORDED.find(kind => kind === r.kind);
         if (r.kind !== undefined && !by) return null;
-        const hidden = by === "roommate";
-        if (!isStatus(r.status) || r.currency !== m.currency || (hidden ? r.id !== null || r.paid_on !== null : r.id === null || !/^\d{4}-\d{2}-\d{2}$/.test(r.paid_on ?? ""))) return null;
+        const own = by === undefined || by === "own";
+        if (!isStatus(r.status) || r.currency !== m.currency || own !== (r.id !== null)
+          || (by === "roommate" ? r.paid_on !== null : !/^\d{4}-\d{2}-\d{2}$/.test(r.paid_on ?? ""))) return null;
         reports.push({ id: r.id, status: r.status, amountMinor: minor(r.amount), currency: r.currency, paidOn: r.paid_on, rejectionReason: r.status === "rejected" ? r.rejected_reason : null, ...(by ? { by } : {}) });
       }
       out.push({

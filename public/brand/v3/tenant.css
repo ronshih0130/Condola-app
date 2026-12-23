@@ -64,6 +64,10 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li { display:fle
 /* TEN-52-AC3: how it was recorded moves to the next line as a whole; the status never breaks. */
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li [data-by] { display:inline-block; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li > span + span { flex:none; }
+/* A refused row's reason stands on its own line under the payment. */
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li:has(> .t-pay-reason) { flex-wrap:wrap; row-gap:2px; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li:has(> .t-pay-reason) > span:first-child { flex:1 1 0; min-width:0; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-hrow li > .t-pay-reason { flex:1 0 100%; margin:0; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-reason { color:var(--c-text-2); font-size:.875rem; overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-form { gap:14px; }
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-pay-field { display:grid; gap:4px; font-weight:600; font-size:var(--fs-small); min-width:0; }

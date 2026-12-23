@@ -126,8 +126,8 @@ export type HistoryActions = { enabled: boolean; pending: ReadonlySet<string>; c
 
 /** One report inside an opened month: withdrawn/replaced struck through (AC9a); own waiting ones get 修改／撤回 (Q36);
  * a confirmed one gets the 「已經確認了…」 line in their place (Q37). */
-function HistoryReport({ r, locale, actions }: { r: PayReport; locale: Locale; actions?: HistoryActions }) {
-  const copy = brandV3TenantPayCopy(locale);
+function HistoryReport({ r, locale, actions, showReason }: { r: PayReport; locale: Locale; actions?: HistoryActions; showReason: boolean }) {
+  const copy = brandV3TenantPayCopy(locale), bill = tenantPaymentHistoryCopy(locale);
   const amount = money(r.amountMinor, r.currency, locale);
   const struck = r.status === "withdrawn" || r.status === "replaced";
   // TEN-52-AC3: how it was recorded. A roommate's payment has neither a day nor a label: only its amount.
@@ -136,6 +136,7 @@ function HistoryReport({ r, locale, actions }: { r: PayReport; locale: Locale; a
   return <li>
     <span>{r.paidOn ? <><time dateTime={r.paidOn}>{r.paidOn}</time>　</> : null}{struck ? <s className="num">{amount}</s> : <span className="num">{amount}</span>}{recorded ? <>　<span data-by={r.by}>{recorded}</span></> : null}</span>
     {struck ? <span className="t-pay-badge t-pay-mute" data-status={r.status}>{copy.history[r.status]}</span> : <span>{copy.history[r.status]}</span>}
+    {showReason && r.status === "rejected" ? <p className="t-pay-reason">{r.rejectionReason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${r.rejectionReason}` : bill.rejectionReasonUnavailable}</p> : null}
     {r.status === "withdrawn" ? <p className="t-pay-reason" data-testid="tenant-report-withdrawn">{copy.withdrawnLine}</p> : null}
     {actions?.enabled && r.status === "submitted" && r.id && actions.pending.has(r.id) ? <ReportActions id={r.id} locale={locale} /> : null}
     {actions?.enabled && r.status === "confirmed" && (!r.by || r.by === "own") ? <p className="t-pay-reason" data-testid="tenant-report-confirmed-line">{copy.confirmedLine.replace("{company}", actions.company)}</p> : null}
@@ -156,7 +157,7 @@ export function TenantPayHistory({ lines, today, locale, older = false, actions,
           {historyLabel(line.status, locale) === null ? null
             : <span className={`t-pay-badge t-pay-${historyTone[line.status]}`}>{line.status === "confirmed" ? <CompletionCheck /> : line.status === "submitted" ? <WaitMark /> : null}{historyLabel(line.status, locale)}</span>}</summary>
         {line.status === "rejected" ? <p className="t-pay-reason">{line.reason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${line.reason}` : bill.rejectionReasonUnavailable}</p> : null}
-        <ul aria-label={copy.reportsIn.replace("{month}", month)}>{line.reports.map((r, i) => <HistoryReport key={r.id ?? `r${i}`} r={r} locale={locale} actions={actions} />)}</ul>
+        <ul aria-label={copy.reportsIn.replace("{month}", month)}>{line.reports.map((r, i) => <HistoryReport key={r.id ?? `r${i}`} r={r} locale={locale} actions={actions} showReason={r.by !== undefined && line.status !== "rejected"} />)}</ul>
       </details>;
     })}
   </div>;

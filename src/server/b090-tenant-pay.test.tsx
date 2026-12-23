@@ -204,16 +204,18 @@ test("TEN-52-AC3: the reader's SQL rows are shaped strictly; mixed currencies or
 test("TEN-52-AC3 (W11): each payment says how it was recorded; a roommate's is an amount only", () => {
   const month: PayMonthRow = { ym: "2027-01", n: 4, currencies: 1, counted: "1000000", any_submitted: false, any_confirmed: true, newest_status: "confirmed", newest_amount: "450000", currency: "TWD", newest_reason: null };
   const r = { status: "confirmed", currency: "TWD", rejected_reason: null, ym: "2027-01" };
-  const rows = [{ ...r, id: "b", kind: "bank", amount: "450000", paid_on: "2027-01-04" }, { ...r, id: "o", kind: "own", amount: "150000", paid_on: "2026-12-30" },
-    { ...r, id: "c", kind: "company", amount: "300000", paid_on: "2026-12-28" }, { ...r, id: null, kind: "roommate", amount: "100000", paid_on: null }];
+  const rows = [{ ...r, id: null, kind: "bank", amount: "450000", paid_on: "2027-01-04" }, { ...r, id: "o", kind: "own", amount: "150000", paid_on: "2026-12-30" },
+    { ...r, id: null, kind: "company", amount: "300000", paid_on: "2026-12-28" }, { ...r, id: null, kind: "roommate", amount: "100000", paid_on: null }];
   const facts = payMonthFacts([month], rows);
   assert.deepEqual(facts![0].reports.map(x => [x.by, x.paidOn]), [["bank", "2027-01-04"], ["own", "2026-12-30"], ["company", "2026-12-28"], ["roommate", null]]);
   const html = renderToStaticMarkup(<TenantPayHistory lines={payHistoryLines(facts!)} today="2027-01-15" locale="zh-TW" actions={{ enabled: true, pending: new Set(), company: "安居物業" }} />);
   assert.deepEqual([...html.matchAll(/<li>(.*?)<\/li>/g)].map(m => text(m[1])), [
     "2027-01-04　NT$4,500　銀行對帳已確認", "2026-12-30　NT$1,500　你回報的已確認已確認。如需更正，請傳訊息給安居物業。", "2026-12-28　NT$3,000　由安居物業記錄已確認", "NT$1,000已確認"]);
   assert.match(html, /1 月　<span class="num">NT\$10,000</, "a January bill paid in December stands under January");
+  const refused = payMonthFacts([month], [{ ...r, id: "o", kind: "own", status: "rejected", rejected_reason: "金額不符", amount: "80000", paid_on: "2026-12-20" }, rows[2]]);
+  assert.match(text(renderToStaticMarkup(<TenantPayHistory lines={payHistoryLines(refused!)} today="2027-01-15" locale="zh-TW" />)), /你回報的未通過未通過原因：金額不符/, "the reason stays when somebody else's payment is confirmed that month");
   // the server must never send more than that, and anything unknown is refused
-  for (const bad of [{ ...rows[3], id: "x" }, { ...rows[3], paid_on: "2027-01-01" }, { ...rows[0], kind: "owner" }, { ...rows[0], id: null }, { ...rows[0], paid_on: null }])
+  for (const bad of [{ ...rows[3], id: "x" }, { ...rows[3], paid_on: "2027-01-01" }, { ...rows[0], kind: "owner" }, { ...rows[0], id: "x" }, { ...rows[1], id: null }, { ...rows[0], paid_on: null }])
     assert.equal(payMonthFacts([month], [bad]), null, JSON.stringify(bad));
 });
 

@@ -196,7 +196,7 @@ test("TEN-53-AC4: the page's rest is exactly what the server's B-087 guard accep
   await assert.rejects(recordPayment(alice.s, { leaseId: l.lease, amountMajor: 1, paidOn: view.today, last5: "54321", reference: "" }), (e: unknown) => (e as { key?: string }).key === "errors.amountOverUnreported");
 });
 
-test("TEN-52-AC3: 「之前的繳款」 lines are built from the tenant's own reports", async () => {
+test("TEN-52-AC3: 「之前的繳款」 lists the tenant's own reports; a roommate's that no bill counts is not listed", async () => {
   const o = await makeOrg();
   const alice = await makeTenant(o.orgId), bob = await makeTenant(o.orgId);
   const l = await makeLease(o, [alice, bob]);
@@ -209,7 +209,7 @@ test("TEN-52-AC3: 「之前的繳款」 lines are built from the tenant's own re
   ], "a co-tenant's report is not listed as the caller's");
 });
 
-test("TEN-52-AC3: month totals cover every own report (more than one 50-report page); the newest 12 months are listed", async () => {
+test("TEN-52-AC3: month totals cover every listed payment (more than one 50-report page); the newest 12 months are listed", async () => {
   const o = await makeOrg();
   const alice = await makeTenant(o.orgId), bob = await makeTenant(o.orgId);
   const l = await makeLease(o, [alice, bob]);
