@@ -53,7 +53,7 @@ export function OwnerReportView({ data, locale }: { data: OwnerReportData; local
       </> : <>
         <h3>{[report.properties, report.row.currency].filter(Boolean).join("・")}</h3>
         <p><PdfDownloadButton href={`/api/pdf/statements/${report.id}?version=${report.row.versionId ?? "base"}`} label={t("s_874a842")} failed={t("pdf_failed")} fontFailed={t("pdf_font_missing")} testId="download-statement-pdf" /></p>
-        <StatementDocument v2 rentLabel={copy.rent} t={t} locale={locale} row={report.row} lines={report.lines} note={<p className="small">{t("i_actor")}</p>}
+        <StatementDocument v2 headings rentLabel={copy.rent} t={t} locale={locale} row={report.row} lines={report.lines} note={<p className="small">{t("i_actor")}</p>}
           rentSource={report.source ? <details className="report-source" data-testid="report-rent-source">
             <summary>{copy.source}</summary><p>{copy.sourceLine.replace("{n}", String(report.source.count)).replace("{date}", report.source.date)}</p>
             {report.rentPayments.map(payment => <div key={payment.paymentId} className="small" data-testid="report-rent-payment">

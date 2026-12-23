@@ -1,7 +1,31 @@
 import React, { type ReactNode } from "react";
 import type { Locale, T } from "@/i18n";
 import { BrandImage } from "@/components/brand";
+import { listDate } from "@/components/v3/m/wide-list-format";
+import { statementGroups, type StatementRow, type StatementTerms } from "@/server/statement-groups";
 import { isS3Statement, s3StatementRows, moneyLabel, ownerSettlementBig, statementPeriodNetBig, statementSignedMoney } from "@/server/statement-format";
+
+/** A negative amount has its own style once the brand is on. */
+function amountFor(v2?: boolean) {
+  const amount = (value: string) => v2 && value.startsWith("\u2212") ? <span className="amount-neg">{value}</span> : value;
+  return amount;
+}
+
+/** MGT-213-AC1/AC2: the rows after the total, on the preview and on the finished report. */
+export function StatementGroups({ lines, terms, currency, year, locale, v2 }: {
+  lines: readonly StatementRow[]; terms: StatementTerms; currency: string; locale: Locale; v2?: boolean;
+  /** Any day of the report's year: a date in that year is shown without it. */
+  year: string;
+}) {
+  const amount = amountFor(v2), signed = (minor: bigint) => statementSignedMoney(minor, currency, locale);
+  return statementGroups(lines, terms, locale).map(group => <table className="t" key={group.key} data-testid="statement-group" data-group={group.key}>
+    <caption style={{ textAlign: "left", fontWeight: 600, padding: "16px 10px 4px" }}>{group.heading}</caption>
+    <tbody>{group.rows.map((line, index) => <tr key={index}>
+      <td data-testid="statement-line">{line.label}{line.date && <div className="small muted">{listDate(line.date, year)}</div>}</td>
+      <td className="num" data-testid="statement-line-amount">{amount(signed(BigInt(line.amount)))}</td>
+    </tr>)}</tbody>
+  </table>);
+}
 
 export function StatementDocument({
   t,
@@ -12,12 +36,14 @@ export function StatementDocument({
   v2,
   rentSource,
   rentLabel,
+  headings,
 }: {
   t: T;
   locale: Locale;
-  lines?: { line_type: string; description: string | null; amount: string }[];
+  lines?: StatementRow[];
   row: {
     currency: string;
+    period_start?: string;
     versionId?: string | null;
     versionNo?: number;
     deposit?: string | null;
@@ -31,14 +57,18 @@ export function StatementDocument({
     expenses: string;
     payouts: string;
     closing: string;
+    feeKind?: string | null;
+    feePercentBp?: string | null;
   };
   note?: ReactNode;
   v2?: boolean;
   rentSource?: ReactNode;
   rentLabel?: string;
+  /** MGT-213-AC1: Brand 3.0 puts the rows under headings. */
+  headings?: boolean;
 }) {
   const signed = (minor: bigint) => statementSignedMoney(minor, row.currency, locale);
-  const amount = (value: string) => v2 && value.startsWith("\u2212") ? <span className="amount-neg">{value}</span> : value;
+  const amount = amountFor(v2);
   function legacySummary() {
     const figures = ownerSettlementBig(row);
     const money = (minor: bigint) => moneyLabel(minor, row.currency, locale);
@@ -129,7 +159,8 @@ export function StatementDocument({
       {row.deposit && BigInt(row.deposit) !== BigInt(0) ? <p className="small">
         {t("i_deposit_separate", { amount: signed(BigInt(row.deposit)) })}
       </p> : null}
-      {lines && lines.length > 0 ? (
+      {lines && headings ? <StatementGroups lines={lines} terms={row} currency={row.currency} year={row.period_start ?? ""} locale={locale} v2={v2} />
+        : lines && lines.length > 0 ? (
         <table className="t">
           <tbody>
             {lines.map((line, index) => (
