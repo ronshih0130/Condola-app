@@ -346,7 +346,8 @@ test("today's test Emails are used up", { timeout: 600_000 }, async t => {
         assert.deepEqual(await requestPasswordReset(email, origin), { token: null });
         assert.equal(await left(), 0);
         assert.deepEqual(await requestPasswordReset(email, origin), { token: null, limited: true });
-        assert.deepEqual([asked, sent], [1, email === known ? [known] : []]);
+        // Spec-Change: PLT-81-AC11, only an account that has a password is asked for at the provider. The answer goes out before that.
+        assert.deepEqual([asked, sent], email === known ? [1, [known]] : [0, []]);
       }
     } finally {
       globalThis.fetch = blockedFetch;

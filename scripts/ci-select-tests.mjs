@@ -58,7 +58,7 @@ export const authPaths = [
 const code = /\.[cm]?[jt]sx?$/;
 const testFile = /\.test\.[^/]+$/;
 const infrastructure = [
-  /^scripts\/(run-test-lists|test-chunks|rls-shards|ci-shard-rls)\.mjs$/,
+  /^scripts\/(run-test-lists|test-chunks|rls-shards|ci-shard-rls|ci-db-lanes)\.mjs$/,
   /^scripts\/(red-on-base[^/]*|ci-rls-shards[^/]*)\.(mjs|sh)$/,
   /^scripts\/db-(setup|reset|migrate)\./,
   /^(scripts|src|e2e)\/(.*\/)?[^/]*seed[^/]*\.(sh|[cm]?[jt]s)$/,

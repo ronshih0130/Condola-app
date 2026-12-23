@@ -35,7 +35,7 @@ test('full triggers and test-only exceptions', () => {
   for (const file of ['supabase/migrations/a', 'x.sql', 'scripts/check-function-privileges.sh',
     'src/server/b017-entry-permissions.json', 'src/server/session.ts', 'src/server/auth-actions.ts',
     'src/server/rls-drizzle.ts', 'src/middleware.ts', 'src/server/portal-role.ts', 'src/server/consent-gate.ts',
-    ...['run-test-lists.mjs', 'test-chunks.mjs', 'rls-shards.mjs', 'ci-shard-rls.mjs', 'red-on-base.mjs',
+    ...['run-test-lists.mjs', 'test-chunks.mjs', 'rls-shards.mjs', 'ci-shard-rls.mjs', 'ci-db-lanes.mjs', 'red-on-base.mjs',
       'red-on-base-helper.sh', 'db-setup.sh', 'line-channel-seed.mjs'].map(name => 'scripts/' + name),
     'src/server/seed.ts', 'supabase/stub/a', 'src/test-db.ts', 'src/server/test-db.ts', 'tests/helpers/a',
     'package-lock.json', '.github/x', '.depot/x']) assert.ok(trigger(file), file);
