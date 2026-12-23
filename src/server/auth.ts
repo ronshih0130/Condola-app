@@ -1812,13 +1812,30 @@ export async function revokeSession(userId: string, sessionId: string) {
   await writeAudit(await primaryOrg(userId), userId, "sign_out", { sessionId });
 }
 
+/** Signing out never keeps the person waiting: a statement that takes longer than this is given up. */
+const SIGN_OUT_LIMIT = "2s";
+async function signOutTx<T>(run: (client: Client) => Promise<T>): Promise<T> {
+  return withClient(async (client) => {
+    await client.query("BEGIN");
+    try {
+      await client.query(`SET LOCAL statement_timeout = '${SIGN_OUT_LIMIT}'`);
+      const result = await run(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    }
+  });
+}
+
 export async function revokeAllSessions(userId: string) {
-  await query(
+  await signOutTx((client) => client.query(
     `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
     [userId],
-  );
+  ));
   try {
-    await query(`SELECT app.end_auth_sessions($1::uuid)`, [userId]);
+    await signOutTx((client) => client.query(`SELECT app.end_auth_sessions($1::uuid)`, [userId]));
   } catch (error) {
     const code =
       typeof error === "object" &&
@@ -1831,9 +1848,28 @@ export async function revokeAllSessions(userId: string) {
     console.error("AUTH_HOSTED_REVOKE_FAILED", { code });
   }
   try {
-    await writeAudit(await primaryOrg(userId), userId, "sign_out", { scope: "all" });
+    await signOutTx(async (client) => writeAudit(await primaryOrg(userId, client), userId, "sign_out", { scope: "all" }, client));
   } catch (error) {
     console.error("sign_out audit", error);
+  }
+}
+
+/**
+ * Signing out needs the session cookie and nothing else: no role, membership or company is read. The cookie's own
+ * session ends first; if it was still valid, the person's other sessions end too. Never throws and never waits long
+ * (SIGN_OUT_LIMIT), so the caller can always clear the cookies and go to the sign-in page.
+ */
+export async function endSession(token: string | undefined): Promise<void> {
+  if (!token) return;
+  try {
+    const own = await signOutTx((client) => client.query<{ user_id: string; valid: boolean }>(
+      `UPDATE auth_sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL
+       RETURNING user_id::text, expires_at > now() AS valid`,
+      [sha256(token)],
+    ));
+    if (own.rows[0]?.valid) await revokeAllSessions(own.rows[0].user_id);
+  } catch (error) {
+    console.error("sign out", error);
   }
 }
 

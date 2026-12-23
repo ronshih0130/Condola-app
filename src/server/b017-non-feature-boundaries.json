@@ -255,6 +255,14 @@
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first); F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
     "sha256": "6561aaa96f9c3f11beca5c38deef8fe38e8dfa28e03d16f944c691a05fffe04f"
   },
+  "src/app/api/auth/sign-out/route.ts#POST": {
+    "reason": "Account identity: always permit leaving; reviewed 2026-12-22: reads no role and no company data; ends only the sessions of the person whose own session cookie is sent (endSession in src/server/auth.ts), clears this browser's cookies and goes to the sign-in page or back to the same invitation",
+    "sha256": "fa3f01cdd984a4b7382e724b49e22a1c215d0055fefadbe43558492a3d4edc3b"
+  },
+  "src/server/auth-actions.ts#actionSignOut": {
+    "reason": "Account identity: always permit leaving; reviewed 2026-12-22: reads no role and no company data; ends only the sessions of the person whose own session cookie is sent (endSession in src/server/auth.ts), clears this browser's cookies and goes to the sign-in page",
+    "sha256": "85ed3f79b896ba023b5937ac8e9eb22a4d3da03243763aa360d2b5ade05194fb"
+  },
   "src/app/signup/firm/page.tsx#FirmPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
     "sha256": "47fa9872f5a068810e82612ff8a2e16cdb1e61cda210d405a26170ab555ca7e7"

@@ -20,12 +20,12 @@ import {
   completeSecondFactor,
   confirmMfa,
   disableMfa,
+  endSession,
   inviteMember,
   completePasswordReset,
   requestPasswordReset,
   resendInvite,
   revokeInvite,
-  revokeAllSessions,
   revokeOtherSessions,
   revokeSession,
   sessionCookie,
@@ -733,16 +733,10 @@ export async function actionClearBackup() {
 }
 
 export async function actionSignOut() {
-  const session = await guardEffectiveSession(await readSession(), null);
   const jar = await cookies();
+  const token = jar.get(cookieName(SESSION_COOKIE))?.value;
   clearAuthCookies(jar);
-  if (session) {
-    try {
-      await revokeAllSessions(session.userId);
-    } catch (error) {
-      console.error("sign out", error);
-    }
-  }
+  await endSession(token);
   redirect("/login");
 }
 
