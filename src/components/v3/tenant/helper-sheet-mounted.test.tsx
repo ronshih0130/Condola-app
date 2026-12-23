@@ -6,7 +6,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 const entry = `import React from "react"; import { createRoot } from "react-dom/client"; import { HelperSheet } from "./src/components/v3/tenant/helper-sheet";
 window.sent = []; window.answers = [];
 const messages = { required: "REQUIRED", failed: "FAILED", changed: "CHANGED", retry: "RETRY", size: "SIZE", type: "TYPE", heic: "HEIC", storage: "STORAGE", limit: "LIMIT", uploading: "UPLOADING" };
-const action = async data => { window.sent.push([...data.entries()].map(([k, v]) => k + "=" + v)); await new Promise(done => setTimeout(done, 80)); const next = window.answers.shift(); if (next === "throw") throw new Error("lost"); return next ?? { ticketId: "T" }; };
+const action = async data => { window.sent.push([...data.entries()].map(([k, v]) => k + "=" + v)); await new Promise(done => setTimeout(done, 400)); const next = window.answers.shift(); if (next === "throw") throw new Error("lost"); return next ?? { ticketId: "T" }; };
 createRoot(document.getElementById("root")).render(<HelperSheet locale="zh-TW" group="G" card="D" text="冷氣不冷" slots={["weekend"]} company="安居物業" requestId="R" back="/liff/sheet/done" messages={messages} action={action} />);`;
 
 test("PLT-78-AC4 in a browser: two quick taps send once, an error keeps the words, and a photo that fails can be sent again without a second repair", { timeout: 120_000 }, async t => {
@@ -39,7 +39,9 @@ test("PLT-78-AC4 in a browser: two quick taps send once, an error keeps the word
 
   // A lost answer, then a closed card: the words and the photo stay.
   for (const [answer, shown] of [["throw", "FAILED"], [{ error: "errors.generic" }, "FAILED"], [{ error: "errors.helperDraftChanged" }, "CHANGED"], [{ error: "errors.required" }, "REQUIRED"]] as const) {
-    await answers([answer]); await send.click(); await page.getByRole("alert").filter({ hasText: shown }).waitFor();
+    await answers([answer]); await send.click(); 
+    // Nothing can be changed while it is on its way: it would not be sent.
+    assert.deepEqual([await page.locator("textarea").isDisabled(), await page.getByLabel("週末").isDisabled()], [true, true]); await page.getByRole("alert").filter({ hasText: shown }).waitFor();
     assert.equal(await page.locator("textarea").inputValue(), "冷氣不冷，會滴水"); assert.equal(await page.getByText("a.png").count(), 1);
     assert.equal(await page.locator("textarea").isDisabled(), answer === "throw", "without an answer the next try sends the same words and times"); assert.equal(await page.getByLabel("週末").isDisabled(), answer === "throw");
   }

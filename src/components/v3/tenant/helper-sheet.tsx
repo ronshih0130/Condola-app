@@ -98,12 +98,12 @@ export function HelperSheet({ locale, group, card, text, slots, company, request
     <input type="hidden" name="requestId" value={requestId} />
     <div className="fg">
       <label className="f" htmlFor="sheet-what">{copy.what}{text ? <small> {copy.arranged}</small> : null}</label>
-      <textarea className="inp" id="sheet-what" name="what" rows={3} maxLength={1000} placeholder={copy.example} defaultValue={text} required disabled={locked} />
+      <textarea className="inp" id="sheet-what" name="what" rows={3} maxLength={1000} placeholder={copy.example} defaultValue={text} required disabled={busy || locked} />
     </div>
     <fieldset className="fg t-rp-visit">
       <legend className="f">{copy.times}</legend>
       <div className="t-rp-pills">{(Object.keys(copy.slots) as (keyof typeof copy.slots)[]).map(slot => <label key={slot} className="t-rp-pill">
-        <input type="checkbox" name="slots" value={slot} defaultChecked={slots.includes(slot)} disabled={locked} /> {copy.slots[slot]}
+        <input type="checkbox" name="slots" value={slot} defaultChecked={slots.includes(slot)} disabled={busy || locked} /> {copy.slots[slot]}
       </label>)}</div>
       <p className="t-rp-muted">{copy.away.replace("{company}", company)}</p>
     </fieldset>
