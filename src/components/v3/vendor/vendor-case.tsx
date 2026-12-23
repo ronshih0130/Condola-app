@@ -1,15 +1,13 @@
-"use client";
-
 import type { VendorVisit } from "../../../server/b095-vendor-visit";
 import { visitDisplay, visitSelection } from "../../../lib/b095-visit-time";
 import { visitAgainCopy, vendorVisitCopy as visitCopy } from "../../../i18n/lanes/brand-v3-vendor-visit";
 
-import React, { useId, useRef, useState } from "react";
+import React, { useId } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
 import { vendorTokenCopy } from "../../../i18n/lanes/brand-v3-vendor-token";
 import type { VendorCase, VendorCaseStage } from "../../../server/b105-vendor-case";
-import { createDecisionController } from "./vendor-case-controller";
+import { CaseDecision, ReloadButton } from "./vendor-case-decision";
 import { CaseShareEntry } from "./case-share-entry";
 import { vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
 import { brandV3Copy } from "../../../i18n/lanes/brand-v3";
@@ -26,6 +24,8 @@ import { estimateStateCopy, vendorEstimateCopy } from "../../../i18n/lanes/brand
  * Only the approved frames are drawn (GS-44): RV-JOB-ACCEPT with the RV-DECLINE sheet, RV-JOB-WAIT, and the
  * declined toast sentence. Stages whose back end is not built yet show the job card and 其他 with no lead
  * and no solid button (GS-01). 開通與類型 is not listed until its page exists (B-065).
+ * Drawn on the server, so the page's data holds what is on the page: the buttons that need the browser are in
+ * vendor-case-decision.tsx and get only what they show.
  */
 export type VendorCaseViewProps = {
   locale: Locale;
@@ -70,9 +70,6 @@ export type VendorCaseViewProps = {
   visitWaits?: boolean;
 };
 
-type Pending = "accepted" | "declined" | null;
-
-
 export function VendorCaseView(props: VendorCaseViewProps) {
   const copy = vendorCaseCopy(props.locale);
   const id = useId();
@@ -84,7 +81,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
         <h2 id={`${id}-job`}>{props.heading}</h2>
         <div className="v-case-error" role="alert">
           <p>{copy.readError}</p>
-          <button type="button" className="v-token-secondary" onClick={() => window.location.reload()}>{copy.retry}</button>
+          <ReloadButton label={copy.retry} />
         </div>
       </section>
     </>;
@@ -188,7 +185,8 @@ export function VendorCaseView(props: VendorCaseViewProps) {
         </> : null}
         {props.sharedDescription ? <div className="v-case-description"><dt>{copy.workDescription}</dt><dd>{props.sharedDescription}</dd></div> : null}
       </dl> : null}
-      {props.stage === "accept" || proxy ? <CaseDecision {...props} /> : null}
+      {props.stage === "accept" || proxy ? <CaseDecision locale={props.locale} token={props.token} stage={props.stage}
+        presetDate={props.stage === "accept" ? props.presetDate : null} scheduledOn={props.stage === "accept" ? props.scheduledOn : null} /> : null}
       {relay ? <VendorCaseRelay kind={relay} firm={props.company} locale={props.locale} /> : null}
       {estimate?.kind === "fill" ? <div className="v-case-est" data-testid="vendor-case-fill">
         <p className="v-case-help">{copy.leadFill}</p>
@@ -203,7 +201,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       </div> : null}
       {revision === "outline" ? <a className="v-token-secondary v-case-block" href={estPath} data-testid="vendor-case-send-again">{est.sendAgain}</a> : null}
       {props.visitUnavailable?<div className="v-case-error" role="alert"><p>{copy.readError}</p>
-        <button type="button" className="v-token-secondary" onClick={()=>window.location.reload()}>{copy.retry}</button></div>:null}
+        <ReloadButton label={copy.retry} /></div>:null}
       {visit?.state==="question"&&when?<dl><div><dt>{visitCopy.sentTime}</dt><dd>{when}</dd></div>
         {visit.proposalReason?<div><dt>{visitCopy.reason}</dt><dd>{visit.proposalReason}</dd></div>:null}</dl>:null}
       {visit?.state==="waiting"&&visit.priorStart?<dl><div><dt>{visitCopy.sentTime}</dt><dd><s>{visitDisplay(visit.priorStart,visit.timezone)}</s></dd></div></dl>:null}
@@ -232,65 +230,4 @@ function VersionLine({ template, n, amount, day }: { template: string; n: number
 export function CaseStyles() {
   // eslint-disable-next-line @next/next/no-css-tags -- bearer-org ON-only stylesheet, scoped like vendor-token.css
   return <link rel="stylesheet" href="/brand/v3/vendor-case.css" />;
-}
-
-/** Shared decision controls: acceptance form only on the accept stage; the same decline button and sheet on both. */
-function CaseDecision(props: VendorCaseViewProps) {
-  const copy = vendorCaseCopy(props.locale);
-  const id = useId();
-  const sheet = useRef<HTMLDialogElement>(null);
-  const acceptForm = useRef<HTMLFormElement>(null);
-  const declineForm = useRef<HTMLFormElement>(null);
-  const [date, setDate] = useState(props.presetDate ?? "");
-  const [reason, setReason] = useState("");
-  const [pending, setPending] = useState<Pending>(null);
-  const [failed, setFailed] = useState<Pending>(null);
-  // One request id per decision kind for this page, so a retry is a replay, never a second write.
-  const [controller] = useState(() => createDecisionController({
-    fetch: (input, init) => fetch(input, init), reload: () => window.location.reload(),
-  }));
-
-  async function decide(decision: "accepted" | "declined") {
-    if (controller.busy) return;
-    setPending(decision); setFailed(null);
-    const outcome = await controller.submit(props.token, decision, { agreedOn: date, reason });
-    setPending(null);
-    // recorded / conflict reload the page (the stored decision shows); invalid and failed keep every input.
-    if (outcome === "invalid" || outcome === "failed") setFailed(decision);
-  }
-  // 「再試一次」 resubmits the form, so the browser checks (date min, required) run again.
-  const retry = (decision: "accepted" | "declined") =>
-    (decision === "accepted" ? acceptForm : declineForm).current?.requestSubmit();
-  const failure = (decision: "accepted" | "declined") => failed === decision ? <div className="v-case-error" role="alert">
-    <p>{copy.saveError}</p>
-    <button type="button" className="v-token-secondary" onClick={() => retry(decision)} disabled={pending !== null}>{copy.retry}</button>
-  </div> : null;
-
-  const declineButton = <button type="button" className="v-token-secondary v-case-block" aria-haspopup="dialog" disabled={pending !== null}
-    onClick={() => sheet.current?.showModal()}>{copy.decline}</button>;
-
-  return <>
-    {props.stage === "accept" ? <form ref={acceptForm} className="v-case-form" onSubmit={event => { event.preventDefault(); void decide("accepted"); }}>
-      {props.presetDate ? <p className="v-case-help">{copy.duePreset}</p> : null}
-      <label className="v-case-field" htmlFor={`${id}-due`}>{copy.dueLabel}</label>
-      <input id={`${id}-due`} className="v-case-input" type="date" name="agreedOn" value={date}
-        min={props.scheduledOn ?? undefined} required={props.presetDate !== null}
-        aria-describedby={`${id}-due-help`} onChange={event => { setDate(event.target.value); setFailed(null); }} />
-      <p className="v-case-help" id={`${id}-due-help`}>{copy.dueHelp}</p>
-      {failure("accepted")}
-      <button type="submit" className="v-token-primary v-case-block" disabled={pending !== null} aria-busy={pending === "accepted"}>{copy.accept}</button>
-      {declineButton}
-    </form> : declineButton}
-    <dialog ref={sheet} className="v-token-sheet v-case-sheet" aria-labelledby={`${id}-sheet`}>
-      <form ref={declineForm} onSubmit={event => { event.preventDefault(); void decide("declined"); }}>
-        <h2 id={`${id}-sheet`}>{copy.declineTitle}</h2>
-        <label className="v-case-field" htmlFor={`${id}-reason`}>{copy.declineReason}</label>
-        <input id={`${id}-reason`} className="v-case-input" type="text" name="reason" maxLength={500} value={reason}
-          onChange={event => { setReason(event.target.value); setFailed(null); }} />
-        {failure("declined")}
-        <button type="submit" className="v-token-primary v-case-block" disabled={pending !== null} aria-busy={pending === "declined"}>{copy.declineConfirm}</button>
-        <button type="button" className="v-case-text v-case-block" onClick={() => sheet.current?.close()}>{copy.cancel}</button>
-      </form>
-    </dialog>
-  </>;
 }

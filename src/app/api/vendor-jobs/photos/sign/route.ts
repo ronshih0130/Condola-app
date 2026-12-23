@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { PHOTOS_OVER } from "@/server/b097-vendor-photos";
 import { FlowError } from "@/server/errors";
 import { prepareVendorPhoto } from "@/server/vendor-repair";
 
@@ -7,7 +8,8 @@ export const dynamic = "force-dynamic";
 function jsonError(error: unknown) {
   const key = error instanceof FlowError ? error.key : "errors.generic";
   const status = key === "errors.notFound" || key === "errors.forbidden" ? 404 : 400;
-  return NextResponse.json({ ok: false, error: key }, { status });
+  const company = error instanceof FlowError && key === PHOTOS_OVER ? error.vars?.company : undefined;
+  return NextResponse.json({ ok: false, error: key, company }, { status });
 }
 
 export async function POST(request: Request) {
