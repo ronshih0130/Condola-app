@@ -241,6 +241,8 @@ const ACCEPTING: [path: string, args: unknown[]][] = [
   ["/signup/firm", ["", form({ name: "North", ...BOTH })]],
   ["/consent?next=%2Fm", [form({ next: "/m", ...TICKS })]],
   ["/consent/portal?next=%2Ft&v=3", [form({ next: "/t", v: "3", ...TICKS })]],
+  // From a reminder's link: the bill's own address stays the way on.
+  ["/consent/portal?next=%2Ft%2Fpay%3Flease%3D1%26via%3Dn", [form({ next: "/t/pay?lease=1&via=n", ...TICKS })]],
   ["/accept/abc?mode=create", [form({ token: "abc", mode: "create", ...TICKS })]],
   ["/partner-consent", [form({ consenterName: "Mei", ...BOTH })]],
 ];
@@ -261,7 +263,7 @@ test("checking a partner code on the sign-up page gets the server's own answer",
 
 test("signing in on an invitation gets the server's own answer", async () => {
   await same(await post("/accept/abc", form({ token: "abc", mode: "signin", email: "a@example.test", password: "Fresh1234" })));
-  await same(await post("/accept/abc", form({ token: "abc", mode: "signin", email: "consent", password: "partnerConsent" })));
+  await same(await post("/accept/abc", form({ token: "abc", mode: "signin", email: "consent", lineReturn: "partnerConsent" })));
 });
 
 test("signing out on the company's confirmation gets the server's own answer", async () => {
