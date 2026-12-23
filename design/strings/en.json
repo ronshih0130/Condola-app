@@ -290,7 +290,7 @@
  "im_e_order": "Lease ends before it starts",
  "im_e_phone": "Phone number is incomplete",
  "im_e_req": "Missing {f}",
- "im_e_type": "Rental type \"{v}\" not recognized; use whole or room",
+ "im_e_type": "Rental type \"{v}\" isn't recognized. Please enter 整層出租 (whole unit) or 分房出租 (by room).",
  "im_empty": "The file has no data rows.",
  "im_enc": "Text encoding",
  "im_enc_auto": "auto-detected",

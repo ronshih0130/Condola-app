@@ -6,7 +6,7 @@ import { disposableDbUrl, withDatabase } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, USERS } from "./ids";
 import { decideBankMatch, importBankFile } from "./bank-matching";
-import { confirmUtilityRun, currentUtilityPeriod, prepareUtilityRun } from "./utility-posting";
+import { confirmUtilityRun, currentUtilityPeriod, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
 import type { Session } from "./types";
 
 const source = disposableDbUrl(process.env.DATABASE_URL,process.env.CONDOLA_RLS_DISPOSABLE);
@@ -42,10 +42,32 @@ async function fixture(label:string) {
   const bank=(await db.query<{id:string}>(`SELECT id::text FROM bank_transactions WHERE import_id=$1`,[imported.importId])).rows[0].id;
   return {property,lease,invoice,payment,run:run.runId,bank};
 }
-async function waitBlocked(blocker:number) {
+/** Everything a registration has written. */
+async function runState(run:string) {
+  return (await db.query(`SELECT
+    (SELECT to_jsonb(r) FROM utility_allocation_runs r WHERE r.id=$1) AS run,
+    (SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.id),'[]'::jsonb) FROM utility_allocation_lines l WHERE l.run_id=$1) AS lines,
+    (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.id),'[]'::jsonb) FROM audit_log a WHERE a.row_id=$1::text OR a.row_id IN (SELECT id::text FROM utility_allocation_lines WHERE run_id=$1)) AS audit,
+    (SELECT count(*)::int FROM ledger_transactions WHERE source_table='utility_allocation_lines' AND source_id IN (SELECT id FROM utility_allocation_lines WHERE run_id=$1)) AS utility_ledgers`,[run])).rows[0];
+}
+async function billLines(invoice:string) {
+  return (await db.query(`SELECT to_jsonb(l) AS line FROM invoice_lines l WHERE l.invoice_id=$1 ORDER BY l.id`,[invoice])).rows;
+}
+/** What a lease is charged and what the ledger says about its electricity, without ids. */
+async function money(lease:string) {
+  const bills=(await db.query(`SELECT i.status::text,i.paid_minor::text AS paid,i.total_minor::text AS total,
+      (SELECT jsonb_agg(jsonb_build_object('type',l.charge_type,'amount',l.amount_minor) ORDER BY l.line_no) FROM invoice_lines l WHERE l.invoice_id=i.id) AS lines
+    FROM invoices i WHERE i.lease_id=$1 ORDER BY i.total_minor`,[lease])).rows;
+  const electricity=(await db.query(`SELECT (SELECT jsonb_agg(jsonb_build_object('account',e.account,'amount',e.amount_minor) ORDER BY e.account::text) FROM ledger_entries e WHERE e.transaction_id=t.id) AS entries,
+      (SELECT count(*)::int FROM ledger_entries e JOIN invoice_lines il ON il.invoice_id=e.invoice_id AND il.charge_type='utility'
+         JOIN utility_allocation_lines u ON u.id=t.source_id AND u.posted_invoice_id=il.invoice_id AND u.posted_invoice_line_id=il.id WHERE e.transaction_id=t.id) AS on_its_bill
+    FROM ledger_transactions t WHERE t.lease_id=$1 AND t.source_table='utility_allocation_lines'`,[lease])).rows;
+  return {bills,electricity};
+}
+async function waitBlocked(blocker:number,sessions=1) {
   for(let i=0;i<200;i++) {
-    const result=await admin.query<{pid:number}>(`SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) ORDER BY pid LIMIT 1`,[blocker]);
-    if(result.rows[0]) return result.rows[0].pid;
+    const result=await admin.query<{pid:number}>(`SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) ORDER BY pid`,[blocker]);
+    if(result.rows.length>=sessions) return result.rows[0].pid;
     await new Promise(resolve=>setTimeout(resolve,10));
   }
   assert.fail("expected database lock wait");
@@ -63,12 +85,7 @@ async function barrier(table:"payment_allocations"|"invoice_lines",field:"paymen
 
 test("bank lock first does not append utility to an invoice that became paid", async () => {
   const f=await fixture("bank-first"); const gate=await barrier("payment_allocations","payment_id",f.payment);
-  const snapshot = async () => (await db.query(`SELECT
-    (SELECT to_jsonb(r) FROM utility_allocation_runs r WHERE r.id=$1) AS run,
-    (SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.id),'[]'::jsonb) FROM utility_allocation_lines l WHERE l.run_id=$1) AS lines,
-    (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.id),'[]'::jsonb) FROM audit_log a WHERE a.row_id=$1::text OR a.row_id IN (SELECT id::text FROM utility_allocation_lines WHERE run_id=$1)) AS audit,
-    (SELECT count(*)::int FROM ledger_transactions WHERE source_table='utility_allocation_lines' AND source_id IN (SELECT id FROM utility_allocation_lines WHERE run_id=$1)) AS utility_ledgers`,[f.run])).rows[0];
-  const before=await snapshot();
+  const before=await runState(f.run), rent=await billLines(f.invoice);
   let bank:Promise<unknown>|undefined, utility:Promise<unknown>|undefined;
   try {
     bank=decideBankMatch(session,{bankId:f.bank,paymentId:f.payment,decision:"match",reason:"other"});
@@ -78,13 +95,26 @@ test("bank lock first does not append utility to an invoice that became paid", a
     await gate.release();
     const outcomes=await Promise.allSettled([bank,utility]);
     assert.equal(outcomes[0].status,"fulfilled");
-    assert.equal(outcomes[1].status,"rejected");
-    if (outcomes[1].status === "rejected") assert.equal(outcomes[1].reason?.key,"errors.generic");
+    // Spec-Change: MGT-200 — the registration waits for the owner months before it reads any bill, so it finds this one paid and opens its own.
+    assert.equal(outcomes[1].status,"fulfilled");
     const state=(await db.query(`SELECT i.status::text,i.paid_minor::text,i.total_minor::text,
       (SELECT count(*)::int FROM invoice_lines l WHERE l.invoice_id=i.id AND l.charge_type='utility') AS utility_lines FROM invoices i WHERE i.id=$1`,[f.invoice])).rows[0];
     assert.equal(state.utility_lines,0,`utility appended to paid invoice: ${JSON.stringify(state)}`);
     assert.equal(state.status,"paid"); assert.equal(state.paid_minor,"10000"); assert.equal(state.total_minor,"10000");
-    assert.deepEqual(await snapshot(),before);
+    const after=await runState(f.run);
+    assert.deepEqual([before.run.status,after.run.status,after.utility_ledgers],["draft","posted",1]);
+    assert.deepEqual(await billLines(f.invoice),rent);
+    const got=await money(f.lease);
+    assert.deepEqual(got.bills,[
+      {status:"open",paid:"0",total:"4000",lines:[{type:"utility",amount:4000}]},
+      {status:"paid",paid:"10000",total:"10000",lines:[{type:"rent",amount:10000}]},
+    ]);
+    assert.deepEqual(got.electricity,[{entries:[{account:"other_income",amount:-4000},{account:"tenant_receivable",amount:4000}],on_its_bill:2}]);
+    // The same two steps by hand, one after the other, on a lease of their own.
+    const hand=await fixture("bank-then-utility");
+    await decideBankMatch(session,{bankId:hand.bank,paymentId:hand.payment,decision:"match",reason:"other"});
+    await confirmUtilityRun(session,hand.run);
+    assert.deepEqual(got,await money(hand.lease));
     const bankState=(await db.query(`SELECT (SELECT count(*)::int FROM app.b009_decisions WHERE payment_id=$1 AND decision='match') AS decisions,
       (SELECT count(*)::int FROM ledger_transactions WHERE source_table='payments' AND source_id=$1) AS ledgers,
       (SELECT coalesce(sum(amount_minor),0)::text FROM payment_allocations WHERE payment_id=$1) AS allocated`,[f.payment])).rows[0];
@@ -165,4 +195,53 @@ test("mixed paid and unpaid invoice corrections preserve both paths", async () =
   assert.deepEqual(unpaid,{status:"open",total_minor:"18000"});
   const credit=(await db.query(`SELECT count(*)::int AS n FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id WHERE i.org_id=$1 AND i.lease_id=$2 AND i.id<>$3 AND l.charge_type='credit' AND l.amount_minor<0`,[ORG_ID,parties[0].lease,parties[0].invoice])).rows[0].n;
   assert.equal(credit,1);
+});
+
+test("voiding and confirming one registration at the same moment wait for each other, never both ways", async () => {
+  const f=await fixture("void-confirm"); await confirmUtilityRun(session,f.run);
+  const hold=new Client({connectionString:withDatabase(source,name)}); await hold.connect();
+  let voided:Promise<unknown>|undefined, confirmed:Promise<unknown>|undefined;
+  try {
+    const pid=(await hold.query<{pid:number}>(`SELECT pg_backend_pid() AS pid`)).rows[0].pid;
+    await hold.query("BEGIN"); await hold.query(`UPDATE app.owner_month_guards SET seq=seq WHERE org_id=$1`,[ORG_ID]);
+    voided=voidUtilityRun(session,f.run,"synthetic"); await waitBlocked(pid);
+    confirmed=confirmUtilityRun(session,f.run); void confirmed.catch(()=>{});
+    // PostgreSQL makes both wait for the session that holds the row.
+    await waitBlocked(pid,2);
+    // Both wait for the owner months and hold nothing of the registration yet.
+    assert.equal((await db.query(`SELECT pg_try_advisory_xact_lock(hashtext($1)) AS free`,[`utility-post:${f.run}`])).rows[0].free,true);
+    await hold.query("COMMIT");
+    const [first,second]=await Promise.allSettled([voided,confirmed]);
+    // Either may go first; a deadlock would be errors.generic.
+    assert.equal(first.status,"fulfilled");
+    if (second.status === "rejected") assert.equal(second.reason?.key,"errors.utilityState");
+    const end=(await db.query(`SELECT (SELECT status::text FROM utility_allocation_runs WHERE id=$1) AS run,
+      (SELECT jsonb_agg((SELECT count(*) FROM ledger_transactions r WHERE r.reverses_transaction_id=t.id)) FROM ledger_transactions t WHERE t.lease_id=$2 AND t.source_table='utility_allocation_lines' AND t.kind='invoice') AS reversals,
+      (SELECT sum(e.amount_minor)::int FROM ledger_entries e JOIN ledger_transactions t ON t.id=e.transaction_id LEFT JOIN ledger_transactions o ON o.id=t.reverses_transaction_id
+        WHERE e.account='tenant_receivable' AND e.lease_id=$2 AND 'utility_allocation_lines' IN (t.source_table,o.source_table)) AS electricity,
+      (SELECT total_minor::int FROM invoices WHERE id=$3) AS total`,[f.run,f.lease,f.invoice])).rows[0];
+    // One charge, taken back once.
+    assert.deepEqual(end,{run:"void",reversals:[1],electricity:0,total:10000});
+  } finally { await hold.query("ROLLBACK").catch(()=>{}); await Promise.allSettled([voided,confirmed].filter(Boolean) as Promise<unknown>[]); await hold.end(); }
+});
+
+test("a bill that is stopped while the registration waits for it gets no electricity", async () => {
+  // Stopping a bill takes no owner-month lock, so the bill is checked again after the wait.
+  const f=await fixture("stopped-bill"); const before=await runState(f.run), rent=await billLines(f.invoice);
+  const stop=new Client({connectionString:withDatabase(source,name)}); await stop.connect();
+  let utility:Promise<unknown>|undefined;
+  try {
+    const pid=(await stop.query<{pid:number}>(`SELECT pg_backend_pid() AS pid`)).rows[0].pid;
+    // Only the change of status matters here, not the page's own way to it.
+    await db.query("ALTER TABLE public.invoices DISABLE TRIGGER b124_invoice_stop_guard");
+    await stop.query("BEGIN");
+    await stop.query(`UPDATE invoices SET status='void',void_reason='b124:stopped' WHERE id=$1`,[f.invoice]);
+    utility=confirmUtilityRun(session,f.run); void utility.catch(()=>{});
+    await waitBlocked(pid); await stop.query("COMMIT");
+    await assert.rejects(utility,(error:unknown)=>(error as {key?:string}).key==="errors.generic");
+    assert.deepEqual(await runState(f.run),before); assert.deepEqual(await billLines(f.invoice),rent);
+  } finally {
+    await stop.query("ROLLBACK").catch(()=>{}); await Promise.allSettled([utility].filter(Boolean) as Promise<unknown>[]); await stop.end();
+    await db.query("ALTER TABLE public.invoices ENABLE TRIGGER b124_invoice_stop_guard");
+  }
 });

@@ -1,0 +1,4 @@
+{
+  "addOnly": true,
+  "reason": "Replaces app.statement_document with the same body plus three returned fields (a cost's date, the fee's kind and percentage). No table, stored row, grant or signature changes, and the older app ignores the fields."
+}
