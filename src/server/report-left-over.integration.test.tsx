@@ -184,7 +184,7 @@ test("AC8: the unpaid rent is named only when the company collects it, it is due
   const left = ["尚有 NT$4,200 未扣", cost(f, "Repair unpaid", at, "15,000", "10,800", "4,200"), one, unpaid("12,000")];
   assert.deepEqual(words((await preview(f)).note), left);
   // The tenant reported it, nobody confirmed it: still unpaid.
-  const payment = await insert("INSERT INTO payments(org_id,lease_id,currency,amount_minor,paid_on,method,status) VALUES($1,$2,'TWD',1200000,$3::date,'bank_transfer','submitted')", [ORG_ID, f.lease, `${m1}-25`]);
+  const payment = await insert("INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status) VALUES($1,$2,$3,'TWD',1200000,$4::date,'bank_transfer','submitted')", [ORG_ID, f.property, f.lease, `${m1}-25`]);
   assert.deepEqual(words((await preview(f)).note), left);
   await query("DELETE FROM payments WHERE id=$1", [payment]);
   await pay(f, 12000, `${m1}-25`);
@@ -249,8 +249,9 @@ test("AC9: two corrections and a next report with money for one of them: the amo
 
 test("AC10, AC11: under 3.0 a month closes with something left, also when it can't be read, and stays readable after", async () => {
   const org = await insert("INSERT INTO organizations(name,country_code,default_currency,timezone,feature_flags) VALUES('Synthetic close','TW','TWD','Asia/Taipei',$1::jsonb)",
-    [JSON.stringify({ brand_v2: true, brand_v3: true, billing_previews: true, owner_net_ledger: true })]);
-  await query("UPDATE platform_settings SET value=jsonb_set(value,'{allowed_org_ids}',value->'allowed_org_ids'||jsonb_build_array($1::text)) WHERE key IN ('billing_previews','owner_net_ledger')", [org]);
+    [JSON.stringify({ brand_v2: true, brand_v3: true, billing_previews: true, owner_net_ledger: true, statement_money_check: true })]);
+  for (const key of ["billing_previews", "owner_net_ledger", "statement_money_check"]) await query(`INSERT INTO platform_settings(key,value) VALUES($2,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT (key) DO UPDATE SET value=jsonb_build_object('enabled',true,'allowed_org_ids',coalesce(platform_settings.value->'allowed_org_ids','[]'::jsonb)||jsonb_build_array($1::text))`, [org, key]);
   await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')", [org, staff.userId]);
   const by: Session = { ...staff, orgId: org, liveOrgId: org }, f = await home("close", null, { by, since: `${m1}-01` });
   await spend(f, 3000, `${m1}-10`);
@@ -288,5 +289,5 @@ test("only staff of this company who may read owner reports; nobody else can cal
   await query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [worker.userId, `${worker.userId}@example.invalid`]);
   await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')", [ORG_ID, worker.userId]);
   for (const [who, org] of [[f.session, ORG_ID], [worker, ORG_ID], [staff, ORG2_ID]] as const) for (const sql of ["SELECT app.owner_report_left_over($1,current_date,NULL,NULL)", "SELECT * FROM app.owner_report_unpaid_bills($1,'{}','TWD',current_date)"])
-    await assert.rejects(tx(who.userId, client => client.query(sql, [org]), { orgId: ORG_ID, environment: "live" }), { code: "42501" });
+    await assert.rejects(tx(who.userId, client => client.query(sql, [org]), { orgId: ORG_ID, environment: "live" }), { cause: { code: "42501" } }, `${sql} in ${org}`);
 });

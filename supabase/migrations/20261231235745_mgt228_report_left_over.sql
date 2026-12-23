@@ -14,6 +14,13 @@ BEGIN
   PERFORM app.expense_correction_admit(p_org, 'stmt.view');
   IF num_nonnulls(p_month, p_statement, p_expenses) <> 1 THEN RAISE EXCEPTION 'One of month, report or expenses' USING ERRCODE = '22023'; END IF;
   RETURN QUERY
+    -- The reports first, once: everything below runs per report, whatever the planner knows about the tables.
+    WITH picked AS MATERIALIZED (
+      SELECT s.id FROM public.owner_statements s WHERE s.org_id = p_org AND s.status = 'issued' AND p_expenses IS NULL AND (s.id = p_statement OR s.period_start = p_month)
+      UNION SELECT o.statement_id FROM app.owner_statement_offsets o WHERE o.org_id = p_org AND o.expense_id = ANY (p_expenses)
+      UNION SELECT d.statement_id FROM app.expense_corrections c JOIN app.expense_correction_differences d ON d.org_id = c.org_id AND d.correction_id = c.id
+        WHERE c.org_id = p_org AND c.expense_id = ANY (p_expenses)
+      UNION SELECT l.statement_id FROM public.owner_statement_lines l WHERE l.org_id = p_org AND l.expense_id = ANY (p_expenses))
     SELECT jsonb_build_object('id', st.id, 'month', to_char(st.period_start, 'YYYY-MM'), 'ownerId', st.owner_contact_id, 'currency', btrim(st.currency::text),
       'older', kept.older, 'held', to_jsonb(held.ids), 'lines', coalesce(line.items, '[]'::jsonb),
       'report', CASE WHEN fixed.any THEN (SELECT jsonb_build_object('month', r->'month', 'right', r->'right', 'deducted', r->'deducted', 'waiting', r->'waiting',
@@ -24,7 +31,7 @@ BEGIN
              LEFT JOIN app.expense_correction_settlements z ON z.org_id = d.org_id AND z.difference_id = d.id
             WHERE d.org_id = st.org_id AND d.statement_id = st.id AND d.amount_minor - coalesce(z.amount_minor, 0) > h.applied_minor))
         FROM app.expense_correction_report(p_org, st.id) r) END)
-    FROM public.owner_statements st
+    FROM picked JOIN public.owner_statements st ON st.org_id = p_org AND st.id = picked.id
     LEFT JOIN LATERAL (SELECT v.id, v.created_at FROM app.b014_statement_versions v WHERE v.org_id = st.org_id AND v.statement_id = st.id
       ORDER BY v.version_no DESC LIMIT 1) latest ON true
     CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM app.expense_correction_differences d WHERE d.org_id = st.org_id AND d.statement_id = st.id) AS any) fixed
@@ -52,8 +59,7 @@ BEGIN
         LEFT JOIN public.properties pr ON pr.org_id = e.org_id AND pr.id = e.property_id
         LEFT JOIN public.units u ON u.org_id = e.org_id AND u.id = e.unit_id
         LEFT JOIN LATERAL (SELECT app.expense_correction_category(e.org_id, e.id, coalesce(latest.created_at, st.issued_at)) AS name WHERE e.id IS NOT NULL) cat ON true) line ON NOT kept.older
-   WHERE st.org_id = p_org AND st.status = 'issued' AND (p_month IS NULL OR st.period_start = p_month) AND (p_statement IS NULL OR st.id = p_statement)
-     AND (p_expenses IS NULL OR cardinality(held.ids) > 0 AND (kept.older OR fixed.any OR line.items IS NOT NULL))
+   WHERE st.status = 'issued' AND (p_expenses IS NULL OR cardinality(held.ids) > 0 AND (kept.older OR fixed.any OR line.items IS NOT NULL))
    ORDER BY st.period_start, st.id;
 END $$;
 REVOKE ALL ON FUNCTION app.owner_report_left_over(uuid, date, uuid, uuid[]) FROM PUBLIC, anon, authenticated, service_role;
@@ -66,13 +72,18 @@ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp A
 BEGIN
   PERFORM app.expense_correction_admit(p_org, 'stmt.view');
   RETURN QUERY
+    -- The open bills first, then who collects: once per lease.
+    WITH open_bills AS MATERIALIZED (
+      SELECT i.org_id, i.id, i.lease_id FROM public.leases le JOIN public.invoices i ON i.org_id = le.org_id AND i.lease_id = le.id
+       WHERE le.org_id = p_org AND le.property_id = ANY (p_properties) AND i.currency::text = p_currency AND i.status IN ('open','partially_paid') AND i.due_date <= p_until),
+    collected AS MATERIALIZED (
+      SELECT b.lease_id FROM (SELECT DISTINCT o.lease_id FROM open_bills o) b
+       WHERE coalesce((SELECT c.collector FROM app.m176_lease_collector(p_org, b.lease_id) c LIMIT 1), 'management') <> 'owner')
     SELECT (SELECT coalesce(jsonb_agg(jsonb_build_object('charge_type', l.charge_type, 'amount_minor', l.amount_minor::text, 'description', l.description) ORDER BY l.line_no, l.id), '[]'::jsonb)
               FROM public.invoice_lines l WHERE l.org_id = i.org_id AND l.invoice_id = i.id),
            (SELECT coalesce(sum(a.amount_minor), 0)::text FROM public.payment_allocations a JOIN public.payments p ON p.org_id = a.org_id AND p.id = a.payment_id
              WHERE a.org_id = i.org_id AND a.invoice_id = i.id AND p.status = 'confirmed' AND NOT p.is_deposit)
-      FROM public.leases le JOIN public.invoices i ON i.org_id = le.org_id AND i.lease_id = le.id
-     WHERE le.org_id = p_org AND le.property_id = ANY (p_properties) AND i.currency::text = p_currency AND i.status IN ('open','partially_paid') AND i.due_date <= p_until
-       AND coalesce((SELECT c.collector FROM app.m176_lease_collector(p_org, le.id) c LIMIT 1), 'management') <> 'owner';
+      FROM open_bills i JOIN collected c ON c.lease_id = i.lease_id;
 END $$;
 REVOKE ALL ON FUNCTION app.owner_report_unpaid_bills(uuid, uuid[], text, date) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.owner_report_unpaid_bills(uuid, uuid[], text, date) TO authenticated;

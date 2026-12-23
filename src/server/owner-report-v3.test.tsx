@@ -821,7 +821,7 @@ test("MGT-27 / OWN-02: PDF GET accepts a current pin or no pin, rejects stale an
 const unavailableRow = { id: "legacy", owner_id: "other", owner_name: "Legacy", period_start: row.period_start,
   period_end: row.period_end, status: "issued", currency: "USD", unavailable: true };
 /** MGT-198-AC5/AC8i: what the report list marks. */
-let marks: import("./statement-corrections").ReportMarks = { settle: [], open: {} };
+let marks: import("./statement-corrections").ReportMarks = { settle: [], open: {} }, marksFail = false;
 /** MGT-228: what the month's reports and one report couldn't deduct. */
 const nothingLeft: leftRules.MonthLeft = [{ statementId: row.id, ownerId: "o", currency: "TWD", left: "0" }];
 let monthLeft: leftRules.MonthLeft | "unreadable" = nothingLeft, reportLeft: leftRules.StoredReport | null | "unreadable" = null;
@@ -830,7 +830,7 @@ const leftMocks = { "@/i18n/lanes/brand-v3-left-over": leftWords, "@/components/
 const listMocks = {
   ...leftMocks, "@/server/perms": { can: () => true },
   "@/i18n/lanes/brand-v3-taipower": taipowerWords, "@/i18n/lanes/brand-v3-expense-correct-staff": correctStaff,
-  "@/server/statement-corrections": { ownerReportMarks: async () => marks }, "@/server/sandbox-data": { displaySampleName: (name: string) => name },
+  "@/server/statement-corrections": { ownerReportMarks: async () => { if (marksFail) throw Error("Synthetic"); return marks; } }, "@/server/sandbox-data": { displaySampleName: (name: string) => name },
   "@/i18n/lanes/brand-v3-owner-fee": ownerFee,
   "@/components/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
   "@/components/statement-changed-chip": { StatementChangedChip }, "@/components/once-submit": { OnceSubmit: () => null },
@@ -904,10 +904,15 @@ test("MGT-198-AC5, AC8i: the list marks what a report couldn't deduct and what s
     assert.match(await renderManagerRoster([row], "zh-TW", true, true, true), /data-testid="statement-open">目前無法顯示/, "the read didn't give this report back");
     monthLeft = nothingLeft;
     assert.doesNotMatch(await renderManagerRoster([row], "zh-TW", true, true, true), /statement-open/);
+    marksFail = true;
+    const failed = await renderManagerRoster([row], "zh-TW", true, true, true);
+    assert.match(failed, /<p class="bd" role="alert">[^<]+<\/p>/, "what staff settle themselves can't be read: it says so in its place");
+    assert.ok(failed.includes(`/m/statements/${row.id}`), "and the list is still there");
+    marksFail = false;
     const reader = await renderManagerRoster([row], "zh-TW", false, true, false);
     assert.ok(reader.includes("待退還") && !reader.includes("/m/expenses/e1"), "no link without 支出");
     assert.doesNotMatch(await renderManagerRoster([row], "zh-TW", true, false, true), /待退還|未扣/);
-  } finally { marks = { settle: [], open: {} }; monthLeft = nothingLeft; }
+  } finally { marks = { settle: [], open: {} }; marksFail = false; monthLeft = nothingLeft; }
 });
 
 test("MGT-200-AC8: the line stands above the list under 3.0 while an item is in no report, and is gone without one", async () => {
