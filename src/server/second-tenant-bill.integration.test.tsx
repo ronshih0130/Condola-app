@@ -117,6 +117,8 @@ const session = (p: Tenant): Session => ({ userId: p.user, sessionId: p.session,
 const report = (p: Tenant, id: string, amount: number) => { as(p); const f = new FormData();
   for (const [k, v] of Object.entries({ leaseId: id, returnTo: "tenant", amount: String(amount), paidOn: day(-1), last5: "24680", reference: "" })) f.set(k, v);
   return outcome(() => actionRecordPayment(f)); };
+/** The payment page from 「之前的繳款」 on. */
+const historyOf = (html: string) => { const at = html.indexOf("之前的繳款"); assert.ok(at > 0); return html.slice(at); };
 const REPORT = 'data-testid="tenant-pay-report"', WAIT = 'data-testid="tenant-pay-wait"', copy = brandV3TenantHomeCopy("zh-TW");
 /** What a page must never tell anybody but the person it belongs to: the bill's lines and the other person's report. */
 const PRIVATE = ["查看明細", "押金", "電費", "98765"];
@@ -220,6 +222,23 @@ for (const v4 of [false, true]) {
         assert.match(await outcome(() => actionWithdrawTenantReport(f)), /^redirect \/t\/pay/, label);
       }
       await asks(h, due < 0 ? /逾期/ : /應繳|月租金/, `${label}, then not any more`);
+    }
+    // The main tenant's own report was taken back or not accepted, and then the second signer reports all of it: 「之前的繳款」 doesn't ask either.
+    for (const due of [9, -10]) for (const how of ["taken back", "not accepted"] as const) {
+      const h = await household("move_in", day(due)), label = `due ${due}, ${how}, then the other one`, state = due < 0 ? "逾期未繳" : "待繳";
+      const payment = await sent(h.id, h.main, 100000), past = async () => text(historyOf((await both(h.main, h.id)).pay));
+      if (how === "not accepted") await rejectPayment(admin, payment, "synthetic");
+      else {
+        as(h.main); const f = new FormData(); f.set("paymentId", payment); f.set("requestId", randomUUID());
+        assert.match(await outcome(() => actionWithdrawTenantReport(f)), /^redirect \/t\/pay/, label);
+        // 4.0 lists the reports alone, without the month's state.
+        assert.equal((await past()).includes(state), !v4, `${label}: while money is asked for, the month says so`);
+      }
+      await sent(h.id, h.second, 100000);
+      await told(h, h.main, label);
+      const after = await past();
+      assert.ok(after.includes(how === "taken back" ? "已撤回" : "未通過"), `${label}: ${after}`);
+      for (const mark of ["待繳", "逾期未繳"]) assert.ok(!after.includes(mark), `${label}: ${after}`);
     }
     // Part of it: the rest is asked for, and it is late.
     for (const due of [9, -10]) { const h = await household("move_in", day(due)); await sent(h.id, h.main, 40000); await asks(h, due < 0 ? /還差 NT\$600[^]*逾期/ : /還差 NT\$600/, `part, due ${due}`); }
