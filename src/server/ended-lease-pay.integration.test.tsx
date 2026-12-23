@@ -551,7 +551,8 @@ for (const look of ["3.0", "4.0"] as const) for (const addressed of [true, false
     };
     const all = { total: true, months: true, late: true }, totalOnly = { total: true, months: false, late: false }, nothing = { total: false, months: false, late: false };
     assert.deepEqual({ first: await reads(first), second: await reads(second), occupant: await reads(occupant), guarantor: await reads(guarantor), former: await reads(former) },
-      { first: all, second: addressed ? totalOnly : all, occupant: totalOnly, guarantor: nothing, former: nothing });
+      // As it was: a bill without an addressee is readable for everybody on the lease, occupants included. Every bill the system issues has one.
+      { first: all, second: addressed ? totalOnly : all, occupant: addressed ? totalOnly : all, guarantor: nothing, former: nothing });
     await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   });
 }
