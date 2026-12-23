@@ -136,9 +136,9 @@ export function mgt180CanMessage(input: { status: string; threadId: string | nul
   return input.messagesSend && input.status !== "cancelled" && (input.anyJoined || !!input.threadId);
 }
 
-/** Summary placement only. The reader supplies an editor only after the MGT-188 checks. */
-export function mgt180TermsEdit(lease: Pick<Mgt180Lease, "status" | "signed" | "esign" | "editor">): { edit: boolean; locked: boolean } {
-  if (lease.status === "draft" || lease.editor) return { edit: true, locked: false };
+/** Summary placement only. The reader supplies an editor only after the MGT-188 checks, a correction after the MGT-201 ones. */
+export function mgt180TermsEdit(lease: Pick<Mgt180Lease, "status" | "signed" | "esign" | "editor" | "correction">): { edit: boolean; locked: boolean } {
+  if (lease.status === "draft" || lease.editor || lease.correction) return { edit: true, locked: false };
   if (lease.status === "cancelled" || lease.status === "pending_signature") return { edit: false, locked: false };
   return { edit: false, locked: true };
 }
