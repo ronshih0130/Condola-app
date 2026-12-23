@@ -1,8 +1,9 @@
 "use server";
 
+import { notFound } from "next/navigation";
 import { requireCurrentConsent } from "./consent-gate";
 import { FlowError, logServerError } from "./errors";
-import { sendHelperSheet } from "./helper-sheet";
+import { helperSheetOpen, sendHelperSheet } from "./helper-sheet";
 import { getSession } from "./session";
 
 export type HelperSheetResult = { ticketId: string } | { error: string };
@@ -12,6 +13,7 @@ export async function actionHelperSheet(form: FormData): Promise<HelperSheetResu
   // Outside the try: their redirects are not errors.
   await requireCurrentConsent();
   const session = await getSession();
+  if (!await helperSheetOpen(session)) notFound();
   try { return { ticketId: await sendHelperSheet(session, form) }; } catch (error) {
     if (error instanceof FlowError) return { error: error.key };
     logServerError("helper-sheet", error);

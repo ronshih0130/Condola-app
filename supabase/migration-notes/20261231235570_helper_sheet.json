@@ -1,4 +1,4 @@
 {
   "addOnly": false,
-  "reason": "PLT-78-AC4 (Ron 2026-12-22, staging test): one new SECURITY DEFINER read function, app.helper_sheet_read, with EXECUTE for authenticated only. It checks the caller, the active organisation, the group, its lease and the end date itself. No table, column, existing function, data or flag change."
+  "reason": "PLT-78-AC4 (Ron 2026-12-22, staging test): two new SECURITY DEFINER read functions with EXECUTE for authenticated only. app.helper_sheet_read checks the caller, the active organisation, the group, its lease and the end date itself; app.helper_sheet_ticket returns only the repair the caller's own request made. No table, column, existing function, data or flag change."
 }

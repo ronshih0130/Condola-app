@@ -192,7 +192,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    // Only this exact callback marker can resume without the SDK. Resolve the real
    // handle from HttpOnly cookies and require the same browser and verified tenant invite.
    const slot = /^\?join=([a-f0-9]{24})$/.exec(b.query)?.[1];
-   if (slot && !deps.legacyPersona && b.alias === undefined && b.idToken === undefined) {
+   if (slot && !deps.legacyPersona && b.alias === undefined && b.idToken === undefined && b.entry === undefined) {
     const proof = browserProof(request, false, slot);
     csrfCheck(request, proof, b.csrf);
     const flow = cookie(request, phoneCookieNames(slot).flow);
@@ -211,7 +211,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    // The sheet starts one sign-in only: a tenant, one company, the helper's form. No flow, invitation or other page passes through it.
    if (b.entry !== undefined && (b.entry !== "sheet" || b.alias !== undefined || selectors.kind !== "portal" || selectors.portal !== "tenant" || selectors.mode
     || !selectors.next?.startsWith(`${HELPER_SHEET_PATH}?`))) rejectLine(400, "invalid_request");
-   if (b.entry !== undefined && !sheetId()) return absent();
+   const sheet = b.entry === undefined ? null : sheetId(); if (b.entry !== undefined && !sheet) return absent();
    let proof: BrowserProof, fresh = false, recovered = false;
    try { proof = browserProof(request); } catch {
     if (selectors.kind === "flow") {
@@ -225,6 +225,7 @@ export function createUnifiedLiffHandlers(deps: { admission?: typeof unifiedEntr
    }
    if (!fresh) csrfCheck(request, proof, b.csrf);
    const result = await resolve({ selectors, admission, proof, recovered, idToken: b.idToken, sessionToken: cookie(request, SESSION_COOKIE) });
+   if (sheet && result.kind === "portal") result.config = { ...result.config, liffId: sheet };
    const locale = cookie(request, "condola_locale") === "en" ? "en" : "zh-TW";
    const response = NextResponse.json(result.kind === "portal" ? { ...result, panel: lineEntryPanel(result.config, locale) } : result, { headers: privateHeaders });
    if (recovered && (result.kind !== "portal" || !result.config.lineJoin || !(result.config.joinExpired || result.config.joinDead))) rejectLine(403, "csrf");

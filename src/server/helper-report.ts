@@ -39,6 +39,9 @@ export async function readHelperForm(session: Session): Promise<HelperForm | nul
 
 /** What the sheet shows (PLT-78-AC4): the group's lease, and the one repair the link names. null = no form at all. */
 export type HelperSheet = { state: "new" | "sent" | "lost"; leaseId: string } | { state: "open"; leaseId: string; draftId: string; text: string; slots: SlotKind[]; category?: string };
+/** The repair this request already made, or null. Only the person's own. */
+export const readHelperSheetTicket = (session: Session, setup: string, request: string): Promise<string | null> =>
+  own<string | null>(session, "SELECT app.helper_sheet_ticket($1,$2,$3) AS value", [setup, request]);
 export async function readHelperSheet(session: Session, setup: string, draft: string | null): Promise<HelperSheet | null> {
   if (!isUuid(setup) || draft !== null && !isUuid(draft)) return null;
   const row = await own<(Omit<FormRow, "draftId"> & { state: HelperSheet["state"]; draftId: string }) | null>(session, "SELECT app.helper_sheet_read($1,$2,$3) AS value", [setup, draft]);

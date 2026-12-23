@@ -1,5 +1,5 @@
 -- PLT-78-AC4: what the sheet behind 「修改或加照片」 and 「建立報修」 shows. The link names the group and, for a card, the one repair.
--- Additive: one read function. Nothing is stored or changed.
+-- Additive: two read functions. Nothing is stored or changed.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='30s';
@@ -27,4 +27,15 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.helper_sheet_read(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.helper_sheet_read(uuid,uuid,uuid) TO authenticated;
+
+-- The repair this person's request already made for the group's lease; NULL = none yet. After a lost answer the same request gets the same
+-- repair back, so nobody is told to report it again.
+CREATE FUNCTION app.helper_sheet_ticket(p_org uuid,p_setup uuid,p_request uuid) RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT e.ticket_id FROM app.b088_visit_events e JOIN app.helper_group_setups s ON s.id=p_setup AND s.org_id=p_org AND s.lease_id=e.lease_id
+ WHERE e.org_id=p_org AND e.actor_user_id=auth.uid() AND e.request_id=p_request AND e.reason='reported'
+  AND current_setting('app.active_org_id',true)=p_org::text
+$$;
+REVOKE ALL ON FUNCTION app.helper_sheet_ticket(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION app.helper_sheet_ticket(uuid,uuid,uuid) TO authenticated;
 COMMIT;

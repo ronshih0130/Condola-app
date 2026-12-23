@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import { chooseBoundContext, createUnifiedLiffHandlers, lineEntryPanel, type BoundContext, type EntryAdmission } from "./entry";
 import { handoffReturnPath } from "./handoff-return";
 import type { LinePersona } from "./login-token";
+import { phoneCookieNames } from "./phone-return";
 import { switchReference, switchReferenceMatches, sortSwitchContexts } from "./switch";
 import { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_JOIN_RECOVERY_COOKIE } from "./login-routes";
 const org = "00000000-0000-4000-8000-000000000001", otherOrg = "00000000-0000-4000-8000-000000000002";
@@ -649,6 +650,7 @@ test("Next incoming request logger suppresses handoff and LIFF redirect URLs", a
   "/liff?handoff=fixture", "/liff?liff.state=%3Fhandoff%3Dfixture",
   "/t/liff?handoff=fixture", "/v/liff?handoff=fixture", "/o/liff?handoff=fixture",
   "https://local.test/liff?handoff=fixture", "/other?handoff=fixture",
+  "/liff/sheet?code=fixture&state=fixture", "https://local.test/liff/sheet/?liff.state=fixture",
  ]) assert.ok(ignore.some(pattern => pattern.test(path)), "sensitive request excluded");
  assert.equal(ignore.some(pattern => pattern.test("/api/line/handoff/redeem")), false);
  assert.equal(ignore.some(pattern => pattern.test("/login")), false);
@@ -674,9 +676,15 @@ test("PLT-78-AC4 the sheet's entry takes a tenant to the helper's form and nothi
   calls.push(input.selectors); return { kind: "portal", config: { unified: true, liffId: admission.channel.liff_id, orgId: org, persona: "tenant", csrf: proof.csrf, flow: null } };
  } }).POST(new Request("https://local.test/api/line/entry", { method: "POST", headers: { origin: "https://local.test", "content-type": "application/json", cookie: `${LINE_BROWSER_COOKIE}=${proof.browser}; ${LINE_CSRF_COOKIE}=${proof.csrf}` }, body: JSON.stringify({ query, csrf: proof.csrf, ...more }) }));
  const next = `&next=${encodeURIComponent(sheetNext)}`, good = `?portal=tenant&org=${org}${next}`;
- assert.equal((await post(good)).status, 200); assert.deepEqual(calls.splice(0), [{ kind: "portal", portal: "tenant", org, next: sheetNext }]);
+ const opened = await post(good); assert.equal(opened.status, 200); assert.equal((await opened.json()).config.liffId, SHEET, "its own id only"); assert.deepEqual(calls.splice(0), [{ kind: "portal", portal: "tenant", org, next: sheetNext }]);
  for (const query of ["", "?portal=tenant", `?portal=tenant&org=${org}`, `?portal=tenant&flow=${"a".repeat(43)}`, `?handoff=${"a".repeat(43)}`, `?portal=owner&org=${org}`, `${good}&mode=manage`,
   `?join=${"a".repeat(24)}`, `?portal=tenant&org=${org}&next=${encodeURIComponent("/t/helper")}`, `?portal=tenant&org=${org}&next=${encodeURIComponent("/t/repair/new")}`, `?portal=owner&org=${org}${next}`]) assert.notEqual((await post(query)).status, 200, query);
+ // An invitation finished in this browser, with every proof it needs: the sheet does not pick it up.
+ const slot = "a".repeat(24), names = phoneCookieNames(slot);
+ const join = (more: object) => createUnifiedLiffHandlers({ admission: async () => admission, sheet: () => SHEET, resolve: async () => { calls.push("join"); return { kind: "portal", config: { persona: "tenant", purpose: "invite", unified: true,
+  lineJoin: true, flow: "f".repeat(43), csrf: proof.csrf, verified: true, joinWithoutCredentials: true, liffId: "fixture" } }; } }).POST(new Request("https://local.test/api/line/entry", { method: "POST",
+  headers: { origin: "https://local.test", "content-type": "application/json", cookie: `${names.browser}=${proof.browser}; ${names.csrf}=${proof.csrf}; ${names.flow}=${"f".repeat(43)}` }, body: JSON.stringify({ query: `?join=${slot}`, csrf: proof.csrf, ...more }) }));
+ assert.equal((await join({})).status, 200); assert.deepEqual(calls.splice(0), ["join"]); assert.equal((await join({ entry: "sheet" })).status, 400); assert.deepEqual(calls, []);
  for (const more of [{ entry: "other" }, { entry: "" }, { entry: "sheet", alias: "tenant" }]) assert.notEqual((await post(good, more)).status, 200);
  assert.equal((await post(good, undefined, () => null)).status, 404); assert.deepEqual(calls, []);
  // The first LIFF app opens the same page while there is no second one.

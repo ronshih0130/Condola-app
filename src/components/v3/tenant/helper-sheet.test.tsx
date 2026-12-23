@@ -9,7 +9,7 @@ import { helperLinks, helperSheetPath } from "@/server/line/helper/links";
 import { helperSheetLiffId, inLine, sheetDonePage } from "@/server/line/helper/sheet-done";
 import { HelperSheet, type HelperSheetProps } from "./helper-sheet";
 
-const messages = { required: "r", failed: "f", changed: "c", retry: "t", size: "s", type: "y", heic: "h", storage: "g", limit: "l" };
+const messages = { required: "r", failed: "f", changed: "c", retry: "t", size: "s", type: "y", heic: "h", storage: "g", limit: "l", uploading: "u" };
 const base: HelperSheetProps = { locale: "zh-TW", group: "G", card: "D", text: "冷氣不冷，昨天", slots: ["weekend"], company: "安居物業", requestId: "R", back: null, messages,
   action: async () => ({ error: "errors.generic" }) };
 const env = { CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: "2026-12-29T00:00:00Z", HELPER_SHEET_LIFF_ID: "1234567890-sheet" }, now = new Date("2026-12-23T00:00:00Z");
@@ -19,6 +19,7 @@ test("PLT-78-AC4 the sheet: the card's words and times filled in, one button, an
   for (const text of [copy.title, copy.what, copy.arranged, copy.example, copy.times, ...Object.values(copy.slots), "如到訪時無人在家，請聯絡安居物業安排。", copy.photos, copy.send]) assert.ok(html.includes(text), text);
   assert.match(html, />冷氣不冷，昨天<\/textarea>/); assert.match(html, /name="card" value="D"/); assert.match(html, /name="group" value="G"/); assert.match(html, /name="requestId" value="R"/);
   assert.equal(html.match(/checked=""/g)?.length, 1); assert.equal(html.match(/type="submit"/g)?.length, 1);
+  assert.match(html, /type="submit" disabled=""/, "not before the page can send for itself");
   assert.doesNotMatch(html, /授權|房東|name="visit"|lease/i);
 });
 test("PLT-78-AC5 an empty sheet names no card and marks nothing as the helper's", () => {

@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { helperSheetCopy } from "../../../i18n/lanes/line-helper";
 import type { HelperSheetResult } from "../../../server/helper-sheet-action";
-import { confirmSignedTicketPhoto, PhotoUploadError, uploadSignedTicketPhoto } from "../../ticket-photos";
+import { confirmSignedTicketPhoto, PhotoUploadError, uploadSignedTicketPhoto, type PhotoConfirmation } from "../../ticket-photos";
 import { preparedFile } from "../../ticket-photo-batch";
 import { PHOTO_LIMIT, PHOTO_MIMES } from "../../../server/repair-rules";
 
@@ -13,13 +13,17 @@ export type HelperSheetProps = {
   action: (formData: FormData) => Promise<HelperSheetResult>;
   /** Closes the LIFF window; null outside LINE, where there is no window to close. */
   back: string | null;
-  messages: { required: string; failed: string; changed: string; retry: string; size: string; type: string; heic: string; storage: string; limit: string };
+  messages: { required: string; failed: string; changed: string; retry: string; size: string; type: string; heic: string; storage: string; limit: string; uploading: string };
 };
 
 /** The sheet of 「修改或加照片」 and 「建立報修」 (PLT-78-AC4): what is broken, the times, photos, one button. Photos are sent after the repair exists. */
 export function HelperSheet({ locale, group, card, text, slots, company, requestId, action, back, messages }: HelperSheetProps) {
   const copy = helperSheetCopy[locale], form = useRef<HTMLFormElement>(null), sending = useRef(false);
   const [photos, setPhotos] = useState<Photo[]>([]), [error, setError] = useState(""), [busy, setBusy] = useState(false), [ticket, setTicket] = useState("");
+  // Until the page can send for itself the browser would, with the person's words in the address.
+  const [ready, setReady] = useState(false); useEffect(() => setReady(true), []);
+  /** Photos that are stored but not yet confirmed: only the confirmation is sent again. */
+  const stored = useRef(new Map<string, PhotoConfirmation>());
 
   async function choose(event: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []); event.target.value = "";
@@ -37,8 +41,11 @@ export function HelperSheet({ locale, group, card, text, slots, company, request
     for (const photo of queue) {
       if (!photo.file || !photo.mime) continue;
       let patch: Partial<Photo> = { done: true, error: undefined };
-      try { await confirmSignedTicketPhoto({ ...await uploadSignedTicketPhoto(photo.file, photo.mime, ticketId), internal: false }); }
-      catch (failure) {
+      try {
+        const payload = stored.current.get(photo.key) ?? { ...await uploadSignedTicketPhoto(photo.file, photo.mime, ticketId), internal: false };
+        stored.current.set(photo.key, payload); await confirmSignedTicketPhoto(payload);
+      } catch (failure) {
+        if (failure instanceof PhotoUploadError) stored.current.delete(photo.key);
         const key = failure instanceof PhotoUploadError ? failure.key : undefined;
         patch = { error: key === "errors.photoLimit" ? messages.limit : key === "errors.photoSize" ? messages.size : key === "errors.photoType" ? messages.type : messages.storage };
       }
@@ -54,9 +61,9 @@ export function HelperSheet({ locale, group, card, text, slots, company, request
     sending.current = true; setBusy(true); setError("");
     try {
       const result = await action(data);
-      // The fields were checked above. "required" is then the same request again after a lost answer: the first one made the repair.
-      if ("error" in result) { setError(["errors.required", "errors.helperDraftChanged", "errors.notFound"].includes(result.error) ? messages.changed : messages.failed); return; }
-      await upload(result.ticketId, photos.filter(photo => photo.file)); setTicket(result.ticketId);
+      if ("error" in result) { setError(result.error === "errors.required" ? messages.required : ["errors.helperDraftChanged", "errors.notFound"].includes(result.error) ? messages.changed : messages.failed); return; }
+      // Said at once: the repair exists, whatever happens to its photos.
+      setTicket(result.ticketId); await upload(result.ticketId, photos.filter(photo => photo.file));
     } catch { setError(messages.failed); } finally { sending.current = false; setBusy(false); }
   }
   async function again() {
@@ -75,8 +82,9 @@ export function HelperSheet({ locale, group, card, text, slots, company, request
       <h1 className="t-rp-lead">{copy.title}</h1>
       <p className="t-sh-big" role="status">{copy.sent}</p>
       <p>{copy.progress}</p>
-      {left.length ? <div className="alert bad" role="alert">{list(left, false)}<button type="button" className="t-rp-outline" disabled={busy} onClick={again}>{messages.retry}</button></div> : null}
-      {back ? <a className="btn pri block" href={back}>{copy.back}</a> : null}
+      {left.length && busy ? <p className="t-rp-muted" role="status">{messages.uploading}</p> : null}
+      {left.length && !busy ? <div className="alert bad" role="alert">{list(left, false)}<button type="button" className="t-rp-outline" onClick={again}>{messages.retry}</button></div> : null}
+      {back && !(left.length && busy) ? <a className="btn pri block" href={back}>{copy.back}</a> : null}
       <a className="t-rp-text" href={`/t/repair?id=${ticket}`}>{copy.view}</a>
     </section>;
   }
@@ -101,6 +109,6 @@ export function HelperSheet({ locale, group, card, text, slots, company, request
       <input className="ticket-photo-file" type="file" multiple accept={`${PHOTO_MIMES.join(",")},.heic,.heif,image/heic,image/heif`} disabled={busy} onChange={choose} />
     </label> : null}
     {error ? <p className="alert bad" role="alert">{error}</p> : null}
-    <button className="btn pri block" type="submit" disabled={busy}>{copy.send}</button>
+    <button className="btn pri block" type="submit" disabled={busy || !ready}>{copy.send}</button>
   </form>;
 }
