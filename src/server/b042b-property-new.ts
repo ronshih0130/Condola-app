@@ -126,7 +126,13 @@ async function applyOwner(client: Client, session: Session, propertyId: string, 
     );
     await savePortalInviteSecret(client, invite.id, token);
   }
-  await ensureOwner(client, session.orgId, propertyId, ownerId);
+  try {
+    await ensureOwner(client, session.orgId, propertyId, ownerId);
+  } catch (error) {
+    // Shown at the owner question instead of as a general failure.
+    if (error instanceof FlowError && error.key === "errors.ownerReplace") throw new FlowError(error.key, { field: "owner" });
+    throw error;
+  }
   await makePrimaryOwner(client, session.orgId, propertyId, ownerId);
 }
 
