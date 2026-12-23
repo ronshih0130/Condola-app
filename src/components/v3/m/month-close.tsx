@@ -5,7 +5,7 @@ import { brandV3OwnerStateCopy } from "@/i18n/lanes/brand-v3";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { closeStatus, reconciles, type CloseChecks } from "@/server/b3-month-close";
-import { adjacentMoneyMonth } from "@/server/money-page";
+import { adjacentMoneyMonth, moneyHref } from "@/server/money-page";
 import { statementSignedMoney } from "@/server/statement-format";
 
 // The statement formatter rounds TWD to whole dollars. Show any fractional
@@ -54,7 +54,7 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
       </div>
       {/* Design 12/21: a feature that is off keeps its row title and shows 未啟用 where the 「去…」 button sits. */}
       {value === "off" ? <span className="close-status" data-status="off">{copy.off}</span> :
-        href && !missing && !passed[key] && <Link className="btn" href={`${href}?month=${month}`}>{link}</Link>}
+        href && !missing && !passed[key] && <Link className="btn" href={href.includes("?") ? href : `${href}?month=${month}`}>{link}</Link>}
     </li>;
   }
   return <form className="v3-close" action={action} key={month}>
@@ -72,6 +72,8 @@ export function MonthCloseChecklist({ locale, month, checks, action }: Props) {
         checks.changed ? copy.correct : copy.prepare, "/m/statements", checks.changed > 0 && <p>{text("changed")}</p>)}
       {row("expenses", checks.expenses === null ? t("i_nav_expenses") : checks.expenses === 0 ? copy.expensesDone : text("expenses", checks.expenses), copy.confirm, "/m/expenses",
         !passed.expenses && <p>{copy.expenseNote}</p>)}
+      {row("reports", checks.reports === null ? copy.reportsTitle : checks.reports === 0 ? copy.reportsDone : text("reports", checks.reports), copy.reviewReports,
+        moneyHref(checks.reportsMonth ?? month, "yours", undefined, month), !passed.reports && <p>{copy.reportsNote}</p>)}
       {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : copy.unbalanced, copy.review, "/m/bank",
         checks.totals?.map(total => {
           const format = (value: string) => amount(value, total.currency, locale);

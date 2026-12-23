@@ -46,6 +46,10 @@ const added = {
     addOnly: false,
     reason: "N2 / MGT-150, MGT-149: replace the staff turn reader to include direct declines of the active job. Same service-only privileges and no writes.",
   },
+  "supabase/migrations/20261231234970_first_open_month.sql": {
+    addOnly: false,
+    reason: "MGT-198-AC4 / CoS 2026-12-22: one private guard row per company and three role-checked functions: the lock, the first open month of an owner, and the same answer read-only. Function and privilege review required. No backfill or flag change.",
+  },
   "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": {
     addOnly: false,
     reason: "MGT-185a part 1 changes deposit billing and signing, backfills unbilled leases and unanswered deposits, indexes unit history, adds private triggers and updates the full-bill writer, both planners and their digest helper.",
