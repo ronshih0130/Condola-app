@@ -171,7 +171,7 @@ test("approving a draft posts it and leaves the repair ticket link alone", () =>
   assert.match(page, /expense-ticket/);
   assert.match(page, /editable && !row\.on_issued/);
   const zh = readFileSync(new URL("../i18n/zh-TW.json", import.meta.url), "utf8");
-  assert.match(zh, /也無法作廢/);
+  assert.match(zh, /目前無法作廢/);
   assert.doesNotMatch(zh, /作廢後再建/);
   const srcAgain = readFileSync(new URL("./expenses.ts", import.meta.url), "utf8");
   assert.equal(srcAgain.includes("Math.round"), false);
