@@ -277,7 +277,7 @@ export function issueFields(issue: ImportIssue): ImportField[] {
     im_e_exists: ["propertyName", "address"], im_e_occupied: ["unitLabel", "roomLabel", "startDate", "endDate"],
     im_e_terms: ["rent", "deposit", "dueDay", "startDate", "endDate"],
     im_e_tenant: ["tenantPhone"],
-    im_e_owner_property: ["propertyName", "ownerName"], im_e_owner_current: ["propertyName", "ownerName"], im_e_owner_current_email: ["ownerEmail"],
+    im_e_owner_property: ["propertyName", "ownerName"], im_e_owner_several: ["ownerName"], im_e_owner_current: ["propertyName", "ownerName"], im_e_owner_current_email: ["ownerEmail"],
     im_e_owner_email: ["ownerName", "ownerEmail"], im_e_owner_email_saved: ["ownerName", "ownerEmail"],
     im_e_owner_ask: ["ownerName", "ownerEmail"], im_e_owner_saved: ["ownerName", "ownerEmail"], im_e_owner_which: ["ownerEmail"], im_e_owner_which_none: ["ownerName"],
   };
@@ -622,6 +622,7 @@ export function issuePreviewColumns(issue: ImportIssue): PreviewColumn[] {
       return ["tenant"];
     case "im_e_exists":
     case "im_e_owner_property":
+    case "im_e_owner_several":
     case "im_e_owner_current":
       return ["property"];
     default:
@@ -733,7 +734,7 @@ export function rememberPlan(index: ExistingIndex, plan: RowPlan) {
 /** The row's owner: a saved id, null to create one, or the reason the import must not choose. */
 function matchOwner(row: ParsedImportRow, propertyId: string | null, index: ExistingIndex, answers: SameOwners | undefined): string | null | Omit<ImportIssue, "line" | "severity"> {
   const sameName = index.ownersByName.get(ownerKey(row.ownerName)) ?? [];
-  if (severalNames(row.ownerName) && !sameName.some((owner) => !owner.id.startsWith("new-") && sameCell(row.ownerName, owner.name))) return { key: "im_e_owner_property" };
+  if (severalNames(row.ownerName) && !sameName.some((owner) => !owner.id.startsWith("new-") && sameCell(row.ownerName, owner.name))) return { key: "im_e_owner_several" };
   const sameEmail = (row.ownerEmail && index.ownersByEmail.get(row.ownerEmail)) || [];
   const byEmail = sameEmail.find((owner) => sameName.some((item) => item.id === owner.id));
   if (sameEmail.length && !byEmail) return { key: "im_e_owner_email_saved", vars: { name: sameEmail[0].name } };

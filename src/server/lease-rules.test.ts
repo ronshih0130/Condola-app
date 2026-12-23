@@ -454,6 +454,8 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235310_mgt203_late_bill_due.sql", // MGT-203-AC1
     "20261231235320_visit_time_no_estimate.sql", // VEN-27 / TEN-56-AC3 / MGT-146 without an estimate
     "20261231235360_mgt198_taipower_payer.sql", // MGT-198
+    "20261231235370_mgt201_start_date_hold.sql", // MGT-201, corrected start date holds the deposit
+    "20261231235371_mgt201_correction_notice.sql", // MGT-201-AC6
     "20261231235400_plt77_join_records.sql", // PLT-77-AC9: join records and the invite-again gate
     "20261231235401_plt77_detach_access.sql", // PLT-77-AC3: access follows the contact
     "20261231235402_plt77_drop_notices.sql", // PLT-77-AC3: LINE link and waiting notices end with the join
