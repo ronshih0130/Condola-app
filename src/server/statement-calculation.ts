@@ -6,6 +6,7 @@ import { FlowError } from "./errors";
 import { STATEMENT_EXPENSE_SQL } from "./expenses";
 import { feeRuleInForceSql } from "./owner-fee-rules";
 import { monthBounds } from "./money";
+import { latePaymentOwnerSql, paymentMonthDaySql } from "./payment-report-month";
 import { attributePaymentBig, managementFeeBig, computeOwnerNet, type OwnerNetInput } from "./owner-net-ledger-rules";
 import { allocateStatementOffsets, CALC_S3_POLICY, type AdvanceOffset, type Offset } from "./statement-offsets";
 import { selectStatementAccountingFacts, type PreviousStatementClosing } from "./statement-opening";
@@ -40,6 +41,7 @@ export type StatementCalculation = {
 // window would count each allocation once per line. Current-month inputs
 // enter the fingerprint as selected rows. Hash older inputs once per invoice
 // so even an equal-total change of order invalidates a preview.
+// MGT-200: a late payment comes after everything an issued report has counted, whatever its real date.
 async function statementAllocations(client: Client, orgId: string, paymentIds: string[], currency: string, start: string) {
   const byPayment = new Map<string, Allocation[]>();
   if (!paymentIds.length) return byPayment;
@@ -50,7 +52,7 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
     ), inputs AS (
       SELECT a.org_id, a.id AS allocation_id, a.xmin::text AS version, a.amount_minor,
              a.invoice_id, i.xmin::text AS invoice_version, i.status::text AS invoice_status,
-             a.payment_id, p.paid_on, p.confirmed_at, p.is_deposit, p.xmin::text AS payment_version
+             a.payment_id, p.paid_on, ${paymentMonthDaySql("p")} AS month_day, p.confirmed_at, p.is_deposit, p.xmin::text AS payment_version
       FROM payment_allocations a
       JOIN invoices i ON i.org_id = $1 AND i.id = a.invoice_id
       JOIN payments p ON p.org_id = $1 AND p.id = a.payment_id AND p.status = 'confirmed'
@@ -60,7 +62,7 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
     ), ranges AS (
       SELECT inputs.*, coalesce(sum(amount_minor) FILTER (WHERE NOT is_deposit) OVER (
         PARTITION BY invoice_id
-        ORDER BY paid_on, confirmed_at ASC NULLS LAST, payment_id, allocation_id
+        ORDER BY month_day, paid_on, confirmed_at ASC NULLS LAST, payment_id, allocation_id
         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
       ), 0)::text AS prior_minor
       FROM inputs
@@ -71,7 +73,7 @@ async function statementAllocations(client: Client, orgId: string, paymentIds: s
         paid_on, extract(epoch FROM confirmed_at), payment_id, allocation_id,
         amount_minor, is_deposit, payment_version, version
       ) ORDER BY allocation_id)::text, 'UTF8')), 'hex') AS history_hash
-      FROM inputs WHERE paid_on < $4::date GROUP BY org_id, invoice_id
+      FROM inputs WHERE month_day < $4::date GROUP BY org_id, invoice_id
     )
     SELECT r.allocation_id AS id, r.version, r.payment_id, r.paid_on::text,
            (r.confirmed_at AT TIME ZONE 'UTC')::text AS confirmed_at,
@@ -117,12 +119,12 @@ function attributeAllocation(allocation: Allocation, allocated: bigint, isDeposi
 export async function calculateStatement(client: Client, orgId: string, ownerContactId: string, month: string, issuedFee?: FeeTerms | null): Promise<StatementCalculation> {
   if (!/^\d{4}-\d{2}$/.test(month)) throw new FlowError("errors.required");
   const bounds = monthBounds(month);
-  const properties = await many<Property>(client, `SELECT po.property_id::text,po.id::text AS ownership_id,po.effective_from::text,po.effective_to::text,p.currency,p.name,po.xmin::text AS owner_version,p.xmin::text AS property_version FROM property_owners po JOIN properties p ON p.org_id=$1 AND p.id=po.property_id WHERE po.org_id=$1 AND po.owner_contact_id=$2 AND (po.effective_to IS NULL OR po.effective_to >= $3::date) ORDER BY po.property_id,po.effective_from,po.id`, [orgId,ownerContactId,bounds.start]);
+  const properties = await many<Property>(client, `SELECT po.property_id::text,po.id::text AS ownership_id,po.effective_from::text,po.effective_to::text,p.currency,p.name,po.xmin::text AS owner_version,p.xmin::text AS property_version FROM property_owners po JOIN properties p ON p.org_id=$1 AND p.id=po.property_id WHERE po.org_id=$1 AND po.owner_contact_id=$2 AND (po.effective_to IS NULL OR po.effective_to >= $3::date OR ${latePaymentOwnerSql("po", "$3::date")}) ORDER BY po.property_id,po.effective_from,po.id`, [orgId,ownerContactId,bounds.start]);
   if (!properties.length) throw new FlowError("errors.notFound");
   const currencies = [...new Set(properties.map((p) => p.currency))];
   if (currencies.length !== 1) throw new FlowError("errors.currency");
   const currency = currencies[0], propertyIds = properties.map((p) => p.property_id);
-  const selected = await many<Payment>(client, `SELECT p.id::text,l.property_id::text,pr.name AS property_name,p.xmin::text AS version,p.status::text,p.paid_on::text,p.amount_minor::text,p.is_deposit FROM payments p JOIN leases l ON l.org_id=$1 AND l.id=p.lease_id JOIN properties pr ON pr.org_id=$1 AND pr.id=l.property_id WHERE p.org_id=$1 AND p.status='confirmed' AND p.currency=$2 AND p.paid_on BETWEEN $3 AND $4 AND l.property_id=ANY($5::uuid[]) ORDER BY p.id`, [orgId,currency,bounds.start,bounds.end,propertyIds]);
+  const selected = await many<Payment>(client, `SELECT p.id::text,l.property_id::text,pr.name AS property_name,p.xmin::text AS version,p.status::text,p.paid_on::text,p.amount_minor::text,p.is_deposit FROM payments p JOIN leases l ON l.org_id=$1 AND l.id=p.lease_id JOIN properties pr ON pr.org_id=$1 AND pr.id=l.property_id WHERE p.org_id=$1 AND p.status='confirmed' AND p.currency=$2 AND ((p.report_month IS NULL AND p.paid_on BETWEEN $3 AND $4) OR (p.report_month=$3 AND $6::uuid IN (SELECT app.property_owners_on(p.org_id,p.property_id,p.paid_on)))) AND l.property_id=ANY($5::uuid[]) ORDER BY p.id`, [orgId,currency,bounds.start,bounds.end,propertyIds,ownerContactId]);
   const paymentIds = selected.map(p => p.id);
   const { previous, collectors } = await selectStatementAccountingFacts(client,orgId,ownerContactId,currency,bounds.start,paymentIds);
   const byPayment = await statementAllocations(client,orgId,paymentIds,currency,bounds.start);

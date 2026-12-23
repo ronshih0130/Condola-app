@@ -196,7 +196,14 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
   const paymentIdLine = "  if (isUuid(input.paymentId)) input = {...input,paymentId:input.paymentId.toLowerCase()};\n";
   assert.equal(j32.split(paymentIdLine).length - 1, 1, "B-009 lowercase anchor");
   const b009 = j32.replace(paymentIdLine, paymentIdLine + "  if (isUuid(input.suggestionId)) input = {...input,suggestionId:input.suggestionId.toLowerCase()};\n");
-  assert.equal(source("src/server/bank-matching.ts"), b009);
+  // Spec-Change: MGT-200 — a match that confirms a payment first takes the owner-month lock and then stores the month it
+  // counts in. Exactly these three edits, each once.
+  const mgt200 = ([
+    ['import { bankMatchBasis } from "../lib/bank-match-basis";\n', 'import { bankMatchBasis } from "../lib/bank-match-basis";\nimport { lockOwnerMonths } from "./owner-open-month";\nimport { paymentReportMonthSql } from "./payment-report-month";\n'],
+    ["      resultEnabled=flag && await lockPaymentResultContext(client,session,initialPayment.lease_id);\n", "      // MGT-200: before any payment or invoice row is locked (owner-open-month.ts).\n      await lockOwnerMonths(client,session.orgId);\n      resultEnabled=flag && await lockPaymentResultContext(client,session,initialPayment.lease_id);\n"],
+    ["confirmed_at=now(),bank_transaction_id=$3 WHERE", 'confirmed_at=now(),bank_transaction_id=$3,report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE'],
+  ] as const).reduce((out, [from, to]) => { assert.equal(out.split(from).length - 1, 1, from); return out.replace(from, () => to); }, b009);
+  assert.equal(source("src/server/bank-matching.ts"), mgt200);
   // B009 requestId forwarding and the approved J3.2 C refusal keys only.
   assert.equal(source("src/app/api/bank/matching/route.ts"), ('import { FlowError } from "@/server/errors";\n' + baseline("src/app/api/bank/matching/route.ts")).replace(
     'suggestionId:typeof body.suggestionId === "string" ? body.suggestionId : undefined});',

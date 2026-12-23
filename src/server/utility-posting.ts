@@ -32,6 +32,7 @@ import {
   utilityLineDescription,
 } from "./utility-post";
 import { requireOrgScope } from "./org-guard";
+import { paymentMonthDaySql } from "./payment-report-month";
 import { asService, correctionSeededMilli, parseSharedRecord, readRunSharedConfig, seededTotalMilli, sharedWeights, splitSharesMilli, type SharedRecord } from "./b109b-run-split";
 
 /**
@@ -1508,7 +1509,7 @@ const FROZEN_INVOICE_SQL = `
         JOIN property_owners po ON po.property_id = l.property_id
         JOIN owner_statements s ON s.owner_contact_id = po.owner_contact_id
          AND s.org_id = i.org_id AND s.status = 'issued'
-         AND pay.paid_on >= s.period_start AND pay.paid_on <= s.period_end
+         AND ${paymentMonthDaySql("pay")} >= s.period_start AND ${paymentMonthDaySql("pay")} <= s.period_end
        WHERE a.invoice_id = i.id
     )
   ) AS on_statement`;
@@ -1876,7 +1877,7 @@ async function findOpenInvoices(client: Client, orgId: string, posts: PostJob[])
                 JOIN property_owners po ON po.property_id = l.property_id
                 JOIN owner_statements s ON s.owner_contact_id = po.owner_contact_id
                  AND s.org_id = i.org_id AND s.status = 'issued'
-                 AND pay.paid_on >= s.period_start AND pay.paid_on <= s.period_end
+                 AND ${paymentMonthDaySql("pay")} >= s.period_start AND ${paymentMonthDaySql("pay")} <= s.period_end
                WHERE a.invoice_id = i.id
             )
           )

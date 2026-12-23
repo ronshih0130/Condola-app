@@ -5,6 +5,7 @@ import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { assertPerm } from "./perms";
+import { paymentMonthDaySql } from "./payment-report-month";
 import type { Session } from "./types";
 
 export type IncomeReportInput = { mode?: string; month?: string; from?: string; to?: string; property?: string; owner?: string; cursor?: string };
@@ -74,14 +75,15 @@ export const INCOME_REPORT_UNALLOCATED_SQL = `unallocated_payments AS (
 )`;
 
 /** Both ranges use integer minor units (PostgreSQL sum(bigint) is exact numeric).
- * Order allocations by paid_on, confirmed_at ASC NULLS LAST, payment id, allocation id:
+ * MGT-200: a late payment is placed in the month it counts in (date), and keeps its real date (paid_on).
+ * Order allocations by date, paid_on, confirmed_at ASC NULLS LAST, payment id, allocation id:
  * cash chronology first, confirmation order for same-day receipts, stable unique ties last.
  * Compute over ALL confirmed allocations before filtering dates; joining invoice lines
  * first would multiply each allocation in the running sum. Line order is unchanged.
  * Inputs are org/lease/currency scoped below; each invoice's lines appear only once. */
 export const INCOME_REPORT_WATERFALL_SQL = `allocation_ranges AS (
   SELECT a.*, coalesce(sum(allocated_amount) OVER (
-    PARTITION BY invoice_id, currency ORDER BY date, confirmed_at ASC NULLS LAST, source_id, allocation_id
+    PARTITION BY invoice_id, currency ORDER BY date, paid_on, confirmed_at ASC NULLS LAST, source_id, allocation_id
     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS allocation_start
   FROM allocation_inputs a
 ), line_ranges AS (
@@ -120,10 +122,10 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
        AND po.property_id = p.id AND po.owner_contact_id = $5
        AND po.effective_from <= $3::date AND (po.effective_to IS NULL OR po.effective_to >= $2::date)))
 ), payment_inputs AS (
-  SELECT pay.id AS source_id, pay.amount_minor AS source_amount, pay.paid_on AS date, btrim(pay.currency) AS currency,
+  SELECT pay.id AS source_id, pay.amount_minor AS source_amount, ${paymentMonthDaySql("pay")} AS date, pay.paid_on, btrim(pay.currency) AS currency,
     p.id AS property_id, p.name AS property, p.owner_id, p.owner_name AS owner,
     l.id AS lease_id, pay.confirmed_at,
-    (date_trunc('month', pay.paid_on) + interval '1 month - 1 day')::date AS payment_month_end
+    (date_trunc('month', ${paymentMonthDaySql("pay")}) + interval '1 month - 1 day')::date AS payment_month_end
   FROM payments pay
   JOIN leases l ON l.id = pay.lease_id AND l.org_id = $1
   JOIN props p ON p.id = l.property_id
@@ -142,11 +144,11 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
   SELECT allocation_id::text || ':' || line_id::text AS key,
     CASE WHEN kind = 'income' THEN income_date ELSE date END AS date, kind,
     item, property_id, property, owner_id, owner, currency, amount,
-    source_id, invoice_id, allocation_id, source_amount, date AS paid_on, service_month_start, lease_id
+    source_id, invoice_id, allocation_id, source_amount, paid_on, service_month_start, lease_id
   FROM recognized_portions
   UNION ALL
   SELECT source_id::text, date, 'prepayment', '', property_id, property, owner_id, owner, currency, amount,
-    source_id, NULL::uuid, NULL::uuid, source_amount, date, NULL::date, lease_id
+    source_id, NULL::uuid, NULL::uuid, source_amount, paid_on, NULL::date, lease_id
   FROM unallocated_payments WHERE amount > 0
   UNION ALL
   SELECT e.id::text, e.incurred_on, 'expense', coalesce(e.description, e.category),

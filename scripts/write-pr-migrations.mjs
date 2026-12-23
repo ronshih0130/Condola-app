@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231235420_mgt200_payment_report_month.sql": {
+    addOnly: false,
+    reason: "MGT-200 (CoS 2026-12-22): adds the nullable column payments.report_month with a check and a partial index (no row is changed: empty means the month of the real date), and two functions for staff and service_role: app.property_owners_on (invoker) and app.payment_report_month (definer, checks the caller's role). Patches app.statement_document in place after checking that the replaced line stands there exactly once; signature, owner and grants stay.",
+  },
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,
     reason: "PLT-42-AC1 (Ron 2026-12-22, one staging test): one new private table (RLS on, no client grants) with time, tokens, cost and a result code per AI call, and two SECURITY DEFINER gateways for service_role that enforce the US$1 cap. No existing object, grant, policy, trigger or data changes.",

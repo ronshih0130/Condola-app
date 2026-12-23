@@ -12,6 +12,8 @@ import { beginPaymentCenter, finalizePaymentCenter, producePaymentResultEvent } 
 import { scoreMatch } from "./money";
 import { bankDecisionDigest, bankMatchReasonCode, bankRowKeys, isUuid, parseBankCsv } from "./bank-matching-rules";
 import { bankMatchBasis } from "../lib/bank-match-basis";
+import { lockOwnerMonths } from "./owner-open-month";
+import { paymentReportMonthSql } from "./payment-report-month";
 import type { Session } from "./types";
 
 const fail = () => new Error("Bank matching unavailable");
@@ -148,6 +150,8 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
       if (!discovered || (input.paymentId && input.paymentId !== discovered)) throw fail();
       initialPayment=(await client.query<{id:string;lease_id:string}>(`SELECT id::text,lease_id::text FROM payments WHERE org_id=$1 AND id=$2`,[session.orgId,discovered])).rows[0] ?? null;
       if (!initialPayment) throw fail();
+      // MGT-200: before any payment or invoice row is locked (owner-open-month.ts).
+      await lockOwnerMonths(client,session.orgId);
       resultEnabled=flag && await lockPaymentResultContext(client,session,initialPayment.lease_id);
       center=await beginPaymentCenter(client,session,{leaseId:initialPayment.lease_id,paymentId:initialPayment.id,action:"bank_match"});
     }
@@ -179,7 +183,7 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
       const invoices = await lockAllocationInvoices(client,session.orgId,payment.lease_id);
       if (Number(payment.amount_minor) > invoices.reduce((sum, invoice) => sum + Number(invoice.balance_minor),0)) throw fail();
       if (resultEnabled && !await lockPaymentResultContext(client,session,payment.lease_id)) throw fail();
-      await client.query(`UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now(),bank_transaction_id=$3 WHERE org_id=$4 AND id=$1`,[payment.id,session.userId,input.bankId,session.orgId]);
+      await client.query(`UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now(),bank_transaction_id=$3,report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE org_id=$4 AND id=$1`,[payment.id,session.userId,input.bankId,session.orgId]);
       await allocateAndLedger(client,payment,session.userId,invoices,session.role ?? session.kind);
       if (resultEnabled) await client.query(`SELECT app.b010_record_confirmation($1,false,'bank_match')`,[payment.id]);
       const source=resultEnabled ? await emitPaymentResult(client,payment.id,"payment_confirmed") : null;
