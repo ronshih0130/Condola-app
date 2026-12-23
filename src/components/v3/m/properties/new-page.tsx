@@ -4,17 +4,16 @@ import { redirect } from "next/navigation";
 import { makeT } from "../../../../i18n";
 import { propertyNewCopy } from "../../../../i18n/lanes/brand-v3-property-new";
 import { actionCreatePropertyV3 } from "../../../../server/b042b-actions";
-import { listB042bPropertyChoices } from "../../../../server/b042b-property-new";
-import { listOwners } from "../../../../server/queries";
+import { listB042bOwners, listB042bPropertyChoices } from "../../../../server/b042b-property-new";
 import type { Session } from "../../../../server/types";
 import { PropertyNewFlow } from "./new-flow";
 
 /** B-042b 新增物件 (brand_v3 ON). P-ADM and P-MGR only; anyone else gets the shared no-permission page (package §2).
- * listOwners returns only this org's non-archived owners; the server re-checks every pick. */
+ * listB042bOwners returns only this org's non-archived owners; the server re-checks every pick. */
 export async function PropertyNewV3Page({ session }: { session: Session }) {
   if (session.role !== "admin" && session.role !== "manager") redirect("/m/noperm?need=props.edit");
   const t = makeT(session.locale);
-  const [owners, properties] = await Promise.all([listOwners(session), listB042bPropertyChoices(session)]);
+  const [owners, properties] = await Promise.all([listB042bOwners(session), listB042bPropertyChoices(session)]);
   return <section className="v3-property-new-page" data-testid="b042b-page">
     {/* eslint-disable-next-line @next/next/no-css-tags */}
     <link rel="stylesheet" href="/brand/v3/components.css" />

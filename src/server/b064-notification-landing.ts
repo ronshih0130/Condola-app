@@ -55,8 +55,9 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
   if (dest.kind === "tenant") return { location: withContext(`/m/tenants/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
   // Staff: the notice cookie lets a route-permission loss on the landing render the 3.0 B1-NOPERM (CEO 11/21).
   if (dest.kind === "repair") return { location: withContext(`/m/tickets/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
-  // B001-S3-bell: the lease page, whose 簽約 card shows the signing.
-  if (dest.kind === "esign") return dest.lease ? { location: withContext(`/m/leases/${encodeURIComponent(dest.lease)}`, opened, {}), noticeCookie: true }
+  // B001-S3-bell: the lease page, whose 簽約 card shows the signing. MGT-158-AC20: the company signer's own row opens
+  // their steps; that page sends anything no longer waiting for them on to the same lease page.
+  if (dest.kind === "esign") return dest.lease ? { location: withContext(`/m/leases/${encodeURIComponent(dest.lease)}${opened.item.kind === "esign_signer_assigned" ? "/esign" : ""}`, opened, {}), noticeCookie: true }
     : { location: list("m", "denied=1"), noticeCookie: true };
   if (!dest.month || !/^\d{4}-\d{2}$/.test(dest.month)) return { location: list("m", "denied=1"), noticeCookie: true };
   const position = dest.lease ? await deps.billCursor(dest.month, dest.lease).catch(() => ({ found: false })) : { found: false };

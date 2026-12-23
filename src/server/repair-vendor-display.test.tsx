@@ -152,7 +152,7 @@ test("repair list and history readers project the contact only on v3 and scope t
     customRolesAdmitted: () => false,
   };
   const queries = loadSource<typeof import("./queries")>("src/server/queries.ts", {
-    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
+    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-fee-rules": {}, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
     "./statement-current": {}, "./owner-rent-payments": {},
     "./tenant-lease-due": {},
     "./list-search": listSearch, "./money": {}, "./errors": {}, "./tenant-signed-pdf-rules": {},

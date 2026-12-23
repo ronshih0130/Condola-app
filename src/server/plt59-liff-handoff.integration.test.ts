@@ -405,7 +405,8 @@ test("existing verified subject for another principal cannot bind or establish a
  const next = await invite(), code = await codeFrom(next.token), opened = await result(await open(code));
  const refused = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1", portalConsent: "true" }));
  assert.equal(refused.status,409);
- assert.deepEqual(await refused.clone().json(),{error:"identity_conflict"});
+ // Spec-Change: 20-build/specs/B-033.md:35 — the refusal also says that this LINE account is linked to another login, never whose.
+ assert.deepEqual(await refused.clone().json(),{error:"identity_conflict",linked:true});
  assert.equal((refused.headers.get("set-cookie") ?? "").includes("condola_session="), false);
  assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [next.id])).rows[0].status, "pending");
  assert.equal((await db.query("SELECT user_id FROM contacts WHERE id=$1", [contact])).rows[0].user_id, null);
@@ -631,7 +632,8 @@ for (const reason of ["cancel", "mismatch", "expired", "lost verifier", "lost br
  await unbound(f.id);
  const after = (await db.query("SELECT expires_at,attempts,consumed_at FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0];
  assert.deepEqual(after.expires_at, before.expires_at);
- assert.equal(Boolean(after.consumed_at), reason === "cancel");
+ // Spec-Change: 20-build/specs/B-033.md:25 — one attempt at a time: the earlier one closes when the invitation continues in another window.
+ assert.equal(Boolean(after.consumed_at), ["cancel", "lost binding"].includes(reason));
  assert.equal(after.attempts, ["cancel", "mismatch", "expired", "lost binding"].includes(reason) ? 0 : 1);
  if (reason === "cancel") {
   assert.equal((await db.query("SELECT return_seal IS NULL AS cleared FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].cleared, true);
@@ -655,6 +657,28 @@ for (const reason of ["cancel", "mismatch", "expired", "lost verifier", "lost br
   assert.ok(!response.headers.getSetCookie().some(value => /Max-Age=[1-9]/i.test(value)));
   await preparePhone(f.token, true);
  }
+});
+
+test("PLT-75 AC7 two windows opening one return together: one continues", async () => {
+ const f = await invite();
+ for (let i = 0; i < 4; i++) {
+  const p = await preparePhone(f.token);
+  let exchanges = 0;
+  const local = createLineHandlers({ resolveSecret: resolve, exchangeCode: async () => { exchanges++; return jwt(p.nonce); } });
+  const own = () => local.callback(phoneReturn(p)), other = () => local.callback(phoneReturn({ ...p, jar: new Map() }));
+  // Either window may be first.
+  const started = i % 2 ? [own(), other()] : [other(), own()].reverse();
+  const [mine, theirs] = (await Promise.all(started)).map(r => { const url = new URL(r.headers.get("location")!, origin); return url.pathname + url.search; });
+  const row = (await db.query("SELECT verified_hash IS NOT NULL AS verified,consumed_at IS NOT NULL AS ended FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0];
+  if (theirs.endsWith("?line=again")) {
+   assert.notEqual(mine, "/liff?join=" + p.slot);
+   assert.deepEqual({ ...row, exchanges }, { verified: false, ended: true, exchanges: 0 });
+  } else {
+   assert.deepEqual([mine, theirs], ["/liff?join=" + p.slot, "/accept/line-return"]);
+   assert.deepEqual({ ...row, exchanges }, { verified: true, ended: false, exchanges: 1 });
+  }
+ }
+ await unbound(f.id);
 });
 
 test("PLT-75 AC2 preparing again clears all five older cookies only for this invitation", async () => {

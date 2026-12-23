@@ -167,6 +167,9 @@ function compilePage(path: string, state: { v3: boolean; flag: boolean; answer: 
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => { state.calls.push("brand_v3"); return state.v3; } },
     "@/server/mgt176-payee": { m176Enabled: async () => false, m176Call: () => assert.fail("MGT-176 OFF") },
     "@/components/v3/payee/settings": {},
+    "@/server/perms": { can: () => true },
+    "@/server/owner-fee": { readOwnerFee: async () => ({ state: "ready", view: { name: state.answer.name } }) },
+    "@/components/v3/m/owner-fee/section": { OwnerFeeSection: () => "fee" },
     "@/server/b135b-custodian": {
       custodianSettingsEnabled: async () => { state.calls.push("custodian_flag"); return state.flag; },
       readCustodian: async (_s: unknown, kind: string) => { state.calls.push(`read:${kind}`); return state.answer; },
@@ -182,20 +185,21 @@ function compilePage(path: string, state: { v3: boolean; flag: boolean; answer: 
     "@/i18n/lanes/brand-v3-invite-card": requireHere("../i18n/lanes/brand-v3-invite-card"),
   };
   new Function("require", "exports", code)((name: string) => { if (name in mocks) return mocks[name]; throw new Error(`Unmocked: ${name}`); }, exports);
-  return exports.default as (p: { params: Promise<{ id: string }> }) => Promise<React.ReactElement<{ children: React.ReactElement<{ session: Session; id: string }> }>>;
+  return exports.default as (p: { params: Promise<{ id: string }>; searchParams: Promise<{ report?: string }> }) => Promise<React.ReactElement<{ children: React.ReactElement<{ session: Session; id: string }> }>>;
 }
 const PAGES = [["src/app/m/properties/[id]/financial/page.tsx", "property"], ["src/app/m/owners/[id]/billing/page.tsx", "owner"]] as const;
 
 test("B-135(b) pages: Brand 3.0 OFF or the custodian flag OFF is a 404 before any read; a bad id is a 404", async () => {
   for (const [path] of PAGES) {
-    for (const [v3, flag] of [[false, true], [true, false], [false, false]]) {
+    // Spec-Change: MGT-197 — under Brand 3.0 the owner page always opens, for 「管理費」; the flag only decides the custodian card.
+    for (const [v3, flag] of [[false, true], [true, false], [false, false]].filter(([v3]) => !v3 || path.includes("properties"))) {
       const state = { v3, flag, answer: { status: "ok" }, calls: [] as string[] };
-      await assert.rejects(compilePage(path, state)({ params: Promise.resolve({ id: TARGET }) }), NotFound);
+      await assert.rejects(compilePage(path, state)({ params: Promise.resolve({ id: TARGET }), searchParams: Promise.resolve({}) }), NotFound);
       assert.ok(!state.calls.some(c => c.startsWith("read:")), `${path} read with v3=${v3} flag=${flag}`);
       assert.equal(state.calls[0], "consent");
     }
     const state = { v3: true, flag: true, answer: { status: "ok" }, calls: [] as string[] };
-    await assert.rejects(compilePage(path, state)({ params: Promise.resolve({ id: "nope" }) }), NotFound);
+    await assert.rejects(compilePage(path, state)({ params: Promise.resolve({ id: "nope" }), searchParams: Promise.resolve({}) }), NotFound);
     assert.deepEqual(state.calls, ["consent", "brand_v3", "custodian_flag", "notFound"]);
   }
 });
@@ -204,7 +208,7 @@ test("B-135(b) pages: ok renders the view; forbidden goes to noperm; unavailable
   for (const [path, kind] of PAGES) {
     const outcome = async (status: string) => {
       const state = { v3: true, flag: true, answer: { status, name: "測試物件" }, calls: [] as string[] };
-      const page = await compilePage(path, state)({ params: Promise.resolve({ id: TARGET }) });
+      const page = await compilePage(path, state)({ params: Promise.resolve({ id: TARGET }), searchParams: Promise.resolve({}) });
       const body = page.props.children; // <Suspense><Body/></Suspense>
       const Body = body.type as unknown as (p: { session: Session; id: string }) => Promise<unknown>;
       try { return { value: await Body(body.props), calls: state.calls }; } catch (e) { return { error: e, calls: state.calls }; }
@@ -220,6 +224,16 @@ test("B-135(b) pages: ok renders the view; forbidden goes to noperm; unavailable
   }
 });
 
+test("MGT-197: with the custodian flag off the owner page still opens and shows only 「管理費」", async () => {
+  const state = { v3: true, flag: false, answer: { status: "ok", name: "測試屋主" }, calls: [] as string[] };
+  const page = await compilePage(PAGES[1][0], state)({ params: Promise.resolve({ id: TARGET }), searchParams: Promise.resolve({ report: "2026-11" }) });
+  const Body = page.props.children.type as unknown as (p: { report?: string }) => Promise<React.ReactElement>;
+  assert.equal((page.props.children.props as { report?: string }).report, "2026-11");
+  const html = renderToStaticMarkup(await Body(page.props.children.props as never));
+  assert.match(html, /測試屋主・帳務設定<\/h1>fee$/);
+  assert.ok(!state.calls.some(call => call.startsWith("read:")));
+});
+
 test("B-135(b) entry rows: 物件設定 › 金流設定 only when given; property page computes it from role and the custodian flag", async () => {
   const { PropertyView } = await import("../components/v3/m/properties/property");
   const data = { state: "ready", name: "測試", rooms: 0, pending: 0, occupied: 0, unknown: 0, archived: false, canInvite: false, rows: [] } as never;
@@ -232,7 +246,8 @@ test("B-135(b) entry rows: 物件設定 › 金流設定 only when given; proper
   // Spec-Change: MGT-176-AC2/AC3: this page is available when either approved lane is live.
   assert.match(page, /const settingsLinks=\(custodyOn \|\| payeeOn\)/);
   const owner = readFileSync("src/app/m/owners/[id]/page.tsx", "utf8");
-  assert.match(owner, /await brandV3EnabledForOrg\(session\.orgId\)\.catch\(\(\) => false\) && \(await custodianSettingsEnabled\(session\) \|\| (?:payeeOn|await m176Enabled\(session\))\)/);
+  // Spec-Change: MGT-197 — the entry no longer waits for a flag: without 「管理費」 no report can be made.
+  assert.match(owner, /\["admin", "manager", "accountant"\]\.includes\(session\.role \?\? ""\)\n    && await brandV3EnabledForOrg\(session\.orgId\)\.catch\(\(\) => false\)\n/);
   assert.equal(owner.match(/\{billing\}/g)?.length, 2);
 });
 
