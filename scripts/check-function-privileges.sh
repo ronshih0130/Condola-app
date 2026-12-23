@@ -666,10 +666,30 @@ BEGIN
    OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
   THEN RAISE EXCEPTION 'B120 function ACL/config %',f.proname; END IF;
   IF has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname=ANY(ARRAY[
-   'b120_notification_allowed','b120_line_authorized','b120_category_allowed','b120_self_preferences_read','b120_self_preferences_patch','b120_self_channels','b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold','b120_pending_line']))
+   'b120_notification_allowed','b120_line_authorized','b120_category_allowed','b120_self_preferences_read','b120_self_preferences_patch','b120_self_channels','b120_bell_content','b120_legacy_email_allowed','b120_expire','b120_brand','b120_email_cancel','b120_pending','b120_context','b120_authorized','b120_email','b120_email_start','b120_push_fallback','b120_sent','b120_withhold','b120_pending_line','b120_staff_note']))
   THEN RAISE EXCEPTION 'B120 gateway allowlist %',f.proname; END IF;
  END LOOP;
 END $b120$;
+-- PLT-55 / G4: what was sent stays private to the owner. Only the nine gateways of the sender are open to the service.
+DO $line_now$
+DECLARE f record; role_name text;
+BEGIN
+ IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='app.line_now_texts'::regclass) THEN RAISE EXCEPTION 'line now table RLS'; END IF;
+ FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+  IF has_table_privilege(role_name,'app.line_now_texts','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
+   RAISE EXCEPTION 'line now table ACL: %',role_name; END IF;
+ END LOOP;
+ FOR f IN SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='app' AND (p.proname LIKE 'line_now_%' OR p.proname LIKE 'line_push_day_%') LOOP
+  IF f.proconfig IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(f.proconfig) x WHERE x LIKE 'search_path=%')
+   OR has_function_privilege('anon',f.oid,'EXECUTE') OR has_function_privilege('authenticated',f.oid,'EXECUTE')
+   OR EXISTS(SELECT 1 FROM aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE')
+  THEN RAISE EXCEPTION 'line now function ACL/config %',f.proname; END IF;
+  IF has_function_privilege('service_role',f.oid,'EXECUTE') IS DISTINCT FROM (f.proname=ANY(ARRAY['line_now_due','line_now_close','line_now_next',
+   'line_now_of','line_now_hold','line_now_prepare','line_now_start','line_now_unreadable','line_now_answer']))
+  THEN RAISE EXCEPTION 'line now gateway allowlist %',f.proname; END IF;
+ END LOOP;
+END $line_now$;
 -- B136: private admission rows; only the bounded worker/start/status gateways
 -- are callable by service_role. No access for anon/authenticated or PUBLIC.
 DO $b136$
