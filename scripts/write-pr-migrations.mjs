@@ -1227,6 +1227,10 @@ const added = {
     addOnly: true,
     reason: "Adds private lease collector reserve and append-only one-per-payment confirmation audit (CAP-M-35 proxy-owner confirm), nullable source-event dedupe/source metadata, and context-checked SECURITY DEFINER collector/record/audit functions; no table grants, backfill or flag seed; payment_results_v2 stays OFF.",
   },
+  "supabase/migrations/20261231235320_visit_time_no_estimate.sql": {
+    addOnly: false,
+    reason: "VEN-27 / TEN-56-AC3 / MGT-146: five tables may hold a visit time without an estimate version (one CHECK, one unique key, four version-free foreign keys). Replaces two private functions and patches six; owner, grants and settings stay. Function review required. No backfill or flag change.",
+  },
 };
 
 const functions = [
