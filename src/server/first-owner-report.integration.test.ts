@@ -5,6 +5,7 @@ import test from "node:test";
 import { Client } from "pg";
 import { closeMonth, generateStatement, recordPayment } from "./domain";
 import { tx } from "./db";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { approveExpense, createExpense, updateExpense } from "./expenses";
 import { ORG_ID, USERS } from "./ids";
 import { moneyMonth } from "./payment-month-note";
@@ -139,6 +140,19 @@ test("an expense moved to another date or property is placed again; a repair app
   await approveExpense(admin, draft);
   assert.deepEqual(await row("expenses", draft), { day: `${nov}-15`, month: dec });
   assert.deepEqual(await sums(owner, dec), [0, 500]);
+});
+
+test("only signed-in callers can ask, and nobody learns another company's or owner's months", async () => {
+  const rights = (await db.query(`SELECT proname, prosecdef, has_function_privilege('anon',oid,'EXECUTE') AS anon, has_function_privilege('public',oid,'EXECUTE') AS everyone
+    FROM pg_proc WHERE proname IN ('open_month_from','owned_in_month','owner_report_start','preview_open_month') ORDER BY 1`)).rows;
+  assert.deepEqual(rights, [["open_month_from", true], ["owned_in_month", false], ["owner_report_start", false], ["preview_open_month", true]]
+    .map(([proname, prosecdef]) => ({ proname, prosecdef, anon: false, everyone: false })));
+  const owner = await ownerContact(); await home(owner, `${dec}-20`);
+  const ask = (user: string, sql: string) => tx(user, async (c) => { await asApiRole(c, "authenticated"); return (await c.query<{ v: string | null }>(sql, [ORG_ID, owner, `${nov}-28`])).rows[0].v; });
+  const start = "SELECT app.owner_report_start($1,$2,'TWD',$3)::text AS v";
+  assert.equal(await ask(USERS.admin, start), `${dec}-01`);
+  assert.equal(await ask(USERS.tenant, start), null, "row security leaves a tenant nothing to read");
+  await assert.rejects(ask(USERS.tenant, "SELECT app.open_month_from($1,$2,'TWD',$3,$3)::text AS v"), { code: "42501" });
 });
 
 test("the report list and the rule ask the same question: every month the rule gives has the owner on its list", async () => {
