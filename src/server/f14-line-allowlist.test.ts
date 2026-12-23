@@ -312,6 +312,7 @@ test("F14 B-137 P0.1 checks both row and context before rendering, rolls back sk
     }
     if (sql.includes("b129_handoff_labels")) return rows([{ name: "Fixture" }]);
     if (sql.includes("b120_sent")) { calls.push("sent"); return rows(); }
+    if (sql.includes("app.b120_notice_restart(")) { calls.push("restart"); return rows(); }
     assert.fail("unexpected handoff write, Email or expiry");
   });
   const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", {
@@ -327,13 +328,15 @@ test("F14 B-137 P0.1 checks both row and context before rendering, rolls back sk
   }
   assert.equal(discoveries, 3);
   assert.deepEqual(result.map(r => r.status), ["not_in_scope", "not_in_scope", "not_in_scope", "not_in_scope", "no_recipient", "accepted"]);
+  // Spec-Change: PLT-55 sending at once. The one row that is sent restarts a notice left by a cut-off try.
   assert.deepEqual(calls, ["save", "changed-kind", "rollback", "save", "changed-persona", "rollback",
-    "save", "missing", "render", "resolve", "rollback", "save", "ok", "render", "resolve", "dispatch", "sent"]);
+    "save", "missing", "render", "resolve", "rollback", "save", "ok", "render", "resolve", "restart", "dispatch", "sent"]);
 });
 
 test("F14 MED2 discovery caps pages at 100 and excludes handover even with a wider request", async () => {
   const { SHARED_FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
-  const kinds = ["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"];
+  // Spec-Change: PLT-55, Ron 2026-12-23: the tenant is told of a time agreed by phone or inside the offered hours.
+  const kinds = ["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "visit_agreed", "visit_agreed_in_slots", "vendor_time_confirmed"];
   const policy = handoffPolicyMock(async (sql, params) => {
     if (sql === "SAVEPOINT b120_discovery") return rows();
     assert.match(sql, /app\.b120_pending_line\(/);
@@ -371,6 +374,7 @@ test("F14 / F15 MED2 renders only matching claims with fixed payment and TEN-56 
       return rows([{ name: "Fixture", item: id === "visit" ? "plumbing" : null }]);
     }
     if (sql.includes("app.b120_sent(")) { sent.push(id); return rows(); }
+    if (sql.includes("app.b120_notice_restart(")) { assert.deepEqual(params, ["org", id]); return rows(); }
     assert.fail("Unexpected query in LINE-only handoff");
   });
   const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", {

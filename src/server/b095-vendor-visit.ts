@@ -4,6 +4,7 @@ import { brandV2Enabled } from "./brand-v2";
 import { svc } from "./db";
 import { FlowError } from "./errors";
 import { requireOrgScope } from "./org-guard";
+import { scheduleLineSend } from "./line/send-now";
 import type { Session } from "./types";
 import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 
@@ -225,7 +226,7 @@ export async function loadVendorVisit(token: string): Promise<VendorVisit | null
 /** 送出時間 (VEN-27-AC2). Throws FlowError("errors.notFound") when the bearer is not admitted (nothing written). */
 export async function proposeVendorVisit(token: string, input: ProposeInput): Promise<WriteResult> {
   if (!vendorTokenAcceptable(token)) throw new FlowError("errors.notFound");
-  return gateway(() => svc(null, async client => {
+  const saved = await gateway(() => svc(null, async client => {
     const result = writeResult((await client.query<{ r: unknown }>(
       "SELECT app.b095_vendor_propose($1,$2,$3::uuid,$4::timestamptz,$5) AS r",
       [hashVendorToken(token), brandV2Enabled(), input.requestId, input.start, input.reason])).rows[0]?.r);
@@ -236,6 +237,8 @@ export async function proposeVendorVisit(token: string, input: ProposeInput): Pr
     }
     return result;
   }), new FlowError("errors.notFound"));
+  if (saved.status === "recorded") scheduleLineSend("visit", saved.appointmentId);
+  return saved;
 }
 
 /** 記下電話約好的時間 by the vendor (VEN-27-AC3). */
@@ -275,7 +278,9 @@ export async function recordStaffPhone(session: Session, input: StaffPhoneInput)
   session = await guardEffectiveSession(session, "tickets.update");
   const context = staffContext(session);
   if (!UUID.test(input.ticketId) || !UUID.test(input.requestId)) throw new FlowError("errors.forbidden");
-  return gateway(() => svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+  const saved = await gateway(() => svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
     (await client.query<{ r: unknown }>("SELECT app.b095_staff_record_phone($1,$2,$3,$4,$5,$6::uuid,$7::uuid,$8::timestamptz) AS r",
       [...context, input.ticketId, input.requestId, input.start])).rows[0]?.r)), new FlowError("errors.forbidden"));
+  if (saved.status === "recorded") scheduleLineSend("visit", saved.appointmentId, session);
+  return saved;
 }

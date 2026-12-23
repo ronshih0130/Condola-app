@@ -1,0 +1,473 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import test, { type TestContext } from "node:test";
+import { Client } from "pg";
+import { respondTime } from "./b088-visit";
+import { proposeVendorVisit, recordStaffPhone, recordVendorPhone } from "./b095-vendor-visit";
+import { svc } from "./db";
+import { confirmPayment, rejectPayment } from "./domain";
+import { ORG_ID, USERS } from "./ids";
+import { runLinePushes, runLineSendNow } from "./line/push-runner";
+import { rememberVerifiedRecipientOn } from "./line/recipient";
+import { providerUserHash } from "./line/webhook";
+import { resetAndSeed } from "./seed";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import type { Session } from "./types";
+import { approveVendorSharing } from "./vendor-repair";
+import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
+
+// PLT-55 / G4: sending right after the save. Every save goes through the real function, the Worker's waitUntil and
+// LINE's address are stand-ins, and the rest is the code that runs in production. Disposable database, synthetic people.
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const worker = Symbol.for("__cloudflare-context__"), globals = globalThis as Record<symbol, unknown>;
+const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+/** 22:00 in Taipei: outside every kind of hours a tenant can offer. */
+const LATE1 = day(8) + "T14:00:00.000Z", LATE2 = day(9) + "T14:00:00.000Z";
+const pepper = randomBytes(32).toString("hex");
+const switches = { LINE_PLATFORM_ENABLED: "true", B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_QUOTA_GUARD: "true",
+  LINE_PUSH_MONTHLY_LIMIT: "500", BRAND_V2: "true", CONDOLA_SITE_URL: "https://staging.condola.app", CONDOLA_ENV: "staging",
+  LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64") };
+const FLAGS = ["line_platform", "line_push", "notification_delivery_v2", "line_repair_push", "line_dispatch_push", "line_rent_push", "line_tenant_portal",
+  "line_vendor_portal", "notification_center_v2", "handoff_notifications_v3", "vendor_account", "payment_results_v2", "notification_events_v2",
+  "vendor_job_v3", "vendor_link", "tenant_visit", "repair_approvals"];
+const ON = { enabled: true, allowed_org_ids: [ORG_ID] };
+const savedEnv = process.env, savedWorker = globals[worker], savedFetch = globalThis.fetch;
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client;
+let channel = "", provider = "", company = "", propertyName = "", timezone = "";
+let lease: { id: string; property: string; unit: string | null; room: string | null; contact: string; user: string };
+let admin: Session, tenant: Session;
+const people = new Map<string, string>();
+
+type Push = { to: string; text: string; key: string };
+/** LINE's stand-in. `answer` may wait, refuse or lose the answer. */
+let pushes: Push[] = [], work: Promise<unknown>[] = [];
+let answer: () => Promise<number> | number = () => 200;
+globalThis.fetch = (async (url: string, init: RequestInit) => {
+  assert.equal(String(url), "https://api.line.me/v2/bot/message/push", "only LINE's push address is asked");
+  const body = JSON.parse(String(init.body)) as { to: string; messages: { text: string }[] };
+  pushes.push({ to: body.to, text: body.messages[0].text, key: (init.headers as Record<string, string>)["X-Line-Retry-Key"] });
+  return new Response("{}", { status: await answer() });
+}) as typeof fetch;
+
+async function setPlatform(key: string, value: unknown) {
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [key, JSON.stringify(value)]);
+}
+const orgFlags = (patch: Record<string, unknown>) =>
+  db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(patch)]);
+const allowPeople = () => setPlatform("line_push", { ...ON, allowed_contact_ids: [...people.keys()] });
+async function person(userId: string, kind: Session["kind"], role: Session["role"], leaseId: string | null): Promise<Session> {
+  const sessionId = randomUUID();
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')", [sessionId, userId, sha(randomUUID())]);
+  return { userId, sessionId, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", kind, role, leaseId,
+    email: "synthetic@example.invalid", name: "Synthetic", locale: "zh-TW", calendar: "gregorian" };
+}
+async function link(contact: string, user: string, persona: "tenant" | "vendor") {
+  const to = "U" + randomBytes(16).toString("hex");
+  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
+  const identity = (await db.query(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state)
+    VALUES($1,$2,$3,$4,true) RETURNING id`, [channel, providerUserHash(provider, to, pepper), user, persona])).rows[0].id;
+  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,
+    notification_opt_in,consented_at,consent_text_key,persona) VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1',$5)`,
+  [ORG_ID, contact, channel, identity, persona]);
+  assert.equal(await svc(null, c => rememberVerifiedRecipientOn(c, { orgId: ORG_ID, channelId: channel, contactId: contact, persona,
+    providerId: provider, subject: to, identityPepper: pepper })), 1);
+  people.set(contact, to);
+  await allowPeople();
+}
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  db = new Client({ connectionString: process.env.DATABASE_URL });
+  await db.connect();
+  process.env = { ...savedEnv, DEMO_MODE: "true", ID_DOC_ENCRYPTION_KEY: randomBytes(32).toString("hex") };
+  await resetAndSeed();
+  process.env = { ...savedEnv, ...switches };
+  await db.query("SELECT set_config('app.b120_env_v2','true',false)");
+  await db.query("UPDATE organizations SET plan_tier='beta' WHERE id=$1", [ORG_ID]);
+  await orgFlags({ ...Object.fromEntries(FLAGS.map(key => [key, true])), vendor_dispatch: true, brand_v2: true, brand_v3: true });
+  for (const key of FLAGS) await setPlatform(key, ON);
+  const ch = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0];
+  channel = ch.id; provider = ch.line_provider_id;
+  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
+  await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref',messaging_access_token_ref='local-token' WHERE id=$1", [channel]);
+  await db.query("SELECT app.b033_channel_verify($1)", [channel]);
+  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,400)", [channel, ORG_ID]);
+  process.env.LINE_CHANNEL_SECRETS = JSON.stringify({ "local-ref": { secret: "synthetic", identityPepper: pepper, destination: "synthetic" } });
+  process.env.LINE_MESSAGING_TOKENS = JSON.stringify({ "local-token": "synthetic-token" });
+  const l = (await db.query(`SELECT l.id,l.property_id,l.unit_id,l.target_room_id,c.id contact,c.user_id::text uid FROM leases l
+    JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
+    JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id AND c.is_tenant AND c.archived_at IS NULL AND c.user_id IS NOT NULL
+    WHERE l.org_id=$1 AND l.status='active' AND l.start_date<=current_date AND (l.end_date IS NULL OR l.end_date>=current_date) ORDER BY l.id LIMIT 1`, [ORG_ID])).rows[0];
+  lease = { id: l.id, property: l.property_id, unit: l.unit_id, room: l.target_room_id, contact: l.contact, user: l.uid };
+  await db.query("UPDATE contacts SET locale='zh-TW',email=NULL WHERE id=$1", [lease.contact]);
+  const names = (await db.query("SELECT o.name company,p.name property,p.timezone FROM properties p JOIN organizations o ON o.id=p.org_id WHERE p.id=$1", [lease.property])).rows[0];
+  ({ company, property: propertyName, timezone } = names);
+  admin = await person(USERS.admin, "staff", "admin", null);
+  tenant = await person(lease.user, "tenant", null, lease.id);
+  await link(lease.contact, lease.user, "tenant");
+});
+test.beforeEach(() => {
+  pushes = []; work = []; answer = () => 200;
+  globals[worker] = { ctx: { waitUntil: (p: Promise<unknown>) => { work.push(p); } } };
+});
+test.after(async () => {
+  globalThis.fetch = savedFetch;
+  if (savedWorker === undefined) delete globals[worker]; else globals[worker] = savedWorker;
+  try { await db?.end(); } finally { await clone?.cleanup(); process.env = savedEnv; }
+});
+
+type Repair = { ticket: string; job: string; token: string; vendor: string };
+/** A repair reported by the tenant, with a vendor who is linked to LINE, has the job and has accepted it. */
+async function repair(opts: { shared?: boolean; accepted?: boolean } = {}): Promise<Repair> {
+  const ticket = randomUUID(), job = randomUUID(), token = newVendorToken(), user = randomUUID();
+  const vendor = (await db.query(`INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade,locale)
+    VALUES($1,true,$2,'+886900000095','plumbing','zh-TW') RETURNING id::text`, [ORG_ID, `師傅 ${randomUUID().slice(0, 6)}`])).rows[0].id as string;
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, user + "@example.invalid"]);
+  const invite = (await db.query(`INSERT INTO app.b026_vendor_account_invites(org_id,contact_id,user_id,token_hash,created_by,expires_at,claimed_at)
+    VALUES($1,$2,$3,$4,$5,now()+interval '1 day',now()) RETURNING id`, [ORG_ID, vendor, user, sha(randomUUID()), USERS.admin])).rows[0].id;
+  await db.query("INSERT INTO app.b026_vendor_accounts(org_id,contact_id,user_id,invite_id) VALUES($1,$2,$3,$4)", [ORG_ID, vendor, user, invite]);
+  await link(vendor, user, "vendor");
+  await db.query(`INSERT INTO maintenance_tickets(id,org_id,ticket_number,property_id,unit_id,room_id,lease_id,reported_by_contact_id,reported_by_user,
+      category,priority,status,title,cost_bearer,owner_approval,assigned_vendor_contact_id)
+    SELECT $1,$2,(SELECT max(ticket_number)+1 FROM maintenance_tickets WHERE org_id=$2),$3,$4,$5,$6,$7,$8,'plumbing',priority,'assigned','廚房水龍頭漏水',
+      cost_bearer,owner_approval,$9 FROM maintenance_tickets WHERE org_id=$2 ORDER BY id LIMIT 1`,
+  [ticket, ORG_ID, lease.property, lease.unit, lease.room, lease.id, lease.contact, lease.user, vendor]);
+  await db.query(`INSERT INTO repair_vendor_jobs(id,org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_by,scope,
+      sharing_approved_at,shared_description,vendor_contact_id)
+    VALUES($1,$2,$3,'Synthetic vendor','+886900000095','平日白天',$4,clock_timestamp()+interval '20 days',$5,'case_collaboration',
+      CASE WHEN $6 THEN clock_timestamp() END,'廚房水龍頭漏水',$7)`, [job, ORG_ID, ticket, hashVendorToken(token), USERS.admin, opts.shared !== false, vendor]);
+  await db.query("INSERT INTO repair_vendor_secrets(job_id,token) VALUES($1,$2)", [job, token]);
+  // The job's own message isn't the subject of the visit tests.
+  await db.query(`UPDATE app.b120_handoff_deliveries d SET status='suppressed',reason='test' FROM app.b120_handoff_recipients r
+    JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE d.recipient_id=r.id AND e.source_id=$1`, [job]);
+  if (opts.accepted !== false) await db.query(`INSERT INTO app.b105_vendor_job_decisions(vendor_job_id,org_id,ticket_id,decision,request_id)
+    VALUES($1,$2,$3,'accepted',$4)`, [job, ORG_ID, ticket, randomUUID()]);
+  await db.query(`INSERT INTO app.b088_visit_events(org_id,ticket_id,lease_id,choice,slots,reason,actor_user_id,actor_contact_id,request_id)
+    VALUES($1,$2,$3,'home',ARRAY['weekday_day','weekend'],'reported',$4,$5,$6)`, [ORG_ID, ticket, lease.id, lease.user, lease.contact, randomUUID()]);
+  return { ticket, job, token, vendor };
+}
+async function payment() {
+  const period = day(0).slice(0, 7) + "-01";
+  const invoice = (await db.query(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status)
+    VALUES($1,$2,$3,$4,$5,'TWD',$6,$6,'open') RETURNING id`, [ORG_ID, lease.property, lease.id, lease.contact, randomUUID(), period])).rows[0].id;
+  await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor)
+    VALUES($1,$2,1,'rent','Synthetic',1000,1000)`, [ORG_ID, invoice]);
+  return (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+    VALUES($1,$2,$3,$4,'TWD',1000,$5,'bank_transfer','submitted','tenant_portal',$6) RETURNING id::text`,
+  [ORG_ID, lease.property, lease.id, lease.contact, period, lease.user])).rows[0].id as string;
+}
+
+const settled = () => Promise.all(work);
+/** The save happens, but the Worker takes no work afterwards: what stays is the daily run's. */
+async function withoutSending<T>(save: () => Promise<T>): Promise<T> {
+  const ctx = globals[worker];
+  delete globals[worker];
+  try { return await save(); } finally { globals[worker] = ctx; }
+}
+const daily = () => runLinePushes({ env: process.env, origin: "https://staging.condola.app" });
+const now = (source: "payment" | "vendor_job" | "visit", id: string) => runLineSendNow(source, id, Date.now() + 8_000);
+async function appointment(result: Promise<{ status: string; appointmentId?: string }>) {
+  const r = await result;
+  assert.equal(r.status, "recorded");
+  return r.appointmentId!;
+}
+const propose = (r: Repair, start: string) => appointment(proposeVendorVisit(r.token, { requestId: randomUUID(), start, reason: null }));
+const staffPhone = (r: Repair, start: string) => appointment(recordStaffPhone(admin, { ticketId: r.ticket, requestId: randomUUID(), start }));
+async function respond(r: Repair, id: string, response: "accepted" | "change_requested") {
+  assert.equal(await respondTime(tenant, { ticketId: r.ticket, requestId: randomUUID(), appointmentId: id, response,
+    slots: response === "accepted" ? [] : ["weekday_evening"] }), "recorded");
+}
+/** kind: status or status/reason, oldest first. */
+async function rows(where: { ticket?: string; source?: string }) {
+  return (await db.query(`SELECT e.kind||':'||d.status||coalesce('/'||d.reason,'') AS row FROM app.b120_handoff_deliveries d
+    JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id JOIN app.b120_handoff_events e ON e.id=r.event_id
+    WHERE (e.ticket_id=$1 OR e.source_id=$2) AND d.reason IS DISTINCT FROM 'test' ORDER BY e.admitted_at,e.kind`,
+  [where.ticket ?? null, where.source ?? null])).rows.map(r => r.row as string);
+}
+const at = async (instant: string) => (await db.query(`SELECT to_char($1::timestamptz AT TIME ZONE $2,'YYYY-MM-DD HH24:MI') t`, [instant, timezone])).rows[0].t as string;
+const sentence = (p: Push) => p.text.split("\n")[0];
+const confirmed = async (instant: string) => `${propertyName}的到場時間 ${await at(instant)} 已確認。`;
+/** Nobody else's messages are waiting when a test ends, so that the next one counts only its own. */
+test.afterEach(async () => {
+  await settled();
+  await db.query("UPDATE app.b120_handoff_deliveries SET status='suppressed',reason='test' WHERE status='pending'");
+});
+
+test("B: a confirmed and a refused payment reach the payer right after the save; the daily run adds nothing", async () => {
+  const ok = await payment();
+  assert.equal((await confirmPayment(admin, ok)).status, "confirmed");
+  await settled();
+  assert.deepEqual(pushes.map(p => p.to), [people.get(lease.contact)]);
+  assert.match(sentence(pushes[0]), new RegExp(`^${company}已確認你 \\d+ 月的繳款 NT\\$10。$`));
+  assert.deepEqual(await rows({ source: ok }), ["payment_confirmed:sent"]);
+  const no = await payment();
+  await rejectPayment(admin, no, "Synthetic reason", { quiet: true, bell: true });
+  await settled();
+  assert.match(sentence(pushes[1]), new RegExp(`^${company}未能確認你 \\d+ 月的繳款回報，請查看原因。$`));
+  await daily();
+  assert.equal(pushes.length, 2, "one message for each payment");
+});
+
+test("X: the question about a visit time reaches the tenant right after the vendor sends it", async () => {
+  const r = await repair();
+  await propose(r, LATE1);
+  await settled();
+  assert.deepEqual(pushes.map(p => [p.to, sentence(p)]),
+    [[people.get(lease.contact), `${company}安排的師傅希望於 ${await at(LATE1)} 到場處理「漏水」，請確認是否方便。`]]);
+  await daily();
+  assert.equal(pushes.length, 1);
+});
+
+test("C: a new job reaches the vendor when staff approve what is shared", async () => {
+  const r = await repair({ shared: false, accepted: false });
+  await approveVendorSharing(admin, r.ticket, r.job, { description: "廚房水龍頭漏水", attachmentIds: [] });
+  await settled();
+  assert.deepEqual(pushes.map(p => [p.to, sentence(p)]), [[people.get(r.vendor), `${company}派給你一件維修：${propertyName}・漏水。`]]);
+  assert.ok(pushes[0].text.endsWith("/v/" + r.token));
+  await daily();
+  assert.equal(pushes.length, 1);
+});
+
+test("D: who is told of a confirmed visit time depends on who already knows it", async t => {
+  const told = async (r: Repair) => {
+    await settled();
+    return pushes.map(p => [p.to === people.get(r.vendor) ? "vendor" : p.to === people.get(lease.contact) ? "tenant" : "?", sentence(p)]).sort();
+  };
+  await t.test("the tenant accepts in the app: the vendor only", async () => {
+    const r = await repair();
+    const id = await withoutSending(() => propose(r, LATE1));
+    pushes = []; work = [];
+    await respond(r, id, "accepted");
+    assert.deepEqual(await told(r), [["vendor", await confirmed(LATE1)]]);
+  });
+  await t.test("staff record a phone call: both", async () => {
+    const r = await repair();
+    pushes = []; work = [];
+    await staffPhone(r, LATE1);
+    const text = await confirmed(LATE1);
+    assert.deepEqual(await told(r), [["tenant", text], ["vendor", text]]);
+    assert.deepEqual(await rows({ ticket: r.ticket }), ["vendor_time_confirmed:sent", "visit_agreed:sent"]);
+    // The vendor's bell shows it too. The tenant has the repair page.
+    assert.deepEqual((await db.query(`SELECT e.kind,r.persona FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.id=r.event_id
+      WHERE e.ticket_id=$1 AND e.kind LIKE '%time%'`, [r.ticket])).rows, [{ kind: "vendor_time_confirmed", persona: "vendor_job" }]);
+  });
+  await t.test("the vendor picks a time inside the offered hours: the tenant only", async () => {
+    const r = await repair();
+    pushes = []; work = [];
+    // The next Saturday at least a week away, 11:00 in Taipei.
+    const start = new Date(Date.parse(day(8) + "T03:00:00.000Z"));
+    while (start.getUTCDay() !== 6) start.setUTCDate(start.getUTCDate() + 1);
+    await propose(r, start.toISOString());
+    assert.deepEqual(await told(r), [["tenant", await confirmed(start.toISOString())]]);
+    assert.deepEqual(await rows({ ticket: r.ticket }), ["visit_agreed_in_slots:sent"]);
+  });
+  await t.test("the vendor records a phone call: nobody", async () => {
+    const r = await repair();
+    pushes = []; work = [];
+    await appointment(recordVendorPhone(r.token, { requestId: randomUUID(), start: LATE1 }));
+    await daily();
+    assert.deepEqual(await told(r), []);
+    assert.deepEqual(await rows({ ticket: r.ticket }), []);
+  });
+});
+
+/** The same change, once before the first try and once before the daily run: nothing goes out and the row is closed. */
+function notNeeded(name: string, arrange: () => Promise<{ source: "payment" | "vendor_job" | "visit"; id: string; ticket?: string; change: () => Promise<unknown>; expected: string[] }>) {
+  for (const path of ["right before the first try", "when the daily run picks it up"] as const) test(`not needed, ${path}: ${name}`, async () => {
+    const f = await withoutSending(arrange);
+    assert.equal((await rows({ ticket: f.ticket, source: f.id })).filter(row => row.endsWith(":pending")).length > 0, true, "a message is waiting");
+    await withoutSending(f.change);
+    if (path === "right before the first try") await now(f.source, f.id); else await daily();
+    assert.deepEqual(pushes, []);
+    const after = await rows({ ticket: f.ticket, source: f.id });
+    for (const row of f.expected) assert.ok(after.includes(row), `${row} in ${after.join(", ")}`);
+    await db.query("UPDATE contacts SET email='synthetic@example.invalid' WHERE id=$1", [lease.contact]);
+    try { await daily(); } finally { await db.query("UPDATE contacts SET email=NULL WHERE id=$1", [lease.contact]); }
+    assert.deepEqual(pushes, [], "nor later");
+    assert.deepEqual(await rows({ ticket: f.ticket, source: f.id }), after);
+  });
+}
+const NOT_NEEDED = "suppressed/not_needed";
+notNeeded("B, a confirmed payment that was voided since", async () => {
+  const id = await payment();
+  await confirmPayment(admin, id);
+  return { source: "payment", id, change: () => db.query("UPDATE payments SET status='reversed' WHERE id=$1", [id]), expected: [`payment_confirmed:${NOT_NEEDED}`] };
+});
+for (const [name, change] of [
+  ["answered in the app", (r: Repair, id: string) => respond(r, id, "accepted")],
+  ["answered on the phone, recorded by staff", (r: Repair) => staffPhone(r, LATE2)],
+  ["the repair is closed", (r: Repair) => db.query("UPDATE maintenance_tickets SET status='cancelled' WHERE id=$1", [r.ticket])],
+  ["a newer question took its place", (r: Repair) => propose(r, LATE2)],
+] as const) notNeeded(`X, ${name}`, async () => {
+  const r = await repair(), id = await propose(r, LATE1);
+  return { source: "visit", id, ticket: undefined, change: () => change(r, id), expected: [`visit_proposed:${NOT_NEEDED}`] };
+});
+for (const [name, change] of [
+  ["the job went to somebody else", async (r: Repair) => {
+    const other = (await db.query("INSERT INTO contacts(org_id,is_vendor,display_name) VALUES($1,true,'Other vendor') RETURNING id", [ORG_ID])).rows[0].id;
+    await db.query("UPDATE maintenance_tickets SET assigned_vendor_contact_id=$2 WHERE id=$1", [r.ticket, other]);
+  }],
+  ["the job was cancelled", (r: Repair) => db.query("UPDATE repair_vendor_jobs SET active=false,revoked_at=clock_timestamp() WHERE id=$1", [r.job])],
+] as const) notNeeded(`C, ${name}`, async () => {
+  const r = await repair({ shared: false, accepted: false });
+  await approveVendorSharing(admin, r.ticket, r.job, { description: "廚房水龍頭漏水", attachmentIds: [] });
+  return { source: "vendor_job", id: r.job, change: () => change(r), expected: [`dispatch_assigned:${NOT_NEEDED}`] };
+});
+for (const [name, change] of [
+  ["the tenant asks for another time", (r: Repair, id: string) => respond(r, id, "change_requested")],
+  ["the job was cancelled", (r: Repair) => db.query("UPDATE repair_vendor_jobs SET active=false,revoked_at=clock_timestamp() WHERE id=$1", [r.job])],
+  ["the repair is closed", (r: Repair) => db.query("UPDATE maintenance_tickets SET status='closed' WHERE id=$1", [r.ticket])],
+  ["the visit is over", async (_r: Repair, id: string) => {
+    // Three hours ago, although the message itself is new: the 72 hours aren't the only limit.
+    await db.query("ALTER TABLE app.b013_repair_appointments DISABLE TRIGGER USER");
+    try { await db.query("UPDATE app.b013_repair_appointments SET proposed_start=clock_timestamp()-interval '3 hours' WHERE id=$1", [id]); }
+    finally { await db.query("ALTER TABLE app.b013_repair_appointments ENABLE TRIGGER USER"); }
+  }],
+] as const) notNeeded(`D, ${name}`, async () => {
+  const r = await repair(), id = await staffPhone(r, LATE1);
+  return { source: "visit", id, ticket: r.ticket, change: () => change(r, id),
+    expected: [`vendor_time_confirmed:${NOT_NEEDED}`, `visit_agreed:${NOT_NEEDED}`] };
+});
+
+test("D: after a change only the newest time is sent", async () => {
+  const r = await repair();
+  await withoutSending(() => staffPhone(r, LATE1));
+  await withoutSending(() => staffPhone(r, LATE2));
+  await daily();
+  const text = await confirmed(LATE2);
+  assert.deepEqual(pushes.map(sentence), [text, text]);
+  assert.deepEqual(await rows({ ticket: r.ticket }), [`vendor_time_confirmed:${NOT_NEEDED}`, `visit_agreed:${NOT_NEEDED}`,
+    "vendor_time_confirmed:sent", "visit_agreed:sent"]);
+});
+
+test("the save never waits for LINE, and no database transaction is open while LINE is asked", async () => {
+  let release!: () => void;
+  const asked = new Promise<void>(resolve => { release = resolve; });
+  let reached!: () => void;
+  const reachedLine = new Promise<void>(resolve => { reached = resolve; });
+  answer = async () => { reached(); await asked; return 200; };
+  const id = await payment();
+  try {
+    assert.deepEqual(await confirmPayment(admin, id), { paymentId: id, status: "confirmed" });
+    await reachedLine;
+    const open = await db.query(`SELECT count(*)::int n FROM pg_stat_activity
+      WHERE datname=current_database() AND pid<>pg_backend_pid() AND state LIKE 'idle in transaction%'`);
+    assert.equal(open.rows[0].n, 0);
+  } finally { release(); }
+  await settled();
+  assert.deepEqual(await rows({ source: id }), ["payment_confirmed:sent"]);
+});
+
+test("LINE refuses, or nothing can be scheduled: the person sees the same answer, and the save stands", async t => {
+  const warn = t.mock.method(console, "warn", () => {});
+  answer = () => 400;
+  const refused = await payment();
+  assert.deepEqual(await confirmPayment(admin, refused), { paymentId: refused, status: "confirmed" });
+  await settled();
+  assert.equal(pushes.length, 1);
+  assert.doesNotMatch((await rows({ source: refused }))[0], /:sent/);
+  globals[worker] = { ctx: { waitUntil: () => { throw new Error("synthetic"); } } };
+  const unscheduled = await payment();
+  assert.deepEqual(await confirmPayment(admin, unscheduled), { paymentId: unscheduled, status: "confirmed" });
+  assert.deepEqual(await rows({ source: unscheduled }), ["payment_confirmed:pending"]);
+  answer = () => 200;
+  await daily();
+  assert.deepEqual(await rows({ source: unscheduled }), ["payment_confirmed:sent"]);
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments), [["line_send_now_not_scheduled"]]);
+});
+
+test("the sending after the save and the daily run at the same moment: one message", async () => {
+  answer = async () => { await new Promise(resolve => setTimeout(resolve, 300)); return 200; };
+  const id = await payment();
+  await confirmPayment(admin, id);
+  await Promise.all([settled(), daily(), daily()]);
+  assert.equal(pushes.length, 1);
+  assert.deepEqual(await rows({ source: id }), ["payment_confirmed:sent"]);
+});
+
+test("LINE's answer is lost: the next try has the same key, and LINE's 'already accepted' closes the message", async t => {
+  t.mock.method(console, "warn", () => {});
+  answer = () => { throw new Error("synthetic network failure"); };
+  const id = await payment();
+  await confirmPayment(admin, id);
+  await settled();
+  assert.deepEqual(await rows({ source: id }), ["payment_confirmed:pending"]);
+  await daily();
+  assert.equal(pushes.length, 1, "not while the first try may still be running");
+  await db.query("UPDATE app.b033_push_reservations SET started_at=started_at-interval '20 seconds' WHERE status='sending'");
+  answer = () => 409;
+  await daily();
+  assert.equal(pushes.length, 2);
+  assert.equal(pushes[1].key, pushes[0].key);
+  assert.deepEqual(pushes[1], pushes[0], "word for word the same request");
+  assert.deepEqual(await rows({ source: id }), ["payment_confirmed:sent"]);
+});
+
+test("cut off before anything was reserved: the daily run sends it, although its five minutes are long over", async () => {
+  const id = await payment();
+  await withoutSending(() => confirmPayment(admin, id));
+  const { recipient, claim } = (await db.query(`SELECT r.id recipient,d.claim_id claim FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r ON r.id=d.recipient_id
+    JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE e.source_id=$1`, [id])).rows[0];
+  await svc(null, c => c.query("SELECT app.b120_context($1,$2,true)", [ORG_ID, recipient]));
+  await db.query(`UPDATE notifications SET created_at=created_at-interval '9 hours',scheduled_for=scheduled_for-interval '9 hours'
+    WHERE id=(SELECT notification_id FROM app.b120_handoff_deliveries WHERE claim_id=$1)`, [claim]);
+  assert.deepEqual(await now("payment", id), [], "a second try right after the save isn't made");
+  await daily();
+  assert.equal(pushes.length, 1);
+  assert.deepEqual(await rows({ source: id }), ["payment_confirmed:sent"]);
+});
+
+test("read again right before sending: friend, consent, setting, role, allowed list, company switches, monthly limit", async t => {
+  const contact = () => lease.contact;
+  const cases: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
+    ["no friend any more", () => db.query("UPDATE line_account_links SET is_friend=false WHERE contact_id=$1", [contact()]),
+      () => db.query("UPDATE line_account_links SET is_friend=true WHERE contact_id=$1", [contact()])],
+    ["LINE messages turned off", () => db.query("UPDATE line_account_links SET notification_opt_in=false WHERE contact_id=$1", [contact()]),
+      () => db.query("UPDATE line_account_links SET notification_opt_in=true WHERE contact_id=$1", [contact()])],
+    ["result messages turned off", () => db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_result) VALUES($1,'tenant',$2,false)", [ORG_ID, contact()]),
+      () => db.query("DELETE FROM app.b120_handoff_preferences WHERE contact_id=$1", [contact()])],
+    ["not a tenant of this lease any more", () => db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [lease.id, contact()]),
+      () => db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease.id, contact()])],
+    ["not on the list of allowed people", () => setPlatform("line_push", { ...ON, allowed_contact_ids: [randomUUID()] }), allowPeople],
+    ["the company's rent messages off", () => orgFlags({ line_rent_push: false }), () => orgFlags({ line_rent_push: true })],
+    ["the platform's LINE messages off", () => setPlatform("line_push", { enabled: false, allowed_org_ids: [ORG_ID], allowed_contact_ids: [...people.keys()] }), allowPeople],
+  ];
+  for (const [name, off, on] of cases) await t.test(name, async () => {
+    const id = await payment();
+    await withoutSending(() => confirmPayment(admin, id));
+    await off();
+    try { await now("payment", id); assert.deepEqual(pushes, []); } finally { await on(); }
+  });
+  await t.test("the monthly limit is reached", async () => {
+    const used = Number((await db.query("SELECT count(*) n FROM app.b033_push_reservations")).rows[0].n);
+    process.env.LINE_PUSH_MONTHLY_LIMIT = String(Math.max(1, used - 1));
+    const id = await payment();
+    try { await confirmPayment(admin, id); await settled(); assert.deepEqual(pushes, []); }
+    finally { process.env.LINE_PUSH_MONTHLY_LIMIT = switches.LINE_PUSH_MONTHLY_LIMIT; }
+    assert.doesNotMatch((await rows({ source: id }))[0], /:sent/);
+  });
+});
+
+test("while one of the Worker's switches is off, a save starts nothing", async () => {
+  for (const key of ["LINE_PLATFORM_ENABLED", "B137_LINE_PUSH_ENABLED", "LINE_LIVE_TRANSPORT", "LINE_PUSH_QUOTA_GUARD", "LINE_PUSH_MONTHLY_LIMIT"] as const) {
+    delete process.env[key];
+    try { await confirmPayment(admin, await payment()); } finally { process.env[key] = switches[key]; }
+    assert.equal(work.length, 0, key);
+  }
+  assert.deepEqual(pushes, []);
+});
+
+test("another company's id, an unknown id and a sandbox reach nobody", async (t: TestContext) => {
+  assert.deepEqual(await now("payment", randomUUID()), []);
+  const id = await payment();
+  await withoutSending(() => confirmPayment(admin, id));
+  assert.deepEqual(await now("vendor_job", id), [], "a payment is no job");
+  assert.deepEqual(await now("visit", id), []);
+  for (const role of ["anon", "authenticated"]) await t.test(role, async () => {
+    assert.equal((await db.query(`SELECT has_function_privilege($1,'app.b120_line_of(text,uuid,boolean,text[],jsonb)','EXECUTE')
+      OR has_function_privilege($1,'app.b120_notice_restart(uuid,uuid)','EXECUTE') p`, [role])).rows[0].p, false);
+  });
+  assert.deepEqual(pushes, []);
+});

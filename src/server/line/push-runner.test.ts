@@ -101,7 +101,9 @@ test("F14 / OPR-AC1,2,5: handoffs use the bound policy before isolated OPR disco
     events.push("handoff");
     assert.equal(orgId, org);
     assert.equal(deps.origin, "https://staging.condola.app");
-    assert.deepEqual(deps.lineOnlyKinds, new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"]));
+    // Spec-Change: PLT-55, Ron 2026-12-23: two messages for the tenant about an agreed visit time.
+    assert.deepEqual(deps.lineOnlyKinds, new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed",
+      "visit_agreed", "visit_agreed_in_slots", "vendor_time_confirmed"]));
     return [];
   });
   const transport = createCapturedLineTransport({ mode: "accepted" });

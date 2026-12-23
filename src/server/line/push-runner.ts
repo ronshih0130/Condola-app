@@ -2,7 +2,7 @@ import { readLineConfig, type LineEnv } from "./config";
 import { runLineRentPushes, runV3RentPushes, type LineRecipientResolver } from "./rent-pushes";
 import { runLineRepairPushes, type RepairTargetResolver } from "./repair-push";
 import { runVendorDispatchPushes, type DispatchRecipientResolver } from "./dispatch-push";
-import { P01_HANDOFF_KINDS, runHandoffPushes } from "./handoff-pushes";
+import { P01_HANDOFF_KINDS, runHandoffPushes, runHandoffsNow, type HandoffSource } from "./handoff-pushes";
 import { handoffTransaction } from "./handoff-policy";
 import { bindFirstReleaseLinePolicy } from "./first-release-events";
 import { liveLineTransportReady, selectLineTransport } from "./live-transport";
@@ -13,6 +13,7 @@ import { reminderClock, type ReminderClock } from "../reminder-foundation";
 import { portalInviteOrigin } from "../portal-invite";
 import { runOwnerPaymentReminderPushes } from "./owner-payment-reminder-pushes";
 import { ownerReportKickOrigin } from "./owner-report-kick";
+import { sendNowOrigin } from "./send-now";
 import { svc } from "../db";
 
 /** Explicit null resolver for tests. */
@@ -147,6 +148,21 @@ export async function runOwnerReportKick(orgId: string, reportId: string, deadli
     resolveRecipient: laneResolvers(env, resolver, allowed).rent,
   });
   return result.results[0];
+}
+
+/** The waiting messages of one saved thing (send-now.ts). The same gates as runLinePushes, but no discovery: the SQL
+ * gate checks the company of that one thing. */
+export async function runLineSendNow(source: HandoffSource, id: string, deadline: number): Promise<string[]> {
+  const env = process.env;
+  const origin = sendNowOrigin();
+  if (!origin || !UUID.test(id) || !Number.isFinite(deadline) || Date.now() >= deadline) return [];
+  const allowed = await contactAllowlist(env);
+  if (!allowed || Date.now() >= deadline || !liveLineTransportReady(env)) return [];
+  const results = await runHandoffsNow(source, id, {
+    env, origin, deadline, transport: selectLineTransport(env),
+    resolveRecipient: laneResolvers(env, createLineRecipientResolver(env), allowed).rent,
+  });
+  return results.map(result => result.status);
 }
 
 const counted = (statuses: string[], processed = statuses.length) => ({

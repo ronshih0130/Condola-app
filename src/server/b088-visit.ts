@@ -4,6 +4,7 @@ import { brandV2Enabled } from "./brand-v2";
 import { svc } from "./db";
 import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
+import { scheduleLineSend } from "./line/send-now";
 import { parseTenantVisits, type SlotKind, type TenantVisit, type VisitInput } from "./b088-visit-rules";
 import type { Session } from "./types";
 
@@ -103,14 +104,16 @@ export function withdrawEntry(session: Session, input: { ticketId: string; reque
 }
 
 /** TEN-56-AC3 / AC9: 「可以」 (accepted, no slots) or 「換個時間」 (change_requested, slot kinds only). */
-export function respondTime(session: Session, input: {
+export async function respondTime(session: Session, input: {
   ticketId: string; requestId: string; appointmentId: string; response: "accepted" | "change_requested"; slots: SlotKind[];
 }) {
   if (!isUuid(input.ticketId) || !isUuid(input.requestId) || !isUuid(input.appointmentId)) throw new FlowError("errors.notFound");
-  if (input.response === "accepted" ? input.slots.length !== 0 : input.slots.length === 0) return Promise.resolve<VisitWriteResult>("rejected_invalid");
-  return gateway(session,
+  if (input.response === "accepted" ? input.slots.length !== 0 : input.slots.length === 0) return "rejected_invalid" as VisitWriteResult;
+  const saved = await gateway(session,
     "SELECT app.b088_respond_time($1::uuid,$2::uuid,$3::text,$4::uuid,$5::boolean,$6::uuid,$7::uuid,$8::uuid,$9::text,$10::text[]) AS r",
     [...context(session), input.ticketId, input.requestId, input.appointmentId, input.response, input.slots]);
+  if (saved === "recorded" && input.response === "accepted") scheduleLineSend("visit", input.appointmentId, session);
+  return saved;
 }
 
 /** Up to 20 of the lease's repairs: visit choice and time state only. Not admitted → throws (the page shows G-ERR). */

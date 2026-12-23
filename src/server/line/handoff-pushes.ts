@@ -55,8 +55,10 @@ export function handoffLiffUrl(liffId: string, orgId: string, path: string, pers
  if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: persona, next: path });
  return `https://liff.line.me/${encodeURIComponent(liffId)}?${new URLSearchParams({ org: orgId, next: path })}`;
 }
-/** B-137 P0.1: tenant payment results (TEN-53-AC7) and repair handoffs for the LINE-only runner. */
-export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"]);
+/** B-137 P0.1: tenant payment results (TEN-53-AC7) and repair handoffs for the LINE-only runner. All of them are also
+ * sent right after the save (runHandoffsNow); the daily run sends what is left. */
+export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed",
+ "visit_agreed", "visit_agreed_in_slots", "vendor_time_confirmed"]);
 
 // PLT-55 H3. Both send hooks run under dispatcher lock 33. The shared
 // authorization predicate also serves already-admitted Email.
@@ -85,15 +87,14 @@ async function pendingHandoff(c: Client, orgId: string, recipient: string, claim
  */
 async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: ReadonlySet<string>) {
  const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
- const results: { claimId: string; status: string }[] = [];
  const requested = [...kinds].filter(kind => P01_HANDOFF_KINDS.has(kind) && Object.hasOwn(SHARED_FIRST_RELEASE_LINE_EVENTS, kind));
- if (!readLineConfig(env).platformEnabled || requested.length === 0) return results;
+ if (!readLineConfig(env).platformEnabled || requested.length === 0) return [];
  const inScope = (kind: string, persona: string) => requested.includes(kind) && isFirstReleaseLineEvent(kind, persona);
  const limit = Math.max(1, Math.min(deps.limit ?? 25, 100));
  const rows = await transaction(null, async c => {
   await c.query("SAVEPOINT b120_discovery");
   try {
-   return (await c.query<{ claim_id: string; recipient_id: string; kind: string; persona: string }>(
+   return (await c.query<HandoffRow>(
     "SELECT * FROM app.b120_pending_line($1,$2,$3,$4,$5::jsonb)",
     [orgId, envV2, requested, limit, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows;
   } catch (error) {
@@ -103,15 +104,43 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
    return [];
   }
  });
+ return deliverLineOnly(orgId, rows, deps, inScope);
+}
+
+type HandoffRow = { claim_id: string; recipient_id: string; kind: string; persona: string };
+/** The payment, the vendor's job or the visit time (appointment) somebody has just saved. */
+export type HandoffSource = "payment" | "vendor_job" | "visit";
+
+/**
+ * Right after a save: the waiting LINE messages of that one thing, by the same steps, checks and limits as the daily
+ * run. app.b120_line_of returns only messages nobody has tried yet, finds the company itself, and closes a message
+ * whose reason is gone. It doesn't move the daily run's cursor. A row not started before the deadline stays waiting.
+ */
+export async function runHandoffsNow(source: HandoffSource, id: string, deps: HandoffDeps & { deadline: number }) {
+ const env = deps.env ?? process.env;
+ if (!readLineConfig(env).platformEnabled) return [];
+ const kinds = [...P01_HANDOFF_KINDS];
+ const rows = await handoffTransaction(env)(null, async c => (await c.query<HandoffRow & { org_id: string }>(
+  "SELECT * FROM app.b120_line_of($1,$2,$3,$4,$5::jsonb)",
+  [source, id, env.BRAND_V2 === "true", kinds, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows);
+ if (rows.length === 0) return [];
+ return deliverLineOnly(rows[0].org_id, rows, deps, (kind, persona) => P01_HANDOFF_KINDS.has(kind) && isFirstReleaseLineEvent(kind, persona));
+}
+
+async function deliverLineOnly(orgId: string, rows: HandoffRow[], deps: HandoffDeps, inScope: (kind: string, persona: string) => boolean) {
+ const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
+ const results: { claimId: string; status: string }[] = [];
+ const late = () => deps.deadline !== undefined && Date.now() >= deps.deadline;
  let skippedMissingOrigin = 0;
  for (const row of rows) {
+  if (late()) { results.push({ claimId: row.claim_id, status: "later" }); continue; }
   if (!inScope(row.kind, row.persona)) {
    results.push({ claimId: row.claim_id, status: "not_in_scope" }); continue;
   }
   try {
    const decided = await transaction(null, async c => {
     await c.query("SAVEPOINT b137_p01");
-    const undo = async (status: "not_in_scope" | "no_recipient" | "origin_unset") => { await c.query("ROLLBACK TO SAVEPOINT b137_p01"); return { status } as const; };
+    const undo = async (status: "not_in_scope" | "no_recipient" | "origin_unset" | "later") => { await c.query("ROLLBACK TO SAVEPOINT b137_p01"); return { status } as const; };
     const context = (await c.query<{ context: HandoffContext | null }>(
      "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context;
     if (!context || context.claimId !== row.claim_id || context.kind !== row.kind || context.persona !== row.persona
@@ -126,6 +155,9 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
     if (persona === "staff" || !channelId || !linkId || !liffId || !contactId) return undo("no_recipient");
     const target = await deps.resolveRecipient({ orgId, channelId, linkId, contactId }).catch(() => null);
     if (!target?.to) return undo("no_recipient");
+    if (late()) return undo("later");
+    // The notice may be left from a try that was cut off before anything was reserved.
+    await c.query("SELECT app.b120_notice_restart($1,$2)", [orgId, ctx.claimId]);
     return { status: "send" as const, ctx, content, persona, channelId, liffId, target };
    });
    if (decided.status === "origin_unset") {
@@ -155,6 +187,8 @@ async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: Read
 
 type HandoffDeps = {
  transport: Pick<LineTransport, "push">; resolveRecipient: LineRecipientResolver; env?: LineEnv; limit?: number; timeoutMs?: number; origin?: string;
+ /** Epoch milliseconds: no new message is started from then on (runHandoffsNow). */
+ deadline?: number;
  /** B-137 P0.1: LINE only, for these event kinds only (see runLineOnlyHandoffs). */
  lineOnlyKinds?: ReadonlySet<string>;
 };

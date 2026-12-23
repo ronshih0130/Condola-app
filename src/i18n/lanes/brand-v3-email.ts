@@ -33,11 +33,11 @@ export const eventCopy = {
   },
   "visit_agreed_in_slots": {
     "subject": "到場時間已確認",
-    "body": "{company}安排的師傅將於 {date} {time} 到場處理「{repair_label}」，在你方便的時段內。如不方便，可更改時間。"
+    "body": "{property}的到場時間 {date} {time} 已確認。"
   },
   "visit_agreed": {
     "subject": "到場時間已確認",
-    "body": "{company}安排的師傅將於 {date} {time} 到場處理「{repair_label}」。"
+    "body": "{property}的到場時間 {date} {time} 已確認。"
   },
   "handover_published": {
     "subject": "點交紀錄待你查看",
@@ -126,6 +126,14 @@ export const eventCopyEn = {
   dispatch_assigned: {
     subject: "New repair job",
     body: "{company} has assigned you a repair job: {property} · {item}.",
+  },
+  visit_agreed: {
+    subject: "Arrival time confirmed",
+    body: "The arrival time for {property}, {date} at {time}, is confirmed.",
+  },
+  visit_agreed_in_slots: {
+    subject: "Arrival time confirmed",
+    body: "The arrival time for {property}, {date} at {time}, is confirmed.",
   },
   vendor_time_confirmed: {
     subject: "Arrival time confirmed",

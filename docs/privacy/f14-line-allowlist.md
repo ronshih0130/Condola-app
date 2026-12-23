@@ -15,15 +15,15 @@ An event or recipient persona outside the allowlist for its delivery lane is sup
 | `dispatch_rescheduled` | Vendor | B-039 VEN-10, PLT-05; RD-08 repair progress |
 | `dispatch_cancelled` | Vendor | B-039 VEN-10, PLT-05; RD-08 repair progress |
 | `visit_proposed` | Tenant | PLT-55-AC1, TEN-56-AC8 (outside tenant's slots) |
-| `visit_agreed_in_slots` | Tenant | PLT-55-AC1, TEN-56-AC8 |
-| `visit_agreed` | Tenant | PLT-55-AC1, TEN-56-AC8 |
+| `visit_agreed_in_slots` | Tenant | PLT-55-AC1, TEN-56-AC8 (the vendor picked a time inside the tenant's slots) |
+| `visit_agreed` | Tenant | PLT-55-AC1, TEN-56-AC8 (staff recorded a time agreed by phone) |
 | `vendor_time_confirmed` | Vendor | B-120 PLT-55-AC1, VEN-30 |
 | `vendor_acceptance_recorded` | Vendor | B-120 PLT-55-AC1, MGT-152-AC4 |
 | `vendor_case_reopened` | Vendor | B-120 PLT-55-AC1, VEN-29-AC5 |
 | `owner_receipt_confirmation_requested` | Owner | RD-08 #458, #461; MGT-120-AC9; gap2 OPR first notice when the owner-direct payment report is submitted |
 | `owner_receipt_confirmation_reminder` | Owner | RD-08 #461; MGT-120-AC9; gap2 OPR one reminder 72 hours after submission |
 
-The two owner events are exclusive to the owner payment reminder (OPR) lane: a first notice on submission (OPR-AC1) and one reminder 72 hours later (OPR-AC2). Delivery requires the `owner_payment_reminders` flag, which defaults to false, and all existing OPR delivery gates. The shared B-033 lane, its expiry processing and its LINE-triggered Email fallback deny both kinds with `first_release_event_denied`, even when the OPR flag is enabled. The three `visit_*` keys are existing copy keys.
+The two owner events are exclusive to the owner payment reminder (OPR) lane: a first notice on submission (OPR-AC1) and one reminder 72 hours later (OPR-AC2). Delivery requires the `owner_payment_reminders` flag, which defaults to false, and all existing OPR delivery gates. The shared B-033 lane, its expiry processing and its LINE-triggered Email fallback deny both kinds with `first_release_event_denied`, even when the OPR flag is enabled. The three `visit_*` events are written by `app.b120_emit`.
 
 **AC14 clarification (CoS, tier 2, December 19).** The first-release allowlist restricts LINE pushes and their LINE-triggered fallback. Independently admitted legacy Email retains the existing B-028 recipient rules. Tenant `payment_reversed` and owner `repair_emergency_notice` retain mandatory legacy Email regardless of the personal PLT-55-AC5 switches, as on origin/main. Tenant `rent_manual` and `handover_published` honour the action switch, and owner `report_version_recorded` honours the result switch. In v1, `handover_published` goes by Email (including the independent B-120 Email path). Preference-suppressed legacy Email is recorded as terminal `skipped` with reason `preference`. An opted-out manual reminder claim closes at claim time, so re-enabling the switch cannot send that reminder later. Existing B-010 reminder claim ownership and B-120 handover Email admission still apply. An independent legacy event for an AC14 in-app-only kind (such as `repair_approval_requested`) remains barred from Email even when the B-120 ownership gate would release it.
 
