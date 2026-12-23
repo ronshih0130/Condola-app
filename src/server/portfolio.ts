@@ -1,7 +1,7 @@
 import { recordUsage, usageDedupeKey } from './usage-events';
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { typedAddressDisplay } from "@/property-address";
-import { maybe, one, tx } from "./db";
+import { many, maybe, one, tx } from "./db";
 import { FlowError } from "./errors";
 import { normalizeContactPhone, contactEmailChanged, contactReplaced } from "../lib/owner-contact";
 import { correctWizardLoginOn, lockContactInvitesOn, withdrawContactInvitesOn } from "./portal-invite";
@@ -345,25 +345,25 @@ export async function ensureOwner(client: Client, orgId: string, propertyId: str
     [ownerContactId, orgId],
   );
   if (!owner) throw new FlowError("errors.required");
-  const linked = await maybe<{ id: string }>(
+  // Two people choosing an owner at the same moment wait for each other, so the second one sees the first one's choice.
+  await client.query(`SELECT 1 FROM properties WHERE id = $1 AND org_id = $2 FOR NO KEY UPDATE`, [propertyId, orgId]);
+  const links = await many<{ mine: boolean; current: boolean }>(
     client,
-    `SELECT id::text FROM property_owners WHERE property_id = $1 AND owner_contact_id = $2`,
+    `SELECT po.owner_contact_id = $2 AS mine,
+            c.archived_at IS NULL AND (po.effective_to IS NULL OR po.effective_to > current_date) AS current
+       FROM property_owners po JOIN contacts c ON c.id = po.owner_contact_id AND c.org_id = po.org_id
+      WHERE po.property_id = $1`,
     [propertyId, ownerContactId],
   );
-  if (linked) return;
+  if (links.some((link) => link.mine && link.current)) return;
   // Until an owner can really be replaced (end date, reports, payouts), a second current owner is refused: the old
   // one would keep full access and both would be paid the same rent. An archived or ended owner is not in the way.
-  const other = await maybe<{ id: string }>(
-    client,
-    `SELECT po.id::text FROM property_owners po JOIN contacts c ON c.id = po.owner_contact_id AND c.org_id = po.org_id
-      WHERE po.property_id = $1 AND c.archived_at IS NULL
-        AND (po.effective_to IS NULL OR po.effective_to >= current_date) LIMIT 1`,
-    [propertyId],
-  );
-  if (other) throw new FlowError("errors.ownerReplace");
+  if (links.some((link) => link.current)) throw new FlowError("errors.ownerReplace");
+  if (links.some((link) => link.mine)) return;
+  // Any primary mark left belongs to an archived or ended owner; the property page would show no owner at all.
+  await client.query(`UPDATE property_owners SET is_primary = false WHERE org_id = $1 AND property_id = $2 AND is_primary`, [orgId, propertyId]);
   await client.query(
-    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary)
-     VALUES ($1, $2, $3, NOT EXISTS (SELECT 1 FROM property_owners WHERE property_id = $2 AND is_primary))`,
+    `INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary) VALUES ($1, $2, $3, true)`,
     [orgId, propertyId, ownerContactId],
   );
 }
@@ -399,8 +399,9 @@ async function ensureOwnerOrKeepEmpty(client: Client, orgId: string, propertyId:
  * Only a link the person saw and unticked goes; a link the page didn't show (an archived property, or one added since)
  * stays. A property that already has leases, expenses or statements keeps its owner. */
 async function syncOwnerProperties(client: Client, orgId: string, ownerId: string, propertyIds: string[], shownPropertyIds: string[] = []) {
-  const unique = [...new Set(propertyIds.filter(Boolean))];
+  const unique = [...new Set(propertyIds.filter(Boolean))].sort(); // one order for the locks
   for (const propertyId of unique) {
+    if (shownPropertyIds.includes(propertyId)) continue; // Linked when the page opened, and still ticked: nothing to add.
     const property = await maybe<{ id: string }>(
       client,
       `SELECT id::text FROM properties WHERE id = $1 AND org_id = $2 AND archived_at IS NULL`,

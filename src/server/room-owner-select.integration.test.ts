@@ -224,3 +224,27 @@ test("the owner page removes only a property it showed and the person unticked (
   await save([let_], [shown, let_]);
   assert.deepEqual(await mine(), all.filter(p => p !== shown), "an empty property ticked by mistake can still be unticked");
 });
+
+test("two people choosing an owner for the same empty property at once: one is linked, the other is told", async () => {
+  for (let round = 0; round < 5; round++) {
+    const tag = randomUUID().slice(0, 8), prop = await property(ORG_ID, `Race ${tag}`);
+    const people = [await owner(ORG_ID, `Race A ${tag}`), await owner(ORG_ID, `Race B ${tag}`)];
+    const save = async (id: string, i: number) => {
+      const email = `race-${i}-${tag}@example.test`;
+      await db.query(`UPDATE contacts SET email=$2 WHERE id=$1`, [id, email]);
+      return () => updateOwner(session, id, { name: `Race ${i}`, email, phone: "", propertyIds: [prop], shownPropertyIds: [] }).then(() => "ok", (error) => error instanceof FlowError ? error.key : String(error));
+    };
+    const saves = [await save(people[0], 0), await save(people[1], 1)];
+    assert.deepEqual((await Promise.all(saves.map((run) => run()))).sort(), ["errors.ownerReplace", "ok"]);
+    assert.equal((await links(prop)).length, 1);
+  }
+});
+
+test("the owner after an archived or ended one becomes the property's owner on its page", async () => {
+  const tag = randomUUID().slice(0, 8), prop = await property(ORG_ID, `After ${tag}`), old = await owner(ORG_ID, `Old ${tag}`), next = await owner(ORG_ID, `Next ${tag}`);
+  await link(ORG_ID, prop, old); const email = `after-${tag}@example.test`;
+  await db.query(`UPDATE property_owners SET is_primary=true, effective_from=current_date-30, effective_to=current_date WHERE property_id=$1`, [prop]);
+  await db.query(`UPDATE contacts SET email=$2 WHERE id=$1`, [next, email]);
+  await updateOwner(session, next, { name: `Next ${tag}`, email, phone: "", propertyIds: [prop], shownPropertyIds: [] });
+  assert.deepEqual((await links(prop)).filter((row) => row.primary).map((row) => row.owner), [next]);
+});
