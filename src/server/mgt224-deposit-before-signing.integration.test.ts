@@ -318,9 +318,12 @@ test("MGT-224-AC5: void the part from before the signing: it is open. Void the p
   assert.deepEqual(await afterConfirm(payment), { amountMinor: String(REST), recordedMinor: "0", rest: true, canRecord: true });
 });
 
+/** Only an imported lease's agreed deposit can be corrected after it began (MGT-201). Here just the amounts change, without that lease's own checks. */
+const agree = (leaseId: string, rent: number, deposit: number) => h.db.query(`BEGIN; SET LOCAL session_replication_role=replica;
+  UPDATE leases SET rent_amount_minor=${rent}, deposit_amount_minor=${deposit} WHERE id='${leaseId}'; COMMIT`);
 /** 14,000 before the signing and 6,000 on the bill, then something changes. After every step: what is open on no bill, what still comes with
  * the bill, and whether staff are asked to record it. The two amounts are always what is agreed minus everything recorded. */
-type Step = [does: string, run: (lease: string, first: string) => Promise<unknown>, open: number, unrecorded: number, asks: boolean];
+type Step = [does: string, run: (lease: string, first: string) => Promise<unknown>, open: number, unrecorded: number, asks: boolean, agreed?: number];
 const later: Record<string, Step[]> = {
   "the first receipt is corrected to the whole deposit": [
     ["bill paid", lease => pay(lease), 0, REST, true],
@@ -357,15 +360,22 @@ const later: Record<string, Step[]> = {
     ["13,000 of 16,000 paid", lease => pay(lease, 1300000), 0, REST, false],
     ["recorded 3,000", lease => record(lease, 300000), 0, 300000, false],
     ["voided", voidReceipt, PART, 300000, false]],
+  "the agreed deposit is raised to 25,000": [
+    ["raised, bill unpaid", lease => agree(lease, 1300000, 2500000), 500000, REST, false, 2500000],
+    ["bill paid", lease => pay(lease), 500000, REST, true, 2500000],
+    ["the bill's part recorded", lease => record(lease, REST), 500000, 0, false, 2500000]],
+  "the agreed deposit is lowered to 18,000": [
+    ["lowered, bill unpaid", lease => agree(lease, RENT, 1800000), 0, 400000, false, 1800000],
+    ["bill paid", lease => pay(lease), 0, 400000, true, 1800000]],
 };
 for (const [name, steps] of Object.entries(later)) test(`MGT-224-AC3/AC5: ${name}: nobody is asked for more than is missing`, async t => {
   const { lease, receipts: [first] } = await active("a paper contract", PART);
-  for (const [does, run, open, unrecorded, asks] of steps) {
+  for (const [does, run, open, unrecorded, asks, agreed = DEPOSIT] of steps) {
     await run(lease, first);
     assert.deepEqual(await tab(lease), { open: String(open), unrecorded: String(unrecorded), bill: asks ? String(REST) : null }, does);
     const recorded = Number((await h.db.query(`SELECT coalesce(sum(x.amount_minor),0) AS sum FROM app.deposit_receipt_heads d
       JOIN app.deposit_receipts x ON x.id=d.current_revision_id WHERE d.lease_id=$1 AND x.event_type='receipt'`, [lease])).rows[0].sum);
-    assert.equal(open + unrecorded, Math.max(DEPOSIT - recorded, 0), does);
+    assert.equal(open + unrecorded, Math.max(agreed - recorded, 0), does);
     t.diagnostic(`${name} | ${does} | recorded ${recorded / 100} | open on no bill ${open / 100} | comes with the bill ${unrecorded / 100}${asks ? " | staff are asked to record it" : ""}`);
   }
 });
