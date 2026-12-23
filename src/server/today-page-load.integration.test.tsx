@@ -400,7 +400,7 @@ test("合併的數字讀取失敗、重讀前角色改了：每個數字照新�
     const watched = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
       if (changed || !String(args[0]).includes(NUMBERS)) return Reflect.apply(original, this, args);
       changed = true;
-      return query("UPDATE org_members SET role = $3::org_role WHERE org_id = $1 AND user_id = $2", [ORG_ID, session.userId, now])
+      return query("UPDATE org_members SET status = 'active', role = $3::org_role WHERE org_id = $1 AND user_id = $2", [ORG_ID, session.userId, now])
         .then(() => Reflect.apply(original, this, ["SELECT 1/0"]));
     } as never);
     let load: Load;
