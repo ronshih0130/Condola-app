@@ -26,7 +26,7 @@ let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
 let reads: typeof import("./report-left-over"), rules: typeof import("./report-left-over-rules");
 let m1: string, m2: string;
 const insert = async (sql: string, values: unknown[]) => (await query<{ id: string }>(`${sql} RETURNING id::text`, values)).rows[0].id;
-const major = (minor: unknown) => Number(minor) / 100, month = (value: string) => `${Number(value.slice(5))} 月`, day = (value: string) => `${Number(value.slice(5, 7))}/${Number(value.slice(8))}`;
+const month = (value: string) => `${Number(value.slice(5))} 月`, day = (value: string) => `${Number(value.slice(5, 7))}/${Number(value.slice(8))}`;
 
 test.before(async () => {
   const missing = () => assert.fail("nobody reads what a report couldn't deduct");
@@ -109,14 +109,14 @@ const line9 = async (expense: string) => {
   assert.ok(found && found !== "unreadable");
   return found.get(expense)!.map(item => rules.plainText(rules.expenseLeftText(item, `${m1}-10`, "zh-TW")));
 };
-const one = "公司當月收到的房租不足以扣完。此筆不會自動扣在下個月，請與屋主另行處理。", several = "公司當月收到的房租不足以扣完。未扣的金額不會自動扣在下個月，請與屋主另行處理。";
+const one = "公司當月收到的房租不足以扣完。此筆不會自動扣在下個月，請與屋主另行處理。";
 const unpaid = (amount: string, at = m1) => `尚有 NT$${amount} 房租未繳。如果在 ${month(at)}內收到，請先記錄或確認款項，再產生報表，才能用來扣除。`;
 const cost = (f: Home, what: string, on: string, total: string, deducted: string, left: string) => `Home ${f.name}1F：${what}（${day(on)}）NT$${total}，這份報表扣了 NT$${deducted}，尚有 NT$${left} 未扣。`;
 
 test("no rent at all: the whole cost is left, and the next month starts without it", async () => {
   const f = await home("empty"), at = `${m1}-10`, expense = await spend(f, 3000, at);
   assert.deepEqual(await line9(expense), [], "not issued yet");
-  const { id, said } = await issue(f);
+  const { said } = await issue(f);
   assert.deepEqual(said, ["尚有 NT$3,000 未扣", cost(f, "Repair empty", at, "3,000", "0", "3,000"), one, unpaid("12,000")]);
   assert.deepEqual(await line9(expense), [`${month(m1)}的報表扣了 NT$0，尚有 NT$3,000 未扣`]);
   await pay(f, 12000, `${m2}-05`);

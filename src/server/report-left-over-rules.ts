@@ -50,8 +50,7 @@ export function reportLines({ lines, report }: Pick<StoredReport, "lines" | "rep
   const found = all.map(cost => ({ cost, line: lines.find(line => line.expenseId === cost.id) }));
   if (found.some(({ line }) => !line)) return null;
   return [...lines.filter(line => line.expenseId === null).map(plain), ...found.map(({ cost, line }): LeftLine => {
-    const { assessed: _, applied: __, ...facts } = line!;
-    return { ...facts, total: String(cost.amount), deducted: String(applied.get(cost.id) ?? zero), left: String(cost.open + (more.get(cost.id) ?? zero)) };
+    return { ...plain(line!), total: String(cost.amount), deducted: String(applied.get(cost.id) ?? zero), left: String(cost.open + (more.get(cost.id) ?? zero)) };
   })];
 }
 export const stillOpen = (lines: LeftLine[]) => lines.filter(line => BigInt(line.left) > zero);
