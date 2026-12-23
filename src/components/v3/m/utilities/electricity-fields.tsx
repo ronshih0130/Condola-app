@@ -74,9 +74,9 @@ export function ElectricityFields({ copy, labels, kind, spaces, registered, sums
         <input type="hidden" name="spaceId" value={space.id} />
         <input type="hidden" name="kwh" value={kind === "whole" && (again === "second" || one) ? "" : space.kwh} />
         <div className="grid2">
-          {/* The last registered figure says nothing about sums, nor the last sum about one meter. */}
+          {/* The whole unit's last registered figure says nothing about sums, nor the last sum about one meter. A room's is its own. */}
           <PrevReading testId={`kwh-prev-${space.name}`} label={`${space.name} ${labels.prev}`} placeholder={labels.prev} value={value(`prev:${space.id}`)} onChange={type(`prev:${space.id}`)}
-            last={space.last?.sums === twoMeters ? space.last : null} />
+            last={kind !== "whole" || space.last?.sums === twoMeters ? space.last : null} />
           <input className="inp" name="currKwh" data-testid={`kwh-curr-${space.name}`} inputMode="decimal" value={value(`curr:${space.id}`)} onChange={event => type(`curr:${space.id}`)(event.target.value)}
             placeholder={labels.curr} aria-label={`${space.name} ${labels.curr}`} />
         </div>

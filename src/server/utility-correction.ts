@@ -98,7 +98,7 @@ export async function confirmElectricityReview(session: Session, runId: string, 
     }
     if (row.base !== await stateOf(client, session.orgId, runId)) throw new FlowError("errors.utilityStale");
     const bill = await registeredBill(client, session.orgId, runId);
-    await prepareUtilityRun(session, row.typed, { client, review: id, seen: row.shown.inputs.order?.seen ?? {} });
+    await prepareUtilityRun(session, row.typed, { client, review: id, shown: { seen: row.shown.inputs.order?.seen ?? {}, sums: row.shown.inputs.order?.sums } });
     // A tenant who moved in or out, another payer, another month of the owner's report: not what was shown.
     if (figures(await shownNow(client, session, runId, bill?.amountMinor ?? null)) !== figures(row.shown)) throw new FlowError("errors.utilityStale");
     const { changed } = await confirmUtilityRun(session, runId, { client });

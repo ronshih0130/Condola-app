@@ -6,7 +6,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { ElectricityFields } from "../components/v3/m/utilities/electricity-fields";
-import { ReadingRefusal, readingRefusal } from "../components/v3/m/utilities/reading-refusal";
+import { ReadingOverlap, ReadingRefusal, readingRefusal } from "../components/v3/m/utilities/reading-refusal";
 import { makeT } from "../i18n";
 import * as again from "../i18n/lanes/brand-v3-electricity-again";
 import * as copy from "../i18n/lanes/brand-v3-reading";
@@ -20,12 +20,12 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|"
 const requireHere = createRequire(import.meta.url);
 
 /** 電費登記 itself, with its data given here. */
-async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true } | null = null, others = 0, review: object | null = null) {
+async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true; twoMeters?: boolean } | null = null, others = 0, review: object | null = null) {
   const noop = () => null;
   const space = { unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", space_id: ROOM, space_label: "A", method: "by_reading", rate: "4", lease_id: null, tenant: null };
   // The list has 48 units a page; this one is the last of them, and is listed as well when it is asked for.
   const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked);
-  const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4,
+  const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4, twoMeters: run.twoMeters === true,
     correctionSpaces: run.open ? [space] : [], correctionAvailable: !!run.open, correctionBillMajor: null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
     lines: [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
   const mocks: Record<string, unknown> = {
@@ -39,7 +39,7 @@ async function page(reading: ReadingView | null, params: Record<string, string> 
     "@/server/taipower-bill": { taipowerView: async () => null }, "@/server/taipower-action": {},
     "@/server/utility-posting": { listUtilityBoard: async (...args: unknown[]) => ({ spaces: spaces(args[7] as string | undefined), runs: [], page: 1, runPage: 1, hasMore: false, runHasMore: false }), utilityRunDetail: async () => detail },
     "@/components/v3/m/utilities/electricity-fields": { ElectricityFields }, "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { registeredMonth: async () => null, electricityReview: async (_: unknown, runId: string, id?: string) => review && runId === RUN && id === "review" ? { ...review, detail: { ...detail, run: { ...detail!.run, status: "pending_repost" } } } : null },
-    "@/components/v3/m/utilities/reading-refusal": { ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading },
+    "@/components/v3/m/utilities/reading-refusal": { ReadingOverlap, ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading },
     "@/server/utility-last-reading": { readingView: async (_: unknown, request: { typed?: string; rate?: string; error?: string }) => { asked.push(request); return reading && { ...reading, rate: reading.rate ?? (request.error ? request.rate ?? null : null) }; } },
   };
   const { outputText } = ts.transpileModule(readFileSync("src/app/m/rent/utilities/page.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } });
@@ -148,6 +148,35 @@ test("out of order, the review warns when the month starts below the last regist
   const html = await page(view({ last: {}, below: [ROOM] }), {}, { status: "draft", previousKwh: 1070 });
   assert.equal(html.match(/data-testid="reading-differs"/g)?.length, 1);
   assert.equal(field(html, "kwh-prev-A"), "1070");
+});
+
+test("MGT-219-AC5: readings that overlap a registered month say which one, once a room, beside the sentence about the start only when that differs too", async () => {
+  const zh = "|A：度數與2026 年 10 月的電費有部分重疊。|如果更換過電表，且度數正確，即可繼續。如果沒有更換，請核對兩個月的度數；如果都正確，請先聯絡租多啦，以免重複收費。 |聯絡租多啦|";
+  const shown = (html: string) => [html.match(/data-testid="reading-differs"/g)?.length ?? 0, ...[...html.matchAll(/<div[^>]*data-testid="reading-overlaps">[\s\S]*?<\/div>/g)].map(one => text(one[0]))];
+  const last = { [ROOM]: { kwh: 1080, month: "2026-11", sameTenant: true, blank: true as const } }, overlaps = { [ROOM]: ["2026-10"] };
+  const only = await page(view({ last, overlaps }), {}, { status: "draft", previousKwh: 1080 });
+  assert.deepEqual(shown(only), [0, zh]);
+  assert.match(only, /<i>confirm/, "nobody is stopped");
+  assert.deepEqual(shown(await page(view({ last, overlaps }), {}, { status: "draft", previousKwh: 1070 })), [1, zh]);
+  assert.deepEqual(shown(await page(view({ last }), {}, { status: "draft", previousKwh: 1070 })), [1]);
+  assert.deepEqual(shown(await page(view({ last, overlaps }), {}, { status: "posted", previousKwh: 1070 })), [0], "registered already");
+  assert.deepEqual(shown(await page(view({ last: {}, overlaps: { [ROOM]: ["2026-10", "2027-01"] } }), {}, { status: "draft", previousKwh: 1080 })),
+    [0, zh.replace("重疊。|", "重疊。|A：度數與2027 年 1 月的電費有部分重疊。|")], "an earlier and a later month, once the way on");
+  assert.equal(text(renderToStaticMarkup(<ReadingOverlap locale="en" label="A" months={["2026-10"]} />)), "|A：These readings partly overlap those registered for October 2026.|If the meter was replaced and the readings are correct, you can continue. If it wasn&#x27;t, check the readings of both months. If both are correct, contact Condola support first, so that nothing is charged twice. |Contact Condola support|");
+});
+
+test("a later month registered since the review overlaps it: what happened, and to review again; no figure of that month to continue from", async () => {
+  const html = await page(view({ order: { kind: "since", month: "2026-12", other: "2027-01", runId: RUN, spaces: [ROOM] } }), { error: "errors.utilityOrder" }, { status: "draft", previousKwh: 1080 });
+  const notice = html.match(/<div[^>]*data-testid="reading-order">[\s\S]*?<\/div>/)![0];
+  assert.equal(text(notice), "|Synthetic · 1F · A|2026 年 12 月試算後，2027 年 1 月的電費已登記，兩個月的度數重疊，再確認會重複收費。|如果更換過電表，且兩個月的度數都正確，請重新試算並確認登記電費。|如果沒有更換電表，請核對兩個月的度數。|");
+});
+
+test("MGT-220: a room's last figure stays its own beside two main meters: filled in, compared and warned about", async () => {
+  const last = { [ROOM]: { kwh: 1100, month: "2026-11", sameTenant: true } }, reading = view({ last, sums: "2026-11" });
+  const html = await page(reading);
+  assert.equal(field(html, "kwh-prev-A"), "1100");
+  assert.match(text(html), /上次登記：2026 年 11 月，1100 度/);
+  for (const twoMeters of [true, false]) assert.match(await page(reading, {}, { status: "draft", previousKwh: 1080, twoMeters }), /reading-differs/);
 });
 
 test("a reading below the billed one, and the price check, say how to go on", async () => {

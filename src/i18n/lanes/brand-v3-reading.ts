@@ -14,6 +14,9 @@ const zh = {
   filledOther: "已帶入上次登記的本期度數。租客已不同，請確認是否為本期開始時的度數。",
   source: "上次登記：{month}，{kwh} 度",
   differs: "上期度數與上次登記不同，這期帳單不會接續上次的度數。",
+  // MGT-219-AC5: {other} is a month, earlier or later, whose readings overlap these. One sentence per month.
+  overlaps: "度數與{other}的電費有部分重疊。",
+  overlapsCheck: "如果更換過電表，且度數正確，即可繼續。如果沒有更換，請核對兩個月的度數；如果都正確，請先聯絡租多啦，以免重複收費。",
   // MGT-219: {this} is the month on the page, {other} the other one. AC1.
   order: "{other}的電費已從相同的上期度數登記，再確認會重複收費。",
   orderDo: "請先到{other}的電費登記，將上期度數改為{this}的本期度數，重新試算並確認登記電費，再回來確認{this}。",
@@ -44,6 +47,8 @@ const en: typeof zh = {
   filledOther: "Filled in from the last registered reading. The tenant is different now, so check that this was the reading at the start of this month.",
   source: "Last registered: {month}, {kwh} kWh",
   differs: "This differs from the last registered reading, so this bill won't continue from it.",
+  overlaps: "These readings partly overlap those registered for {other}.",
+  overlapsCheck: "If the meter was replaced and the readings are correct, you can continue. If it wasn't, check the readings of both months. If both are correct, contact Condola support first, so that nothing is charged twice.",
   order: "{other} is already registered from the same previous reading. Confirming would charge the same electricity twice.",
   orderDo: "First open the {other} registration, change its previous reading to {this}'s current reading, review it and confirm it. Then come back and confirm {this}.",
   orderNext: "Go to the {other} registration",

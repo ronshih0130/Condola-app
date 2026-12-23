@@ -98,7 +98,7 @@ export type UtilityRunInput = {
 };
 
 /** MGT-220: the correction of a registration is worked out and confirmed in one transaction, the caller's (utility-correction.ts). */
-export type WithinCorrection = { client: Client; /** The confirmed 試算, and the months it had shown. */ review?: string; seen?: ReviewOrder["seen"] };
+export type WithinCorrection = { client: Client; /** The confirmed 試算, and what it had shown of the other months. */ review?: string; shown?: Pick<ReviewOrder, "seen" | "sums"> };
 /** The work in the caller's transaction, or in one of its own. */
 const work = <T>(session: Session, within: WithinCorrection | undefined, run: (client: Client) => Promise<T>): Promise<T> =>
   within ? run(within.client) : tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", () => run(client)), scope(session));
@@ -392,6 +392,8 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     const ancestry = prior ? await lockArchiveAncestry(client,session.orgId,{kind:'unit',id:input.unitId},false) : await admitActiveArchiveAncestry(client, session.orgId, {kind:"unit",id:input.unitId});
     await assertCurrentArchiveCaller(client, session);
     if (input.sourceRunId && (!isUuid(input.sourceRunId) || input.sourceRunId !== prior?.id)) throw new FlowError('errors.notFound');
+    // MGT-220-AC1: a registered month is only replaced by a correction, which names it. Registered from here on: refused below, under the lock.
+    if (v3 && prior && !input.sourceRunId) throw new FlowError("errors.utilityAgain");
     const unit = await maybe<{
       id: string;
       property_id: string;
@@ -696,7 +698,7 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
     if(prior && (!existing || existing.id!==prior.id || meter.id!==prior.meter_id || !['posted','pending_repost'].includes(existing.status)))throw new FlowError('errors.notFound');
     // A run confirmed after the correction check above (prior read before this row lock) must go through the correction
     // path, which takes its utility-post lock and releases its complete-bill registrations first: refuse, a retry does.
-    if (!prior && existing && ['posted','pending_repost'].includes(existing.status)) throw new FlowError("errors.utilityState");
+    if (!prior && existing && ['posted','pending_repost'].includes(existing.status)) throw new FlowError(v3 ? "errors.utilityAgain" : "errors.utilityState");
     // 3.0: the same reading typed in both fields is a month of 0 kWh, also for a whole unit (the meter is still below a figure
     // that was already billed). Its bill row needs a usage above zero, as an even split without a total does.
     const zeroMonth = v3 && !evenMode && usageMilli === 0 && meterRows.every(({ space }) => readingBySpace.get(space.space_id)?.currentKwh != null);
@@ -782,9 +784,9 @@ export async function prepareUtilityRun(session: Session, input: UtilityRunInput
       ...(taipowerPayer ? { taipower: { payer: taipowerPayer, billMinor: enteredBill } satisfies TaipowerRecord } : {}),
       ...(v3 && input.twoMeters ? { meters: 2 } : {}),
     };
-    const order = v3 && reviewOrder(await meterMonths(client, session.orgId, meter.id), input.periodStart, inputs, prior && existing ? { ...existing, month: input.periodStart } : undefined);
+    const order = v3 && reviewOrder(await meterMonths(client, session.orgId, meter.id), unit.id, input.periodStart, inputs, prior && existing ? { ...existing, month: input.periodStart } : undefined);
     // Confirming a correction works it out again: what counts is what its 試算 had shown, not what is registered by now.
-    const review = order ? { ...inputs, order: { ...order, ...(within?.seen && { seen: within.seen }) }, ...(within?.review && { review: within.review }) } : inputs;
+    const review = order ? { ...inputs, order: { ...order, ...(within?.shown && { seen: within.shown.seen, sums: within.shown.sums }) }, ...(within?.review && { review: within.review }) } : inputs;
     const runId = existing
       ? existing.id
       : (
@@ -940,10 +942,10 @@ const meterMonths = (client: Client, orgId: string, meterId: string) => many<Met
  * registered the other month first has committed by then, and this statement sees it.
  */
 async function assertNotChargedTwice(client: Client, orgId: string, runId: string) {
-  const own = await one<MeterMonth & { meter: string }>(client, "SELECT id::text, status::text, period_start::text AS month, inputs, meter_id::text AS meter FROM utility_allocation_runs WHERE org_id = $1 AND id = $2", [orgId, runId]);
+  const own = await one<MeterMonth & { meter: string; unit: string }>(client, "SELECT id::text, status::text, period_start::text AS month, inputs, meter_id::text AS meter, unit_id::text AS unit FROM utility_allocation_runs WHERE org_id = $1 AND id = $2", [orgId, runId]);
   const months = await meterMonths(client, orgId, own.meter);
   if (secondMeterSince(own, months)) throw new FlowError("errors.utilityStale");
-  if (chargedTwice(own, months).length) throw new FlowError("errors.utilityOrder");
+  if (chargedTwice(own, months, own.unit).length) throw new FlowError("errors.utilityOrder");
 }
 
 export async function confirmUtilityRun(session: Session, runId: string, within?: WithinCorrection) {

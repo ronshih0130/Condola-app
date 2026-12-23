@@ -262,6 +262,66 @@ test("a later month reviewed with one meter, while the earlier one becomes two: 
   assert.equal((await readingView(admin, { unitId: x.unit, spaceIds: x.spaces, month: M3 }))!.sums, M2, "the reminder goes on");
 });
 
+test("a correction reviewed with one meter, while the month before becomes two: refused at 確認登記電費, which works it out again", async () => {
+  const x = await home();
+  await register(x, M1, FIRST);
+  const run = await register(x, M2, { pairs: [[1120, 1200]] }), { review: id } = await review(x, M2, { pairs: [[1120, 1210]] }, "correct");
+  await again(x, M1, { pairs: [[1500, 1660]], bill: 1600 }, "second");
+  const before = await state(x);
+  await assert.rejects(confirmElectricityReview(admin, run, id!), flow("errors.utilityStale"));
+  assert.deepEqual(await state(x), before);
+  await again(x, M2, { pairs: [[1120, 1210]] }, "correct");
+});
+
+/** What the page names beside a review, per room or for the whole unit. */
+const named = async (x: Home, month: string, run?: string, id?: string | null) => (await readingView(admin, { unitId: x.unit, spaceIds: x.spaces, month, reviewed: id ? (await electricityReview(admin, run!, id))!.inputs : undefined }))!.overlaps;
+/** Tenant kWh on the next bill, at NT$5. */
+const kwh = async (x: Home) => Number((await rows<{ n: string }>(`SELECT coalesce(sum(g.amount_minor),0)/500 AS n FROM app.j32_electricity_registrations g JOIN utility_allocation_runs r ON r.id=g.run_id
+  WHERE r.unit_id=$1 AND NOT EXISTS (SELECT 1 FROM app.j32_electricity_withdrawals w WHERE w.registration_id=g.id)`, [x.unit]))[0].n);
+
+test("a room's readings are its own, however many main meters there are: compared with every other month", async t => {
+  const order = flow("errors.utilityOrder"), room = (prev: number, curr: number, twoMeters?: boolean): Typed => ({ pairs: [[prev, curr], [0, 0]], total: 200, twoMeters }), lines: string[] = [];
+  // June 0 to 60, August 60 to 90. The total of June was wrong: corrected with the second meter, with the room's same readings.
+  const x = await home("rooms"), [a] = x.spaces;
+  await register(x, M1, room(0, 60));
+  await register(x, M3, room(60, 90));
+  await again(x, M1, room(0, 60), "second");
+  const july = await review(x, M2, room(60, 80));
+  await assert.rejects(confirmUtilityRun(admin, july.runId), order, "August has 60 to 90 already");
+  assert.equal(await kwh(x), 90);
+  const other = await review(x, M2, room(70, 80));
+  assert.deepEqual(await named(x, M2), { [a]: [M3] });
+  lines.push(`June 0-60 (two meters), August 60-90, July 60-80: ${await kwh(x)} kWh`);
+  assert.equal(other.runId, july.runId);
+
+  // June 0 to 60 with two meters, July typed 0 to 90 with one.
+  const y = await home("rooms");
+  await register(y, M1, room(0, 60, true));
+  const { runId } = await review(y, M2, room(0, 90));
+  assert.deepEqual(await named(y, M2), { [y.spaces[0]]: [M1] });
+  const view = (await readingView(admin, { unitId: y.unit, spaceIds: y.spaces, month: M2 }))!;
+  assert.deepEqual([view.sums, view.last[y.spaces[0]]], [M1, { kwh: 60, month: M1, sameTenant: true }], "the main meter's sum, the room's own figure");
+  await review(y, M2, room(60, 90));
+  assert.equal(await named(y, M2), undefined);
+  await confirmUtilityRun(admin, runId);
+  lines.push(`June 0-60 (two meters), July 60-90: ${await kwh(y)} kWh`);
+  assert.equal(await kwh(y), 90);
+
+  // What is refused as a correction is refused as the second meter.
+  const z = await home("rooms");
+  const june = await register(z, M1, room(0, 60));
+  await register(z, M2, room(60, 90));
+  for (const answer of ["correct", "second"] as const) {
+    const { review: id } = await review(z, M1, room(60, 80), answer);
+    await assert.rejects(confirmElectricityReview(admin, june, id!), order, answer);
+    assert.deepEqual((await readingView(admin, { unitId: z.unit, spaceIds: z.spaces, month: M1, error: "errors.utilityOrder", reviewed: (await electricityReview(admin, june, id!))!.inputs }))!.order, { kind: "later", month: M1, other: M2, runId: (await registeredMonth(admin, z.unit, M2))!, spaces: [z.spaces[0]] });
+    const partly = await review(z, M1, room(0, 70), answer);
+    assert.deepEqual(await named(z, M1, june, partly.review), { [z.spaces[0]]: [M2] }, answer);
+  }
+  assert.equal(await kwh(z), 90);
+  lines.forEach(line => t.diagnostic(line));
+});
+
 test("MGT-220-AC7: a cost in an issued report: another amount or none is refused at 試算, the same amount goes through", async () => {
   const x = await home();
   await register(x, M1, FIRST);

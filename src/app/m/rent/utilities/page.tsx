@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { ManagementEmptyState } from "@/components/management-empty-state";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import Link from "@/components/link";
@@ -23,7 +24,7 @@ import { taipowerView } from "@/server/taipower-bill";
 import { actionRecordTaipowerBill } from "@/server/taipower-action";
 import { ElectricityFields, type FieldValues, type SplitKind } from "@/components/v3/m/utilities/electricity-fields";
 import { againCopy } from "@/i18n/lanes/brand-v3-electricity-again";
-import { ReadingRefusal, readingRefusal } from "@/components/v3/m/utilities/reading-refusal";
+import { ReadingOverlap, ReadingRefusal, readingRefusal } from "@/components/v3/m/utilities/reading-refusal";
 import { fill, readingCopy, readingMonth } from "@/i18n/lanes/brand-v3-reading";
 import { readingView } from "@/server/utility-last-reading";
 import { electricityReview, registeredMonth } from "@/server/utility-correction";
@@ -339,11 +340,16 @@ export default async function UtilityPostingPage({
           ) : null}
           {canPost && detail.run.status !== "void" && detail.run.status !== "posted" ? (
             <div className="bd">
-              {detail.lines.filter((line, index, all) => {
+              {detail.lines.filter((line, index, all) => all.findIndex((other) => other.room_id === line.room_id) === index).map((line) => {
                 const id = line.room_id ?? detail.run.unit_id;
-                const last = reading?.last[id];
-                return ((last && !!last.sums === !!detail.twoMeters && line.previousKwh !== null && line.previousKwh !== last.kwh) || reading?.below?.includes(id)) && all.findIndex((other) => (other.room_id ?? detail.run.unit_id) === id) === index;
-              }).map((line) => <p key={line.id} className="alert warn" data-testid="reading-differs">{line.space_label}：{rc.differs}</p>)}
+                const last = reading?.last[id], overlaps = reading?.overlaps?.[id];
+                // Only a whole unit's own reading can be the sum of two meters.
+                const differs = (last && (line.room_id || !!last.sums === !!detail.twoMeters) && line.previousKwh !== null && line.previousKwh !== last.kwh) || reading?.below?.includes(id);
+                return <Fragment key={line.id}>
+                  {differs ? <p className="alert warn" data-testid="reading-differs">{line.space_label}：{rc.differs}</p> : null}
+                  {overlaps ? <ReadingOverlap locale={session.locale} label={line.space_label} months={overlaps} /> : null}
+                </Fragment>;
+              })}
               <UtilityConfirmForm
                 runId={detail.run.id}
                 review={review?.id}
