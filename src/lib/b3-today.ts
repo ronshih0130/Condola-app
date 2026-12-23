@@ -98,13 +98,13 @@ export function oldestFirst(rows: TodayRow[]): TodayRow[] {
 }
 export type RepairMineStep = "confirm_cost" | "dispatch" | "re_estimate" | "in_progress";
 export type WaitingParty = "tenant" | "owner" | "vendor" | "manager";
-/** 輪到你 rows exactly as the readers returned them, before the overview's 50-row cap (B-077 snooze candidates). */
 const signingRows = (turns: Pick<TodayTurns, "signings">, mine: boolean) =>
   (turns.signings?.rows ?? []).filter(row => row.mine === mine).map(row => ({ type: "signing" as const, row }));
 /** MGT-210: the signing rows alone, for the page that shows nothing but the set-up list. */
 export const todaySignings = (turns: TodayTurns) => ({ mine: oldestFirst(signingRows(turns, true)), others: oldestFirst(signingRows(turns, false)) });
 /** Whom a signing waits for, once per lease: the company first, then a tenant, then an owner. */
 const signingParty = (row: OpenSigningRow): WaitingParty => row.companySigner !== null ? "manager" : row.missing.some(x => x.role === "tenant") ? "tenant" : "owner";
+/** 輪到你 rows exactly as the readers returned them, before the overview's 50-row cap (B-077 snooze candidates). */
 export function todayMineRows({ payments, rentals, repairs, bank, monthClose, reply, inviteFailures, signings }: TodayTurns): TodayRow[] {
   const p = payments.state === "ready" ? payments : undefined;
   const r = rentals.state === "ready" ? rentals : undefined;
