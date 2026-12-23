@@ -230,8 +230,9 @@ test("J3.2 S2b: ON, confirm registers the tenant line for the complete bill; cor
     const part = row.parts.find(p => p.kind === "electricity");
     assert.deepEqual([part?.state, part?.amountMinor], ["ready", "4000"], JSON.stringify(row));
 
+    // Spec-Change: MGT-220-AC1 — in 3.0 a registered month is corrected only by a 試算 that names the registration. No amount changes.
     // Correction (prepare again): the unbilled registration is withdrawn; confirm registers the corrected amount.
-    await prepareUtilityRun(admin, input(f, 12, 5));
+    await prepareUtilityRun(admin, { ...input(f, 12, 5), sourceRunId: run.runId });
     assert.deepEqual(await registrations(f), []);
     assert.deepEqual(await withdrawals(f), [{ registration_id: g.id, reason: "released", amount: "4000", withdrawn_by: USERS.admin }]);
     await confirmUtilityRun(admin, run.runId);
@@ -279,11 +280,11 @@ test("J3.2 S2b: ON, billed 電費 cannot change or be voided; an unchanged corre
     await assert.rejects(voidUtilityRun(admin, run.runId, "S2b billed"), flow("errors.utilityBilled"));
     assert.equal(await runStatus(run.runId), "posted");
     // A correction that changes billed money is refused at prepare (Q13): the run stays posted, never pending_repost.
-    await assert.rejects(prepareUtilityRun(admin, input(f, 12)), flow("errors.utilityBilled"));
+    await assert.rejects(prepareUtilityRun(admin, { ...input(f, 12), sourceRunId: run.runId }), flow("errors.utilityBilled"));
     assert.equal(await runStatus(run.runId), "posted");
     assert.equal((await h.db.query("SELECT amount_minor::text a FROM utility_allocation_lines WHERE id=$1", [g.allocation_line_id])).rows[0].a, "4000");
     // The same readings again: prepare and confirm keep the billed registration and change nothing.
-    await prepareUtilityRun(admin, input(f, 10));
+    await prepareUtilityRun(admin, { ...input(f, 10), sourceRunId: run.runId });
     await confirmUtilityRun(admin, run.runId);
     assert.equal(await runStatus(run.runId), "posted");
     assert.deepEqual((await registrations(f)).map(r => r.id), [g.id]);
@@ -310,9 +311,9 @@ test("J3.2 S2b: ON, billed 電費 cannot change or be voided; an unchanged corre
     // Kill switch: full_bill_v1 OFF again. The billed registered 電費 still cannot change or be voided (no silent
     // reverse and repost); unchanged readings confirm as before and leave the billed line alone.
     await flags(false);
-    await assert.rejects(prepareUtilityRun(admin, input(f, 12)), flow("errors.utilityBilled"));
+    await assert.rejects(prepareUtilityRun(admin, { ...input(f, 12), sourceRunId: run.runId }), flow("errors.utilityBilled"));
     await assert.rejects(voidUtilityRun(admin, run.runId, "S2b billed OFF"), flow("errors.utilityBilled"));
-    await prepareUtilityRun(admin, input(f, 10));
+    await prepareUtilityRun(admin, { ...input(f, 10), sourceRunId: run.runId });
     await confirmUtilityRun(admin, run.runId);
     assert.equal(await runStatus(run.runId), "posted");
     assert.deepEqual((await registrations(f)).map(r => r.id), [g.id]);

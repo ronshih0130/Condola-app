@@ -1359,7 +1359,7 @@ test("J3.2 S2b: private withdrawals and helper, one service-only registration ga
   assert.match(sql, /'frozen', v_frozen,\s+'withdrawn', v_withdrawn/);
   assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "release")') < ts.indexOf("await writeShares(client, session.orgId, runId"), "release before the lines change");
   assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "check")') > ts.indexOf("await writeShares(client, session.orgId, runId"), "check after the lines change");
-  assert.match(ts, /if \(!prior && existing && \['posted','pending_repost'\]\.includes\(existing\.status\)\) throw new FlowError\("errors\.utilityState"\);/,
+  assert.match(ts, /if \(!prior && existing && \['posted','pending_repost'\]\.includes\(existing\.status\)\) throw new FlowError\(v3 \? "errors\.utilityAgain" : "errors\.utilityState"\);/,
     "a run confirmed after the correction check is refused, not rewritten without its release");
   assert.match(gateway, /IF v_run\.status = 'void' AND p_mode <> 'void' THEN RAISE EXCEPTION 'errors\.utilityState'/);
   assert.match(gateway, /g\.lease_id IS DISTINCT FROM l\.lease_id/);

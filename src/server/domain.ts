@@ -3042,7 +3042,12 @@ export async function createTicket(
       );
       if (!contact) throw new FlowError("errors.forbidden");
       // Somebody who has moved out reports nothing new; the insert policy says the same. First: after a terminated lease they can't read the home either.
-      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) throw new FlowError("errors.repairMovedOut");
+      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) {
+        // A guarantor never lived there, so the sentence about moving out isn't theirs.
+        const { lived } = await one<{ lived: boolean }>(client, `SELECT EXISTS (SELECT 1 FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id
+          WHERE lp.lease_id = $1 AND c.user_id = $2 AND lp.role IN ('primary','co_tenant','occupant')) AS lived`, [input.leaseId, session.userId]);
+        throw new FlowError(lived ? "errors.repairMovedOut" : "errors.repairNotLiving");
+      }
       const target = await admitLeaseArchiveAncestry(client, lease.org_id, input.leaseId);
       await assertCurrentArchiveCaller(client, session);
       if (target.property_id !== lease.property_id || target.unit_id !== lease.unit_id || target.target_room_id !== lease.target_room_id) throw new FlowError("errors.notFound");

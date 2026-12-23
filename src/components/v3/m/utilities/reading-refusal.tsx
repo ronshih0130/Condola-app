@@ -7,6 +7,13 @@ import type { BilledHelp, OrderHelp } from "../../../../server/utility-last-read
 /** The refusals this notice explains in full, in place of the general sentence. */
 export const readingRefusal = (error: string | undefined) => error === "errors.utilityBilled" || error === "errors.utilityLower" || error === "errors.utilityOrder";
 
+/** MGT-219-AC5: the reviewed readings have kWh of these months too. A warning only: after a replaced sub-meter both can be right. */
+export function ReadingOverlap({ locale, label, months }: { locale: Locale; label: string; months: string[] }) {
+  const c = readingCopy(locale);
+  return <div className="alert warn v3-reading-refusal" data-testid="reading-overlaps">{months.map(month => <p key={month}>{label}：{fill(c.overlaps, { other: readingMonth(month, locale) })}</p>)}
+    <p>{c.overlapsCheck} <a href="mailto:service@condola.app">{c.contact}</a></p></div>;
+}
+
 /** Why a reading was refused on 電費登記, and the way on that ends at the right amount. */
 export function ReadingRefusal({ locale, error, billed, order = null, rooms = [], unit }: { locale: Locale; error: string | undefined; billed: BilledHelp | null; order?: OrderHelp | null;
   /** The labels of the rooms `order` is about; none for a whole unit. */ rooms?: string[]; unit: { id: string; label: string } | null }) {
@@ -18,10 +25,12 @@ export function ReadingRefusal({ locale, error, billed, order = null, rooms = []
   if (error === "errors.utilityOrder") {
     if (!order || !unit) return null;
     // MGT-219: the reason and each way out are paragraphs of their own, under the room names.
-    const months = { this: readingMonth(order.month, locale), other: readingMonth(order.other, locale) }, say = (key: "order" | "orderDo" | "orderNext" | "orderBilled" | "orderSame" | "orderOther" | "orderEarlier" | "orderEarlierDo") => fill(c[key], months);
+    const months = { this: readingMonth(order.month, locale), other: readingMonth(order.other, locale) }, say = (key: "order" | "orderDo" | "orderNext" | "orderBilled" | "orderSame" | "orderOther" | "orderEarlier" | "orderEarlierDo" | "restart" | "restartContact" | "restartBilled" | "restartEarlier" | "restartAgain" | "restartCheck") => fill(c[key], months);
     const query = new URLSearchParams({ unit: unit.id, month: order.other, run: order.runId });
     return <div className="alert bad v3-reading-refusal" role="alert" data-testid="reading-order"><p><b>{[unit.label, ...rooms].join(" · ")}</b></p>
-      {order.kind !== "billed" && order.restart ? <><p>{say(order.kind === "earlier" ? "orderEarlier" : "order")}</p><p>{contact}</p></>
+      {order.kind === "since" ? <><p>{say("orderEarlier")}</p><p>{say("restartAgain")}</p><p>{say("restartCheck")}</p></>
+        : order.kind !== "billed" && order.restart ? order.kind === "earlier" ? <><p>{say("restartEarlier")}</p><p>{say("restartAgain")}</p><p>{say("restartCheck")}</p></>
+        : <><p>{say("restart")}</p><p>{say(order.billed ? "restartBilled" : "restartContact")} {contact}</p>{!order.billed && <p>{say("restartCheck")}</p>}</>
         : order.kind === "earlier" ? <><p>{say("orderEarlier")}</p><p>{say("orderEarlierDo")}</p></>
         : order.kind === "billed" ? <><p>{say("orderBilled")}</p>
           {order.tenant !== "other" && <p>{say("orderSame")}</p>}

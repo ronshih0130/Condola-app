@@ -46,10 +46,21 @@ test("邀請租客: 4.0 has the cross, says what is missing beside the field, an
   await name.fill("周子涵");
   assert.equal(await page.getByRole("alert").count(), 0);
   await page.getByTestId("mgt172-room-send").click();
+  const number = page.getByTestId("mgt172-room-phone"), wrong = page.getByTestId("mgt172-room-phone-error");
+  assert.equal(await wrong.textContent(), "還有必填欄位沒有填。請補齊後再送出。");
+  assert.equal(await page.evaluate("document.activeElement.dataset.testid"), "mgt172-room-phone");
+  assert.notEqual(await number.evaluate(e => getComputedStyle(e).boxShadow), "none", "marked like the name");
+  await number.fill("0912"); await page.getByTestId("mgt172-room-send").click();
+  assert.equal(await wrong.textContent(), "請輸入 10 碼手機號碼，例 0912 345 678");
+  await number.fill("0900000041");
+  assert.equal(await wrong.count(), 0); assert.equal(await page.evaluate("window.sent"), undefined, "still nothing was sent");
+  await page.getByTestId("mgt172-room-send").click();
   await page.getByText("把這個連結傳給周子涵，").waitFor();
   assert.equal(await classOf(page, "mgt172-room-copy"), "btn pri"); assert.equal(await classOf(page, "mgt172-room-done"), "v3-invite-quiet");
+  const place = async () => [(await box("mgt172-room-copy")).y, (await box("mgt172-room-qr")).y], before = await place();
   await page.getByTestId("mgt172-room-copy").click();
   await page.getByText("已複製連結").waitFor();
+  assert.deepEqual(await place(), before, "nothing moves under the finger");
   assert.equal(await page.evaluate("window.copied"), LINK); assert.equal(await page.getByTestId("mgt172-room-copy").textContent(), "複製連結");
   await page.getByTestId("mgt172-room-qr").click();
   assert.equal(await page.getByTestId("mgt172-room-qr-image").locator("svg").count(), 1);
@@ -58,7 +69,7 @@ test("邀請租客: 4.0 has the cross, says what is missing beside the field, an
   assert.equal(await page.evaluate("document.activeElement.dataset.testid"), "mgt172-room-invite-open");
 
   const blocked = await open(true, refused);
-  await blocked.getByTestId("mgt172-room-name").fill("周子涵"); await blocked.getByTestId("mgt172-room-send").click();
+  await blocked.getByTestId("mgt172-room-name").fill("周子涵"); await blocked.getByTestId("mgt172-room-phone").fill("0900000041"); await blocked.getByTestId("mgt172-room-send").click();
   await blocked.getByTestId("mgt172-room-copy").click();
   assert.equal(await blocked.getByRole("alert").textContent(), "連結沒有複製成功，請按「複製」，或長按連結自己複製");
   assert.equal(await blocked.getByTestId("mgt172-room-copy-fallback").inputValue(), LINK);
