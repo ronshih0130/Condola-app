@@ -1,4 +1,4 @@
-import { parseStaffPhoneBody,recordStaffPhone } from "@/server/b095-vendor-visit";
+import { parseStaffPhoneBody,recordStaffAgreement,recordStaffPhone } from "@/server/b095-vendor-visit";
 import { readSession } from "@/server/session";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { readCapped } from "@/server/http-body";
@@ -24,7 +24,7 @@ export async function POST(request:Request){
   if(body===null)return new Response(null,{status:413,headers});
   const input=parseStaffPhoneBody(JSON.parse(body));
   if(!input)return Response.json({status:"rejected_invalid"},{status:400,headers});
-  const result=await recordStaffPhone(session,input);
+  const result="answer" in input?await recordStaffAgreement(session,input):await recordStaffPhone(session,input);
   const status=result.status==="recorded"?200:result.status==="busy"?503:result.status==="rejected_invalid"?400:409;
   return Response.json(result,{status,headers});
  }catch(error){
