@@ -7,26 +7,36 @@ import { cutOff, db, lineNowWorld, paidThenCutOff, rejected } from "./test-line-
 lineNowWorld();
 const TABLES = ["app.b120_handoff_events", "app.b120_handoff_recipients", "app.b120_handoff_deliveries", "app.b033_push_reservations"];
 
-/** How often closing one message asks for a kind. Nothing of it stays. */
-async function asked() {
+/** How often closing one message asks for a kind, next to `more` copies of a waiting message. Nothing of it stays. */
+async function asked(more: number) {
   await db.query("BEGIN");
   try {
+    for (const table of TABLES.slice(0, 3)) await db.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+    await db.query("CREATE TEMP TABLE copies ON COMMIT DROP AS SELECT i,gen_random_uuid() event,gen_random_uuid() recipient FROM generate_series(1,$1::int) i", [more]);
+    await db.query(`INSERT INTO app.b120_handoff_events(id,org_id,kind,source_table,source_id,actor_id,lease_id)
+      SELECT c.event,e.org_id,e.kind,e.source_table,gen_random_uuid(),e.actor_id,e.lease_id FROM copies c CROSS JOIN (SELECT x.* FROM app.b120_handoff_events x
+        JOIN app.b120_handoff_recipients r ON r.event_id=x.id JOIN app.b120_handoff_deliveries d ON d.recipient_id=r.id WHERE d.status='pending') e`);
+    await db.query(`INSERT INTO app.b120_handoff_recipients(id,org_id,event_id,persona,contact_id,principal_id,preference_key)
+      SELECT c.recipient,r.org_id,c.event,r.persona,r.contact_id,r.principal_id,r.preference_key FROM copies c CROSS JOIN (SELECT x.* FROM app.b120_handoff_recipients x
+        JOIN app.b120_handoff_deliveries d ON d.recipient_id=x.id WHERE d.status='pending') r`);
+    await db.query(`INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id,close_at,checked)
+      SELECT d.org_id,c.recipient,d.close_at,d.checked FROM copies c CROSS JOIN (SELECT * FROM app.b120_handoff_deliveries WHERE status='pending') d`);
+    assert.equal(await waiting(), 1 + more);
     await db.query("SET LOCAL track_functions='all'");
+    await db.query("SET LOCAL statement_timeout='60s'");
     await db.query("SELECT app.line_now_close(1)");
     return (await db.query("SELECT calls::int n FROM pg_stat_xact_user_functions WHERE schemaname='app' AND funcname='line_now_kind'")).rows[0].n as number;
   } finally { await db.query("ROLLBACK"); }
 }
 const waiting = async () => (await db.query("SELECT count(*)::int n FROM app.b120_handoff_deliveries WHERE status='pending'")).rows[0].n as number;
 
-test("with statistics from one waiting message, closing asks for the kind of each message once", { timeout: 120_000 }, async () => {
+test("with statistics from one waiting message, closing asks for the kind of each message once", { timeout: 180_000 }, async () => {
   for (const table of TABLES) await db.query(`ALTER TABLE ${table} SET (autovacuum_enabled=false)`);
   await paidThenCutOff();
   await db.query("ANALYZE");
-  assert.equal(await waiting(), 1);
-  const alone = await asked();
-  for (let i = 0; i < 40; i++) await paidThenCutOff();
-  assert.equal(await waiting(), 41);
-  assert.equal(await asked(), alone + 40);
+  // One question for each, and a few for the one message that is looked at. For every pair of rows it would be about a million.
+  const alone = await asked(0), many = await asked(1000);
+  assert.ok(many >= 1000 && many <= 1000 + alone + 20, `${alone} alone, ${many} among 1001`);
 });
 
 test("the same messages in the same order: what is over first, then what was looked at longest ago, and never what only informs", { timeout: 120_000 }, async () => {

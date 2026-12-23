@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { decideBankMatch, importBankFile } from "./bank-matching";
 import { svc } from "./db";
-import { confirmPayment, rejectPayment, reversePayment } from "./domain";
+import { recordPayment, rejectPayment, reversePayment } from "./domain";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { bindFirstReleaseLinePolicy, SHARED_FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
@@ -13,10 +13,12 @@ import { createLiveLineTransport } from "./line/live-transport";
 import { createLineRecipientResolver } from "./line/recipient";
 import { resolveLineAccessToken } from "./line/secrets";
 import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
+import { rejectedReportHistory } from "./b169-history";
+import { recordSamePayment } from "./same-payment";
 import { decideEstimate, submitEstimate } from "./repair-approval";
-import { admin, age, allowPeople, askLine, at, bill, cancelVisit, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
+import { admin, age, allowPeople, askLine, at, bill, cancelVisit, confirm, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
   LATE1, LATE2, lease, line, lineNowWorld, link, neverConnected, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, nothingOwed, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
-  payment, people, person, place, propose, rejected, repair, respond, row, rows, run, sentence, setPlatform, settled, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
+  payment, people, person, place, propose, rejected, repair, respond, row, rows, run, sentence, setPlatform, settled, shown, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
   withEmail, withEnv, type Repair } from "./test-line-now";
 import { revokeVendorJob } from "./vendor-repair";
 
@@ -92,6 +94,37 @@ for (const months of ["one month", "several months", "no bill left"]) for (const
     } finally { await link(lease.contact, lease.user, "tenant"); await nothingOwed(); }
   }));
 }
+// The one exception, on purpose: staff close a report as the same payment that they had already recorded (MGT-226). Nothing was
+// refused and the tenant has nothing to do, so there is no message, no Email and no line for staff. That stays so when the recorded
+// payment is taken back later.
+for (const connected of [true, false]) test(`every result has its message or its line, except a report closed as the same payment: ${connected ? "connected" : "not connected"}`, () => withEmail(lease.contact, async () => {
+  await nothingOwed();
+  if (!connected) await linkIs("status='unlinked',unlinked_at=now(),notification_opt_in=false");
+  const attempts = async () => (await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts")).rows[0].n as number;
+  try {
+    const report = await payment(), month = day(0).slice(0, 7);
+    const hand = (await recordPayment(admin, { leaseId: lease.id, amountMajor: 10, paidOn: day(0), last5: "12345", reference: "", requestId: randomUUID(), reportsShown: [report] })).paymentId;
+    await settled(); await run();
+    const filed = await attempts();
+    line.pushes = [];
+    const nothing = async () => {
+      await settled(); await run();
+      assert.deepEqual(await rows({ source: report }), []);
+      assert.deepEqual([line.pushes, await attempts(), await note.payment(report)], [[], filed, undefined]);
+      assert.equal((await db.query("SELECT 1 FROM app.b120_handoff_events WHERE source_id=$1", [report])).rowCount, 0);
+    };
+    assert.deepEqual(await recordSamePayment(admin, { paymentId: report, recordedShown: await shown(report) }), { ok: true });
+    await nothing();
+    const history = await rejectedReportHistory(admin, lease.id, month);
+    assert.ok(history.state === "ready");
+    const closed = history.lines.find(entry => entry.id === report);
+    assert.ok(closed?.same, "staff see that it was closed as the same payment");
+    assert.equal(closed.lineNote, undefined);
+    await reversePayment(admin, hand, "Synthetic");
+    await nothing();
+    assert.equal((await db.query("SELECT status::text s FROM payments WHERE id=$1", [report])).rows[0].s, "rejected");
+  } finally { await link(lease.contact, lease.user, "tenant"); await nothingOwed(); }
+}));
 for (const [name, no, yes] of [
   ["the notices", () => orgFlags({ handoff_notifications_v3: false }), () => orgFlags({ handoff_notifications_v3: true })],
   ["the LINE messages", () => orgFlags({ line_rent_push: false }), () => orgFlags({ line_rent_push: true })],
@@ -304,7 +337,7 @@ test("F8 a payment confirmed by bank matching", async () => {
     [ORG_ID, lease.property])).rows[0].id;
   const file = await importBankFile(admin, account, Buffer.from(`date,description,amount\n${day(0)},Synthetic ${randomUUID()},10.00\n`), "utf-8");
   const bank = (await db.query("SELECT id FROM bank_transactions WHERE import_id=$1", [file!.importId])).rows[0].id;
-  await decideBankMatch(admin, { bankId: bank, paymentId: id, decision: "match", reason: "other" });
+  await decideBankMatch(admin, { bankId: bank, paymentId: id, decision: "match", reason: "other", recordedShown: await shown(id) });
   await settled();
   await one(id, "sent");
   assert.deepEqual(line.pushes.map(p => p.to), [people.get(lease.contact)]);
@@ -629,7 +662,7 @@ test("H6 a new time while the first is on its way", async () => {
 
 test("H7 save and run together", async () => {
   const id = await payment(), answer = onItsWay(200);
-  await confirmPayment(admin, id);
+  await confirm(admin, id);
   await answer.asked;
   await Promise.all([run(), daily()]);
   assert.equal(line.pushes.length, 1);
@@ -638,7 +671,7 @@ test("H7 save and run together", async () => {
   await one(id, "sent");
 });
 test("H8 two confirmations", async () => {
-  const id = await payment(), both = await Promise.allSettled([confirmPayment(admin, id), confirmPayment(admin, id)]);
+  const id = await payment(), both = await Promise.allSettled([confirm(admin, id), confirm(admin, id)]);
   assert.ok(both.some(b => b.status === "fulfilled"));
   await settled();
   await run();
@@ -803,7 +836,7 @@ test("I5 the same bill", async () => {
   const { id } = await refusedReport(), again = await payment({ report: true });
   // The new report is there and the lease has this one open bill. A decision about it says the same.
   assert.equal(await note.payment(id), undefined);
-  await confirmPayment(admin, again);
+  await confirm(admin, again);
   await settled();
   assert.equal(await note.payment(id), undefined);
   // With two open bills only the decision tells: it was for this row's bill.
@@ -811,7 +844,7 @@ test("I5 the same bill", async () => {
   await bill();
   assert.equal(await note.payment(other.id), await PAY_NOT_SENT());
   await db.query("UPDATE invoices SET status='paid' WHERE org_id=$1 AND lease_id=$2 AND status='open' AND id<>$3", [ORG_ID, lease.id, other.bill]);
-  await confirmPayment(admin, more);
+  await confirm(admin, more);
   await settled();
   assert.equal(await note.payment(other.id), undefined);
 });
@@ -953,7 +986,7 @@ async function secondCompany() {
       await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',1000,1000)`, [ORG2_ID, invoice]);
       const id = (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
         VALUES($1,$2,$3,$4,'TWD',1000,$5,'bank_transfer','submitted','tenant_portal',$6) RETURNING id::text`, [ORG2_ID, property, theirLease, contact, day(0), user])).rows[0].id as string;
-      await confirmPayment(staff, id);
+      await confirm(staff, id);
       return id;
     },
   };

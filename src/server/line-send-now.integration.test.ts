@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { recordVendorPhone } from "./b095-vendor-visit";
+import { recordStaffAgreement, recordVendorPhone } from "./b095-vendor-visit";
 import { svc } from "./db";
-import { confirmPayment } from "./domain";
 import { ORG_ID } from "./ids";
 import { runLineNow } from "./line/line-now";
-import { admin, age, allowPeople, appointment, askLine, at, confirmed, cutOff, cutOffAfterRequest, daily, day, db, emails, failing, inMinutes, it, LATE1, LATE2, lease,
+import { admin, age, allowPeople, appointment, askLine, at, confirm, confirmed, coTenant, cutOff, cutOffAfterRequest, daily, day, db, emails, failing, inMinutes, it, LATE1, LATE2, lease,
   line, LINE_MONTH, LINE_RATE, lineNowWorld, link, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, nothingOwed, NOT_SENT, ON, onItsWay, paid, paidThenCutOff, payLine, payment, people, place, propose, rejected, repair,
   respond, row, rows, run, sentence, setPlatform, settled, staffPhone, switches, tooMany, toTenant, toVendor, UNSURE, usage, visitLine, withEmail, withEnv, type Repair } from "./test-line-now";
 import { approveVendorSharing } from "./vendor-repair";
@@ -74,6 +73,26 @@ test("a confirmed visit time: staff record a phone call, so both are told", asyn
   assert.deepEqual((await db.query(`SELECT e.kind,r.persona FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.id=r.event_id
     WHERE e.ticket_id=$1 AND e.kind LIKE '%time%'`, [r.ticket])).rows, [{ kind: "vendor_time_confirmed", persona: "vendor_job" }]);
 });
+
+test("staff write down a new time with the tenant who lives there now: the vendor reads it at once, the tenant who has left nothing", async () => {
+  const r = await repair(), stays = await coTenant();
+  await respond(r, await propose(r, LATE1), "accepted");
+  await settled();
+  // The tenant who reported the repair and agreed to the visit isn't on the lease any more.
+  const left = (await db.query("DELETE FROM lease_parties WHERE org_id=$1 AND lease_id=$2 AND contact_id=$3 RETURNING *", [ORG_ID, lease.id, lease.contact])).rows[0];
+  try {
+    line.pushes = [];
+    const said = { contactId: stays.contact, slots: ["weekday_day" as const] };
+    await appointment(recordStaffAgreement(admin, { ticketId: r.ticket, requestId: randomUUID(), start: LATE2, answer: said }));
+    await settled();
+    assert.deepEqual(toVendor(r).map(sentence), [await confirmed(LATE2)]);
+    assert.equal(line.pushes.length, 1, "nobody else is told");
+    assert.equal(await note.visit(r), undefined);
+  } finally {
+    await db.query("INSERT INTO lease_parties SELECT (jsonb_populate_record(NULL::lease_parties,$1::jsonb)).*", [JSON.stringify(left)]);
+    await stays.leave();
+  }
+});
 test("a confirmed visit time: the vendor picks one inside the offered hours, so the tenant is told", async () => {
   // 11:00 in Taipei in two days: within the week in which a chosen time counts as agreed. Any day of the week is offered.
   const r = await repair(), start = `${day(2)}T03:00:00.000Z`;
@@ -95,7 +114,7 @@ test("the save never waits for LINE, and no database transaction is open while L
     return 200;
   };
   const id = await payment();
-  assert.equal((await confirmPayment(admin, id)).status, "confirmed", "LINE hasn't answered yet");
+  assert.equal((await confirm(admin, id)).status, "confirmed", "LINE hasn't answered yet");
   assert.equal(await note.payment(id), undefined, "nothing while LINE is still being asked");
   release();
   await settled();
@@ -144,7 +163,7 @@ test("A1 accepted at once", async () => {
 
 test("A2 cut off after LINE's yes", async () => {
   const id = await payment();
-  await cutOffAfterRequest(() => confirmPayment(admin, id));
+  await cutOffAfterRequest(() => confirm(admin, id));
   await one(id, "pending");
   await run();
   assert.equal(line.pushes.length, 1, "LINE could still answer the first one");
@@ -187,7 +206,7 @@ test("B7 settled always wins", async () => {
   for (const over of ["16 minutes", "2 days"]) {
     const id = await payment();
     line.pushes = [];
-    await cutOffAfterRequest(() => confirmPayment(admin, id));
+    await cutOffAfterRequest(() => confirm(admin, id));
     const { claim_id } = await row({ source: id }), { owner_token } = await place(claim_id);
     assert.equal((await db.query("SELECT app.b033_push_settle($1,$2) ok", [claim_id, owner_token])).rows[0].ok, true);
     assert.equal(await note.payment(id), undefined, "settled but not marked shows nothing");
@@ -411,7 +430,7 @@ test("C14 closing meets a request", async () => {
     FROM app.b120_handoff_recipients h JOIN app.b120_handoff_events e ON e.id=h.event_id WHERE h.id=d.recipient_id AND e.source_id=$1`, [id]);
   const answered = await payment(), silent = await payment();
   let answer = onItsWay(200);
-  await confirmPayment(admin, answered);
+  await confirm(admin, answered);
   await answer.asked;
   await over(answered);
   await run();
@@ -421,7 +440,7 @@ test("C14 closing meets a request", async () => {
   await one(answered, "sent");
 
   answer = onItsWay(500);
-  await confirmPayment(admin, silent);
+  await confirm(admin, silent);
   await answer.asked;
   await over(silent);
   await run();

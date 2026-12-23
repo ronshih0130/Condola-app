@@ -7,6 +7,8 @@ import { proposeVendorVisit, recordStaffPhone } from "./b095-vendor-visit";
 import { completeVendorCase, staffReopenRepair } from "./b097-vendor-close";
 import { svc } from "./db";
 import { confirmPayment, rejectPayment } from "./domain";
+import { recordedPaymentsOn, recordedValue } from "./one-transfer";
+import { ALLOCATION_BILLS_SQL, type AllocationInvoice } from "./payment-allocation";
 import { ORG_ID, USERS } from "./ids";
 import { runLineNow } from "./line/line-now";
 import { runLinePushes } from "./line/push-runner";
@@ -315,10 +317,18 @@ export async function payment(over: { contact?: string; user?: string; periods?:
     VALUES($1,$2,$3,$4,'TWD',$7,$5,'bank_transfer','submitted','tenant_portal',$6) RETURNING id::text`,
   [ORG_ID, lease.property, lease.id, over.contact ?? lease.contact, day(0), over.user ?? lease.user, over.amount ?? 1000 * periods.length])).rows[0].id as string;
 }
+/** What the page says it showed about payments that may be the same money (MGT-226). */
+export async function shown(id: string) {
+  const report = (await db.query("SELECT id::text,lease_id::text lease,amount_minor::text FROM payments WHERE org_id=$1 AND id=$2", [ORG_ID, id])).rows[0];
+  const bills = (await db.query<AllocationInvoice>(`SELECT id::text,balance_minor::text,period_start::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND ${ALLOCATION_BILLS_SQL}`, [ORG_ID, report.lease])).rows;
+  return recordedValue(id, await recordedPaymentsOn(db, ORG_ID, report, bills));
+}
+/** Staff confirm it. These tests pay equal amounts on one lease, so staff looked at the others and said that this is another payment. */
+export const confirm = async (who: Session, id: string) => confirmPayment(who, id, { recordedShown: await shown(id) });
 /** Staff confirm a payment, and everything the save started has ended. */
 export async function paid(over: Parameters<typeof payment>[0] = {}) {
   const id = await payment(over);
-  assert.equal((await confirmPayment(admin, id)).status, "confirmed");
+  assert.equal((await confirm(admin, id)).status, "confirmed");
   await settled();
   return id;
 }

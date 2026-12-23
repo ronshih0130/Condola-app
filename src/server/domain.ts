@@ -2576,6 +2576,9 @@ export async function rejectPayment(session: Session, paymentId: string, reason:
     if (enabled) {
       const locked=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,[paymentId,session.orgId]);
       if (!locked || locked.lease_id !== initial.lease_id || !await lockPaymentResultContext(client,session,initial.lease_id)) throw new FlowError("errors.paymentState");
+      // PLT-55-AC1: the tenant gets this result also when the report stands on no bill any more. A report that is closed as the
+      // same payment (same-payment.ts) isn't refused: it doesn't say this, so it sends nothing.
+      await client.query("SELECT set_config('app.payment_refused',$1,true)",[paymentId]);
     }
     const updated=options.quiet
       ? await mutateQuietPaymentRejection(client,session,paymentId,reason,leaseEnd)

@@ -844,10 +844,12 @@ BEGIN
  fn:='app.b120_source_hook()'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
  IF md5(body)<>'1c1b3e4cbb29f3fb07a866ee788c5aa1' THEN RAISE EXCEPTION 'send at once: b120_source_hook changed' USING ERRCODE='23514'; END IF;
- -- A report that isn't accepted has its result also if it stood on no bill.
+ -- A report that isn't accepted has its result also if it stands on no bill; then the save says that it refuses this report.
+ -- A report that is closed as the same payment doesn't say so, and sends nothing.
  amended:=replace(body,$q$
-     AND NEW.rejected_row_invoice_id IS NOT NULL$q$,$q$$q$);
- IF md5(amended)<>'1d3663bc76adbb0a2bbe028c2cb3abef' THEN RAISE EXCEPTION 'send at once: b120_source_hook patch failed' USING ERRCODE='23514'; END IF;
+     AND NEW.rejected_row_invoice_id IS NOT NULL$q$,$q$
+     AND (NEW.rejected_row_invoice_id IS NOT NULL OR current_setting('app.payment_refused',true)=NEW.id::text)$q$);
+ IF md5(amended)<>'f2b19758e94c6bd9314539b7247e88f3' THEN RAISE EXCEPTION 'send at once: b120_source_hook patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b120_bell_emit(uuid,uuid,boolean)'::regprocedure;

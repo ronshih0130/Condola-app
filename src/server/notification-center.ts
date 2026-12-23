@@ -104,7 +104,7 @@ export async function centerVendorItems(token:string, mark:string|null=null,curs
     const rows=(await c.query<CenterRow & {read_only:boolean|null}>(`SELECT recipient_id::text,kind,occurred_at::text,read_at::text,continuation::text,read_only FROM app.b026_center_vendor($1,$2,$3)`,[hashVendorToken(token),mark,cursor ?? null])).rows;
     const readOnly=rows.some(row=>row.read_only===true);
     // Strip the gateway-only column so delegated pages equal the B-028 shape exactly.
-    const result=page(rows.map(({read_only:_readOnly,...row})=>row));
+    const result=page(rows.map(row=>{ const item:Partial<typeof row>&CenterRow={...row}; delete item.read_only; return item; }));
     return readOnly ? {...result,readOnly:true} : result;
   });
   if(result.kind==="busy") throw new CenterBusyError(); if(result.kind==="denied") throw new CenterDeniedError(); return result.value;
