@@ -325,7 +325,7 @@ export async function actionAcceptInviteV3(formData: FormData) {
       const name = phoneCookieNames(slot).recovery;
       const opened = openPhoneReturn(slot, jar.get(name)?.value);
       if (opened && opened.token === text(formData.get("token")).trim()) {
-        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
+        jar.set(name, sealPhoneReturn(slot, opened.token, opened.created, opened.trip), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: phoneReturnSeconds });
       }
     }
     redirect(outcome.to);
