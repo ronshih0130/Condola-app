@@ -166,7 +166,8 @@ test("MGT-222-AC5: a unit registered under another property than the row names n
   const [p, q] = [await place("by_room", false), await place("by_room", false)];
   await h.db.query("DELETE FROM rooms WHERE unit_id = ANY($1::uuid[])", [[p.unit, q.unit]]); await h.db.query("DELETE FROM units WHERE id = ANY($1::uuid[])", [[p.unit, q.unit]]);
   await h.db.query("UPDATE properties SET address_display=$2 WHERE id=$1", [q.property, address(p)]);
-  const both = await previewImport(admin, { fileName: "x.csv", rows: [roomRow(p), roomRow(q, { address: address(p), ownerName: `屋主${p.mark}`, roomLabel: "B", line: 8 })] });
+  const owner = { ownerName: `屋主${p.mark}`, ownerEmail: `o.${p.mark}@example.test` };
+  const both = await previewImport(admin, { fileName: "x.csv", rows: [roomRow(p, owner), roomRow(q, { ...owner, address: address(p), roomLabel: "B", line: 8 })] });
   assert.deepEqual(both.map(issue => [issue.line, issue.key, issue.vars]), [[8, other.name, { a: `合成${p.mark}`, b: `合成${q.mark}` }]]);
   // The right name says nothing, and neither does the same row once it is in.
   assert.deepEqual((await previewImport(admin, { fileName: "x.csv", rows: [file] })).map(issue => issue.key), ["im_row_exists"]);
