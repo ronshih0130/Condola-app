@@ -69,7 +69,7 @@ export async function propertyTaipowerPayer(session: Session, propertyId: string
     })), requireOrgScope(session));
 }
 
-/** AC4: the first day of the LATER month the bill counts in, or null when it counts in its own: the rule every late payment has. */
+/** AC4: the first day of the LATER month the bill counts in, or null when it counts in its own: the rule every expense and payment has. */
 export const taipowerReportMonth = expenseReportMonth;
 
 /**
