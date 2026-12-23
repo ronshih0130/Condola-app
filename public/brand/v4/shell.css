@@ -209,3 +209,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .no
 html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card.pad { background:var(--c-surface); border:1px solid var(--c-line-2); border-radius:var(--r-md); box-shadow:none; color:var(--c-text); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card.pad:hover { background:var(--c-surface-2); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card .small { color:var(--c-text-2); }
+/* copying was refused: the line stands under the key or the codes */
+.b4.b4.b4.b4 .b4-key { flex-wrap:wrap; }
+.b4.b4.b4.b4 .b4-key code { flex:1 1 0; min-width:0; }
+.b4.b4.b4.b4 .b4-copy-failed { flex:1 0 100%; margin:0; }
