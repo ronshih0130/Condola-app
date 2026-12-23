@@ -48,6 +48,8 @@ import { getSession, sessionTokenHash } from "./session";
 import { assertTeamInvitesAllowed } from "./team-invites";
 import type { OrgRole } from "./types";
 import { meterUsageKwh } from "./utility-post";
+import { brandV3ReadForOrg } from "./brand-v3";
+import { typedReadingParams } from "../lib/typed-readings";
 import { confirmUtilityRun, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
 
 export type ActionState = {
@@ -870,7 +872,8 @@ function utilityInput(formData: FormData) {
   };
 }
 
-function utilityBack(formData: FormData) {
+/** `keep` (3.0): the readings and the price too, so a refused registration isn't typed again. */
+function utilityBack(formData: FormData, keep = false) {
   const params = new URLSearchParams();
   const unitId = text(formData.get("unitId"));
   const month = text(formData.get("periodStart")).slice(0, 7);
@@ -882,6 +885,10 @@ function utilityBack(formData: FormData) {
   const kwh = text(formData.get("totalKwh")).trim().slice(0, 16);
   if (bill) params.set("bill", bill);
   if (kwh) params.set("kwh", kwh);
+  if (keep) {
+    params.set("rate", text(formData.get("rate")).trim().slice(0, 16));
+    for (const row of typedReadingParams(formData.getAll("spaceId").map((space, index) => ({ space: String(space), prev: fieldAt(formData, "prevKwh", index) ?? "", curr: fieldAt(formData, "currKwh", index) ?? "" })))) params.append("typed", row);
+  }
   const query = params.toString();
   return query ? `/m/rent/utilities?${query}` : "/m/rent/utilities";
 }
@@ -890,13 +897,14 @@ export async function actionPrepareUtility(formData: FormData) {
   await requireCurrentConsent();
   const unitId = text(formData.get("unitId"));
   const month = text(formData.get("periodStart")).slice(0, 7);
-  const back = utilityBack(formData);
+  let keep = false;
   try {
     const session = await guardEffectiveSession(await getSession(), "leases.edit");
+    keep = await brandV3ReadForOrg(session.orgId);
     const result = await prepareUtilityRun(session, utilityInput(formData));
     redirect(`/m/rent/utilities?run=${result.runId}&unit=${encodeURIComponent(unitId)}&month=${encodeURIComponent(month)}`);
   } catch (error) {
-    bounce(back, error);
+    bounce(utilityBack(formData, keep), error);
   }
 }
 

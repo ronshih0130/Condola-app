@@ -29,6 +29,8 @@ async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, co
   const own = Boolean(landed?.state === "ok" && landed.context?.kind === "payment_rejected" && payment && view.state === "ready" && view.redo
     && await newestRejectedPayment(session, leaseId) === payment);
   const month = landed?.state === "ok" && landed.context && !own && typeof landing?.month === "string" && /^\d{4}-\d{2}$/.test(landing.month) ? landing.month : undefined;
+  // The list goes by the bill's month; the notice may only know the day of the transfer.
+  const anchor = month && payment && view.state === "ready" ? view.history.find(line => line.reports.some(r => r.id === payment))?.month ?? month : month;
   // A fresh id per server render remounts the report form after each send, so a failed send restores its draft.
   const mode: TenantPayMode = { report, errorKey, renderId: globalThis.crypto.randomUUID(), edit, withdraw };
   // J3 MGT-156-AC4/AC6: only look up the report already admitted by the edit view, never an arbitrary query id.
@@ -39,10 +41,10 @@ async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, co
   const existingScreenshot = screenshots && editTarget ? await screenshotListed(session, editTarget.id).catch(() => false) : false;
   const notice = landed?.state === "ok" ? <TenantLandingNotice session={session} landing={landed} line={Boolean(landed.context) && !own} /> : null;
   const owner = { userId: session.userId, orgId: session.orgId, leaseId };
-  if (tenantPayFitsV4(view, mode) && await pageBrandV4(session.orgId)) return <>{notice}<TenantPayV4 view={view} locale={session.locale} company={company} brand={brand} owner={owner} mode={mode} action={action} screenshots={screenshots} anchorMonth={month} /></>;
+  if (tenantPayFitsV4(view, mode) && await pageBrandV4(session.orgId)) return <>{notice}<TenantPayV4 view={view} locale={session.locale} company={company} brand={brand} owner={owner} mode={mode} action={action} screenshots={screenshots} anchorMonth={anchor} /></>;
   return <>{notice}<TenantPayState view={view} locale={session.locale} place={place} company={company} brand={brand} owner={owner} mode={mode} action={action} change={change}
     screenshots={screenshots} existingScreenshot={existingScreenshot}
-    legacy={view.state === "off" ? await legacy() : null} anchorMonth={month} /></>;
+    legacy={view.state === "off" ? await legacy() : null} anchorMonth={anchor} /></>;
 }
 
 export function TenantPayV3Route(props: Props) {

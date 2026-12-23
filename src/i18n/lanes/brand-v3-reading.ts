@@ -1,0 +1,36 @@
+import type { Locale } from "../index";
+
+export { fill } from "./brand-v3-taipower";
+
+/** A billed electricity reading is put right in the next month. {year}/{month} from readingMonth(). */
+const zh = {
+  billed: "此筆電費已列入帳單，不能再修改。請在下個月的電費登記更正：上期度數沿用本次登記的本期度數，多收或少收的電費會在下期帳單補正。",
+  next: "前往下個月的電費登記",
+  billedContact: "此筆電費已列入帳單，不能再修改。如需更正，請聯絡租多啦。", contact: "聯絡租多啦",
+  lower: "本期度數低於上期度數。如果是上次填錯，請在本期度數填入與上期相同的度數，本期電費為 0；等電表超過該度數後，再依實際度數登記。如已更換電表，請將上期度數改為新電表的起始度數。",
+  lowerContact: "如差距過大，或租客即將退租，請聯絡租多啦。",
+  price: "如果本期度數包含上期的補正，請先將台電帳單金額留空。登記後，如由公司繳台電帳單，請再記入帳單金額。",
+  filled: "已帶入上次登記的本期度數。即使上次填錯，也請勿修改，差額會在本期補正。",
+  filledOther: "已帶入上次登記的本期度數。租客已不同，請確認是否為本期開始時的度數。",
+  source: "上次登記：{month}，{kwh} 度",
+  differs: "上期度數與上次登記不同，這期帳單不會接續上次的度數。",
+};
+const en: typeof zh = {
+  billed: "This electricity is already on a bill and can't be changed. Correct it in next month's registration: keep this month's current reading as the previous reading, and the next bill makes up the difference.",
+  next: "Go to next month's registration",
+  billedContact: "This electricity is already on a bill and can't be changed. To correct it, contact Condola support.", contact: "Contact Condola support",
+  lower: "The current reading is below the previous one. If the last one was entered wrong, enter the same number as the previous reading, so this month's electricity is 0. Register the real reading once the meter has passed it. If the meter was replaced, change the previous reading to the new meter's starting number.",
+  lowerContact: "If the difference is very large or the tenant is about to leave, contact Condola support.",
+  price: "If this month includes a correction, leave the Taipower amount empty. After registering, enter the bill if the company pays it.",
+  filled: "Filled in from the last registered reading. Keep it even if it was wrong, so the difference is made up.",
+  filledOther: "Filled in from the last registered reading. The tenant is different now, so check that this was the reading at the start of this month.",
+  source: "Last registered: {month}, {kwh} kWh",
+  differs: "This differs from the last registered reading, so this bill won't continue from it.",
+};
+
+export type ReadingCopy = typeof zh;
+export const readingCopy = (locale: Locale): ReadingCopy => locale === "en" ? en : zh;
+/** 「2026 年 11 月」 / "November 2026", from YYYY-MM. */
+export const readingMonth = (month: string, locale: Locale) => locale === "en"
+  ? new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${month}-01T00:00:00Z`))
+  : `${month.slice(0, 4)} 年 ${Number(month.slice(5, 7))} 月`;

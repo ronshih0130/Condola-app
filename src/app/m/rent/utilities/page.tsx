@@ -8,6 +8,7 @@ import { archiveCopy } from "@/i18n/record-archive";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { actionPrepareUtility, actionVoidUtility } from "@/server/actions";
 import { brandV2EnabledForOrg } from "@/server/brand-v2";
+import { brandV3ReadForOrg } from "@/server/brand-v3";
 import { PendingSubmit, UtilityConfirmForm } from "@/components/utility-confirm";
 import { UtilityUnitSelect } from "@/components/utility-unit-select";
 import { electricityMonthLabel, signedMoney } from "@/server/format";
@@ -20,6 +21,10 @@ import { TaipowerPanel } from "@/components/v3/m/utilities/taipower-panel";
 import { taipowerCopy } from "@/i18n/lanes/brand-v3-taipower";
 import { taipowerView } from "@/server/taipower-bill";
 import { actionRecordTaipowerBill } from "@/server/taipower-action";
+import { PrevReading } from "@/components/v3/m/utilities/prev-reading";
+import { ReadingRefusal, readingRefusal } from "@/components/v3/m/utilities/reading-refusal";
+import { fill, readingCopy, readingMonth } from "@/i18n/lanes/brand-v3-reading";
+import { readingView } from "@/server/utility-last-reading";
 
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
@@ -62,7 +67,7 @@ function readingValue(value: number | null | undefined) {
 export default async function UtilityPostingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ unit?: string; run?: string; error?: string; saved?: string; page?: string; month?: string; bill?: string; kwh?: string; runPage?: string; historyUnit?: string }>;
+  searchParams: Promise<{ unit?: string; run?: string; error?: string; saved?: string; page?: string; month?: string; bill?: string; kwh?: string; runPage?: string; historyUnit?: string; rate?: string; typed?: string | string[] }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   await connection();
@@ -74,8 +79,11 @@ export default async function UtilityPostingPage({
   const period = monthBounds(month);
   const page = Number(params.page ?? "1");
   const runPage = Number(params.runPage ?? "1");
-  const board = await listUtilityBoard(session, period.start, period.end, Number.isInteger(page) ? page : 1, undefined, Number.isInteger(runPage) ? runPage : 1, params.historyUnit);
+  const v3 = await brandV3ReadForOrg(session.orgId);
   const detail = params.run ? await utilityRunDetail(session, params.run) : null;
+  // 3.0: the unit the address names, on whichever page of the list it is. Never another one in its place.
+  const asked = v3 ? detail?.run.unit_id ?? params.unit : undefined;
+  const board = await listUtilityBoard(session, period.start, period.end, Number.isInteger(page) ? page : 1, undefined, Number.isInteger(runPage) ? runPage : 1, params.historyUnit, asked);
   const canPost = can(session, "leases.edit");
   const units = new Map<string, { id: string; propertyId: string; label: string; currency: string; rate: string; spaces: typeof board.spaces }>();
   for (const space of board.spaces) {
@@ -102,7 +110,7 @@ export default async function UtilityPostingPage({
       spaces: [],
     });
   }
-  const selected = (resultUnit ? units.get(resultUnit.unit_id) : undefined) ?? (params.unit ? units.get(params.unit) : undefined) ?? [...units.values()][0];
+  const selected = (resultUnit ? units.get(resultUnit.unit_id) : undefined) ?? (params.unit ? units.get(params.unit) : undefined) ?? (asked ? undefined : [...units.values()][0]);
   const correctionDetail = detail && (detail.run.status === "posted" || detail.run.status === "pending_repost") ? detail : null;
   const formSpaces = correctionDetail ? correctionDetail.correctionSpaces : selected?.spaces ?? [];
   const canPrepare = !!selected && (correctionDetail ? correctionDetail.correctionAvailable : selected.spaces.length > 0);
@@ -115,12 +123,18 @@ export default async function UtilityPostingPage({
   const formPeriod = detail
     ? { start: detail.run.period_start, end: detail.run.period_end }
     : period;
+  // 3.0 only, as above: the figures to continue from, what was typed, and the way on after a refusal.
+  // What was typed goes back only into the form it was typed in: the same unit and month.
+  const typedHere = !v3 || (params.unit === selected?.id && params.month === formPeriod.start.slice(0, 7));
+  const reading = selected ? await readingView(session, { unitId: selected.id, spaceIds: formSpaces.map((space) => space.space_id), month: formPeriod.start.slice(0, 7), error: params.error, ...(typedHere ? { typed: params.typed, rate: params.rate } : {}) }) : null;
+  const rc = readingCopy(session.locale);
   const monthValue = (detail?.run.period_start ?? period.start).slice(0, 7);
   return (
     <>
       <PageHeader title={t("i_utility_title")} crumb={<Link href="/m/rent">{t("i_rentroll_title")}</Link>} />
-      {taipower ? <link rel="stylesheet" href="/brand/v3/taipower.css" /> : null}
-      <ErrorBanner t={t} error={unanswered ? undefined : params.error} />
+      {taipower || v3 ? <link rel="stylesheet" href="/brand/v3/taipower.css" /> : null}
+      <ErrorBanner t={t} error={unanswered || (v3 && readingRefusal(params.error)) ? undefined : params.error} />
+      {v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} unit={selected ?? null} /> : null}
       {params.saved === "posted" && detail?.run.status === "posted" ? <div className="alert ok" data-testid="utility-saved">{t("i_utility_saved")}</div> : null}
       {params.saved === "void" ? <div className="alert ok">{t("i_utility_voided")}</div> : null}
       <p className="small">{t("i_utility_hint")}</p>
@@ -158,7 +172,7 @@ export default async function UtilityPostingPage({
       ) : null}
       {canPost && correctionDetail && !canPrepare && <p role="status">{archiveCopy(session.locale).unavailable}</p>}
       {canPost && selected && canPrepare ? (
-        <form className="card pad" action={actionPrepareUtility} style={{ maxWidth: 760 }} data-testid="utility-form">
+        <form className="card pad" action={actionPrepareUtility} style={{ maxWidth: 760 }} data-testid="utility-form" key={v3 && selected ? `${selected.id} ${formPeriod.start} ${detail?.run.id ?? ""}` : undefined}>
           <input type="hidden" name="unitId" value={selected.id} />
           {correctionDetail && <input type="hidden" name="sourceRunId" value={correctionDetail.run.id} />}
           <input type="hidden" name="periodStart" value={formPeriod.start} />
@@ -166,7 +180,7 @@ export default async function UtilityPostingPage({
           <div className="row" data-testid="utility-method" style={{ gap: 16, alignItems: "center", background: "#F6EEE6", borderRadius: 10, padding: "10px 14px" }}>
             <span>{t("i_split")}：<b>{methodLabel(t, formSpaces[0]?.method ?? null)}</b></span>
             <span>{t("i_rate")}：<b>NT$</b></span>
-            <input className="inp" name="rate" data-testid="utility-rate" inputMode="decimal" defaultValue={detail ? String(detail.rateMajor) : selected.rate} style={{ maxWidth: 120 }} />
+            <input className="inp" name="rate" data-testid="utility-rate" inputMode="decimal" defaultValue={reading?.rate ?? (detail ? String(detail.rateMajor) : selected.rate)} style={{ maxWidth: 120 }} />
             <Link href={`/m/properties/${selected.propertyId}/edit`} style={{ marginLeft: "auto" }}>{t("i_utility_settings")}</Link>
           </div>
           <h3 style={{ marginTop: 16 }}>{t("i_utility_section_bill")}</h3>
@@ -176,11 +190,11 @@ export default async function UtilityPostingPage({
           <div className="grid2">
             <div className="fg">
               <label className="f">{t("i_bill_total")}</label>
-              <input className="inp" name="billTotal" data-testid="utility-bill" inputMode="decimal" defaultValue={params.bill ?? (correctionDetail ? correctionDetail.correctionBillMajor ?? "" : "")} />
+              <input className="inp" name="billTotal" data-testid="utility-bill" inputMode="decimal" defaultValue={(typedHere ? params.bill : undefined) ?? (correctionDetail ? correctionDetail.correctionBillMajor ?? "" : "")} />
             </div>
             <div className="fg">
               <label className="f">{t("i_utility_total_kwh")}</label>
-              <input className="inp" name="totalKwh" data-testid="utility-total-kwh" inputMode="decimal" defaultValue={params.kwh ?? (correctionDetail ? readingValue(correctionDetail.correctionTotalKwh) : "")} />
+              <input className="inp" name="totalKwh" data-testid="utility-total-kwh" inputMode="decimal" defaultValue={(typedHere ? params.kwh : undefined) ?? (correctionDetail ? readingValue(correctionDetail.correctionTotalKwh) : "")} />
             </div>
           </div>
           {formSpaces.length > 0 && formSpaces.every((space) => space.method === "even") ? (
@@ -191,6 +205,9 @@ export default async function UtilityPostingPage({
               {formSpaces.map((space) => {
                 const prior = detail?.lines.find((line) => (line.room_id ?? detail.run.unit_id) === space.space_id);
                 const saved = correctionDetail ? correctionDetail.correctionSpaces.find((item) => item.space_id === space.space_id) : undefined;
+                const typed = reading?.typed[space.space_id];
+                const last = reading?.last[space.space_id];
+                const prevValue = typed?.prev ?? readingValue(saved?.previousKwh ?? prior?.previousKwh ?? (detail || last?.blank ? null : last?.kwh));
                 return (
                   <div className="fg" key={space.space_id}>
                     <label className="f">
@@ -199,21 +216,24 @@ export default async function UtilityPostingPage({
                     <input type="hidden" name="spaceId" value={space.space_id} />
                     <input type="hidden" name="kwh" value={saved?.kwh ?? prior?.usage ?? ""} />
                     <div className="grid2">
-                      <input
+                      {last ? (
+                        <PrevReading name="prevKwh" testId={`kwh-prev-${space.space_label}`} label={`${space.space_label} ${t("i_utility_prev_kwh")}`} placeholder={t("i_utility_prev_kwh")} value={prevValue} last={last.kwh}
+                          source={fill(rc.source, { month: readingMonth(last.month, session.locale), kwh: String(last.kwh) })} filled={correctionDetail || last.blank ? null : last.sameTenant ? rc.filled : rc.filledOther} differs={rc.differs} />
+                      ) : <input
                         className="inp"
                         name="prevKwh"
                         data-testid={`kwh-prev-${space.space_label}`}
                         inputMode="decimal"
-                        defaultValue={readingValue(saved?.previousKwh ?? prior?.previousKwh)}
+                        defaultValue={prevValue}
                         placeholder={t("i_utility_prev_kwh")}
                         aria-label={`${space.space_label} ${t("i_utility_prev_kwh")}`}
-                      />
+                      />}
                       <input
                         className="inp"
                         name="currKwh"
                         data-testid={`kwh-curr-${space.space_label}`}
                         inputMode="decimal"
-                        defaultValue={readingValue(saved?.currentKwh ?? prior?.currentKwh)}
+                        defaultValue={typed?.curr ?? readingValue(saved?.currentKwh ?? prior?.currentKwh)}
                         placeholder={t("i_utility_curr_kwh")}
                         aria-label={`${space.space_label} ${t("i_utility_curr_kwh")}`}
                       />
@@ -282,6 +302,11 @@ export default async function UtilityPostingPage({
           ) : null}
           {canPost && detail.run.status !== "void" && detail.run.status !== "posted" ? (
             <div className="bd">
+              {detail.lines.filter((line, index, all) => {
+                const id = line.room_id ?? detail.run.unit_id;
+                const last = reading?.last[id];
+                return last && line.previousKwh !== null && line.previousKwh !== last.kwh && all.findIndex((other) => (other.room_id ?? detail.run.unit_id) === id) === index;
+              }).map((line) => <p key={line.id} className="alert warn" data-testid="reading-differs">{line.space_label}：{rc.differs}</p>)}
               <UtilityConfirmForm
                 runId={detail.run.id}
                 month={(detail.run.period_start || monthValue).slice(0, 7)}
