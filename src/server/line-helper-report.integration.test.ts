@@ -407,6 +407,17 @@ test("PLT-78-AC3 「先不用報修」 is one person's own: a roommate's repair 
   assert.equal(await send(say("冷氣不冷")), "", "the person who said no is still left alone today");
 });
 
+test("PLT-78 sent while the AI reads the next report: one repair, and the new card does not call it unsent", async () => {
+  let press: (() => Promise<string>) | null = null;
+  const send = harness(async (text, { question }) => {
+    if (/廁所燈/.test(text)) { assert.match(await press!(), /報修已送出/); return { status: "ok", broken: true, fields: { item: "廁所燈", symptom: "不亮", started: null, slots: ["weekend"] } }; }
+    return reader(text, { question } as never);
+  });
+  const first = await send(say(words)); press = () => send(say(button(first, "送出報修")));
+  // The capture also holds the reply to the tap, so only the new card is looked at.
+  const all = await send(say("廁所燈不亮")); assert.match(all, /廁所燈：不亮/); assert.doesNotMatch(all, /尚未送出/); assert.equal(await made(), 1);
+});
+
 test("PLT-78 a time question older than an hour: its form, its edit and its replacement all know it, so there is never a second repair", async () => {
   const send = harness(noTime), later = () => db.query("UPDATE app.helper_drafts SET question_expires_at=now()-interval '1 minute' WHERE closed_at IS NULL");
   const first = say("冷氣不冷"), ask = await send(first); await later();
@@ -423,7 +434,9 @@ test("PLT-78-AC1/AC2 two of another party: the group waits until both left; a no
   await roommate(second, otherLease);
   const send = harness(); await send(event("message", { message: { id: "photo", type: "image" } }, other)); await send(say("大家好", second));
   assert.equal(await count("app.helper_group_outsiders"), 2);
-  await send(left(other)); assert.equal(await send(say(words)), "", "one is still there"); await send(left(second)); assert.match(await send(say(words)), /要為你建立此筆報修嗎？/);
+  await send(left(other)); assert.equal(await send(say(words)), "", "one is still there");
+  await send({ ...left(second), timestamp: Date.now() - 60_000 }); assert.equal(await send(say(words)), "", "LINE repeats that they left, but they are back");
+  await send(left(second)); assert.match(await send(say(words)), /要為你建立此筆報修嗎？/);
   const round = () => service(async c => (await c.query("SELECT app.helper_notice_round($1,$2) v", [channel, hash])).rows[0].v as number);
   const before = await round(); await db.query("UPDATE organizations SET feature_flags=feature_flags-'helper_group_test' WHERE id=$1", [ORG_ID]);
   await service(c => c.query("SELECT app.helper_group_joined($1,$2,$3)", [channel, hash, []])); assert.equal((await told()).version, null, "also while the helper is off");

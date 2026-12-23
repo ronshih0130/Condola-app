@@ -25,7 +25,7 @@ export interface HelperStore {
   greet(channelId: string, group: string): Promise<boolean>;
   /** People joined. linked = send the welcome, and read nothing until LINE took it. waiting = not set up yet. */
   joined(channelId: string, group: string, people: string[]): Promise<"linked" | "waiting" | null>;
-  parted(channelId: string, group: string, people: string[]): Promise<void>;
+  parted(channelId: string, group: string, people: string[], at: Date): Promise<void>;
   /** Who wrote, if not a tenant of the lease. null = not a linked group. */
   speaker(channelId: string, group: string, identity: string | null): Promise<"unknown" | "staff" | "outsider" | "paused" | null>;
   redeem(channelId: string, group: string, identity: string, phrase: string): Promise<string>;
@@ -38,7 +38,7 @@ export interface HelperStore {
   told(channelId: string, group: string, round: number | null): Promise<void>;
   /** null = not a tenant of the group's lease, or the group is paused. */
   turn(channelId: string, group: string, identity: string, message: string, at: Date): Promise<HelperTurn | null>;
-  begin(channelId: string, group: string, identity: string, message: string, text: string, at: Date, edit: boolean): Promise<{ id: string; version: number; text: string } | null>;
+  begin(channelId: string, group: string, identity: string, message: string, text: string, at: Date, edit: boolean): Promise<{ id: string; version: number; text: string; replaced: boolean } | null>;
   answer(draftId: string, version: number, message: string, text: string, at: Date): Promise<number | null>;
   /** Saves the next question or card with the sentences of its buttons. */
   show(draftId: string, version: number, step: HelperStep): Promise<boolean>;
@@ -64,7 +64,7 @@ const value = <T>(sql: string, params: unknown[]): Promise<T> =>
 export const helperStore: HelperStore = {
   greet: (channel, group) => value("SELECT app.helper_group_greet($1,$2) AS value", [channel, group]),
   joined: (channel, group, people) => value("SELECT app.helper_group_joined($1,$2,$3) AS value", [channel, group, people]),
-  parted: async (channel, group, people) => { await value("SELECT app.helper_group_parted($1,$2,$3) AS value", [channel, group, people]); },
+  parted: async (channel, group, people, at) => { await value("SELECT app.helper_group_parted($1,$2,$3,$4) AS value", [channel, group, people, at]); },
   speaker: (channel, group, identity) => value("SELECT app.helper_speaker($1,$2,$3) AS value", [channel, group, identity]),
   redeem: (channel, group, identity, phrase) => value("SELECT app.helper_group_redeem($1,$2,$3,$4) AS value", [channel, group, identity, phrase]),
   context: (channel, group, identity) => value("SELECT app.helper_group_context($1,$2,$3) AS value", [channel, group, identity]),

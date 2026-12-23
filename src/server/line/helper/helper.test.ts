@@ -38,7 +38,7 @@ function setup(over: Partial<HelperStore> = {}, deps: Partial<HelperDeps> = {}) 
     left: record("left", over.left ?? (async () => {})),
     noticeRound: async () => 0, told: record("told", over.told ?? (async () => {})),
     turn: record("turn", over.turn ?? (async () => null)),
-    begin: record("begin", over.begin ?? (async (_channel, _group, _person, _message, text) => ({ id: "d", version: 1, text }))),
+    begin: record("begin", over.begin ?? (async (_channel, _group, _person, _message, text) => ({ id: "d", version: 1, text, replaced: false }))),
     answer: record("answer", over.answer ?? (async (_draft, version) => version + 1)),
     show: record("show", over.show ?? (async () => true)),
     press: record("press", over.press ?? (async () => null)),

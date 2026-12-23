@@ -42,7 +42,8 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
   // Codes only: never the text, a name, or a LINE id, not even a hash.
   const log = deps.log ?? (code => { console.warn("helper_group", code); });
 
-  const report = createRepairReport({ store, extract: deps.extract ?? createAiExtract({ env: deps.env, log: deps.log }), log, waitMs: deps.extractWaitMs });
+  const report = createRepairReport({ store, extract: deps.extract ?? createAiExtract({ env: deps.env, log: deps.log }), log, waitMs: deps.extractWaitMs,
+    speaker: (at) => keepTrying(() => store.speaker(at.channelId, at.group, at.person), "speaker_not_saved") });
 
   async function danger(found: Danger, event: HelperEvent, channel: HelperChannel, group: string, person: string | null, fresh: boolean) {
     const read = () => store.context(channel.channelId, group, person);
@@ -99,7 +100,7 @@ export function createHelperResponder(deps: HelperDeps = {}): HelperResponder {
       }
     }
     const people = event.kind === "joined" || event.kind === "parted" ? event.people.map(one => providerUserHash(channel.providerId, one, channel.identityPepper)) : [];
-    if (event.kind === "parted") { await keepTrying(() => store.parted(channel.channelId, group, people), "parted_not_saved"); return []; }
+    if (event.kind === "parted") { await keepTrying(() => store.parted(channel.channelId, group, people, event.at), "parted_not_saved"); return []; }
     if (!fresh) return [];
     if (event.kind === "seen") { if (person) await seen(channel, group, person); return []; }
     if (event.kind === "join") return await store.greet(channel.channelId, group) ? joinMessages() : [];

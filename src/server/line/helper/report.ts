@@ -12,7 +12,9 @@ import { needsPerson, repairMatter, says, startsRepair } from "./words";
 
 /** A reply token lives about a minute, and Workers gives the work after a response about 30 seconds. Reading stops well before that and the form is offered. */
 export const EXTRACT_WAIT_MS = 12_000;
-export type ReportDeps = { store: HelperStore; extract: ExtractRepair; log: (code: string) => void; waitMs?: number };
+export type ReportDeps = { store: HelperStore; extract: ExtractRepair; log: (code: string) => void; waitMs?: number;
+  /** `store.speaker`, tried again when the connection drops. */
+  speaker: (at: Where) => ReturnType<HelperStore["speaker"]> };
 /** Everything is a hash except the ids of our own channel. person = null when LINE did not say who it was. */
 export type Where = { channelId: string; pepper: string; group: string; person: string | null;
   /** The end of the reading time that all events of one delivery share (`performance.now()`). */
@@ -26,7 +28,7 @@ const sameThing = (one: string, other: string) => one.includes(other) || other.i
 type Words = Extract<HelperEvent, { kind: "message" | "edit" }>;
 
 /** Script sections 1, 2, 4 and 5, after the danger words. Returns the reply; an empty list is silence. */
-export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_MS }: ReportDeps) {
+export function createRepairReport({ store, extract, log, speaker, waitMs = EXTRACT_WAIT_MS }: ReportDeps) {
   const context = (at: Where) => store.context(at.channelId, at.group, at.person);
   async function links(at: Where, known?: HelperContext | null): Promise<HelperLinks> {
     try {
@@ -84,11 +86,11 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     return handle ? draftMessages(place, fields, (await links(at)).form, note, chosen) : askTimeMessages(fields, after, note);
   }
 
-  async function start(at: Where, event: Words, place: string, called: boolean, note = "", before?: RepairExtraction): Promise<LineReplyMessage[]> {
+  async function start(at: Where, event: Words, place: string, called: boolean, before?: RepairExtraction): Promise<LineReplyMessage[]> {
     const draft = await store.begin(at.channelId, at.group, at.person!, messageHash(at.channelId, event.messageId, at.pepper), event.text, event.at, event.kind === "edit");
     if (!draft) return [];
     const found = before ?? await read(at, draft.text, "none", NO_FIELDS);
-    if (found.status === "ok" && found.fields.item && safe(found.fields)) return next(at, place, draft, found.fields, { called, note });
+    if (found.status === "ok" && found.fields.item && safe(found.fields)) return next(at, place, draft, found.fields, { called, note: draft.replaced ? copy.replaced : "" });
     // If the draft is gone already (unsent, withdrawn), silence; otherwise the form.
     return await store.drop(draft.id, draft.version, false) ? offer(at, called, repairMatter(event.text, event.at)) : [];
   }
@@ -150,7 +152,7 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
       // Not a tenant of this lease, a paused group, or LINE did not say who: the words are never read. An edited message still ends its old draft.
       if (event.kind === "edit") await store.gone(at.channelId, at.group, messageHash(at.channelId, event.messageId, at.pepper), true);
       // Asked for everyone LINE names, whatever they write: a vendor, an owner or another lease's tenant pauses the group.
-      const who = at.person || starts ? await store.speaker(at.channelId, at.group, at.person) : null;
+      const who = at.person || starts ? await speaker(at) : null;
       if (who === "outsider") log("paused");
       if (who !== "unknown" || event.kind === "edit") return [];
       if (sends) return formMessages("offer", (await links(at)).form);
@@ -159,7 +161,10 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
     // Taken back before it was handled.
     if (turn.gone) return [];
     // A sentence no card has any more: too old, and never for AI. 「先不用報修：…」 needs no answer.
-    if (posted) return posted === "drop" ? [] : [textMessage(copy.lost)];
+    if (posted === "drop") return [];
+    if (posted === "send" || posted && starts) return [textMessage(copy.lost)];
+    // 「平日晚上：七點以後都可以」 is no button: the answer to this person's own open question, or ordinary talk.
+    if (posted && turn.draft?.state !== "ask_time") return [];
     const draft = turn.draft ?? turn.late ?? null;
     // Words that may not be read yet: `begin` refuses them and ends the old draft.
     if (event.kind === "edit") return draft?.hasMessage ? start(at, event, turn.place, true) : [];
@@ -174,14 +179,14 @@ export function createRepairReport({ store, extract, log, waitMs = EXTRACT_WAIT_
       // 「馬桶不通」 while the helper asks about the 冷氣 is a second report, not the answer.
       const other = starts ? await read(at, event.text, "none", NO_FIELDS) : null;
       if (other?.status === "ok" && other.fields.item && (sure || other.broken) && !sameThing(other.fields.item, turn.draft!.fields.item!))
-        return start(at, event, turn.place, event.mentioned, copy.replaced, other);
+        return start(at, event, turn.place, event.mentioned, other);
       return answer(at, event, turn, turn.draft!);
     }
     if (starts && turn.reads) {
       // PLT-78-AC8: only an added word. It is read before anything is kept, so ordinary talk leaves nothing behind and replaces no open card.
       const first = sure ? undefined : await read(at, event.text, "none", NO_FIELDS);
       if (first && (first.status === "unavailable" || !first.broken)) return [];
-      return start(at, event, turn.place, event.mentioned, draft && draft.state !== "reading" ? copy.replaced : "", first);
+      return start(at, event, turn.place, event.mentioned, first);
     }
     if (starts && !sure && !answers) return [];
     if ((starts || answers) && turn.tell) {

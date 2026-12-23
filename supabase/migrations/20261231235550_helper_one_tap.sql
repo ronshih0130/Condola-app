@@ -3,7 +3,7 @@
 -- A sentence is matched by its keyed hash only (app.helper_draft_cards); the words themselves are not kept.
 -- Still one function creates the repair: app.helper_draft_confirm, unchanged, reached through the handle of the card.
 -- Additive: two tables, three columns, new functions, and new bodies for app.helper_drafts_expire, app.helper_group_reporter, app.helper_my_setup,
--- app.helper_turn, app.helper_draft_advance, app.helper_draft_drop, app.helper_form_read and app.helper_form_sent (same signature, owner and grants).
+-- app.helper_turn, app.helper_draft_begin, app.helper_draft_advance, app.helper_draft_drop, app.helper_form_read and app.helper_form_sent (same signature, owner and grants).
 -- The app version before this one keeps working. No row is changed.
 BEGIN;
 SET LOCAL lock_timeout='5s';
@@ -123,7 +123,10 @@ BEGIN
  SELECT i.id INTO v_identity FROM app.b033_line_identities i WHERE i.line_channel_id=p_channel AND i.provider_user_hash=p_identity_hash;
  IF v_identity IS NOT NULL AND app.helper_is_outsider(s.setup_id,v_identity) THEN
   INSERT INTO app.helper_group_outsiders(setup_id,identity_id) VALUES(s.setup_id,v_identity) ON CONFLICT DO NOTHING;
-  IF NOT FOUND THEN RETURN 'paused'; END IF;
+  IF NOT FOUND THEN
+   UPDATE app.helper_group_outsiders o SET seen_at=clock_timestamp() WHERE o.setup_id=s.setup_id AND o.identity_id=v_identity;
+   RETURN 'paused';
+  END IF;
   INSERT INTO public.audit_log(org_id,actor_role,table_name,row_id,action,event_type)
    VALUES(s.org_id,'app','helper_group_setups',s.setup_id::text,'update','helper_group_paused');
   RETURN 'outsider';
@@ -158,11 +161,12 @@ BEGIN
    AND x.ended_at IS NULL AND x.expires_at>clock_timestamp() AND x.failed_attempts<5 AND app.helper_group_lease_ok(x.org_id,x.lease_id,p_channel)) THEN 'waiting' END;
 END $$;
 
--- People left. The group goes on when nobody of another party is left in it.
-CREATE FUNCTION app.helper_group_parted(p_channel uuid,p_group_hash text,p_identities text[]) RETURNS void
+-- People left. The group goes on when nobody of another party is left in it. LINE may repeat this after they came back: only what was seen before counts.
+CREATE FUNCTION app.helper_group_parted(p_channel uuid,p_group_hash text,p_identities text[],p_at timestamptz) RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
  DELETE FROM app.helper_group_outsiders o USING app.helper_group_setups s,app.b033_line_identities i
   WHERE s.line_channel_id=p_channel AND s.group_hash=p_group_hash AND s.ended_at IS NULL AND o.setup_id=s.id AND i.id=o.identity_id AND i.provider_user_hash=ANY(p_identities)
+   AND o.seen_at<p_at
 $$;
 
 -- Asked just before a reply with the notice, and given back when LINE has accepted it.
@@ -211,6 +215,49 @@ BEGIN
   -- late = the hour for a typed answer is over; the buttons of the question still work, an edit or a new report still ends it.
   'gone',v_gone,'draft',CASE WHEN coalesce(d.question_expires_at>clock_timestamp(),true) THEN v_draft END,
   'late',CASE WHEN d.question_expires_at<=clock_timestamp() THEN v_draft END);
+END $$;
+
+-- As before, and it says whether an unsent repair was really replaced: the person may have sent it while the AI was reading.
+CREATE OR REPLACE FUNCTION app.helper_draft_begin(p_channel uuid,p_group_hash text,p_identity_hash text,p_message_hash text,p_body text,
+ p_version text,p_at timestamptz,p_edit boolean) RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
+DECLARE r record; prev app.helper_drafts; v_id uuid; v_keep jsonb:='[]'::jsonb; v_text text; v_replaced boolean:=false;
+BEGIN
+ SELECT * INTO r FROM app.helper_group_reporter(p_channel,p_group_hash,p_identity_hash);
+ IF r.setup_id IS NULL THEN RETURN NULL; END IF;
+ -- The setup row serializes the drafts and unsends of one group. Lock order everywhere: setup, then draft.
+ PERFORM 1 FROM app.helper_group_setups s WHERE s.id=r.setup_id AND s.ended_at IS NULL FOR NO KEY UPDATE;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ IF coalesce(app.helper_reads_from(r.setup_id,r.user_id,p_version)<=p_at,false) IS NOT TRUE THEN
+  -- An edit that may not be read still ends the draft made from the words before it.
+  IF p_edit THEN
+   SELECT x.id INTO v_id FROM app.helper_drafts x WHERE x.setup_id=r.setup_id AND x.user_id=r.user_id AND x.closed_at IS NULL
+    AND EXISTS (SELECT 1 FROM app.helper_draft_sources s WHERE s.draft_id=x.id AND s.message_hash=p_message_hash AND s.said_at<=p_at) FOR UPDATE;
+   IF v_id IS NOT NULL THEN PERFORM app.helper_draft_close(v_id,'replaced'); END IF;
+  END IF;
+  RETURN NULL;
+ END IF;
+ IF EXISTS (SELECT 1 FROM app.helper_gone_messages g WHERE g.setup_id=r.setup_id AND g.message_hash=p_message_hash) THEN RETURN NULL; END IF;
+ SELECT x.* INTO prev FROM app.helper_drafts x WHERE x.setup_id=r.setup_id AND x.user_id=r.user_id AND x.closed_at IS NULL FOR UPDATE;
+ IF p_edit THEN
+  IF prev.id IS NULL OR prev.expires_at<=clock_timestamp() OR NOT EXISTS (SELECT 1 FROM app.helper_draft_sources s WHERE s.draft_id=prev.id AND s.message_hash=p_message_hash AND s.said_at<=p_at) THEN RETURN NULL; END IF;
+  SELECT jsonb_agg(jsonb_build_object('h',s.message_hash,'p',s.seq,'b',CASE WHEN s.message_hash=p_message_hash THEN p_body ELSE s.body END,
+    't',CASE WHEN s.message_hash=p_message_hash THEN p_at ELSE s.said_at END))
+   INTO v_keep FROM app.helper_draft_sources s WHERE s.draft_id=prev.id;
+ ELSE v_keep:=jsonb_build_array(jsonb_build_object('h',p_message_hash,'p',1,'b',p_body,'t',p_at));
+ END IF;
+ IF prev.id IS NOT NULL THEN
+  v_replaced:=NOT p_edit AND prev.state<>'reading' AND prev.expires_at>clock_timestamp();
+  PERFORM app.helper_draft_close(prev.id,'replaced');
+ END IF;
+ -- An edit keeps the earlier words, so it keeps their day as well.
+ INSERT INTO app.helper_drafts(org_id,lease_id,setup_id,user_id,created_at,expires_at)
+  VALUES(r.org_id,r.lease_id,r.setup_id,r.user_id,CASE WHEN p_edit THEN prev.created_at ELSE now() END,
+   CASE WHEN p_edit THEN prev.expires_at ELSE least(now()+interval '24 hours',r.ends_at) END) RETURNING id INTO v_id;
+ INSERT INTO app.helper_draft_sources(draft_id,message_hash,seq,body,said_at)
+  SELECT v_id,k->>'h',(k->>'p')::integer,k->>'b',(k->>'t')::timestamptz FROM jsonb_array_elements(v_keep) k;
+ SELECT string_agg(x.body,E'\n' ORDER BY x.seq) INTO v_text FROM app.helper_draft_sources x WHERE x.draft_id=v_id;
+ RETURN jsonb_build_object('id',v_id,'version',1,'text',v_text,'replaced',v_replaced);
 END $$;
 
 -- As before, but 「先不用報修」 is one person's own: it never keeps the helper quiet towards a roommate, and never ends their repair.
@@ -331,11 +378,11 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION app.helper_is_staff(uuid,text), app.helper_is_outsider(uuid,uuid), app.helper_group_paused(uuid), app.helper_live_setup(uuid,text),
- app.helper_speaker(uuid,text,text), app.helper_group_greet(uuid,text), app.helper_group_joined(uuid,text,text[]), app.helper_group_parted(uuid,text,text[]),
+ app.helper_speaker(uuid,text,text), app.helper_group_greet(uuid,text), app.helper_group_joined(uuid,text,text[]), app.helper_group_parted(uuid,text,text[],timestamptz),
  app.helper_notice_round(uuid,text), app.helper_group_told(uuid,text,text,integer), app.helper_draft_show(uuid,integer,text,text,text,text,text[],text,boolean,jsonb), app.helper_card_press(uuid,text,text,text,text,timestamptz)
  FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.helper_speaker(uuid,text,text), app.helper_group_greet(uuid,text), app.helper_group_joined(uuid,text,text[]),
- app.helper_group_parted(uuid,text,text[]), app.helper_notice_round(uuid,text), app.helper_group_told(uuid,text,text,integer),
+ app.helper_group_parted(uuid,text,text[],timestamptz), app.helper_notice_round(uuid,text), app.helper_group_told(uuid,text,text,integer),
  app.helper_draft_show(uuid,integer,text,text,text,text,text[],text,boolean,jsonb),
  app.helper_card_press(uuid,text,text,text,text,timestamptz) TO service_role;
 COMMIT;

@@ -39,8 +39,9 @@ function group(over: { reads?: boolean; told?: boolean; extract?: ExtractRepair;
     },
     async begin(_c, _g, _p, message, text, _at, edited) {
       if (edited && !draft?.sources.has(message)) return null;
+      const replaced = !edited && draft !== null && draft.state !== "reading";
       draft = { id: `d-${++serial}`, version: 1, state: "reading", fields: fields(), presented: false, hasMessage: false, sources: new Set([message]), cards: new Map() };
-      return { id: draft.id, version: 1, text };
+      return { id: draft.id, version: 1, text, replaced };
     },
     async answer(id, version, message) {
       if (draft?.id !== id || draft.version !== version) return null;
@@ -285,6 +286,8 @@ test("PLT-78 what LINE says once is not lost: who joined or left, and who else w
   assert.deepEqual([join.count(), left.count(), g.logs], [3, 3, []]);
   // A photo or a danger word tells us just as well who is in the group.
   assert.deepEqual(await g.run(event("message", { message: { id: "p", type: "image" } }, roommate)), []); assert.equal(who.count(), 2);
+  const text = fails(1), wrote = group({ deps, store: { turn: async () => null, speaker: async () => { await text.run(); return "outsider"; } } });
+  assert.deepEqual(await wrote.run(say("大家好", roommate)), []); assert.deepEqual([text.count(), wrote.logs], [2, ["paused"]]);
   assert.match(json(await g.run(say("有瓦斯味", roommate))), /撥打 119/); await Promise.all(g.kept); assert.equal(who.count(), 3);
   assert.deepEqual(g.logs, ["paused", "paused"]);
   const lost = group({ deps, store: { joined: async () => { throw new Error("down"); } } });
@@ -310,6 +313,26 @@ test("PLT-78-AC3 a card that could not be saved is tried once more; an hour-old 
   assert.match(json(await g.run(say("冷氣不冷"))), /要為你建立此筆報修嗎？/); assert.equal(calls, 2);
   const turn = g.store.turn; g.store.turn = async (...args) => { const got = (await turn(...args))!; return { ...got, draft: null, late: { ...got.draft!, state: "ask_time" } }; };
   assert.match(json(await g.run(say("冷氣壞了"))), /上一筆報修尚未送出/);
+});
+
+test("PLT-78 sent while the AI reads the next report: the new card does not say the first one was not sent", async () => {
+  let send: (() => Promise<unknown>) | null = null;
+  const g = group({ extract: async text => {
+    if (!/廁所燈/.test(text)) return { status: "ok", fields: fields({ item: "冷氣", symptom: "不冷", slots: ["weekend"] }) };
+    await send?.(); return { status: "ok", broken: true, fields: fields({ item: "廁所燈", symptom: "不亮", slots: ["weekend"] }) };
+  } });
+  const press = () => g.run(say("週末，送出報修：冷氣不冷"));
+  await g.run(say("冷氣不冷")); send = async () => assert.match(json(await press()), /報修已送出/);
+  const next = json(await g.run(say("廁所燈不亮"))); assert.match(next, /要為你建立此筆報修嗎？/); assert.doesNotMatch(next, /尚未送出/);
+  send = null; assert.match(json(await g.run(say("廁所燈不亮"))), /上一筆報修尚未送出/, "this one really was replaced");
+});
+
+test("PLT-78 a typed time with a colon answers the open question; without one it is ordinary talk", async () => {
+  let asked = 0; const extract: ExtractRepair = async (_t, { question }) => { asked++; return { status: "ok", fields: question === "none" ? fields({ item: "冷氣", symptom: "不冷" }) : fields({ slots: ["weekday_evening"] }) }; };
+  const g = group({ extract }); await g.run(say("冷氣不冷"));
+  assert.match(json(await g.run(say("平日晚上：七點以後都可以"))), /要為你建立此筆報修嗎？/); assert.equal(asked, 2);
+  const quiet = group({ extract }); assert.deepEqual(await quiet.run(say("週末：大家一起打掃")), []); assert.equal(asked, 2, "never read");
+  assert.deepEqual(await quiet.run(say("週末：冷氣不冷")), [{ type: "text", text: "這張卡片已失效，請再說一次哪裡壞了。" }]);
 });
 
 test("PLT-60 a draft counts as shown only after LINE accepted the reply", async () => {
