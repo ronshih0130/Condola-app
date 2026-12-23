@@ -118,7 +118,7 @@ test("MGT-172 host OFF byte pin to cd3708b2; guidance retires only ON",()=>{
     const actual=readFileSync(file,"utf8");
     // Spec-Change: MGT-176 — undo the exact payee additions before the MGT-173 and MGT-172 reversals.
     // Spec-Change: MGT-178 — undo the exact room-page branch before the R-2, vendor-display and MGT-172 reversals.
-    let source=file==="src/components/v3/m/properties/page.tsx" ? withoutMgt173PropertyHostEdits(withoutMgt176PropertyHostEdits(actual)) : withoutMgt178HostEdits(file,actual);
+    let source=file==="src/components/v3/m/properties/page.tsx" ? withoutMgt173PropertyHostEdits(withoutMgt176PropertyHostEdits(withoutMgt198PropertyHostEdits(actual))) : withoutMgt178HostEdits(file,actual);
     // Spec-Change: reverse only the v3 vendor-display wiring before comparing against the original pin.
     const spaceTarget = file === "src/app/m/units/room/[id]/page.tsx" ? "roomId" : file === "src/app/m/units/whole/[id]/page.tsx" ? "unitId" : null;
     const vendorDisplayEdits = spaceTarget ? [
@@ -248,9 +248,22 @@ function withoutMgt173PropertyHostEdits(source:string) {
   },source);
 }
 
+// Spec-Change: MGT-198-AC2 — the property page's 「電費」 section: one import and one prop.
+function withoutMgt198PropertyHostEdits(source:string) {
+  return ["import { propertyElectricity } from \"../utilities/property-electricity\";\n",
+    "    electricity={await propertyElectricity(session,id,data.state===\"ready\" && !data.archived)}\n"].reduce((text,added)=>{
+    assert.equal(text.split(added).length-1,1);
+    return text.replace(added,"");
+  },source);
+}
+
 // Spec-Change: MGT-176 — exact property host reversals; each must occur once before the older byte pins.
 function withoutMgt176PropertyHostEdits(source:string) {
   const edits = [
+    // Spec-Change: PLT-77-AC3 — reverse only 「請重新選擇匯款帳戶」 on this page before the same byte pins.
+    ["", "import { payeeToChoose } from \"../../../../server/mgt176-copy\";\n"],
+    ["", "  const payeeAgain=payee?.status===\"ok\" && payeeToChoose(payee as unknown as M176StaffView);\n"],
+    ["", " payeeAgain={payeeAgain}"],
     ["", "import {m176Call,m176Enabled,type M176StaffView} from \"../../../../server/mgt176-payee\";\n"],
     ["  const settingsLinks=data.state===\"ready\" && session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role ?? \"\") && await custodianSettingsEnabled(session)\n", "  const payeeOn=data.state===\"ready\" && session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role??\"\") && await m176Enabled(session);\n  const payee=payeeOn ? await m176Call(session,\"read\",\"property\",id):null;\n  const payeeMissing=payee?.status===\"ok\" && (payee as unknown as M176StaffView).missing;\n  const custodyOn=data.state===\"ready\" && session.kind===\"staff\" && [\"admin\",\"manager\",\"accountant\"].includes(session.role ?? \"\") && await custodianSettingsEnabled(session);\n  const settingsLinks=(custodyOn || payeeOn)\n"],
     ["readPropertyOverview(session,data,roomRows,settingsLinks.length>0)", "readPropertyOverview(session,data,roomRows,custodyOn)"],

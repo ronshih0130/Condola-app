@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planPaymentAllocation } from "./payment-allocation";
+import { ALLOCATION_BILLS_SQL, planPaymentAllocation } from "./payment-allocation";
 import { reportPreview, type PendingReportSnapshot } from "./b062-owner-payment-context";
 
 const invoice = (id: string,balance_minor: string,period_start="2026-12-01") => ({id,balance_minor,period_start});
@@ -59,10 +59,11 @@ test("MGT-143-AC4 / OWN-38-AC3: only the owner preview path selects invoice peri
   }} as unknown as import("pg").Client;
   const legacy=[
     {sql:"SELECT id::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid') ORDER BY id FOR UPDATE",params:["o","l"]},
-    {sql:"SELECT id::text,balance_minor::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,created_at,id",params:["o","l",["a","b"]]},
+    {sql:"SELECT id::text,balance_minor::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,period_start,created_at,id",params:["o","l",["a","b"]]},
   ];
   await lockAllocationInvoices(c,"o","l");
   assert.deepEqual(calls,legacy);
+  assert.ok(calls[1].sql.endsWith(` AND ${ALLOCATION_BILLS_SQL}`),"readers that plan a report use the confirmation's own bills and order");
   calls.length=0;
   await lockAllocationInvoices(c,"o","l",true);
   assert.deepEqual(calls,[legacy[0],{...legacy[1],sql:legacy[1].sql.replace("balance_minor::text","balance_minor::text,period_start::text")}]);

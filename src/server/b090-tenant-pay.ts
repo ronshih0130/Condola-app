@@ -4,7 +4,7 @@ import { tenantPayee } from "./payee";
 import { tenantPayeeDisplay, type PayeeAccount } from "./payee-rules";
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
-import { tenantReportRedo } from "./b090-tenant-home-rules";
+import { lateBillNote, tenantReportRedo } from "./b090-tenant-home-rules";
 import { tenantReportEditEnabledForOrg } from "./b117-report-change";
 import { payHistoryLines, tenantPayState, type OwnPendingReport, type PayHistoryLine, type TenantPayState } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
@@ -13,7 +13,7 @@ import type { Session } from "./types";
  * Brand 3.0 B-090 slice 2, RT-PAY / RT-REPORT (TEN-52, TEN-53). Called only under brand_v3. Adds no write path and
  * composes three readers for the tenant's own selected lease:
  *  - tenantPayRead (v3-only: the bill, the lease-wide waiting total, the own last 帳號末五碼, the property's date and the
- *    complete per-month totals of the own reports);
+ *    payments of each bill month);
  *  - tenantPaymentHistory (existing, called exactly as it can be called on origin/main: { view: "current", turn: true };
  *    whether the lease can be reported on, whether the payee card shows, and the TEN-51 「輪到你・重新回報」 turn);
  *  - tenantPayee (the payee account the company set for this lease, via the existing payee gateway).
@@ -28,8 +28,8 @@ export type TenantPayView =
   | { state: "off" }
   | { state: "error" }
   | {
-    state: "ready"; currency: string; detail?: TenantBillDetail; pay: TenantPayState; today: string; lastLast5: string | null;
-    redo: { reason: string | null } | null; account: TenantPayAccount | null; history: PayHistoryLine[]; olderMonths: boolean;
+    state: "ready"; currency: string; detail?: TenantBillDetail; /** MGT-203-AC1 */ lateDay?: number; pay: TenantPayState; today: string; lastLast5: string | null;
+    redo: { reason: string | null } | null; account: TenantPayAccount | null; history: PayHistoryLine[]; ownOnly?: boolean; olderMonths: boolean;
     /** B-117 TEN-53-AC8: the caller's own waiting reports (修改／撤回, edit prefill). */
     ownPending?: OwnPendingReport[];
     /** B-117 gate (brand_v3 + tenant_report_edit, fail closed): OFF shows no 修改／撤回 and no edit or withdraw screen. */
@@ -62,6 +62,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     if (history.state !== "ready" || !history.turn) return { state: "error" };
     const detail = tenantBillDetail(facts.bill, facts.facts, history, leaseId);
     const pay = tenantPayState(facts.bill, facts.facts, history.lease.canReport);
+    const lateDay = lateBillNote(pay.headline, facts.facts);
     // TEN-52-AC5: a failed payee read shows the error in that card only, never a wrong account.
     let account: TenantPayAccount | null = null;
     let noticeMonth: number | undefined;
@@ -83,9 +84,9 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     const redo = tenantReportRedo(history.turn.reReport, pay.canReport)
       ? { reason: facts.pay.redoReason !== undefined ? facts.pay.redoReason : newestRejected?.rejectionReason ?? null } : null;
     return {
-      state: "ready", currency: facts.bill.currency, pay, ...(detail && { detail }), today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
+      state: "ready", currency: facts.bill.currency, pay, ...(detail && { detail }), ...(lateDay && { lateDay }), today: facts.pay.today, lastLast5: facts.pay.lastLast5, redo, account,
       // TEN-52-AC3: complete month totals from the v3 reader's SQL aggregate, never from the paged report list.
-      history: payHistoryLines(facts.pay.months, facts.pay.billMonths), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
+      history: payHistoryLines(facts.pay.months, facts.pay.billMonths), ...(facts.pay.ownOnly && { ownOnly: true }), olderMonths: facts.pay.olderMonths, ownPending: facts.pay.ownPending ?? [],
       editEnabled, ...(noticeMonth ? {noticeMonth}:{}),
     };
   } catch (error) {

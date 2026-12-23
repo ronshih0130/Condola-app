@@ -12,8 +12,8 @@
     "sha256": "b1088c80d06a0b1d415e51d92c3ae128b30872dcf896000556678a65f6f95862"
   },
   "src/app/api/cron/reminders/route.ts#POST": {
-    "reason": "Cron secret; scheduled operation without member session",
-    "sha256": "4c1398e268822005ea9153fefc3a255b70f7745dcc954f23974b518cf860b9ac"
+    "reason": "Cron secret; scheduled operation without member session. PLT-69 (2026-12-22): after cron admission it first removes the LINE group helper's old draft words and expired rows, in a step of its own that never throws, on staging only. Since 2026-12-22 (Ron) it also sends the two rent reminders to tenants, before the older mails: only for companies listed in platform_settings.rent_reminder_mail (seeded off), one kind of delivery, never throws.",
+    "sha256": "976cbcd63467f863aae82a3f643bb12985c70e73c3e3128954beea4075f68642"
   },
   "src/app/api/cron/line-push/route.ts#POST": {
     "reason": "The 09:00 Taipei cron calls B-137 after reminders with a cron secret, no demo fallback and no member session. All six lanes require B137_LINE_PUSH_ENABLED (default off), live transport, platform, quota, allowlists and per-org flags. Owner reminders prepare credentials before reservation and recheck readiness before HTTP.",
@@ -60,8 +60,8 @@
     "sha256": "7a473f66fedbf075fa0f956d172b694649955b80e406a5a6631adf6e30b550c9"
   },
   "src/server/auth-actions.ts#actionSecondFactor": {
-    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority",
-    "sha256": "8fbfe6b20edde76e0d8975df4fd1f21335bfe81b603fa997f69a2875bf96059d"
+    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it",
+    "sha256": "d5affc6b68753e7ba9dbd6c8101387d7b7e3616eeb0944976eb09e461cdc4c21"
   },
   "src/server/auth-actions.ts#actionForgot": {
     "reason": "Recover identity; re-reviewed 2026-12-22: only adds the used-up test-mail answer, which does not depend on an account, no new authority",
@@ -212,16 +212,16 @@
     "sha256": "1903558b4dd28a448b087c23aac2c0eff94fd6bb74ac4cf1b5aba98ada416497"
   },
   "src/server/signup-actions.ts#actionCreateFirm": {
-    "reason": "Public signup or firm creation before staff membership exists",
-    "sha256": "63455ce21a19b28efe2c1a8b8326e48f2be175b21b21c0baa97850d26944ef71"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22 (PLT-34): only the scope of the remembered-company cookie changed, to this host",
+    "sha256": "2fba122e0d81d3e6e8f554538faae77680dbb430ed107340408bcf8fca65a8cd"
   },
   "src/server/auth-actions.ts#actionAccept": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority",
-    "sha256": "6f1846273035c796e6fadeb6e94fc6622071dabeba94fa23dfaebc7663a2276a"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it",
+    "sha256": "09efdee9bd94a7436918b7d79765fc7309b720245d0b72fc386072ddba401be3"
   },
   "src/server/auth-actions.ts#actionAcceptInviteV3": {
-    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority ; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority",
-    "sha256": "ca3fea562593c9d824469f4e3511c2ed5243036b8185d977ad785a2d342aa82b"
+    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority ; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it",
+    "sha256": "ee397baf58170ce61b69adf809de561c5ca3775a0bfdcdb4d389d82d881f92eb"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token",
@@ -236,20 +236,20 @@
     "sha256": "aa62e92e3279dc332b54b54983d25efebffcc386cc8895c11e5826ea53eb6f8b"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
-    "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority",
-    "sha256": "f37ef3e0ab428143ab99529d09c300b2a3cedd9f95a21bd922d784ac1d735730"
+    "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority; Brand 4.0 (2026-12-22) reads the same organization's brand switches after the existing redirects, with or without the marker, and only draws the same form in the 4.0 look",
+    "sha256": "4152f5054dba942b80ac918a2f2f5b666778bd62d55fa0ffaf4a4d1cb3cdc0c6"
   },
   "src/server/consent-actions.ts#actionAcceptReconsent": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag",
-    "sha256": "eef0f079b06180a1e8f1841693196aa329fcd022856cb6cb1349b9cb4a857d1c"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; re-reviewed 2026-12-22: staff with an assigned custom role accept their own terms too, the account comes from the sign-in only, the session only chooses the next page, no business data and no new authority",
+    "sha256": "1421c168a92e4beeebde6277dc991dbaa863781037fbb38efc3dd18ad23d0837"
   },
   "src/app/consent/page.tsx#ReconsentPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; Brand 4.0 (2026-12-22) only draws the same form in the 4.0 look, chosen after every redirect; no new read of business data, no new authority",
     "sha256": "7f7c6fa41e7fa55c89670294e73c7ff571c28aec1386e1a876e48538756e67fb"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority",
-    "sha256": "9e92195648d9221bc48b6b534b96dbbf685263523c8606c342b432e18cf5f068"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority; re-reviewed 2026-12-22 for PLT-77-AC5: a signed-in account without a session, whose last access was a cancelled join, is sent from a bare /login to /no-access; the read takes only the caller's own signed-in account, grants nothing and fails open to the sign-in form; Brand 4.0 (2026-12-22) also draws the second step and its set-up, after that check: same action and fields; the backup codes use the same action to clear their cookie and now stay on screen until the person leaves; no new authority",
+    "sha256": "1074040f0a03abc08544e65e9422c805d07726aba98a526e45ae6c03ed843f62"
   },
   "src/app/m/account/page.tsx#AccountPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first); F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
@@ -260,12 +260,12 @@
     "sha256": "47fa9872f5a068810e82612ff8a2e16cdb1e61cda210d405a26170ab555ca7e7"
   },
   "src/app/reset/[token]/page.tsx#ResetPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "58a8b00643b80af59d67897b4344aa6df510a246bea9455ac7e99acf713ab778"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization and its brand switches, or the site-wide switch without a session, only to choose the look; same check of the link, fields and action",
+    "sha256": "2128d51842f3184bf6d5d1358834974d7c92fe16f0f52b813650b9a1cb26168b"
   },
   "src/app/reset/page.tsx#ResetLinkPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "ad9b067dd030ca781024a6b5e466a1bf22534091436e51f773765b4d360dadc0"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization and its brand switches, or the site-wide switch without a session, only to choose the look; same check of the link, fields and action",
+    "sha256": "2446825051fcbb25b25d505f8cefc6a78eed4889efa56a693d2970df75cdda6a"
   },
   "src/server/auth.ts#changePassword": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
@@ -740,8 +740,8 @@
     "sha256": "0122a878862df81b007eae0514de1932d8a092a07ba1a96269912e095a253da4"
   },
   "src/server/signup-v3.ts#createFirmV3": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
-    "sha256": "bfaeb5823fd4b6e0385913de227aeff093563f5c081cb910cce2e4247376d415"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22 (PLT-34): only the scope of the remembered-company cookie changed, to this host",
+    "sha256": "a8a8a6678380231aff821b54265766622638e1f6970a4aa324068415844efed3"
   },
   "src/server/signup-admission.ts#brandV3SignupEnabled": {
     "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",

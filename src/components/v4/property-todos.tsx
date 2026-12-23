@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "@/components/link";
 
-export type TodoRow = { key: string; text: string; tone: "danger" | "warn"; detail: string; action?: { label: string; href: string; about: string } };
+export type TodoRow = { key: string; roomId: string; text: string; tone: "danger" | "warn"; detail: string; action?: { label: string; href: string; about: string } };
 /** As drawn: the first three, then the rest on request. */
 const SHOWN = 3;
 

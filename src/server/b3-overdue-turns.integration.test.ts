@@ -220,7 +220,7 @@ test("R5 P2 wins over overdue on every currency and ended leases; submitted supp
   assert.ok(!ids(await ready(o.staff.manager)).includes(rejected.id));
 });
 
-test("R6 uncapped count >50, oldest due first then stable lease/currency, with stable oldest invoice tie", async () => {
+test("R6 uncapped count >50, oldest due first then stable lease/currency, with the older rent month first on a tie", async () => {
   const o = await makeOrg();
   const expected: { leaseId: string; currency: string; oldestDueDate: string }[] = [];
   for (let n = 0; n < 53; n++) {
@@ -234,8 +234,11 @@ test("R6 uncapped count >50, oldest due first then stable lease/currency, with s
   assert.deepEqual(r.others.map(({ leaseId, currency, oldestDueDate }) => ({ leaseId, currency, oldestDueDate })), expected.slice(0, 50));
   assert.deepEqual((await ready(o.staff.admin)).others, r.others);
   const other = await makeOrg(); const l = await lease(other);
-  const a = await invoice(l, { period: "2030-02-01" }), b = await invoice(l, { period: "2030-03-01" });
-  assert.equal((await ready(other.staff.admin)).others[0].oldestMonth, a < b ? 2 : 3);
+  // The later month is written first, so neither the id nor the time of writing gives this answer.
+  await invoice(l, { period: "2030-03-01" }); await invoice(l, { period: "2030-02-01" });
+  assert.equal((await ready(other.staff.admin)).others[0].oldestMonth, 2);
+  // The month the row links to belongs to the same bill as the month it shows.
+  assert.equal((await ready(other.staff.admin)).others[0].oldestPeriod, "2030-02");
 });
 
 test("pay.record admission: accountant allowed, maintenance/nonstaff/nonmember and suspended dual-role staff refused", async () => {

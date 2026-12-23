@@ -231,3 +231,19 @@ test("the page asks once for each name and each saved owner, with the answer the
   assert.deepEqual(ask(""), ["saved", "own-1", "im_owner_q_saved_none"]);
   assert.deepEqual(ask("w@example.com", "prop-1"), ["saved", savedAnswer("own-1", "w@example.com"), "im_owner_q_saved_email"]);
 });
+
+test("several names in one owner cell are refused, except the exact name of an owner already in Condola (MGT-209-AC12)", () => {
+  const plan = (ownerName: string, index = emptyIndex()) => errors(planRows(validateImportRows([row(2, { ownerName })], TODAY), index)[0]);
+  for (const cell of ["王一、王二", "王一/王二", "王一／王二", "王一,王二", "王一，王二", "王一\n王二", "王一\r\n王二"]) assert.deepEqual(plan(cell), ["im_e_owner_several"], JSON.stringify(cell));
+  for (const cell of ["王一", "Ann Lee", " 王一\n"]) assert.deepEqual(plan(cell), [], JSON.stringify(cell));
+  const company = () => saved([{ id: "own-1", name: "A/B 資產", email: null, propertyId: "prop-1" }]);
+  assert.deepEqual([plan("A/B 資產", company()), plan("Ａ／Ｂ資產", company())], [[], []], "a saved company with a slash in its name, also with other width or spacing");
+  const joined = () => saved([{ id: "own-1", name: "王一王二", email: null, propertyId: "prop-1" }]);
+  assert.deepEqual(plan("王一\n王二", joined()), ["im_e_owner_several"], "a line break is not part of the saved name");
+  // The same cell on two properties is refused at once, not first asked whether it is one person.
+  const twice = validateImportRows([row(2, { ownerName: "王一、王二" }), row(3, { ...second, ownerName: "王一、王二" })], TODAY);
+  assert.deepEqual(planRows(twice, emptyIndex()).map(errors), [["im_e_owner_several"], ["im_e_owner_several"]]);
+  // A saved company on two properties still gets the question about the saved owner.
+  const two = validateImportRows([row(2, { ownerName: "A/B 資產" }), row(3, { ...second, ownerName: "A/B 資產" })], TODAY);
+  assert.deepEqual(planRows(two, company()).map(errors), [[], ["im_e_owner_saved"]]);
+});

@@ -2,6 +2,8 @@
  * MF-3 / MGT-151 (MO-TOPUP) pure helpers, shared by the server reader/writer and the client sheet.
  * Money stays exact: integer minor-unit strings, never floats.
  */
+/** 記錄收到押金 is open in these lease states. */
+export const depositRecordable = (state: string) => ["pending_signature", "active", "ended", "terminated"].includes(state);
 const ZERO = BigInt(0);
 /**
  * The cap (minor units) on a single entry. app.b011_record_topup enforces the same number per entry; a settlement's

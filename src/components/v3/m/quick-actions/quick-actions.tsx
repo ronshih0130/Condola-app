@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Locale } from "../../../../i18n";
 
 // MGT-143 AC1/2/5, original approved R6-FAB. These are presentation choices, not permission grants.
@@ -16,6 +17,7 @@ export function ManagerQuickActions({ locale, available, onChoose }: {
   const title = useId(), dialog = useRef<HTMLDialogElement>(null), trigger = useRef<HTMLButtonElement>(null);
   const [phone, setPhone] = useState(false);
   const [open, setOpen] = useState(false);
+  const [bar, setBar] = useState<HTMLElement | null>(null);
   const shown = locale === "zh-TW" && phone && actions.length > 0;
   useEffect(() => {
     const query = window.matchMedia("(min-width: 64em)");
@@ -32,11 +34,27 @@ export function ManagerQuickActions({ locale, available, onChoose }: {
       setOpen(false);
     }
   }, [shown]);
+  // Brand 4.0: the button stands in the top bar, between search and the avatar, before the first paint. Its menu goes with
+  // it: a phone search hides the page, and a menu opened in there would block the screen unseen. 3.0 keeps the round one.
+  useLayoutEffect(() => {
+    if (!shown || !document.documentElement.hasAttribute("data-brand-v4")) return;
+    const next = document.querySelector(".v3-shell > .appbar > :is(.shell-bell,.shell-avatar)");
+    if (!next) return;
+    const place = document.createElement("span");
+    place.className = "shell-add";
+    next.before(place); setBar(place);
+    return () => { setBar(null); place.remove(); };
+  }, [shown]);
+  const show = () => {
+    if (!dialog.current || dialog.current.open) return;
+    if (bar) dialog.current.style.setProperty("--quick-top", `${bar.closest(".appbar")!.getBoundingClientRect().bottom}px`);
+    dialog.current.showModal(); setOpen(true);
+  };
   const close = () => { if (dialog.current?.open) dialog.current.close(); };
   if (!shown) return null;
-  return <>
+  const content = <>
     <button ref={trigger} type="button" className="v3-quick-trigger" aria-label="快速動作" aria-haspopup="dialog" aria-expanded={open}
-      onClick={() => { if (dialog.current && !dialog.current.open) { dialog.current.showModal(); setOpen(true); } }}>＋</button>
+      onClick={show}>＋</button>
     <dialog ref={dialog} className="v3-quick-sheet" aria-labelledby={title}
       onClose={() => { setOpen(false); trigger.current?.focus(); }}
       onClick={event => {
@@ -51,4 +69,5 @@ export function ManagerQuickActions({ locale, available, onChoose }: {
       <p>只會出現你有權限做的動作。</p>
     </dialog>
   </>;
+  return bar ? createPortal(content, bar) : content;
 }

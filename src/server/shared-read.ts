@@ -32,10 +32,11 @@ export class SharedRead<P> {
     });
   }
 
-  read<T>(work: (client: Client, prepared: P) => Promise<T>): Promise<T> {
+  /** `deadline`: the latest start of this one read, when it differs from the load's. */
+  read<T>(work: (client: Client, prepared: P) => Promise<T>, deadline = this.deadline): Promise<T> {
     const next = this.queue.then(async () => {
       // Each statement has its own limit; this one keeps their sum bounded when the database is slow.
-      if (Date.now() > this.deadline) throw new Error("Shared reads exceed the time bound");
+      if (Date.now() > deadline) throw new Error("Shared reads exceed the time bound");
       const open = this.current ??= await this.open();
       try { return await work(open.client, open.prepared); }
       catch (error) {

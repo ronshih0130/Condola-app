@@ -8,9 +8,11 @@ import { ticketRelayCopy } from "../../../i18n/lanes/brand-v3-ticket-relay";
 import { MAINTENANCE_STATUS_WORD } from "../../../lib/b3-ticket-relay";
 import type { OwnerUnitDetail, OwnerUnitMonth } from "../../../server/b092-owner-unit";
 import { formatDate, moneyLabel } from "../../../server/format";
+import type { NextLease } from "../../../server/own39-next-lease";
 import { displaySampleName } from "../../../server/sandbox-data";
 import type { CalendarMode } from "../../../server/types";
 import { Illustration } from "../illustrations";
+import { nextLeaseText } from "./units";
 
 /**
  * RO-UNIT (OWN-33-AC2/AC4), frame 「總覽・我的物件・信義路 2 樓」: one authorised space, read-only. Tenant (or 「租客」
@@ -36,21 +38,42 @@ export function termText(unit: Pick<OwnerUnitDetail, "startDate" | "endDate">, l
   return `${day(unit.startDate)}～${day(unit.endDate)}`;
 }
 
+type LeaseFacts = Pick<OwnerUnitDetail, "tenant" | "phone" | "startDate" | "endDate" | "rentMinor" | "currency">;
+function Facts({ lease, locale, calendar }: { lease: LeaseFacts; locale: Locale; calendar: CalendarMode }) {
+  const c = brandV3OwnerUnitsCopy(locale), t = makeT(locale), term = termText(lease, locale, calendar);
+  return <dl className="owner-unit-facts">
+    <div><dt>{c.tenant}</dt><dd data-testid="owner-unit-tenant">{lease.tenant === null ? c.tenantHidden : displaySampleName(lease.tenant)}</dd></div>
+    {lease.phone !== null && <div><dt>{t("i_phone_label")}</dt><dd className="num" data-testid="owner-unit-phone">{lease.phone}</dd></div>}
+    {term && <div><dt>{t("i_term")}</dt><dd className="num">{term}</dd></div>}
+    {lease.rentMinor && lease.currency && <div><dt>{t("i_rent_label")}</dt><dd className="num">{moneyLabel(lease.rentMinor, lease.currency, locale)}</dd></div>}
+  </dl>;
+}
+/** OWN-39-AC2: how far the lease has come, its facts (never a phone before it starts) and the signed copy. */
+function NextLeaseBody({ next, locale, calendar }: { next: NextLease; locale: Locale; calendar: CalendarMode }) {
+  const c = brandV3OwnerUnitsCopy(locale);
+  return <>
+    <p data-testid="owner-unit-next-state">{nextLeaseText(next, locale, calendar)}</p>
+    <Facts lease={{ ...next, phone: null }} locale={locale} calendar={calendar} />
+    {next.files?.map(file => <p key={file.href}><a className="owner-text-link" href={file.href} target="_blank" rel="noreferrer">{c.download}</a>{next.files!.length > 1 && file.name ? <> {file.name}</> : null}</p>)}
+  </>;
+}
+
 export function OwnerUnitView({ unit, locale, calendar, contracts }: { unit: OwnerUnitDetail; locale: Locale; calendar: CalendarMode; contracts?: React.ReactNode }) {
-  const c = brandV3OwnerUnitsCopy(locale), t = makeT(locale), mnt = ticketRelayCopy(locale).mntStatus;
-  const term = termText(unit, locale, calendar);
+  const c = brandV3OwnerUnitsCopy(locale), mnt = ticketRelayCopy(locale).mntStatus, next = unit.next;
   return <section className="v3-owner-unit owner-unit" data-testid="owner-unit">
     <Crumb locale={locale} />
     <h2>{displaySampleName(`${unit.property} ${unit.space}`)}</h2>
     <div className="owner-unit-card card">
-      <dl className="owner-unit-facts">
-        <div><dt>{c.tenant}</dt><dd data-testid="owner-unit-tenant">{unit.tenant === null ? c.tenantHidden : displaySampleName(unit.tenant)}</dd></div>
-        {unit.phone !== null && <div><dt>{t("i_phone_label")}</dt><dd className="num" data-testid="owner-unit-phone">{unit.phone}</dd></div>}
-        {term && <div><dt>{t("i_term")}</dt><dd className="num">{term}</dd></div>}
-        {unit.rentMinor && unit.currency && <div><dt>{t("i_rent_label")}</dt><dd className="num">{moneyLabel(unit.rentMinor, unit.currency, locale)}</dd></div>}
-      </dl>
+      {unit.vacant && next ? <NextLeaseBody next={next} locale={locale} calendar={calendar} /> : <>
+        {next?.current && <p data-testid="owner-unit-next-state">{nextLeaseText(next, locale, calendar)}</p>}
+        <Facts lease={unit} locale={locale} calendar={calendar} />
+      </>}
       {contracts}
     </div>
+    {!unit.vacant && next && !next.current && <section className="owner-unit-card card" data-testid="owner-unit-next">
+      <h3>{c.next}</h3>
+      <NextLeaseBody next={next} locale={locale} calendar={calendar} />
+    </section>}
     {unit.months.length > 0 && <section className="owner-unit-card card" data-testid="owner-unit-payments">
       <h3>{c.recentPayments}</h3>
       <ul className="owner-unit-lines">{unit.months.map(m => {

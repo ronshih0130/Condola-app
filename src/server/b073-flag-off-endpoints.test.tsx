@@ -486,12 +486,14 @@ test("B-062 composed /o/overview (owner layout + page): brand_v3 or owner_home_v
     if ("on" in sc) {
       // ON keeps the normal layout: it goes on to its data reads (here recording stubs), proving the branch is the gate.
       await Layout({ children: child }).catch(() => undefined);
-      assert.deepEqual(calls.slice(0, 6), ["session", "v2", "headers", "consent", "flag", "item-flag"], label);
+      // Spec-Change: OWN-37-AC1 — the layout reads the request's headers first, so a signed-out owner keeps the mail's target; no other order changes.
+      assert.deepEqual(calls.slice(0, 6), ["headers", "session", "v2", "consent", "flag", "item-flag"], label);
       assert.ok(calls.includes("read:@/server/queries.ownerPropertyNames"), label);
       continue;
     }
     assert.equal(await Layout({ children: child }), child, `${label}: the layout returns the page alone`);
-    assert.deepEqual(calls, ["session", "v2", "headers", "consent", "flag", ...(brandOff ? [] : ["item-flag"])], `${label}: ${calls.join(",")}`);
+    // Spec-Change: OWN-37-AC1 — as above.
+    assert.deepEqual(calls, ["headers", "session", "v2", "consent", "flag", ...(brandOff ? [] : ["item-flag"])], `${label}: ${calls.join(",")}`);
     calls.length = 0;
     await assert.rejects(() => Page({ params: trackPageInput("params", {}, calls), searchParams: trackPageInput("searchParams", { via: "n" }, calls) }),
       /^Error: NEXT_NOT_FOUND$/, label);
@@ -608,6 +610,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/pay-note": { tenantPayeeVisible: () => true, unsignedRentNoteKey: () => null },
     "@/server/format": { moneyLabel: () => "NT$1", electricityMonthLabel: () => "m", signedMoney: () => "NT$1", formatDate: () => "d" },
     "@/server/sandbox-data": { displaySampleName: (x: string) => x },
+    "@/server/esign/signer-ui": { leasesToSign3: async () => [] },
     "@/i18n": { makeT: () => (key: string) => key, dictionary: () => ({}) },
     "@/i18n/lanes/reminders": { reminderCopy: () => ({ tenantTitle: "x" }) },
     "@/i18n/tenant-payment-history": { tenantPaymentHistoryCopy: () => ({ unavailable: "x" }) },
@@ -794,7 +797,7 @@ const mgt176GatePaths = { api: "src/app/api/mgt176-payee/route.ts", page: "src/a
 test("brand_v3 endpoint registry covers every added route and page importing the flag", () => {
   const prod = "a4bf67306147a14cbd5b6c463521d8cb34cba874";
   const added = new Set(execFileSync("git", ["diff", "--name-only", "--diff-filter=A", prod, "HEAD", "--", "src/app"], { encoding: "utf8" }).trim().split("\n"));
-  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, signingMailRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
+  const covered = new Set([...cases.map(row => row.path), depositPagePath, closedHandoverRoute, signingMailRoute, ownerSigningMailRoute, "src/app/api/notifications/preferences/route.ts", "src/app/api/tenant-intent/route.ts", ...Object.values(mgt176GatePaths)]);
   const flagged = walk("src/app").filter(path => /\/(?:route\.ts|page\.tsx)$/.test(path)).filter(path =>
     ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest).statements.some(s =>
       ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "@/server/brand-v3"));
@@ -2050,6 +2053,28 @@ test('TEN-63-AC3 signing mail route: flag OFF for the company of the signing set
   }
 });
 
+// OWN-37-AC1: the same for an owner's signing mail; what it writes is the remembered company.
+const ownerSigningMailRoute = 'src/app/o/leases/signing/route.ts';
+test('OWN-37-AC1 owner signing mail route: flag OFF for the company of the signing sets no cookie', async () => {
+  for (const mode of ['off', 'on']) {
+    const calls: string[] = [];
+    const mod = compile(read(ownerSigningMailRoute), {
+      'next/navigation': { redirect: () => assert.fail('signed in') }, '@/lib/signing-mail': requireHere('../lib/signing-mail'),
+      '@/server/session': { readSession: async () => { calls.push('session'); return { orgId: ORG, kind: 'owner' }; } },
+      '@/server/consent-gate': { requireCurrentConsent: async () => { calls.push('consent'); return null; } },
+      '@/server/brand-v3': { brandV3EnabledForOrg: async (org: string) => { calls.push('flag:' + org); return mode === 'on'; } },
+      '@/server/b017-custom-role-governance': { guardEffectiveSession: async (s: unknown) => { calls.push('guard'); return s; } },
+      '@/server/signing-mail': { signingMailOwnerLease: async () => { calls.push('lease'); return { leaseId: UNIT, orgId: TICKET }; } },
+      '@/server/errors': { logServerError: () => assert.fail('no failure') },
+      '@/server/b064-notification-landing': requireHere('./b064-notification-landing'),
+    });
+    const answer = await (mod.GET as (r: Request) => Promise<Response>)(new Request(`https://app.test/o/leases/signing?caseId=${UNIT}&versionId=${UNIT}`));
+    assert.equal(answer.headers.get('location'), `/o/leases/${UNIT}/esign?caseId=${UNIT}&versionId=${UNIT}&opened=1`);
+    assert.equal(answer.headers.has('set-cookie'), mode === 'on');
+    assert.deepEqual(calls, ['session', 'consent', 'guard', 'lease', 'flag:' + TICKET]);
+  }
+});
+
 // TEN-58-AC1/AC2, Ron review r1: selecting a closed lease is a server-only GET transition.
 const closedHandoverRoute = 'src/app/t/lease/closed-handover/route.ts';
 function closedHandoverHarness(mode: string) {
@@ -3211,6 +3236,13 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/server/brand-v2":{brandV2EnabledForOrg:async()=>true},"@/components/utility-confirm":{PendingSubmit:noop,UtilityConfirmForm:()=><span data-testid="synthetic-confirm"/>},
    "@/components/utility-unit-select":{UtilityUnitSelect:noop},"@/server/format":format,"@/server/money":money,
    "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
+   // MGT-198 is 3.0 only: outside it the reader gives null and the page shows nothing new.
+   "@/components/v3/m/utilities/taipower-form":{TaipowerChoice:noop},"@/components/v3/m/utilities/taipower-panel":{TaipowerPanel:noop},
+   "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
+   // 3.0 only too: the last registered reading.
+   "@/server/brand-v3":{brandV3ReadForOrg:async()=>false},
+   "@/components/v3/m/utilities/prev-reading":{PrevReading:noop},"@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
+   "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},
    "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
   });
   const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11"})});
@@ -3326,7 +3358,8 @@ test("MGT-176 new API and owner page fail closed before input or business reads"
       calls.length=0;
       const child=<i data-page=""/>;
       assert.equal(await Layout({children:child}),child,condition+" "+path);
-      assert.deepEqual(calls,["session","brand_v2","path","consent",`brand_v3:${session.orgId}`,...itemCalls]);
+      // Spec-Change: OWN-37-AC1 — the layout reads the request's headers first, so a signed-out owner keeps the mail's target; no other order changes.
+      assert.deepEqual(calls,["path","session","brand_v2","consent",`brand_v3:${session.orgId}`,...itemCalls]);
     }
   }
 });
@@ -3507,52 +3540,30 @@ test("HELPER_URGENT_RESULTS: a take refreshes 今天 and 通知; a failure says 
   assert.equal(broken.at(-1), "logged");
 });
 
-// PLT-69 (staging test, helper_group_test): the page 「AI 如何協助你」 and its action. Not a tenant on staging inside the
-// test window, or the company flag OFF / failing → 404 before the form, any read or any write.
-function helperReport(on: { audience?: boolean; flag?: boolean }, calls: string[], data: Record<string, unknown>) {
-  const mocks = {
-    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { throw new Error(`NEXT_REDIRECT ${to}`); } },
-    "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
-    "./b017-custom-role-governance": { guardEffectiveSession: async (session: unknown, key: string) => { calls.push(key); return session; } },
-    "./session": { getSession: async () => { calls.push("session"); return { kind: "tenant", role: null, orgId: ORG, locale: "zh-TW" }; } },
-    "./errors": { FlowError, logServerError: () => calls.push("logged") },
-    "./helper-report": { helperTenantAudience: () => on.audience ?? true, ...data },
-    "./helper-urgent": { helperGroupTestEnabledForOrg: async () => { calls.push("flag"); return on.flag ?? true; } },
-    "@/components/v3/tenant/helper-consent": { HelperConsentPage: () => null },
+// 「小幫手可以幫你做什麼」 (staging test, helper_group_test) only explains. Not a tenant on staging inside the test window, or the
+// company flag OFF / failing → 404 before any read. It has no action: nothing on it can be saved.
+function helperExplain(on: { audience?: boolean; flag?: boolean }, hasHelperGroup: () => unknown) {
+  const all: Record<string, unknown> = {
+    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (session: unknown) => session },
+    "@/server/session": { getSession: async () => ({ kind: "tenant", role: null, orgId: ORG, locale: "zh-TW" }) },
+    "@/server/errors": { FlowError, logServerError: () => {} },
+    "@/server/helper-report": { helperTenantAudience: () => on.audience ?? true, hasHelperGroup },
+    "@/server/helper-urgent": { helperGroupTestEnabledForOrg: async () => on.flag ?? true },
+    "@/components/v3/tenant/helper-explain": { HelperExplainPage: () => null },
     "@/server/flag-gate": { FLAG_GATE },
   };
-  const all = { ...mocks, ...Object.fromEntries(Object.entries(mocks).filter(([name]) => name.startsWith("./")).map(([name, value]) => [name.replace("./", "@/server/"), value])) };
-  return {
-    action: compile(read("src/server/helper-report-actions.ts"), all) as typeof import("./helper-report-actions"),
-    page: compile(read("src/app/t/helper/page.tsx"), (name: string) => {
-      if (name === "@/server/page-flag-gate") return compile(read("src/server/page-flag-gate.ts"), all);
-      if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
-      return (all as Record<string, unknown>)[name] ?? assert.fail(`Unmocked dependency: ${name}`);
-    }) as { default: (props: object) => Promise<unknown> },
-  };
+  const mocks = { ...all, ...Object.fromEntries(Object.entries(all).filter(([name]) => name.startsWith("@/server/")).map(([name, value]) => [name.replace("@/server/", "./"), value])) };
+  return compile(read("src/app/t/helper/page.tsx"), (name: string) => {
+    if (name === "@/server/page-flag-gate") return compile(read("src/server/page-flag-gate.ts"), mocks);
+    if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
+    return (mocks as Record<string, unknown>)[name] ?? assert.fail(`Unmocked dependency: ${name}`);
+  }) as { default: (props: object) => Promise<unknown> };
 }
-test("HELPER_CONSENT_FLAG_OFF: the page and its action are 404 outside the test, with the flag OFF, and without a linked group", async () => {
-  const none = { readHelperConsent: () => assert.fail("HELPER_CONSENT_FLAG_OFF: read"), setHelperConsent: () => assert.fail("HELPER_CONSENT_FLAG_OFF: write") };
-  for (const on of [{ audience: false }, { flag: false }]) {
-    const input = new Proxy(new FormData(), { get() { assert.fail("HELPER_CONSENT_FLAG_OFF: form read"); } });
-    await assert.rejects(() => helperReport(on, [], none).action.actionHelperConsent({ result: "idle" }, input), /NEXT_NOT_FOUND/);
-    await assert.rejects(() => helperReport(on, [], none).page.default({}), /NEXT_NOT_FOUND/);
-  }
-  await assert.rejects(() => helperReport({}, [], { readHelperConsent: async () => null }).page.default({}), /NEXT_NOT_FOUND/);
-  assert.ok(await helperReport({}, [], { readHelperConsent: async () => ({ choice: null }) }).page.default({}));
-});
-test("HELPER_CONSENT_RESULTS: ai saves, manual saves and opens the form, anything else or a failure says so", async () => {
-  const send = (choice: string, set: (...args: unknown[]) => Promise<boolean>, calls: string[] = []) => {
-    const form = new FormData(); form.set("choice", choice); form.set("userId", "ignored");
-    return helperReport({}, calls, { setHelperConsent: set }).action.actionHelperConsent({ result: "idle" }, form);
-  };
-  const seen: unknown[] = [];
-  assert.deepEqual(await send("ai", async (_s, choice) => { seen.push(choice); return true; }), { result: "saved" });
-  await assert.rejects(() => send("manual", async (_s, choice) => { seen.push(choice); return true; }), /NEXT_REDIRECT \/t\/repair\?new=helper/);
-  assert.deepEqual(seen, ["ai", "manual"]);
-  assert.deepEqual(await send("all", async () => assert.fail("write")), { result: "failed" });
-  assert.deepEqual(await send("ai", async () => false), { result: "failed" });
-  const calls: string[] = [];
-  assert.deepEqual(await send("ai", async () => { throw new Error("db"); }, calls), { result: "failed" });
-  assert.equal(calls.at(-1), "logged");
+test("HELPER_EXPLAIN_FLAG_OFF: the page is 404 outside the test, with the flag OFF, and without a linked group", async () => {
+  for (const on of [{ audience: false }, { flag: false }])
+    await assert.rejects(() => helperExplain(on, () => assert.fail("HELPER_EXPLAIN_FLAG_OFF: read")).default({}), /NEXT_NOT_FOUND/);
+  await assert.rejects(() => helperExplain({}, async () => false).default({}), /NEXT_NOT_FOUND/);
+  assert.ok(await helperExplain({}, async () => true).default({}));
 });

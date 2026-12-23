@@ -47,6 +47,8 @@ export const ERRORS: Record<string, string> = {
   "errors.paymentState": "i_pay_state",
   // B-117 Round 10 batch 2 Q39 (staff, confirm and reject) and TEN-53-AC8 (tenant); Ron 2026-11-21 ~18:45 PT 「all choose A」.
   "errors.paymentChangedByTenant": "i_pay_changed_by_tenant",
+  // MGT-195-AC1: the bills changed while the 確認已繳款 panel was open. The owner page's approved sentence for the same case (OWN-38).
+  "errors.paymentPlanChanged": "i_pay_plan_changed",
   // MGT-169-AC2 (Ron 2026-11-29, Round 35 「A 全部核准 (Recommended)」): a 不通過 reason over 500 characters.
   "errors.reasonTooLong": "i_reject_reason_too_long",
   // MGT-169 quiet rejection under payment_results_v2: no approved sentence; the generic text, for a rejection that skips the quiet path (the money page panel does offer 不通過 there).
@@ -82,6 +84,12 @@ export const ERRORS: Record<string, string> = {
   "errors.utilityState": "i_utility_state",
   "errors.utilityOverlap": "i_utility_overlap",
   "errors.utilityPeriod": "i_utility_period",
+  "errors.taipowerPayer": "i_taipower_missing",
+  "errors.taipowerAnswered": "i_taipower_answered",
+  "errors.taipowerOwnerPays": "i_taipower_owner_pays",
+  "errors.taipowerBillExists": "i_taipower_bill_exists",
+  "errors.taipowerOldShare": "i_taipower_old_share",
+  "errors.taipowerBillFixed": "i_taipower_bill_fixed",
   "errors.billExists": "i_bill_exists",
   "errors.offboardingBillingAndRepairs": "i_offboarding_billing_and_repairs",
   "errors.lastAdmin": "i_last_admin",
@@ -112,6 +120,8 @@ export const ERRORS: Record<string, string> = {
   "errors.portalMismatch": "i_portal_link_mismatch",
   "errors.portalTimeout": "i_portal_timeout",
   "errors.portalRenew": "i_portal_renew",
+  "errors.joinChanged": "i_join_changed", // PLT-77-AC8
+  "errors.joinInviteClosed": "i_join_invite_closed", // PLT-77-AC9
   "errors.rateLimited": "i_uli_rate_limited",
 };
 

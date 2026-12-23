@@ -16,7 +16,7 @@ import type { Session } from "./types";
 const clear: CloseChecks = { bank: 0, statements: 0, changed: 0, expenses: 0, reports: 0, totals: [], closedAt: null };
 const render = (changes: Partial<CloseChecks>, locale: "zh-TW" | "en" = "zh-TW") =>
   renderToStaticMarkup(createElement(MonthCloseChecklist,
-    { month: "2030-11", locale, checks: { ...clear, ...changes }, action: async () => {} }));
+    { month: "2030-11", today: "2030-12", locale, checks: { ...clear, ...changes }, action: async () => {} }));
 
 test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four checks clear", async () => {
   const page = readFileSync("src/app/m/close/page.tsx", "utf8");
@@ -159,7 +159,7 @@ function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
     if (sql.includes("platform_settings")) return { rows: [{ value: { enabled: true, allowed_org_ids: [org] },
       feature_flags: { [args[1]]: flag(args[1]) } }] };
     if (sql.includes("p.source = 'tenant_portal'")) return { rows: [{ count: 0 }] };
-    if (sql.includes("public.expenses")) return { rows: [{ count: 0 }] };
+    if (sql.includes("public.expenses") && !sql.startsWith("WITH roster")) return { rows: [{ count: 0 }] };
     if (sql.includes("public.invoices")) return { rows: [] };
     const line = sql === BANK_SUMMARY_SQL_FOR_TEST ? "bank" : "statements";
     reads.push(line);
@@ -204,10 +204,11 @@ for (const feature of ["bank_matching", "owner_net_ledger", "monthly_report_deli
 test("MGT-193-AC2: an unfinished month shows the button disabled with the reason", () => {
   const submit = (html: string) => html.match(/<button[^>]*data-testid="close-month-submit"[^>]*>/)?.[0] ?? "";
   const open = render({ notEnded: true });
-  assert.match(open, /11 月尚未結束，月底之後才能月結。/);
+  // Spec-Change: MGT-203 strings table (月結, month not ended) shortens this sentence in both languages.
+  assert.match(open, /11 月尚未結束，月底後才能月結。/);
   assert.match(submit(open), /disabled/);
   assert.equal(closeStatus({ ...clear, notEnded: true }).enabled, false);
-  assert.match(render({ notEnded: true }, "en"), /2030-11 isn&#x27;t over yet\. You can close it after the month ends\./);
+  assert.match(render({ notEnded: true }, "en"), /2030-11 isn&#x27;t over yet\. You can close it after the last day\./);
   const ended = render({ notEnded: false, earlier: null });
   assert.doesNotMatch(ended, /role="note"/);
   assert.doesNotMatch(submit(ended), /disabled/);
@@ -260,7 +261,8 @@ test("R1-CLOSE month switch is the /m/payments 「‹ {月} ›」 control: no n
   const current = html("2026-12", "2026-12");
   assert.doesNotMatch(current, /month=2027-01/, "no › into a month that has not started");
   assert.match(current, /<span class="v3-close-month-gap" aria-hidden="true"><\/span><\/nav>/, "the hidden side keeps its place");
-  assert.match(html("2027-01", "2026-12"), /<span>1 月<\/span>/, "a typed future ?month= still renders its label");
+  // Spec-Change: MGT-203-AC2: a month outside the current year is named with its year.
+  assert.match(html("2027-01", "2026-12"), /<span>2027 年 1 月<\/span>/, "a typed future ?month= still renders its label");
 });
 
 test("R1-CLOSE (Design 12/21): a non-zero difference fully covered by open bills shows the explained line; zero shows none", () => {

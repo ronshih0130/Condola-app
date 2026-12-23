@@ -1,0 +1,4 @@
+tsx --test --test-force-exit
+src/lib/imported-lease-terms.test.ts
+src/i18n/lanes/imported-lease-correction.test.ts
+src/i18n/lanes/brand-v3-mgt201.test.ts

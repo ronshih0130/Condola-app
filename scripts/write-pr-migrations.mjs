@@ -6,17 +6,26 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { classifyMigration } from "./migration-classification.mjs";
+import { migrationNotes } from "./migration-notes.mjs";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.resolve(process.argv[2] ?? path.join(root, "pr-migrations"));
 const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
-/** Added files. Modified files are classified from their diff. */
+/** Do not add to this list: write supabase/migration-notes/<name>.json instead. Modified files are classified from their diff. */
 const added = {
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,
     reason: "PLT-42-AC1 (Ron 2026-12-22, one staging test): one new private table (RLS on, no client grants) with time, tokens, cost and a result code per AI call, and two SECURITY DEFINER gateways for service_role that enforce the US$1 cap. No existing object, grant, policy, trigger or data changes.",
+  },
+  "supabase/migrations/20261231235540_helper_group_told.sql": {
+    addOnly: false,
+    reason: "PLT-60 / PLT-69 / PLT-78 (Ron 2026-12-22, staging test): two nullable columns and a CHECK on app.helper_group_setups, three private functions, two service-only gateways, and new bodies for app.helper_turn and app.helper_draft_begin (same signature, SECURITY DEFINER, search path, owner and grants): words are read once the group was told about AI, no longer by a saved choice; helper_words_expire ends drafts so that their words live at most a day. The Worker before it keeps working by consent. No row is changed.",
+  },
+  "supabase/migrations/20261231235550_helper_one_tap.sql": {
+    addOnly: false,
+    reason: "PLT-78 (Ron 2026-12-22, staging test): one table (RLS on, no grants) and four columns, five private functions, six service-only gateways, and new bodies for app.helper_drafts_expire, app.helper_group_reporter, app.helper_my_setup and app.helper_form_sent (same signature, SECURITY DEFINER, search path, owner and grants): every linked tenant of the group's lease is served, the group pauses while another party is in it, and a repair sent with the form counts as sent. The repair is still created only by app.helper_draft_confirm, unchanged. The Worker before it keeps working. No row is changed.",
   },
   "supabase/migrations/20261231235210_helper_repair_drafts.sql": {
     addOnly: false,
@@ -1227,6 +1236,66 @@ const added = {
     addOnly: true,
     reason: "Adds private lease collector reserve and append-only one-per-payment confirmation audit (CAP-M-35 proxy-owner confirm), nullable source-event dedupe/source metadata, and context-checked SECURITY DEFINER collector/record/audit functions; no table grants, backfill or flag seed; payment_results_v2 stays OFF.",
   },
+  "supabase/migrations/20261231235320_visit_time_no_estimate.sql": {
+    addOnly: false,
+    reason: "VEN-27 / TEN-56-AC3 / MGT-146: five tables may hold a visit time without an estimate version (one CHECK, one unique key, four version-free foreign keys). Replaces two private functions and patches six; owner, grants and settings stay. Function review required. No backfill or flag change.",
+  },
+  "supabase/migrations/20261231235310_mgt203_late_bill_due.sql": {
+    addOnly: false,
+    reason: "MGT-203-AC1: one line in each full-bill planner: a bill planned after its payment day is due 7 days after today; the owner reminder orders equal due dates by rent month. Fingerprint-checked patches; same signatures, owners, privileges and search paths. No stored bill changes.",
+  },
+  "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": {
+    addOnly: false,
+    reason: "MGT-198 / Ron and CoS 2026-12-22: one private table for who pays each property's Taipower bill with a role-checked reader and writer; three nullable columns on expenses (the bill's days and the later month it counts in); fn_expense_locks checks the month an expense counts in. Function and privilege review required. No backfill or flag change.",
+  },
+  "supabase/migrations/20261231235460_feature_end_dates.sql": {
+    addOnly: false,
+    reason: "MGT-172, MGT-176, OWN-38, OPR (CoS 12/22): replaces app.b005_resend_claim, app.m176_enabled, app.b062_enabled and app.owner_payment_reminders_enabled without their fixed 2027-02-01 end date; the switches and each setting's own expires_at still decide. Same signatures, SECURITY DEFINER, search_path, owner and grants; the bodies before are checked by hash. No table, policy, trigger, data or flag change.",
+  },
+  "supabase/migrations/20261231235371_mgt201_correction_notice.sql": {
+    addOnly: false,
+    reason: "MGT-201-AC6 (CoS 2026-12-22): the in-app notice of a corrected imported lease. One new append-only table without grants, one nullable column on app.b028_center_events, two widened checks, and five notification-center functions replaced after a hash check of their bodies; each only gains the branch for the new source. Two new definer functions for service_role. No Email or LINE, no data or flag change.",
+  },
+  "supabase/migrations/20261231235370_mgt201_start_date_hold.sql": {
+    addOnly: false,
+    reason: "MGT-201 (CoS 2026-12-22): replaces the trigger function app.mgt185a_stamp so a corrected start date of an active imported lease decides again whether its deposit is billed, and adds two definer functions, of which only app.mgt201_lease_facts is executable, by service_role. The body before is checked by hash. No table, data or flag change.",
+  },
+  "supabase/migrations/20261231235408_plt77_time_state.sql": {
+    addOnly: false,
+    reason: "PLT-77-AC11 B4a: replaces app.b088_time_state so a cancelled join ends every earlier proposal and agreement, also one without an estimate version. Starts from the body of 20261231235320 (preflight pins it); same signature, owner, grants and search path. Without a join_cancelled row every existing answer is unchanged.",
+  },
+  "supabase/migrations/20261231235407_plt77_email_taken.sql": {
+    addOnly: false,
+    reason: "PLT-77-AC4: one new service-only read (whether a record still names the cancelled account's own Email). No table, write, existing function, grant, policy or flag changes.",
+  },
+  "supabase/migrations/20261231235406_plt77_withdraw_accounts.sql": {
+    addOnly: false,
+    reason: "PLT-77-AC3: a cancelled join as an owner stops showing the bank accounts that login added; the rows stay. Replaces app.plt77_detach_effects and app.m176_resolve (same signature, owner, grants and settings; preflight pins the replaced body; the only change is that an owner's pick made by a cancelled login stays the current choice when its account is hidden). One new service-only read for the owner's page. No table, constraint, policy or flag changes; without a cancelled join every answer is the same.",
+  },
+  "supabase/migrations/20261231235405_plt77_page_reads.sql": {
+    addOnly: false,
+    reason: "PLT-77 B5: three new service-only read functions (the company a removed account may ask; a room QR applicant's record; who answered a repair's current estimate when that join was cancelled since). No table, write, existing function, grant, policy or flag changes.",
+  },
+  "supabase/migrations/20261231235404_plt77_end_visits.sql": {
+    addOnly: false,
+    reason: "PLT-77-AC11 B4a: a cancelled join ends the entry permission, times and coming visits on open repairs. Adds the visit reason join_cancelled (two checks replaced, lease_id nullable for that reason only), replaces app.b026_work_guard (same signature, owner, grants and search path; preflight pins the replaced body) and app.plt77_detach_effects, adds one trigger for a reopened repair and two service-only reads. Without a join_cancelled row every existing answer is unchanged.",
+  },
+  "supabase/migrations/20261231235403_plt77_cancel_begin.sql": {
+    addOnly: false,
+    reason: "PLT-77 B4: one new service-only function that admits a live administrator, takes the locks of the whole cancellation in signing order and returns the open signings to void. No existing function, table, grant, policy or flag changes.",
+  },
+  "supabase/migrations/20261231235402_plt77_drop_notices.sql": {
+    addOnly: false,
+    reason: "PLT-77 B3: replaces app.plt77_detach_effects (the empty extension point of B2, same grants) so a cancelled join also ends that contact's LINE link, its helper group link and its waiting notices, codes and half-finished links, in the same transaction. Rows a sender holds are skipped, never waited for. No other existing function, grant, policy or flag changes; nothing runs until an administrator cancels a join.",
+  },
+  "supabase/migrations/20261231235401_plt77_detach_access.sql": {
+    addOnly: false,
+    reason: "PLT-77 B2: replaces app.tenant_owns_ticket, public.esign_can_read, app.esign_can_read and app.esign_can_read_version (same signature, owner, grants and search path; preflight pins the replaced bodies) so access follows the contact for a reporter or signer whose join was cancelled, adds four restrictive policies (files, notifications, contact_channels, esign_signers) that only remove the caller's own detached rows, and one service-only detach command for a live administrator, which also writes this record on a repair the login reported without naming a tenant. No caller yet, no backfill or flag change; with no cancellation recorded every rule answers as before.",
+  },
+  "supabase/migrations/20261231235400_plt77_join_records.sql": {
+    addOnly: false,
+    reason: "PLT-77 B1: two private tables (who joined which contact, who cancelled it), service-only readers, and triggers on invitations, contacts.user_id and app.unit_bindings that record a join and refuse inviting again while a cancelled join's data is on the contact. Backfills joins that existing rows prove. No existing function, grant, policy or flag changes; with no cancellation recorded the gate never refuses.",
+  },
 };
 
 const functions = [
@@ -1270,6 +1339,14 @@ function livePrivileges() {
   } catch {
     return "";
   }
+}
+
+let reasons;
+try {
+  reasons = migrationNotes(root, added);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
 }
 
 mkdirSync(outDir, { recursive: true });
@@ -1347,9 +1424,10 @@ for (const entry of entries) {
     ? git(["diff", "--unified=0", base, "HEAD", "--", entry.file]) : "";
   let classification;
   try {
-    classification = classifyMigration(entry.status, diff, added[entry.file]);
+    classification = classifyMigration(entry.status, diff, reasons[entry.file]);
   } catch (error) {
     console.error(`${error.message} for ${entry.file}`);
+    if (entry.status === "A") console.error(`Write supabase/migration-notes/${baseName.replace(/\.sql$/, "")}.json with "addOnly" and "reason".`);
     process.exit(1);
   }
   rows.push({

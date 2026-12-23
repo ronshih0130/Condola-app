@@ -602,7 +602,7 @@ test("MGT-177-AC9 plain page uses only the current corrected tenant invite; the 
   const area=load("../components/owner-contact.tsx",{react:{...React,useState:()=>[true,()=>{}]}});
   const overview=load(tenantPath+"tenant-overview.tsx",{
     "../../../tenant-directory-edit":load("../components/tenant-directory-edit.tsx",{"./owner-contact":area}),
-    "../../../../server/tenant-directory-edit":directory,"./overview-data":projection,
+    "../../../../server/tenant-directory-edit":directory,"./overview-data":projection,"../utilities/property-electricity":{propertyElectricity:async()=>undefined},
     "../invite-card":{InviteCardV3:({targetId,leaseId}:{targetId:string;leaseId:string})=><button type="button">{targetId??leaseId}</button>},
   });
   const page=load(tenantPath+"tenant-one-page.tsx",{

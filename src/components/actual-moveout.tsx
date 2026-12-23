@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { makeT } from "@/i18n";
 import { actualMoveOutCopy } from "@/i18n/actual-moveout";
 import { actionRecordMoveOut } from "@/server/b002-move-out-actions";
 
@@ -25,7 +26,7 @@ export function ActualMoveOut({ leaseId, currentDate, locale }: { leaseId: strin
       if (result.ok) {
         setSavedDate(date); setReason(""); setMessage({ ok:true, text:copy.saved }); router.refresh();
       } else {
-        const text = result.reason === "invalid" ? copy.invalid : result.reason === "disabled" ? copy.disabled : result.reason === "forbidden" ? copy.forbidden : copy.missing;
+        const text = result.reason === "invalid" ? copy.invalid : result.reason === "disabled" ? copy.disabled : result.reason === "forbidden" ? copy.forbidden : result.reason === "occupied" ? makeT(locale === "zh-TW" ? "zh-TW" : "en")("i_occupied") : copy.missing;
         setMessage({ ok:false, text });
       }
     } catch {

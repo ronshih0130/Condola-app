@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { one, tx } from "./db";
-import { FlowError } from "./errors";
+import { FlowError, sqlStateForLog } from "./errors";
 import { depositExceedsCap } from "./lease-rules";
 import {
   IMPORT_DRY_BATCH,
@@ -188,7 +188,7 @@ export async function commitImportBatch(
       reported = done;
       onProgress?.(done, total);
     };
-    const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
+    const write = async () => await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
       const region = await loadImportRegion(client, session.orgId);
       const parsed = validateImportRows(rows, undefined, region, input.sameOwners);
       if (!parsed.length) return { totals: totalsFromPlans([], fileName, false), saved: false };
@@ -220,6 +220,11 @@ export async function commitImportBatch(
       await assertCurrentArchiveCaller(client,session);
       return { totals, saved: !rejected };
     }), scope(session));
+    // Another lease took a row's days after the rows were planned (MGT-202). Everything is rolled back; planning once more names the row.
+    const result = await write().catch((error: unknown) => {
+      if (sqlStateForLog(error) !== "23P01") throw error;
+      return write();
+    });
     if (result.saved) {
       try {
         await writeAudit(session.orgId, session.userId, "import_batch", {
@@ -393,6 +398,17 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         dueDay: Number(lease.due_day),
       });
     }
+    // The database refuses a lease over these days (app.mgt202_space_guard); the same rule here names the row.
+    const taken = await client.query<{ unit_id: string; room_label: string | null; from_day: string; to_day: string }>(
+      `SELECT d.* FROM (SELECT l.unit_id::text, r.label AS room_label, l.moved_out_on::text AS to_day,
+                (CASE WHEN l.status IN ('ended', 'terminated') THEN l.start_date ELSE l.end_date + 1 END)::text AS from_day
+           FROM leases l LEFT JOIN rooms r ON r.id = l.target_room_id
+          WHERE l.org_id = $1 AND l.unit_id = ANY($2::uuid[]) AND l.moved_out_on IS NOT NULL
+            AND l.status IN ('pending_signature', 'active', 'ended', 'terminated')) d
+        WHERE d.from_day <= d.to_day`,
+      [orgId, unitIds],
+    );
+    index.taken = taken.rows.map((days) => ({ unitId: days.unit_id, roomLabel: days.room_label, from: days.from_day, to: days.to_day }));
   }
 
   if (rows.some((row) => row.ownerName)) {
@@ -634,6 +650,14 @@ async function insertPropertyOwners(client: Client, session: Session, plans: Row
     (plan) => `${plan.propertyId}:${plan.ownerId}`,
   );
   if (links.length === 0) return;
+  // A former owner is no longer the main one once the property gets its next owner, as on the pages that add an owner.
+  await client.query(
+    `UPDATE property_owners po SET is_primary = false FROM organizations o
+      WHERE po.org_id = $1 AND o.id = po.org_id AND po.is_primary AND po.property_id = ANY($2::uuid[])
+        AND NOT EXISTS (SELECT 1 FROM property_owners held WHERE held.org_id = po.org_id AND held.property_id = po.property_id
+          AND (held.effective_to IS NULL OR held.effective_to > (now() AT TIME ZONE o.timezone)::date))`,
+    [session.orgId, [...new Set(links.map((plan) => plan.propertyId))]],
+  );
   await client.query(
     `WITH incoming AS (
        SELECT DISTINCT property_id, owner_id
@@ -641,15 +665,18 @@ async function insertPropertyOwners(client: Client, session: Session, plans: Row
      ), ranked AS (
        SELECT property_id, owner_id, row_number() OVER (PARTITION BY property_id ORDER BY owner_id) AS n
          FROM incoming
+     ), current AS (
+       -- An ownership that has ended counts for neither question, the same reading as the check of the file.
+       SELECT po.property_id, po.owner_contact_id FROM property_owners po JOIN organizations o ON o.id = po.org_id
+        WHERE po.org_id = $1 AND (po.effective_to IS NULL OR po.effective_to > (now() AT TIME ZONE o.timezone)::date)
      )
      INSERT INTO property_owners (org_id, property_id, owner_contact_id, is_primary)
      SELECT $1, r.property_id, r.owner_id,
-            r.n = 1 AND NOT EXISTS (SELECT 1 FROM property_owners po WHERE po.property_id = r.property_id)
+            r.n = 1 AND NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id)
        FROM ranked r
-      WHERE NOT EXISTS (
-        SELECT 1 FROM property_owners po
-         WHERE po.property_id = r.property_id AND po.owner_contact_id = r.owner_id
-      )`,
+      WHERE NOT EXISTS (SELECT 1 FROM current c WHERE c.property_id = r.property_id AND c.owner_contact_id = r.owner_id)
+     -- Ended on the day it began, and the same owner again that day: the same ownership goes on.
+     ON CONFLICT (property_id, owner_contact_id, effective_from) DO UPDATE SET effective_to = NULL, is_primary = EXCLUDED.is_primary`,
     [session.orgId, links.map((plan) => plan.propertyId), links.map((plan) => plan.ownerId)],
   );
 }

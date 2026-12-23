@@ -12,6 +12,7 @@ import { copySlotCiphertext, readCiphertext, writeUploadSlot } from "./id-bytes"
 import { ENCRYPTION_KEY_REF, createIdNoticeAcceptance, decryptBytes, hashIdNumber } from "./id-crypto";
 import { abandonIdUpload, acknowledgeIdUpload, attachSampleId, finalizeTenantId, issuePhotoUrls, loadFirmNoticeContact, openSignedPhoto, purgeDueIdDocuments, requireIdUploadAcknowledgement, reviewIdCheck, saveIdCheck, staffViewAuditReason, storeIdPhoto, submitTenantId } from "./id-docs";
 import { query, svc, tx, withClient } from "./db";
+import { identityCollectedFor } from "./id-sign-gate";
 import { ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import type { Session } from "./types";
@@ -168,6 +169,47 @@ test("MGT-199-AC1b photos off: every upload and send entry is refused and keeps 
     await abandonIdUpload(tenant, leaseId);
     await query("UPDATE platform_settings SET value = $1::jsonb WHERE key = 'id_sign_gate_v2'", [JSON.stringify(flags)]);
     await query("UPDATE organizations SET feature_flags = $2::jsonb, settings = $3::jsonb WHERE id = $1", [ORG_ID, JSON.stringify(org.feature_flags), JSON.stringify(org.settings)]);
+  }
+});
+
+test("MGT-199-AC1b the photo setting can't be read: every upload and send entry asks to try again and keeps nothing; the page still shows; it is logged without personal data", async t => {
+  const tenant = session(USERS.tenant2, null, "tenant");
+  const leaseId = (await query<{ id: string }>(
+    `SELECT l.id::text FROM leases l JOIN lease_parties lp ON lp.lease_id = l.id JOIN contacts c ON c.id = lp.contact_id
+      WHERE lp.role = 'primary' AND c.user_id = $1 AND l.org_id = $2 LIMIT 1`, [tenant.userId, ORG_ID])).rows[0].id;
+  const columns = (await query<{ names: string }>(`SELECT string_agg(quote_ident(attname), ',') AS names FROM pg_attribute
+    WHERE attrelid = 'public.organizations'::regclass AND attnum > 0 AND NOT attisdropped AND attname <> 'settings'`)).rows[0].names;
+  /** Only the column that holds the setting becomes unreadable for the app; everything else stays. */
+  const readable = async (on: boolean) => {
+    await query("REVOKE SELECT ON public.organizations FROM service_role");
+    await query(`GRANT SELECT ${on ? "" : `(${columns})`} ON public.organizations TO service_role`);
+  };
+  const stored = async () => (await query(`SELECT (SELECT count(*) FROM id_upload_slots) AS slots, (SELECT json_agg(a ORDER BY a.user_id, a.lease_id) FROM id_upload_acknowledgements a) AS acks,
+    (SELECT count(*) FROM id_document_objects) AS objects, (SELECT count(*) FROM identity_documents) AS documents, (SELECT count(*) FROM identity_document_photos) AS photos`)).rows[0];
+  const photo = markedPhoto(), again = (error: unknown) => error instanceof FlowError && error.key === "errors.generic";
+  const acknowledge = () => acknowledgeIdUpload(tenant, { leaseId, consent: true, noticeSha: ID_NOTICE_SHA256 });
+  const send = { leaseId, docType: "passport", number: "X1234567", consent: true, noticeSha: "", fullTextSha: "", uploadTextSha: "", noticeBinding: "" };
+  try {
+    await acknowledge();
+    const before = await stored();
+    await readable(false);
+    const lines: string[] = [];
+    for (const method of ["error", "warn", "log"] as const) t.mock.method(console, method, (...args: unknown[]) => { lines.push(JSON.stringify(args)); });
+    for (const entry of [acknowledge, () => requireIdUploadAcknowledgement(tenant, leaseId), () => storeIdPhoto(tenant, { leaseId, slot: "front", ...photo }),
+      () => submitTenantId(tenant, { ...send, photos: { front: photo, selfie: photo } })]) await assert.rejects(entry, again);
+    assert.deepEqual(await stored(), before);
+    // The last step also clears the unfinished upload, as after any failure there. Nothing is saved.
+    await assert.rejects(() => finalizeTenantId(tenant, send), again);
+    assert.deepEqual(await stored(), { ...before, acks: null });
+    assert.equal(await identityCollectedFor(tenant), true, "showing the page keeps its answer");
+    t.mock.restoreAll();
+    assert.equal(lines.filter(line => line.includes("id-collection.read")).length, 6, "one line for each read");
+    assert.doesNotMatch(lines.join("\n"), new RegExp([tenant.userId, ORG_ID, leaseId, tenant.email, send.number].filter(Boolean).join("|")));
+    await readable(true);
+    await acknowledge(); await storeIdPhoto(tenant, { leaseId, slot: "front", ...photo });
+  } finally {
+    await readable(true);
+    await abandonIdUpload(tenant, leaseId);
   }
 });
 

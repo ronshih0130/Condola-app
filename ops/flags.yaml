@@ -14,7 +14,7 @@ flags:
     expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "platform_settings.owner_payment_reminders strict enabled, UUID allowlist, valid future expires_at; hard expiry; missing or malformed is OFF"
+    global_kill: "platform_settings.owner_payment_reminders strict enabled, UUID allowlist, valid future expires_at; missing or malformed is OFF"
     org_override: "owner_payment_reminders boolean true; missing or malformed is OFF"
     activation: "OPR 3A schedule only; Ron exact-SHA GO required; delivery and scheduler separate"
 
@@ -23,7 +23,7 @@ flags:
     expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "platform_settings.owner_proxy_confirm strict enabled, UUID allowlist, valid future expires_at; hard expiry; missing or malformed is OFF"
+    global_kill: "platform_settings.owner_proxy_confirm strict enabled, UUID allowlist, valid future expires_at; missing or malformed is OFF"
     org_override: "owner_proxy_confirm boolean true; missing or malformed is OFF"
     activation: "OWN-38; CoS exact-SHA GO required; no activation in this round"
 
@@ -32,7 +32,7 @@ flags:
     expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "platform_settings.mgt176_payee_s1 strict enabled, UUID allowlist, valid future expires_at; hard expiry; missing or malformed is OFF; confirmed attribution reads remain independent of this flag"
+    global_kill: "platform_settings.mgt176_payee_s1 strict enabled, UUID allowlist, valid future expires_at; missing or malformed is OFF; confirmed attribution reads remain independent of this flag"
     org_override: "mgt176_payee_s1 boolean true; missing or malformed is OFF"
     activation: "MGT-176 Round 46; CoS exact-SHA GO required; no activation in this PR"
 
@@ -41,7 +41,7 @@ flags:
     expires_at: "2027-01-31T23:59:59-08:00 PT (America/Los_Angeles)"
     default: false
     ring: internal
-    global_kill: "platform_settings.room_invite_v1 strict enabled, allowed_org_ids; hard expiry; missing or malformed is OFF"
+    global_kill: "platform_settings.room_invite_v1 strict enabled, allowed_org_ids; no end date in the code; missing or malformed is OFF"
     org_override: "room_invite_v1 boolean true; missing or malformed is OFF"
     activation: "MGT-172; CoS exact-SHA GO required; no activation in this round"
 
@@ -250,7 +250,7 @@ flags:
     ring: internal
     global_kill: "existing runtime MOVE_OUT_NOTICE_ENABLED absent or not exactly true"
     org_override: "platform_settings.move_out_notice enabled must be boolean true and allowed_org_ids must include this organization; organizations.feature_flags.move_out_notice must be boolean true"
-    activation: "default OFF everywhere; per-org admission exists; no staged or production activation in this change; Worker var remains the global kill"
+    activation: "Worker var on for staging only (MGT-202), absent in production; per-org admission stays default OFF; Worker var remains the global kill"
 
   move_out_notice:
     owner: Ron
@@ -259,7 +259,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.move_out_notice enabled must be boolean true and allowed_org_ids must include this organization; also requires runtime MOVE_OUT_NOTICE_ENABLED exactly true"
     org_override: "organizations.feature_flags.move_out_notice must be boolean true"
-    activation: "default OFF everywhere; per-org admission exists; no staged or production activation in this change; Worker var MOVE_OUT_NOTICE_ENABLED remains the additional global kill"
+    activation: "Worker var on for staging only (MGT-202), absent in production; per-org admission stays default OFF; Worker var MOVE_OUT_NOTICE_ENABLED remains the additional global kill"
 
   rent_reminders_v2:
     owner: Ron
@@ -269,6 +269,15 @@ flags:
     global_kill: "platform_settings.rent_reminders_v2 enabled must be boolean true and allowed_org_ids must include this organization"
     org_override: "organizations.feature_flags.rent_reminders_v2 must be boolean true"
     activation: "local capture only; no external provider or staged activation; tenant due-email preference defaults ON independently of this OFF rollout control"
+
+  rent_reminder_mail:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.rent_reminder_mail enabled must be boolean true and allowed_org_ids must be an array of company ids; missing, malformed or unreadable is OFF"
+    org_override: "none; the company must be in allowed_org_ids and also have Brand 3.0, handoff_notifications_v3 and notification_delivery_v2 on. rent_reminders_v2 is not needed and stays OFF"
+    activation: "real Email to tenants, exactly two kinds: rent due (3 days before) and rent overdue (first day). Each company needs Ron's own yes. Staging sends only to the addresses, daily total and end date of the test mail settings"
 
   payment_results_v2:
     owner: Ron

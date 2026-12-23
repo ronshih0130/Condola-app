@@ -6,6 +6,8 @@ import { EsignDenied, EsignUnavailable, esignEnabled, requireEsign, requireManag
 import { requireSelfManagingSigner } from "./self-signer3";
 import { signingDeadline3 } from "./deadline3";
 import { joinedContactSql } from "./create-signing-state";
+import { asService } from "../b109b-run-split";
+import { reinviteClosedOn } from "../join-records";
 import { pendingPortalInviteConflict } from "../portal-invite";
 import { roomInviteTargetSql } from "../portal-tenant-gate";
 
@@ -84,6 +86,10 @@ export async function validateWizardSigning(c: Connection, session: Session, inp
   const unjoinedTenants = tenants.rows.filter(p=>p.unjoined).map(p=>p.id);
   const unjoined = [...new Set([...unjoinedTenants,...unjoinedOwners])];
   if (!unjoined.length) return;
+  // PLT-77-AC9: say so before the lease is written. The database refuses the invitation as well.
+  for (const contact of unjoined) {
+    if (await asService(c, () => reinviteClosedOn(c, session.orgId, contact))) throw new EsignDenied("Invitation unavailable: errors.joinInviteClosed");
+  }
   // AC5: precisely the room/whole-unit target that handOverRoomInviteOn
   // will transfer. A different room of the same unit is not a match.
   const pending = await c.query<{contact_id:string;kind:string;lease_id:string|null;handover:boolean}>(
