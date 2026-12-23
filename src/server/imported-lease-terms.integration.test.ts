@@ -206,6 +206,11 @@ test("MGT-201-AC7: refused for an open or finished signing, a linked renewal and
     VALUES($1,$2,$3,$3,'active','imported','2028-01-01','2028-12-31','TWD',1000000) RETURNING id`, [ORG_ID, property_id, unit_id])).id;
   assert.deepEqual(await correctImportedLease(admin, change(id, await facts(id), { startDate: "2028-06-01" })),
     { state: "overlap", leaseId: other, startDate: "2028-01-01", endDate: "2028-12-31" });
+  // MGT-202: once ended, the other lease keeps the days up to its recorded move-out day, and only those.
+  await h.db.query("UPDATE leases SET status='ended', moved_out_on='2028-09-30' WHERE id=$1", [other]);
+  assert.deepEqual(await correctImportedLease(admin, change(id, await facts(id), { startDate: "2028-09-30" })),
+    { state: "overlap", leaseId: other, startDate: "2028-01-01", endDate: "2028-09-30" });
+  await h.db.query("UPDATE leases SET status='active', moved_out_on='2028-12-31' WHERE id=$1", [other]);
   await h.db.query("UPDATE leases SET previous_lease_id=$2 WHERE id=$1", [id, other]);
   assert.deepEqual(await correctImportedLease(admin, change(other, await facts(other), { rentMinor: 1100000 })), { state: "renewal", leaseId: id });
   assert.equal((await saved(id)).start, "2029-01-01");
