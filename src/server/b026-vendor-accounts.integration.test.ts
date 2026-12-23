@@ -1,3 +1,4 @@
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -7,6 +8,8 @@ import nextHeaders from "next/headers";
 import EnterPage from "../app/auth/enter/page";
 import { GET as enterGET } from "../app/api/auth/enter/route";
 import { actionAcceptReconsent } from "./consent-actions";
+import { shownTerms } from "./shown-terms";
+import { SHOWN_TERMS_FIELD } from "../lib/shown-terms";
 import { actionSignIn } from "./auth-actions";
 import { readSession } from "./session";
 import { withClient, svc } from "./db";
@@ -324,7 +327,7 @@ test("B-026 account/job separation, V-12 and V-13", async t => {
           const accept = new FormData(); accept.set("next","/vendor-account");
           path = "/consent";
           await redirects(actionAcceptReconsent(accept),gate+"&error=consent");
-          accept.set("consent","on");
+          accept.set("consent","on"); accept.set(SHOWN_TERMS_FIELD, await shownTerms());
           await redirects(actionAcceptReconsent(accept),"/vendor-account");
           path = "/auth/enter";
           await redirects(EnterPage({ searchParams: Promise.resolve({ next: "/vendor-account" }) }),"/vendor-account");

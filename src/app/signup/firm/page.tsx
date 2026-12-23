@@ -13,6 +13,7 @@ import { actionAcceptReconsent } from "@/server/consent-actions";
 import { consentCoversCurrent, readConsent } from "@/server/consent";
 import { readSignupIdentity } from "@/server/signup";
 import { requestPrefs } from "@/server/session";
+import { shownTerms } from "@/server/shown-terms";
 
 export const dynamic = "force-dynamic";
 
@@ -40,11 +41,11 @@ export default async function FirmPage({ searchParams }: { searchParams: Promise
     return (
       <div className="auth-wrap">
         <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />
-        <ConsentGateForm action={actionAcceptReconsent} variant="service" next="/signup/firm" error={params.error} titleKey="i_reconsent_title" />
+        <ConsentGateForm action={actionAcceptReconsent} shown={await shownTerms()} variant="service" next="/signup/firm" error={params.error} titleKey="i_reconsent_title" />
       </div>
     );
   }
-  if (continuation === "v3") return <FirmV3 partnerDocuments={await (await import("@/server/partner-consent")).signupPartnerDocuments(prefs.locale)} />;
+  if (continuation === "v3") return <FirmV3 error={params.error} partnerDocuments={await (await import("@/server/partner-consent")).signupPartnerDocuments(prefs.locale)} />;
   return (
     <div className="auth-wrap">
       <AuthBrand name={t("i_brand")} v2={brandV2Enabled()} />

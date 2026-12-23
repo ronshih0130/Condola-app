@@ -12,6 +12,9 @@ import { orgCookieOptions } from "./public-origin";
 import { sessionEntryPath } from "./sign-out";
 import { requestPrefs } from "./session";
 import { unitQrClientIp, unitQrIngress } from "./unit-qr-ingress";
+import { refuseOtherTerms } from "./shown-terms";
+import { SHOWN_PRIVACY_FIELD, TERMS_CHANGED, type TermsRefusal } from "../lib/shown-terms";
+import type { PartnerTextRefusal } from "./partner-consent";
 
 async function gate() { if (!await brandV3SignupEnabled()) notFound(); }
 async function request() {
@@ -33,8 +36,10 @@ export async function previewSignupV3(code: string): Promise<"empty" | "valid" |
     return result.state;
   } catch { return "unavailable"; }
 }
-export async function startSignupV3(_previous: string, form: FormData): Promise<string> {
+export async function startSignupV3(_previous: string, form: FormData): Promise<string | TermsRefusal> {
   await gate();
+  const refused = await refuseOtherTerms(form, () => redirect(`/signup?error=${TERMS_CHANGED}`));
+  if (refused) return refused;
   const { origin, meta } = await request();
   let result;
   try { result = await startSignup({ entryCheck:SIGNUP_ENTRY_CHECKED,email: value(form,"email"), password: String(form.get("password") ?? ""), confirm: String(form.get("confirm") ?? ""), partnerCode: value(form,"partnerCode"), consent: form.get("consent")==="on", origin, meta, v3: true }); }
@@ -65,15 +70,16 @@ export async function changeSignupEmailV3(_previous: string, form: FormData): Pr
   if (result.mail) return "save";
   redirect(`/signup/verify?${new URLSearchParams({email:result.email,lane:"v3",changed:"1"})}`);
 }
-export async function createFirmV3(_previous: string, form: FormData): Promise<string> {
+export async function createFirmV3(_previous: string, form: FormData): Promise<string | PartnerTextRefusal> {
   await gate();
   const identity = await readSignupIdentity();
   if (!identity?.confirmed) redirect("/signup");
   const {meta} = await request();
   if (form.has("kind") && value(form,"kind") !== "firm") return "required";
   let result;
-  try { result = await createFirm({ entryCheck:SIGNUP_ENTRY_CHECKED,userId:identity.user_id,email:identity.email,kind:"firm",name:value(form,"name"),contactName:value(form,"contactName"),phone:value(form,"phone"),phoneCountry:value(form,"phoneCountry"),country:value(form,"country"),partnerCode:identity.partner_code || "",consent:form.get("consent")==="on",partnerConsent:form.get("partnerConsent")==="on",partnerAuthority:form.get("partnerAuthority")==="on",partnerLocale:(await requestPrefs()).locale,partnerMeta:{ip:meta.ip,ua:meta.ua?.slice(0,512) ?? null},v3:true,ip:meta.ip }); }
+  try { result = await createFirm({ entryCheck:SIGNUP_ENTRY_CHECKED,userId:identity.user_id,email:identity.email,kind:"firm",name:value(form,"name"),contactName:value(form,"contactName"),phone:value(form,"phone"),phoneCountry:value(form,"phoneCountry"),country:value(form,"country"),partnerCode:identity.partner_code || "",partnerShown:form.get(SHOWN_PRIVACY_FIELD),partnerConsent:form.get("partnerConsent")==="on",partnerAuthority:form.get("partnerAuthority")==="on",partnerLocale:(await requestPrefs()).locale,partnerMeta:{ip:meta.ip,ua:meta.ua?.slice(0,512) ?? null},v3:true,ip:meta.ip }); }
   catch { return "save"; }
+  if (!result.ok && result.refused) return result.refused === "unknown" ? redirect(`/signup/firm?error=${TERMS_CHANGED}`) : result.refused;
   if (!result.ok) return result.error;
   const jar = await cookies(); clearStoredEnvChoice(jar);
   jar.set(cookieName(ORG_COOKIE),result.orgId,orgCookieOptions({httpOnly:false,maxAge:ENV_COOKIE_MAX_AGE}));

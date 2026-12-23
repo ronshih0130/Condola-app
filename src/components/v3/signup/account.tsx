@@ -1,18 +1,21 @@
 "use client";
-import React, { useActionState, useRef, useState } from "react";
+import React, { useActionState, useCallback, useRef, useState } from "react";
+import { useShownTerms } from "@/components/shown-terms";
+import { TERMS_CHANGED } from "@/lib/shown-terms";
 import { LegalConsentCheckbox } from "@/components/consent-check";
 import { signupV3Copy as c } from "@/i18n/lanes/brand-v3-signup";
 import { startSignupV3, previewSignupV3 } from "@/server/signup-v3";
 import { ImplicitSubmitSink, blockImplicitEnter } from "@/components/form-enter";
 import { SignupShell } from "./signup-shell";
-export function AccountV3() {
-  const [error,action,pending] = useActionState(startSignupV3, "");
+export function AccountV3({ shown, error: opened }: { shown: string; error?: string }) {
   const [agreed,setAgreed] = useState(false);
+  const terms = useShownTerms(shown, useCallback(() => setAgreed(false), []));
+  const [error,action,pending] = useActionState(async (previous: string, form: FormData) => await terms.send(() => startSignupV3(previous, form)) ?? "", "");
   const [email,setEmail] = useState("");
   const [code,setCode] = useState("");
   const [note,setNote] = useState("");
   const revision = useRef(0), checked = useRef("");
-  return <SignupShell step={1} title={c.account}><form action={action} onKeyDownCapture={event => {
+  return <SignupShell step={1} title={c.account}><form action={action} ref={terms.ref} onKeyDownCapture={event => {
       // Keep explicit keyboard activation of the primary submit button.
       if (event.target instanceof HTMLButtonElement && event.target.dataset.testid === "signup-primary") return;
       blockImplicitEnter(event);
@@ -34,7 +37,7 @@ export function AccountV3() {
       if (revision.current===rev) setNote(state==="empty" ? "" : state==="valid" ? c.valid : state==="invalid" ? c.invalid : c.unavailable);
     }} /></label>
     <p className="hint">{c.codeHint}</p><p aria-live="polite">{note}</p>
-    <LegalConsentCheckbox variant="service" labelTestId="signup-consent-label" inputTestId="signup-consent" termsTestId="signup-terms" privacyTestId="signup-privacy" errorTestId="signup-consent-error" checked={agreed} onChange={setAgreed} />
+    <LegalConsentCheckbox shown={terms.shown} changed={terms.refusal?.change ?? (opened === TERMS_CHANGED ? "both" : undefined)} showError={terms.reopened && !agreed} variant="service" labelTestId="signup-consent-label" inputTestId="signup-consent" termsTestId="signup-terms" privacyTestId="signup-privacy" errorTestId="signup-consent-error" checked={agreed} onChange={setAgreed} />
     <button type="submit" data-testid="signup-primary" className="btn pri" disabled={pending || !agreed}>{error ? c.retry : c.createAccount}</button>
     <a href="/login">{c.login}</a>
   </form></SignupShell>;

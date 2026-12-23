@@ -1727,6 +1727,7 @@ test('B005 S4a OFF /signup matches baseline render and adds exactly one settings
     '@/components/brand':{AuthBrand:()=>React.createElement('span',null,'brand')},
     '@/server/brand-v2':{brandV2Enabled:()=>false},
     '@/components/signup-form':{SignupForm:()=>React.createElement('form')},
+    '@/server/shown-terms':{shownTerms:async()=>'shown'},
     '@/server/session':{requestPrefs:async()=>({locale:'zh-TW'})},
   };
   const props={searchParams:Promise.resolve({})};

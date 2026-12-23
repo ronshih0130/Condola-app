@@ -1,6 +1,9 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { TERMS_CHANGED } from "@/lib/shown-terms";
+import type { PartnerTextRefusal } from "@/server/partner-consent";
+import { useShownTerms } from "./shown-terms";
 import { ImplicitSubmitSink, blockImplicitEnter } from "./form-enter";
 import { offeredCountries } from "@/countries";
 import { PendingSubmit } from "./pending-submit";
@@ -12,12 +15,17 @@ import { partnerConsentReady } from "@/lib/partner-consent-ready";
 import type { SelectedPartnerDocument } from "@/server/partner-consent-rules";
 import { actionCreateFirm } from "@/server/signup-actions";
 
-export function FirmSteps({ partnerCode, error, partnerDocuments }: { partnerCode: string; error?: string; partnerDocuments?: SelectedPartnerDocument[] | null }) {
+export function FirmSteps({ partnerCode, error, partnerDocuments: served }: { partnerCode: string; error?: string; partnerDocuments?: SelectedPartnerDocument[] | null }) {
   const t = useT();
   const locale = useLocale();
   const [partnerChecked, setPartnerChecked] = useState(false);
   const [partnerAuthority, setPartnerAuthority] = useState(false);
   const partnerCopy = partnerConsentCopy(locale);
+  const terms = useShownTerms<PartnerTextRefusal>("", useCallback(() => {
+    setPartnerChecked(false);
+    setPartnerAuthority(false);
+  }, []));
+  const partnerDocuments = terms.current?.documents ?? served;
   const [step, setStep] = useState<3 | 4>(3);
   const [kind, setKind] = useState<"firm" | "self" | "">("");
   const [nameError, setNameError] = useState(false);
@@ -36,8 +44,9 @@ export function FirmSteps({ partnerCode, error, partnerDocuments }: { partnerCod
 
   return (
     <form
+      ref={terms.ref}
       noValidate
-      action={actionCreateFirm}
+      action={async (form) => { await terms.send(() => actionCreateFirm(form)); }}
       className="col"
       data-testid="firm-form"
       onKeyDownCapture={blockImplicitEnter}
@@ -72,7 +81,7 @@ export function FirmSteps({ partnerCode, error, partnerDocuments }: { partnerCod
       <p className="small muted" data-testid="signup-step-label">{t("i_signup_step", { n: step })}</p>
       <h1>{step === 3 ? t("i_signup_kind_title") : t("i_signup_firm_details")}</h1>
       {partnerDocuments === null ? <div className="alert bad" role="alert">{partnerCopy.unavailable}</div> : null}
-      {error ? <div className="alert bad">{error === "contactName" ? t("i_step_incomplete", { field: t("i_signup_contact") }) : error === "consent" && partnerDocuments?.length ? partnerCopy.required : t("i_required")}</div> : null}
+      {error && error !== TERMS_CHANGED && !terms.refusal ? <div className="alert bad">{error === "contactName" ? t("i_step_incomplete", { field: t("i_signup_contact") }) : error === "consent" && partnerDocuments?.length ? partnerCopy.required : t("i_required")}</div> : null}
       <input type="hidden" name="kind" value={kind} />
       {step === 3 ? (
         <fieldset key="signup-kind" className="col" data-testid="signup-kind">
@@ -129,7 +138,7 @@ export function FirmSteps({ partnerCode, error, partnerDocuments }: { partnerCod
           </div>
           <p className="small" data-testid="signup-admin-note">{t("i_signup_admin_note")}</p>
           {partnerDocuments?.length ? (
-            <PartnerConsentFields locale={locale} documents={partnerDocuments} checked={partnerChecked} authority={partnerAuthority} onChange={setPartnerChecked} onAuthorityChange={setPartnerAuthority} />
+            <PartnerConsentFields changed={Boolean(terms.refusal) || error === TERMS_CHANGED} again={terms.reopened} locale={locale} documents={partnerDocuments} checked={partnerChecked} authority={partnerAuthority} onChange={setPartnerChecked} onAuthorityChange={setPartnerAuthority} />
           ) : null}
           <PendingSubmit className="btn pri" idle={t("i_signup_create")} pending={t("i_portal_working")} testId="firm-submit" disabled={!submitReady} />
         </div>

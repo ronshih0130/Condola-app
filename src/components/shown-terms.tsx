@@ -1,0 +1,84 @@
+"use client";
+
+import { unstable_isUnrecognizedActionError } from "next/navigation";
+import { useCallback, useRef, useState } from "react";
+import { isTermsRefusal, type TermsRefusal } from "@/lib/shown-terms";
+
+type Typed = [name: string, value: string][];
+const DRAFT = "condola:shown-terms";
+const reload = () => window.location.reload();
+
+/** What a person typed. Never a password, never a tick, nothing hidden. */
+function typed(form: HTMLFormElement): Typed {
+  return [...form.elements].flatMap((field) =>
+    (field instanceof HTMLInputElement && !["password", "checkbox", "radio", "hidden", "file", "submit", "button"].includes(field.type)
+      || field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement) && field.name && field.value
+      ? [[field.name, field.value] as [string, string]] : []);
+}
+
+function putBack(form: HTMLFormElement, values: Typed) {
+  for (const [name, value] of values) {
+    const field = form.elements.namedItem(name);
+    if (!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement)) continue;
+    if (field.value === value || field instanceof HTMLInputElement && field.readOnly) continue;
+    // React keeps its own value of a controlled field: set the element's, then tell it.
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event(field instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+  }
+}
+
+/**
+ * For every form in which someone accepts a legal text. `served` is what the page got with the text's links; the form
+ * sends `shown` back. When the server serves another text, nothing was saved: the form stays, the ticks are empty, and
+ * what was typed is back, except passwords. The next click then sends the checksum of the current text.
+ * After a release the server may not know this page's form any more: `reopen` then loads the page anew.
+ */
+export function useShownTerms<R extends TermsRefusal = TermsRefusal>(served: string, untick: () => void, reopen: (() => void) | null = reload) {
+  const [current, setCurrent] = useState<R | null>(null);
+  const [refused, setRefused] = useState(false);
+  const [reopened, setReopened] = useState(false);
+  const form = useRef<HTMLFormElement | null>(null);
+
+  // A form of an earlier release: the page was loaded again, once, and what was typed waits for it here.
+  const ref = useCallback((node: HTMLFormElement | null) => {
+    form.current = node;
+    if (!node) return;
+    let draft: { page: string; values: Typed } | null = null;
+    try {
+      draft = JSON.parse(window.sessionStorage.getItem(DRAFT) ?? "null");
+      window.sessionStorage.removeItem(DRAFT);
+    } catch { /* no storage: the form is empty, nothing else */ }
+    if (draft?.page !== window.location.pathname) return;
+    const { values } = draft;
+    setTimeout(() => {
+      putBack(node, values);
+      setReopened(true);
+    });
+  }, []);
+
+  const send = useCallback(async <T,>(action: () => Promise<T>): Promise<Exclude<T, TermsRefusal> | undefined> => {
+    const values = form.current ? typed(form.current) : [];
+    setRefused(false);
+    try {
+      const result = await action();
+      if (!isTermsRefusal(result)) return result as Exclude<T, TermsRefusal>;
+      untick();
+      setReopened(false);
+      setCurrent(result as unknown as R);
+      setRefused(true);
+      const node = form.current;
+      // React resets a form when its action has ended, so what was typed comes back after that.
+      node?.addEventListener("reset", () => setTimeout(() => putBack(node, values)), { once: true });
+      return undefined;
+    } catch (error) {
+      if (!reopen || !unstable_isUnrecognizedActionError(error)) throw error;
+      try { window.sessionStorage.setItem(DRAFT, JSON.stringify({ page: window.location.pathname, values })); } catch { /* see above */ }
+      reopen();
+      // The button stays busy until the page is gone.
+      return new Promise<never>(() => {});
+    }
+  }, [untick, reopen]);
+
+  /** `current`: the texts of the last refusal, for the next click. `refusal`: only until that click. */
+  return { ref, send, shown: current?.shown ?? served, current, refusal: refused ? current : null, reopened };
+}

@@ -17,7 +17,7 @@ import { seedSandboxForNewFirm } from "./sandbox";
 import { writeConsent, type ConsentRepository } from "./consent";
 import { passConsentGate } from "./consent-gate";
 import {
-  signupPartnerDocuments, insertSignupPartnerConsentOn,
+  signupPartnerDocuments, insertSignupPartnerConsentOn, refuseOtherPartnerText,
   type PartnerRequestMeta, type PartnerRuntime,
 } from "./partner-consent";
 import { signupConsentMetadata, signupRequestBody, type SignupConsentMetadata } from "./legal-versions";
@@ -752,6 +752,8 @@ export async function createFirm(input: {
   consentRepo?: ConsentRepository;
   partnerConsent?: boolean;
   partnerAuthority?: boolean;
+  /** Checksum of the privacy text the form showed. Without it nothing is accepted. */
+  partnerShown?: unknown;
   partnerLocale?: string;
   partnerMeta?: PartnerRequestMeta;
   partnerRuntime?: PartnerRuntime;
@@ -773,6 +775,8 @@ export async function createFirm(input: {
       && (input.partnerConsent !== true || input.partnerAuthority !== true))) {
     return { ok: false as const, error: "consent" as const };
   }
+  const refused = partnerDocuments.length ? refuseOtherPartnerText(input.partnerShown, partnerDocuments) : null;
+  if (refused) return { ok: false as const, error: "consent" as const, refused };
   const kind = input.kind === "firm" || input.kind === "self" ? input.kind : null;
   if (!kind || !contactName) return { ok: false as const, error: "required" as const };
   const firmName = firmDisplayName(kind, input.name, input.email);
