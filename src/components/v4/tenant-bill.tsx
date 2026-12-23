@@ -57,7 +57,8 @@ export function BillLead({ headline, detail, currency, locale, company, preparin
   if (headline.kind === "none" && headline.state === "unsigned" && locale === "zh-TW") {
     return <header><h1 className="b4-h1">{signerCopy3.preparing(preparing)}</h1><p>{signerCopy3.afterSigning}</p></header>;
   }
-  if (headline.kind === "total_due") return <Lead words={`${copy4.total} {amount}`} amount={money(headline.amountMinor)} />;
+  if (headline.kind === "total_due") return <Lead words={`${copy4.total} {amount}`} amount={money(headline.amountMinor)}
+    note={!detail ? undefined : detail.overdueDays > 0 ? <span className="b4-st danger">{brandV3TenantPayCopy(locale).billOverdue}</span> : copy.dueBy.replace("{date}", copy.date(detail.dueOn))} />;
   if (detail && !detail.month && (headline.kind === "due" || late)) {
     return <Lead words={`${copy4.total} {amount}`} amount={money(detail.balanceMinor)}
       note={late ? <span className="b4-st danger">{lateDays(headline.month, headline.days, locale)}</span> : copy.dueBy.replace("{date}", copy.date(detail.dueOn))} />;
@@ -89,7 +90,7 @@ function monthName(ym: string, all: readonly string[], locale: Locale): string {
 
 /** Several unpaid months, oldest first. Only while nothing is paid: after that the months no longer add up to the amount above. */
 export function BillMonths({ detail, currency, locale }: { detail: TenantBillDetail | undefined; currency: string; locale: Locale }): ReactNode {
-  if (!detail || detail.month || detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0) return null;
+  if (!detail?.rows.length || detail.month || detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0) return null;
   const months = [...new Set(detail.rows.map(row => row.month))].sort();
   return <dl className="b4-facts" data-testid="tenant-bill-months">
     {months.map(ym => <div key={ym}><dt>{monthName(ym, months, locale)}</dt>

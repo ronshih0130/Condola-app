@@ -28,6 +28,22 @@ export async function readTenantLeaseDueOrNull(client: Client, orgId: string, le
   return { balanceMinor: safeMinor(row.balance), pendingMinor, canReReport: row.can_re_report === true };
 }
 
+/**
+ * MGT-204-AC7: the lease's bills together, for somebody who signed the lease while a bill is addressed to another signer:
+ * the state, the month (null while several months are open) and the earliest due date. Null for anybody else.
+ */
+export type SignerLeaseBill = { state: "due" | "partial"; month: string | null; dueOn: string } | { state: "paid"; month: string };
+
+export async function readSignerLeaseBill(client: Client, orgId: string, leaseId: string): Promise<SignerLeaseBill | null> {
+  const { rows } = await client.query<{ state: string; month: string | null; due_on: string | null }>(
+    "SELECT state, month, due_on::text FROM app.signer_lease_bill($1::uuid, $2::uuid)", [orgId, leaseId]);
+  if (!rows.length) return null;
+  const { state, month, due_on: dueOn } = rows[0];
+  if (rows.length === 1 && state === "paid" && month) return { state, month };
+  if (rows.length === 1 && (state === "due" || state === "partial") && dueOn) return { state, month, dueOn };
+  throw new FlowError("errors.generic");
+}
+
 type BillSummary = { state: BillState; balanceMinor: number; paidMinor: number; overdue: boolean };
 
 /**

@@ -152,6 +152,7 @@ test("TEN-53-AC7: the home reader uses the selected lease's existing turn read o
       "./b090-tenant-pay-rules": requireHere("./b090-tenant-pay-rules"),
       "./tenant-lease-due": {
         billWithLeaseDue: leaseDue.billWithLeaseDue,
+        readSignerLeaseBill: async () => null,
         readTenantLeaseDue: async (_client: unknown, org: string, lease: string) => {
           dueCalls.push([org, lease]);
           return { balanceMinor: 100, pendingMinor: Number(scenario.pending), canReReport: scenario.reReport };

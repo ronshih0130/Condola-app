@@ -86,7 +86,7 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
     {asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
       {detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
     </div> : null}
-    <details><summary>{copy.details}</summary>
+    {detail.rows.length ? <details><summary>{copy.details}</summary>
       <dl>
         {billDisplayRows(detail.rows).map(row => <div key={`${row.month}-${row.key}`}>
           <dt>{detail.month ? null : pay.monthWithYear.replace("{year}", row.month.slice(0, 4)).replace("{month}", copy.month(row.month)) + " · "}{copy.charges[row.key]}</dt>
@@ -94,7 +94,7 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
         </div>)}
         <div><dt>{copy.total}</dt><dd className="num">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div>
       </dl>
-    </details>
+    </details> : null}
   </div>;
 }
 

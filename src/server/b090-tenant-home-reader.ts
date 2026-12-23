@@ -1,13 +1,13 @@
 import { guardEffectiveSession, withEffectiveAuthority } from "@/server/b017-custom-role-governance";
 import { tx } from "./db";
-import { billWithLeaseDue, readTenantLeaseDue } from "./tenant-lease-due";
+import { billWithLeaseDue, readSignerLeaseBill, readTenantLeaseDue } from "./tenant-lease-due";
 import { consentCoversCurrent, type StoredConsent } from "./consent";
 import { logServerError } from "./errors";
 import { localReminderDate } from "./reminder-foundation";
 import { isUuid } from "./repair-rules";
 import { historyFlagEnabled, safeMinor, summarizeBill } from "./tenant-payment-history-rules";
 import { TENANT_HISTORY_CONTEXT_SQL as ctx, TENANT_HISTORY_PARTY_SQL as party, tenantHistorySessionValid, tenantPaymentHistory } from "./tenant-payment-history";
-import { tenantHomeFacts, tenantReportRedo, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
+import { tenantHomeFacts, tenantReportRedo, withSignerBill, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
 import { tenantPayState } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
 
@@ -55,15 +55,15 @@ export async function tenantHomeRead(s: Session, leaseId: string, readHistory = 
         `SELECT status::text,total_minor::text total,paid_minor::text paid,balance_minor::text balance,due_date::text due_on,period_start::text period_start,issue_date::text issued_on,currency::text
          FROM public.invoices WHERE org_id=$1::uuid AND lease_id=$2::uuid ORDER BY due_date,period_start,id`, [s.orgId, leaseId]);
       if (invoices.rows.some(i => i.currency !== lease.currency)) return unavailable;
-      const now = new Date();
+      const now = new Date(), today = localReminderDate(now, lease.timezone);
       const visibleBill = summarizeBill(lease.status, invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), paid: safeMinor(i.paid), balance: safeMinor(i.balance), dueOn: i.due_on })), lease.timezone, now);
       const due = await readTenantLeaseDue(c, s.orgId, leaseId);
       const bill = billWithLeaseDue(visibleBill, due);
       const facts = tenantHomeFacts(
         invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start, issuedOn: i.issued_on, dueDay: lease.due_day })),
-        localReminderDate(now, lease.timezone), due.pendingMinor);
+        today, due.pendingMinor);
       if (visibleBill.balanceMinor !== due.balanceMinor) facts.leaseTotalOnly = true;
-      return { state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts };
+      return { state: "ready" as const, ...withSignerBill({ ...bill, currency: lease.currency }, facts, await readSignerLeaseBill(c, s.orgId, leaseId), today) };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
     if (home.state !== "ready") return home;
     // TEN-53-AC7: reuse the same admitted TEN-51 turn read as 繳款, only after the home gate is ON.

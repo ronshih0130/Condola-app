@@ -173,6 +173,8 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   const copy = brandV3TenantPayCopy(locale);
   const { pay } = view;
   const badge = badgeOf(pay.badge, view.currency, locale);
+  // MGT-204-AC7: the heading already says that all of it is reported; the line below is then for the signer who sent it.
+  const said = pay.headline.kind === "reported" && !view.ownOnly && !view.ownPending?.length;
   // The waiting line carries 修改／撤回 of a single report; once nothing is owed there is no such line and the list carries them.
   const single = pay.waiting ? singleOwnPending(view) : null;
   // CoS 12/21: a confirmed report is corrected through the company, which relays to an owner-direct payee.
@@ -183,7 +185,7 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
       : <header className="v3-lead"><h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1></header>}
     {notice ? <p className="t-pay-alert" role="alert" data-testid="tenant-pay-notice">{notice}</p> : null}
     <TenantPayRedo view={view} locale={locale} />
-    <TenantPayWaiting view={view} locale={locale} company={company} />
+    {said ? null : <TenantPayWaiting view={view} locale={locale} company={company} />}
     <div className="t-pay-card" data-testid="tenant-pay-bill">
       <p className="t-pay-kv"><span>{copy.place}</span><b>{place}</b></p>
       {pay.owedMinor !== null ? <p className="t-pay-kv"><span>{copy.amount}</span><b className="num" data-testid="tenant-pay-amount">{money(pay.owedMinor, view.currency, locale)}</b></p> : null}

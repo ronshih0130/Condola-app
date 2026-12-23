@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-204-AC7 (CoS 2026-12-23): one new STABLE SECURITY DEFINER reader app.signer_lease_bill, bound to the calling main tenant or co-tenant of the lease through auth.uid() and the company context; EXECUTE for authenticated only. It returns the state, month and due date of the lease's bills together, and nothing to an occupant, a guarantor or anybody else. No invoice, line, person, payment or report is returned. It writes nothing and changes no policy or existing object. Function and privilege review required."
+}

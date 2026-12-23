@@ -10,11 +10,15 @@ export type TenantBillDetail = {
   balanceMinor: number;
   pendingMinor: number;
   totalMinor: number;
+  /** Empty for a signer whose bill is addressed to another one: its lines stay with that person (MGT-204-AC7). */
   rows: { month: string; key: DueComponentKey; amountMinor: number }[];
 };
 
 /** TEN-52-AC6 / TEN-54-AC6. The original components survive even when a payment cleared a whole line. */
 export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, history: TenantPaymentHistory, leaseId: string): TenantBillDetail | undefined {
+  if (facts.signerBill && bill.balanceMinor > 0) {
+    return { ...facts.signerBill, balanceMinor: bill.balanceMinor, pendingMinor: facts.pendingMinor, totalMinor: bill.balanceMinor, rows: [] };
+  }
   if (facts.leaseTotalOnly || !facts.nextDue || bill.balanceMinor <= 0 || history.state !== "ready" ||
       history.lease.id !== leaseId || history.bill.balanceMinor !== bill.balanceMinor || history.bill.currency !== bill.currency) return;
   const { month, dueOn } = facts.nextDue;

@@ -1,3 +1,4 @@
+import type { SignerLeaseBill } from "./tenant-lease-due";
 import type { BillState } from "./tenant-payment-history-rules";
 
 /**
@@ -14,6 +15,8 @@ export type HomeInvoice = {
 export type TenantHomeFacts = {
   /** F20: addressed invoices hidden by RLS mean only the lease total is known. */
   leaseTotalOnly?: true;
+  /** MGT-204-AC7: a signer who can't read a bill addressed to another signer knows when it is due, and nothing about its lines. */
+  signerBill?: { month: string | null; dueOn: string; overdueDays: number };
   /**
    * Sum of the lease's tenant reports still waiting for the company (source tenant_portal, status submitted), any
    * payer on the lease: the B-087 server limit's predicate, as the 繳款 page counts them (PENDING-RON PR-042 (1) = a).
@@ -62,6 +65,25 @@ export function tenantHomeFacts(invoices: HomeInvoice[], today: string, pendingM
 }
 
 export type TenantHomeBill = { state: BillState; overdue: boolean; balanceMinor: number; paidMinor: number; currency: string };
+/**
+ * MGT-204-AC7: puts what a signer may know about the lease's bills in place of what the invoices they can read say. Those are
+ * enough while they add up to the open total; with nothing open, the last paid month is the lease's.
+ */
+export function withSignerBill(bill: TenantHomeBill, facts: TenantHomeFacts, signer: SignerLeaseBill | null, today: string): { bill: TenantHomeBill; facts: TenantHomeFacts } {
+  if (!signer || (signer.state === "paid") !== (bill.balanceMinor === 0) || (bill.balanceMinor !== 0 && !facts.leaseTotalOnly)) return { bill, facts };
+  const { pendingMinor } = facts;
+  if (signer.state === "paid") return { bill: { ...bill, state: "paid", overdue: false }, facts: { pendingMinor, nextDue: null, overdue: null, paidMonth: signer.month } };
+  const { month, dueOn } = signer, overdueDays = Math.max(0, dayNumber(today) - dayNumber(dueOn));
+  return {
+    bill: { ...bill, state: signer.state, overdue: overdueDays > 0 },
+    facts: {
+      pendingMinor, paidMonth: null, signerBill: { month, dueOn, overdueDays },
+      // Several months: only the total has a name, so the sentence stays the total's.
+      ...(month ? { nextDue: { month, dueOn }, overdue: overdueDays > 0 ? { month, days: overdueDays } : null } : { leaseTotalOnly: true as const, nextDue: null, overdue: null }),
+    },
+  };
+}
+
 export type TenantHomeHeadline =
   | { kind: "total_due"; amountMinor: number }
   | { kind: "due"; month: string; amountMinor: number; dueOn: string }
@@ -94,10 +116,12 @@ export function tenantHomeHeadline(bill: TenantHomeBill, facts: TenantHomeFacts)
   if (facts.leaseTotalOnly) return facts.pendingMinor >= bill.balanceMinor ? { kind: "reported", amountMinor: facts.pendingMinor } : { kind: "total_due", amountMinor: bill.balanceMinor };
   if (!facts.nextDue) return { kind: "none", state: bill.state === "paid" ? "due" : bill.state };
   if (facts.pendingMinor >= bill.balanceMinor) return { kind: "reported", amountMinor: facts.pendingMinor };
-  if (bill.overdue && facts.overdue && facts.pendingMinor === 0 && bill.paidMinor === 0) {
+  // The amount already paid is not known to a signer whose bill is addressed to another one; its state is.
+  const partPaid = bill.paidMinor > 0 || (facts.signerBill !== undefined && bill.state === "partial");
+  if (bill.overdue && facts.overdue && facts.pendingMinor === 0 && !partPaid) {
     return { kind: "overdue", month: facts.overdue.month, days: facts.overdue.days };
   }
-  if (facts.pendingMinor > 0 || bill.paidMinor > 0) {
+  if (facts.pendingMinor > 0 || partPaid) {
     return { kind: "partial", month: facts.nextDue.month, restMinor: bill.balanceMinor - facts.pendingMinor };
   }
   return { kind: "due", month: facts.nextDue.month, amountMinor: bill.balanceMinor, dueOn: facts.nextDue.dueOn };

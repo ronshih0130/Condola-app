@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import test, { mock } from "node:test";
+import nextHeaders from "next/headers";
+import React from "react";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { prerenderToNodeStream } from "react-dom/static";
+import TenantHomePage from "../app/t/page";
+import TenantPayPage from "../app/t/pay/page";
+import { brandV3TenantHomeCopy } from "../i18n/lanes/brand-v3-tenant-home";
+import { actionRecordPayment } from "./actions";
+import { prepareScreenshot } from "./b086-screenshots";
+import { confirmPayment, recordPayment } from "./domain";
+import type { Session } from "./types";
+import { buildStoredConsent } from "./consent";
+import { tx, withClient } from "./db";
+import { ORG_ID, USERS } from "./ids";
+import { resetAndSeed } from "./seed";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+
+// MGT-204-AC7: a lease's bill is addressed to one of the people who signed it; the others read the same total, due date and
+// state, and can report. Its lines, a report and who sent it stay with the person they belong to. The real pages, actions and
+// database functions on a cloned disposable database. Synthetic data only.
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+const sql = (q: string, values: unknown[] = []) => withClient(client => client.query(q, values));
+const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+const jar = new Map<string, string>();
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+const runtime = globalThis as typeof globalThis & { React?: typeof React }, previousReact = runtime.React, brandEnv = process.env.BRAND_V2;
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  delete process.env.BRAND_V2; runtime.React = React;
+  mock.method(nextHeaders, "cookies", async () => ({ get: (key: string) => jar.has(key) ? { value: jar.get(key)! } : undefined,
+    set: () => {}, delete: () => {}, has: (key: string) => jar.has(key), getAll: () => [] }) as never);
+  mock.method(nextHeaders, "headers", async () => new Headers({ "x-pathname": "/t/pay" }) as never);
+  const demo = process.env.DEMO_MODE, key = process.env.ID_DOC_ENCRYPTION_KEY;
+  try { process.env.DEMO_MODE = "true"; process.env.ID_DOC_ENCRYPTION_KEY = randomBytes(32).toString("hex"); await resetAndSeed(); }
+  finally {
+    if (demo === undefined) delete process.env.DEMO_MODE; else process.env.DEMO_MODE = demo;
+    if (key === undefined) delete process.env.ID_DOC_ENCRYPTION_KEY; else process.env.ID_DOC_ENCRYPTION_KEY = key;
+  }
+});
+test.after(async () => {
+  mock.restoreAll(); runtime.React = previousReact;
+  if (brandEnv === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = brandEnv;
+  await clone?.cleanup();
+});
+
+async function flags(v3: boolean, history = true, orgs = [ORG_ID], v4 = false) {
+  const org = { brand_v2: v3, brand_v3: v3, brand_v4: v4, tenant_payment_history: history, tenant_report_edit: true, payee_details: false, mgt176_payee_s1: false, tenant_payment_screenshots: v3 };
+  await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=ANY($1::uuid[])", [orgs, JSON.stringify(org)]);
+  for (const key of ["tenant_payment_history", "tenant_report_edit", "payee_details", "tenant_payment_screenshots"] as const) {
+    await sql("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: orgs })]);
+  }
+}
+type Tenant = { user: string; contact: string; token: string; session: string };
+async function tenant(): Promise<Tenant> {
+  const user = randomUUID(), session = randomUUID(), token = randomUUID(), consent = buildStoredConsent("portal");
+  await sql("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, `${user}@example.test`]);
+  await sql("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [session, user, sha(token)]);
+  await sql("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [user, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  const contact = (await sql("INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'Synthetic tenant') RETURNING id::text", [ORG_ID, user])).rows[0].id as string;
+  return { user, contact, token, session };
+}
+
+let admin: Session;
+const day = (n: number) => new Date(Date.now() + 8 * 3_600_000 + n * 86_400_000).toISOString().slice(0, 10);
+type Kind = "move_in" | "recurring" | "utility";
+const CHARGE = { move_in: "deposit", recurring: "rent", utility: "utility" };
+async function lease(t: Tenant, kind: Kind, dueOn: string) {
+  const property = (await sql("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text", [ORG_ID, `P ${randomUUID().slice(0, 8)}`])).rows[0].id as string;
+  const unit = (await sql("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'Floor','by_room') RETURNING id::text", [ORG_ID, property])).rows[0].id;
+  const room = (await sql("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'A') RETURNING id::text", [ORG_ID, unit])).rows[0].id;
+  const id = (await sql(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$4,'active','imported','2020-01-01','2090-12-31','TWD',0) RETURNING id::text`, [ORG_ID, property, unit, room])).rows[0].id as string;
+  await join(id, t, "primary");
+  await bill(id, t, kind, dueOn);
+  return id;
+}
+async function bill(id: string, t: Tenant, kind: Kind, dueOn: string, amount = 100000) {
+  const invoice = (await sql("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status,source) SELECT org_id,property_id,id,$2,$3,'TWD',$4,$5,'open',$6 FROM leases WHERE id=$1 RETURNING id::text",
+    [id, t.contact, randomUUID(), dueOn, dueOn.slice(0, 8) + "01", kind])).rows[0].id;
+  await sql("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,$3::charge_type,'Synthetic',$4::bigint,$4::bigint)", [ORG_ID, invoice, CHARGE[kind], amount]);
+}
+const as = (t: Tenant) => { jar.clear(); jar.set("condola_session", t.token); jar.set("condola_org", ORG_ID); jar.set("condola_portal_role", "tenant"); };
+/** Where a page or an action sent the browser, or the page's markup. */
+async function outcome(work: () => Promise<unknown>): Promise<string> {
+  try {
+    const node = await work();
+    const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
+    const { prelude } = await prerenderToNodeStream(<AppRouterContext.Provider value={router}>{node as React.ReactNode}</AppRouterContext.Provider>);
+    let out = ""; for await (const chunk of prelude) out += chunk.toString(); return out;
+  } catch (error) {
+    const digest = String((error as { digest?: string }).digest), redirect = /^NEXT_REDIRECT;[a-z]+;([^;]+);\d+;$/.exec(digest);
+    if (redirect) return `redirect ${redirect[1]}`;
+    if (digest === "NEXT_HTTP_ERROR_FALLBACK;404") return "404";
+    throw error;
+  }
+}
+const pay = (query: Record<string, string> = {}) => outcome(() => TenantPayPage({ searchParams: Promise.resolve(query) }));
+const home = () => outcome(() => TenantHomePage());
+
+const join = (id: string, who: Tenant, role: string) => sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4::lease_party_role)", [ORG_ID, id, who.contact, role]);
+const sent = async (id: string, who: Tenant, amount: number) => (await sql(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by)
+  SELECT org_id,property_id,id,$3,'TWD',$2,$5,'bank_transfer','98765','submitted','tenant_portal',$4 FROM leases WHERE id=$1 RETURNING id::text`, [id, amount, who.contact, who.user, day(-1)])).rows[0].id as string;
+const text = (html: string) => html.replace(/<(style|script|svg)[\s\S]*?<\/\1>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+/** The page's first sentence, with the line under it in 4.0. */
+const lead = (html: string) => text(/<h1[\s\S]*?<\/h1>/.exec(html)![0]);
+const status = (html: string) => { const m = /data-testid="tenant-pay-status"[^>]*>([\s\S]*?)<\/span><\/div>/.exec(html); return m && text(m[1]); };
+const session = (p: Tenant): Session => ({ userId: p.user, sessionId: p.session, email: "", name: "Synthetic", kind: "tenant", role: null, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("portal") });
+const report = (p: Tenant, id: string, amount: number) => { as(p); const f = new FormData();
+  for (const [k, v] of Object.entries({ leaseId: id, returnTo: "tenant", amount: String(amount), paidOn: day(-1), last5: "24680", reference: "" })) f.set(k, v);
+  return outcome(() => actionRecordPayment(f)); };
+const REPORT = 'data-testid="tenant-pay-report"', WAIT = 'data-testid="tenant-pay-wait"', copy = brandV3TenantHomeCopy("zh-TW");
+/** What a page must never tell anybody but the person it belongs to: the bill's lines and the other person's report. */
+const PRIVATE = ["查看明細", "押金", "電費", "98765"];
+async function household(kind: Kind = "move_in", dueOn = day(9)) {
+  const main = await tenant(), second = await tenant(), occupant = await tenant(), id = await lease(main, kind, dueOn);
+  await join(id, second, "co_tenant"); await join(id, occupant, "occupant");
+  return { main, second, occupant, id, month: copy.month(dueOn.slice(0, 7)), by: copy.dueBy.replace("{date}", copy.date(dueOn)) };
+}
+/** The tenant's own page as the reminder's mail opens it, and 首頁. */
+const both = async (p: Tenant, id: string) => { as(p); return { home: await home(), pay: await pay({ lease: id, via: "n" }) }; };
+
+test.before(async () => {
+  const sessionId = randomUUID();
+  await sql("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, USERS.admin, randomUUID()]);
+  admin = { userId: USERS.admin, sessionId, orgId: ORG_ID, liveOrgId: ORG_ID, role: "admin", kind: "staff", name: "Staff", email: "", environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("signup") };
+});
+
+for (const v4 of [false, true]) {
+  const brand = v4 ? "4.0" : "3.0";
+  test(`MGT-204-AC7 the second signer reads the bill's month, due date and state like the main tenant, without its lines (${brand})`, async () => {
+    await flags(true, true, [ORG_ID], v4);
+    for (const kind of ["move_in", "recurring", "utility"] as const) {
+      const h = await household(kind), { home, pay: page } = await both(h.second, h.id);
+      for (const [name, html] of [["home", home], ["pay", page]] as const) {
+        assert.equal(lead(html), `${h.month} 月帳單應繳 NT$1,000`, `${kind} ${name}`);
+        assert.ok(text(html).includes(h.by), `${kind} ${name}: the due date`);
+        for (const mark of PRIVATE) assert.ok(!html.includes(mark), `${kind} ${name}: ${mark}`);
+      }
+      assert.ok(page.includes(REPORT)); if (!v4) assert.equal(status(page), "待繳");
+    }
+    // The same sentences as the main tenant's, in every state of one bill.
+    const states: [string, (h: Awaited<ReturnType<typeof household>>) => Promise<unknown>, RegExp, string | null][] = [
+      ["part reported", h => sent(h.id, h.main, 40000), /還差 NT\$600/, "已送出"],
+      ["part paid", async h => confirmPayment(admin, await sent(h.id, h.main, 40000)), /還差 NT\$600/, "還差 NT$600"],
+      ["paid", async h => confirmPayment(admin, await sent(h.id, h.main, 100000)), /已繳清/, "已繳清"],
+    ];
+    for (const [name, step, words, badge] of states) {
+      const h = await household(); await step(h);
+      const mine = await both(h.main, h.id), theirs = await both(h.second, h.id);
+      for (const page of ["home", "pay"] as const) {
+        assert.match(lead(theirs[page]), words, `${name} ${page}`);
+        assert.equal(lead(theirs[page]), lead(mine[page]), `${name} ${page}`);
+        for (const mark of PRIVATE) assert.ok(!theirs[page].includes(mark), `${name} ${page}: ${mark}`);
+      }
+      assert.ok(!text(theirs.pay).includes("目前沒有已開立的帳單"), name);
+      if (!v4) { assert.equal(status(theirs.pay), badge, name); assert.equal(status(theirs.pay), status(mine.pay), name); }
+      assert.equal(theirs.pay.includes(REPORT), name !== "paid", name);
+    }
+    const late = await household("move_in", day(-10)), mine = await both(late.main, late.id), theirs = await both(late.second, late.id);
+    for (const page of ["home", "pay"] as const) { assert.match(lead(theirs[page]), /逾期/); assert.equal(lead(theirs[page]), lead(mine[page])); }
+    if (!v4) assert.equal(status(theirs.pay), "逾期");
+  });
+
+  test(`MGT-204-AC7 a full report by one signer reads as reported for the other, both ways; only the sender can change it (${brand})`, async () => {
+    await flags(true, true, [ORG_ID], v4);
+    for (const by of ["main", "second"] as const) {
+      const h = await household(), sender = h[by], other = by === "main" ? h.second : h.main, payment = await sent(h.id, sender, 100000);
+      const own = await both(sender, h.id), seen = await both(other, h.id);
+      assert.match(lead(seen.pay), /^已回報 NT\$1,000，等.+確認。$/, by); assert.equal(lead(seen.home), "已回報 NT$1,000，等待確認。");
+      if (!v4) { assert.equal(status(seen.pay), "已送出"); assert.equal(status(own.pay), "已送出"); }
+      assert.ok(!seen.pay.includes(WAIT), `${by}: said once`); assert.ok(own.pay.includes(WAIT), `${by}: the sender's line carries the two buttons`);
+      for (const mark of [payment, "98765", "?edit=", "?withdraw=", REPORT]) assert.ok(!seen.pay.includes(mark) && !seen.home.includes(mark), `${by}: ${mark}`);
+      assert.ok(own.pay.includes(`?edit=${payment}`) && own.pay.includes(`?withdraw=${payment}`));
+      assert.match(await report(other, h.id, 1), /error=errors\.amountOverUnreported/);
+    }
+  });
+
+  test(`MGT-204-AC7 bills of two months: the total and the first due date (${brand})`, async () => {
+    await flags(true, true, [ORG_ID], v4);
+    const h = await household(); await bill(h.id, h.main, "utility", day(45), 25000);
+    const seen = await both(h.second, h.id);
+    for (const html of [seen.home, seen.pay]) { assert.equal(lead(html), "應繳總額 NT$1,250"); assert.ok(text(html).includes(h.by)); for (const mark of PRIVATE) assert.ok(!html.includes(mark), mark); }
+    const late = await household("move_in", day(-40)); await bill(late.id, late.main, "utility", day(9), 25000);
+    const page = (await both(late.second, late.id)).pay;
+    assert.equal(lead(page), "應繳總額 NT$1,250"); assert.ok(text(page).includes("逾期未繳")); if (!v4) assert.equal(status(page), "逾期");
+  });
+
+  test(`MGT-204-AC7 somebody who lives there without having signed sees the total and what waits, as before (${brand})`, async () => {
+    await flags(true, true, [ORG_ID], v4);
+    const h = await household(); let seen = await both(h.occupant, h.id);
+    for (const html of [seen.home, seen.pay]) { assert.equal(lead(html), "應繳總額 NT$1,000"); assert.ok(!text(html).includes(h.by)); assert.ok(!text(html).includes(`${h.month} 月帳單`)); }
+    await confirmPayment(admin, await sent(h.id, h.main, 100000));
+    seen = await both(h.occupant, h.id);
+    for (const html of [seen.home, seen.pay]) assert.equal(lead(html), "目前沒有已開立的帳單。");
+  });
+}
+
+test("MGT-204-AC7 what the database hands out: one row of state, month and due date, to the other signers only", async () => {
+  const h = await household(), guarantor = await tenant(), stranger = await tenant(); await join(h.id, guarantor, "guarantor");
+  const ask = (p: Tenant, org = ORG_ID) => tx(p.user, async c => (await c.query("SELECT * FROM app.signer_lease_bill($1,$2)", [org, h.id])).rows, { orgId: ORG_ID, environment: "live" }, { isolation: "repeatable read", readOnly: true });
+  const [row, ...more] = await ask(h.second);
+  assert.equal(more.length, 0); assert.deepEqual(Object.keys(row), ["state", "month", "due_on"]);
+  assert.deepEqual([row.state, row.month], ["due", day(9).slice(0, 7)]);
+  for (const [name, person] of Object.entries({ main: h.main, occupant: h.occupant, guarantor, stranger })) assert.deepEqual(await ask(person), [], name);
+  assert.deepEqual(await ask(h.second, randomUUID()), [], "another company");
+  for (const role of ["anon", "service_role", "public"]) assert.equal((await sql("SELECT has_function_privilege($1,'app.signer_lease_bill(uuid,uuid)','EXECUTE') AS ok", [role])).rows[0].ok, false, role);
+  // The invoice itself stays with the person it is addressed to.
+  const visible = (p: Tenant) => tx(p.user, async c => (await c.query("SELECT 1 FROM invoices WHERE lease_id=$1", [h.id])).rowCount, { orgId: ORG_ID, environment: "live" }, { isolation: "repeatable read", readOnly: true });
+  assert.deepEqual([await visible(h.main), await visible(h.second)], [1, 0]);
+});
+
+test("MGT-204-AC7 two signers report the full amount at the same moment: one is taken, the other is told", async () => {
+  await flags(true);
+  for (let round = 0; round < 3; round++) {
+    const h = await household(), send = (p: Tenant) => recordPayment(session(p), { leaseId: h.id, amountMajor: 1000, paidOn: day(-1), last5: "24680", reference: "" });
+    const results = await Promise.allSettled([send(h.main), send(h.second)]);
+    assert.deepEqual(results.map(r => r.status).sort(), ["fulfilled", "rejected"]);
+    assert.match(String((results.find(r => r.status === "rejected") as PromiseRejectedResult).reason?.message), /errors\.amountOverUnreported/);
+    assert.deepEqual((await sql("SELECT status::text,amount_minor::int AS amount FROM payments WHERE lease_id=$1", [h.id])).rows, [{ status: "submitted", amount: 100000 }]);
+  }
+});
+
+test("MGT-204-AC7 the second signer reports with and without a screenshot", async () => {
+  await flags(true);
+  const h = await household();
+  assert.match(await report(h.second, h.id, 400), /^redirect \/t\/pay\?done=1$/);
+  assert.ok((await prepareScreenshot(session(h.second), { requestId: randomUUID(), leaseId: h.id, mime: "image/png", size: 9 })).intentId);
+  assert.match(lead((await both(h.main, h.id)).pay), /還差 NT\$600/);
+});
