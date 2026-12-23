@@ -8,6 +8,7 @@ import { csvDocument, buildXlsx, readSpreadsheet, SpreadsheetError } from "@/lib
 import {
   IMPORT_FIELDS,
   IMPORT_MAX_ROWS,
+  IMPORT_NOTICE,
   IMPORT_PREVIEW_BATCH,
   issuePreviewColumns,
   issueFields,
@@ -104,7 +105,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   // Rows refused only when saving can be anywhere in the file: all of them are shown, with the reason, in place of the first five.
   const refusedLines = new Set(serverErrors.map((issue) => issue.line));
   const refused = viewed.filter((row) => refusedLines.has(row.line));
-  const preview = refused.length ? refused : viewed.slice(0, PREVIEW_ROWS);
+  const preview = refused.length ? refused : viewed.filter((row, at) => at < PREVIEW_ROWS || row.issues.some((issue) => issue.key === IMPORT_NOTICE));
   const reasons = detailsEnabled || refused.length > 0;
   // Without error details `line` counts the rows that were read; the file can have empty lines between them.
   const fileLine = (line: number) => (detailsEnabled ? line : rowNumbers[line - 1] ?? line);
@@ -673,7 +674,8 @@ function rowStatus(row: ParsedImportRow, t: ReturnType<typeof useT>, checked: bo
   const error = row.issues.find((issue) => issue.severity === "error");
   if (!checked && !error) return { ok: false, text: t("im_checking") };
   if (!error && row.issues.some((issue) => issue.key === "im_row_exists")) return { ok: false, text: t("im_already") };
-  if (!error) return { ok: true, text: t("im_row_ok") };
+  const notice = row.issues.find((issue) => issue.key === IMPORT_NOTICE);
+  if (!error) return { ok: true, text: notice ? `${t("im_row_ok")} · ${t(notice.key, notice.vars)}` : t("im_row_ok") };
   const field = String(error.vars?.f ?? "");
   if (error.key === "im_e_req" && (field === "月租" || field === "Rent")) return { ok: false, text: t("im_rent_blank") };
   return { ok: false, text: t("im_row_bad", { reason: t(error.key, error.vars) }) };

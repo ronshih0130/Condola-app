@@ -15,6 +15,7 @@ import {
   type ImportIssue,
   type ImportRequestRow,
   rentalKind,
+  IMPORT_NOTICE,
 } from "../server/owner-import";
 import type { ImportRegion } from "../server/import-region";
 
@@ -61,6 +62,8 @@ export type GridRow = {
   checked: boolean;
   /** The server says the row is already in Condola (B-006 no-repeat rule); it is skipped, never re-created. */
   exists: boolean;
+  /** What the server wants said beside a row that can be imported (MGT-222-AC5). */
+  notices: ImportIssue[];
 };
 export type ParsedGrid = { rows: GridRow[]; missing: ImportField[]; ignored: number[] };
 
@@ -260,6 +263,7 @@ export function parseImportTable(input: GridInput): ParsedGrid {
     return {
       index, line: request.line, cells, rowIssues, request, key, checked: verdict !== undefined,
       exists: Boolean(verdict?.some(issue => issue.key === "im_row_exists")),
+      notices: (verdict ?? []).filter(issue => issue.key === IMPORT_NOTICE),
     };
   });
   const missing = REQUIRED_FIELDS.filter(field => columnMap[field] === null);

@@ -2986,15 +2986,15 @@ export async function generateStatement(session: Session, input: { ownerContactI
   return { statementId: statementId.id };
 }
 
-async function nextTicketNumber(orgId: string) {
-  return svc(null, async (client) => {
-    const row = await one<{ n: string }>(
-      client,
-      `SELECT (coalesce(max(ticket_number), 1000) + 1)::text AS n FROM maintenance_tickets WHERE org_id = $1`,
-      [orgId],
-    );
-    return Number(row.n);
-  });
+/** On the caller's own connection: a second one waits for a free place in the pool while this transaction keeps its first,
+ * and enough reports at once would all wait for each other. A tenant sees only their own repairs, so the read runs as the service role. */
+async function nextTicketNumber(client: Client, orgId: string) {
+  const row = await asService(client, () => one<{ n: string }>(
+    client,
+    `SELECT (coalesce(max(ticket_number), 1000) + 1)::text AS n FROM maintenance_tickets WHERE org_id = $1`,
+    [orgId],
+  ));
+  return Number(row.n);
 }
 
 export async function createTicket(
@@ -3045,7 +3045,7 @@ export async function createTicket(
         const { open } = await one<{ open: boolean }>(client, "SELECT app.helper_form_sent($1,$2) AS open", [input.leaseId, input.helperDraft ?? null]);
         if (!open) throw new FlowError("errors.helperDraftChanged");
       }
-      const ticketNumber = await nextTicketNumber(lease.org_id);
+      const ticketNumber = await nextTicketNumber(client, lease.org_id);
       await client.query(
         `INSERT INTO maintenance_tickets (
            org_id, ticket_number, property_id, unit_id, room_id, lease_id, category, priority, status,
