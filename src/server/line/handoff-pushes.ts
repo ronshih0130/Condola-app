@@ -55,145 +55,21 @@ export function handoffLiffUrl(liffId: string, orgId: string, path: string, pers
  if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: persona, next: path });
  return `https://liff.line.me/${encodeURIComponent(liffId)}?${new URLSearchParams({ org: orgId, next: path })}`;
 }
-/** B-137 P0.1: tenant payment results (TEN-53-AC7) and repair handoffs for the LINE-only runner. All of them are also
- * sent right after the save (runHandoffsNow); the daily run sends what is left. */
-export const P01_HANDOFF_KINDS: ReadonlySet<string> = new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed",
- "visit_agreed", "visit_agreed_in_slots", "vendor_time_confirmed"]);
-
 // PLT-55 H3. Both send hooks run under dispatcher lock 33. The shared
 // authorization predicate also serves already-admitted Email.
-async function pendingHandoff(c: Client, orgId: string, recipient: string, claim: string, envV2: boolean, flags: string[] = []) {
+async function pendingHandoff(c: Client, orgId: string, recipient: string, claim: string, envV2: boolean) {
  await c.query("SELECT set_config('app.active_org_id',coalesce(nullif(current_setting('app.active_org_id',true),''),$1),true)", [orgId]);
- const result = await c.query<{ ok: boolean }>(`SELECT app.b120_line_authorized($1,$2,$3,$4) AND NOT EXISTS (
-   SELECT 1 FROM unnest($5::text[]) AS required(key) WHERE NOT EXISTS (
-    SELECT 1 FROM public.organizations o JOIN public.platform_settings f ON f.key=required.key
-    WHERE o.id=$1 AND o.feature_flags->required.key='true'::jsonb AND f.value->'enabled'='true'::jsonb
-     AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text))) AS ok`,
-   [orgId, recipient, claim, envV2, flags]);
+ const result = await c.query<{ ok: boolean }>("SELECT app.b120_line_authorized($1,$2,$3,$4) AS ok", [orgId, recipient, claim, envV2]);
  return result.rows[0]?.ok === true ? "ok" as const : "off" as const;
-}
-
-/**
- * B-137 P0.1 LINE-only mode. Check the pending row before b120_context, which writes
- * (attempt time, withhold). Recheck its result inside the savepoint before rendering.
- * A row that will not be sent is rolled back to the savepoint, leaving exactly the state of an
- * unprocessed row: other kinds are untouched, and a payer with no LINE recipient stays pending
- * with no B-120 Email, reservation or LINE call. Only a row about to be dispatched commits.
- * No expiry run. A provider failure after dispatch still uses the dispatcher's B-120 fallback.
- * MED2: discovery rotates through authorized pending rows of the requested kinds using immutable
- * admission/claim keys. It commits the cursor before inspecting LINE binding and resolving
- * each recipient within the per-run page bound. Only stale repairs in this lane
- * are settled during discovery. The delivery savepoints never advance the cursor.
- */
-async function runLineOnlyHandoffs(orgId: string, deps: HandoffDeps, kinds: ReadonlySet<string>) {
- const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
- const requested = [...kinds].filter(kind => P01_HANDOFF_KINDS.has(kind) && Object.hasOwn(SHARED_FIRST_RELEASE_LINE_EVENTS, kind));
- if (!readLineConfig(env).platformEnabled || requested.length === 0) return [];
- const inScope = (kind: string, persona: string) => requested.includes(kind) && isFirstReleaseLineEvent(kind, persona);
- const limit = Math.max(1, Math.min(deps.limit ?? 25, 100));
- const rows = await transaction(null, async c => {
-  await c.query("SAVEPOINT b120_discovery");
-  try {
-   return (await c.query<HandoffRow>(
-    "SELECT * FROM app.b120_pending_line($1,$2,$3,$4,$5::jsonb)",
-    [orgId, envV2, requested, limit, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows;
-  } catch (error) {
-   if ((error as { code?: string } | null)?.code !== "55P03") throw error;
-   await c.query("ROLLBACK TO SAVEPOINT b120_discovery");
-   console.warn("b120_discovery_lock_timeout skipped_orgs=1");
-   return [];
-  }
- });
- return deliverLineOnly(orgId, rows, deps, inScope);
-}
-
-type HandoffRow = { claim_id: string; recipient_id: string; kind: string; persona: string };
-/** The payment, the vendor's job or the visit time (appointment) somebody has just saved. */
-export type HandoffSource = "payment" | "vendor_job" | "visit";
-
-/**
- * Right after a save: the waiting LINE messages of that one thing, by the same steps, checks and limits as the daily
- * run. app.b120_line_of returns only messages nobody has tried yet, finds the company itself, and closes a message
- * whose reason is gone. It doesn't move the daily run's cursor. A row not started before the deadline stays waiting.
- */
-export async function runHandoffsNow(source: HandoffSource, id: string, deps: HandoffDeps & { deadline: number }) {
- const env = deps.env ?? process.env;
- if (!readLineConfig(env).platformEnabled) return [];
- const kinds = [...P01_HANDOFF_KINDS];
- const rows = await handoffTransaction(env)(null, async c => (await c.query<HandoffRow & { org_id: string }>(
-  "SELECT * FROM app.b120_line_of($1,$2,$3,$4,$5::jsonb)",
-  [source, id, env.BRAND_V2 === "true", kinds, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows);
- if (rows.length === 0) return [];
- return deliverLineOnly(rows[0].org_id, rows, deps, (kind, persona) => P01_HANDOFF_KINDS.has(kind) && isFirstReleaseLineEvent(kind, persona));
-}
-
-async function deliverLineOnly(orgId: string, rows: HandoffRow[], deps: HandoffDeps, inScope: (kind: string, persona: string) => boolean) {
- const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
- const results: { claimId: string; status: string }[] = [];
- const late = () => deps.deadline !== undefined && Date.now() >= deps.deadline;
- let skippedMissingOrigin = 0;
- for (const row of rows) {
-  if (late()) { results.push({ claimId: row.claim_id, status: "later" }); continue; }
-  if (!inScope(row.kind, row.persona)) {
-   results.push({ claimId: row.claim_id, status: "not_in_scope" }); continue;
-  }
-  try {
-   const decided = await transaction(null, async c => {
-    await c.query("SAVEPOINT b137_p01");
-    const undo = async (status: "not_in_scope" | "no_recipient" | "origin_unset" | "later") => { await c.query("ROLLBACK TO SAVEPOINT b137_p01"); return { status } as const; };
-    const context = (await c.query<{ context: HandoffContext | null }>(
-     "SELECT app.b120_context($1,$2,$3) AS context", [orgId, row.recipient_id, envV2])).rows[0]?.context;
-    if (!context || context.claimId !== row.claim_id || context.kind !== row.kind || context.persona !== row.persona
-      || !inScope(context.kind, context.persona)) return undo("not_in_scope");
-    const ctx = await enrichHandoffContext(c, orgId, context, envV2);
-    const content = ctx && handoffContent(ctx);
-    if (!ctx || !content) return undo("not_in_scope");
-    const { persona, channelId, linkId, liffId, contactId } = ctx;
-    if (persona === "vendor" && !deps.origin) {
-     return undo("origin_unset");
-    }
-    if (persona === "staff" || !channelId || !linkId || !liffId || !contactId) return undo("no_recipient");
-    const target = await deps.resolveRecipient({ orgId, channelId, linkId, contactId }).catch(() => null);
-    if (!target?.to) return undo("no_recipient");
-    if (late()) return undo("later");
-    return { status: "send" as const, ctx, content, persona, channelId, liffId, target };
-   });
-   if (decided.status === "origin_unset") {
-    skippedMissingOrigin++;
-    results.push({ claimId: row.claim_id, status: "not_in_scope" });
-    continue;
-   }
-   if (decided.status !== "send") { results.push({ claimId: row.claim_id, status: decided.status }); continue; }
-   const { ctx, content, persona, channelId, liffId, target } = decided;
-   const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
-    channelId, persona, entry: { liffId, mode: ctx.liffMode ?? "legacy" }, to: target.to, identityPepper: target.identityPepper,
-    messages: [{ type: "text", text: handoffLineText(content.text, ctx.locale, persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin!, content.path.slice(3)) : handoffLiffUrl(liffId, orgId, content.path, persona, ctx.liffMode)) }] },
-   deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c => {
-    if (persona === "vendor") await vendorScopeOn(c, hashVendorToken(content.path.slice(3)), orgId, true);
-    const flags = ctx.kind === "payment_confirmed" || ctx.kind === "payment_rejected" ? ["line_rent_push"]
-     : ctx.kind === "dispatch_assigned" ? ["line_dispatch_push"]
-     : ctx.kind === "vendor_time_confirmed" ? ["line_repair_push", "line_dispatch_push"] : ["line_repair_push"];
-    return pendingHandoff(c, orgId, row.recipient_id, ctx.claimId, envV2, flags); } });
-   // A settled reservation replays as "accepted", so a retry after a failed b120_sent still marks it.
-   if (outcome.status === "accepted") await transaction(null, c => c.query("SELECT app.b120_sent($1,$2)", [orgId, ctx.claimId]));
-   results.push({ claimId: row.claim_id, status: outcome.status });
-  } catch { console.error("b120_dispatch_skip"); results.push({ claimId: row.claim_id, status: "unavailable" }); }
- }
- if (skippedMissingOrigin > 0) console.error("b120_vendor_push_origin_unset", skippedMissingOrigin);
- return results;
 }
 
 type HandoffDeps = {
  transport: Pick<LineTransport, "push">; resolveRecipient: LineRecipientResolver; env?: LineEnv; limit?: number; timeoutMs?: number; origin?: string;
- /** Epoch milliseconds: no new message is started from then on (runHandoffsNow). */
- deadline?: number;
- /** B-137 P0.1: LINE only, for these event kinds only (see runLineOnlyHandoffs). */
- lineOnlyKinds?: ReadonlySet<string>;
 };
 
-/** PLT-55. Explicit mockable transport; Email workers run independently of LINE configuration. */
+/** PLT-55. Explicit mockable transport; Email workers run independently of LINE configuration. No job calls it: the
+ * messages somebody is waiting for go out through line-now.ts, and nothing sends the other kinds yet. */
 export async function runHandoffPushes(orgId: string, deps: HandoffDeps) {
- if (deps.lineOnlyKinds) return runLineOnlyHandoffs(orgId, deps, deps.lineOnlyKinds);
  const env = deps.env ?? process.env, transaction = handoffTransaction(env), envV2 = env.BRAND_V2 === "true";
  const suppressed = await transaction(null, async c => (await c.query<{ claim_id: string }>("SELECT * FROM app.f14_suppress_handoff_queue($1,$2,$3::jsonb)",
    [orgId, envV2, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)])).rows);

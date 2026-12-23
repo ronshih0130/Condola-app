@@ -1,4 +1,4 @@
-import { lineStaffNote, type LineNoteState } from "../../i18n/lanes/brand-v3-line-staff-note";
+import { lineStaffNote, type LineNoteAbout, type LineNoteState } from "../../i18n/lanes/brand-v3-line-staff-note";
 import { guardEffectiveSession, withEffectiveAuthority } from "../b017-custom-role-governance";
 import { svc } from "../db";
 import { logServerError } from "../errors";
@@ -7,42 +7,53 @@ import { can, type PermKey } from "../perms";
 import { isUuid } from "../repair-rules";
 import { displaySampleName } from "../sandbox-data";
 import type { Session } from "../types";
-import { sendNowOrigin } from "./send-now";
+
+/** Who may read which line: whoever does this work, for their own company. The owner's line holds the owner's name, so it
+ * also needs the permission to see owners. Maintenance staff don't have that, and the database isn't asked for them. */
+const NEEDS: Record<LineNoteAbout, readonly [PermKey, ...PermKey[]]> = {
+  payment: ["pay.record"], visit: ["tickets.update"], question: ["tickets.update"], approval: ["tickets.update", "props.view"],
+  reopened: ["tickets.update"], handover: ["leases.edit"],
+};
 
 /**
- * PLT-55-AC16: the sentence staff read under a payment result or an agreed visit time that a tenant without an Email
- * address didn't get by LINE, or may not have got. Only staff who may decide the payment or arrange the visit get it,
- * for their own company. Which of the reasons applies is known to the database alone. No sentence while LINE messages
- * are switched off. A failed read shows none and never fails the page.
+ * PLT-55-AC16: the sentences staff read where somebody didn't get a LINE message, or may not have. The database alone
+ * decides whether there is one, from what stands on the message: turning a switch off later changes nothing. A failed
+ * read shows none and never fails the page.
  */
-export async function paymentLineNotes(input: Session, paymentIds: string[]): Promise<Map<string, string>> {
+async function notes(input: Session, about: LineNoteAbout, ids: string[]): Promise<Map<string, string[]>> {
+  const found = new Map<string, string[]>();
   try {
-    const session = await guardEffectiveSession(input, "pay.record");
-    return await read(session, "pay.record", "payment", paymentIds);
+    const key = NEEDS[about][0], session = await guardEffectiveSession(input, key);
+    const wanted = [...new Set(ids.filter(isUuid).map(id => id.toLowerCase()))].slice(0, 50);
+    if (!wanted.length || session.kind !== "staff" || session.needsSandbox || session.environment !== "live"
+      || session.liveOrgId !== session.orgId || !NEEDS[about].every(need => can(session, need))) return found;
+    requireOrgScope(session);
+    const rows = await svc(session.userId, client => withEffectiveAuthority(client, session, key, async () =>
+      (await client.query<{ about_id: string; state: LineNoteState; person: string }>(
+        "SELECT about_id::text,state,person FROM app.b120_staff_note($1,$2,$3::uuid[])", [session.orgId, about, wanted])).rows));
+    for (const row of rows) {
+      const line = lineStaffNote(session.locale, about, row.state, displaySampleName(row.person)), all = found.get(row.about_id) ?? [];
+      if (!all.includes(line)) found.set(row.about_id, [...all, line]);
+    }
+    return found;
   } catch (error) {
     logServerError("line_staff_note", error);
     return new Map();
   }
 }
-/** The same for the agreed time of one repair. */
-export async function visitLineNote(input: Session, ticketId: string): Promise<string | undefined> {
-  try {
-    const session = await guardEffectiveSession(input, "tickets.update");
-    return (await read(session, "tickets.update", "visit", [ticketId])).get(ticketId.toLowerCase());
-  } catch (error) {
-    logServerError("line_staff_note", error);
-    return undefined;
-  }
-}
+const one = async (session: Session, about: LineNoteAbout, id: string) => (await notes(session, about, [id])).get(id.toLowerCase()) ?? [];
 
-async function read(session: Session, key: PermKey, about: "payment" | "visit", ids: string[]): Promise<Map<string, string>> {
-  const wanted = [...new Set(ids.filter(isUuid).map(id => id.toLowerCase()))].slice(0, 50);
-  if (!wanted.length || session.kind !== "staff" || session.needsSandbox || session.environment !== "live"
-    || session.liveOrgId !== session.orgId || !can(session, key) || !sendNowOrigin()) return new Map();
-  requireOrgScope(session);
-  const rows = await svc(session.userId, client => withEffectiveAuthority(client, session, key, async () =>
-    (await client.query<{ about_id: string; state: LineNoteState; tenant: string }>(
-      "SELECT about_id::text,state,tenant FROM app.b120_staff_note($1,$2,$3,$4::uuid[])",
-      [session.orgId, process.env.BRAND_V2 === "true", about, wanted])).rows));
-  return new Map(rows.map(row => [row.about_id, lineStaffNote(session.locale, about, row.state, displaySampleName(row.tenant))]));
+/** Under the result of each payment. */
+export async function paymentLineNotes(session: Session, paymentIds: string[]): Promise<Map<string, string>> {
+  return new Map([...await notes(session, "payment", paymentIds)].map(([id, lines]) => [id, lines[0]]));
 }
+/** Under the visit time of one repair: the agreed time, or the time the tenant is asked about. */
+export async function visitLineNote(session: Session, ticketId: string, about: "visit" | "question" = "visit"): Promise<string | undefined> {
+  return (await one(session, about, ticketId))[0];
+}
+/** Under 「待屋主核准」, one line for each owner. */
+export const approvalLineNotes = (session: Session, ticketId: string) => one(session, "approval", ticketId);
+/** Under the vendor of a repair that was reopened. */
+export const reopenedLineNotes = (session: Session, ticketId: string) => one(session, "reopened", ticketId);
+/** On the staff's page of a handover record, one line for each tenant. */
+export const handoverLineNotes = (session: Session, versionId: string) => one(session, "handover", versionId);

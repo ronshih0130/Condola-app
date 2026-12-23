@@ -1,0 +1,1053 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { decideBankMatch, importBankFile } from "./bank-matching";
+import { svc } from "./db";
+import { confirmPayment, rejectPayment, reversePayment } from "./domain";
+import { ORG_ID, ORG2_ID, USERS } from "./ids";
+import { bindFirstReleaseLinePolicy, SHARED_FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
+import { runLineNow } from "./line/line-now";
+import { P01_HANDOFF_KINDS, runHandoffPushes as olderHandoffPushes } from "./line/test-older-handoff-pushes";
+import { createLiveLineTransport } from "./line/live-transport";
+import { createLineRecipientResolver } from "./line/recipient";
+import { resolveLineAccessToken } from "./line/secrets";
+import { decideEstimate, submitEstimate } from "./repair-approval";
+import { admin, age, allowPeople, askLine, at, bill, cancelVisit, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
+  LATE1, LATE2, lease, line, lineNowWorld, link, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
+  payment, people, person, place, propose, repair, respond, row, rows, run, sentence, setPlatform, settled, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine, visitStarts,
+  withEmail, withEnv, type Repair } from "./test-line-now";
+import { revokeVendorJob } from "./vendor-repair";
+
+// PLT-55 / G4, parts F to M of the case table: switches, the matter is gone, twice or two at once, when the staff line ends,
+// different versions, the lines, the other kinds, what is stored. The name of each test is the name in the table.
+lineNowWorld();
+const PAY_NOT_SENT = async () => payLine(NOT_SENT, await nameOf()), PAY_UNSURE = async () => payLine(UNSURE, await nameOf());
+const VISIT_NOT_SENT = async () => visitLine(NOT_SENT, await nameOf()), VISIT_UNSURE = async () => visitLine(UNSURE, await nameOf());
+const one = async (id: string, expected: string) => assert.deepEqual(await rows({ source: id }), [`payment_confirmed:${expected}`]);
+/** The tenant's messages about one repair, oldest first. */
+const visits = (r: Repair) => rows({ ticket: r.ticket }, "tenant");
+const phone = async (r: Repair, start: string) => { const id = await staffPhone(r, start); await settled(); return id; };
+/** Which times the tenant read, in this order. */
+const times = async (...starts: string[]) => assert.deepEqual(toTenant().map(sentence), await Promise.all(starts.map(confirmed)));
+
+// F. Switches -------------------------------------------------------------------------------------------------------------------
+
+const off = (key: string) => setPlatform(key, { enabled: false, allowed_org_ids: [ORG_ID] });
+const THEIRS: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
+  ["the company's switch", () => orgFlags({ line_rent_push: false }), () => orgFlags({ line_rent_push: true })],
+  ["the person's own setting", () => linkIs("notification_opt_in=false"), linkIsWell],
+];
+const PLATFORM: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
+  ["the platform's switch", () => off("line_rent_push"), () => setPlatform("line_rent_push", ON)],
+  ["the platform's main switch", () => off("line_push"), () => allowPeople()],
+];
+for (const [name, no, yes] of [...THEIRS, ...PLATFORM]) test(`F1 saved while off: ${name}`, async () => {
+  await no();
+  let id = "";
+  try { id = await paid(); await one(id, "suppressed/turned_off"); assert.equal(await note.payment(id), undefined); } finally { await yes(); }
+  await nextRun({ source: id });
+  await daily();
+  assert.deepEqual(line.pushes, []);
+  await one(id, "suppressed/turned_off");
+  assert.equal(await note.payment(id), undefined);
+});
+for (const key of OUR_SWITCHES) test(`F1 saved while off: the Worker's ${key}`, async () => {
+  const id = await withEnv({ [key]: undefined }, () => paid());
+  await one(id, "suppressed/turned_off");
+  await nextRun({ source: id });
+  assert.deepEqual(line.pushes, []);
+  assert.equal(await note.payment(id), undefined);
+});
+
+for (const [name, no, yes] of THEIRS) test(`F2 theirs off: ${name}`, async () => {
+  const id = await paidThenCutOff();
+  await no();
+  try { await run(); await one(id, "suppressed/turned_off"); } finally { await yes(); }
+  await nextRun({ source: id });
+  assert.deepEqual(line.pushes, []);
+  assert.equal(await note.payment(id), undefined);
+});
+
+test("F3 off at the last moment", async () => {
+  // The Worker's switch goes off after the place was taken: while the token for LINE is looked up.
+  const id = await paidThenCutOff(), tokens = process.env.LINE_MESSAGING_TOKENS, env = { ...process.env } as NodeJS.ProcessEnv;
+  const before = (await row({ source: id })).claim_id;
+  Object.defineProperty(env, "LINE_MESSAGING_TOKENS", { configurable: true, enumerable: true, get() { env.LINE_LIVE_TRANSPORT = "false"; return tokens; } });
+  await runLineNow({ env });
+  assert.deepEqual(line.pushes, []);
+  assert.equal((await place(before)).status, "released", "its place was taken, and given back");
+  await one(id, "pending");
+  assert.equal(await note.payment(id), await PAY_NOT_SENT(), "from now on as F5");
+  await nextRun({ source: id });
+  await one(id, "sent");
+  // Another switch goes off while the request is on its way: LINE's yes counts.
+  const late = await paidThenCutOff(), answer = onItsWay(200), running = run();
+  await answer.asked;
+  await off("line_push");
+  try { answer.release(); await running; await one(late, "sent"); } finally { await allowPeople(); }
+});
+
+test("F4 the person says no after a line", async () => {
+  for (const shown of ["unclear", "held back"]) {
+    line.pushes = [];
+    line.answer = () => 500;
+    const id = shown === "unclear" ? await paid() : await noPlace(() => paid());
+    assert.equal(await note.payment(id), shown === "unclear" ? await PAY_UNSURE() : await PAY_NOT_SENT());
+    const asked = line.pushes.length;
+    line.answer = () => 200;
+    await linkIs("notification_opt_in=false");
+    try {
+      assert.equal(await note.payment(id), undefined, "the line goes at once");
+      await run();
+      await one(id, "suppressed/turned_off");
+    } finally { await linkIsWell(); }
+    await nextRun({ source: id });
+    assert.equal(line.pushes.length, asked, "no repeat");
+    assert.equal(await note.payment(id), undefined);
+  }
+});
+
+for (const [name, end, text] of [["after an unclear answer", "withheld/line_unknown", PAY_UNSURE], ["while held back", "withheld/line_not_sent", PAY_NOT_SENT]] as const)
+  test(`F4b the company's switch ${name}`, async () => {
+    line.answer = () => 500;
+    const id = end === "withheld/line_unknown" ? await paid() : await noPlace(() => paid());
+    line.pushes = [];
+    line.answer = () => 200;
+    await orgFlags({ line_rent_push: false });
+    try {
+      await run();
+      await one(id, end);
+      assert.equal(await note.payment(id), await text(), "the line stays");
+      assert.deepEqual(line.pushes, []);
+    } finally { await orgFlags({ line_rent_push: true }); }
+  });
+test("F4b on again sends nothing", async () => {
+  line.answer = () => 500;
+  const asked = await paid(), held = await noPlace(() => paid());
+  line.pushes = [];
+  line.answer = () => 200;
+  // Off and on again between two runs.
+  await orgFlags({ line_rent_push: false });
+  await orgFlags({ line_rent_push: true });
+  for (const id of [asked, held]) await nextRun({ source: id });
+  await daily();
+  assert.deepEqual(line.pushes, []);
+  await one(asked, "withheld/line_unknown");
+  await one(held, "withheld/line_not_sent");
+  assert.equal(await note.payment(asked), await PAY_UNSURE());
+  assert.equal(await note.payment(held), await PAY_NOT_SENT());
+});
+
+/** Emergency stop: one of our switches is off while `work` runs. */
+const STOPS: [string, <T>(work: () => Promise<T>) => Promise<T>][] = [
+  ...OUR_SWITCHES.map((key): [string, <T>(work: () => Promise<T>) => Promise<T>] => [`the Worker's ${key}`, work => withEnv({ [key]: undefined }, work)]),
+  ...PLATFORM.map(([name, no, yes]): [string, <T>(work: () => Promise<T>) => Promise<T>] => [name, async work => { await no(); try { return await work(); } finally { await yes(); } }]),
+];
+for (const [name, stopped] of STOPS) {
+  test(`F5 stop shows the line: ${name}`, async () => {
+    const id = await paidThenCutOff();
+    assert.equal(await note.payment(id), undefined);
+    await stopped(async () => {
+      await run();
+      await one(id, "pending");
+      assert.equal(await note.payment(id), await PAY_NOT_SENT());
+      assert.deepEqual(line.pushes, []);
+    });
+  });
+  test(`F6 stop is over in time: ${name}`, async () => {
+    const id = await paidThenCutOff();
+    await stopped(async () => { await run(); await age({ source: id }, "3 hours"); await run(); });
+    assert.deepEqual(line.pushes, []);
+    await nextRun({ source: id });
+    await one(id, "sent");
+    assert.equal(await note.payment(id), undefined);
+  });
+  test(`F7 stop lasts: ${name}`, async () => {
+    const never = await paidThenCutOff();
+    line.answer = () => 500;
+    const asked = await paid();
+    line.answer = () => 200;
+    line.pushes = [];
+    await stopped(async () => {
+      for (const id of [never, asked]) await age({ source: id }, "2 days");
+      await run();
+      await one(never, "withheld/line_not_sent");
+      await one(asked, "withheld/line_unknown");
+    });
+    await run();
+    assert.deepEqual(line.pushes, []);
+    assert.equal(await note.payment(never), await PAY_NOT_SENT());
+    assert.equal(await note.payment(asked), await PAY_UNSURE());
+  });
+}
+
+test("F8 the switch isn't said", async () => {
+  // Confirmed while the notices are off, so the message isn't made yet. Then it is made by a transaction of its own.
+  const make = async (say: string) => {
+    await orgFlags({ handoff_notifications_v3: false, notification_center_v2: false });
+    let id = "";
+    try { id = await cutOff(() => paid()); assert.deepEqual(await rows({ source: id }), []); }
+    finally { await orgFlags({ handoff_notifications_v3: true, notification_center_v2: true }); }
+    await db.query("BEGIN");
+    await db.query("SELECT set_config('app.line_switch',$1,true)", [say]);
+    await db.query("SELECT app.b120_emit($1,'payments',$2,true)", [ORG_ID, id]);
+    await db.query("COMMIT");
+    return id;
+  };
+  const silent = await make(""), said = await make("on");
+  await one(silent, "suppressed/turned_off");
+  assert.equal(await note.payment(silent), undefined);
+  await run();
+  await one(said, "sent");
+  assert.equal(line.pushes.length, 1);
+});
+test("F8 a payment confirmed by bank matching", async () => {
+  await orgFlags({ bank_matching: true });
+  await setPlatform("bank_matching", ON);
+  const id = await payment(), account = (await db.query("SELECT id FROM bank_accounts WHERE org_id=$1 AND archived_at IS NULL AND (property_id IS NULL OR property_id=$2) AND currency='TWD' ORDER BY id LIMIT 1",
+    [ORG_ID, lease.property])).rows[0].id;
+  const file = await importBankFile(admin, account, Buffer.from(`date,description,amount\n${day(0)},Synthetic ${randomUUID()},10.00\n`), "utf-8");
+  const bank = (await db.query("SELECT id FROM bank_transactions WHERE import_id=$1", [file!.importId])).rows[0].id;
+  await decideBankMatch(admin, { bankId: bank, paymentId: id, decision: "match", reason: "other" });
+  await settled();
+  await one(id, "sent");
+  assert.deepEqual(line.pushes.map(p => p.to), [people.get(lease.contact)]);
+  // The same payment is one notice in the app.
+  assert.equal((await db.query(`SELECT count(*)::int n FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.id=r.event_id
+    WHERE r.contact_id=$1 AND e.source_id=$2 AND e.kind='payment_confirmed'`, [lease.contact, id])).rows[0].n, 1);
+});
+
+// G. The matter is gone, or the visit is over ---------------------------------------------------------------------------------------
+
+type Gone = [string, (r: Repair) => Promise<string>, (r: Repair, id: string) => Promise<unknown>, "visit" | "question"];
+const GONE: Gone[] = [
+  ["the question is answered", r => propose(r, LATE1), (r, id) => respond(r, id, "accepted"), "question"],
+  ["the vendor asks about another time", r => propose(r, LATE1), r => propose(r, LATE2), "question"],
+  ["the visit is changed", r => staffPhone(r, LATE1), r => staffPhone(r, LATE2), "visit"],
+  ["the tenant wants another time", r => staffPhone(r, LATE1), (r, id) => respond(r, id, "change_requested"), "visit"],
+  ["the visit is cancelled", r => staffPhone(r, LATE1), cancelVisit, "visit"],
+  ["the repair is closed", r => staffPhone(r, LATE1), r => db.query("UPDATE maintenance_tickets SET status='cancelled' WHERE id=$1", [r.ticket]), "visit"],
+  ["the repair is reopened", r => staffPhone(r, LATE1), finishAndReopen, "visit"],
+  ["the job is gone", r => staffPhone(r, LATE1), r => revokeVendorJob(admin, r.ticket, r.job), "visit"],
+];
+for (const [name, first, then, about] of GONE) for (const unclear of [false, true])
+  test(`${unclear ? "G2 not needed after an unclear answer" : "G1 not needed any more"}: ${name}`, async () => {
+    const r = await repair();
+    line.answer = () => 500;
+    const id = unclear ? await first(r) : await noPlace(async () => { const made = await first(r); await settled(); return made; });
+    await settled();
+    assert.ok(await note[about](r), "a line was shown");
+    const asked = toTenant().length;
+    line.answer = () => 200;
+    await cutOff(() => then(r, id));
+    assert.equal((await visits(r))[0].split(":")[1], "suppressed/not_needed", "with the save");
+    if (about === "question" || !/changed$/.test(name)) assert.equal(await note[about](r), undefined, "the line goes");
+    await db.query("UPDATE app.b120_handoff_deliveries d SET next_try_at=NULL WHERE d.status='pending'");
+    await run();
+    assert.equal(toTenant().filter(p => p.key === line.pushes[0]?.key && unclear).length, asked, "not repeated");
+  });
+test("G1 not needed any more: the payment is corrected", async () => {
+  const id = await noPlace(() => paid());
+  assert.equal(await note.payment(id), await PAY_NOT_SENT());
+  await reversePayment(admin, id, "Synthetic reason");
+  await one(id, "suppressed/not_needed");
+  assert.equal(await note.payment(id), undefined);
+  await nextRun({ source: id });
+  assert.deepEqual(line.pushes, []);
+});
+test("G1 not needed any more: the save can't write it, so the next run does", async () => {
+  const r = await repair();
+  await cutOff(() => staffPhone(r, LATE1));
+  await failing("app.line_now_gone(uuid)", () => cancelVisit(r));
+  assert.deepEqual(await visits(r), ["visit_agreed:pending"]);
+  await run();
+  assert.deepEqual(await visits(r), ["visit_agreed:suppressed/not_needed"]);
+  assert.deepEqual(toTenant(), []);
+});
+test("G1 the same time under a new number", async () => {
+  const r = await repair();
+  await cutOff(() => staffPhone(r, LATE1));
+  await cutOff(() => staffPhone(r, LATE1));
+  assert.deepEqual(await visits(r), ["visit_agreed:pending", "visit_agreed:suppressed/already_open"], "the first one is still needed");
+  await run();
+  assert.equal((await visits(r))[0], "visit_agreed:sent");
+  await times(LATE1);
+});
+test("G2 not needed after an unclear answer: while a request is on its way", async () => {
+  for (const [status, end] of [[500, "visit_agreed:suppressed/not_needed"], [200, "visit_agreed:sent"]] as const) {
+    const r = await repair(), answer = onItsWay(status);
+    await cutOff(() => staffPhone(r, LATE1));
+    const running = run();
+    await answer.asked;
+    await cancelVisit(r);
+    assert.deepEqual(await visits(r), ["visit_agreed:suppressed/not_needed"], "the save doesn't wait for LINE");
+    answer.release();
+    await running;
+    assert.deepEqual(await visits(r), [end], "LINE's yes always wins");
+    assert.equal(await note.visit(r), undefined);
+  }
+});
+
+test("G3 visit over, never asked", async () => {
+  const r = await repair(), id = await cutOff(() => staffPhone(r, LATE1));
+  await age({ ticket: r.ticket }, "9 days");
+  await visitStarts(id, "-1 hour");
+  await run();
+  assert.deepEqual(await visits(r), ["visit_agreed:withheld/line_not_sent"]);
+  assert.equal(await note.visit(r), undefined);
+  assert.deepEqual(line.pushes, []);
+});
+
+test("G4 no longer the person", async () => {
+  for (const leave of [
+    (t: Awaited<ReturnType<typeof coTenant>>) => t.leave(),
+    (t: Awaited<ReturnType<typeof coTenant>>) => db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [t.contact]),
+    async (t: Awaited<ReturnType<typeof coTenant>>) => {
+      await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE contact_id=$1", [t.contact]);
+      await db.query("UPDATE contacts SET user_id=NULL WHERE id=$1", [t.contact]);
+    },
+  ]) {
+    const t = await coTenant(), id = await noPlace(() => paid(t));
+    assert.equal(await note.payment(id), payLine(NOT_SENT, t.name));
+    await leave(t);
+    assert.equal(await note.payment(id), undefined);
+    await nextRun({ source: id });
+    await one(id, "suppressed/not_needed");
+    assert.deepEqual(line.pushes, []);
+  }
+});
+
+test("G5 notice cancelled", async () => {
+  for (const unclear of [false, true]) {
+    const t = await coTenant();
+    line.answer = () => 500;
+    const id = unclear ? await paid(t) : await noPlace(() => paid(t)), { claim_id } = await row({ source: id });
+    assert.equal(await note.payment(id), payLine(unclear ? UNSURE : NOT_SENT, t.name));
+    line.pushes = [];
+    line.answer = () => 200;
+    await db.query("BEGIN");
+    await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+    const join = (await db.query("SELECT coalesce(app.plt77_current_join($1,$2),app.plt77_record_join($1,$2,$3,'unknown','legacy',NULL,NULL)) id", [ORG_ID, t.contact, t.user])).rows[0].id;
+    const cancelled = (await db.query(`INSERT INTO app.plt77_join_cancellations(org_id,contact_id,join_id,user_id,cancelled_by,reason,request_id,left_kinds)
+      VALUES($1,$2,$3,$4,$5,'Synthetic',$6,app.plt77_left_data($1,$2,$4,'infinity')) RETURNING id`, [ORG_ID, t.contact, join, t.user, USERS.admin, randomUUID()])).rows[0].id;
+    await db.query("SELECT app.plt77_drop_notices($1,$2,$3,$4)", [ORG_ID, t.contact, t.user, cancelled]);
+    await db.query("COMMIT");
+    await one(id, "suppressed/join_cancelled");
+    assert.equal(await note.payment(id), undefined);
+    if (unclear) assert.equal((await place(claim_id)).status, "expired", "LINE may have used this place, so it stays counted");
+    await nextRun({ source: id });
+    assert.deepEqual(line.pushes, []);
+  }
+});
+
+test("G6 payment corrected", async () => {
+  line.answer = () => 400;
+  const id = await paid();
+  assert.equal(await note.payment(id), await PAY_NOT_SENT());
+  await reversePayment(admin, id, "Synthetic reason");
+  assert.equal(await note.payment(id), undefined);
+  await one(id, "withheld/line_refused");
+});
+
+// H. Twice, or two at once -----------------------------------------------------------------------------------------------------------
+
+test("H1 again after it was told", async () => {
+  const r = await repair();
+  await phone(r, LATE1);
+  await phone(r, LATE1);
+  await nextRun({ ticket: r.ticket });
+  await times(LATE1);
+  assert.equal(toVendor(r).length, 1);
+  assert.deepEqual(await visits(r), ["visit_agreed:sent", "visit_agreed:suppressed/already_told"]);
+});
+test("H1 the check fails at the save", async () => {
+  const r = await repair();
+  await phone(r, LATE1);
+  await failing("app.line_now_told(uuid)", () => phone(r, LATE1));
+  assert.deepEqual(await visits(r), ["visit_agreed:sent", "visit_agreed:pending"]);
+  await run();
+  await times(LATE1);
+  assert.deepEqual(await visits(r), ["visit_agreed:sent", "visit_agreed:suppressed/already_told"]);
+});
+
+test("H2 again while the first is open", async () => {
+  for (const state of ["unclear", "held back", "on its way"]) {
+    const r = await repair();
+    line.pushes = [];
+    let answer: ReturnType<typeof onItsWay> | undefined, running: Promise<unknown> = Promise.resolve();
+    if (state === "held back") await noPlace(() => phone(r, LATE1));
+    else if (state === "unclear") { line.answer = () => 500; await phone(r, LATE1); }
+    else { answer = onItsWay(200); await cutOff(() => staffPhone(r, LATE1)); running = run(); await answer.asked; }
+    await cutOff(() => staffPhone(r, LATE1));
+    assert.equal((await visits(r))[1], "visit_agreed:suppressed/already_open", state);
+    answer?.release();
+    await running;
+    line.answer = () => 200;
+    await nextRun({ ticket: r.ticket });
+    assert.equal((await visits(r))[0], "visit_agreed:sent", state);
+    assert.equal(new Set(toTenant().map(p => p.key)).size, 1, "one message");
+    assert.equal(new Set(toVendor(r).map(p => p.key)).size, 1);
+    assert.equal(await note.visit(r), undefined);
+  }
+});
+
+for (const [name, between] of [
+  ["", (r: Repair) => phone(r, LATE2)], [", a cancellation in between", cancelVisit], [", a reopening in between", finishAndReopen],
+] as [string, (r: Repair) => Promise<unknown>][]) test(`H2b there and back before the next run${name}`, async () => {
+  const r = await repair();
+  line.answer = () => 500;
+  await phone(r, LATE1);
+  line.answer = () => 200;
+  await between(r);
+  await phone(r, LATE1);
+  await nextRun({ ticket: r.ticket });
+  await times(...name ? [LATE1, LATE1] : [LATE1, LATE2, LATE1]);
+  assert.equal(new Set(toTenant().map(p => p.key)).size, toTenant().length, "each message has its own key, and none is repeated");
+  assert.deepEqual(await visits(r), ["visit_agreed:suppressed/not_needed", ...Array(toTenant().length - 1).fill("visit_agreed:sent")]);
+  assert.equal(await note.visit(r), undefined);
+});
+
+test("H3 again before the first request", async () => {
+  const r = await repair();
+  await cutOff(() => staffPhone(r, LATE1));
+  await cutOff(() => staffPhone(r, LATE1));
+  await run();
+  await times(LATE1);
+  assert.equal(toVendor(r).length, 1);
+  assert.deepEqual(await visits(r), ["visit_agreed:sent", "visit_agreed:suppressed/already_open"]);
+});
+
+test("H4 again after a refusal", async () => {
+  const r = await repair();
+  line.answer = () => 400;
+  await phone(r, LATE1);
+  assert.equal(await note.visit(r), await VISIT_NOT_SENT());
+  line.answer = () => 200;
+  await phone(r, LATE1);
+  assert.deepEqual(await visits(r), ["visit_agreed:withheld/line_refused", "visit_agreed:sent"]);
+  assert.equal(await note.visit(r), undefined, "the first one's line goes too");
+  // While the second one isn't accepted either, staff still read it, once.
+  const other = await repair();
+  line.answer = () => 400;
+  await phone(other, LATE1);
+  await phone(other, LATE1);
+  assert.equal(await note.visit(other), await VISIT_NOT_SENT());
+});
+
+test("H5 off first, then on", async () => {
+  const r = await repair();
+  await withEnv({ LINE_LIVE_TRANSPORT: undefined }, () => phone(r, LATE1));
+  await phone(r, LATE1);
+  assert.deepEqual(await visits(r), ["visit_agreed:suppressed/turned_off", "visit_agreed:sent"]);
+  await times(LATE1);
+});
+
+test("H6 a new time while the first is on its way", async () => {
+  for (const [status, end] of [[500, "suppressed/not_needed"], [200, "sent"]] as const) {
+    const r = await repair(), answer = onItsWay(status);
+    line.pushes = [];
+    await cutOff(() => staffPhone(r, LATE1));
+    // The tenant's message first: the vendor's own one isn't the subject.
+    await db.query(`UPDATE app.b120_handoff_deliveries d SET next_try_at=clock_timestamp()+interval '1 hour' FROM app.b120_handoff_recipients h
+      JOIN app.b120_handoff_events e ON e.id=h.event_id WHERE h.id=d.recipient_id AND e.ticket_id=$1 AND h.persona='vendor'`, [r.ticket]);
+    const running = run();
+    await answer.asked;
+    await cutOff(() => staffPhone(r, LATE2));
+    answer.release();
+    await running;
+    await run();
+    assert.deepEqual(await visits(r), [`visit_agreed:${end}`, "visit_agreed:sent"]);
+    await times(LATE1, LATE2);
+  }
+});
+
+test("H7 save and run together", async () => {
+  const id = await payment(), answer = onItsWay(200);
+  await confirmPayment(admin, id);
+  await answer.asked;
+  await Promise.all([run(), daily()]);
+  assert.equal(line.pushes.length, 1);
+  answer.release();
+  await settled();
+  await one(id, "sent");
+});
+test("H8 two confirmations", async () => {
+  const id = await payment(), both = await Promise.allSettled([confirmPayment(admin, id), confirmPayment(admin, id)]);
+  assert.ok(both.some(b => b.status === "fulfilled"));
+  await settled();
+  await run();
+  await one(id, "sent");
+  assert.equal(line.pushes.length, 1);
+});
+test("H9 two records at the same moment", async () => {
+  const r = await repair(), answer = onItsWay(200);
+  const both = await Promise.allSettled([staffPhone(r, LATE1), staffPhone(r, LATE1)]);
+  assert.deepEqual(both.map(b => b.status), ["fulfilled", "fulfilled"]);
+  await answer.asked;
+  answer.release();
+  await settled();
+  await run();
+  await times(LATE1);
+  assert.equal(toVendor(r).length, 1);
+  const ends = (await visits(r)).sort();
+  assert.equal(ends[0], "visit_agreed:sent");
+  assert.match(ends[1], /^visit_agreed:suppressed\/already_(open|told)$/);
+});
+
+/** A new version of the lease's handover record, sent to its tenants. */
+async function handover() {
+  await db.query("INSERT INTO app.handover_records(org_id,lease_id,phase) VALUES($1,$2,'move_in') ON CONFLICT(org_id,lease_id,phase) DO NOTHING", [ORG_ID, lease.id]);
+  return (await db.query(`INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by)
+    SELECT $1,$2,r.id,coalesce((SELECT max(v.revision) FROM app.handover_versions v WHERE v.record_id=r.id),0)+1,'',$3
+    FROM app.handover_records r WHERE r.org_id=$1 AND r.lease_id=$2 AND r.phase='move_in' RETURNING id::text`, [ORG_ID, lease.id, USERS.admin])).rows[0].id as string;
+}
+const reply = (version: string, user: string) => db.query(`INSERT INTO app.handover_replies(org_id,lease_id,version_id,actor_id,actor_kind,response,note,request_id)
+  VALUES($1,$2,$3,$4,'tenant','confirm','',$5)`, [ORG_ID, lease.id, version, user, randomUUID()]);
+const recordLine = (name: string) => `${NOT_SENT}請直接聯絡${name}查看點交紀錄。`;
+test("H10 two people, two ends", async () => {
+  const t = await coTenant();
+  try {
+    await linkIs("notification_opt_in=false", t.contact);
+    const version = await handover();
+    assert.deepEqual((await rows({ source: version })).sort(), ["handover_published:suppressed/turned_off", "handover_published:withheld/line_not_sent"]);
+    assert.deepEqual(await note.handover(version), [recordLine(await nameOf())]);
+  } finally { await t.leave(); }
+});
+
+test("H11 there and back", async () => {
+  const r = await repair();
+  for (const start of [LATE1, LATE2, LATE1]) await phone(r, start);
+  await times(LATE1, LATE2, LATE1);
+  assert.deepEqual(await visits(r), Array(3).fill("visit_agreed:sent"));
+});
+test("H12 back after an unclear answer", async () => {
+  const r = await repair();
+  await phone(r, LATE1);
+  line.answer = () => 500;
+  await phone(r, LATE2);
+  line.answer = () => 200;
+  await phone(r, LATE1);
+  await nextRun({ ticket: r.ticket });
+  await times(LATE1, LATE2, LATE1);
+  assert.deepEqual(await visits(r), ["visit_agreed:sent", "visit_agreed:suppressed/not_needed", "visit_agreed:sent"]);
+});
+test("H13 back after a refusal", async () => {
+  for (const [name, other] of [
+    ["refused", async (r: Repair) => { line.answer = () => 400; await phone(r, LATE2); }],
+    ["held back", (r: Repair) => noPlace(() => phone(r, LATE2))],
+    ["saved with a switch off", (r: Repair) => withEnv({ LINE_LIVE_TRANSPORT: undefined }, () => phone(r, LATE2))],
+  ] as [string, (r: Repair) => Promise<unknown>][]) {
+    const r = await repair();
+    line.pushes = [];
+    line.answer = () => 200;
+    await phone(r, LATE1);
+    await other(r);
+    line.answer = () => 200;
+    await phone(r, LATE1);
+    await run();
+    assert.deepEqual((await visits(r)).filter(end => end === "visit_agreed:sent").length, 2, name);
+    assert.equal(sentence(toTenant().at(-1)!), await confirmed(LATE1), name);
+    assert.equal(await note.visit(r), undefined, name);
+  }
+});
+test("H14 again after a cancelled visit", async () => {
+  for (const stop of [cancelVisit, finishAndReopen]) {
+    const r = await repair();
+    line.pushes = [];
+    await phone(r, LATE1);
+    await stop(r);
+    await phone(r, LATE1);
+    await times(LATE1, LATE1);
+  }
+});
+test("H15 they knew it already", async () => {
+  const asked = await repair(), id = await cutOff(() => propose(asked, LATE1));
+  await respond(asked, id, "accepted");
+  await phone(asked, LATE1);
+  assert.deepEqual((await visits(asked)).at(-1), "visit_agreed:suppressed/already_told", "the tenant accepted it in the app");
+  assert.equal(toVendor(asked).length, 1);
+  // 11:00 in Taipei in two days, inside the hours the tenant offered: the vendor's own choice.
+  const chosen = await repair(), start = `${day(2)}T03:00:00.000Z`;
+  line.pushes = [];
+  await propose(chosen, start);
+  await phone(chosen, start);
+  await times(start);
+  assert.equal(toVendor(chosen).length, 0);
+  assert.deepEqual((await rows({ ticket: chosen.ticket }, "vendor")).at(-1), "vendor_time_confirmed:suppressed/already_told");
+});
+
+// I. When the staff line ends ----------------------------------------------------------------------------------------------------------
+
+/** Closed with a line, and the person reachable again. */
+async function closedWithLine() {
+  await linkIs("is_friend=false");
+  let id = "";
+  try { id = await paid(); } finally { await linkIsWell(); }
+  await one(id, "withheld/line_not_sent");
+  return id;
+}
+test("I1 a later yes", async () => {
+  line.answer = () => 500;
+  const id = await paid();
+  assert.equal(await note.payment(id), await PAY_UNSURE());
+  line.answer = () => 200;
+  await nextRun({ source: id });
+  assert.equal(await note.payment(id), undefined);
+});
+test("I2 added again", async () => {
+  const id = await closedWithLine();
+  await run();
+  assert.equal(await note.payment(id), await PAY_NOT_SENT());
+  // Connected again with another LINE account.
+  await link(lease.contact, lease.user, "tenant", 0);
+  try { await run(); assert.equal(await note.payment(id), await PAY_NOT_SENT()); } finally { await link(lease.contact, lease.user, "tenant"); }
+  assert.deepEqual(line.pushes, []);
+});
+test("I3 an address changes nothing", async () => {
+  const id = await closedWithLine(), filed = await emails();
+  await withEmail(lease.contact, async () => { await run(); assert.equal(await note.payment(id), await PAY_NOT_SENT()); });
+  assert.equal(await emails(), filed);
+});
+
+/** Refused by staff, so that its bill stays open, and closed with a line. Every other bill of the lease is settled first. */
+async function refusedReport() {
+  await db.query("UPDATE invoices SET status='void' WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid')", [ORG_ID, lease.id]);
+  const id = await payment();
+  line.answer = () => 400;
+  await rejectPayment(admin, id, "Synthetic reason", { quiet: true, bell: true });
+  await settled();
+  line.answer = () => 200;
+  assert.deepEqual(await rows({ source: id }), ["payment_rejected:withheld/line_refused"]);
+  assert.equal(await note.payment(id), await PAY_NOT_SENT());
+  const mine = (await db.query("SELECT rejected_row_invoice_id::text id FROM payments WHERE id=$1", [id])).rows[0].id as string;
+  assert.ok(mine);
+  return { id, bill: mine };
+}
+test("I4 another bill", async () => {
+  const { id } = await refusedReport();
+  await bill();
+  await payment({ report: true });
+  assert.equal(await note.payment(id), await PAY_NOT_SENT(), "two bills are open, so nobody knows which one this report is for");
+});
+test("I5 the same bill", async () => {
+  const { id } = await refusedReport(), again = await payment({ report: true });
+  // The new report is there and the lease has this one open bill. A decision about it says the same.
+  assert.equal(await note.payment(id), undefined);
+  await confirmPayment(admin, again);
+  await settled();
+  assert.equal(await note.payment(id), undefined);
+  // With two open bills only the decision tells: it was for this row's bill.
+  const other = await refusedReport(), more = await payment({ report: true });
+  await bill();
+  assert.equal(await note.payment(other.id), await PAY_NOT_SENT());
+  await db.query("UPDATE invoices SET status='void' WHERE org_id=$1 AND lease_id=$2 AND status='open' AND id<>$3", [ORG_ID, lease.id, other.bill]);
+  await confirmPayment(admin, more);
+  await settled();
+  assert.equal(await note.payment(other.id), undefined);
+});
+test("I5 the only open bill is another one", async () => {
+  const { id, bill: mine } = await refusedReport(), another = await bill();
+  await db.query("UPDATE invoices SET status='void' WHERE id=$1", [mine]);
+  assert.deepEqual((await db.query("SELECT id::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid')", [ORG_ID, lease.id])).rows, [{ id: another }]);
+  await payment({ report: true });
+  assert.equal(await note.payment(id), await PAY_NOT_SENT());
+});
+
+test("I6 it ends by itself", async () => {
+  const id = await closedWithLine();
+  await age({ source: id }, "13 days 23 hours");
+  assert.equal(await note.payment(id), await PAY_NOT_SENT());
+  await age({ source: id }, "2 hours");
+  assert.equal(await note.payment(id), undefined, "after 14 days");
+  line.answer = () => 400;
+  const begun = await repair(), start = await phone(begun, LATE1);
+  assert.equal(await note.visit(begun), await VISIT_NOT_SENT());
+  await visitStarts(start, "-1 minute");
+  assert.equal(await note.visit(begun), undefined, "the visit has begun");
+  for (const end of [cancelVisit, (r: Repair) => cutOff(() => staffPhone(r, LATE2))]) {
+    const r = await repair();
+    await phone(r, LATE1);
+    assert.equal(await note.visit(r), await VISIT_NOT_SENT());
+    await end(r);
+    assert.equal(await note.visit(r), undefined);
+  }
+});
+
+test("I7 a switch changes nothing", async () => {
+  const id = await closedWithLine();
+  for (const [name, stopped] of [...STOPS, ...THEIRS.map(([key, no, yes]): (typeof STOPS)[number] => [key, async work => { await no(); try { return await work(); } finally { await yes(); } }])])
+    await stopped(async () => { await run(); assert.equal(await note.payment(id), await PAY_NOT_SENT(), name); });
+  await one(id, "withheld/line_not_sent");
+});
+
+// J. Different versions ------------------------------------------------------------------------------------------------------------------
+
+/** What the older app's runs do: every kind, and the LINE-only run. */
+async function olderApp() {
+  const env = process.env, deps = { env, origin: "https://staging.condola.app", limit: 25, resolveRecipient: createLineRecipientResolver(env),
+    transport: createLiveLineTransport({ env, fetchImpl: globalThis.fetch, resolveAccessToken: id => resolveLineAccessToken(id, { env }) }) };
+  await olderHandoffPushes(ORG_ID, { ...deps, lineOnlyKinds: P01_HANDOFF_KINDS });
+  await olderHandoffPushes(ORG_ID, deps);
+}
+test("J1 older app, everything against it", async () => {
+  // Made while everything was on. Then somebody goes back to the older app and switches LINE off.
+  const ids: string[] = [];
+  for (let i = 0; i < 60; i++) ids.push(await paidThenCutOff());
+  const phoned = await repair(), slots = await repair();
+  await cutOff(async () => { await staffPhone(phoned, LATE1); await propose(slots, `${day(2)}T03:00:00.000Z`); });
+  assert.deepEqual([await visits(phoned), await visits(slots)], [["visit_agreed:pending"], ["visit_agreed_in_slots:pending"]]);
+  const all = (await db.query("SELECT d.claim_id,d.recipient_id FROM app.b120_handoff_deliveries d WHERE d.status='pending'")).rows as { claim_id: string; recipient_id: string }[];
+  assert.equal(all.length, 63, "the vendor's message about the phone call too");
+  const bad = (await row({ source: ids[0] })).claim_id;
+  await db.query(`CREATE FUNCTION app.test_bad_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic'; END $$`);
+  await db.query(`CREATE TRIGGER test_bad_row BEFORE UPDATE ON app.b120_handoff_deliveries FOR EACH ROW WHEN (NEW.claim_id='${bad}') EXECUTE FUNCTION app.test_bad_row()`);
+  try {
+    await withEnv({ LINE_PLATFORM_ENABLED: undefined, LINE_LIVE_TRANSPORT: undefined }, olderApp);
+    await setPlatform("handoff_notifications_v3", { enabled: true, allowed_org_ids: [] });
+    try { await withEnv({ LINE_PLATFORM_ENABLED: undefined }, olderApp); } finally { await setPlatform("handoff_notifications_v3", ON); }
+    assert.deepEqual(line.pushes, []);
+    await db.query("ALTER TABLE app.b120_handoff_deliveries DISABLE TRIGGER test_bad_row"); // The tests' clock.
+    for (const id of ids) await age({ source: id }, "4 days");
+    for (const r of [phoned, slots]) await age({ ticket: r.ticket }, "4 days");
+    await db.query("ALTER TABLE app.b120_handoff_deliveries ENABLE TRIGGER test_bad_row");
+    // Every reader counts all of them as ended, although nobody has written an end.
+    assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_handoff_deliveries WHERE status='pending'")).rows[0].n, 63);
+    const kinds = Object.keys(SHARED_FIRST_RELEASE_LINE_EVENTS), policy = JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS);
+    const read = async (sql: string, values: unknown[]) => svc(null, async c => { await bindFirstReleaseLinePolicy(c); return (await c.query(sql, values)).rows; });
+    assert.deepEqual(await read("SELECT * FROM app.b120_pending($1,true,100)", [ORG_ID]), []);
+    assert.deepEqual(await read("SELECT * FROM app.f14_b120_pending($1,true,100)", [ORG_ID]), []);
+    assert.deepEqual(await read("SELECT * FROM app.b120_pending_line($1,true,$2,100,$3::jsonb)", [ORG_ID, kinds, policy]), []);
+    for (const { claim_id, recipient_id } of [all[0], ...all.slice(-3)]) {
+      assert.deepEqual(await read("SELECT app.b120_line_authorized($1,$2,$3,true) ok,app.b120_context($1,$2,true) context", [ORG_ID, recipient_id, claim_id]), [{ ok: false, context: null }]);
+      assert.deepEqual(await read("SELECT p.status FROM app.b120_handoff_deliveries d, LATERAL app.b033_push_reserve($2,d.claim_id,d.org_id,d.notification_id,900) p WHERE d.claim_id=$1", [claim_id, it.channel])
+        .catch(() => []), [], "no place either");
+    }
+    assert.deepEqual((await db.query("SELECT i.code,count(*)::int n FROM app.line_pending_items($1,now()) i WHERE i.claim=ANY($2::uuid[]) GROUP BY 1", [ORG_ID, all.map(a => a.claim_id)])).rows,
+      [{ code: "terminal", n: 63 }]);
+    // LINE is switched on again: the older app's daily job asks for none of them.
+    await olderApp();
+    await olderApp();
+    assert.deepEqual(line.pushes, []);
+  } finally { await db.query("DROP TRIGGER test_bad_row ON app.b120_handoff_deliveries"); await db.query("DROP FUNCTION app.test_bad_row()"); }
+  // One run of the new app writes every end down.
+  assert.equal((await run()).closed, 63);
+  assert.deepEqual((await db.query("SELECT status,reason,count(*)::int n FROM app.b120_handoff_deliveries WHERE claim_id=ANY($1::uuid[]) GROUP BY 1,2", [all.map(a => a.claim_id)])).rows,
+    [{ status: "withheld", reason: "line_not_sent", n: 63 }]);
+  assert.deepEqual(line.pushes, []);
+});
+
+test("J2 new app on the older database", async () => {
+  // The older database has none of these functions. The save stands, sending was tried, and no page fails.
+  const id = await failing("app.line_now_of(text,uuid)", () => failing("app.b120_staff_note(uuid,text,uuid[])", async () => {
+    const saved = await paid();
+    assert.equal(await note.payment(saved), undefined);
+    return saved;
+  }));
+  assert.ok(line.logs.some(l => l[0] === "line_send_now_failed"), "it was tried");
+  assert.equal((await db.query("SELECT status FROM payments WHERE id=$1", [id])).rows[0].status, "confirmed");
+  assert.deepEqual(line.pushes, []);
+});
+
+test("J3 old rows close silently", async () => {
+  const over = await paidThenCutOff(), fresh = await paidThenCutOff();
+  await db.query(`UPDATE app.b120_handoff_deliveries d SET before_release=true,line_switch=NULL,checked=false FROM app.b120_handoff_recipients h
+    JOIN app.b120_handoff_events e ON e.id=h.event_id WHERE h.id=d.recipient_id AND e.source_id=ANY($1::uuid[])`, [[over, fresh]]);
+  await age({ source: over }, "4 days");
+  for (const id of [over, fresh]) assert.equal(await note.payment(id), undefined);
+  await run();
+  for (const id of [over, fresh]) { await one(id, "suppressed/too_old"); assert.equal(await note.payment(id), undefined); }
+  assert.deepEqual(line.pushes, []);
+});
+
+/** A second company with a tenant of its own on the same LINE account. */
+async function secondCompany() {
+  for (const key of FLAGS) await setPlatform(key, { enabled: true, allowed_org_ids: [ORG_ID, ORG2_ID] });
+  await db.query("UPDATE organizations SET plan_tier='beta',feature_flags=feature_flags||$2::jsonb WHERE id=$1",
+    [ORG2_ID, JSON.stringify({ ...Object.fromEntries(FLAGS.map(key => [key, true])), brand_v2: true, brand_v3: true })]);
+  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,900)", [it.channel, ORG2_ID]);
+  const property = (await db.query("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'第二間公司的物件','TW','TWD','Asia/Taipei') RETURNING id", [ORG2_ID])).rows[0].id;
+  const unit = (await db.query("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'A') RETURNING id", [ORG2_ID, property])).rows[0].id;
+  const theirLease = (await db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$3,'active','2026-01-01','TWD',1000) RETURNING id`, [ORG2_ID, property, unit])).rows[0].id;
+  const user = (await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$1||'@example.invalid','authenticated','authenticated') RETURNING id", [randomUUID()])).rows[0].id;
+  const contact = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name,user_id,locale) VALUES($1,true,'第二位租客',$2,'zh-TW') RETURNING id::text", [ORG2_ID, user])).rows[0].id;
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG2_ID, theirLease, contact]);
+  await link(contact, user, "tenant", 60, ORG2_ID);
+  await allowPeople({ allowed_org_ids: [ORG_ID, ORG2_ID] });
+  const staff = { ...await person(USERS.coastAdmin, "staff", "admin", null), orgId: ORG2_ID, liveOrgId: ORG2_ID };
+  return {
+    to: people.get(contact)!,
+    async paid() {
+      const month = day(0).slice(0, 7) + "-01", invoice = (await db.query(`INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status)
+        VALUES($1,$2,$3,$4,$5,'TWD',$6,$6,'open') RETURNING id`, [ORG2_ID, property, theirLease, contact, randomUUID(), month])).rows[0].id;
+      await db.query(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic',1000,1000)`, [ORG2_ID, invoice]);
+      const id = (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
+        VALUES($1,$2,$3,$4,'TWD',1000,$5,'bank_transfer','submitted','tenant_portal',$6) RETURNING id::text`, [ORG2_ID, property, theirLease, contact, day(0), user])).rows[0].id as string;
+      await confirmPayment(staff, id);
+      return id;
+    },
+  };
+}
+test("J4 more than one run", async () => {
+  const other = await secondCompany();
+  try {
+    // LINE hangs for two companies. Three requests a run, and whoever was asked waits longer than whoever wasn't.
+    const ids: string[] = [];
+    await cutOff(async () => { for (let i = 0; i < 3; i++) ids.push(await paid(), await other.paid()); });
+    line.answer = lost;
+    for (let i = 0; i < 4; i++) {
+      const before = line.pushes.length;
+      await run();
+      assert.ok(line.pushes.length - before <= 3, "a hanging LINE costs a run three requests at most");
+      for (const id of ids) await age({ source: id }, "16 minutes");
+    }
+    assert.equal(new Set(line.pushes.map(p => p.key)).size, 6, "each one was asked");
+    assert.deepEqual(new Set(line.pushes.map(p => p.to)), new Set([people.get(lease.contact), other.to]), "for both companies");
+    line.answer = () => 200;
+    for (const id of ids) await nextRun({ source: id });
+    for (const id of ids) await age({ source: id }, "3 hours");
+    await run();
+    for (const id of ids) await one(id, "sent");
+  } finally {
+    for (const key of FLAGS) await setPlatform(key, ON);
+    await allowPeople();
+  }
+  // Twenty-five requests at most, the nearest close_at first.
+  line.pushes = [];
+  const many: string[] = [];
+  for (let i = 0; i < 27; i++) many.push(await paidThenCutOff());
+  assert.equal((await run()).asked, 25);
+  for (const id of many.slice(0, 25)) await one(id, "sent");
+  assert.equal((await run()).asked, 2);
+  for (const id of many.slice(25)) await one(id, "sent");
+  // Two hundred ends at most.
+  await db.query(`WITH e AS (INSERT INTO app.b120_handoff_events(org_id,kind,source_table,source_id,lease_id) SELECT $1,'payment_confirmed','payments',gen_random_uuid(),$2 FROM generate_series(1,205) RETURNING id),
+    r AS (INSERT INTO app.b120_handoff_recipients(org_id,event_id,persona,contact_id,principal_id,preference_key) SELECT $1,e.id,'tenant',$3,$4,'handoff_result' FROM e RETURNING id)
+    INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id,before_release) SELECT $1,r.id,true FROM r`, [ORG_ID, lease.id, lease.contact, lease.user]);
+  await db.query("UPDATE app.b120_handoff_deliveries SET status='pending',reason=NULL,checked=false,close_at=clock_timestamp()-interval '1 minute' WHERE before_release AND reason='not_needed'");
+  assert.equal((await run()).closed, 200);
+  assert.equal((await run()).closed, 5);
+});
+
+test("J5 closed rows don't block the rent messages", async () => {
+  const month = "date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date", ids: string[] = [];
+  line.answer = lost;
+  for (let i = 0; i < 25; i++) ids.push(await paid());
+  await db.query("UPDATE app.b033_push_reservations SET notification_deadline=now()-interval '3 days',retry_until=now()-interval '2 days' WHERE status='unknown' AND app.line_now_claim(claim_id)");
+  for (const id of ids) await age({ source: id }, "2 days");
+  // One rent message whose key is over.
+  const event = (await db.query(`INSERT INTO app.b010_source_events(org_id,kind,lease_id,invoice_id) VALUES($1,'rent_due',$2,$3) RETURNING id`, [ORG_ID, lease.id, await bill()])).rows[0].id;
+  const notice = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,lease_id,event_type,template_key,locale) VALUES($1,$2,$3,'rent_due','local-test','zh-TW') RETURNING id`,
+    [ORG_ID, lease.contact, lease.id])).rows[0].id;
+  const claim = (await db.query(`INSERT INTO app.b037_rent_push_claims(org_id,event_id,kind,version,recipient_contact_id,reminder_offset,lease_id,notification_id,state)
+    VALUES($1,$2,'rent_due',1,$3,0,$4,$5,'claimed') RETURNING claim_id`, [ORG_ID, event, lease.contact, lease.id, notice])).rows[0].claim_id;
+  await db.query(`INSERT INTO app.b033_push_reservations(claim_id,line_channel_id,org_id,notification_id,period_month,status,has_unknown,attempt_count,notification_deadline,retry_until)
+    VALUES($1,$2,$3,$4,${month},'unknown',true,1,now()-interval '1 hour',now()-interval '1 hour')`, [claim, it.channel, ORG_ID, notice]);
+  await svc(null, async c => { await bindFirstReleaseLinePolicy(c); await c.query("SELECT app.b033_push_expire($1)", [ORG_ID]); });
+  assert.equal((await place(claim)).status, "expired", "the job reaches it");
+  assert.equal((await place((await row({ source: ids[0] })).claim_id)).status, "unknown", "and leaves the others to their own run");
+  await run();
+  for (const id of ids) await one(id, "withheld/line_unknown");
+});
+
+// K. The lines -------------------------------------------------------------------------------------------------------------------------------
+
+/** Nobody but the company's own staff who do this work get a line, whoever asks. */
+async function onlyStaff(read: (who: typeof admin) => Promise<unknown>, empty: unknown) {
+  assert.deepEqual(await read(tenant), empty, "a tenant");
+  assert.deepEqual(await read({ ...admin, kind: "owner", role: null }), empty, "an owner");
+  assert.deepEqual(await read({ ...admin, orgId: ORG2_ID, liveOrgId: ORG2_ID }), empty, "another company");
+}
+test("K1 question not sent", async () => {
+  const ASK_NOT_SENT = askLine(NOT_SENT, await nameOf()), ends: [string, (r: Repair, id: string) => Promise<unknown>][] = [
+    ["the tenant has answered", (r, id) => respond(r, id, "change_requested")],
+    ["a time was recorded by phone", r => cutOff(() => staffPhone(r, LATE1))],
+    ["the vendor lost the job", r => revokeVendorJob(admin, r.ticket, r.job)],
+    ["the offered time has passed", (_, id) => visitStarts(id, "-1 minute")],
+  ];
+  for (const [name, end] of ends) {
+    const r = await repair();
+    line.answer = () => 400;
+    const id = await propose(r, LATE1);
+    await settled();
+    assert.equal(await note.question(r), ASK_NOT_SENT);
+    assert.equal(await note.question(r, { ...admin, locale: "en" }), `The LINE message wasn't sent. Please contact ${await nameOf()} directly to confirm the visit time.`);
+    assert.equal(await note.visit(r), undefined, "it isn't about an agreed time");
+    await onlyStaff(who => note.question(r, who), undefined);
+    await end(r, id);
+    assert.equal(await note.question(r), undefined, name);
+  }
+  const r = await repair();
+  line.answer = () => 500;
+  await propose(r, LATE1);
+  await settled();
+  assert.equal(await note.question(r), askLine(UNSURE, await nameOf()));
+});
+
+/** A repair on the lease's property whose owner decides about estimates of 5,000 and more. */
+async function owner() {
+  const o = (await db.query(`SELECT po.owner_contact_id::text contact,c.user_id::text "user",c.display_name AS name FROM property_owners po JOIN contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
+    WHERE po.org_id=$1 AND po.property_id=$2 AND po.effective_to IS NULL AND c.user_id IS NOT NULL LIMIT 1`, [ORG_ID, lease.property])).rows[0] as { contact: string; user: string; name: string };
+  assert.ok(o);
+  await db.query("UPDATE property_owners SET repair_approval_threshold_minor=500000 WHERE org_id=$1 AND property_id=$2", [ORG_ID, lease.property]);
+  return { ...o, session: await person(o.user, "owner", null, null) };
+}
+const estimate = async (r: Repair, before: string | null = null, amountMinor = 600_000) => {
+  const made = await submitEstimate(admin, { requestId: randomUUID(), ticketId: r.ticket, expectedHeadId: before, amountMinor, currency: "TWD", minorUnit: 2, workScope: "Synthetic repair", evidence: [] });
+  assert.equal(made.status, "recorded");
+  return String(made.version_id);
+};
+test("K4 approval not sent", async () => {
+  const o = await owner(), LINE = `${NOT_SENT}請直接聯絡${o.name}核准估價。`, bare = await repair();
+  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [o.contact]);
+  await estimate(bare);
+  assert.deepEqual(await rows({ ticket: bare.ticket }, "owner"), ["repair_approval_requested:suppressed/not_connected"]);
+  assert.deepEqual(await note.approval(bare), [], "a company that doesn't use LINE never reads it");
+
+  await link(o.contact, o.user, "owner");
+  const r = await repair(), version = await estimate(r);
+  assert.deepEqual(await rows({ ticket: r.ticket }, "owner"), ["repair_approval_requested:withheld/line_not_sent"], "with the save");
+  assert.deepEqual(await note.approval(r), [LINE]);
+  assert.deepEqual(await note.approval(r, { ...admin, locale: "en" }), [`The LINE message wasn't sent. Please contact ${o.name} directly about approving the estimate.`]);
+  const maintenance = await person(USERS.maintenance, "staff", "maintenance", null);
+  assert.deepEqual(await note.approval(r, maintenance), [], "neither the line nor the name");
+  await onlyStaff(who => note.approval(r, who), []);
+  // Replaced: only the newer one counts. Decided: none.
+  const newer = await estimate(r, version, 700_000);
+  assert.deepEqual(await note.approval(r), [LINE]);
+  assert.equal((await decideEstimate(o.session, { requestId: randomUUID(), versionId: newer, decision: "approved" })).status, "recorded");
+  assert.deepEqual(await note.approval(r), []);
+
+  await linkIs("notification_opt_in=false", o.contact);
+  const no = await repair();
+  await estimate(no);
+  assert.deepEqual(await rows({ ticket: no.ticket }, "owner"), ["repair_approval_requested:suppressed/turned_off"]);
+  assert.deepEqual(await note.approval(no), [], "the owner said no");
+  await linkIsWell(o.contact);
+  assert.deepEqual(line.pushes, [], "LINE isn't asked about this kind");
+});
+test("K5 reopened not sent", async () => {
+  const r = await repair(), LINE = `${NOT_SENT}請直接告知${r.vendorName}本案已重開。`;
+  await finishAndReopen(r);
+  assert.deepEqual(await rows({ ticket: r.ticket }, "vendor"), ["vendor_case_reopened:withheld/line_not_sent"]);
+  assert.deepEqual(await note.reopened(r), [LINE]);
+  assert.deepEqual(await note.reopened(r, { ...admin, locale: "en" }), [`The LINE message wasn't sent. Please tell ${r.vendorName} directly that this repair was reopened.`]);
+  await onlyStaff(who => note.reopened(r, who), []);
+  await cutOff(() => propose(r, LATE1));
+  assert.deepEqual(await note.reopened(r), [], "the vendor offers a time");
+  for (const end of [(x: Repair) => revokeVendorJob(admin, x.ticket, x.job), (x: Repair) => db.query("UPDATE maintenance_tickets SET status='cancelled' WHERE id=$1", [x.ticket])]) {
+    const x = await repair();
+    await finishAndReopen(x);
+    assert.equal((await note.reopened(x)).length, 1);
+    await end(x);
+    assert.deepEqual(await note.reopened(x), []);
+  }
+  const bare = await repair({ linked: false });
+  await finishAndReopen(bare);
+  assert.deepEqual(await rows({ ticket: bare.ticket }, "vendor"), ["vendor_case_reopened:suppressed/not_connected"]);
+  assert.deepEqual(await note.reopened(bare), []);
+  const no = await repair();
+  await linkIs("notification_opt_in=false", no.vendor);
+  await finishAndReopen(no);
+  assert.deepEqual(await rows({ ticket: no.ticket }, "vendor"), ["vendor_case_reopened:suppressed/turned_off"]);
+  assert.deepEqual(await note.reopened(no), []);
+  assert.deepEqual(line.pushes, []);
+});
+test("K6 record not sent", async () => {
+  const LINE = recordLine(await nameOf()), first = await handover();
+  assert.deepEqual(await rows({ source: first }), ["handover_published:withheld/line_not_sent"]);
+  assert.deepEqual(await note.handover(first), [LINE]);
+  assert.deepEqual(await note.handover(first, { ...admin, locale: "en" }), [`The LINE message wasn't sent. Please contact ${await nameOf()} directly about the handover record.`]);
+  await onlyStaff(who => note.handover(first, who), []);
+  const second = await handover();
+  assert.deepEqual([await note.handover(first), await note.handover(second)], [[], [LINE]], "a newer version is sent");
+  await reply(second, lease.user);
+  assert.deepEqual(await note.handover(second), [], "the tenant has replied");
+  await linkIs("notification_opt_in=false");
+  try { assert.deepEqual(await note.handover(await handover()), [], "the tenant said no"); } finally { await linkIsWell(); }
+  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [lease.contact]);
+  try { const bare = await handover(); assert.deepEqual([await rows({ source: bare }), await note.handover(bare)], [["handover_published:suppressed/not_connected"], []]); }
+  finally { await link(lease.contact, lease.user, "tenant"); }
+  assert.deepEqual(line.pushes, []);
+});
+
+// L. The other kinds ----------------------------------------------------------------------------------------------------------------------------
+
+test("L1 a kind that asks ends with a line", async () => {
+  const o = await owner();
+  await link(o.contact, o.user, "owner");
+  const asked = await repair(), reopened = await repair();
+  await estimate(asked);
+  await finishAndReopen(reopened);
+  const version = await handover();
+  const ends = [...await rows({ ticket: asked.ticket }, "owner"), ...await rows({ ticket: reopened.ticket }, "vendor"), ...await rows({ source: version })];
+  assert.deepEqual(ends, ["repair_approval_requested", "vendor_case_reopened", "handover_published"].map(kind => `${kind}:withheld/line_not_sent`), "with the save");
+  // The check fails at the save: the next run writes the same end.
+  const later = await repair();
+  await failing("app.line_now_end(uuid)", () => estimate(later));
+  assert.deepEqual(await rows({ ticket: later.ticket }, "owner"), ["repair_approval_requested:pending"]);
+  await run();
+  assert.deepEqual(await rows({ ticket: later.ticket }, "owner"), ["repair_approval_requested:withheld/line_not_sent"]);
+  assert.deepEqual(line.pushes, []);
+});
+for (const [kind, table, persona] of [["vendor_acceptance_recorded", "b119_vendor_acceptance_events", "vendor"], ["payment_report_edited", "b117_report_changes", "staff"],
+  ["payment_report_withdrawn", "b117_report_changes", "staff"], ["tenant_joined", "invitations", "staff"]] as const) test(`L2 a kind that informs ends silently: ${kind}`, async () => {
+  const r = await repair(), source = randomUUID();
+  await db.query("BEGIN");
+  const event = (await db.query("INSERT INTO app.b120_handoff_events(org_id,kind,source_table,source_id,lease_id,ticket_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+    [ORG_ID, kind, table, source, lease.id, persona === "vendor" ? r.ticket : null])).rows[0].id;
+  const recipient = (await db.query(persona === "vendor"
+    ? "INSERT INTO app.b120_handoff_recipients(org_id,event_id,persona,contact_id,preference_key) VALUES($1,$2,'vendor',$3,'handoff_result') RETURNING id"
+    : `INSERT INTO app.b120_handoff_recipients(org_id,event_id,persona,member_id,member_org_id,principal_id,preference_key)
+       SELECT $1,$2,'staff',m.id,m.org_id,m.user_id,'handoff_result' FROM org_members m WHERE m.org_id=$1 AND m.user_id=$3 RETURNING id`, [ORG_ID, event, persona === "vendor" ? r.vendor : USERS.manager])).rows[0].id;
+  await db.query("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id) VALUES($1,$2)", [ORG_ID, recipient]);
+  await db.query("COMMIT");
+  await run();
+  assert.deepEqual(await rows({ source }), [`${kind}:pending`], "it keeps its own way until it is over");
+  await age({ source }, "73 hours");
+  await run();
+  assert.deepEqual(await rows({ source }), [`${kind}:suppressed/too_old`]);
+  assert.deepEqual(line.pushes, []);
+});
+
+// M. What is stored -------------------------------------------------------------------------------------------------------------------------------
+
+test("M1 the stored text is gone after 24 hours", async () => {
+  const kept = async () => (await db.query("SELECT count(*)::int n FROM app.line_now_texts")).rows[0].n;
+  line.answer = () => 500;
+  const id = await paid(), { claim_id } = await row({ source: id });
+  assert.equal(await kept(), 1);
+  assert.doesNotMatch((await db.query("SELECT sealed FROM app.line_now_texts")).rows[0].sealed, /U[0-9a-f]{32}/, "sealed");
+  // Its end can't be written, and every switch of ours is off.
+  await db.query(`CREATE FUNCTION app.test_bad_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic'; END $$`);
+  await age({ source: id }, "25 hours");
+  await db.query(`CREATE TRIGGER test_bad_row BEFORE UPDATE ON app.b120_handoff_deliveries FOR EACH ROW WHEN (NEW.claim_id='${claim_id}') EXECUTE FUNCTION app.test_bad_row()`);
+  try {
+    await withEnv(Object.fromEntries(OUR_SWITCHES.map(key => [key, undefined])), run);
+    assert.equal(await kept(), 0);
+    await one(id, "pending");
+  } finally { await db.query("DROP TRIGGER test_bad_row ON app.b120_handoff_deliveries"); await db.query("DROP FUNCTION app.test_bad_row()"); }
+  // Nothing else is due.
+  await run();
+  await one(id, "withheld/line_unknown");
+  assert.equal((await run()).due, false);
+  await db.query("INSERT INTO app.line_now_texts(claim_id,link_id,sealed,stored_at) VALUES($1,$2,'v1:'||repeat('A',40),clock_timestamp()-interval '25 hours')", [claim_id, randomUUID()]);
+  assert.equal((await run()).due, true);
+  assert.equal(await kept(), 0);
+  // It never outlives the connection it was sent to.
+  await paid();
+  assert.equal(await kept(), 1);
+  await linkIs("status='unlinked',unlinked_at=now(),notification_opt_in=false");
+  try { assert.equal(await kept(), 0); } finally { await linkIsWell(); }
+});
+
+test("M2 nothing of it in a log", async () => {
+  const r = await repair();
+  for (const answer of [() => 500, () => 400, () => tooMany(), lost]) { line.answer = answer; await paid(); await phone(r, LATE1); }
+  await failing("app.line_now_answer(uuid,uuid,text)", () => paid());
+  await withEnv({ LINE_RECIPIENT_ENCRYPTION_KEY: undefined }, () => paid());
+  const logs = JSON.stringify(line.logs.map(l => l.map(x => x instanceof Error ? `${x.message} ${x.stack}` : x)));
+  assert.ok(line.logs.length > 3, "something was logged");
+  for (const secret of [people.get(lease.contact)!, people.get(r.vendor)!, it.company, it.property, await nameOf(), r.vendorName, r.token, r.ticket, "NT$", await at(LATE1), "synthetic-token"])
+    assert.ok(!logs.includes(secret), secret);
+});

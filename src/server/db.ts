@@ -6,6 +6,7 @@ import { finishAfterResponse } from "./after-response";
 import { logServerError, mapDbError } from "./errors";
 import { readEnvChoice, resolveStaffOrg, type OrgEnvironment } from "./org-scope";
 import { withUsageTransaction } from "./usage-events";
+import { transactionSettings } from "./tx-settings";
 
 function closedSocket(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
@@ -241,7 +242,7 @@ export async function projectSessionContext(client: Pick<Client, "query">, token
 }
 
 function authenticatedClaims() {
-  return `SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`;
+  return `SELECT set_config('request.jwt.claim.role', 'authenticated', true), ${transactionSettings()}`;
 }
 
 async function setOrgContext(client: Client, scope: Extract<TxScope, { orgId: string }>, bearer: string | null) {
@@ -372,14 +373,14 @@ export async function svcOn<T>(client: Client, userId: string | null, fn: (clien
     await client.query(svcBeginStatement(options));
     if (userId) {
       await client.query(
-        `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
+        `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), ${transactionSettings()}`,
         [userId],
       );
       // Human service paths carry the same session projection (B-041 S-a2.4); system paths (userId null) do not.
       const bearer = await requestSessionTokenHash();
       if (bearer && UUID_TEXT.test(userId)) await projectSessionContext(client, bearer);
     } else {
-      await client.query(`SELECT set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`);
+      await client.query(`SELECT set_config('request.jwt.claim.role', 'service_role', true), ${transactionSettings()}`);
     }
     await client.query("SET LOCAL ROLE service_role");
     const result = await withUsageTransaction(client, () => fn(client));

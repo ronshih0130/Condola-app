@@ -21,23 +21,40 @@ function setup(t: TestContext, waitUntil: (p: Promise<unknown>) => void) {
   return t.mock.method(console, "warn", () => {});
 }
 
-test("PLT-55: only a valid id in the live company registers work, and only with every switch on", t => {
+test("PLT-55: only a valid id in the live company registers work, and only with our three switches on", t => {
   const work: Promise<unknown>[] = [];
   setup(t, p => work.push(p));
   const connect = t.mock.method(Client.prototype, "connect", async () => { throw new Error("unexpected lookup"); });
   for (const bad of [null, undefined, "", "1", id + "x"]) scheduleLineSend("payment", bad, staff);
   scheduleLineSend("payment", id, { ...staff, environment: "sandbox" });
   scheduleLineSend("payment", id, { ...staff, liveOrgId: id });
-  for (const key of ["LINE_PLATFORM_ENABLED", "B137_LINE_PUSH_ENABLED", "LINE_LIVE_TRANSPORT", "LINE_PUSH_QUOTA_GUARD", "LINE_PUSH_MONTHLY_LIMIT"] as const) {
+  for (const key of ["LINE_PLATFORM_ENABLED", "B137_LINE_PUSH_ENABLED", "LINE_LIVE_TRANSPORT"] as const) {
     delete process.env[key];
     scheduleLineSend("payment", id, staff);
     process.env[key] = enabled[key];
   }
-  process.env.CONDOLA_ENV = "local";
-  delete process.env.CONDOLA_SITE_URL;
-  scheduleLineSend("payment", id, staff);
   assert.equal(work.length, 0);
   assert.equal(connect.mock.callCount(), 0);
+});
+
+test("PLT-55 D9: with a setting missing the work still starts, to note that the message is held back", async t => {
+  const work: Promise<unknown>[] = [];
+  const warn = setup(t, p => work.push(p));
+  t.mock.method(Client.prototype, "connect", async () => {});
+  t.mock.method(Client.prototype, "end", async () => {});
+  const held: unknown[] = [];
+  t.mock.method(Client.prototype, "query", async (sql: string, values: unknown[]) => {
+    if (sql.includes("app.line_now_hold(")) held.push(values);
+    return { rows: sql.includes("app.line_now_of(") ? [{ claim_id: org }] : [], rowCount: 0 };
+  });
+  for (const key of ["LINE_PUSH_QUOTA_GUARD", "LINE_PUSH_MONTHLY_LIMIT"] as const) {
+    delete process.env[key];
+    scheduleLineSend("payment", id, staff);
+    await Promise.all(work);
+    process.env[key] = enabled[key];
+  }
+  assert.deepEqual(held, [[[org], "settings"], [[org], "settings"]]);
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments), [["line_send_now_held"], ["line_send_now_held"]]);
 });
 
 test("PLT-55: a start later than eight seconds asks neither the database nor LINE", async t => {

@@ -188,7 +188,8 @@ test("the address the warm-up asks for needs only the build number: no database,
 
 test("nothing starts the warm-up yet: no section of wrangler.jsonc has its schedule or its setting", () => {
   const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, ""));
-  for (const name of ["staging", "production"]) assert.deepEqual(config.env[name].triggers.crons, ["0 1 * * *", "0 19 * * *"]);
+  // Spec-Change (PLT-55): the third schedule is the run for waiting LINE messages, not a warm-up.
+  for (const name of ["staging", "production"]) assert.deepEqual(config.env[name].triggers.crons, ["0 1 * * *", "0 19 * * *", "7,22,37,52 * * * *"]);
   assert.equal(config.triggers, undefined);
   for (const section of [config, config.env.staging, config.env.production]) assert.equal("COLD_START_WARM_UP" in section.vars, false);
 });

@@ -28,6 +28,7 @@ import type { SecretResolver } from "./webhook";
 import { providerUserHash } from "./identity-hash";
 import { rememberVerifiedRecipientOn } from "./recipient";
 import { equalHash, lineHash, LineError, rejectLine, returnPath, type LinePersona, verifyLoginToken } from "./login-token";
+import { transactionSettings } from "../tx-settings";
 
 export const randomProof = () => randomBytes(32).toString("base64url");
 export type BrowserProof = { browser: string; csrf: string; phoneSlot?: string };
@@ -57,6 +58,7 @@ export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise
  return withClient(async c => {
   try {
    await c.query("BEGIN");
+   await c.query(`SELECT ${transactionSettings()}`);
    await c.query("SET LOCAL statement_timeout='8s'");
    await c.query("SET LOCAL lock_timeout='3s'");
    const result = await fn(c);

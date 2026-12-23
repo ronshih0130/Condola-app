@@ -6,7 +6,7 @@ const PAYLOAD = /^v1:[A-Za-z0-9_-]{82}$/;
 type Binding = { providerId: string; providerUserHash: string };
 
 /** Dedicated standard-base64 key, with no demo or derived-key fallback. */
-function keyBytes(env: LineEnv): Uint8Array<ArrayBuffer> | null {
+export function keyBytes(env: LineEnv): Uint8Array<ArrayBuffer> | null {
   const value = env.LINE_RECIPIENT_ENCRYPTION_KEY?.trim();
   if (!value || !/^[A-Za-z0-9+/]{43}=?$/.test(value)) return null;
   const decoded = Buffer.from(value, "base64");

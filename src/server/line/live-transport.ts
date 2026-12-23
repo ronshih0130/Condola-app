@@ -1,7 +1,16 @@
 import { readLineConfig, type LineEnv } from "./config";
 import { LINE_TRANSPORT_TIMEOUT_MS } from "./quota";
 import { resolveLineAccessToken, type LineAccessTokenResolver } from "./secrets";
-import { createCapturedLineTransport, type LineTransport, type PushOutcome } from "./transport";
+import { createCapturedLineTransport, type LineAnswer, type LineTransport, type PushOutcome } from "./transport";
+import { lineSwitchOn } from "../tx-settings";
+
+/** LINE's two documented texts for a 429 that is about the whole account. Any other text counts as being about the person. */
+const ACCOUNT_LIMITS: Readonly<Record<string, LineAnswer>> = {
+  "You have reached your monthly limit.": "line_month",
+  "The API rate limit has been exceeded. Try again later.": "line_rate",
+};
+/** Told when the request leaves and when LINE's answer is there. */
+type Watch = { sent(): void; answered(response: Response): Promise<void> };
 
 /** Printable ASCII without spaces: valid in an HTTP header as-is. */
 const HEADER_SAFE = /^[\x21-\x7e]+$/;
@@ -49,7 +58,7 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
   const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
     ? Math.min(requestedTimeout, LINE_TRANSPORT_TIMEOUT_MS) : LINE_TRANSPORT_TIMEOUT_MS;
 
-  async function post(channelId: string, endpoint: "push" | "reply", body: object, retryKey?: string, preparedToken?: string): Promise<number | "failed" | "timeout"> {
+  async function post(channelId: string, endpoint: "push" | "reply", body: object, retryKey?: string, preparedToken?: string, watch?: Watch): Promise<number | "failed" | "timeout"> {
     // B137_TRANSPORT_REFUSES_WITHOUT_GUARD: no token lookup and no HTTP unless every switch is on.
     if (!liveLineTransportReady(deps.env)) return "failed";
     if (!channelId) return "failed";
@@ -90,8 +99,10 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
           // B137_TRANSPORT_REFUSES_IN_FLIGHT: recheck after all awaits and serialization,
           // including when the owner reminder caller supplied a prepared token.
           if (!liveLineTransportReady(deps.env)) return "failed" as const;
+          watch?.sent();
           const response = await deps.fetchImpl(`https://api.line.me/v2/bot/message/${endpoint}`, init);
-          // Never parse, log or return the provider's response body; release it unread.
+          await watch?.answered(response);
+          // Never log or return the provider's response body, and don't read it, except for a 429 in ask().
           void response.body?.cancel().catch(() => {});
           return controller.signal.aborted ? "timeout" as const : response.status;
         })(),
@@ -121,6 +132,29 @@ export function createLiveLineTransport(deps: Dependencies): LineTransport {
   return {
     push(req) {
       return pushWithToken(req.channelId, { to: req.to, messages: req.messages }, req.headers["X-Line-Retry-Key"]);
+    },
+    async ask(req) {
+      const closed = (): LineAnswer => lineSwitchOn(deps.env) ? "settings" : "switch";
+      let sent = false, status: number | undefined, limit: LineAnswer = "line_person";
+      const result = await post(req.channelId, "push", { to: req.to, messages: req.messages }, req.headers["X-Line-Retry-Key"], undefined, {
+        sent() { sent = true; },
+        async answered(response) {
+          // Kept outside: if reading the text takes too long, LINE's 429 itself still counts.
+          status = response.status;
+          if (status !== 429) return;
+          try {
+            const body: unknown = JSON.parse(await response.text());
+            const message = typeof body === "object" && body && "message" in body ? body.message : null;
+            if (typeof message === "string" && Object.hasOwn(ACCOUNT_LIMITS, message)) limit = ACCOUNT_LIMITS[message];
+          } catch { /* About the person. */ }
+        },
+      });
+      // Nothing left the server: a closed switch, no channel, no usable token, or no token in time.
+      if (!sent) return result === "failed" || result === "timeout" ? closed() : "unclear";
+      if (status === undefined) return "unclear";
+      if ((status >= 200 && status < 300) || status === 409) return "accepted";
+      if (status === 429) return limit;
+      return status >= 400 && status < 500 ? "refused" : "unclear";
     },
     async preparePush(req) {
       const { channelId, to, messages } = req;

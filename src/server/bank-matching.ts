@@ -16,6 +16,7 @@ import { lockOwnerMonths } from "./owner-open-month";
 import { paymentReportMonthSql } from "./payment-report-month";
 import { scheduleLineSend } from "./line/send-now";
 import type { Session } from "./types";
+import { transactionSettings } from "./tx-settings";
 
 const fail = () => new Error("Bank matching unavailable");
 export function mapBankMatchingError(error: unknown): Error {
@@ -44,6 +45,7 @@ async function operation<T>(session: Session, write: boolean, fn: (client: Clien
   return withClient(async (client) => {
     await client.query(write ? "BEGIN" : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     try {
+      if (write) await client.query(`SELECT ${transactionSettings()}`);
       if (!await authorize(client,session,write)) { await client.query("ROLLBACK"); return null; }
       const result = await withUsageTransaction(client, () => fn(client)); await client.query("COMMIT"); return result;
     } catch (error) {

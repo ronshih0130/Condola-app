@@ -28,7 +28,7 @@ import { EstimateApproverRemoved, TicketEstimatesV3 } from "@/components/v3/m/ti
 import { TicketVisitCard } from "@/components/v3/m/tickets/ticket-visit";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
 import { loadStaffVisit } from "@/server/b095-vendor-visit";
-import { visitLineNote } from "@/server/line/staff-note";
+import { approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";
 import { joinEstimateAnswer, joinVisitNotice } from "@/server/join-card";
 import { loadTicketEstimatesV3 } from "@/server/b066-estimate-versions";
 import { loadProxyAcceptanceContext } from "@/server/b119-vendor-acceptance";
@@ -78,13 +78,17 @@ async function TicketDetailBody({
     ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))
     : {value:null,failed:false};
   const visit=visitRead.value;
-  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id) : undefined;
+  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id)
+    : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;
+  const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];
   // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.
   const visitNotice = brandV3 && canWrite && session.kind==="staff" ? await joinVisitNotice(session,ticket.id).catch(()=>null) : null;
   // GS-32 DOC-VOID (m-docs): vendor_docs_v3 + brand_v3 + vendor_documents; OFF renders nothing.
   const documents = relay ? await loadTicketDocuments(session, ticket.id).catch(() => null) : null;
   // B-066 m-est (CEO 2026-11-21 16:55 PST): brand_v3 plus the existing estimate/approval permissions; read only.
   const estimates = relay ? await loadTicketEstimatesV3(session, ticket.id) : null;
+  const approvalNotes = estimates?.state === "ready" && estimates.rows.some(row => row.isCurrent && row.state === "pending_approval")
+    ? await approvalLineNotes(session, ticket.id) : [];
   // PLT-77: the person who approved the current estimate may have had the join cancelled since.
   const estimateAnswer = relay ? await joinEstimateAnswer(session, ticket.id) : null;
   // B-119 B3 (MGT-152-AC4): vendor_proxy_acceptance + brand_v3; the SQL context read owns admission and eligibility.
@@ -103,7 +107,7 @@ async function TicketDetailBody({
         {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}
           vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}
         {documents?.state === "ready" ? <TicketDocumentsV3 locale={session.locale} currency={documents.currency} documents={documents.documents} /> : null}
-        {estimates ? <TicketEstimatesV3 locale={session.locale} estimates={estimates} /> : null}
+        {estimates ? <TicketEstimatesV3 locale={session.locale} estimates={estimates} lineNotes={approvalNotes} /> : null}
         {estimateAnswer?.confirm ? <EstimateApproverRemoved locale={session.locale} /> : null}
       </> : <PageHeader
         title={`${t("i_repair_page")} #${ticket.number}`}
@@ -251,6 +255,7 @@ async function TicketDetailBody({
       <ApprovalPanel session={session} ticketId={ticket.id} estimatesV3={estimates !== null && estimates.state !== "off"} />
       {dispatch ? (
         <VendorDispatch
+          lineNotes={reopenedNotes}
           ticketId={ticket.id}
           canDispatch={canWrite}
           canConfirm={canWrite && canPost}

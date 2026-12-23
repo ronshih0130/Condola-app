@@ -10,6 +10,7 @@ import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 import type { Session } from "./types";
 import type { Client } from "pg";
 import { createHash } from "node:crypto";
+import { transactionSettings } from "./tx-settings";
 
 /** B001-S3-bell (migration 20261124100000, behind org esign_bell): the e-sign kinds; list titles MGT-158-AC20/AC21 (Round 21). */
 export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired", "esign_document_checked"] as const;
@@ -34,8 +35,8 @@ async function centerCall<T>(userId:string|null, query:(client:Client)=>Promise<
       let begun=false,committing=false,gatewayStarted=false;
       try {
         await client.query("BEGIN"); begun=true;
-        if(userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`,[userId]);
-        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`);
+        if(userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),${transactionSettings()}`,[userId]);
+        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true),${transactionSettings()}`);
         await client.query("SET LOCAL ROLE service_role");
         gatewayStarted=true; const value=await query(client);
         committing=true; await client.query("COMMIT"); begun=false;
@@ -136,8 +137,8 @@ async function centerOpenCall<T>(userId: string | null, query: (client: Client) 
       let begun = false, committing = false, gatewayStarted = false;
       try {
         await client.query("BEGIN"); begun = true;
-        if (userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`, [userId]);
-        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`);
+        if (userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),${transactionSettings()}`, [userId]);
+        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true),${transactionSettings()}`);
         await client.query("SET LOCAL ROLE service_role");
         gatewayStarted = true; const value = await query(client);
         committing = true; await client.query("COMMIT"); begun = false;
