@@ -88,8 +88,9 @@ BEGIN
  IF coalesce(app.helper_reads_from(r.setup_id,r.user_id,p_version)<=p_at,false) IS NOT TRUE THEN
   -- An edit that may not be read still ends the draft made from the words before it.
   IF p_edit THEN
-   PERFORM app.helper_draft_close(x.id,'replaced') FROM app.helper_drafts x WHERE x.setup_id=r.setup_id AND x.user_id=r.user_id AND x.closed_at IS NULL
-    AND EXISTS (SELECT 1 FROM app.helper_draft_sources s WHERE s.draft_id=x.id AND s.message_hash=p_message_hash AND s.said_at<=p_at);
+   SELECT x.id INTO v_id FROM app.helper_drafts x WHERE x.setup_id=r.setup_id AND x.user_id=r.user_id AND x.closed_at IS NULL
+    AND EXISTS (SELECT 1 FROM app.helper_draft_sources s WHERE s.draft_id=x.id AND s.message_hash=p_message_hash AND s.said_at<=p_at) FOR UPDATE;
+   IF v_id IS NOT NULL THEN PERFORM app.helper_draft_close(v_id,'replaced'); END IF;
   END IF;
   RETURN NULL;
  END IF;
