@@ -188,7 +188,7 @@ export async function commitImportBatch(
       reported = done;
       onProgress?.(done, total);
     };
-    const write = () => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
+    const write = async () => await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
       const region = await loadImportRegion(client, session.orgId);
       const parsed = validateImportRows(rows, undefined, region, input.sameOwners);
       if (!parsed.length) return { totals: totalsFromPlans([], fileName, false), saved: false };
