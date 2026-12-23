@@ -112,6 +112,47 @@ test("a tenant's report holds one database connection at a time and continues th
   }
 });
 
+test("reports at the same moment each get their own number, and a refused one uses none up", async () => {
+  const title = `測試同時${Date.now()}`;
+  const [first, second] = [tenant(USERS.tenant2), tenant(USERS.tenant)];
+  try {
+    for (const actor of [first, second]) actor.sessionId = await withClient((c) => insertTestAuthSession(c, actor.userId));
+    const leases = new Map([[first, (await leaseFor(first.userId)).id], [second, (await leaseFor(second.userId)).id]]);
+    const report = (session: Session, visit?: Parameters<typeof createTicket>[2]) =>
+      createTicket(session, { leaseId: leases.get(session)!, category: "plumbing", title, description: "漏水" }, visit);
+    const highest = async () => Number((await query<{ n: string }>("SELECT coalesce(max(ticket_number), 1000)::text AS n FROM maintenance_tickets WHERE org_id = $1", [ORG])).rows[0].n);
+    // Refused last, after its number was read and its repair written.
+    const refused = (session: Session) => assert.rejects(report(session, { requestId: "not-a-request", choice: "authorised_entry", slots: [] }),
+      (error) => error instanceof FlowError && error.key === "errors.notFound");
+    const before = await highest();
+    // All six stand at the company's number lock before the first one may read a number.
+    const all = await withClient(async (gate) => {
+      await gate.query("BEGIN");
+      await gate.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`tickets:${ORG}`]);
+      const running = Promise.allSettled([report(first), report(second), refused(first), report(second), report(first), report(second)]);
+      let waiting = 0;
+      for (let i = 0; i < 200 && waiting < 6; i++) {
+        waiting = Number((await gate.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)).rows[0].n);
+        if (waiting < 6) await new Promise((done) => setTimeout(done, 50));
+      }
+      await gate.query("COMMIT");
+      const results = await running;
+      assert.equal(waiting, 6);
+      return results;
+    });
+    assert.deepEqual(all.map((r) => r.status === "rejected" ? String(r.reason) : r.status), Array(6).fill("fulfilled"));
+    const numbers = async () => (await query<{ n: number }>("SELECT ticket_number AS n FROM maintenance_tickets WHERE org_id = $1 AND title = $2 ORDER BY 1", [ORG, title])).rows.map((row) => Number(row.n) - before);
+    assert.deepEqual(await numbers(), [1, 2, 3, 4, 5]);
+    await refused(second);
+    await report(first);
+    assert.deepEqual(await numbers(), [1, 2, 3, 4, 5, 6]);
+  } finally {
+    await cleanup(title);
+    await query("DELETE FROM auth_sessions WHERE id = ANY($1::uuid[])", [[first, second].map((s) => s.sessionId).filter((id) => /^[0-9a-f-]{36}$/.test(id))]);
+  }
+});
+
 test("tenants see only their own repairs; staff can record cost, vendor, dates, comments, photos, and a draft expense link", async () => {
   const title = `測試修繕${Date.now()}`;
   const wang = await leaseFor(USERS.tenant2);
