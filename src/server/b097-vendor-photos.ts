@@ -45,16 +45,16 @@ export async function refuseVendorUploadOn(client: Client, hash: string, path: s
     [hash, brandV2Enabled(), photoFileId(path), path])).rows[0].company;
 }
 /** Nothing of a refused file is kept. Always throws. */
-export async function discardVendorUpload(company: string, path: string, remove: Remove = deleteRepairObject): Promise<never> {
-  await deletePicture(photoFileId(path)!, path, remove).catch(error => logServerError("vendor_photo_delete", error));
+export async function discardVendorUpload(company: string, path: string): Promise<never> {
+  await deletePicture(photoFileId(path)!, path, deleteRepairObject).catch(error => logServerError("vendor_photo_delete", error));
   throw over(company);
 }
 /** Before an upload is looked at. The caller has checked that this link may use this path. */
-export async function refuseVendorUpload(hash: string, path: string, remove?: Remove) {
+export async function refuseVendorUpload(hash: string, path: string) {
   const company = await svc(null, client => refuseVendorUploadOn(client, hash, path)).catch(error => {
     throw sqlState(error) === "42501" ? new FlowError("errors.notFound") : error;
   });
-  if (company !== null) await discardVendorUpload(company, path, remove);
+  if (company !== null) await discardVendorUpload(company, path);
 }
 
 /** 「移除」. Throws FlowError("errors.notFound") when the bearer is not admitted or the photo is not theirs (nothing changed). */

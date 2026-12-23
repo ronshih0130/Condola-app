@@ -281,7 +281,31 @@ import { estimateDay } from "@/lib/b066-estimate";
         }
         return source;
       };
-      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(source)))))))
+      // Spec-Change: VEN-29-AC4a (CoS and Design 2026-12-23): how many photos go along, above the two buttons that finish the job, and
+      // the sentence where the upload was once none can be added. Undo exactly those edits first.
+      const withoutPhotoSentences = (source: string) => {
+        for (const [before, after] of [
+          [`    failed: t("i_repair_photo_failed"),
+    over: t("i_vendor_photos_over"),
+  };
+  // VEN-29-AC4a: above each button that finishes the job, while photos wait to be sent with it.
+  const photosGo = job.unsentPhotos
+    ? <p data-testid="vendor-photos-go">{t(job.unsentPhotos === 1 ? "i_vendor_photo_goes" : "i_vendor_photos_go", { n: job.unsentPhotos })}</p> : null;
+`, `    failed: t("i_repair_photo_failed"),
+  };
+`],
+          [`    const upload = job!.photosOver !== undefined
+      ? <p data-testid="vendor-photos-over">{t("i_vendor_photos_over", { company: job!.photosOver })}</p> : (
+`, "    const upload = (\n"],
+          ["            {photosGo}\n", ""],
+          ["          {photosGo}\n", ""],
+        ]) {
+          assert.equal(source.split(before).length, 2, `exact reviewed VEN-29-AC4a edit occurs once: ${before}`);
+          source = source.replace(before, after);
+        }
+        return source;
+      };
+      const withoutReviewedAdditions = (source: string) => withoutB064(withoutB095(withoutB119(withoutRmReopen(withoutVen01(withoutPlt55Pr4(withoutVisitWaits(withoutPhotoSentences(source))))))))
         // B-066 (VEN-19-AC1, AC8, AC10, AC11): one import and one prop spread from the same case read.
         .replace('import { b066CaseProps } from "@/server/b066-estimate-versions";\n', "")
         .replace(' {...b066CaseProps(vendorCase.value)} /> :', ' /> :')

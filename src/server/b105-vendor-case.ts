@@ -245,9 +245,11 @@ export async function decideVendorCase(token: string, input: DecisionInput): Pro
  * A rejected object is never deleted here: a check-then-delete cannot be serialized with a concurrent valid
  * confirm of the same path (its byte check may already have passed), so deleting could remove bytes a recorded
  * attachment uses. An unreferenced object stays in the private bucket until a storage orphan sweep removes it.
+ * An upload refused because the work order was reported is noted on the locked repair first and can't be attached any more, so
+ * its picture is deleted (./b097-vendor-photos).
  */
 export type CasePhotoInput = { path: string; fileName: string; mime: string; size: number; uploadToken: string };
-type CasePhotoDeps = { inspect?: typeof inspectRepairObject; remove?: (path: string) => Promise<boolean> };
+type CasePhotoDeps = { inspect?: typeof inspectRepairObject };
 
 export async function confirmVendorCasePhoto(token: string, phase: CasePhase, input: CasePhotoInput, deps: CasePhotoDeps = {}) {
   if (!vendorTokenAcceptable(token) || (phase !== "before" && phase !== "after")) throw new FlowError("errors.notFound");
@@ -264,7 +266,7 @@ export async function confirmVendorCasePhoto(token: string, phase: CasePhase, in
   if (!fileId || !isTicketPhotoPath(input.path, job.org_id, job.ticket_id)
     || !vendorUploadGrantMatches(hash, job.ticket_id, input.path, input.uploadToken ?? "")) throw new FlowError("errors.forbidden");
   // VEN-29-AC4a: reported from another page meanwhile. This page then says so; nothing of the file is kept.
-  await refuseVendorUpload(hash, input.path, deps.remove);
+  await refuseVendorUpload(hash, input.path);
   if (stage === "closed") throw new FlowError("errors.notFound");
   const meta = assertPhotoMeta({ fileName: input.fileName, mime: input.mime, size: input.size });
   const stored = await (deps.inspect ?? inspectRepairObject)(input.path);
@@ -283,7 +285,7 @@ export async function confirmVendorCasePhoto(token: string, phase: CasePhase, in
     if (denied(error)) throw new FlowError("errors.notFound");
     throw error;
   }
-  if (result.status === "rejected_reported" && result.company !== undefined) return discardVendorUpload(result.company, input.path, deps.remove);
+  if (result.status === "rejected_reported" && result.company !== undefined) return discardVendorUpload(result.company, input.path);
   if (result.status === "rejected_limit") throw new FlowError("errors.photoLimit");
   if (result.status !== "recorded" || !result.id) throw new FlowError("errors.required");
   return result.id;
