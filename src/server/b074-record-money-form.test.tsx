@@ -5,7 +5,11 @@ import { launchMountedBrowser } from "./mounted-browser";
 type Harness = { calls: { url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> }[]; result: unknown; httpStatus?: number; next?: unknown[]; refreshes: number; uuidCount: number };
 
 // The flows route answers 200 {ok:true,result}, 400/403 {ok:false,error}; window.httpStatus overrides (a 5xx, a proxy).
-const FETCH_STUB = `window.fetch=async(url,options)=>{window.calls.push({url,...options,body:JSON.parse(options.body)});if(window.result==='throw')throw Error('offline');
+// MGT-200: the note under the date asks its own route; that request is kept apart from the saves.
+const FETCH_STUB = `window.asked=[];window.fetch=async(url,options)=>{if(url==='/api/payments/report-month'){const body=JSON.parse(options.body);window.asked.push(body);
+    const month=window.months?.[body.leaseId+body.day];if(month==='wait')await new Promise(done=>{window.answer=done});if(month==='fail')throw Error('offline');
+    return {ok:month!=='refused',json:async()=>({month:month==='wait'?'2027-02':month??null})}}
+  window.calls.push({url,...options,body:JSON.parse(options.body)});if(window.result==='throw')throw Error('offline');
   const r=window.result;const status=window.httpStatus??(r&&r.ok===true?200:r&&r.error==='errors.forbidden'?403:400);
   return {status,json:async()=>{if(r==='badjson')throw SyntaxError('not json');return r}}};`;
 
@@ -186,4 +190,31 @@ test("Gemini review: an unreadable or 5xx answer is uncertain; the done view and
   assert.equal(await page.evaluate(() => (window as unknown as Harness).refreshes), 2);
   await page.getByRole("button", { name: "再記一筆" }).click();
   assert.equal(await page.getByTestId("record-money-empty").textContent(), "目前沒有待收的租約。");
+});
+
+test("MGT-200-AC1: the note under 收到日期 follows the lease and the date, never blocks, and the saved month is the real one", { timeout: 120000 }, async t => {
+  const page = await mount(t, `import React from 'react'; import {createRoot} from 'react-dom/client';
+    import {RecordMoneyForm} from './src/components/v3/m/record-money/form';
+    window.calls=[];window.refreshes=0;window.months={'a2026-11-30':'2026-12','a2026-10-31':'wait','a2026-09-30':'fail','a2026-08-31':'refused'};window.result={ok:true,result:{reportMonth:'2027-01'}};
+    ${FETCH_STUB}
+    const choices=[{leaseId:'a',tenant:'甲',spaceLabel:'101',propertyName:'測試物件',currency:'TWD',balanceMinor:200000,paidMinor:0},{leaseId:'b',tenant:'乙',spaceLabel:'102',propertyName:'測試物件',currency:'TWD',balanceMinor:200000,paidMinor:0}];
+    createRoot(document.getElementById('root')).render(<RecordMoneyForm choices={choices} today="2026-12-05" initialLeaseId="a" cancelHref="/m" endpoint="/api/flows/recordPayment"/>);`);
+  const date = page.getByLabel("收到日期（必填）"), lease = page.getByLabel("租客"), note = page.getByTestId("payment-month-note");
+  const asked = (n: number) => page.waitForFunction(k => (window as unknown as { asked: unknown[] }).asked.length === k, n);
+  await date.waitFor(); await asked(1);
+  assert.equal(await note.count(), 0, "an open month says nothing");
+  await date.fill("2026-11-30"); await note.waitFor();
+  assert.equal(await note.textContent(), "11 月的屋主報表不會再變動。請照實填寫日期，此筆款項會計入 12 月的報表。");
+  assert.equal(await page.getByRole("alert").count(), 0, "a note, not an error");
+  // Another lease, a slow answer that arrives after the date changed, no connection and a refusal: nothing is said.
+  await lease.selectOption("b"); await asked(3); assert.equal(await note.count(), 0);
+  await lease.selectOption("a"); await note.waitFor();
+  await date.fill("2026-10-31"); await asked(5); assert.equal(await note.count(), 0);
+  for (const [day, n] of [["2026-09-30", 6], ["2026-08-31", 7]] as const) { await date.fill(day); await asked(n); }
+  await page.evaluate(() => (window as unknown as { answer: () => void }).answer());
+  await page.waitForTimeout(50); assert.equal(await note.count(), 0);
+  await date.fill("2026-11-30"); await note.waitFor();
+  await page.getByLabel("金額（必填）").fill("2000"); await page.getByRole("button", { name: "儲存" }).click();
+  // December was issued in the meantime: the saved payment counts in January, and both months show their year.
+  assert.equal(await page.getByTestId("payment-month-saved").textContent(), "2026 年 11 月的屋主報表不會再變動，此筆款項因此計入 2027 年 1 月的報表。");
 });

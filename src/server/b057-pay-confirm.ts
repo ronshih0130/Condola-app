@@ -4,6 +4,7 @@ import { FlowError, logServerError } from "./errors";
 import { confirmPlanOn, type ConfirmPlan } from "./mgt195-confirm-plan";
 import { requireOrgScope } from "./org-guard";
 import { ALLOCATION_INVOICES, type AllocationInvoice } from "./payment-allocation";
+import { paymentReportMonthSql } from "./payment-report-month";
 import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
@@ -23,6 +24,8 @@ export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden"
   last5: string | null; note: string | null; place: string; tenant: string | null;
   /** MGT-195-AC1: the bills this report will pay. Absent when it is no longer waiting, or no bills can take the amount. */
   plan?: ConfirmPlan;
+  /** MGT-200-AC1: the later month (YYYY-MM) this payment counts in: what confirming it now would give, or what was saved. */
+  reportMonth?: string | null;
   proxyOwner?: string;
   proxyOwnerContactId?: string;
 };
@@ -38,7 +41,8 @@ const STATUSES: readonly string[] = ["submitted", "confirmed", "rejected", "reve
  * org-scoped payments.payer_contact_id join as the report list (b3-money-month.ts), so a co-tenant's report names the
  * co-tenant, not the primary tenant (payment review 2). */
 export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.amount_minor::text AS "amountMinor", p.currency,
- p.paid_on::text AS "paidOn", p.payer_account_last5 AS last5, nullif(btrim(coalesce(p.reference, '')), '') AS note,
+ p.paid_on::text AS "paidOn", to_char(CASE WHEN p.status = 'submitted' THEN ${paymentReportMonthSql("p.org_id", "p.property_id", "p.currency", "p.paid_on")}
+   ELSE p.report_month END, 'YYYY-MM') AS "reportMonth", p.payer_account_last5 AS last5, nullif(btrim(coalesce(p.reference, '')), '') AS note,
  pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
  FROM payments p
  JOIN leases l ON l.id = p.lease_id AND l.org_id = p.org_id
@@ -62,7 +66,7 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
     return await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "pay.record", async () => {
-        const row = (await client.query<{ id: string; status: string; amountMinor: string; currency: string; paidOn: string; last5: string | null; note: string | null; place: string; tenant: string | null }>(
+        const row = (await client.query<{ id: string; status: string; amountMinor: string; currency: string; paidOn: string; reportMonth: string | null; last5: string | null; note: string | null; place: string; tenant: string | null }>(
           PAY_CONFIRM_SQL, [admitted.orgId, paymentId])).rows[0];
         if (!row) return { state: "not_found" as const };
         const available = (await client.query<{ present: boolean }>(

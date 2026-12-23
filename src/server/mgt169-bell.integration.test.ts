@@ -487,11 +487,12 @@ test("OWN-38-AC6: all send flags ON, collecting owner confirms with zero outboun
       await assertRemindersClosed();
       const after=await fingerprint(),diff=changed(before,after);
       t.diagnostic(`OWN-38 AC6 tables changed: ${diff.join(", ")}`);
+      // app.owner_month_guards is the lock row that keeps an owner's report from being issued meanwhile (MGT-200).
       // Only financial records, immutable attribution, audit, OPR closure, quiet source
       // and payer's in-app bell may change. The two B010 tables are not queues:
       // verify their exact owner-direct receipt and in-app-only source below.
       const confirmationRecords=["app.b010_payment_confirmations","app.b010_source_events"];
-      const allowed=[...BELL_WRITES,...confirmationRecords,"app.b017_old_source_transactions","app.m176_payment_attributions","app.owner_payment_reminders",
+      const allowed=[...BELL_WRITES,...confirmationRecords,"app.b017_old_source_transactions","app.m176_payment_attributions","app.owner_month_guards","app.owner_payment_reminders",
         "public.invoices","public.payment_allocations","public.ledger_transactions","public.ledger_entries"];
       for(const table of OUTBOUND)assert.ok(before.has(table),`${table} exists`);
       assert.deepEqual(diff.filter(table=>!allowed.includes(table)),[]);

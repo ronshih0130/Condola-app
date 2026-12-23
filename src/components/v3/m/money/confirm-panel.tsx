@@ -5,6 +5,7 @@ import { dictionary, makeT, type Locale } from "../../../../i18n";
 import { ownStatusCopy } from "../../../../i18n/lanes/brand-v3-own-status";
 import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { mgt195Copy } from "../../../../i18n/lanes/brand-v3-mgt195";
+import { latePaymentText } from "../../../../i18n/lanes/brand-v3-late-payment";
 import { payConfirmCopy } from "../../../../i18n/lanes/brand-v3-pay-confirm";
 import type { ConfirmPlan } from "../../../../server/mgt195-confirm-plan";
 import type { PayConfirmPanel } from "../../../../server/b057-pay-confirm";
@@ -61,6 +62,9 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
   const proxyCopy = ownStatusCopy(locale);
   const failed = proxy && error === "errors.proxySaveFailed";
   const label = proxy ? failed ? c.retry : c.proxyConfirm : c.confirm;
+  // MGT-200-AC1: under the date. Before confirming it is a note; on a confirmed payment, the month it really counts in.
+  const late = panel.state === "ready" && panel.reportMonth && (panel.status === "submitted" || panel.status === "confirmed")
+    ? <p className="v3-ops-note" data-testid="payment-month-note">{latePaymentText(locale, panel.status === "submitted" ? "note" : "saved", panel.paidOn, panel.reportMonth)}</p> : null;
   const heading = proxy ? proxyCopy.proxyTitle : c.title;
   const title = panel.state === "ready" && panel.tenant ? `${heading}．${displaySampleName(panel.tenant)}` : heading;
   // eslint-disable-next-line @next/next/no-css-tags
@@ -73,7 +77,7 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
           {proxy && <><dt>{makeT(locale)("i_owner")}</dt><dd>{displaySampleName(panel.proxyOwner!)}</dd></>}
           {panel.plan && <PlanRows plan={panel.plan} amountMinor={panel.amountMinor} currency={panel.currency} locale={locale} />}
           <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
-          <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}</dd>
+          <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}{late}</dd>
           <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
           <dt>{c.note}</dt><dd>{panel.note ?? "—"}</dd>
         </dl>{failed && <p className="v3-ops-fail" role="alert">{mgt169Copy(locale).saveFailed}</p>}</>} />
@@ -90,8 +94,8 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
       <dl className="v3-ops-kv" data-testid="pay-confirm-rows">
         {proxy && <><dt>{makeT(locale)("i_owner")}</dt><dd>{displaySampleName(panel.proxyOwner!)}</dd></>}
         {panel.plan && <PlanRows plan={panel.plan} amountMinor={panel.amountMinor} currency={panel.currency} locale={locale} />}
-          <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
-        <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}</dd>
+        <dt>{c.amount}</dt><dd>{moneyLabel(panel.amountMinor, panel.currency, locale)}</dd>
+        <dt>{c.date}</dt><dd>{formatDate(panel.paidOn, locale, session.calendar, dictionary(locale))}{late}</dd>
         <dt>{c.last5}</dt><dd>{panel.last5 ?? "—"}</dd>
         <dt>{c.note}</dt><dd>{panel.note ?? "—"}</dd>
       </dl>
