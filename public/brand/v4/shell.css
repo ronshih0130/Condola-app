@@ -137,3 +137,13 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 dialog h3 { margin:20px 0 4px; font-size:var(--fs-text); font-weight:600; }
 .b4.b4.b4.b4 #property-history { scroll-margin-top:80px; }
 .b4.b4.b4.b4 .b4-more { display:inline-flex; align-items:center; gap:4px; min-height:44px; }
+
+/* 今天 */
+.b4.b4.b4.b4 .b4-today { display:grid; gap:28px; max-width:760px; }
+.b4.b4.b4.b4 .b4-today section > .b4-h2 { margin-bottom:8px; }
+.b4.b4.b4.b4 .b4-today-row { display:block; min-height:44px; color:inherit; text-decoration:none; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-today-row:hover b { text-decoration:underline; }
+.b4.b4.b4.b4 .b4-today-miss { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; min-height:62px; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-today .b4-fold > summary { display:flex; justify-content:space-between; gap:12px; }
+.b4.b4.b4.b4 .b4-today .b4-fold > .b4-list { margin-bottom:16px; }
+.b4.b4.b4.b4 .b4-today a.b4-month { color:inherit; text-decoration:none; }
