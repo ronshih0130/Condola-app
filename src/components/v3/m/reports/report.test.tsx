@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { IncomeReportView, ReportSkeleton, reportHref } from "./report";
 import { incomeReportCopy } from "../../../../i18n/lanes/brand-v3-report";
 import type { IncomeReportReady } from "../../../../server/b3-income-report";
+import { incomeReportCsv } from "../../../../server/b3-income-report-csv";
 import type { Session } from "../../../../server/types";
 Object.assign(globalThis, { React });
 const s: Session = { orgId: "org", userId: "user", sessionId: "session", liveOrgId: "org", environment: "live", kind: "staff", role: "accountant",
@@ -61,4 +62,20 @@ test("early rent and unallocated payments appear only in separate sections with 
       assert.ok(aside.includes(text), text);
     assert.ok(html.includes(c.hint));
   }
+});
+
+test("MGT-198-AC8m: a correction stands among the expenses with its sign and opens the expense; a sentence under the total says how much", () => {
+  const row = { ...data.rows[0], key: "correction", kind: "expenseCorrection" as const, item: "Synthetic cost", amountMinor: "-5400000", sourceAmountMinor: "-5400000", sourceId: "expense-source", paidOn: null, leaseId: null, serviceMonthStart: null };
+  const corrected: IncomeReportReady = { ...data, count: 2, totals: [{ ...data.totals[0], incomeMinor: "0", expenseMinor: "-5400000", netMinor: "5400000", correctionMinor: "-5400000" }], rows: [data.rows[0], row] };
+  const html = renderToStaticMarkup(<IncomeReportView session={s} input={{}} data={corrected} />), main = html.slice(0, html.indexOf("<aside"));
+  assert.ok(main.includes("<td>支出 · 更正：Synthetic cost</td>")); assert.ok(main.includes("−NT$54,000</td>"));
+  assert.ok(main.includes('href="/m/expenses/expense-source"'));
+  assert.ok(main.includes("支出 −NT$54,000，")); assert.ok(main.includes("支出包含先前支出的更正，合計 −NT$54,000。"));
+  assert.ok(!renderToStaticMarkup(<IncomeReportView session={s} input={{}} data={data} />).includes("report-v3-corrections"));
+  const more = { ...corrected, totals: [{ ...corrected.totals[0], correctionMinor: "540000" }], rows: [{ ...row, amountMinor: "540000" }] };
+  const en = renderToStaticMarkup(<IncomeReportView session={{ ...s, locale: "en" }} input={{}} data={more} />);
+  assert.ok(en.includes("Correction: Synthetic cost")); assert.ok(en.includes("+NT$5,400</td>"));
+  assert.ok(en.includes("Expenses include corrections of earlier expenses, +NT$5,400 in total."));
+  const csv = incomeReportCsv(corrected, "zh-TW").split("\r\n")[2];
+  assert.ok(csv.startsWith('"支出","2030-05-01","更正：Synthetic cost"'), csv); assert.ok(csv.includes('"-54000.00","expense-source"'), csv);
 });

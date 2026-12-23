@@ -172,7 +172,7 @@ test('collects a sorted serial batch after explicit RLS batches and keeps it in 
   assert.deepEqual(rlsCommands('rls', lists).at(-1), [...batch.prefix, ...files]);
   assert.equal(rlsCommands('rls:b021-base', lists).length, 1);
 
-  for (const name of ['run-test-lists.mjs', 'test-chunks.mjs', 'rls-shards.mjs', 'ci-shard-rls.mjs']) {
+  for (const name of ['run-test-lists.mjs', 'test-chunks.mjs', 'rls-shards.mjs', 'ci-shard-rls.mjs', 'ci-db-lanes.mjs']) {
     copyFileSync(new URL(name, import.meta.url), new URL(`scripts/${name}`, root));
   }
   const mac = execFileSync(process.execPath, ['scripts/rls-shards.mjs', '--list'], {

@@ -121,6 +121,7 @@ export const withB117UiEdits = once("ui.tsx", B117_UI_EDITS);
 // Spec-Change: MGT-200 — the roster also lists the former owner a late payment counts for (latePaymentOwnerSql).
 // Spec-Change: MGT-200-AC7 — the roster asks app.owned_in_month, the function the rule of the first report asks too; the same owners as before.
 // Spec-Change: MGT-213-AC1 — the PDF source passes on the date of a cost; only a Brand 3.0 PDF shows it.
+// Spec-Change: MGT-198-AC8h — the PDF source passes on every field of a line, so the PDF has the correction's sentence like the page. The rest is the same.
 // R3 / D8: only the roster and detail/property blocks gain per-row refusal.
 function withStatementVersionEdits(text: string) {
   const current = readFileSync("src/server/queries.ts", "utf8");
@@ -129,7 +130,7 @@ function withStatementVersionEdits(text: string) {
     ["import { ownerPropertyScope", "import { effectiveReadOptions", "61f3b1630ddb8229fd5368be80ded85ebdf046927d1237e65d8c4d5ea302cde5", "d522d43b53f97152997c48e74e4196a8c62de8c84f1a852253e7560618d77208"],
     ["export async function listStatements", "export async function rentRoll", "7b2c0204bebc4fd78dcb55a145b6ec3f5bbfb2d6a863ce1f61c3994fa363246b", "b733e54a0275044c19c82680f6ed5a6035847746e185d0561b8342e380dd72f5"],
     ["export async function statementDetail", "export async function listTicketProperties", "58af93c30a099a5522f12f88c594e6a71fa2c65dc83e498cb36c7d89c6034653", "e64321b28c1356c6c21d02a3bd4efa8b1540ef8a9be2d7ad6275414d14f26097"],
-    ["export async function statementPdfSource", "export async function counts", "5c7ea7c2f4ddc9b31994f94e3d62a771bbac43c2d8280c7f14856a3b210b5fc5", "b9610bf6bdc16c40d13375cb9c68ebf1b0624abfbb75f1229ca470433d987a6a"],
+    ["export async function statementPdfSource", "export async function counts", "5c7ea7c2f4ddc9b31994f94e3d62a771bbac43c2d8280c7f14856a3b210b5fc5", "a207d0218e8aeecd8cceaba225f24e5c52c9f1c7e7b6d141b5f15316ecb08812"],
   ]) {
     const block = (s: string) => s.slice(s.indexOf(start), s.indexOf(end, s.indexOf(start)));
     if (hash(block(text)) !== before || hash(block(current)) !== after) throw new Error("Unreviewed statement edit at " + start);

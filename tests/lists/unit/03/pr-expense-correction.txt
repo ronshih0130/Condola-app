@@ -1,0 +1,5 @@
+tsx --test --test-force-exit
+src/server/statement-corrections.test.ts
+src/server/correction-notes.test.ts
+src/server/expense-correction-view.test.tsx
+src/server/expense-correction-page.test.tsx
