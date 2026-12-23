@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-133-AC2a (CoS 2026-12-23): invitations gains the nullable column invited_name, the name an administrator typed for a colleague (team invitations only, 1 to 100 characters, checked), and public.fn_audit_invitations is replaced by the same body with invited_name removed from both logged copies of the row. Same signature, SECURITY DEFINER, search_path, owner and trigger. No policy, grant, backfill or flag change. The existing row policy team_read applies to the name as to the Email today: any active member of the company can read the row in the database; in the app the team list refuses roles without team.manage. The app that runs before this release never writes the column."
+}
