@@ -20,6 +20,7 @@ export function ExpenseForm({
   lockFinancial,
   submitLabel,
   locale,
+  monthNote = true,
 }: {
   action: (formData: FormData) => void | Promise<void>;
   properties: Option[];
@@ -39,6 +40,8 @@ export function ExpenseForm({
   lockFinancial: boolean;
   submitLabel: string;
   locale: Locale;
+  /** Off where saving doesn't place the expense in an owner's month: a draft, or one the owner doesn't pay. */
+  monthNote?: boolean;
 }) {
   const t = useT();
   const [propertyId, setPropertyId] = useState(defaults.propertyId);
@@ -125,7 +128,8 @@ export function ExpenseForm({
           required
           disabled={lockFinancial}
         />
-        {lockFinancial ? null : <PaymentMonthNote locale={locale} of={{ propertyId }} day={incurredOn} />}
+        {/* A saved expense keeps its month until its date or property changes. */}
+        {lockFinancial || !monthNote || (defaults.id && propertyId === defaults.propertyId && incurredOn === defaults.incurredOn) ? null : <PaymentMonthNote locale={locale} of={{ propertyId }} day={incurredOn} />}
       </div>
       <div className="fg">
         <label className="f">{t("i_expense_vendor")}</label>

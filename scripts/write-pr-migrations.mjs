@@ -1243,6 +1243,10 @@ const added = {
     addOnly: false,
     reason: "MGT-200 (CoS 2026-12-22): adds the nullable column payments.report_month with a check and a partial index (no row is changed: empty means the month of the real date), and two functions for staff and service_role: app.property_owners_on (invoker) and app.payment_report_month (definer, checks the caller's role). Patches app.statement_document in place after checking that the replaced line stands there exactly once; signature, owner and grants stay.",
   },
+  "supabase/migrations/20261231235441_mgt200_first_owner_report.sql": {
+    addOnly: false,
+    reason: "MGT-200-AC7 (CoS 2026-12-22): money from before an owner's first report counts in that report. Adds app.owned_in_month (plain rule), app.owner_report_start (invoker), app.open_month_from (definer) and app.owner_first_report_items (definer, answers only the owner of that issued report). Replaces app.preview_open_month and app.payment_report_month with the same signatures, owners, role checks and grants. No table change, no backfill, no flag change.",
+  },
 };
 
 const functions = [

@@ -552,9 +552,9 @@ export async function updateExpense(session: Session, expenseId: string, input: 
     const property = await loadProperty(client, session.orgId, fields.propertyId, sameTarget);
     const unitId = await loadUnit(client, session.orgId, fields.propertyId, fields.unitId, sameTarget);
     if (sameProperty) property.currency = current.currency;
-    // The same date and property keep the month they were given; anything else is placed again.
+    // The same date and property keep the month they were given; anything else is placed again. A draft is placed when it is approved.
     const reportMonth = sameProperty && incurred === current.incurred_on ? current.report_month
-      : current.bill_to !== "owner" ? null : await firstReportMonth(client, { orgId: session.orgId, propertyId: fields.propertyId, currency: property.currency, day: incurred });
+      : current.bill_to !== "owner" || expenseCanBeApproved(current.status) ? null : await firstReportMonth(client, { orgId: session.orgId, propertyId: fields.propertyId, currency: property.currency, day: incurred });
     if (monthIsClosed(reportMonth ?? incurred, closed)) throw new FlowError("errors.monthClosed");
     const financial =
       fields.amount !== Number(current.amount_minor) ||
@@ -757,8 +757,8 @@ export async function approveExpense(session: Session, expenseId: string) {
     // Until approval the payer is the one now chosen on the repair, whoever changed it there.
     current.bill_to = (await maybe<{ payer: string }>(client,
       `SELECT cost_bearer::text AS payer FROM maintenance_tickets WHERE org_id = $1 AND expense_id = $2`, [session.orgId, expenseId]))?.payer ?? current.bill_to;
-    current.report_month = current.bill_to !== "owner" ? null : current.report_month
-      ?? await firstReportMonth(client, { orgId: session.orgId, propertyId: current.property_id, currency: current.currency, day: current.incurred_on });
+    current.report_month = current.bill_to !== "owner" ? null : current.period_start ? current.report_month
+      : await firstReportMonth(client, { orgId: session.orgId, propertyId: current.property_id, currency: current.currency, day: current.incurred_on });
     const closed = await closedThrough(client, session.orgId);
     if (monthIsClosed(countsIn(current), closed)) throw new FlowError("errors.monthClosed");
     if (current.bill_to === "undecided") throw new FlowError("errors.expensePayerApprove");

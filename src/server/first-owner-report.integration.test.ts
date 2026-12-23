@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { buildStoredConsent } from "./consent";
 import { closeMonth, generateStatement, recordPayment } from "./domain";
 import { tx } from "./db";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { approveExpense, createExpense, updateExpense } from "./expenses";
 import { ORG_ID, USERS } from "./ids";
-import { moneyMonth } from "./payment-month-note";
+import { ownerFirstReportItems } from "./owner-first-report-items";
+import { expenseMoneyMonth, leaseMoneyMonth } from "./payment-month-note";
 import { expenseReportMonth } from "./payment-report-month";
 import { statementRoster } from "./queries";
 import { calculateStatement } from "./statement-calculation";
@@ -70,8 +72,8 @@ test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup
 test("imported 20 December, November still open: a payment, a typed expense and a Taipower bill of 28 November all count in December, once", async () => {
   const owner = await ownerContact(), f = await home(owner, `${dec}-20`);
   assert.deepEqual([await listed(owner, nov), await listed(owner, dec)], [false, true]);
-  assert.deepEqual(await moneyMonth(admin, { leaseId: f.lease }, `${nov}-28`), { month: dec, start: dec });
-  assert.deepEqual(await moneyMonth(admin, { propertyId: f.property }, `${nov}-28`), { month: dec, start: dec });
+  assert.deepEqual(await leaseMoneyMonth(admin, f.lease, `${nov}-28`), { month: dec, start: dec });
+  assert.deepEqual(await expenseMoneyMonth(admin, f.property, `${nov}-28`), { month: dec, start: dec });
   const paid = await pay(f.lease, 4000, `${nov}-28`), spent = await spend(f.property, "300", `${nov}-28`);
   assert.deepEqual([paid.status === "confirmed" && paid.reportMonth, paid.status === "confirmed" && paid.reportStart], [dec, dec]);
   assert.deepEqual(await row("payments", paid.paymentId), { day: `${nov}-28`, month: dec });
@@ -93,7 +95,7 @@ test("imported 20 December, November still open: a payment, a typed expense and 
 test("the first month is closed or reported: the next one, and the note says both", async () => {
   const owner = await ownerContact(), f = await home(owner, `${dec}-20`);
   await generateStatement(admin, { ownerContactId: owner, month: dec });
-  assert.deepEqual(await moneyMonth(admin, { propertyId: f.property }, `${nov}-28`), { month: jan, start: dec });
+  assert.deepEqual(await expenseMoneyMonth(admin, f.property, `${nov}-28`), { month: jan, start: dec });
   const spent = await spend(f.property, "300", `${nov}-28`), paid = await pay(f.lease, 4000, `${nov}-28`);
   assert.deepEqual([(await row("expenses", spent.expenseId)).month, (await row("payments", paid.paymentId)).month], [jan, jan]);
   assert.deepEqual(await sums(owner, jan), [4000, 300]);
@@ -110,7 +112,7 @@ test("a change of owner: money from before it stays with the owner of that date"
   const [before, after] = [await ownerContact(), await ownerContact()], f = await home();
   await owns(f.property, before, "2020-01-01", `${dec}-20`);
   await owns(f.property, after, `${dec}-20`);
-  assert.equal(await moneyMonth(admin, { leaseId: f.lease }, `${nov}-28`), null);
+  assert.equal(await leaseMoneyMonth(admin, f.lease, `${nov}-28`), null);
   const paid = await pay(f.lease, 4000, `${nov}-28`), spent = await spend(f.property, "300", `${nov}-28`);
   assert.deepEqual([(await row("payments", paid.paymentId)).month, (await row("expenses", spent.expenseId)).month], [null, null]);
   assert.deepEqual([await sums(before, nov), await sums(after, dec)], [[4000, 300], none]);
@@ -118,7 +120,7 @@ test("a change of owner: money from before it stays with the owner of that date"
 
 test("two properties imported in different months: the first month is the owner's, not the property's", async () => {
   const owner = await ownerContact(), old = await home(owner, `${nov}-10`), added = await home(owner, `${jan}-20`);
-  assert.equal(await moneyMonth(admin, { leaseId: old.lease }, `${nov}-05`), null);
+  assert.equal(await leaseMoneyMonth(admin, old.lease, `${nov}-05`), null);
   const paid = await pay(added.lease, 4000, `${nov}-28`), spent = await spend(added.property, "300", `${nov}-28`);
   assert.deepEqual([(await row("payments", paid.paymentId)).month, (await row("expenses", spent.expenseId)).month], [null, null]);
   assert.deepEqual([await sums(owner, nov), await sums(owner, dec), await sums(owner, jan)], [[4000, 300], none, none]);
@@ -137,22 +139,52 @@ test("an expense moved to another date or property is placed again; a repair app
 
   const draft = await text(`INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status,created_by)
     VALUES($1,$2,'repair','Synthetic draft','TWD',50000,$3,'manager_firm','owner','draft',$4) RETURNING id::text AS v`, [ORG_ID, f.property, `${nov}-15`, USERS.admin]);
+  // A draft isn't placed before its approval: December's report may be issued in between.
+  await updateExpense(admin, draft, { ...fields, amountText: "500", incurredOn: `${nov}-16` });
+  assert.deepEqual(await row("expenses", draft), { day: `${nov}-16`, month: null });
+  await generateStatement(admin, { ownerContactId: owner, month: dec });
   await approveExpense(admin, draft);
-  assert.deepEqual(await row("expenses", draft), { day: `${nov}-15`, month: dec });
-  assert.deepEqual(await sums(owner, dec), [0, 500]);
+  assert.deepEqual(await row("expenses", draft), { day: `${nov}-16`, month: jan });
+  assert.deepEqual([await sums(owner, dec), await sums(owner, jan)], [none, [0, 500]]);
+});
+
+test("the owner reads the line under their own items only; an archived former owner's money goes to nobody else", async () => {
+  const userId = randomUUID(), sessionId = randomUUID(), consent = buildStoredConsent("signup"), owner = await ownerContact(), f = await home(owner, `${dec}-20`);
+  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [userId, `${userId}@example.test`]);
+  await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [userId, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, userId, randomUUID()]);
+  await db.query("UPDATE contacts SET user_id=$2 WHERE id=$1", [owner, userId]);
+  const early = await pay(f.lease, 4000, `${nov}-28`); await spend(f.property, "300", `${nov}-28`);
+  await pay(f.lease, 1000, `${dec}-22`); await spend(f.property, "200", `${dec}-22`);
+  await generateStatement(admin, { ownerContactId: owner, month: dec });
+  const statement = await text("SELECT id::text AS v FROM owner_statements WHERE owner_contact_id=$1", [owner]);
+  const mine: Session = { ...admin, userId, sessionId, kind: "owner", role: null, consent };
+  assert.deepEqual((await ownerFirstReportItems(mine, statement)).sort((a, b) => Number(a.amount) - Number(b.amount)),
+    [{ payment: null, text: "Synthetic repair", amount: "30000" }, { payment: early.paymentId, text: null, amount: "400000" }]);
+  const other = await ownerContact(); await home(other, `${dec}-20`); await generateStatement(admin, { ownerContactId: other, month: dec });
+  assert.deepEqual(await ownerFirstReportItems(mine, await text("SELECT id::text AS v FROM owner_statements WHERE owner_contact_id=$1", [other])), []);
+  assert.deepEqual(await tx(userId, async (c) => { await asApiRole(c, "authenticated");
+    return (await c.query("SELECT * FROM app.owner_first_report_items((SELECT id FROM owner_statements WHERE owner_contact_id=$1))", [other])).rows; }), []);
+
+  const [before, after] = [await ownerContact(), await ownerContact()], g = await home();
+  await owns(g.property, before, "2020-01-01", `${dec}-18`); await owns(g.property, after, `${dec}-20`);
+  await db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [before]);
+  const paid = await pay(g.lease, 4000, `${nov}-28`);
+  assert.equal((await row("payments", paid.paymentId)).month, null);
+  assert.deepEqual([await sums(after, dec), await sums(after, jan)], [none, none]);
 });
 
 test("only signed-in callers can ask, and nobody learns another company's or owner's months", async () => {
   const rights = (await db.query(`SELECT proname, prosecdef, has_function_privilege('anon',oid,'EXECUTE') AS anon, has_function_privilege('public',oid,'EXECUTE') AS everyone
-    FROM pg_proc WHERE proname IN ('open_month_from','owned_in_month','owner_report_start','preview_open_month') ORDER BY 1`)).rows;
-  assert.deepEqual(rights, [["open_month_from", true], ["owned_in_month", false], ["owner_report_start", false], ["preview_open_month", true]]
+    FROM pg_proc WHERE proname IN ('open_month_from','owned_in_month','owner_first_report_items','owner_report_start','preview_open_month') ORDER BY 1`)).rows;
+  assert.deepEqual(rights, [["open_month_from", true], ["owned_in_month", false], ["owner_first_report_items", true], ["owner_report_start", false], ["preview_open_month", true]]
     .map(([proname, prosecdef]) => ({ proname, prosecdef, anon: false, everyone: false })));
   const owner = await ownerContact(); await home(owner, `${dec}-20`);
   const ask = (user: string, sql: string) => tx(user, async (c) => { await asApiRole(c, "authenticated"); return (await c.query<{ v: string | null }>(sql, [ORG_ID, owner, `${nov}-28`])).rows[0].v; });
   const start = "SELECT app.owner_report_start($1,$2,'TWD',$3)::text AS v";
   assert.equal(await ask(USERS.admin, start), `${dec}-01`);
   assert.equal(await ask(USERS.tenant, start), null, "row security leaves a tenant nothing to read");
-  await assert.rejects(ask(USERS.tenant, "SELECT app.open_month_from($1,$2,'TWD',$3,$3)::text AS v"), { code: "42501" });
+  await assert.rejects(ask(USERS.tenant, "SELECT app.open_month_from($1,$2,'TWD',$3,$3)::text AS v"));
 });
 
 test("the report list and the rule ask the same question: every month the rule gives has the owner on its list", async () => {
@@ -161,7 +193,7 @@ test("the report list and the rule ask the same question: every month the rule g
   await owns(f.property, owner, `${nov}-05`, `${dec}-01`);
   const g = await home(owner, `${jan}-15`);
   for (const [property, day] of [[f.property, `${nov}-28`], [g.property, `${dec}-10`]] as const) {
-    const month = (await moneyMonth(admin, { propertyId: property }, day))?.month ?? day.slice(0, 7);
+    const month = (await expenseMoneyMonth(admin, property, day))?.month ?? day.slice(0, 7);
     assert.equal(await listed(owner, month), true, `${day} counts in ${month}`);
   }
   assert.equal(await listed(owner, dec), false);

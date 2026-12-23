@@ -81,4 +81,22 @@ BEGIN
   END LOOP;
   RETURN nullif(v_month, v_own);
 END $$;
+
+-- What an issued report holds from before that owner's first one, for the line under those items. Only for the owner of the report.
+-- The server matches the text and the amount with the report's lines; the text itself is never sent on, it can hold a hidden name.
+CREATE FUNCTION app.owner_first_report_items(p_statement uuid) RETURNS TABLE (payment text, text text, amount text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT i.payment, i.text, i.amount
+    FROM public.owner_statements s CROSS JOIN LATERAL (
+      SELECT p.id::text AS payment, NULL::text AS text, p.amount_minor::text AS amount, p.paid_on AS day, p.property_id FROM public.payments p
+       WHERE p.org_id = s.org_id AND p.report_month = s.period_start AND p.currency = s.currency AND p.status = 'confirmed'
+      UNION ALL SELECT NULL, coalesce(nullif(btrim(e.description), ''), e.category), e.amount_minor::text, e.incurred_on, e.property_id FROM public.expenses e
+       WHERE e.org_id = s.org_id AND e.report_month = s.period_start AND e.currency = s.currency AND e.status IN ('approved','posted') AND e.bill_to = 'owner'
+    ) i
+   WHERE s.id = p_statement AND s.status = 'issued' AND app.is_my_contact(s.owner_contact_id)
+     AND s.owner_contact_id IN (SELECT app.property_owners_on(s.org_id, i.property_id, i.day))
+     AND i.day < app.owner_report_start(s.org_id, s.owner_contact_id, s.currency::text, i.day)
+$$;
+REVOKE ALL ON FUNCTION app.owner_first_report_items(uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION app.owner_first_report_items(uuid) TO authenticated, service_role;
 COMMIT;
