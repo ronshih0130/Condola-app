@@ -138,6 +138,7 @@ test("MGT-201-AC8: a corrected start date decides the deposit again; a recorded 
   assert.equal(await move(id, "2031-02-01"), null);
   assert.equal(await move(id, START), "pending");
   assert.equal(await move(id, "2031-01-01"), null);
+  assert.equal(await move(id, START), "pending", "back to a past date asks again");
 
   // A deposit that was recorded: the first answer stays.
   const recorded = await lease(), c = await h.begin();
