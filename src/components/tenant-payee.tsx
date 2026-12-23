@@ -6,6 +6,8 @@ import type { Session } from "@/server/types";
 
 export async function TenantPayee({ session, leaseId }: { session: Session; leaseId: string }) {
   const view = tenantPayeeDisplay(await tenantPayee(session, leaseId, true));
+  // TEN-59-AC1: nothing about the account for somebody who may not see it.
+  if (view.kind === "denied") return null;
   const t = makeT(session.locale);
   const s = payeeStrings(session.locale);
   if (view.kind === "legacy") {

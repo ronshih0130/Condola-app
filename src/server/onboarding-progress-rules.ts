@@ -15,13 +15,20 @@ export const SETUP_STEPS = [
   { id: "invite", key: "es_TEN_action", perms: INVITE_PERMS },
   { id: "joined", key: "es_setup_joined", perms: INVITE_PERMS },
 ] as const satisfies readonly { id: string; key: string; perms: readonly PermKey[] }[];
+/** MGT-54-AC8, Brand 3.0: company details are no longer a step, and administrators and managers see the same four. */
+export const SETUP_STEPS_V3 = [
+  { id: "property", key: "i_dash_step1", perms: ["props.edit", "props.view"] },
+  { id: "lease", key: "s_f426ede", perms: INVITE_PERMS },
+  { id: "invite", key: "es_TEN_action", perms: INVITE_PERMS },
+  { id: "joined", key: "es_setup_joined", perms: INVITE_PERMS },
+] as const satisfies readonly { id: string; key: string; perms: readonly PermKey[] }[];
 export type SetupDone = readonly [boolean, boolean, boolean, boolean];
 export function firstIncompleteStep(done: SetupDone): 0 | 1 | 2 | 3 | 4 {
   const index = done.findIndex(value => !value);
   return (index === -1 ? 4 : index) as 0 | 1 | 2 | 3 | 4;
 }
-export function setupChecklist(done: SetupDone, completedAt: string | null, can: (key: PermKey) => boolean) {
-  const steps = SETUP_STEPS.flatMap((step, index) => step.perms.every(key => can(key)) ? [{ ...step, index, done: done[index] }] : []);
+export function setupChecklist(done: SetupDone, completedAt: string | null, can: (key: PermKey) => boolean, v3 = false) {
+  const steps = (v3 ? SETUP_STEPS_V3 : SETUP_STEPS).flatMap((step, index) => step.perms.every(key => can(key)) ? [{ ...step, index, done: done[index] }] : []);
   return { steps, completed: steps.filter(step => step.done).length, total: steps.length, completedAt };
 }
 export function readCompletedAt(settings: unknown): string | null {

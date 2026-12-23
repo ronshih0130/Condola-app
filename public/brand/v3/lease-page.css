@@ -51,6 +51,7 @@ html[data-brand="v2"][data-brand-v3] .v3-lease-bill:first-of-type { border-top:0
 html[data-brand="v2"][data-brand-v3] .v3-lease-bill > .num { text-align:right; }
 html[data-brand="v2"][data-brand-v3] .v3-lease-status { display:flex; flex-wrap:wrap; gap:4px; justify-content:flex-end; }
 html[data-brand="v2"][data-brand-v3] .v3-lease-sub { grid-column:1 / -1; text-align:right; color:var(--c-text-2); font-size:14px; }
+html[data-brand="v2"][data-brand-v3] .v3-lease-noreminder { text-align:left; color:var(--c-text); padding-bottom:12px; overflow-wrap:anywhere; }
 html[data-brand="v2"][data-brand-v3] .v3-lease-bill:target { background:var(--c-tint-soft); }
 /* Embedded tabs reuse their built pages; their own crumb and title rows are dropped, as the tab row names them. */
 html[data-brand="v2"][data-brand-v3] .v3-lease-panel :is(.r3mo-crumb,.v3-rnw-crumb,.v3-topup-crumb,.v3-topup-head) { display:none; }

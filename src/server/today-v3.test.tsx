@@ -81,6 +81,7 @@ const todayModule = compile(source("src/components/v3/m/today/today.tsx"), {
   // B-077: the snooze controls render only with turns.snoozes, which these fixtures never set.
   "./snooze": { SnoozeControl: () => null, SnoozedList: () => null, SnoozeProvider: ({ children }: { children: React.ReactNode }) => children },
   // MGT-169-AC5 (harness only, no assertion changed): the no-bill block renders only with monthly.noBills.
+  "../../../../i18n/lanes/brand-v3-setup": requireHere("../i18n/lanes/brand-v3-setup"),
   "../../../../i18n/lanes/brand-v3-mgt172": mgt172, "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../server/b169-paths": paths,
 });
 const TodayPage = todayModule.TodayPage as typeof import("../components/v3/m/today/today").TodayPage;
@@ -395,6 +396,24 @@ test("MGT-210: during set-up the signing rows stand above the checklist, and not
   assert.equal(render({ turns: withSignings(emptyTurns) }), render({ turns: emptyTurns }));
 });
 
+test("MGT-54, Brand 3.0 set-up: a company that already works keeps its rows; the list stands alone only when there are none", () => {
+  const v3 = (step: 0 | 2 | 3): SetupProgress => ({ ...setup(step), v3: true, checklist: setupChecklist([step > 0, step > 1, step > 2, false], null, key => perms.can("admin", key), true) });
+  for (const step of [0, 2, 3] as const) {
+    const html = render({ setup: v3(step) });
+    assert.match(html, /今天有 4 件待你處理/, "SETUP_KEEPS_ROWS"); assert.match(html, /data-testid="today-mine"/); assert.match(html, /data-testid="today-others"/);
+    assert.ok(html.indexOf('data-testid="live-onboarding"') < html.indexOf('data-testid="today-mine"')); assert.match(html, new RegExp(`${step}／4`));
+    assert.doesNotMatch(html, /data-setup-only|v3-today-setup-only|個設定步驟尚未完成/, "the button isn't pinned over the rows");
+    const alone = render({ setup: v3(step), turns: emptyTurns });
+    assert.match(alone, /data-setup-only=""/); assert.match(alone, /個設定步驟尚未完成/); assert.doesNotMatch(alone, /today-mine|today-others|today-clear/);
+  }
+  // A signing alone stays above the list (MGT-210); beside other rows it is one of them.
+  assert.match(render({ setup: v3(2), turns: withSignings(emptyTurns, signing({ mine: true })) }), /data-setup-only=""[^]*sign-company[^]*v3-today-setup-only/);
+  assert.match(render({ setup: v3(2), turns: withSignings(turns, signing({ mine: true })) }), /今天有 5 件待你處理/);
+  // What couldn't be read is not "none".
+  const failed = render({ setup: v3(2), turns: { ...emptyTurns, payments: { state: "unavailable" } } });
+  assert.doesNotMatch(failed, /data-setup-only/); assert.match(failed, /目前無法載入，請再試一次。/); assert.match(failed, /live-onboarding/);
+});
+
 test("MGT-210: signings that wait for others are not repairs in 看全部, and no signing row can be snoozed", () => {
   const many = Array.from({ length: 55 }, (_, i) => signing({ versionId: `b${i}`, companySigner: i % 2 ? "林管理" : null, missing: [{ role: "owner", name: "林屋主" }] }));
   const view = model.todayOverview(withSignings(emptyTurns, ...many));
@@ -561,7 +580,11 @@ test("Today CSS is wholly v3-scoped and reuses tokens; original readers stay byt
   const targetLeases = org.invite_on ? counts.current_leases : counts.unjoined_leases;
   const inviteHref = inviteMode === "no_lease" ? unmappedEntryOk ? "/m/leases/new" : "/m/leases"
     : (org.invite_on ? targetLeases.length > 0 : targetLeases.length === 1) ? \`/m/leases/\${targetLeases[0]}\` : "/m/leases";
-`);
+`)
+    // Spec-Change: MGT-54-AC8/AC10 — a Brand 3.0 company's steps come from setup-steps-v3.ts; this reader runs their one query after its own checks and hands over.
+    .replace('import type { Session } from "./types";\n', 'import { SETUP_STEPS_V3_SQL, setupStepsV3, type SetupFactsV3 } from "./setup-steps-v3";\nimport type { Session } from "./types";\n')
+    .replace('  return { step: firstIncompleteStep(done), checklistOn,', '  const progress: SetupProgress = { step: firstIncompleteStep(done), checklistOn,')
+    .replace('checklist: checklistOn ? setupChecklist(done, completedAt, key => can(session, key)) : null };\n', 'checklist: checklistOn ? setupChecklist(done, completedAt, key => can(session, key)) : null };\n  if (!checklistOn) return progress;\n  return setupStepsV3(session, progress, (await client.query<SetupFactsV3>(SETUP_STEPS_V3_SQL, [session.orgId, completedAt !== null])).rows[0]);\n');
   assert.equal(source("src/server/onboarding-progress.ts"), onboardingBase);
 });
 

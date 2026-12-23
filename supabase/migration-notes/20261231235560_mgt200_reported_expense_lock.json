@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-200 (CoS 2026-12-22): an expense held only by a corrected owner report can no longer change its amount, date or property, nor be voided, like one in the original report. Adds app.expense_in_correction (definer, no grants) and app.staff_expense_in_correction (definer, staff of the expense's company only), one index on app.owner_statement_offsets, and one more condition in public.fn_expense_locks. No column change, no backfill, no flag change."
+}

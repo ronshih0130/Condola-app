@@ -22,6 +22,6 @@ export function OnboardingProgress({ progress, locale, cta }: { progress: SetupP
     <h2>{t("es_setup_title")} <span>{checklist.completed}／{checklist.total}</span></h2>
     <progress max={checklist.total || 1} value={checklist.completed} aria-label={t("es_setup_title")} />
     {steps}
-    {progress.hasUnits && progress.step >= 2 && progress.step < 4 && cta.primary ? <EmptyPrimary action={cta.primary} locale={locale} /> : null}
+    {(progress.hasUnits || progress.v3) && progress.step >= 2 && progress.step < 4 && cta.primary ? <EmptyPrimary action={cta.primary} locale={locale} /> : null}
   </section>;
 }

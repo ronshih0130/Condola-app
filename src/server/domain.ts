@@ -24,7 +24,7 @@ import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-tran
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
 import { assertPaidOn } from "./paid-date";
-import { latePaymentOwnerSql, paymentMonthDaySql, paymentReportMonthSql, reportStartSql } from "./payment-report-month";
+import { latePaymentOwnerSql, paymentMonthDaySql, paymentReportMonthSql, placeLateCost, reportStartSql } from "./payment-report-month";
 import { maybe, many, one, svc, tx } from "./db";
 import { decidePaidFirstBillDeposits } from "./j32-c-deposit";
 import { lockFreshLeaseTarget } from "./lease-target";
@@ -971,6 +971,8 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
   try {
     result = await leaseWrite(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "leases.edit", async () => {
     await assertCustomAuthorityOn(client, session, "leases.edit");
+    // Electricity can write an owner's cost at the end; a renewal locks the old lease before that, and a payment takes these two in this order.
+    if (electricity) await lockOwnerMonths(client, session.orgId);
     if (idempotencyKey.value) {
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`lease-key:${session.orgId}:${idempotencyKey.value}`]);
     }
@@ -1455,6 +1457,7 @@ export async function createLease(session: Session, input: LeaseInput, handoffId
         currency: space.currency,
         incurredOn: input.periodEnd,
         amountMinor: ownerMinor,
+        reportMonth: ownerMinor ? await placeLateCost(client, { orgId: session.orgId, propertyId: space.property_id, currency: space.currency, day: input.periodEnd }) : null,
       });
       tenantAmount = shares.find((share) => parts[shares.indexOf(share)]?.leaseId === lease.id)?.amount ?? 0;
     }
@@ -2194,17 +2197,20 @@ export async function recordPayment(
   if (session.kind === "tenant") {
     const paymentId = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "pay.record", async () => {
     await assertCustomAuthorityOn(client, session, "pay.record");
-      const lease = await one<{ property_id: string; currency: string; org_id: string }>(
+      const lease = await one<{ property_id: string; currency: string; org_id: string; status: string }>(
         client,
-        `SELECT property_id::text, currency, org_id::text FROM leases WHERE id = $1`,
+        `SELECT property_id::text, currency, org_id::text, status::text FROM leases WHERE id = $1`,
         [input.leaseId],
       );
+      // TEN-59-AC1: as for a report with a screenshot (app.tenant_lease_reportable); the open bill is checked below.
+      if (!["active", "pending_signature", "ended", "terminated"].includes(lease.status)) throw new FlowError("errors.forbidden");
       if (lease.currency === "TWD" && !/^\d{5}$/.test(input.last5)) throw new FlowError("errors.last5");
       const balance = await openBalance(client, input.leaseId, lease.org_id);
       if (balance <= 0) throw new FlowError("errors.noInvoice");
       if (amount > balance) throw new FlowError("errors.amountTooHigh");
       // B-087 TEN-DUP: under effective brand_v3, only the part pending reports do not cover can be reported.
-      if (await b087Enabled(client, lease.org_id)) await assertWithinUnreported(client, lease.org_id, input.leaseId, amount);
+      // TEN-59-AC1: on an ended lease this holds for every company.
+      if (lease.status === "ended" || lease.status === "terminated" || await b087Enabled(client, lease.org_id)) await assertWithinUnreported(client, lease.org_id, input.leaseId, amount);
       const contact = await maybe<{ id: string }>(
         client,
         `SELECT c.id FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id

@@ -327,6 +327,9 @@ test("/m/payments and /m/rent OFF render byte-identical legacy markup; ON render
     const mocks = {
       "react": React, "@/components/link": { __esModule: true, default: "a" }, "@/i18n": i18n,
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
+      // Harness only: daily_ops_pay_confirm is OFF here; ON is in payment-list-panel.test.tsx.
+      "@/server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => v3 ? false : assert.fail("2.0 must not read the switch") },
+      "@/server/payment-panel-links": { paymentPanelLinks: () => assert.fail("OFF must not look for the panel") },
       "@/components/v3/m/money/page": { MoneyMonthPage: ({ params }: { params: Model.MoneyParams }) => <div data-month={params.month} data-tab={params.tab}>money</div> },
       "@/components/v3/completion-check": { CompletionCheck }, "@/components/management-empty-state": { ManagementEmptyState: () => <div>empty</div> },
       "@/server/consent-gate": { requireCurrentConsent: async () => {} },
