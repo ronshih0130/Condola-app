@@ -2871,7 +2871,7 @@ export async function generateStatement(session: Session, input: { ownerContactI
       `SELECT po.property_id::text, p.currency, p.name
          FROM property_owners po JOIN properties p ON p.id = po.property_id
         WHERE po.org_id = $1 AND po.owner_contact_id = $2
-          AND (po.effective_to IS NULL OR po.effective_to >= $3::date OR ${latePaymentOwnerSql("po", "$3::date")})`,
+          AND (po.effective_to IS NULL OR po.effective_to > $3::date OR ${latePaymentOwnerSql("po", "$3::date")})`,
       [session.orgId, input.ownerContactId, bounds.start],
     );
     if (properties.length === 0) throw new FlowError("errors.notFound");

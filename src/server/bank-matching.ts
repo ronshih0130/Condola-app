@@ -145,7 +145,8 @@ export async function decideBankMatch(session: Session, input: {bankId:string;pa
       const flag=(await client.query<{enabled:boolean}>(`SELECT EXISTS (SELECT 1 FROM organizations o JOIN platform_settings f ON f.key='payment_results_v2'
         WHERE o.id=$1 AND o.feature_flags->'payment_results_v2'='true'::jsonb AND f.value->'enabled'='true'::jsonb
           AND jsonb_typeof(f.value->'allowed_org_ids')='array' AND f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) AS enabled`,[session.orgId])).rows[0].enabled;
-      if (flag) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true)`,[session.userId]);
+      // Also without payment results: the owner-month functions (MGT-200) check who is asking, and for a sandbox where.
+      await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env',$3,true)`,[session.userId,session.orgId,session.environment]);
       const discovered=input.suggestionId ? (await client.query<{id:string}>(`SELECT payment_id::text AS id FROM bank_match_suggestions WHERE org_id=$1 AND bank_transaction_id=$2 AND id=$3`,[session.orgId,input.bankId,input.suggestionId])).rows[0]?.id : input.paymentId;
       if (!discovered || (input.paymentId && input.paymentId !== discovered)) throw fail();
       initialPayment=(await client.query<{id:string;lease_id:string}>(`SELECT id::text,lease_id::text FROM payments WHERE org_id=$1 AND id=$2`,[session.orgId,discovered])).rows[0] ?? null;

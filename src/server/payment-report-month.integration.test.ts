@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { decideBankMatch } from "./bank-matching";
 import { buildStoredConsent } from "./consent";
 import { approveMatch, closeMonth, confirmPayment, generateStatement, recordPayment, reversePayment } from "./domain";
 import { tx } from "./db";
@@ -156,8 +157,24 @@ test("the owner of that day gets the money, not the one who has the property now
   assert.equal((await stored(late.paymentId)).month, dec);
   assert.deepEqual([await sums(f.owner, dec), await sums(next, dec)], [[10000, 0], [0, 0]]);
   assert.equal((await statementRoster(admin, dec)).some((row) => row.owner_id === f.owner), true, "the former owner still has a report to get");
+  // December's own rent and expense are the next owner's alone.
+  await bill(f, dec); await pay(admin, f.id, 10000, `${dec}-10`);
+  await db.query("INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status) VALUES($1,$2,'cleaning','Synthetic','TWD',30000,$3,'manager_firm','owner','approved')", [ORG_ID, f.property, `${dec}-12`]);
   await report(f.owner, dec); await report(next, dec);
-  assert.deepEqual([(await issued(f.owner)).at(-1)?.rent, (await issued(next)).at(-1)?.rent], [10000, 0]);
+  const lastly = async (contact: string) => { const row = (await issued(contact)).at(-1)!; return [row.month, row.rent, Number(await text("SELECT expenses_minor::text AS v FROM owner_statements WHERE owner_contact_id=$1 ORDER BY period_start DESC LIMIT 1", [contact])) / 100]; };
+  assert.deepEqual([await lastly(f.owner), await lastly(next)], [[dec, 10000, 0], [dec, 9500, 300]]);
+});
+
+test("nobody had the property that day: the first owner after it; an archived owner gets no report and no money", async () => {
+  const on = async (property: string, day: string) => (await db.query<{ id: string }>("SELECT id::text FROM app.property_owners_on($1,$2,$3) AS id ORDER BY 1", [ORG_ID, property, day])).rows.map((r) => r.id);
+  const f = await home("new", `${dec}-20`), next = await ownerContact("Synthetic next owner");
+  await db.query("UPDATE property_owners SET effective_to=$3 WHERE org_id=$1 AND property_id=$2", [ORG_ID, f.property, `${dec}-22`]);
+  await owns(f.property, next, `${dec}-22`);
+  assert.deepEqual([await on(f.property, `${nov}-28`), await on(f.property, `${dec}-21`), await on(f.property, `${dec}-22`)], [[f.owner], [f.owner], [next]]);
+  const both = await ownerContact("Synthetic second owner"); await owns(f.property, both, `${dec}-20`);
+  assert.deepEqual(await on(f.property, `${nov}-28`), [f.owner, both].sort(), "two owners from the same day");
+  await db.query("UPDATE contacts SET archived_at=now() WHERE id = ANY($1::uuid[])", [[f.owner, both]]);
+  assert.deepEqual(await on(f.property, `${nov}-28`), [next]);
 });
 
 test("an owner added by the import today, two owners, and no owner", async () => {
@@ -177,18 +194,31 @@ test("an owner added by the import today, two owners, and no owner", async () =>
   assert.equal((await stored((await pay(admin, nobody.id, 100, `${nov}-28`)).paymentId)).month, null);
 });
 
-test("a bank match fixes the month too", async () => {
+test("a bank match fixes the month too, on both pages, with payment results on or off", async () => {
+  // The newer bank page refuses the older one's writes, so each match runs with its own page on.
+  const page = (newer: boolean) => db.query("UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object('bank_matching',$2::boolean) WHERE id=$1", [ORG_ID, newer]);
+  await db.query("INSERT INTO platform_settings(key,value) VALUES('bank_matching',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [ORG_ID]);
   const f = await home();
-  await bill(f, nov);
-  const reported = await pay(f.tenant, f.id, 700, `${nov}-15`);
-  await report(f.owner, nov);
+  await bill(f, nov); await report(f.owner, nov);
   const account = await text("INSERT INTO bank_accounts(org_id,property_id,nickname,currency) VALUES($1,$2,'Synthetic','TWD') RETURNING id::text AS v", [ORG_ID, f.property]);
   const file = await text("INSERT INTO files(org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes,uploaded_by) VALUES($1,'bank-imports',$2,'synthetic.csv','text/csv',1,$3) RETURNING id::text AS v", [ORG_ID, randomUUID(), USERS.admin]);
   const imported = await text("INSERT INTO bank_statement_imports(org_id,bank_account_id,file_id,status,uploaded_by) VALUES($1,$2,$3,'completed',$4) RETURNING id::text AS v", [ORG_ID, account, file, USERS.admin]);
-  const line = await text("INSERT INTO bank_transactions(org_id,bank_account_id,import_id,row_number,posted_on,amount_minor,currency,raw,status,dedupe_hash) VALUES($1,$2,$3,1,$4,70000,'TWD','{}','suggested',$5) RETURNING id::text AS v", [ORG_ID, account, imported, `${nov}-15`, randomUUID()]);
-  const suggestion = await text("INSERT INTO bank_match_suggestions(org_id,bank_transaction_id,payment_id,score,reasons,status) VALUES($1,$2,$3,1,'{}','suggested') RETURNING id::text AS v", [ORG_ID, line, reported.paymentId]);
-  await approveMatch(admin, suggestion);
-  assert.deepEqual(await stored(reported.paymentId), { day: `${nov}-15`, month: dec, status: "confirmed" });
+  let line = 0;
+  const suggested = async () => {
+    const payment = (await pay(f.tenant, f.id, 700, `${nov}-15`)).paymentId;
+    const bank = await text("INSERT INTO bank_transactions(org_id,bank_account_id,import_id,row_number,posted_on,amount_minor,currency,raw,status,dedupe_hash) VALUES($1,$2,$3,$4,$5,70000,'TWD','{}','suggested',$6) RETURNING id::text AS v", [ORG_ID, account, imported, ++line, `${nov}-15`, randomUUID()]);
+    return { payment, bank, suggestion: await text("INSERT INTO bank_match_suggestions(org_id,bank_transaction_id,payment_id,score,reasons,status) VALUES($1,$2,$3,1,'{}','suggested') RETURNING id::text AS v", [ORG_ID, bank, payment]) };
+  };
+  try {
+    for (const results of [true, false]) {
+      await db.query("UPDATE organizations SET feature_flags = feature_flags || jsonb_build_object('payment_results_v2',$2::boolean) WHERE id=$1", [ORG_ID, results]);
+      const older = await suggested(); await page(false);
+      await approveMatch(admin, older.suggestion);
+      const newer = await suggested(); await page(true);
+      assert.equal(await decideBankMatch(admin, { bankId: newer.bank, suggestionId: newer.suggestion, decision: "match", reason: "confirmed_amount" }), true);
+      for (const { payment } of [older, newer]) assert.deepEqual(await stored(payment), { day: `${nov}-15`, month: dec, status: "confirmed" }, `payment results ${results}`);
+    }
+  } finally { await db.query(`UPDATE organizations SET feature_flags = feature_flags || '{"payment_results_v2":true,"bank_matching":false}'::jsonb WHERE id=$1`, [ORG_ID]); }
 });
 
 test("a payment saved while the month is being closed counts in the next one, never in neither", async () => {
