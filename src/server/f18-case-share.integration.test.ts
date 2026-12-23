@@ -121,6 +121,8 @@ async function photo(f: Case, phase: "before" | "after", approved: boolean, name
   const id = (await db.query<{ id: string }>("INSERT INTO public.ticket_attachments(org_id,ticket_id,file_id,is_internal,vendor_job_id,phase) VALUES($1,$2,$3,false,$4,$5) RETURNING id",
     [ORG_ID, f.ticket, file, f.job, phase])).rows[0].id;
   if (approved) await db.query("INSERT INTO public.repair_vendor_job_shared_photos(org_id,job_id,attachment_id,approved_by) VALUES($1,$2,$3,$4)", [ORG_ID, f.job, id, manager.userId]);
+  // Spec-Change: VEN-29-AC4a, a photo of the finished work is shared after a report has sent it. These stand for sent ones.
+  if (phase === "after") await db.query("INSERT INTO app.b097_kept_photos(attachment_id) VALUES($1)", [id]);
   return id;
 }
 
