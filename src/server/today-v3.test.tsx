@@ -493,10 +493,10 @@ test("Today CSS is wholly v3-scoped and reuses tokens; original readers stay byt
   const inviteHref = inviteMode === "no_lease" ? unmappedEntryOk ? "/m/leases/new" : "/m/leases"
     : (org.invite_on ? targetLeases.length > 0 : targetLeases.length === 1) ? \`/m/leases/\${targetLeases[0]}\` : "/m/leases";
 `)
-    // Spec-Change: MGT-54-AC8/AC10 — a Brand 3.0 company's steps come from setup-steps-v3.ts; this reader only hands over.
-    .replace('import type { Session } from "./types";\n', 'import { setupStepsV3On } from "./setup-steps-v3";\nimport type { Session } from "./types";\n')
+    // Spec-Change: MGT-54-AC8/AC10 — a Brand 3.0 company's steps come from setup-steps-v3.ts; this reader runs their one query after its own checks and hands over.
+    .replace('import type { Session } from "./types";\n', 'import { SETUP_STEPS_V3_SQL, setupStepsV3, type SetupFactsV3 } from "./setup-steps-v3";\nimport type { Session } from "./types";\n')
     .replace('  return { step: firstIncompleteStep(done), checklistOn,', '  const progress: SetupProgress = { step: firstIncompleteStep(done), checklistOn,')
-    .replace('checklist: checklistOn ? setupChecklist(done, completedAt, key => can(session, key)) : null };\n', 'checklist: checklistOn ? setupChecklist(done, completedAt, key => can(session, key)) : null };\n  return checklistOn ? setupStepsV3On(client, session, progress) : progress;\n');
+    .replace('checklist: checklistOn ? setupChecklist(done, completedAt, key => can(session, key)) : null };\n', 'checklist: checklistOn ? setupChecklist(done, completedAt, key => can(session, key)) : null };\n  if (!checklistOn) return progress;\n  return setupStepsV3(session, progress, (await client.query<SetupFactsV3>(SETUP_STEPS_V3_SQL, [session.orgId, completedAt !== null])).rows[0]);\n');
   assert.equal(source("src/server/onboarding-progress.ts"), onboardingBase);
 });
 

@@ -1,4 +1,3 @@
-import type { Client } from "pg";
 import { brandV3ReadForOrg } from "./brand-v3";
 import type { SetupProgress } from "./onboarding-progress";
 import { canInvite, firstIncompleteStep, setupChecklist, type SetupDone } from "./onboarding-progress-rules";
@@ -10,9 +9,9 @@ import type { Session } from "./types";
  * draft never count. "Joined" is the check the reminders and signing use, for a main tenant or co-tenant of a lease that
  * is waiting for signatures or running. 「邀請租客」 opens the first such lease with a tenant: the step is open only while
  * nobody has joined. An invitation counts while it can be used, or once it has been. A list that was completed stays so, and
- * nobody is checked again.
+ * nobody is checked again. onboarding-progress.ts reads this in its snapshot, after its own check of the session and right.
  */
-const SQL = `WITH sample AS (SELECT entity_table AS kind, entity_id AS id FROM sample_marks WHERE org_id=$1),
+export const SETUP_STEPS_V3_SQL = `WITH sample AS (SELECT entity_table AS kind, entity_id AS id FROM sample_marks WHERE org_id=$1),
 props AS (SELECT p.id FROM properties p WHERE p.org_id=$1 AND p.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM sample s WHERE s.kind='properties' AND s.id=p.id)),
 made AS (
  SELECT l.id, l.status::text AS status, l.created_at FROM leases l JOIN props p ON p.id=l.property_id
@@ -35,13 +34,11 @@ SELECT o.feature_flags->'brand_v2' AS v2, o.feature_flags->'brand_v3' AS v3,
  (SELECT m.id::text FROM made m WHERE m.status IN ('pending_signature','active') ORDER BY m.created_at, m.id LIMIT 1) AS open_lease,
  (SELECT t.lease_id::text FROM tenants t ORDER BY t.created_at, t.lease_id LIMIT 1) AS invite_lease
 FROM organizations o WHERE o.id=$1`;
-type Facts = { v2: unknown; v3: unknown; property: boolean; lease: boolean; invited: boolean; joined: boolean; open_lease: string | null; invite_lease: string | null };
+export type SetupFactsV3 = { v2: unknown; v3: unknown; property: boolean; lease: boolean; invited: boolean; joined: boolean; open_lease: string | null; invite_lease: string | null };
 
-/** `progress` with the steps of a Brand 3.0 company; any other company keeps it as it is. The caller owns the snapshot and
- * has checked the session. */
-export async function setupStepsV3On(client: Client, session: Session, progress: SetupProgress): Promise<SetupProgress> {
+/** `progress` with the steps of a Brand 3.0 company; any other company keeps it as it is. Reads nothing itself. */
+export async function setupStepsV3(session: Session, progress: SetupProgress, facts: SetupFactsV3 | undefined): Promise<SetupProgress> {
   const completedAt = progress.checklist?.completedAt ?? null;
-  const facts = (await client.query<Facts>(SQL, [session.orgId, completedAt !== null])).rows[0];
   if (!facts || !await brandV3ReadForOrg(session.orgId, process.env, async () => ({ v2: facts.v2, v3: facts.v3 }))) return progress;
   // Somebody who has joined was invited, also where the invitation wasn't made on the lease.
   const done: SetupDone = [facts.property, facts.lease, facts.invited || facts.joined, facts.joined];
