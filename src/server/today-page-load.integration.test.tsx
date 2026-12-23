@@ -331,6 +331,7 @@ const FAULTS: Record<string, { match: (text: string, values: unknown[]) => boole
   monthly: { match: text => text.includes("coalesce(inv.received, 0)::text AS received"), change: () => ({ monthly: undefined, failed: { monthly: true, interim: false } }) },
   repairs: { match: text => text.includes("app.b3_staff_repair_turns("), change: () => ({ turns: { repairs: unavailable as never } }) },
   titles: { match: (text, values) => text.includes(NUMBERS) && values[7] !== null, change: () => ({ turns: { repairs: unavailable as never } }) },
+  signingAdmission: { match: text => text.includes(" AS caller"), change: () => ({ signings: unavailable, turns: { inviteFailures: unavailable as never } }) },
   signings: { match: esignLists(2), change: () => ({ signings: unavailable }) },
   invites: { match: esignLists(3), change: () => ({ turns: { inviteFailures: unavailable as never } }) },
   snoozes: { match: text => text.includes("app.b077_snooze_list("), change: () => ({ turns: { snoozes: unavailable as never } }) },
@@ -359,7 +360,7 @@ test("MGT-193-AC1：一張清單出錯，其他清單照常", async () => {
 });
 test("MGT-193-AC1：一張清單超過時間上限，只有它讀不到，整頁仍在期限內", async () => {
   // One of each way a list is read: a statement of its own, a shared one, the gateway, and the last read.
-  for (const name of ["payments", "bank", "monthly", "interim", "repairs", "signings", "snoozes"]) {
+  for (const name of ["payments", "bank", "monthly", "interim", "repairs", "signingAdmission", "signings", "snoozes"]) {
     const started = Date.now();
     await onlyItself(name, "SELECT pg_sleep(60)");
     const took = Date.now() - started;
@@ -374,6 +375,40 @@ test("當月帳單的大數字慢，但在 5 秒內讀到：照常顯示", async
   const healthy = await together(staff.admin.session);
   const slow = await broken(FAULTS.monthly.match, text => `SELECT q.* FROM (SELECT pg_sleep(2.6)) s, LATERAL (${text}) q`, () => together(staff.admin.session));
   assert.ok(slow.monthly); assert.deepEqual(data(slow), data(healthy));
+});
+test("維修、數字、當月帳單都慢但讀到了，超過 10 秒：最後讀的簽約和稍後再說照常顯示", async () => {
+  const healthy = await together(staff.admin.session);
+  const sleeps: [match: (text: string, values: unknown[]) => boolean, seconds: number][] = [[FAULTS.repairs.match, 4.5], [text => text.includes(NUMBERS), 1.5], [FAULTS.monthly.match, 4.5]];
+  const seconds = (text: string, values: unknown[] = []) => sleeps.find(([match]) => match(text, values))?.[1];
+  const started = Date.now();
+  const slow = await broken((text, values) => seconds(text, values) !== undefined,
+    text => `SELECT q.* FROM (SELECT pg_sleep(${seconds(text)})) s, LATERAL (${text}) q`, () => together(staff.admin.session));
+  const took = Date.now() - started;
+  assert.ok(took > 10_000, `${took} ms`);
+  assert.equal((slow.signings as { state: string }).state, "ready");
+  assert.deepEqual(data(slow), data(healthy));
+});
+test("合併的數字讀取失敗、重讀前角色改了：每個數字照新角色決定", async () => {
+  const cases: { now: Role; states: Partial<Record<keyof Turns, string>> }[] = [
+    { now: "manager", states: { bank: "off", monthClose: "off", reply: "ready", repairs: "ready" } },
+    // The repairs were admitted before the change; their titles are refused after it, which is a failure, not an absent list.
+    { now: "accountant", states: { bank: "ready", monthClose: "ready", reply: "off", repairs: "unavailable" } },
+  ];
+  for (const { now, states: expected } of cases) {
+    const { session } = await actor("admin"), original = Client.prototype.query;
+    let changed = false;
+    const watched = mock.method(Client.prototype, "query", function (this: Client, ...args: unknown[]) {
+      if (changed || !String(args[0]).includes(NUMBERS)) return Reflect.apply(original, this, args);
+      changed = true;
+      return query("UPDATE org_members SET role = $3::org_role WHERE org_id = $1 AND user_id = $2", [ORG_ID, session.userId, now])
+        .then(() => Reflect.apply(original, this, ["SELECT 1/0"]));
+    } as never);
+    let load: Load;
+    try { load = await together(session); } finally { watched.mock.restore(); }
+    assert.ok(changed);
+    const read = states(load);
+    for (const [key, state] of Object.entries(expected)) assert.equal(read[key], state, `admin is now ${now}: ${key}`);
+  }
 });
 
 /** Every connection of the app comes from a pool of `size`; the next one waits until one is given back. */
@@ -405,6 +440,14 @@ test("只剩一條連線時，整頁照樣很快讀完，每張清單都有", as
     const page = await pooled(1, () => together(staff[role].session));
     assert.deepEqual(data(page), data(await together(staff[role].session)), role);
     assert.deepEqual(page.failed, { monthly: false, interim: false }, role);
+  }
+});
+test("只剩一條連線時一張清單出錯：只有它讀不到，其他照常，不會卡住", async () => {
+  // One for each way a transaction ends early: the gateway's first, the person's, the shared numbers, and the last one.
+  for (const name of ["repairs", "overdue", "bank", "signingAdmission", "signings"]) {
+    const started = Date.now();
+    await pooled(1, () => onlyItself(name, "SELECT 1/0"));
+    assert.ok(Date.now() - started < 5_000, `${name}: ${Date.now() - started} ms`);
   }
 });
 test("四十人同時開、連線只有十五條：每一頁都讀得完整", async () => {
