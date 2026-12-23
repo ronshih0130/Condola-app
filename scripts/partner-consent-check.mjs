@@ -47,6 +47,8 @@ export function checkPartnerDocuments(root = process.cwd()) {
           throw new Error(`PRIVACY_VERSION ${privacyVersion} < min ${entry.min_privacy_version}`);
         }
         const text = readFileSync(resolve(root, entry.source), "utf8");
+        // The gate compares this number (partnerDocumentNumber in src/server/partner-consent-rules.ts).
+        if (!/^v(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/.test(entry.version)) throw new Error("version must be a number like v3.0");
         if (header(text, "版本") !== entry.version) throw new Error(`版本 header must equal ${entry.version}`);
         if (entry.effective_date !== privacyVersion || header(text, "生效日期") !== privacyVersion) {
           throw new Error(`生效日期 header must equal PRIVACY_VERSION ${privacyVersion}`);

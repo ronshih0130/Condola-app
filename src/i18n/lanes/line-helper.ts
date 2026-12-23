@@ -70,15 +70,42 @@ export const helperGroupCopy = {
 
 /**
  * The page 「小幫手可以幫你做什麼」 (PLT-78-AC6): it only explains (Ron 2026-12-22: no choice, no buttons). Design changes the words
- * here and nothing else. Approved by Ron, 2026-12-22. `small` names the only provider the code allows (ai.ts).
+ * here and nothing else. zh approved by Ron, en adopted by the Chief of Staff, 2026-12-22. `small` names the only provider the code allows (ai.ts).
  */
 export const helperExplainCopy = {
-  title: helperGroupCopy.explain,
-  say: ["在群組直接說就可以，例如「冷氣不冷，平日晚上在家」。"],
-  steps: ["小幫手幫你整理成報修單", "你看過、按送出，才會建立報修", "之後在「報修」查看進度"],
-  danger: ["聞到瓦斯味，請勿開關任何電器，先到戶外，再撥打 119。", "有人受傷，請立即撥打 119。如果是觸電，請先切斷電源，請勿直接碰觸傷者。"],
-  small: [`小幫手會讀取這個群組的訊息，並把${TO_AI}和後續回覆交給外部 AI 服務（目前為 Anthropic）整理，資料可能傳到美國。供應商保存副本的時間依其政策而定。租多啦只保存處理事項需要的內容。報修內容和你方便的時段，群組裡的人都看得到。`],
-  privacy: "隱私權政策",
+  "zh-TW": {
+    title: helperGroupCopy.explain,
+    say: ["在群組直接說就可以，例如「冷氣不冷，平日晚上在家」。"],
+    steps: ["小幫手幫你整理成報修單", "你看過、按送出，才會建立報修", "之後在「報修」查看進度"],
+    danger: ["聞到瓦斯味，請勿開關任何電器，先到戶外，再撥打 119。", "有人受傷，請立即撥打 119。如果是觸電，請先切斷電源，請勿直接碰觸傷者。"],
+    small: [`小幫手會讀取這個群組的訊息，並把${TO_AI}和後續回覆交給外部 AI 服務（目前為 Anthropic）整理，資料可能傳到美國。供應商保存副本的時間依其政策而定。租多啦只保存處理事項需要的內容。報修內容和你方便的時段，群組裡的人都看得到。`],
+    privacy: "隱私權政策",
+  },
+  en: {
+    title: "What the helper can do for you",
+    say: ["Just say it in the group, in Chinese for now. For example: 「冷氣不冷，平日晚上在家」 (the air conditioner isn't cooling, home on weekday evenings)."],
+    steps: ["The helper drafts a maintenance request", "You check it and tap 「送出報修」 (submit). Only then is the request created", "Follow the progress under \"Maintenance requests\""],
+    danger: ["If you smell gas, don't switch anything electrical on or off. Go outside first, then call 119.", "If someone is injured, call 119 right away. If it was an electric shock, cut the power first and don't touch the person directly."],
+    small: ["The helper reads the messages in this group. It passes messages that look like maintenance requests, and the replies that follow, to an outside AI service (currently Anthropic), and the data may go to the United States. How long the provider keeps copies depends on its own policy. Condola keeps only what is needed to handle the matter. Everyone in the group can see what you report and the times that suit you."],
+    privacy: "Privacy Policy",
+  },
+} as const;
+
+/** The sheet behind 「修改或加照片」 and 「建立報修」 (PLT-78-AC4). zh approved by Ron, en adopted by the Chief of Staff, 2026-12-22. */
+export const helperSheetCopy = {
+  "zh-TW": {
+    title: "報修", what: "哪裡壞了", arranged: "小幫手整理", example: "例如：冷氣有風但不涼", times: "方便的時段（可以多選）",
+    slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" },
+    away: "如到訪時無人在家，請聯絡{company}安排。", photos: "新增照片（選填）", send: "送出報修",
+    sent: "報修已送出", progress: "你可以在「報修」查看進度。", back: "回到群組", view: "查看報修",
+  },
+  en: {
+    title: "Maintenance request", what: "What's broken", arranged: "Arranged by the helper", example: "For example: the air conditioner blows but isn't cold",
+    times: "Times that suit you (choose any)",
+    slots: { weekday_day: "Weekday daytime", weekday_evening: "Weekday evening", weekend: "Weekend" },
+    away: "If nobody will be home for the visit, please contact {company} to arrange it.", photos: "Add photos (optional)", send: "Submit maintenance request",
+    sent: "Maintenance request sent", progress: "You can follow the progress under \"Maintenance requests\".", back: "Back to the group", view: "View maintenance request",
+  },
 } as const;
 
 /** PLT-65: the urgent item in the app (今天 and 通知). */
