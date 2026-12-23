@@ -68,7 +68,7 @@ function actions() {
     "./unit-qr-ingress": { unitQrClientIp: () => null, unitQrIngress: () => ({}) }, "./public-origin": { requestOrigin: () => "https://app.test" },
     "./line/phone-return": { phoneAlias: /^line-[a-f0-9]{24}$/ }, "./invite-accept-v3": { acceptInviteV3Core },
     "./auth": { describeInviteForPage: write("invitation read", { view: { kind: "tenant", state: "ready" }, page: { brandV3: true } }),
-      describeInvite: async () => ({ kind: "team_member", state: "ready", email: "a@example.test" }),
+      teamInviteName: async () => "", describeInvite: async () => ({ kind: "team_member", state: "ready", email: "a@example.test" }),
       acceptInvite: write("join", { ok: false, error: "auth", kind: "tenant" }) },
   };
   let who: unknown = null, v3 = false, documents: NonNullable<Awaited<ReturnType<typeof verifiedPartnerDocuments>>> = [];
