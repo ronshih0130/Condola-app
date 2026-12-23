@@ -40,6 +40,7 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
   new Function("require", "exports", code)((name: string) => {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
     if (name === "@/lib/signing-mail") return requireHere("../lib/signing-mail");
+    if (name === "@/server/public-origin") return requireHere("./public-origin");
     // Lauren 2b: migrated routes import the real wrapper, compiled with the same mocks (consent, session, errors).
     if (name === "@/server/flag-gate" && (typeof mocks === "function" || !(name in mocks))) return compile(read("src/server/flag-gate.ts"), mocks);
     // Lauren 2d: migrated gate pages import the real page wrapper, compiled with the same mocks (consent, session, notFound).
@@ -3255,7 +3256,8 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
    // 3.0 only too: the last registered reading.
    "@/server/brand-v3":{brandV3ReadForOrg:async()=>false},
-   "@/components/v3/m/utilities/prev-reading":{PrevReading:noop},"@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
+   "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{registeredMonth:async()=>null,electricityReview:async()=>null},
+   "@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
    "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},
    "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
   });
@@ -3457,6 +3459,25 @@ test("PLT-55 channels GET and POST map gateway denial to 404 and unexpected erro
       assert.equal(calls, 1);
       assert.equal(response.status, status);
     }
+  }
+});
+
+test("MGT-204-AC3/AC10 brand_v3 OFF or failed stops adding and removing a co-tenant before input, authority, reader, writer and audit", async () => {
+  for (const failed of [false, true]) for (const action of ["actionCoTenantOptions", "actionAddCoTenant", "actionRemoveCoTenant"] as const) {
+    const calls: string[] = [];
+    const unexpected = () => assert.fail("MGT-204 reached while OFF");
+    const mod = compile(read("src/server/cotenants-action.ts"), {
+      "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+      "next/cache": { revalidatePath: unexpected },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./session": { getSession: async () => { calls.push("session"); return { kind: "staff", orgId: ORG }; } },
+      "./brand-v3": { brandV3EnabledForOrg: async () => { calls.push("v3"); if (failed) throw new Error("lookup"); return false; } },
+      "./b017-custom-role-governance": { guardEffectiveSession: unexpected },
+      "./errors": { FlowError, logServerError: unexpected },
+      "./cotenants": { coTenantOptions: unexpected, addCoTenant: unexpected, removeCoTenant: unexpected },
+    }) as unknown as Record<typeof action, (input: unknown) => Promise<unknown>>;
+    await assert.rejects(() => mod[action](new Proxy({}, { get: unexpected })), /NEXT_NOT_FOUND/);
+    assert.deepEqual(calls, ["consent", "session", "v3"]);
   }
 });
 

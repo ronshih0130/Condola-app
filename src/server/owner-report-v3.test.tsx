@@ -25,6 +25,9 @@ import * as format from "./format";
 import * as statementFormat from "./statement-format";
 import * as statementGroupsModule from "./statement-groups";
 import * as moneyCopy from "../i18n/lanes/brand-v3-money";
+import * as closeCopy from "../i18n/lanes/brand-v3-close";
+import * as money from "./money";
+import { monthLabel } from "../components/v3/m/month-close";
 import * as listFormat from "../components/v3/m/wide-list-format";
 import { ConfirmScreenshot } from "../components/v3/m/money/screenshot";
 import * as lateCopy from "../i18n/lanes/brand-v3-late-payment";
@@ -65,7 +68,8 @@ const link = { __esModule: true, default: "a" };
 const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat,
   "@/components/v3/m/wide-list-format": listFormat, "@/server/statement-groups": statementGroupsModule };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
-const previewRows = { "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule };
+const previewRows = { "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule, "@/server/money": money,
+  "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { previewEarlierReport: async () => null } };
 const pageHeader = compile(source("src/components/ui.tsx"), { "@/i18n/errors": {} });
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
 const ledgerPanel = { OwnerNetLedgerPanel: ({ view }: { view: unknown }) => <div data-testid="ledger">{JSON.stringify(view)}</div> };
@@ -824,13 +828,14 @@ const listMocks = {
 };
 type StatementPage = { default: (props: unknown) => Promise<React.ReactNode> };
 
-async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false, expense = false, unreported: unknown[] | null = []) {
+async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false, expense = false, unreported: unknown[] | null = [], blocked: unknown[] = []) {
   const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
     "@/i18n/lanes/brand-v3-unreported": unreportedWords, "@/server/unreported-items": { listUnreportedItems: async () => unreported ?? Promise.reject(new Error("synthetic")) },
     "@/server/errors": { logServerError: () => {} },
     ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
     "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
-    "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
+    "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": money,
+    "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { blockedReports: async () => v3 ? blocked : assert.fail("only under 3.0") },
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager", locale }) },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
     "@/server/perms": { can: (_s: Session, permission: string) => (generate && permission === "stmt.generate") || (expense && permission === "exp.add"), rolesFor: () => [] },
@@ -847,6 +852,16 @@ test("V1B-R3 / MGT-27: manager roster keeps good money and links a refused row t
   assert.match(bad, /href="\/m\/statements\/legacy"/);
   assert.doesNotMatch(bad, /\$|data-version|chip|<form|已交付/);
   assert.match(good, /NT\$15,000/);
+});
+
+test("MGT-182-AC10: on 屋主報表 a report nobody can make says why, without a button; the others keep theirs", async () => {
+  const pending = { ...row, id: null, generated: false }, year = money.taipeiToday().slice(0, 4);
+  const rows = [{ ...pending, owner_id: "o1", owner_name: "王屋主", period_start: `${year}-10-01` }, { ...pending, owner_id: "o2", owner_name: "林屋主", period_start: `${year}-10-01` }];
+  const [stopped, other] = (await renderManagerRoster(rows, "zh-TW", true, true, false, [], [{ ownerId: "o1", currency: row.currency, before: `${year}-09` }])).split("<tbody>")[1].split("</tr>");
+  assert.match(stopped, /9 月報表目前無法更正，因此 10 月報表也無法製作。請聯絡租多啦。/);
+  assert.doesNotMatch(stopped, /<a |<button/);
+  assert.match(other, /預覽/);
+  assert.doesNotMatch(other, /無法更正/);
 });
 
 test("MGT-193-AC5: under 3.0 屋主報表 has the 支出紀錄 link and no second expense form; v2 is unchanged", async () => {
@@ -1089,6 +1104,33 @@ test("MGT-197-AC5: a report without a fee setting is refused on the preview; onl
   }
   assert.match(await show("accountant", { name: "不收管理費" }), /data-testid="issue"/, "「不收管理費」 is a choice");
   assert.match(await show("admin", null, false), /data-testid="issue"/, "2.0 has no page to set it and keeps today's behaviour");
+});
+
+test("MGT-182-AC6: an earlier month without its report is named on the preview, with the way there instead of 「產生報表」", async () => {
+  const owner = "00000000-0000-4000-8000-000000000011", year = money.taipeiToday().slice(0, 4);
+  const show = async (earlier: string | null, role = "accountant", unreadable: { statementId: string; fixable: boolean } | null = null) => renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+    ...listMocks, "@/i18n/billing-preview": billingPreview, ...previewRows, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+    "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role }) }, "@/server/perms": { can: (_s: Session, key: string) => key !== "stmt.generate" || role !== "manager" },
+    "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
+    "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
+    "@/server/statement-preview": { statementPreview: async () => unreadable ? assert.fail("it can't be calculated") : ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
+      netInput: { prepayDraws: "0" }, propertyAmounts: [], expenses: [], payments: [], rule: { name: "10%" }, feeOffset: calculated.feeOffset }) },
+    "@/server/owner-report-check": { previewEarlierReport: async (_s: Session, id: string, month: string) => { assert.deepEqual([id, month], [owner, "2026-10"]); return earlier && { month: earlier, unreadable }; } },
+  }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
+  const html = await show(`${year}-03`);
+  assert.match(html, /3 月報表尚未製作，請先產生 3 月的報表。/);
+  assert.match(html, new RegExp(`href="/m/statements/preview\\?owner=${owner}&amp;month=${year}-03"[^>]*>前往 3 月<`));
+  assert.doesNotMatch(html, /data-testid="issue"/);
+  assert.match(await show("2019-12"), /2019 年 12 月報表尚未製作，請先產生 2019 年 12 月的報表。/);
+  assert.match(await show(null), /data-testid="issue"/);
+  assert.doesNotMatch(await show(`${year}-03`, "manager"), /報表尚未製作/, "a person who can't make reports isn't asked to");
+  // The report before it can't be read: that one is the reason, also when this one can't be calculated.
+  const fix = await show(`${year}-03`, "accountant", { statementId: "s9", fixable: true }), stuck = await show(`${year}-03`, "accountant", { statementId: "s9", fixable: false });
+  assert.match(fix, /目前無法讀取王屋主的 3 月報表，請更正報表。/);
+  assert.match(stuck, /3 月報表目前無法更正，因此 (2026 年 )?10 月報表也無法製作。請聯絡租多啦。/);
+  for (const page of [fix, stuck]) { assert.doesNotMatch(page, /data-testid="issue"|報表尚未製作/); }
+  assert.match(fix, /href="\/m\/statements\/s9#correct"[^>]*>去更正</);
+  assert.doesNotMatch(stuck, /去更正|class="btn/);
 });
 
 test("MGT-197-AC7: 「尚未設定」 is only for a report that isn't made yet; an issued one without a rule shows 「—」", async () => {

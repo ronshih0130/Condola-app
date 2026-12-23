@@ -11,8 +11,9 @@ import { actionRecordPayment } from "./actions";
 import { actionEditTenantReport, actionWithdrawTenantReport } from "./b117-report-actions";
 import { prepareScreenshot, uploadScreenshot } from "./b086-screenshots";
 import { payeeStrings } from "../i18n/payee";
+import { stopLeaseEndBill } from "./b124-lease-end";
 import { buildStoredConsent } from "./consent";
-import { withClient } from "./db";
+import { tx, withClient } from "./db";
 import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { ORG_ID, USERS } from "./ids";
 import { asApiRole } from "./esign/line-source-guard.test";
@@ -438,6 +439,124 @@ test("TEN-59-AC1 a report with a screenshot follows the same rule", async () => 
   await confirmPayment(admin, sent.paymentId);
   await assert.rejects(prepare(old), "the last bill is paid");
 });
+
+for (const look of ["3.0", "4.0"] as const) {
+  test(`TEN-59-AC2 a stopped bill is not to pay any more and keeps one line without the reason (${look})`, async () => {
+    await flags(true);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ brand_v4: look === "4.0" })]);
+    const t = await tenant(), old = await lease(t, "ended", [300000, 124000, 50000]), others = await tenant(), theirs = await lease(others, "ended", [77700]);
+    as(t);
+    assert.ok(!(await history(old)).includes("tenant-pay-stopped"), "nothing is stopped yet");
+    // The company's own 「不再收這筆」, with its reason.
+    await sql("INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"lease_end_invoices\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+    const stop = async (leaseId: string, month: string, kind: string) => {
+      const bill = (await sql("SELECT id::text FROM invoices WHERE lease_id=$1 AND period_start=$2::date", [leaseId, `${month}-01`])).rows[0].id;
+      assert.deepEqual(await stopLeaseEndBill(admin, { leaseId, month, kind, reason: "Synthetic secret reason", requestId: randomUUID(), invoiceIds: [bill] }), { ok: true, status: "stopped", replayed: false });
+    };
+    await stop(old, "2025-03", "written_off"); await stop(old, "2025-04", "void"); await stop(theirs, "2025-03", "void");
+    const lines = (html: string) => [...html.matchAll(/data-testid="tenant-pay-stopped"[^>]*data-status="([a-z_]+)"/g)].map(m => m[1]);
+    const open = await history(old);
+    assert.deepEqual(lines(open), ["void", "written_off"], "newest month first");
+    assert.match(open, new RegExp(ACCOUNT), "the third bill is still open"); assert.ok(offers(await history(old, { report: "1" })));
+    await stop(old, "2025-05", "written_off");
+    const none = await history(old, { report: "1" });
+    closed(none, "all stopped"); assert.deepEqual(lines(none), ["written_off", "void", "written_off"]);
+    assert.match(none, /目前沒有要繳的。/); assert.doesNotMatch(none, /已繳清|Synthetic secret reason|NT\$777/);
+    as(others);
+    assert.deepEqual(lines(await history(theirs)), ["void"], "each lease has only its own");
+    // As for the bill itself (TEN-64): for the people who signed, not for somebody who only lived there or stood surety.
+    const roommate = await tenant(), occupant = await tenant(), guarantor = await tenant();
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant'),($1,$2,$5,'guarantor')", [ORG_ID, old, roommate.contact, occupant.contact, guarantor.contact]);
+    as(roommate); assert.deepEqual(lines(await history(old)), ["written_off", "void", "written_off"], "the second tenant");
+    for (const person of [occupant, guarantor]) { as(person); const page = await history(old); closed(page, "not signed"); assert.deepEqual(lines(page), []); assert.doesNotMatch(page, /停止向你收取|已作廢|NT\$(?:3,000|1,240|500)(?!\d)/); }
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  });
+}
+
+test("TEN-59-AC2 after a long lease: an early stopped bill keeps its line, and every month with a payment stays in reach", async () => {
+  await flags(true);
+  await sql("INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"lease_end_invoices\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  const t = await tenant(), old = await lease(t, "ended", [300000]);
+  // The bill of March 2025, and a report in each of the 15 months after it.
+  const months = Array.from({ length: 15 }, (_, i) => new Date(Date.UTC(2025, 3 + i, 15)).toISOString().slice(0, 10));
+  for (const day of months) await sql(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,payer_account_last5,status,source,submitted_by,rejected_reason)
+    SELECT org_id,property_id,id,$2,'TWD',5600,$3,'bank_transfer','12345','rejected','tenant_portal',$4,'Synthetic' FROM leases WHERE id=$1`, [old, t.contact, day, t.user]);
+  const bill = (await sql("SELECT id::text FROM invoices WHERE lease_id=$1", [old])).rows[0].id;
+  assert.deepEqual(await stopLeaseEndBill(admin, { leaseId: old, month: "2025-03", kind: "written_off", reason: "Synthetic secret reason", requestId: randomUUID(), invoiceIds: [bill] }), { ok: true, status: "stopped", replayed: false });
+  as(t);
+  const page = await history(old);
+  assert.match(page, /data-testid="tenant-pay-stopped"[^>]*data-month="2025-03"[^>]*data-status="written_off"/);
+  for (const day of months) assert.match(page, new RegExp(`<details[^>]*data-month="${day.slice(0, 7)}"`), day);
+  assert.match(page, /目前沒有要繳的。/); assert.doesNotMatch(page, /已繳清|Synthetic secret reason/);
+});
+
+for (const look of ["3.0", "4.0"] as const) for (const running of [true, false]) for (const addressed of [true, false]) {
+  test(`TEN-59-AC2 / F20 who sees a stopped bill (${look}): ${running ? "moved out, lease still running" : "lease ended"}, ${addressed ? "addressed to the first tenant" : "no addressee"}`, async () => {
+    await flags(true);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ brand_v4: look === "4.0" })]);
+    await sql("INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"lease_end_invoices\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+    const first = await tenant(), second = await tenant(), occupant = await tenant(), guarantor = await tenant(), archived = await tenant(), removed = await tenant(), later = await tenant(), stranger = await tenant();
+    // The bill of March, which gets stopped, and the one of April, which stays open.
+    const id = await lease(first, running ? "active" : "ended", [300000, 90000]);
+    if (running) await sql("UPDATE leases SET moved_out_on='2025-06-30' WHERE id=$1", [id]);
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant'),($1,$2,$5,'guarantor'),($1,$2,$6,'co_tenant'),($1,$2,$7,'co_tenant')", [ORG_ID, id, second.contact, occupant.contact, guarantor.contact, archived.contact, removed.contact]);
+    if (addressed) await sql("UPDATE invoices SET bill_to_contact_id=$2 WHERE lease_id=$1", [id, first.contact]);
+    const [march, april] = (await sql("SELECT id::text FROM invoices WHERE lease_id=$1 ORDER BY period_start", [id])).rows.map(row => row.id as string);
+    assert.deepEqual(await stopLeaseEndBill(admin, { leaseId: id, month: "2025-03", kind: "written_off", reason: "Synthetic secret reason", requestId: randomUUID(), invoiceIds: [march] }), { ok: true, status: "stopped", replayed: false });
+    // One the company archived, one taken off the lease, and one who signs only now, after the bill was stopped (as MGT-204 does it: the row on the lease).
+    await sql("UPDATE contacts SET archived_at=now() WHERE id=$1", [archived.contact]);
+    await sql("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [id, removed.contact]);
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, id, later.contact]);
+    /** Whether the database lets this person read the open bill of April. */
+    const readsOpen = (person: Tenant) => { as(person); return tx(person.user, async c => (await c.query("SELECT 1 FROM public.invoices WHERE id=$1", [april])).rowCount === 1, { orgId: ORG_ID, environment: "live" }); };
+    // `due`: the page really opened for this person and asks for the open NT$900.
+    const sees = async (person: Tenant, due: boolean) => {
+      as(person);
+      const page = running ? await pay() : await history(id);
+      assert.doesNotMatch(page, /Synthetic secret reason/); assert.equal(/NT\$900(?!\d)/.test(page), due, "the open bill, or the total due");
+      const line = page.includes("tenant-pay-stopped");
+      if (!line) assert.doesNotMatch(page, /停止向你收取|NT\$3,000/);
+      return line;
+    };
+    assert.deepEqual({ first: await sees(first, true), second: await sees(second, true), occupant: await sees(occupant, running), guarantor: await sees(guarantor, false), later: await sees(later, true), archived: await sees(archived, false), removed: await sees(removed, false), stranger: await sees(stranger, false) },
+      // The second signer: only a bill without an addressee, which that person could already read while it was open.
+      { first: true, second: !addressed, occupant: false, guarantor: false, later: !addressed, archived: false, removed: false, stranger: false });
+    // Never more than an open bill from that time: whoever gets the line may read such a bill.
+    assert.deepEqual([await readsOpen(first), await readsOpen(second), await readsOpen(later)], [true, !addressed, !addressed]);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  });
+}
+
+// Two unpaid months of rent only (March NT$3,000, April NT$900, both late): the total and each month, for those who may read the bills.
+for (const look of ["3.0", "4.0"] as const) for (const addressed of [true, false]) {
+  test(`TEN-52-AC6 / F20 two unpaid months of rent (${look}), ${addressed ? "addressed to the main tenant" : "no addressee"}: who reads what`, async () => {
+    await flags(true);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ brand_v4: look === "4.0" })]);
+    const first = await tenant(), second = await tenant(), occupant = await tenant(), guarantor = await tenant(), former = await tenant();
+    const id = await lease(first, "active", [300000, 90000]);
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant'),($1,$2,$5,'guarantor'),($1,$2,$6,'co_tenant')", [ORG_ID, id, second.contact, occupant.contact, guarantor.contact, former.contact]);
+    if (addressed) await sql("UPDATE invoices SET bill_to_contact_id=$2 WHERE lease_id=$1", [id, first.contact]);
+    await sql("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [id, former.contact]);
+    const reads = async (person: Tenant) => {
+      as(person);
+      const page = (await pay()).replaceAll("<!-- -->", "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+      assert.doesNotMatch(page, /3 月租金/, "one month's name for two months");
+      if (!page.includes("NT$")) return page.trim(); // the whole page, word for word
+      const total = page.includes("應繳總額 NT$3,900"), months = /3 月.*NT\$3,000/.test(page) && /4 月.*NT\$900/.test(page), late = page.includes("逾期");
+      if (!months) assert.doesNotMatch(page, /NT\$3,000|NT\$900(?!\d)|[34] 月/, "no part of a month either");
+      if (look === "4.0" && months) assert.match(page, /3 月 逾期未繳 NT\$3,000 4 月 逾期未繳 NT\$900/);
+      return { total, months, late };
+    };
+    const all = { total: true, months: true, late: true }, totalOnly = { total: true, months: false, late: false };
+    assert.deepEqual({ first: await reads(first), second: await reads(second), occupant: await reads(occupant), guarantor: await reads(guarantor), former: await reads(former) },
+      // As it was: a bill without an addressee is readable for everybody on the lease, occupants included. Every bill the system issues has one.
+      { first: all, second: addressed ? totalOnly : all, occupant: addressed ? totalOnly : all, guarantor: "繳款 目前無法載入，請再試一次。 再試一次", former: "目前沒有資料。" });
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  });
+}
 
 test("TEN-59-AC1 the shared checks have no grants", async () => {
   for (const role of ["anon", "authenticated", "service_role"]) {

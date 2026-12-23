@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
-import { withClient } from "./db";
 import { LOCKOUT_LIMIT, LOCKOUT_MS } from "./lockout";
 
 /**
@@ -35,9 +34,39 @@ export async function reserveSecondStep(db: Db, userId: string, step: SecondStep
   return reserved.rows.length === 1;
 }
 
-/** For a check inside a transaction that may roll back: the attempt is counted on its own connection first. */
-export const reserveSecondStepApart = (userId: string, step: SecondStep) =>
-  withClient(client => reserveSecondStep(client, userId, step));
+/** Thrown inside a transaction by secondStepCounted: the attempt has to be counted before the code is read. */
+export class SecondStepUncounted extends Error {
+  constructor(readonly userId: string, readonly step: SecondStep) { super("second step not counted yet"); }
+}
+const answers = new WeakMap<object, Map<string, boolean>>();
+
+/** For a check inside a transaction that may roll back: may the code be read? Only inside countingSecondStep. */
+export function secondStepCounted(db: Db, userId: string, step: SecondStep) {
+  const answer = answers.get(db)?.get(secondStepKey(userId, step));
+  if (answer === undefined) throw new SecondStepUncounted(userId, step);
+  return answer;
+}
+
+/**
+ * Runs a transaction that may ask secondStepCounted. The first question ends the transaction and gives its connection back; the attempt
+ * is counted on its own, and the transaction runs once more from the start with the answer. Counting on a second connection while the
+ * first is held would make enough simultaneous sign-ins wait for each other. Until the question, `run` may only do what a rollback undoes.
+ * `count` must reserve on a connection of its own (reserveSecondStep).
+ */
+export async function countingSecondStep<T>(run: (use: (db: Db) => void) => Promise<T>,
+  count: (userId: string, step: SecondStep) => Promise<boolean>): Promise<T> {
+  const given = new Map<string, boolean>();
+  for (;;) {
+    try {
+      return await run(db => { answers.set(db, given); });
+    } catch (error) {
+      if (!(error instanceof SecondStepUncounted)) throw error;
+      const key = secondStepKey(error.userId, error.step);
+      if (given.has(key)) throw error;
+      given.set(key, await count(error.userId, error.step));
+    }
+  }
+}
 
 /** Give back a reservation whose code was never read. */
 export async function releaseSecondStep(db: Db, userId: string, step: SecondStep) {

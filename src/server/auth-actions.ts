@@ -848,7 +848,7 @@ export async function actionCloseMonth(formData: FormData) {
   try {
     const session = await guardEffectiveSession(await getSession(), "month.close");
     const month = text(formData.get("month"));
-    const checked = await closeMonth(session, month, text(formData.get("note")));
+    const checked = await closeMonth(session, month, text(formData.get("note")), [...text(formData.get("unreadReports")).split(","), ...text(formData.get("missingReports")).split(",")]);
     redirect(checked ? `/m/close?month=${month}&saved=1` : "/m/close?saved=1");
   } catch (error) {
     // CoS 12/21: every bounce keeps a well-formed ?month= so the picker stays on the month the user chose.

@@ -50,6 +50,7 @@ import { assertTeamInvitesAllowed } from "./team-invites";
 import type { OrgRole } from "./types";
 import { meterUsageKwh } from "./utility-post";
 import { brandV3ReadForOrg } from "./brand-v3";
+import { confirmElectricityReview, reviewElectricity } from "./utility-correction";
 import { typedReadingParams } from "../lib/typed-readings";
 import { confirmUtilityRun, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
 
@@ -446,6 +447,9 @@ export async function actionStatement(formData: FormData) {
     if (error instanceof FlowError && error.key === "errors.statementPreviewChanged") {
       const params = new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")), changed: "1" });
       redirect(`/m/statements/preview?${params.toString()}`);
+    }
+    if (error instanceof FlowError && error.key === "errors.earlierReportMissing") {
+      redirect(`/m/statements/preview?${new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")) })}`);
     }
     bounce("/m/statements", error);
   }
@@ -861,6 +865,7 @@ function utilityInput(formData: FormData) {
     billTotalMajor: bill,
     overrideReason: text(formData.get("overrideReason")),
     taipowerPayer: text(formData.get("taipowerPayer")) || undefined,
+    twoMeters: text(formData.get("meters")) === "2",
     readings: spaceIds.map((spaceId, index) => {
       const previousText = String(fieldAt(formData, "prevKwh", index) ?? "").trim();
       const currentText = String(fieldAt(formData, "currKwh", index) ?? "").trim();
@@ -892,6 +897,7 @@ function utilityBack(formData: FormData, keep = false) {
   if (bill) params.set("bill", bill);
   if (kwh) params.set("kwh", kwh);
   if (keep) {
+    for (const [key, field] of [["bill", "billTotal"], ["kwh", "totalKwh"], ["again", "again"], ["meters", "meters"]]) if (formData.has(field)) params.set(key, text(formData.get(field)).trim().slice(0, 16));
     params.set("rate", text(formData.get("rate")).trim().slice(0, 16));
     for (const row of typedReadingParams(formData.getAll("spaceId").map((space, index) => ({ space: String(space), prev: fieldAt(formData, "prevKwh", index) ?? "", curr: fieldAt(formData, "currKwh", index) ?? "" })))) params.append("typed", row);
   }
@@ -907,8 +913,8 @@ export async function actionPrepareUtility(formData: FormData) {
   try {
     const session = await guardEffectiveSession(await getSession(), "leases.edit");
     keep = await brandV3ReadForOrg(session.orgId);
-    const result = await prepareUtilityRun(session, utilityInput(formData));
-    redirect(`/m/rent/utilities?run=${result.runId}&unit=${encodeURIComponent(unitId)}&month=${encodeURIComponent(month)}`);
+    const result = keep ? await reviewElectricity(session, utilityInput(formData), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData)), review: null };
+    redirect(`/m/rent/utilities?run=${result.runId}&unit=${encodeURIComponent(unitId)}&month=${encodeURIComponent(month)}${result.review ? `&review=${result.review}` : ""}`);
   } catch (error) {
     bounce(utilityBack(formData, keep), error);
   }
@@ -924,7 +930,10 @@ export async function actionConfirmUtility(formData: FormData) {
   if (unitId) next.set("unit", unitId);
   try {
     const session = await guardEffectiveSession(await getSession(), "leases.edit");
-    await confirmUtilityRun(session, runId);
+    const review = text(formData.get("review"));
+    if (review) next.set("review", review);
+    await (review ? confirmElectricityReview(session, runId, review) : confirmUtilityRun(session, runId));
+    next.delete("review");
     revalidatePath("/m/rent/utilities");
     revalidatePath("/m/expenses");
     revalidatePath("/m/statements");

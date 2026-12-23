@@ -8,7 +8,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TenantRepairProgressV3, visitLead, type VisitControls } from "../components/v3/tenant/repair";
 import { TenantHomeV3 } from "../components/v3/tenant/home";
-import { keptVisit, newRepairLabels } from "../components/v3/tenant/repair-route";
+import { keptVisit, newRepairLabels, NewRepairError } from "../components/v3/tenant/repair-route";
 import { NewRepairVisitForm } from "../components/v3/tenant/repair-new-visit";
 import * as categoryModule from "./b128-repair-category";
 import * as errorsModule from "./errors";
@@ -255,6 +255,17 @@ const filled = () => {
   return form;
 };
 
+test("a refused 新增報修 says why, with the company's name and no retry: moved out, or never lived there", () => {
+  for (const [locale, error, text] of [["zh-TW", "errors.repairMovedOut", "依安居物業的紀錄，你已搬離此處，因此無法新增報修。如有需要，請聯絡安居物業。先前的報修和訊息仍可查看。"],
+    ["zh-TW", "errors.repairNotLiving", "只有目前住在此處的租客可以新增報修。如有需要，請聯絡安居物業。"],
+    ["en", "errors.repairNotLiving", "Only tenants who currently live here can report a repair. If you need help, please contact 安居物業."]] as const) {
+    const out = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease-a" requestId={A1} action={(async () => null) as never} labels={newRepairLabels(((key: string) => key) as never, locale, "安居物業")}
+      initial={{ error, attempt: 1, draft: null } as never} />);
+    assert.ok(out.includes(`data-testid="repair-visit-failed"><p>${text}</p></div>`), error);
+    assert.equal(renderToStaticMarkup(<NewRepairError t={((key: string) => key) as never} error={error} locale={locale} company="安居物業" />).replace(/<[^>]+>/g, ""), text, "the form without visits");
+  }
+});
+
 test("GS-02 failed 新增報修: the action returns the typed draft; the form comes back with every value kept and 「再試一次」", async () => {
   let created = 0;
   const { actions, redirects } = compileActions({
@@ -364,6 +375,8 @@ test("P52: every zh-TW string is verbatim from the approved frames / stories / T
     nobodyHome: "如到訪時無人在家，請聯絡{company}安排。",
     // Spec-Change: adopted by the CoS 2026-12-22: a new repair by somebody who has moved out is refused.
     movedOut: "依{company}的紀錄，你已搬離此處，因此無法新增報修。如有需要，請聯絡{company}。先前的報修和訊息仍可查看。",
+    // Spec-Change: adopted, Design 2026-12-23: the same place, somebody who never lived there, such as a guarantor.
+    notLiving: "只有目前住在此處的租客可以新增報修。如有需要，請聯絡{company}。",
     slotsLabel: "方便的時段（可以多選）", slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" }, sentHome: "我會在家，請先與我約定時間",
     question: "師傅想 {date} {time} 到，可以嗎？", yes: "可以", change: "換個時間", changeHint: "「換個時間」會從你勾的時段（{slots}）再挑一個。", slotJoin: "、",
     changeSheetLine: "請從你方便的時段挑選，師傅會再提出時間。", send: "送出", notNow: "先不要", agreed: "師傅將於 {date} {time} 到場。",
@@ -447,15 +460,28 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");
   }
-  // Spec-Change: CoS 2026-12-22. Remove only the check that a tenant who has moved out reports nothing new (exactly once). It reads one
-  // yes or no before the repair; DB behaviour: visit-choice-after-reopen.integration.test.ts.
+  // Spec-Change: CoS 2026-12-22; Design 2026-12-23. Remove only the check that somebody who doesn't live there reports nothing new
+  // (exactly once). It reads one yes or no before the repair, and only when it refuses whether they ever lived there; DB behaviour: visit-choice-after-reopen.integration.test.ts.
   for (const line of [
     "      // Somebody who has moved out reports nothing new; the insert policy says the same. First: after a terminated lease they can't read the home either.\n",
-    "      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) throw new FlowError(\"errors.repairMovedOut\");\n",
+    "      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) {\n" +
+      "        // A guarantor never lived there, so the sentence about moving out isn't theirs.\n" +
+      "        const { lived } = await one<{ lived: boolean }>(client, `SELECT EXISTS (SELECT 1 FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id\n" +
+      "          WHERE lp.lease_id = $1 AND c.user_id = $2 AND lp.role IN ('primary','co_tenant','occupant')) AS lived`, [input.leaseId, session.userId]);\n" +
+      "        throw new FlowError(lived ? \"errors.repairMovedOut\" : \"errors.repairNotLiving\");\n" +
+      "      }\n",
   ]) {
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");
   }
+  // Spec-Change: MGT-204-AC10 (CoS 2026-12-23). Remove only the question, right after the tenant's insert, whether staff took this person off
+  // the lease while the insert waited (exactly once); a no refuses the repair. DB behaviour: mgt204-add-cotenant.integration.test.ts.
+  const stillTenant = "      // MGT-204-AC10: the insert waits while staff take this person off the lease. Whoever reported a repair can open it, so ask again.\n" +
+    "      if (!(await one<{ ok: boolean }>(client, `SELECT app.is_lease_tenant($1) AS ok`, [input.leaseId])).ok) throw new FlowError(\"errors.forbidden\");\n";
+  assert.equal(stripped.split(stillTenant).length, 2);
+  assert.ok(head.indexOf(stillTenant) > head.indexOf("INSERT INTO maintenance_tickets") && head.indexOf(stillTenant) < head.indexOf("app.note_ticket_opened"),
+    "asked in the tenant's half only, after the insert and before anything else is written");
+  stripped = stripped.replace(stillTenant, "");
   // Spec-Change: the next number is read on the transaction's own connection, so a report never holds one connection while it waits for a second.
   assert.equal(stripped.split("await nextTicketNumber(client, lease.org_id)").length, 2);
   stripped = stripped.replace("await nextTicketNumber(client, lease.org_id)", "await nextTicketNumber(lease.org_id)");

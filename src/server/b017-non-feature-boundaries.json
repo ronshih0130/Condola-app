@@ -8,8 +8,8 @@
     "sha256": "bb7d10da8a1830237d15f503a646cdf3ce85f8a84203ddbd8e20ff307222ded8"
   },
   "src/app/api/cron/purge-id-documents/route.ts#POST": {
-    "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts. PLT-60 (2026-12-22): the same daily maintenance request first removes the LINE group helper's expired rows in a step of its own that never throws, on staging only.",
-    "sha256": "b1088c80d06a0b1d415e51d92c3ae128b30872dcf896000556678a65f6f95862"
+    "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts. PLT-60 (2026-12-22): the same daily maintenance request first removes the LINE group helper's expired rows in a step of its own that never throws, on staging only. PLT-78 (Ron 2026-12-22): after everything else it deletes LINE's event log and the helper's danger records after 90 days, in small batches, never in a dry run, never throws; staging and production.",
+    "sha256": "259d47512a56bcc8a9b04424207289cf19322a60869b3a9674f60b19c7d21886"
   },
   "src/app/api/cron/reminders/route.ts#POST": {
     "reason": "Cron secret; scheduled operation without member session. PLT-69 (2026-12-22): after cron admission it first removes the LINE group helper's old draft words and expired rows, in a step of its own that never throws, on staging only. Since 2026-12-22 (Ron) it also sends the two rent reminders to tenants, before the older mails: only for companies listed in platform_settings.rent_reminder_mail (seeded off), one kind of delivery, never throws.",
@@ -599,6 +599,11 @@
     "classification": "portal-self-service",
     "reason": "Selects a portal for which the session user owns a contact; preferences create no authority",
     "sha256": "9b0a509a454be65cb3f20df05b495028a3585bac1993928f5ce0153fe7393fe3"
+  },
+  "src/app/api/line/friendship/route.ts#POST": {
+    "classification": "identity-establishment",
+    "reason": "Keeps LINE's yes or no about the official account for the person this browser's verified sign-in and the ID token prove; no session, no feature data",
+    "sha256": "4e96dc7347eea3a0c345b225bada2600e54ce3dd1c0243413b0f48ce47584b3f"
   },
   "src/app/api/line/reauth/route.ts#POST": {
     "classification": "identity-establishment",
