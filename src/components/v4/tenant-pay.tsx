@@ -26,7 +26,7 @@ function shortDate(ymd: string, today: string): string {
 }
 
 /** Where to pay. Without an account: who to ask. A failed read says so here only, never a wrong account. */
-function AccountV4({ account, locale, brand }: { account: TenantPayAccount; locale: Locale; brand: string }) {
+function AccountV4({ account, locale, brand, page }: { account: TenantPayAccount; locale: Locale; brand: string; page: string }) {
   const copy = brandV3TenantPayCopy(locale), labels = payeeStrings(locale), home = brandV3TenantHomeCopy(locale), t = makeT(locale);
   const line = (label: string, value: string | null): ReactNode => value ? <div><dt>{label}</dt><dd>{value}</dd></div> : null;
   let body: ReactNode;
@@ -47,13 +47,13 @@ function AccountV4({ account, locale, brand }: { account: TenantPayAccount; loca
   } else if (account.kind === "none") {
     body = <><p>{copy.noAccount}</p><p><Link className="b4-lk" href="/t/messages" data-testid="tenant-pay-message">{copy.message}</Link></p></>;
   } else {
-    body = <div role="alert"><p>{home.readFailed}</p><Link className="b4-lk" href="/t/pay">{home.retry}</Link></div>;
+    body = <div role="alert"><p>{home.readFailed}</p><Link className="b4-lk" href={page}>{home.retry}</Link></div>;
   }
   return <section data-testid="tenant-pay-account" data-kind={account.kind}><h2 className="b4-h2">{copy.accountTitle}</h2>{body}</section>;
 }
 
 /** The caller's own reports still waiting, each with its own 「修改」 and 「撤回」 (only while the company allows it). */
-function PendingV4({ reports, today, editable, locale }: { reports: readonly OwnPendingReport[]; today: string; editable: boolean; locale: Locale }) {
+function PendingV4({ reports, today, editable, locale, page }: { reports: readonly OwnPendingReport[]; today: string; editable: boolean; locale: Locale; page: string }) {
   const copy = brandV3TenantPayCopy(locale), copy4 = brandV4TenantCopy(locale);
   return <ul className="b4-list" data-testid="tenant-pay-pending">
     {reports.map(r => {
@@ -62,8 +62,8 @@ function PendingV4({ reports, today, editable, locale }: { reports: readonly Own
         <div><b className="num">{moneyLabel(r.amountMinor, r.currency, locale)}</b><br />
           <span className="b4-m">{(r.last5 ? copy4.last5.replace("{last5}", r.last5) : copy4.transfer).replace("{date}", shortDate(r.paidOn, today))}</span></div>
         {editable ? <div className="b4-row" data-testid="tenant-report-actions">
-          <Link className="b4-lk" href={`/t/pay?edit=${id}`} aria-label={`${copy.edit} ${what}`} data-testid="tenant-report-edit">{copy.edit}</Link>
-          <Link className="b4-lk" href={`/t/pay?withdraw=${id}`} aria-label={`${copy.withdraw} ${what}`} data-testid="tenant-report-withdraw">{copy.withdraw}</Link>
+          <Link className="b4-lk" href={`${page}?edit=${id}`} aria-label={`${copy.edit} ${what}`} data-testid="tenant-report-edit">{copy.edit}</Link>
+          <Link className="b4-lk" href={`${page}?withdraw=${id}`} aria-label={`${copy.withdraw} ${what}`} data-testid="tenant-report-withdraw">{copy.withdraw}</Link>
         </div> : null}
       </li>;
     })}
@@ -124,6 +124,8 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
   view: Ready; locale: Locale; company: string; brand: string; owner: DraftOwner; mode: TenantPayMode; action: ReportAction; change?: ChangeActions; screenshots: boolean; existingScreenshot?: boolean; anchorMonth?: string;
 }) {
   const copy = brandV3TenantPayCopy(locale), copy4 = brandV4TenantCopy(locale), home = brandV3TenantHomeCopy(locale), t = makeT(locale);
+  // TEN-59-AC1: on the page of a lease that has ended, every way out leads back to that page.
+  const page = view.home ?? "/t/pay";
   const { pay, detail, account, currency } = view, money = (minor: number) => moneyLabel(minor, currency, locale);
   const party = account?.kind === "account" && account.payee === "owner" ? copy.payeeOwner : company;
   // Also when nothing is owed any more: the company recorded the payment itself while these reports waited.
@@ -147,7 +149,7 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
   const form = (report?: OwnPendingReport) => {
     const cap = pay.restMinor + (report?.amountMinor ?? 0), unit = report?.currency ?? currency;
     return <div className="v3-tenant-pay b4-keep">
-      <TenantReportForm key={mode.renderId} screenshot={screenshots ? { company, ...(report ? { hasExisting: existingScreenshot } : {}) } : undefined}
+      <TenantReportForm key={mode.renderId} home={view.home} screenshot={screenshots ? { company, ...(report ? { hasExisting: existingScreenshot } : {}) } : undefined}
         action={report ? change!.edit : action} owner={report ? { ...owner, reportId: report.id } : owner} currency={unit} restMinor={cap}
         defaults={report ? { amount: groupedMajor(report.amountMinor, unit), paidOn: report.paidOn, last5: report.last5 ?? "", note: report.reference ?? "" }
           : { amount: groupedMajor(cap, unit), paidOn: view.today, last5: view.lastLast5 ?? "", note: "" }}
@@ -165,29 +167,30 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
       {view.redo.reason ? copy4.reason.replace("{reason}", view.redo.reason) : tenantPaymentHistoryCopy(locale).rejectionReasonUnavailable}</div> : null}
     {reported ? <ReportedLead words={reported} rest={Boolean(pay.waiting?.restMinor)} headline={pay.headline} detail={detail} locale={locale} />
       : <BillLead headline={pay.headline} detail={detail} currency={currency} locale={locale} company={party} preparing={company} />}
-    {own.length ? <PendingV4 reports={own} today={view.today} editable={view.editEnabled === true && Boolean(change)} locale={locale} /> : null}
+    {own.length ? <PendingV4 reports={own} today={view.today} editable={view.editEnabled === true && Boolean(change)} locale={locale} page={page} /> : null}
     {wait ? <p data-testid="tenant-pay-wait">{wait}</p> : null}
     {view.noticeMonth && account?.kind === "account" ? <p className="b4-note" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p> : null}
     {!detail && pay.headline.kind === "overdue" && pay.owedMinor !== null ? <dl className="b4-facts"><div><dt>{copy.amount}</dt><dd className="num b4-st" data-testid="tenant-pay-amount">{money(pay.owedMinor)}</dd></div></dl> : null}
     {pay.waiting ? null : <BillMonths detail={detail} currency={currency} locale={locale} />}
     {view.lateDay ? <p className="b4-m b4-t" data-testid="tenant-bill-late">{home.lateBill(view.lateDay)}</p> : null}
-    {pay.canReport ? <Link className="b4-btn pri wide" href="/t/pay?report=1" data-testid="tenant-pay-report">{copy.report}</Link> : null}
+    {pay.canReport ? <Link className="b4-btn pri wide" href={`${page}?report=1`} data-testid="tenant-pay-report">{copy.report}</Link> : null}
     {detail ? <details><summary className="b4-lk">{home.details}</summary><BillFacts detail={detail} currency={currency} locale={locale} /></details> : null}
-    {account ? <AccountV4 account={account} locale={locale} brand={brand} /> : null}
+    {account ? <AccountV4 account={account} locale={locale} brand={brand} page={page} /> : null}
     <RecordsV4 view={view} shown={shown} company={company} anchorMonth={anchorMonth} locale={locale} />
     {editing ? null : <ReportDraftSweep />}
   </section>
-  {sheet?.kind === "report" ? <SheetV4 title={copy.formTitle} close={t("i_close")} back="/t/pay">{form()}</SheetV4> : null}
-  {sheet?.kind === "edit" ? <SheetV4 title={copy4.editTitle} close={t("i_close")} back="/t/pay">{form(sheet.report)}</SheetV4> : null}
-  {sheet?.kind === "withdraw" ? <SheetV4 title={copy.withdrawTitle} close={t("i_close")} back="/t/pay">
+  {sheet?.kind === "report" ? <SheetV4 title={copy.formTitle} close={t("i_close")} back={page}>{form()}</SheetV4> : null}
+  {sheet?.kind === "edit" ? <SheetV4 title={copy4.editTitle} close={t("i_close")} back={page}>{form(sheet.report)}</SheetV4> : null}
+  {sheet?.kind === "withdraw" ? <SheetV4 title={copy.withdrawTitle} close={t("i_close")} back={page}>
     <form className="b4-form" action={change!.withdraw} data-testid="tenant-withdraw-sheet">
       <dl className="b4-facts"><div><dt>{copy4.transfer.replace("{date}", shortDate(sheet.report.paidOn, view.today))}</dt><dd className="num">{moneyLabel(sheet.report.amountMinor, sheet.report.currency, locale)}</dd></div></dl>
       <p>{copy.withdrawBody}</p>
       {mode.errorKey ? <p className="b4-note danger" role="alert" data-testid="tenant-withdraw-failed">{message}</p> : null}
       <input type="hidden" name="paymentId" value={sheet.report.id} />
       <input type="hidden" name="requestId" value={mode.renderId} />
+      {view.home ? <input type="hidden" name="endedLease" value={owner.leaseId} /> : null}
       <div className="b4-acts"><button type="submit" className="b4-btn pri wide" data-testid="tenant-withdraw-confirm">{mode.errorKey ? home.retry : copy.withdrawConfirm}</button>
-        <Link className="b4-lk" href="/t/pay">{copy.cancel}</Link></div>
+        <Link className="b4-lk" href={page}>{copy.cancel}</Link></div>
     </form>
   </SheetV4> : null}
   </div></div>;
