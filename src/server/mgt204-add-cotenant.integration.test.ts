@@ -4,8 +4,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { PDFDocument } from "pdf-lib";
 import { Client } from "pg";
-import { issue, setup, staff, web, type Fixture } from "./b005-s2b-test-fixture";
-import { describeInviteForPage } from "./auth";
+import { issue, meta, password, setup, staff, web, type Fixture } from "./b005-s2b-test-fixture";
+import { acceptInvite, describeInviteForPage } from "./auth";
 import { tenantHomeRead } from "./b090-tenant-home-reader";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
 import { tenantLeaseView, tenantRepairView } from "./b090-tenant-lease-repair";
@@ -31,6 +31,7 @@ import { leaseTenants } from "./staff-visit-answer";
 import { tenantHomeLeases } from "./tenant-account";
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantOwnLease } from "./tenant-own-lease";
+import { signerVoidedUI3 } from "./esign/signer-ui";
 import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
@@ -437,10 +438,25 @@ test("MGT-204-AC10: who can't be taken out: the main tenant, somebody who joined
   await withClient(c => draft(old, c));
   const version = await id("SELECT v.id::text FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id WHERE c.lease_id=$1", [old.id]);
   await query("INSERT INTO esign_signers(version_id,id,party_role,email,state) VALUES($1,$2,'tenant',$3,$4::jsonb)", [version, signer.s!.userId, signer.email, JSON.stringify({ id: signer.s!.userId, role: "tenant" })]);
-  await query(`UPDATE esign_versions SET status='voided',void_reason='Fixture',voided_by=$2,voided_at=now(),state=state||'{"status":"voided"}' WHERE id=$1`, [version, staff.userId]);
+  await svc(staff.userId, c => c.query(`UPDATE esign_versions SET status='voided',void_reason='Fixture',voided_by=$2::uuid,voided_at=now(),state=state||jsonb_build_object('status','voided','voided_by',$2::text) WHERE id=$1`, [version, staff.userId]));
   assert.deepEqual([(await remove(old, signer.contact)).state, (await remove(old, other.contact)).state], ["joined", "saved"]);
 
+  // A 3.0 signing names everybody with an account when it is sent. Voided, it keeps only whoever opened the contract.
+  const sent3 = await lease({ status: "pending_signature", esign: "sent" }), opened = await contact(true), unopened = await contact(true);
+  for (const p of [opened, unopened]) { await add(sent3, { contactId: p.contact, confirmedJoined: true }); p.s!.leaseId = sent3.id; }
+  await signing(sent3, "voided");
+  const v3 = await one("SELECT c.id::text AS c, v.id::text AS v FROM esign_versions v JOIN esign_cases c ON c.id=v.case_id WHERE c.lease_id=$1", [sent3.id]);
+  assert.equal((await one("SELECT count(*)::int AS n FROM esign_signers WHERE version_id=$1 AND id=ANY($2::uuid[])", [v3.v, [opened.s!.userId, unopened.s!.userId]])).n, 2);
+  const contract = (who: Session) => new EsignFlow({ enabled: () => true }).pdf(who, v3.c, v3.v, false, 1);
+  assert.ok((await contract(opened.s!)).bytes.length);
+  assert.ok(await signerVoidedUI3(unopened.s!, sent3.id), "before the removal");
+  assert.deepEqual((await card(sent3.id)).coTenants?.remove, { [opened.contact]: "joined", [unopened.contact]: "allowed" });
+  assert.deepEqual([(await remove(sent3, opened.contact)).state, (await remove(sent3, unopened.contact)).state], ["joined", "saved"]);
+  assert.equal(await signerVoidedUI3(unopened.s!, sent3.id), null);
+  await assert.rejects(contract(unopened.s!));
+
   const blocked = await lease({ status: "pending_signature", esign: "sent" }), waitingFor = await add(blocked, fresh());
+  await issue({ contact: waitingFor, lease: blocked.id, kind: "tenant" } as Fixture);
   await signing(blocked, "sent");
   assert.deepEqual(await remove(blocked, waitingFor), { state: "stale" }, "an unfinished signing names them");
 });
@@ -697,7 +713,9 @@ test("MGT-204, an imported lease from start to end: import, add, the person join
   const join = async (contactId: string, email = "") => {
     const sent = await issue({ contact: contactId, lease: l.id, kind: "tenant" } as Fixture);
     assert.ok(!sent.activated);
-    assert.deepEqual(await web({ token: sent.token } as Fixture, undefined, email).then(x => x.ok), true);
+    // An imported tenant without an Email types one when they join.
+    const joined = await acceptInvite(sent.token, "", password, "", meta, email);
+    assert.ok(joined.ok, JSON.stringify(joined));
     return portalPerson(contactId, l.id);
   };
   const main = await join(l.main, `main-${mark}@example.com`), typed = fresh(), added = await add(l.id, typed), other = await join(added);

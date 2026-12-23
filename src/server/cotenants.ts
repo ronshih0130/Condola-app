@@ -77,9 +77,11 @@ async function removableOn(client: Client, orgId: string, leaseId: string, conta
          OR app.mgt204_renewal_answered($1::uuid,$2::uuid,c.id)
          OR EXISTS (SELECT 1 FROM esign_cases e JOIN esign_audit_events a ON a.case_id=e.id WHERE e.org_id=$1 AND e.lease_id=$2
               AND a.event_type='content_open' AND a.payload->>'signerId'=c.user_id::text)
-         -- Bound as a signer. In a signing from before 3.0 that row alone opens the contract, also after it was voided.
+         -- Named as a signer before 3.0: that row alone opens the contract, also after it was voided. A 3.0 signing asks who is on the
+         -- lease each time and names everybody with an account when it is sent, so there only an opened contract counts (above).
          OR EXISTS (SELECT 1 FROM esign_cases e JOIN esign_versions v ON v.case_id=e.id JOIN esign_signers s ON s.version_id=v.id
-              WHERE e.org_id=$1 AND e.lease_id=$2 AND s.id=c.user_id AND s.party_role='tenant')
+              WHERE e.org_id=$1 AND e.lease_id=$2 AND s.id=c.user_id AND s.party_role='tenant'
+              AND v.state->>'v3' IS DISTINCT FROM 'true')
        ) THEN 'joined' ELSE 'allowed' END AS state,
        EXISTS (SELECT 1 FROM invitations i WHERE i.org_id=$1 AND i.contact_id=c.id AND i.lease_id=$2 AND i.kind='tenant'
          AND i.status='pending' AND i.expires_at>clock_timestamp()) AS invited
