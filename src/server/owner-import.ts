@@ -367,13 +367,12 @@ export function unitKey(address: string, label: string) {
   return `${addressKey(address)}\n${label.normalize("NFKC").trim()}`;
 }
 
-/** The saved property a row names. Of several with that name: the one at the row's address, or the only one without an address. */
+/** The saved property a row names. Of several with that name, only the row's address can say which one. */
 export function propertyNamed(index: ExistingIndex, row: ParsedImportRow) {
   const all = index.namesakes.get(row.propertyName);
   if (!all) return index.properties.get(row.propertyName);
   const there = all.filter((property) => property.addressKey === row.addressKey);
-  const open = there.length ? there : all.filter((property) => !property.addressKey);
-  return open.length > 1 ? "several" as const : open[0] ?? all[0];
+  return there.length === 1 ? there[0] : "several" as const;
 }
 
 export function unitLabelKey(propertyId: string, label: string) {
@@ -830,7 +829,9 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     return base;
   }
   const own = named && (!named.addressKey || named.addressKey === row.addressKey) ? named.id : "";
-  const atAddress = index.units.get(ukey), labelled = own ? index.unitsByLabel.get(unitLabelKey(own, row.unitLabel)) : undefined;
+  const labelled = own ? index.unitsByLabel.get(unitLabelKey(own, row.unitLabel)) : undefined;
+  // Two properties can stand at one address: the one the row names comes first.
+  const atAddress = labelled && named?.addressKey === row.addressKey ? labelled : index.units.get(ukey);
   if (atAddress && labelled && atAddress.id !== labelled.id) {
     // The name leads to one unit and the address to another.
     issues.push({ line: row.line, severity: "error", key: "im_e_exists", vars: { v: row.propertyName } });

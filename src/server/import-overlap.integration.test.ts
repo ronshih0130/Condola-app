@@ -114,9 +114,17 @@ test("two properties with one name: the row is never put on one of them by chanc
   // An address decides.
   await h.db.query("UPDATE properties SET address_display=$2 WHERE id=$1", [at.property, `台北市合成路${at.mark}號`]);
   await refused(at, [row(at)], [[7, "im_e_occupied"]], "the one at the address");
+  await refused(at, [row(at, { address: `臺北市合成路${at.mark}號` })], [[7, "im_e_property_which"]], "an address of neither");
+  assert.equal(await leases(twin), 0);
   // The name leads to one unit, the address to another.
-  const named = await place("whole_unit", true), there = await place("whole_unit", false);
-  await refused(named, [row(named, { address: `台北市合成路${there.mark}號` })], [[7, "im_e_exists"]], "name against address");
+  const first = await place("whole_unit", true), there = await place("whole_unit", false);
+  await refused(first, [row(first, { address: `台北市合成路${there.mark}號` })], [[7, "im_e_exists"]], "name against address");
+  // Two properties of different names at one address: the name decides.
+  for (const [mine, other] of [[first, there], [there, first]]) {
+    await h.db.query("UPDATE properties SET address_display=$2, address_key=NULL WHERE id = ANY($1::uuid[])", [[mine.property, other.property], `台北市同址路${first.mark}號`]);
+    const saved = await commitImportBatch(admin, { fileName: `${mine.mark}.csv`, rows: [row(mine, { address: `台北市同址路${first.mark}號` })] });
+    assert.deepEqual([named(saved.errors), await leases(mine)], [[], 1]);
+  }
 });
 
 test("the preview names a row with the Email of another tenant, saved or in the same file", async () => {

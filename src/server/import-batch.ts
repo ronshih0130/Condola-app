@@ -486,7 +486,8 @@ async function checkTargetRegions(
     && property.timezone === region.timezone).map(property => property.id));
   for (const row of rows) {
     const named = propertyNamed(index, row);
-    const propertyId = index.units.get(unitKey(row.address, row.unitLabel))?.propertyId ?? (named === "several" ? undefined : named?.id);
+    const chosen = named === "several" ? undefined : named;
+    const propertyId = chosen && chosen.addressKey === row.addressKey ? chosen.id : index.units.get(unitKey(row.address, row.unitLabel))?.propertyId ?? chosen?.id;
     if (propertyId && !compatible.has(propertyId)) row.issues.push({ line: row.line, severity: "error",
       key: "im_region_conflict", fields: ["propertyName", "address"] });
   }
