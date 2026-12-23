@@ -1,6 +1,7 @@
 -- MGT-133-AC2a (CoS, 2026-12-23): the name an administrator types for a colleague stays with the invitation until it is
--- used or withdrawn; the app empties it then. Who may read or write an invitation is unchanged. The audit log never holds
--- the name: fn_audit_invitations is the same function with invited_name left out of both copies of the row.
+-- used or withdrawn; the app empties it then. Who may read or write an invitation is unchanged: as with
+-- the Email, any active member of the company can read the row (policy team_read). The audit log never holds the name:
+-- fn_audit_invitations is the same function with invited_name left out of both copies of the row.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';

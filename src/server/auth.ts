@@ -1002,6 +1002,12 @@ export async function inviteMember(session: Session, input: { email: string; nam
       if (open) throw new FlowError("errors.teamInviteOpen", { invitationId: open });
       if (duplicate.rows[0]) throw new FlowError("errors.emailTaken");
       await assertSeatAvailableOn(client, session.orgId, organization);
+      // An expired invitation for this Email is replaced: withdrawn, or the list would show the colleague twice.
+      await client.query(
+        `UPDATE invitations SET status = 'revoked', invited_name = NULL
+          WHERE org_id = $1 AND kind = 'team_member' AND status = 'pending' AND expires_at <= now() AND lower(email::text) = lower($2)`,
+        [session.orgId, email],
+      );
       const inserted = await client.query<{ id: string; expires_at: Date }>(
         `INSERT INTO invitations (org_id, kind, role, email, code_hash, expires_at, invited_by, invited_name)
          VALUES ($1, 'team_member', $2::org_role, $3, $4, now() + make_interval(days => $5), $6, $7)

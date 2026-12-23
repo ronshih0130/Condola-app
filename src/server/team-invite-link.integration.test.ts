@@ -701,6 +701,20 @@ test("MGT-133-AC2a: an Email with an open staff invitation points to that invita
   assert.ok((await inviteMember(admin(), { email: elsewhere, name: "Here", role: "manager" })).invitationId);
 });
 
+test("MGT-133-AC2a: a new invitation withdraws the expired one for the same Email, so the colleague stands in the list once", async () => {
+  const target = email("replaced");
+  const other = await inviteMember(admin(), { email: email("other-expired"), name: "Other", role: "manager" });
+  const first = await inviteMember(admin(), { email: target, name: "Synthetic", role: "manager" });
+  await query(`UPDATE invitations SET expires_at = now() - interval '1 second' WHERE id = ANY($1::uuid[])`, [[first.invitationId, other.invitationId]]);
+  const second = await inviteMember(admin(), { email: target.toUpperCase(), name: "Synthetic", role: "manager" });
+  const shown = async () => (await listTeamWithOffboarding(admin())).filter((member) => member.email?.toLowerCase() === target.toLowerCase() && member.status !== "revoked").map((member) => member.invitation_id ?? "joined");
+  assert.deepEqual(await shown(), [second.invitationId], "TWO_ROWS_FOR_ONE_COLLEAGUE");
+  assert.deepEqual([(await row(first.invitationId)).status, await storedName(first.invitationId)], ["revoked", null]);
+  assert.deepEqual([(await row(other.invitationId)).status, await storedName(other.invitationId)], ["pending", "Other"], "another Email's invitation stays");
+  assert.equal((await accept(second.token)).ok, true);
+  assert.deepEqual(await shown(), ["joined"]);
+});
+
 async function withOtherOrg(run: () => Promise<void>) {
   const allowed = process.env.TEAM_INVITES_ORG_ALLOWLIST;
   process.env.TEAM_INVITES_ORG_ALLOWLIST = `${allowed},${otherOrgId}`;
