@@ -209,7 +209,7 @@ test("LPQ-26: the RV-DONE note survives the upload reload as a tab draft for thi
   // Codex r3: digest resolved -> vendor types -> restore callback runs: the typed text is never replaced.
   assert.match(source, /useEffect\(\(\) => \{ let live = true; void draft\.ready\.then\(text => \{ if \(live && text && !edited\.current\) setNote\(text\); \}\); return \(\) => \{ live = false; \}; \}, \[draft\]\)/);
   assert.match(source, /done: \(\) => \{ draft\.clear\(\); window\.location\.assign\(path\); \}/);
-  assert.match(source, /v-done-cancel" href=\{path\} onClick=\{\(\) => draft\.clear\(\)\}/);
+  assert.match(source, /v-done-cancel" href=\{path\} onClick=\{\(\) => \{ if \(!held\.current\) draft\.clear\(\); \}\}/, "kept only after an estimate's refusal (MGT-206-AC1)");
   assert.doesNotMatch(source, /localStorage/, "tab-scoped only");
   const empty = renderToStaticMarkup(<VendorDoneForm locale="zh-TW" token={TOKEN} company="x" photos={[]} messages={messages} />);
   assert.match(empty, /<textarea[^>]*><\/textarea>/, "server HTML starts with an empty note (no hydration mismatch)");
