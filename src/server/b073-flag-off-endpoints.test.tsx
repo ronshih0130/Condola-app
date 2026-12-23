@@ -739,7 +739,7 @@ test("B-114 tenant handover actions: brand_v3 OFF or a failed lookup stops after
 // brand_v3 AND the tenant_visit item flag. brand_v3 OFF, the item flag OFF, or an item lookup that throws: the action
 // redirects notFound right after consent, session and the flag reads; it reads no form field, calls no gateway or
 // createTicket (no write) and writes no audit row.
-const visitActionCases = ["actionTenantRepairV3", "actionWithdrawEntry", "actionRespondTime", "actionChooseVisitAgain"] as const;
+const visitActionCases = ["actionTenantRepairV3", "actionWithdrawEntry", "actionRespondTime", "actionChooseVisitAgain", "actionChangeAnswer"] as const;
 test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing redirect notFound before any form read, write or audit", async () => {
   for (const mode of ["brand_v3 OFF", "tenant_visit OFF", "tenant_visit lookup throws"] as const) {
     const calls: string[] = [];
@@ -761,6 +761,7 @@ test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing
         respondTime: async () => { calls.push("WRITE:respond"); return "recorded"; },
         withdrawEntry: async () => { calls.push("WRITE:withdraw"); return "recorded"; },
         chooseVisitAgain: async () => { calls.push("WRITE:chooseAgain"); return "recorded"; },
+        changeRecordedAnswer: async () => { calls.push("WRITE:changeAnswer"); return "recorded"; },
       },
       "./b128-repair-category": { repairCategoryInput: () => { calls.push("READ:repairCategory"); return {}; } },
       "./b088-visit-rules": await import("./b088-visit-rules"),

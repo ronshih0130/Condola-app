@@ -222,6 +222,13 @@ export async function loadVendorVisit(token: string): Promise<VendorVisit | null
   return row.b118_installed === true ? { ...parsed, autoAgreementSupported: true } : parsed;
 }
 
+/** MGT-205-AC3: whether the company wrote the tenant's times down. No name and nobody's id reaches the vendor. */
+export async function loadVendorRecorded(token: string): Promise<boolean> {
+  if (!vendorTokenAcceptable(token)) return false;
+  return svc(null, async client => (await client.query<{ r: boolean }>("SELECT app.b088_vendor_recorded($1,$2) AS r",
+    [hashVendorToken(token), brandV2Enabled()])).rows[0]?.r === true);
+}
+
 /** 送出時間 (VEN-27-AC2). Throws FlowError("errors.notFound") when the bearer is not admitted (nothing written). */
 export async function proposeVendorVisit(token: string, input: ProposeInput): Promise<WriteResult> {
   if (!vendorTokenAcceptable(token)) throw new FlowError("errors.notFound");

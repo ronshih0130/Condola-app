@@ -31,13 +31,13 @@ const page = async (status: string, reopened: boolean, visit: Partial<TenantVisi
   const view = await tenantRepairView(tenant, "lease", T1, {
     repairs: (async () => [{ id: T1, number: "1", title: "廚房水龍頭漏水", category: "plumbing", status }]) as never,
     detail: (async () => ({ ticket: { id: T1, number: "1", title: "廚房水龍頭漏水", description: null, category: "plumbing", status, completed_on: null }, comments: [], photos: [] })) as never,
-    recovery: (async () => null) as never, visitFlag: async () => true, reopenPending: async () => reopened ? true : null,
+    recovery: (async () => null) as never, visitFlag: async () => true, recorded: async () => null, reopenPending: async () => reopened ? true : null,
     visits: async () => [{ ticketId: T1, choice: null, slots: null, chosenAt: null, currentSlots: [], state: "none", appointmentId: null, start: null, end: null,
       timezone: "Asia/Taipei", ...visit }] });
   assert.ok(view.state === "progress");
   return view.repair;
 };
-const controls: VisitControls = { sheet: null, requestId: RQ, respond: "/respond" as never, withdraw: "/withdraw" as never, chooseAgain: "/again" as never };
+const controls: VisitControls = { sheet: null, requestId: RQ, respond: "/respond" as never, withdraw: "/withdraw" as never, chooseAgain: "/again" as never, changeAnswer: "/change" as never };
 const show = (repair: Awaited<ReturnType<typeof page>>, locale: "zh-TW" | "en" = "zh-TW") => renderToStaticMarkup(<TenantRepairProgressV3 repair={repair} locale={locale}
   calendar="gregorian" company="安居物業" notices={null} category={{ label: "", value: "" }} cancel={null} thread={null} controls={controls} />);
 

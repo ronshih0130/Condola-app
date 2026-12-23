@@ -93,7 +93,7 @@ test("TEN-56-AC4 / AC9 (r2 #1): steps — 約好時間 current and unfinished wh
 
 // ---------- RT-REPAIR markup ----------
 
-const controls = (sheet: VisitControls["sheet"] = null): VisitControls => ({ sheet, requestId: "rq", respond: "/respond" as never, withdraw: "/withdraw" as never, chooseAgain: "/again" as never });
+const controls = (sheet: VisitControls["sheet"] = null): VisitControls => ({ sheet, requestId: "rq", respond: "/respond" as never, withdraw: "/withdraw" as never, chooseAgain: "/again" as never, changeAnswer: "/change" as never });
 const when = { date: "11/21（六）", time: "14:00" };
 function progress(status: string, visit: TenantRepairProgress["visit"]): TenantRepairProgress {
   const stage = repairStage(status)!;
@@ -190,7 +190,7 @@ test("PR-008: the repair view reads visits only with tenant_visit ON; OFF is the
     appointmentId: A1, start: START, end: null, timezone: "Asia/Taipei" };
   let reads = 0;
   const deps = (on: boolean) => ({ repairs: (async () => [row]) as never, detail: (async () => detail) as never, recovery: (async () => null) as never,
-    visitFlag: (async () => on) as never, visits: (async () => { reads++; return [visit]; }) as never });
+    visitFlag: (async () => on) as never, recorded: async () => null, visits: (async () => { reads++; return [visit]; }) as never });
   const off = await tenantRepairView(session, "lease", T1, deps(false));
   assert.ok(off.state === "progress" && !("visit" in off.repair));
   assert.deepEqual(off.state === "progress" && off.repair.steps.map(s => s.id), ["reported", "dispatched", "working", "done"]);
@@ -430,6 +430,17 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     "      if (input.helperDraft !== undefined || helperWindow(process.env, new Date())) {\n" +
       "        const { open } = await one<{ open: boolean }>(client, \"SELECT app.helper_form_sent($1,$2) AS open\", [input.leaseId, input.helperDraft ?? null]);\n" +
       "        if (!open) throw new FlowError(\"errors.helperDraftChanged\");\n      }\n",
+  ]) {
+    assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
+    stripped = stripped.replace(line, "");
+  }
+  // Spec-Change: MGT-205-AC1 / AC5 (CoS 2026-12-22). Remove only the optional staff branch that says whose repair it is and records the
+  // answer (each line exactly once); without it every statement and parameter is the baseline's. DB behaviour: staff-visit-answer.integration.test.ts.
+  for (const line of [
+    "  reporter?: StaffReporter,\n",
+    "  // MGT-205 (AC1, AC5): only the staff 3.0 forms say whose repair it is and when that tenant is home; without it, nothing changes.\n",
+    "  if (reporter && session.kind !== \"staff\") throw new FlowError(\"errors.forbidden\");\n",
+    "    if (reporter) await recordStaffReporterOn(client, session, ticket.id, reporter);\n",
   ]) {
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");

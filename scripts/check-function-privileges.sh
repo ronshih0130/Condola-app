@@ -1323,7 +1323,7 @@ BEGIN
   RAISE EXCEPTION 'B-097 supersede trigger missing or disabled';
  END IF;
 END $b097_gateways$;
--- B-088 TEN-VISIT: four service-only gateways (writers pin lock_timeout=3s) and eight internal helpers with no role
+-- B-088 TEN-VISIT: eight service-only gateways (writers pin lock_timeout=3s) and twelve internal helpers with no role
 -- EXECUTE; the three private tables revoked with RLS on; the trigger that notes a reopen enabled.
 DO $b088_visit$
 DECLARE signature text; fn record; role_name text; table_name text; writer boolean; gateway boolean;
@@ -1340,11 +1340,21 @@ BEGIN
   'app.b088_reopened(uuid,uuid)',
   'app.b088_current_visit(uuid,uuid)',
   'app.b088_note_reopen()',
-  'app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)'
+  'app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)',
+  'app.b088_staff_recorded(uuid,uuid)',
+  'app.b088_answer_changeable(uuid,uuid)',
+  'app.b088_staff_may_record(uuid,uuid)',
+  'app.b088_repair_tenants(uuid,uuid)',
+  'app.b088_staff_record_answer(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text[])',
+  'app.b088_staff_answer(uuid,uuid,text,uuid,boolean,uuid)',
+  'app.b088_tenant_recorded(uuid,uuid,text,uuid,boolean,uuid,uuid)',
+  'app.b088_vendor_recorded(text,boolean)'
  ] LOOP
   SELECT * INTO STRICT fn FROM pg_proc WHERE oid=signature::regprocedure;
-  writer:=signature LIKE 'app.b088_record_visit%' OR signature LIKE 'app.b088_respond_time%';
-  gateway:=writer OR signature LIKE 'app.b088_tenant_visits%' OR signature LIKE 'app.b088_staff_visit_again%';
+  writer:=signature LIKE 'app.b088_record_visit%' OR signature LIKE 'app.b088_respond_time%'
+   OR signature LIKE 'app.b088_staff_record_answer%';
+  gateway:=writer OR signature LIKE 'app.b088_tenant_visits%' OR signature LIKE 'app.b088_staff_visit_again%'
+   OR signature LIKE 'app.b088_staff_answer%' OR signature LIKE 'app.b088_tenant_recorded%' OR signature LIKE 'app.b088_vendor_recorded%';
   IF fn.prosecdef <> (signature NOT LIKE 'app.b088_slots_ok%') OR fn.proowner<>'postgres'::regrole
    OR fn.proconfig IS DISTINCT FROM (CASE WHEN writer THEN ARRAY['search_path=pg_catalog, pg_temp','lock_timeout=3s'] ELSE ARRAY['search_path=pg_catalog, pg_temp'] END)
    OR has_function_privilege('service_role',fn.oid,'EXECUTE') <> gateway

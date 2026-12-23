@@ -5,7 +5,7 @@ import { TenantLandingNotice, tenantLanding, type TenantLandingParams } from "..
 import { makeT, type T } from "../../../i18n";
 import { brandV3TenantVisitCopy } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { SLOT_KINDS, canonicalSlots, type RepairDraft, type SlotKind } from "../../../server/b088-visit-rules";
-import { actionChooseVisitAgain, actionRespondTime, actionTenantRepairV3, actionWithdrawEntry } from "../../../server/b088-visit-actions";
+import { actionChangeAnswer, actionChooseVisitAgain, actionRespondTime, actionTenantRepairV3, actionWithdrawEntry } from "../../../server/b088-visit-actions";
 import type { TenantRepairProgress } from "../../../server/b090-tenant-lease-repair";
 import { NewRepairVisitForm, type NewRepairLabels } from "./repair-new-visit";
 import { REPAIR_CAT_KEY } from "../../../lib/repair-labels";
@@ -124,7 +124,7 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
   const sheet = confirming ? null : params.change === "1" ? "change" as const : params.withdraw === "1" ? "withdraw" as const : null;
   const visitCopy = brandV3TenantVisitCopy(session.locale);
   return <>{notice(true)}<TenantRepairProgressV3 repair={shown} locale={session.locale} calendar={session.calendar} company={company}
-    controls={repair.visit ? { sheet, keep, requestId: globalThis.crypto.randomUUID(), respond: actionRespondTime, withdraw: actionWithdrawEntry, chooseAgain: actionChooseVisitAgain } : undefined}
+    controls={repair.visit ? { sheet, keep, requestId: globalThis.crypto.randomUUID(), respond: actionRespondTime, withdraw: actionWithdrawEntry, chooseAgain: actionChooseVisitAgain, changeAnswer: actionChangeAnswer } : undefined}
     category={{ label: t("i_repair_type"), value: t(REPAIR_CAT_KEY[repair.category] ?? "i_cat_other") }}
     notices={<>
       <ErrorBanner t={t} error={params.error} />

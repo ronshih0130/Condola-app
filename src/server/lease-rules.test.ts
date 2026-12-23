@@ -452,6 +452,7 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235220_helper_ai_spend.sql", // PLT-42-AC1: the US$1 cap of the group test
     "20261231235320_visit_time_no_estimate.sql", // VEN-27 / TEN-56-AC3 / MGT-146 without an estimate
     "20261231235330_visit_choice_after_reopen.sql", // VEN-29-AC6 / TEN-56-AC12 / MGT-205-AC8
+    "20261231235340_staff_records_visit_answer.sql", // MGT-205-AC1 to AC5
   ]);
   const sql = readFileSync(new URL(ours[0], dir), "utf8");
   assert.match(sql, /Version 20261027130000/);

@@ -5,7 +5,7 @@ import { CaseStyles } from "@/components/v3/vendor/vendor-case";
 import { PhoneAgreementDialog } from "@/components/v3/vendor/vendor-visit-phone";
 import { visitSelection } from "@/lib/b095-visit-time";
 import { VendorVisitTimeForm } from "@/components/v3/vendor/vendor-visit-time";
-import { loadVendorVisit } from "@/server/b095-vendor-visit";
+import { loadVendorRecorded, loadVendorVisit } from "@/server/b095-vendor-visit";
 import { VendorTimeCard } from "@/components/v3/vendor/vendor-done";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
 import { vendorCloseCopy } from "@/i18n/lanes/brand-v3-vendor-close";
@@ -32,7 +32,8 @@ export default async function VendorCaseTimePage({ params }: { params: Promise<{
   const loaded = await loadVendorCase(token);
   if (!loaded || loaded.state !== "ready" || vendorCaseStage(loaded.value) !== "open") notFound();
   const phone = await vendorTenantPhone(token).catch(() => null);
-  const visitRead=await loadVendorVisit(token).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}));
+  const visitRead=await loadVendorVisit(token).then(async value=>({value,failed:false,recorded:value?.choice==="home"&&await loadVendorRecorded(token)}))
+    .catch(()=>({value:null,failed:true,recorded:false}));
   const visit=visitRead.value;
   const canPick = visit?.choice === "home" && visit.blocker === null && (visit.state === "none" || visit.state === "waiting");
   const canPhone=visit?.choice==="home"&&visit.blocker===null&&visit.state==="question";
@@ -43,7 +44,7 @@ export default async function VendorCaseTimePage({ params }: { params: Promise<{
     {visitRead.failed?<section className="v-token-card v-case-card" role="alert"><p>{vendorVisitCopy.unavailable}</p>
       <a className="v-token-secondary" href={`/v/${encodeURIComponent(token)}/time`}>{vendorVisitCopy.retry}</a></section>:null}
     {canPick&&visit?<VendorVisitTimeForm token={token} visit={visit} nowIso={new Date().toISOString()} autoAgree={visit.autoAgreementSupported===true}
-      phone={phone?.phone??null} locale={prefs.locale}/>:phone?<VendorTimeCard locale={prefs.locale} phone={phone.phone} />:null}
+      phone={phone?.phone??null} locale={prefs.locale} recordedBy={visitRead.recorded?brand.company:null}/>:phone?<VendorTimeCard locale={prefs.locale} phone={phone.phone} />:null}
     {canPhone&&visit?<section className="v-token-card v-case-card"><PhoneAgreementDialog scope={{type:"vendor",token}}
       timezone={visit.timezone} slots={visit.slots} nowIso={new Date().toISOString()} prefill={visitSelection(visit.start,visit.timezone)}/></section>:null}</>;
   return <VendorTokenShell locale={prefs.locale} context={brand} loginEntry={loginEntry}

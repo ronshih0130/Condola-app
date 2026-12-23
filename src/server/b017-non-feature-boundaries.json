@@ -144,8 +144,8 @@
     "sha256": "56c669a62e607787b0d4cdea34657e20e05337972d5d7dc95c2e5130161719ca"
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
-    "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved.",
-    "sha256": "e2c37ab2ac82bb4b35fe18d90d0ed57d55043b9417b2e00b4db380f20d881fb2"
+    "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved. MGT-205-AC3: one more bearer reader (app.b088_vendor_recorded, a boolean only) so the page can name the company that wrote the tenant's times down; no staff or tenant name.",
+    "sha256": "b2f842cb2880bd13f462ae8bf19088be77a724cb3dd28711509884ebcdcd2655"
   },
   "src/app/api/vendor-jobs/case-decision/route.ts#POST": {
     "reason": "B-105 vendor bearer authority via the service-only app.b105_vendor_decide gateway (token-only admission, vendor_job_v3); no member session",

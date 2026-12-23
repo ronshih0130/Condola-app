@@ -71,6 +71,7 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/components/v3/m/tickets/ticket-estimates": { TicketEstimatesV3: omit },
     "@/components/v3/m/tickets/ticket-visit": { TicketVisitCard: omit },
     "@/components/v3/m/tickets/visit-again": { VisitAgainCard: omit },
+    "@/components/v3/m/tickets/visit-answer": { VisitAnswer: omit, VisitAnswerCard: omit },
     "@/components/v3/m/tickets/vendor-acceptance-host": { VendorAcceptanceHost: omit },
     "@/components/v3/kit/skeleton": requireHere("../components/v3/kit/skeleton"),
   };
