@@ -63,6 +63,8 @@ export const ERRORS: Record<string, string> = {
   "errors.amountOverUnreported": "i_amount_over_unreported", // B-087 TEN-53-AC4 copy (Ron-approved stories, 2026-11-15)
   "errors.email": "i_email",
   "errors.emailTaken": "i_email_taken",
+  // MGT-133-AC2a: the form shows the open invitation itself; these are the words of its status.
+  "errors.teamInviteOpen": "i_status_invited",
   "errors.ownerSigningOpen": "i_owner_signing_open",
   "errors.ownerSigningOpenAskAdmin": "i_owner_signing_open_ask_admin",
   "errors.tenantSigningOpen": "i_tenant_signing_open",
