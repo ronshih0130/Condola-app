@@ -11,7 +11,6 @@ export function HelperExplainPage({ locale }: { locale: "zh-TW" | "en" }) {
     <div className="t-rp-card">
       {lines(copy.say)}
       <ol>{copy.steps.map(step => <li key={step}>{step}</li>)}</ol>
-      {lines(copy.danger)}
       {lines(copy.small, "t-rp-muted")}
       <Link className="t-rp-text" href="/privacy">{copy.privacy}</Link>
     </div>

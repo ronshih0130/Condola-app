@@ -5,7 +5,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import type { WebhookEvent } from "../webhook";
 import { HELPER_WINDOW_MAX_MS, helperWindow } from "./config";
-import { DANGER_ROWS, findDanger } from "./danger";
 import { readHelperEvent } from "./events";
 import { groupHash, normalizePhrase } from "./hashes";
 import { purgeHelper } from "./purge";
@@ -125,67 +124,42 @@ test("PLT-60 phrase: ordinary talk is never an attempt", async () => {
   }
 });
 
-const LINES = ["請勿開關任何電器，先到戶外，再撥打 119。", "請立即撥打 119。如果是觸電，請先切斷電源，請勿直接碰觸傷者。",
-  "請勿觸碰漏電的地方。能安全操作時，請關閉電源總開關。有人觸電或起火，請立即撥打 119。", "如有立即危險，請先撥打 119。", "如有立即危險，請先撥打 119。"];
-test("PLT-65-AC1 the approved danger words, row by row", () => {
-  assert.deepEqual(DANGER_ROWS.map(row => [...row.words]), [["瓦斯", "一氧化碳", "爆炸"], ["受傷", "觸電", "昏倒", "沒有呼吸"], ["漏電"],
-    ["起火", "失火", "著火", "冒煙", "燒焦"], ["漏水"]]);
-  assert.deepEqual(DANGER_ROWS.map(row => row.line), LINES);
-});
-test("PLT-65-AC1 every pair of words from two rows gives exactly one first line, the higher row's, in either order", async () => {
-  for (const [high, upper] of DANGER_ROWS.entries()) for (const [low, lower] of DANGER_ROWS.entries()) {
-    if (low <= high) continue;
-    for (const a of upper.words) for (const b of lower.words) for (const text of [`${a}，還有${b}`, `${b}，還有${a}`]) {
-      assert.deepEqual([findDanger(text)?.row, findDanger(text)?.word], [high + 1, a], text);
-      const said = texts(await setup().run(say(text)));
-      const others = [...new Set(LINES)].filter(line => line !== LINES[high]);
-      assert.equal(said.split(LINES[high]).length, 2, `${text}: one first line`);
-      for (const line of others) assert.ok(!said.includes(line), `${text}: ${line}`);
-    }
-  }
-  assert.equal(findDanger("瓦 斯\u200b味")?.word, "瓦斯");
-  assert.equal(findDanger("漏\n水")?.word, "漏水");
-  for (const text of ["冷氣不冷", "水龍頭", "電燈壞了", ""]) assert.equal(findDanger(text), null);
-});
-
 test("PLT-65 danger answers everyone in the linked group, before consent, in text messages only", async () => {
   for (const source of [undefined, { type: "group", groupId }]) {
     const s = setup();
     const reply = await s.run(say("廚房有很重的瓦斯味", {}, source));
-    assert.deepEqual(reply[0], { type: "text", text: `${LINES[0]}\n可能有危險，請立即聯絡管理方。` });
-    assert.deepEqual(reply[1], { type: "text", text: "範例物業 02-2700-1234" });
-    assert.equal(reply.length, 3);
-    assert.deepEqual(reply[2], { type: "text", text: "急件已建立，等待管理方接手。" });
+    // Spec-Change: PLT-65-AC1, amended by Ron on 2026-12-23: one sentence, no 119, no question.
+    assert.deepEqual(reply, [{ type: "text", text: "急件已建立，等待管理方接手。" }]);
     // Spec-Change: PLT-78-AC2: who wrote it is looked up after the answer, so that another party pauses the group with a danger word as well.
     assert.deepEqual(s.calls.map(c => c[0]), ["context", "saveUrgent", ...source ? [] : ["speaker"]], "LINE named the person only in the first one");
     assert.equal(s.calls[1].at(-1), "瓦斯", "only the fixed word is saved, never the message");
     assert.doesNotMatch(JSON.stringify(s.calls), /廚房/);
   }
   const edited = await setup().run(event("messageEdited", { message: { id: "m1", type: "text", text: "插座冒煙" } }));
-  assert.match(texts(edited), /如有立即危險，請先撥打 119。/);
+  assert.deepEqual(edited, [{ type: "text", text: "急件已建立，等待管理方接手。" }]);
   assert.deepEqual(await setup({ context: async () => null }).run(say("瓦斯味")), [], "a group that is not linked: silence");
 });
-test("PLT-65 the safety lines cannot be lost with a card: whatever the company typed, every message is plain, valid text", async () => {
+test("PLT-65 the answer cannot be lost with a card: whatever the company typed, every message is plain, valid text", async () => {
   const say3 = async (company: string, phone: string) =>
-    setup({ context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company, phone, isTenant: false }) }).run(say("漏水"));
+    setup({ saveUrgent: async () => false, context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company, phone, isTenant: false }) }).run(say("淹水了"));
   assert.deepEqual((await say3("範例物業", " "))[1], { type: "text", text: "範例物業" });
-  assert.equal((await say3("", "")).length, 2, "nothing to name: no empty message, which LINE would refuse");
+  assert.equal((await say3("", "")).length, 1, "nothing to name: no empty message, which LINE would refuse");
   for (const [company, phone] of [["\ud83d", "\u0000"], ["𠮷".repeat(500), "9".repeat(500)], ["a\nb", "javascript:1"]]) for (const message of await say3(company, phone)) {
     assert.deepEqual(Object.keys(message), ["type", "text"]); assert.equal(message.type, "text");
     const { text } = message as { text: string };
     assert.ok(text.trim() && text.length <= 5000 && text.isWellFormed() && !text.includes("\u0000"));
   }
 });
-test("PLT-65 urgent item: failed says so, unknown says nothing and saving goes on, a repeated event only saves", async () => {
+test("PLT-65 urgent item: failed says so, unknown claims neither and saving goes on, a repeated event only saves", async () => {
   for (const saveUrgent of [async () => false, async () => { throw new Error("private detail"); }]) {
     const s = setup({ saveUrgent });
-    assert.deepEqual((await s.run(say("有人受傷"))).at(-1), { type: "text", text: "尚未通知管理方，請直接聯絡。" });
+    assert.deepEqual(await s.run(say("有人受傷")), [{ type: "text", text: "尚未通知管理方，請直接聯絡。" }, { type: "text", text: "範例物業 02-2700-1234" }]);
     assert.deepEqual(s.logs, ["urgent_not_saved"]);
   }
   let finish: (ok: boolean) => void = () => {};
   const slow = setup({ saveUrgent: () => new Promise<boolean>(resolve => { finish = resolve; }) }, { urgentWaitMs: 5 });
   const reply = await slow.run(say("漏電"));
-  assert.doesNotMatch(texts(reply), /急件已建立|尚未通知/);
+  assert.deepEqual(reply, [{ type: "text", text: "可能有危險，請立即聯絡管理方。" }, { type: "text", text: "範例物業 02-2700-1234" }]);
   // Spec-Change: PLT-78-AC2: who wrote it is the other thing that goes on after the answer.
   assert.equal(slow.kept.length, 2); finish(true); assert.ok((await Promise.all(slow.kept)).includes("saved"));
   const again = setup();
@@ -193,7 +167,7 @@ test("PLT-65 urgent item: failed says so, unknown says nothing and saving goes o
   assert.deepEqual(again.calls.map(c => c[0]), ["context", "saveUrgent"]);
   let tries = 0;
   const flaky = setup({ context: async () => { if (!tries++) throw new Error("dropped"); return { setupId: "22222222-2222-4222-8222-222222222222", orgId: "11111111-1111-4111-8111-111111111111", company: "範例物業", phone: "", isTenant: false }; } });
-  assert.match(texts(await flaky.run(say("漏電"))), /請勿觸碰漏電的地方/);
+  assert.match(texts(await flaky.run(say("漏電"))), /急件已建立/);
 });
 
 type Sent = { token: string; text: string };
