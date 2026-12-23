@@ -232,6 +232,42 @@ test("MGT-204-AC9: taken off the lease, a person is out of the conversation; add
   assert.deepEqual(await texts(second, t), ["Back again"]);
 });
 
+test("MGT-204-AC9: a conversation started while somebody is taken off the lease is without that person, whichever comes first", async () => {
+  const elsewhere = await lease(await tenant("Elsewhere"));
+  const row = "WHERE lease_id=$1 AND contact_id=$2";
+  const changes: [string, (c: Client, l: string, p: Tenant) => Promise<unknown>][] = [
+    ["taken off", (c, l, p) => c.query(`DELETE FROM lease_parties ${row}`, [l, p.contact])],
+    ["now a guarantor", (c, l, p) => c.query(`UPDATE lease_parties SET rent_share_bp=NULL, role='guarantor' ${row}`, [l, p.contact])],
+    ["moved to another lease", (c, l, p) => c.query(`UPDATE lease_parties SET lease_id=$3 ${row}`, [l, p.contact, elsewhere])],
+    ["replaced by another person", async (c, l, p) => c.query(`UPDATE lease_parties SET contact_id=$3 ${row}`, [l, p.contact, (await tenant("Another")).contact])],
+  ];
+  // The ID check notice starts a conversation and adds a person it read before that.
+  const start = async (c: Client, l: string, p: Tenant) => {
+    const t = (await c.query("INSERT INTO message_threads(org_id,kind,lease_id,property_id) VALUES($1,'lease',$2,$3) RETURNING id::text", [org, l, property])).rows[0].id;
+    await c.query("INSERT INTO thread_participants(org_id,thread_id,contact_id) VALUES($1,$2,$3)", [org, t, p.contact]);
+  };
+  const first = new Client({ connectionString: clone.url }), next = new Client({ connectionString: clone.url });
+  await first.connect(); await next.connect();
+  try {
+    for (const [name, change] of changes) for (const changeFirst of [true, false]) {
+      const label = `${name}, ${changeFirst ? "then started" : "after the start"}`;
+      const main = await tenant("Main tenant"), second = await tenant("Second tenant"), l = await lease(main, second);
+      const [begin, follow] = changeFirst ? [change, start] : [start, change];
+      await first.query("BEGIN");
+      await begin(first, l, second);
+      const waiting = follow(next, l, second);
+      await blocked(next);
+      await first.query("COMMIT");
+      await waiting;
+      const t = await thread(l);
+      assert.equal((await one("SELECT count(*)::int AS n FROM thread_participants WHERE thread_id=$1 AND contact_id=$2 AND left_at IS NULL", [t, second.contact])).n, 0, label);
+      await postMessage(main.s, t, "Synthetic");
+      assert.deepEqual(await texts(second, t), [], label);
+      await assert.rejects(postMessage(second.s, t, "Synthetic"), /errors\.forbidden/, label);
+    }
+  } finally { await first.end(); await next.end(); }
+});
+
 test("MGT-204-AC9: who is no tenant of the lease doesn't join: a guarantor, an archived contact, a contact that is no tenant", async () => {
   const main = await tenant("Main tenant"), guarantor = await tenant("Guarantor"), archived = await tenant("Archived"), other = await tenant("Other");
   await db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [archived.contact]);
@@ -303,6 +339,16 @@ test("MGT-207-AC3/AC4: staff see whose conversation it is; the latest message co
   assert.deepEqual(await rows(), [[ta, false, "Answer"], [tb, false, "Company"]]);
   const waiting = (await listConversations(staff)).filter(r => r.waiting).length;
   assert.equal((await db.query(TODAY_REPLY_SQL_FOR_TEST, [org])).rows[0].threads, waiting, "the same count as 今天");
+
+  // An occupant writes in the same conversation, so their question waits too.
+  const occupant = await tenant("Occupant"), c = await lease();
+  await add(c, occupant, "occupant");
+  const tc = await ensureThread(db, c);
+  await postMessage(occupant.s, tc, "Occupant's question");
+  const waits = async () => (await listConversations(staff)).find(r => r.id === tc)?.waiting;
+  assert.equal(await waits(), true);
+  await postMessage(staff, tc, "Answer");
+  assert.equal(await waits(), false);
 
   const head = await conversationHead(staff, ta);
   assert.deepEqual([head?.leaseId, head?.tenants], [a, ["First tenant", "Roommate"]]);
@@ -378,9 +424,13 @@ test("PLT-60-AC14f-4: the agreed visit time reaches the other tenant, an open qu
   await repair(l, "Synthetic private title", { status: "assigned" });
   const read = () => tenantRepairView(second.s, l, undefined, { visitFlag: async () => true });
   // Stands in for the visit rules, which have their own tests, in this copy of the database only.
-  const visit = async (state: string) => {
+  const rules = async (state: string) => {
     const source = (await one("SELECT pg_get_functiondef('app.b088_time_state(uuid,uuid)'::regprocedure) AS def")).def as string;
-    await db.query(source.slice(0, source.indexOf("AS $function$")) + `AS $function$ BEGIN state:='${state}'; start_at:='2096-02-03T02:30:00Z'; END $function$`);
+    await db.query(source.slice(0, source.indexOf("AS $function$")) + `AS $function$ BEGIN state:='${state}'; IF state IN ('question','agreed') THEN appointment_id:=gen_random_uuid(); END IF;
+      start_at:='2096-02-03T02:30:00Z'; END $function$`);
+  };
+  const visit = async (state: string) => {
+    await rules(state);
     const view = await read();
     return view.state === "list" ? view.shared?.map(r => [r.when, r.steps.map(s => `${s.id}:${s.state}`).join()]) : view.state;
   };
@@ -388,6 +438,36 @@ test("PLT-60-AC14f-4: the agreed visit time reaches the other tenant, an open qu
   for (const state of ["question", "waiting", "informed", "none"]) {
     assert.deepEqual(await visit(state), [[null, "reported:done,dispatched:now,scheduled:todo,working:todo,done:todo"]], state);
   }
+
+  // A reopened repair is in progress again and has a new time: both tenants see it, or neither does.
+  await db.query(`UPDATE organizations SET plan_tier='beta',feature_flags=feature_flags||'{"vendor_dispatch":true,"vendor_link":true,"brand_v2":true,"brand_v3":true,"vendor_job_v3":true,"tenant_visit":true}' WHERE id=$1`, [org]);
+  for (const key of ["vendor_job_v3", "vendor_link", "tenant_visit"]) await db.query(`INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)))
+    ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [key, org]);
+  const other = await lease(main, second);
+  const again = await repair(other, "Synthetic private title", { status: "in_progress" });
+  const job = await id(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at)
+    VALUES($1,$2,'Synthetic vendor','+886900000095','Synthetic',$3,now()+interval '1 day') RETURNING id::text`, [org, again.id, (randomUUID() + randomUUID()).replaceAll("-", "")]);
+  const completed = (hoursAgo: number, reopened: boolean) => db.query(`INSERT INTO app.b097_completions(org_id,ticket_id,vendor_job_id,request_id,after_photo_ids,from_status,closed_at,reopen_until,reopened_at,reopened_by,reopen_reason,reopen_request,superseded_at)
+    SELECT $1,$2,$3,gen_random_uuid(),ARRAY[gen_random_uuid()],'in_progress',c.at,c.at+interval '168 hours',CASE WHEN $5 THEN c.at+interval '1 minute' END,
+      CASE WHEN $5 THEN $6::uuid END,CASE WHEN $5 THEN 'Synthetic' END,CASE WHEN $5 THEN gen_random_uuid() END,CASE WHEN NOT $5 THEN now() END
+      FROM (SELECT now()-make_interval(hours=>$4) AS at) c`, [org, again.id, job, hoursAgo, reopened, staff.userId]);
+  const both = async (state: string) => {
+    await rules(state);
+    const flag = { visitFlag: async () => true };
+    const own = await tenantRepairView(main.s, other, again.id, flag), shared = await tenantRepairView(second.s, other, undefined, flag);
+    assert.ok(own.state === "progress" && shared.state === "list" && shared.shared?.length === 1);
+    return { own: own.repair.visit?.when ?? null, roommate: shared.shared[0].when, stage: shared.shared[0].stage };
+  };
+  const time = { date: "2/3（五）", time: "10:30" };
+  assert.deepEqual(await both("agreed"), { own: null, roommate: null, stage: "working" }, "work has started, not reopened");
+  await completed(3, true);
+  assert.deepEqual(await both("agreed"), { own: time, roommate: time, stage: "working" });
+  await db.query("UPDATE maintenance_tickets SET status='on_hold' WHERE id=$1", [again.id]);
+  assert.deepEqual(await both("agreed"), { own: time, roommate: time, stage: "working" });
+  assert.equal((await both("question")).roommate, null);
+  assert.deepEqual(await both("waiting"), { own: null, roommate: null, stage: "working" });
+  await completed(1, false);
+  assert.deepEqual(await both("agreed"), { own: null, roommate: null, stage: "working" }, "the latest completion was not reopened");
 });
 
 test("MGT-204: what the migration does to a lease that has two people already", async () => {

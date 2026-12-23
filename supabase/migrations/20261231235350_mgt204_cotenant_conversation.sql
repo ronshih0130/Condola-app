@@ -68,10 +68,14 @@ CREATE TRIGGER mgt204_thread_started AFTER INSERT ON public.message_threads
   FOR EACH ROW WHEN (NEW.kind = 'lease') EXECUTE FUNCTION app.mgt204_thread_started();
 
 -- A writer that adds a tenant itself (the ID check notice, an app version from before this) finds them in already.
+-- A lease's conversation has the people on that lease only; who starts one holds the lease (mgt204_thread_started).
 CREATE FUNCTION app.mgt204_participant_once() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM public.thread_participants x WHERE x.thread_id = NEW.thread_id AND x.contact_id = NEW.contact_id) THEN
+  IF EXISTS (SELECT 1 FROM public.thread_participants x WHERE x.thread_id = NEW.thread_id AND x.contact_id = NEW.contact_id)
+      OR EXISTS (SELECT 1 FROM public.message_threads t WHERE t.id = NEW.thread_id AND t.kind = 'lease'
+        AND NOT EXISTS (SELECT 1 FROM public.lease_parties lp WHERE lp.lease_id = t.lease_id AND lp.contact_id = NEW.contact_id
+          AND lp.role <> 'guarantor')) THEN
     RETURN NULL;
   END IF;
   RETURN NEW;
@@ -118,6 +122,11 @@ CREATE TRIGGER mgt204_repair_named BEFORE INSERT OR UPDATE OF lease_id, reported
 CREATE FUNCTION app.mgt204_party_changed() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+  -- The leases first, a move's two in one order (OLD is null on INSERT, NEW on DELETE): a conversation being started or
+  -- a repair being entered finishes first and is seen by the statements below; the next one waits and sees this change.
+  PERFORM 1 FROM public.leases WHERE id IN (OLD.lease_id, NEW.lease_id) ORDER BY id FOR NO KEY UPDATE;
+  -- Their conversations: a message being written finishes first, so it is older than the time read below.
+  PERFORM 1 FROM public.message_threads WHERE lease_id IN (OLD.lease_id, NEW.lease_id) AND kind = 'lease' ORDER BY id FOR UPDATE;
   IF TG_OP <> 'INSERT' AND (TG_OP = 'DELETE' OR NEW.role = 'guarantor'
       OR (NEW.lease_id, NEW.contact_id) IS DISTINCT FROM (OLD.lease_id, OLD.contact_id)) THEN
     UPDATE public.thread_participants tp SET left_at = clock_timestamp()
@@ -126,10 +135,6 @@ BEGIN
        AND tp.contact_id = OLD.contact_id AND tp.left_at IS NULL;
   END IF;
   IF TG_OP = 'DELETE' THEN RETURN NULL; END IF;
-  -- The lease: a conversation being started or a repair being entered finishes first, and the next waits.
-  PERFORM 1 FROM public.leases WHERE org_id = NEW.org_id AND id = NEW.lease_id FOR NO KEY UPDATE;
-  -- The conversation: a message being written finishes first, so it is older than the time read below.
-  PERFORM 1 FROM public.message_threads WHERE lease_id = NEW.lease_id AND kind = 'lease' FOR UPDATE;
   PERFORM app.mgt204_join_conversation(NEW.lease_id, NEW.contact_id, clock_timestamp());
   UPDATE public.maintenance_tickets t
      SET reported_by_contact_id = app.mgt204_repair_tenant(t.org_id, t.lease_id, t.reported_by_user)
@@ -145,6 +150,8 @@ CREATE TRIGGER aa_mgt204_party_changed AFTER INSERT OR DELETE OR UPDATE OF lease
 -- ---------- What the others on the lease see of a repair (PLT-60-AC14f-4) ----------
 
 -- Category, progress and the agreed visit time. No id, title, description, photo, reporter or answer.
+-- The time shows when the repair's own tenant sees it: before work starts, and again on a reopened repair
+-- (the same rule as app.rm_reopen_tenant_pending; p_visits is already the switch with the brand setting).
 CREATE FUNCTION app.mgt204_shared_repairs(p_org uuid, p_lease uuid, p_visits boolean)
 RETURNS TABLE (repair_category text, category text, status text, completed_on text, visit_at timestamptz, timezone text)
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -152,7 +159,10 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 
     FROM public.maintenance_tickets t
     JOIN public.properties p ON p.org_id = t.org_id AND p.id = t.property_id
     LEFT JOIN LATERAL (SELECT s.start_at FROM app.b088_time_state(t.org_id, t.id) s
-      WHERE p_visits AND t.status IN ('open','triaged','assigned') AND s.state = 'agreed') v ON true
+      WHERE p_visits AND s.state = 'agreed' AND (t.status IN ('open','triaged','assigned')
+        OR (t.status IN ('in_progress','on_hold') AND app.b105_enabled(t.org_id, true)
+          AND (SELECT c.reopened_at IS NOT NULL FROM app.b097_completions c WHERE c.org_id = t.org_id AND c.ticket_id = t.id
+            ORDER BY c.closed_at DESC, c.id DESC LIMIT 1)))) v ON true
    WHERE t.org_id = p_org AND t.lease_id = p_lease AND app.esign_context_matches(p_org)
      AND EXISTS (SELECT 1 FROM public.lease_parties lp JOIN public.contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id
        WHERE lp.org_id = p_org AND lp.lease_id = p_lease AND lp.role IN ('primary','co_tenant','occupant')

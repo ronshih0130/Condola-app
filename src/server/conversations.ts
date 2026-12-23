@@ -38,13 +38,14 @@ async function read<T>(session: Session, fn: (client: Client, session: Session) 
 
 /**
  * MGT-207-AC4: the latest message first, whoever wrote it, read from the messages themselves
- * (message_threads.last_message_at is written by staff replies only). `waiting` is 今天's 待你回覆 rule (MGT-105-AC1).
+ * (message_threads.last_message_at is written by staff replies only). `waiting` is 待你回覆 (MGT-105-AC1)
+ * for everybody who writes in the conversation, an occupant included.
  */
 export async function listConversations(session: Session): Promise<ConversationRow[]> {
   return read(session, (client, viewer) => many<ConversationRow>(client,
     `SELECT t.id::text, who.names AS tenants, ${PLACE} AS place, last.body AS preview,
             EXISTS (SELECT 1 FROM lease_parties lp WHERE lp.org_id = t.org_id AND lp.lease_id = t.lease_id
-              AND lp.contact_id = turn.sender_contact_id AND lp.role IN ('primary','co_tenant')) AS waiting
+              AND lp.contact_id = turn.sender_contact_id AND lp.role IN ('primary','co_tenant','occupant')) AS waiting
        FROM message_threads t ${LEASE}
        LEFT JOIN LATERAL (SELECT m.body, m.created_at FROM messages m
          WHERE m.org_id = t.org_id AND m.thread_id = t.id AND m.deleted_at IS NULL ORDER BY m.created_at DESC, m.id DESC LIMIT 1) last ON true
