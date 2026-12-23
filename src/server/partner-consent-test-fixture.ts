@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { PRIVACY_VERSION } from "./legal-versions";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -24,3 +25,7 @@ export function partnerTestRuntime(
     report: () => {},
   };
 }
+
+/** What a form sends that showed the text of this runtime. */
+export const shownBy = (runtime: PartnerRuntime) =>
+  createHash("sha256").update(runtime.text(runtime.config.documents.privacy[0]) as string).digest("hex");

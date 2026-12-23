@@ -8,7 +8,7 @@ import { queueManualReminder } from "./manual-reminders";
 import { captureManualReminders } from "./local-reminder-capture";
 import { isUuid } from "./repair-rules";
 import { getSession } from "./session";
-import { saveTenantDuePreference } from "./tenant-reminder-preferences";
+import { oneReminderSwitch, saveTenantDuePreference } from "./tenant-reminder-preferences";
 
 export async function actionQueueManualReminder(data: FormData) {
   await requireCurrentConsent();
@@ -36,7 +36,11 @@ export async function actionTenantDuePreference(data:FormData) {
   await requireCurrentConsent();
   const session=await guardEffectiveSession(await getSession(), null), lease=String(data.get("leaseId") ?? ""), value=String(data.get("enabled") ?? "");
   if (!isUuid(lease) || !["true","false"].includes(value)) redirect("/t");
-  try { await saveTenantDuePreference(session,lease,value === "true"); }
-  catch { redirect(`/t/reminders/${lease}?error=unavailable`); }
+  let one: boolean;
+  try {
+    one=await oneReminderSwitch(session);
+    if (!one) await saveTenantDuePreference(session,lease,value === "true");
+  } catch { redirect(`/t/reminders/${lease}?error=unavailable`); }
+  if (one) redirect("/t/notifications");
   redirect(`/t/reminders/${lease}?saved=1`);
 }

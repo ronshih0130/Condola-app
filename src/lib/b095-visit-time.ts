@@ -17,12 +17,15 @@ function parts(instant: Date, timezone: string) {
   return { day:`${entries.year}-${entries.month}-${entries.day}`, time:`${entries.hour}:${entries.minute}` };
 }
 
-/** The approved seven property-local dates, with no browser-local date math. */
-export function visitDays(now: Date, timezone: string, slots: readonly SlotKind[], mode: "propose" | "phone" = "propose") {
+/** The approved seven property-local dates, with no browser-local date math. `standing`: the day of a visit that is ahead, also
+ * when it is later than these seven. */
+export function visitDays(now: Date, timezone: string, slots: readonly SlotKind[], mode: "propose" | "phone" = "propose", standing?: string | null) {
   try {
-    const today = dateMillis(parts(now,timezone).day);
+    const today = dateMillis(parts(now,timezone).day), later = standing ? dateMillis(standing) : null;
     if (today === null) return [];
-    return Array.from({length:7},(_,i)=>{
+    const offsets = [0,1,2,3,4,5,6];
+    if (later !== null && later - today >= 7*DAY) offsets.push((later - today)/DAY);
+    return offsets.map(i=>{
       const date = new Date(today + i*DAY);
       const day = date.toISOString().slice(0,10);
       const weekday = date.getUTCDay();

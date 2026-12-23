@@ -696,6 +696,18 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
 `)
         .replace('  const back = utilityBack(formData);\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n', '  let keep = false;\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n    keep = await brandV3ReadForOrg(session.orgId);\n')
         .replace(/(await prepareUtilityRun\(session, utilityInput\(formData\)\);\n[^\n]*\n  \} catch \(error\) \{\n    bounce\()back, error/, "$1utilityBack(formData, keep), error")
+        // Spec-Change: MGT-182-AC6 — 「產生報表」 refused because an earlier report comes first goes back to the preview, which names it. Only with statement_money_check.
+        .replace('    bounce("/m/statements", error);\n', `    if (error instanceof FlowError && error.key === "errors.earlierReportMissing") {
+      redirect(\`/m/statements/preview?\${new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")) })}\`);
+    }
+$&`)
+        // Spec-Change: MGT-220 (CoS 2026-12-23) — under 3.0 試算 of a registered month is a review of its own, and 確認登記電費 confirms it.
+        .replace('import { brandV3ReadForOrg } from "./brand-v3";\n', '$&import { confirmElectricityReview, reviewElectricity } from "./utility-correction";\n')
+        .replace('    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n', '$&    twoMeters: text(formData.get("meters")) === "2",\n')
+        .replace("  if (keep) {\n", `$&    for (const [key, field] of [["bill", "billTotal"], ["kwh", "totalKwh"], ["again", "again"], ["meters", "meters"]]) if (formData.has(field)) params.set(key, text(formData.get(field)).trim().slice(0, 16));\n`)
+        .replace("    const result = await prepareUtilityRun(session, utilityInput(formData));\n", '    const result = keep ? await reviewElectricity(session, utilityInput(formData), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData)), review: null };\n')
+        .replace("&month=${encodeURIComponent(month)}`);\n  } catch (error) {\n    bounce(utilityBack", () => '&month=${encodeURIComponent(month)}${result.review ? `&review=${result.review}` : ""}`);\n  } catch (error) {\n    bounce(utilityBack')
+        .replace("    await confirmUtilityRun(session, runId);\n", '    const review = text(formData.get("review"));\n    if (review) next.set("review", review);\n    await (review ? confirmElectricityReview(session, runId, review) : confirmUtilityRun(session, runId));\n    next.delete("review");\n')
         // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
         .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
           ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>

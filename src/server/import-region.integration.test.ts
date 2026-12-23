@@ -44,7 +44,7 @@ test("server selects regional profile on each operation and rejects mismatched t
     const row = {line:7,propertyName:name,address:`台北測試路${suffix}號`,ownerName:`測試屋主${suffix}`,ownerEmail:"",
       rentalMode:"整層",unitLabel:"5F",roomLabel:"",roomType:"",area:"12",rent:"10000",tenantName:"測試租客",
       tenantPhone:"0912777555",tenantEmail:"",startDate:"2027-11-01",endDate:"2028-10-31",deposit:"20000",
-      dueDay:"5",electricity:"",rate:"",billKwh:"",billAmount:"",opening:"",depositReason:"",rateReason:"",notes:""};
+      dueDay:"5",electricity:"",rate:"",billKwh:"",billAmount:"",depositReason:"",rateReason:"",notes:""};
     const body = await readImportBody(new Request("http://localhost/import",{method:"POST",body:JSON.stringify({
       mode:"preview",fileName:"synthetic.csv",rows:[row],region:{country:"US",currency:"USD",timezone:"UTC"}})}));
     assert.deepEqual(Object.keys(body).sort(),["fileName","mode","rows"]);

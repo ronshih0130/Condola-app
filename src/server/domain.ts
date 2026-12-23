@@ -20,6 +20,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { assertMonthCloseReadyOn, effectiveBrand, monthCloseError } from "./b3-month-close";
+import { confirmedReports, earlierReportForIssue, statementCheckOn } from "./owner-report-check";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
@@ -854,6 +855,12 @@ async function linkTenant(
     [session.orgId, tenantUserId, input.name, input.email, input.phone, input.lineId, session.locale],
   );
   return { contactId: contact.id, tenantUserId };
+}
+
+/** MGT-204-AC3: the same for somebody who is added to a lease that already exists. */
+export async function linkLeaseTenant(client: Client, session: Session, input: Parameters<typeof linkTenant>[2]) {
+  await assertCustomAuthorityOn(client, session, "leases.edit");
+  return linkTenant(client, session, input);
 }
 
 /**
@@ -2929,6 +2936,9 @@ export async function generateStatement(session: Session, input: { ownerContactI
       return { id: existing.id, earned: BigInt(row.rent) + BigInt(row.other) > BigInt(0) };
     }
 
+    // MGT-182-AC6: this report starts from the closing balance of the one before, so one that is missing or unreadable comes first.
+    if (await effectiveBrand(client, session.orgId) && await statementCheckOn(client, session.orgId)
+      && await earlierReportForIssue(client, session, input.ownerContactId, input.month)) throw new FlowError("errors.earlierReportMissing");
     const calculation = await calculateStatement(client, session.orgId, input.ownerContactId, input.month);
     if ((previewEnabled || input.previewFingerprint) && (!input.previewFingerprint || input.previewFingerprint !== calculation.fingerprint)) {
       throw new FlowError("errors.statementPreviewChanged");
@@ -3032,7 +3042,12 @@ export async function createTicket(
       );
       if (!contact) throw new FlowError("errors.forbidden");
       // Somebody who has moved out reports nothing new; the insert policy says the same. First: after a terminated lease they can't read the home either.
-      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) throw new FlowError("errors.repairMovedOut");
+      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) {
+        // A guarantor never lived there, so the sentence about moving out isn't theirs.
+        const { lived } = await one<{ lived: boolean }>(client, `SELECT EXISTS (SELECT 1 FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id
+          WHERE lp.lease_id = $1 AND c.user_id = $2 AND lp.role IN ('primary','co_tenant','occupant')) AS lived`, [input.leaseId, session.userId]);
+        throw new FlowError(lived ? "errors.repairMovedOut" : "errors.repairNotLiving");
+      }
       const target = await admitLeaseArchiveAncestry(client, lease.org_id, input.leaseId);
       await assertCurrentArchiveCaller(client, session);
       if (target.property_id !== lease.property_id || target.unit_id !== lease.unit_id || target.target_room_id !== lease.target_room_id) throw new FlowError("errors.notFound");
@@ -3076,6 +3091,8 @@ export async function createTicket(
         `SELECT id FROM maintenance_tickets WHERE org_id = $1 AND ticket_number = $2`,
         [lease.org_id, ticketNumber],
       );
+      // MGT-204-AC10: the insert waits while staff take this person off the lease. Whoever reported a repair can open it, so ask again.
+      if (!(await one<{ ok: boolean }>(client, `SELECT app.is_lease_tenant($1) AS ok`, [input.leaseId])).ok) throw new FlowError("errors.forbidden");
       await client.query(`SELECT app.note_ticket_opened($1::uuid)`, [ticket.id]);
       if (visit) await recordInitialVisitOn(client, session, ticket.id, visit);
       await assertCurrentArchiveCaller(client,session);
@@ -3278,7 +3295,8 @@ export async function reversePayment(session: Session, paymentId: string, reason
   }),{orgId:session.orgId,environment:session.environment});
 }
 
-export async function closeMonth(session: Session, month: string, note: string) {
+/** `confirmed`: the owner reports named beside the ticked boxes (MGT-182). They are kept with the close. */
+export async function closeMonth(session: Session, month: string, note: string, confirmed: readonly string[] = []) {
   session = await guardEffectiveSession(session, "month.close");
   assertPerm(session, "month.close");
   if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
@@ -3297,10 +3315,12 @@ export async function closeMonth(session: Session, month: string, note: string) 
       if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
       throw new FlowError("errors.paymentState");
     }
-    checked = await assertMonthCloseReadyOn(client, session, month);
+    const checks = await assertMonthCloseReadyOn(client, session, month);
+    checked = checks !== null;
+    const { unread, missing } = confirmedReports(checks?.reportProblems ?? [], confirmed);
     await client.query(
-      `INSERT INTO month_closes (org_id, period_month, closed_by, note) VALUES ($1, $2::date, $3, $4)`,
-      [session.orgId, `${month}-01`, session.userId, note.trim() || null],
+      `INSERT INTO month_closes (org_id, period_month, closed_by, note, unread_reports, missing_reports) VALUES ($1, $2::date, $3, $4, $5::jsonb, $6::jsonb)`,
+      [session.orgId, `${month}-01`, session.userId, note.trim() || null, unread, missing],
     );
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
     return checked;

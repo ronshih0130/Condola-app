@@ -4,6 +4,7 @@ import React, { useState, type FormEvent, type ReactNode } from "react";
 import { staffInviteCopy } from "../../i18n/staff-invite";
 import { staffInviteApiPath, staffInvitePath, staffRoomInviteApiPath, staffRoomInvitePath, leaseWizardPath, type InviteOptions, type InviteScreen } from "../../lib/staff-invite";
 import { LeaseInviteGuidance } from "./lease-guidance";
+import { UnitsBackV4 } from "../v4/units-back";
 import type { InviteBinding, StaffInviteData } from "../../server/b040-staff-ui";
 
 export function StaffInvitePanel({ data, screen, opts = {}, roomInviteOn = false }: {
@@ -41,6 +42,7 @@ export function StaffInvitePanel({ data, screen, opts = {}, roomInviteOn = false
   return <>
     <meta name="referrer" content="no-referrer" />
     <main className={`staff-invite si-${guidanceScreen ? "panel" : screen}`} data-screen={screen}>
+      {(guidanceScreen || screen === "tenants") && <UnitsBackV4 locale={data.locale} />}
       {error && <div className="alert bad"><p role="alert" data-error-message>{c.error}</p><button className="si-button" type="button" onClick={() => location.reload()}>{c.reload}</button></div>}
       {notice && <p className="alert good" role="status" data-notice>{notice}</p>}
       {guidanceScreen && <>
