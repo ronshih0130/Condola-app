@@ -17,7 +17,7 @@ import { newVendorToken } from "./vendor-repair-rules";
 const PHOTO = "0f0e0d0c-0b0a-4909-8807-060504030201", SENT = "1f0e0d0c-0b0a-4909-8807-060504030202";
 const messages = { size: "", type: "", heic: "", limit: "" };
 const value: VendorCase = { company: "測試公司", closed: false, decision: "accepted", agreedCompletionOn: null, scheduledOn: "2026-12-24", ownerWaitVersion: null, estimates: false, estimate: null,
-  photos: [{ id: PHOTO, name: "新.jpg", phase: "after", viewable: true, removable: true }, { id: SENT, name: "舊.jpg", phase: "after", viewable: true, removable: false }] };
+  photos: [{ id: PHOTO, name: "新.jpg", phase: "after", viewable: true, removable: true }, { id: SENT, name: "舊.jpg", phase: "after", viewable: true }] };
 
 test("VEN-29-AC4a: 「移除」 stands beside each photo of the finished work that isn't sent, in both places, and is said with the photo's name", () => {
   for (const html of [

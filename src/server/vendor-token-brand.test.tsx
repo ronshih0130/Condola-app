@@ -349,7 +349,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutVendorLinkOff(source(file)))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutVendorLinkOff(source(file))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
   }
@@ -364,6 +364,21 @@ function withoutPlt55Pr4(file: string, text: string) {
   ]) {
     assert.equal(text.split(addition).length, 2, addition);
     text = text.replace(addition, "");
+  }
+  return text;
+}
+
+// Spec-Change: VEN-29-AC4a, a photo of the finished work that no report has sent isn't one staff can share.
+function withoutUnsentPhotos(text: string) {
+  for (const [from, to] of [
+    [" AND app.b097_photo_shown(id, vendor_job_id, phase)", ""],
+    [" AND app.b097_photo_shown(a.id, a.vendor_job_id, a.phase)", ""],
+    // VEN-01: the photo route follows the same rule as the page, photos while the job is theirs.
+    ["            AND app.b097_photos_open(j.id) AND (a.vendor_job_id = j.id OR EXISTS (",
+      "            AND ((a.vendor_job_id = j.id\n              AND t.status IN ('open', 'triaged', 'assigned', 'in_progress', 'on_hold', 'resolved')) OR EXISTS ("],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
   }
   return text;
 }
@@ -393,7 +408,7 @@ function withoutVendorLinkOff(text: string) {
   };
   const report = "export async function submitVendorReport(", stream = "/** Authorize and deliver private bytes in one transaction";
   const loader = block(text, "/** The open link of a repair of which nothing is shared", report);
-  assert.equal(createHash("sha256").update(loader).digest("hex"), "cf616cb841bc8c421462e1e1beb61d70ecb1a7efc42ed2e2e58f7e92ce1d8277");
+  assert.equal(createHash("sha256").update(loader).digest("hex"), "b6beb1523060679cd223677c5c3da59c174b3b64f883a74bd4f8edfb698a42f5");
   return text
     .replace("export async function vendorLinkEnabledOn(", "async function vendorLinkEnabledOn(")
     .replace("  removeRepairObject,\n  signRepairUpload,\n", "  removeRepairObject,\n  signRepairUpload,\n  signTicketPhotoUrls,\n")

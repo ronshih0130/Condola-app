@@ -97,7 +97,7 @@ async function photo(f: Fixture, phase: "before" | "after" | null, own = true) {
     VALUES($1,$2,$3,false,$4,$5) RETURNING id::text`, [ORG_ID, f.ticket, file, own ? f.job : null, phase])).rows[0].id as string;
   return { id, file, path };
 }
-const share = (f: Fixture, attachment: string) => db.query("INSERT INTO public.repair_vendor_job_shared_photos(org_id,job_id,attachment_id) VALUES($1,$2,$3)", [ORG_ID, f.job, attachment]);
+const share = (f: Fixture, attachment: string) => db.query("INSERT INTO public.repair_vendor_job_shared_photos(org_id,job_id,attachment_id,approved_by) VALUES($1,$2,$3,$4)", [ORG_ID, f.job, attachment, USERS.admin]);
 /** Every photo row and file row one signed-in person can read on this repair. */
 const readable = (user: string, f: Fixture) => tx(user, async client => {
   await asApiRole(client as unknown as Client, "authenticated");
@@ -124,7 +124,7 @@ test("a photo of the finished work is read by the vendor alone until the report 
     assert.deepEqual(await readable(user, f), { photos: open, files: openFiles }, who);
   }
   assert.deepEqual((await ticketDetail(admin, f.ticket))!.photos.map(p => p.id).sort(), open, "the repair's page for staff");
-  assert.deepEqual((await caseOf(f)).photos.map(p => [p.id, p.removable]).sort(), [[after.id, true], [before.id, false]].sort(), "the vendor's page");
+  assert.deepEqual((await caseOf(f)).photos.map(p => [p.id, p.removable === true]).sort(), [[after.id, true], [before.id, false]].sort(), "the vendor's page");
   assert.deepEqual((await loadVendorDone(f.token))!.afterPhotos.map(p => p.id), [after.id]);
   const second = await photo(f, "after");
   assert.equal((await completeVendorCase(f.token, { requestId: randomUUID(), note: null })).status, "recorded");
@@ -260,6 +260,8 @@ test("the tenant's phone is on the vendor's page while that tenant lives there, 
     assert.deepEqual(await vendorTenantPhone(f.token), { phone: lease.phone }, "the last day");
     await db.query(`UPDATE public.leases SET moved_out_on=${day(-1)} WHERE id=$1`, [lease.id]);
     assert.deepEqual(await vendorTenantPhone(f.token), { phone: null }, "the day after");
+    await db.query(`UPDATE public.leases SET end_date=${day(-2)},moved_out_on=${day(-2)} WHERE id=$1`, [lease.id]);
+    assert.deepEqual(await vendorTenantPhone(f.token), { phone: null }, "the lease is over");
     const next = randomUUID();
     const cols = (await db.query(`SELECT string_agg(quote_ident(column_name),',') c FROM information_schema.columns WHERE table_schema='public' AND table_name='leases'
       AND is_generated='NEVER' AND identity_generation IS NULL

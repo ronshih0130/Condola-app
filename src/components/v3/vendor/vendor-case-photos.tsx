@@ -48,7 +48,7 @@ export function VendorCasePhotos({ locale, token, heading, phase, value, message
             ? <img src={`/api/vendor-jobs/${encodeURIComponent(token)}/photos/${photo.id}`} alt="" />
             : <span className="v-case-ph" aria-hidden="true" />}
           {/* The caption names the file once; the image above is not announced a second time (LPQ-26). */}
-          <span id={`vendor-photo-${photo.id}`}>{photo.name}</span>
+          <span id={photo.removable ? `vendor-photo-${photo.id}` : undefined}>{photo.name}</span>
           {photo.removable ? <VendorPhotoRemove token={token} photoId={photo.id} nameId={`vendor-photo-${photo.id}`} label={copy.removePhoto} error={copy.saveError} /> : null}
         </li>)}
       </ul> : closed ? null : <p className="v-case-info" data-testid="vendor-case-photos-empty">{copy.photosEmpty}</p>}

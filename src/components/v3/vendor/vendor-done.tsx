@@ -142,7 +142,7 @@ function DoneForm({ locale, token, company, photos, messages }: DoneFormProps) {
           {/* Private ticket photo; the byte route re-checks this bearer, job and case state on every request. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={`/api/vendor-jobs/${encodeURIComponent(token)}/photos/${photo.id}`} alt="" />
-          <span id={`vendor-photo-${photo.id}`}>{photo.name}</span>
+          <span id={photo.removable ? `vendor-photo-${photo.id}` : undefined}>{photo.name}</span>
           {photo.removable ? <VendorPhotoRemove token={token} photoId={photo.id} nameId={`vendor-photo-${photo.id}`} label={caseCopy.removePhoto} error={caseCopy.saveError}
             disabled={state === "pending"} /> : null}
         </li>)}

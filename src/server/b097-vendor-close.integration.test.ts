@@ -208,7 +208,9 @@ test("privileges: four service-only gateways, both private tables revoked with R
   }
   const fns = (await db.query(`SELECT proname,prosecdef,provolatile,proconfig FROM pg_proc
     WHERE pronamespace='app'::regnamespace AND proname ~ '^b09[78]_' ORDER BY 1`)).rows;
-  assert.deepEqual(fns.map(f => f.proname), ["b097_reopen_open", "b097_staff_reopen", "b097_supersede_completion", "b097_vendor_complete", "b097_vendor_done_view", "b098_vendor_tenant_phone"]);
+  // Spec-Change: VEN-29-AC4a — eight more, for photos no report has sent. Three only read (STABLE); taking a photo back waits at most 3 s.
+  assert.deepEqual(fns.map(f => f.proname), ["b097_drop_photo", "b097_file_shown", "b097_job_ended", "b097_photo_deleted", "b097_photo_shown", "b097_photos_open",
+    "b097_reopen_open", "b097_staff_reopen", "b097_supersede_completion", "b097_sweep_photos", "b097_vendor_complete", "b097_vendor_done_view", "b097_vendor_remove_photo", "b098_vendor_tenant_phone"]);
   for (const role of ["anon", "authenticated", "service_role"]) {
     for (const helper of ["app.b097_reopen_open(app.b097_completions,timestamptz)", "app.b097_supersede_completion()"]) {
       assert.equal((await db.query("SELECT has_function_privilege($1,$2,'EXECUTE') ok", [role, helper])).rows[0].ok, false, `${role} ${helper}`);
@@ -216,7 +218,8 @@ test("privileges: four service-only gateways, both private tables revoked with R
   }
   assert.equal((await db.query(`SELECT count(*)::int n FROM pg_trigger WHERE tgname='b097_supersede_completion'
     AND tgrelid='public.maintenance_tickets'::regclass AND tgenabled='O'`)).rows[0].n, 1);
-  for (const fn of fns) assert.deepEqual([fn.prosecdef, fn.provolatile, fn.proconfig], [true, "v", ["search_path=pg_catalog, pg_temp"]], fn.proname);
+  for (const fn of fns) assert.deepEqual([fn.prosecdef, fn.provolatile, fn.proconfig], [true, ["b097_file_shown", "b097_photo_shown", "b097_photos_open"].includes(fn.proname) ? "s" : "v",
+    ["search_path=pg_catalog, pg_temp", ...(fn.proname === "b097_vendor_remove_photo" ? ["lock_timeout=3s"] : [])]], fn.proname);
 });
 
 test("送出完工: one explicit after-photo closes the repair; completion, status note, audit and ledger rows; the B-105 case reads closed", async () => {
