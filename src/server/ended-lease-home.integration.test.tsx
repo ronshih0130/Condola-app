@@ -172,8 +172,10 @@ test("TEN-64-AC2, TEN-52-AC3: an occupant sees totals only, a guarantor and othe
 test("TEN-64-AC6: ended leases that can't be read are never shown as nothing; a running lease keeps its bill", async () => {
   await flags(true);
   const t = await tenant(), old = await lease(t, "ended"); as(t);
-  // An amount in another currency than its lease: the total has no answer.
-  await sql("UPDATE leases SET currency='USD' WHERE id=$1", [old]);
+  // A damaged row, which the database's own checks refuse: a lease in another currency than its bill. Its total has no answer.
+  assert.match(old, /^[0-9a-f-]{36}$/);
+  await sql(`DO $$ BEGIN PERFORM set_config('session_replication_role','replica',true); UPDATE public.leases SET currency='USD' WHERE id='${old}'; END $$`, []);
+  assert.equal((await sql("SELECT btrim(currency::text) AS currency FROM leases WHERE id=$1", [old])).rows[0].currency, "USD");
   for (const html of [await pay(), await home()]) { assert.ok(html.includes(FAILED)); assert.ok(html.includes("再試一次")); assert.ok(!html.includes(EMPTY)); }
   await lease(t, "active", [200000]);
   const html = await pay();
