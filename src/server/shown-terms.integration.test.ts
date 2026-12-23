@@ -16,7 +16,7 @@ import { buildStoredConsent } from "./consent";
 import { actionAcceptPortalConsent, actionAcceptReconsent } from "./consent-actions";
 import { svc } from "./db";
 import { ORG_ID, USERS } from "./ids";
-import { useEmailBinding } from "./mail";
+import { useEmailBinding as setEmailBinding } from "./mail";
 import { readPartnerStateOn, recordPartnerConsentOn, type PartnerRuntime } from "./partner-consent";
 import { partnerTestRuntime, shownBy } from "./partner-consent-test-fixture";
 import { resetAndSeed } from "./seed";
@@ -103,7 +103,7 @@ test("a tenant joins by Email: a refusal reads and writes nothing, costs no atte
   allowTestMail(t);
   t.after(() => {
     kept = null;
-    useEmailBinding(undefined);
+    setEmailBinding(undefined);
     if (secret === undefined) delete process.env.ESIGN_EMAIL_SECRET; else process.env.ESIGN_EMAIL_SECRET = secret;
   });
   for (const kind of ["tenant", "owner"] as const) {
@@ -113,7 +113,7 @@ test("a tenant joins by Email: a refusal reads and writes nothing, costs no atte
     let send = (shown?: string) => press(shown), code = "";
     kept = new Map();
     process.env.MAIL_ALLOWED_RECIPIENTS = invite.email;
-    useEmailBinding({ send: async mail => { code = /(\d{6})/.exec(mail.text!)![1]; return { messageId: "test" }; } });
+    setEmailBinding({ send: async mail => { code = /(\d{6})/.exec(mail.text!)![1]; return { messageId: "test" }; } });
     const refusal = await send(await earlier());
     assert.deepEqual(refusal, { change: "privacy", shown: await shownTerms() });
     assert.equal(await send(), `/accept/${invite.token}?mode=create&error=terms`);
