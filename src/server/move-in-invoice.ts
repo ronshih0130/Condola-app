@@ -23,13 +23,7 @@ export async function ensureThread(client: Client, leaseId: string) {
     `INSERT INTO message_threads (org_id, kind, lease_id, property_id) VALUES ($1,'lease',$2,$3) RETURNING id`,
     [lease.org_id, leaseId, lease.property_id],
   );
-  const contacts = await many<{ id: string }>(client, `SELECT contact_id AS id FROM lease_parties WHERE lease_id = $1`, [leaseId]);
-  for (const contact of contacts) {
-    await client.query(
-      `INSERT INTO thread_participants (org_id, thread_id, contact_id) VALUES ($1,$2,$3)`,
-      [lease.org_id, thread.id, contact.id],
-    );
-  }
+  // MGT-204-AC9: the database adds every tenant on the lease (mgt204_thread_started). Only staff are added here.
   const members = await many<{ id: string }>(
     client,
     `SELECT id FROM org_members WHERE org_id = $1 AND status = 'active' AND role IN ('admin','manager')`,

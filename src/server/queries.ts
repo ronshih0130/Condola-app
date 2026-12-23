@@ -1269,29 +1269,6 @@ export async function ticketDetail(session: Session, ticketId: string, includeAs
   }), requireOrgScope(session), effectiveReadOptions(session));
 }
 
-export async function listThreads(session: Session) {
-  session = await guardEffectiveSession(session, "messages.send");
-  await admitCustomRead(session, "messages.send");
-  return tx(session.userId, async (client) =>
-    withEffectiveReadAuthority(client, session, "messages.send", async () => many<{ id: string; place: string; tenant: string; preview: string | null }>(
-      client,
-      `SELECT t.id::text,
-              p.name || coalesce(' ' || r.label, '') AS place,
-              c.display_name AS tenant,
-              (SELECT m.body FROM messages m WHERE m.thread_id = t.id ORDER BY m.created_at DESC LIMIT 1) AS preview
-         FROM message_threads t
-         JOIN leases l ON l.id = t.lease_id
-         JOIN properties p ON p.id = l.property_id
-         LEFT JOIN rooms r ON r.id = l.target_room_id
-         JOIN lease_parties lp ON lp.lease_id = l.id AND lp.role = 'primary'
-         JOIN contacts c ON c.id = lp.contact_id
-        WHERE t.org_id = $1
-        ORDER BY t.last_message_at DESC NULLS LAST`,
-      [session.orgId],
-    )), requireOrgScope(session), effectiveReadOptions(session),
-  );
-}
-
 export async function threadMessages(session: Session, threadId: string) {
   session = await guardEffectiveSession(session, "messages.send");
   await admitCustomRead(session, "messages.send");

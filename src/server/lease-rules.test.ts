@@ -458,15 +458,6 @@ test("the lease idempotency migration is additive and later than shared staging 
     "20261231235360_mgt198_taipower_payer.sql", // MGT-198
     "20261231235370_mgt201_start_date_hold.sql", // MGT-201, corrected start date holds the deposit
     "20261231235371_mgt201_correction_notice.sql", // MGT-201-AC6
-    "20261231235400_plt77_join_records.sql", // PLT-77-AC9: join records and the invite-again gate
-    "20261231235401_plt77_detach_access.sql", // PLT-77-AC3: access follows the contact
-    "20261231235402_plt77_drop_notices.sql", // PLT-77-AC3: LINE link and waiting notices end with the join
-    "20261231235403_plt77_cancel_begin.sql", // PLT-77-AC3/AC8: locks and version check before an open signing ends
-    "20261231235404_plt77_end_visits.sql", // PLT-77-AC11: entry permission and visits end with the join
-    "20261231235405_plt77_page_reads.sql", // PLT-77-AC5/AC9: what the pages read after a cancelled join
-    "20261231235406_plt77_withdraw_accounts.sql", // PLT-77-AC3: a bank account the cancelled owner added is no longer shown
-    "20261231235407_plt77_email_taken.sql", // PLT-77-AC4: the record still names the cancelled account's Email
-    "20261231235408_plt77_time_state.sql", // PLT-77-AC11: a time agreed before the join was cancelled no longer stands
     "20261231235460_feature_end_dates.sql", // MGT-172, MGT-176, OWN-38, OPR: no fixed end date in the functions (CoS 12/22)
     "20261231235470_one_visit_answer.sql", // VEN-29-AC6 / TEN-56-AC12 / MGT-205-AC1 to AC12
   ]);

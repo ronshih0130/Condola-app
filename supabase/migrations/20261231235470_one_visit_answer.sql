@@ -16,6 +16,7 @@
 -- * The older app reads and writes with this schema: every reader it knows keeps its fields.
 -- Changed functions, with the body checked by MD5 (owner, grants and settings stay), and where each was last defined:
 --   app.b088_tenant_actor, app.b088_current_slots, app.b088_record_visit, app.b088_respond_time: 20261121150000_b088_ten_visit.sql
+--     (the last two with the check of 20261231235465_mgt204_cotenant_conversation.sql: the repair is the tenant's own)
 --   app.b118_slot_match: 20261203130000_b118_auto_slot_agreement.sql
 --   app.rm_reopen_tenant_pending: 20261231090000_rm_reopen.sql
 --   app.b088_time_state: 20261231235408_plt77_time_state.sql
@@ -33,7 +34,7 @@ BEGIN
  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b088_time_state(uuid,uuid)'::regprocedure)
    IS DISTINCT FROM 'ca325d10016b3e182383bc2be3bfe70b' THEN RAISE EXCEPTION 'one answer: b088_time_state changed' USING ERRCODE='23514'; END IF;
  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid='app.b088_record_visit(uuid,uuid,text,uuid,boolean,uuid,uuid,text,text,text[])'::regprocedure)
-   IS DISTINCT FROM '24913e8af80b8b57f01d2e2323a139bd' THEN RAISE EXCEPTION 'one answer: b088_record_visit changed' USING ERRCODE='23514'; END IF;
+   IS DISTINCT FROM '044e77a9ff03895ee57d721ddd4cc469' THEN RAISE EXCEPTION 'one answer: b088_record_visit changed' USING ERRCODE='23514'; END IF;
 END $preflight$;
 
 -- ---------- Reopens ----------
@@ -152,7 +153,8 @@ ALTER POLICY tenant_ticket_insert ON public.maintenance_tickets WITH CHECK (
  AND owner_approval = 'not_required'
 );
 
--- Tenant admission (internal), as before. With p_lock, for a write, the tenant also has to live there; p_may_have_left lets
+-- Tenant admission (internal), as before, and an occupant too: they report repairs, so they answer about their own. Every
+-- caller checks app.tenant_owns_ticket for the repair itself. With p_lock, for a write, the tenant also has to live there; p_may_have_left lets
 -- somebody who has left through, only to take 授權進入 back.
 CREATE FUNCTION app.b088_tenant_actor(p_org uuid,p_live uuid,p_env text,p_session uuid,p_lease uuid,p_lock boolean,p_may_have_left boolean)
 RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -172,7 +174,7 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
   SELECT c.id INTO contact FROM public.lease_parties lp
    JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
-   WHERE lp.org_id=p_org AND lp.lease_id=p_lease AND lp.role::text IN ('primary','co_tenant')
+   WHERE lp.org_id=p_org AND lp.lease_id=p_lease AND lp.role::text IN ('primary','co_tenant','occupant')
     AND c.user_id=uid AND c.is_tenant AND c.archived_at IS NULL
    ORDER BY c.id LIMIT 1 FOR SHARE OF lp, c;
   IF contact IS NULL THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
@@ -184,7 +186,7 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
   SELECT c.id INTO contact FROM public.lease_parties lp
    JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
-   WHERE lp.org_id=p_org AND lp.lease_id=p_lease AND lp.role::text IN ('primary','co_tenant')
+   WHERE lp.org_id=p_org AND lp.lease_id=p_lease AND lp.role::text IN ('primary','co_tenant','occupant')
     AND c.user_id=uid AND c.is_tenant AND c.archived_at IS NULL
    ORDER BY c.id LIMIT 1;
   IF contact IS NULL THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
@@ -379,7 +381,7 @@ CREATE OR REPLACE FUNCTION app.b088_record_visit(p_org uuid,p_live uuid,p_env te
  p_ticket uuid,p_request uuid,p_reason text,p_choice text,p_slots text[]) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET lock_timeout='3s' AS $$
 DECLARE uid uuid:=auth.uid(); lease uuid; contact uuid; t public.maintenance_tickets; prior app.b088_visit_events;
- reopened app.b088_visit_reopens; stays boolean; own boolean; answered uuid;
+ reopened app.b088_visit_reopens; stays boolean; answered uuid;
 BEGIN
  IF NOT app.b088_enabled(p_org,p_env_v2) THEN RETURN '{"status":"rejected_disabled"}'::jsonb; END IF;
  IF p_ticket IS NULL THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
@@ -390,10 +392,9 @@ BEGIN
  IF t.id IS NULL OR t.lease_id IS DISTINCT FROM lease THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
  IF NOT EXISTS (SELECT 1 FROM public.auth_sessions s WHERE s.id=p_session AND s.user_id=uid AND s.revoked_at IS NULL
   AND s.expires_at>clock_timestamp()) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
+ -- The answer belongs to the tenant whose repair it is (PLT-60-AC14f-4).
+ IF NOT coalesce(app.tenant_owns_ticket(p_ticket),false) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
  stays:=app.b088_lives_there(p_org,lease,contact);
- own:=coalesce(app.tenant_owns_ticket(p_ticket),false);
- -- An answer later than the report belongs to a tenant who can open the full repair; so does what somebody who left takes back.
- IF NOT own AND (p_reason IN ('answered','changed') OR NOT stays) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
  IF p_request IS NULL OR p_reason IS NULL OR p_choice IS NULL OR NOT app.b088_slots_ok(p_slots) THEN
   RETURN '{"status":"rejected_invalid"}'::jsonb; END IF;
  SELECT e.* INTO prior FROM app.b088_visit_events e WHERE e.actor_user_id=uid AND e.request_id=p_request;
@@ -418,7 +419,7 @@ BEGIN
    RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
  ELSIF p_reason IN ('answered','changed') THEN
   IF p_choice<>'home' OR cardinality(p_slots)=0 THEN RETURN '{"status":"rejected_invalid"}'::jsonb; END IF;
-  IF NOT CASE p_reason WHEN 'answered' THEN app.b088_waits(p_org,p_ticket) ELSE app.b088_answer_changeable(p_org,p_ticket) END THEN
+  IF NOT (CASE p_reason WHEN 'answered' THEN app.b088_waits(p_org,p_ticket) ELSE app.b088_answer_changeable(p_org,p_ticket) END) THEN
    RETURN '{"status":"rejected_conflict"}'::jsonb; END IF;
   answered:=reopened.id;
  ELSE
@@ -521,12 +522,12 @@ $q$),
 
  fn:='app.b088_respond_time(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,text[])'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
- IF md5(body)<>'42054b82f404afe025a13157c94a764e' THEN RAISE EXCEPTION 'one answer: b088_respond_time changed' USING ERRCODE='23514'; END IF;
+ IF md5(body)<>'713694c2c646d2aa09131b9a04755a38' THEN RAISE EXCEPTION 'one answer: b088_respond_time changed' USING ERRCODE='23514'; END IF;
  amended:=replace(body,
    $q$ FROM app.b088_visit_events e WHERE e.org_id=p_org AND e.ticket_id=p_ticket
   ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1;$q$,
    $q$ FROM app.b088_answer(p_org,p_ticket) e;$q$);
- IF md5(amended)<>'9c3d6b43b2340e05fa520fc52f302fbd' THEN RAISE EXCEPTION 'one answer: b088_respond_time patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'5b3ab06a6f798bccdc6fb63a1185ee2a' THEN RAISE EXCEPTION 'one answer: b088_respond_time patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b095_blocker(uuid,uuid,text,uuid)'::regprocedure;

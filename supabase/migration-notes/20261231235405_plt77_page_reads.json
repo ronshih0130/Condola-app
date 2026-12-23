@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-77 B5: three new service-only read functions (the company a removed account may ask; a room QR applicant's record; who answered a repair's current estimate when that join was cancelled since). No table, write, existing function, grant, policy or flag changes."
+}

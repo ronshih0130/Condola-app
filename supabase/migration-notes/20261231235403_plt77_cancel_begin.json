@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-77 B4: one new service-only function that admits a live administrator, takes the locks of the whole cancellation in signing order and returns the open signings to void. No existing function, table, grant, policy or flag changes."
+}

@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "PLT-77 B2: replaces app.tenant_owns_ticket, public.esign_can_read, app.esign_can_read and app.esign_can_read_version (same signature, owner, grants and search path; preflight pins the replaced bodies) so access follows the contact for a reporter or signer whose join was cancelled, adds four restrictive policies (files, notifications, contact_channels, esign_signers) that only remove the caller's own detached rows, and one service-only detach command for a live administrator, which also writes this record on a repair the login reported without naming a tenant. No caller yet, no backfill or flag change; with no cancellation recorded every rule answers as before."
+}

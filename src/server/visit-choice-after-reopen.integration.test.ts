@@ -984,6 +984,44 @@ test("an occupant and the tenant of a lease that only ran out still count; a new
   } finally { await db.query("DELETE FROM public.lease_parties WHERE lease_id=$1 AND contact_id=$2", [lease.id, mate.contact]); }
 });
 
+test("an occupant opens the repair they reported, chooses the times and agrees to the visit; the others on the lease get its card only", async () => {
+  const mate = await person("Synthetic occupant"), another = await person("Synthetic other occupant"), other = await second();
+  const add = (contact: string) => db.query("INSERT INTO public.lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'occupant')", [ORG_ID, lease.id, contact]);
+  const slots: "weekday_day"[] = ["weekday_day"];
+  await add(mate.contact); await add(another.contact);
+  try {
+    // Reported with the times, as the form sends them.
+    const ticket = await createTicket(asTenant(mate), { leaseId: lease.id, category: "plumbing", title: "Synthetic occupant leak", description: "Synthetic detail" }, { choice: "home", slots, requestId: randomUUID() });
+    const open = async (who: Who, id = ticket) => tenantRepairView(asTenant(who), lease.id, id);
+    const mine = await open(mate);
+    assert.deepEqual(mine.state === "progress" && [mine.repair.title, mine.repair.visit?.choice, mine.repair.visit?.currentSlots], ["Synthetic occupant leak", "home", slots]);
+    // Without an answer yet: they are asked, choose, and say yes to the vendor's time.
+    const f = await fixture({ choice: null });
+    await db.query("UPDATE public.maintenance_tickets SET title='Synthetic occupant window',reported_by_user=$2,reported_by_contact_id=$3 WHERE id=$1", [f.ticket, mate.user, mate.contact]);
+    const before = await open(mate, f.ticket);
+    assert.equal(before.state === "progress" && before.repair.visit?.chooseAgain, "");
+    const input = () => ({ ticketId: f.ticket, requestId: randomUUID(), reopenId: "", slots });
+    for (const who of [{ user: lease.user, session: tenantSession }, other, another]) {
+      assert.equal((await open(who, f.ticket)).state, "list", "by its address");
+      await assert.rejects(chooseVisitAgain(asTenant(who), input()));
+      const list = await open(who);
+      assert.ok(list.state === "list" && list.shared && list.shared.length >= 2, "category, progress and the visit time (PLT-60-AC14f-4)");
+      for (const hidden of ["Synthetic occupant", "Synthetic detail", f.ticket, ticket]) assert.ok(!JSON.stringify(list).includes(hidden), hidden);
+    }
+    assert.deepEqual(await events(f), [], "nothing written by the others");
+    assert.equal(await chooseVisitAgain(asTenant(mate), input()), "recorded");
+    const offer = recorded(await propose(f, T2));
+    const say = async (who: Who) => (await svc(who.user, async client => (await client.query(respondSql, [ORG_ID, who.session, f.ticket, randomUUID(), offer, "accepted", []])).rows[0].r)).status as string;
+    await assert.rejects(say({ user: lease.user, session: tenantSession }), sqlRefused);
+    assert.equal(await say(mate), "recorded");
+    const agreed = await open(mate, f.ticket);
+    assert.deepEqual([(await loadVendorVisit(f.token))?.state, agreed.state === "progress" && agreed.repair.visit?.state], ["agreed", "agreed"]);
+    // Once taken off the lease they answer nothing.
+    await db.query("DELETE FROM public.lease_parties WHERE lease_id=$1 AND contact_id=$2", [lease.id, mate.contact]);
+    await assert.rejects(answer(f, { who: mate }), sqlRefused);
+  } finally { await db.query("DELETE FROM public.lease_parties WHERE lease_id=$1 AND contact_id=ANY($2::uuid[])", [lease.id, [mate.contact, another.contact]]); }
+});
+
 test("a repair staff entered, never reopened: its tenant who has joined gets the question and the visit can be agreed", async () => {
   const f = await fixture({ choice: null });
   await enteredByStaff(f);
