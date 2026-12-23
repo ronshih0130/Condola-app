@@ -177,6 +177,7 @@ test("T-ROWS-2 / T-REPAIR full frame: kind order, one avatar and sentence per ro
 test("MGT-149-AC2/AC5: viewer who cannot act reads 等管理方{step}, never 輪到你, and is not counted", () => {
   const blocked = repair("manager", "confirm_cost", { viewerCanAct: false, rule: "R8-blocked" });
   const html = render({ ...empty, repairs: repairs([], [blocked, repair("vendor", "report_cost", { viewerCanAct: false })]) });
+  assert.doesNotMatch(render({ ...empty, repairs: repairs([repair("manager", "dispatch", { tenant: "王小明" })], [repair("vendor", "report_cost", { viewerCanAct: false, tenant: "王小明" })]) }), /王小明/, "3.0 names no tenant on a repair");
   // T-WAIT is kept; T-HEAD-VAR names 管理方 last when a staff-held row waits on someone else.
   assert.match(html, /王怡君，今天沒有待你處理的事項。/); assert.match(html, /另外 2 件在等廠商和管理方。/);
   const staffOnly = render({ ...empty, repairs: repairs([], [blocked]) });

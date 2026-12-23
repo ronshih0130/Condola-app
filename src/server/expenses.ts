@@ -523,8 +523,10 @@ export async function updateExpense(session: Session, expenseId: string, input: 
       fields.amount !== Number(current.amount_minor) ||
       incurred !== current.incurred_on ||
       fields.propertyId !== current.property_id;
-    if (financial && (await onIssuedStatement(client, session.orgId, expenseId))) {
-      throw new FlowError("errors.expenseLocked");
+    // MGT-218-AC6: utilities are paid from the money for utilities first (CALC-S3), so moving a cost into or out of them changes the owner's amount too.
+    const utilityChange = (fields.category === "utility") !== (current.category === "utility");
+    if ((financial || utilityChange) && (await onIssuedStatement(client, session.orgId, expenseId))) {
+      throw new FlowError(financial ? "errors.expenseLocked" : "errors.expenseCategoryLocked");
     }
     const vendorId = await vendorIdFor(client, session.orgId, fields.vendorName);
     const receiptId = fields.receiptName ? await insertReceipt(client, session, fields.receiptName) : null;
