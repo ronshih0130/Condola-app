@@ -1103,7 +1103,7 @@ test("MGT-182-AC6: an earlier month without its report is named on the preview, 
     "@/components/dialogs": { PreviewGenerateForm: () => <button data-testid="issue" /> },
     "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
     "@/server/statement-preview": { statementPreview: async () => ({ ...row, start: row.period_start, end: row.period_end, expenseTotal: row.expenses,
-      netInput: { prepayDraws: "0" }, propertyAmounts: [], expenses: [], payments: [], rule: { name: "10%" } }) },
+      netInput: { prepayDraws: "0" }, propertyAmounts: [], expenses: [], payments: [], rule: { name: "10%" }, feeOffset: calculated.feeOffset }) },
     "@/server/owner-report-check": { previewEarlierMissing: async (_s: Session, id: string, month: string) => { assert.deepEqual([id, month], [owner, "2026-10"]); return earlier; } },
   }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
   const html = await show(`${year}-03`);
