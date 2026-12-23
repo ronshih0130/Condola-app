@@ -1,6 +1,7 @@
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantBillDetail, type TenantBillDetail } from "./b090-tenant-bill-detail";
 import { logServerError } from "./errors";
+import { withDepositRest, type tenantDepositRest } from "./mgt224-tenant-deposit";
 import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
 import { timeLeadApplies, visitWhen } from "./b088-visit-rules";
 import { tenantRepairs } from "./queries";
@@ -23,7 +24,7 @@ export type TenantHomeView =
   | { state: "error" }
   | { state: "ready"; headline: TenantHomeHeadline; detail?: TenantBillDetail; /** MGT-203-AC1 */ lateDay?: number; waiting: boolean; redo: boolean; currency: string; repairs: TenantHomeRepair[] };
 
-type Deps = { history?: typeof tenantPaymentHistory; read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
+type Deps = { depositRest?: typeof tenantDepositRest; history?: typeof tenantPaymentHistory; read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
 
 export async function tenantHomeView(session: Session, leaseId: string, deps: Deps = {}): Promise<TenantHomeView> {
   // Share this request's gated history read between the redo check and the bill presentation.
@@ -40,7 +41,7 @@ export async function tenantHomeView(session: Session, leaseId: string, deps: De
     if (home.state !== "ready") return { state: "error" };
     const headline = tenantHomeHeadline(home.bill, home.facts);
     const snapshot = current ?? await deps.history?.(session, leaseId, { view: "current", turn: true });
-    const detail = snapshot && tenantBillDetail(home.bill, home.facts, snapshot, leaseId);
+    const detail = snapshot && await withDepositRest(tenantBillDetail(home.bill, home.facts, snapshot, leaseId), session, leaseId, deps.depositRest);
     const open = homeRepairs(await readRepairs(session, leaseId));
     const visits = open.length && await (deps.visitFlag ?? tenantVisitEnabledForOrg)(session.orgId) ? await readVisits(session, leaseId, open.map(r => r.id)) : [];
     const repairs = open.map(r => {
