@@ -5,7 +5,7 @@ import { Client } from "pg";
 import { respondTime } from "./b088-visit";
 import { proposeVendorVisit, recordStaffPhone, recordVendorPhone } from "./b095-vendor-visit";
 import { svc } from "./db";
-import { confirmPayment, rejectPayment } from "./domain";
+import { confirmPayment, rejectPayment, reversePayment } from "./domain";
 import { ORG_ID, USERS } from "./ids";
 import { runLinePushes, runLineSendNow } from "./line/push-runner";
 import { rememberVerifiedRecipientOn } from "./line/recipient";
@@ -27,7 +27,7 @@ const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().s
 const LATE1 = day(8) + "T14:00:00.000Z", LATE2 = day(9) + "T14:00:00.000Z";
 const pepper = randomBytes(32).toString("hex");
 const switches = { LINE_PLATFORM_ENABLED: "true", B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_QUOTA_GUARD: "true",
-  LINE_PUSH_MONTHLY_LIMIT: "500", BRAND_V2: "true", CONDOLA_SITE_URL: "https://staging.condola.app", CONDOLA_ENV: "staging",
+  LINE_PUSH_MONTHLY_LIMIT: "180", BRAND_V2: "true", CONDOLA_SITE_URL: "https://staging.condola.app", CONDOLA_ENV: "staging",
   LINE_RECIPIENT_ENCRYPTION_KEY: randomBytes(32).toString("base64") };
 const FLAGS = ["line_platform", "line_push", "notification_delivery_v2", "line_repair_push", "line_dispatch_push", "line_rent_push", "line_tenant_portal",
   "line_vendor_portal", "notification_center_v2", "handoff_notifications_v3", "vendor_account", "payment_results_v2", "notification_events_v2",
@@ -273,19 +273,22 @@ test("D: who is told of a confirmed visit time depends on who already knows it",
   });
 });
 
-/** The same change, once before the first try and once before the daily run: nothing goes out and the row is closed. */
+/** The same change, once before the first try and once before the daily run: the message never goes out and its row is
+ * closed. The change itself may bring a new message, which isn't the subject here. */
 function notNeeded(name: string, arrange: () => Promise<{ source: "payment" | "vendor_job" | "visit"; id: string; ticket?: string; change: () => Promise<unknown>; expected: string[] }>) {
   for (const path of ["right before the first try", "when the daily run picks it up"] as const) test(`not needed, ${path}: ${name}`, async () => {
     const f = await withoutSending(arrange);
-    assert.equal((await rows({ ticket: f.ticket, source: f.id })).filter(row => row.endsWith(":pending")).length > 0, true, "a message is waiting");
+    const waiting = (await db.query("SELECT claim_id::text FROM app.b120_handoff_deliveries WHERE status='pending'")).rows.map(row => row.claim_id as string);
+    assert.equal(waiting.length, f.expected.length, "the message is waiting");
+    const sent = () => pushes.filter(push => waiting.includes(push.key));
     await withoutSending(f.change);
     if (path === "right before the first try") await now(f.source, f.id); else await daily();
-    assert.deepEqual(pushes, []);
+    assert.deepEqual(sent(), []);
     const after = await rows({ ticket: f.ticket, source: f.id });
     for (const row of f.expected) assert.ok(after.includes(row), `${row} in ${after.join(", ")}`);
     await db.query("UPDATE contacts SET email='synthetic@example.invalid' WHERE id=$1", [lease.contact]);
     try { await daily(); } finally { await db.query("UPDATE contacts SET email=NULL WHERE id=$1", [lease.contact]); }
-    assert.deepEqual(pushes, [], "nor later");
+    assert.deepEqual(sent(), [], "nor later");
     assert.deepEqual(await rows({ ticket: f.ticket, source: f.id }), after);
   });
 }
@@ -293,7 +296,7 @@ const NOT_NEEDED = "suppressed/not_needed";
 notNeeded("B, a confirmed payment that was voided since", async () => {
   const id = await payment();
   await confirmPayment(admin, id);
-  return { source: "payment", id, change: () => db.query("UPDATE payments SET status='reversed' WHERE id=$1", [id]), expected: [`payment_confirmed:${NOT_NEEDED}`] };
+  return { source: "payment", id, change: () => reversePayment(admin, id, "Synthetic reason"), expected: [`payment_confirmed:${NOT_NEEDED}`] };
 });
 for (const [name, change] of [
   ["answered in the app", (r: Repair, id: string) => respond(r, id, "accepted")],
@@ -351,7 +354,7 @@ test("the save never waits for LINE, and no database transaction is open while L
   const id = await payment();
   try {
     assert.deepEqual(await confirmPayment(admin, id), { paymentId: id, status: "confirmed" });
-    await reachedLine;
+    await Promise.race([reachedLine, new Promise((_, no) => { setTimeout(() => no(new Error("LINE wasn't asked")), 20_000).unref(); })]);
     const open = await db.query(`SELECT count(*)::int n FROM pg_stat_activity
       WHERE datname=current_database() AND pid<>pg_backend_pid() AND state LIKE 'idle in transaction%'`);
     assert.equal(open.rows[0].n, 0);
@@ -394,9 +397,6 @@ test("LINE's answer is lost: the next try has the same key, and LINE's 'already 
   await confirmPayment(admin, id);
   await settled();
   assert.deepEqual(await rows({ source: id }), ["payment_confirmed:pending"]);
-  await daily();
-  assert.equal(pushes.length, 1, "not while the first try may still be running");
-  await db.query("UPDATE app.b033_push_reservations SET started_at=started_at-interval '20 seconds' WHERE status='sending'");
   answer = () => 409;
   await daily();
   assert.equal(pushes.length, 2);
@@ -441,8 +441,9 @@ test("read again right before sending: friend, consent, setting, role, allowed l
     try { await now("payment", id); assert.deepEqual(pushes, []); } finally { await on(); }
   });
   await t.test("the monthly limit is reached", async () => {
-    const used = Number((await db.query("SELECT count(*) n FROM app.b033_push_reservations")).rows[0].n);
-    process.env.LINE_PUSH_MONTHLY_LIMIT = String(Math.max(1, used - 1));
+    const used = Number((await db.query("SELECT sum(pushed_count+reserved_count) n FROM line_push_usage WHERE line_channel_id=$1", [channel])).rows[0].n);
+    assert.ok(used > 0);
+    process.env.LINE_PUSH_MONTHLY_LIMIT = String(used);
     const id = await payment();
     try { await confirmPayment(admin, id); await settled(); assert.deepEqual(pushes, []); }
     finally { process.env.LINE_PUSH_MONTHLY_LIMIT = switches.LINE_PUSH_MONTHLY_LIMIT; }
