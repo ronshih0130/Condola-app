@@ -69,11 +69,13 @@ export type TenantRepairVisit = {
   proposalReason?: string | null;
   phoneAgreed?: boolean;
   autoSlot?: SlotKind | null;
+  /** TEN-56-AC12: the repair was reopened and the tenant has not answered again. */
+  chooseAgain?: true;
 };
 export type TenantRepairProgress = {
   id: string; number: string; title: string; description: string | null; category: string; status: string;
   stage: RepairStage; steps: RepairStep[]; visit?: TenantRepairVisit;
-  /** RM-REOPEN: a tenant-safe B097 signal, never the staff reason. */
+  /** RM-REOPEN: a tenant-safe signal of a reopen, never the staff reason. */
   reopened?: true;
 };
 export type TenantRepairView =
@@ -93,6 +95,7 @@ export function repairVisit(visit: TenantVisit | undefined, status: string, loca
     choice: visit?.choice ?? null, currentSlots: visit?.currentSlots ?? [], state,
     appointmentId: state === "question" || state === "agreed" ? visit?.appointmentId ?? null : null,
     when: visit?.start && (state === "question" || state === "agreed" || state === "informed") ? visitWhen(visit.start, visit.timezone, locale) : null,
+    ...(reopened && visit && visit.choice === null ? { chooseAgain: true as const } : {}),
     ...(visit?.proposalReason!==undefined ? {proposalReason:state==="question"?visit.proposalReason:null,
       phoneAgreed:state==="agreed"&&visit.phoneAgreed===true,autoSlot:state==="agreed"?visit.autoSlot??null:null}:{}),
   };
@@ -117,7 +120,8 @@ export async function tenantRepairView(session: Session, leaseId: string, select
       const t = own.ticket;
       const stage = repairStage(t.status);
       if (!stage) return { state: "error" };
-      const reopenPending = stage === "working" ? await (deps.reopenPending ?? loadTenantReopenPending)(session, leaseId, t.id) : null;
+      // Staff can reopen a repair into any open status, so every open repair asks (VEN-29-AC6).
+      const reopenPending = stage !== "done" && stage !== "cancelled" ? await (deps.reopenPending ?? loadTenantReopenPending)(session, leaseId, t.id) : null;
       const currentVisit = visitsOn ? (await readVisits(session, leaseId, [t.id])).find(v => v.ticketId === t.id) : undefined;
       const reopenedTurn = reopenPending !== null;
       const visit = visitsOn ? repairVisit(currentVisit, t.status, session.locale, reopenedTurn) : undefined;

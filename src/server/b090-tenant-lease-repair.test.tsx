@@ -150,7 +150,7 @@ test("VEN-29-AC2/AC5: the reopen line gives way to the new agreed time without e
   assert.doesNotMatch(JSON.stringify(result), /reopenReason|reopen_reason|reopenedAt/);
   const rendered = renderToStaticMarkup(<TenantRepairProgressV3 repair={result.repair} locale="zh-TW" calendar="gregorian"
     company="安居物業" notices={null} category={{label:"",value:""}} cancel={null} thread={null}
-    controls={{sheet:null,requestId:ID.open,respond:async()=>{},withdraw:async()=>{}}} />);
+    controls={{sheet:null,requestId:ID.open,respond:async()=>{},withdraw:async()=>{},chooseAgain:async()=>{}}} />);
   // Spec-Change: CoS 2026-12-11 RM-REOPEN r16 tone (Ron 11/23)
   assert.match(rendered,/安居物業已重開本案，將再安排處理。/);
   assert.match(rendered,/師傅想 .* 到，可以嗎？/);

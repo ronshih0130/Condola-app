@@ -270,6 +270,32 @@ export async function loadStaffVisit(session: Session, ticketId: string): Promis
   return raw === null ? null : parseStaffVisit(raw);
 }
 
+/** MGT-205-AC8: a reopened repair that waits for the tenant's new times, and the tenants who can choose them. */
+export type StaffVisitAgain = { leaseId: string; tenants: { contactId: string; name: string }[] };
+function parseVisitAgain(raw: unknown): StaffVisitAgain {
+  const row = object(raw);
+  if (!sameKeys(row, ["leaseId", "tenants"]) || typeof row.leaseId !== "string" || !UUID.test(row.leaseId) || !Array.isArray(row.tenants)) return malformed();
+  return { leaseId: row.leaseId, tenants: row.tenants.map(value => {
+    const t = object(value);
+    if (!sameKeys(t, ["contactId", "name"]) || typeof t.contactId !== "string" || !UUID.test(t.contactId) || typeof t.name !== "string") return malformed();
+    return { contactId: t.contactId, name: t.name };
+  }) };
+}
+/** null: OFF, not reopened, ended, or already answered. Throws FlowError("errors.forbidden") as loadStaffVisit does. */
+export async function loadStaffVisitAgain(session: Session, ticketId: string): Promise<StaffVisitAgain | null> {
+  session = await guardEffectiveSession(session, "tickets.update");
+  const context = staffContext(session);
+  if (!UUID.test(ticketId)) throw new FlowError("errors.forbidden");
+  try {
+    const raw = await svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+      (await client.query<{ r: unknown }>("SELECT app.b088_staff_visit_again($1,$2,$3,$4,$5,$6::uuid) AS r", [...context, ticketId])).rows[0]?.r ?? null));
+    return raw === null ? null : parseVisitAgain(raw);
+  } catch (error) {
+    if (sqlState(error) === "42501") throw new FlowError("errors.forbidden");
+    throw error;
+  }
+}
+
 /** 記下電話約好的時間 by staff (MGT-146-AC2 / AC4). Throws FlowError("errors.forbidden") when not admitted. */
 export async function recordStaffPhone(session: Session, input: StaffPhoneInput): Promise<WriteResult> {
   session = await guardEffectiveSession(session, "tickets.update");

@@ -6,6 +6,7 @@ import type { Locale } from "../index";
 // - stories TEN-56-AC1…AC4 (Ron 2026-11-15 「7a 兩個,照這樣核准」);
 // - TEN-56-AC9 (Round 10 batch, Ron 2026-11-21 ~18:00 PT 「Approve, all A」; hub 6d2e469 stories.md:1498): the
 //   「換個時間」 and 「取消授權進入？」 sheets, the agreed lead (as RT-REP-AUTO, SC:966) and the waiting lead.
+// - nobodyHome: MGT-205-AC9 (adopted, CoS 2026-12-22), while the 授權進入 option (entry, entryNote) is not offered.
 // The save-error pair is GS-02 = A (SC:749). EN is a draft translation.
 const copy = {
   "zh-TW": {
@@ -13,6 +14,7 @@ const copy = {
     home: "我會在家，請先與我約定時間",
     entry: "我不在也可以進來（授權進入）",
     entryNote: "僅限此件報修，可隨時取消。",
+    nobodyHome: "如到訪時無人在家，請聯絡{company}安排。",
     slotsLabel: "方便的時段（可以多選）",
     slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" },
     sentHome: "我會在家，請先與我約定時間",
@@ -46,6 +48,7 @@ const copy = {
     home: "I'll be home — please arrange a time with me first",
     entry: "You may come in while I'm out (authorized entry)",
     entryNote: "This maintenance request only. You can cancel it at any time.",
+    nobodyHome: "If nobody will be home for the visit, contact {company} to arrange it.",
     slotsLabel: "Times that suit you (choose any)",
     slots: { weekday_day: "Weekday daytime", weekday_evening: "Weekday evening", weekend: "Weekend" },
     sentHome: "I'll be home — arrange a time first",

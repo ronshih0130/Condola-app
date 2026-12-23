@@ -102,6 +102,14 @@ export function withdrawEntry(session: Session, input: { ticketId: string; reque
     [...context(session), input.ticketId, input.requestId, input.slots]);
 }
 
+/** TEN-56-AC12: after a reopen, 在家 with any non-empty set of the three kinds; one answer for each reopen. */
+export function chooseVisitAgain(session: Session, input: { ticketId: string; requestId: string; slots: SlotKind[] }) {
+  if (!isUuid(input.ticketId) || !isUuid(input.requestId)) throw new FlowError("errors.notFound");
+  return gateway(session,
+    "SELECT app.b088_record_visit($1::uuid,$2::uuid,$3::text,$4::uuid,$5::boolean,$6::uuid,$7::uuid,'reopened','home',$8::text[]) AS r",
+    [...context(session), input.ticketId, input.requestId, input.slots]);
+}
+
 /** TEN-56-AC3 / AC9: 「可以」 (accepted, no slots) or 「換個時間」 (change_requested, slot kinds only). */
 export function respondTime(session: Session, input: {
   ticketId: string; requestId: string; appointmentId: string; response: "accepted" | "change_requested"; slots: SlotKind[];

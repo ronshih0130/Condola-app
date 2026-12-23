@@ -1,3 +1,5 @@
+import type { Locale } from "../index";
+
 // Round 13 (hub #69; Ron D1–D6 = A), VEN-27-AC7…AC10.
 // New copy remains the approved zh-TW text until its EN review.
 export const vendorVisitCopy = {
@@ -18,3 +20,16 @@ export const vendorVisitCopy = {
   phoneSave:"記下這個時間", cancel:"取消",
   unavailable:"目前無法載入，請再試一次。", invalid:"請再確認日期和時間。",
 } as const;
+
+// MGT-205-AC8 (adopted, CoS 2026-12-22): the company's card while a reopened repair waits for the tenant's new times.
+const again = {
+  "zh-TW": {
+    joined: "本案已重開。請租客在報修頁重新選擇方便的時段，廠商才能約時間。",
+    notJoined: "本案已重開，須由租客在租多啦重新選擇方便的時段。{name}尚未加入，請把邀請連結傳給對方。",
+  },
+  en: {
+    joined: "This repair was reopened. The tenant needs to choose times again on the repair page before the vendor can offer one.",
+    notJoined: "This repair was reopened, and the tenant has to choose times again in Condola. {name} hasn't joined; send them the invitation link.",
+  },
+};
+export function visitAgainCopy(locale: Locale) { return again[locale]; }

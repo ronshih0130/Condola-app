@@ -169,6 +169,7 @@ public.resolve_deposit_rule(p_org uuid, p_property uuid, p_on date)
 # service-only: app.b088_record_visit(uuid,uuid,text,uuid,boolean,uuid,uuid,text,text,text[])
 # service-only: app.b088_respond_time(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,text[])
 # service-only: app.b088_tenant_visits(uuid,uuid,text,uuid,boolean,uuid,uuid[])
+# service-only: app.b088_staff_visit_again(uuid,uuid,text,uuid,boolean,uuid)
 
 # B-095 VEN-VISIT S1 service-only inventory (NOT authenticated RPC allowlist entries).
 # ACL/config asserted by the B-095 probe in scripts/check-function-privileges.sh; its internal helpers are granted to no one.

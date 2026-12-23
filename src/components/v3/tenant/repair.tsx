@@ -50,7 +50,7 @@ export function TenantRepairListV3({ repairs, locale, notices, empty, newForm }:
 type FormAction = (formData: FormData) => void | Promise<void>;
 /** B-088: the forms behind 「可以」, 「換個時間」 and 「取消授權進入」, and which sheet the URL opened. */
 /** `keep` (GS-02): the kept slots query (`&slots=…`) carried by every link that reopens a sheet. */
-export type VisitControls = { sheet: "change" | "withdraw" | null; keep?: string; requestId: string; respond: FormAction; withdraw: FormAction };
+export type VisitControls = { sheet: "change" | "withdraw" | null; keep?: string; requestId: string; respond: FormAction; withdraw: FormAction; chooseAgain: FormAction };
 
 /** The lead: the B-088 time sentence when one applies (TEN-56-AC3, AC9), else today's whose-turn sentence. */
 export function visitLead(visit: TenantRepairVisit | undefined, locale: Locale): string | null {
@@ -84,7 +84,8 @@ function SlotPills({ locale, checked }: { locale: Locale; checked: readonly Slot
  * 「你送出的內容」 and 「有問題傳訊息」 (text). No cost, vendor or internal line (TEN-56-AC4). Once it has ended, 「新增報修」
  * is the way forward (TEN-56-AC5). Today's cancel control and comment/photo thread are rendered by the route and passed in.
  * B-088: the time question 「可以」 (the page's one solid button) / 「換個時間」, the agreed / informed / waiting leads, the
- * visit-choice line, 「取消授權進入」, and the two AC9 sheets (opened by `?change=1` / `?withdraw=1`).
+ * visit-choice line, 「取消授權進入」, and the two AC9 sheets (opened by `?change=1` / `?withdraw=1`). After a reopen the tenant
+ * chooses the times again (TEN-56-AC12).
  */
 export function TenantRepairProgressV3({ repair, locale, calendar, company, notices, category, cancel, thread, controls }: {
   repair: TenantRepairProgress; locale: Locale; calendar: CalendarMode; company: string; notices: ReactNode;
@@ -95,7 +96,8 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
   const dict = dictionary(locale);
   const ended = repair.stage === "done" || repair.stage === "cancelled";
   const visit = repair.visit;
-  const reopenedVisitLead = repair.stage === "working" && repair.reopened ? visitLead(visit, locale) : null;
+  const reopened = !ended && repair.reopened;
+  const reopenedVisitLead = reopened ? visitLead(visit, locale) : null;
   const back = `/t/repair?id=${encodeURIComponent(repair.id)}`;
   const answerable = controls && visit?.appointmentId && (visit.state === "question" || visit.state === "agreed");
   const authorised = controls && visit?.choice === "authorised_entry" && !ended;
@@ -106,7 +108,7 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
     <input type="hidden" name="response" value={response} />
   </>;
   return <section className="v3-tenant-repair" data-testid="tenant-repair-v3" data-view="progress" data-stage={repair.stage}>
-    <h1 className="t-rp-lead" data-testid="tenant-repair-lead">{repair.stage === "working" && repair.reopened
+    <h1 className="t-rp-lead" data-testid="tenant-repair-lead">{reopened
       ? copy.reopenedLead.replace("{company}", () => company)
       : visitLead(visit, locale) ?? repairLead(repair.stage, locale, company)}</h1>
     {notices}
@@ -128,6 +130,16 @@ export function TenantRepairProgressV3({ repair, locale, calendar, company, noti
       </> : null}
       {authorised ? <Link className="t-rp-text" href={`${back}&withdraw=1${controls.keep ?? ""}`} data-testid="tenant-visit-withdraw">{v.withdraw}</Link> : null}
     </div> : null}
+    {/* TEN-56-AC12: the earlier answer ended with the reopen. 授權進入 is not offered (MGT-205-AC9). */}
+    {controls && visit?.chooseAgain && !ended ? <form className="t-rp-card" action={controls.chooseAgain} data-testid="tenant-visit-again">
+      <h2>{v.visitLabel}</h2>
+      <p>{v.home}</p>
+      <input type="hidden" name="ticketId" value={repair.id} />
+      <input type="hidden" name="requestId" value={controls.requestId} />
+      <fieldset className="fg t-rp-visit"><legend className="f">{v.slotsLabel}</legend><SlotPills locale={locale} checked={visit.currentSlots} /></fieldset>
+      <p className="t-rp-muted">{v.nobodyHome.replace("{company}", () => company)}</p>
+      <div className="t-rp-actions"><button className="btn pri" type="submit">{v.send}</button></div>
+    </form> : null}
     {answerable && controls.sheet === "change" ? <div className="t-rp-card t-rp-sheet" role="dialog" aria-labelledby="tenant-visit-change-title" data-testid="tenant-visit-change-sheet">
       <h2 id="tenant-visit-change-title">{v.change}</h2>
       <p>{v.changeSheetLine}</p>

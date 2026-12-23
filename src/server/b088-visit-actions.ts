@@ -9,7 +9,7 @@ import { createTicket } from "./domain";
 import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { getSession } from "./session";
-import { respondTime, tenantVisitEnabledForOrg, withdrawEntry, type VisitWriteResult } from "./b088-visit";
+import { chooseVisitAgain, respondTime, tenantVisitEnabledForOrg, withdrawEntry, type VisitWriteResult } from "./b088-visit";
 import { repairDraft, sheetSlots, visitFormInput, type RepairCreateState } from "./b088-visit-rules";
 import type { Session } from "./types";
 
@@ -106,6 +106,28 @@ export async function actionWithdrawEntry(formData: FormData) {
   }
   if (result === "rejected_disabled") bounce("/t/repair", new FlowError("errors.notFound"));
   if (result !== "recorded") failed(ticketId, result === "rejected_conflict" ? null : "withdraw", slots);
+  redirect(progress(ticketId));
+}
+
+/** 「送出」 on the times the tenant chooses again after a reopen (TEN-56-AC12): 在家 with at least one slot. */
+export async function actionChooseVisitAgain(formData: FormData) {
+  await requireCurrentConsent();
+  let session: Session;
+  try { session = await tenantV3(); } catch (error) { bounce("/t/repair", error); }
+  const ticketId = text(formData.get("ticketId"));
+  if (!isUuid(ticketId)) bounce("/t/repair", new FlowError("errors.notFound"));
+  const slots = sheetSlots(formData.getAll("slots").map(String));
+  if (slots === "required") bounce(progress(ticketId), new FlowError("errors.required"));
+  if (slots === "invalid") bounce(progress(ticketId), new FlowError("errors.generic"));
+  let result: VisitWriteResult;
+  try {
+    result = await chooseVisitAgain(session, { ticketId, requestId: text(formData.get("requestId")), slots });
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.notFound") bounce("/t/repair", error);
+    failed(ticketId, null, slots);
+  }
+  if (result === "rejected_disabled") bounce("/t/repair", new FlowError("errors.notFound"));
+  if (result !== "recorded") failed(ticketId, null, slots);
   redirect(progress(ticketId));
 }
 

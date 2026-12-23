@@ -23,6 +23,7 @@ import { TicketRelayV3 } from "@/components/v3/m/tickets/ticket-relay";
 import { TicketDocumentsV3 } from "@/components/v3/m/tickets/ticket-documents";
 import { loadTicketDocuments } from "@/server/gs32-vendor-docs";
 import { TicketEstimatesV3 } from "@/components/v3/m/tickets/ticket-estimates";
+import { VisitAgainCard } from "@/components/v3/m/tickets/visit-again";
 import { TicketVisitCard } from "@/components/v3/m/tickets/ticket-visit";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
 import { loadStaffVisit } from "@/server/b095-vendor-visit";
@@ -103,6 +104,7 @@ async function TicketDetailBody({
         <link rel="stylesheet" href="/brand/v3/ticket-visit.css"/>
         <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}
           vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()}/></>:null}
+      {visit&&!visit.choice?<VisitAgainCard session={session} ticketId={ticket.id}/>:null}
       <ErrorBanner t={t} error={query.error} />
       {relay ? null : <h2>
         #{ticket.number} {ticket.title}
