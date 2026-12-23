@@ -14,6 +14,10 @@ const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
 /** Added files. Modified files are classified from their diff. */
 const added = {
+  "supabase/migrations/20261231234995_mgt201_start_date_hold.sql": {
+    addOnly: false,
+    reason: "MGT-201 (CoS 2026-12-22): replaces the trigger function app.mgt185a_stamp so a start date corrected to before the entry day also holds the deposit. Same signature, SECURITY DEFINER, search_path, owner and grants; the body before is checked by hash. No table, data or flag change.",
+  },
   "supabase/migrations/20261231234940_plt75_return_seal.sql": {
     addOnly: false,
     reason: "PLT-75-AC7: nullable sealed invitation, partial unique index and invoker trigger for cleanup on verification or consumption. No client grant or backfill.",
