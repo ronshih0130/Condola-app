@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
-import { ORG2_ID, ORG_ID } from "./ids";
+import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -11,7 +11,7 @@ import { disposableDbUrl } from "./test-disposable-db";
 // compared with the function as it was, in companies with real, unknown and empty zones, on both sides of midnight. Synthetic data only.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const LIST = "app.b028_center_session(uuid,uuid,text,uuid,text,text,uuid,uuid)", ONCE = "o.timezone=v_zone", EACH = "EXISTS(SELECT 1 FROM pg_timezone_names z WHERE z.name=o.timezone)";
-type Company = { org: string; user: string; session: string };
+type Company = { org: string; user: string; session: string; persona?: "tenant" | "staff" };
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client, now: string;
 const q = async <T extends object>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
 const add = async (sql: string, values: unknown[]) => (await q<{ id: string }>(`${sql} RETURNING id::text`, values))[0].id;
@@ -67,7 +67,7 @@ async function lists(name: string, of: Company[], open: string | null = null) {
   try {
     for (const c of of) {
       await db.query("SELECT set_config('request.jwt.claim.sub',$1,true)", [c.user]); await db.query("SAVEPOINT one");
-      try { got.push(await q(`SELECT recipient_id::text,kind,occurred_at::text,read_at::text,continuation IS NOT NULL AS more FROM app.${name}($1,$1,'live',$2,'owner',NULL,$3,NULL)`, [c.org, c.session, open])); }
+      try { got.push(await q(`SELECT recipient_id::text,kind,occurred_at::text,read_at::text,continuation IS NOT NULL AS more FROM app.${name}($1,$1,'live',$2,$4,$5,$3,NULL)`, [c.org, c.session, open, c.persona ?? "owner", c.persona === "staff" ? "manager" : null])); }
       catch (error) { await db.query("ROLLBACK TO SAVEPOINT one"); got.push(`${(error as { code?: string }).code} ${(error as Error).message}`); }
     }
   } finally { await db.query("ROLLBACK"); }
@@ -102,4 +102,33 @@ test("an owner reads the same entries as before: real, unknown and empty zones, 
   const names = async () => (await lists("b028_center_session", [a]))[0];
   await zone(a, "Pacific/Kiritimati"); const ahead = await names(); await zone(a, "Pacific/Honolulu");
   assert.notDeepEqual(await names(), ahead, "the company's own day decides which homes count");
+});
+
+test("a tenant's and a staff member's list never asks for the time zone, and stays the same in any zone", async () => {
+  const [at] = await q<Record<"property" | "unit" | "lease" | "contact" | "user", string>>(`SELECT l.property_id::text AS property,l.unit_id::text AS unit,l.id::text AS lease,c.id::text AS contact,c.user_id::text AS user
+    FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.role='primary' JOIN contacts c ON c.id=lp.contact_id WHERE l.org_id=$1 AND l.status='active' AND c.user_id IS NOT NULL ORDER BY l.id LIMIT 1`, [ORG_ID]);
+  const [{ member }] = await q<{ member: string }>("SELECT id::text AS member FROM org_members WHERE org_id=$1 AND user_id=$2 AND status='active'", [ORG_ID, USERS.manager]);
+  const reader = async (user: string, persona: "tenant" | "staff"): Promise<Company> => ({ org: ORG_ID, user, persona, session: await add("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')", [randomUUID(), user, randomUUID()]) });
+  const both = [await reader(at.user, "tenant"), await reader(USERS.manager, "staff")];
+  for (const t of TABLES) await q(`ALTER TABLE ${t} DISABLE TRIGGER USER`);
+  try {
+    for (const time of ["2026-12-22 23:59:59.999+08", "2026-12-23 00:00:00+08"]) {
+      const ticket = await add("INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,unit_id,lease_id,title,status,reported_by_user,reported_by_contact_id) VALUES($1,$2,$3,$4,$5,'Synthetic','open',$6,$7)", [ORG_ID, number++, at.property, at.unit, at.lease, at.user, at.contact]);
+      const job = await add("INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,created_at) VALUES($1,$2,'Synthetic','+886900111333','day',encode(sha256($3::bytea),'hex'),now()+interval '1 day',$4)", [ORG_ID, ticket, Buffer.from(randomUUID()), time]);
+      const event = await add("INSERT INTO app.b028_center_events(org_id,kind,ticket_id,job_id,occurred_at) VALUES($1,'vendor_job_assigned',$2,$3,$4)", [ORG_ID, ticket, job, time]);
+      await q("INSERT INTO app.b028_center_recipients(org_id,event_id,persona,principal_user_id,member_id,contact_id) VALUES($1,$2,'tenant',$3,NULL,$4),($1,$2,'staff',$5,$6,NULL)", [ORG_ID, event, at.user, at.contact, USERS.manager, member]);
+    }
+  } finally { for (const t of TABLES) await q(`ALTER TABLE ${t} ENABLE TRIGGER USER`); }
+  // The same function, where reading the list of time zones fails.
+  await q("CREATE FUNCTION app.no_zones() RETURNS TABLE(name text) LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the zones were asked for'; END $$");
+  await q(now.replace("FUNCTION app.b028_center_session(", "FUNCTION app.b028_center_session_unasked(").replace("pg_timezone_names zn", "app.no_zones() zn"));
+  let first: unknown[] | undefined;
+  for (const name of ["Asia/Taipei", "Mars/Phobos", ""]) {
+    await zone(both[0], name); const is = await lists("b028_center_session", both); first ??= is;
+    for (const list of is) assert.ok(Array.isArray(list) && list.length >= 2, `zone "${name}": both have entries`);
+    assert.deepEqual(is, first, `zone "${name}" changes nothing for them`);
+    assert.deepEqual(await lists("b028_center_session_each", both), is); assert.deepEqual(await lists("b028_center_session_unasked", both), is);
+  }
+  const owner = await reader((await q<{ user: string }>("SELECT user_id::text AS user FROM contacts WHERE org_id=$1 AND is_owner AND user_id IS NOT NULL AND archived_at IS NULL LIMIT 1", [ORG_ID]))[0].user, "tenant"); delete owner.persona;
+  assert.match(String((await lists("b028_center_session_unasked", [owner]))[0]), /the zones were asked for/, "an owner's list does ask");
 });

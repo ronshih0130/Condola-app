@@ -17,6 +17,7 @@
 -- company's zone, once in the loop and again in the re-check, for every entry. That list is built anew each time it is asked. The zone belongs to the
 -- company, one call lists one company, and the company's row stays locked from the start of the call to its end, so it is asked once,
 -- before the first entry. A zone the database doesn't know, or an empty one, stays NULL and matches nothing: those entries stay out, as before.
+-- A tenant's and a staff member's list never uses the zone and doesn't ask for it.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
@@ -63,7 +64,9 @@ BEGIN
  FOR p IN SELECT * FROM (VALUES
    (1,'v_esign boolean:=false;','v_esign boolean:=false; v_zone text;'),
    (1,' v_esign:=app.b001s3_bell_enabled(p_org);',' v_esign:=app.b001s3_bell_enabled(p_org);
- SELECT o.timezone INTO v_zone FROM public.organizations o WHERE o.id=p_org AND EXISTS(SELECT 1 FROM pg_timezone_names zn WHERE zn.name=o.timezone);'),
+ IF p_persona=''owner'' THEN
+  SELECT o.timezone INTO v_zone FROM public.organizations o WHERE o.id=p_org AND EXISTS(SELECT 1 FROM pg_timezone_names zn WHERE zn.name=o.timezone);
+ END IF;'),
    -- Once in the loop and twice in the owner's re-check after the last lock.
    (3,'EXISTS(SELECT 1 FROM pg_timezone_names z WHERE z.name=o.timezone)','o.timezone=v_zone')
   ) AS x(times,was,becomes) LOOP
