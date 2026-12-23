@@ -8,10 +8,10 @@ import { PasswordFieldsV4 } from "./password";
 type Action = (formData: FormData) => void | Promise<void>;
 
 /** Drawings forgot, forgot-sent: the answer never says whether the Email has an account. */
-export function ForgotV4({ locale, flash, action }: { locale: Locale; flash: { sent: boolean; withheld?: boolean; limited?: boolean; clearCookie?: boolean }; action: Action }) {
+export function ForgotV4({ locale, flash, showLine, action }: { locale: Locale; showLine: boolean; flash: { sent: boolean; withheld?: boolean; limited?: boolean; clearCookie?: boolean }; action: Action }) {
   const t = makeT(locale), c = brandV4LoginCopy(locale), stopped = flash.withheld || flash.limited;
-  // PLT-81-AC11: for everybody, whatever was entered.
-  const line = <p className="b4-help" data-testid="forgot-line">{t("i_forgot_line")}</p>;
+  // PLT-81-AC11: for everybody, whatever was entered, while the sign-in page offers LINE.
+  const line = showLine ? <p className="b4-help" data-testid="forgot-line">{t("i_forgot_line")}</p> : null;
   return <GateV4>
     {flash.sent ? <>
       <h1 className="b4-h1">{stopped ? t("i_forgot") : c.sentTitle}</h1>
