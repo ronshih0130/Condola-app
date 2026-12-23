@@ -415,13 +415,61 @@ test("the step ends within its time: a slow sender leaves the rest unsent, logs 
   let clock = 0;
   onSend = async () => { clock += 100_000; }; // Each mail takes 100 seconds.
   const result = await runRentReminderMail(undefined, { elapsed: () => clock });
-  assert.deepEqual([result.planned, result.accepted, result.failed], [6, 3, 0]);
-  assert.deepEqual(errors.mock.calls.map(call => call.arguments), [["rent_reminder_mail_left_out", { reason: "time", companies: 0, bills: 0, mails: 3, planned: 6, sent: 3 }]]);
+  assert.deepEqual([result.planned, result.accepted, result.failed], [6, 2, 0], "a third would need more than the 40 seconds left");
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments), [["rent_reminder_mail_left_out", { reason: "time", companies: 0, bills: 0, mails: 4, planned: 6, sent: 2 }]]);
   // Time already gone when planning starts: nothing is planned or taken up.
   let asked = 0;
   assert.equal((await runRentReminderMail(undefined, { elapsed: () => asked++ ? STEP_LIMIT_MS : 0 })).processed, 0);
   assert.deepEqual(errors.mock.calls.at(-1)!.arguments[1], { reason: "time", companies: 1, bills: 0, mails: 0, planned: 0, sent: 0 });
-  assert.equal(mails.length, 3);
+  assert.equal(mails.length, 2);
+});
+
+test("a tenant's row held at the wrong moment: tried again in the same run, else given back and sent by the next run", async t => {
+  const errors = t.mock.method(console, "error", () => {});
+  const other = new Client({ connectionString: clone.url });
+  await other.connect();
+  try {
+    for (const [held, sent] of [[3000, 1], [7000, 0]] as const) {
+      mails = [];
+      await db.query("SELECT app.rent_reminder_mail_schedule($1,$2,now())", [ORG_ID, bill.invoice]);
+      await other.query("BEGIN");
+      await other.query("SELECT 1 FROM contacts WHERE id=$1 FOR UPDATE", [contact]);
+      const running = run();
+      await new Promise(resolve => setTimeout(resolve, held)); // The start step waits 2 seconds, twice.
+      await other.query("COMMIT");
+      assert.equal((await running).accepted, sent);
+      assert.deepEqual((await attempts()).map(a => a.status), [sent ? "accepted" : "queued"]);
+      if (!sent) {
+        assert.ok(errors.mock.calls.some(call => call.arguments[0] === "rent_reminder_mail_left_out" && call.arguments[1].mails === 1));
+        assert.equal((await run()).accepted, 1);
+      }
+      assert.equal(mails.length, 1);
+      await resetRows();
+    }
+  } finally { await other.end(); }
+});
+
+test("only a claim that was never started goes back", async () => {
+  await db.query("SELECT app.rent_reminder_mail_schedule($1,$2,now())", [ORG_ID, bill.invoice]);
+  type Claim = { attempt_id: string; token: string };
+  const claim = async () => (await db.query<Claim>("SELECT * FROM app.rent_reminder_mail_claim($1,120)", [ORG_ID])).rows[0];
+  const release = async (c: Claim, token = c.token) => (await db.query<{ n: number }>("SELECT app.rent_reminder_mail_release($1,$2,$3) AS n", [ORG_ID, [c.attempt_id], [token]])).rows[0].n;
+  const first = await claim();
+  assert.equal(await release(first, "another token"), 0);
+  assert.equal(await release(first), 1);
+  assert.equal(await release(first), 0);
+  const second = await claim();
+  assert.equal(second.attempt_id, first.attempt_id);
+  assert.equal(await release(first), 0, "the token of an earlier claim");
+  await db.query("BEGIN");
+  await db.query("SELECT set_config('app.active_org_id',$1,true)", [ORG_ID]);
+  await db.query("SELECT app.b136_email_start($1,$2,$3)", [ORG_ID, second.attempt_id, second.token]);
+  await db.query("COMMIT");
+  assert.equal(await release(second), 0, "started");
+  await db.query("UPDATE app.b028_delivery_attempts SET claim_expires_at=now()-interval '1 second'");
+  await run();
+  assert.equal(mails.length, 0);
+  assert.deepEqual((await attempts()).map(a => a.status), ["unknown"]);
 });
 
 /** A tenant's payment report: 1,000 of a bill of 18,500 unless given. */
@@ -567,7 +615,8 @@ test("this setting opens Email only, and only the service can plan or claim", as
   assert.deepEqual(rights, [
     { name: "rent_reminder_mail_allows", service: false, others: false },
     { name: "rent_reminder_mail_claim", service: true, others: false }, { name: "rent_reminder_mail_fence", service: false, others: false },
-    { name: "rent_reminder_mail_on", service: false, others: false }, { name: "rent_reminder_mail_report_waiting", service: false, others: false },
+    { name: "rent_reminder_mail_on", service: false, others: false }, { name: "rent_reminder_mail_release", service: true, others: false },
+    { name: "rent_reminder_mail_report_waiting", service: false, others: false },
     { name: "rent_reminder_mail_schedule", service: true, others: false }, { name: "rent_reminder_mail_tenants", service: false, others: false },
   ]);
 });

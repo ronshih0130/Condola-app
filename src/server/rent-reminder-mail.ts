@@ -44,12 +44,18 @@ export function rentReminderMailAdapter(send: typeof sendMail = sendMail): Deliv
   };
 }
 
+/** The connection failed, or the database closed it: nobody knows whether the step went through. */
+function connectionLost(error: unknown) {
+  const code = sqlStateForLog(error);
+  return !code || code === "EPIPE" || /^(08|57P)/.test(code);
+}
+
 /** One database step. Tries again when another transaction holds a row (twice) or the connection was lost (once).
  * Only for steps that are safe to repeat: what a provider may already have is never claimed again. */
 async function step<T>(left: () => number, work: () => Promise<T>): Promise<T> {
   for (let busy = 0, lost = 0; ;) {
-    try { return await within(DELIVERY_DB_STEP_MS, work); } catch (error) {
-      if (isBusy(error) ? ++busy > 2 : sqlStateForLog(error) || ++lost > 1) throw error;
+    try { return await within(Math.max(0, Math.min(DELIVERY_DB_STEP_MS, left())), work); } catch (error) {
+      if (isBusy(error) ? ++busy > 2 : !connectionLost(error) || ++lost > 1) throw error;
       if (left() < DELIVERY_DB_STEP_MS + 1000) throw error;
       await pause();
     }
@@ -133,21 +139,22 @@ export async function runRentReminderMail(at: ReminderClock = () => new Date(),
       } catch (error) {
         fail("send", error);
         if (error instanceof DeliveryKindRefused) break;
-        if (!sqlStateForLog(error)) {
+        if (connectionLost(error)) {
           if (lostAt === result.processed) break;
           lostAt = result.processed;
-          await pause();
+          if (timeLeft()) await pause();
         }
       }
     }
-    if (!done) broken = true;
+    if (!done || lostAt >= 0) broken = true;
     if (unstarted.length) {
       try {
         await step(left, () => svc(null, c => c.query("SELECT app.rent_reminder_mail_release($1,$2::uuid[],$3::text[])",
           [org, unstarted.map(claim => claim.id), unstarted.map(claim => claim.token)])));
       } catch (error) { fail("give back", error); } // The next run puts it back.
     }
-    out.mails += Math.max(unstarted.length, stopped || !done ? planned - (result.processed - before) : 0);
+    // After a lost connection a row may be claimed without this run knowing its token, so count by the plan there too.
+    out.mails += Math.max(unstarted.length, stopped || !done || lostAt >= 0 ? planned - (result.processed - before) : 0);
   }
   if (out.companies || out.bills || out.mails) {
     console.error("rent_reminder_mail_left_out", { reason: !timeLeft() ? "time" : broken ? "error" : "limit", ...out, planned: result.planned, sent: result.accepted });
