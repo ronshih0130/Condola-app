@@ -245,8 +245,10 @@ function requestWindow(t: TestContext, transport: Pick<LineTransport, "push" | "
   const original = linePushRunners.ownerPaymentReminder;
   const runner = t.mock.method(linePushRunners, "ownerPaymentReminder",
     (org: string, options: Parameters<typeof original>[1]) => original(org, { ...options, transport, resolveRecipient: resolver }));
+  // Spec-Change: PLT-55 / G4: this lane asks the database for all companies at once whether anything is due. Here nothing is.
+  t.mock.method(linePushRunners, "handoff", async () => ({ due: false, closed: 0, asked: 0, outcomes: {} }));
   const others = (Object.keys(linePushRunners) as (keyof typeof linePushRunners)[])
-    .filter(name => name !== "ownerPaymentReminder")
+    .filter(name => name !== "ownerPaymentReminder" && name !== "handoff")
     .map(name => t.mock.method(linePushRunners, name, async () => { throw new Error("unexpected lane"); }));
   t.after(() => { for (const other of others) assert.equal(other.mock.callCount(), 0); });
   return { work, runner };
@@ -1374,16 +1376,20 @@ test("OPR-AC1/3: staff entry, failed report and edit do not register work, manag
   const existing = await fixture();
   const f = await readyReport();
   const captured = createCapturedLineTransport({ mode: "accepted" });
-  const { work } = requestWindow(t, captured);
+  const { work, runner } = requestWindow(t, captured);
   await assert.rejects(recordPayment(f.payer, { ...reportForm(f.lease), amountMajor: 100000 }));
   await assert.rejects(recordPayment(f.manager, { ...reportForm(f.lease), requestId: randomUUID() }));
   const changed = await changeTenantReport(existing.payer, { paymentId: existing.payment, requestId: randomUUID(),
     kind: "edit", amountMajor: 200, paidOn: "2026-11-29", last5: "54321" });
   assert.equal(changed.state, "changed");
+  assert.equal(work.length, 0);
   await db.query("UPDATE leases SET payee_bank_account_id=NULL WHERE org_id=$1 AND id=$2", [ORG_ID, f.lease]);
   const recorded = await recordPayment(f.manager, { ...reportForm(f.lease), requestId: randomUUID() });
   assert.equal(recorded.status, "confirmed");
-  assert.equal(work.length, 0);
+  // Spec-Change: PLT-55 / G4: a payment that is confirmed at once registers the payer's own message, never the owner's reminder.
+  assert.equal(work.length, 1);
+  await Promise.all(work);
+  assert.equal(runner.mock.callCount(), 0);
   const management = await recordPayment(f.payer, reportForm(f.lease));
   await Promise.all(work);
   assert.equal(management.status, "submitted");

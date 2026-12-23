@@ -13,7 +13,6 @@ import { saveRepairRecord } from "./repairs";
 import { dispatchVendor, approveVendorSharing, __setVendorLinkKillSwitchForTests } from "./vendor-repair";
 import { insertTestAuthSession } from "./test-auth-session";
 import type { Session } from "./types";
-import { providerUserHash } from "./line/webhook";
 import { createCapturedLineTransport } from "./line/transport";
 import { dispatchLinePush } from "./line/quota";
 import { SHARED_FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
@@ -21,18 +20,25 @@ import { claimRentPushes, dispatchRentPush } from "./line/rent-pushes";
 import { confirmPayment } from "./domain";
 import { noRecipientResolver, runLinePushes, type LinePushRun } from "./line/push-runner";
 import type { LineRecipientResolver } from "./line/rent-pushes";
+import { P01_HANDOFF_KINDS, runHandoffPushes as olderHandoffPushes } from "./line/test-older-handoff-pushes";
+import { it, link as connect, people, pepper, rows as endOf, switches, useDatabase, workerSwitchesOn } from "./test-line-now";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 // Guard NOT ready: no explicit LINE_PUSH_MONTHLY_LIMIT (the implicit 180 default does not count).
 const env = { B137_LINE_PUSH_ENABLED: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
-const ready = { ...env, LINE_PUSH_MONTHLY_LIMIT: "50" };
+const ready = { ...switches, ...env, LINE_PUSH_MONTHLY_LIMIT: "50" };
+// Spec-Change: PLT-55 / G4: a payment result goes out right after the save, by line-now.ts, and stays open only for a person who is
+// connected and listed at the save, with the Worker's switches on. LINE isn't asked about handover records yet: they end with
+// the save. Nobody gets an Email for either. The operator's functions still serve the older app after a way back, so the
+// attempts they settle are made by that app's worker (test-older-handoff-pushes.ts).
+workerSwitchesOn();
 const origin = "https://example.invalid";
 const flags = ["line_platform", "line_push", "notification_delivery_v2", "line_rent_push",
   "rent_reminders_v2", "payment_results_v2", "line_repair_push", "line_dispatch_push",
   "line_tenant_portal", "line_owner_portal", "line_vendor_portal", "notification_center_v2",
   "handoff_notifications_v3", "handover_records", "repair_approvals"];
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
-let channel: string, provider: string, rent: { contact: string; user: string; invoice: string; due: string };
+let channel: string, rent: { contact: string; user: string; invoice: string; due: string };
 const originalFetch = globalThis.fetch;
 let fetchCalls = 0;
 
@@ -47,14 +53,11 @@ async function allowContacts(value: unknown) {
     [value === undefined ? null : JSON.stringify(value)]);
 }
 async function linkContact(contact: string, user: string, persona: "tenant" | "owner" | "vendor") {
-  const to = "U" + randomBytes(16).toString("hex"), identityPepper = randomBytes(32).toString("hex");
+  const { rows: [listed] } = await db.query("SELECT value->'allowed_contact_ids' ids FROM platform_settings WHERE key='line_push'");
   await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [contact]);
-  const identity = (await db.query(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state)
-    VALUES($1,$2,$3,$4,true) RETURNING id`, [channel,providerUserHash(provider,to,identityPepper),user,persona])).rows[0].id;
-  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,
-    identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona)
-    VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1',$5)`, [ORG_ID,contact,channel,identity,persona]);
-  return { to, identityPepper };
+  await connect(contact, user, persona);
+  await allowContacts([...listed.ids, contact]);
+  return { to: people.get(contact)!, identityPepper: pepper };
 }
 async function link() { return linkContact(rent.contact, rent.user, "tenant"); }
 function at(offset = 0) { return new Date(Date.parse(`${rent.due}T04:00:00Z`) + offset * 86_400_000); }
@@ -134,11 +137,8 @@ test.beforeEach(async () => {
   for (const f of flags) await flag(f);
   // Every org contact is allowed by default; the allowlist tests narrow or break it.
   await allowContacts((await db.query("SELECT id::text FROM contacts WHERE org_id=$1", [ORG_ID])).rows.map(r => r.id));
-  const ch = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0];
-  channel = ch.id; provider = ch.line_provider_id;
-  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
-  await db.query("SELECT app.b033_channel_verify($1)", [channel]);
-  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [channel,ORG_ID]);
+  await useDatabase(db);
+  channel = it.channel;
   rent = (await db.query(`SELECT c.id contact,c.user_id::text "user",i.id::text invoice,i.due_date::text due FROM invoices i
     JOIN leases l ON l.id=i.lease_id JOIN lease_parties lp ON lp.lease_id=l.id AND lp.role='primary' JOIN contacts c ON c.id=lp.contact_id
     WHERE i.org_id=$1 AND c.user_id=$2 AND l.status='active' AND i.status IN ('open','partially_paid') AND i.balance_minor>0 ORDER BY i.due_date LIMIT 1`,
@@ -198,11 +198,11 @@ async function v3Setup(lineOnly = false) {
   const admissions = await pending();
   assert.ok(admissions.length > 0);
   await handover();
-  const handoffs = async () => (await db.query("SELECT * FROM app.b120_pending($1,true,100)", [ORG_ID])).rows;
-  const pendingHandoffs = await handoffs();
-  assert.ok(pendingHandoffs.length > 0);
+  const handoffs = () => handoffRows("handover_published");
+  const endedHandoffs = await handoffs();
+  assert.ok(endedHandoffs.length > 0);
   assert.ok((await db.query("SELECT id FROM app.b136_rent_admissions WHERE event_id=$1 AND line_planned", [event])).rowCount);
-  return { target, event, pending, admissions, handoffs, pendingHandoffs };
+  return { target, event, pending, admissions, handoffs, endedHandoffs };
 }
 const v3Env = { ...ready, BRAND_V2: "true" };
 const v3Tables = ["public.email_log", "app.b028_recipient_claims", "app.b028_delivery_attempts", "app.b028_delivery_attempt_events",
@@ -212,22 +212,22 @@ test("B137_RUNNER_V3_UNTOUCHED: on a 3.0 org only v3 rent runs; without a recipi
   const v3 = await v3Setup();
   const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: noRecipientResolver, origin, now: at(-3) });
-  // B-120 owns 3.0 orgs: the legacy lane gates are off. Handoff reads the handover row and rolls it back.
-  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran", "flag_off"]);
+  // B-120 owns 3.0 orgs: the legacy lane gates are off. The handover row has ended, so nothing is due there.
+  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "flag_off", "flag_off"]);
   assert.equal(transport.calls.length, 0);
   assert.ok(result.noRecipient > 0);
   const after = await snapshot();
   for (const table of [...v3Tables, "app.b033_push_reservations", "public.deliveries"]) assert.equal(after[table], before[table], table);
   assert.equal(await emailDeliveries(), emailBefore);
   assert.deepEqual((await v3.pending()).map(r => r.admission_id), v3.admissions.map(r => r.admission_id), "admission stays pending");
-  assert.deepEqual(await v3.handoffs(), v3.pendingHandoffs);
+  assert.deepEqual(await v3.handoffs(), v3.endedHandoffs);
 });
 
 test("B137_P01_V3_RENT_SENDS: a 3.0 org with flags on and an allowlisted bound tenant makes exactly one rent push", async () => {
   const v3 = await v3Setup();
   const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, v3.target]])), origin, now: at(-3) });
-  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran", "flag_off"]);
+  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "flag_off", "flag_off"]);
   assert.equal(transport.calls.length, 1, "B137_P01_V3_RENT_SENDS exactly one transport call");
   const call = transport.calls[0];
   assert.ok(call.method === "push" && call.request.to === v3.target.to, "B137_P01_V3_RENT_SENDS to the bound tenant");
@@ -236,7 +236,7 @@ test("B137_P01_V3_RENT_SENDS: a 3.0 org with flags on and an allowlisted bound t
   assert.equal(result.sent, 1);
   const after = await snapshot();
   for (const table of v3Tables) assert.equal(after[table], before[table], `B137_P01_V3_RENT_SENDS no Email/handoff: ${table}`);
-  assert.deepEqual(await v3.handoffs(), v3.pendingHandoffs);
+  assert.deepEqual(await v3.handoffs(), v3.endedHandoffs);
 });
 
 test("B137_P01_V3_RENT_NOT_ALLOWLISTED: a bound tenant outside allowed_contact_ids gets nothing and no fallback", async () => {
@@ -244,7 +244,7 @@ test("B137_P01_V3_RENT_NOT_ALLOWLISTED: a bound tenant outside allowed_contact_i
   await allowContacts([randomUUID()]);
   const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, v3.target]])), origin, now: at(-3) });
-  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "ran", "flag_off"]);
+  assert.deepEqual(ran(result), ["flag_off", "ran", "flag_off", "flag_off", "flag_off", "flag_off"]);
   assert.equal(transport.calls.length, 0, "B137_P01_V3_RENT_NOT_ALLOWLISTED zero sends");
   assert.ok(result.noRecipient > 0);
   const after = await snapshot();
@@ -400,7 +400,7 @@ test("B137_RUNNER_MISSING_RECIPIENT: bound but unresolvable recipients are skipp
   for (const resolver of [undefined, noRecipientResolver]) {
     const before = await snapshot(), emailBefore = await emailDeliveries();
     const transport = createCapturedLineTransport({ mode: "accepted" });
-    const result = await runLinePushes({ env: ready, transport: resolver ? transport : undefined, resolver, origin, now: at() });
+    const result = await runLinePushes({ env: { ...ready, LINE_RECIPIENT_ENCRYPTION_KEY: undefined }, transport: resolver ? transport : undefined, resolver, origin, now: at() });
     assert.deepEqual(ran(result), ["ran", "flag_off", "ran", "ran", "flag_off", "flag_off"]);
     assert.equal(result.sent, 0);
     assert.ok(result.noRecipient > 0, "B137_RUNNER_MISSING_RECIPIENT counted as skipped");
@@ -579,7 +579,7 @@ test("B137_P01_HANDOFF_OWNER_SENDS: the 「確認收款」 result reaches the bo
   const target = await link();
   await v3Org(); await handover(); await confirmedPayment();
   const otherBefore = await handoffRows("handover_published");
-  assert.ok(otherBefore.length > 0 && otherBefore.every(r => r.status === "pending"));
+  assert.ok(otherBefore.length > 0 && otherBefore.every(r => r.status === "withheld" && r.reason === "line_not_sent"));
   const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, target]])), origin });
   assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran", "flag_off"]);
@@ -594,22 +594,18 @@ test("B137_P01_HANDOFF_OWNER_SENDS: the 「確認收款」 result reaches the bo
   assert.equal(await emailDeliveries(), emailBefore, "B137_P01_HANDOFF_OWNER_SENDS no Email delivery (the LINE delivery row is expected)");
 });
 
-test("B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL: an unbound or unlisted payer gets no LINE, no B-120 Email and no write at all", async () => {
-  await v3Org(); await confirmedPayment();
-  const cases = [["unbound", noRecipientResolver, async () => undefined],
-    ["not allowlisted", null, async () => { await allowContacts([randomUUID()]); }]] as const;
-  for (const [label, given, prepare] of cases) {
-    // The unbound case runs first, before the payer has any LINE binding at all.
-    const resolver = given ?? mapResolver(new Map([[rent.contact, await link()]]));
+test("B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL: an unbound or unlisted payer gets no LINE and no Email, and the run writes nothing", async () => {
+  await v3Org();
+  for (const [label, prepare] of [["unbound", () => db.query("DELETE FROM line_account_links WHERE contact_id=$1", [rent.contact])],
+    ["not allowlisted", async () => { await link(); await allowContacts([randomUUID()]); }]] as const) {
     await prepare();
-    const rowsBefore = await handoffRows("payment_confirmed");
-    assert.deepEqual(rowsBefore.map(r => r.status), ["pending"]);
+    const payment = await confirmedPayment();
+    assert.deepEqual(await endOf({ source: payment }), ["payment_confirmed:withheld/line_not_sent"], label);
     const before = await snapshot(), emailBefore = await emailDeliveries(), transport = createCapturedLineTransport({ mode: "accepted" });
-    const result = await runLinePushes({ env: v3Env, transport, resolver, origin });
-    assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran", "flag_off"], label);
-    assert.equal(transport.calls.length, 0, `B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL zero sends (${label})`);
-    assert.equal(result.noRecipient, 1, `B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL counted as no recipient (${label})`);
-    assert.deepEqual(await handoffRows("payment_confirmed"), rowsBefore, `B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL delivery row unchanged (${label})`);
+    let resolutions = 0;
+    const result = await runLinePushes({ env: v3Env, transport, resolver: async () => { resolutions++; return null; }, origin });
+    assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "flag_off", "flag_off"], label);
+    assert.equal(resolutions + transport.calls.length, 0, `B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL zero sends (${label})`);
     assert.deepEqual(await snapshot(), before, `B137_P01_HANDOFF_NO_RECIPIENT_NO_EMAIL zero writes (${label})`);
     assert.equal(await emailDeliveries(), emailBefore);
   }
@@ -638,18 +634,19 @@ test("B137_P01_HANDOFF_SENT_REPLAY: if b120_sent never committed, the next run m
   const second = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport: second, resolver, origin });
   assert.equal(second.calls.length, 0, "B137_P01_HANDOFF_SENT_REPLAY no second push");
-  assert.equal(result.sent, 1);
+  // Spec-Change: PLT-55 / G4: LINE's yes is on record, so the run only writes the end down. It counts no message as sent.
+  assert.equal(result.sent, 0);
   assert.deepEqual((await handoffRows("payment_confirmed")).map(r => r.status), ["sent"], "B137_P01_HANDOFF_SENT_REPLAY marked sent");
 });
 
-test("B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED: a sendable handover event is neither sent, withheld, emailed nor re-timed", async () => {
+test("B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED: a handover event is neither sent, withheld, emailed nor re-timed", async () => {
   const target = await link();
   await v3Org(); await handover();
   const otherBefore = await handoffRows("handover_published");
   assert.ok(otherBefore.length > 0);
   const before = await snapshot(), transport = createCapturedLineTransport({ mode: "accepted" });
   const result = await runLinePushes({ env: v3Env, transport, resolver: mapResolver(new Map([[rent.contact, target]])), origin });
-  assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "ran", "flag_off"]);
+  assert.deepEqual(ran(result), ["flag_off", "flag_off", "flag_off", "flag_off", "flag_off", "flag_off"]);
   assert.equal(transport.calls.length, 0, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED zero sends");
   assert.deepEqual(await handoffRows("handover_published"), otherBefore, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED delivery rows");
   assert.deepEqual(await snapshot(), before, "B137_P01_HANDOFF_OTHER_EVENTS_UNTOUCHED zero writes");
@@ -701,6 +698,9 @@ async function quietGate() {
   await db.query("UPDATE app.b033_push_fallbacks SET created_at=now()-interval '17 minutes' WHERE org_id=$1", [ORG_ID]);
   return (await db.query("SELECT now()-interval '7 minutes' q")).rows[0].q as Date;
 }
+
+const ourGate = (on: boolean) => db.query("UPDATE platform_settings SET value=$1::jsonb WHERE key='line_push'",
+  [JSON.stringify({ enabled: on, allowed_org_ids: [ORG_ID] })]);
 
 async function verifyRun(client: Client, run: string) {
   await client.query("SET LOCAL statement_timeout='30s'");
@@ -788,12 +788,22 @@ async function proveApply(op: Operation, quiet: Date, expected: string[],
   assert.equal(fetchCalls, 0);
 }
 
+/** The operator's functions stay for the messages that keep their older way: an Email could be filed for them, and an operator settles
+ * what LINE left open. Here a payment result stands for one of them, so everything in `work` treats it like that. */
+async function olderWay<T>(work: () => Promise<T>): Promise<T> {
+  const now = (await db.query("SELECT pg_get_functiondef('app.line_now_kind(text)'::regprocedure) f")).rows[0].f;
+  await db.query(`CREATE OR REPLACE FUNCTION app.line_now_kind(p_kind text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path=pg_catalog,pg_temp AS $$ SELECT 'inform' $$`);
+  try { return await work(); } finally { await db.query(now); }
+}
+// Spec-Change: PLT-55 / G4: these tests are about that older way. What they expect stays as it was.
+const olderTest = (name: string, work: () => Promise<void>) => test(name, () => olderWay(work));
 async function capturedHandoff(mode: "accepted" | "failed" | "timeout", noAddress = false) {
   const target = await link();
   await v3Org(); await confirmedPayment();
   if (noAddress) await db.query("UPDATE public.contacts SET email=NULL WHERE id=$1", [rent.contact]);
   const transport = createCapturedLineTransport({ mode });
-  await runLinePushes({ env: v3Env, transport, origin, resolver: mapResolver(new Map([[rent.contact,target]])) });
+  await olderHandoffPushes(ORG_ID, { env: v3Env, transport, origin, resolveRecipient: async () => target, lineOnlyKinds: P01_HANDOFF_KINDS });
   assert.equal(transport.calls.length, 1);
   return (await handoffRows("payment_confirmed"))[0];
 }
@@ -811,7 +821,7 @@ async function expireCapturedHandoff() {
     assert.equal((await c.query("SELECT app.b120_expire($1,true) n",[ORG_ID])).rows[0].n,1);
   });
 }
-for (const mode of ["failed","timeout"] as const) test(`PLT-55 H1 queued after real B-120 ${mode} fallback`, async () => {
+for (const mode of ["failed","timeout"] as const) olderTest(`PLT-55 H1 queued after real B-120 ${mode} fallback`, async () => {
   await capturedHandoff(mode);
   if (mode === "timeout") await expireCapturedHandoff();
   const initial = await durableAttempt();
@@ -829,7 +839,7 @@ for (const mode of ["failed","timeout"] as const) test(`PLT-55 H1 queued after r
   assert.deepEqual(after,[{...initial[0],delivery:"failed"}]);
 });
 
-for (const mode of ["failed","timeout","expired","accepted"] as const) test(`PLT-55 H2 no Email or missed handoff mark, ${mode}`,async()=>{
+for (const mode of ["failed","timeout","expired","accepted"] as const) olderTest(`PLT-55 H2 no Email or missed handoff mark, ${mode}`,async()=>{
   const d = await capturedHandoff(mode==="expired"?"timeout":mode,true);
   if (mode==="expired") await expireCapturedHandoff();
   if (mode==="accepted") {
@@ -903,7 +913,7 @@ async function cancelJoin() {
     await db.query("COMMIT");
   } catch (error) { await db.query("ROLLBACK"); throw error; }
 }
-for (const lane of ["handoff","v3Rent"] as const) test(`PLT-77-AC3 / PLT-55 H2 a join cancelled while LINE owes an answer can be settled, ${lane}`, async () => {
+for (const lane of ["handoff","v3Rent"] as const) olderTest(`PLT-77-AC3 / PLT-55 H2 a join cancelled while LINE owes an answer can be settled, ${lane}`, async () => {
   if (lane==="handoff") await capturedHandoff("timeout",true);
   else {
     const v3=await v3Setup(true), transport=createCapturedLineTransport({mode:"timeout"});
@@ -923,7 +933,7 @@ for (const lane of ["handoff","v3Rent"] as const) test(`PLT-77-AC3 / PLT-55 H2 a
   assert.deepEqual(await state(),[{...before,reservation:"expired"}]);
   assert.equal((await census(quiet)).lanes[lane].pending_total,0);
 });
-for (const email of [false,true]) test(`PLT-77-AC3 / PLT-55 an expired attempt stays closed after the join is cancelled, ${email?"with":"without"} an Email`, async () => {
+for (const email of [false,true]) olderTest(`PLT-77-AC3 / PLT-55 an expired attempt stays closed after the join is cancelled, ${email?"with":"without"} an Email`, async () => {
   await capturedHandoff("timeout",!email);
   await expireCapturedHandoff();
   assert.equal((await durableAttempt())[0].owner,email?"email":"pending");
@@ -934,7 +944,7 @@ for (const email of [false,true]) test(`PLT-77-AC3 / PLT-55 an expired attempt s
   assert.equal(report.unattributed,0);
 });
 
-test("PLT-55 H2 dispatching waits for the deadline, expires once and rejects late success", async () => {
+olderTest("PLT-55 H2 dispatching waits for the deadline, expires once and rejects late success", async () => {
   const d = await capturedHandoff("timeout", true);
   const worker = randomUUID(), run = randomUUID();
   assert.equal((await db.query("SELECT app.b033_push_start($1,$2) state", [d.claim_id,worker])).rows[0].state, "dispatching");
@@ -992,13 +1002,12 @@ test("PLT-55 H3 stale worker cannot authorize or overwrite suppression after set
   assert.equal(after.owner,"suppressed");
 });
 
-test("PLT-55 H3 a worker paused after resolution loses authority even if LINE reopens", async () => {
-  const { runHandoffPushes } = await import("./line/handoff-pushes");
+olderTest("PLT-55 H3 a worker paused after resolution loses authority even if LINE reopens", async () => {
   const target=await link();
   await v3Org(); await confirmedPayment();
   const transport=createCapturedLineTransport({mode:"accepted"});
   let resumed=false;
-  await runHandoffPushes(ORG_ID,{
+  await olderHandoffPushes(ORG_ID,{
     env:v3Env, transport,
     resolveRecipient: async () => {
       // The general worker has committed its context and has no reservation yet.
@@ -1018,7 +1027,7 @@ test("PLT-55 H3 a worker paused after resolution loses authority even if LINE re
 });
 
 test("G4 / PLT-55 applying with a worker lock, open or recent gate, recent attempt or stale digest fails closed",async()=>{
-  await v3Org(); await confirmedPayment();
+  await link(); await v3Org(); await confirmedPayment();
   const [d]=await handoffRows("payment_confirmed");
   assert.ok((await db.query("SELECT app.b120_context($1,$2,true) ctx",[ORG_ID,d.recipient_id])).rows[0].ctx);
   const quiet=await quietGate(), run=randomUUID();
@@ -1027,9 +1036,10 @@ test("G4 / PLT-55 applying with a worker lock, open or recent gate, recent attem
   await db.query(`UPDATE public.organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true}'::jsonb WHERE id=$1`,[ORG2_ID]);
   assert.equal((await maintenance(drain,run,quiet,plan,undefined,ORG2_ID))[0].result,"not_found");
   await assert.rejects(maintenance(drain,run,new Date(),plan), { cause: { code: "22023" } });
-  await flag("line_push",true);
+  // Spec-Change: PLT-55 / G4: our own switch only. A company that turns LINE off ends its open messages by itself.
+  await ourGate(true);
   await assert.rejects(maintenance(drain,run,quiet,plan), { cause: { code: "55000" } });
-  await flag("line_push",false);
+  await ourGate(false);
   await assert.rejects(maintenance(drain,run,quiet,plan), { cause: { code: "55000" } });
   await quietGate();
   await db.query("BEGIN");
@@ -1072,7 +1082,7 @@ test("G4 existing rent drains only the claim and its exclusive notice, no indepe
 });
 
 test("PLT-55 M1 deterministic first 100, full total and progress without a notification",async()=>{
-  await v3Org();
+  await link(); await v3Org();
   for (let i=0;i<101;i++) await confirmedPayment(1);
   const quiet=await quietGate(), run=randomUUID();
   const first=await maintenance(drain,run,quiet);
@@ -1119,7 +1129,7 @@ test("Gate b deferred queues, B028, orphan LINE evidence and same-snapshot brand
   assert.ok(v2.lanes.legacyRent.gate_pending>0);
 });
 
-test("PLT-55 every LINE flag OFF preserves the handover bell and the payment Email through provider start",async()=>{
+test("PLT-55 every LINE flag OFF preserves the handover bell, and nothing is sent",async()=>{
   await v3Org();
   for (const key of flags.filter(f=>f.startsWith("line_"))) await flag(key,false);
   await handover(); await confirmedPayment();
@@ -1138,8 +1148,8 @@ test("PLT-55 every LINE flag OFF preserves the handover bell and the payment Ema
     await runDeliveryAttempts(ORG_ID,email,100,{env,origin});
   }
   const [owner]=await handoffRows("payment_confirmed");
-  assert.equal(owner.status,"email");
-  assert.equal(email.captures.filter(e=>e.attemptId===owner.email_attempt_id).length,1);
+  assert.deepEqual([owner.status,owner.reason,owner.email_attempt_id],["suppressed","line_off",null]);
+  assert.equal(email.captures.length,0);
   assert.deepEqual(await bells(),before);
   assert.equal(resolutions+transport.calls.length,0);
 });
@@ -1402,7 +1412,7 @@ async function preparedHandoff() {
 }
 
 for (const owner of ["suppressed", "withheld"] as const) for (const missed of [false, true]) {
-  test(`PLT-55 in-flight acceptance after ${owner}, ${missed ? "operator repair" : "old Worker mark"}`, async () => {
+  olderTest(`PLT-55 in-flight acceptance after ${owner}, ${missed ? "operator repair" : "old Worker mark"}`, async () => {
     const { d, request, authorize } = await preparedHandoff();
     const capture = createCapturedLineTransport({ mode: "accepted" });
     let inFlight;
@@ -1456,7 +1466,7 @@ for (const owner of ["suppressed", "withheld"] as const) for (const missed of [f
   });
 }
 
-for (const mode of ["failed", "timeout"] as const) test(`PLT-55 H1 direct late Email after ${mode} without fallback pointers`, async () => {
+for (const mode of ["failed", "timeout"] as const) olderTest(`PLT-55 H1 direct late Email after ${mode} without fallback pointers`, async () => {
   const d = await capturedHandoff(mode, true);
   if (mode === "timeout") await expireCapturedHandoff();
   await db.query("UPDATE contacts SET email='later@example.invalid' WHERE id=$1", [rent.contact]);

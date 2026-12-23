@@ -18,6 +18,15 @@ export const accountCopy = {
  reset: { subject: "租多啦｜重設密碼", body: "我們收到重設你租多啦密碼的申請，請於 60 分鐘內點選下方按鈕設定新密碼。\n\n如非本人申請，請忽略此信，你的密碼不會變更。", cta: "設定新密碼" },
  email_change: { subject: "租多啦｜請確認你的新電子郵件", body: "請點選下方按鈕，確認你的新電子郵件。\n\n如非本人申請，請忽略此信，你的登入電子郵件不會變更。", cta: "確認新的電子郵件" },
 } as const;
+/** A payment result whose one month can't be named: it covers several months, or none is known. LINE and Email read these. */
+export const paymentCopyNoMonth = {
+  "payment_confirmed": "{company}已確認你的繳款 NT${amount}。",
+  "payment_rejected": "{company}未能確認你的繳款回報，請查看原因。"
+} as const;
+export const paymentCopyNoMonthEn = {
+  "payment_confirmed": "{company} has confirmed your payment of NT${amount}.",
+  "payment_rejected": "{company} couldn't confirm your payment report. Please check the reason."
+} as const;
 export const eventCopy = {
   "payment_confirmed": {
     "subject": "繳款回報已確認",

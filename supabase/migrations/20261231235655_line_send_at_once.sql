@@ -192,6 +192,19 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
  ORDER BY (l.persona IS NULL),l.linked_at DESC,l.id LIMIT 1
 $$;
 
+-- The one month a payment result is about, or nothing if it covers several months or none can be named. A report that isn't
+-- accepted has no bills of its own: it counts for the month it stood on if the open bills of that month take all of it.
+CREATE FUNCTION app.line_now_month(p_org uuid,p_payment uuid) RETURNS date
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT CASE p.status::text WHEN 'confirmed' THEN (SELECT CASE WHEN count(DISTINCT date_trunc('month',i.period_start))=1 THEN min(i.period_start) END
+    FROM public.payment_allocations a JOIN public.invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id
+    WHERE a.org_id=p.org_id AND a.payment_id=p.id AND a.amount_minor>0)
+  WHEN 'rejected' THEN (SELECT i.period_start FROM public.invoices i WHERE i.org_id=p.org_id AND i.id=p.rejected_row_invoice_id AND i.lease_id=p.lease_id
+    AND p.amount_minor<=(SELECT sum(n.balance_minor) FROM public.invoices n WHERE n.org_id=i.org_id AND n.lease_id=i.lease_id AND n.currency=p.currency
+     AND n.status IN ('open','partially_paid') AND date_trunc('month',n.period_start)=date_trunc('month',i.period_start))) END
+ FROM public.payments p WHERE p.org_id=p_org AND p.id=p_payment
+$$;
+
 -- Two records of a visit are the same when time and job are the same. The record's number never counts.
 CREATE FUNCTION app.line_now_same(p_org uuid,p_a uuid,p_b uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -250,10 +263,16 @@ BEGIN
    WHERE a.org_id=e.org_id AND a.id=v AND j.active AND j.revoked_at IS NULL AND j.expires_at>clock_timestamp()
     AND j.vendor_contact_id=t.assigned_vendor_contact_id AND t.status NOT IN ('closed','cancelled')
     AND CASE h.persona WHEN 'vendor' THEN j.vendor_contact_id=c.id ELSE t.reported_by_contact_id=c.id AND EXISTS(
-     SELECT 1 FROM public.leases l JOIN public.lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.contact_id=c.id
-       AND lp.role IN ('primary','co_tenant')
-      WHERE l.org_id=t.org_id AND l.unit_id=t.unit_id AND l.status='active' AND l.terminated_on IS NULL AND l.start_date<=v_today
-       AND (l.end_date IS NULL OR l.end_date>=v_today)) END) THEN RETURN true; END IF;
+     -- The newest lease that covers the repair's own unit or room today. A lease of another room in the unit doesn't count.
+     SELECT 1 FROM public.leases l JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.property_id
+      CROSS JOIN LATERAL (SELECT n.id FROM public.leases n WHERE n.org_id=l.org_id AND n.unit_id=l.unit_id
+        AND (n.target_room_id IS NULL OR l.target_room_id IS NULL OR n.target_room_id=l.target_room_id)
+        AND n.status='active' AND n.terminated_on IS NULL AND n.start_date<=(clock_timestamp() AT TIME ZONE p.timezone)::date
+        AND (n.end_date IS NULL OR n.end_date>=(clock_timestamp() AT TIME ZONE p.timezone)::date)
+        AND (n.start_date,n.created_at)>=(l.start_date,l.created_at)
+       ORDER BY n.start_date DESC,n.created_at DESC,n.id DESC LIMIT 1) today
+      JOIN public.lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=today.id AND lp.contact_id=c.id AND lp.role IN ('primary','co_tenant')
+      WHERE l.org_id=t.org_id AND l.id=t.lease_id AND l.unit_id=t.unit_id) END) THEN RETURN true; END IF;
   SELECT * INTO st FROM app.b088_time_state(e.org_id,e.ticket_id);
   RETURN st.state IS DISTINCT FROM CASE e.kind WHEN 'visit_proposed' THEN 'question' ELSE 'agreed' END
    OR NOT app.line_now_same(e.org_id,v,st.appointment_id);
@@ -330,13 +349,17 @@ $$;
 CREATE FUNCTION app.line_now_end(p_claim uuid,OUT status text,OUT reason text,OUT certain boolean,OUT asked boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE d app.b120_handoff_deliveries; h app.b120_handoff_recipients; e app.b120_handoff_events; x app.b033_push_reservations;
- lk record; v_kind text; v_switch text; v_listed boolean;
+ lk record; v_kind text; v_switch text; v_listed boolean; v_paid boolean; v_new boolean;
 BEGIN
  SELECT * INTO STRICT d FROM app.b120_handoff_deliveries y WHERE y.claim_id=p_claim;
  SELECT * INTO STRICT h FROM app.b120_handoff_recipients y WHERE y.org_id=d.org_id AND y.id=d.recipient_id;
  SELECT * INTO STRICT e FROM app.b120_handoff_events y WHERE y.org_id=h.org_id AND y.id=h.event_id;
  SELECT * INTO x FROM app.b033_push_reservations y WHERE y.org_id=d.org_id AND y.claim_id=p_claim;
  v_kind:=app.line_now_kind(e.kind);
+ -- A payment result of a company that sends LINE messages always ends with the message or with the staff line, unless the
+ -- person said no. 'line_off': the messages were off when it was saved. Only then may the older Email of the result go out.
+ v_paid:=e.kind IN ('payment_confirmed','payment_rejected');
+ v_new:=NOT d.checked AND v_kind<>'inform';
  status:='suppressed'; certain:=true;
  asked:=coalesce(x.has_unknown OR x.status IN ('unknown','expired')
   OR (x.status='dispatching' AND x.started_at<=clock_timestamp()-interval '15 seconds'),false);
@@ -346,20 +369,22 @@ BEGIN
  IF app.line_now_gone(p_claim) THEN reason:='not_needed'; RETURN; END IF;
  IF h.persona<>'staff' THEN
   -- 3. The person said no. LINE's own setting is read on a live connection only: disconnecting sets it to no as well. The
-  -- company's switch closes silently only what staff never read a line about.
+  -- company's switch closes silently only what staff never read a line about; a payment result only if it was off at the save.
   IF NOT app.b120_category_allowed(d.org_id,h.persona,h.contact_id,h.preference_key) THEN reason:='turned_off'; RETURN; END IF;
+  v_switch:=app.line_now_switch(d.org_id,h.persona,e.kind);
+  IF v_paid AND v_new AND NOT d.before_release AND (v_switch<>'on' OR d.line_switch IS DISTINCT FROM 'on') THEN reason:='line_off'; RETURN; END IF;
   SELECT * INTO lk FROM app.line_now_link(d.org_id,h.contact_id,h.persona,e.admitted_at);
   IF lk.said_no THEN reason:='turned_off'; RETURN; END IF;
-  v_switch:=app.line_now_switch(d.org_id,h.persona,e.kind);
-  IF v_switch='company' AND NOT asked AND d.held_reason IS NULL THEN reason:='turned_off'; RETURN; END IF;
+  IF v_switch='company' AND NOT asked AND d.held_reason IS NULL AND (v_new OR NOT v_paid) THEN reason:='turned_off'; RETURN; END IF;
  END IF;
  -- 4. From before this release, or its Email was already filed.
  IF d.before_release OR d.status='email' THEN reason:='too_old'; RETURN; END IF;
  -- 5. What was known when the message was made. Asked once; a failure is repeated by the next run.
- IF NOT d.checked AND v_kind<>'inform' THEN
+ v_listed:=app.line_now_listed(h.contact_id);
+ IF v_new THEN
   IF v_switch<>'on' OR d.line_switch IS DISTINCT FROM 'on' THEN reason:='turned_off'; RETURN; END IF;
-  IF NOT app.line_now_listed(h.contact_id) THEN reason:='not_allowed'; RETURN; END IF;
-  IF lk.link_id IS NULL THEN reason:='not_connected'; RETURN; END IF;
+  IF NOT v_listed AND NOT v_paid THEN reason:='not_allowed'; RETURN; END IF;
+  IF lk.link_id IS NULL AND NOT v_paid THEN reason:='not_connected'; RETURN; END IF;
   reason:=app.line_now_told(p_claim);
   IF reason IS NOT NULL THEN RETURN; END IF;
  END IF;
@@ -369,8 +394,7 @@ BEGIN
  -- any more, or if LINE isn't asked about this kind. While our own switch is off nothing is known about reaching anybody.
  status:='withheld';
  reason:=CASE WHEN asked THEN 'line_unknown' ELSE 'line_not_sent' END;
- v_listed:=app.line_now_listed(h.contact_id);
- certain:=v_kind='ask' OR v_switch='company' OR coalesce(x.status='expired',false)
+ certain:=v_kind='ask' OR (v_new AND NOT v_listed) OR v_switch='company' OR coalesce(x.status='expired',false)
   OR (v_switch='on' AND v_listed AND lk.reachable IS NOT TRUE);
 END $$;
 
@@ -778,7 +802,8 @@ BEGIN
  fn:='app.b120_emit(uuid,text,uuid,boolean)'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
  IF md5(body)<>'49bff4cb7db41f7bf5c67ce0706b290f' THEN RAISE EXCEPTION 'send at once: b120_emit changed' USING ERRCODE='23514'; END IF;
- amended:=replace(replace(replace(replace(body,$q$ ELSIF p_source='b119_vendor_acceptance_events' THEN$q$,
+ amended:=replace(replace(replace(replace(replace(body,$q$(status='confirmed' OR (status='rejected' AND rejected_row_invoice_id IS NOT NULL))$q$,
+  $q$status IN ('confirmed','rejected')$q$),$q$ ELSIF p_source='b119_vendor_acceptance_events' THEN$q$,
   $q$ ELSIF p_source='b095_time_agreements' THEN
   -- A time agreed by phone and recorded by staff. The vendor isn't told of a time the vendor recorded.
   SELECT g.ticket_id,g.actor_user_id,j.vendor_contact_id INTO s FROM app.b095_time_agreements g
@@ -810,7 +835,16 @@ BEGIN
  IF k<>'visit_proposed' THEN$q$,
   $q$-- For the tenant the repair page already shows the question and the agreed time.
  IF k NOT IN ('visit_proposed','visit_agreed','visit_agreed_in_slots') THEN$q$);
- IF md5(amended)<>'d9dded44512fe569683b0ef8f53e43dd' THEN RAISE EXCEPTION 'send at once: b120_emit patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'39badcfae705e6f35052e5479f5c9905' THEN RAISE EXCEPTION 'send at once: b120_emit patch failed' USING ERRCODE='23514'; END IF;
+ EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
+
+ fn:='app.b120_source_hook()'::regprocedure;
+ SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
+ IF md5(body)<>'1c1b3e4cbb29f3fb07a866ee788c5aa1' THEN RAISE EXCEPTION 'send at once: b120_source_hook changed' USING ERRCODE='23514'; END IF;
+ -- A report that isn't accepted has its result also if it stood on no bill.
+ amended:=replace(body,$q$
+     AND NEW.rejected_row_invoice_id IS NOT NULL$q$,$q$$q$);
+ IF md5(amended)<>'1d3663bc76adbb0a2bbe028c2cb3abef' THEN RAISE EXCEPTION 'send at once: b120_source_hook patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b120_bell_emit(uuid,uuid,boolean)'::regprocedure;
@@ -833,7 +867,8 @@ BEGIN
  fn:='app.b120_recipient_current(uuid,uuid,boolean,boolean)'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
  IF md5(body)<>'479db07c28f863238f2e8e48228f1948' THEN RAISE EXCEPTION 'send at once: b120_recipient_current changed' USING ERRCODE='23514'; END IF;
- amended:=replace(replace(replace(replace(replace(replace(body,$q$app.b088_time_responses tr$q$,
+ amended:=replace(replace(replace(replace(replace(replace(replace(body,$q$ AND p.rejected_row_invoice_id IS NOT NULL)$q$,
+  $q$)$q$),$q$app.b088_time_responses tr$q$,
   $q$app.b120_agreed_time(p_org,e.source_id) tr$q$),$q$(e.kind<>'visit_proposed' AND NOT EXISTS$q$,
   $q$(e.kind NOT IN ('visit_proposed','visit_agreed','visit_agreed_in_slots') AND NOT EXISTS$q$),$q$ELSIF e.kind='visit_proposed' THEN$q$,
   $q$ELSIF e.kind IN ('visit_proposed','visit_agreed','visit_agreed_in_slots') THEN$q$),$q$AND a.id=e.source_id AND st.state='question' AND st.appointment_id=a.id$q$,
@@ -852,13 +887,29 @@ $q$,
  END IF;
  IF e.kind='payment_confirmed' THEN
 $q$);
- IF md5(amended)<>'e8fc84e00205a5abe92a28c185a54ee3' THEN RAISE EXCEPTION 'send at once: b120_recipient_current patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'7613c46ce74528c440d42bca532e7eda' THEN RAISE EXCEPTION 'send at once: b120_recipient_current patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b120_deliverable(uuid,uuid,boolean)'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
  IF md5(body)<>'24863251984f741c6a43f718cf050044' THEN RAISE EXCEPTION 'send at once: b120_deliverable changed' USING ERRCODE='23514'; END IF;
- amended:=replace(replace(replace(replace(replace(body,$q$app.b088_time_responses tr$q$,
+ amended:=replace(replace(replace(replace(replace(replace(replace(body,$q$  SELECT p.amount_minor,p.currency,min(i.period_start) AS period_start,
+   count(DISTINCT to_char(i.period_start,'YYYY-MM')) AS months INTO s
+   FROM public.payments p JOIN public.payment_allocations a ON a.org_id=p.org_id AND a.payment_id=p.id
+   JOIN public.invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id
+   WHERE p.org_id=p_org AND p.id=e.source_id AND a.amount_minor>0 GROUP BY p.id,p.amount_minor,p.currency;
+  IF NOT FOUND OR s.currency<>'TWD' OR s.period_start IS NULL OR s.months<>1
+$q$,
+  $q$  -- Several months, or none that can be named: the sentence without a month.
+  SELECT p.amount_minor,p.currency INTO s FROM public.payments p WHERE p.org_id=p_org AND p.id=e.source_id;
+  IF NOT FOUND OR s.currency<>'TWD'
+$q$),$q$  SELECT i.period_start INTO s FROM public.payments p
+  JOIN public.invoices i ON i.org_id=p.org_id AND i.id=p.rejected_row_invoice_id AND i.lease_id=p.lease_id
+  WHERE p.org_id=p_org AND p.id=e.source_id AND p.status='rejected';
+  IF NOT FOUND OR s.period_start IS NULL THEN RETURN false; END IF;
+$q$,
+  $q$  IF NOT EXISTS(SELECT 1 FROM public.payments p WHERE p.org_id=p_org AND p.id=e.source_id AND p.status='rejected') THEN RETURN false; END IF;
+$q$),$q$app.b088_time_responses tr$q$,
   $q$app.b120_agreed_time(p_org,e.source_id) tr$q$),$q$OR e.kind IN ('visit_proposed','dispatch_assigned'$q$,
   $q$OR e.kind IN ('visit_proposed','visit_agreed','visit_agreed_in_slots','dispatch_assigned'$q$),$q$ ELSIF e.kind='handover_published' THEN$q$,
   $q$ ELSIF e.kind IN ('visit_agreed','visit_agreed_in_slots') THEN
@@ -871,13 +922,39 @@ $q$);
   $q$ -- Whether LINE reaches this person is looked at when it is sent, and nobody gets an Email instead.
  IF app.line_now_kind(e.kind)<>'inform' THEN RETURN true; END IF;
  IF locale='zh-TW' AND email IS NOT NULL AND app.b028_delivery_enabled(p_org) THEN RETURN true; END IF;$q$);
- IF md5(amended)<>'2313a13e54ec613a1acca95f9732ff42' THEN RAISE EXCEPTION 'send at once: b120_deliverable patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'4b24fe773881dad9a671d1835a7dd839' THEN RAISE EXCEPTION 'send at once: b120_deliverable patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b120_context(uuid,uuid,boolean)'::regprocedure;
  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
  IF md5(body)<>'1aeff3eb5b941aec9fd2d3f34077b832' THEN RAISE EXCEPTION 'send at once: b120_context changed' USING ERRCODE='23514'; END IF;
- amended:=replace(replace(replace(body,$q$app.b088_time_responses tr$q$,
+ amended:=replace(replace(replace(replace(replace(body,$q$  -- Bill period, not the date the tenant happened to pay. A multi-month allocation
+  -- cannot truthfully use this singular-month approved sentence and stays unsent.
+  SELECT p.amount_minor,p.currency,min(i.period_start) AS period_start,
+   count(DISTINCT to_char(i.period_start,'YYYY-MM')) AS months INTO s
+  FROM public.payments p JOIN public.payment_allocations a ON a.org_id=p.org_id AND a.payment_id=p.id
+  JOIN public.invoices i ON i.org_id=a.org_id AND i.id=a.invoice_id
+  WHERE p.org_id=p_org AND p.id=e.source_id AND a.amount_minor>0
+  GROUP BY p.id,p.amount_minor,p.currency;
+  vars:=jsonb_build_object('month',extract(month FROM s.period_start)::text,'amount_minor',s.amount_minor::text);
+  dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||'&month='||to_char(s.period_start,'YYYY-MM');
+$q$,
+  $q$  -- Bill period, not the date the tenant happened to pay. Without one month the sentence names none.
+  SELECT p.amount_minor,app.line_now_month(p_org,p.id) AS period_start INTO s FROM public.payments p WHERE p.org_id=p_org AND p.id=e.source_id;
+  vars:=jsonb_strip_nulls(jsonb_build_object('month',extract(month FROM s.period_start)::text,'amount_minor',s.amount_minor::text));
+  dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||coalesce('&month='||to_char(s.period_start,'YYYY-MM'),'');
+$q$),$q$  SELECT i.period_start INTO s FROM public.payments p
+  JOIN public.invoices i ON i.org_id=p.org_id AND i.id=p.rejected_row_invoice_id AND i.lease_id=p.lease_id
+  WHERE p.org_id=p_org AND p.id=e.source_id AND p.status='rejected';
+  IF NOT FOUND OR s.period_start IS NULL THEN RETURN NULL; END IF;
+  vars:=jsonb_build_object('month',extract(month FROM s.period_start)::text);
+  dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||'&month='||to_char(s.period_start,'YYYY-MM');
+$q$,
+  $q$  SELECT app.line_now_month(p_org,p.id) AS period_start INTO s FROM public.payments p WHERE p.org_id=p_org AND p.id=e.source_id AND p.status='rejected';
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  vars:=jsonb_strip_nulls(jsonb_build_object('month',extract(month FROM s.period_start)::text));
+  dest:='/t/pay?lease='||e.lease_id||'&payment='||e.source_id||coalesce('&month='||to_char(s.period_start,'YYYY-MM'),'');
+$q$),$q$app.b088_time_responses tr$q$,
   $q$app.b120_agreed_time(p_org,e.source_id) tr$q$),$q$ ELSIF e.kind='handover_published' THEN$q$,
   $q$ ELSIF e.kind IN ('visit_agreed','visit_agreed_in_slots') THEN
   SELECT jsonb_build_object('date',to_char(a.proposed_start AT TIME ZONE p.timezone,'YYYY-MM-DD'),
@@ -887,7 +964,7 @@ $q$);
   dest:='/t/repair?id='||e.ticket_id;
  ELSIF e.kind='handover_published' THEN$q$),$q$'vendor_acceptance_recorded','visit_proposed') OR$q$,
   $q$'vendor_acceptance_recorded','visit_proposed','visit_agreed','visit_agreed_in_slots') OR$q$);
- IF md5(amended)<>'04d9dc8b8be0b37d8cc98a342a252d54' THEN RAISE EXCEPTION 'send at once: b120_context patch failed' USING ERRCODE='23514'; END IF;
+ IF md5(amended)<>'b7d54b88bb1c1116317430c0fcc94fc1' THEN RAISE EXCEPTION 'send at once: b120_context patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b033_push_reserve(uuid,uuid,uuid,uuid,integer)'::regprocedure;
@@ -1039,6 +1116,26 @@ $q$);
  UPDATE app.b120_handoff_deliveries SET status='withheld',reason=p_reason,attempted_at=clock_timestamp()
   WHERE org_id=p_org AND recipient_id=p_recipient AND status='pending';$q$);
  IF md5(amended)<>'2fbe48eb06ce6729ab836c8b8e83d75c' THEN RAISE EXCEPTION 'send at once: b120_withhold patch failed' USING ERRCODE='23514'; END IF;
+ EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
+
+ fn:='app.b120_legacy_email_allowed(uuid,uuid,boolean)'::regprocedure;
+ SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid=fn;
+ IF md5(body)<>'415fcfca2fa4931fae0c3a586db3b03b' THEN RAISE EXCEPTION 'send at once: b120_legacy_email_allowed changed' USING ERRCODE='23514'; END IF;
+ amended:=replace(body,$q$ WHEN a.source_kind='b028_event' AND a.channel='email' AND app.b120_enabled(p_org,p_env_v2) AND EXISTS($q$,
+  $q$ -- A message sent right after the save never becomes an Email: not after it has ended, and not after the company turned
+ -- the messages off. A payment result has the older Email only if the company's LINE messages were off when it was saved.
+ WHEN a.source_kind='b028_event' AND EXISTS(
+   SELECT 1 FROM app.b028_notification_events ne JOIN app.b028_notification_event_recipients nr
+    ON nr.org_id=ne.org_id AND nr.event_id=ne.id AND nr.recipient_key=a.recipient_key
+   JOIN app.b120_handoff_events he ON he.org_id=ne.org_id AND he.kind=ne.kind AND he.source_id=ne.source_row_id
+    AND he.source_table=ne.source_row_table AND app.line_now_kind(he.kind)<>'inform'
+   JOIN app.b120_handoff_recipients hr ON hr.org_id=he.org_id AND hr.event_id=he.id AND hr.persona=nr.persona
+    AND (hr.contact_id=nr.contact_id OR hr.member_id=nr.member_id)
+   JOIN app.b120_handoff_deliveries hd ON hd.org_id=hr.org_id AND hd.recipient_id=hr.id
+   WHERE ne.org_id=p_org AND ne.id=a.source_id AND hd.reason IS DISTINCT FROM 'line_off')
+  THEN false
+ WHEN a.source_kind='b028_event' AND a.channel='email' AND app.b120_enabled(p_org,p_env_v2) AND EXISTS($q$);
+ IF md5(amended)<>'e126a7061a69037e989a9bb758436890' THEN RAISE EXCEPTION 'send at once: b120_legacy_email_allowed patch failed' USING ERRCODE='23514'; END IF;
  EXECUTE replace(pg_catalog.pg_get_functiondef(fn),body,amended);
 
  fn:='app.b120_pending(uuid,boolean,integer)'::regprocedure;
@@ -1262,7 +1359,7 @@ UPDATE app.b028_delivery_attempts a SET status='failed',failure_code='too_old',u
  FROM filed WHERE a.id=filed.email_attempt_id AND a.status='queued';
 
 REVOKE ALL ON FUNCTION app.line_now_kind(text), app.b120_agreed_time(uuid,uuid), app.b120_visit_of(app.b120_handoff_events),
- app.line_now_close_at(app.b120_handoff_events), app.line_now_row(), app.line_now_switch(uuid,text,text), app.line_now_listed(uuid),
+ app.line_now_close_at(app.b120_handoff_events), app.line_now_month(uuid,uuid), app.line_now_row(), app.line_now_switch(uuid,text,text), app.line_now_listed(uuid),
  app.line_now_link(uuid,uuid,text,timestamptz), app.line_now_same(uuid,uuid,uuid), app.line_now_changed(uuid,uuid,timestamptz),
  app.line_now_gone(uuid), app.line_now_told(uuid), app.line_now_claim(uuid), app.line_now_end(uuid), app.line_now_write(uuid,text,text),
  app.line_now_saved(), app.line_now_overtaken(), app.line_now_unlinked(), app.line_now_left(), app.line_now_due(), app.line_now_close(integer,text,uuid),

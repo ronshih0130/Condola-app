@@ -3,11 +3,11 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { recordVendorPhone } from "./b095-vendor-visit";
 import { svc } from "./db";
-import { confirmPayment, rejectPayment } from "./domain";
+import { confirmPayment } from "./domain";
 import { ORG_ID } from "./ids";
 import { runLineNow } from "./line/line-now";
 import { admin, age, allowPeople, appointment, askLine, at, confirmed, cutOff, cutOffAfterRequest, daily, day, db, emails, failing, inMinutes, it, LATE1, LATE2, lease,
-  line, LINE_MONTH, LINE_RATE, lineNowWorld, link, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, NOT_SENT, ON, onItsWay, paid, paidThenCutOff, payLine, payment, people, place, propose, repair,
+  line, LINE_MONTH, LINE_RATE, lineNowWorld, link, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, nothingOwed, NOT_SENT, ON, onItsWay, paid, paidThenCutOff, payLine, payment, people, place, propose, rejected, repair,
   respond, row, rows, run, sentence, setPlatform, settled, staffPhone, switches, tooMany, toTenant, toVendor, UNSURE, usage, visitLine, withEmail, withEnv, type Repair } from "./test-line-now";
 import { approveVendorSharing } from "./vendor-repair";
 
@@ -37,12 +37,6 @@ test("a confirmed and a refused payment reach the payer right after the save", a
   await daily();
   assert.equal(line.pushes.length, 2, "one message for each payment");
 });
-async function rejected() {
-  const id = await payment();
-  await rejectPayment(admin, id, "Synthetic reason", { quiet: true, bell: true });
-  await settled();
-  return id;
-}
 
 test("the question about a visit time reaches the tenant right after the vendor sends it", async () => {
   const r = await repair();
@@ -505,19 +499,24 @@ for (const [name, off, on] of [
   });
 
 for (const email of [false, true]) test(`D4 not connected${email ? ", with an Email address" : ""}`, async () => {
-  const filed = await emails();
+  const filed = await emails(), r = await repair();
   await linkIs("status='unlinked',unlinked_at=now(),notification_opt_in=false");
   let id = "";
   try {
     if (email) await withEmail(lease.contact, async () => { id = await paid(); }); else id = await paid();
-    await one(id, "suppressed/not_connected");
-    assert.equal(await note.payment(id), undefined);
+    // Staff read their line for a payment result. For a visit the case page shows the open question anyway.
+    await one(id, "withheld/line_not_sent");
+    assert.equal(await note.payment(id), await PAY_NOT_SENT());
+    await propose(r, LATE1);
+    await settled();
+    assert.deepEqual(await rows({ ticket: r.ticket }, "tenant"), ["visit_proposed:suppressed/not_connected"]);
     // Connected a moment later: the message from before never goes there.
     await link(lease.contact, lease.user, "tenant", 0);
     await run();
     await daily();
     assert.deepEqual(line.pushes, []);
-    await one(id, "suppressed/not_connected");
+    await one(id, "withheld/line_not_sent");
+    assert.equal(await note.payment(id), await PAY_NOT_SENT());
   } finally { await link(lease.contact, lease.user, "tenant"); }
   assert.equal(await emails(), filed);
 });
@@ -542,10 +541,12 @@ for (const [name, no, yes] of [
   });
 
 test("D7 several months", async () => {
+  await nothingOwed();
+  line.pushes = [];
   const id = await paid({ periods: ["2020-01-01", "2020-02-01"] });
-  await one(id, "withheld/line_not_sent");
-  assert.deepEqual(line.pushes, []);
-  assert.equal(await note.payment(id), await PAY_NOT_SENT());
+  await one(id, "sent");
+  assert.deepEqual(line.pushes.map(sentence), [`${it.company}已確認你的繳款 NT$20。`]);
+  assert.equal(await note.payment(id), undefined);
 });
 
 const page = (id: string | null) => db.query("SELECT app.b033_liff_configure($1,$2,'local-vendor','local-owner')", [it.channel, id])
@@ -580,12 +581,16 @@ for (const [name, env, off, on] of [
 
 const notListed = () => setPlatform("line_push", { ...ON, allowed_contact_ids: [randomUUID()] });
 test("D10 not on the list", async () => {
+  const r = await repair();
   await notListed();
   let id = "";
   try {
     id = await paid();
-    await one(id, "suppressed/not_allowed");
-    assert.equal(await note.payment(id), undefined);
+    await one(id, "withheld/line_not_sent");
+    assert.equal(await note.payment(id), await PAY_NOT_SENT());
+    await propose(r, LATE1);
+    await settled();
+    assert.deepEqual(await rows({ ticket: r.ticket }, "tenant"), ["visit_proposed:suppressed/not_allowed"]);
   } finally { await allowPeople(); }
   await nextRun({ source: id });
   assert.deepEqual(line.pushes, []);

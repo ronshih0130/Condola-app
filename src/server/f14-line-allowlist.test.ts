@@ -334,6 +334,10 @@ test("F14 / F15 MED2 renders only matching claims with fixed payment and TEN-56 
     ['Example Co\'s technician would like to come on 2026-12-20 at 14:00 to handle "漏水". Please confirm whether that works for you.']);
   assert.deepEqual((await sendNow({ ...PAYMENT, kind: "payment_rejected" }, { ...paid, kind: "payment_rejected" })).sent,
     ["Example Co couldn't confirm your payment report for December. Please check the reason."]);
+  // Several months, or none that can be named.
+  assert.deepEqual((await sendNow({ ...PAYMENT, kind: "payment_rejected" }, { ...paid, kind: "payment_rejected", vars: {} })).sent,
+    ["Example Co couldn't confirm your payment report. Please check the reason."]);
+  assert.deepEqual((await sendNow(PAYMENT, { ...paid, vars: { amount_minor: "200000" } })).sent, ["Example Co has confirmed your payment of NT$2,000."]);
 });
 
 test("F14 GAP3 stale-only orgs reach scoped settlement without mutating discovery or admitting stale sends", () => {

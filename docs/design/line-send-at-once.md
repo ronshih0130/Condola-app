@@ -2,7 +2,7 @@
 
 **Problem.** All LINE messages except the owner's first notice waited for the daily run. A tenant could read the question about tomorrow's visit after the visit.
 
-**Decision.** A message somebody is waiting for goes out right after the save, at any hour. There are no quiet hours. The two rent reminders stay with the daily run. Nobody gets an Email for these messages.
+**Decision.** A message somebody is waiting for goes out right after the save, at any hour. There are no quiet hours. The two rent reminders stay with the daily run. Nobody gets an Email instead of these messages. One exception: while a company's LINE messages are off, its payment results keep the older Email.
 
 | What happened | Who is told |
 |---|---|
@@ -29,12 +29,22 @@ A message is a row of `app.b120_handoff_deliveries`. Everything about it is deci
 
 1. LINE's yes is written on the place at LINE: `sent`.
 2. The matter is gone, what the message asks for is done, or it is no longer this person's: silent.
-3. The person turned the messages off: silent. The company did: silent only if the row never showed a line, otherwise the line stays.
+3. The person turned the messages off: silent. The company did after the save: silent only if the row never showed a line, otherwise the line stays. For a payment result staff always read the line.
 4. The row is older than this release: silent.
-5. Known at the save: a switch was off, not on the list of allowed people, not connected to LINE, already told, already open: silent.
+5. Known at the save: a switch was off, not on the list of allowed people, not connected to LINE, already told, already open: silent. A payment result is different, see below.
 6. The message only informs: silent.
 7. An answer from LINE was unclear: "can't confirm".
 8. Otherwise: "not sent".
+
+**A payment result always reaches somebody**, unless the person said no. A payment that the collecting owner confirms or refuses sends nothing yet.
+
+| At the save | The payer | Staff read |
+|---|---|---|
+| The company's LINE messages are on, and the payer is connected | The message | Nothing |
+| On, but the payer isn't connected or isn't on the list of allowed people | Nothing by LINE | A line at once |
+| Off (`line_off`) | The older Email, if there is one for this result and an address | Nothing |
+
+So turning the messages off brings the older Email back for new results only (`app.b120_legacy_email_allowed`). If exactly one month is known (`app.line_now_month`), the sentence names it. If the payment covers several months, or none is known, LINE and Email use the sentence without a month. A report that isn't accepted has no bills of its own. It counts for the month it stood on if that month's open bills take all of it.
 
 **`close_at`** is the time at which a row is over at the latest. The database writes it with the row, and it is never empty. From then on every reader treats the row as ended, whether or not anybody has written the end down. After an end is written, only LINE's late yes can still change it.
 
@@ -73,7 +83,7 @@ Two records of a visit are the same when time, job and person are the same. Thei
 
 ## Switches
 
-The database can't see the Worker's switches. So the app says at the start of every transaction that writes whether they are on (`src/server/tx-settings.ts`). A row that is made while a switch is off, or by a transaction that says nothing, ends silently and is never sent later. A setting that is missing isn't a switch: then the row is held back, and staff read the line.
+The database can't see the Worker's switches. So the app says at the start of every transaction that writes whether they are on (`src/server/tx-settings.ts`). A row that is made while a switch is off, or by a transaction that says nothing, ends without a line and is never sent later. A payment result then has its older Email. A setting that is missing isn't a switch: then the row is held back, and staff read the line.
 
 If one of the platform's switches goes off while a row waits, the row stays open until `close_at`, and staff read the line after the next run. It goes out if the switch comes back in time.
 
@@ -88,5 +98,5 @@ If one of the platform's switches goes off while a row waits, the row stays open
 ## Going back to the older app
 
 1. Nothing waits for ever and nothing is sent late. Staff don't see the lines there.
-2. The older app doesn't say our switch, so every new row ends silently. It sends none of these messages by LINE, and people see them in the app only. The migration goes before the app, so the same holds for the minutes in between.
+2. The older app doesn't say our switch, so every new row ends silently. It sends none of these messages by LINE. People see them in the app, and payment results have their older Email. The migration goes before the app, so the same holds for the minutes in between.
 3. Run `SELECT app.line_now_close();` once by hand after going back, and again a day later. It writes the ends down, gives unused places back and deletes the stored texts. Without it, a place that was reserved but never used stays counted for that month, and stored texts stay, encrypted, until the newer app runs.

@@ -12,10 +12,11 @@ import { P01_HANDOFF_KINDS, runHandoffPushes as olderHandoffPushes } from "./lin
 import { createLiveLineTransport } from "./line/live-transport";
 import { createLineRecipientResolver } from "./line/recipient";
 import { resolveLineAccessToken } from "./line/secrets";
+import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
 import { decideEstimate, submitEstimate } from "./repair-approval";
 import { admin, age, allowPeople, askLine, at, bill, cancelVisit, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
-  LATE1, LATE2, lease, line, lineNowWorld, link, neverConnected, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
-  payment, people, person, place, propose, repair, respond, row, rows, run, sentence, setPlatform, settled, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
+  LATE1, LATE2, lease, line, lineNowWorld, link, neverConnected, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, nothingOwed, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
+  payment, people, person, place, propose, rejected, repair, respond, row, rows, run, sentence, setPlatform, settled, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
   withEmail, withEnv, type Repair } from "./test-line-now";
 import { revokeVendorJob } from "./vendor-repair";
 
@@ -38,42 +39,129 @@ const phone = async (r: Repair, start: string) => { const id = await staffPhone(
 /** Which times the tenant read, in this order. */
 const times = async (...starts: string[]) => assert.deepEqual(toTenant().map(sentence), await Promise.all(starts.map(confirmed)));
 
+// Rule 2: nobody gets an Email ----------------------------------------------------------------------------------------------------
+
+/** What becomes of the Email that a confirmed payment files by itself, for this payer who has an address. */
+async function paymentEmail(id: string) {
+  const email = createCaptureAdapter("email");
+  for (let i = 0; i < 2; i++) await runDeliveryAttempts(ORG_ID, email, 100, { env: process.env });
+  const filed = (await db.query(`SELECT a.id::text,a.status,a.failure_code FROM app.b028_delivery_attempts a
+    JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id
+    WHERE a.source_kind='b028_event' AND a.channel='email' AND e.kind='payment_confirmed' AND e.source_row_id=$1`, [id])).rows;
+  assert.equal(filed.length, 1, "the Email is filed with the payment");
+  return [filed[0].status, filed[0].failure_code, email.captures.filter(c => c.attemptId === filed[0].id).length];
+}
+const DENIED = ["failed", "b120_policy_denied", 0];
+const lastMonths = () => [-1, 0].map(n => { const d = new Date(`${day(0).slice(0, 7)}-01T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); });
+const NO_EMAIL: [string, string, () => Promise<string>][] = [
+  ["LINE accepted it", "sent", () => paid()],
+  ["LINE refused it", "withheld/line_refused", () => { line.answer = () => 400; return paid(); }],
+  ["several months", "sent", () => paid({ periods: lastMonths() })],
+  ["it waits for the next run", "pending", () => paidThenCutOff()],
+  ["not connected", "withheld/line_not_sent", async () => { await linkIs("status='unlinked',unlinked_at=now(),notification_opt_in=false"); return paid(); }],
+  ["they said no", "suppressed/turned_off", async () => { await linkIs("notification_opt_in=false"); return paid(); }],
+];
+for (const [name, end, save] of NO_EMAIL) test(`rule 2, no Email: ${name}`, () => withEmail(lease.contact, async () => {
+  try {
+    const id = await save();
+    await one(id, end);
+    assert.deepEqual(await paymentEmail(id), DENIED);
+  } finally { await link(lease.contact, lease.user, "tenant"); }
+}));
+for (const months of ["one month", "several months", "no bill left"]) for (const result of ["confirmed", "not accepted"]) for (const connected of [true, false]) {
+  if (months === "no bill left" && result === "confirmed") continue;
+  test(`every result has its message or its line: ${months}, ${result}, ${connected ? "connected" : "not connected"}`, () => withEmail(lease.contact, async () => {
+    await nothingOwed();
+    const filed = await emails(), periods = months === "one month" ? undefined : lastMonths();
+    if (!connected) await linkIs("status='unlinked',unlinked_at=now(),notification_opt_in=false");
+    line.pushes = [];
+    try {
+      const over = months === "no bill left" ? { report: true as const } : { periods };
+      const id = result === "confirmed" ? await paid(over) : await rejected(over), kind = result === "confirmed" ? "payment_confirmed" : "payment_rejected";
+      const month = `你 ${Number(day(0).slice(5, 7))} 月的`;
+      const text = result === "confirmed" ? months === "one month" ? `${it.company}已確認${month}繳款 NT$10。` : `${it.company}已確認你的繳款 NT$20。`
+        : `${it.company}未能確認${months === "one month" ? month : "你的"}繳款回報，請查看原因。`;
+      assert.deepEqual(await rows({ source: id }), [`${kind}:${connected ? "sent" : "withheld/line_not_sent"}`], JSON.stringify(line.logs));
+      assert.deepEqual(line.pushes.map(sentence), connected ? [text] : []);
+      assert.equal(await note.payment(id), connected ? undefined : await PAY_NOT_SENT());
+      // The older Email is filed with a confirmed payment only, and never goes out.
+      if (result === "confirmed") assert.deepEqual(await paymentEmail(id), DENIED);
+      else assert.equal((await db.query(`SELECT 1 FROM app.b028_delivery_attempts a JOIN app.b028_notification_events e ON e.org_id=a.org_id AND e.id=a.source_id
+        WHERE a.source_kind='b028_event' AND e.source_row_id=$1`, [id])).rowCount, 0);
+      assert.equal(await emails(), filed);
+    } finally { await link(lease.contact, lease.user, "tenant"); await nothingOwed(); }
+  }));
+}
+for (const [name, no, yes] of [
+  ["the notices", () => orgFlags({ handoff_notifications_v3: false }), () => orgFlags({ handoff_notifications_v3: true })],
+  ["the LINE messages", () => orgFlags({ line_rent_push: false }), () => orgFlags({ line_rent_push: true })],
+] as [string, () => Promise<unknown>, () => Promise<unknown>][]) test(`rule 2: a company that turns off ${name} has the older Email for new results only`, () => withEmail(lease.contact, async () => {
+  const older = await paid();
+  const waiting = await paidThenCutOff();
+  line.pushes = [];
+  await no();
+  let id = "";
+  try {
+    id = await paid();
+    assert.deepEqual(await rows({ source: id }), name === "the notices" ? [] : ["payment_confirmed:suppressed/line_off"]);
+    assert.equal(await note.payment(id), undefined);
+    assert.deepEqual(await paymentEmail(id), ["captured", null, 1]);
+    for (const old of [older, waiting]) assert.deepEqual(await paymentEmail(old), DENIED);
+  } finally { await yes(); }
+  await nextRun({ source: id });
+  assert.deepEqual(line.pushes.filter(p => !p.text.includes(waiting)), [], "on again: the new result has had its Email");
+  assert.deepEqual(await paymentEmail(id), ["captured", null, 0]);
+}));
+
 // F. Switches -------------------------------------------------------------------------------------------------------------------
 
 const off = (key: string) => setPlatform(key, { enabled: false, allowed_org_ids: [ORG_ID] });
-const THEIRS: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
-  ["the company's switch", () => orgFlags({ line_rent_push: false }), () => orgFlags({ line_rent_push: true })],
-  ["the person's own setting", () => linkIs("notification_opt_in=false"), linkIsWell],
-];
+const COMPANY: [string, () => Promise<unknown>, () => Promise<unknown>] =
+  ["the company's switch", () => orgFlags({ line_rent_push: false }), () => orgFlags({ line_rent_push: true })];
+const PERSON: typeof COMPANY = ["the person's own setting", () => linkIs("notification_opt_in=false"), linkIsWell];
 const PLATFORM: [string, () => Promise<unknown>, () => Promise<unknown>][] = [
   ["the platform's switch", () => off("line_rent_push"), () => setPlatform("line_rent_push", ON)],
   ["the platform's main switch", () => off("line_push"), () => allowPeople()],
 ];
-for (const [name, no, yes] of [...THEIRS, ...PLATFORM]) test(`F1 saved while off: ${name}`, async () => {
+for (const [name, no, yes] of [COMPANY, PERSON, ...PLATFORM]) test(`F1 saved while off: ${name}`, async () => {
+  const end = name === PERSON[0] ? "suppressed/turned_off" : "suppressed/line_off", r = await repair();
   await no();
   let id = "";
-  try { id = await paid(); await one(id, "suppressed/turned_off"); assert.equal(await note.payment(id), undefined); } finally { await yes(); }
+  try { id = await paid(); await one(id, end); assert.equal(await note.payment(id), undefined); } finally { await yes(); }
   await nextRun({ source: id });
   await daily();
   assert.deepEqual(line.pushes, []);
-  await one(id, "suppressed/turned_off");
+  await one(id, end);
   assert.equal(await note.payment(id), undefined);
+  // A visit, which never had an older Email.
+  await off("line_repair_push");
+  try { await propose(r, LATE1); await settled(); } finally { await setPlatform("line_repair_push", ON); }
+  assert.deepEqual(await visits(r), ["visit_proposed:suppressed/turned_off"]);
 });
 for (const key of OUR_SWITCHES) test(`F1 saved while off: the Worker's ${key}`, async () => {
   const id = await withEnv({ [key]: undefined }, () => paid());
-  await one(id, "suppressed/turned_off");
+  await one(id, "suppressed/line_off");
   await nextRun({ source: id });
   assert.deepEqual(line.pushes, []);
   assert.equal(await note.payment(id), undefined);
 });
 
-for (const [name, no, yes] of THEIRS) test(`F2 theirs off: ${name}`, async () => {
+test(`F2 theirs off: ${PERSON[0]}`, async () => {
   const id = await paidThenCutOff();
-  await no();
-  try { await run(); await one(id, "suppressed/turned_off"); } finally { await yes(); }
+  await PERSON[1]();
+  try { await run(); await one(id, "suppressed/turned_off"); } finally { await PERSON[2](); }
   await nextRun({ source: id });
   assert.deepEqual(line.pushes, []);
   assert.equal(await note.payment(id), undefined);
+});
+test(`F2 theirs off: ${COMPANY[0]}`, async () => {
+  // Saved while the messages were on: no Email comes for this result any more, so staff read their line.
+  const id = await paidThenCutOff();
+  await COMPANY[1]();
+  try { await run(); await one(id, "withheld/line_not_sent"); assert.equal(await note.payment(id), await PAY_NOT_SENT()); } finally { await COMPANY[2](); }
+  await nextRun({ source: id });
+  assert.deepEqual(line.pushes, []);
+  assert.equal(await note.payment(id), await PAY_NOT_SENT());
 });
 
 test("F3 off at the last moment", async () => {
@@ -203,7 +291,7 @@ test("F8 the switch isn't said", async () => {
     return id;
   };
   const silent = await make(""), said = await make("on");
-  await one(silent, "suppressed/turned_off");
+  await one(silent, "suppressed/line_off");
   assert.equal(await note.payment(silent), undefined);
   await run();
   await one(said, "sent");
@@ -725,7 +813,7 @@ test("I6 it ends by itself", async () => {
 
 test("I7 a switch changes nothing", async () => {
   const id = await closedWithLine();
-  for (const [name, stopped] of [...STOPS, ...THEIRS.map(([key, no, yes]): (typeof STOPS)[number] => [key, async work => { await no(); try { return await work(); } finally { await yes(); } }])])
+  for (const [name, stopped] of [...STOPS, ...[COMPANY, PERSON].map(([key, no, yes]): (typeof STOPS)[number] => [key, async work => { await no(); try { return await work(); } finally { await yes(); } }])])
     await stopped(async () => { await run(); assert.equal(await note.payment(id), await PAY_NOT_SENT(), name); });
   await one(id, "withheld/line_not_sent");
 });

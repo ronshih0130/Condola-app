@@ -73,7 +73,7 @@ async function prepare(c: Client, claimId: string, envV2: boolean, origin: strin
   const ctx = context && context.claimId === claimId && context.kind === row.kind && context.persona === row.persona ? await enrichHandoffContext(c, row.org_id, context, envV2) : null;
   const content = ctx && handoffContent(ctx);
   if (!ctx || !content) {
-    // No adopted sentence fits, for example a payment over several months. The database writes that end down.
+    // No adopted sentence fits, for example a repair whose category has no label. The database writes that end down.
     await c.query("SELECT app.b120_withhold($1,$2,$3)", [row.org_id, row.recipient_id, envV2]);
     return stop("ended");
   }

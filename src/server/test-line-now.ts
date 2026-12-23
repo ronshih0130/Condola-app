@@ -6,10 +6,11 @@ import { respondTime } from "./b088-visit";
 import { proposeVendorVisit, recordStaffPhone } from "./b095-vendor-visit";
 import { completeVendorCase, staffReopenRepair } from "./b097-vendor-close";
 import { svc } from "./db";
-import { confirmPayment } from "./domain";
+import { confirmPayment, rejectPayment } from "./domain";
 import { ORG_ID, USERS } from "./ids";
 import { runLineNow } from "./line/line-now";
 import { runLinePushes } from "./line/push-runner";
+import { createCapturedLineTransport } from "./line/transport";
 import { rememberVerifiedRecipientOn } from "./line/recipient";
 import { approvalLineNotes, handoverLineNotes, paymentLineNotes, reopenedLineNotes, visitLineNote } from "./line/staff-note";
 import { providerUserHash } from "./line/webhook";
@@ -103,7 +104,46 @@ export async function withEmail<T>(contact: string, work: () => Promise<T>): Pro
 }
 export const emails = async () => (await db.query("SELECT count(*)::int n FROM app.b028_delivery_attempts WHERE source_kind='b120_handoff'")).rows[0].n as number;
 
-/** Call once at the top of a test file. */
+/** The LINE account that every company uses, set up. */
+async function lineAccount() {
+  const ch = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0];
+  it.channel = ch.id; it.provider = ch.line_provider_id;
+  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [it.channel]);
+  await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref',messaging_access_token_ref='local-token' WHERE id=$1", [it.channel]);
+  await db.query("SELECT app.b033_channel_verify($1)", [it.channel]);
+  await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [it.channel, ORG_ID]);
+}
+/** The tests' own connection says what the app says with every transaction. */
+const saysSwitchesOn = (client: Client) => client.query("SELECT set_config('app.line_switch','on',false)");
+
+// Older test files keep their own database and their own beforeEach. These four are what a message needs there, so that it is
+// still open after the save and `runLineNow` can send it. No Worker context: the save itself never asks LINE.
+/** The Worker's switches are on while this file runs. Call once at the top. */
+export function workerSwitchesOn() {
+  // Without CONDOLA_ENV: the demo data is seeded again before each of these tests, and that is refused on a real environment.
+  const { CONDOLA_ENV: _, ...on } = switches; void _;
+  const saved = Object.fromEntries(Object.keys(on).map(key => [key, process.env[key]]));
+  test.before(() => { Object.assign(process.env, on); });
+  test.after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+}
+/** From here on `db` is this file's connection, the LINE account is set up, and nobody is connected or listed yet. */
+export async function useDatabase(client: Client) {
+  db = client;
+  people.clear();
+  await saysSwitchesOn(db);
+  await lineAccount();
+}
+/** What LINE got from one run. */
+export async function sentBy(mode: "accepted" | "timeout" | "failed" = "accepted", env: Record<string, string> = {}, runs = 1) {
+  const transport = createCapturedLineTransport({ mode });
+  for (let i = 0; i < runs; i++) await runLineNow({ env: { ...switches, ...env }, transport });
+  return transport.calls.flatMap(call => call.method === "push" ? [{ to: call.request.to, text: call.request.messages[0].text, key: call.request.headers["X-Line-Retry-Key"] }] : []);
+}
+/** As if the message about this were still open. For tests that look at its text and its link only: LINE isn't asked about it yet. */
+export const asIfOpen = async (source: string, client = db) => assert.ok((await client.query(`UPDATE app.b120_handoff_deliveries d SET status='pending',reason=NULL,checked=true,
+  close_at=clock_timestamp()+interval '1 day' FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.id=r.event_id WHERE d.recipient_id=r.id AND e.source_id=$1`, [source])).rowCount);
+
+/** Call once at the top of a test file with a database for these messages only. */
 export function lineNowWorld() {
   disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
   const savedEnv = process.env, savedWorker = globals[worker], savedFetch = globalThis.fetch;
@@ -116,17 +156,12 @@ export function lineNowWorld() {
     process.env = { ...savedEnv, DEMO_MODE: "true", ID_DOC_ENCRYPTION_KEY: randomBytes(32).toString("hex") };
     await resetAndSeed();
     process.env = { ...savedEnv, ...switches };
-    // The tests' own connection says what the app says with every transaction.
-    await db.query("SELECT set_config('app.b120_env_v2','true',false),set_config('app.line_switch','on',false)");
+    await db.query("SELECT set_config('app.b120_env_v2','true',false)");
+    await saysSwitchesOn(db);
     await db.query("UPDATE organizations SET plan_tier='beta' WHERE id=$1", [ORG_ID]);
     await orgFlags({ ...Object.fromEntries(FLAGS.map(key => [key, true])), vendor_dispatch: true, brand_v2: true, brand_v3: true });
     for (const key of FLAGS) await setPlatform(key, ON);
-    const ch = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0];
-    it.channel = ch.id; it.provider = ch.line_provider_id;
-    await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [it.channel]);
-    await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref',messaging_access_token_ref='local-token' WHERE id=$1", [it.channel]);
-    await db.query("SELECT app.b033_channel_verify($1)", [it.channel]);
-    await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)", [it.channel, ORG_ID]);
+    await lineAccount();
     const l = (await db.query(`SELECT l.id,l.property_id,l.unit_id,l.target_room_id,c.id contact,c.user_id::text uid FROM leases l
       JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
       JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id AND c.is_tenant AND c.archived_at IS NULL AND c.user_id IS NOT NULL
@@ -273,12 +308,12 @@ export async function bill(period = day(0).slice(0, 7) + "-01") {
   return invoice;
 }
 /** The tenant reports a payment for one bill of this month, or for one bill in each of `periods`. */
-export async function payment(over: { contact?: string; user?: string; periods?: string[]; report?: true } = {}) {
+export async function payment(over: { contact?: string; user?: string; periods?: string[]; report?: true; amount?: number } = {}) {
   const periods = over.periods ?? [day(0).slice(0, 7) + "-01"];
   if (!over.report) for (const period of periods) await bill(period);
   return (await db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by)
     VALUES($1,$2,$3,$4,'TWD',$7,$5,'bank_transfer','submitted','tenant_portal',$6) RETURNING id::text`,
-  [ORG_ID, lease.property, lease.id, over.contact ?? lease.contact, day(0), over.user ?? lease.user, 1000 * periods.length])).rows[0].id as string;
+  [ORG_ID, lease.property, lease.id, over.contact ?? lease.contact, day(0), over.user ?? lease.user, over.amount ?? 1000 * periods.length])).rows[0].id as string;
 }
 /** Staff confirm a payment, and everything the save started has ended. */
 export async function paid(over: Parameters<typeof payment>[0] = {}) {
@@ -286,6 +321,18 @@ export async function paid(over: Parameters<typeof payment>[0] = {}) {
   assert.equal((await confirmPayment(admin, id)).status, "confirmed");
   await settled();
   return id;
+}
+/** Staff don't accept a reported payment, and everything the save started has ended. */
+export async function rejected(over: Parameters<typeof payment>[0] = {}) {
+  const id = await payment(over);
+  await rejectPayment(admin, id, "Synthetic reason", { quiet: true, bell: true });
+  await settled();
+  return id;
+}
+/** Pays every bill of the lease that is still open. */
+export async function nothingOwed() {
+  const owed = Number((await db.query("SELECT coalesce(sum(balance_minor),0) n FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid')", [ORG_ID, lease.id])).rows[0].n);
+  if (owed > 0) await paid({ report: true, amount: owed });
 }
 /** The same, but the Worker takes no work after the save. */
 export const paidThenCutOff = (over: Parameters<typeof payment>[0] = {}) => cutOff(() => paid(over));
