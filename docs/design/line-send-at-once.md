@@ -38,6 +38,8 @@ A message is a row of `app.b120_handoff_deliveries`. Everything about it is deci
 
 **A payment result always reaches somebody**, unless the person said no. A payment that the collecting owner confirms or refuses sends nothing yet.
 
+One exception, on purpose: staff close a report as the same payment that they had already recorded (`app.payment_report_same`, MGT-226). It is stored as rejected, but nothing was refused, so there is no message, no Email and no line, also when the recorded payment is taken back later. The trigger writes a message for a refused report on no bill only if the save says that it refuses this report (`app.payment_refused`, set in `rejectPayment`). Closing a report as the same payment never says so.
+
 | At the save | The payer | Staff read |
 |---|---|---|
 | The company's LINE messages are on, and the payer is connected | The message | Nothing |
