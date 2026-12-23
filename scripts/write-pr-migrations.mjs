@@ -1252,10 +1252,6 @@ const added = {
     addOnly: false,
     reason: "MGT-201 (CoS 2026-12-22): replaces the trigger function app.mgt185a_stamp so a corrected start date of an active imported lease decides again whether its deposit is billed, and adds two definer functions, of which only app.mgt201_lease_facts is executable, by service_role. The body before is checked by hash. No table, data or flag change.",
   },
-  "supabase/migrations/20261231235440_mgt200_payment_report_month.sql": {
-    addOnly: false,
-    reason: "MGT-200 (CoS 2026-12-22): adds the nullable column payments.report_month with a check and a partial index (no row is changed: empty means the month of the real date), and two functions for staff and service_role: app.property_owners_on (invoker) and app.payment_report_month (definer, checks the caller's role). Patches app.statement_document in place after checking that the replaced line stands there exactly once; signature, owner and grants stay.",
-  },
 };
 
 const functions = [
