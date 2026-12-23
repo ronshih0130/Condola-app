@@ -26,11 +26,11 @@ const added = {
     addOnly: false,
     reason: "PLT-60-AC5 / PLT-65-AC1 (Ron 2026-12-22, one staging test): three new private tables (RLS on, no client grants) and new SECURITY DEFINER gateways for the LINE group link and urgent items; service_role only, except the urgent list and take for authenticated managers (app.has_role under the pinned company). OFF without the company flag and a prepared row. No existing object, grant, policy, trigger or data changes.",
   },
-  "supabase/migrations/20261231235306_mgt201_correction_notice.sql": {
+  "supabase/migrations/20261231235371_mgt201_correction_notice.sql": {
     addOnly: false,
     reason: "MGT-201-AC6 (CoS 2026-12-22): the in-app notice of a corrected imported lease. One new append-only table without grants, one nullable column on app.b028_center_events, two widened checks, and five notification-center functions replaced after a hash check of their bodies; each only gains the branch for the new source. Two new definer functions for service_role. No Email or LINE, no data or flag change.",
   },
-  "supabase/migrations/20261231235305_mgt201_start_date_hold.sql": {
+  "supabase/migrations/20261231235370_mgt201_start_date_hold.sql": {
     addOnly: false,
     reason: "MGT-201 (CoS 2026-12-22): replaces the trigger function app.mgt185a_stamp so a corrected start date of an active imported lease decides again whether its deposit is billed, and adds two definer functions, of which only app.mgt201_lease_facts is executable, by service_role. The body before is checked by hash. No table, data or flag change.",
   },
