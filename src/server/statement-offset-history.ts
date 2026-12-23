@@ -44,6 +44,21 @@ export async function appendStatementOffsets(client: Client, statementId: string
            (pg_current_xact_id()::text::numeric % 4294967296)::bigint`,
     [calc.orgId, statementId, versionId, JSON.stringify(rows), calc.ownerContactId, calc.currency, calc.start, calc.end]);
   let complete = inserted.rowCount === rows.length;
+  if (complete && calc.corrections?.length) {
+    // MGT-198-AC8: from now on these differences stand on this report. The fee row above says that the report and the actor were admitted.
+    const lines = calc.corrections.map(c => ({ difference_id: c.id, assessed_minor: c.assessed.toString(), applied_minor: c.applied.toString() }));
+    const stored = await client.query(`
+      INSERT INTO app.expense_correction_offsets (org_id, statement_id, version_id, difference_id, assessed_minor, applied_minor)
+      SELECT a.org_id, a.statement_id, a.version_id, l.difference_id, l.assessed_minor, l.applied_minor
+        FROM app.owner_statement_offsets a
+        CROSS JOIN jsonb_to_recordset($4::jsonb) AS l(difference_id uuid, assessed_minor bigint, applied_minor bigint)
+       WHERE a.org_id = $1 AND a.statement_id = $2 AND a.version_id IS NOT DISTINCT FROM $3::uuid AND a.expense_id IS NULL
+         AND a.org_id::text = current_setting('app.active_org_id', true)
+         AND app.has_role(a.org_id, '{admin,accountant}'::public.org_role[])
+         AND a.xmin::text::bigint = (pg_current_xact_id()::text::numeric % 4294967296)::bigint`,
+    [calc.orgId, statementId, versionId, JSON.stringify(lines)]);
+    complete = stored.rowCount === lines.length;
+  }
   if (complete && detailJson !== undefined) {
     // The fee row exists even at zero. Bind detail to this transaction's
     // admitted parent and actor before leaving the private write scope.
