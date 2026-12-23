@@ -580,10 +580,11 @@ function lineLandingAllowed(persona, value) {
  return landings.some(path => value === prefix + encodeURIComponent(path) || (persona !== "vendor" && value === prefix + encodeURIComponent(path) + "&v=3"));
 }
 /** The person IS signed in here. An address this page does not know leads to their own start page, never to
- * "sign in again" and never to that address. The start page checks the session and the terms itself. */
+ * "sign in again" and never to that address. Tenant and owner start pages check the session and the terms
+ * themselves; the vendor's does not ask for the terms, so a vendor goes through the terms page, which forwards when they are current. */
 function signedInLanding(persona, value) {
  if (lineLandingAllowed(persona, value)) return value;
- return persona === "tenant" ? "/t" : persona === "owner" ? "/o/statements" : "/vendor-account";
+ return persona === "tenant" ? "/t" : persona === "owner" ? "/o/statements" : "/consent?next=%2Fvendor-account";
 }
 /** A known flow can retain the existing web OAuth path when the SDK is unavailable.
  * Pending SDK state and bare discovery must not resume as web OAuth. */
@@ -662,9 +663,9 @@ function runInviteEmailCode(config) {
    return work(async () => {
     const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true" });
     form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
-    if (!lineLandingAllowed("tenant", result.next)) throw new Error("line_unavailable");
+    if (!result.next) throw new Error("line_unavailable");
     if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");
-    location.assign(result.next);
+    location.assign(signedInLanding("tenant", result.next));
    });
   };
  }

@@ -94,3 +94,28 @@ test("OWN-37-AC4 the invitation form follows the server to the signing in both L
     assert.deepEqual(visited, expected ? [path] : unified ? ["/t"] : [], `${unified ? "unified" : "separate"} ${persona} ${path}`);
   }
 });
+
+test("PLT-60 after a LINE join, an unknown address leads to the start page; without a confirmed session nothing opens", async () => {
+  type Submit = { preventDefault(): void };
+  for (const way of ["invite", "bind", "email code"] as const) for (const [next, session, expected] of [
+    ["/unknown", "ok", ["/t"]], [wrap(owner), "ok", ["/t"]], [wrap(tenant), "ok", [wrap(tenant)]], ["/unknown", "refused", []], ["/unknown", "offline", []], ["/t", "refused", []]] as const) {
+    const { sandbox, visited } = bootstrap(), checked: string[] = [];
+    const status = { hidden: true, textContent: "", dataset: {} };
+    const form = { elements: { consent: { checked: true }, portalConsent: { checked: true }, emailCode: { value: "123456" }, password: { value: "local-test-password" } },
+      onsubmit: undefined as undefined | ((event: Submit) => Promise<void>) };
+    Object.assign(sandbox, { document: { getElementById: (id: string) => id === "line-confirm" ? form : id === "line-status" ? status : id === "line-submit" ? { disabled: true } : null },
+      setInterval: () => 1, clearInterval: () => {},
+      fetch: async (path: string) => {
+        checked.push(path);
+        if (path !== "/api/line/links") return { ok: true, json: async () => ({ next }) };
+        if (session === "offline") throw new Error("offline");
+        return { ok: session === "ok", json: async () => ({}) };
+      },
+      config: { unified: true, persona: "tenant", purpose: way === "bind" ? "bind" : "invite", verified: true, csrf: "proof", flow: "opaque", liffId: "id", emailCode: { state: "code" } },
+      sdk: { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "unused" } });
+    await runInNewContext(way === "email code" ? "runInviteEmailCode(config)" : "runLinePortal({...config,emailCode:undefined},sdk)", sandbox);
+    assert.ok(form.onsubmit, way); await form.onsubmit({ preventDefault() {} });
+    assert.deepEqual(visited, expected, `${way} ${next} ${session}`);
+    assert.equal(checked.at(-1), "/api/line/links", `${way}: the session is checked last`);
+  }
+});

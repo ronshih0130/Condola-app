@@ -209,11 +209,11 @@ test("PLT-60 the browser and the server accept exactly the same return addresses
  };
  for (const path of helper) {
   const terms = `/consent/portal?next=${encodeURIComponent(path)}`;
-  for (const next of [path, terms]) { assert.deepEqual(await opened("tenant", next), [next]); for (const [persona, start] of [["owner", "/o/statements"], ["vendor", "/vendor-account"]]) assert.deepEqual(await opened(persona, next), [start], `${persona} ${next}`); }
+  for (const next of [path, terms]) { assert.deepEqual(await opened("tenant", next), [next]); for (const [persona, start] of [["owner", "/o/statements"], ["vendor", "/consent?next=%2Fvendor-account"]]) assert.deepEqual(await opened(persona, next), [start], `${persona} ${next}`); }
   for (const next of [...changed(path), `${terms}&x=1`, `/consent/portal?next=${encodeURIComponent(terms)}`, `/consent/portal?next=${encodeURIComponent(`${path}#x`)}`]) assert.deepEqual(await opened("tenant", next), ["/t"], next);
  }
  // Signed in, but the address is unknown: the person's own start page, never "sign in again" and never that address.
- for (const [persona, start] of [["tenant", "/t"], ["owner", "/o/statements"], ["vendor", "/vendor-account"]]) for (const next of ["https://evil.test/", "//evil.test", "/m", "javascript:alert(1)"])
+ for (const [persona, start] of [["tenant", "/t"], ["owner", "/o/statements"], ["vendor", "/consent?next=%2Fvendor-account"]]) for (const next of ["https://evil.test/", "//evil.test", "/m", "javascript:alert(1)"])
   assert.deepEqual(await opened(persona, next), [start], `${persona} ${next}`);
  // Not signed in after all (the session answer is refused, or the cookie did not stay): no navigation.
  for (const persona of ["tenant", "owner", "vendor"]) for (const refused of ["/api/line/session", "/api/line/links"]) assert.deepEqual(await opened(persona, "/unknown", refused), [], `${persona} ${refused}`);
