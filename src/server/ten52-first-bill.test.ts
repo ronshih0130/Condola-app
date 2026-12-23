@@ -132,6 +132,23 @@ test("TEN-52-AC6: a rent-only bill that is part paid or reported still says when
   }
 });
 
+test("a bill that is reported in full and in time asks for nothing; a late one still says so, and a withdrawn report brings it back", async () => {
+  const all = 6_080_000, text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+  for (const html of await pages({ pending: all })) {
+    assert.match(text(html), /已回報 NT\$60,800，等/); assert.match(html, /查看明細/);
+    assert.doesNotMatch(html, /應繳|前繳|待繳|tenant-pay-report/);
+  }
+  for (const html of await pages({ pending: all }, "en")) assert.doesNotMatch(html, /due by|bill of|tenant-pay-report/i);
+  for (const html of await pages({ pending: all, late: true })) assert.match(text(html), /\|11 月帳單應繳 NT\$60,800 · 逾期未繳 · 11\/5\|/);
+  for (const html of await pages({ pending: all - 100 })) assert.match(text(html), /\|11 月帳單應繳 NT\$60,800 · 11\/5 前繳。\|/, "NT$1 is still to be reported");
+  for (const html of await pages()) assert.match(text(html), /11 月帳單應繳 NT\$60,800.*11\/5 前繳。/, "refused or withdrawn: nothing waits");
+  // Somebody who sees only the lease's total: how much waits, never whose.
+  for (const late of [false, true]) for (const html of await pages({ hidden: true, pending: all, late })) {
+    assert.match(text(html), /已回報 NT\$60,800，等/); assert.doesNotMatch(html, /應繳|待繳|查看明細|tenant-pay-report/);
+  }
+  for (const html of await pages({ hidden: true, pending: 800_000 })) assert.match(html, /應繳總額 NT\$60,800/);
+});
+
 test("TEN-52-AC6: a balance spanning months does not put later charges under the first month", async () => {
   for (const html of await pages({ nextMonth: true })) {
     assert.match(html, /應繳總額 NT\$61,800/);
