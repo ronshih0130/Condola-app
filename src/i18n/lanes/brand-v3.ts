@@ -83,6 +83,9 @@ const todayCopy = {
     waitingSummary: "另外 {count} 件在等{parties}。", summaryEnd: "。", separator: "、", separatorDot: "・",
     partyTenant: "租客", partyOwner: "屋主", partyVendor: "廠商", partyManager: "管理方", partyLast: "和",
     rentals: "出租與租約", checked: "{areas}都看過了，沒有要處理的事。",
+    // MGT-210 (hub stories.md, 2026-12-22), verbatim.
+    signCompany: "代表公司簽署", signLine: "{name}・簽署期限 {date}", signBy: "簽署期限 {date}", waitCompanySign: "等待{name}代表公司簽署",
+    waitSign: "等待{name}簽署", waitSignMany: "等待 {count} 位簽署",
     confirm: "確認已繳款", vacant: "找新租客", renewal: "詢問續約意願", early: "提早找租客",
     yourStep: "待你處理・{step}", reReport: "等租客{name}重新回報", overdueTurn: "等租客{name}繳款",
     reported: "已回報・待確認", vacantBadge: "待出租", earlyBadge: "即將空出",
@@ -125,6 +128,8 @@ const todayCopy = {
     waitingSummary: "Another {count} items are waiting on {parties}.", summaryEnd: ". ", separator: ", ", separatorDot: " · ",
     partyTenant: "tenants", partyOwner: "owners", partyVendor: "vendors", partyManager: "the management team", partyLast: " and ",
     rentals: "Rentals and leases", checked: "{areas} have been checked. Nothing needs action.",
+    signCompany: "sign for the company", signLine: "{name}, sign by {date}", signBy: "Sign by {date}", waitCompanySign: "Waiting for {name} to sign for the company",
+    waitSign: "Waiting for {name} to sign", waitSignMany: "Waiting for {count} people to sign",
     confirm: "Confirm payment", vacant: "Find a new tenant", renewal: "Ask about renewal", early: "Find a tenant early",
     yourStep: "Your turn · {step}", reReport: "Waiting for the tenant{name} to submit payment details again", overdueTurn: "Waiting for the tenant{name} to pay",
     reported: "Payment details submitted · awaiting confirmation", vacantBadge: "Vacant", earlyBadge: "Available soon",
