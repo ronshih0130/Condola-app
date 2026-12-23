@@ -275,7 +275,7 @@ export function issueFields(issue: ImportIssue): ImportField[] {
     im_e_cap: ["rate", "billKwh", "billAmount", "rateReason"],
     im_e_dup: ["unitLabel", "roomLabel"], im_e_mode: ["rentalMode", "unitLabel"],
     im_e_exists: ["propertyName", "address"], im_e_occupied: ["unitLabel", "roomLabel", "startDate", "endDate"],
-    im_e_property_which: ["propertyName", "address"], im_e_archived: ["unitLabel", "roomLabel"], im_e_tenant_email: ["tenantEmail"], im_e_tenant_email_no_phone: ["tenantEmail"], im_e_saved: ["propertyName", "unitLabel", "roomLabel"],
+    im_e_property_which: ["propertyName", "address"], im_e_other_property: ["propertyName", "address"], im_e_archived: ["unitLabel", "roomLabel"], im_e_tenant_email: ["tenantEmail"], im_e_tenant_email_no_phone: ["tenantEmail"], im_e_saved: ["propertyName", "unitLabel", "roomLabel"],
     im_e_terms: ["rent", "deposit", "dueDay", "startDate", "endDate"],
     im_e_tenant: ["tenantPhone"],
     im_e_owner_property: ["propertyName", "ownerName"], im_e_owner_several: ["ownerName"], im_e_owner_current: ["propertyName", "ownerName"], im_e_owner_current_email: ["ownerEmail"],
@@ -601,6 +601,9 @@ export function rowHasError(row: ParsedImportRow) {
   return row.issues.some((issue) => issue.severity === "error");
 }
 
+/** The one notice that stands beside a row which can still be imported: its lease goes to another property (MGT-222-AC5). */
+export const IMPORT_NOTICE = "im_w_other_property";
+
 /** Columns on the confirm-step preview. Other errors stay on the status cell. */
 export type PreviewColumn = "property" | "space" | "tenant" | "rent";
 
@@ -639,6 +642,7 @@ export function issuePreviewColumns(issue: ImportIssue): PreviewColumn[] {
       return ["tenant"];
     case "im_e_exists":
     case "im_e_property_which":
+    case "im_e_other_property":
     case "im_e_owner_property":
     case "im_e_owner_several":
     case "im_e_owner_current":
@@ -661,9 +665,13 @@ export type ExistingIndex = {
   properties: Map<string, { id: string; addressKey: string }>;
   /** Only names that more than one property has. */
   namesakes: Map<string, { id: string; addressKey: string }[]>;
+  /** Property id → its name, also for units that an address finds in a property the file doesn't name. */
+  propertyNames: Map<string, string>;
+  /** Names of properties this file makes, whichever row comes first (planRows). */
+  coming: Set<string>;
   units: Map<string, { id: string; propertyId: string; mode: SpaceKind }>;
   /** The same units by property and label: a property made on the 3.0 page has no address yet, so no address finds its units. */
-  unitsByLabel: Map<string, { id: string; propertyId: string; mode: SpaceKind }>;
+  unitsByLabel: Map<string, { id: string; propertyId: string; mode: SpaceKind; addressKey?: string }>;
   rooms: Map<string, { id: string; unitId: string }>;
   /** Labels, exactly as saved, that an archived unit (`property id\nlabel`) or room (`unit id\nlabel`) still holds. */
   archived: Set<string>;
@@ -710,6 +718,8 @@ export function emptyIndex(): ExistingIndex {
   return {
     properties: new Map(),
     namesakes: new Map(),
+    propertyNames: new Map(),
+    coming: new Set(),
     units: new Map(),
     unitsByLabel: new Map(),
     rooms: new Map(),
@@ -748,6 +758,9 @@ export type RowPlan = {
 
 export function planRows(rows: ParsedImportRow[], index: ExistingIndex, sameOwners?: SameOwners): RowPlan[] {
   const plans: RowPlan[] = [];
+  for (const row of rows) {
+    if (!rowHasError(row) && row.propertyName && row.addressKey && row.unitLabel && !index.properties.has(row.propertyName) && !index.units.has(`${row.addressKey}\n${row.unitLabel}`)) index.coming.add(row.propertyName);
+  }
   for (const row of rows) {
     const plan = planOne(row, index, sameOwners);
     if (!plan.blocked) rememberPlan(index, plan);
@@ -829,16 +842,19 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     return base;
   }
   const own = named && (!named.addressKey || named.addressKey === row.addressKey) ? named.id : "";
-  const labelled = own ? index.unitsByLabel.get(unitLabelKey(own, row.unitLabel)) : undefined;
-  // Two properties can stand at one address: the one the row names comes first.
-  const atAddress = labelled && named?.addressKey === row.addressKey ? labelled : index.units.get(ukey);
-  if (atAddress && labelled && atAddress.id !== labelled.id) {
-    // The name leads to one unit and the address to another.
-    issues.push({ line: row.line, severity: "error", key: "im_e_exists", vars: { v: row.propertyName } });
+  const namedUnit = named ? index.unitsByLabel.get(unitLabelKey(named.id, row.unitLabel)) : undefined;
+  // Two properties can stand at one address: the one the row names comes first. An imported unit keeps the address of its file.
+  const atAddress = namedUnit && (named?.addressKey === row.addressKey || namedUnit.addressKey === row.addressKey) ? namedUnit : index.units.get(ukey);
+  const existingUnit = atAddress ?? (own ? namedUnit : undefined);
+  // MGT-222-AC5: the address leads to a unit of another property than the one the row names. The property decides whose
+  // report the rent goes into, so the row is refused when there is a property of that name, and says so when there isn't.
+  const elsewhere = existingUnit && existingUnit.propertyId !== named?.id ? { a: index.propertyNames.get(existingUnit.propertyId) ?? "", b: row.propertyName } : null;
+  if (elsewhere && (named || index.coming.has(row.propertyName))) {
+    issues.push(elsewhere.a === elsewhere.b ? { line: row.line, severity: "error", key: "im_e_property_which", vars: { v: row.propertyName } }
+      : { line: row.line, severity: "error", key: "im_e_other_property", vars: elsewhere });
     base.blocked = true;
     return base;
   }
-  const existingUnit = atAddress ?? labelled;
   if (existingUnit && existingUnit.mode !== row.kind) {
     issues.push({ line: row.line, severity: "error", key: "im_e_mode" });
     base.blocked = true;
@@ -909,6 +925,12 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     }
   } else base.vacant = true;
   if (planIsDuplicate(base)) issues.push({ line: row.line, severity: "warn", key: "im_row_exists" });
+  else if (elsewhere && base.createLease) issues.push({ line: row.line, severity: "warn", key: IMPORT_NOTICE, vars: elsewhere });
+  else if (elsewhere) {
+    // The notice speaks of a lease. Without one, the row would give the other property a room or an owner.
+    issues.push({ line: row.line, severity: "error", key: "im_e_other_property", vars: elsewhere });
+    base.blocked = true;
+  }
   return base;
 }
 
@@ -959,8 +981,7 @@ function remember(index: ExistingIndex, plan: RowPlan) {
     propertyId = propertyId ?? `new-property:${row.propertyName}`;
     plan.propertyId = propertyId;
     index.properties.set(row.propertyName, { id: propertyId, addressKey: row.addressKey });
-  } else if (propertyId && !index.properties.has(row.propertyName)) {
-    index.properties.set(row.propertyName, { id: propertyId, addressKey: row.addressKey });
+    index.propertyNames.set(propertyId, row.propertyName);
   }
   const ukey = `${row.addressKey}\n${row.unitLabel}`;
   let unitId = plan.unitId;

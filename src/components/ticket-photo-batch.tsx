@@ -43,7 +43,7 @@ function fromDraft(draft: UploadRecoveryDraft | null, copy: UploadRecoveryCopy):
 }
 
 /** Browser checks shared with the single-photo uploader: HEIC → JPEG, size, signature. */
-async function preparedFile(input: File, messages: Messages): Promise<{ file: File; mime: string } | { error: string }> {
+export async function preparedFile(input: File, messages: Pick<Messages, "heic" | "size" | "type">): Promise<{ file: File; mime: string } | { error: string }> {
   let file = input;
   const header = new Uint8Array(await file.slice(0, PHOTO_HEADER_BYTES).arrayBuffer());
   const heic = sniffHeic(header) || /\.(heic|heif)$/i.test(file.name) || /^image\/hei[cf]$/i.test(file.type);
