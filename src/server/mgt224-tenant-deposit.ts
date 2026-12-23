@@ -11,8 +11,12 @@ import type { Session } from "./types";
 /** MGT-224-AC2: the deposit on an open bill is only the rest; the other part was paid before the signing. */
 export type DepositRest = { paidMinor: number; restMinor: number };
 
+/** MGT-158-AC18: somebody who lives there without signing reads their own payments and what is due, not what a signer paid before. */
+const signer = `EXISTS (SELECT 1 FROM public.lease_parties sp JOIN public.contacts sc ON sc.org_id=sp.org_id AND sc.id=sp.contact_id
+  WHERE sp.org_id=l.org_id AND sp.lease_id=l.id AND sp.role IN ('primary','co_tenant') AND sc.user_id=$2::uuid AND sc.is_tenant AND sc.archived_at IS NULL)`;
+
 /** Read only for the Brand 3.0 bill, apart from the shared payment history (PR-043). The tenant sees the bill through their own
- * access first; the database then says only how much of the deposit was paid before it. */
+ * access first; the database then tells a signer only how much of the deposit was paid before it. */
 export async function tenantDepositRest(input: Session, leaseId: string): Promise<DepositRest | undefined> {
   const s = await guardEffectiveSession(input, null);
   if (!tenantHistorySessionValid(s) || !isUuid(leaseId)) return;
@@ -21,7 +25,7 @@ export async function tenantDepositRest(input: Session, leaseId: string): Promis
       `SELECT i.id::text,sum(il.amount_minor)::text AS rest FROM public.leases l JOIN public.organizations o ON o.id=l.org_id
          JOIN public.invoices i ON i.org_id=l.org_id AND i.lease_id=l.id AND i.status IN ('open','partially_paid')
          JOIN public.invoice_lines il ON il.org_id=i.org_id AND il.invoice_id=i.id AND il.charge_type='deposit'
-        WHERE ${ctx} AND l.org_id=$1::uuid AND l.id=$6::uuid AND ${party} GROUP BY i.id`,
+        WHERE ${ctx} AND l.org_id=$1::uuid AND l.id=$6::uuid AND ${party} AND ${signer} GROUP BY i.id`,
       [s.orgId, s.userId, s.sessionId, s.liveOrgId, s.environment, leaseId])).rows;
     if (bills.length !== 1) return;
     const paid = (await asService(c, () => c.query<{ amount: string }>(

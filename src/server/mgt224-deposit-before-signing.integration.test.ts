@@ -3,6 +3,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import React, { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { TenantBillDetails } from "../components/v3/tenant/home";
+import { BillFacts } from "../components/v4/tenant-bill";
 import { tenantHomeView } from "./b090-tenant-home";
 import { tenantPayView } from "./b090-tenant-pay";
 import { readReceipts, receiptAction, type BillDepositState } from "./b011-receipts";
@@ -17,6 +21,7 @@ import { recordPaperContract3, stagePaperFile3 } from "./paper-contract-v3";
 import { ORG_ID, USERS, scheduleHarness } from "./r34-handover-schedule-fixtures";
 import type { Session } from "./types";
 
+(globalThis as { React?: typeof React }).React = React;
 let h: Awaited<ReturnType<typeof scheduleHarness>>;
 let admin: Session;
 const pdf = { bytes: Buffer.from("%PDF-1.4\nfixture\n%%EOF\n"), fileName: "signed.pdf" };
@@ -212,6 +217,19 @@ for (const way of all) test(`MGT-224-AC1/AC2: ${way}: what is recorded before th
   }
 });
 
+/** Somebody on the lease with an account of their own. The first signer is the contact the lease was made with. */
+async function reads(lease: string, role: "primary" | "co_tenant" | "occupant"): Promise<Session> {
+  const userId = randomUUID(), sessionId = randomUUID(), consent = buildStoredConsent("signup");
+  await h.db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [userId, randomUUID() + "@example.test"]);
+  await h.db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, userId, randomUUID()]);
+  await h.db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",
+    [userId, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  if (role === "primary") await h.db.query("UPDATE contacts c SET user_id=$2 FROM lease_parties p WHERE p.lease_id=$1 AND p.role='primary' AND p.contact_id=c.id", [lease, userId]);
+  else await h.db.query(`WITH c AS (INSERT INTO contacts(org_id,is_tenant,display_name,user_id) VALUES($1,true,'Synthetic',$2) RETURNING id)
+    INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,$3,c.id,$4::lease_party_role FROM c`, [ORG_ID, userId, lease, role]);
+  return { ...admin, userId, sessionId, kind: "tenant", role: null, consent };
+}
+
 test("MGT-224-AC2: the tenant sees how the rest was worked out, and nothing extra on a bill with the whole deposit", async () => {
   // Loaded here, so that on code without this module only this test fails and the others show the bug itself.
   const reader = await import("./mgt224-tenant-deposit").catch(() => null);
@@ -219,13 +237,7 @@ test("MGT-224-AC2: the tenant sees how the rest was worked out, and nothing extr
   const { tenantDepositRest } = reader;
   for (const [amounts, rest] of [[[PART], { paidMinor: PART, restMinor: REST }], [[], undefined]] as const) {
     const { lease, receipts } = await active("a paper contract", ...amounts);
-    const userId = randomUUID(), sessionId = randomUUID(), consent = buildStoredConsent("signup");
-    await h.db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [userId, randomUUID() + "@example.test"]);
-    await h.db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, userId, randomUUID()]);
-    await h.db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",
-      [userId, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
-    await h.db.query("UPDATE contacts c SET user_id=$2 FROM lease_parties p WHERE p.lease_id=$1 AND p.role='primary' AND p.contact_id=c.id", [lease, userId]);
-    const tenant = { ...admin, userId, sessionId, kind: "tenant" as const, role: null, consent };
+    const tenant = await reads(lease, "primary");
     assert.deepEqual(await tenantDepositRest(tenant, lease), rest);
     for (const view of [await tenantHomeView(tenant, lease), await tenantPayView(tenant, lease)]) {
       if (view.state !== "ready") assert.fail(view.state);
@@ -241,6 +253,25 @@ test("MGT-224-AC2: the tenant sees how the rest was worked out, and nothing extr
       assert.deepEqual([await tenantDepositRest(tenant, lease), (await preview(lease)).deposit], [rest, partly], "recorded again");
     }
     assert.equal(await tenantDepositRest({ ...tenant, userId: USERS.tenant, sessionId: h.sessions.tenant }, lease), undefined, "nobody else's lease");
+  }
+});
+
+test("MGT-224-AC2: on a shared lease both signers read what was paid before; somebody who only lives there gets the same bill without it", async () => {
+  const { lease } = await active("a paper contract", PART);
+  for (const [role, told] of [["primary", true], ["co_tenant", true], ["occupant", false]] as const) {
+    const person = await reads(lease, role);
+    for (const [page, view] of [["首頁", await tenantHomeView(person, lease)], ["繳款", await tenantPayView(person, lease)]] as const) {
+      if (view.state !== "ready" || !view.detail) assert.fail(`${role} ${page}: ${view.state}`);
+      assert.equal(view.detail.balanceMinor, RENT + REST, `${role} ${page}`);
+      assert.deepEqual(view.detail.rows.find(row => row.key === "deposit")?.amountMinor, REST, `${role} ${page}: the deposit on the bill`);
+      for (const [design, View] of [["3.0", TenantBillDetails], ["4.0", BillFacts]] as const) {
+        const html = renderToStaticMarkup(createElement(View, { detail: view.detail, currency: "TWD", locale: "zh-TW" }));
+        assert.match(html, /NT\$6,000/, `${role} ${page} ${design}`);
+        assert.equal(html.includes("押金 NT$20,000，簽約前已付 NT$14,000，這張帳單應繳 NT$6,000。"), told,
+          `${role} ${page} ${design}: ${told ? "a signer isn't told" : "somebody who didn't sign reads what a signer paid"}`);
+        if (!told) assert.doesNotMatch(html, /簽約前|14,000|20,000/, `${role} ${page} ${design}`);
+      }
+    }
   }
 });
 
