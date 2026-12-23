@@ -53,6 +53,8 @@ const added = {
   "supabase/migrations/20261231235320_visit_time_no_estimate.sql": {
     addOnly: false,
     reason: "VEN-27 / TEN-56-AC3 / MGT-146: five tables may hold a visit time without an estimate version (one CHECK, one unique key, four version-free foreign keys). Replaces two private functions and patches six; owner, grants and settings stay. Function review required. No backfill or flag change.",
+  "supabase/migrations/20261231235300_electricity_stays.sql": {
+    reason: "Electricity after a lease's end date (CoS 12/22): one new STABLE SECURITY DEFINER reader app.electricity_stays, bound to the caller through app.has_role; EXECUTE for authenticated/service_role only. It writes nothing and changes no existing object.",
   },
   "supabase/migrations/20261231234970_first_open_month.sql": {
     addOnly: false,

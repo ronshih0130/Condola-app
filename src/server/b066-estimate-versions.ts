@@ -28,7 +28,25 @@ export type CaseEstimateView =
   | { kind: "approved" }
   | { kind: "returned"; state: "rejected" | "more_information"; reason: string | null; jobVersionNo: number; amount: string; day: string };
 
-export type CaseEstimateProps = { estimate: CaseEstimateView | null; revision: CaseRevision | null; waitVersion: number | null };
+export type CaseEstimateProps = { estimate: CaseEstimateView | null; revision: CaseRevision | null; waitVersion: number | null;
+  completion: CaseCompletion | null };
+
+/** What still holds 「回報完工」 back, by the rules of app.b097_vendor_complete; null: nothing this read can see. */
+export type CompletionNeed = "photo" | "pending_approval" | "rejected" | "more_information";
+export type CaseCompletion = { need: CompletionNeed | null };
+
+/**
+ * VEN-26-AC5 / MGT-206-AC1: on every accepted open job. Only a missing 處理後 photo or an estimate that doesn't allow the
+ * work holds it back; never a 處理前 photo or a visit time. Not in this read: an estimate from another job (refused on
+ * sending) and that an old upload without a phase reads as 處理後 (the completion page still asks for a photo).
+ */
+export function vendorCaseCompletion(value: VendorCase): CaseCompletion | null {
+  const stage = vendorCaseStage(value);
+  if (stage === "owner_wait") return { need: "pending_approval" };
+  if (stage !== "open") return null;
+  if (blockedReturn(value.estimate)) return { need: value.estimate!.state as "rejected" | "more_information" };
+  return { need: value.photos.some(photo => photo.phase === "after") ? null : "photo" };
+}
 
 /**
  * B-066 props for VendorCaseView (VEN-19-AC1, AC8, AC10, AC11; MGT-123-AC6). The 看估價 link in RV-JOB-WAIT names
@@ -45,7 +63,7 @@ export function b066CaseProps(value: VendorCase): CaseEstimateProps {
   } else if (kind === "fill" || kind === "approved") estimate = { kind };
   const waiting = vendorCaseStage(value) === "owner_wait" && value.estimates;
   const waitVersion = waiting ? (own && own.state === "pending_approval" ? own.jobVersionNo : null) : value.ownerWaitVersion;
-  return { estimate, revision: vendorCaseRevision(value), waitVersion };
+  return { estimate, revision: vendorCaseRevision(value), waitVersion, completion: vendorCaseCompletion(value) };
 }
 
 export type TicketEstimatesV3 = { state: "off" } | { state: "ready"; rows: ManagerEstimateRow[] } | { state: "unavailable" };
