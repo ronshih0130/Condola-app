@@ -66,7 +66,7 @@ test("each button goes where that work is done today, and a declined repair says
   assert.deepEqual(go("overdue")[0], ["看租約", `/m/leases/${uuid(21)}`, "林家豪，NT$9,500"], "no reminder is offered while the app cannot send one by hand");
   assert.deepEqual(go("P1")[0], ["去確認", "/m/payments?tab=yours", "張志明，已回報 NT$9,800"]);
   assert.deepEqual(go("bank")[0].slice(0, 2), ["去對帳", "/m/bank?month=2026-11"]);
-  assert.deepEqual(go("repair-dispatch"), [["派工", `/m/tickets/${uuid(31)}`, "冷氣不冷，待派工，第\u00a02\u00a0天"], ["重新派工", `/m/tickets/${uuid(32)}`, "冷氣不冷，廠商沒有接，第\u00a02\u00a0天"]]);
+  assert.deepEqual(go("repair-dispatch"), [["派工", `/m/tickets/${uuid(31)}`, "冷氣不冷，待派工，第\u00a02\u00a0天"], ["重新派工", `/m/tickets/${uuid(32)}`, "冷氣不冷，廠商未接此案，第\u00a02\u00a0天"]]);
   assert.deepEqual(go("renewal_ask")[0].slice(0, 2), ["記下意向", `/m/leases/${uuid(541)}/renewal`]);
   assert.deepEqual(go("vacant")[0], ["找新租客", `/m/units/${uuid(43)}/invite`, "待出租，空了 21 天"]);
 });
@@ -188,7 +188,7 @@ test("a repair says where it stands, in the row and in its panel, and how long i
   assert.deepEqual(one("manager", "in_progress", { dayNumber: null }), ["冷氣不冷，處理中", "處理中"]);
   assert.deepEqual(one("manager", "confirm_cost"), ["冷氣不冷，費用待核對，第\u00a02\u00a0天", "費用待核對，第\u00a02\u00a0天"]);
   assert.deepEqual(one("manager", "re_estimate"), ["冷氣不冷，待重新估價，第\u00a02\u00a0天", "待重新估價，第\u00a02\u00a0天"]);
-  assert.deepEqual(one("manager", "dispatch", { why: "declined" }), ["冷氣不冷，廠商沒有接，第\u00a02\u00a0天", "廠商沒有接，第\u00a02\u00a0天"], "the reason is the state");
+  assert.deepEqual(one("manager", "dispatch", { why: "declined" }), ["冷氣不冷，廠商未接此案，第\u00a02\u00a0天", "廠商未接此案，第\u00a02\u00a0天"], "the reason is the state");
   assert.deepEqual(one("vendor", "do_repair", { dayNumber: 3 }), ["冷氣不冷", "等廠商到場維修，第\u00a03\u00a0天"]);
   assert.deepEqual(one("vendor", "do_repair", { dayNumber: null }), ["冷氣不冷", "等廠商到場維修"]);
   assert.deepEqual(one("owner", "approve_estimate", {}, "en"), ["冷氣不冷", "Waiting for the owner to approve the estimate, day\u00a02"]);
