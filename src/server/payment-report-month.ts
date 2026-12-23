@@ -57,3 +57,22 @@ export async function expenseReportMonth(client: Client, item: MonthItem, place:
       (SELECT (max(date_trunc('month', m.period_month::timestamp)) + interval '1 month')::date FROM month_closes m WHERE m.org_id = $1)),
     date_trunc('month', $4::date::timestamp)::date)::text AS month`, [item.orgId, item.propertyId, item.currency.trim(), item.day])).month;
 }
+
+/**
+ * MGT-200: the later month a cost dated `day` counts in, because that owner's report is delivered or starts later. Null: its own month, also when
+ * the company closed that month, where a typed cost is refused.
+ */
+export async function lateCostMonth(client: Client, item: MonthItem): Promise<LateMonth | null> {
+  const late = await previewPaymentMonth(client, item);
+  if (!late || late.start) return late;
+  const { closed } = await one<{ closed: boolean }>(client,
+    "SELECT EXISTS (SELECT 1 FROM month_closes WHERE org_id = $1 AND period_month >= date_trunc('month', $2::date::timestamp)::date) AS closed", [item.orgId, item.day]);
+  return closed ? null : late;
+}
+
+/** Its first day, to store in expenses.report_month. Locks the owner months first: call it before any row is locked. */
+export async function placeLateCost(client: Client, item: MonthItem) {
+  await lockOwnerMonths(client, item.orgId);
+  const late = await lateCostMonth(client, item);
+  return late && `${late.month}-01`;
+}

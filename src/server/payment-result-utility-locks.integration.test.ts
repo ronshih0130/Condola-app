@@ -43,6 +43,26 @@ async function fixture(label:string) {
   const bank=(await db.query<{id:string}>(`SELECT id::text FROM bank_transactions WHERE import_id=$1`,[imported.importId])).rows[0].id;
   return {property,lease,invoice,payment,run:run.runId,bank};
 }
+/** Everything a registration has written. */
+async function runState(run:string) {
+  return (await db.query(`SELECT
+    (SELECT to_jsonb(r) FROM utility_allocation_runs r WHERE r.id=$1) AS run,
+    (SELECT count(*)::int FROM ledger_transactions WHERE source_table='utility_allocation_lines' AND source_id IN (SELECT id FROM utility_allocation_lines WHERE run_id=$1)) AS utility_ledgers`,[run])).rows[0];
+}
+async function billLines(invoice:string) {
+  return (await db.query(`SELECT to_jsonb(l) AS line FROM invoice_lines l WHERE l.invoice_id=$1 ORDER BY l.id`,[invoice])).rows;
+}
+/** What a lease is charged and what the ledger says about its electricity, without ids. */
+async function money(lease:string) {
+  const bills=(await db.query(`SELECT i.status::text,i.paid_minor::text AS paid,i.total_minor::text AS total,
+      (SELECT jsonb_agg(jsonb_build_object('type',l.charge_type,'amount',l.amount_minor) ORDER BY l.line_no) FROM invoice_lines l WHERE l.invoice_id=i.id) AS lines
+    FROM invoices i WHERE i.lease_id=$1 ORDER BY i.total_minor`,[lease])).rows;
+  const electricity=(await db.query(`SELECT (SELECT jsonb_agg(jsonb_build_object('account',e.account,'amount',e.amount_minor) ORDER BY e.account::text) FROM ledger_entries e WHERE e.transaction_id=t.id) AS entries,
+      (SELECT count(*)::int FROM ledger_entries e JOIN invoice_lines il ON il.invoice_id=e.invoice_id AND il.charge_type='utility'
+         JOIN utility_allocation_lines u ON u.id=t.source_id AND u.posted_invoice_id=il.invoice_id AND u.posted_invoice_line_id=il.id WHERE e.transaction_id=t.id) AS on_its_bill
+    FROM ledger_transactions t WHERE t.lease_id=$1 AND t.source_table='utility_allocation_lines'`,[lease])).rows;
+  return {bills,electricity};
+}
 async function waitBlocked(blocker:number) {
   for(let i=0;i<200;i++) {
     const result=await admin.query<{pid:number}>(`SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) ORDER BY pid LIMIT 1`,[blocker]);
@@ -64,12 +84,7 @@ async function barrier(table:"payment_allocations"|"invoice_lines",field:"paymen
 
 test("ON bank lock first does not append utility to an invoice that became paid", async () => {
   const f=await fixture("bank-first"); const gate=await barrier("payment_allocations","payment_id",f.payment);
-  const snapshot = async () => (await db.query(`SELECT
-    (SELECT to_jsonb(r) FROM utility_allocation_runs r WHERE r.id=$1) AS run,
-    (SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.id),'[]'::jsonb) FROM utility_allocation_lines l WHERE l.run_id=$1) AS lines,
-    (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.id),'[]'::jsonb) FROM audit_log a WHERE a.row_id=$1::text OR a.row_id IN (SELECT id::text FROM utility_allocation_lines WHERE run_id=$1)) AS audit,
-    (SELECT count(*)::int FROM ledger_transactions WHERE source_table='utility_allocation_lines' AND source_id IN (SELECT id FROM utility_allocation_lines WHERE run_id=$1)) AS utility_ledgers`,[f.run])).rows[0];
-  const before=await snapshot();
+  const before=await runState(f.run), rent=await billLines(f.invoice);
   let bank:Promise<unknown>|undefined, utility:Promise<unknown>|undefined;
   try {
     bank=decideBankMatch(session,{bankId:f.bank,paymentId:f.payment,decision:"match",reason:"other"});
@@ -79,13 +94,26 @@ test("ON bank lock first does not append utility to an invoice that became paid"
     await gate.release();
     const outcomes=await Promise.allSettled([bank,utility]);
     assert.equal(outcomes[0].status,"fulfilled");
-    assert.equal(outcomes[1].status,"rejected");
-    if (outcomes[1].status === "rejected") assert.equal(outcomes[1].reason?.key,"errors.generic");
+    // Spec-Change: MGT-200 — the registration waits for the owner months before it reads any bill, so it finds this one paid and opens its own.
+    assert.equal(outcomes[1].status,"fulfilled");
     const state=(await db.query(`SELECT i.status::text,i.paid_minor::text,i.total_minor::text,
       (SELECT count(*)::int FROM invoice_lines l WHERE l.invoice_id=i.id AND l.charge_type='utility') AS utility_lines FROM invoices i WHERE i.id=$1`,[f.invoice])).rows[0];
     assert.equal(state.utility_lines,0,`utility appended to paid invoice: ${JSON.stringify(state)}`);
     assert.equal(state.status,"paid"); assert.equal(state.paid_minor,"10000"); assert.equal(state.total_minor,"10000");
-    assert.deepEqual(await snapshot(),before);
+    const after=await runState(f.run);
+    assert.deepEqual([before.run.status,after.run.status,after.utility_ledgers],["draft","posted",1]);
+    assert.deepEqual(await billLines(f.invoice),rent);
+    const got=await money(f.lease);
+    assert.deepEqual(got.bills,[
+      {status:"open",paid:"0",total:"4000",lines:[{type:"utility",amount:4000}]},
+      {status:"paid",paid:"10000",total:"10000",lines:[{type:"rent",amount:10000}]},
+    ]);
+    assert.deepEqual(got.electricity,[{entries:[{account:"other_income",amount:-4000},{account:"tenant_receivable",amount:4000}],on_its_bill:2}]);
+    // The same two steps by hand, one after the other, on a lease of their own.
+    const hand=await fixture("bank-then-utility");
+    await decideBankMatch(session,{bankId:hand.bank,paymentId:hand.payment,decision:"match",reason:"other"});
+    await confirmUtilityRun(session,hand.run);
+    assert.deepEqual(got,await money(hand.lease));
     const bankState=(await db.query(`SELECT (SELECT count(*)::int FROM app.b009_decisions WHERE payment_id=$1 AND decision='match') AS decisions,
       (SELECT count(*)::int FROM ledger_transactions WHERE source_table='payments' AND source_id=$1) AS ledgers,
       (SELECT coalesce(sum(amount_minor),0)::text FROM payment_allocations WHERE payment_id=$1) AS allocated`,[f.payment])).rows[0];
