@@ -3,9 +3,11 @@ import test from "node:test";
 import React, { type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PropertyLoadingV4, PropertyV4, propertyFitsV4 } from "../components/v4/property";
+import { readPropertyTodos } from "../components/v4/property-todo";
 import { floorLabel, floorPlan, readFloor, roomCells } from "../components/v4/property-rules";
 import type { LegacyPropertyControls } from "../components/v3/m/properties/legacy-controls";
 import type { Mgt172Rooms } from "../components/v3/m/properties/room-rows";
+import type { PropertyReady } from "./b3-property";
 import { propertyRoomState, propertyTotals, type PropertyRoomFacts } from "./b3-property-rules";
 
 (globalThis as { React?: typeof React }).React = React;
@@ -86,7 +88,7 @@ test("the menu holds only what this person could already do", () => {
   const accountant = html(props([room("A")], undefined, {}, "accountant"));
   assert.doesNotMatch(accountant, /\/edit"|封存|audit-history|href="\/m\/units|href="\/m\/owners/);
   assert.match(accountant, /租客A/);
-  assert.doesNotMatch(admin, /b4-btn pri/, "no solid button on this page");
+  assert.doesNotMatch(admin, /b4-btn pri/, "nothing waiting, no solid button");
 });
 
 test("no money for a role without it", () => {
@@ -116,4 +118,67 @@ test("no permission, read failure, loading; archived and plain companies keep th
   const leasesOnly = { ...ready, legacy: { ...ready.legacy!, session: { ...session, role: "manager" as const, customRole: { id: "r", name: "r", keys: ["props.view", "leases.edit"] } } } } as unknown as Props;
   assert.equal(propertyFitsV4(leasesOnly), false, "may edit leases but not open the room page: keeps the 3.0 links");
   assert.equal(propertyFitsV4({ ...ready, data: { state: "forbidden" } }), true);
+});
+
+type Deps = NonNullable<Parameters<typeof readPropertyTodos>[4]>;
+function todoDeps(failed: { leaseId: string; failedAt: string }[] = [], open: string[] = [], lane = "v3") {
+  const calls: string[] = [];
+  const deps = {
+    readInviteFailureTurns: async (_: unknown, property: string) => { calls.push(`failures ${property}`); return { state: "ready", rows: failed.map(item => ({ ...item, invitationId: `i-${item.leaseId}`, name: "", kind: "invite_send_failed" })) }; },
+    renewalLane: async () => lane,
+    readRenewals: async (_: unknown, ids: string[]) => { calls.push(`renewals ${ids.join(",")}`); return ids.map(leaseId => ({ leaseId, status: "ready", mutable: true, intentRevision: open.includes(leaseId) ? 0 : 1, noticeRevision: 0, owners: [] })); },
+  } as unknown as Deps;
+  return { calls, deps };
+}
+const lease = (id: string, extra: Partial<PropertyRoomFacts> = {}) => room(id, { leaseId: `lease-${id}`, renewalStatus: "none", ...extra });
+const todos = (rows: Room[], rooms: Mgt172Rooms, found: Parameters<typeof readPropertyTodos>[3], deps: Deps) =>
+  readPropertyTodos(session, props(rows).data as PropertyReady, rooms, found, deps, now);
+const names = (items: { kind: string; roomId: string }[]) => items.map(item => `${item.kind} ${item.roomId}`).sort();
+
+test("todo: nothing waiting reads nothing; one expiring lease the 3.0 page already read is not read again", async () => {
+  const quiet = todoDeps(), rows = [lease("A"), lease("B", { endDate: "2027-01-20" })];
+  assert.deepEqual(await todos(rows, projection(rows), [], quiet.deps), []);
+  assert.deepEqual(names(await todos(rows, projection(rows), [{ kind: "renewal", roomId: "B", date: "2027-01-20", href: "/x" }], quiet.deps)), ["renewal B"]);
+  assert.deepEqual(quiet.calls, []);
+});
+
+test("todo: with rent waiting, one read for failed invitations and one for all expiring leases", async () => {
+  const rows = [lease("A"), lease("B", { endDate: "2027-01-20" }), lease("C", { endDate: "2027-02-01" }), lease("D", { endDate: "2027-01-31" }), lease("E", { leaseStatus: "pending_signature" })];
+  const rooms = projection(rows, { A: "overdue", B: "reported" });
+  const { calls, deps } = todoDeps([{ leaseId: "lease-E", failedAt: "2026-12-20T00:00:00Z" }, { leaseId: "lease-elsewhere", failedAt: "2026-12-19T00:00:00Z" }], ["lease-B", "lease-D"]);
+  assert.deepEqual(names(await todos(rows, rooms, [], deps)), ["inviteFailed E", "overdue A", "renewal B", "renewal D", "reported B"]);
+  assert.deepEqual(calls.sort(), ["failures p", "renewals lease-B,lease-D,lease-C"]);
+  const off = todoDeps([], ["lease-B"], "off");
+  assert.deepEqual(names(await todos(rows, rooms, [], off.deps)), ["overdue A", "reported B"]);
+  assert.deepEqual(off.calls, ["failures p"], "renewals off: not read");
+  const staff = todoDeps([{ leaseId: "lease-E", failedAt: "2026-12-20T00:00:00Z" }]);
+  await todos(rows, { ...rooms, manage: false }, [], staff.deps);
+  assert.ok(!staff.calls.includes("failures p"), "failed invitations only for those who manage leases");
+});
+
+test("todo: a failed read keeps what is known, and nothing is listed twice", async () => {
+  const rows = [lease("A", { endDate: "2027-01-20" }), lease("E", { leaseStatus: "pending_signature" })];
+  const found = [{ kind: "inviteFailed" as const, roomId: "E", date: "2026-12-20", href: "/m/leases/lease-E#tenant-invite" }];
+  const broken = { ...todoDeps().deps, readInviteFailureTurns: async () => { throw new Error("x"); }, readRenewals: async () => { throw new Error("x"); } } as unknown as Deps;
+  assert.deepEqual(await todos(rows, projection(rows), found, broken), found);
+  const again = todoDeps([{ leaseId: "lease-E", failedAt: "2026-12-20T00:00:00Z" }]);
+  assert.deepEqual(names(await todos(rows, projection(rows), found, again.deps)), ["inviteFailed E"]);
+});
+
+test("the list: most urgent first with the one solid button, three shown, each to its own place", () => {
+  const rows = [lease("A"), lease("B"), lease("C", { endDate: "2027-01-20" }), lease("D", { leaseStatus: null, endDate: undefined })];
+  const rooms = projection(rows, { A: "reported", B: "overdue" });
+  rooms.rows[3].invite = { state: "joined", contactId: "t1", name: "新租客" };
+  const list: Props["todos"] = [{ kind: "renewal", roomId: "C", date: "2027-01-20", href: "/m/leases/lease-C/renewal" }, { kind: "joined", roomId: "D" }, { kind: "reported", roomId: "A", href: "/m/leases/lease-A" }, { kind: "overdue", roomId: "B", href: "/m/leases/lease-B" }];
+  const out = html(props(rows, rooms, { todos: list }));
+  assert.match(out, /待你處理 <span class="num">4</);
+  assert.equal(count(out, "b4-todo"), 3);
+  assert.match(out, /查看全部 <span class="num">4</);
+  assert.equal((out.match(/b4-btn pri/g) ?? []).length, 1);
+  const items = out.split('data-testid="b4-todo"').slice(1);
+  for (const [index, parts] of [["b4-st danger\">B 的 12 月租金逾期未繳。", "租客B，NT$12,000", "href=\"/m/units/room/B\"", ">看房間<"], ["A 的租客已回報", "href=\"/m/leases/lease-A\"", ">去確認<"],
+    ["href=\"/m/leases/new?roomId=D&amp;tenantId=t1\"", ">建立租約<"]].entries()) for (const part of parts) assert.ok(items[index].includes(part), part);
+  assert.match(html(props(rows, rooms, { todos: list.slice(0, 1) })), /href="\/m\/leases\/lease-C\/renewal"[^>]*>記下意向</);
+  const accountant = html(props(rows, { ...rooms, manage: false }, { todos: list.slice(0, 2) }, "accountant"));
+  assert.doesNotMatch(accountant, />記下意向<|>建立租約<|>看房間</);
 });
