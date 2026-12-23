@@ -3,6 +3,7 @@ import { cronAuthorized } from "@/server/cron-auth";
 import { logServerError } from "@/server/errors";
 import { runEsignDisposal } from "@/server/esign/disposal-cron";
 import { expireLeases } from "@/server/lease-expiry";
+import { purgeHelper } from "@/server/line/helper/purge";
 import { runDueIdDocuments } from "@/server/id-docs";
 
 export const dynamic = "force-dynamic";
@@ -44,9 +45,11 @@ export async function POST(request: Request) {
   if (!cronAuthorized(request.headers.get("x-cron-secret"), expected)) {
     return new NextResponse(null, { status: 404 });
   }
+  const params = new URL(request.url).searchParams;
+  const dryRun = params.get("dry_run") === "1";
+  // PLT-60: the group helper's expired rows go first and on their own. It never throws, and nothing below can skip it.
+  if (!dryRun && params.get("maintenance") === "1") await purgeHelper();
   try {
-    const params = new URL(request.url).searchParams;
-    const dryRun = params.get("dry_run") === "1";
     const expiredLeases = !dryRun && params.get("maintenance") === "1" ? await expireLeases() : 0;
     const result = await runDueIdDocuments(500, 40, dryRun);
     return NextResponse.json({ ...result, removed: result.documents, expiredLeases });
