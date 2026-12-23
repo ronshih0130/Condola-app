@@ -31,7 +31,6 @@ import { leaseTenants } from "./staff-visit-answer";
 import { tenantHomeLeases } from "./tenant-account";
 import { tenantPaymentHistory } from "./tenant-payment-history";
 import { tenantOwnLease } from "./tenant-own-lease";
-import { signerVoidedUI3 } from "./esign/signer-ui";
 import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
@@ -449,10 +448,10 @@ test("MGT-204-AC10: who can't be taken out: the main tenant, somebody who joined
   assert.equal((await one("SELECT count(*)::int AS n FROM esign_signers WHERE version_id=$1 AND id=ANY($2::uuid[])", [v3.v, [opened.s!.userId, unopened.s!.userId]])).n, 2);
   const contract = (who: Session) => new EsignFlow({ enabled: () => true }).pdf(who, v3.c, v3.v, false, 1);
   assert.ok((await contract(opened.s!)).bytes.length);
-  assert.ok(await signerVoidedUI3(unopened.s!, sent3.id), "before the removal");
+  assert.ok(await flow.signerLeaseVersion(unopened.s!, sent3.id), "before the removal");
   assert.deepEqual((await card(sent3.id)).coTenants?.remove, { [opened.contact]: "joined", [unopened.contact]: "allowed" });
   assert.deepEqual([(await remove(sent3, opened.contact)).state, (await remove(sent3, unopened.contact)).state], ["joined", "saved"]);
-  assert.equal(await signerVoidedUI3(unopened.s!, sent3.id), null);
+  assert.ok(!await flow.signerLeaseVersion(unopened.s!, sent3.id));
   await assert.rejects(contract(unopened.s!));
 
   const blocked = await lease({ status: "pending_signature", esign: "sent" }), waitingFor = await add(blocked, fresh());
