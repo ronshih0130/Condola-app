@@ -71,23 +71,23 @@ async function allOn(orgId: string) {
     ON CONFLICT (key) DO UPDATE SET value = platform_settings.value || jsonb_build_object('enabled', true, 'allowed_org_ids',
       (CASE WHEN jsonb_typeof(platform_settings.value->'allowed_org_ids') = 'array' THEN platform_settings.value->'allowed_org_ids' ELSE '[]'::jsonb END) || jsonb_build_array($2::text))`, [key, orgId]);
 }
-async function rental(name: string, start: string, end: string, status = "active") {
+async function rental(name: string, start: string, end: string, status = "active", org = ORG_ID) {
   const property = (await query<{ id: string }>(`INSERT INTO properties (org_id, name, country_code, currency, timezone)
-    VALUES ($1, $2, 'TW', 'TWD', 'Asia/Taipei') RETURNING id::text`, [ORG_ID, name])).rows[0].id;
-  const unit = (await query<{ id: string }>("INSERT INTO units (org_id, property_id, label, rental_mode) VALUES ($1, $2, '2 樓', 'whole_unit') RETURNING id::text", [ORG_ID, property])).rows[0].id;
+    VALUES ($1, $2, 'TW', 'TWD', 'Asia/Taipei') RETURNING id::text`, [org, name])).rows[0].id;
+  const unit = (await query<{ id: string }>("INSERT INTO units (org_id, property_id, label, rental_mode) VALUES ($1, $2, '2 樓', 'whole_unit') RETURNING id::text", [org, property])).rows[0].id;
   const lease = (await query<{ id: string }>(`INSERT INTO leases (org_id, property_id, unit_id, target_unit_id, status, start_date, end_date, currency, rent_amount_minor, deposit_amount_minor)
-    VALUES ($1, $2, $3, $3, $4, ${start}, ${end}, 'TWD', 1200000, 0) RETURNING id::text`, [ORG_ID, property, unit, status])).rows[0].id;
+    VALUES ($1, $2, $3, $3, $4, ${start}, ${end}, 'TWD', 1200000, 0) RETURNING id::text`, [org, property, unit, status])).rows[0].id;
   const userId = await person("Synthetic tenant");
   const contact = (await query<{ id: string }>(`INSERT INTO contacts (org_id, user_id, email, is_tenant, display_name)
-    VALUES ($1, $2, $3, true, 'Synthetic tenant') RETURNING id::text`, [ORG_ID, userId, `${userId}@example.invalid`])).rows[0].id;
-  await query("INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1, $2, $3, 'primary')", [ORG_ID, lease, contact]);
-  return { property, unit, lease, contact };
+    VALUES ($1, $2, $3, true, 'Synthetic tenant') RETURNING id::text`, [org, userId, `${userId}@example.invalid`])).rows[0].id;
+  await query("INSERT INTO lease_parties (org_id, lease_id, contact_id, role) VALUES ($1, $2, $3, 'primary')", [org, lease, contact]);
+  return { org, property, unit, lease, contact };
 }
-async function bill(at: { property: string; lease: string }, due: string) {
+async function bill(at: { org: string; property: string; lease: string }, due: string) {
   const id = (await query<{ id: string }>(`INSERT INTO invoices (org_id, property_id, lease_id, invoice_number, currency, issue_date, due_date, period_start, status)
-    VALUES ($1, $2, $3, $4, 'TWD', current_date, ${due}, date_trunc('month', current_date)::date, 'open') RETURNING id::text`, [ORG_ID, at.property, at.lease, randomUUID()])).rows[0].id;
+    VALUES ($1, $2, $3, $4, 'TWD', current_date, ${due}, date_trunc('month', current_date)::date, 'open') RETURNING id::text`, [at.org, at.property, at.lease, randomUUID()])).rows[0].id;
   await query(`INSERT INTO invoice_lines (org_id, invoice_id, line_no, charge_type, description, quantity, unit_amount_minor, amount_minor)
-    VALUES ($1, $2, 1, 'rent', 'Synthetic rent', 1, 1200000, 1200000)`, [ORG_ID, id]);
+    VALUES ($1, $2, 1, 'rent', 'Synthetic rent', 1, 1200000, 1200000)`, [at.org, id]);
 }
 /** Every list of 今天 has rows: bills late, payment reports, rentals ending, repairs, a message, bank lines, month close,
  * a signing for the administrator and a failed signing invitation. */
@@ -275,6 +275,19 @@ test("別家公司的人看不到這家的任何一列", async () => {
   const inside = await same({ ...outsider.session, orgId: ORG_ID, liveOrgId: ORG_ID }, "a session naming this company");
   for (const key of ["payments", "rentals", "overdue", "repairs"] as const) assert.notEqual(inside.turns[key]?.state, "ready", key);
   assert.deepEqual(inside.interim, { tickets: 0, rooms: 0, occupied: 0 });
+});
+
+test("練習區，以及還沒開練習區的人：和以前一樣", async () => {
+  const { session } = staff.admin;
+  await same({ ...session, needsSandbox: true }, "no sandbox yet");
+  const sandbox = (await query<{ id: string }>(`INSERT INTO organizations (name, country_code, default_currency, environment, live_org_id)
+    VALUES ('Synthetic sandbox', 'TW', 'TWD', 'sandbox', $1) RETURNING id::text`, [ORG_ID])).rows[0].id;
+  await allOn(sandbox);
+  await query("INSERT INTO org_members (org_id, user_id, role, status) VALUES ($1, $2, 'admin', 'active')", [sandbox, session.userId]);
+  await bill(await rental("練習路", "current_date - 300", "current_date + 20", "active", sandbox), "current_date - 9");
+  const practice = await same({ ...session, orgId: sandbox, environment: "sandbox" }, "sandbox");
+  assert.ok(practice.turns.overdue.state === "ready" && practice.turns.overdue.others.length === 1);
+  await same({ ...session, orgId: sandbox }, "a session that names the wrong environment");
 });
 
 test("今天的開關關閉時和以前一樣；開關讀不到時每張清單自己說讀不到", async () => {
