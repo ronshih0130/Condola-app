@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { Client } from "pg";
 import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TenantBillDetails } from "../components/v3/tenant/home";
@@ -291,17 +292,18 @@ for (const way of all) for (const [amount, due] of [[DEPOSIT, 0], [PART, REST]])
 });
 
 test("MGT-224-AC4: a receipt that arrives while the bill is being made is saved after it and counts for the bill's deposit", async () => {
-  const lease = await newLease(), c = await h.begin();
+  const lease = await newLease(), c = new Client({ connectionString: process.env.DATABASE_URL });
   let bill: string | null = null;
+  await c.connect();
   try {
-    await c.query("RESET ROLE");
+    await c.query("BEGIN");
     bill = await issueMoveInInvoice(c, lease, USERS.admin);
     const saving = record(lease, PART);
     saving.catch(() => {});
     await holdsUp((await c.query("SELECT pg_backend_pid() AS pid")).rows[0].pid);
     await c.query("COMMIT");
     await saving;
-  } finally { await h.close(c); }
+  } finally { await c.query("ROLLBACK").catch(() => {}); await c.end(); }
   assert.deepEqual((await h.db.query("SELECT amount_minor::text AS amount FROM invoice_lines WHERE invoice_id=$1 AND charge_type='deposit'", [bill])).rows, [{ amount: String(DEPOSIT) }]);
   assert.deepEqual(await tab(lease), { open: "0", unrecorded: String(REST), bill: null });
 });
@@ -350,8 +352,8 @@ test("MGT-224-AC5: void the part from before the signing: it is open. Void the p
 });
 
 /** Only an imported lease's agreed deposit can be corrected after it began (MGT-201). Here just the amounts change, without that lease's own checks. */
-const agree = (leaseId: string, rent: number, deposit: number) => h.db.query(`BEGIN; SET LOCAL session_replication_role=replica;
-  UPDATE leases SET rent_amount_minor=${rent}, deposit_amount_minor=${deposit} WHERE id='${leaseId}'; COMMIT`);
+const agree = (leaseId: string, rent: number, deposit: number) => h.db.query(`BEGIN; ALTER TABLE leases DISABLE TRIGGER USER;
+  UPDATE leases SET rent_amount_minor=${rent}, deposit_amount_minor=${deposit} WHERE id='${leaseId}'; ALTER TABLE leases ENABLE TRIGGER USER; COMMIT`);
 /** 14,000 before the signing and 6,000 on the bill, then something changes. After every step: what is open on no bill, what still comes with
  * the bill, and whether staff are asked to record it. The two amounts are always what is agreed minus everything recorded. */
 type Step = [does: string, run: (lease: string, first: string) => Promise<unknown>, open: number, unrecorded: number, asks: boolean, agreed?: number];
