@@ -42,6 +42,7 @@ export const ERRORS: Record<string, string> = {
   "errors.expensePayerApprove": "i_expense_payer_approve",
   "errors.expenseVoid": "i_expense_void_done",
   "errors.expenseLocked": "i_expense_locked",
+  "errors.expenseCategoryLocked": "i_expense_category_locked",
   "errors.ownerReplace": "i_owner_replace",
   "errors.expenseState": "i_expense_state",
   "errors.reportRange": "i_report_range",

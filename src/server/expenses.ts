@@ -31,23 +31,9 @@ export function expenseCanBeApproved(status: string) {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** What 「計入屋主報表」 says: STATEMENT_EXPENSE_SQL, nothing else. A repair's own status decides nothing, so it isn't asked (MGT-218-AC4). */
 export function expenseCountsOnStatement(status: string, billTo: string) {
   return billTo === "owner" && (STATEMENT_EXPENSE_STATUSES as readonly string[]).includes(status);
-}
-
-/**
- * A repair cost reaches the owner settlement only after the ticket is closed.
- * Expenses with no ticket are unchanged.
- */
-export function repairCostOnStatement(input: {
-  status: string;
-  billTo: string;
-  ticketId: string | null;
-  ticketStatus: string | null;
-}) {
-  if (!expenseCountsOnStatement(input.status, input.billTo)) return false;
-  if (!input.ticketId) return true;
-  return input.ticketStatus === "closed";
 }
 
 /** A month is closed when its YYYY-MM is on or before the latest month_closes row. */
@@ -153,7 +139,6 @@ export type ExpenseListRow = {
   receipt_name: string | null;
   ticket_id: string | null;
   ticket_number: string | null;
-  ticket_status: string | null;
   included: boolean;
 };
 
@@ -174,15 +159,6 @@ type ChoiceVendor = { id: string; name: string };
 
 function day(value: string) {
   return value.slice(0, 10);
-}
-
-function asIncluded(row: { status: string; bill_to: string; ticket_id: string | null; ticket_status: string | null }) {
-  return repairCostOnStatement({
-    status: row.status,
-    billTo: row.bill_to,
-    ticketId: row.ticket_id,
-    ticketStatus: row.ticket_status,
-  });
 }
 
 async function setReason(client: Client, reason: string) {
@@ -308,7 +284,7 @@ const LIST_SQL = `SELECT e.id::text, e.property_id::text, p.name AS property_nam
             e.currency, e.amount_minor::text, e.incurred_on::text, e.report_month::text, e.period_start::text,
             CASE WHEN e.report_month IS NOT NULL THEN ${reportStartSql("e.org_id", "e.property_id", "e.currency", "e.incurred_on")} END AS report_start, e.status::text, e.bill_to::text,
             c.display_name AS vendor_name, f.file_name AS receipt_name,
-            e.ticket_id::text, t.ticket_number::text AS ticket_number, t.status::text AS ticket_status
+            e.ticket_id::text, t.ticket_number::text AS ticket_number
        FROM expenses e
        JOIN properties p ON p.id = e.property_id
        LEFT JOIN units u ON u.id = e.unit_id
@@ -322,12 +298,7 @@ function mapRow(row: Omit<ExpenseListRow, "included" | "incurred_on"> & { incurr
   return {
     ...row,
     incurred_on,
-    included: asIncluded({
-      status: row.status,
-      bill_to: row.bill_to,
-      ticket_id: row.ticket_id,
-      ticket_status: row.ticket_status,
-    }),
+    included: expenseCountsOnStatement(row.status, row.bill_to),
   };
 }
 
@@ -552,10 +523,10 @@ export async function updateExpense(session: Session, expenseId: string, input: 
       fields.amount !== Number(current.amount_minor) ||
       incurred !== current.incurred_on ||
       fields.propertyId !== current.property_id;
-    // Utilities are paid out of the money for utilities first (CALC-S3), so moving a cost into or out of them changes the report too.
-    const otherOrder = (fields.category === "utility") !== (current.category === "utility");
-    if ((financial || otherOrder) && (await onIssuedStatement(client, session.orgId, expenseId))) {
-      throw new FlowError("errors.expenseLocked");
+    // MGT-218-AC6: utilities are paid from the money for utilities first (CALC-S3), so moving a cost into or out of them changes the owner's amount too.
+    const utilityChange = (fields.category === "utility") !== (current.category === "utility");
+    if ((financial || utilityChange) && (await onIssuedStatement(client, session.orgId, expenseId))) {
+      throw new FlowError(financial ? "errors.expenseLocked" : "errors.expenseCategoryLocked");
     }
     const vendorId = await vendorIdFor(client, session.orgId, fields.vendorName);
     const receiptId = fields.receiptName ? await insertReceipt(client, session, fields.receiptName) : null;

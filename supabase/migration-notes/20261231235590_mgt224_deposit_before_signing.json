@@ -1,0 +1,4 @@
+{
+  "addOnly": true,
+  "reason": "MGT-224 (CoS 2026-12-23): a deposit recorded before the signing is not billed again by the first bill. One private table, app.mgt224_bill_receipts (RLS on, no grants), and four functions for service_role: the deposit of a first bill, the list of records a bill took off, what bills took off, and where the deposit stands. No existing function, table, policy, trigger, data or flag changes. The app version before this one keeps working."
+}

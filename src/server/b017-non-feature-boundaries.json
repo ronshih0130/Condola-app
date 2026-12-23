@@ -60,16 +60,16 @@
     "sha256": "7a473f66fedbf075fa0f956d172b694649955b80e406a5a6631adf6e30b550c9"
   },
   "src/server/auth-actions.ts#actionSecondFactor": {
-    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it",
-    "sha256": "d5affc6b68753e7ba9dbd6c8101387d7b7e3616eeb0944976eb09e461cdc4c21"
+    "reason": "Establish identity; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: a waiting person returns to sign-in with the wait message, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it; re-reviewed 2026-12-23: a step that is over leads back to sign-in with the existing sentence, and a busy account with the existing try-again sentence; no new authority",
+    "sha256": "265419feaf854b5b90615cff49db0b08a302cccd40e9e596cf2cbc0d4af29119"
   },
   "src/server/auth-actions.ts#actionForgot": {
     "reason": "Recover identity; re-reviewed 2026-12-22: only adds the used-up test-mail answer, which does not depend on an account, no new authority",
     "sha256": "9949f4f87d4d1595a83f49cf5743f5dcbe601fedb6b1f8298af0b10bda996141"
   },
   "src/server/auth-actions.ts#actionReset": {
-    "reason": "Recover identity",
-    "sha256": "572cb5b6111ad79fcc2e23c81bcd15b9726211068462962e8410b582381162ee"
+    "reason": "Recover identity; re-reviewed 2026-12-23: tells the sign-in page whether the person's other sessions ended",
+    "sha256": "e0252d56318d68585b8e0ac81aa1bafb029e5b6e785540428e61c05e4c230694"
   },
   "src/server/auth-actions.ts#actionClearBackup": {
     "reason": "Recovery cookie only",
@@ -144,8 +144,8 @@
     "sha256": "80a057668feed920f7a41e61f9f61bbc829b4ae06101d1484dd40408d77f5fe5"
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
-    "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved.",
-    "sha256": "e2c37ab2ac82bb4b35fe18d90d0ed57d55043b9417b2e00b4db380f20d881fb2"
+    "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved. MGT-205-AC3: one more bearer reader (app.b088_vendor_recorded, a boolean only) so the page can name the company that wrote the tenant's times down; no staff or tenant name. VEN-29-AC6 (2026-12-22): the phone record also carries the opaque id of the latest reopen, from the same visit reader. While a reopened case waits for the tenant's new answer (app.b088_vendor_waits, the same bearer) the page shows only that, with no picker and no phone.",
+    "sha256": "40d9424c0c73c1ac6bdd0645ee10530b995da816183a7f296144b6b6f6c34bf0"
   },
   "src/app/api/vendor-jobs/case-decision/route.ts#POST": {
     "reason": "B-105 vendor bearer authority via the service-only app.b105_vendor_decide gateway (token-only admission, vendor_job_v3); no member session",
@@ -188,8 +188,8 @@
     "sha256": "bfde3408bcae324c92bd16656e313c30db94a2ecda4d07459cb04212b533e3f5"
   },
   "src/server/signup-actions.ts#actionStartSignup": {
-    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "5121c2a4b2b25c959cc20ea4d9b46464f49439c017961b09651b5627829eead0"
+    "reason": "Public signup or firm creation before staff membership exists; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: when only signing in has to wait, the person goes to sign-in with the existing try-again sentence; no new authority",
+    "sha256": "080519d3fb1f6da0f4136dead50887ffb292992387e45d081f6b34c39086910d"
   },
   "src/server/signup-actions.ts#actionResendSignup": {
     "reason": "Public signup or firm creation before staff membership exists",
@@ -232,8 +232,8 @@
     "sha256": "511c1f939a172054f87461ae7874ba1abdd55d89516aaa3681bac38e94b8b4e7"
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady; re-reviewed 2026-12-22 for PLT-75: a line-<slot> address opens the sealed invitation from this browser's own HttpOnly cookie, the sign-out link keeps that address, and without the cookie it goes to login): no new authority, read or write. PLT-75 re-reviewed 2026-12-22, the sealed cookie alone resolves an alias, the fixed failure hint only changes retry presentation, and legacy sign-out and form errors preserve the alias. AC7 adds a display-only prompt on a recovered invitation and generic guidance without an invitation lookup if recovery is lost. The account mismatch guard is unchanged. OWN-37-AC4 re-reviewed 2026-12-22: a ready 3.0 invitation that was sent with a signing that is still open also shows that signing's property and deadline to the holder of the link (describeInviteSigning, server/signing-invite.ts), read only from the signing the server bound to it; no name, rent, lease date, file or other signer, no write and no staff authority.",
-    "sha256": "aa62e92e3279dc332b54b54983d25efebffcc386cc8895c11e5826ea53eb6f8b"
+    "reason": "Spec-Change: Brand 4.0 look behind brand_v4 (company) and BRAND_V4_PUBLIC (links without a company); same reads, checks, redirects and forms. Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady; re-reviewed 2026-12-22 for PLT-75: a line-<slot> address opens the sealed invitation from this browser's own HttpOnly cookie, the sign-out link keeps that address, and without the cookie it goes to login): no new authority, read or write. PLT-75 re-reviewed 2026-12-22, the sealed cookie alone resolves an alias, the fixed failure hint only changes retry presentation, and legacy sign-out and form errors preserve the alias. AC7 adds a display-only prompt on a recovered invitation and generic guidance without an invitation lookup if recovery is lost. The account mismatch guard is unchanged. OWN-37-AC4 re-reviewed 2026-12-22: a ready 3.0 invitation that was sent with a signing that is still open also shows that signing's property and deadline to the holder of the link (describeInviteSigning, server/signing-invite.ts), read only from the signing the server bound to it; no name, rent, lease date, file or other signer, no write and no staff authority.",
+    "sha256": "6712a47e6e3de6a355ab2b763ad8e7a93a8580a3eafeaa14211b97d83ff04493"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
     "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority; Brand 4.0 (2026-12-22) reads the same organization's brand switches after the existing redirects, with or without the marker, and only draws the same form in the 4.0 look",
@@ -248,12 +248,48 @@
     "sha256": "7f7c6fa41e7fa55c89670294e73c7ff571c28aec1386e1a876e48538756e67fb"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority; re-reviewed 2026-12-22 for PLT-77-AC5: a signed-in account without a session, whose last access was a cancelled join, is sent from a bare /login to /no-access; the read takes only the caller's own signed-in account, grants nothing and fails open to the sign-in form; Brand 4.0 (2026-12-22) also draws the second step and its set-up, after that check: same action and fields; the backup codes use the same action to clear their cookie and now stay on screen until the person leaves; no new authority",
-    "sha256": "1074040f0a03abc08544e65e9422c805d07726aba98a526e45ae6c03ed843f62"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority; re-reviewed 2026-12-22 for PLT-77-AC5: a signed-in account without a session, whose last access was a cancelled join, is sent from a bare /login to /no-access; the read takes only the caller's own signed-in account, grants nothing and fails open to the sign-in form; Brand 4.0 (2026-12-22) also draws the second step and its set-up, after that check: same action and fields; the backup codes use the same action to clear their cookie and now stay on screen until the person leaves; no new authority; re-reviewed 2026-12-23: one more sentence after a reset, chosen by the address only",
+    "sha256": "4ff44c56a4be3a5a11436c3696a60e7d3f5ad17fae66bf49698dc97e37ef7a7b"
   },
   "src/app/m/account/page.tsx#AccountPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (guardEffectiveSession(session, null) first); F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
-    "sha256": "6561aaa96f9c3f11beca5c38deef8fe38e8dfa28e03d16f944c691a05fffe04f"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (every read by the session's own user id; no role and no company data; re-reviewed 2026-12-22); an open two-step set-up is read by its cookie and the session's own user id; F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions; re-reviewed 2026-12-23: one more sentence after a password change, chosen by the address only",
+    "sha256": "92922c135b82d54207433133f65415fe8892a19e07cd3d93178d552c508da921"
+  },
+  "src/app/api/auth/sign-out/route.ts#POST": {
+    "reason": "Account identity: always permit leaving; reviewed 2026-12-22: reads no role and no company data; ends only the sessions of the person whose own session cookie is sent (endSession in src/server/auth.ts), clears this browser's cookies and goes to the sign-in page or back to the same invitation",
+    "sha256": "fa3f01cdd984a4b7382e724b49e22a1c215d0055fefadbe43558492a3d4edc3b"
+  },
+  "src/server/auth-actions.ts#actionSignOut": {
+    "reason": "Account identity: always permit leaving; reviewed 2026-12-22: reads no role and no company data; ends only the sessions of the person whose own session cookie is sent (endSession in src/server/auth.ts), clears this browser's cookies and goes to the sign-in page",
+    "sha256": "85ed3f79b896ba023b5937ac8e9eb22a4d3da03243763aa360d2b5ade05194fb"
+  },
+  "src/server/auth-actions.ts#actionChangePassword": {
+    "reason": "Account identity: the signed-in person's own account, no company data, no permission given; reviewed 2026-12-22: the person comes from the session, never from the form; the current password is required and the other devices are signed out (changePassword in src/server/auth.ts); re-reviewed 2026-12-23: tells the page whether the person's other sessions ended",
+    "sha256": "074b5286d2131eb8aaeb32541356e515d4028dfeb0ffc7271737cb29364f2534"
+  },
+  "src/server/auth-actions.ts#actionBeginMfa": {
+    "reason": "Account identity: the signed-in person's own account, no company data, no permission given; reviewed 2026-12-22: the person comes from the session, never from the form; opens a two-step set-up for that person only; refused where the company requires two-step sign-in and it is already on (beginMfa)",
+    "sha256": "58d1ab5660476df825b0f3ade46720adec6f3eba72a01f9332aeefac8c3d3a44"
+  },
+  "src/server/auth-actions.ts#actionConfirmMfa": {
+    "reason": "Account identity: the signed-in person's own account, no company data, no permission given; reviewed 2026-12-22: the person comes from the session, never from the form; needs that person's own set-up and a right code, with the limit on tries (confirmMfa)",
+    "sha256": "20ca9b26dfd969a75bd302c2040546f922ebb565ee4fa2000e560a5a83fe7398"
+  },
+  "src/server/auth-actions.ts#actionDisableMfa": {
+    "reason": "Account identity: the signed-in person's own account, no company data, no permission given; reviewed 2026-12-22: the person comes from the session, never from the form; refused where the company requires two-step sign-in (disableMfa)",
+    "sha256": "f36c719813e5072cfccb65908274993d3b475fc5664abb68c13d61cc04996ef4"
+  },
+  "src/server/auth-actions.ts#actionRevokeSession": {
+    "reason": "Account identity: the signed-in person's own account, no company data, no permission given; reviewed 2026-12-22: the person comes from the session, never from the form; ends one session only if it belongs to that person (revokeSession)",
+    "sha256": "15245db793dbb513ad5ed92eebd548a23349898b8c28e3adbeb2f3731eacdb71"
+  },
+  "src/server/auth-actions.ts#actionRevokeOthers": {
+    "reason": "Account identity: the signed-in person's own account, no company data, no permission given; reviewed 2026-12-22: the person comes from the session, never from the form; ends that person's other sessions (revokeOtherSessions)",
+    "sha256": "ad3df49921e4368edb58bba5ae3067fffe31d6c5c7fd7c1ad5c5458c90e9809a"
+  },
+  "src/server/staff-profile-actions.ts#actionSaveStaffDisplayName": {
+    "reason": "Account identity: the signed-in person's own account, no company data, no permission given; reviewed 2026-12-22: the person comes from the session, never from the form; saves that person's display name only; another field in the form is refused, and saveStaffProfile checks the membership, the session and the version again inside its transaction",
+    "sha256": "4e210113b65aa07d0195aa1511c425def9c909cdb83e6ce095ee556fe44ff34f"
   },
   "src/app/signup/firm/page.tsx#FirmPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
@@ -268,16 +304,16 @@
     "sha256": "2446825051fcbb25b25d505f8cefc6a78eed4889efa56a693d2970df75cdda6a"
   },
   "src/server/auth.ts#changePassword": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "eeb4bad957ee4f88992b87abb5ef16a14f256f947240c5ce06ae9f11b40cecde"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: the other sessions and the person's open two-step set-ups end in one transaction (endSessionsOn), by the session's own user id; re-reviewed 2026-12-23: the same ending of the other sessions, tried once more on a new connection when the database gave no answer; and the answer says whether they ended",
+    "sha256": "895a4b1f3b4e1dc20a73808787eed0269cfe871c0941d872ae4d584c710e5071"
   },
   "src/server/auth.ts#beginMfa": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants",
-    "sha256": "ce7d495d3bd75b07b6b46682b0c4e34a4393e0a3e3ca227237b1c45bf623ebab"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: a set-up opens only from the person's own valid session, no new authority; re-reviewed 2026-12-23: the same insert, in a transaction that holds the person's own row first, no new authority",
+    "sha256": "59d987e52c407ef2bfd8d7c8a26ae3cda66fb194d931470bed47499c79f76b5a"
   },
   "src/server/auth.ts#confirmMfa": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-22: also reads the new form of the challenge cookie; the session user, purpose and code checks are unchanged; re-reviewed 2026-12-22: the person's own wrong-code count is checked before the code, no new authority",
-    "sha256": "40e9f5b273d0cd1d0de3e03bd7eaa223e8e9617b4e340f80010539a7c7005624"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-22: also reads the new form of the challenge cookie; the session user, purpose and code checks are unchanged; re-reviewed 2026-12-22: the person's own wrong-code count is checked before the code, no new authority; re-reviewed 2026-12-23: the person's own set-up is used up and switched on in one statement, no new authority; re-reviewed 2026-12-23: the same statement, in a transaction that holds the person's own row first, no new authority",
+    "sha256": "426fe30c2f8beafc1e4bfe7b8c47ad48fdf43053207b8ca7e0c226d521401aca"
   },
   "src/server/auth.ts#disableMfa": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants",
@@ -344,8 +380,8 @@
     "sha256": "0ddd9ba58846da8ffb49009a5adccf7957f769dfa8f1a7424d8b3ad39d916fa7"
   },
   "src/app/v/[token]/page.tsx#VendorJobPage": {
-    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only. B095 R13: current admitted vendor visit read for picker/status; no staff session or broader write. B-119 B4: passes the read's optional proxy {recordedOn} date to the case view; no new read, gate or authority. Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Pins the earlier RM-REOPEN page change at 25819ca0. The reopen fact read uses the current B105 bearer job, and the scheduling fallback uses the existing B098 bearer phone admission. Both are token-scoped reads. Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a) and timezone fix. The same bearer can receive the latest same-contact reopen facts while awaiting acceptance, with the admitted property timezone. PLT-55-AC13 adds only the v3 token notification tab link after loadVendorJob and vendorTokenBrand; the destination re-admits the bearer and provides no account session or preferences. VEN-01: passes the already-allowlisted job.description (shared text only, enhanced path, after sharing approval) to the case view; the heading drops job.title, which is always empty there. No new read, authority or write. J5.3 renders the same admitted job address and contact window inside the shared writable case only. The agreed start comes from the existing case visit. No change to admission, readers or writes. J5.3 review: owner_wait also calls the existing token-scoped loadVendorVisit, only for the 約定到場 row; its read error stays open-stage only. No new read, authority or write.",
-    "sha256": "268d6b15065b9cb6d94c52421311da138942892a20bd96d1f6edc08cf527b342"
+    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only. B095 R13: current admitted vendor visit read for picker/status; no staff session or broader write. B-119 B4: passes the read's optional proxy {recordedOn} date to the case view; no new read, gate or authority. Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Pins the earlier RM-REOPEN page change at 25819ca0. The reopen fact read uses the current B105 bearer job, and the scheduling fallback uses the existing B098 bearer phone admission. Both are token-scoped reads. Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a) and timezone fix. The same bearer can receive the latest same-contact reopen facts while awaiting acceptance, with the admitted property timezone. PLT-55-AC13 adds only the v3 token notification tab link after loadVendorJob and vendorTokenBrand; the destination re-admits the bearer and provides no account session or preferences. VEN-01: passes the already-allowlisted job.description (shared text only, enhanced path, after sharing approval) to the case view; the heading drops job.title, which is always empty there. No new read, authority or write. J5.3 renders the same admitted job address and contact window inside the shared writable case only. The agreed start comes from the existing case visit. No change to admission, readers or writes. J5.3 review: owner_wait also calls the existing token-scoped loadVendorVisit, only for the 約定到場 row; its read error stays open-stage only. No new read, authority or write. VEN-29-AC6 (2026-12-22): one more token-scoped read, app.b088_vendor_waits (service only, the same B105 bearer job), answers true or false: the reopened case waits for the tenant's new answer. Then the page says so and has no link to a visit time. No new authority or write.",
+    "sha256": "a395bc94198bbaec3e045b208dfec2deb5b67755f1b63dfaf4ee42321bf5eb6b"
   },
   "src/server/notification-center.ts#centerVendorAdmission": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role",
@@ -728,8 +764,8 @@
     "sha256": "fc860056791d5716360f2a2eaa5b4d829fe222b3d33e70657ab0ecdb7db172f7"
   },
   "src/server/signup-v3.ts#startSignupV3": {
-    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority",
-    "sha256": "79fdb631480383613421bea2906fb8344d0c1980044980087a9372adb98bade9"
+    "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: when only signing in has to wait, the person goes to sign-in with the existing try-again sentence; no new authority",
+    "sha256": "87bb24132c88ba8d8907e9968c8c99a0f3cf9b656b08e5bca91491cbbcb6d9ba"
   },
   "src/server/signup-v3.ts#resendSignupV3": {
     "reason": "MGT-159/161 company signup identity establishment or own masked pending status only; new acquisition actions gate before input, create uses verified identity and cohort lock. No business access exemption.",
@@ -822,6 +858,11 @@
   "src/server/b071-renewal-save.ts#recordRenewalCreated": {
     "reason": "MGT-130 AC6 private transaction helper: opaque DB handoff id, called only inside createLease with effective leases.edit and archive ancestry admission. Same-connection service RPC repeats scope/session/consent/flags/native/effective authority, locks the private handoff and validates actor, expiry, terms and replay. No standalone route; B071 source/provenance tests cover its calls.",
     "sha256": "82dbcf7ba9388f75c4fe6b4b627e3da70f28b6528bfd563636d22aa2b558b7a4"
+  },
+  "src/app/(line)/liff/sheet/route.ts#GET": {
+    "classification": "identity-establishment",
+    "reason": "PLT-78-AC4: the PLT-34-AC4 entry for the second LIFF app, 404 without its setting; gate before input, browser/session proof and current tenant authority; one tenant page, no flow, invitation or handoff",
+    "sha256": "a70666c1d9ad2af5da29a260fb8d8fccca2c09fec2ea35c1b98036be36bf3a7e"
   },
   "src/app/(line)/liff/route.ts#GET": {
     "classification": "identity-establishment",

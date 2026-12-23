@@ -8,7 +8,7 @@ import { tx } from "./db";
 import { governCustomRole } from "./b017-custom-role-governance";
 import { closeStatus, monthCloseReadiness, type CloseChecks } from "./b3-month-close";
 import { closeMonth, generateStatement, recordPayment, reversePayment } from "./domain";
-import { createExpense, updateExpense } from "./expenses";
+import { createExpense } from "./expenses";
 import { FlowError } from "./errors";
 import { canRecoverStatement, ownerNetLedgerView, recordStatementVersion } from "./owner-net-ledger";
 import { recordOwnerTransfer, reverseOwnerTransfer } from "./owner-transfers";
@@ -413,20 +413,6 @@ test("AC1: an earlier month without its report and without a fee setting names t
   assert.deepEqual((await c.says(dec, c.admin)).problems, [["fee", "me", nov]]);
   await c.setFee(o.id);
   assert.deepEqual((await c.says(dec)).problems, [["earlier", "me", nov]]);
-});
-
-test("an expense in a report can't be moved into or out of the utilities, which are paid from other money; another category is only a name", async () => {
-  const c = await company(), o = await c.owner(`${nov}-01`), draft = { propertyId: o.property, amountText: "1000", incurredOn: `${nov}-10` };
-  const [repair, utility] = await Promise.all(["repair", "utility"].map((category) => createExpense(c.accountant, { ...draft, category, requestId: randomUUID() })));
-  await updateExpense(c.accountant, repair.expenseId, { ...draft, category: "utility" });
-  await updateExpense(c.accountant, repair.expenseId, { ...draft, category: "repair" });
-  await c.issue(o.id, nov);
-  const before = await books(c.org), LOCKED = refused("errors.expenseLocked");
-  await assert.rejects(updateExpense(c.accountant, repair.expenseId, { ...draft, category: "utility" }), LOCKED);
-  await assert.rejects(updateExpense(c.accountant, utility.expenseId, { ...draft, category: "repair" }), LOCKED);
-  await updateExpense(c.accountant, repair.expenseId, { ...draft, category: "cleaning" });
-  assert.equal(await books(c.org), before);
-  assert.deepEqual((await db.query("SELECT category FROM expenses WHERE org_id=$1 ORDER BY category", [c.org])).rows.map((row) => row.category), ["cleaning", "utility"]);
 });
 
 test("a tick for a report that can be read after all isn't kept", async () => {

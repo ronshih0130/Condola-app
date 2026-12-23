@@ -646,7 +646,7 @@ flags:
     ring: internal
     global_kill: "CUSTOM_ROLES_ORG_ALLOWLIST absent/malformed/without selected org disables runtime admission without SQL; admitted orgs additionally require platform_settings.custom_roles.enabled strict boolean true and valid allowed_org_ids containing selected org"
     org_override: "organizations.feature_flags.custom_roles must be strict boolean true; SQL gateways independently repeat and lock both durable gates"
-    activation: "OFF; deployment admission list must be provisioned before durable opt-in and removed only after durable disable; local synthetic validation only"
+    activation: "OFF; not for any company before removing a member and a LINE sign-in or join of the same person can no longer clash; deployment admission list must be provisioned before durable opt-in and removed only after durable disable; local synthetic validation only"
 
   notification_events_v2:
     owner: Ron
@@ -825,7 +825,7 @@ flags:
     ring: internal
     global_kill: "platform_settings.tenant_visit requires boolean true enabled and an allowed_org_ids array containing the organization; missing or malformed is OFF (seeded OFF by 20261121150000_b088_ten_visit.sql)"
     org_override: "organizations.feature_flags.tenant_visit must be boolean true; effective brand_v3 (with brand_v2) must also be on (PR-008: both flags ON)"
-    activation: "B-088 TEN-VISIT (TEN-56-AC1…AC4, AC9): the tenant visit choice on 新增報修 (在家 + slots / 授權進入), 取消授權進入, and the tenant's 「可以」 / 「換個時間」 answer to a vendor-proposed time, plus the RT-REPAIR / RT-HOME time lines. OFF: the 3.0 報修 pages are exactly the B-090 read parts (today's form, four steps, no visit read); the three server actions 404 before reading any form field; app.b088_* writers answer rejected_disabled and the reader NULL; nothing is written. The question is inert on real orgs until B-095 (vendor 約時間) and repair approvals + vendor dispatch are on. 0 outbound. Activation Ron decides (CEO Q5 ruling 2026-11-21 16:55 PST); rollback = platform_settings / org override to OFF (rows kept); B-095 S1: a time recorded as agreed by phone (vendor or staff) reads as agreed (app.b088_time_state); B-095's writers need tenant_visit AND vendor_job_v3, and while both are ON the legacy vendor proposal path is closed, so turn the two ON together (OQ-B095-2)"
+    activation: "B-088 TEN-VISIT (TEN-56-AC1…AC4, AC9): the tenant visit choice on 新增報修 (在家 + slots / 授權進入), 取消授權進入, and the tenant's 「可以」 / 「換個時間」 answer to a vendor-proposed time, plus the RT-REPAIR / RT-HOME time lines. OFF: the 3.0 報修 pages are exactly the B-090 read parts (today's form, four steps, no visit read); the three server actions 404 before reading any form field; app.b088_* writers answer rejected_disabled and the reader NULL; nothing is written. The question is inert on real orgs until B-095 (vendor 約時間) and repair approvals + vendor dispatch are on. 0 outbound. Activation Ron decides (CEO Q5 ruling 2026-11-21 16:55 PST); rollback = platform_settings / org override to OFF (rows kept); B-095 S1: a time recorded as agreed by phone (vendor or staff) reads as agreed (app.b088_time_state); B-095's writers need tenant_visit AND vendor_job_v3, and while both are ON the legacy vendor proposal path is closed, so turn the two ON together (OQ-B095-2). Needs vendor_job_v3: without it the company's repair page has no 「來訪」 block, so staff don't see an answer to a repair that was never reopened"
 
   tenant_mobile_required:
     owner: PE
@@ -844,6 +844,15 @@ flags:
     global_kill: "no platform_settings row; effective only while today_dash is ON for the organization (app.b042_flag_on), so today_dash OFF disables it"
     org_override: "organizations.feature_flags.today_dash_vacant must be boolean true; missing or non-boolean is OFF (src/server/b3-rental-turns.ts rentalGates, coalesce false)"
     activation: "Brand 3.0 今天 rental-turn reader (app #156): adds the vacant-unit turn section. Registered doc-only (QA batch re-review 11/15, 低優先); OFF everywhere. Hosted activation only with today_dash, per-flag QA verdict and CEO exact-SHA GO, other organizations Tier 3; 0 real outbound; rollback = org override to OFF. Owner and expiry are assumptions pending Ron"
+
+  today_pipeline:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.today_pipeline enabled must be boolean true and allowed_org_ids an array containing the organization; no row is seeded, so a missing or malformed row is OFF (src/server/company-switches.ts, DAILY_OPS_FLAG_SQL)"
+    org_override: "organizations.feature_flags.today_pipeline must be JSON boolean true; a failed lookup is OFF"
+    activation: "MGT-193: the 3.0 今天 sends the statements of one read transaction together (pg's `pipeline` option) instead of one by one. Same statements, order, roles, row rules and rows; only the waiting differs. OFF: one by one. Read on every page load, so turning it OFF needs no release. First ON = staging, to confirm that Hyperdrive and the Workers socket pass it on. 0 outbound"
 
   today_dash_msg_reply:
     owner: Ron

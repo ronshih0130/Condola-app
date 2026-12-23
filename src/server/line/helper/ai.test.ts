@@ -12,14 +12,14 @@ import { forAi, saidFields, textForAi } from "./ai-text";
 import { DANGER_ROWS, findDanger } from "./danger";
 import { NO_FIELDS, type RepairContext } from "./extract";
 import { createHelperResponder } from "./respond";
-import type { HelperStore } from "./store";
+import type { HelperDraft, HelperStore } from "./store";
 import { startsRepair } from "./words";
 
 const env = { CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: "2026-12-29T00:00:00+08:00", CRON_SECRET: "local-cron", [HELPER_AI_KEY]: "local-made-up-key" };
 const now = new Date("2026-12-22T04:00:00Z");
 type Answer = Record<string, unknown>;
 const empty: Answer = { item: null, symptom: null, started: null, slots: [] };
-type Reply = { status?: number; stop?: string; text?: string; throws?: Error; hang?: boolean };
+type Reply = { status?: number; error?: Record<string, unknown>; stop?: string; text?: string; throws?: Error; hang?: boolean };
 /** A stand-in for the model. Each call takes the next reply; the last one repeats. */
 function model(...replies: Reply[]) {
   const sent: { url: string; headers: Headers; body: string }[] = [];
@@ -28,7 +28,7 @@ function model(...replies: Reply[]) {
     sent.push({ url: String(url), headers: new Headers(init.headers), body: String(init.body) });
     if (reply.throws) throw reply.throws;
     if (reply.hang) return new Promise((_, reject) => { init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))); });
-    if (reply.status) return Response.json({ type: "error", error: { type: "api_error", message: "private detail" } }, { status: reply.status });
+    if (reply.status) return Response.json({ type: "error", error: reply.error ?? { type: "api_error", message: "private detail" } }, { status: reply.status });
     return Response.json({ id: "msg_local", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_sequence: null,
       content: [{ type: "thinking", thinking: "", signature: "local" }, { type: "text", text: reply.text ?? JSON.stringify(empty) }],
       stop_reason: reply.stop ?? "end_turn", usage: { input_tokens: 900, output_tokens: 120 } });
@@ -187,15 +187,15 @@ const ron = "U" + "a".repeat(32), roommate = "U" + "c".repeat(32), groupId = "C"
 let serial = 0;
 const say = (text: string, userId = ron) => ({ webhookEventId: `e-${++serial}`, type: "message", timestamp: now.getTime(), replyToken: "t",
   source: { type: "group", groupId, userId }, message: { id: `m-${serial}`, type: "text", text } }) as unknown as WebhookEvent;
-function group(m: ReturnType<typeof model>, spend = counter().spend) {
+function group(m: ReturnType<typeof model>, spend = counter().spend, draft: HelperDraft | null = null, log: (code: string) => void = () => {}) {
   let tenant = "", confirms = 0;
   const refuse = async () => assert.fail("not expected");
   const store: HelperStore = { greet: refuse, joined: refuse, parted: refuse, speaker: async () => "staff", redeem: refuse, saveUrgent: async () => true, left: refuse, noticeRound: async () => 0, told: refuse, presented: async () => true, unclear: async () => true, gone: refuse, answer: refuse,
-    context: async () => ({ setupId: "s", orgId: org, company: "範例物業", phone: "", isTenant: false }), entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
-    turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", reads: true, tell: false, draft: null } : null; },
+    context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: org, company: "範例物業", phone: "", isTenant: false }), entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
+    turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", reads: true, tell: false, draft } : null; },
     begin: async (_c, _g, _p, _m, text) => ({ id: "d", version: 1, text, replaced: false }), show: async () => true, press: async () => null, drop: async () => true, sayOnce: async () => true,
     confirm: async () => { confirms++; return null; } };
-  const helper = createHelperResponder({ env, now: () => now, store, log: () => {}, extract: reader(m, { spend, tryMs: 30 }) });
+  const helper = createHelperResponder({ env, now: () => now, store, log: () => {}, extract: reader(m, { spend, tryMs: 30, log }) });
   return { helper, confirms: () => confirms, async run(raw: WebhookEvent) {
     let said: readonly LineReplyMessage[] = [];
     await answerEvents([{ e: raw, fresh: true }], channel, { helper, transport: { reply: async (_t, messages) => { said = messages; return { status: "accepted" }; } } });
@@ -220,6 +220,27 @@ test("PLT-42 in the group: every failure ends in the approved button, and danger
     const m = model({ throws: new Error("off") });
     assert.ok((await group(m, counter({ reserve: async () => assert.fail("no counter for danger") }).spend).run(say(`冷氣壞了，${word}`))).includes(row.line), word);
     assert.equal(m.sent.length, 0);
+  }
+});
+
+// https://platform.claude.com/docs/en/api/errors: a limit set in the Console, the account's own monthly cap, and a billing problem.
+const SPENT: [Reply, number][] = [
+  [{ status: 400, error: { type: "invalid_request_error", message: "You have reached your specified API usage limits. private detail" } }, 1],
+  [{ status: 400, error: { type: "invalid_request_error", message: "You have reached your specified workspace API usage limits. private detail" } }, 1],
+  [{ status: 429, error: { type: "rate_limit_error", message: "You have reached your API usage limits: private detail", details: { error_code: "enforced_spend_limit_reached" } } }, 2],
+  [{ status: 402, error: { type: "billing_error", message: "private detail" } }, 1],
+];
+test("PLT-42-AC1 the money at the API is used up: the approved button at once, no draft, nothing about money, danger words still answered", async () => {
+  const asked: HelperDraft = { id: "33333333-3333-4333-8333-333333333333", version: 2, state: "ask_time", fields: { ...NO_FIELDS, item: "冷氣", symptom: "不冷" }, presented: false, hasMessage: true };
+  for (const [reply, calls] of SPENT) for (const [draft, text] of [[null, "冷氣不冷"], [asked, "看你們方便"]] as const) {
+    const logs: string[] = [], m = model(reply), g = group(m, counter().spend, draft, code => { logs.push(code); });
+    const said = await g.run(say(text));
+    assert.match(said, /要建立報修嗎？.*建立報修/, `${reply.status} ${text}`);
+    assert.doesNotMatch(said, /private detail|limit|額度|費用|US\$|為你建立此筆報修/);
+    assert.equal(m.sent.length, calls, "at most one retry"); assert.equal(g.confirms(), 0);
+    assert.deepEqual(logs, Array(calls).fill("http_error"), "a code only");
+    const row = DANGER_ROWS[0]; assert.ok((await g.run(say(`冷氣壞了，${row.words[0]}`))).includes(row.line));
+    assert.equal(m.sent.length, calls, "danger words make no call");
   }
 });
 
