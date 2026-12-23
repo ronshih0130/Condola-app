@@ -79,7 +79,8 @@ test("original page permission, invalid identity and missing resources",async()=
 });
 test("OFF route bytes/reads preserved; required Next PageProps and registry/test registration",()=>{
   const source=readFileSync("src/app/m/properties/[id]/page.tsx","utf8");
-  const stripped=source.replace(/^import \{ Suspense \}[^\n]*\nimport \{ brandV3EnabledForOrg \}[^\n]*\nimport \{ PropertyV3Page \}[^\n]*\nimport \{ PropertyLoading \}[^\n]*\n/,"")
+  // Spec-Change: Brand 4.0 — its import lines are left out too; the brand_v3 OFF bytes stay pinned.
+  const stripped=source.replace(/^import [^\n]*V4[^\n]*\n/gm,"").replace(/^import \{ Suspense \}[^\n]*\nimport \{ brandV3EnabledForOrg \}[^\n]*\nimport \{ PropertyV3Page \}[^\n]*\nimport \{ PropertyLoading \}[^\n]*\n/,"")
     .replace(/  if \(await brandV3EnabledForOrg\(session.orgId\)\) \{\n[\s\S]*?\n  \}\n/,"");
   assert.equal(createHash("sha256").update(stripped).digest("hex"),"b95446021147b5bcd88a3e2434d0a63411b7379abf71fcc03da200901ad45763");
   assert.match(source,/params: Promise</);assert.match(source,/searchParams: Promise</);assert.doesNotMatch(source,/searchParams\??[^\n]*=\s*\{/);
