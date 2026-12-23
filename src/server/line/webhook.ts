@@ -115,8 +115,10 @@ export function createWebhookPost(deps: Answering & { resolveSecret: SecretResol
         // Acquire distinct owner locks in canonical hash order, then preserve event order.
         const hashes = [...new Set(hashedEvents.flatMap(({ hash }) => hash ? [hash] : []))].sort();
         // PLT-55: before those locks, the sign-ins that wait for these people to join. A join locks its own row before the person.
-        for (const hash of hashes) for (const { e } of hashedEvents.filter(event => event.hash === hash && friendAfter(event.e.type) !== null))
-          await c.query("SELECT app.line_friend_event($1,$2,$3,$4)", [channel, hash, friendAfter(e.type), new Date(e.timestamp)]);
+        // A database without the friend check has nothing to record there, and the events go on as before.
+        const changes = hashes.flatMap(hash => hashedEvents.filter(event => event.hash === hash && friendAfter(event.e.type) !== null));
+        if (changes.length && (await c.query("SELECT to_regprocedure('app.line_friend_event(uuid,text,boolean,timestamptz)') IS NOT NULL AS present")).rows[0].present)
+          for (const { e, hash } of changes) await c.query("SELECT app.line_friend_event($1,$2,$3,$4)", [channel, hash, friendAfter(e.type), new Date(e.timestamp)]);
         for (const hash of hashes) await c.query("SELECT app.lock_line_owner('line',$1)", [hash]);
         for (const { e, hash } of hashedEvents) {
           const eventType = e.type === "block" ? "unfollow" : e.type, friend = friendAfter(e.type);
