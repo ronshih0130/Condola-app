@@ -23,6 +23,10 @@ import { getSession } from "@/server/session";
 import { ownerFeeCopy } from "@/i18n/lanes/brand-v3-owner-fee";
 import { unreportedCopy } from "@/i18n/lanes/brand-v3-unreported";
 import { listUnreportedItems } from "@/server/unreported-items";
+import { fill } from "@/i18n/lanes/brand-v3-taipower";
+import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-staff";
+import { ownerReportMarks } from "@/server/statement-corrections";
+import { displaySampleName } from "@/server/sandbox-data";
 
 export const dynamic = "force-dynamic";
 
@@ -43,9 +47,12 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
     // MGT-200-AC8: money already saved that no owner report holds.
     // Without an answer the line is left out; the reports themselves are still shown.
     v3 ? listUnreportedItems(session).catch(error => { logServerError("mgt200_unreported_line", error); return []; }) : Promise.resolve([]),
+    // MGT-198-AC5/AC8i: money that no report settles. A failed read fails the page: a missing mark would look like nothing is left to do.
+    v3 ? ownerReportMarks(session, month) : Promise.resolve(null),
   ]).catch(() => null);
   if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;
-  const [owners, statements, roster, properties, unreported] = data;
+  const [owners, statements, roster, properties, unreported, marks] = data;
+  const marked = expenseCorrectStaffCopy(session.locale);
   const transferView = can(session, "month.close") ? await ownerTransferView(session) : null;
   const canGenerate = can(session, "stmt.generate");
   const canExpense = can(session, "exp.add");
@@ -135,6 +142,13 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
         <div className="hd">
           <h3>{t("i_statement_list")}</h3>
         </div>
+        {marks?.settle.length ? <ul className="bd" data-testid="statement-settle">
+          {marks.settle.map((mark) => {
+            const back = mark.amount.startsWith("-"), amount = moneyLabel(BigInt(back ? mark.amount.slice(1) : mark.amount), mark.currency, session.locale);
+            const text = <>{mark.owner} · {displaySampleName(mark.property)} <span className="chip warn">{fill(back ? marked.toReturn : marked.toCollect, { amount })}</span></>;
+            return <li key={`${mark.expenseId}-${mark.owner}`}>{canExpense ? <Link href={`/m/expenses/${mark.expenseId}`}>{text}</Link> : text}</li>;
+          })}
+        </ul> : null}
         {roster.length === 0 ? (
           <ManagementEmptyState session={session} page="STMT" />
         ) : (
@@ -203,6 +217,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
                     <Cell label={t("i_status")}>
                       <span className={`chip ${row.generated ? "ok" : ""}`}>{row.generated ? t("i_generated") : t("i_not_generated")}</span>
                       <StatementChangedChip row={row} t={t} />
+                      {row.id && marks?.open[row.id] ? <div><span className="chip warn" data-testid="statement-open">{fill(marked.left, { amount: label(BigInt(marks.open[row.id])) })}</span></div> : null}
                     </Cell>
                     <Cell action>
                       {/* R1-STMT (screens.md:151): list rows are outline 「預覽」; generation happens on the preview page. */}

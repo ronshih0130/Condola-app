@@ -7,7 +7,7 @@ import { paymentMonthDaySql } from "./payment-report-month";
 export type CorrectedExpense = { id: string; amount_minor: string; bill_to: string };
 /** A difference from an earlier report of this owner. `amount_minor` is what is not settled by hand yet. */
 export type CorrectionFact = {
-  id: string; correction_id: string; reported_id: string; reported_month: string; property_id: string; category: string;
+  id: string; /** Counts up: the order they were made in. */ seq: string; correction_id: string; reported_id: string; reported_month: string; property_id: string; category: string;
   description: string | null; incurred_on: string; amount_minor: string;
   /** For the owner's sentences (correction-notes.ts). `difference_minor` is all of it, also what was settled by hand. */
   expense_id: string; was_minor: string; was_bill_to: string; now_minor: string; now_bill_to: string; read_before: boolean; follows: boolean;
@@ -58,7 +58,7 @@ const CORRECTIONS = `
               ORDER BY c.expense_id,c.seq DESC) x
          ) fixed ON true
          LEFT JOIN LATERAL (
-           SELECT jsonb_agg(jsonb_build_object('id',d.id,'correction_id',c.id,'reported_id',st.id,'reported_month',st.period_start,
+           SELECT jsonb_agg(jsonb_build_object('id',d.id,'seq',d.seq::text,'correction_id',c.id,'reported_id',st.id,'reported_month',st.period_start,
                     'property_id',e.property_id,'category',e.category,'description',e.description,'incurred_on',e.incurred_on,
                     'amount_minor',(d.amount_minor-coalesce(z.amount_minor,0))::text,
                     'expense_id',e.id,'was_minor',c.was_minor::text,'was_bill_to',c.was_bill_to,'now_minor',c.amount_minor::text,'now_bill_to',c.bill_to,
@@ -76,7 +76,7 @@ const CORRECTIONS = `
                        FROM app.expense_correction_differences b
                        LEFT JOIN app.expense_correction_settlements y ON y.org_id=b.org_id AND y.difference_id=b.id
                        LEFT JOIN LATERAL app.expense_correction_on_report(b.org_id,b.id) h ON true
-                      WHERE b.org_id=d.org_id AND b.statement_id=d.statement_id AND b.seq<d.seq AND h.statement_id IS DISTINCT FROM own.id),
+                      WHERE b.org_id=d.org_id AND b.statement_id=d.statement_id AND b.seq<d.seq AND (h.statement_id=own.id) IS NOT TRUE),
                     'returned_by_hand',EXISTS (SELECT 1 FROM app.expense_correction_differences b JOIN app.expense_correction_settlements y ON y.org_id=b.org_id AND y.difference_id=b.id
                       WHERE b.org_id=d.org_id AND b.statement_id=d.statement_id AND b.seq<d.seq AND y.amount_minor<0),
                     'property_name',pr.name,'unit_label',coalesce(u.label,''),'company',org.name,'bill_start',e.period_start,'bill_end',e.period_end,

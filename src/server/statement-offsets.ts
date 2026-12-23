@@ -10,6 +10,9 @@ function oldestFirst(a: Pick<Advance, "id" | "incurred_on">, b: Pick<Advance, "i
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+/** Corrections of one day stay in the order they were made in, which is how they arrive. */
+const byDay = (a: { incurred_on: string }, b: { incurred_on: string }) => a.incurred_on < b.incurred_on ? -1 : a.incurred_on > b.incurred_on ? 1 : 0;
+
 const zero = BigInt(0);
 const min = (a: bigint, b: bigint) => a < b ? a : b;
 
@@ -19,13 +22,13 @@ export type CorrectionOffset = Offset & { fromUtility: bigint; fromRent: bigint 
 
 // S1 (d): match credits to their own group's oldest positives before sorting
 // by category. A negative line stays signed, even when it exceeds the group.
-function setOff<T extends { id: string; incurred_on: string; amount_minor: string }>(sources: T[], group: (source: T) => string | null) {
+function setOff<T extends { id: string; incurred_on: string; amount_minor: string }>(sources: T[], group: (source: T) => string | null, order: (a: T, b: T) => number = oldestFirst) {
   const credits = new Map<string, bigint>();
   for (const source of sources) {
     const key = group(source), amount = BigInt(source.amount_minor);
     if (key && amount < zero) credits.set(key, (credits.get(key) ?? zero) - amount);
   }
-  return [...sources].sort((a, b) => oldestFirst(a, b)).map(source => {
+  return [...sources].sort(order).map(source => {
     const assessed = BigInt(source.amount_minor), key = group(source);
     const credit = key ? credits.get(key) ?? zero : zero;
     // Negative sources are fully applied themselves. Only positive matches
@@ -51,8 +54,9 @@ export function allocateReport<T extends Advance, C extends CorrectionSource>(re
   let remainingUtility = companyUtility;
   const expenses: Array<T & AdvanceOffset> = [], corrected: Array<C & CorrectionOffset> = [];
   const own = setOff(sources, s => s.utility_run_id).map(row => ({ ...row, put: (o: CorrectionOffset) => expenses.push({ ...row.source, ...o }) }));
-  const earlier = setOff(corrections, s => s.reported_id).map(row => ({ ...row, put: (o: CorrectionOffset) => corrected.push({ ...row.source, ...o }) }));
-  const byDate = [...own, ...earlier].sort((a, b) => oldestFirst(a.source, b.source));
+  const earlier = setOff(corrections, s => s.reported_id, byDay).map(row => ({ ...row, put: (o: CorrectionOffset) => corrected.push({ ...row.source, ...o }) }));
+  // Both lists are in order already; on the same day the correction, which belongs to an earlier report, goes first.
+  const byDate = [...earlier, ...own].sort((a, b) => byDay(a.source, b.source));
   for (const { source, assessed, matched, put } of [
     ...byDate.filter(e => e.source.category === "utility"),
     ...byDate.filter(e => e.source.category !== "utility"),

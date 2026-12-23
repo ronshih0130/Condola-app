@@ -190,9 +190,9 @@ async function voidOwnerExpense(
 }
 
 /** Same shape as a staff expense: expense debit, owner payable credit. */
-async function postExpenseLedger(
+export async function postExpenseLedger(
   client: Client,
-  session: Session,
+  by: { orgId: string; userId: string },
   row: { expenseId: string; propertyId: string; currency: string; incurred: string; amount: number; description: string },
 ) {
   const txn = await one<{ id: string }>(
@@ -200,16 +200,16 @@ async function postExpenseLedger(
     `INSERT INTO ledger_transactions (
        org_id, property_id, kind, currency, effective_date, description, source_table, source_id, created_by
      ) VALUES ($1,$2,'expense',$3,$4,$5,'expenses',$6,$7) RETURNING id::text`,
-    [session.orgId, row.propertyId, row.currency, row.incurred, row.description, row.expenseId, session.userId],
+    [by.orgId, row.propertyId, row.currency, row.incurred, row.description, row.expenseId, by.userId],
   );
   await client.query(
     `INSERT INTO ledger_entries (org_id, transaction_id, account, amount_minor, currency, property_id, memo)
      VALUES ($1,$2,'expense',$3,$4,$5,$6), ($1,$2,'owner_payable',$7,$4,$5,$6)`,
-    [session.orgId, txn.id, row.amount, row.currency, row.propertyId, row.description, -row.amount],
+    [by.orgId, txn.id, row.amount, row.currency, row.propertyId, row.description, -row.amount],
   );
   await client.query(`UPDATE expenses SET ledger_transaction_id = $2 WHERE id = $1 AND org_id = $3`, [
     row.expenseId,
     txn.id,
-    session.orgId,
+    by.orgId,
   ]);
 }

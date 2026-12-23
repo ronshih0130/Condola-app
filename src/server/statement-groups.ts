@@ -41,10 +41,12 @@ export function statementLines(calc: Calculated) {
   // isn't this report's either: with it the owner couldn't open the report (app.statement_document).
   const homes = new Set(calc.propertyAmounts.map(p => p.propertyId));
   const corrections = calc.corrections ?? [], same = (c: (typeof corrections)[number]) => `${c.reported_id} ${c.expense_id}`;
-  for (const [order, c] of corrections.entries()) {
+  // By number, not by date: the sentences go from the first amount to the latest one.
+  const made = [...corrections].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : 1);
+  for (const c of corrections) {
     lines.push({ line_type: "expense", description: c.description?.trim() || c.category, amount: String(c.applied),
       property_id: homes.has(c.property_id) ? c.property_id : null, date: c.incurred_on, difference_id: c.id, due: String(c.assessed), correction: {
-        month: c.reported_month.slice(0, 7), expense: corrections.findIndex(x => same(x) === same(c)), order, follows: c.follows,
+        month: c.reported_month.slice(0, 7), expense: made.findIndex(x => same(x) === same(c)), order: made.indexOf(c), follows: c.follows,
         was: c.was_minor, wasOwner: c.was_bill_to === "owner", now: c.now_minor, nowOwner: c.now_bill_to === "owner", readBefore: c.read_before,
         target: c.target_minor, difference: c.difference_minor, returned: c.returned_minor, byHand: c.returned_by_hand, property: c.property_name, unit: c.unit_label, company: c.company,
         bill: c.bill_start && c.bill_end ? [c.bill_start, c.bill_end] : null, others: c.others } });

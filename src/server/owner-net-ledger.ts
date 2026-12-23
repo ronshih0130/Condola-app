@@ -7,7 +7,8 @@ import { monetarySnapshot, resolveStatements, statementHistory, type StatementLi
 import { calculateStatement, type FeeTerms } from "./statement-calculation";
 import { appendStatementDetail, buildStatementDetail } from "./statement-version-detail";
 import { lockOwnerMonths } from "./owner-open-month";
-import { correctAfterVersion } from "./statement-corrections";
+import { tooMuchText } from "./expense-correction-view";
+import { correctAfterVersion, tooMuchToken } from "./statement-corrections";
 import { currentOwnerTransferStaff } from "./owner-transfer-period-lock";
 import { produceNotificationEvent } from "./notification-event-producers";
 import { type OwnerNetSnapshot } from "./owner-net-ledger-rules";
@@ -22,7 +23,8 @@ type StatementActor = { version_no: number; actor_role: string | null; actor_nam
 type VersionSummary = { id: string; version_no: number; reason: string; actor_user_id: string; created_at: string; snapshot: OwnerNetSnapshot };
 export type VersionView = VersionSummary & StatementActor & { lines?: StatementLine[]; deposit?: string | null };
 export type DeliveryView = { id: string; version_id: string | null; channel: "email"; result: ReportDeliveryResult; adapter: "mock"; actor_user_id: string; created_at: string };
-export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string; previewFingerprint?: string };
+export type RecordStatementVersionInput = { statementId: string; requestId: string; reason: string; previewFingerprint?: string;
+  /** MGT-198-AC8k: the token of what staff read about money that this version deducts too much. */ seen?: string };
 const unavailable = { state: "unavailable" as const };
 function validSession(s: Session) { return !s.needsSandbox && [s.userId,s.orgId].every(isUuid) && ["live","sandbox"].includes(s.environment); }
 function writer(s: Session) { return validSession(s) && s.kind === "staff" && can(s,"stmt.generate"); }
@@ -140,10 +142,16 @@ export async function recordStatementVersion(session: Session, input: RecordStat
         if (input.previewFingerprint !== undefined && input.previewFingerprint !== calc.fingerprint) {
           return {state:"preview_changed" as const};
         }
+        await client.query("SAVEPOINT statement_version");
         const result = await client.query<{id:string}>(`SELECT app.b014_record_statement_version($1,$2,$3,$4::jsonb)::text AS id`,
           [statement.id,input.requestId,input.reason,JSON.stringify(detail.snapshot)]);
         await appendStatementDetail(client, statement.id, result.rows[0].id, calc, detail);
-        await correctAfterVersion(client, session.orgId, statement.id);
+        const tooMuch = await correctAfterVersion(client, session.orgId, statement.id);
+        // Staff read it before the version is issued. Until then nothing of it is kept.
+        if (tooMuch.length && input.seen !== tooMuchToken(tooMuch)) {
+          await client.query("ROLLBACK TO SAVEPOINT statement_version");
+          return {state:"too_much" as const,seen:tooMuchToken(tooMuch),notes:tooMuch.map(found => tooMuchText(found, session.locale))};
+        }
         await produceNotificationEvent(client,session.orgId,"statement_version",result.rows[0].id);
         return {state:"recorded" as const,versionId:result.rows[0].id};
       }),{orgId:session.orgId,environment:session.environment},{isolation:"repeatable read"});

@@ -16,10 +16,13 @@ import { correctionRow } from "./correction-notes";
 import { calculateStatement } from "./statement-calculation";
 import { resolveStatements } from "./statement-current";
 import { statementLines } from "./statement-groups";
-import { correctReportedExpense, previewExpenseCorrection, settleExpenseCorrections, type ExpensePayer } from "./statement-corrections";
+import { correctionText } from "./expense-correction-view";
+import { correctReportedExpense, correctUnpaidBill, ownerReportMarks, previewBillCorrection, previewExpenseCorrection, readExpenseCorrections, settleExpenseCorrections, unpaidBillFor, type ExpensePayer } from "./statement-corrections";
+import { taipowerView } from "./taipower-bill";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
+import { confirmUtilityRun, prepareUtilityRun } from "./utility-posting";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
@@ -33,7 +36,7 @@ test.before(async () => {
   db = new Client({ connectionString: process.env.DATABASE_URL });
   await db.connect();
   await db.query(`UPDATE organizations SET feature_flags = feature_flags || '{"brand_v2":true,"brand_v3":true,"billing_previews":false,"owner_net_ledger":true,"notification_events_v2":false}'::jsonb WHERE id=$1`, [ORG_ID]);
-  await db.query("INSERT INTO platform_settings(key,value) VALUES('owner_net_ledger',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [ORG_ID]);
+  for (const key of ["owner_net_ledger", "monthly_report_delivery"]) await db.query("INSERT INTO platform_settings(key,value) VALUES($2,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text))) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [ORG_ID, key]);
   const session = async (userId: string, role: "admin" | "accountant"): Promise<Session> => {
     const sessionId = randomUUID();
     await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')", [sessionId, userId, randomUUID()]);
@@ -84,8 +87,17 @@ const pay = async (f: Home, major: number, month: string) => (await recordPaymen
 const spend = async (f: Home, major: number, month: string, more: { category?: string; day?: string } = {}) =>
   (await createExpense(accountant, { propertyId: f.property, unitId: f.unit, category: more.category ?? "repair", description: "Synthetic", amountText: String(major), incurredOn: `${month}-${more.day ?? "10"}`, requestId: randomUUID() })).expenseId;
 const issue = async (owner: string, month: string) => (await generateStatement(accountant, { ownerContactId: owner, month })).statementId;
+/** 更正屋主報表. When it deducts too much, staff read that first and nothing is stored; the second press issues it. Returned: what they read. */
 async function reissue(statement: string) {
-  assert.equal((await recordStatementVersion(accountant, { statementId: statement, requestId: randomUUID(), reason: "Synthetic" })).state, "recorded");
+  const press = (seen?: string) => recordStatementVersion(accountant, { statementId: statement, requestId: randomUUID(), reason: "Synthetic", ...seen && { seen } });
+  const stored = () => text(`SELECT ((SELECT count(*) FROM app.b014_statement_versions WHERE statement_id=$1) || '/' || (SELECT count(*) FROM app.expense_correction_differences WHERE org_id=$2)) AS v`, [statement, ORG_ID]);
+  const before = await stored(), first = await press();
+  if (first.state === "recorded") return [];
+  assert.ok(first.state === "too_much", first.state);
+  assert.equal(await stored(), before);
+  assert.equal((await press("something else")).state, "too_much");
+  assert.equal((await press(first.seen)).state, "recorded");
+  return first.notes;
 }
 const preview = (expense: string, major: number, billTo: ExpensePayer = "owner") => previewExpenseCorrection(accountant, { expenseId: expense, amountMinor: major * 100, billTo });
 /** 試算, then 確認更正. Returned: [deducted so far, should be, difference] of each report. */
@@ -163,6 +175,9 @@ test("AC8d: corrected twice before the next report: both wait, and together they
   assert.deepEqual(seen.state === "ready" && [Number(seen.reports[0].waiting) / 100, Number(seen.reports[0].difference) / 100], [3000, -4000]);
   await fix(expense, 5000);
   assert.deepEqual(await says(f.owner, dec), [-1000, [[3000, 3000], [-4000, -4000]]], "set off against each other, without any rent in December");
+  // Whatever ids they got, the sentence goes from the amount that was read to the last one.
+  for (let more = 0; more < 4; more++) await fix(expense, more % 2 ? 5000 : 4500 + more);
+  assert.deepEqual(await reads(await issue(f.owner, dec)), [-1000, `更正 ${inMonth(nov)} 月的支出：[place]，Synthetic，原為 NT$6,000，應為 NT$5,000。`]);
 });
 
 test("AC8e: who bears it: to the company, all goes back; to the owner after all, it is charged with the limit of its own month", async () => {
@@ -308,17 +323,19 @@ test("two people correct at once: one is stored, the other calculates again", as
   assert.ok(total === -8000 || total === -7000, String(total));
 });
 
-test("a correction and the next report at once: the line is on that report or waits for the one after, never both and never neither", async () => {
+test("a correction and the next report at once: that report has the line, or the correction is refused because it came too late", async () => {
   for (let round = 0; round < 6; round++) {
     const f = await home();
     await pay(f, 50000, nov);
     const expense = await spend(f, 9000, nov);
     await issue(f.owner, nov);
     const seen = await preview(expense, 1000);
-    const [, next] = await Promise.all([
+    const [done, next] = await Promise.all([
       correctReportedExpense(accountant, { expenseId: expense, amountMinor: 100000, billTo: "owner", reason: "Synthetic", requestId: randomUUID(), token: seen.state === "ready" ? seen.token : "" }),
       issue(f.owner, dec)]);
-    assert.equal((await figures(next))[0] + Number((await says(f.owner, jan))[0]), -8000);
+    assert.ok(done.state === "recorded" || done.state === "changed", done.state);
+    // 試算 had named the month of the report that is out now, so nothing may be written.
+    assert.deepEqual([(await figures(next))[0], (await says(f.owner, jan))[0]], [done.state === "recorded" ? -8000 : 0, 0]);
   }
 });
 
@@ -343,12 +360,12 @@ test("AC8j, AC8k: a new version of the old report keeps the amount as issued; wi
   await pay(f, 4000, nov);
   const expense = await spend(f, 60000, nov), report = await issue(f.owner, nov);
   await fix(expense, 6000);
-  await reissue(report);
+  assert.deepEqual(await reissue(report), []);
   assert.deepEqual([await figures(report), await says(f.owner, dec)], [[4000, 0], [0, [[0, 0]]]], "nothing changed, nothing is added");
   // A payment that was missing in November.
   const late = await pay(f, 5000, nov);
   await db.query("UPDATE payments SET report_month=NULL WHERE id=$1", [late]);
-  await reissue(report);
+  assert.deepEqual(await reissue(report), [`這份更正後的報表會多扣 NT$3,000，因為「Synthetic」先前已更正。多扣的金額會加回 ${inMonth(dec)} 月的報表。`]);
   assert.deepEqual(await figures(report), [9000, 0], "still the 60,000 as issued, up to the new limit");
   assert.deepEqual(await says(f.owner, dec), [-3000, [[0, 0], [-3000, -3000]]]);
   await issue(f.owner, dec);
@@ -462,6 +479,7 @@ test("AC8, random orders of issue, correct, new version, reversal and settling: 
               LEFT JOIN LATERAL app.expense_correction_on_report(d.org_id,d.id) h ON true WHERE d.statement_id=$1))::text AS v`, [id])) / 100;
         const due = [...right.values()].filter((x) => x.month === month).reduce((total, x) => total + x.major, 0);
         assert.ok(net <= due, `${month}: ${net} deducted, ${due} is right. ${told}`);
+        assert.equal(Number((await ownerReportMarks(accountant, month)).open[id] ?? 0) / 100, due - net, `${month}: what is still open. ${told}`);
         // A payment taken back leaves less room for what was given back before: that stays open for staff (AC8k).
         if (!reversed.has(month)) assert.ok(net >= 0, `${month}: ${net}, more given back than was deducted. ${told}`);
         const [, closing] = await figures(id);
@@ -646,6 +664,104 @@ test("AC8m: corrected to 0 and entered again in the right category: over all mon
   }
 });
 
+/** A second unit with rooms, one of them let, whose electricity for November is registered; the owner pays Taipower. */
+async function registered(f: Home, billTotalMajor: number | null = 6000) {
+  const last = await text("SELECT ($1::date + interval '1 month - 1 day')::date::text AS v", [`${nov}-01`]);
+  const unit = await text("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method) VALUES($1,$2,'1F','by_room','by_reading') RETURNING id::text AS v", [ORG_ID, f.property]), rooms: string[] = [];
+  for (const label of ["A", "B"]) rooms.push(await text("INSERT INTO rooms(org_id,unit_id,label,electricity_method) VALUES($1,$2,$3,'by_reading') RETURNING id::text AS v", [ORG_ID, unit, label]));
+  const lease = await text("INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$4,'active','imported','2025-01-01','2030-12-31','TWD',1000000) RETURNING id::text AS v", [ORG_ID, f.property, unit, rooms[0]]);
+  const tenant = await text("INSERT INTO contacts(org_id,is_tenant,display_name) VALUES($1,true,'Synthetic tenant') RETURNING id::text AS v", [ORG_ID]);
+  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
+  const { runId } = await prepareUtilityRun(admin, { unitId: unit, periodStart: `${nov}-01`, periodEnd: last, rateMajor: 5, totalKwh: null, billTotalMajor, overrideReason: "", taipowerPayer: "owner",
+    readings: [{ spaceId: rooms[0], kwh: 900 }, { spaceId: rooms[1], kwh: 100 }] });
+  await confirmUtilityRun(admin, runId);
+  return { runId, last };
+}
+const entries = async (f: Home) => Number(await text("SELECT coalesce(sum(amount_minor),0)::text AS v FROM ledger_entries WHERE property_id=$1 AND account='expense'", [f.property])) / 100;
+const bills = async (runId: string) => (await db.query<{ id: string; bill_to: string }>("SELECT id::text, bill_to::text FROM expenses WHERE utility_run_id=$1 AND status<>'void'", [runId])).rows;
+
+test("AC8e: a registration left the Taipower bill to the owner, but the company paid it, and the report of its month is out: entered once, on the next report", async () => {
+  const f = await home();
+  await pay(f, 4000, nov);
+  await pay(f, 50000, dec);
+  await issue(f.owner, nov);
+  const { runId, last } = await registered(f);
+  assert.deepEqual(await unpaidBillFor(accountant, runId).then((b) => b && [b.unit, b.amount, b.from, b.to]), ["1F", 600000, `${nov}-01`, last]);
+  const expenseId = randomUUID(), input = { runId, expenseId, amountMinor: 600000 }, seen = await previewBillCorrection(accountant, input);
+  assert.ok(seen.state === "ready");
+  assert.deepEqual([seen.was, seen.counts, seen.reports.map((r) => [r.month, r.next, Number(r.difference) / 100, Number(r.costs[0].open) / 100])], [null, undefined, [[nov, dec, 4000, 2000]]], "by the limit of November");
+  assert.deepEqual([await bills(runId), await entries(f)], [[], 0], "試算 writes nothing");
+  const press = { ...input, reason: "Synthetic", requestId: randomUUID(), token: seen.token };
+  assert.equal((await correctUnpaidBill(accountant, { ...press, token: "", requestId: randomUUID() })).state, "changed");
+  assert.deepEqual([await bills(runId), await entries(f)], [[], 0], "a refusal leaves no bill behind");
+  assert.deepEqual((await Promise.all([correctUnpaidBill(accountant, press), correctUnpaidBill(accountant, press)])).map((x) => x.state), ["recorded", "recorded"]);
+  assert.equal((await bills(runId)).length, 1);
+  assert.deepEqual([await entries(f), await says(f.owner, dec)], [6000, [4000, [[4000, 4000]]]]);
+  assert.deepEqual([await income(f.property, nov), (await income(f.property, dec))[0]], [[0, []], 6000], "收支報表 has it once, in an open month");
+  assert.equal(await unpaidBillFor(accountant, runId), null);
+  const shown = async () => { const e = (await taipowerView(accountant, f.property, runId))!.effect!; return [e.payer, e.billMinor, e.expenseId]; };
+  assert.deepEqual(await shown(), ["company", 600000, expenseId]);
+  assert.match(String((await reads(await issue(f.owner, dec)))?.[1]), /台電帳單/);
+  // The owner had paid after all: the way back is the ordinary 更正 of this expense.
+  await fix(expenseId, 6000, "manager");
+  assert.deepEqual([await shown(), await says(f.owner, jan)], [["owner", null, expenseId], [-4000, [[-4000, -4000]]]]);
+  const overview = (await readExpenseCorrections(accountant, [expenseId])).get(expenseId)!;
+  assert.match(correctionText({ amount: "600000", owner: false, bill: true, currency: "TWD" }, overview, "zh-TW").line ?? "", new RegExp(`^已改由屋主繳（.+），這次更正列在 ${inMonth(jan)} 月的屋主報表。$`));
+});
+
+test("AC8e: before the report of its month, the bill is simply entered as the owner's; a report that comes first stops it, and so does a colleague", async () => {
+  const f = await home();
+  await pay(f, 50000, nov);
+  const { runId } = await registered(f, null), input = { runId, expenseId: randomUUID(), amountMinor: 600000 };
+  assert.equal((await unpaidBillFor(accountant, runId))?.amount, null, "nobody had typed the bill");
+  const seen = await previewBillCorrection(accountant, input);
+  assert.ok(seen.state === "ready");
+  assert.deepEqual([seen.reports, seen.counts], [[], { own: nov, in: nov }]);
+  const press = (who: Session, more = {}) => correctUnpaidBill(who, { ...input, reason: "Synthetic", requestId: randomUUID(), token: seen.token, ...more });
+  const other = { expenseId: randomUUID() }, theirs = await previewBillCorrection(admin, { ...input, ...other });
+  const both = await Promise.all([press(accountant), press(admin, { ...other, token: theirs.state === "ready" ? theirs.token : "" })]);
+  assert.deepEqual(both.map((x) => x.state).sort(), ["changed", "recorded"]);
+  assert.deepEqual([(await bills(runId)).map((b) => b.bill_to), await entries(f), await says(f.owner, nov)], [["owner"], 6000, [6000, []]]);
+
+  const g = await home();
+  await pay(g, 50000, nov);
+  const late = await registered(g), bill = { runId: late.runId, expenseId: randomUUID(), amountMinor: 600000 }, before = await previewBillCorrection(accountant, bill);
+  await issue(g.owner, nov);
+  assert.equal((await correctUnpaidBill(accountant, { ...bill, reason: "Synthetic", requestId: randomUUID(), token: before.state === "ready" ? before.token : "" })).state, "changed");
+  assert.deepEqual([await bills(late.runId), await entries(g)], [[], 0]);
+});
+
+test("what staff see: the open 2,000 on the report's row, 待退還 until it is recorded, and the words on the expense", async () => {
+  const low = await home();
+  await pay(low, 4000, nov);
+  const expense = await spend(low, 60000, nov), report = await issue(low.owner, nov);
+  const open = async (id: string, month = nov) => Number((await ownerReportMarks(accountant, month)).open[id] ?? 0) / 100;
+  assert.equal(await open(report), 56000);
+  await fix(expense, 6000);
+  assert.equal(await open(report), 2000);
+  const next = await issue(low.owner, dec);
+  assert.deepEqual([await open(report), await open(next, dec)], [2000, 0]);
+
+  const gone = await home(undefined, "2020-01-01", `${dec}-01`);
+  await pay(gone, 50000, nov);
+  const wrong = await spend(gone, 9000, nov), last = await issue(gone.owner, nov);
+  const settle = async () => (await ownerReportMarks(accountant, jan)).settle.filter((m) => m.expenseId === wrong).map((m) => [m.owner, Number(m.amount) / 100]);
+  const words = async () => correctionText({ amount: "900000", owner: true, bill: false, currency: "TWD" }, (await readExpenseCorrections(accountant, [wrong])).get(wrong), "zh-TW");
+  assert.deepEqual([await settle(), (await words()).reported], [[], `此筆支出已列入 ${inMonth(nov)} 月的屋主報表。金額或負擔的人有誤時，請按「更正」，不會改動那份報表。`]);
+  await fix(wrong, 1000);
+  await fix(wrong, 2000);
+  assert.deepEqual(await settle(), [["Synthetic owner", -7000]], "one direction and one amount, whatever month the list shows");
+  const said = await words();
+  assert.deepEqual(said.settle.map((s) => [s.button, s.amount, s.ids]), [["記錄已退還", "-700000", await differences(last)]]);
+  assert.equal(said.history.length, 2);
+  assert.equal((await settleExpenseCorrections(accountant, { differenceIds: said.settle[0].ids, amountMinor: Number(said.settle[0].amount), settledOn: `${jan}-09`, note: "Synthetic transfer", requestId: randomUUID() })).state, "recorded");
+  const after = await words();
+  assert.deepEqual([await settle(), after.settle, after.settled.length], [[], [], 1]);
+  assert.match(after.settled[0], /^已退還 NT\$7,000。.+記錄。Synthetic transfer$/);
+  await brand3(false);
+  try { assert.deepEqual(await ownerReportMarks(accountant, jan), { settle: [], open: {} }, "2.0 shows none of it"); } finally { await brand3(true); }
+});
+
 test("更正 is for 3.0 only: a company without it is refused on the server; what was corrected before still counts", async () => {
   const f = await home();
   await pay(f, 50000, nov);
@@ -669,9 +785,9 @@ test("the tables and functions are private: owner, search path, row security, no
   assert.deepEqual(rows, [...tables].sort().map((name) => ({ name, secured: true, others: 0 })));
   const functions = (await db.query(`SELECT p.proname AS name, p.prosecdef AS definer, array_to_string(p.proconfig,' ') AS config,
       ARRAY(SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END FROM aclexplode(p.proacl) a WHERE a.grantee<>p.proowner) AS runs
-    FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname ~ 'expense_correction' ORDER BY 1`)).rows;
-  const open = ["expense_correction_facts", "expense_corrections_after_version", "expense_corrections_booked", "record_expense_correction", "record_expense_correction_return", "settle_expense_corrections"];
-  assert.deepEqual(functions.map((x) => x.name), [...open, "expense_correction_admit", "expense_correction_next", "expense_correction_on_report", "expense_correction_report", "expense_correction_store"].sort());
+    FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname ~ 'expense_correction|owner_report_marks' ORDER BY 1`)).rows;
+  const open = ["expense_correction_bill_month", "expense_correction_facts", "expense_correction_latest", "expense_corrections_after_version", "expense_corrections_booked", "expense_corrections_overview", "record_expense_correction", "record_expense_correction_return", "settle_expense_corrections", "owner_report_marks"];
+  assert.deepEqual(functions.map((x) => x.name), [...open, "expense_correction_admit", "expense_correction_due", "expense_correction_held", "expense_correction_month", "expense_correction_next", "expense_correction_on_report", "expense_correction_own_month", "expense_correction_report", "expense_correction_store"].sort());
   for (const x of functions) assert.deepEqual([x.definer, x.config, x.runs], [true, "search_path=pg_catalog, pg_temp", open.includes(x.name) ? ["authenticated"] : []], x.name);
   await assert.rejects(tx(accountant.userId, (c) => c.query("SELECT app.expense_correction_facts($1,$2,true,NULL)", [ORG2_ID, randomUUID()]), { orgId: ORG_ID, environment: "live" }));
   const f = await home();

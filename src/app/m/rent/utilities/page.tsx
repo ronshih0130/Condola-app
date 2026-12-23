@@ -19,6 +19,7 @@ import { getSession } from "@/server/session";
 import { TaipowerChoice } from "@/components/v3/m/utilities/taipower-form";
 import { TaipowerPanel } from "@/components/v3/m/utilities/taipower-panel";
 import { taipowerCopy } from "@/i18n/lanes/brand-v3-taipower";
+import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-staff";
 import { taipowerView } from "@/server/taipower-bill";
 import { actionRecordTaipowerBill } from "@/server/taipower-action";
 import { PrevReading } from "@/components/v3/m/utilities/prev-reading";
@@ -117,7 +118,7 @@ export default async function UtilityPostingPage({
   const money = (minor: number, currency: string) => signedMoney(minor, currency, session.locale, v2);
   // MGT-198, 3.0 only: null keeps this page as it was.
   const taipower = selected ? await taipowerView(session, selected.propertyId, detail?.run.id ?? null) : null;
-  const tc = taipowerCopy(session.locale);
+  const tc = taipowerCopy(session.locale), correctCopy = expenseCorrectStaffCopy(session.locale);
   const unanswered = params.error === "errors.taipowerPayer" && taipower?.payer === null;
   const statusLabel = utilityStatusLabel(t, detail?.run.status);
   const formPeriod = detail
@@ -299,7 +300,9 @@ export default async function UtilityPostingPage({
             </tbody>
           </table>
           {taipower?.effect ? (
-            <TaipowerPanel locale={session.locale} effect={taipower.effect} money={money} canPost={canPost} unitId={detail.run.unit_id} runId={detail.run.id} record={actionRecordTaipowerBill} />
+            <TaipowerPanel locale={session.locale} effect={taipower.effect} money={money} canPost={canPost} unitId={detail.run.unit_id} runId={detail.run.id} record={actionRecordTaipowerBill}
+              correct={detail.run.status !== "posted" || !can(session, "exp.add") ? null : taipower.effect.expenseId ? { href: `/m/expenses/${taipower.effect.expenseId}`, label: correctCopy.correct }
+                : taipower.effect.payer === "owner" ? { href: `/m/expenses/bill?run=${detail.run.id}`, label: correctCopy.correct } : null} />
           ) : null}
           {canPost && detail.run.status !== "void" && detail.run.status !== "posted" ? (
             <div className="bd">

@@ -90,9 +90,9 @@ export async function assertTaipowerDaysFree(client: Client, bill: { orgId: stri
 
 /** The bill a registration wrote, whatever its text on 支出 says now. Null: none, or voided there. */
 export async function registeredBill(client: Client, orgId: string, runId: string) {
-  const row = await maybe<{ amount: string; month: string }>(client, `SELECT amount_minor::text AS amount, to_char(coalesce(report_month, incurred_on), 'YYYY-MM') AS month
+  const row = await maybe<{ id: string; amount: string; month: string }>(client, `SELECT id::text, amount_minor::text AS amount, to_char(coalesce(report_month, incurred_on), 'YYYY-MM') AS month
     FROM expenses WHERE org_id = $1 AND utility_run_id = $2 AND period_start IS NOT NULL AND status <> 'void'`, [orgId, runId]);
-  return row && { amountMinor: Number(row.amount), month: row.month };
+  return row && { id: row.id, amountMinor: Number(row.amount), month: row.month };
 }
 
 export type TaipowerBillInput = { unitId: string; amountMajor: number; from: string; to: string };
@@ -121,6 +121,7 @@ export async function recordTaipowerBill(session: Session, input: TaipowerBillIn
 }
 
 export type TaipowerEffect = TaipowerRecord & {
+  /** The expense this registration wrote, for 更正. */ expenseId?: string | null;
   tenantsMinor: number; currency: string;
   /** Month of the bill's last day, and the month it counts in (null for a viewer who can't see the owner's months). */
   billMonth: string; countsIn: string | null;
@@ -145,8 +146,11 @@ export async function taipowerView(session: Session, propertyId: string, runId: 
     const kept = run ? taipowerRecord(run.inputs) : null;
     if (!run || !kept) return { payer, effect: null };
     const written = await registeredBill(client, session.orgId, run.id);
-    // Once registered, what counts is the expense itself: its amount can be corrected on 支出, or the bill voided there.
-    const record = kept.payer === "company" && run.status === "posted" ? { ...kept, billMinor: written?.amountMinor ?? null } : kept;
+    // Once registered, what counts is the expense itself: its amount can be corrected on 支出, or the bill voided there. MGT-198-AC8e: after its
+    // report was issued, the last correction says who pays and how much, also for a bill that the registration had left to the owner.
+    const last = written ? await maybe<{ amount: string; payer: string }>(client, "SELECT amount_minor::text AS amount, bill_to AS payer FROM app.expense_correction_latest($1,$2)", [session.orgId, written.id]) : null;
+    const record: TaipowerRecord = run.status !== "posted" || (!written && kept.payer === "owner") ? kept
+      : last?.payer === "manager" ? { payer: "owner", billMinor: null } : { payer: "company", billMinor: last ? Number(last.amount) : written?.amountMinor ?? null };
     const billMonth = run.to.slice(0, 7);
     const seesMonths = session.role === "admin" || session.role === "manager" || session.role === "accountant";
     const countsIn = record.payer !== "company" || !record.billMinor ? null : written ? written.month
@@ -159,7 +163,7 @@ export async function taipowerView(session: Session, propertyId: string, runId: 
       FROM expenses WHERE org_id = $1 AND property_id = $2 AND status <> 'void' AND bill_to = 'owner' AND utility_run_id IS NULL AND period_end IS NULL
         AND date_trunc('month', incurred_on::timestamp) BETWEEN date_trunc('month', $3::date::timestamp) AND date_trunc('month', $4::date::timestamp)
         AND (category = 'utility' OR description ~ '台電|電費') AND coalesce(description, '') !~ '水費|自來水' ORDER BY incurred_on DESC, id LIMIT 1`, [session.orgId, propertyId, run.from, run.to]) : null;
-    return { payer, effect: { ...record, billMinor: record.billMinor || null, tenantsMinor: Number(run.tenants), currency: run.currency.trim(), billMonth, countsIn,
+    return { payer, effect: { ...record, billMinor: record.billMinor || null, expenseId: written?.id ?? null, tenantsMinor: Number(run.tenants), currency: run.currency.trim(), billMonth, countsIn,
       recorded: recorded && { amountMinor: Number(recorded.amount), from: recorded.from, to: recorded.to, countsIn: recorded.month },
       earlierExpense: earlier && { id: earlier.id, description: earlier.description, amountMinor: Number(earlier.amount) } } };
   }), requireOrgScope(session));

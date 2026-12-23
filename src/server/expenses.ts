@@ -155,6 +155,8 @@ export type ExpenseListRow = {
   ticket_number: string | null;
   ticket_status: string | null;
   included: boolean;
+  /** The last day of a Taipower bill (MGT-198). */
+  period_end?: string | null;
 };
 
 export type ExpenseDetail = ExpenseListRow & {
@@ -305,7 +307,7 @@ const LIST_SQL = `SELECT e.id::text, e.property_id::text, p.name AS property_nam
               ELSE coalesce(u.label, rm.label)
             END AS unit_label,
             e.category, coalesce(e.description, '') AS description,
-            e.currency, e.amount_minor::text, e.incurred_on::text, e.report_month::text, e.period_start::text,
+            e.currency, e.amount_minor::text, e.incurred_on::text, e.report_month::text, e.period_start::text, e.period_end::text,
             CASE WHEN e.report_month IS NOT NULL THEN ${reportStartSql("e.org_id", "e.property_id", "e.currency", "e.incurred_on")} END AS report_start, e.status::text, e.bill_to::text,
             c.display_name AS vendor_name, f.file_name AS receipt_name,
             e.ticket_id::text, t.ticket_number::text AS ticket_number, t.status::text AS ticket_status

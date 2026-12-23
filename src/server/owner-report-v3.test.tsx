@@ -21,6 +21,8 @@ import { buildStatementPdf } from "./pdf-docs";
 import { buildSnapshot } from "./owner-net-ledger-rules";
 import { ledgerPanelView } from "./owner-net-ledger-presentation";
 import * as copy from "../i18n/lanes/brand-v3";
+import * as correctStaff from "../i18n/lanes/brand-v3-expense-correct-staff";
+import * as taipowerWords from "../i18n/lanes/brand-v3-taipower";
 import * as format from "./format";
 import * as statementFormat from "./statement-format";
 import * as statementGroupsModule from "./statement-groups";
@@ -811,7 +813,11 @@ test("MGT-27 / OWN-02: PDF GET accepts a current pin or no pin, rejects stale an
 
 const unavailableRow = { id: "legacy", owner_id: "other", owner_name: "Legacy", period_start: row.period_start,
   period_end: row.period_end, status: "issued", currency: "USD", unavailable: true };
+/** MGT-198-AC5/AC8i: what the report list marks. */
+let marks: import("./statement-corrections").ReportMarks = { settle: [], open: {} };
 const listMocks = {
+  "@/i18n/lanes/brand-v3-taipower": taipowerWords, "@/i18n/lanes/brand-v3-expense-correct-staff": correctStaff,
+  "@/server/statement-corrections": { ownerReportMarks: async () => marks }, "@/server/sandbox-data": { displaySampleName: (name: string) => name },
   "@/i18n/lanes/brand-v3-owner-fee": ownerFee,
   "@/components/link": link, "@/i18n": i18n, "@/i18n/lanes/brand-v3": copy, "@/server/statement-format": statementFormat,
   "@/components/statement-changed-chip": { StatementChangedChip }, "@/components/once-submit": { OnceSubmit: () => null },
@@ -855,6 +861,19 @@ test("MGT-193-AC5: under 3.0 屋主報表 has the 支出紀錄 link and no secon
   assert.doesNotMatch(v3, /data-testid="expense-form"|範例檔名|name="receipt"/);
   const v2 = await renderManagerRoster([row], "zh-TW", true, false, true);
   assert.match(v2, /data-testid="open-expenses"/); assert.match(v2, /data-testid="expense-form"/);
+});
+
+test("MGT-198-AC5, AC8i: the list marks what a report couldn't deduct and what staff settle themselves; 2.0 shows neither", async () => {
+  marks = { settle: [{ expenseId: "e1", owner: "Former owner", property: "Synthetic", currency: "TWD", amount: "-700000" }, { expenseId: "e2", owner: "Other owner", property: "Synthetic", currency: "TWD", amount: "5000" }], open: { [row.id]: "200000" } };
+  try {
+    const html = await renderManagerRoster([row], "zh-TW", true, true, true);
+    assert.match(html, /href="\/m\/expenses\/e1">Former owner · Synthetic <span class="chip warn">待退還 NT\$7,000</);
+    assert.match(html, /待向屋主收取 NT\$50</);
+    assert.match(html, /data-testid="statement-open">尚有 NT\$2,000 未扣</);
+    const reader = await renderManagerRoster([row], "zh-TW", false, true, false);
+    assert.ok(reader.includes("待退還") && !reader.includes("/m/expenses/e1"), "no link without 支出");
+    assert.doesNotMatch(await renderManagerRoster([row], "zh-TW", true, false, true), /待退還|未扣/);
+  } finally { marks = { settle: [], open: {} }; }
 });
 
 test("MGT-200-AC8: the line stands above the list under 3.0 while an item is in no report, and is gone without one", async () => {
