@@ -80,13 +80,13 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   const missing = mapping ? missingRequired(mapping) : [];
   const serverByLine = useMemo(() => {
     const map = new Map<number, ImportIssue[]>();
-    for (const issue of [...serverIssues, ...(detailsEnabled ? serverErrors : [])]) {
+    for (const issue of [...serverIssues, ...serverErrors]) {
       const list = map.get(issue.line) ?? [];
       list.push(issue);
       map.set(issue.line, list);
     }
     return map;
-  }, [serverIssues, serverErrors, detailsEnabled]);
+  }, [serverIssues, serverErrors]);
   const viewed = useMemo(
     () =>
       parsed.map((row) => {
@@ -101,7 +101,13 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
   const sendable = viewed.filter((row) => !rowHasError(row));
   const importable = sendable.filter((row) => !row.issues.some((issue) => issue.key === "im_row_exists"));
   const importableCount = importable.length;
-  const preview = viewed.slice(0, PREVIEW_ROWS);
+  // Rows refused only when saving can be anywhere in the file: all of them are shown, with the reason, in place of the first five.
+  const refusedLines = new Set(serverErrors.map((issue) => issue.line));
+  const refused = viewed.filter((row) => refusedLines.has(row.line));
+  const preview = refused.length ? refused : viewed.slice(0, PREVIEW_ROWS);
+  const reasons = detailsEnabled || refused.length > 0;
+  // Without error details `line` counts the rows that were read; the file can have empty lines between them.
+  const fileLine = (line: number) => (detailsEnabled ? line : rowNumbers[line - 1] ?? line);
   const stepperAt = step >= 2 ? 3 : step + 1;
   const canRun = previewDone && !busy && !previewing && !previewFailed && importableCount > 0 && ownerQuestions.length === 0;
 
@@ -117,6 +123,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
     setPreviewDone(false);
     setPreviewFailed(false);
     setServerIssues([]);
+    setServerErrors([]);
     if (rows.length === 0) {
       setPreviewing(false);
       setPreviewDone(true);
@@ -308,7 +315,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
       {notice ? (
         <div className="alert bad" data-testid="import-notice" style={{ margin: "12px 0" }}>
           {notice}
-          {failed && !busy ? (
+          {failed && !busy && !refused.length ? (
             <button className="btn" type="button" data-testid="import-retry" style={{ marginLeft: 12 }} onClick={() => void runCommit()}>
               {t("im_retry")}
             </button>
@@ -466,7 +473,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             </p>
           ) : null}
           <p className="small muted" data-testid="import-row-count">
-            {t("im_preview_help")}{" "}
+            {refused.length ? null : <>{t("im_preview_help")}{" "}</>}
             <span data-testid="import-encoding-value">{detected}</span> {t("im_rows_n", { n: Math.max(0, table.length - 1) })}
           </p>
           {ignoredIds.length ? (
@@ -478,7 +485,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             <table className="t" data-testid="import-preview-table">
               <thead>
                 <tr>
-                  {detailsEnabled ? <th>{t("im_source_line")}</th> : null}
+                  {reasons ? <th>{t("im_source_line")}</th> : null}
                   <th>{t("im_col_status")}</th>
                   <th>{t("im_col_property")}</th>
                   <th>{t("im_col_space")}</th>
@@ -492,10 +499,10 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
                   const status = rowStatus(row, t, previewDone);
                   return (
                     <tr key={row.line} data-testid="import-issue-row" data-line={row.line}>
-                      {detailsEnabled ? <td>{row.line}</td> : null}
-                      <td className={status.ok ? "import-ok" : "import-warn"} style={detailsEnabled ? { whiteSpace: "normal", minWidth: 180, maxWidth: 440, overflowWrap: "anywhere" } : undefined}>
-                        {status.text}
-                        {detailsEnabled ? mergeImportErrors(row.issues).map((issue, index) => (
+                      {reasons ? <td>{fileLine(row.line)}</td> : null}
+                      <td className={status.ok ? "import-ok" : "import-warn"} style={reasons ? { whiteSpace: "normal", minWidth: 180, maxWidth: 440, overflowWrap: "anywhere" } : undefined}>
+                        {reasons && !detailsEnabled ? null : status.text}
+                        {reasons ? mergeImportErrors(row.issues).map((issue, index) => (
                           <div key={`${issue.key}-${index}`}>{describeIssue(issue)}</div>
                         )) : null}
                       </td>
@@ -531,7 +538,7 @@ export function ImportWizard({ detailsEnabled = false, region = null }: { detail
             </p>
           ) : null}
           <div className="import-foot">
-            <button className="btn" type="button" data-testid="import-errors-csv" disabled={problemRows.length === 0 && (!detailsEnabled || serverErrors.length === 0)} onClick={downloadProblems}>
+            <button className="btn" type="button" data-testid="import-errors-csv" disabled={problemRows.length === 0} onClick={downloadProblems}>
               {t("im_dl_problems")}
             </button>
             {previewDone && ownerQuestions.length ? (
