@@ -67,6 +67,11 @@ export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [st
     ]
   ],
   "src/app/o/page.tsx": [
+    // Spec-Change: OWN-39-AC1: a next lease's state on 首頁, also while 總覽 holds 「我的物件」, in the owner's calendar.
+    ["import { OwnerUnitsView } from", "import { OwnerUnitsView, shownNext } from"],
+    ["", '  const listed = overview && state.status === "ready" ? await ownerUnits(session) : null;\n  const upcoming = listed?.state === "ready" ? listed.rows.filter(shownNext) : [];\n'],
+    ["", '    {/* OWN-39-AC1: while 總覽 holds 「我的物件」, 首頁 still says how far a lease has come, for exactly those spaces. */}\n    {upcoming.length ? <OwnerUnitsView result={{ state: "ready", rows: upcoming }} locale={session.locale} calendar={session.calendar} /> : null}\n'],
+    ["", " calendar={session.calendar}"],
     // Spec-Change: MGT-203-AC5: the signing cards come with their count, for the first line of 首頁.
     ['import { SigningHome3 } from', 'import { OwnerSigningHome3 } from'],
     // OWN-38-AC1…AC9: exact additional owner-payment host edits.

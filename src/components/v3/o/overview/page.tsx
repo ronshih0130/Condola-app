@@ -22,9 +22,9 @@ export async function OwnerOverviewPage({ session, params = {} }: { session: Ses
   const anchor = asked && result.units.some(row => row.propertyId === asked) ? asked : undefined;
   return <>
     {anchor ? <><NotificationStyles /><NotificationContextLine context={readNotificationContext(params)} locale={session.locale} now={new Date()} /></> : null}
-    <OwnerOverviewView units={result.units} money={result.money} locale={session.locale} />
+    <OwnerOverviewView units={result.units} money={result.money} locale={session.locale} calendar={session.calendar} />
     {/* OWN-33-AC1: 「我的物件」 (RO-UNITS, with the RO-UNIT panel links) below the O-OVW cards. */}
-    <OwnerUnitsView result={{ state: "ready", rows: result.units }} locale={session.locale} anchorProperty={anchor} />
+    <OwnerUnitsView result={{ state: "ready", rows: result.units }} locale={session.locale} calendar={session.calendar} anchorProperty={anchor} />
   </>;
 }
 
