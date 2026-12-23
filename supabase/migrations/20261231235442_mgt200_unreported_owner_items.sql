@@ -35,8 +35,8 @@ BEGIN
     UNION SELECT (l->>'expense_id')::uuid, d.at FROM documents d CROSS JOIN LATERAL jsonb_array_elements(d.detail->'lines') l WHERE l->>'expense_id' IS NOT NULL
   ), undetailed AS MATERIALIZED (
     -- Reports from before details were kept can't be read back, so their month counts as reported.
-    SELECT DISTINCT po.property_id, d.currency, d.period_start FROM documents d
-      JOIN public.property_owners po ON po.org_id = p_org AND po.owner_contact_id = d.owner_contact_id WHERE d.detail IS NULL
+    SELECT po.property_id, d.currency, d.period_start, min(d.at) AS at FROM documents d
+      JOIN public.property_owners po ON po.org_id = p_org AND po.owner_contact_id = d.owner_contact_id WHERE d.detail IS NULL GROUP BY 1, 2, 3
   ), items AS MATERIALIZED (
     SELECT 'payment'::text AS kind, p.id, p.property_id, l.unit_id, p.paid_on AS day, p.currency::text AS currency, a.amount,
            NULL::text AS text, NULL::text AS category, p.report_month, coalesce(p.report_month, date_trunc('month', p.paid_on::timestamp)::date) AS own
@@ -74,8 +74,10 @@ BEGIN
              JOIN public.payment_allocations mine ON mine.org_id = p_org AND mine.payment_id = self.id
              JOIN public.payment_allocations other ON other.org_id = p_org AND other.invoice_id = mine.invoice_id AND other.payment_id <> self.id
              JOIN public.payments q ON q.org_id = p_org AND q.id = other.payment_id AND q.status = 'confirmed'
-             JOIN shown ON shown.id = q.id AND shown.at < self.confirmed_at
-            WHERE self.org_id = p_org AND self.id = p.id)) END
+            WHERE self.org_id = p_org AND self.id = p.id
+              AND (EXISTS (SELECT 1 FROM shown WHERE shown.id = q.id AND shown.at < self.confirmed_at)
+                OR EXISTS (SELECT 1 FROM undetailed u WHERE u.property_id = q.property_id AND u.currency = q.currency::text AND u.at < self.confirmed_at
+                  AND u.period_start = coalesce(q.report_month, date_trunc('month', q.paid_on::timestamp)::date))))) END
     FROM placed p WHERE p.month > p.own;
 END $$;
 REVOKE ALL ON FUNCTION app.unreported_owner_items(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;

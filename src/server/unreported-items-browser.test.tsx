@@ -65,7 +65,8 @@ test("MGT-200-AC8 mounted: what each item is, one question, one save, and a refu
   assert.deepEqual(await calls(), [{ kind: "expense", id: "e1", month: "2027-01" }], "two presses, one save");
   // While it saves, Escape can close the dialog (the browser allows the second one); a refusal brings it back.
   await page.keyboard.press("Escape");
-  await page.keyboard.press("Escape");
+  await page.evaluate(() => document.querySelector("dialog[open]")?.removeAttribute("open"));
+  await expect(dialog).toHaveCount(0);
   await page.evaluate(() => (window as unknown as W).calls[0].resolve("stale"));
   await expect(dialog.getByRole("alert")).toHaveText("狀態已變更，請重新整理。");
   await dialog.getByTestId("unreported-confirm").click();

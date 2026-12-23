@@ -41,7 +41,7 @@ export default async function StatementsPage({ searchParams }: { searchParams: P
     // Only the v2 expense form below needs the properties (MGT-193-AC5).
     !v3 && (!session.customRole || can(session, "props.view")) ? listProperties(session) : Promise.resolve([]),
     // MGT-200-AC8: money already saved that no owner report holds.
-    // Without an answer the line is left out; the reports themselves must not wait for it.
+    // Without an answer the line is left out; the reports themselves are still shown.
     v3 ? listUnreportedItems(session).catch(error => { logServerError("mgt200_unreported_line", error); return []; }) : Promise.resolve([]),
   ]).catch(() => null);
   if (!data) return <p role="alert">{brandV3OwnerStateCopy(session.locale).error}</p>;

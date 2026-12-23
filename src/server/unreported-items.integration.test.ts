@@ -176,6 +176,21 @@ test("saved under the old rule after its month was reported: it takes what that 
   assert.deepEqual([(await sums(owner, nov))[0], (await sums(owner, dec))[0]], [november, 10000 - november]);
 });
 
+test("the same when that report is from before details were kept", async () => {
+  const f = await home(6000), owner = await ownerContact();
+  await owns(f.property, owner, `${dec}-01`);
+  await pay(f.lease, 8000, `${dec}-20`);
+  const december = (await sums(owner, dec))[0];
+  // Only the report's own row, like an old one: nothing says which payments it holds.
+  await db.query(`INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_at)
+    VALUES($1,$2,'TWD',$3::date,($3::date+interval '1 month - 1 day')::date,'issued',clock_timestamp())`, [ORG_ID, owner, `${dec}-01`]);
+  const late = await pay(f.lease, 8000, `${nov}-28`);
+  await db.query("UPDATE payments SET report_month=NULL WHERE id=$1", [late]);
+  assert.deepEqual(await list(f.property), [["payment", late, 10000 - december, jan]]);
+  await count("payment", late, jan);
+  assert.equal(await text("SELECT bill_turn_on::text AS v FROM payments WHERE id=$1", [late]), `${dec}-21`, "right after the reported one");
+});
+
 test("a payment that also covers a deposit: the list shows only what the owner's report gains; a deposit alone isn't listed", async () => {
   const f = await home(20000), paid = await pay(f.lease, 30000, `${nov}-28`), owner = await ownerContact();
   await owns(f.property, owner, `${dec}-20`);
