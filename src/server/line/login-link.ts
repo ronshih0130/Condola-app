@@ -43,13 +43,12 @@ export type LineFlow = {
  entry_unified?: boolean; entry_show_switch?: boolean; entry_identity_id?: string | null;
  b041_owner_id?: string | null; b041_owner_generation?: string | null;
  expires_at: Date; consumed_at: Date | null; verified_hash: string | null; attempts: number; return_path: string;
- friend_answered_at?: Date | null;
 };
 /** Every LineFlow column. The one-use return seal is left out on purpose: only recoverPhoneInvite reads it. */
 export const lineFlowColumns = ["id", "flow_hash", "kind", "persona", "org_id", "contact_id", "invitation_id", "invitation_hash",
  "user_id", "line_channel_id", "browser_hash", "csrf_hash", "state_hash", "nonce_hash", "pkce_hash", "oauth_started_at",
  "entry_unified", "entry_show_switch", "entry_identity_id", "b041_owner_id", "b041_owner_generation",
- "expires_at", "consumed_at", "verified_hash", "attempts", "return_path", "friend_answered_at"] as const satisfies readonly (keyof LineFlow)[];
+ "expires_at", "consumed_at", "verified_hash", "attempts", "return_path"] as const satisfies readonly (keyof LineFlow)[];
 const flowColumns = lineFlowColumns.join(","), prefixedFlowColumns = lineFlowColumns.map(name => "f." + name).join(",");
 export type Channel = { mode: LiffMode; id: string; login_channel_id: string; login_channel_secret_ref: string; line_provider_id: string; liff_id: string | null; tenant_config_verified_at: Date | null };
 type Invite = { id: string; org_id: string; contact_id: string; kind: LinePersona; code_hash: string;

@@ -48,16 +48,23 @@ export async function pageFriendship(answer: Answer, keepAddress: (c: Client) =>
   try { await keepFriendship({ ...answer, byPage: true }, keepAddress); } catch { console.warn("line_friend_check_failed"); }
 }
 
-/** In the join's transaction, right after the link: what LINE answered earlier in this sign-in. */
-export async function applyFriendshipOn(c: Client, f: Pick<LineFlow, "id" | "friend_answered_at">) {
-  if (f.friend_answered_at) await c.query("SELECT app.line_friend_joined($1)", [f.id]);
+/** In the join's transaction, right after the link: what LINE answered earlier in this sign-in, if it did. */
+export async function applyFriendshipOn(c: Client, f: Pick<LineFlow, "id">) {
+  const { present } = (await c.query<{ present: boolean }>("SELECT to_regprocedure('app.line_friend_joined(uuid)') IS NOT NULL AS present")).rows[0] ?? { present: false };
+  if (present) await c.query("SELECT app.line_friend_joined($1)", [f.id]);
 }
 
+/** False on a database that doesn't have the check yet, where signing in is as before, and while the platform's switch is off.
+ * Otherwise app.line_friend_check_on decides. */
+export const FRIEND_CHECK_POSSIBLE = `(to_regprocedure('app.line_friend_check_on(uuid)') IS NOT NULL
+    AND EXISTS (SELECT 1 FROM public.platform_settings WHERE key='line_friend_check' AND value->'enabled'='true'::jsonb))`;
 export async function friendCheckOn(c: Client, orgId: string): Promise<boolean> {
+  const { possible } = (await c.query<{ possible: boolean }>(`SELECT ${FRIEND_CHECK_POSSIBLE} AS possible`)).rows[0] ?? { possible: false };
+  if (possible !== true) return false;
   return (await c.query<{ on: boolean }>('SELECT app.line_friend_check_on($1) AS "on"', [orgId])).rows[0]?.on === true;
 }
 
-/** The option to add the official account on LINE's own consent screen. Off unless the company's check is on and the
+/** Ask only after friendCheckOn. The option to add the official account on LINE's own consent screen. Off unless the company's check is on and the
  * platform switch also says `prompt`: LINE documents it only for a LINE Login channel with a linked official account. */
 export async function friendPromptOn(c: Client, orgId: string): Promise<boolean> {
   return (await c.query<{ prompt: boolean }>(`SELECT app.line_friend_check_on($1) AND EXISTS (

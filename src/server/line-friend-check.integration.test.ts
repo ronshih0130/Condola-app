@@ -7,7 +7,7 @@ import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID } from "./ids";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
-import { resolveBoundLineEntry, unifiedEntryAdmission } from "./line/entry";
+import { resolveBoundLineEntry, resolveLiffEntry, unifiedEntryAdmission } from "./line/entry";
 import { providerUserHash } from "./line/identity-hash";
 import { phoneCookieNames, phoneSlot } from "./line/phone-return";
 import { decryptRecipient } from "./line/recipient-crypto";
@@ -455,4 +455,51 @@ test("PLT-55 only the server may ask or write", async () => {
       if (role === "service_role" && call !== inner) await run; else await assert.rejects(run, { code: "42501" }, `${role} ${call}`);
     } finally { await db.query("ROLLBACK"); }
   }
+});
+
+/** The database as it is before the migration: no function and no column of the check. */
+async function withoutTheCheck(run: () => Promise<void>) {
+  const functions = (await db.query("SELECT p.oid::regprocedure::text AS f,p.proname AS name FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname LIKE 'line\\_friend\\_%'")).rows;
+  assert.equal(functions.length, 5);
+  const columns = ["friend_answer", "friend_answered_at"];
+  for (const { f, name } of functions) await db.query(`ALTER FUNCTION ${f} RENAME TO absent_${name}`);
+  for (const column of columns) await db.query(`ALTER TABLE app.b033_line_flows RENAME COLUMN ${column} TO absent_${column}`);
+  try { await run(); } finally {
+    for (const column of columns) await db.query(`ALTER TABLE app.b033_line_flows RENAME COLUMN absent_${column} TO ${column}`);
+    for (const { f, name } of functions) await db.query(`ALTER FUNCTION ${f.replace("app.", "app.absent_")} RENAME TO ${name}`);
+  }
+}
+
+test("PLT-55 a database without the check: joining and signing in are as before, also with the switch on", async () => {
+  await on({ prompt: true });
+  await withoutTheCheck(async () => {
+    for (const kind of ["phone", "computer"] as const) {
+      const joining = await returned(kind);
+      assert.equal(joining.address.searchParams.get("scope"), "openid", kind);
+      assert.equal(joining.address.searchParams.has("bot_prompt"), false, kind);
+      assert.equal(joining.jar.has(joining.subject), false, kind);
+      if (kind === "computer") await joining.join();
+    }
+    assert.equal((await signIn()).searchParams.get("scope"), "openid");
+    assert.equal((await insidePage("true")).status, 200);
+    assert.equal((await state()).is_friend, false);
+  });
+  assert.deepEqual(asked, []);
+});
+
+test("PLT-55 a database without the check: LINE's entry page opens and asks nothing", async () => {
+  const opened = async () => {
+    const admission = await unifiedEntryAdmission();
+    assert.ok(admission);
+    const entry = await resolveLiffEntry({ selectors: { kind: "portal", portal: "tenant", org: ORG_ID }, admission, proof: { browser: randomProof(), csrf: randomProof() } });
+    assert.ok(entry.kind === "portal");
+    return entry.config;
+  };
+  const { askFriend, csrf: _, ...rest } = await opened();
+  assert.equal(askFriend, true);
+  assert.ok(rest.company);
+  await withoutTheCheck(async () => {
+    const { csrf: __, ...before } = await opened();
+    assert.deepEqual(before, rest, "the same page without the question");
+  });
 });
