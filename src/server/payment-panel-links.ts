@@ -1,7 +1,14 @@
 import { moneyReportMonths } from "./b3-money-month";
+import { dailyOpsPayConfirmEnabledForOrg } from "./b057-daily-ops-flags";
+import { brandV3EnabledForOrg } from "./brand-v3";
 import { logServerError } from "./errors";
 import { moneyHref } from "./money-page";
 import type { Session } from "./types";
+
+/** Whether a waiting report opens in its 確認已繳款 panel here. A failed lookup is OFF. */
+export async function reportPanelOn(session: Session): Promise<boolean> {
+  return await brandV3EnabledForOrg(session.orgId).catch(() => false) === true && await dailyOpsPayConfirmEnabledForOrg(session.orgId).catch(() => false) === true;
+}
 
 type Deps = { months?: typeof moneyReportMonths };
 
