@@ -9,7 +9,7 @@ import { moneyPageCopy, moneySummaryCopy } from "../../../../i18n/lanes/brand-v3
 import { brandV3NavigationCopy, brandV3TodayCopy } from "../../../../i18n/lanes/brand-v3";
 import { actionConfirmPayment } from "../../../../server/actions";
 import type { MoneyMonthBill, MoneyMonthReport } from "../../../../server/b3-money-month";
-import { adjacentMoneyMonth, isMoneySummaryTab, moneyReadStatus, moneyBillMatchesTab, moneyHref, type MoneyBills, type MoneyReports, type MoneyTab } from "../../../../server/money-page";
+import { adjacentMoneyMonth, isMoneySummaryTab, moneyReadStatus, moneyBillMatchesTab, moneyHref as monthHref, type MoneyBills, type MoneyReports, type MoneyTab } from "../../../../server/money-page";
 import type { MoneyChangeLines } from "../../../../server/b117-money-lines";
 import { formatDate, moneyLabel } from "../../../../server/format";
 import { displaySampleName } from "../../../../server/sandbox-data";
@@ -32,7 +32,9 @@ import type { RejectedHistory } from "../../../../server/b169-history";
 import { ManagerStatusTag } from "../status-tag";
 
 const tabs = ["all", "yours", "overdue", "future", "paid"] as const;
-export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit }: {
+export function MoneyPage({ session, month, tab, bills, reports, error, cursor, notice: landingNotice, highlight, changes, leaseEnd, payConfirm = false, panel = null, emptyMonth = null, rejectedToast = false, rejectedRetryHref, rejectedHistory = null, billHistory, proxyAudit, close }: {
+  /** MGT-200-AC6: the closing month (YYYY-MM) when 月結 sent staff here: 「前往月結」 goes back to it. */
+  close?: string;
   proxyAudit?: ProxyMoneyAudit;
   billHistory?: { links: Record<string, React.ReactNode>; panel?: React.ReactNode };
   session: Session; month: string; tab: MoneyTab; bills: MoneyBills; reports: MoneyReports; error?: string; cursor?: string;
@@ -60,6 +62,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
   const monthTab = summarySelected ? "all" : tab;
   const text = (key: keyof typeof copy, vars: Record<string, string | number>) => translate(copy, key, vars);
   const date = (value: string) => formatDate(value, locale, session.calendar, dictionary(locale));
+  const moneyHref = (at: string, view: MoneyTab, from?: string) => monthHref(at, view, from, close);
   const returnTo = moneyHref(month, tab);
   const rejectReadFailed = payConfirm && rejectedToast && (bills.state === "unavailable" || reports.state === "unavailable");
   // B-117: 「租客撤回了回報／租客修改了回報・{日期} {時間}」 in the organization calendar, like 「租客回報 {日期}」.
@@ -163,12 +166,13 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
     </div>
     <ErrorBanner t={t} error={error} />
     {error && error !== "errors.firstBillCustodianMissing" && error !== "errors.firstBillDepositReversalRefused" && <Link href={returnTo}>{brandV3TodayCopy(locale).retry}</Link>}
+    {close && can(session, "month.close") && <Link href={`/m/close?month=${close}`} data-testid="money-to-close">{copy.toClose}</Link>}
     {can(session, "pay.record") && <Link href="/m/payments/list">{t("i_nav_inbox")}</Link>}
     <header className="v3-money-lead"><h1>{bills.state === "ready"
       ? text("headline", { month: Number(month.slice(5)), total: bills.counts.all, paid: bills.counts.paid })
       : brandV3NavigationCopy(locale).money}</h1>{supporting && <p data-testid="money-supporting">{supporting}</p>}</header>
     {summaryCopy && bills.state === "ready" && <form className="v3-money-summary" action="/m/payments" method="get" role="group" aria-label={summaryCopy.group}>
-      <input type="hidden" name="month" value={month} />
+      <input type="hidden" name="month" value={month} />{close && <input type="hidden" name="close" value={close} />}
       {(["overdue", "reported", "due_today"] as const).filter(state => state === "reported" ? reportReady : state !== "overdue" || overdueAmount !== null).map(state => {
         const selected = tab === `needs_${state}`;
         const label = summaryCopy[state].replace("{amount}", overdueAmount ?? "").replace("{count}", String(bills.counts[state]));
@@ -188,7 +192,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
           {copy[key]} <span>{count(key) ?? "—"}</span>
         </Link>)}</nav>}
       wide={wide && <WideMoneyTable rows={visible} totals={bills.state === "ready" ? bills.filteredTotals : undefined}
-        month={month} tab={tab} cursor={cursor} reportsReady={reportReady} forBill={forBill} highlight={highlight} linkConfirm={payConfirm && can(session, "pay.record")}
+        month={month} tab={tab} cursor={cursor} close={close} reportsReady={reportReady} forBill={forBill} highlight={highlight} linkConfirm={payConfirm && can(session, "pay.record")}
         extraReports={[...(tab === "yours" && reportReady ? reports.other : []), ...unmatched]}
         status={bill => leaseEnd?.ui.status(bill, locale)}
         leaseEnd={leaseEnd}
