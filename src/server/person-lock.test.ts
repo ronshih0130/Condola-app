@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { markOf, SignInAgain, tryAgain } from "./person-lock";
+import { connectionLost, HOLD_LIMIT, markOf, SignInAgain, tryAgain } from "./person-lock";
 
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true })
   .flatMap(entry => entry.isDirectory() ? files(`${dir}/${entry.name}`) : [`${dir}/${entry.name}`]);
@@ -72,8 +72,40 @@ test("the database functions that end sessions are called with the person's row 
   assert.match(auth, /return signInTx\(userId, relied, \(client\) => openChallengeOn\(/);
 });
 
+test("every statement that takes the person's row limits how long a silent connection keeps it", () => {
+  assert.match(HOLD_LIMIT, /^set_config\('idle_in_transaction_session_timeout', '5s', true\) AS \w+$/, "for the transaction only");
+  let found = 0;
+  for (const file of files("src").filter(one => /\.tsx?$/.test(one) && !/\.test\.|fixture/.test(one))) {
+    const source = readFileSync(file, "utf8");
+    for (const hit of source.matchAll(/\bFROM auth\.users\b(?:(?!\bFROM\b)[^;`])*?\bFOR (?:NO KEY )?UPDATE\b(?! OF)/g)) {
+      found += 1;
+      assert.match(source.slice(source.lastIndexOf("SELECT", hit.index), hit.index), /\$\{HOLD_LIMIT\}/, `${file}: ${hit[0]}`);
+    }
+    // The pooler gives the connection to somebody else, so it is never set for the connection.
+    assert.doesNotMatch(source, /\bSET (?!LOCAL\b)(?:SESSION )?idle_in_transaction|'idle_in_transaction_session_timeout'[^)]*false\)/i, file);
+  }
+  assert.equal(found, 8);
+});
+
+test("LINE is asked before the LINE account and the person are taken", () => {
+  const TAKES = /\b(lockLineAccountOn|lockPersonOn|credentialsOn|sessionFromFlowOn|lineSessionOn)\(/, ASKS = /\b(verifyFlowOn|exchange|resolve|fetch|sendMail)\(/;
+  let asks = 0;
+  for (const file of ["login-link.ts", "invite-email-code.ts", "entry.ts", "invite-handoff.ts"]) {
+    for (const part of readFileSync(`src/server/line/${file}`, "utf8").split(/^(?=export |async function |function |const )/m)) {
+      const body = part.slice(part.indexOf("{")), first = body.search(TAKES);
+      if (!ASKS.test(body) || first < 0) continue;
+      asks += 1;
+      assert.doesNotMatch(body.slice(first), ASKS, `${file}: ${part.slice(0, 60)}`);
+    }
+  }
+  assert.ok(asks >= 4, String(asks));
+});
+
 test("a changed password and a busy row have the same answer", () => {
   assert.ok(tryAgain(new SignInAgain()) && tryAgain({ code: "55P03" }) && tryAgain({ code: "40P01" }));
+  for (const gone of [{ code: "25P03" }, new Error("Connection terminated unexpectedly"), new Error("Client has encountered a connection error and is not queryable")]) {
+    assert.ok(connectionLost(gone) && tryAgain(gone));
+  }
   assert.ok(!tryAgain(new Error("other")) && !tryAgain({ code: "23505" }) && !tryAgain(null));
   assert.equal(markOf(null), markOf(""));
   assert.notEqual(markOf("a"), markOf("b"));

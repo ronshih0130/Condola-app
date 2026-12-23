@@ -10,7 +10,7 @@ import { withClient } from "./db";
 import { logServerError } from "./errors";
 import { FLAG_GATE } from "./flag-gate";
 import { ENV_COOKIE, ORG_COOKIE } from "./org-scope";
-import { lockPersonOn, SIGN_IN_LOCK_WAIT } from "./person-lock";
+import { connectionLost, lockPersonOn, SIGN_IN_LOCK_WAIT } from "./person-lock";
 import { PORTAL_ROLE_COOKIE } from "./portal-role";
 import { appCookieOptions, orgCookieOptions } from "./public-origin";
 import { readCappedJson } from "./read-capped-json";
@@ -298,7 +298,7 @@ export function createAccountContextHandlers(overrides: Partial<AccountContextDe
       if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status, headers: HEADERS });
       return switchedResponse(choice, result.token, result.remember);
     } catch (error) {
-      if (RETRYABLE.has((error as { code?: string })?.code ?? "")) return NextResponse.json({ error: "retry" }, { status: 503, headers: HEADERS });
+      if (RETRYABLE.has((error as { code?: string })?.code ?? "") || connectionLost(error)) return NextResponse.json({ error: "retry" }, { status: 503, headers: HEADERS });
       deps.log("b041-account-context", error);
       return empty(500);
     }

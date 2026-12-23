@@ -304,8 +304,8 @@
     "sha256": "2446825051fcbb25b25d505f8cefc6a78eed4889efa56a693d2970df75cdda6a"
   },
   "src/server/auth.ts#changePassword": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: the other sessions and the person's open two-step set-ups end in one transaction (endSessionsOn), by the session's own user id",
-    "sha256": "811feb983d7b2eed5bbec81c09625ca7e59240701fdaf1360945f0f0a7397378"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: the other sessions and the person's open two-step set-ups end in one transaction (endSessionsOn), by the session's own user id; re-reviewed 2026-12-23: the same ending of the other sessions, tried once more on a new connection when the database gave no answer",
+    "sha256": "594ea2b0f268c3118f72f1e4fac3e6ee623fe3bd5fd763112ed7f6ed868d14ad"
   },
   "src/server/auth.ts#beginMfa": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: a set-up opens only from the person's own valid session, no new authority; re-reviewed 2026-12-23: the same insert, in a transaction that holds the person's own row first, no new authority",

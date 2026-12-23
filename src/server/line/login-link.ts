@@ -21,7 +21,7 @@ import { JOIN_GATE_SQLSTATE } from "../join-records";
 import { acceptedInviteLandingOn } from "../signing-invite";
 import { lockActive } from "../lockout";
 import { passwordAcceptable } from "../password";
-import { lockPersonOn } from "../person-lock";
+import { HOLD_LIMIT, lockPersonOn } from "../person-lock";
 import { clearSecondStep, reserveSecondStepApart } from "../second-step-limit";
 import { verifyTotp } from "../totp";
 import { readLineConfig } from "./config";
@@ -63,7 +63,7 @@ export async function lineTransaction<T>(fn: (c: Client) => Promise<T>): Promise
    const result = await fn(c);
    await c.query("COMMIT"); return result;
   } catch (error) {
-   await c.query("ROLLBACK");
+   await c.query("ROLLBACK").catch(() => {});
    if (error instanceof LineError) throw error;
    const db = error as { code?: string; message?: string };
    if (db.code === "P0033" && ["not_found", "identity_conflict", "already_consumed", "consent_required"].includes(db.message ?? "")) {
@@ -284,7 +284,7 @@ export async function verifyFlowOn(c: Client, f: LineFlow, idToken: string, reso
 export async function credentialsOn(c: Client, userId: string, input: AuthInput, requirePassword = true, opts: { linkedLine?: boolean } = {}) {
  const account = (await c.query<Account>(`SELECT id,email,email_confirmed_at,
   encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,
-  encrypted_password=crypt($2,encrypted_password) AS matches FROM auth.users WHERE id=$1 FOR NO KEY UPDATE`, [userId, input.password ?? ""])).rows[0];
+  encrypted_password=crypt($2,encrypted_password) AS matches,${HOLD_LIMIT} FROM auth.users WHERE id=$1 FOR NO KEY UPDATE`, [userId, input.password ?? ""])).rows[0];
  const attempts = (await c.query("SELECT locked_until FROM auth_login_attempts WHERE email=(SELECT email FROM auth.users WHERE id=$1)", [userId])).rows[0];
  // Ron 12/06: a linked LINE identity is a valid sign-in on its own (any one or more of email+password, email code, LINE, Google).
  const linkedMinted = opts.linkedLine && !requirePassword && mintedLoginEmail(account?.email ?? "");
@@ -535,8 +535,8 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     if (!target || input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
     if (mintedLoginEmail(target)) await refuseToCompany();
     const account = (await c.query<Account & JoinAccount>(joinEnabled
-     ? `SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at FROM auth.users WHERE lower(${pinnedEmail ? "btrim(email)" : "email"})=lower($1) FOR UPDATE`
-     : "SELECT id,email,email_confirmed_at FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE", [target])).rows[0];
+     ? `SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at,${HOLD_LIMIT} FROM auth.users WHERE lower(${pinnedEmail ? "btrim(email)" : "email"})=lower($1) FOR UPDATE`
+     : `SELECT id,email,email_confirmed_at,${HOLD_LIMIT} FROM auth.users WHERE lower(email)=lower($1) FOR UPDATE`, [target])).rows[0];
     const branch = joinEnabled ? await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail) : "existing";
     joinedWithoutCredentials = branch !== "existing";
     if (account) {
@@ -636,7 +636,7 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
  const target = normalizeEmail(pinned || "");
  if (mintedLoginEmail(target ?? "") || (!pinned && (mintedLoginEmail(invitation.email ?? "") || mintedLoginEmail(contact.email ?? "")))) return { lineJoin: true, joinContactCompany: true };
  if (!target) return { lineJoin: true, joinWithoutCredentials: false };
- const account = (await c.query<JoinAccount & Account>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at
+ const account = (await c.query<JoinAccount & Account>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at,${HOLD_LIMIT}
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  if (contact.user_id && account?.id !== contact.user_id) return { lineJoin: true, joinContactCompany: true };
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);

@@ -20,7 +20,7 @@ import { lineLoginEnabled } from "./demo";
 import { FlowError, mapDbError } from "./errors";
 import { LOCKOUT_LIMIT, lockActive, nextFailure } from "./lockout";
 import { passwordAcceptable } from "./password";
-import { dropSetUpsOn, dropStepsOn, endSessionsOn, lockPersonOn, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
+import { answerInTime, connectionLost, dropSetUpsOn, dropStepsOn, endSessionsOn, HOLD_LIMIT, lockPersonOn, PERSON_MARK, SIGN_IN_LOCK_WAIT, SignInAgain, tryAgain } from "./person-lock";
 import { authEmailTaken } from "./portal-login";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "./portal-tenant-gate";
 import {
@@ -600,7 +600,7 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
   const ref = challengeReference(handle);
   if (!ref) return { ok: false, error: "invalid" };
   const challengeId = ref.id;
-  const done = await withClient(async client => {
+  const done = await withClient(client => answerInTime(client, async () => {
     const peek = await challengeOn(client, challengeId, false);
     if (!peek) return null;
     if (!await reserveSecondStep(client, peek.user_id, peek.purpose)) return "locked" as const;
@@ -704,9 +704,12 @@ export async function completeSecondFactor(handle: string, code: string, meta: R
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       if (!tryAgain(error)) throw error;
-      if (!codeRead) await releaseSecondStep(client, peek.user_id, peek.purpose);
+      if (!codeRead) await withClient((other) => releaseSecondStep(other, peek.user_id, peek.purpose));
       return "again" as const;
     }
+  })).catch((error) => {
+    if (!tryAgain(error)) throw error;
+    return "again" as const;
   });
   if (done === "locked") return { ok: false, error: "locked" };
   if (done === "again") return { ok: false, error: "unavailable" };
@@ -904,7 +907,7 @@ export async function resetPassword(token: string, password: string, confirm: st
   }
   await setUserPassword(reset.user_id, password);
   await query(`UPDATE auth_password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, [reset.user_id]);
-  await inTx((client) => endSessionsOn(client, reset.user_id));
+  await endSessionsAfterPassword(reset.user_id);
   const account = await query<{ email: string }>(`SELECT email FROM auth.users WHERE id = $1`, [reset.user_id]);
   if (account.rows[0]?.email) await clearFailures(account.rows[0].email);
   await writeAudit(await primaryOrg(reset.user_id), reset.user_id, "password_reset", {});
@@ -1382,7 +1385,7 @@ async function notePortalReject(token: string, ip: string | null) {
 }
 
 function portalBindError(error: unknown) {
-  if (dbTimeout(error)) return "timeout" as const;
+  if (dbTimeout(error) || connectionLost(error)) return "timeout" as const;
   const message = error instanceof Error ? error.message : String(error);
   if (/contacts_org_user_(owner|tenant)_uniq|contacts_org_user_uniq/i.test(message)) return "bound" as const;
   if (authEmailTaken(error)) return "auth" as const;
@@ -1561,7 +1564,7 @@ async function acceptPortalInvite(
           // Lock the login and recheck it here: a password set since the lookup, or one
           // the lookup never saw (no account matched the shown email), is never replaced.
           const login = await client.query<{ has_password: boolean }>(
-            `SELECT (encrypted_password IS NOT NULL AND btrim(encrypted_password) <> '') AS has_password
+            `SELECT (encrypted_password IS NOT NULL AND btrim(encrypted_password) <> '') AS has_password, ${HOLD_LIMIT}
                FROM auth.users WHERE id = $1 FOR UPDATE`,
             [userId],
           );
@@ -1841,7 +1844,7 @@ export async function listSessions(userId: string) {
 }
 
 async function inTx<T>(run: (client: Client) => Promise<T>, statementLimit?: typeof SIGN_OUT_LIMIT): Promise<T> {
-  return withClient(async (client) => {
+  return withClient((client) => answerInTime(client, async () => {
     await client.query("BEGIN");
     try {
       if (statementLimit) await client.query(`SET LOCAL statement_timeout = '${statementLimit}'`);
@@ -1852,7 +1855,13 @@ async function inTx<T>(run: (client: Client) => Promise<T>, statementLimit?: typ
       await client.query("ROLLBACK").catch(() => {});
       throw error;
     }
-  });
+  }));
+}
+
+/** The password is already the new one, so the ending has to follow: when the database gave no answer, once more. */
+async function endSessionsAfterPassword(userId: string, keep: string | null = null) {
+  const end = () => inTx((client) => endSessionsOn(client, userId, keep));
+  await end().catch((error) => { if (!tryAgain(error)) throw error; return end(); });
 }
 
 export async function revokeSession(userId: string, sessionId: string) {
@@ -1948,7 +1957,7 @@ export async function changePassword(session: Session, current: string, password
   const userId = await verifyPassword(email, current);
   if (userId !== session.userId) throw new FlowError("errors.authInvalid");
   await setUserPassword(session.userId, password);
-  await inTx((client) => endSessionsOn(client, session.userId, session.sessionId));
+  await endSessionsAfterPassword(session.userId, session.sessionId);
   await writeAudit(session.orgId, session.userId, "password_change", {});
 }
 

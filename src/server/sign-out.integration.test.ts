@@ -1,7 +1,6 @@
 // Signing out on a database, through the real action and the real route.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import test, { mock } from "node:test";
 import nextHeaders from "next/headers";
 import { Client } from "pg";
@@ -17,6 +16,7 @@ import { readSession, sessionTokenHash } from "./session";
 import { readSignupIdentity } from "./signup";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { lineThatGoesSilent } from "./test-silent-line";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
@@ -98,25 +98,6 @@ const WAYS_OUT = {
     assert.ok(answer.headers.getSetCookie().some(line => line.startsWith(`${cookieName(SESSION_COOKIE)}=;`)));
   },
 } as const;
-
-/** A line to the database that carries everything until `silentAt` passes through it; from then on no answer comes back. */
-async function lineThatGoesSilent(silentAt: string) {
-  const to = new URL(clone.url), sockets: Socket[] = [];
-  let silent = false;
-  const server = createServer((from) => {
-    const db = connect(Number(to.port || 5432), decodeURIComponent(to.hostname).replace(/^\[|\]$/g, ""));
-    sockets.push(from, db);
-    for (const socket of [from, db]) socket.on("error", () => {});
-    from.on("data", (part) => { if (part.includes(silentAt)) silent = true; if (!silent) db.write(part); });
-    db.on("data", (part) => { if (!silent) from.write(part); });
-    from.on("close", () => db.destroy());
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const url = new URL(clone.url);
-  url.hostname = "127.0.0.1";
-  url.port = String((server.address() as AddressInfo).port);
-  return { url: url.href, went: () => silent, close: async () => { for (const socket of sockets) socket.destroy(); await new Promise((resolve) => server.close(resolve)); } };
-}
 
 /** Signs out, then sends the old cookie again: the server treats it as signed out. */
 async function leaveForGood(leave: () => Promise<void>) {
@@ -223,7 +204,7 @@ for (const [name, leave] of Object.entries(WAYS_OUT)) {
     try {
       for (const silentAt of ["user", "UPDATE auth_sessions", "COMMIT"]) {
         jar.set(cookieName(SESSION_COOKIE), token);
-        const line = await lineThatGoesSilent(silentAt);
+        const line = await lineThatGoesSilent(clone.url, silentAt);
         process.env.DATABASE_URL = line.url;
         const started = Date.now();
         try {

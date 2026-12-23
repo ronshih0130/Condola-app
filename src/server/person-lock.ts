@@ -19,11 +19,23 @@ import type { Client } from "pg";
  * but not the foreign-key check of an insert that names the person. Ordinary requests hold their own session row while
  * they write such rows, so FOR UPDATE here could wait for them while they wait for it. (Joining by LINE holds the row
  * FOR UPDATE at the same place in the order: it also checks that no other row names the person.)
+ *
+ * Every statement that takes the row also sets HOLD_LIMIT: when nothing comes from the app for that long, the database
+ * ends the transaction, and the row is free again with nothing changed. So nothing outside the database is asked while
+ * the row is held; LINE has answered before.
  */
 type Sql = Pick<Client, "query">;
 
 /** How long a sign-in waits for the person's row, or for any other lock, before it answers "please try again". */
 export const SIGN_IN_LOCK_WAIT = "3s";
+
+/**
+ * For the select list of every statement that takes the row. True: for this transaction only. The connection has its
+ * old value again after the commit or the rollback, because the pooler gives it to somebody else.
+ */
+export const HOLD_LIMIT = `set_config('idle_in_transaction_session_timeout', '5s', true) AS hold_limit`;
+/** The longest the app waits for one of these transactions. A little longer than HOLD_LIMIT. */
+const ANSWER_WAIT_MS = 6000;
 
 /** The password as it is now, as a digest. Read together with (or before) checking a password, compared under the lock. */
 export const PERSON_MARK = `encode(sha256(convert_to(coalesce(encrypted_password,''),'UTF8')),'hex')`;
@@ -36,9 +48,34 @@ export class SignInAgain extends Error {
   constructor() { super("sign in again"); this.name = "SignInAgain"; }
 }
 
+/** The connection is gone, for one because the database ended it (HOLD_LIMIT). The next operation opens a new one. */
+export function connectionLost(error: unknown) {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return ["25P03", "57P01", "ECONNRESET", "EPIPE"].includes(String(code ?? ""))
+    || /Connection terminated|not queryable|socket has been closed/i.test(String(message ?? ""));
+}
+
 /** The database was busy with this person, or what the sign-in relied on has changed: "please try again". */
 export function tryAgain(error: unknown) {
-  return ["55P03", "57014", "40P01"].includes(String((error as { code?: unknown } | null)?.code ?? ""));
+  return ["55P03", "57014", "40P01"].includes(String((error as { code?: unknown } | null)?.code ?? "")) || connectionLost(error);
+}
+
+/**
+ * Runs a transaction that asks nothing but this connection, for at most ANSWER_WAIT_MS. Then the connection is closed
+ * for good, and whatever waits for it fails with "please try again": a line that went silent never says so itself.
+ */
+export async function answerInTime<T>(client: Client, work: () => Promise<T>): Promise<T> {
+  const timer = setTimeout(() => {
+    client.connection.emit("end");
+    try { client.connection.stream.destroy(); } catch { /* It is closed already. */ }
+  }, ANSWER_WAIT_MS);
+  try {
+    return await work();
+  } catch (error) {
+    throw connectionLost(error) ? new SignInAgain() : error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -47,7 +84,7 @@ export function tryAgain(error: unknown) {
  */
 export async function lockPersonOn(client: Sql, userId: string, mark?: string): Promise<void> {
   const person = (await client.query<{ mark: string }>(
-    `SELECT ${PERSON_MARK} AS mark FROM auth.users WHERE id = $1::uuid FOR NO KEY UPDATE`, [userId])).rows[0];
+    `SELECT ${HOLD_LIMIT}, ${PERSON_MARK} AS mark FROM auth.users WHERE id = $1::uuid FOR NO KEY UPDATE`, [userId])).rows[0];
   if (mark !== undefined && person?.mark !== mark) throw new SignInAgain();
 }
 

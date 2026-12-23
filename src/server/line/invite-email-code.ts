@@ -5,6 +5,7 @@ import { mintedLoginEmail, portalShownEmail, lockPortalContact } from "../portal
 import { portalTenantPartyAllowedOn } from "../portal-tenant-gate";
 import { clearSecondStep, reserveSecondStepApart } from "../second-step-limit";
 import { verifyTotp } from "../totp";
+import { HOLD_LIMIT } from "../person-lock";
 import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
 import { joinCompanyOn, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount } from "./invite-join";
@@ -75,7 +76,7 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
   rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
  if (!target) return null;
  const account = (await c.query<EmailAccount>(`SELECT id,email,email_confirmed_at,
-  encrypted_password IS NOT NULL AND encrypted_password<>'' has_password,last_sign_in_at
+  encrypted_password IS NOT NULL AND encrypted_password<>'' has_password,last_sign_in_at,${HOLD_LIMIT}
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  if (contact.user_id && account?.id !== contact.user_id) rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
