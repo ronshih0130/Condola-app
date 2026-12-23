@@ -135,7 +135,7 @@ test("commit saves an active signed lease, rejects an unexplained deposit, and r
   try {
     const blocked = await commitImportBatch(admin, {
       fileName: badFile,
-      rows: [row({ propertyName: name, address, ownerName: "測試屋主", ownerEmail, tenantEmail, tenantPhone: phone, deposit: "30000" })],
+      rows: [row({ propertyName: name, address, ownerName: `測試屋主${stamp}`, ownerEmail, tenantEmail, tenantPhone: phone, deposit: "30000" })],
     });
     assert.equal(blocked.created.leases, 0);
     assert.ok(blocked.errors.some((issue) => issue.key === "im_e_dep"));
@@ -148,7 +148,7 @@ test("commit saves an active signed lease, rejects an unexplained deposit, and r
         row({
           propertyName: name,
           address,
-          ownerName: "測試屋主",
+          ownerName: `測試屋主${stamp}`,
           ownerEmail,
           tenantEmail,
           tenantPhone: phone,
@@ -250,7 +250,7 @@ test("commit saves an active signed lease, rejects an unexplained deposit, and r
         row({
           propertyName: name,
           address,
-          ownerName: "測試屋主",
+          ownerName: `測試屋主${stamp}`,
           ownerEmail,
           tenantEmail,
           tenantPhone: phone,
@@ -277,7 +277,7 @@ test("commit saves an active signed lease, rejects an unexplained deposit, and r
         row({
           propertyName: name,
           address,
-          ownerName: "測試屋主",
+          ownerName: `測試屋主${stamp}`,
           ownerEmail,
           tenantEmail,
           tenantPhone: phone,
@@ -302,6 +302,36 @@ test("commit saves an active signed lease, rejects an unexplained deposit, and r
     assert.equal(unitCount.rows[0].n, "1");
   } finally {
     await cleanup([name], [ownerEmail, tenantEmail], [fileName, badFile]);
+  }
+});
+
+test("one file with even and uneven deposits is imported with the exact amounts; just over two months needs a reason", async () => {
+  const stamp = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}d`;
+  const name = `匯入押金${stamp}`, address = `台北市中山區押金路${stamp}號`, ownerEmail = `deposit.${stamp}@example.com`, fileName = `odd-${stamp}.csv`;
+  const base = 10000000 + (Date.now() % 9000000) * 10;
+  // [rent, deposit, reason, stored months]
+  const cases: [string, string, string, string | null][] = [
+    ["12000", "24000", "", "2.00"], ["12000", "25000", "屋主同意", null], ["12000", "20000", "", null],
+    ["13500", "20000", "", null], ["18000", "30000", "", null], ["12000", "24050", "屋主同意", null],
+  ];
+  const rows = cases.map(([rent, deposit, depositReason], i) => row({ line: i + 2, propertyName: name, address, ownerName: `押金屋主${stamp}`, ownerEmail,
+    unitLabel: `${i + 1}F`, tenantPhone: `09${String(base + i).slice(-8)}`, rent, deposit, depositReason }));
+  try {
+    const unexplained = await commitImportBatch(admin, { fileName, rows: rows.map((r, i) => i === 5 ? { ...r, depositReason: "" } : r) });
+    assert.equal(unexplained.created.leases, 0);
+    assert.deepEqual(unexplained.errors.map((issue) => [issue.line, issue.key, issue.vars?.v]), [[7, "im_e_dep", 2.01]]);
+    assert.equal((await query<{ n: string }>("SELECT count(*)::text AS n FROM properties WHERE name = $1", [name])).rows[0].n, "0");
+
+    const result = await commitImportBatch(admin, { fileName, rows });
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.created.leases, cases.length);
+    const saved = await query<{ rent: string; deposit: string; months: string | null; reason: string | null; by: string | null }>(
+      `SELECT (l.rent_amount_minor / 100)::text AS rent, (l.deposit_amount_minor / 100)::text AS deposit, l.deposit_months::text AS months,
+              l.deposit_override_reason AS reason, l.deposit_overridden_by::text AS by
+         FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = l.property_id WHERE p.name = $1 ORDER BY u.label`, [name]);
+    assert.deepEqual(saved.rows, cases.map(([rent, deposit, reason, months]) => ({ rent, deposit, months, reason: reason || null, by: reason ? USERS.admin : null })));
+  } finally {
+    await cleanup([name], [ownerEmail], [fileName]);
   }
 });
 

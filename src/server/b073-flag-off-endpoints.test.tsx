@@ -1498,6 +1498,36 @@ test("paper UI page registry: OFF or failed admission reads no input/data and wr
   }
 });
 
+// MGT-158-AC6: the company signer's page. companySigningAvailable3 = e-sign switch + brand_v3 + the company's
+// e-sign rollout. A lookup that fails is an error, so the named signer never meets a 404 while signing waits for them.
+test("company signing page: OFF or a refused role is a 404, a failed lookup an error, all before input, signing or lease reads", async () => {
+  const { companySigningAvailable3 } = await import("./esign/signer-ui");
+  const boom = async () => { throw new Error("lookup failed"); };
+  const path = "src/app/m/leases/[id]/esign/page.tsx";
+  for (const [label, kind, role, enabled, brand, available] of [
+    ["e-sign off", "staff", "admin", false, async () => true, async () => true], ["brand_v3 off", "staff", "admin", true, async () => false, async () => true],
+    ["brand_v3 lookup fails", "staff", "admin", true, boom, async () => true], ["not rolled out", "staff", "admin", true, async () => true, async () => false],
+    ["rollout lookup fails", "staff", "admin", true, async () => true, boom], ["accountant", "staff", "accountant", true, async () => true, async () => true],
+    ["tenant", "tenant", null, true, async () => true, async () => true],
+  ] as const) {
+    const calls: string[] = [];
+    const allowed = new Map<string, Record<string, unknown>>([
+      ["@/server/consent-gate", { requireCurrentConsent: async () => { calls.push("consent"); } }],
+      ["@/server/session", { getSession: async () => { calls.push("session"); return { orgId: ORG, kind, role, customRole: null }; } }],
+      ["@/server/flag-gate", { FLAG_GATE }],
+      ["@/server/esign/signer-ui", { companySigningAvailable3: (s: Parameters<typeof companySigningAvailable3>[0]) => companySigningAvailable3(s,
+        { enabled: () => enabled, brand, available }) }],
+      ["next/navigation", { notFound: () => { calls.push("notFound"); throw new Error("NEXT_NOT_FOUND"); } }],
+    ]);
+    const Page = compile(read(path), (name: string) => recordingDependency(name, calls, allowed.get(name))).default as ((props: unknown) => Promise<unknown>) & Record<symbol, unknown>;
+    assert.equal(Page[FLAG_GATE], "brand_v3");
+    calls.length = 0;
+    const failed = label.endsWith("lookup fails");
+    await assert.rejects(() => Page({ params: trackPageInput("params", { id: UNIT }, calls), searchParams: trackPageInput("searchParams", {}, calls) }), failed ? /^Error: lookup failed$/ : /^Error: NEXT_NOT_FOUND$/, label);
+    assert.deepEqual(calls, failed ? ["consent", "session"] : ["consent", "session", "notFound"], label);
+  }
+});
+
 // S3ALINE-AUTH-6: dedicated routes have no request, cookie, provider or business access before the gate.
 const s3lineRoutes = [
   {path:"src/app/api/esign/line/start/route.ts",method:"POST"},

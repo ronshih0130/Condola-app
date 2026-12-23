@@ -197,7 +197,7 @@ test("F20: a currency mismatch hides invoice money but keeps admitted legacy lea
     withEffectiveReadAuthority: async (_c: unknown, _s: Session, _p: unknown, read: () => unknown) => read(),
   };
   const read = compile(source("src/server/queries.ts"), {
-    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-scope": {}, "./statement-current": {}, "./owner-rent-payments": {},
+    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-scope": {}, "./owner-fee-rules": {}, "./statement-current": {}, "./owner-rent-payments": {},
     "./perms": {}, "./signed-pdf-http": {}, "./list-search": requireHere("./list-search"), "./money": {}, "./errors": {},
     "./tenant-signed-pdf-rules": {}, "./org-guard": { requireOrgScope: () => ({ orgId }) },
     "./b017-custom-role-governance": scope, "@/server/b017-custom-role-governance": scope,
