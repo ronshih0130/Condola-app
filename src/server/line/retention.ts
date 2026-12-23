@@ -9,7 +9,8 @@ const expire: Expire = limit => svc(null, async c => (await c.query("SELECT app.
 
 /**
  * LINE's event log and the helper's danger records are kept 90 days (Ron 2026-12-22), in production as well.
- * Once a night, after the ID-photo purge: it counts, then deletes in small batches, each in its own transaction.
+ * Once a night, after the ID-photo purge. Without the Worker setting LINE_RECORDS_DELETE=true it only counts and logs
+ * the numbers. With it, it counts, then deletes in small batches, each in its own transaction.
  * What is left after 20 batches waits for the next night. Never throws. Logs counts only.
  */
 export async function expireLineRecords(env: Record<string, string | undefined> = process.env, run: Expire = expire): Promise<void> {
@@ -18,6 +19,8 @@ export async function expireLineRecords(env: Record<string, string | undefined> 
   let due: LineRecords | null = null;
   try {
     due = (await run(0)).due;
+    // Logged on every such night, also when nothing is old: a missing line means that the count did not run.
+    if (env.LINE_RECORDS_DELETE !== "true") return console.info("line_records_90_days", JSON.stringify({ due, deleting: false }));
     if (!due.events && !due.dangers && !due.reports) return;
     for (let round = 0; round < ROUNDS; round++) {
       const batch = (await run(BATCH)).gone;

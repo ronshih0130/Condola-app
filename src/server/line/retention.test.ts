@@ -16,16 +16,25 @@ async function night(env: Record<string, string | undefined>, due: LineRecords, 
   } finally { console.info = info; console.error = error; }
   return { limits, logs };
 }
-const production = { CONDOLA_ENV: "production" };
+const counting = { CONDOLA_ENV: "production" }, production = { ...counting, LINE_RECORDS_DELETE: "true" };
 
-test("records older than 90 days: counted first, then deleted in small batches, on staging and in production", async () => {
+test("records older than 90 days: without the setting they are only counted, on staging and in production", async () => {
+  for (const CONDOLA_ENV of ["staging", "production"]) for (const LINE_RECORDS_DELETE of [undefined, "", "false", "1", "TRUE", " true"]) {
+    const { limits, logs } = await night({ CONDOLA_ENV, LINE_RECORDS_DELETE }, { events: 502, dangers: 1, reports: 3 }, []);
+    assert.deepEqual(limits, [0], "0 is the count: it deletes nothing");
+    assert.deepEqual(logs, ['line_records_90_days {"due":{"events":502,"dangers":1,"reports":3},"deleting":false}']);
+  }
+  assert.deepEqual((await night(counting, none, [])).logs, ['line_records_90_days {"due":{"events":0,"dangers":0,"reports":0},"deleting":false}'], "nothing old is logged too");
+});
+
+test("records older than 90 days: with the setting counted first, then deleted in small batches, on staging and in production", async () => {
   for (const CONDOLA_ENV of ["staging", "production"]) {
-    const { limits, logs } = await night({ CONDOLA_ENV }, { events: 502, dangers: 1, reports: 3 }, [{ events: 500, dangers: 1, reports: 3 }, { events: 2, dangers: 0, reports: 0 }]);
+    const { limits, logs } = await night({ ...production, CONDOLA_ENV }, { events: 502, dangers: 1, reports: 3 }, [{ events: 500, dangers: 1, reports: 3 }, { events: 2, dangers: 0, reports: 0 }]);
     assert.deepEqual(limits, [0, 500, 500]);
     assert.deepEqual(logs, ['line_records_90_days {"due":{"events":502,"dangers":1,"reports":3},"gone":{"events":502,"dangers":1,"reports":3}}'], "counts only");
   }
   assert.deepEqual(await night(production, none, []), { limits: [0], logs: [] }, "nothing old: one count, no delete");
-  for (const env of [{}, { CONDOLA_ENV: "local" }]) assert.deepEqual((await night(env, { ...none, events: 5 }, [])).limits, []);
+  for (const env of [{ LINE_RECORDS_DELETE: "true" }, { ...production, CONDOLA_ENV: "local" }]) assert.deepEqual((await night(env, { ...none, events: 5 }, [])).limits, []);
 });
 test("records older than 90 days: a limit per night, and a failure never reaches the job around it", async () => {
   const full = { events: 500, dangers: 0, reports: 0 };

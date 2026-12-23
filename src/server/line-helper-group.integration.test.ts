@@ -12,6 +12,7 @@ import { groupHash, phraseHash } from "./line/helper/hashes";
 import { createHelperResponder } from "./line/helper/respond";
 import { createCapturedLineTransport } from "./line/transport";
 import { createWebhookPost, providerUserHash } from "./line/webhook";
+import { expireLineRecords } from "./line/retention";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -293,6 +294,23 @@ test("LINE's event log and danger records go after 90 days: what is counted is w
   assert.deepEqual((await left()).dangers, ["漏水"]);
   assert.equal(await audit(), before, "the audit log is not touched");
   assert.deepEqual([(await db.query("SELECT count(*)::int n FROM maintenance_tickets")).rows[0].n, (await db.query("SELECT count(*)::int n FROM app.helper_group_setups")).rows[0].n], [tickets, 1]);
+});
+
+test("the nightly job deletes nothing at 91 days without its setting, and counts right; with it, the rows go", async () => {
+  await prepare();
+  const h = harness(); await h.send([say(phrase)]); await h.send([say("漏水了")]);
+  await db.query("DELETE FROM app.b033_webhook_events");
+  await db.query("INSERT INTO app.b033_webhook_events(line_channel_id,webhook_event_id,event_type,event_ts,received_at) VALUES($1,'old','message',now(),now()-interval '91 days')", [channel]);
+  await db.query("UPDATE app.helper_urgent_items SET last_reported_at=now()-interval '91 days'");
+  await db.query("UPDATE app.helper_urgent_events SET created_at=now()-interval '91 days'");
+  const night = async (env: Record<string, string>) => {
+    const logs: string[] = [], { info } = console; console.info = (...parts: unknown[]) => { logs.push(parts.join(" ")); };
+    try { await expireLineRecords(env); } finally { console.info = info; }
+    return { logs, left: (await db.query("SELECT (SELECT count(*) FROM app.b033_webhook_events)::int e,(SELECT count(*) FROM app.helper_urgent_items)::int d,(SELECT count(*) FROM app.helper_urgent_events)::int r")).rows[0] };
+  };
+  const one = '{"events":1,"dangers":1,"reports":1}';
+  assert.deepEqual(await night({ CONDOLA_ENV: "production" }), { logs: [`line_records_90_days {"due":${one},"deleting":false}`], left: { e: 1, d: 1, r: 1 } });
+  assert.deepEqual(await night({ CONDOLA_ENV: "production", LINE_RECORDS_DELETE: "true" }), { logs: [`line_records_90_days {"due":${one},"gone":${one}}`], left: { e: 0, d: 0, r: 0 } });
 });
 
 test("a danger reported again while the 90-day clean-up runs stays", async () => {
