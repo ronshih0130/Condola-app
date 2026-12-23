@@ -7,6 +7,7 @@ import { FlowError, logServerError } from "../../../../server/errors";
 import type { Session } from "../../../../server/types";
 import { readSetupStep } from "../../../../server/onboarding-progress";
 import { emptyPageAction, emptyActionAllowed } from "../../../../lib/empty-cta";
+import { joinCard } from "../../../../server/join-card";
 import { TenantOneView } from "./tenant-one";
 import { isUnpaidMonth, type ReminderEvidence } from "./reminder-evidence";
 import { tenantEditor, TenantOverviewLoading, TenantOverviewView } from "./tenant-overview";
@@ -35,7 +36,14 @@ async function TenantOverviewBody({ result, id, session }: { result: Promise<Ten
   const data = await result;
   if (data.state === "not_found") notFound();
   const editor = data.state === "ready" && data.contact ? await tenantEditor(session, id) : undefined;
-  return <TenantOverviewView editor={editor} data={data} id={id} reminderEvidence={await loadReminderEvidence(session, id, data)} />;
+  const join = data.state === "ready" ? await tenantJoin(session, id) : null;
+  return <TenantOverviewView editor={editor} data={data} id={id} join={join} reminderEvidence={await loadReminderEvidence(session, id, data)} />;
+}
+
+/** PLT-77. The card's words are zh-TW only. A failed read leaves the rest of the page as it was. */
+async function tenantJoin(session: Session, id: string) {
+  if (session.locale !== "zh-TW") return null;
+  return joinCard(session, id).catch(error => { logServerError("plt77_join_card", error); return null; });
 }
 
 export async function TenantOneV3Page({ session,id }: { session: Session; id: string }) {
@@ -74,5 +82,6 @@ export async function TenantOneV3Page({ session,id }: { session: Session; id: st
   }
   if (data.state==="not_found") notFound();
   const editor = data.state === "ready" && data.canViewContact ? await tenantEditor(session, id, data) : undefined;
-  return <TenantOneView data={data} locale={session.locale} id={id} canAddLease={canAddLease} editor={editor} />;
+  const join = data.state === "ready" ? await tenantJoin(session, id) : null;
+  return <TenantOneView data={data} locale={session.locale} id={id} canAddLease={canAddLease} editor={editor} join={join} />;
 }
