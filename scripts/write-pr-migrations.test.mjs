@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { classifyMigration, commentOnly } from "./migration-classification.mjs";
+import { missingSince } from "./migration-notes.mjs";
 
 // Exercise the real manifest generator without ever connecting to a database.
 test("migration manifest includes every changed SQL file and classifies unsafe changes", () => {
@@ -151,4 +152,78 @@ test("B-005 S4a admission gate and privileges are not add-only",()=>{
 test("APPLICANT retention migration requires Ron's migration GO", () => {
   const source = readFileSync("scripts/write-pr-migrations.mjs", "utf8");
   assert.match(source, /"supabase\/migrations\/20261231212000_applicant_retention_purge.sql": \{\s+addOnly: false,\s+reason: "[^"]*Ron migration GO/);
+});
+
+test("no migration that main has is removed or renamed", () => {
+  const base = execFileSync("git", ["merge-base", "HEAD", "refs/remotes/origin/main"], { encoding: "utf8" }).trim();
+  assert.deepEqual(missingSince(process.cwd(), base), []);
+});
+
+test("a new migration needs its own note, and a note needs its migration", () => {
+  const tmp = mkdtempSync(path.join(tmpdir(), "condola-notes-"));
+  try {
+    // A second checkout of this commit, with this working tree's scripts and migrations. GIT_DIR would point back at this one.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") && key !== "DATABASE_URL"));
+    const root = path.join(tmp, "repo");
+    execFileSync("git", ["clone", "-q", "--shared", "--no-checkout", process.cwd(), root], { env, stdio: "pipe" });
+    execFileSync("git", ["-C", root, "read-tree", "HEAD"], { env, stdio: "pipe" });
+    mkdirSync(path.join(root, "scripts"));
+    for (const file of ["write-pr-migrations.mjs", "migration-classification.mjs", "migration-notes.mjs"]) cpSync(`scripts/${file}`, path.join(root, "scripts", file));
+    cpSync("supabase", path.join(root, "supabase"), { recursive: true });
+    const out = path.join(tmp, "artifact");
+    const run = () => {
+      const result = spawnSync(process.execPath, ["scripts/write-pr-migrations.mjs", out], { cwd: root, env, encoding: "utf8" });
+      return { code: result.status, error: result.stderr };
+    };
+    const name = "20991231235959_synthetic_note";
+    const migration = path.join(root, `supabase/migrations/${name}.sql`);
+    const notes = path.join(root, "supabase/migration-notes");
+    const note = path.join(notes, `${name}.json`);
+    const write = (value) => writeFileSync(note, typeof value === "string" ? value : JSON.stringify(value));
+    mkdirSync(notes, { recursive: true });
+    assert.equal(run().code, 0);
+
+    writeFileSync(migration, "SELECT 1;\n");
+    let result = run();
+    assert.equal(result.code, 1);
+    assert.match(result.error, new RegExp(`^no add-only classification for supabase/migrations/${name}\\.sql$`, "m"));
+    assert.match(result.error, new RegExp(`supabase/migration-notes/${name}\\.json`));
+
+    write({ addOnly: false, reason: "Synthetic reason" });
+    assert.equal(run().code, 0);
+    assert.match(readFileSync(path.join(out, "MANIFEST.md"), "utf8"), new RegExp(`^\\| ${name}\\.sql \\| A \\| no \\| Synthetic reason \\|$`, "m"));
+
+    for (const wrong of ["{", "null", "[]", { addOnly: "no", reason: "x" }, { addOnly: false, reason: " " }, { addOnly: false, reason: "a | b" }, { addOnly: false, reason: "a\nb" }, { addOnly: false, reason: "x", more: 1 }]) {
+      write(wrong);
+      assert.equal(run().code, 1, JSON.stringify(wrong));
+    }
+    write({ addOnly: false, reason: "Synthetic reason" });
+    rmSync(migration);
+    result = run();
+    assert.equal(result.code, 1);
+    assert.match(result.error, new RegExp(`no migration for supabase/migrations/${name}\\.sql`));
+    rmSync(note);
+
+    // The old shared list keeps working, but an entry cannot outlive its migration or repeat a note.
+    const old = "20261231212000_applicant_retention_purge";
+    writeFileSync(path.join(notes, `${old}.json`), JSON.stringify({ addOnly: false, reason: "Twice" }));
+    assert.match(run().error, /repeats the reason/);
+    rmSync(path.join(notes, `${old}.json`));
+    writeFileSync(path.join(notes, ".DS_Store"), "");
+    assert.equal(run().code, 0);
+    const odd = path.join(root, "supabase/migrations/20991231235959_租客.sql");
+    writeFileSync(odd, "SELECT 1;\n");
+    assert.match(run().error, /20991231235959_租客\.sql is not named/);
+    rmSync(odd);
+    writeFileSync(path.join(notes, "readme.txt"), "");
+    assert.match(run().error, /is not named/);
+    rmSync(path.join(notes, "readme.txt"));
+    rmSync(path.join(root, `supabase/migrations/${old}.sql`));
+    assert.match(run().error, new RegExp(`no migration for supabase/migrations/${old}\\.sql`));
+
+    // Removed together with its reason: only the comparison with main can tell.
+    assert.deepEqual(missingSince(root, "HEAD"), [`supabase/migrations/${old}.sql`]);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

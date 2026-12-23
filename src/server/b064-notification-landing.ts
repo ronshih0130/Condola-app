@@ -41,6 +41,8 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
   }
   if (session.kind === "owner") {
     if (dest.kind === "payee") return { location: "/o/payee" };
+    // MGT-201-AC6: the owner's page for the unit whose lease was corrected.
+    if (dest.kind === "lease") return dest.unit ? { location: withContext(`/o/units/${encodeURIComponent(dest.unit)}`, opened, { room: dest.room }) } : { location: list("o", "denied=1") };
     if (dest.kind === "report") return dest.month && /^\d{4}-(?:0[1-9]|1[0-2])$/.test(dest.month)
       ? { location: withContext(`/o/statements?month=${dest.month}`, opened, {}) }
       : { location: list("o", "denied=1") };

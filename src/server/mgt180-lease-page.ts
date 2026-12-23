@@ -8,6 +8,8 @@ import { requireOrgScope } from "./org-guard";
 import { cancellationOn, cancelOfferOn, type CancelBlocked, type Cancellation, type CancelOffer } from "./mgt190";
 import { leaseTermsFactsOn } from "./lease-terms";
 import { leaseMoveOutOn, type LeaseMoveOut } from "./move-out-date";
+import { importedLeaseFormOn } from "./imported-lease-terms";
+import type { ImportedLeaseForm } from "../lib/imported-lease-terms";
 import { leaseTermsEditable } from "./lease-rules";
 import { assertPerm, can } from "./perms";
 import { isUuid } from "./repair-rules";
@@ -33,6 +35,8 @@ export type Mgt180Lease = {
   editor?: { open: boolean; version: string; preparedTerms: string; offer?: { signing: string; invited: boolean } };
   /** MGT-202: the 搬離日 row; absent while its switch is off. */
   moveOut?: LeaseMoveOut;
+  /** MGT-201: an active imported lease, for a company admin only. */
+  correction?: ImportedLeaseForm;
   updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown; savedProrate: boolean | null;
   propertyId: string; propertyName: string; unitId: string; unitLabel: string; rentalMode: string;
   roomId: string | null; roomLabel: string | null; unitCount: number;
@@ -131,6 +135,19 @@ export async function readMgt180Lease(session: Session, leaseId: string, deps: D
         } catch (error) {
           await client.query("ROLLBACK TO SAVEPOINT mgt202_move_out");
           logServerError("mgt202_move_out", error);
+        }
+        if (money && role === "admin" && lease.status === "active" && lease.esign === "imported" && lease.archiveState === "active" && can(admitted, "leases.edit")
+          && await customAuthorityAllowsOn(client, admitted, "leases.edit") && await customAuthorityAllowsOn(client, admitted, null)) {
+          // Its own savepoint: without this read the page still shows the lease, only without 「修改」.
+          await client.query("SAVEPOINT mgt201_form");
+          try {
+            const correction = await importedLeaseFormOn(client, admitted.orgId, lease.id);
+            await client.query("RELEASE SAVEPOINT mgt201_form");
+            if (correction) lease.correction = correction;
+          } catch (error) {
+            await client.query("ROLLBACK TO SAVEPOINT mgt201_form");
+            logServerError("mgt201_form", error);
+          }
         }
         const contact = role !== "accountant" && await customAuthorityAllowsOn(client, admitted, "tenants.contact");
         const tenants = (await client.query<Mgt180Tenant>(MGT180_TENANTS_SQL, [admitted.orgId, leaseId, contact])).rows

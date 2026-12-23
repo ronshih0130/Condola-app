@@ -6,18 +6,15 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { classifyMigration } from "./migration-classification.mjs";
+import { migrationNotes } from "./migration-notes.mjs";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.resolve(process.argv[2] ?? path.join(root, "pr-migrations"));
 const base = "2bedb895306726310252aac26f742baeaa6f3ea9";
 
-/** Added files. Modified files are classified from their diff. */
+/** Do not add to this list: write supabase/migration-notes/<name>.json instead. Modified files are classified from their diff. */
 const added = {
-  "supabase/migrations/20261231235420_mgt202_move_out_date.sql": {
-    addOnly: false,
-    reason: "MGT-202 (CoS 2026-12-22): one new private table (RLS on, no client grants) for the changes of a lease's move-out date, five new SECURITY DEFINER functions for service_role, one internal one, and a nullable source column on app.b028_center_events. A new AFTER trigger on public.leases gives the days up to a recorded move-out day to that lease (after its end date, and all days of an ended one): recording, moving or removing the day, or making or moving another lease in the same room or unit, is refused where two would have one day. It takes the unit key MGT-185A already takes; leases without a recorded day and existing rows are not checked. The two checks there and the five center functions each gain one branch for the new in-app notice, added to the definition in the database by a counted single match; owner, grants and search_path stay. No bill planner, data or flag change.",
-  },
   "supabase/migrations/20261231235220_helper_ai_spend.sql": {
     addOnly: false,
     reason: "PLT-42-AC1 (Ron 2026-12-22, one staging test): one new private table (RLS on, no client grants) with time, tokens, cost and a result code per AI call, and two SECURITY DEFINER gateways for service_role that enforce the US$1 cap. No existing object, grant, policy, trigger or data changes.",
@@ -1247,6 +1244,14 @@ const added = {
     addOnly: false,
     reason: "MGT-172, MGT-176, OWN-38, OPR (CoS 12/22): replaces app.b005_resend_claim, app.m176_enabled, app.b062_enabled and app.owner_payment_reminders_enabled without their fixed 2027-02-01 end date; the switches and each setting's own expires_at still decide. Same signatures, SECURITY DEFINER, search_path, owner and grants; the bodies before are checked by hash. No table, policy, trigger, data or flag change.",
   },
+  "supabase/migrations/20261231235371_mgt201_correction_notice.sql": {
+    addOnly: false,
+    reason: "MGT-201-AC6 (CoS 2026-12-22): the in-app notice of a corrected imported lease. One new append-only table without grants, one nullable column on app.b028_center_events, two widened checks, and five notification-center functions replaced after a hash check of their bodies; each only gains the branch for the new source. Two new definer functions for service_role. No Email or LINE, no data or flag change.",
+  },
+  "supabase/migrations/20261231235370_mgt201_start_date_hold.sql": {
+    addOnly: false,
+    reason: "MGT-201 (CoS 2026-12-22): replaces the trigger function app.mgt185a_stamp so a corrected start date of an active imported lease decides again whether its deposit is billed, and adds two definer functions, of which only app.mgt201_lease_facts is executable, by service_role. The body before is checked by hash. No table, data or flag change.",
+  },
 };
 
 const functions = [
@@ -1290,6 +1295,14 @@ function livePrivileges() {
   } catch {
     return "";
   }
+}
+
+let reasons;
+try {
+  reasons = migrationNotes(root, added);
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
 }
 
 mkdirSync(outDir, { recursive: true });
@@ -1367,9 +1380,10 @@ for (const entry of entries) {
     ? git(["diff", "--unified=0", base, "HEAD", "--", entry.file]) : "";
   let classification;
   try {
-    classification = classifyMigration(entry.status, diff, added[entry.file]);
+    classification = classifyMigration(entry.status, diff, reasons[entry.file]);
   } catch (error) {
     console.error(`${error.message} for ${entry.file}`);
+    if (entry.status === "A") console.error(`Write supabase/migration-notes/${baseName.replace(/\.sql$/, "")}.json with "addOnly" and "reason".`);
     process.exit(1);
   }
   rows.push({

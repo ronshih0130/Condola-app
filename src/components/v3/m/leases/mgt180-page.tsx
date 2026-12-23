@@ -42,6 +42,8 @@ import { brandV3AuditCopy } from "../../../../i18n/lanes/brand-v3-r5-audit";
 import { mgt202 } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { actionSaveMoveOutDate } from "../../../../server/move-out-date-action";
 import { MoveOutForm } from "./move-out-form";
+import { actionCorrectImportedLease } from "../../../../server/imported-lease-terms-action";
+import { ImportedLeaseTermsBlocked, ImportedLeaseTermsForm } from "./mgt201-form";
 import { InviteCardV3 } from "../invite-card";
 import { EsignPanelV3 } from "./esign-panel";
 import { signingLead } from "./esign-model";
@@ -63,7 +65,7 @@ import { mgt180CanMessage, mgt180Crumb, mgt180EmptyBills, mgt180IsNavigation, mg
 import { MGT180_SIGNING_ANCHOR, Mgt180BillsCard, Mgt180Error, Mgt180Header, Mgt180Loading, Mgt180Styles, Mgt180Successor, Mgt180TenantsCard, Mgt180TermsCard,
   mgt180MessageLabel } from "./mgt180-view";
 
-export type Mgt180Query = { saved?: string; tab?: string; created?: string; idv?: string; edit?: string; history?: string; after?: string; error?: string };
+export type Mgt180Query = { saved?: string; tab?: string; created?: string; idv?: string; edit?: string; history?: string; after?: string; error?: string; changed?: string };
 
 /**
  * MGT-180 (Round 50): the Brand 3.0 lease page at /m/leases/[id]. Returns null (the host renders the shipped page,
@@ -166,7 +168,7 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
     {historyOn && query.history === "1" && <LeaseHistory viewer={viewer} id={id} title={title} after={query.after} tab={route.tab} />}
     <div className="v3-lease-panel" data-tab={route.tab}>
       {route.tab === "summary" ? <Summary viewer={viewer} id={id} query={query} lease={lease} tenants={tenants} role={role} cards={cards} joined={joined}
-        signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} room={room}
+        signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} settlementTab={gates.settlement} room={room}
         successor={renewal.successor} />
       : route.tab === "pay" ? bills.state === "ready"
         ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} />
@@ -264,9 +266,9 @@ async function LeaseHistory({ viewer, id, title, after, tab }: { viewer: Session
 }
 
 /** AC3 概要: cards side by side in the page (never nested), in the story's order, each only when it applies. */
-async function Summary({ viewer, id, query, lease, tenants, role, cards, joined, signingCard, signingV3, paperV3, leasesEdit, depositTab, room, successor }: {
+async function Summary({ viewer, id, query, lease, tenants, role, cards, joined, signingCard, signingV3, paperV3, leasesEdit, depositTab, settlementTab, room, successor }: {
   viewer: Session; id: string; query: Mgt180Query; lease: Mgt180Lease; tenants: Mgt180Tenant[]; role: string; cards: TenantInviteCard[] | null;
-  joined: Set<string> | null; signingCard: boolean; signingV3: boolean; paperV3: boolean; leasesEdit: boolean; depositTab: boolean;
+  joined: Set<string> | null; signingCard: boolean; signingV3: boolean; paperV3: boolean; leasesEdit: boolean; depositTab: boolean; settlementTab: boolean;
   room: { label: string; href: string }; successor: string | null;
 }) {
   const manager = role === "admin" || role === "manager";
@@ -318,7 +320,7 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
           partyRole={card.role} data={card.data} requestId={randomUUID()} locale="zh-TW" /></div>)}
     </section>}
     {idCheck && !idCheck.ready && <IdvCard check={idCheck} toast={idvToast} />}
-    <Mgt180TermsCard id={id} lease={lease} lessor={lessor} room={room} edit={!!editable} locked={terms.locked} depositTab={depositTab}
+    <Mgt180TermsCard id={id} lease={lease} lessor={lessor} room={room} edit={!!editable || !!lease.correction} locked={terms.locked} depositTab={depositTab}
       editing={askAdmin ? <p className="v3-lease-note">{errorText(t, "errors.leaseSigningOpenAskAdmin")}</p>
         : editing ? <LeaseTermsForm key={id} v3 leaseId={id} rent={majorField(lease.rentMinor, lease.currency)}
             voidOffer={editing.offer && { ...editing.offer, idempotencyKey: randomUUID(), savedProrate: lease.savedProrate,
@@ -328,6 +330,10 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
         : lease.moveOut?.form ? <MoveOutForm key={lease.moveOut.form.version} leaseId={id} facts={lease.moveOut.form} idempotencyKey={randomUUID()} action={actionSaveMoveOutDate} />
         : query.saved === "moveout" && lease.moveOut?.act && lease.movedOutOn ? <LeaseTermsSaved text={mgt202.saved} />
         : query.saved === "moveout-removed" && lease.moveOut?.act && !lease.movedOutOn ? <LeaseTermsSaved text={mgt202.removed} />
+        : query.edit === "terms" && lease.correction ? lease.correction.facts.blocked ? <ImportedLeaseTermsBlocked blocked={lease.correction.facts.blocked} />
+          : <ImportedLeaseTermsForm key={lease.correction.facts.version} leaseId={id} form={lease.correction} settlementOn={settlementTab}
+              changedMeanwhile={query.changed !== undefined} idempotencyKey={randomUUID()} action={actionCorrectImportedLease} />
+        : query.saved === "terms" && lease.correction ? <LeaseTermsSaved text={t("i_saved")} />
         : query.saved === "rent" && leasesEdit ? <LeaseTermsSaved /> : undefined} />
     {successor && <Mgt180Successor leaseId={successor} />}
     {!signingTop && signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>}
