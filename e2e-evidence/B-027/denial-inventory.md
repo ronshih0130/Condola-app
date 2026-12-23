@@ -57,6 +57,8 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | Route source | Coverage |
 |---|---|
 | src/app/(line)/liff/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/(line)/liff/sheet/done/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/(line)/liff/sheet/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/o/liff/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/t/liff/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/(line)/v/liff/job/route.ts:1 | Enumerated only; outside representative selection |

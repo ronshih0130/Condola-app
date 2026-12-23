@@ -20,13 +20,13 @@ test("PLT-78-AC4 the sheet: the card's words and times filled in, one button, an
   assert.match(html, />冷氣不冷，昨天<\/textarea>/); assert.match(html, /name="card" value="D"/); assert.match(html, /name="group" value="G"/); assert.match(html, /name="requestId" value="R"/);
   assert.equal(html.match(/checked=""/g)?.length, 1); assert.equal(html.match(/type="submit"/g)?.length, 1);
   assert.match(html, /type="submit" disabled=""/, "not before the page can send for itself");
-  assert.doesNotMatch(html, /授權|房東|name="visit"|lease/i);
+  assert.doesNotMatch(html, new RegExp(["授權", "\u623f\u6771", 'name="visit"', "lease"].join("|"), "i"));
 });
 test("PLT-78-AC5 an empty sheet names no card and marks nothing as the helper's", () => {
   const html = renderToStaticMarkup(<HelperSheet {...base} card={null} text="" slots={[]} locale="en" />);
   assert.doesNotMatch(html, /name="card"|checked=""|Arranged by the helper/); assert.match(html, /Submit maintenance request/);
 });
-test("PLT-78-AC4 「回到群組」: only inside LINE, only during the test, and its page names nobody", async () => {
+test("PLT-78-AC4 「回到群組」: only inside the chat app, only during the test, and its page names nobody", async () => {
   assert.equal(inLine("Mozilla/5.0 (iPhone) Safari Line/15.2.0"), true); assert.equal(inLine("Mozilla/5.0 Safari/605"), false); assert.equal(inLine(null), false);
   assert.equal(helperSheetLiffId(env, now), "1234567890-sheet");
   for (const over of [{ HELPER_SHEET_LIFF_ID: undefined }, { HELPER_SHEET_LIFF_ID: '1"><script>' }, { CONDOLA_ENV: "production" }, { HELPER_GROUP_TEST_UNTIL: "2026-12-22T00:00:00Z" }]) {
