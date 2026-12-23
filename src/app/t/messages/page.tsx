@@ -10,12 +10,19 @@ import { mgt190, mgt190English } from "@/i18n/lanes/brand-v3-mgt190";
 import { threadMessages } from "@/server/queries";
 import { displaySampleName } from "@/server/sandbox-data";
 import { selectedLease } from "@/lib/tenant-lease";
+import { openLeaseCompany } from "@/lib/lease-open";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
+import { getSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
 
 export default async function TenantMessagesPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
   await requireCurrentConsent(undefined, "page");
-  const { session, lease } = await selectedLease();
+  // The flag is read right after consent and session, before any data read (REVIEW-CHECKLIST 13).
+  const current = await getSession();
+  const v3 = await brandV3EnabledForOrg(current.orgId);
+  const { session, lease } = await selectedLease(current);
+  if (v3 && lease) openLeaseCompany(session, lease, "/t/messages");
   const t = makeT(session.locale);
   const params = await searchParams;
   // Earlier threads are extra. A failed read must not take the current conversation down.

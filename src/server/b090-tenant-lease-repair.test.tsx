@@ -526,6 +526,7 @@ async function runPageOn(path: string, params: Record<string, string>, lease: un
     "@/server/consent-gate": { requireCurrentConsent: rec("consent", undefined) },
     "@/server/session": { getSession: rec("session", currentSession) },
     "@/server/brand-v3": { brandV3EnabledForOrg: rec("flag", options.brandV3 ?? true) },
+    "@/lib/lease-open": { openLeaseCompany: (s: unknown, opened: unknown) => { assert.equal(options.brandV3 ?? true, true, "TEN-64-AC7 is Brand 3.0 only"); assert.equal(s, currentSession); assert.equal(opened, lease); } },
     "@/lib/tenant-lease": { selectedLease: async (s: unknown) => { calls.push(s === currentSession ? "lease(session)" : "lease(?)"); return { session: currentSession, lease }; } },
     // B-064: not a notification landing (no via=n) → the page uses selectedLease as before.
     "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },

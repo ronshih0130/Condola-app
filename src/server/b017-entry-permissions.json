@@ -577,6 +577,7 @@
   "src/app/t/lease/closed-handover/route.ts#GET": null,
   "src/app/o/leases/signing/route.ts#GET": null,
   "src/app/t/lease/signing/route.ts#GET": null,
+  "src/app/t/lease/open/route.ts#GET": null,
   "src/app/api/tenant-intent/route.ts#GET": "leases.edit",
   "src/app/api/tenant-intent/route.ts#POST": "leases.edit",
   "src/app/api/deposit-receipts/route.ts#GET": "pay.record",

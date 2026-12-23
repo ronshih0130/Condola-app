@@ -459,6 +459,7 @@ function pageMocks(st: { v3: boolean; lease: unknown; history: unknown; money: u
     // B-064: brand_v3 OFF never reaches the notification landing; ON renders here carry no via=n.
     "@/server/ended-lease-bills": { tenantEndedLeaseBills: async () => { assert.ok(st.v3, "TEN-64 is Brand 3.0 only"); return { state: "ready", bills: [], hasEnded: false }; } },
     "@/components/v3/tenant/ended-bills": { EndedBillsLine: () => null }, "@/lib/tenant-pay-home": {}, "next/navigation": {},
+    "@/lib/lease-open": { openLeaseCompany: () => { assert.ok(st.v3, "TEN-64-AC7 is Brand 3.0 only"); } },
     "@/components/v3/notifications/tenant-landing": { tenantNotificationScope: async () => ({ state: "none" }) },
     "@/server/session": { getSession: async () => ({ orgId: "org", locale: "zh-TW", name: "陳怡君", kind: "tenant" }) },
     "@/components/tenant-payee": { TenantPayee: stub("payee") },

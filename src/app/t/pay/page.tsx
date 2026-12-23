@@ -16,9 +16,10 @@ import { TenantBillSummary, TenantPaymentHistory } from "@/components/tenant-pay
 import { tenantPaymentHistoryCopy } from "@/i18n/tenant-payment-history";
 import { tenantPaymentHistory } from "@/server/tenant-payment-history";
 import { tenantEndedLeaseBills } from "@/server/ended-lease-bills";
-import { EndedBillList, EndedBillsFailed, EndedBillsLine, EndedLeasesLink } from "@/components/v3/tenant/ended-bills";
+import { EndedBills, EndedBillsLine, EndedLeasesLink } from "@/components/v3/tenant/ended-bills";
 import { ENDED_BILLS_PATH, endedLeaseHome } from "@/lib/tenant-pay-home";
 import { redirect } from "next/navigation";
+import { openLeaseCompany } from "@/lib/lease-open";
 import { getSession } from "@/server/session";
 import { actionRecordPayment } from "@/server/actions";
 import { actionEditTenantReport, actionWithdrawTenantReport } from "@/server/b117-report-actions";
@@ -36,23 +37,22 @@ export default async function TenantPayPage({ searchParams }: { searchParams: Pr
   if (scope?.state === "denied") return scope.page;
   // TEN-64 (Brand 3.0 only): the open bills of leases that have ended.
   const ended = v3 ? await tenantEndedLeaseBills(current) : null;
-  if (ended && (await searchParams).ended === "1") {
-    if (ended.state !== "ready") return <EndedBillsFailed locale={current.locale} href={ENDED_BILLS_PATH} />;
-    if (ended.bills.length) return <EndedBillList bills={ended.bills} locale={current.locale} />;
-  }
+  const showsEnded = ended !== null && (ended.state !== "ready" || ended.bills.length > 0);
+  if (showsEnded && (await searchParams).ended === "1") return <EndedBills result={ended} locale={current.locale} href={ENDED_BILLS_PATH} />;
   const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease } : await selectedLease(current);
   const v2 = await brandV2EnabledForOrg(session.orgId);
   const t = makeT(session.locale);
   const params = await searchParams;
   if (!lease && ended) {
-    if (ended.state !== "ready") return <EndedBillsFailed locale={session.locale} href="/t/pay" />;
     // AC1: one lease, its page. A redirect while the page renders replaces the address, so "back" doesn't come here again.
-    if (ended.bills.length === 1) redirect(endedLeaseHome(ended.bills[0].leaseId));
-    if (ended.bills.length) return <EndedBillList bills={ended.bills} locale={session.locale} />;
-    if (ended.hasEnded) return <><p>{t("i_empty")}</p><EndedLeasesLink locale={session.locale} /></>;
+    // AC6: no jump while another ended lease can't be read; the page says so beside the one that can.
+    if (ended.state === "ready" && ended.bills.length === 1 && !ended.unreadable) redirect(endedLeaseHome(ended.bills[0].leaseId));
+    if (showsEnded) return <EndedBills result={ended} locale={session.locale} href="/t/pay" />;
+    if (ended.state === "ready" && ended.hasEnded) return <><p>{t("i_empty")}</p><EndedLeasesLink locale={session.locale} /></>;
   }
   if (!lease) return <p>{t("i_empty")}</p>;
-  const endedLine = ended && (ended.state !== "ready" || ended.bills.length > 0) ? <EndedBillsLine result={ended} locale={session.locale} /> : null;
+  if (v3) openLeaseCompany(session, lease, "/t/pay");
+  const endedLine = showsEnded ? <EndedBillsLine result={ended} locale={session.locale} /> : null;
   /** The existing 繳款 body (brand_v3 OFF, and brand_v3 ON while the payment-history gate is off), unchanged. */
   const legacyPay = async () => {
     const cursor = Array.isArray(params.cursor) ? '!' : params.cursor;

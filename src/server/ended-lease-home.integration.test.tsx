@@ -44,11 +44,11 @@ test.after(async () => {
   await clone?.cleanup();
 });
 
-async function flags(v3: boolean, history = true) {
+async function flags(v3: boolean, history = true, orgs = [ORG_ID]) {
   const org = { brand_v2: v3, brand_v3: v3, brand_v4: false, tenant_payment_history: history, tenant_report_edit: true, payee_details: false, mgt176_payee_s1: false, tenant_payment_screenshots: v3 };
-  await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(org)]);
+  await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=ANY($1::uuid[])", [orgs, JSON.stringify(org)]);
   for (const key of ["tenant_payment_history", "tenant_report_edit", "payee_details", "tenant_payment_screenshots"] as const) {
-    await sql("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+    await sql("INSERT INTO platform_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: orgs })]);
   }
 }
 type Tenant = { user: string; contact: string; token: string; session: string };
@@ -60,20 +60,49 @@ async function tenant(): Promise<Tenant> {
   const contact = (await sql("INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'Synthetic tenant') RETURNING id::text", [ORG_ID, user])).rows[0].id as string;
   return { user, contact, token, session };
 }
-async function lease(t: Tenant, status: string, bills = [100000]) {
-  const property = (await sql("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text", [ORG_ID, `TEN59 ${randomUUID().slice(0, 8)}`])).rows[0].id as string;
-  const unit = (await sql("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'Floor','by_room') RETURNING id::text", [ORG_ID, property])).rows[0].id;
-  const room = (await sql("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'A') RETURNING id::text", [ORG_ID, unit])).rows[0].id;
+async function lease(t: Pick<Tenant, "contact">, status: string, bills = [100000], org = ORG_ID) {
+  const property = (await sql("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei') RETURNING id::text", [org, `TEN59 ${randomUUID().slice(0, 8)}`])).rows[0].id as string;
+  const unit = (await sql("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'Floor','by_room') RETURNING id::text", [org, property])).rows[0].id;
+  const room = (await sql("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'A') RETURNING id::text", [org, unit])).rows[0].id;
   const id = (await sql(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
-    VALUES($1,$2,$3,$4,'active','imported','2020-01-01','2090-12-31','TWD',0) RETURNING id::text`, [ORG_ID, property, unit, room])).rows[0].id as string;
-  await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, id, t.contact]);
+    VALUES($1,$2,$3,$4,'active','imported','2020-01-01','2090-12-31','TWD',0) RETURNING id::text`, [org, property, unit, room])).rows[0].id as string;
+  await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, id, t.contact]);
   for (const [n, amount] of bills.entries()) {
     const invoice = (await sql("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD',$5,$6,'open') RETURNING id::text",
-      [ORG_ID, property, id, randomUUID(), `2025-0${n + 3}-05`, `2025-0${n + 3}-01`])).rows[0].id;
-    await sql("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3,$4)", [ORG_ID, invoice, amount, amount]);
+      [org, property, id, randomUUID(), `2025-0${n + 3}-05`, `2025-0${n + 3}-01`])).rows[0].id;
+    await sql("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',$3,$4)", [org, invoice, amount, amount]);
   }
   if (status !== "active") await sql("UPDATE leases SET status=$2::lease_status,start_date='2024-01-01',end_date='2025-06-30' WHERE id=$1", [id, status]);
   return id;
+}
+/** A second company that uses Brand 3.0, where the same person is a tenant too. */
+async function company(t: Tenant): Promise<{ org: string; name: string; contact: string }> {
+  const org = randomUUID(), name = `Synthetic company ${org.slice(0, 8)}`;
+  await sql("INSERT INTO organizations(id,name,country_code,default_currency,environment,timezone) VALUES($1,$2,'TW','TWD','live','Asia/Taipei')", [org, name]);
+  const contact = (await sql("INSERT INTO contacts(org_id,user_id,is_tenant,display_name) VALUES($1,$2,true,'Synthetic tenant') RETURNING id::text", [org, t.user])).rows[0].id as string;
+  await flags(true, true, [ORG_ID, org]);
+  return { org, name, contact };
+}
+/** The browser: follows redirects inside the tenant's pages, and keeps the cookies the lease route sets. */
+async function follow(first: string): Promise<{ at: string; html: string }> {
+  let at = first;
+  for (let hop = 0; hop < 6; hop++) {
+    const url = new URL(at, "https://example.test"), query = Object.fromEntries(url.searchParams);
+    let out: string;
+    if (url.pathname === "/t/lease/open") {
+      const { GET } = await import("../app/t/lease/open/route"), answer = await GET(new Request(url));
+      for (const cookie of answer.headers.getSetCookie()) {
+        const [, name, value] = /^([^=]+)=([^;]*)/.exec(cookie)!;
+        if (/max-age=0/i.test(cookie)) jar.delete(name); else jar.set(name, decodeURIComponent(value));
+      }
+      out = `redirect ${answer.headers.get("location")}`;
+    } else if (url.pathname === "/t/pay") out = await pay(query);
+    else if (url.pathname === "/t") out = await home();
+    else return { at, html: "" };
+    if (!out.startsWith("redirect ")) return { at, html: out };
+    at = out.slice("redirect ".length);
+  }
+  return assert.fail(`no end after ${at}`);
 }
 const as = (t: Tenant) => { jar.clear(); jar.set("condola_session", t.token); jar.set("condola_org", ORG_ID); jar.set("condola_portal_role", "tenant"); };
 /** Where a page or an action sent the browser, or the page's markup. */
@@ -177,9 +206,14 @@ test("TEN-64-AC6: ended leases that can't be read are never shown as nothing; a 
   await sql("UPDATE leases SET currency='USD' WHERE id=$1", [old]);
   assert.equal((await sql("SELECT btrim(currency::text) AS currency FROM leases WHERE id=$1", [old])).rows[0].currency, "USD");
   for (const html of [await pay(), await home()]) { assert.ok(html.includes(FAILED)); assert.ok(html.includes("再試一次")); assert.ok(!html.includes(EMPTY)); }
+  // One that can be read beside it: no jump to it, its row, and still the sentence about the other.
+  const read = await lease(t, "ended");
+  for (const html of [await pay(), await home(), await pay({ ended: "1" })]) { assert.deepEqual(rows(html), [read]); assert.ok(html.includes(FAILED)); assert.ok(html.includes("再試一次")); }
   await lease(t, "active", [200000]);
-  const html = await pay();
-  assert.match(html, /tenant-pay-amount"[^>]*>NT\$2,000/); assert.ok(html.includes(FAILED));
+  let html = await pay();
+  assert.match(html, /tenant-pay-amount"[^>]*>NT\$2,000/); assert.ok(html.includes(FAILED)); assert.equal(line(html)?.[0], `/t/history/${read}`);
+  await paid(read); html = await pay();
+  assert.match(html, /tenant-pay-amount"[^>]*>NT\$2,000/); assert.ok(html.includes(FAILED)); assert.equal(line(html), null);
 });
 
 test("TEN-64-AC7: a link that names a lease opens that lease, ended or one of several running ones", async () => {
@@ -189,6 +223,76 @@ test("TEN-64-AC7: a link that names a lease opens that lease, ended or one of se
   assert.match(await pay({ lease: two, via: "n" }), /tenant-pay-amount"[^>]*>NT\$3,000/);
   assert.equal(await pay({ lease: old, via: "n" }), `${page(old)}?via=n`);
   assert.equal(await pay(), "redirect /t", "several running leases: the choice is on 首頁");
+});
+
+test("TEN-64-AC7: a link to a running lease of another company opens that company, and says the lease is another one", async () => {
+  await flags(true);
+  const t = await tenant(), b = await company(t), here = await lease(t, "active", [200000]), there = await lease(b, "active", [300000], b.org);
+  as(t); jar.set("condola_lease", here);
+  assert.match(await pay(), /tenant-pay-amount"[^>]*>NT\$2,000/);
+  const opened = await follow(`/t/pay?lease=${there}&via=n`);
+  assert.match(opened.html, /tenant-pay-amount"[^>]*>NT\$3,000/); assert.ok(!opened.html.includes(FAILED));
+  assert.equal(jar.get("condola_lease"), there); assert.equal(new URL(opened.at, "https://example.test").searchParams.get("switched"), "1");
+  assert.match((await follow("/t/pay")).html, /tenant-pay-amount"[^>]*>NT\$3,000/, "that company stays open");
+  assert.match((await follow(`/t/pay?lease=${here}&via=n`)).html, /tenant-pay-amount"[^>]*>NT\$2,000/, "and back");
+});
+
+test("TEN-64-AC7: a link to an ended lease of another company opens its page; 首頁 and 繳款 are the running lease's again", async () => {
+  await flags(true);
+  const t = await tenant(), b = await company(t), here = await lease(t, "active", [200000]), old = await lease(b, "ended", [100000], b.org);
+  as(t); jar.set("condola_lease", here);
+  assert.equal((await follow(`/t/pay?lease=${old}&via=n`)).at, `/t/history/${old}?via=n`);
+  assert.equal(jar.get("condola_org"), b.org); assert.ok(!jar.has("condola_lease"), "the running lease is no longer the chosen one");
+  const next = await follow("/t/pay");
+  assert.match(next.html, /tenant-pay-amount"[^>]*>NT\$2,000/); assert.ok(!next.html.includes(FAILED)); assert.equal(jar.get("condola_lease"), here);
+  // With two running leases the choice stands on 首頁, as before.
+  await lease(t, "active", [400000]);
+  await follow(`/t/pay?lease=${old}&via=n`);
+  const choice = await follow("/t/pay"); assert.equal(choice.at, "/t"); assert.ok(choice.html.includes("lease-picker"));
+});
+
+test("TEN-64-AC7: somebody else's lease and one that does not exist get the same answer, and nothing is chosen", async () => {
+  await flags(true);
+  const t = await tenant(), other = await tenant(), b = await company(other), here = await lease(t, "active", [200000]);
+  const running = await lease(b, "active", [300000], b.org), ended = await lease(b, "ended", [100000], b.org), unknown = randomUUID();
+  as(t); jar.set("condola_lease", here);
+  const before = [...jar], page = (id: string) => pay({ lease: id, via: "n" }).then(html => html.replaceAll(id, "ID"));
+  const none = await page(unknown); assert.ok(!none.startsWith("redirect"));
+  for (const id of [running, ended]) {
+    assert.equal(await page(id), none); assert.ok(!none.includes(b.name));
+    assert.equal((await follow(`/t/lease/open?lease=${id}&to=%2Ft%2Fpay`)).at, "/t/notifications?denied=1");
+  }
+  assert.equal((await follow(`/t/lease/open?lease=${unknown}&to=%2Ft%2Fpay`)).at, "/t/notifications?denied=1");
+  assert.deepEqual([...jar], before);
+});
+
+test("TEN-64-AC2: a row names the owner while the payment account is the owner's, as the lease's own page does, without a payee read", async () => {
+  await flags(true);
+  const { tenantPayView } = await import("./b090-tenant-pay"), { getSession } = await import("./session");
+  const t = await tenant(), occupant = await tenant(), old = await lease(t, "ended"), other = await lease(t, "ended"), owner = randomUUID(), account = randomUUID();
+  await join(old, occupant, "occupant"); for (const id of [old, other]) await reported(id, 100000);
+  await sql("INSERT INTO contacts(id,org_id,is_owner,display_name) VALUES($1,$2,true,'Synthetic owner')", [owner, ORG_ID]);
+  await sql(`INSERT INTO bank_accounts(id,org_id,nickname,holder_name,bank_name,bank_code,branch_code,country_code,currency,show_to_tenants,is_default_payee,owner_contact_id)
+    VALUES($1,$2,'Owner','Synthetic owner','Example bank','013','1234','TW','TWD',true,false,$3)`, [account, ORG_ID, owner]);
+  await sql("INSERT INTO payee_account_numbers(org_id,bank_account_id,account_number) VALUES($1,$2,'0000054321')", [ORG_ID, account]);
+  await sql("UPDATE leases SET payee_bank_account_id=$2 WHERE id=$1", [old, account]);
+  const reads = async () => Number((await sql("SELECT count(*) n FROM app.payee_access_log WHERE org_id=$1", [ORG_ID])).rows[0].n);
+  const party = async (id: string) => { const view = await tenantPayView(await getSession(), id, {}, true); assert.equal(view.state, "ready"); return view.state === "ready" && view.account?.kind === "account" ? view.account.payee : "company"; };
+  const row = (html: string, id: string) => new RegExp(`href="/t/history/${id}"[^]*?</a>`).exec(html)![0];
+  as(t);
+  const before = await reads();
+  for (const html of [await pay(), await home()]) { assert.match(row(html, old), /已回報 NT\$1,000・等待屋主確認</); assert.match(row(html, other), /已回報 NT\$1,000・等待[^<]+確認</); assert.ok(!row(html, other).includes("屋主")); }
+  assert.equal(await reads(), before, "the lists disclose no account");
+  assert.deepEqual([await party(old), await party(other)], ["owner", "company"], "the pages say the same");
+  as(occupant); assert.ok(!(await home()).includes("屋主"), "an occupant isn't shown the account of an ended lease"); assert.equal(await party(old), "company");
+  as(t);
+  for (const change of ["archived_at=now()", "archived_at=NULL,show_to_tenants=false"]) {
+    await sql(`UPDATE bank_accounts SET ${change} WHERE id=$1`, [account]);
+    assert.ok(!(await home()).includes("屋主"), change); assert.equal(await party(old), "company", change);
+  }
+  await sql("UPDATE bank_accounts SET show_to_tenants=true WHERE id=$1", [account]); assert.ok((await home()).includes("屋主"));
+  await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"payee_details\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  assert.ok(!(await home()).includes("屋主")); assert.equal(await party(old), "company");
 });
 
 test("TEN-64: a company without Brand 3.0 keeps the page it has", async () => {

@@ -3,7 +3,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { endedBillRow, endedBillsToPay, type EndedLeaseBill } from "./ended-lease-bills-rules";
-import { EndedBillList, EndedBillsFailed, EndedBillsLine } from "../components/v3/tenant/ended-bills";
+import { EndedBillList, EndedBills, EndedBillsFailed, EndedBillsLine } from "../components/v3/tenant/ended-bills";
 
 // TEN-64: the open bills of leases that have ended, on 繳款 and 首頁.
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
@@ -27,6 +27,12 @@ test("TEN-64-AC2, TEN-52-AC3: an occupant's row shows the lease's total only, ne
   assert.deepEqual(endedBillRow(bill({ signs: false, pendingMinor: 700_000 })), { kind: "waiting", amountMinor: 600_000 });
 });
 
+test("TEN-64-AC2: the owner is named while the payment account is the owner's", () => {
+  assert.equal(list({ pendingMinor: 200_000, payee: "owner" }), "|已結束租約的帳單|示範大樓 2F A|已回報 NT$2,000・等待屋主確認；還差 NT$4,000|");
+  assert.equal(list({ pendingMinor: 600_000, payee: "owner" }), "|已結束租約的帳單|示範大樓 2F A|已回報 NT$6,000・等待屋主確認|");
+  assert.equal(list({ signs: false, pendingMinor: 600_000, payee: "owner" }, "en"), "|Bills from ended leases|示範大樓 2F A|NT$6,000 · waiting for owner to confirm|");
+});
+
 test("TEN-64-AC2: the whole row is the link to the lease's own page", () => {
   const html = renderToStaticMarkup(<EndedBillList bills={[bill(), bill({ leaseId: B, place: "$& B" })]} locale="zh-TW" />);
   assert.deepEqual([...html.matchAll(/<a(?=[^>]*data-testid="ended-bill")[^>]*href="([^"]+)"/g)].map(m => m[1]), [`/t/history/${A}`, `/t/history/${B}`]);
@@ -48,4 +54,10 @@ test("TEN-64-AC6: what can't be read says so, with a way to try again", () => {
   for (const node of [<EndedBillsFailed key="a" locale="zh-TW" href="/t/pay" />, <EndedBillsLine key="b" result={{ state: "unavailable" }} locale="zh-TW" />]) {
     assert.equal(text(node), "|目前無法載入，請再試一次。|再試一次|"); assert.match(renderToStaticMarkup(node), /href="\/t\/pay"/);
   }
+  // Some can be read, one can't: the rows, and the sentence above them; beside a running lease the same.
+  const result = { state: "ready" as const, bills: [bill()], hasEnded: true, unreadable: true };
+  assert.equal(text(<EndedBills result={result} locale="zh-TW" href="/t" />), "|目前無法載入，請再試一次。|再試一次|已結束租約的帳單|示範大樓 2F A|待繳 NT$6,000|");
+  assert.match(renderToStaticMarkup(<EndedBills result={result} locale="zh-TW" href="/t" />), /class="t-pay-outline" href="\/t"/);
+  assert.equal(text(<EndedBillsLine result={result} locale="zh-TW" />), "|目前無法載入，請再試一次。|再試一次|示範大樓 2F A的租約已結束，還有 NT$6,000待繳。|");
+  assert.equal(text(<EndedBillsLine result={{ ...result, bills: [bill({ pendingMinor: 600_000 })] }} locale="zh-TW" />), "|目前無法載入，請再試一次。|再試一次|");
 });

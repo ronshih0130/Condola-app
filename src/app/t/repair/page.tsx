@@ -7,6 +7,7 @@ import { RepairThread } from "@/components/repair-thread";
 import { ErrorBanner, statusClass, statusKey } from "@/components/ui";
 import { REPAIR_CAT_KEY } from "@/lib/repair-labels";
 import { selectedLease } from "@/lib/tenant-lease";
+import { openLeaseCompany } from "@/lib/lease-open";
 import { tenantNotificationScope } from "@/components/v3/notifications/tenant-landing";
 import { actionCancelRepair, actionTicket } from "@/server/actions";
 import { isUuid } from "@/server/repair-rules";
@@ -42,6 +43,7 @@ export default async function RepairPage({
   // B-090 slice 3, RT-REPAIR read part (TEN-56-AC4/AC5): under brand_v3 the list cards or the own repair's progress,
   // with today's 新增報修 form, cancel control and thread. brand_v3 OFF: the page below, unchanged.
   if (v3) {
+    openLeaseCompany(session, lease, "/t/repair");
     return <TenantRepairV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} params={params}
       actions={{ ticket: actionTicket, cancel: actionCancelRepair }} />;
   }

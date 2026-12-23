@@ -1,8 +1,9 @@
 import { unreportedRest } from "./b087-report-guard";
 
 /** TEN-64: what is open on one ended lease of this tenant. `signs`: a main tenant or co-tenant; an occupant doesn't. */
-export type EndedLeaseBill = { leaseId: string; place: string; company: string; currency: string; balanceMinor: number; pendingMinor: number; signs: boolean };
-export type EndedLeaseBills = { state: "ready"; bills: EndedLeaseBill[]; hasEnded: boolean } | { state: "unavailable" };
+export type EndedLeaseBill = { leaseId: string; place: string; company: string; currency: string; balanceMinor: number; pendingMinor: number; signs: boolean;
+  /** The payment account is the owner's, so the owner confirms, as on the lease's own page. */ payee?: "owner" };
+export type EndedLeaseBills = { state: "ready"; bills: EndedLeaseBill[]; hasEnded: boolean; /** Another ended lease couldn't be read. */ unreadable?: boolean } | { state: "unavailable" };
 
 /**
  * What a row says. A signer sees the part not reported yet, and what is reported. An occupant sees only totals of the lease:

@@ -15,4 +15,26 @@ BEGIN
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
+-- TEN-64-AC2: whether the payment account of an ended lease is the owner's, so that a row on 繳款 or 首頁 names who confirms
+-- as the lease's own page does. A yes or no only, for the people that page shows the account to (app.payee_account_readable):
+-- the account that app.payee_gateway would show, never its number, name or bank. Without a chosen account the company's own is
+-- used, so the answer is no.
+CREATE FUNCTION app.ended_lease_payee_is_owner(p_org uuid,p_lease uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.leases l
+      JOIN public.organizations o ON o.id = l.org_id
+      JOIN public.platform_settings f ON f.key = 'payee_details'
+      JOIN public.bank_accounts b ON b.org_id = l.org_id AND b.id = l.payee_bank_account_id
+      JOIN public.payee_account_numbers n ON n.org_id = b.org_id AND n.bank_account_id = b.id
+     WHERE l.org_id = p_org AND l.id = p_lease AND l.status = 'ended'
+       AND app.payee_account_readable(l.org_id,l.id,l.status,auth.uid())
+       AND f.value->'enabled' = 'true'::jsonb AND jsonb_typeof(f.value->'allowed_org_ids') = 'array'
+       AND f.value->'allowed_org_ids' ? p_org::text AND o.feature_flags->'payee_details' = 'true'::jsonb
+       AND b.owner_contact_id IS NOT NULL AND b.archived_at IS NULL AND b.show_to_tenants
+       AND (b.property_id IS NULL OR b.property_id = l.property_id) AND n.account_number IS NOT NULL)
+$$;
+REVOKE ALL ON FUNCTION app.ended_lease_payee_is_owner(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION app.ended_lease_payee_is_owner(uuid,uuid) TO authenticated;
+
 COMMIT;
