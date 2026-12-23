@@ -13,11 +13,13 @@ import { HelperExplainPage } from "./helper-explain";
 import { NewRepairVisitForm } from "./repair-new-visit";
 
 test("PLT-69 the page explains and asks nothing: no button, no form, nothing to save", () => {
-  const html = renderToStaticMarkup(<HelperExplainPage />);
-  const { title, say, steps, danger, small, privacy } = helperExplainCopy;
-  for (const text of [title, ...say, ...steps, ...danger, ...small, privacy, 'href="/privacy"']) assert.ok(html.includes(text), text);
-  assert.match(html, /Anthropic.*美國/);
-  assert.doesNotMatch(html, /<(button|form|input|select)\b|使用 AI 整理|改用自行填寫/);
+  for (const [locale, us] of [["zh-TW", /Anthropic.*美國/], ["en", /Anthropic.*United States/]] as const) {
+    const html = renderToStaticMarkup(<HelperExplainPage locale={locale} />).replaceAll("&#x27;", "'").replaceAll("&quot;", '"');
+    const { title, say, steps, danger, small, privacy } = helperExplainCopy[locale];
+    for (const text of [title, ...say, ...steps, ...danger, ...small, privacy, 'href="/privacy"']) assert.ok(html.includes(text), text);
+    assert.match(html, us);
+    assert.doesNotMatch(html, /<(button|form|input|select)\b|使用 AI 整理|改用自行填寫/);
+  }
 });
 test("PLT-78-AC6 the page has no app navigation, and its frame asks for none of the shell's data", () => {
   const layout = readFileSync("src/app/t/layout.tsx", "utf8"), bare = layout.indexOf('if (path === "/t/helper" || path === "/t/repair/new")');

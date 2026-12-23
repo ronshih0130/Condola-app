@@ -17,5 +17,5 @@ export default withPageFlagGate({
   },
 }, async (_props: object, session) => {
   if (!await hasHelperGroup(session)) notFound();
-  return <HelperExplainPage />;
+  return <HelperExplainPage locale={session.locale === "en" ? "en" : "zh-TW"} />;
 });
