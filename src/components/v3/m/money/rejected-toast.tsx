@@ -2,10 +2,12 @@
 
 import React, { useEffect, useState } from "react";
 
-export function consumeToastFlag(param: "done" | "proxyDone") {
+const ONCE = { done: "rejected", error: "errors.paymentPlanChanged" } as const;
+
+export function consumeToastFlag(param: "done" | "proxyDone" | "error") {
   try {
     const url = new URL(window.location.href);
-    if ((param === "done" ? url.searchParams.get(param) === "rejected" : url.searchParams.has(param))) {
+    if (param === "proxyDone" ? url.searchParams.has(param) : url.searchParams.get(param) === ONCE[param]) {
       url.searchParams.delete(param);
       window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
     }
@@ -34,4 +36,11 @@ export function RejectedToast({ message, ms = 4000, param = "done", testId = "re
     onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={() => setPaused(false)}>
     {shown ? message : null}
   </div>;
+}
+
+/** MGT-195-AC1: 「此筆已有變動，請重新整理後查看。」 once. The panel around it already shows the new bills; without the error in the
+ * address, a reload shows the panel alone. Every render: a second refusal leads to this same address again. */
+export function PlanChangedAlert({ message }: { message: string }) {
+  useEffect(() => { consumeToastFlag("error"); });
+  return <p role="alert">{message}</p>;
 }

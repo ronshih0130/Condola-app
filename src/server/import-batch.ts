@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { one, tx } from "./db";
-import { FlowError } from "./errors";
+import { FlowError, sqlStateForLog } from "./errors";
 import { depositExceedsCap } from "./lease-rules";
 import {
   IMPORT_DRY_BATCH,
@@ -188,7 +188,7 @@ export async function commitImportBatch(
       reported = done;
       onProgress?.(done, total);
     };
-    const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
+    const write = async () => await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
       const region = await loadImportRegion(client, session.orgId);
       const parsed = validateImportRows(rows, undefined, region, input.sameOwners);
       if (!parsed.length) return { totals: totalsFromPlans([], fileName, false), saved: false };
@@ -220,6 +220,11 @@ export async function commitImportBatch(
       await assertCurrentArchiveCaller(client,session);
       return { totals, saved: !rejected };
     }), scope(session));
+    // Another lease took a row's days after the rows were planned (MGT-202). Everything is rolled back; planning once more names the row.
+    const result = await write().catch((error: unknown) => {
+      if (sqlStateForLog(error) !== "23P01") throw error;
+      return write();
+    });
     if (result.saved) {
       try {
         await writeAudit(session.orgId, session.userId, "import_batch", {
@@ -393,6 +398,17 @@ async function loadIndex(client: Client, orgId: string, rows: ParsedImportRow[],
         dueDay: Number(lease.due_day),
       });
     }
+    // The database refuses a lease over these days (app.mgt202_space_guard); the same rule here names the row.
+    const taken = await client.query<{ unit_id: string; room_label: string | null; from_day: string; to_day: string }>(
+      `SELECT d.* FROM (SELECT l.unit_id::text, r.label AS room_label, l.moved_out_on::text AS to_day,
+                (CASE WHEN l.status IN ('ended', 'terminated') THEN l.start_date ELSE l.end_date + 1 END)::text AS from_day
+           FROM leases l LEFT JOIN rooms r ON r.id = l.target_room_id
+          WHERE l.org_id = $1 AND l.unit_id = ANY($2::uuid[]) AND l.moved_out_on IS NOT NULL
+            AND l.status IN ('pending_signature', 'active', 'ended', 'terminated')) d
+        WHERE d.from_day <= d.to_day`,
+      [orgId, unitIds],
+    );
+    index.taken = taken.rows.map((days) => ({ unitId: days.unit_id, roomLabel: days.room_label, from: days.from_day, to: days.to_day }));
   }
 
   if (rows.some((row) => row.ownerName)) {
