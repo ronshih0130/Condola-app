@@ -139,9 +139,9 @@ test("an expense moved to another date or property is placed again; a repair app
 
   const draft = await text(`INSERT INTO expenses(org_id,property_id,category,description,currency,amount_minor,incurred_on,paid_by,bill_to,status,created_by)
     VALUES($1,$2,'repair','Synthetic draft','TWD',50000,$3,'manager_firm','owner','draft',$4) RETURNING id::text AS v`, [ORG_ID, f.property, `${nov}-15`, USERS.admin]);
-  // A draft isn't placed before its approval: December's report may be issued in between.
+  // Its approval places it again: December's report may be issued in between.
   await updateExpense(admin, draft, { ...fields, amountText: "500", incurredOn: `${nov}-16` });
-  assert.deepEqual(await row("expenses", draft), { day: `${nov}-16`, month: null });
+  assert.deepEqual(await row("expenses", draft), { day: `${nov}-16`, month: dec });
   await generateStatement(admin, { ownerContactId: owner, month: dec });
   await approveExpense(admin, draft);
   assert.deepEqual(await row("expenses", draft), { day: `${nov}-16`, month: jan });

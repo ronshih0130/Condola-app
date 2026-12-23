@@ -105,7 +105,7 @@ export default async function ExpenseDetailPage({
             categories={categories}
             lockFinancial={row.on_issued}
             locale={session.locale}
-            monthNote={row.bill_to === "owner" && !expenseCanBeApproved(row.status)}
+            monthNote={row.bill_to !== "owner" || row.period_start ? "off" : expenseCanBeApproved(row.status) ? "always" : "changed"}
             submitLabel={t("i_save")}
             defaults={{
               id: row.id,
