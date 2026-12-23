@@ -1,6 +1,7 @@
 import { openScreenshot, screenshotsEnabledForOrg } from "../../../../server/b086-screenshots";
 import { ConfirmScreenshot } from "./screenshot";
 import React, { Suspense } from "react";
+import { redirect } from "next/navigation";
 import { readMoneyPage, moneyHref as monthHref, validMoneyMonth, moneyTab, moneyBillMatchesTab, type MoneyParams } from "../../../../server/money-page";
 import { canReadStops, canStopBills, leaseEndEnabledForOrg, stopHistory } from "../../../../server/b124-lease-end";
 import { manualRemindersEnabled } from "../../../../server/manual-reminders";
@@ -64,6 +65,7 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   const flag = await leaseEndEnabledForOrg(session.orgId).catch(() => false) === true;
   // MGT-169-AC3 (with daily_ops_pay_confirm): the 來源 line 「回報未通過・{日期}」 needs the rejected-report read.
   const data = await readMoneyPage(session, params, payConfirm ? { leaseEnd: flag, rejected: true } : { leaseEnd: flag });
+  if (data.elsewhere) redirect(data.elsewhere);
   // B-064 PLT-43-AC8 (via=n only): the money-month parent of a staff payment or rent notification: the line and the
   // bill row (lease) highlighted. Without via=n nothing changes.
   const query = params as MoneyParams & Record<string, string | string[] | undefined>;
