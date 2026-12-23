@@ -52,6 +52,7 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-tenant .b4-facts dd { overflow-wrap:anywhere; min-width:0; }
 .b4.b4.b4.b4 .b4-tenant section > .b4-h2 { margin-bottom:8px; }
 .b4.b4.b4.b4 .b4-tenant .b4-facts + p { margin-top:10px; }
+.b4.b4.b4.b4 .b4-tenant header > .b4-h1 + p { margin-top:12px; }
 .b4.b4.b4.b4 .b4-tenant [data-month] + [data-month] { margin-top:20px; }
 .b4.b4.b4.b4 .b4-tenant [data-month] > h3 { margin-bottom:6px; }
 .b4.b4.b4.b4 .b4-tenant [data-month] ~ p { margin-top:12px; }
