@@ -217,6 +217,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-invite[data-state=none] 
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-invite .v3-invite-actions:has(button[data-testid="mgt172-mail-retry"]) button[data-testid="v3-invite-copy"] { flex:none; min-height:44px; border:0; background:none; color:var(--c-primary); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite { max-width:760px; margin:0; padding:0; border:0; border-radius:0; box-shadow:none; background:none; }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite h1 { font-size:var(--fs-h1); line-height:var(--lh-h1); font-weight:700; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite .si-back { display:flex; align-items:center; gap:4px; width:max-content; min-height:44px; margin-left:-4px; color:var(--c-text-2); font-size:.875rem; text-decoration:none; }
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite:is(.si-panel,.si-tenants,.si-room-list):not(:has(.si-back))::before { content:""; display:block; height:44px; }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite .si-button { min-height:44px; padding:0 14px; border:1px solid var(--c-line-2); border-radius:var(--r-btn); background:var(--c-surface); color:var(--c-text); font-weight:600; }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite .si-primary { border-color:var(--c-primary); background:var(--c-primary); color:var(--c-on-primary); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite.si-room-list > ul,html[data-brand="v2"][data-brand-v3][data-brand-v4] .staff-invite .si-rows { margin:0 0 20px; padding:0; list-style:none; border-top:1px solid var(--c-text); }
