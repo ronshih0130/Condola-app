@@ -264,7 +264,10 @@ test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資�
     if (role === "accountant") continue;
     assert.ok(turns.rentals.state === "ready" && turns.rentals.mine.some(row => row.kind === "renewal_ask"));
     assert.ok(turns.repairs?.state === "ready" && turns.repairs.mine.length > 0);
-    assert.deepEqual(turns.repairs.mine.flatMap(row => row.tenant ?? []), ["Synthetic tenant"], `${role}: who reported the open repair`);
+    const { rows: named } = await query<{ id: string; name: string | null }>(`SELECT t.id::text, c.display_name AS name FROM maintenance_tickets t
+      LEFT JOIN contacts c ON c.org_id = t.org_id AND c.id = t.reported_by_contact_id WHERE t.id = ANY($1::uuid[])`, [turns.repairs.mine.map(row => row.ticketId)]);
+    assert.deepEqual(new Map(turns.repairs.mine.map(row => [row.ticketId, row.tenant ?? null])), new Map(turns.repairs.mine.map(row => [row.ticketId, named.find(one => one.id === row.ticketId)!.name])), `${role}: each repair names its own tenant`);
+    assert.ok(named.some(one => one.name === "Synthetic tenant") && named.some(one => !one.name), `${role}: one with a tenant, one without`);
     assert.ok(turns.reply?.state === "ready" && turns.reply.threads > 0);
     assert.ok(turns.inviteFailures?.state === "ready" && turns.inviteFailures.rows.length > 0);
     assert.ok(turns.snoozes?.state === "ready" && turns.snoozes.today);
