@@ -358,6 +358,9 @@ test("TEN-55-AC1: tenant tab bar 首頁／繳款／報修／訊息／更多 link
   const expected: Record<string, string | undefined> = { "/t": "home", "/t/": "home", "/t/pay": "pay", "/t/pay?done=1": "pay", "/t/repair": "repair",
     "/t/messages": "messages", "/t/lease": "lease", "/t/history/abc": "history", "/t/notifications": undefined, "/t/payments": undefined };
   for (const [path, id] of Object.entries(expected)) assert.equal(tenantShellCurrent(path, shellView.more), id, path);
+  // TEN-63-AC2: 切換租約 is on 首頁's own address, so it is never the current entry.
+  const more = [{ id: "switch-lease", href: "/t?leases=choose" }, ...shellView.more];
+  for (const [path, id] of Object.entries(expected)) assert.equal(tenantShellCurrent(path, more), id, path);
   for (const [path, id] of [["/t", "home"], ["/t/pay", "pay"], ["/t/repair", "repair"], ["/t/messages", "messages"]] as const) {
     const { TenantShellV3 } = shellModule(path);
     const out = renderToStaticMarkup(<TenantShellV3 locale="zh-TW" view={shellView}><main>page</main></TenantShellV3>);

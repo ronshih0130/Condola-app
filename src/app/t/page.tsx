@@ -30,7 +30,7 @@ import type { Session } from "@/server/types";
 
 export const dynamic = "force-dynamic";
 
-export default async function TenantHome() {
+export default async function TenantHome({ searchParams }: { searchParams?: Promise<{ leases?: string | string[] }> } = {}) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   // B-090 (OQ-107, REVIEW-CHECKLIST 13): the flag is read right after consent and session, before any data read.
@@ -50,7 +50,8 @@ export default async function TenantHome() {
   </> : content;
   };
   if (joinedOrg === session.orgId) joinedCompany = leases[0]?.firm_name;
-  if (leases.length > 1 && !session.leaseId) {
+  // TEN-63-AC2: 更多 → 切換租約 opens the same list when a lease is already chosen.
+  if (leases.length > 1 && (!session.leaseId || (v3 && (await searchParams)?.leases === "choose"))) {
     const toSign = v3 ? await leasesToSign3(session) : [];
     return withAccount(
       <div data-testid="lease-picker" data-v2-page={v2 ? "t-home" : undefined}>
