@@ -11,7 +11,7 @@ import { brandV3ReadForOrg } from "../brand-v3";
 import { maskSignerEmail3 } from "../../lib/esign-signer-v3";
 import { isIP } from "node:net";
 import { PDFDocument } from "pdf-lib";
-import { svc } from "../db";
+import { depositHoldEnabled, svc } from "../db";
 import { roomInviteEnabledOn } from "../portal-tenant-gate";
 import { admitFreshLeaseAncestry } from "../record-archive-admission";
 import { paperContractAvailableFor, paperContractView3 } from "../paper-contract-v3";
@@ -139,8 +139,8 @@ export class EsignFlowV3 {
     return { loginEmail: row.rows[0]?.login_email ?? null, lineLinked: row.rows[0]?.line_linked === true };
   }
   /** Current tenant contacts (MGT-158-AC18) or current owner contacts (S3-R17), as DB facts. */
-  private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner", onCreate = false): Promise<Party[]> {
-    const user = `CASE WHEN ${signingJoinedSql(onCreate)} THEN c.user_id::text END`;
+  private async parties(c: Connection, orgId: string, leaseId: string, role: "tenant" | "owner"): Promise<Party[]> {
+    const user = `CASE WHEN ${signingJoinedSql} THEN c.user_id::text END`;
     const sql = role === "tenant"
       ? `SELECT DISTINCT c.id::text AS contact_id, ${user} AS user_id, c.display_name AS name, c.email::text AS email
            FROM lease_parties lp JOIN contacts c ON c.id=lp.contact_id AND c.org_id=lp.org_id
@@ -204,7 +204,7 @@ export class EsignFlowV3 {
       const pending: PendingSigner[] = [];
       const roles: ("tenant" | "owner")[] = input.pair === "owner_tenant" ? ["tenant", "owner"] : ["tenant"];
       for (const role of roles) {
-        const parties = await this.parties(c, session.orgId, leaseId, role, Boolean(createRequestId));
+        const parties = await this.parties(c, session.orgId, leaseId, role);
         ensure(parties.length > 0, role === "tenant" ? "Tenant required" : "Owner required");
         for (const p of parties) {
           if (p.userId) {
@@ -290,7 +290,7 @@ export class EsignFlowV3 {
           const recipient = (await c.query<{ contact_email: string | null; invitation_email: string | null; locale: string }>(
             `SELECT c.email::text AS contact_email, i.email::text AS invitation_email, c.locale
                FROM contacts c JOIN invitations i ON i.contact_id=c.id AND i.org_id=c.org_id
-              WHERE c.org_id=$1 AND c.id=$3 AND c.archived_at IS NULL AND NOT ${signingJoinedSql(false)}
+              WHERE c.org_id=$1 AND c.id=$3 AND c.archived_at IS NULL AND NOT ${signingJoinedSql}
                 AND i.id=$4 AND i.kind::text=$5 AND i.status='pending' AND i.expires_at > clock_timestamp()
                 AND ($5='owner' OR i.lease_id=$2)`,
             [session.orgId, leaseId, p.contactId, p.invitationId, p.role])).rows[0];
@@ -661,9 +661,9 @@ export class EsignFlowV3 {
       const owners = await this.parties(c, session.orgId, leaseId, "owner");
       const company = await this.sendFormCompany(c, session);
       // AC11/14: only an online send eligibility bit; paper display belongs to the paper UI slice.
-      const recorded = (await c.query<{ blocked: boolean; terms: string }>(
+      const recorded = (await c.query<{ blocked: boolean; held: boolean; terms: string }>(
         `SELECT (l.esign_status='fully_signed'
-          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked, ${SIGNING_TERMS_SQL} AS terms
+          OR EXISTS (SELECT 1 FROM lease_signed_pdfs p WHERE p.org_id=l.org_id AND p.lease_id=l.id)) AS blocked, l.deposit_hold IS NOT NULL AS held, ${SIGNING_TERMS_SQL} AS terms
          FROM leases l WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0];
       ensure(recorded);
       let onlineSendBlocked = recorded.blocked === true;
@@ -675,7 +675,7 @@ export class EsignFlowV3 {
       }
       const shape = (p: Party) => ({ contactId: p.contactId, name: p.name, joined: !!p.userId });
       return {
-        ...company, onlineSendBlocked, preparedTerms: recorded.terms,
+        ...company, onlineSendBlocked, ...(recorded.held && await depositHoldEnabled(session.orgId, c) ? { depositHeld: true } : {}), preparedTerms: recorded.terms,
         tenants: tenants.map(shape), owners: owners.map(shape), ownerOption: owners.length > 0,
       };
     });

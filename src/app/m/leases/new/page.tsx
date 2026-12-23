@@ -4,6 +4,7 @@ import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { requireCurrentConsent } from "@/server/consent-gate";
 import { makeT } from "@/i18n";
 import { esignV3PresentationFor } from "@/server/esign/ui-v3";
+import { realEmailLaneEnabled } from "@/server/real-email-lane";
 import { LeaseWizard } from "@/components/lease-wizard";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { showDemoLineCopy } from "@/server/demo";
@@ -48,6 +49,8 @@ export default async function NewLeasePage({ searchParams }: { searchParams: Pro
         initialTenantId={initialTenantId}
         roomFixed={Boolean(params.roomId) && await brandV3EnabledForOrg(session.orgId)}
         wizardSigningOn={wizardSigningOn}
+        invitationEmailEnabled={realEmailLaneEnabled(session.orgId, process.env)}
+        v3={await brandV3EnabledForOrg(session.orgId)}
         tenants={tenants}
         firmLocale={firm.defaultLocale}
         showLine={showDemoLineCopy(session.environment)}

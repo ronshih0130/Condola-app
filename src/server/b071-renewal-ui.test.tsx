@@ -653,6 +653,7 @@ test("MGT-172 wizard preselects admitted room and existing tenant",()=>{
 // MGT-172 AC6/7/8/9 and Rule 6: simulate the actual wizard hooks at step 8.
 // Keep the original SSR OFF comparison above unchanged.
 test("MGT-172 step 8 tenant branches, disabled no-pair, multipart submit and one AC24 refusal",async()=>{
+  (globalThis as { React?: typeof React }).React = React;
   const {makeT}=await import("../i18n");
   const {parseSigningForm}=await import("./esign/send-form-input");
   const {PDFDocument}=await import("pdf-lib");
@@ -660,8 +661,8 @@ test("MGT-172 step 8 tenant branches, disabled no-pair, multipart submit and one
   const bytes=await doc.save(), file=new File([Buffer.from(bytes)],"fixture.pdf");
   const source=read("src/components/lease-wizard.tsx");
   const room={id:"room-1",label:"A",unitLabel:"2F",propertyName:"Synthetic",currency:"TWD",baseRentMinor:1200000,unitRooms:[],leases:[]};
-  const config=({on=true,withFile=true,pair="",joined=false,hasEmail=false,newTenant=false,reason,sourceOverride=source}:{
-    on?:boolean;withFile?:boolean;pair?:string;joined?:boolean;hasEmail?:boolean;newTenant?:boolean;reason?:"owner";sourceOverride?:string;
+  const config=({on=true,withFile=true,pair="",joined=false,hasEmail=false,newTenant=false,reason,sourceOverride=source,invitationEmailEnabled=true,locale="zh-TW",v3=false}:{
+    on?:boolean;withFile?:boolean;pair?:string;joined?:boolean;hasEmail?:boolean;newTenant?:boolean;reason?:"owner";sourceOverride?:string;invitationEmailEnabled?:boolean;locale?:"zh-TW"|"en";v3?:boolean;
   }={})=>{
     const hookNames=[...sourceOverride.matchAll(/const \[(\w+),\s*\w+\] = useState(?:<[^\n]*?>)?\(/g)].map(m=>m[1]);
     let index=0, calls=0;
@@ -679,11 +680,11 @@ test("MGT-172 step 8 tenant branches, disabled no-pair, multipart submit and one
       react:{...React,useState:(initial:unknown)=>{const key=hookNames[index++];return [key in values?values[key]:initial,()=>{}];},
         useRef:(initial:unknown)=>({current:initial}),useMemo:(fn:()=>unknown)=>fn(),useEffect:()=>{},
         useActionState:(action:typeof invoke)=>{invoke=action;return [reason?{error:"errors.leaseFailed",signingRefusal:reason}:{error:""},()=>{},false];}},
-      "./locale":{useLocale:()=>"zh-TW",useT:()=>makeT("zh-TW")},
+      "./locale":{useLocale:()=>locale,useT:()=>makeT(locale)},
       "@/server/actions":{actionCreateLease:async(_prev:unknown,form:FormData)=>{calls++;posted=form;return {error:""};}},
     },"src/components").LeaseWizard as React.FC<Record<string,unknown>>;
     const out=renderToStaticMarkup(<Wizard rooms={[room]} tenants={newTenant?[]:[{id:tenantId,name:"測試租客",phone:null,email:hasEmail?"fixture@example.invalid":null}]}
-      initialRoomId={room.id} initialTenantId={newTenant?undefined:tenantId} firmLocale="zh-TW" wizardSigningOn={on}/>);
+      initialRoomId={room.id} initialTenantId={newTenant?undefined:tenantId} firmLocale={locale} wizardSigningOn={on} invitationEmailEnabled={invitationEmailEnabled} v3={v3}/>);
     return {out,submit:()=>invoke!({error:""},new FormData()),calls:()=>calls,posted:()=>posted};
   };
   const offBase=execFileSync("git",["show","3273ca68095eaf347a17a0af5a3318397647c51f:src/components/lease-wizard.tsx"],{encoding:"utf8"});
@@ -691,9 +692,25 @@ test("MGT-172 step 8 tenant branches, disabled no-pair, multipart submit and one
   for(const newTenant of [true,false]) for(const hasEmail of [true,false]) {
     const {out}=config({newTenant,hasEmail,pair:"company_tenant"});
     assert.match(out,/data-testid="wizard-signing"/);
-    assert.ok(out.includes(hasEmail?"建立後，系統會寄邀請給租客，租客點開即可加入並簽署。":"建立後，請在租約頁複製連結，用 LINE 傳給租客。"));
+    assert.ok(out.includes(hasEmail?"建立後，系統會寄邀請給租客，租客點開即可加入並簽署。":"建立後，請在租約頁分享或複製連結，傳給租客。"));
+  }
+  // Spec-Change: MGT-160-AC11 W8 — an email address alone cannot promise delivery. MGT-172-AC6 (Ron 12/19): share or copy.
+  for (const locale of ["zh-TW", "en"] as const) for (const invitationEmailEnabled of [true, false]) {
+    const {mgt172Copy}=await import("../i18n/lanes/brand-v3-mgt172");
+    const c=mgt172Copy(locale);
+    const {out}=config({hasEmail:true,pair:"company_tenant",locale,invitationEmailEnabled});
+    assert.ok(out.includes(invitationEmailEnabled?c.emailReview:c.linkReview));
+    assert.ok(!out.includes(invitationEmailEnabled?c.linkReview:c.emailReview));
   }
   assert.match(config({joined:true,pair:"company_tenant"}).out,/建立後，系統會通知租客簽署。/);
+  // MGT-172-AC6, 12/22 corrections: nothing goes to a joined tenant yet; and with signing off nothing is sent for signing.
+  const joinedToday=config({joined:true,pair:"company_tenant",invitationEmailEnabled:false}).out;
+  assert.match(joinedToday,/建立後，租客登入後即可在首頁簽署。系統不會寄出 Email 或 LINE，請提醒租客。/);
+  assert.doesNotMatch(joinedToday,/系統會通知租客簽署/);
+  const rate="電價若高於台電平均，原因會寫進稽核紀錄。";
+  assert.ok(config({on:false,v3:true}).out.includes("<p>建立後不會自動送出簽署。"+rate+"</p>"));
+  assert.ok(config({on:false,v3:true,locale:"en"}).out.includes("<p>Creating the lease does not send it for signing. If the rate"));
+  assert.ok(config({on:false}).out.includes("<p>確認後送出給租客簽名。"+rate+"</p>"),"2.0 unchanged");
   const none=config({withFile:false});
   assert.match(none.out,/租約檔案/);
   assert.doesNotMatch(none.out,/建立後，系統會|建立後，請在租約頁|簽約方式/);

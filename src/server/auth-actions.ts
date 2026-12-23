@@ -152,6 +152,8 @@ export async function actionSecondFactor(formData: FormData) {
   const next = safeNext(text(formData.get("next")));
   const result = await completeSecondFactor(challengeId, text(formData.get("code")), await meta());
   if (!result.ok) {
+    // The wait is longer than the challenge, so the person starts again from sign-in and keeps the return path.
+    if (result.error === "locked") redirect(`/login?error=wait${next ? `&next=${encodeURIComponent(next)}` : ""}`);
     const step = text(formData.get("step")) === "enroll" ? "enroll" : "2fa";
     redirect(`/login?step=${step}&error=invalid${next ? `&next=${encodeURIComponent(next)}` : ""}`);
   }
@@ -468,9 +470,13 @@ export async function actionIssuePortalInvite(input: {
   contactId: string;
   pageId: string;
   leaseId?: string;
+  /** The owner's signer row sits on this lease's page (MGT-158-AC19). */
+  hostLeaseId?: string;
   targetId?: string;
   qrInviteId?: string;
   rotate?: boolean;
+  // Only the legacy copy notice still displays the recipient address.
+  legacyCopyNotice?: true;
 }) {
   await requireCurrentConsent();
   try {
@@ -502,7 +508,8 @@ export async function actionIssuePortalInvite(input: {
       }
     }
     const page = portalPageTarget(path);
-    if (!tenantPage && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
+    const signingHost = kind === "owner" && page?.kind === "tenant" && sameId(page.pageId, input.hostLeaseId ?? "") ? page.pageId : undefined;
+    if (!tenantPage && !signingHost && (!page || page.kind !== kind || !sameId(page.pageId, input.pageId))) {
       return { ok: false as const, error: "errors.portalMismatch" };
     }
     if (kind === "owner" && !sameId(input.pageId, input.contactId)) {
@@ -519,6 +526,7 @@ export async function actionIssuePortalInvite(input: {
         pageId: tenantPage ? (input.leaseId || input.targetId || "") : input.pageId,
         leaseId: input.leaseId || undefined,
         ...(tenantPage ? {tenantPage:true, targetId:input.leaseId ? undefined : input.targetId} : {}),
+        ...(signingHost ? { signingLeaseId: signingHost } : {}),
         rotate: input.rotate === true,
         ...(input.qrInviteId !== undefined ? { qrInviteId: input.qrInviteId } : {}),
       },
@@ -531,7 +539,7 @@ export async function actionIssuePortalInvite(input: {
       url: issued.url,
       contactId: issued.contactId,
       name: issued.name,
-      email: issued.email,
+      ...(input.legacyCopyNotice === true ? { email: issued.email } : {}),
     };
   } catch (error) {
     if (isRedirect(error)) throw error;

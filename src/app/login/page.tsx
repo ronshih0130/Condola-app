@@ -10,6 +10,8 @@ import { makeT } from "@/i18n";
 import { AuthHashForward } from "@/components/auth-hash";
 import { AuthBrand } from "@/components/brand";
 import { brandV2Enabled, brandV2Tokens } from "@/server/brand-v2";
+import { pageBrandV4 } from "@/server/brand-v4";
+import { LoginV4 } from "@/components/v4/login";
 import { BackupCodes } from "@/components/backup-codes";
 import { PendingSubmit } from "@/components/pending-submit";
 import { BACKUP_COOKIE, backupDisplay } from "@/server/backup";
@@ -72,6 +74,11 @@ export default async function LoginPage({
           : params.error && params.error !== "unconfirmed"
             ? "i_auth_invalid"
             : "";
+  if (emailForm && await pageBrandV4(session?.orgId)) {
+    return <LoginV4 locale={prefs.locale} line={liveLine?.props.href ?? null} demoLine={demoLine && lineLoginEnabled()} next={next}
+      footer={{ text: loginFooter, demo: footerHasProductLine(loginFooter) }} params={params} errorKey={errorKey}
+      signIn={actionSignIn} lineLogin={actionLineLogin} resend={actionResendSignup} />;
+  }
   return (
     <div className="auth-wrap">
       <AuthHashForward />
@@ -94,7 +101,8 @@ export default async function LoginPage({
         {params.reset === "1" ? <div className="alert ok">{t("i_password_updated")}</div> : null}
         {errorKey ? (
           <div className="alert bad" data-testid="login-error">
-            {params.error === "line-invite" ? lineTenantCopy(prefs.locale).openInvite :
+            {params.error === "wait" ? t("i_portal_invite_locked") :
+              params.error === "line-invite" ? lineTenantCopy(prefs.locale).openInvite :
               params.error === "line-incomplete" ? lineTenantCopy(prefs.locale).incomplete : t(errorKey)}
           </div>
         ) : null}
