@@ -30,6 +30,7 @@ import { runRentReminderMail } from "./rent-reminder-mail";
 import { leaseTenants } from "./staff-visit-answer";
 import { tenantHomeLeases } from "./tenant-account";
 import { tenantPaymentHistory } from "./tenant-payment-history";
+import { tenantOwnLease } from "./tenant-own-lease";
 import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
@@ -337,7 +338,7 @@ test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing o
     await runRentReminderMail();
     assert.deepEqual(mails.map(m => m.to).sort(), [main.email, wrong.email].sort(), "while they are on the lease");
     const link = new URL(/https?:\/\/[^\s)]+/.exec(mails.find(m => m.to === wrong.email)!.text!)![0]);
-    assert.deepEqual([link.pathname, link.search, link.hash], ["/t/pay", "", ""], "a mail opens the signed-in page and carries no key of its own");
+    assert.deepEqual([link.pathname, link.search, link.hash], ["/t/pay", `?lease=${l.id}&via=n`, ""], "TEN-64-AC7: the mail names the lease, and carries no key of its own");
     // A notice in the bell, as the reminder writes it.
     const c = new Client({ connectionString: clone.url });
     await c.connect();
@@ -350,13 +351,14 @@ test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing o
       await c.query("COMMIT");
     } finally { await c.end(); }
     const reads = async () => ({
+      mail: (await tenantOwnLease(him, link.searchParams.get("lease")!))?.leaseId ?? null,
       page: (await tenantLeaseView(him, l.id)).state, home: (await tenantHomeRead(him, l.id)).state, pay: (await tenantPayRead(him, l.id)).state,
       history: (await tenantPaymentHistory(him, l.id, { view: "current" })).state, listed: (await tenantHomeLeases(him, true)).leases.some(x => x.lease_id === l.id),
       file: Boolean(await paperContractFile3(him, l.id, file).catch(() => null)), bell: (await centerSessionPage(him)).items.some(x => x.recipient_id === bell),
       opened: (await centerSessionOpen(him, bell))?.destination?.lease ?? null,
       rows: (await rows(him, "SELECT id FROM leases WHERE id=$1 UNION ALL SELECT id FROM invoices WHERE lease_id=$1 UNION ALL SELECT id FROM payments WHERE lease_id=$1", [l.id])).length > 0,
     });
-    assert.deepEqual(await reads(), { page: "ready", home: "ready", pay: "ready", history: "ready", listed: true, file: true, bell: true, opened: l.id, rows: true });
+    assert.deepEqual(await reads(), { mail: l.id, page: "ready", home: "ready", pay: "ready", history: "ready", listed: true, file: true, bell: true, opened: l.id, rows: true });
     const mine = async () => JSON.stringify([await tenantLeaseView(him, own.id), (await tenantHomeLeases(him, true)).leases.filter(x => x.lease_id !== l.id),
       await rows({ ...him, orgId: ORG2_ID, liveOrgId: ORG2_ID }, "SELECT id, status::text FROM leases WHERE id=$1", [theirs])]);
     const untouched = await mine();
@@ -364,7 +366,7 @@ test("MGT-204-AC10: the wrong account, added by mistake and taken out: nothing o
 
     // The same signed-in session, with the page still open.
     assert.equal((await remove(l, wrong.contact)).state, "saved");
-    assert.deepEqual(await reads(), { page: "empty", home: "unavailable", pay: "unavailable", history: "unavailable", listed: false, file: false, bell: false, opened: null, rows: false });
+    assert.deepEqual(await reads(), { mail: null, page: "empty", home: "unavailable", pay: "unavailable", history: "unavailable", listed: false, file: false, bell: false, opened: null, rows: false });
     assert.equal(await mine(), untouched, "their own leases");
     assert.deepEqual(await rows(him, "SELECT id FROM payments WHERE id=$1", [paid]), []);
 
