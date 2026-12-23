@@ -174,6 +174,13 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
   assert.deepEqual([await field("password").inputValue(), await field("consent").isChecked(), await page.evaluate(() => sessionStorage.length)], ["", false, 0]);
   assert.equal(await page.getByTestId("terms-changed").textContent(), "尚未儲存你的同意。請閱讀《服務條款》與《隱私權政策》後再勾選。");
   await open("/signup"); await mount("signup"); assert.equal(await field("email").inputValue(), "");
+  // What an earlier attempt left behind isn't used after a minute.
+  for (const [age, email] of [[61_000, ""], [1_000, "mei@example.test"]] as const) {
+    await open("/signup");
+    await page.evaluate(ms => sessionStorage.setItem("condola:shown-terms", JSON.stringify({ page: "/signup", values: [["email", "mei@example.test"]], ticked: true, at: Date.now() - ms })), age);
+    await mount("signup"); await page.waitForTimeout(50);
+    assert.deepEqual([await field("email").inputValue(), await page.getByTestId("terms-changed").count(), await page.evaluate(() => sessionStorage.length)], [email, email ? 1 : 0, 0]);
+  }
 
   // The company form of two steps: what was typed waits until its fields are there.
   const details = async () => { for (const step of ["kind-firm", "kind-next"]) await page.getByTestId(step).click(); };

@@ -6,6 +6,8 @@ import { isTermsRefusal, type TermsRefusal } from "@/lib/shown-terms";
 
 type Typed = [name: string, value: string][];
 const DRAFT = "condola:shown-terms";
+/** Loading the page again takes seconds. When that ends on another page, an old draft must not turn up later. */
+const DRAFT_MS = 60_000;
 const reload = () => window.location.reload();
 
 /** What a person typed. Never a password, never a tick, nothing hidden. */
@@ -69,12 +71,12 @@ export function useShownTerms<R extends TermsRefusal = TermsRefusal>(served: str
     if (!node) return;
     // A browser may bring a ticked box back when it loads a page again.
     for (const box of node.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) box.checked = false;
-    let draft: { page: string; values: Typed; ticked: boolean } | null = null;
+    let draft: { page: string; values: Typed; ticked: boolean; at: number } | null = null;
     try {
       draft = JSON.parse(window.sessionStorage.getItem(DRAFT) ?? "null");
       window.sessionStorage.removeItem(DRAFT);
     } catch { /* no storage: the form is empty, nothing else */ }
-    if (draft?.page !== window.location.pathname) return;
+    if (draft?.page !== window.location.pathname || !(Date.now() - draft.at < DRAFT_MS)) return;
     const { values, ticked } = draft;
     waiting.current = values;
     setTimeout(() => {
@@ -105,7 +107,7 @@ export function useShownTerms<R extends TermsRefusal = TermsRefusal>(served: str
       return undefined;
     } catch (error) {
       if (!reopen || !unstable_isUnrecognizedActionError(error)) throw error;
-      try { window.sessionStorage.setItem(DRAFT, JSON.stringify({ page: window.location.pathname, values, ticked })); } catch { /* see above */ }
+      try { window.sessionStorage.setItem(DRAFT, JSON.stringify({ page: window.location.pathname, values, ticked, at: Date.now() })); } catch { /* see above */ }
       reopen();
       // The button stays busy until the page is gone.
       return new Promise<never>(() => {});
