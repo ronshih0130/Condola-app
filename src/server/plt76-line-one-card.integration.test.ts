@@ -7,7 +7,7 @@ import { createSessionOn, provisionAcceptedLogin, SESSION_COOKIE } from "./auth"
 import { USERS } from "./ids";
 import { PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions";
 import { createUnifiedLiffHandlers } from "./line/entry";
-import { randomProof } from "./line/login-link";
+import { lineLinkedToAnother, randomProof } from "./line/login-link";
 import { createLineHandlers, LINE_CSRF_COOKIE } from "./line/login-routes";
 import { lineHash } from "./line/login-token";
 import { openPhoneReturn, phoneCookieNames, phoneSlot, sealPhoneTicks } from "./line/phone-return";
@@ -262,10 +262,26 @@ test("PLT-76 AC11 a LINE account that belongs to another person is refused and j
   [taken.line_channel_id, taken.verified_hash, USERS.tenant]);
  const before = await consents(), users = (await db.query("SELECT count(*)::int n FROM auth.users")).rows[0].n;
  const refused = await second.finish(two.slot);
- assert.deepEqual([refused.status, await refused.json()], [409, { error: "identity_conflict" }]);
+ assert.deepEqual([refused.status, await refused.json()], [409, { error: "identity_conflict", linked: true }], "says which refusal it is, and nothing about the other login");
  assert.equal(refused.headers.getSetCookie().some(h => h.startsWith(SESSION_COOKIE + "=")), false);
  await untouched(f.id, before);
  assert.equal((await db.query("SELECT count(*)::int n FROM auth.users")).rows[0].n, users);
+});
+
+test("PLT-76 AC11 only a LINE account linked to another login counts as linked: not their own, not a new one", async () => {
+ const f = await phoneInvitation(db, contact, lease);
+ const { second, two } = await moved(f.token);
+ await second.agree(two.state);
+ await second.back(two, person());
+ const flow = (await db.query("SELECT org_id,line_channel_id,verified_hash FROM app.b033_line_flows WHERE state_hash=$1", [lineHash(two.state)])).rows[0];
+ const other = (await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona) VALUES($1,$2,$3,'tenant') RETURNING id",
+  [flow.line_channel_id, lineHash(person()), USERS.tenant])).rows[0].id;
+ const linked = async (hash: string) => lineLinkedToAnother(db, { line_channel_id: flow.line_channel_id, verified_hash: hash }, USERS.tenant);
+ const own = (await db.query("SELECT provider_user_hash h FROM app.b033_line_identities WHERE id=$1", [other])).rows[0].h;
+ assert.equal(await linked(own), false, "their own");
+ assert.equal(await linked(flow.verified_hash), false, "a LINE account nobody has linked");
+ assert.equal(await lineLinkedToAnother(db, { line_channel_id: flow.line_channel_id, verified_hash: own }, USERS.admin), true);
+ await db.query("DELETE FROM app.b033_line_identities WHERE id=$1", [other]);
 });
 
 test("PLT-76 AC11 an existing account keeps its Email code, whatever was ticked", async () => {

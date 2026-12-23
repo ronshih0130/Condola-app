@@ -192,3 +192,58 @@ test("PLT-76 AC11: boxes ticked before LINE finish the join with no further card
   assert.deepEqual({ calls: calls.length, to, form: form.hidden, status: status.hidden }, expected, String(error));
  }
 });
+
+const linkedText = {
+ "zh-TW": "這個 LINE 帳號已連結另一個租多啦帳號。請改用你自己的 LINE，或用 Email 加入。",
+ en: "This LINE account is already linked to another Condola account. Please use your own LINE account, or join with email.",
+};
+const slotFlow = "line-" + "a".repeat(24);
+const lastSteps = {
+ consent: { lineJoin: true as const, verified: true, joinWithoutCredentials: true, company: "Example" },
+ ticked: { lineJoin: true as const, verified: true, joinWithoutCredentials: true, joinTicked: true as const, company: "Example" },
+ emailCode: { lineJoin: true as const, verified: true, company: "Example", emailCode: { state: "code" as const, maskedEmail: "m***@example.test", requiresTotp: false } },
+};
+/** The rendered last step, with just enough of a document for the script: the card's own children, in order. */
+async function refusedLastStep(kind: keyof typeof lastSteps, flow: string, refusal: Record<string, unknown>) {
+ const config = { ...lastSteps[kind], persona: "tenant", purpose: "invite", unified: true, flow, csrf: "proof" };
+ const html = inviteJoinPanel(config as Parameters<typeof inviteJoinPanel>[0], "zh-TW")!;
+ const data = Object.fromEntries([...html.match(/<p id="line-status"[^>]*>/)![0].matchAll(/data-([a-z-]+)="([^"]*)"/g)].map(m => [m[1].replace(/-(.)/g, (_, c: string) => c.toUpperCase()), m[2]]));
+ const box = () => ({ checked: true });
+ const form = { id: "line-confirm", hidden: kind === "ticked", elements: { consent: box(), portalConsent: box(), emailCode: { value: "123456" } },
+  onsubmit: undefined as undefined | ((e: { preventDefault(): void }) => Promise<void>) };
+ const waiting = { id: "line-finishing", hidden: false }, extra = { id: "", hidden: false }, email = { id: "line-email-way", hidden: true };
+ const status = { id: "line-status", hidden: true, textContent: "", dataset: data, parentElement: { children: [] as unknown[] } };
+ status.parentElement.children = [extra, ...(kind === "ticked" ? [waiting] : []), form, status, ...(html.includes('id="line-email-way"') ? [email] : [])];
+ const nodes: Record<string, unknown> = { "line-confirm": form, "line-status": status, "line-submit": { disabled: false }, ...(kind === "ticked" ? { "line-finishing": waiting } : {}) };
+ const went: string[] = [];
+ await runInNewContext(script + `\nrunLinePortal(${JSON.stringify(config)}, null);`, {
+  document: { getElementById: (id: string) => nodes[id] }, window: {}, location: { assign: (to: string) => went.push(to), replace: (to: string) => went.push(to) },
+  setInterval: () => 0, clearInterval() {}, fetch: async () => ({ ok: false, json: async () => refusal }),
+ });
+ if (kind !== "ticked") await form.onsubmit!({ preventDefault() {} });
+ return { html, went, status, form, waiting, extra, email };
+}
+test("PLT-76 AC11: a LINE account linked to another login says so, with the way to Email beside it and nothing else to press", async () => {
+ for (const kind of ["consent", "ticked", "emailCode"] as const) {
+  const r = await refusedLastStep(kind, slotFlow, { error: "identity_conflict", linked: true });
+  assert.equal(r.status.hidden, false, kind);
+  assert.equal(r.status.textContent, linkedText["zh-TW"], kind);
+  assert.deepEqual([r.form.hidden, r.extra.hidden, r.email.hidden, r.went], [true, true, false, []], kind);
+  assert.ok(r.html.includes(`<a id="line-email-way" class="inv-v3-btn pri" href="/accept/${slotFlow}?mode=create" hidden>用 Email 加入</a>`), kind);
+  // Any other conflict keeps the general sentence: it may not be about another login.
+  const other = await refusedLastStep(kind, slotFlow, { error: "identity_conflict" });
+  assert.equal(other.status.textContent, "請重新登入或開啟邀請。", kind);
+  assert.equal(other.email.hidden, true, kind);
+  // Without an invitation address of its own there is no link to offer.
+  const inLine = await refusedLastStep(kind, "opaque", { error: "identity_conflict", linked: true });
+  assert.equal(inLine.status.textContent, linkedText["zh-TW"], kind);
+  assert.doesNotMatch(inLine.html, /line-email-way/, kind);
+ }
+ assert.ok(inviteJoinPanel(lastSteps.consent, "en")!.includes(`data-linked="${linkedText.en}"`));
+});
+test("PLT-76 AC11: signed in as another person, every last step goes to the page with the sign-out button", async () => {
+ for (const kind of ["consent", "ticked", "emailCode"] as const) {
+  const r = await refusedLastStep(kind, slotFlow, { error: "account_mismatch" });
+  assert.deepEqual([r.went, r.status.hidden], [["/accept/" + slotFlow + "?line=incomplete"], true], kind);
+ }
+});

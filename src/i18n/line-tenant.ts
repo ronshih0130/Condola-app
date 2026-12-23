@@ -11,6 +11,7 @@ export function lineTenantCopy(locale: Locale) {
   again: 'LINE opened a different browser window. Tap "Join with LINE" again here to continue.',
   // PLT-76-AC11, draft English.
   joinHere: 'LINE switched to another browser window. Please finish joining here. After you tap "Agree and join", LINE opens briefly once more.',
+  linked: "This LINE account is already linked to another Condola account. Please use your own LINE account, or join with email.",
   unfinished: "Sign-in isn't finished yet",
   differentWindow: "LINE opened a different window, and you can't continue here.",
   reopen: "Open the original link again, or scan the QR code again.",
@@ -24,6 +25,7 @@ export function lineTenantCopy(locale: Locale) {
   login: "用 LINE 登入",
   again: "LINE 打開了另一個瀏覽器視窗。請在這裡再按一次「用 LINE 加入」，就會繼續。",
   joinHere: "LINE 換了一個瀏覽器視窗，請在這裡完成加入。按「同意並加入」後，會再短暫開啟 LINE 一次。",
+  linked: "這個 LINE 帳號已連結另一個租多啦帳號。請改用你自己的 LINE，或用 Email 加入。",
   unfinished: "登入尚未完成",
   differentWindow: "LINE 開啟了另一個視窗，無法在這裡繼續。",
   reopen: "請重新打開原本的連結，或再掃描一次 QR Code。",

@@ -405,7 +405,8 @@ test("existing verified subject for another principal cannot bind or establish a
  const next = await invite(), code = await codeFrom(next.token), opened = await result(await open(code));
  const refused = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1", portalConsent: "true" }));
  assert.equal(refused.status,409);
- assert.deepEqual(await refused.clone().json(),{error:"identity_conflict"});
+ // Spec-Change: 20-build/specs/B-033.md:35 — the refusal also says that this LINE account is linked to another login, never whose.
+ assert.deepEqual(await refused.clone().json(),{error:"identity_conflict",linked:true});
  assert.equal((refused.headers.get("set-cookie") ?? "").includes("condola_session="), false);
  assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [next.id])).rows[0].status, "pending");
  assert.equal((await db.query("SELECT user_id FROM contacts WHERE id=$1", [contact])).rows[0].user_id, null);

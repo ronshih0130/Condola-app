@@ -235,6 +235,25 @@ test("PLT-34 the same loaded readers handle changing request bindings", async pa
   });
 });
 
+test("PLT-76-AC11 signing out on an invitation page goes back to the same invitation and keeps its cookies", async t => {
+  const { phoneCookieNames } = await import("./line/phone-return");
+  const slot = "a".repeat(24), next = "/accept/line-" + slot + "?line=incomplete";
+  for (const runtime of ["staging", "production"] as const) {
+    environment(t, runtime);
+    const names = Object.values(phoneCookieNames(slot));
+    const req = new NextRequest("https://example.test/api/auth/sign-out?next=" + encodeURIComponent(next), { headers: { cookie: names.map(name => name + "=x").join("; ") } });
+    t.mock.method(nextHeaders, "cookies", async () => req.cookies);
+    const route = load<typeof import("../app/api/auth/sign-out/route")>("src/app/api/auth/sign-out/route.ts", {
+      "@/server/session": { readSession: async () => null },
+      "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
+    });
+    const res = await route.POST(req);
+    assert.deepEqual([res.status, res.headers.get("location")], [303, next], runtime);
+    const cleared = res.headers.getSetCookie().map(line => line.split("=")[0]);
+    assert.ok(cleared.length > 0 && names.every(name => !cleared.includes(name)), runtime);
+  }
+});
+
 test("PLT-02 staging sign-out and both enter routes never clear the parent domain or unowned names", async t => {
   environment(t, "staging");
   const req = new NextRequest("https://example.test/auth/enter", { headers: { cookie: "sb-example=foreign; condola_session=foreign" } });

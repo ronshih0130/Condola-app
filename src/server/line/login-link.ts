@@ -556,8 +556,15 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
  });
 }
 
+/** PLT-76-AC11: this LINE account is linked to another login. Only the wording depends on it; app.b033_link still decides, under its locks. */
+export async function lineLinkedToAnother(c: Client, f: Pick<LineFlow, "line_channel_id" | "verified_hash">, userId: string): Promise<boolean> {
+ return !!(await c.query(`SELECT 1 FROM app.b033_line_identities
+  WHERE line_channel_id=$1 AND provider_user_hash=$2 AND user_id<>$3 AND status='linked' AND unlinked_at IS NULL`, [f.line_channel_id, f.verified_hash, userId])).rows[0];
+}
+
 export async function finishInviteLinkOn(c: Client, f: LineFlow, userId: string, invitation: Invite | null,
  consentTextKey: string, meta: RequestMeta, sessionToken?: string, joinedWithoutCredentials = false, agreedAt?: Date) {
+  if (invitation && await lineLinkedToAnother(c, f, userId)) throw new LineError(409, "identity_conflict", undefined, true);
   const linkId = (await c.query("SELECT app.b033_link($1,$2,$3,$4) AS id", [f.id, f.verified_hash, userId, consentTextKey])).rows[0].id as string;
   await refreshVerifiedRecipientOn(c, f);
   if (invitation) {

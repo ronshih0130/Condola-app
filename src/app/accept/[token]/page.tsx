@@ -108,9 +108,10 @@ export default async function AcceptPage({
       const line = lineEntry && !(cardOn && !handoffSecretReady()) ? { orgId: lineEntry.orgId, persona: lineEntry.persona, ...(cardOn ? { handoff: true } : {}) } : null;
       const joinHere = !!line?.handoff && (returned?.trip === 1 ? lineAgain : returned?.trip === 2 && query.line === "incomplete")
         && phoneOutsideLine(headerList.get("user-agent") ?? "");
-      if (otherAccount || (joinHere && session && await signedInElsewhere(token, session.userId))) {
-        return <InviteOtherAccountV3 locale={prefs.locale} company={company} inviteEmail={maskInviteEmail(invite.email)}
-          currentEmail={session?.email ?? ""} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}` + (returned?.trip && (lineAgain || query.line === "incomplete") ? `?line=${query.line}` : ""))}`} />;
+      // Back from LINE: also an invitation without an Email can tell that someone else is signed in.
+      const backFromLine = joinHere || (!!line?.handoff && !!returned && query.line === "incomplete");
+      if (otherAccount || (backFromLine && session && await signedInElsewhere(token, session.userId))) {
+        return <InviteOtherAccountV3 locale={prefs.locale} company={company} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}` + (returned?.trip && (lineAgain || query.line === "incomplete") ? `?line=${query.line}` : ""))}`} />;
       }
       const identity = await describeInviteIdentity(token, invite.kind, inviteMeta);
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;

@@ -110,11 +110,18 @@ test("T-S1-5 the token appears only in the expanded form's hidden input, never i
 // Spec-Change: #490 — R10-JOIN-DEAD company sentence removed (CoS 12/07); dead links use the generic web line.
 // The former PLT-56-AC1 R10-JOIN-DEAD component test is replaced by the #490 regression below.
 
-test("PLT-56-AC7 another signed-in account shows today's content inside the 3.0 card", () => {
-  const html = renderToStaticMarkup(<InviteOtherAccountV3 locale="zh-TW" company="安居物業" inviteEmail="a@example.com"
-    currentEmail="b@example.com" signOutAction="/api/auth/sign-out?next=%2Faccept%2Fx" />);
-  for (const id of ["portal-invite-title", "portal-email", "portal-other-account", "portal-sign-out-continue"]) assert.ok(html.includes(`data-testid="${id}"`), id);
-  assert.ok(html.includes('class="inv-v3"'));
+// Spec-Change: 20-build/specs/B-033.md:34 — the page says the approved sentence and names no account at all: no Email field, no name.
+test("PLT-56-AC7 / PLT-76-AC11 another signed-in account: the approved sentence, the sign-out button, and nobody's name or Email", () => {
+  for (const [locale, sentence, button] of [
+    ["zh-TW", "你目前登入的是另一個帳號。請先登出，再繼續加入安居物業。", "登出並繼續"],
+    ["en", "You are signed in to a different account. Please sign out first, then continue joining 安居物業.", "Sign out and continue"],
+  ] as const) {
+    const html = renderToStaticMarkup(<InviteOtherAccountV3 locale={locale} company="安居物業" signOutAction="/api/auth/sign-out?next=%2Faccept%2Fx" />);
+    assert.ok(html.includes(`data-testid="portal-other-account">${sentence}<`), locale);
+    assert.ok(html.includes(`data-testid="portal-sign-out-continue">${button}<`), locale);
+    assert.ok(html.includes('data-testid="portal-invite-title"') && html.includes('class="inv-v3"'));
+    assert.doesNotMatch(html, /portal-email|<input|@/);
+  }
 });
 
 test("Round 16 tone: S1's new strings use the approved formal versions and 你, never 您", () => {
@@ -880,7 +887,8 @@ test("PLT-59 accept page: card ON + secret missing renders no LINE button and a 
 
 // CoS staging E2E 12/09: the wrong-account screen showed the invitee's full email to whoever was signed in, and
 // used 您. Another person's address is masked (maskInviteEmail, as on the staff side) in both lanes; tone keeps 你.
-test("accept page, signed in as another account: the invitee's email is masked and the line uses 你", async () => {
+// Spec-Change: 20-build/specs/B-033.md:34 — the 3.0 page now shows neither Email, not even masked; the older page is unchanged.
+test("accept page, signed in as another account: neither person's email is on the page and the line uses 你", async () => {
   const source = readFileSync("src/app/accept/[token]/page.tsx", "utf8");
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
   const zh = JSON.parse(readFileSync("src/i18n/zh-TW.json", "utf8")) as Record<string, string>;
@@ -905,9 +913,8 @@ test("accept page, signed in as another account: the invitee's email is masked a
   new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
   const html = renderToStaticMarkup(await exports.default!({ params: Promise.resolve({ token: TOKEN }), searchParams: Promise.resolve({}) }));
   assert.match(html, /data-testid="portal-other-account"/);
-  assert.doesNotMatch(html, /invitee-person@example\.test/, "full invitee email must not reach another signed-in account");
-  assert.match(html, /i\*\*\*@example\.test/);
-  assert.match(html, /你目前登入的是/);
+  assert.doesNotMatch(html, /invitee-person|someone\.else|example\.test/, "no email, masked or not");
+  assert.match(html, /你目前登入的是另一個帳號。請先登出，再繼續加入安居物業。/);
   assert.doesNotMatch(html, /您/);
   // The legacy (non-3.0) lane renders the same masked value in both places.
   const legacy = source.slice(source.indexOf('data-testid="portal-invite-title"'), source.indexOf("<AcceptForm"));
@@ -1562,6 +1569,11 @@ test("PLT-76 AC11 the window LINE moved to shows one card; a second trip never b
     const html = await show({ line });
     assert.ok(html.includes(encodeURIComponent("/accept/" + alias + "?line=" + line)) && !html.includes("checkbox") && !html.includes("portal-email"));
   }
+  // The same after LINE came back to the window that started, where there is no card.
+  trip = 0;
+  const same = await show({ line: "incomplete" });
+  assert.ok(same.includes("你目前登入的是另一個帳號。請先登出，再繼續加入Example。") && same.includes(encodeURIComponent("/accept/" + alias)) && !same.includes("other@example.test"));
+  trip = 2;
   elsewhere = false; email = session.email;
   isCard(await show({ line: "incomplete" }));
 });

@@ -3,13 +3,20 @@ import { makeT, type Locale } from "../../i18n";
 import { inviteAcceptCopy } from "../../i18n/lanes/brand-v3-invite-accept";
 import { lineTenantCopy } from "../../i18n/line-tenant";
 import type { JoinView } from "./invite-join";
+import { phoneAlias } from "./phone-return";
 const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 function portalConsentCheckbox(locale: Locale) {
  const t = makeT(locale);
  return `<label><input type="checkbox" name="portalConsent" required><span>${escape(t("i_portal_consent_lead"))}<a href="/terms" target="_blank" rel="noopener noreferrer">${escape(t("i_portal_consent_terms"))}</a>${escape(t("i_portal_consent_and"))}<a href="/privacy" target="_blank" rel="noopener noreferrer">${escape(t("i_portal_consent_privacy"))}</a></span></label>`;
 }
+/** The line under a last step. PLT-76-AC11: with a LINE account linked to another login, only that sentence and the way to Email stay. */
+function lastStepStatus(config: { flow?: string | null }, locale: Locale) {
+ const line = lineTenantCopy(locale), email = phoneAlias.test(config.flow ?? "")
+  ? `<a id="line-email-way" class="inv-v3-btn pri" href="/accept/${config.flow}?mode=create" hidden>${escape(inviteAcceptCopy(locale).email)}</a>` : "";
+ return `<p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-unavailable="${escape(line.unavailable)}" data-linked="${escape(line.linked)}" data-wait="${escape(makeT(locale)("i_portal_invite_locked"))}" hidden>${escape(line.unavailable)}</p>${email}`;
+}
 /** R38-LINE-NEW: only the server-verified AC0 / AC8 branch may render this card. */
-export function inviteJoinPanel(config: JoinView & { verified?: boolean; company?: string }, locale: Locale): string | null {
+export function inviteJoinPanel(config: JoinView & { verified?: boolean; company?: string; flow?: string | null }, locale: Locale): string | null {
  if (config.lineJoin && config.joinDead) {
   const c = inviteAcceptCopy(locale), t = makeT(locale);
   return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div id="plt59-join-panel" class="inv-v3 plt59-join" data-testid="plt59-line-dead"><header class="inv-v3-bar"><strong>${escape(c.brand)}</strong></header><div class="inv-v3-top"><h1>${escape(c.deadTitle)}</h1></div><main class="inv-v3-pad"><section class="inv-v3-card inv-v3-stack"><p>${escape(t("i_portal_invite_invalid"))}</p></section></main></div>`;
@@ -32,11 +39,11 @@ export function inviteJoinPanel(config: JoinView & { verified?: boolean; company
  const identity = c.tenant + (config.joinIdentity ? c.roleSep + config.joinIdentity : "");
  // PLT-76-AC11: no further card while the page finishes the join. The last step stays ready behind it if that fails.
  const finishing = config.joinTicked ? '<div id="line-finishing" aria-busy="true"><span class="line-entry-skeleton" aria-hidden="true"></span><span class="line-entry-skeleton short" aria-hidden="true"></span></div>' : "";
- return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div class="inv-v3 plt59-join" data-testid="plt59-line-new"><header class="inv-v3-bar"><strong>${escape(c.brand)}</strong><span>${replace(c.context)}</span></header><div class="inv-v3-top"><h1>${replace(c.title)}</h1></div><main class="inv-v3-pad"><section class="inv-v3-card">${finishing}<form id="line-confirm" class="inv-v3-stack" method="post" action="/api/line/invites/accept"${config.joinTicked ? " hidden" : ""}><h2 class="inv-v3-lead">${escape(c.lastStep)}</h2><p class="plt59-note">${replace(c.lead)}${locale === "en" ? "." : "。"}</p><p class="inv-v3-kv"><span>${escape(c.identity)}</span><b>${escape(identity)}</b></p><p class="plt59-note">${escape(c.lineJoinNote)}</p><label><input type="checkbox" name="consent" required>${escape(line.consent)}</label>${portalConsentCheckbox(locale)}<p id="line-consent-missing" class="plt59-error" role="alert" hidden>${escape(c.agreeMissing)}</p><button id="line-submit" class="inv-v3-btn pri" type="submit" disabled>${escape(c.agree)}</button></form><p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-unavailable="${escape(line.unavailable)}" data-wait="${escape(makeT(locale)("i_portal_invite_locked"))}" hidden>${escape(line.unavailable)}</p></section></main></div>`;
+ return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div class="inv-v3 plt59-join" data-testid="plt59-line-new"><header class="inv-v3-bar"><strong>${escape(c.brand)}</strong><span>${replace(c.context)}</span></header><div class="inv-v3-top"><h1>${replace(c.title)}</h1></div><main class="inv-v3-pad"><section class="inv-v3-card">${finishing}<form id="line-confirm" class="inv-v3-stack" method="post" action="/api/line/invites/accept"${config.joinTicked ? " hidden" : ""}><h2 class="inv-v3-lead">${escape(c.lastStep)}</h2><p class="plt59-note">${replace(c.lead)}${locale === "en" ? "." : "。"}</p><p class="inv-v3-kv"><span>${escape(c.identity)}</span><b>${escape(identity)}</b></p><p class="plt59-note">${escape(c.lineJoinNote)}</p><label><input type="checkbox" name="consent" required>${escape(line.consent)}</label>${portalConsentCheckbox(locale)}<p id="line-consent-missing" class="plt59-error" role="alert" hidden>${escape(c.agreeMissing)}</p><button id="line-submit" class="inv-v3-btn pri" type="submit" disabled>${escape(c.agree)}</button></form>${lastStepStatus(config, locale)}</section></main></div>`;
 }
 
 /** Approved frames 1–6. Only masked destination leaves the server. */
-function emailJoinPanel(config: JoinView & { company?: string }, locale: Locale) {
+function emailJoinPanel(config: JoinView & { company?: string; flow?: string | null }, locale: Locale) {
  const c = inviteAcceptCopy(locale), line = lineTenantCopy(locale), company = config.company ?? "";
  const replace = (value: string) => escape(value.replace("{company}", company));
  const v = config.emailCode, state = v?.state ?? "send", sending = state === "send";
@@ -53,5 +60,5 @@ function emailJoinPanel(config: JoinView & { company?: string }, locale: Locale)
    : `<form id="line-confirm" class="inv-v3-stack"><label>${ec.codeLabel}<input name="emailCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>`
     + (v!.requiresTotp ? `<label>${ec.totpLabel}<input name="secondFactor" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><p>${ec.totpHelp}</p>` : "")
     + `<p id="plt59-code-error" class="plt59-error" role="alert"${state === "code" ? " hidden" : ""}>${state === "code_wrong" || state === "code_expired" ? ec[state] : ""}</p><p>${ec.spam}</p>${resend}<label><input type="checkbox" name="consent" required>${escape(line.consent)}</label>${portalConsentCheckbox(locale)}<button id="line-submit" class="inv-v3-btn pri" type="submit" disabled>${ec.confirm}</button></form>`);
- return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div id="plt59-join-panel" class="inv-v3 plt59-join" data-testid="plt59-line-${config.joinExpired ? "expired" : v!.requiresTotp && state === "code" ? "2fa" : state}"><header class="inv-v3-bar"><strong>${escape(c.brand)}</strong><span>${replace(c.context)}</span></header><div class="inv-v3-top"><h1>${replace(c.title)}</h1></div><main class="inv-v3-pad"><section class="inv-v3-card inv-v3-stack">${card}<p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-unavailable="${escape(line.unavailable)}" data-wait="${escape(makeT(locale)("i_portal_invite_locked"))}" hidden>${escape(line.unavailable)}</p></section></main></div>`;
+ return `<link rel="stylesheet" href="/brand/v3/invite-accept.css"><link rel="stylesheet" href="/line-join.css"><div id="plt59-join-panel" class="inv-v3 plt59-join" data-testid="plt59-line-${config.joinExpired ? "expired" : v!.requiresTotp && state === "code" ? "2fa" : state}"><header class="inv-v3-bar"><strong>${escape(c.brand)}</strong><span>${replace(c.context)}</span></header><div class="inv-v3-top"><h1>${replace(c.title)}</h1></div><main class="inv-v3-pad"><section class="inv-v3-card inv-v3-stack">${card}${lastStepStatus(config, locale)}</section></main></div>`;
 }
