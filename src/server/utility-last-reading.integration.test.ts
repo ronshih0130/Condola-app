@@ -17,7 +17,7 @@ import type { Session } from "./types";
 import { readingView } from "./utility-last-reading";
 import { confirmUtilityRun, currentUtilityPeriod, listUtilityBoard, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
 
-let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, earlier: { x: Home; run: string }, withoutFullBills: unknown;
+let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, earlier: { x: Home; run: string }, withoutFullBills: unknown, overlapped: unknown;
 const flow = (key: string) => (e: unknown) => e instanceof FlowError && e.key === key;
 const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -4), [M2, M3, M4] = [1, 2, 3].map(n => addMonth(M1, n));
 const insert = async (sql: string, values: unknown[]) => (await h.db.query(`${sql} RETURNING id::text`, values)).rows[0].id as string;
@@ -35,6 +35,7 @@ test.before(async () => {
   const x = await home();
   earlier = { x, run: await register(x, M1, [[1000, 1100]]) }; // billed the way it was before complete bills
   withoutFullBills = await correctedWhileReviewed(invoiced).then(() => null, (e: unknown) => e); // only possible before they are on
+  overlapped = await lateMonths();
   await enableFullBillForTest(h.db, ORG_ID);
 });
 test.after(async () => { await h?.cleanup(); });
@@ -789,4 +790,28 @@ test("reading order: with a later month registered, the review still says that i
   await register(y, M3, [[1170, 1260]]);
   await prepare(y, M2, [[1080, 1170]]);
   assert.equal((await page(y, M2))!.below, undefined);
+});
+
+/** June 1000 to 1080. August is registered before July: without use, or split equally. July then goes to 1170, and September is reviewed from 1080 to 1260. */
+async function lateMonths() {
+  const found: unknown[] = [];
+  for (const august of ["0 kWh", "even"]) {
+    const x = await home(), method = (name: string) => h.db.query("UPDATE units SET electricity_method=$2 WHERE id=$1", [x.unit, name]);
+    await register(x, M1, [[1000, 1080]]);
+    if (august === "even") { await method("even"); await register(x, M3, [], 100); await method("by_reading"); } else await register(x, M3, [[1080, 1080]]);
+    await register(x, M2, [[1080, 1170]]);
+    const filled = (await page(x, M4))!.last[x.unit];
+    await prepare(x, M4, [[1080, 1260]]);
+    found.push([august, filled?.kwh ?? null, filled?.blank ?? null, (await page(x, M4))!.below?.length ?? 0]);
+    // From where the electricity was really registered to: nothing to warn about, and NT$1,040 for the readings.
+    const { runId } = await prepare(x, M4, [[1170, 1260]]);
+    found.push((await page(x, M4))!.below ?? null);
+    await confirmUtilityRun(admin, runId);
+  }
+  return found;
+}
+test("reading order: a month registered late, under one without use or split equally: the page never fills in a figure that was charged already, and the review warns (complete bills on and off)", async () => {
+  const expected = [["0 kWh", 1080, true, 1], null, ["even", null, null, 1], null];
+  assert.deepEqual(overlapped, expected, "complete bills off");
+  assert.deepEqual(await lateMonths(), expected, "on");
 });
