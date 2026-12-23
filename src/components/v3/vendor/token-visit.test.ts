@@ -53,3 +53,18 @@ test("J5.3 review LOW: an agreed arrival stays shown in owner_wait and while an 
   assert.match(card({ stage: "owner_wait", visit, visitUnavailable: true }), /<dt>約定到場<\/dt><dd>—<\/dd>/);
   assert.match(card({ stage: "owner_wait", visit: { ...visit, blocker: "no_version" as const } }), /<dt>約定到場<\/dt><dd>—<\/dd>/);
 });
+
+test("VEN-27-AC3: the tenant's request for another time shows although the estimate is not filled in yet", () => {
+  const asked = { ...visit, slots: ["weekday_evening" as const], state: "waiting" as const, start: null, priorStart: visit.start, phoneAgreed: false };
+  const html = card({ stage: "open", visit: asked, estimates: true, estimate: { kind: "fill" } } as Partial<VendorCaseViewProps>);
+  assert.ok(html.includes("租客希望更換時間，方便的時段為 平日晚上，請重新挑選。"));
+  assert.match(html, /<s>[^<]+<\/s>.*href="\/v\/synthetic\/time" data-testid="b095-case-visit"/);
+  assert.match(html, /data-testid="vendor-case-fill"/, "the estimate is still asked for");
+  assert.equal((html.match(/v-token-primary/g) ?? []).length, 1, "one main button: the new time");
+  // Without a request the page is as before: the estimate is the main button and there is no visit.
+  for (const state of ["none", "question", "agreed"] as const) {
+    const before = card({ stage: "open", visit: { ...visit, state, start: state === "none" ? null : visit.start }, estimates: true, estimate: { kind: "fill" } } as Partial<VendorCaseViewProps>);
+    assert.doesNotMatch(before, /b095-case-visit|租客希望更換時間/, state);
+    assert.match(before, /class="v-token-primary v-case-block" href="\/v\/synthetic\/estimate\?compose=1"/, state);
+  }
+});

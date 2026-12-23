@@ -1227,6 +1227,14 @@ const added = {
     addOnly: true,
     reason: "Adds private lease collector reserve and append-only one-per-payment confirmation audit (CAP-M-35 proxy-owner confirm), nullable source-event dedupe/source metadata, and context-checked SECURITY DEFINER collector/record/audit functions; no table grants, backfill or flag seed; payment_results_v2 stays OFF.",
   },
+  "supabase/migrations/20261231235320_visit_time_no_estimate.sql": {
+    addOnly: false,
+    reason: "VEN-27 / TEN-56-AC3 / MGT-146: five tables may hold a visit time without an estimate version (one CHECK, one unique key, four version-free foreign keys). Replaces two private functions and patches six; owner, grants and settings stay. Function review required. No backfill or flag change.",
+  },
+  "supabase/migrations/20261231235310_mgt203_late_bill_due.sql": {
+    addOnly: false,
+    reason: "MGT-203-AC1: one line in each full-bill planner: a bill planned after its payment day is due 7 days after today; the owner reminder orders equal due dates by rent month. Fingerprint-checked patches; same signatures, owners, privileges and search paths. No stored bill changes.",
+  },
   "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": {
     addOnly: false,
     reason: "MGT-198 / Ron and CoS 2026-12-22: one private table for who pays each property's Taipower bill with a role-checked reader and writer; three nullable columns on expenses (the bill's days and the later month it counts in); fn_expense_locks checks the month an expense counts in. Function and privilege review required. No backfill or flag change.",
