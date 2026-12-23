@@ -9,7 +9,7 @@ CREATE INDEX owner_statement_offsets_expense ON app.owner_statement_offsets (org
 -- The latest correction of some report holds this expense. Only for the two functions below.
 CREATE FUNCTION app.expense_in_correction(p_org uuid, p_expense uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT EXISTS (SELECT 1 FROM app.owner_statement_offsets o JOIN public.owner_statements s ON s.org_id = o.org_id AND s.id = o.statement_id AND s.status <> 'void'
+  SELECT EXISTS (SELECT 1 FROM app.owner_statement_offsets o JOIN public.owner_statements s ON s.org_id = o.org_id AND s.id = o.statement_id AND s.status IN ('draft','issued')
     WHERE o.org_id = p_org AND o.expense_id = p_expense AND o.version_id IS NOT NULL
       AND o.version_id = (SELECT v.id FROM app.b014_statement_versions v WHERE v.org_id = o.org_id AND v.statement_id = o.statement_id ORDER BY v.version_no DESC LIMIT 1));
 $$;
