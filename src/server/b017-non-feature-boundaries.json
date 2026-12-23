@@ -68,8 +68,8 @@
     "sha256": "9949f4f87d4d1595a83f49cf5743f5dcbe601fedb6b1f8298af0b10bda996141"
   },
   "src/server/auth-actions.ts#actionReset": {
-    "reason": "Recover identity",
-    "sha256": "572cb5b6111ad79fcc2e23c81bcd15b9726211068462962e8410b582381162ee"
+    "reason": "Recover identity; re-reviewed 2026-12-23: tells the sign-in page whether the person's other sessions ended",
+    "sha256": "e0252d56318d68585b8e0ac81aa1bafb029e5b6e785540428e61c05e4c230694"
   },
   "src/server/auth-actions.ts#actionClearBackup": {
     "reason": "Recovery cookie only",
@@ -248,12 +248,12 @@
     "sha256": "7f7c6fa41e7fa55c89670294e73c7ff571c28aec1386e1a876e48538756e67fb"
   },
   "src/app/login/page.tsx#LoginPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority; re-reviewed 2026-12-22 for PLT-77-AC5: a signed-in account without a session, whose last access was a cancelled join, is sent from a bare /login to /no-access; the read takes only the caller's own signed-in account, grants nothing and fails open to the sign-in form; Brand 4.0 (2026-12-22) also draws the second step and its set-up, after that check: same action and fields; the backup codes use the same action to clear their cookie and now stay on screen until the person leaves; no new authority",
-    "sha256": "1074040f0a03abc08544e65e9422c805d07726aba98a526e45ae6c03ed843f62"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-043 changes only the staff home fallback via the org brand flag; PLT-59 PR 3 adds only the lineCardEnabled-gated bare LIFF link built from the configured platform channel id (fail closed, read only when the Email form renders); re-reviewed 2026-12-22 for PLT-75: only the sentence for an unfinished LINE sign-in was added. PLT-75 re-reviewed 2026-12-22, a missing invitation return shows fixed guidance after the existing session redirect, with no change to sign-in authority; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-22: adds only the wait sentence for the second step; Brand 4.0 (2026-12-22) only draws the same first step in the 4.0 look, chosen after the session redirect; same fields, actions and LINE address, no new authority; re-reviewed 2026-12-22 for PLT-77-AC5: a signed-in account without a session, whose last access was a cancelled join, is sent from a bare /login to /no-access; the read takes only the caller's own signed-in account, grants nothing and fails open to the sign-in form; Brand 4.0 (2026-12-22) also draws the second step and its set-up, after that check: same action and fields; the backup codes use the same action to clear their cookie and now stay on screen until the person leaves; no new authority; re-reviewed 2026-12-23: one more sentence after a reset, chosen by the address only",
+    "sha256": "4ff44c56a4be3a5a11436c3696a60e7d3f5ad17fae66bf49698dc97e37ef7a7b"
   },
   "src/app/m/account/page.tsx#AccountPage": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (every read by the session's own user id; no role and no company data; re-reviewed 2026-12-22); an open two-step set-up is read by its cookie and the session's own user id; F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions",
-    "sha256": "e31fd2b1af31451066e439377d17fdbf5618007b070da9fabf382400ad4eaaf8"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; B-073 R5-ACCT reads only the org brand flag to hand the request to AccountV3Page (src/components/v3/m/settings/account-page.tsx), which reads the caller's own account through accountRead (every read by the session's own user id; no role and no company data; re-reviewed 2026-12-22); an open two-step set-up is read by its cookie and the session's own user id; F22 wraps the existing revoke-session form to clear client drafts after revoking the current session, with the same guarded action and no additional server reads or permissions; re-reviewed 2026-12-23: one more sentence after a password change, chosen by the address only",
+    "sha256": "92922c135b82d54207433133f65415fe8892a19e07cd3d93178d552c508da921"
   },
   "src/app/api/auth/sign-out/route.ts#POST": {
     "reason": "Account identity: always permit leaving; reviewed 2026-12-22: reads no role and no company data; ends only the sessions of the person whose own session cookie is sent (endSession in src/server/auth.ts), clears this browser's cookies and goes to the sign-in page or back to the same invitation",
@@ -264,8 +264,8 @@
     "sha256": "85ed3f79b896ba023b5937ac8e9eb22a4d3da03243763aa360d2b5ade05194fb"
   },
   "src/server/auth-actions.ts#actionChangePassword": {
-    "reason": "Account identity: the signed-in person's own account, no company data, no permission given; reviewed 2026-12-22: the person comes from the session, never from the form; the current password is required and the other devices are signed out (changePassword in src/server/auth.ts)",
-    "sha256": "08925a454fcaee91db5a659cc529e60d3e54311131d5c7fb0d5f25459f84b82a"
+    "reason": "Account identity: the signed-in person's own account, no company data, no permission given; reviewed 2026-12-22: the person comes from the session, never from the form; the current password is required and the other devices are signed out (changePassword in src/server/auth.ts); re-reviewed 2026-12-23: tells the page whether the person's other sessions ended",
+    "sha256": "074b5286d2131eb8aaeb32541356e515d4028dfeb0ffc7271737cb29364f2534"
   },
   "src/server/auth-actions.ts#actionBeginMfa": {
     "reason": "Account identity: the signed-in person's own account, no company data, no permission given; reviewed 2026-12-22: the person comes from the session, never from the form; opens a two-step set-up for that person only; refused where the company requires two-step sign-in and it is already on (beginMfa)",
@@ -304,8 +304,8 @@
     "sha256": "2446825051fcbb25b25d505f8cefc6a78eed4889efa56a693d2970df75cdda6a"
   },
   "src/server/auth.ts#changePassword": {
-    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: the other sessions and the person's open two-step set-ups end in one transaction (endSessionsOn), by the session's own user id; re-reviewed 2026-12-23: the same ending of the other sessions, tried once more on a new connection when the database gave no answer",
-    "sha256": "594ea2b0f268c3118f72f1e4fac3e6ee623fe3bd5fd763112ed7f6ed868d14ad"
+    "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: the other sessions and the person's open two-step set-ups end in one transaction (endSessionsOn), by the session's own user id; re-reviewed 2026-12-23: the same ending of the other sessions, tried once more on a new connection when the database gave no answer; and the answer says whether they ended",
+    "sha256": "895a4b1f3b4e1dc20a73808787eed0269cfe871c0941d872ae4d584c710e5071"
   },
   "src/server/auth.ts#beginMfa": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: a set-up opens only from the person's own valid session, no new authority; re-reviewed 2026-12-23: the same insert, in a transaction that holds the person's own row first, no new authority",

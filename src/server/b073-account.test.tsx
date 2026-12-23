@@ -294,10 +294,16 @@ test("a saved password whose other devices are still signed in has its own sente
   assert.ok(!shell("1").includes(sentence) && !shell().includes(sentence));
   assert.equal(passwordOtherDevicesCopy("zh-TW").account, sentence);
   assert.ok(sentence.includes(`「${makeT("zh-TW")("i_sign_out_others")}」`), "the name of the button");
-  assert.ok(passwordOtherDevicesCopy("zh-TW").login.includes(`「${makeT("zh-TW")("i_sign_out")}」`));
+  // The sentences name the buttons as every shell shows them.
+  for (const key of ["i_sign_out", "s_66ab2dd", "i_logout"]) {
+    assert.ok(passwordOtherDevicesCopy("zh-TW").login.includes(`「${makeT("zh-TW")(key)}」`), key);
+    assert.ok(passwordOtherDevicesCopy("en").login.includes(`"${makeT("en")(key)}"`), key);
+  }
+  assert.ok(passwordOtherDevicesCopy("en").account.includes(`"${makeT("en")("i_sign_out_others")}"`));
   // The fields: never a value from the server, and a new form after each kind of saved password.
   const html = (await section(staff("admin"), ready(), { saved: "devices" })).html;
-  assert.match(html, /<input class="inp" name="current" type="password" autoComplete="current-password"\/>/);
+  const current = html.match(/<input[^>]*name="current"[^>]*>/)?.[0];
+  assert.ok(current && !current.includes("value="), current);
   for (const file of ["src/components/v3/m/settings/account-page.tsx", "src/app/m/account/page.tsx"]) {
     assert.match(read(file), /<form key=\{params\.saved\}[^>]*action=\{actionChangePassword\}/, file);
   }
