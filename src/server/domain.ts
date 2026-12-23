@@ -20,8 +20,10 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { assertMonthCloseReadyOn, effectiveBrand, monthCloseError } from "./b3-month-close";
+import { confirmedReports, earlierReportForIssue, statementCheckOn } from "./owner-report-check";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { lockOwnerMonths } from "./owner-open-month";
+import { assertOtherPayment, assertReportsShown, lockLeaseReports } from "./one-transfer";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
 import { assertPaidOn } from "./paid-date";
 import { latePaymentOwnerSql, paymentMonthDaySql, paymentReportMonthSql, placeLateCost, reportStartSql } from "./payment-report-month";
@@ -2191,7 +2193,8 @@ export async function allocateAndLedger(
 
 export async function recordPayment(
   session: Session,
-  input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string; method?: RecordMethod; screenshotIntentId?: string },
+  input: { leaseId: string; amountMajor: number; paidOn: string; last5: string; reference: string; requestId?: string; method?: RecordMethod; screenshotIntentId?: string;
+    /** MGT-226-AC2: the ids of the waiting reports the form showed. */ reportsShown?: unknown },
 ) {
   session = await guardEffectiveSession(session, "pay.record");
   const amount = toMinor(input.amountMajor);
@@ -2216,6 +2219,8 @@ export async function recordPayment(
       const balance = await openBalance(client, input.leaseId, lease.org_id);
       if (balance <= 0) throw new FlowError("errors.noInvoice");
       if (amount > balance) throw new FlowError("errors.amountTooHigh");
+      // MGT-226-AC2: every report waits for this lock, so that recording by hand can't miss one.
+      await lockLeaseReports(client, lease.org_id, input.leaseId);
       // B-087 TEN-DUP: under effective brand_v3, only the part pending reports do not cover can be reported.
       // TEN-59-AC1: on an ended lease this holds for every company.
       if (lease.status === "ended" || lease.status === "terminated" || await b087Enabled(client, lease.org_id)) await assertWithinUnreported(client, lease.org_id, input.leaseId, amount);
@@ -2266,6 +2271,8 @@ export async function recordPayment(
     await assertCustomAuthorityOn(client, session, "pay.record");
     // MGT-200: before any payment or invoice row is locked, so that no report or closing misses this payment.
     await lockOwnerMonths(client, session.orgId);
+    // MGT-226-AC2: before any lease, payment or invoice row, as every tenant report takes it.
+    await lockLeaseReports(client, session.orgId, input.leaseId);
     await assertRecordMethodAllowed(client, session.orgId, method);
     let lease = await one<{ property_id: string; currency: string }>(
       client,
@@ -2288,6 +2295,8 @@ export async function recordPayment(
         return {paymentId:prior.id,enabled,reportMonth:saved.month,reportStart:saved.start};
       }
     }
+    // MGT-226-AC2: after the lookup above, so that a retry of a save that succeeded is still answered with that payment.
+    await assertReportsShown(client, session.orgId, input.leaseId, input.reportsShown);
     const newPaymentId=randomUUID();
     const center=await beginPaymentCenter(client,session,{leaseId:input.leaseId,paymentId:newPaymentId,action:"record"});
     const invoices = await lockAllocationInvoices(client,session.orgId,input.leaseId);
@@ -2380,7 +2389,7 @@ export async function retryPaymentRowBusy<T>(fn: () => Promise<T>, waits: readon
   }
 }
 
-export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string; confirmPanel?: boolean; confirmPlan?: string; proxyOwnerContactId?: string; ownerPreviewVersion?: string} = {}) {
+export async function confirmPayment(session: Session, paymentId: string, options: {proxyOwnerConfirmed?: boolean; source?: string; confirmPanel?: boolean; confirmPlan?: string; proxyOwnerContactId?: string; ownerPreviewVersion?: string; recordedShown?: string} = {}) {
   session = await guardEffectiveSession(session, "pay.record");
   if (session.kind === "staff") {
     assertStaff(session, ["admin", "manager", "accountant"], "pay.record");
@@ -2474,6 +2483,8 @@ export async function confirmPayment(session: Session, paymentId: string, option
       const balance=invoices.reduce((sum,invoice)=>sum+Number(invoice.balance_minor),0);
       if (Number(payment.amount_minor)>balance) throw new FlowError("errors.amountTooHigh");
     }
+    // MGT-226-AC3, AC7, AC8: the panel, the direct buttons, the API, for the owner and the owner's own page.
+    await assertOtherPayment(c,session.orgId,payment,invoices,options.recordedShown);
     await c.query(`UPDATE payments SET status='confirmed',confirmed_by=$2,confirmed_at=now(),report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE id=$1`,[payment.id,session.userId]);
     await allocateAndLedger(c,payment,session.userId,invoices, session.role ?? session.kind, ownerPlan);
     if (decision?.ok) {
@@ -2770,7 +2781,7 @@ async function suggestMatches(
   return count;
 }
 
-export async function approveMatch(session: Session, suggestionId: string) {
+export async function approveMatch(session: Session, suggestionId: string, options: { recordedShown?: string } = {}) {
   session = await guardEffectiveSession(session, "bank.reconcile");
   assertPerm(session, "bank.reconcile");
   const leaseId = await retryPaymentRowBusy(() => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "bank.reconcile", async () => {
@@ -2847,6 +2858,7 @@ export async function approveMatch(session: Session, suggestionId: string) {
       [suggestion.payment_id],
     );
     if (payment.status === "submitted") {
+      await assertOtherPayment(client, session.orgId, payment, invoices, options.recordedShown); // MGT-226-AC7
       await client.query(
         `UPDATE payments SET status = 'confirmed', confirmed_by = $2, confirmed_at = now(), bank_transaction_id = $3,
                 report_month = ${paymentReportMonthSql("org_id", "property_id", "currency", "paid_on")} WHERE id = $1`,
@@ -2935,6 +2947,9 @@ export async function generateStatement(session: Session, input: { ownerContactI
       return { id: existing.id, earned: BigInt(row.rent) + BigInt(row.other) > BigInt(0) };
     }
 
+    // MGT-182-AC6: this report starts from the closing balance of the one before, so one that is missing or unreadable comes first.
+    if (await effectiveBrand(client, session.orgId) && await statementCheckOn(client, session.orgId)
+      && await earlierReportForIssue(client, session, input.ownerContactId, input.month)) throw new FlowError("errors.earlierReportMissing");
     const calculation = await calculateStatement(client, session.orgId, input.ownerContactId, input.month);
     if ((previewEnabled || input.previewFingerprint) && (!input.previewFingerprint || input.previewFingerprint !== calculation.fingerprint)) {
       throw new FlowError("errors.statementPreviewChanged");
@@ -3291,7 +3306,8 @@ export async function reversePayment(session: Session, paymentId: string, reason
   }),{orgId:session.orgId,environment:session.environment});
 }
 
-export async function closeMonth(session: Session, month: string, note: string) {
+/** `confirmed`: the owner reports named beside the ticked boxes (MGT-182). They are kept with the close. */
+export async function closeMonth(session: Session, month: string, note: string, confirmed: readonly string[] = []) {
   session = await guardEffectiveSession(session, "month.close");
   assertPerm(session, "month.close");
   if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
@@ -3310,10 +3326,12 @@ export async function closeMonth(session: Session, month: string, note: string) 
       if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
       throw new FlowError("errors.paymentState");
     }
-    checked = await assertMonthCloseReadyOn(client, session, month);
+    const checks = await assertMonthCloseReadyOn(client, session, month);
+    checked = checks !== null;
+    const { unread, missing } = confirmedReports(checks?.reportProblems ?? [], confirmed);
     await client.query(
-      `INSERT INTO month_closes (org_id, period_month, closed_by, note) VALUES ($1, $2::date, $3, $4)`,
-      [session.orgId, `${month}-01`, session.userId, note.trim() || null],
+      `INSERT INTO month_closes (org_id, period_month, closed_by, note, unread_reports, missing_reports) VALUES ($1, $2::date, $3, $4, $5::jsonb, $6::jsonb)`,
+      [session.orgId, `${month}-01`, session.userId, note.trim() || null, unread, missing],
     );
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
     return checked;

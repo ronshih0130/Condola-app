@@ -71,9 +71,9 @@ async function setting(key: string, value: unknown) {
 const orgFlags = (flags: Record<string, boolean>) => db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(flags)]);
 const listed = { enabled: true, allowed_org_ids: [ORG_ID] };
 async function switchOn() {
-  for (const key of ["notification_delivery_v2", "handoff_notifications_v3", "rent_reminder_mail"]) await setting(key, listed);
+  for (const key of ["notification_delivery_v2", "handoff_notifications_v3", "notification_center_v2", "rent_reminder_mail"]) await setting(key, listed);
   await setting("rent_reminders_v2", { enabled: false, allowed_org_ids: [] });
-  await orgFlags({ brand_v2: true, brand_v3: true, notification_delivery_v2: true, handoff_notifications_v3: true, rent_reminders_v2: false });
+  await orgFlags({ brand_v2: true, brand_v3: true, notification_delivery_v2: true, handoff_notifications_v3: true, notification_center_v2: true, rent_reminders_v2: false });
   for (const [type, offset] of [["rent_due", -3], ["rent_overdue", 1]]) {
     await db.query(`INSERT INTO reminder_rules(org_id,event_type,offsets_days,channels,is_enabled) VALUES($1,$2,ARRAY[$3::smallint],'{email}',true)
       ON CONFLICT(org_id,event_type) DO UPDATE SET offsets_days=excluded.offsets_days,channels=excluded.channels,is_enabled=true`, [ORG_ID, type, offset]);
@@ -266,6 +266,9 @@ test("each other switch and each company rule also closes it", async () => {
     ["handoff_notifications_v3", () => setting("handoff_notifications_v3", off)],
     ["company handoff_notifications_v3", () => orgFlags({ handoff_notifications_v3: false })],
     ["Brand 3.0", () => orgFlags({ brand_v3: false })],
+    // TEN-65-AC3: the switch stands on the page of the bell.
+    ["the bell", () => setting("notification_center_v2", off)],
+    ["company bell", () => orgFlags({ notification_center_v2: false })],
     ["rule off", () => db.query("UPDATE reminder_rules SET is_enabled=false WHERE org_id=$1", [ORG_ID])],
     ["rule for LINE only", () => db.query("UPDATE reminder_rules SET channels='{line}' WHERE org_id=$1", [ORG_ID])],
     ["other days", () => db.query("UPDATE reminder_rules SET offsets_days='{-5,0}' WHERE org_id=$1", [ORG_ID])],
@@ -668,8 +671,9 @@ test("MGT-216: whom the staff lease page names gets no mail, and every other ten
     ["nothing", "SELECT $1::uuid", true, null, true, true],
     ["never joined", "UPDATE auth.users SET last_sign_in_at=NULL WHERE id=(SELECT user_id FROM contacts WHERE id=$1)", true, "not_joined", false, false],
     ["turned off", off, true, "turned_off", false, false],
-    ["the older switch, with an overdue reminder", older, true, null, false, true],
-    ["the older switch, without an overdue reminder", older, false, "turned_off", false, false],
+    // Spec-Change: TEN-65-AC1 — only 「輪到我」 decides; the older choice changes neither the mails nor the names.
+    ["the older switch, with an overdue reminder", older, true, null, true, true],
+    ["the older switch, without an overdue reminder", older, false, null, true, false],
     ["no Email", "UPDATE contacts SET email=NULL WHERE id=$1", true, "no_email", false, false],
   ] as const) {
     await db.query(change, [second]); await rule("rent_overdue", overdue);
@@ -687,6 +691,34 @@ test("MGT-216: whom the staff lease page names gets no mail, and every other ten
   }
 });
 
+test("TEN-65-AC1: the older choice, on or off, counts for nothing before or after the due date; 輪到我 does", async () => {
+  const user = (await db.query<{ id: string }>("SELECT user_id::text AS id FROM contacts WHERE id=$1", [contact])).rows[0].id;
+  for (const [olderOn, on, expected] of [[false, true, 1], [true, false, 0], [false, false, 0], [true, true, 1]] as const) for (const days of [3, -1]) {
+    await db.query("INSERT INTO app.b010_tenant_due_preferences(org_id,user_id,due_enabled) VALUES($1,$2,$3) ON CONFLICT(org_id,user_id) DO UPDATE SET due_enabled=excluded.due_enabled", [ORG_ID, user, olderOn]);
+    await db.query("DELETE FROM app.b120_handoff_preferences WHERE contact_id=$1", [contact]);
+    await db.query("INSERT INTO app.b120_handoff_preferences(org_id,persona,contact_id,handoff_action) VALUES($1,'tenant',$2,$3)", [ORG_ID, contact, on]);
+    mails = []; await resetRows(); await due(bill.invoice, days); await run();
+    assert.equal(mails.length, expected, `TEN65_ONE_SWITCH older ${olderOn}, 輪到我 ${on}, ${days} days before the due date`);
+  }
+});
+
+test("MGT-216-AC5: the months the staff lease page names people under are the ones with a bill the job reminds about", async () => {
+  const months = async () => (await db.query<{ m: string | null }>("SELECT m FROM app.rent_reminder_mail_months($1,$2) m WHERE m='2026-04'", [ORG_ID, bill.lease])).rows.length;
+  const settle = "UPDATE invoices SET status='paid',paid_minor=total_minor WHERE lease_id=$1 AND period_start='2026-04-01' AND id<>$2";
+  await db.query(settle, [bill.lease, bill.invoice]);
+  const check = async (expected: number, name: string) => {
+    mails = []; await resetRows(); await run();
+    assert.deepEqual([mails.length, await months()], [expected, expected], `MGT216_RENT_BILL ${name}`);
+  };
+  await check(1, "rent");
+  await db.query("UPDATE invoice_lines SET charge_type='utility' WHERE invoice_id=$1", [bill.invoice]);
+  await check(0, "electricity alone");
+  await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,2,'rent','Rent',100,100)", [ORG_ID, bill.invoice]);
+  await check(1, "rent and electricity");
+  await pay(bill.invoice);
+  await check(0, "paid");
+});
+
 test("this setting opens Email only, and only the service can plan or claim", async () => {
   await run();
   assert.deepEqual((await db.query("SELECT line_planned,email_planned FROM app.b136_rent_admissions")).rows, [{ line_planned: false, email_planned: true }]);
@@ -699,7 +731,9 @@ test("this setting opens Email only, and only the service can plan or claim", as
     // Spec-Change: MGT-216 — two new functions: the reminder days (private) and who is left out (read by the service for the staff lease page).
     { name: "rent_reminder_mail_claim", service: true, others: false }, { name: "rent_reminder_mail_days", service: false, others: false },
     { name: "rent_reminder_mail_fence", service: false, others: false }, { name: "rent_reminder_mail_left_out", service: true, others: false },
-    { name: "rent_reminder_mail_on", service: false, others: false }, { name: "rent_reminder_mail_release", service: true, others: false },
+    // Spec-Change: TEN-65-AC2 and MGT-216-AC5 — the tenant's and the staff lease page ask the service whether reminders are on and for which months.
+    { name: "rent_reminder_mail_months", service: true, others: false },
+    { name: "rent_reminder_mail_on", service: true, others: false }, { name: "rent_reminder_mail_release", service: true, others: false },
     { name: "rent_reminder_mail_report_waiting", service: false, others: false },
     { name: "rent_reminder_mail_schedule", service: true, others: false }, { name: "rent_reminder_mail_tenants", service: false, others: false },
   ]);

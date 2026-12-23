@@ -15,6 +15,7 @@ import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
 import * as leaseDue from "./tenant-lease-due";
+import { withoutMgt226HostEdits } from "./mgt226-reviewed-edits";
 import { withF20TenantHistory } from "./f20-privacy-expectations";
 import type { Session } from "./types";
 
@@ -44,6 +45,7 @@ function compile(source: string, log: Log, db: Db) {
     "./errors": { logServerError: (tag: string) => { log.push(["error", tag]); } },
     "./consent": consent, "./money": money, "./pay-note": payNote, "./repair-rules": repairRules,
     "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue,
+    "./same-payment-reader": { sameReportsOf: async () => { log.push(["same"]); return []; } },
   };
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
@@ -365,7 +367,8 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
       : file === "src/components/tenant-payee.tsx" ? withPayeeLeftOut(show(PAY_BASE, file)) : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
+    // Spec-Change: MGT-226 — minus exactly the lines about a payment that was already recorded.
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, readFileSync(file, "utf8")))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
 });
 
@@ -696,6 +699,11 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
 `)
         .replace('  const back = utilityBack(formData);\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n', '  let keep = false;\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n    keep = await brandV3ReadForOrg(session.orgId);\n')
         .replace(/(await prepareUtilityRun\(session, utilityInput\(formData\)\);\n[^\n]*\n  \} catch \(error\) \{\n    bounce\()back, error/, "$1utilityBack(formData, keep), error")
+        // Spec-Change: MGT-182-AC6 — 「產生報表」 refused because an earlier report comes first goes back to the preview, which names it. Only with statement_money_check.
+        .replace('    bounce("/m/statements", error);\n', `    if (error instanceof FlowError && error.key === "errors.earlierReportMissing") {
+      redirect(\`/m/statements/preview?\${new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")) })}\`);
+    }
+$&`)
         // Spec-Change: MGT-220 (CoS 2026-12-23) — under 3.0 試算 of a registered month is a review of its own, and 確認登記電費 confirms it.
         .replace('import { brandV3ReadForOrg } from "./brand-v3";\n', '$&import { confirmElectricityReview, reviewElectricity } from "./utility-correction";\n')
         .replace('    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n', '$&    twoMeters: text(formData.get("meters")) === "2",\n')
@@ -752,7 +760,8 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
+    // Spec-Change: MGT-226 — minus exactly the lines about a payment that was already recorded.
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, readFileSync(file, "utf8")))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
   // B-089 exact-once reviewed edits contain the prior/current JSX as inert strings, not runtime callers.
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file) && file !== "src/server/b089-tenant-reviewed-edits.ts");

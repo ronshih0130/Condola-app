@@ -65,7 +65,6 @@ function row(overrides: Partial<ImportRequestRow> = {}): ImportRequestRow {
     rate: "",
     billKwh: "",
     billAmount: "",
-    opening: "",
     depositReason: "",
     rateReason: "",
     notes: "",
@@ -330,6 +329,26 @@ test("one file with even and uneven deposits is imported with the exact amounts;
               l.deposit_override_reason AS reason, l.deposit_overridden_by::text AS by
          FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = l.property_id WHERE p.name = $1 ORDER BY u.label`, [name]);
     assert.deepEqual(saved.rows, cases.map(([rent, deposit, reason, months]) => ({ rent, deposit, months, reason: reason || null, by: reason ? USERS.admin : null })));
+  } finally {
+    await cleanup([name], [ownerEmail], [fileName]);
+  }
+});
+
+test("MGT-185a-AC5: an amount sent as 期初欠款 is never stored, and one stored earlier isn't touched", async () => {
+  const stamp = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}q`;
+  const name = `匯入欠款${stamp}`, address = `台北市中山區欠款路${stamp}號`, ownerEmail = `debt.${stamp}@example.com`, fileName = `debt-${stamp}.csv`;
+  const base = 10000000 + (Date.now() % 9000000) * 10;
+  const home = (floor: number, over: Partial<ImportRequestRow> = {}) => row({ line: floor + 1, propertyName: name, address, ownerName: `欠款屋主${stamp}`, ownerEmail, unitLabel: `${floor}F`, tenantPhone: `09${String(base + floor).slice(-8)}`, ...over });
+  const vacant = { tenantName: "", tenantPhone: "", startDate: "", endDate: "", deposit: "", dueDay: "" };
+  const stored = async () => (await query<{ label: string; amount: string }>(
+    `SELECT u.label, t.opening_arrears_minor::text AS amount FROM listing_terms t JOIN units u ON u.id = t.unit_id JOIN properties p ON p.id = u.property_id WHERE p.name = $1 ORDER BY 1`, [name])).rows.map((item) => [item.label, item.amount]);
+  try {
+    assert.deepEqual((await commitImportBatch(admin, { fileName, rows: [home(1, vacant)] })).errors, []);
+    await query("UPDATE listing_terms SET opening_arrears_minor = 90000 WHERE unit_id = (SELECT u.id FROM units u JOIN properties p ON p.id = u.property_id WHERE p.name = $1)", [name]);
+    // Whatever the page sends: an amount, or text that was refused as not a number before.
+    const saved = await commitImportBatch(admin, { fileName, rows: [{ ...home(1), opening: "5000" }, { ...home(2), opening: "5000" }, { ...home(3), opening: "約五千" }] });
+    assert.deepEqual([saved.errors, saved.created.leases], [[], 3]);
+    assert.deepEqual(await stored(), [["1F", "90000"], ["2F", "0"], ["3F", "0"]]);
   } finally {
     await cleanup([name], [ownerEmail], [fileName]);
   }

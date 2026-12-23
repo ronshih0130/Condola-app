@@ -1,0 +1,2 @@
+tsx --test --test-concurrency=1
+src/server/ten65-one-reminder-switch.integration.test.tsx

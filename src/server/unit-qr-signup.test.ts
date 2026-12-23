@@ -122,6 +122,8 @@ function signupProbe() {
     "@/components/brand": {AuthBrand:()=>null},
     "./locale": {useT:()=> (key:string)=>key},
     "./consent-check": {LegalConsentCheckbox:()=>null},
+    "@/server/shown-terms": {shownTerms:async()=>"shown"},
+    "./shown-terms": {refuseOtherTerms:async()=>null,useShownTerms:()=>({ref:()=>{},shown:"shown",refusal:null,reopened:false})},
     "./pending-submit": {PendingSubmit:()=>null},
   };
   function load(path:string): Record<string,unknown> {

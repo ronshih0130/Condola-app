@@ -553,7 +553,8 @@ for (const look of ["3.0", "4.0"] as const) for (const addressed of [true, false
     const all = { total: true, months: true, late: true }, totalOnly = { total: true, months: false, late: false };
     assert.deepEqual({ first: await reads(first), second: await reads(second), occupant: await reads(occupant), guarantor: await reads(guarantor), former: await reads(former) },
       // As it was: a bill without an addressee is readable for everybody on the lease, occupants included. Every bill the system issues has one.
-      { first: all, second: addressed ? totalOnly : all, occupant: addressed ? totalOnly : all, guarantor: "繳款 目前無法載入，請再試一次。 再試一次", former: "目前沒有資料。" });
+      // Whoever signed also reads that the total is late, without a month (MGT-204-AC7).
+      { first: all, second: addressed ? { ...totalOnly, late: true } : all, occupant: addressed ? totalOnly : all, guarantor: "繳款 目前無法載入，請再試一次。 再試一次", former: "目前沒有資料。" });
     await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   });
 }

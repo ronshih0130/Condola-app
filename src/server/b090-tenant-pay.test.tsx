@@ -100,6 +100,10 @@ test("TEN-53-AC3 / AC4: the clock line 「已回報 …・等待{company}確認�
   assert.match(part, /data-testid="tenant-pay-status">已送出</, "badge 已送出 (TEN-51-AC1)");
   assert.doesNotMatch(part, /v3-check/, "no tick until confirmed");
   const all = payHtml(ready(state({}, 1_850_000), { account: companyAccount }));
+  // MGT-204-AC7a: the heading already says it to a signer who sent none of it.
+  const other = payHtml(ready(state({}, 1_850_000), { account: companyAccount, othersReport: true }));
+  assert.match(other, /<h1 class="t-pay-lead">已回報 NT\$18,500，等安居物業確認。<\/h1>/);
+  assert.doesNotMatch(other, /tenant-pay-wait/);
   assert.match(all, /<span>已回報 NT\$18,500・等待安居物業確認<\/span>/);
   assert.match(all, /<h1 class="t-pay-lead">已回報 NT\$18,500，等安居物業確認。<\/h1>/);
   assert.doesNotMatch(payHtml(ready(state())), /tenant-pay-wait/);

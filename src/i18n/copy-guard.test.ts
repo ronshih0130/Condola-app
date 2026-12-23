@@ -847,7 +847,6 @@ test("C4: exact English sentence corrections and shared catalog parity", () => {
     i_page_missing_title: "Page not found",
     i_page_missing_body: "This page may have been removed, or the link is incorrect.",
     i_page_missing_home: "Back to home",
-    im_dry_notes: "Imported leases do not include e-signatures, and no new bills are created. The security deposit is treated as already held. Each opening balance becomes one charge.",
   };
   for (const [key, value] of Object.entries(expected)) assert.equal(app[key], value, key);
   for (const [key, value] of Object.entries(design)) {

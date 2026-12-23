@@ -14,6 +14,7 @@ import { confirmElectricityReview, electricityReview, reviewElectricity } from "
 import { readingView } from "./utility-last-reading";
 import { confirmUtilityRun, currentUtilityPeriod, prepareUtilityRun, utilityRunDetail, voidUtilityRun, type UtilityRunInput } from "./utility-posting";
 
+const LANES = 4, companies: string[] = [ORG_ID];
 let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session, manager: Session;
 const flow = (...keys: string[]) => (e: unknown) => e instanceof FlowError && keys.includes(e.key);
 const M1 = addMonth(currentUtilityPeriod().start.slice(0, 7), -4), MONTHS = [0, 1, 2].map(n => addMonth(M1, n)), RATE = 5;
@@ -24,31 +25,38 @@ test.before(async () => {
   admin = { userId: USERS.admin, sessionId: h.sessions.admin, email: "admin@example.invalid", name: "Synthetic", kind: "staff", role: "admin", orgId: ORG_ID, liveOrgId: ORG_ID,
     environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null } as Session;
   manager = { ...admin, userId: USERS.manager, sessionId: h.sessions.manager, email: "manager@example.invalid", role: "manager" } as Session;
-  for (const key of ["billing_previews", "monthly_rent_posting"]) {
-    await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)) WHERE key=$1", [key, ORG_ID]);
-    await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+  // The random sequences run side by side, each lane in a company of its own: registering takes locks of the whole company.
+  for (let n = 1; n < LANES; n++) {
+    const org = await insert(`INSERT INTO organizations(name,country_code,default_currency,timezone,environment,feature_flags)
+      SELECT $2,country_code,default_currency,timezone,environment,feature_flags FROM organizations WHERE id=$1`, [ORG_ID, `Synthetic company ${n}`]);
+    await h.db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active')", [org, USERS.admin]);
+    companies.push(org);
   }
-  await h.db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]);
-  await enableFullBillForTest(h.db, ORG_ID);
+  for (const key of ["billing_previews", "monthly_rent_posting"]) {
+    await h.db.query("UPDATE platform_settings SET value=jsonb_build_object('enabled',true,'allowed_org_ids',to_jsonb($2::text[])) WHERE key=$1", [key, companies]);
+    await h.db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=ANY($1::uuid[])", [companies, key]);
+  }
+  await h.db.query("DELETE FROM month_closes WHERE org_id=ANY($1::uuid[])", [companies]);
+  await enableFullBillForTest(h.db, ORG_ID, companies);
 });
 test.after(async () => { await h?.cleanup(); });
 
 /** A unit at NT$5 with one tenant; the company pays Taipower. By rooms: A is let, B is empty. */
-async function home(rooms: boolean) {
-  const property = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone,jurisdiction_id) SELECT $1,$2,'TW','TWD','Asia/Taipei',id FROM jurisdictions WHERE code='TW'", [ORG_ID, `Synthetic ${randomUUID()}`]);
-  const owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic owner',true)", [ORG_ID]);
-  await insert("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, property, owner]);
-  await h.db.query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,'company',$3)", [ORG_ID, property, USERS.admin]);
-  await h.db.query("INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id) VALUES($1,$2,'company',$3,$4)", [ORG_ID, property, USERS.admin, randomUUID()]);
+async function home(rooms: boolean, org = ORG_ID) {
+  const property = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone,jurisdiction_id) SELECT $1,$2,'TW','TWD','Asia/Taipei',id FROM jurisdictions WHERE code='TW'", [org, `Synthetic ${randomUUID()}`]);
+  const owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic owner',true)", [org]);
+  await insert("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [org, property, owner]);
+  await h.db.query("INSERT INTO app.property_taipower_payers(org_id,property_id,payer,set_by) VALUES($1,$2,'company',$3)", [org, property, USERS.admin]);
+  await h.db.query("INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id) VALUES($1,$2,'company',$3,$4)", [org, property, USERS.admin, randomUUID()]);
   const method = rooms ? "submeter" : "by_reading";
-  const unit = await insert("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method,rate_per_kwh) VALUES($1,$2,'1F',$3,$4,$5)", [ORG_ID, property, rooms ? "by_room" : "whole_unit", method, RATE]);
+  const unit = await insert("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method,rate_per_kwh) VALUES($1,$2,'1F',$3,$4,$5)", [org, property, rooms ? "by_room" : "whole_unit", method, RATE]);
   const spaces: string[] = rooms ? [] : [unit];
-  if (rooms) for (const label of ["A", "B"]) spaces.push(await insert("INSERT INTO rooms(org_id,unit_id,label,electricity_method,rate_per_kwh) VALUES($1,$2,$3,$4,$5)", [ORG_ID, unit, label, method, RATE]));
+  if (rooms) for (const label of ["A", "B"]) spaces.push(await insert("INSERT INTO rooms(org_id,unit_id,label,electricity_method,rate_per_kwh) VALUES($1,$2,$3,$4,$5)", [org, unit, label, method, RATE]));
   const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
-    VALUES($1,$2,$3,$4,$5,'active','imported',$6,'2090-01-01','TWD',1000000)`, [ORG_ID, property, unit, rooms ? null : unit, rooms ? spaces[0] : null, `${M1}-01`]);
-  const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [ORG_ID]);
-  await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
-  return { unit, spaces, lease, rooms };
+    VALUES($1,$2,$3,$4,$5,'active','imported',$6,'2090-01-01','TWD',1000000)`, [org, property, unit, rooms ? null : unit, rooms ? spaces[0] : null, `${M1}-01`]);
+  const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [org]);
+  await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, tenant]);
+  return { org, admin: { ...admin, orgId: org, liveOrgId: org } as Session, unit, spaces, lease, rooms };
 }
 type Home = Awaited<ReturnType<typeof home>>;
 /** From one reading to the other, in kWh. */
@@ -58,12 +66,12 @@ const input = (x: Home, month: string, { pairs, meters }: Typed): UtilityRunInpu
   overrideReason: "", twoMeters: meters === 2, readings: pairs.map(([prev, curr], i) => ({ spaceId: x.spaces[i], kwh: curr - prev, previousKwh: prev, currentKwh: curr })) });
 /** A 試算, and per space the months that the page names as overlapping beside its 確認登記電費. */
 type Review = Typed & { runId: string; id: string; named: string[][] };
-async function review(x: Home, month: string, typed: Typed, again?: "correct" | "second", who = admin): Promise<Review> {
+async function review(x: Home, month: string, typed: Typed, again?: "correct" | "second", who = x.admin): Promise<Review> {
   const { runId, review: id } = await reviewElectricity(who, input(x, month, typed), again);
   return { ...typed, runId, id, named: await named(x, month, runId, id, who) };
 }
 /** The months that the page of this 試算 names, per space. */
-async function named(x: Home, month: string, runId: string, id: string, who = admin) {
+async function named(x: Home, month: string, runId: string, id: string, who = x.admin) {
   const view = await readingView(who, { unitId: x.unit, spaceIds: x.spaces, month, reviewed: (await electricityReview(who, runId, id))?.inputs });
   return x.spaces.map(space => MONTHS.filter(other => view!.overlaps?.[space]?.includes(other)));
 }
@@ -75,10 +83,13 @@ const charged = async (x: Home) => (await h.db.query(`SELECT to_char(r.period_st
 /** The electricity on the lease's next complete bill, in NT$. */
 async function nextBill(x: Home) {
   const month = addMonth(M1, 3), c = await h.begin("admin");
+  const call = async (name: string, args: unknown[]) => { const values = [x.org, x.org, "live", x.admin.sessionId, ...args];
+    return (await c.query(`SELECT app.${name}(${values.map((_, i) => `$${i + 1}`).join(",")}) AS r`, values)).rows[0].r; };
   try {
-    const preview = await h.call(c, "j32_full_bill_preview", [`${month}-01`]) as unknown as { rows: { leaseId: string; state: string; digest: string }[] }, row = preview.rows.find(row => row.leaseId === x.lease);
+    await c.query("SELECT set_config('app.active_org_id',$1,true)", [x.org]);
+    const preview = await call("j32_full_bill_preview", [`${month}-01`]) as { rows: { leaseId: string; state: string; digest: string }[] }, row = preview.rows.find(row => row.leaseId === x.lease);
     assert.equal(row?.state, "ready", JSON.stringify(row));
-    const issued = await h.call(c, "j32_full_bill_issue", [randomUUID(), x.lease, `${month}-01`, row!.digest]) as unknown as { invoiceId: string };
+    const issued = await call("j32_full_bill_issue", [randomUUID(), x.lease, `${month}-01`, row!.digest]) as { invoiceId: string };
     return (await c.query("SELECT coalesce(sum(amount_minor),0)::int/100 AS n FROM invoice_lines WHERE invoice_id=$1 AND charge_type='utility'", [issued.invoiceId])).rows[0].n as number;
   } finally { await h.close(c); } // rolled back
 }
@@ -93,9 +104,9 @@ class Broken extends Error { constructor(readonly kind: string, message: string)
 type Seen = { sequences: number; steps: number; registered: number; corrected: number; voided: number; refused: number; warned: number; twoMeters: number; laterFirst: number; replaced: number; /** A 試算 whose place another one took: refused. */ outdated: number; /** Confirmed beside a month that was corrected after its 試算 and then put back to the figures it had named. */ putBack: string[] };
 
 /** One unit, three months: the months' first registrations in the order of the seed, then anything. After every step the rule is checked. */
-async function sequence(seed: number, count: Seen) {
+async function sequence(seed: number, count: Seen, org: string) {
   const random = dice(seed), pick = <T,>(list: readonly T[]) => list[Math.floor(random() * list.length)], chance = (p: number) => random() < p, ten = (from: number, to: number) => from + 10 * Math.floor(random() * ((to - from) / 10 + 1));
-  const x = await home(seed % 2 === 1), log: string[] = [];
+  const x = await home(seed % 2 === 1, org), log: string[] = [];
   // The meters as they really run, from the first day of M1 to the last of M3. A sub-meter can be replaced on the first day of M2 or M3.
   const meter = (start: number): Pair[] => { let at = start; return MONTHS.map((_, k) => { if (k && chance(.12)) { at = pick([0, 100]); count.replaced++; } const from = at; at += chance(.1) ? 0 : ten(10, 90); return [from, at]; }); };
   const main = meter(500), second = meter(200), rooms = [meter(0), meter(500)];
@@ -162,7 +173,7 @@ async function sequence(seed: number, count: Seen) {
     const own = registered.get(one.k), others = [...registered].filter(([k]) => k !== one.k), outdated = one.own === undefined && newest.get(one.k) !== one;
     const clashes = one.pairs.flatMap((pair, i) => others.flatMap(([k, other]) => { const kwh = alike(one, other) ? both(pair, other.pairs[i]) : null; return kwh ? [{ i, k, kwh, other,
       shown: asNamed(one, k, i, other), kept: !!own && alike(own, other) && inside(kwh, both(own.pairs[i], other.pairs[i])) }] : []; }));
-    const error = await confirm(one).then(() => null, (e: unknown) => e);
+    const error = await confirm(one, x.admin).then(() => null, (e: unknown) => e);
     log.push(`confirm ${say(one.k, one)}: ${error ? (error as FlowError).key ?? String(error) : "registered"}`);
     if (error) {
       if (!flow("errors.utilityOrder", "errors.utilityStale")(error)) throw error;
@@ -189,7 +200,7 @@ async function sequence(seed: number, count: Seen) {
     await check();
   };
   const voided = async (k: number) => {
-    await voidUtilityRun(admin, registered.get(k)!.runId, "synthetic");
+    await voidUtilityRun(x.admin, registered.get(k)!.runId, "synthetic");
     registered.delete(k); count.voided++;
     for (const name of [...accepted.keys()]) if (name.split(" ").slice(1).includes(String(k))) accepted.delete(name);
     log.push(`void ${MONTHS[k]}`);
@@ -219,11 +230,14 @@ async function sequence(seed: number, count: Seen) {
 
 const FIRST = 20261223, SEQUENCES = 240;
 test(`${SEQUENCES} random sequences of three months: no kWh is charged in two months unless the page had named the other month`, async t => {
-  const count: Seen = { sequences: 0, steps: 0, registered: 0, corrected: 0, voided: 0, refused: 0, warned: 0, twoMeters: 0, laterFirst: 0, replaced: 0, outdated: 0, putBack: [] }, broken: { kind: string; story: string }[] = [];
-  for (let n = 0; n < SEQUENCES; n++) { const found = await sequence(FIRST + n, count); if (found) broken.push(found); }
-  const { putBack, ...numbers } = count;
+  const count: Seen = { sequences: 0, steps: 0, registered: 0, corrected: 0, voided: 0, refused: 0, warned: 0, twoMeters: 0, laterFirst: 0, replaced: 0, outdated: 0, putBack: [] }, found: Awaited<ReturnType<typeof sequence>>[] = [];
+  // Each lane takes the next seed. What a sequence does depends on its seed alone, and what is found is told in the order of the seeds.
+  let next = 0;
+  const lanes = await Promise.allSettled(companies.map(async org => { while (next < SEQUENCES) { const n = next++; found[n] = await sequence(FIRST + n, count, org); } }));
+  for (const lane of lanes) if (lane.status === "rejected") throw lane.reason;
+  const broken = found.filter(one => one !== null), { putBack, ...numbers } = count;
   t.diagnostic(`seeds ${FIRST} to ${FIRST + SEQUENCES - 1}: ${JSON.stringify(numbers)}`);
-  for (const one of putBack) t.diagnostic(`corrected and put back in between: ${one}`);
+  for (const one of putBack.sort()) t.diagnostic(`corrected and put back in between: ${one}`);
   const kinds = new Map<string, string[]>();
   for (const { kind, story } of broken) kinds.set(kind, [...kinds.get(kind) ?? [], story]);
   assert.equal(broken.length, 0, `${broken.length} of ${SEQUENCES} sequences\n${[...kinds].map(([kind, stories]) => `${stories.length} x ${kind}\n  ${stories.slice(0, 3).join("\n  ")}`).join("\n")}`);

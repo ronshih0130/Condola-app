@@ -34,6 +34,10 @@ export const ERRORS: Record<string, string> = {
   "errors.monthClosed": "i_month_locked",
   "errors.monthCloseRetry": "i_month_close_retry",
   "errors.monthClosePending": "i_month_close_pending",
+  // MGT-182 (Design 2026-12-23): an unreadable owner report is confirmed before the month is closed.
+  "errors.reportsUnread": "i_reports_unread",
+  // The preview page the form returns to says which month and links to it, so this general text only shows for a caller without a page.
+  "errors.earlierReportMissing": "i_generic",
   "errors.expensePayer": "i_expense_payer",
   "errors.expensePayerApprove": "i_expense_payer_approve",
   "errors.expenseVoid": "i_expense_void_done",
@@ -51,6 +55,9 @@ export const ERRORS: Record<string, string> = {
   "errors.paymentChangedByTenant": "i_pay_changed_by_tenant",
   // MGT-195-AC1: the bills changed while the 確認已繳款 panel was open. The owner page's approved sentence for the same case (OWN-38).
   "errors.paymentPlanChanged": "i_pay_plan_changed",
+  // MGT-226-AC7, AC9 (string 9): recording while a report waits, or confirming what may be recorded, where no question can be shown.
+  "errors.paymentMaybeRecorded": "i_pay_maybe_recorded",
+  "errors.paymentReportWaiting": "i_pay_maybe_recorded",
   // MGT-169-AC2 (Ron 2026-11-29, Round 35 「A 全部核准 (Recommended)」): a 不通過 reason over 500 characters.
   "errors.reasonTooLong": "i_reject_reason_too_long",
   // MGT-169 quiet rejection under payment_results_v2: no approved sentence; the generic text, for a rejection that skips the quiet path (the money page panel does offer 不通過 there).

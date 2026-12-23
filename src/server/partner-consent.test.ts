@@ -23,7 +23,7 @@ import {
   partnerRequestMeta, partnerRuntime, readPartnerStateOn, recordPartnerConsentOn, verifiedPartnerDocuments,
   insertPartnerDocumentsOn, type PartnerConsentState, type PartnerRuntime,
 } from "./partner-consent";
-import { partnerTestRuntime } from "./partner-consent-test-fixture";
+import { partnerTestRuntime, shownBy } from "./partner-consent-test-fixture";
 import { formatTaipei } from "./time";
 import { noPermHref } from "./perms";
 import type { Session } from "./types";
@@ -181,7 +181,7 @@ test("PLT-03 AC4 only privacy v3.0 is shown, with separate unchecked consent and
       assert.equal((fields.match(/\schecked=""/g) ?? []).length, Number(agreement) + Number(authority));
       if (agreement && authority) continue;
       const db = fake();
-      await assert.rejects(recordPartnerConsentOn(db.client, staff(), agreement, authority, meta, "Stored Signer", partnerTestRuntime()));
+      await assert.rejects(recordPartnerConsentOn(db.client, staff(), agreement, authority, meta, "Stored Signer", shownBy(partnerTestRuntime()), partnerTestRuntime()));
       assert.equal(db.statements.length, 0);
     }
   }
@@ -193,12 +193,12 @@ test("AC4 fresh active admin membership is locked; manager, suspended, removed a
     { role: "admin", status: "removed" }, { role: "admin", status: "invited" },
   ]) {
     const db = fake(options);
-    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", partnerTestRuntime()));
+    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", shownBy(partnerTestRuntime()), partnerTestRuntime()));
     assert.ok(!db.statements.some((entry) => entry.sql.includes("INSERT")));
   }
   for (const billing of [false, true]) {
     const db = fake({ role: "admin", billing });
-    await recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", partnerTestRuntime());
+    await recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", shownBy(partnerTestRuntime()), partnerTestRuntime());
     assert.ok(db.statements.some((entry) => entry.sql.includes("FOR UPDATE")));
     assert.ok(db.statements.some((entry) => entry.sql.includes("FROM public.org_members") && entry.sql.includes("FOR SHARE")));
     const insert = db.statements.find((entry) => entry.sql.includes("INSERT"))!;
@@ -216,7 +216,7 @@ test("AC4 fresh active admin membership is locked; manager, suspended, removed a
 test("F24 consent name is required on the form and stored independently of the profile", async () => {
   for (const consenter of ["", "  ", "\t", "x".repeat(201), "😀".repeat(201)]) {
     const db = fake({ consenter: "Stored Signer" });
-    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, consenter, partnerTestRuntime()),
+    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, consenter, shownBy(partnerTestRuntime()), partnerTestRuntime()),
       { message: "errors.partnerConsenterNameRequired" });
     assert.ok(!db.statements.some(({ sql }) => sql.includes("INSERT")));
   }
@@ -226,7 +226,7 @@ test("F24 consent name is required on the form and stored independently of the p
     ["", "😀".repeat(200), "😀".repeat(200)],
   ]) {
     const db = fake({ consenter: profileName });
-    await recordPartnerConsentOn(db.client, { ...staff(), name: profileName }, true, true, meta, submitted, partnerTestRuntime());
+    await recordPartnerConsentOn(db.client, { ...staff(), name: profileName }, true, true, meta, submitted, shownBy(partnerTestRuntime()), partnerTestRuntime());
     const insert = db.statements.find(({ sql }) => sql.includes("INSERT"))!;
     assert.equal(insert.values[6], expected);
     assert.ok(!db.statements.some(({ sql }) => sql.includes("public.profiles")));
@@ -304,7 +304,7 @@ test("PLT-03 Gate A(e) requires the actual v3.0 text after company v2.1 consent"
   const evidence = [old, { ...old, doc_type: "partner_agreement", version: "v0.1" }];
   const db = fake({ evidence });
   assert.equal((await readPartnerStateOn(db.client, staff(), runtime)).required, true);
-  await recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", runtime);
+  await recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", shownBy(runtime), runtime);
   const insert = db.statements.find(({ sql }) => sql.includes("INSERT INTO public.partner_agreement_consents"))!;
   assert.equal(db.statements.filter(({ sql }) => sql.includes("INSERT")).length, 1);
   const lookup = db.statements.find(({ sql }) => sql.includes("SELECT doc_type, version"))!;
@@ -329,7 +329,7 @@ test("PLT-03 an enabled company stays gated if its privacy evidence cannot be re
   const state = await readPartnerStateOn(db.client, staff(), runtime);
   assert.deepEqual(state, { active: true, required: true, admin: true, documents: [] });
   assert.equal((await requireCurrentConsent(staff("admin", state), "api"))?.status, 403);
-  await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, "Signer", runtime));
+  await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, "Signer", shownBy(runtime), runtime));
   assert.ok(!db.statements.some(({ sql }) => sql.includes("INSERT")));
 });
 
@@ -355,7 +355,7 @@ test("D privacy minimum/header failures retain an active gate, refuse signing an
     assert.ok(html.includes(partnerConsentStrings.en.unavailable));
     assert.match(html, /partner-consent-logout/);
     assert.doesNotMatch(html, /partner-consent-submit|partnerConsentPage|type="checkbox"/);
-    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", runtime));
+    await assert.rejects(recordPartnerConsentOn(db.client, staff(), true, true, meta, "Stored Signer", shownBy(runtime), runtime));
     assert.ok(!db.statements.some((entry) => entry.sql.includes("INSERT")));
   }
   assert.ok(reports.length >= 4);
