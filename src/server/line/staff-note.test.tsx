@@ -103,7 +103,7 @@ test("nobody but staff of a live company can get a sentence, and only staff page
   assert.deepEqual(await reads({ role: "maintenance" }), ["visit", "question", "reopened"]);
   assert.deepEqual(await reads({}), Object.keys(readers));
   const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
-    entry.isDirectory() ? files(path.join(dir, entry.name)) : /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) ? [path.join(dir, entry.name)] : []);
+    entry.isDirectory() ? files(path.join(dir, entry.name)) : /\.tsx?$/.test(entry.name) && !/^test-|\.test\.tsx?$/.test(entry.name) ? [path.join(dir, entry.name)] : []);
   assert.deepEqual(files("src").filter(file => /line\/staff-note"/.test(readFileSync(file, "utf8"))).sort(),
     ["src/app/m/tickets/[id]/page.tsx", "src/components/handover-page.tsx", "src/components/v3/m/money/page.tsx", "src/server/b169-history.ts"]);
 });

@@ -8,11 +8,18 @@ import { ORG_ID } from "./ids";
 import { runLineNow } from "./line/line-now";
 import { admin, age, allowPeople, appointment, askLine, at, confirmed, cutOff, cutOffAfterRequest, daily, day, db, emails, failing, inMinutes, it, LATE1, LATE2, lease,
   line, LINE_MONTH, LINE_RATE, lineNowWorld, link, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, NOT_SENT, ON, onItsWay, paid, paidThenCutOff, payLine, payment, people, place, propose, repair,
-  respond, row, rows, run, sentence, setPlatform, settled, staffPhone, switches, tooMany, toTenant, toVendor, UNSURE, usage, visitLine, visitStarts, withEmail, withEnv, type Repair } from "./test-line-now";
+  respond, row, rows, run, sentence, setPlatform, settled, staffPhone, switches, tooMany, toTenant, toVendor, UNSURE, usage, visitLine, withEmail, withEnv, type Repair } from "./test-line-now";
 import { approveVendorSharing } from "./vendor-repair";
 
 // PLT-55 / G4, parts A to E of the case table: who is told, LINE's answers, no answer, not reachable, limits. The name of
 // each test is the name in the table. After every case test-line-now.ts checks that each message has exactly one end.
+/** Moves the visit itself, for example so that it has begun. The tests' clock again; the record can't be changed. */
+async function visitStarts(id: string, inside: string) {
+  await db.query("ALTER TABLE app.b013_repair_appointments DISABLE TRIGGER USER");
+  try { await db.query("UPDATE app.b013_repair_appointments SET proposed_start=clock_timestamp()+$2::interval WHERE id=$1", [id, inside]); }
+  finally { await db.query("ALTER TABLE app.b013_repair_appointments ENABLE TRIGGER USER"); }
+}
+
 lineNowWorld();
 const PAY_NOT_SENT = async () => payLine(NOT_SENT, await nameOf()), PAY_UNSURE = async () => payLine(UNSURE, await nameOf());
 const one = async (id: string, expected: string) => assert.deepEqual(await rows({ source: id }), [`payment_confirmed:${expected}`]);
@@ -102,16 +109,27 @@ test("the save never waits for LINE, and no database transaction is open while L
   await one(id, "sent");
 });
 
-test("another company, a sandbox and an unknown id reach nobody, and no other role may call the functions", async () => {
+test("another company, a sandbox and an unknown id reach nobody", async () => {
   const { runLineNowFor } = await import("./line/line-now"), deadline = Date.now() + 8_000;
   assert.deepEqual(await runLineNowFor("payment", randomUUID(), { deadline }), []);
   const id = await paidThenCutOff();
   assert.deepEqual(await runLineNowFor("vendor_job", id, { deadline }), [], "a payment is no job");
   assert.deepEqual(await runLineNowFor("visit", id, { deadline }), []);
-  for (const role of ["anon", "authenticated"]) assert.deepEqual((await db.query(`SELECT p.oid::regprocedure::text f FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-    WHERE n.nspname='app' AND (p.proname LIKE 'line\\_now\\_%' OR p.proname='b120_staff_note') AND has_function_privilege($1,p.oid,'EXECUTE')`, [role])).rows, [], role);
-  assert.equal((await db.query("SELECT has_table_privilege('service_role','app.line_now_texts','SELECT') p")).rows[0].p, false);
   assert.deepEqual(line.pushes, []);
+});
+
+test("only the sender's gateways are open to the service, everything else and what was sent to nobody", async () => {
+  const functions = (await db.query(`SELECT p.proname AS name,has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('authenticated',p.oid,'EXECUTE')
+      OR EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0) AS open,
+    has_function_privilege('service_role',p.oid,'EXECUTE') AS service,coalesce(p.proconfig::text LIKE '%search_path=pg_catalog, pg_temp%',false) AS pinned
+    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app'
+     AND (p.proname LIKE 'line\\_now\\_%' OR p.proname LIKE 'line\\_push\\_day\\_%' OR p.proname IN ('b120_agreed_time','b120_time_agreed','b120_visit_of')) ORDER BY 1`)).rows;
+  assert.ok(functions.length > 30);
+  assert.deepEqual(functions.filter(f => f.open || !f.pinned), []);
+  assert.deepEqual(functions.filter(f => f.service).map(f => f.name), ["line_now_answer", "line_now_close", "line_now_due", "line_now_hold", "line_now_next",
+    "line_now_of", "line_now_prepare", "line_now_staff_note", "line_now_start", "line_now_unreadable"]);
+  assert.deepEqual((await db.query(`SELECT c.relrowsecurity AS rls,ARRAY(SELECT r FROM unnest(ARRAY['anon','authenticated','service_role']) r
+    WHERE has_table_privilege(r,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) AS open FROM pg_class c WHERE c.oid='app.line_now_texts'::regclass`)).rows, [{ rls: true, open: [] }]);
 });
 
 // A and B. LINE answered -------------------------------------------------------------------------------------------------------
@@ -792,8 +810,8 @@ test("E7 no budget for the new month", async () => {
   const budgets = "org_id=$1 AND line_channel_id=$2 AND period_month=date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date", keep = [ORG_ID, it.channel];
   await db.query("CREATE TEMP TABLE kept_budget AS SELECT * FROM app.b033_org_push_budgets WHERE " + budgets, keep);
   const without = async (sql: string, values: unknown[] = []) => {
-    await db.query("SET session_replication_role=replica"); // Places of earlier tests point to this row.
-    try { await db.query(sql, values); } finally { await db.query("SET session_replication_role=origin"); }
+    await db.query("ALTER TABLE app.b033_org_push_budgets DISABLE TRIGGER ALL"); // Places of earlier tests point to this row.
+    try { await db.query(sql, values); } finally { await db.query("ALTER TABLE app.b033_org_push_budgets ENABLE TRIGGER ALL"); }
   };
   await without("DELETE FROM app.b033_org_push_budgets WHERE " + budgets, keep);
   let id = "", over = "";

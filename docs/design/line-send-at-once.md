@@ -79,7 +79,7 @@ If one of the platform's switches goes off while a row waits, the row stays open
 
 ## What staff read (PLT-55-AC16, AC16c)
 
-`app.b120_staff_note` names what a tenant, owner or vendor didn't get (`refused`) or may not have got (`unclear`). A written end is read as it stands, whatever a switch or the connection says today. The reason stays in the database. A company that doesn't use LINE never reads a line, and there is none about somebody who said no. Maintenance staff read neither the owner's line nor the owner's name. No line is in an answer to a tenant, owner or vendor.
+`app.line_now_staff_note` names what a tenant, owner or vendor didn't get (`refused`) or may not have got (`unclear`). A written end is read as it stands, whatever a switch or the connection says today. The reason stays in the database. A company that doesn't use LINE never reads a line, and there is none about somebody who said no. Maintenance staff read neither the owner's line nor the owner's name. No line is in an answer to a tenant, owner or vendor.
 
 ## A limit for one day
 

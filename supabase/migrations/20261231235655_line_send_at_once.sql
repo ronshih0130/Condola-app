@@ -1162,7 +1162,7 @@ FOR EACH ROW EXECUTE FUNCTION app.b120_time_agreed();
 -- Why stays here. A written end is read as it stands, whatever a switch or the connection says today. For an open message
 -- the same list as for closing decides, and it shows only if LINE was asked or something held it back. The caller names
 -- payments, repairs or versions of a handover record of one company, and may show the name.
-CREATE FUNCTION app.b120_staff_note(p_org uuid,p_source text,p_ids uuid[])
+CREATE FUNCTION app.line_now_staff_note(p_org uuid,p_source text,p_ids uuid[])
 RETURNS TABLE(about_id uuid,state text,person text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 #variable_conflict use_column
@@ -1269,9 +1269,9 @@ REVOKE ALL ON FUNCTION app.line_now_kind(text), app.b120_agreed_time(uuid,uuid),
  app.line_now_company_switch(), app.line_now_next(integer), app.line_now_of(text,uuid), app.line_now_hold(uuid[],text),
  app.line_now_look(uuid,boolean), app.line_now_prepare(uuid,boolean), app.line_now_start(uuid,uuid,integer,boolean,uuid,text),
  app.line_now_unreadable(uuid), app.line_now_answer(uuid,uuid,text), app.line_now_open(uuid,uuid), app.b120_repair_fresh(app.b120_handoff_events), app.b120_time_agreed(),
- app.b120_staff_note(uuid,text,uuid[]), app.line_now_reported(uuid,uuid,timestamptz), app.line_push_day_limit(), app.line_push_day_back()
+ app.line_now_staff_note(uuid,text,uuid[]), app.line_now_reported(uuid,uuid,timestamptz), app.line_push_day_limit(), app.line_push_day_back()
  FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION app.line_now_due(), app.line_now_close(integer,text,uuid), app.line_now_next(integer), app.line_now_of(text,uuid),
  app.line_now_hold(uuid[],text), app.line_now_prepare(uuid,boolean), app.line_now_start(uuid,uuid,integer,boolean,uuid,text),
- app.line_now_unreadable(uuid), app.line_now_answer(uuid,uuid,text), app.b120_staff_note(uuid,text,uuid[]) TO service_role;
+ app.line_now_unreadable(uuid), app.line_now_answer(uuid,uuid,text), app.line_now_staff_note(uuid,text,uuid[]) TO service_role;
 COMMIT;

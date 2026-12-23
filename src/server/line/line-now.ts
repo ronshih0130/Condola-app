@@ -11,12 +11,12 @@ import { handoffContent, handoffLiffUrl, handoffLineText, type HandoffContext } 
 import { handoffTransaction } from "./handoff-policy";
 import { linePushEntryOn, type LiffMode } from "./liff-url";
 import { createLiveLineTransport, liveLineTransportReady } from "./live-transport";
-import { LINE_TRANSPORT_TIMEOUT_MS } from "./quota";
+import { askLineNow, LINE_TRANSPORT_TIMEOUT_MS } from "./quota";
 import { createLineRecipientResolver } from "./recipient";
 import type { LineRecipientResolver } from "./rent-pushes";
 import { openRequest, sealRequest } from "./sealed-request";
 import { resolveLineAccessToken } from "./secrets";
-import type { LineAnswer, LineTransport, PushRequest } from "./transport";
+import type { LineTransport } from "./transport";
 import { vendorScopeOn } from "./vendor-scope";
 
 /**
@@ -84,19 +84,6 @@ async function prepare(c: Client, claimId: string, envV2: boolean, origin: strin
   return { row: target, text: handoffLineText(content.text, ctx.locale, url), entry: { liffId: ctx.liffId, mode }, path: content.path };
 }
 
-async function ask(transport: Pick<LineTransport, "push" | "ask">, request: PushRequest, timeoutMs: number): Promise<LineAnswer> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const answer = async (): Promise<LineAnswer> => {
-    if (transport.ask) return transport.ask(request);
-    const { status } = await transport.push(request);
-    return status === "accepted" || status === "duplicateAccepted" ? "accepted" : status === "failed" ? "refused" : "unclear";
-  };
-  try {
-    return await Promise.race([answer(), new Promise<LineAnswer>(resolve => { timer = setTimeout(() => resolve("unclear"), timeoutMs); })]);
-  } catch { return "unclear"; }
-  finally { if (timer) clearTimeout(timer); }
-}
-
 async function hold(env: LineEnv, claimIds: string[], reason: string) {
   if (claimIds.length > 0) await handoffTransaction(env)(null, c => c.query("SELECT app.line_now_hold($1::uuid[],$2)", [claimIds, reason]));
 }
@@ -147,8 +134,8 @@ async function sendOne(claimId: string, deps: LineNowDeps, origin: string): Prom
     asked = true;
     const transport = deps.transport ?? createLiveLineTransport({ env, fetchImpl: globalThis.fetch.bind(globalThis),
       resolveAccessToken: id => resolveLineAccessToken(id, { env }) });
-    const answer = await ask(transport, { channelId: row.channel_id, to: request.to, messages: [{ type: "text", text: request.text }],
-      headers: { "X-Line-Retry-Key": claimId } }, Math.min(deps.timeoutMs ?? LINE_TRANSPORT_TIMEOUT_MS, LINE_TRANSPORT_TIMEOUT_MS));
+    const answer = await askLineNow(transport, { channelId: row.channel_id, to: request.to, messages: [{ type: "text", text: request.text }],
+      headers: { "X-Line-Retry-Key": claimId } }, row, deps.timeoutMs ?? LINE_TRANSPORT_TIMEOUT_MS);
     await transaction(null, c => c.query("SELECT app.line_now_answer($1,$2,$3)", [claimId, token, answer]));
     const result: Result = answer === "accepted" || answer === "refused" || answer === "unclear" ? answer
       : answer === "switch" || answer === "settings" ? "held" : "limited";

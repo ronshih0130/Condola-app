@@ -12,10 +12,12 @@ test("G4 / PLT-55 the operator pin covers the exact drain migration", () => {
   assert.ok(doc.includes("raw SHA-256 of `" + path.split("/").at(-1) + "` against `" + digest + "`"));
 });
 
-test("PLT-55 H3 both LINE rechecks bind the pending claim before dispatch", () => {
+// Spec-Change: PLT-55 / G4: one worker is left here. The LINE-only one is replaced by app.line_now_start, which takes the message's
+// own row before every request (line-send-now.integration.test.ts).
+test("PLT-55 H3 the LINE recheck binds the pending claim before dispatch", () => {
   const worker = readFileSync("src/server/line/handoff-pushes.ts", "utf8");
   const hooks = worker.split("authorize: async c => {").slice(1);
-  assert.equal(hooks.length, 2);
+  assert.equal(hooks.length, 1);
   for (const hook of hooks) {
     const body = hook.split("} });")[0];
     assert.match(body, /pendingHandoff\(c, orgId, row.recipient_id, ctx.claimId, envV2/);

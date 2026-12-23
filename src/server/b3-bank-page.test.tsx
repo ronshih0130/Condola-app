@@ -206,9 +206,11 @@ test("OFF page is byte-identical after the v3 fork; existing read order and deci
     ["confirmed_at=now(),bank_transaction_id=$3 WHERE", 'confirmed_at=now(),bank_transaction_id=$3,report_month=${paymentReportMonthSql("org_id","property_id","currency","paid_on")} WHERE'],
   ] as const).reduce((out, [from, to]) => { assert.equal(out.split(from).length - 1, 1, from); return out.replace(from, () => to); }, b009);
   // Spec-Change: PLT-55-AC1 (LINE messages right after the save) — after the commit a matched payment is handed to the
-  // sender, which sends only the message the database wrote. Exactly these four edits, each once.
+  // sender, which sends only the message the database wrote. Every write also says whether the app may send by LINE (tx-settings.ts). Exactly these six edits, each once.
   const plt55 = ([
     ['import { paymentReportMonthSql } from "./payment-report-month";\n', 'import { paymentReportMonthSql } from "./payment-report-month";\nimport { scheduleLineSend } from "./line/send-now";\n'],
+    ['import type { Session } from "./types";\n', 'import type { Session } from "./types";\nimport { transactionSettings } from "./tx-settings";\n'],
+    ["    try {\n      if (!await authorize(client,session,write))", "    try {\n      if (write) await client.query(`SELECT ${transactionSettings()}`);\n      if (!await authorize(client,session,write))"],
     ["  return retryPaymentRowBusy(() => operation(session,true,async (client) => {\n    if (requestId) {", "  let matchedPayment: string | null = null;\n  const done = await retryPaymentRowBusy(() => operation(session,true,async (client) => {\n    if (requestId) {"],
     ['suggestion ? "suggestion" : "manual",reason,session.userId,requestId ?? null,requestId ? digest : null]);\n    return true;\n', 'suggestion ? "suggestion" : "manual",reason,session.userId,requestId ?? null,requestId ? digest : null]);\n    matchedPayment = payment.id;\n    return true;\n'],
     ["    return true;\n  }));\n}\n", '    return true;\n  }));\n  scheduleLineSend("payment", matchedPayment, session);\n  return done;\n}\n'],

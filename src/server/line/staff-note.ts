@@ -30,7 +30,7 @@ async function notes(input: Session, about: LineNoteAbout, ids: string[]): Promi
     requireOrgScope(session);
     const rows = await svc(session.userId, client => withEffectiveAuthority(client, session, key, async () =>
       (await client.query<{ about_id: string; state: LineNoteState; person: string }>(
-        "SELECT about_id::text,state,person FROM app.b120_staff_note($1,$2,$3::uuid[])", [session.orgId, about, wanted])).rows));
+        "SELECT about_id::text,state,person FROM app.line_now_staff_note($1,$2,$3::uuid[])", [session.orgId, about, wanted])).rows));
     for (const row of rows) {
       const line = lineStaffNote(session.locale, about, row.state, displaySampleName(row.person)), all = found.get(row.about_id) ?? [];
       if (!all.includes(line)) found.set(row.about_id, [...all, line]);

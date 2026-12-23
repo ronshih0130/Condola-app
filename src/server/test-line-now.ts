@@ -58,7 +58,7 @@ export async function setPlatform(key: string, value: unknown) {
 export const orgFlags = (patch: Record<string, unknown>) =>
   db.query("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify(patch)]);
 export const allowPeople = (more: Record<string, unknown> = {}) => setPlatform("line_push", { ...ON, allowed_contact_ids: [...people.keys()], ...more });
-export async function person(userId: string, kind: Session["kind"], role: Session["role"], leaseId: string | null): Promise<Session> {
+export async function person(userId: string, kind: "staff" | "tenant" | "owner", role: "admin" | "manager" | "accountant" | "maintenance" | null, leaseId: string | null): Promise<Session> {
   const sessionId = randomUUID();
   await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '2 hours')", [sessionId, userId, sha(randomUUID())]);
   return { userId, sessionId, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", kind, role, leaseId,
@@ -130,7 +130,8 @@ export function lineNowWorld() {
     tenant = await person(lease.user, "tenant", null, lease.id);
     await link(lease.contact, lease.user, "tenant");
     globalThis.fetch = (async (url: string, init: RequestInit) => {
-      assert.equal(String(url), "https://api.line.me/v2/bot/message/push", "only LINE's push address is asked");
+      const address = new URL(url);
+      assert.deepEqual([address.origin, address.pathname.split("/").pop(), address.search], ["https://api.line.me", "push", ""], "only LINE's push address is asked");
       const body = JSON.parse(String(init.body)) as { to: string; messages: { text: string }[] };
       const push = { to: body.to, text: body.messages[0].text, key: (init.headers as Record<string, string>)["X-Line-Retry-Key"] };
       line.pushes.push(push);
@@ -325,12 +326,6 @@ export const staffPhone = (r: Repair, start: string) => appointment(recordStaffP
 export async function respond(r: Repair, id: string, response: "accepted" | "change_requested") {
   assert.equal(await respondTime(tenant, { ticketId: r.ticket, requestId: randomUUID(), appointmentId: id, response,
     slots: response === "accepted" ? [] : ["weekday_evening"] }), "recorded");
-}
-/** Moves the visit itself, for example so that it has begun. The tests' clock again; the record can't be changed. */
-export async function visitStarts(id: string, inside: string) {
-  await db.query("ALTER TABLE app.b013_repair_appointments DISABLE TRIGGER USER");
-  try { await db.query("UPDATE app.b013_repair_appointments SET proposed_start=clock_timestamp()+$2::interval WHERE id=$1", [id, inside]); }
-  finally { await db.query("ALTER TABLE app.b013_repair_appointments ENABLE TRIGGER USER"); }
 }
 /** The visit is off: the permission to enter is withdrawn. */
 export const cancelVisit = (r: Repair) => db.query(`INSERT INTO app.b088_visit_events(org_id,ticket_id,lease_id,choice,slots,reason,actor_user_id,actor_contact_id,request_id)

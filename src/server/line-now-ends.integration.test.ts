@@ -4,6 +4,7 @@ import test from "node:test";
 import { decideBankMatch, importBankFile } from "./bank-matching";
 import { svc } from "./db";
 import { confirmPayment, rejectPayment, reversePayment } from "./domain";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { bindFirstReleaseLinePolicy, SHARED_FIRST_RELEASE_LINE_EVENTS } from "./line/first-release-events";
 import { runLineNow } from "./line/line-now";
@@ -14,15 +15,22 @@ import { resolveLineAccessToken } from "./line/secrets";
 import { decideEstimate, submitEstimate } from "./repair-approval";
 import { admin, age, allowPeople, askLine, at, bill, cancelVisit, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
   LATE1, LATE2, lease, line, lineNowWorld, link, linkIs, linkIsWell, lost, nameOf, nextRun, noPlace, note, NOT_SENT, ON, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
-  payment, people, person, place, propose, repair, respond, row, rows, run, sentence, setPlatform, settled, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine, visitStarts,
+  payment, people, person, place, propose, repair, respond, row, rows, run, sentence, setPlatform, settled, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
   withEmail, withEnv, type Repair } from "./test-line-now";
 import { revokeVendorJob } from "./vendor-repair";
 
 // PLT-55 / G4, parts F to M of the case table: switches, the matter is gone, twice or two at once, when the staff line ends,
 // different versions, the lines, the other kinds, what is stored. The name of each test is the name in the table.
+/** Moves the visit itself, for example so that it has begun. The tests' clock again; the record can't be changed. */
+async function visitStarts(id: string, inside: string) {
+  await db.query("ALTER TABLE app.b013_repair_appointments DISABLE TRIGGER USER");
+  try { await db.query("UPDATE app.b013_repair_appointments SET proposed_start=clock_timestamp()+$2::interval WHERE id=$1", [id, inside]); }
+  finally { await db.query("ALTER TABLE app.b013_repair_appointments ENABLE TRIGGER USER"); }
+}
+
 lineNowWorld();
 const PAY_NOT_SENT = async () => payLine(NOT_SENT, await nameOf()), PAY_UNSURE = async () => payLine(UNSURE, await nameOf());
-const VISIT_NOT_SENT = async () => visitLine(NOT_SENT, await nameOf()), VISIT_UNSURE = async () => visitLine(UNSURE, await nameOf());
+const VISIT_NOT_SENT = async () => visitLine(NOT_SENT, await nameOf());
 const one = async (id: string, expected: string) => assert.deepEqual(await rows({ source: id }), [`payment_confirmed:${expected}`]);
 /** The tenant's messages about one repair, oldest first. */
 const visits = (r: Repair) => rows({ ticket: r.ticket }, "tenant");
@@ -360,7 +368,7 @@ test("G7 the purge isn't blocked", async () => {
   await db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [session, USERS.admin, randomUUID()]);
   await db.query("BEGIN");
   await db.query("SELECT set_config('request.jwt.claim.sub',$1,true),set_config('app.active_org_id',$2,true),set_config('app.env','live',true)", [USERS.admin, ORG_ID]);
-  await db.query("SET LOCAL ROLE service_role");
+  await asApiRole(db, "service_role");
   await db.query("SELECT app.set_qr_applicant_retention($1,$2,true)", [ORG_ID, session]);
   await db.query("COMMIT");
   const id = await payment();
@@ -769,7 +777,7 @@ test("J1 older app, everything against it", async () => {
 
 test("J2 new app on the older database", async () => {
   // The older database has none of these functions. The save stands, sending was tried, and no page fails.
-  const id = await failing("app.line_now_of(text,uuid)", () => failing("app.b120_staff_note(uuid,text,uuid[])", async () => {
+  const id = await failing("app.line_now_of(text,uuid)", () => failing("app.line_now_staff_note(uuid,text,uuid[])", async () => {
     const saved = await paid();
     assert.equal(await note.payment(saved), undefined);
     return saved;

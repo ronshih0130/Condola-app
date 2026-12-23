@@ -16,7 +16,8 @@ import { confirmPayment } from "./domain";
 import { runLinePushes } from "./line/push-runner";
 import type { LineRecipientResolver } from "./line/rent-pushes";
 
-import { P01_HANDOFF_KINDS, runHandoffPushes } from "./line/handoff-pushes";
+// Spec-Change: PLT-55 / G4: the paged worker is the older app's. This database must still serve it after a way back.
+import { P01_HANDOFF_KINDS, runHandoffPushes } from "./line/test-older-handoff-pushes";
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LIVE_TRANSPORT: "true" };
 const ready = { ...env, B137_LINE_PUSH_ENABLED: "true", LINE_PUSH_MONTHLY_LIMIT: "50" };

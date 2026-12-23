@@ -496,8 +496,8 @@ test("F14 source scan every LINE push is gated and Reply API is restricted to we
         const method = declaration && (ts.isMethodSignature(declaration) || ts.isMethodDeclaration(declaration) || ts.isFunctionDeclaration(declaration))
           ? declaration.name?.getText() : undefined;
         const transportCall = declaredAt?.endsWith("/src/server/line/transport.ts")
-          && (method === "push" || method === "reply")
-          || /(?:^|\.)transport\.(?:push|reply)$/.test(expression.getText());
+          && (method === "push" || method === "ask" || method === "reply")
+          || /(?:^|\.)transport\.(?:push|ask|reply)$/.test(expression.getText());
         if ((declaredAt?.endsWith("/src/server/line/transport.ts") && declaration && ts.isPropertySignature(declaration.parent)
             && declaration.parent.name.getText() === "submit")
             || expression.getText() === "prepared.submit") {
@@ -530,7 +530,10 @@ test("F14 source scan every LINE push is gated and Reply API is restricted to we
     }
     visit(source);
   }
-  assert.deepEqual(transports.sort(), ["src/server/line/quota.ts#transport.push", "src/server/line/webhook.ts#deps.transport.reply"]);
+  // Spec-Change: PLT-55 / G4: the messages right after the save have their own question to LINE, askLineNow in quota.ts, behind the
+  // same guard. The scan now also finds `ask`.
+  assert.deepEqual(transports.sort(), ["src/server/line/quota.ts#transport.ask", "src/server/line/quota.ts#transport.push",
+    "src/server/line/quota.ts#transport.push", "src/server/line/webhook.ts#deps.transport.reply"]);
   assert.deepEqual(adapterCalls, ["src/server/notification-delivery.ts#adapter.deliver"]);
 });
 
