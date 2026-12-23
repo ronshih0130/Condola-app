@@ -3,6 +3,7 @@ import { PRIVACY_VERSION } from "./legal-versions";
 import { tx, withClient } from "./db";
 import { FlowError } from "./errors";
 import type { Session } from "./types";
+import { isChecksum, type TermsRefusal } from "../lib/shown-terms";
 import {
   partnerConsentCovered,
   partnerDocumentConfig,
@@ -167,6 +168,15 @@ export async function signupPartnerDocuments(
   return flag === "on" ? verifiedPartnerDocuments(locale, runtime) : [];
 }
 
+/** The company's confirmation is refused: this is the text now, with its version and date. */
+export type PartnerTextRefusal = TermsRefusal & { documents: SelectedPartnerDocument[] };
+
+/** Null when the form showed exactly the document served now, in its language. "unknown": it didn't say what it showed. */
+export function refuseOtherPartnerText(shown: unknown, documents: SelectedPartnerDocument[]): PartnerTextRefusal | "unknown" | null {
+  if (!isChecksum(shown)) return "unknown";
+  return shown === documents[0]?.sha256 ? null : { change: "privacy", shown: documents[0]?.sha256 ?? "", documents };
+}
+
 export type PartnerRequestMeta = { ip: string | null; ua: string | null };
 
 export function partnerRequestMeta(headers: { get(name: string): string | null }): PartnerRequestMeta {
@@ -231,7 +241,8 @@ export async function insertPartnerDocumentsOn(
   );
 }
 
-/** Runs inside svc(): fresh authorization and privacy evidence share its transaction. */
+/** Runs inside svc(): fresh authorization and privacy evidence share its transaction. Returns a refusal, and stores
+ * nothing, when `shown` isn't the checksum of the document served now. */
 export async function recordPartnerConsentOn(
   client: Client,
   session: Session,
@@ -239,8 +250,9 @@ export async function recordPartnerConsentOn(
   authority: boolean,
   meta: PartnerRequestMeta,
   submittedName: string,
+  shown: unknown,
   runtime: PartnerRuntime = partnerRuntime,
-): Promise<void> {
+): Promise<PartnerTextRefusal | "unknown" | null> {
   if (checked !== true || authority !== true || session.kind !== "staff" || !session.liveOrgId) {
     throw new FlowError("errors.consentRequired");
   }
@@ -250,7 +262,11 @@ export async function recordPartnerConsentOn(
   await client.query("SELECT id FROM public.organizations WHERE id = $1 FOR UPDATE", [session.liveOrgId]);
   const state = await readPartnerStateOn(client, session, runtime, flag);
   if (!state.active || !state.admin || state.documents.length !== 1) throw new FlowError("errors.consentRequired");
+  const refused = refuseOtherPartnerText(shown, state.documents);
+  // The company accepted in the meantime: nothing is asked any more, and nothing is stored for a text nobody was shown.
+  if (refused) return state.required ? refused : null;
   await insertPartnerDocumentsOn(client, session.liveOrgId, session.userId, state.documents, meta, submittedName);
+  return null;
 }
 
 export type PartnerHistoryRow = {

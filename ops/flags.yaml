@@ -276,7 +276,7 @@ flags:
     default: false
     ring: internal
     global_kill: "platform_settings.rent_reminder_mail enabled must be boolean true and allowed_org_ids must be an array of company ids; missing, malformed or unreadable is OFF"
-    org_override: "none; the company must be in allowed_org_ids and also have Brand 3.0, handoff_notifications_v3 and notification_delivery_v2 on. rent_reminders_v2 is not needed and stays OFF"
+    org_override: "none; the company must be in allowed_org_ids and also have Brand 3.0, handoff_notifications_v3, notification_delivery_v2 and the bell (notification_center_v2) on. rent_reminders_v2 is not needed and stays OFF"
     activation: "real Email to tenants, exactly two kinds: rent due (3 days before) and rent overdue (first day). Each company needs Ron's own yes. Staging sends only to the addresses, daily total and end date of the test mail settings"
 
   payment_results_v2:
@@ -404,6 +404,15 @@ flags:
     global_kill: "platform_settings.monthly_report_delivery requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
     org_override: "organizations.feature_flags.monthly_report_delivery must be boolean true"
     activation: "local synthetic validation only; no hosted activation or network delivery"
+
+  statement_money_check:
+    owner: Ron
+    expires_at: "2027-03-31T18:00:00-07:00 PT (America/Los_Angeles)"
+    default: false
+    ring: internal
+    global_kill: "platform_settings.statement_money_check requires boolean true enabled and an allowed_org_ids array containing the selected organization; missing or malformed is OFF"
+    org_override: "organizations.feature_flags.statement_money_check must be boolean true"
+    activation: "MGT-182-AC6/AC9: owner reports that are missing or no longer fit hold up 月結; reads only, so it can be switched off at any time without a release; per-org admission stays default OFF"
 
   shared_meter:
     owner: Ron

@@ -13,6 +13,7 @@ test("the staging tarball contains the scheduled worker entry and the OpenNext w
     mkdirSync(path.join(root, "src/server/fonts"), { recursive: true });
     writeFileSync(path.join(root, "custom-worker.mjs"), readFileSync("custom-worker.mjs"));
     copyFileSync("cold-start.mjs", path.join(root, "cold-start.mjs"));
+    copyFileSync("stale-form.mjs", path.join(root, "stale-form.mjs"));
     copyFileSync(
       "public/fonts/DroidSansFallback-subset.ttf",
       path.join(root, "public/fonts/DroidSansFallback-subset.ttf"),
@@ -33,6 +34,7 @@ test("the staging tarball contains the scheduled worker entry and the OpenNext w
     const names = execFileSync("tar", ["-tzf", out], { encoding: "utf8" });
     assert.match(names, /^\.\/custom-worker\.mjs$/m);
     assert.match(names, /^\.\/cold-start\.mjs$/m);
+    assert.match(names, /^\.\/stale-form\.mjs$/m);
     assert.doesNotMatch(names, /^\.\/id-purge-cron\.mjs$/m);
     assert.match(names, /^\.\/\.open-next\/worker\.js$/m);
     assert.match(names, /^\.\/public\/fonts\/DroidSansFallback-subset\.ttf$/m);

@@ -1,3 +1,4 @@
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -75,7 +76,7 @@ test("4.0 changes how the invitation looks: every field, tick, button, link and 
       now.row.brand_v4 = true; const after = await either(query, token);
       const label = JSON.stringify({ kind, line, card, email, query });
       if (!before.startsWith("<")) { assert.equal(after, before, label); redirected += 1; continue; }
-      assert.ok(before.includes('class="inv-v3"') && !before.includes("b4"), label);
+      assert.ok(before.includes('class="inv-v3"') && !before.includes("b4-"), label);
       assert.ok(after.includes('data-testid="invite-accept-v4"') && !after.includes("inv-v3"), label);
       assert.deepEqual(controls(after), controls(before), label);
       assert.ok(controls(after).length >= 2, label);

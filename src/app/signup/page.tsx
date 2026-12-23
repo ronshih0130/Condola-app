@@ -6,6 +6,7 @@ import { AuthBrand } from "@/components/brand";
 import { brandV2Enabled } from "@/server/brand-v2";
 import { SignupForm } from "@/components/signup-form";
 import { requestPrefs } from "@/server/session";
+import { shownTerms } from "@/server/shown-terms";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function SignupPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
-  if (await brandV3SignupEnabled()) return <AccountV3 />;
+  if (await brandV3SignupEnabled()) return <AccountV3 shown={await shownTerms()} error={(await searchParams).error} />;
   const params = await searchParams;
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
@@ -31,7 +32,7 @@ export default async function SignupPage({ searchParams }: { searchParams: Promi
         </ol>
         <p className="small muted">{t("i_signup_step", { n: 1 })}</p>
         <h1>{t("i_signup_title")}</h1>
-        <SignupForm error={params.error} />
+        <SignupForm shown={await shownTerms()} error={params.error} />
       </div>
     </div>
   );

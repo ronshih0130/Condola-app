@@ -51,8 +51,8 @@ if [[ "$bytes" -gt 4096 ]]; then
   echo "custom-worker.mjs is ${bytes} bytes; the packed entry must stay small" >&2
   exit 1
 fi
-# The entry imports this small wrapper by its relative path.
-cp "$SOURCE_ROOT/cold-start.mjs" "$STAGE/cold-start.mjs"
+# The entry imports these small wrappers by their relative path.
+cp "$SOURCE_ROOT/cold-start.mjs" "$SOURCE_ROOT/stale-form.mjs" "$STAGE/"
 cp -a "$SOURCE_ROOT/.open-next/." "$STAGE/.open-next/"
 # The entry imports these as Wrangler Data modules. They are not inside the OpenNext handler.
 for font in public/fonts/DroidSansFallback-subset.ttf src/server/fonts/DejaVuSans.ttf; do
@@ -78,6 +78,7 @@ members="$(mktemp)"
 tar -tzf "$OUT" > "$members"
 grep -qx './custom-worker.mjs' "$members"
 grep -qx './cold-start.mjs' "$members"
+grep -qx './stale-form.mjs' "$members"
 grep -qx './.open-next/worker.js' "$members"
 grep -qx './public/fonts/DroidSansFallback-subset.ttf' "$members"
 grep -qx './src/server/fonts/DejaVuSans.ttf' "$members"

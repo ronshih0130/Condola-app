@@ -20,6 +20,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { assertMonthCloseReadyOn, effectiveBrand, monthCloseError } from "./b3-month-close";
+import { confirmedReports, earlierReportForIssue, statementCheckOn } from "./owner-report-check";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { lockOwnerMonths } from "./owner-open-month";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
@@ -2935,6 +2936,9 @@ export async function generateStatement(session: Session, input: { ownerContactI
       return { id: existing.id, earned: BigInt(row.rent) + BigInt(row.other) > BigInt(0) };
     }
 
+    // MGT-182-AC6: this report starts from the closing balance of the one before, so one that is missing or unreadable comes first.
+    if (await effectiveBrand(client, session.orgId) && await statementCheckOn(client, session.orgId)
+      && await earlierReportForIssue(client, session, input.ownerContactId, input.month)) throw new FlowError("errors.earlierReportMissing");
     const calculation = await calculateStatement(client, session.orgId, input.ownerContactId, input.month);
     if ((previewEnabled || input.previewFingerprint) && (!input.previewFingerprint || input.previewFingerprint !== calculation.fingerprint)) {
       throw new FlowError("errors.statementPreviewChanged");
@@ -3291,7 +3295,8 @@ export async function reversePayment(session: Session, paymentId: string, reason
   }),{orgId:session.orgId,environment:session.environment});
 }
 
-export async function closeMonth(session: Session, month: string, note: string) {
+/** `confirmed`: the owner reports named beside the ticked boxes (MGT-182). They are kept with the close. */
+export async function closeMonth(session: Session, month: string, note: string, confirmed: readonly string[] = []) {
   session = await guardEffectiveSession(session, "month.close");
   assertPerm(session, "month.close");
   if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new FlowError("errors.required");
@@ -3310,10 +3315,12 @@ export async function closeMonth(session: Session, month: string, note: string) 
       if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
       throw new FlowError("errors.paymentState");
     }
-    checked = await assertMonthCloseReadyOn(client, session, month);
+    const checks = await assertMonthCloseReadyOn(client, session, month);
+    checked = checks !== null;
+    const { unread, missing } = confirmedReports(checks?.reportProblems ?? [], confirmed);
     await client.query(
-      `INSERT INTO month_closes (org_id, period_month, closed_by, note) VALUES ($1, $2::date, $3, $4)`,
-      [session.orgId, `${month}-01`, session.userId, note.trim() || null],
+      `INSERT INTO month_closes (org_id, period_month, closed_by, note, unread_reports, missing_reports) VALUES ($1, $2::date, $3, $4, $5::jsonb, $6::jsonb)`,
+      [session.orgId, `${month}-01`, session.userId, note.trim() || null, unread, missing],
     );
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
     return checked;

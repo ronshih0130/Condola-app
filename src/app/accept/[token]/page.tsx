@@ -9,6 +9,8 @@ import { lineTenantCopy } from "@/i18n/line-tenant";
 import { openPhoneReturn, phoneCookieNames, phoneReturnFallback } from "@/server/line/phone-return";
 import { phoneOutsideLine } from "@/lib/line-phone";
 import { PRIVACY_VERSION, TERMS_VERSION } from "@/server/legal-versions";
+import { shownTerms } from "@/server/shown-terms";
+import { TERMS_CHANGED } from "@/lib/shown-terms";
 import { makeT } from "@/i18n";
 import { AcceptForm, AcceptSubmit } from "@/components/accept-form";
 import { AuthBrand } from "@/components/brand";
@@ -130,7 +132,7 @@ export default async function AcceptPage({
       const mode = query.mode === "create" || query.mode === "signin" ? query.mode : query.error ? "create" : null;
       const title = v3Copy.title.replaceAll("{company}", company);
       const card = (
-          <InviteAcceptV3 {...(v4 && { look: "v4" as const, joinTitle: title })} locale={prefs.locale} token={token} action={actionAcceptInviteV3}
+          <InviteAcceptV3 shown={await shownTerms()} termsChanged={query.error === TERMS_CHANGED} {...(v4 && { look: "v4" as const, joinTitle: title })} locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={(signing ? v3Copy.signLead : v3Copy.lead).replaceAll("{company}", company)} identity={identityLine}
             signing={signing ? { label: v3Copy.signDeadline, deadline: signingDate3(signing.signBy, signing.timezone), next: v3Copy.signNext } : null}
             line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain} joinHere={joinHere ? { terms: TERMS_VERSION, privacy: PRIVACY_VERSION } : undefined}
