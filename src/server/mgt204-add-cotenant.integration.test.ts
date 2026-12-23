@@ -14,7 +14,7 @@ import { answerRenewal, readTenantIntent } from "./b089-tenant-intent";
 import { tenantRecordedAnswer } from "./b088-visit";
 import { conversationMessages } from "./conversations";
 import { addCoTenant, coTenantOptions, removeCoTenant, type AddCoTenant } from "./cotenants";
-import { query, tx, withClient } from "./db";
+import { query, svc, tx, withClient } from "./db";
 import { createTicket, postMessage } from "./domain";
 import { testMailCatalog } from "./esign/mail-v3-fixture";
 import { EsignFlow } from "./esign/flow";
@@ -434,9 +434,9 @@ test("MGT-204-AC10: an answer about renewing keeps its person on the lease; the 
   try {
     const soon = async () => { const l = await lease(); await query("UPDATE leases SET end_date=current_date+40 WHERE id=$1", [l.id]); return l; };
     const read = (who: Person, l: Made) => readTenantIntent(who.s!, () => l.id) as Promise<{ status: string; revision: number; fingerprint: string; choice: string | null; notice: { planned_on: string | null } }>;
-    const answer = async (who: Person, l: Made, choice: "renew" | "decline", plannedOn?: string) => {
+    const answer = async (who: Person, l: Made, choice: "renew" | "decline", plannedOn?: string, transaction?: typeof svc) => {
       const now = await read(who, l);
-      return (await answerRenewal(who.s!, () => ({ leaseId: l.id, requestId: randomUUID(), expectedRevision: now.revision, fingerprint: now.fingerprint, choice, plannedOn }))).status;
+      return (await answerRenewal(who.s!, () => ({ leaseId: l.id, requestId: randomUUID(), expectedRevision: now.revision, fingerprint: now.fingerprint, choice, plannedOn }), { transaction })).status;
     };
     const kept = (l: string) => one(`SELECT h.answerer_contact_id::text AS who, v.choice, v.revision, v.recorded_at::text AS at, n.planned_move_out_on::text AS planned FROM app.lease_party_intents h
       JOIN app.lease_party_intent_versions v ON v.lease_id=h.lease_id AND v.party_key=h.party_key AND v.revision=h.current_revision
@@ -466,6 +466,51 @@ test("MGT-204-AC10: an answer about renewing keeps its person on the lease; the 
     assert.deepEqual(await kept(other.id), main);
     assert.equal((await read(other.main, other)).choice, "renew");
     await assert.rejects(answer(q, other, "decline", leaves), "taken out: no answer from them any more");
+
+    // At the same moment, on two connections: the answer is written and not yet committed while staff press 「移除」.
+    const third = await soon(), r = await contact(true);
+    await add(third, { contactId: r.contact, confirmedJoined: true });
+    r.s!.leaseId = third.id;
+    let out: ReturnType<typeof remove> | undefined;
+    const slow = ((user: string | null, work: (c: Client) => Promise<unknown>) => svc(user, async c => {
+      const saved = await work(c);
+      out = remove(third, r.contact);
+      out.catch(() => {});
+      await waiting(c);
+      return saved;
+    })) as typeof svc;
+    assert.equal(await answer(r, third, "renew", undefined, slow), "saved");
+    assert.deepEqual(await out, { state: "joined", name: r.name });
+    assert.equal((await kept(third.id)).who, r.contact);
+    // Staff were first in the line for the lease, the answer behind them: one of the two wins, never an answer without its person.
+    for (let i = 0; i < 4; i++) {
+      const l4 = await soon(), x = await contact(true);
+      await add(l4, { contactId: x.contact, confirmedJoined: true });
+      x.s!.leaseId = l4.id;
+      const now = await read(x, l4);
+      let said4: Promise<string> | undefined;
+      const removed = await during(async c => { await c.query("SELECT 1 FROM leases WHERE id=$1 FOR UPDATE", [l4.id]); }, () => {
+        const first = remove(l4, x.contact);
+        said4 = new Promise<void>(done => setTimeout(done, 100)).then(() => answerRenewal(x.s!, () => ({ leaseId: l4.id, requestId: randomUUID(), expectedRevision: now.revision, fingerprint: now.fingerprint, choice: "renew" })))
+          .then(v => v.status, () => "refused");
+        return first;
+      });
+      const on = (await people(l4.id)).some(row => row.c === x.contact), who = (await kept(l4.id))?.who ?? null;
+      assert.deepEqual([on, who, await said4 === "saved"], removed.state === "saved" ? [false, null, false] : [true, x.contact, true], `round ${i}: ${removed.state}`);
+    }
+
+    // Another company's lease or person is a no; the answer itself is never told.
+    const says = async (org: string, on: string, who: string) => (await one("SELECT app.mgt204_renewal_answered($1,$2,$3) AS yes", [org, on, who])).yes;
+    assert.deepEqual([await says(ORG_ID, l.id, p.contact), await says(ORG2_ID, l.id, p.contact), await says(ORG_ID, l.id, l.main.contact), await says(ORG_ID, other.id, p.contact)], [true, false, false, false]);
+    // The code is live and the function isn't there yet: the page opens with its tenants, both actions are gone, nobody is taken out.
+    await query("ALTER FUNCTION app.mgt204_renewal_answered(uuid,uuid,uuid) RENAME TO mgt204_not_there");
+    try {
+      const page = await card(l.id);
+      assert.equal(page.id, l.id);
+      assert.equal(page.coTenants, undefined);
+      await assert.rejects(remove(l, p.contact));
+      assert.equal((await people(l.id)).length, 2);
+    } finally { await query("ALTER FUNCTION app.mgt204_not_there(uuid,uuid,uuid) RENAME TO mgt204_renewal_answered"); }
 
     // The function answers the server only.
     const allowed = async (role: string) => (await one("SELECT has_function_privilege($1,'app.mgt204_renewal_answered(uuid,uuid,uuid)','EXECUTE') AS yes", [role])).yes;
