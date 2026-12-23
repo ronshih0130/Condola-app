@@ -5,11 +5,12 @@ import { TenantLandingNotice, tenantLanding, type TenantLandingParams } from "..
 import { makeT, type T } from "../../../i18n";
 import { brandV3TenantVisitCopy } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { SLOT_KINDS, canonicalSlots, type RepairDraft, type SlotKind } from "../../../server/b088-visit-rules";
-import { actionRespondTime, actionTenantRepairV3, actionWithdrawEntry } from "../../../server/b088-visit-actions";
+import { actionChangeAnswer, actionChooseVisitAgain, actionRespondTime, actionTenantRepairV3, actionWithdrawEntry } from "../../../server/b088-visit-actions";
 import type { TenantRepairProgress } from "../../../server/b090-tenant-lease-repair";
 import { NewRepairVisitForm, type NewRepairLabels } from "./repair-new-visit";
 import { REPAIR_CAT_KEY } from "../../../lib/repair-labels";
 import { tenantRepairView } from "../../../server/b090-tenant-lease-repair";
+import { tenantLeases, tenantRepairs } from "../../../server/queries";
 import { helperTenantAudience, readHelperForm, type HelperForm } from "../../../server/helper-report";
 import { logServerError } from "../../../server/errors";
 import { isUuid } from "../../../server/repair-rules";
@@ -19,13 +20,14 @@ import { ErrorBanner } from "../../ui";
 import { TenantRepairError, TenantRepairListV3, TenantRepairLoading, TenantRepairProgressV3 } from "./repair";
 
 type FormAction = (formData: FormData) => void | Promise<void>;
-export type RepairParams = { error?: string; done?: string; id?: string; cancel?: string; cancelled?: string; change?: string; withdraw?: string; failed?: string; slots?: string; new?: string };
-type Props = { session: Session; leaseId: string; company: string; params: RepairParams; actions: { ticket: FormAction; cancel: FormAction } };
+export type RepairParams = { error?: string; done?: string; id?: string; cancel?: string; cancelled?: string; change?: string; withdraw?: string; failed?: string; slots?: string; new?: string; view?: string };
+type Props = { session: Session; leaseId: string; company: string; params: RepairParams; helper?: HelperLink | null; actions: { ticket: FormAction; cancel: FormAction } };
 
 /** Brand 3.0 form with TEN-56-AC11 optional category; legacy action remains shared. */
-function NewRepairForm({ t, leaseId, action, prefill, helperDraft }: { t: T; leaseId: string; action: FormAction; prefill?: RepairDraft; helperDraft?: string }) {
+function NewRepairForm({ t, leaseId, action, prefill, helperDraft, fromHelper }: { t: T; leaseId: string; action: FormAction; prefill?: RepairDraft; helperDraft?: string; fromHelper?: boolean }) {
   return <form action={action}>
     <input type="hidden" name="leaseId" value={leaseId} />
+    {fromHelper ? <input type="hidden" name="from" value="helper" /> : null}
     {helperDraft ? <input type="hidden" name="helperDraft" value={helperDraft} /> : null}
     <h3>{t("i_repair_new")}</h3>
     <RepairCategoryField initial={prefill?.repairCategory} />
@@ -41,18 +43,24 @@ function NewRepairForm({ t, leaseId, action, prefill, helperDraft }: { t: T; lea
   </form>;
 }
 
+/** createTicket's two refusals that name the company: somebody who has moved out, and somebody who never lived there. */
+function repairRefused(locale: Session["locale"], company: string): Record<string, string> {
+  const v = brandV3TenantVisitCopy(locale), named = (text: string) => text.replaceAll("{company}", () => company);
+  return { "errors.repairMovedOut": named(v.movedOut), "errors.repairNotLiving": named(v.notLiving) };
+}
+
 /**
  * B-088 (tenant_visit ON): the words for the 3.0 新增報修 with the visit section (TEN-56-AC1), built on the server. Today's
  * field words are the same keys as the form above; the visit words are the B-088 lane's (P52); the GS-02 pair is the
  * lane's save-error line and 「再試一次」. The approved 發生什麼事／照片 arrangement is B-090's (named AC1 dependency).
  */
-export function newRepairLabels(t: T, locale: Session["locale"]): NewRepairLabels {
+export function newRepairLabels(t: T, locale: Session["locale"], company: string): NewRepairLabels {
   const v = brandV3TenantVisitCopy(locale);
   return {
     heading: t("i_repair_new"),
     short: t("i_repair_short"), titlePlaceholder: t("i_ph_title"), detail: t("i_repair_detail_optional"), submit: t("i_submit_repair"),
-    required: t("i_required"), visitLabel: v.visitLabel, home: v.home, entry: v.entry, entryNote: v.entryNote, slotsLabel: v.slotsLabel,
-    slots: SLOT_KINDS.map(value => ({ value, label: v.slots[value] })), saveFailed: v.saveFailed, retry: v.retry,
+    required: t("i_required"), visitLabel: v.visitLabel, home: v.home, nobodyHome: v.nobodyHome.replace("{company}", () => company), slotsLabel: v.slotsLabel,
+    slots: SLOT_KINDS.map(value => ({ value, label: v.slots[value] })), saveFailed: v.saveFailed, retry: v.retry, refused: repairRefused(locale, company),
   };
 }
 
@@ -67,10 +75,30 @@ export function keptVisit(repair: TenantRepairProgress, params: RepairParams): {
   return { repair: { ...repair, visit: { ...repair.visit, currentSlots: kept as SlotKind[] } }, keep: `&slots=${kept.join(",")}` };
 }
 
-/** PLT-60 「建立報修」 and 「修改」 from the LINE group: the group's lease and the person's own draft. A failed read is the empty form. */
-async function helperForm(session: Session): Promise<HelperForm | null> {
-  if (!helperTenantAudience(session)) return null;
-  try { return await readHelperForm(session); } catch (error) { logServerError("helper_form", error); return null; }
+/** What a link from the LINE group opens. ok = the form, for the group's lease; none = not a tenant of that lease: no form at all. */
+export type HelperLink = { state: "ok"; form: HelperForm; lease: Awaited<ReturnType<typeof tenantLeases>>[number] } | { state: "none" | "failed"; lease?: undefined };
+/**
+ * 「建立報修」 and 「修改或加照片」 (PLT-78-AC4). null = an ordinary visit. Never the form of another lease, also when the read fails.
+ * 「查看報修」, and any link to a repair of the group's lease, also open that lease; otherwise the page is the ordinary one.
+ */
+export async function helperLink(session: Session, params: RepairParams): Promise<HelperLink | null> {
+  const form = params.new === "helper" && !params.id;
+  const found = await groupLease(session, form, params.id);
+  return found.state === "none" && !form ? null : found;
+}
+async function groupLease(session: Session, prefilled: boolean, repair?: string): Promise<HelperLink> {
+  if (!helperTenantAudience(session)) return { state: "none" };
+  try {
+    const form = await readHelperForm(session), lease = form && (await tenantLeases(session)).find(item => item.lease_id === form.leaseId);
+    if (lease && repair && !(await tenantRepairs(session, lease.lease_id)).some(item => item.id === repair)) return { state: "none" };
+    return form && lease ? { state: "ok", form: prefilled ? form : { leaseId: form.leaseId, draft: null }, lease } : { state: "none" };
+  } catch (error) { logServerError("helper_form", error); return { state: "failed" }; }
+}
+
+/** The error of the forms that come back with `?error=`: these two name the company. */
+export function NewRepairError({ t, error, locale, company }: { t: T; error?: string; locale: Session["locale"]; company: string }) {
+  const refused = error && repairRefused(locale, company)[error];
+  return refused ? <div className="alert bad" data-testid="error-banner" style={{ marginBottom: 12 }}>{refused}</div> : <ErrorBanner t={t} error={error} />;
 }
 
 /** Today's cancel confirmation (only while the repair is open), posting to the existing cancel action. */
@@ -90,8 +118,9 @@ function CancelDialog({ t, ticketId, action }: { t: T; ticketId: string; action:
  * RT-REPAIR body in its own boundary so the skeleton shows while the readers run (G-LOAD); a failed read is G-ERR.
  * The notices (error banner, sent, cancelled, cancel confirmation), the cancel control and the thread are today's.
  */
-async function TenantRepairBody({ session, leaseId: pageLease, company, params, actions }: Props) {
+async function TenantRepairBody({ session, leaseId: pageLease, company, params, helper: link = null, actions }: Props) {
   const t = makeT(session.locale);
+  if (link?.state === "failed") return <TenantRepairError locale={session.locale} retryHref={params.id && isUuid(params.id) ? `/t/repair?id=${params.id}` : params.view === "list" ? "/t/repair?view=list" : "/t/repair?new=helper"} />;
   // B-064 (via=n only): the lease the notification is about, or N-DEEP when it is no longer held (r5 §5.2).
   const query = params as RepairParams & TenantLandingParams;
   // The page resolved the notification's lease before its picker fallback; re-check it is still held.
@@ -104,18 +133,18 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
     return <TenantRepairError locale={session.locale} retryHref={params.id && isUuid(params.id) ? `/t/repair?id=${params.id}` : "/t/repair"} />;
   }
   if (view.state === "list") {
-    const helper = params.new === "helper" ? await helperForm(session) : null;
-    const formLease = helper?.leaseId ?? leaseId, prefill = helper?.draft ?? undefined;
+    const helper = link?.state === "ok" ? link.form : null, prefill = helper?.draft ?? undefined;
     // B-064: a notification whose repair is no longer in this lease's list lands on the list WITH the line, never silently.
-    return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale}
+    return <>{notice(false)}<TenantRepairListV3 repairs={view.repairs} locale={session.locale} calendar={session.calendar}
+      shared={view.shared ? { items: view.shared, categoryLabel: r => r.repairCategory ?? t(REPAIR_CAT_KEY[r.category] ?? "i_cat_other") } : undefined}
       notices={<>
-        <ErrorBanner t={t} error={params.error} />
+        <NewRepairError t={t} error={link?.state === "none" ? "errors.notFound" : params.error} locale={session.locale} company={company} />
         {params.done ? <div className="alert ok" data-testid="repair-sent"><p>{t("i_repair_success_alone")}</p></div> : null}
       </>}
       empty={{ title: t("i_repair_tenant_empty"), hint: t("i_repair_tenant_empty_hint") }}
-      newForm={view.visitsOn
-        ? <NewRepairVisitForm leaseId={formLease} prefill={prefill} helperDraft={helper?.draftId} requestId={globalThis.crypto.randomUUID()} action={actionTenantRepairV3} labels={newRepairLabels(t, session.locale)} />
-        : <NewRepairForm t={t} leaseId={formLease} prefill={prefill} helperDraft={helper?.draftId} action={actions.ticket} />} /></>;
+      newForm={link?.state === "none" ? null : view.visitsOn
+        ? <NewRepairVisitForm leaseId={leaseId} prefill={prefill} helperDraft={helper?.draftId} fromHelper={helper !== null} requestId={globalThis.crypto.randomUUID()} action={actionTenantRepairV3} labels={newRepairLabels(t, session.locale, company)} />
+        : <NewRepairForm t={t} leaseId={leaseId} prefill={prefill} helperDraft={helper?.draftId} fromHelper={helper !== null} action={actions.ticket} />} /></>;
   }
   const { repair } = view;
   const confirming = params.cancel === "1" && repair.status === "open";
@@ -124,7 +153,7 @@ async function TenantRepairBody({ session, leaseId: pageLease, company, params, 
   const sheet = confirming ? null : params.change === "1" ? "change" as const : params.withdraw === "1" ? "withdraw" as const : null;
   const visitCopy = brandV3TenantVisitCopy(session.locale);
   return <>{notice(true)}<TenantRepairProgressV3 repair={shown} locale={session.locale} calendar={session.calendar} company={company}
-    controls={repair.visit ? { sheet, keep, requestId: globalThis.crypto.randomUUID(), respond: actionRespondTime, withdraw: actionWithdrawEntry } : undefined}
+    controls={repair.visit ? { sheet, keep, requestId: globalThis.crypto.randomUUID(), respond: actionRespondTime, withdraw: actionWithdrawEntry, chooseAgain: actionChooseVisitAgain, changeAnswer: actionChangeAnswer } : undefined}
     category={{ label: t("i_repair_type"), value: t(REPAIR_CAT_KEY[repair.category] ?? "i_cat_other") }}
     notices={<>
       <ErrorBanner t={t} error={params.error} />

@@ -1,0 +1,256 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { ElectricityFields } from "../components/v3/m/utilities/electricity-fields";
+import { ReadingOverlap, ReadingRefusal, readingRefusal } from "../components/v3/m/utilities/reading-refusal";
+import { makeT } from "../i18n";
+import * as again from "../i18n/lanes/brand-v3-electricity-again";
+import * as copy from "../i18n/lanes/brand-v3-reading";
+import { typedReading, typedReadingParams } from "../lib/typed-readings";
+import * as format from "./format";
+import * as money from "./money";
+import type { ReadingView } from "./utility-last-reading";
+
+const UNIT = "00000000-0000-4000-8000-000000000001", ROOM = "00000000-0000-4000-8000-0000000000a1", RUN = "00000000-0000-4000-8000-0000000000b1";
+const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|");
+const requireHere = createRequire(import.meta.url);
+
+/** 電費登記 itself, with its data given here. */
+async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true; twoMeters?: boolean; /** The 試算 that its figures are from. */ review?: string } | null = null, others = 0, review: object | null = null) {
+  const noop = () => null;
+  const space = { unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", space_id: ROOM, space_label: "A", method: "by_reading", rate: "4", lease_id: null, tenant: null };
+  // The list has 48 units a page; this one is the last of them, and is listed as well when it is asked for.
+  const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked);
+  const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4, twoMeters: run.twoMeters === true, ...(run.review && { review: run.review }),
+    correctionSpaces: run.open ? [space] : [], correctionAvailable: !!run.open, correctionBillMajor: null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
+    lines: [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
+  const mocks: Record<string, unknown> = {
+    "next/server": { connection: async () => {} }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
+    "@/components/management-empty-state": { ManagementEmptyState: noop }, "@/server/consent-gate": { requireCurrentConsent: async () => null },
+    "@/i18n/lanes/brand-v3-j32": { j32Copy: () => ({ reasons: {} }) }, "@/i18n": { makeT }, "@/i18n/record-archive": { archiveCopy: () => ({}) },
+    "@/components/ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <b>banner {error}</b> : null, PageHeader: noop }, "@/server/actions": {}, "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
+    "@/components/utility-confirm": { PendingSubmit: noop, UtilityConfirmForm: ({ review }: { review?: string }) => <i>{["confirm", review].filter(Boolean).join(" ")}</i> }, "@/components/utility-unit-select": { UtilityUnitSelect: noop }, "@/server/format": format, "@/server/money": money,
+    "@/server/perms": { can: () => true }, "@/server/session": { getSession: async () => ({ orgId: UNIT, locale: "zh-TW" }) },
+    "@/components/v3/m/utilities/taipower-form": { TaipowerChoice: noop }, "@/components/v3/m/utilities/taipower-panel": { TaipowerPanel: noop }, "@/i18n/lanes/brand-v3-taipower": { taipowerCopy: () => ({}) }, "@/i18n/lanes/brand-v3-expense-correct-staff": { expenseCorrectStaffCopy: () => ({}) }, "@/server/statement-corrections": {}, "@/server/expense-correction-view": {},
+    "@/server/taipower-bill": { taipowerView: async () => null }, "@/server/taipower-action": {},
+    "@/server/utility-posting": { listUtilityBoard: async (...args: unknown[]) => ({ spaces: spaces(args[7] as string | undefined), runs: [], page: 1, runPage: 1, hasMore: false, runHasMore: false }), utilityRunDetail: async () => detail },
+    "@/components/v3/m/utilities/electricity-fields": { ElectricityFields }, "@/i18n/lanes/brand-v3-electricity-again": again, "@/server/utility-correction": { registeredMonth: async () => null, electricityReview: async (_: unknown, runId: string, id?: string) => review && runId === RUN && id === "review" ? { ...review, detail: { ...detail, run: { ...detail!.run, status: "pending_repost" } } } : null },
+    "@/components/v3/m/utilities/reading-refusal": { ReadingOverlap, ReadingRefusal, readingRefusal }, "@/i18n/lanes/brand-v3-reading": copy, "@/server/brand-v3": { brandV3ReadForOrg: async () => !!reading },
+    "@/server/utility-last-reading": { readingView: async (_: unknown, request: { typed?: string; rate?: string; error?: string }) => { asked.push(request); return reading && { ...reading, rate: reading.rate ?? (request.error ? request.rate ?? null : null) }; } },
+  };
+  const { outputText } = ts.transpileModule(readFileSync("src/app/m/rent/utilities/page.tsx", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } });
+  const exports: { default?: (props: unknown) => Promise<React.ReactElement> } = {};
+  new Function("require", "exports", outputText)((name: string) => name.startsWith("react") ? requireHere(name) : mocks[name] ?? assert.fail(name), exports);
+  return renderToStaticMarkup(await exports.default!({ searchParams: Promise.resolve({ month: "2026-12", ...params, ...(run ? { run: RUN } : {}) }) }));
+}
+const asked: { typed?: string; rate?: string }[] = [];
+const view = (over: Partial<ReadingView> = {}): ReadingView => ({ last: { [ROOM]: { kwh: 1100, month: "2026-11", sameTenant: true } }, billed: null, typed: {}, rate: null, ...over });
+const field = (html: string, testId: string) => html.match(new RegExp(`<input[^>]*data-testid="${testId}"[^>]*>`))?.[0].match(/ value="([^"]*)"/)?.[1] ?? null;
+
+test("a new month starts from the last registered reading, with its month and what to do with it", async () => {
+  const html = await page(view());
+  assert.equal(field(html, "kwh-prev-A"), "1100");
+  assert.match(text(html), /上次登記：2026 年 11 月，1100 度\|已帶入上次登記的本期度數。即使上次填錯，也請勿修改，差額會在本期補正。\|/);
+  const other = await page(view({ last: { [ROOM]: { kwh: 1100, month: "2026-11", sameTenant: false } } }));
+  assert.match(text(other), /租客已不同，請確認是否為本期開始時的度數。/);
+  assert.doesNotMatch(other, /請勿修改/);
+  assert.equal(field(await page(view({ last: {} })), "kwh-prev-A"), "", "nothing registered yet");
+});
+
+test("another 上期度數 stays allowed and says that the bill doesn't continue, in the field and before 確認登記電費", async () => {
+  const html = await page(view({ typed: { [ROOM]: { prev: "1080", curr: "1170" } } }));
+  assert.equal(field(html, "kwh-prev-A"), "1080");
+  assert.equal(field(html, "kwh-curr-A"), "1170");
+  assert.match(text(html), /1100 度\|上期度數與上次登記不同，這期帳單不會接續上次的度數。\|/);
+  const review = await page(view(), {}, { status: "draft", previousKwh: 1080 });
+  assert.equal(review.match(/data-testid="reading-differs"/g)?.length, 1, "once per room, not per tenant");
+  assert.ok(review.indexOf("reading-differs") < review.indexOf("confirm"));
+  assert.doesNotMatch(await page(view(), {}, { status: "draft", previousKwh: 1100 }), /reading-differs/);
+  assert.doesNotMatch(await page(view(), {}, { status: "posted", previousKwh: 1080 }), /reading-differs/);
+});
+
+test("a later month that was only reviewed: the field stays blank, the last figure and the warning stay", async () => {
+  const last = { [ROOM]: { kwh: 1100, month: "2026-11", sameTenant: true, blank: true as const } };
+  const html = await page(view({ last }));
+  assert.equal(field(html, "kwh-prev-A"), "");
+  assert.match(text(html), /上次登記：2026 年 11 月，1100 度/);
+  assert.doesNotMatch(html, /已帶入|上期度數與上次登記不同/);
+  assert.match(text(await page(view({ last, typed: { [ROOM]: { prev: "1080", curr: "1170" } } }))), /上期度數與上次登記不同/);
+  assert.match(await page(view({ last }), {}, { status: "draft", previousKwh: 1080 }), /reading-differs/);
+});
+
+test("a billed registration: next month where that is true, support where it isn't, never 已經作廢", async () => {
+  const next = await page(view({ billed: { kind: "next", month: "2027-01", runId: null }, rate: "5" }), { error: "errors.utilityBilled" });
+  assert.match(text(next), /此筆電費已列入帳單，不能再修改。請在下個月的電費登記更正：上期度數沿用本次登記的本期度數，多收或少收的電費會在下期帳單補正。\|前往下個月的電費登記\|/);
+  assert.ok(next.includes(`href="/m/rent/utilities?unit=${UNIT}&amp;month=2027-01"`));
+  assert.doesNotMatch(next, /banner|作廢，不能/);
+  assert.equal(field(next, "utility-rate"), "5");
+  assert.match(renderToStaticMarkup(<ReadingRefusal locale="zh-TW" error="errors.utilityBilled" billed={{ kind: "next", month: "2027-01", runId: RUN }} unit={{ id: UNIT, label: "1F" }} />), new RegExp(`run=${RUN}`));
+  for (const billed of [{ kind: "contact" }, null] as const) {
+    const html = await page(view({ billed }), { error: "errors.utilityBilled" });
+    assert.match(text(html), /此筆電費已列入帳單，不能再修改。如需更正，請聯絡租多啦。\|聯絡租多啦\|/);
+    assert.match(html, /href="mailto:service@condola\.app"/);
+    assert.doesNotMatch(html, /下個月的電費登記/);
+  }
+});
+
+test("MGT-219: the same electricity a second time: both months by name, only the way out that fits, and nothing once it is put right", async () => {
+  const base = { month: "2026-12", other: "2027-01", runId: RUN, spaces: [ROOM] }, draft = { status: "draft", previousKwh: 1080 };
+  const notice = async (order: ReadingView["order"]) => (await page(view({ order }), { error: "errors.utilityOrder" }, draft)).match(/<div[^>]*data-testid="reading-order">[\s\S]*?<\/div>/)?.[0] ?? "";
+  /** Its paragraphs, in order. */
+  const says = async (order: ReadingView["order"]) => [...(await notice(order)).matchAll(/<p>(.*?)<\/p>/g)].map(([, p]) => p.replace(/<[^>]+>/g, ""));
+  const later = { ...base, kind: "later" as const };
+  assert.deepEqual(await says(later), ["Synthetic · 1F · A", "2027 年 1 月的電費已從相同的上期度數登記，再確認會重複收費。",
+    "請先到2027 年 1 月的電費登記，將上期度數改為2026 年 12 月的本期度數，重新試算並確認登記電費，再回來確認2026 年 12 月。", "前往2027 年 1 月的電費登記"], "AC1");
+  assert.ok((await notice(later)).includes(`href="/m/rent/utilities?unit=${UNIT}&amp;month=2027-01&amp;run=${RUN}"`));
+  const reason = "2027 年 1 月的帳單已從相同的上期度數計算電費，再確認會重複收費。";
+  const zero = "如果這兩個月是同一位租客，請將2026 年 12 月的本期度數改為與上期度數相同，讓2026 年 12 月的電費為 0，再重新試算並確認登記電費。", support = "如果租客不同，請勿修改，請聯絡租多啦。 聯絡租多啦";
+  for (const [tenant, ways] of [["same", [zero]], ["other", [support]], [null, [zero, support]]] as const) {
+    assert.deepEqual(await says({ ...base, kind: "billed", tenant }), ["Synthetic · 1F · A", reason, ...ways], `AC2 ${tenant}`);
+    const html = await notice({ ...base, kind: "billed", tenant });
+    assert.equal(html.includes("mailto:service@condola.app"), tenant !== "same");
+    assert.doesNotMatch(html, /month=2027-01/);
+  }
+  const earlier = { ...base, other: "2026-11", kind: "earlier" as const };
+  assert.deepEqual(await says(earlier), ["Synthetic · 1F · A", "2026 年 12 月試算後，2026 年 11 月的電費已登記，兩個月的度數重疊，再確認會重複收費。",
+    "請將2026 年 12 月的上期度數改為2026 年 11 月的本期度數，再重新試算並確認登記電費。"], "AC3");
+  assert.doesNotMatch(await notice(earlier), /<a /);
+  const html = await page(view({ order: later }), { error: "errors.utilityOrder" }, draft);
+  assert.doesNotMatch(html, /banner/);
+  assert.match(html, /<i>confirm<\/i>/, "the review stays, to confirm it afterwards");
+  assert.doesNotMatch(await page(view({ order: null }), { error: "errors.utilityOrder" }, draft), /reading-order|banner/);
+  const en = (order: ReadingView["order"]) => text(renderToStaticMarkup(<ReadingRefusal locale="en" error="errors.utilityOrder" billed={null} order={order} rooms={["A"]} unit={{ id: UNIT, label: "1F" }} />)).replaceAll("&#x27;", "'");
+  assert.equal(en(later), "|1F · A|January 2027 is already registered from the same previous reading. Confirming would charge the same electricity twice.|First open the January 2027 registration, change its previous reading to December 2026's current reading, review it and confirm it. Then come back and confirm December 2026.|Go to the January 2027 registration|");
+  assert.equal(en({ ...base, kind: "billed", tenant: null }), "|1F · A|The January 2027 bill already charges electricity from the same previous reading. Confirming would charge it twice.|If both months have the same tenant, change December 2026's current reading to the same number as its previous reading, so December 2026's electricity is 0. Then review and confirm again.|If the tenants are different, don't change anything and contact Condola support. |Contact Condola support|");
+  assert.equal(en(earlier), "|1F · A|After December 2026 was reviewed, November 2026 was registered. The readings of the two months overlap, so confirming would charge the same electricity twice.|Change December 2026's previous reading to November 2026's current reading. Then review and confirm again.|");
+});
+
+test("MGT-219-AC4: the later month ends below the earlier one: both ways, support where nobody can change it, never the figure of the other month", async () => {
+  const base = { month: "2026-12", other: "2027-01", runId: RUN, spaces: [ROOM], restart: true as const };
+  const later = "2027 年 1 月的電費已從相同的上期度數登記，本期度數卻低於2026 年 12 月。", check = "如果沒有更換電表，請核對兩個月的度數。";
+  for (const [order, says] of [
+    [{ ...base, kind: "later" }, [later, "如果更換過電表，且兩個月的度數都正確，請勿修改，請聯絡租多啦。 ", "聯絡租多啦", check]],
+    [{ ...base, kind: "later", billed: true }, [later, "2027 年 1 月的電費已列入帳單，請勿修改，請聯絡租多啦。 ", "聯絡租多啦"]],
+    [{ ...base, kind: "earlier", other: "2026-11" }, ["2026 年 12 月試算後，2026 年 11 月的電費已登記，2026 年 12 月的本期度數卻低於2026 年 11 月。", "如果更換過電表，且兩個月的度數都正確，請重新試算並確認登記電費。", check]],
+  ] as [ReadingView["order"], string[]][]) {
+    const html = await page(view({ order }), { error: "errors.utilityOrder" }, { status: "draft", previousKwh: 0 });
+    const notice = text(html.match(/<div[^>]*data-testid="reading-order">[\s\S]*?<\/div>/)![0]);
+    assert.equal(notice, `|Synthetic · 1F · A|${says.join("|")}|`);
+    assert.doesNotMatch(notice, /作廢/, "no page can void a registered month yet");
+  }
+});
+
+test("out of order, the review warns when the month starts below the last registered figure, without filling that in", async () => {
+  const html = await page(view({ last: {}, below: [ROOM] }), {}, { status: "draft", previousKwh: 1070 });
+  assert.equal(html.match(/data-testid="reading-differs"/g)?.length, 1);
+  assert.equal(field(html, "kwh-prev-A"), "1070");
+});
+
+test("MGT-219-AC5: readings that overlap a registered month say which one, once a room, beside the sentence about the start only when that differs too", async () => {
+  const zh = "|A：度數與2026 年 10 月的電費有部分重疊。|如果更換過電表，且度數正確，即可繼續。如果沒有更換，請核對兩個月的度數；如果都正確，請先聯絡租多啦，以免重複收費。 |聯絡租多啦|";
+  const shown = (html: string) => [html.match(/data-testid="reading-differs"/g)?.length ?? 0, ...[...html.matchAll(/<div[^>]*data-testid="reading-overlaps">[\s\S]*?<\/div>/g)].map(one => text(one[0]))];
+  const last = { [ROOM]: { kwh: 1080, month: "2026-11", sameTenant: true, blank: true as const } }, overlaps = { [ROOM]: ["2026-10"] };
+  const only = await page(view({ last, overlaps }), {}, { status: "draft", previousKwh: 1080 });
+  assert.deepEqual(shown(only), [0, zh]);
+  assert.match(only, /<i>confirm/, "nobody is stopped");
+  assert.deepEqual(shown(await page(view({ last, overlaps }), {}, { status: "draft", previousKwh: 1070 })), [1, zh]);
+  assert.deepEqual(shown(await page(view({ last }), {}, { status: "draft", previousKwh: 1070 })), [1]);
+  assert.deepEqual(shown(await page(view({ last, overlaps }), {}, { status: "posted", previousKwh: 1070 })), [0], "registered already");
+  assert.deepEqual(shown(await page(view({ last: {}, overlaps: { [ROOM]: ["2026-10", "2027-01"] } }), {}, { status: "draft", previousKwh: 1080 })),
+    [0, zh.replace("重疊。|", "重疊。|A：度數與2027 年 1 月的電費有部分重疊。|")], "an earlier and a later month, once the way on");
+  assert.equal(text(renderToStaticMarkup(<ReadingOverlap locale="en" label="A" months={["2026-10"]} />)), "|A：These readings partially overlap those registered for October 2026.|If the meter was replaced and the readings are correct, you can continue. If it wasn&#x27;t, check the readings of both months. If both are correct, contact Condola support first, so that nothing is charged twice. |Contact Condola support|");
+});
+
+test("a later month registered since the review overlaps it: what happened, and to review again; no figure of that month to continue from", async () => {
+  const html = await page(view({ order: { kind: "since", month: "2026-12", other: "2027-01", runId: RUN, spaces: [ROOM] } }), { error: "errors.utilityOrder" }, { status: "draft", previousKwh: 1080 });
+  const notice = html.match(/<div[^>]*data-testid="reading-order">[\s\S]*?<\/div>/)![0];
+  assert.equal(text(notice), "|Synthetic · 1F · A|2026 年 12 月試算後，2027 年 1 月的電費已登記，兩個月的度數重疊，再確認會重複收費。|如果更換過電表，且兩個月的度數都正確，請重新試算並確認登記電費。|如果沒有更換電表，請核對兩個月的度數。|");
+});
+
+test("MGT-220: a room's last figure stays its own beside two main meters: filled in, compared and warned about", async () => {
+  const last = { [ROOM]: { kwh: 1100, month: "2026-11", sameTenant: true } }, reading = view({ last, sums: "2026-11" });
+  const html = await page(reading);
+  assert.equal(field(html, "kwh-prev-A"), "1100");
+  assert.match(text(html), /上次登記：2026 年 11 月，1100 度/);
+  for (const twoMeters of [true, false]) assert.match(await page(reading, {}, { status: "draft", previousKwh: 1080, twoMeters }), /reading-differs/);
+});
+
+test("a reading below the billed one, and the price check, say how to go on", async () => {
+  const lower = text(await page(view(), { error: "errors.utilityLower" }));
+  assert.match(lower, /請在本期度數填入與上期相同的度數，本期電費為 0；等電表超過該度數後，再依實際度數登記。如已更換電表，請將上期度數改為新電表的起始度數。/);
+  assert.doesNotMatch(lower, /banner/);
+  assert.match(text(await page(view(), { error: "errors.capReason" })), /banner errors\.capReason\|如果本期度數包含上期的補正，請先將台電帳單金額留空。/);
+  assert.match(renderToStaticMarkup(<ReadingRefusal locale="en" error="errors.utilityLower" billed={null} unit={null} />), /so this month&#x27;s electricity is 0\./);
+});
+
+test("outside 3.0 the page is as before", async () => {
+  const html = await page(null, { error: "errors.utilityState", rate: "9" });
+  assert.match(html, /banner errors\.utilityState/);
+  assert.equal(field(html, "kwh-prev-A"), "");
+  assert.equal(field(html, "utility-rate"), "4");
+  assert.doesNotMatch(html, /reading-/);
+});
+
+test("typed readings survive a refusal, each in its own room, and nothing else is read from the address", () => {
+  const rows = [{ space: ROOM, prev: " 1000 ", curr: "1080.5" }, { space: UNIT, prev: "", curr: "7" }], params = typedReadingParams(rows);
+  assert.deepEqual(typedReading(params, ROOM), { prev: "1000", curr: "1080.5" });
+  assert.deepEqual(typedReading(params[1], UNIT), { prev: "", curr: "7" });
+  assert.equal(typedReading(params[0], UNIT), null);
+  for (const raw of [undefined, "", "x", `${ROOM.slice(-12)}_1`, `${ROOM.slice(-12)}_1_2_3`]) assert.equal(typedReading(raw, ROOM), null);
+  assert.equal(typedReading(`${ROOM.slice(-12)}_${"9".repeat(99)}_1`, ROOM)?.prev.length, 16);
+});
+
+test("the 49th unit: its own form, named in the refusal, or no form at all; never another unit's", async () => {
+  const form = (html: string) => html.match(/name="unitId" value="([^"]*)"/)?.[1] ?? null;
+  const typed = { month: "2026-12", rate: "9", bill: "777", kwh: "55", typed: "x_1_2", error: "errors.utilityLower" };
+  const link = await page(view(), { unit: UNIT }, null, 48);
+  assert.equal(form(link), UNIT);
+  assert.equal(field(link, "kwh-prev-A"), "1100");
+  const refusal = await page(view(), { ...typed, unit: UNIT }, null, 48);
+  assert.equal(form(refusal), UNIT);
+  assert.match(text(refusal), /^\|Synthetic · 1F\|本期度數低於上期度數。/);
+  assert.deepEqual(["utility-rate", "utility-bill", "utility-total-kwh"].map(id => field(refusal, id)), ["9", "777", "55"]);
+  assert.equal(asked.at(-1)!.typed, "x_1_2");
+
+  const gone = await page(view(), { ...typed, unit: "00000000-0000-4000-8000-0000000000ff" }, null, 48);
+  assert.equal(form(gone), null);
+  assert.match(gone, /data-testid="reading-lower"/);
+  assert.doesNotMatch(gone, /utility-form|other 0\|/);
+  assert.equal(form(await page(view(), {}, null, 48)), "other-0", "nothing asked for: the first one, as before");
+});
+
+test("typed values go back only into the form of the same unit and month", async () => {
+  const typed = { rate: "9", bill: "777", kwh: "55", typed: "x_1_2", error: "errors.utilityLower" };
+  for (const params of [{ month: "2026-12" }, { unit: UNIT, month: "2026-11", run: RUN }] as Record<string, string>[]) {
+    const html = await page(view(), { ...typed, ...params }, params.run ? { status: "draft", previousKwh: 1100 } : null);
+    assert.deepEqual(["utility-rate", "utility-bill", "utility-total-kwh"].map(id => field(html, id)), ["4", "", ""]);
+    assert.deepEqual([asked.at(-1)!.typed, asked.at(-1)!.rate], [undefined, undefined]);
+  }
+});
+
+test("MGT-220-AC1: 確認登記電費 of a new month is for the figures on this page, whichever 試算 the address names", async () => {
+  const draft = { status: "draft", previousKwh: 1070, review: "theirs" };
+  assert.match(await page(view(), { review: "mine" }, draft), /<i>confirm theirs<\/i>/);
+  assert.match(await page(view(), {}, { ...draft, review: undefined }), /<i>confirm<\/i>/, "a draft from before this change");
+  assert.match(await page(null, {}, draft), /<i>confirm<\/i>/, "outside 3.0 nothing is sent");
+});
+
+test("MGT-220: a correction that isn't confirmed is shown as one: which bill it voids, 確認登記電費 for this review, and no 作廢", async () => {
+  const review = { id: "review", again: "correct", effect: null, voided: 100000, inputs: {}, typed: { billTotalMajor: null, totalKwh: null, readings: [] } }, posted = { status: "posted", previousKwh: 1000 };
+  const html = await page(view({ last: {} }), { review: "review" }, posted, 0, review);
+  assert.match(html, /data-testid="utility-status">待確認</);
+  assert.match(text(html), /這次沒有填台電帳單金額，原本的 NT\$1,000會作廢，不再向屋主收取。/);
+  assert.match(html, /<i>confirm review<\/i>/);
+  assert.doesNotMatch(html, /這期電費已登記|這個月的電費已登記過|utility-void/);
+  // Left, or already confirmed: the registration as it is.
+  const left = await page(view({ last: {} }), {}, posted, 0, review);
+  assert.match(left, /data-testid="utility-status">電費已登記</);
+  assert.doesNotMatch(left, /會作廢|<i>confirm/);
+  // A month that no correction here puts right isn't a dead end; a month that isn't registered doesn't need it.
+  assert.match((await page(view({ last: {} }), {}, { ...posted, open: true })).match(/data-testid="electricity-again">[\s\S]*?<\/fieldset>/)![0], /<a href="mailto:service@condola\.app">聯絡租多啦<\/a>/);
+  assert.doesNotMatch(await page(view({ last: {} })), /mailto:/);
+});

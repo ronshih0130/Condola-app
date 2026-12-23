@@ -63,8 +63,11 @@ function validateSeed(v:Controls) {
  // F12, decision 7A: retention controls use the literal JSON string "off".
  // F01, decision 5A: applicant purge also seeds "off", never "dry_run" or "on".
  const STRING_OFF=new Set(['CONSENT_RETENTION_ENABLED','APPLICANT_PURGE_ENABLED']);
+ // Spec-Change: PLT-55 — line_friend_check's OFF control also says that LINE's add-friend option is off.
+ const PROMPT_OFF=new Set(['line_friend_check']);
  for(const row of v.settings.filter(x=>v.registry.includes(x.key))){
   const expected=STRING_OFF.has(row.key)?'off':
+   PROMPT_OFF.has(row.key)?{enabled:false,allowed_org_ids:[],prompt:false}:
    HARD_EXPIRY.has(row.key)?{enabled:false,allowed_org_ids:[],expires_at:'2027-02-01T07:59:59Z'}:{enabled:false,allowed_org_ids:[]};
   if(!same(row.value,expected))throw Error('Unexpected registry flag');
  }

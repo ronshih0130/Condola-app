@@ -6,7 +6,7 @@ export function tenantPaymentHistoryCopy(locale: string) {
     unsigned: '合約尚未簽署，帳單尚未開立。', noInvoice: '目前沒有已開立的帳單。', nonpayable: '目前沒有可付款的已開立帳單。',
     zeroCharge: '目前帳單沒有應付金額。', credit: '目前有帳單抵扣餘額', creditBalance: '目前抵扣餘額', offset: '帳單費用與抵扣相抵，目前無需付款。', due: '待付款', partial: '部分款項已確認', paid: '帳單已結清', overdue: '已逾期',
     pending: '已回報，待管理方確認', pendingNote: '回報不代表款項已確認；確認前，帳單餘額不會因回報而改變。',
-    submitted: '已回報，待管理方確認', confirmed: '已確認', rejected: '未通過確認', reversed: '確認已撤銷',
+    submitted: '已回報，待管理方確認', confirmed: '已確認', rejected: '未通過確認', recorded: '已記錄', reversed: '確認已撤銷',
     // B-117 (PR-061 a): the approved neutral labels for a tenant-withdrawn / tenant-replaced report (TEN-53-AC9a, AC8).
     withdrawn: '已撤回', replaced: '已修改',
     recordedAmount: '目前紀錄金額', paidOn: '原回報填寫的付款日期', recordedPaidOn: '目前紀錄的付款日期', submittedAt: '回報時間', confirmedAt: '確認時間',
@@ -21,7 +21,7 @@ export function tenantPaymentHistoryCopy(locale: string) {
     unsigned: 'The lease is not signed and a bill has not been issued.', noInvoice: 'There is no issued bill at present.', nonpayable: 'There is no payable issued bill at present.',
     zeroCharge: 'There is no charge due on the current bill.', credit: 'A bill credit is available', creditBalance: 'Current bill credit', offset: 'Charges and credits offset; no payment is due.', due: 'Payment due', partial: 'Partially confirmed', paid: 'Bill settled', overdue: 'Overdue',
     pending: 'Payment details submitted, awaiting confirmation from the property management company', pendingNote: 'Submitting payment details does not confirm payment. The bill balance does not change until the payment is confirmed.',
-    submitted: 'Payment details submitted, awaiting confirmation from the property management company', confirmed: 'Confirmed', rejected: 'Not confirmed', reversed: 'Confirmation reversed',
+    submitted: 'Payment details submitted, awaiting confirmation from the property management company', confirmed: 'Confirmed', rejected: 'Not confirmed', recorded: 'Recorded', reversed: 'Confirmation reversed',
     withdrawn: 'Withdrawn', replaced: 'Edited',
     recordedAmount: 'Currently recorded amount', paidOn: 'Payment date entered in the original payment details', recordedPaidOn: 'Currently recorded payment date', submittedAt: 'Payment details submitted', confirmedAt: 'Confirmed at',
     originalUnavailable: 'The original payment details cannot be verified; the current record is shown above.', original: 'Original payment details', rejectionReason: 'Reason not confirmed',

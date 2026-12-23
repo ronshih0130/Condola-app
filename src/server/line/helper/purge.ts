@@ -1,9 +1,15 @@
 import { svc } from "../../db";
 import { logServerError } from "../../errors";
 
-/** Expired group links and replay keys of the staging test. Only staging has such rows. Never throws. */
+const sql = (text: string) => () => svc(null, c => c.query(text));
+/**
+ * Twice a day (03:00 and 09:00 in Taiwan). First, and on their own, the words of drafts that would be a day old before the next
+ * run; then expired group links and replay keys. Only staging has such rows. Each is tried twice. Never throws.
+ */
 export async function purgeHelper(env: Record<string, string | undefined> = process.env,
-  run: () => Promise<unknown> = () => svc(null, c => c.query("SELECT app.helper_purge()"))): Promise<void> {
+  steps: readonly (() => Promise<unknown>)[] = [sql("SELECT app.helper_words_expire()"), sql("SELECT app.helper_purge()")]): Promise<void> {
   if (env.CONDOLA_ENV !== "staging") return;
-  try { await run(); } catch (error) { logServerError("helper_purge", error); }
+  for (const run of steps) {
+    try { await run().catch(run); } catch (error) { logServerError("helper_purge", error); }
+  }
 }

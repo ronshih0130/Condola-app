@@ -1,0 +1,2 @@
+tsx --test --test-force-exit
+src/server/person-lock.test.ts

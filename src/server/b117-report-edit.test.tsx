@@ -77,6 +77,13 @@ test("TEN-53-AC8 / Q36: own waiting reports get 修改／撤回; one own report 
   assert.doesNotMatch(html(ready(1_850_000, { ownPending: [own("p1", 1_500_000)] })), /tenant-report-actions/, "the waiting total includes a co-tenant's report");
 });
 
+test("TEN-53-AC8 / Q36: when nothing is owed any more there is no waiting line, and the list carries 修改／撤回 of a single waiting report", () => {
+  const out = html(ready(0, { pay: tenantPayState(bill({ state: "paid", balanceMinor: 0, paidMinor: 1_850_000 }), { ...facts(1_500_000), nextDue: null }, true),
+    ownPending: [own("p1", 1_500_000)], history: payHistoryLines([month("2026-11", [rep("p1", "submitted", "2026-11-02", 1_500_000)])]) }));
+  assert.doesNotMatch(out, /tenant-pay-wait/);
+  assert.deepEqual([...out.matchAll(/data-testid="tenant-report-actions" data-report-id="([^"]+)"/g)].map(m => m[1]), ["p1"], "the report can still be withdrawn");
+});
+
 test("Q37: a confirmed report shows 「已確認。如需更正，請傳訊息給{company}。」 in place of 修改／撤回 (gate ON only)", () => {
   const lines = payHistoryLines([month("2026-10", [rep("c", "confirmed", "2026-10-05", 1_850_000)])]);
   assert.match(html(ready(0, { history: lines })), /<p class="t-pay-reason" data-testid="tenant-report-confirmed-line">已確認。如需更正，請傳訊息給安居物業。<\/p>/);

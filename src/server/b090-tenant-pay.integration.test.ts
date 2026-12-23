@@ -14,6 +14,7 @@ import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
 import * as leaseDue from "./tenant-lease-due";
+import * as samePayments from "./same-payment-reader";
 import { withF20TenantHistory } from "./f20-privacy-expectations";
 import { tenantPayView } from "./b090-tenant-pay";
 import { tenantPayRead } from "./b090-tenant-pay-reader";
@@ -161,7 +162,8 @@ test("TEN-52 / TEN-53 isolation: two tenants, two orgs; a tenant reads only thei
   const elsewhere = { ...aliceThere.s, sessionId: alice.s.sessionId };
   assert.equal((await tenantPayRead(elsewhere, shared.lease)).state, "unavailable");
   const second = await pay({ ...aliceThere, s: elsewhere }, there.lease);
-  assert.deepEqual([second.leasePendingMinor, second.lastLast5, second.months.map(m => [m.month, m.countedMinor])], [4_000, "44444", [["2090-01", 4_000]]]);
+  assert.deepEqual([second.leasePendingMinor, second.lastLast5, second.months.map(m => [m.month, m.countedMinor])], [4_000, "44444", [["2090-03", 4_000]]],
+    "Spec-Change (TEN-52-AC3, H10): under the month of the bill it is for, not the month of the transfer");
   assert.equal((await pay(carol, there.lease)).lastLast5, "55555");
   // a staff session or a foreign session id reads nothing
   assert.equal((await tenantPayRead({ ...alice.s, kind: "staff" } as Session, shared.lease)).state, "unavailable");
@@ -195,7 +197,7 @@ test("TEN-53-AC4: the page's rest is exactly what the server's B-087 guard accep
   await assert.rejects(recordPayment(alice.s, { leaseId: l.lease, amountMajor: 1, paidOn: view.today, last5: "54321", reference: "" }), (e: unknown) => (e as { key?: string }).key === "errors.amountOverUnreported");
 });
 
-test("TEN-52-AC3: 「之前的繳款」 lines are built from the tenant's own reports", async () => {
+test("TEN-52-AC3: 「之前的繳款」 lists the tenant's own reports; a roommate's that no bill counts is not listed", async () => {
   const o = await makeOrg();
   const alice = await makeTenant(o.orgId), bob = await makeTenant(o.orgId);
   const l = await makeLease(o, [alice, bob]);
@@ -208,7 +210,7 @@ test("TEN-52-AC3: 「之前的繳款」 lines are built from the tenant's own re
   ], "a co-tenant's report is not listed as the caller's");
 });
 
-test("TEN-52-AC3: month totals cover every own report (more than one 50-report page); the newest 12 months are listed", async () => {
+test("TEN-52-AC3: month totals cover every listed payment (more than one 50-report page); the newest 12 months are listed", async () => {
   const o = await makeOrg();
   const alice = await makeTenant(o.orgId), bob = await makeTenant(o.orgId);
   const l = await makeLease(o, [alice, bob]);
@@ -265,7 +267,7 @@ function historyFrom(source: string, log: unknown[][]) {
   } });
   const mocks: Record<string, unknown> = {
     "@/server/b017-custom-role-governance": governance, "./consent": consentModule, "./errors": errors, "./money": money, "./pay-note": payNote,
-    "./repair-rules": repairRules, "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue,
+    "./repair-rules": repairRules, "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue, "./same-payment-reader": samePayments,
     "./db": { ...db, tx: (userId: string, fn: (c: never) => Promise<unknown>, ...rest: unknown[]) => (db.tx as (...a: unknown[]) => Promise<unknown>)(userId, (c: never) => fn(spy(c) as never), ...rest) },
   };
   const exports: Record<string, unknown> = {};

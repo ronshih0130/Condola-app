@@ -1,11 +1,16 @@
 import React from "react";
+import { redirect } from "next/navigation";
+import { leaseOpenHref } from "../../../lib/lease-open";
+import { endedLeaseHome } from "../../../lib/tenant-pay-home";
+import { tenantOwnLease } from "../../../server/tenant-own-lease";
+import { tenantEndedLeaseDetail } from "../../../server/tenant-lease-history";
 import type { Session } from "../../../server/types";
 import { ownerPrivacy } from "../../../server/auth";
 import { guardEffectiveSession } from "../../../server/b017-custom-role-governance";
 import { tenantLeases } from "../../../server/queries";
 import { tenantPaymentHistory } from "../../../server/tenant-payment-history";
 import { isUuid } from "../../../server/repair-rules";
-import { readNotificationContext, type NotificationContext } from "../../../lib/notification-context";
+import { notificationQuery, readNotificationContext, type NotificationContext } from "../../../lib/notification-context";
 import { LeaseSwitchedToast, NotificationContextLine, NotificationDeniedV3, NotificationStyles } from "./notifications";
 
 /**
@@ -47,18 +52,42 @@ export function TenantLandingNotice({ session, landing, line }: { session: Sessi
 /** The newest rejected report on this lease, for the 繳款 own-page check (redo shown for exactly that payment). */
 export async function newestRejectedPayment(session: Session, leaseId: string): Promise<string | null> {
   const history = await tenantPaymentHistory(session, leaseId, { view: "current", turn: true });
-  return history.state === "ready" ? history.reports.find(report => report.status === "rejected")?.id ?? null : null;
+  // MGT-226: with a newer report that was already recorded, nobody has to report again.
+  const newest = history.state === "ready" ? history.reports.find(report => report.status === "rejected" || report.status === "recorded") : undefined;
+  return newest?.status === "rejected" ? newest.id : null;
+}
+
+/**
+ * TEN-59-AC1: a payment link names its lease (the bell's, or a LINE message's without via=n). When that lease has ended,
+ * its own page is the place, never 繳款 of another lease. A lease that is current, or not this tenant's, changes nothing.
+ */
+export async function endedLeasePaymentPath(session: Session, params: TenantLandingParams): Promise<string | null> {
+  const requested = one(params, "lease");
+  if (!requested || !isUuid(requested)) return null;
+  const lease = requested.toLowerCase();
+  if ((await tenantLeases(await guardEffectiveSession(session, null))).some(row => row.lease_id === lease)) return null;
+  if ((await tenantEndedLeaseDetail(session, lease)).state !== "ready") return null;
+  const context = notificationQuery(params);
+  return `${endedLeaseHome(lease)}${context ? `?${context}` : ""}`;
 }
 
 /**
  * Page entry for a tenant notification landing (Codex code r1): the notification's lease is resolved BEFORE the picker
  * fallback, so a lost lease is N-DEEP (never 「i_empty」 or a redirect to the lease chooser) and a held lease is shown
  * even with several leases and no picker cookie. `none`: not a notification landing; the page uses selectedLease.
+ * `page: "pay"`: a payment link of an ended lease goes on to that lease's own page (TEN-59-AC1); one of the tenant's own leases
+ * in another company opens that company first (TEN-64-AC7), since the page reads the open company only.
  */
-export async function tenantNotificationScope(session: Session, searchParams: Promise<TenantLandingParams>): Promise<
+export async function tenantNotificationScope(session: Session, searchParams: Promise<TenantLandingParams>, page?: "pay"): Promise<
   { state: "none" } | { state: "ok"; lease: LeaseRow } | { state: "denied"; page: React.ReactNode }> {
   const params = await searchParams;
   const requested = one(params, "lease");
+  if (page === "pay" && requested && isUuid(requested) && one(params, "opened") !== "1") {
+    const own = await tenantOwnLease(session, requested);
+    if (own && own.orgId !== session.orgId) redirect(leaseOpenHref(own.leaseId, `/t/pay?${new URLSearchParams(Object.entries(params).flatMap(([key, value]) => typeof value === "string" ? [[key, value]] : []))}`));
+  }
+  const ended = page === "pay" ? await endedLeasePaymentPath(session, params) : null;
+  if (ended) redirect(ended);
   if (one(params, "via") !== "n" || !requested || !isUuid(requested)) return { state: "none" };
   const landed = await tenantLanding(session, params, requested.toLowerCase());
   if (landed.state === "denied") return landed;

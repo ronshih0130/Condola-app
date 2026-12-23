@@ -7,6 +7,7 @@ import { RepairThread } from "@/components/repair-thread";
 import { ErrorBanner, statusClass, statusKey } from "@/components/ui";
 import { REPAIR_CAT_KEY } from "@/lib/repair-labels";
 import { selectedLease } from "@/lib/tenant-lease";
+import { openLeaseCompany } from "@/lib/lease-open";
 import { tenantNotificationScope } from "@/components/v3/notifications/tenant-landing";
 import { actionCancelRepair, actionTicket } from "@/server/actions";
 import { isUuid } from "@/server/repair-rules";
@@ -14,7 +15,7 @@ import { tenantRepairs, ticketDetail } from "@/server/queries";
 import { ticketPhotoRecovery } from "@/server/upload-recovery";
 import type { T } from "@/i18n";
 import { getSession } from "@/server/session";
-import { TenantRepairV3Route } from "@/components/v3/tenant/repair-route";
+import { helperLink, type RepairParams, TenantRepairV3Route } from "@/components/v3/tenant/repair-route";
 
 function repairStatusLabel(status: string, t: T) {
   if (status === "cancelled") return t("i_repair_cancelled_status");
@@ -35,14 +36,19 @@ export default async function RepairPage({
   // B-064 (via=n only, brand_v3 only): the notification's lease before the picker fallback; a lost lease is N-DEEP.
   const scope = v3 ? await tenantNotificationScope(current, searchParams) : null;
   if (scope?.state === "denied") return scope.page;
-  const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease } : await selectedLease(current);
+  // PLT-78-AC4: a link from the LINE group is about that group's lease, also for a tenant with several. It never uses the picker's.
+  const asked: RepairParams = scope?.state === "none" ? await searchParams : {};
+  const helper = asked.new === "helper" || asked.view === "list" || asked.id ? await helperLink(current, asked) : null;
+  const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease }
+    : helper?.lease ? { session: current, lease: helper.lease } : await selectedLease(current);
   const t = makeT(session.locale);
   const params = await searchParams;
   if (!lease) return <p>{t("i_empty")}</p>;
   // B-090 slice 3, RT-REPAIR read part (TEN-56-AC4/AC5): under brand_v3 the list cards or the own repair's progress,
   // with today's 新增報修 form, cancel control and thread. brand_v3 OFF: the page below, unchanged.
   if (v3) {
-    return <TenantRepairV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} params={params}
+    if (!helper?.lease) openLeaseCompany(session, lease, "/t/repair");
+    return <TenantRepairV3Route session={session} leaseId={lease.lease_id} company={lease.firm_name} params={params} {...(helper ? { helper } : {})}
       actions={{ ticket: actionTicket, cancel: actionCancelRepair }} />;
   }
   const repairs = await tenantRepairs(session, lease.lease_id);

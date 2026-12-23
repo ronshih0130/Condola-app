@@ -3,6 +3,9 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { chooseBoundContext, createUnifiedLiffHandlers, lineEntryPanel, type BoundContext, type EntryAdmission } from "./entry";
+import { handoffReturnPath } from "./handoff-return";
+import type { LinePersona } from "./login-token";
+import { phoneCookieNames } from "./phone-return";
 import { switchReference, switchReferenceMatches, sortSwitchContexts } from "./switch";
 import { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_JOIN_RECOVERY_COOKIE } from "./login-routes";
 const org = "00000000-0000-4000-8000-000000000001", otherOrg = "00000000-0000-4000-8000-000000000002";
@@ -157,7 +160,7 @@ test("PLT-34-AC4 unified owner adapter does not initialize twice and rejects ten
  };
  runInNewContext(readFileSync("public/line-bootstrap.js", "utf8"), sandbox);
  await runInNewContext("runLinePortal(config,sdk)", sandbox);
- assert.deepEqual(calls, []); assert.deepEqual(navigations, []);
+ assert.deepEqual(calls, []); assert.deepEqual(navigations, ["/o/statements"], "never the tenant page: the owner's own start page");
 });
 test("PLT-34-AC4 OAuth-verified invitation reuses verified flow without sending an SDK token", async () => {
  const sent: Record<string, unknown>[] = [];
@@ -179,6 +182,42 @@ test("PLT-34-AC4 consent wrappers remain single-layer and persona-specific, incl
  for (const [persona, path, allowed] of [["tenant", "/consent/portal?next=%2Ft&v=3", true], ["tenant", "/consent/portal?next=%2Fo%2Fstatements", false], ["owner", "/consent/portal?next=%2Fo%2Fstatements", true], ["vendor", "/consent?next=%2Fvendor-account", true], ["tenant", "/consent/portal?next=%2F%2Fevil.test", false], ["tenant", "/consent/portal?next=%2Fconsent%3Fnext%3D%2Ft", false]] as const) {
   assert.equal(runInNewContext(`lineLandingAllowed(${JSON.stringify(persona)},${JSON.stringify(path)})`, sandbox), allowed);
  }
+});
+test("PLT-60 the browser and the server accept exactly the same return addresses, and a signed-in tenant is taken to each helper page", async () => {
+ const script = readFileSync("public/line-bootstrap.js", "utf8"), id = "11111111-1111-4111-8111-111111111111";
+ const loaded = () => { const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} }; runInNewContext(script, sandbox); return sandbox; };
+ const browser = (persona: string, value: string) => runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, loaded()) as string | null;
+ const helper = ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list", `/t/repair/new?group=${id}`, `/t/repair/new?group=${id}&card=${id}`];
+ const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`],
+  ["tenant", `/t/handover/${id}?phase=move_in&version=${id}`], ["owner", `/o?property=${id}&ticket=${id}&version=${id}`]];
+ const bad = ["", "/", "/t", "/t/helper/", "/t/helper/x", "/t/helperx", "/T/helper", "/t/repair", "/t/repair?new=", "/t/repair?new=other", "/t/repair?view=", "/t/repair?view=all", "/t/repair?new=helper&view=list",
+  "/t/repair?id=1", "/t/repair/new", `/t/repair/new?card=${id}`, "/t/repair/new?group=1", `/t/repair/new?group=${id}&card=1`, `/t/repair/new?group=${id}&group=${id}`, `/t/repair/new?group=${id}&card=${id}&card=${id}`, "/t/pay", "/o", "/m", "/login", "https://evil.test/t/helper", "javascript:alert(1)"];
+ const changed = (path: string) => [`${path}${path.includes("?") ? "&" : "?"}x=1`, `${path}#x`, `${path}?`, `${path}&id=${id}`, `/${path}`, ` ${path}`, `${path} `, `${path}\n`, path.replace("/t/", "/t/../m/"), path.replace("e", "%65"), path.replace("/", "\\"), path + "x".repeat(500)];
+ for (const [persona, path] of good) { assert.equal(handoffReturnPath(persona, path), path); assert.equal(browser(persona, path), path); }
+ // One list for both. An address that only one side knows fails here, whichever side it is.
+ for (const persona of ["tenant", "owner", "vendor"] as const) for (const value of [...good.map(one => one[1]), ...bad, ...good.flatMap(one => changed(one[1]))])
+  assert.equal(browser(persona, value), handoffReturnPath(persona, value), `${persona} ${value}`);
+ for (const path of good.flatMap(one => changed(one[1])).concat(bad)) assert.equal(handoffReturnPath("tenant", path), null, path);
+ // After sign-in: `next` is the page, or the terms page with that page inside.
+ const opened = async (persona: string, next: string, refused?: string) => {
+  const navigations: string[] = [];
+  const sandbox = { ...loaded(), location: { href: "https://local.test/liff", pathname: "/liff", origin: "https://local.test", assign: (path: string) => navigations.push(path) }, history: { replaceState() {} },
+   fetch: async (path: string) => ({ ok: path !== refused, status: path === refused ? 401 : 200, json: async () => path === refused ? { error: "refused" } : { next } }),
+   config: { unified: true, persona, purpose: "login", csrf: "proof", flow: "opaque", liffId: "id" }, sdk: { init: async () => {}, isLoggedIn: () => true, getIDToken: () => "memory-only" } };
+  runInNewContext(script, sandbox);
+  await runInNewContext("runLinePortal(config,sdk)", sandbox);
+  return navigations;
+ };
+ for (const path of helper) {
+  const terms = `/consent/portal?next=${encodeURIComponent(path)}`;
+  for (const next of [path, terms]) { assert.deepEqual(await opened("tenant", next), [next]); for (const [persona, start] of [["owner", "/o/statements"], ["vendor", "/consent?next=%2Fvendor-account"]]) assert.deepEqual(await opened(persona, next), [start], `${persona} ${next}`); }
+  for (const next of [...changed(path), `${terms}&x=1`, `/consent/portal?next=${encodeURIComponent(terms)}`, `/consent/portal?next=${encodeURIComponent(`${path}#x`)}`]) assert.deepEqual(await opened("tenant", next), ["/t"], next);
+ }
+ // Signed in, but the address is unknown: the person's own start page, never "sign in again" and never that address.
+ for (const [persona, start] of [["tenant", "/t"], ["owner", "/o/statements"], ["vendor", "/consent?next=%2Fvendor-account"]]) for (const next of ["https://evil.test/", "//evil.test", "/m", "javascript:alert(1)"])
+  assert.deepEqual(await opened(persona, next), [start], `${persona} ${next}`);
+ // Not signed in after all (the session answer is refused, or the cookie did not stay): no navigation.
+ for (const persona of ["tenant", "owner", "vendor"]) for (const refused of ["/api/line/session", "/api/line/links"]) assert.deepEqual(await opened(persona, "/unknown", refused), [], `${persona} ${refused}`);
 });
 test("PLT-34-AC4 missing SDK cannot reinterpret primary state or bare open as web OAuth", async () => {
  for (const query of ["", "?liff.state=%3Fflow%3Dx", `?portal=tenant&flow=${"a".repeat(43)}&liff.state=x`]) {
@@ -611,8 +650,65 @@ test("Next incoming request logger suppresses handoff and LIFF redirect URLs", a
   "/liff?handoff=fixture", "/liff?liff.state=%3Fhandoff%3Dfixture",
   "/t/liff?handoff=fixture", "/v/liff?handoff=fixture", "/o/liff?handoff=fixture",
   "https://local.test/liff?handoff=fixture", "/other?handoff=fixture",
+  "/liff/sheet?code=fixture&state=fixture", "https://local.test/liff/sheet/?liff.state=fixture",
  ]) assert.ok(ignore.some(pattern => pattern.test(path)), "sensitive request excluded");
  assert.equal(ignore.some(pattern => pattern.test("/api/line/handoff/redeem")), false);
  assert.equal(ignore.some(pattern => pattern.test("/login")), false);
  assert.equal(ignore.some(pattern => pattern.test("/liff")), false);
+});
+
+const SHEET = "1234567890-Sheet", sheetNext = `/t/repair/new?group=${org}&card=${otherOrg}`;
+test("PLT-78-AC4 /liff/sheet: no address without its setting, its own id only, and nothing of an invitation or of staff", async () => {
+ const cookies = { headers: { cookie: `${LINE_BROWSER_COOKIE}=${proof.browser}; ${LINE_CSRF_COOKIE}=${proof.csrf}` } };
+ let asked = 0;
+ const none = await createUnifiedLiffHandlers({ admission: async () => { asked++; return admission; }, sheet: () => null }).GET(new Request("https://local.test/liff/sheet", cookies));
+ assert.equal(none.status, 404); assert.equal(asked, 0);
+ assert.equal((await createUnifiedLiffHandlers({ admission: async () => null, sheet: () => SHEET }).GET(new Request("https://local.test/liff/sheet", cookies))).status, 404);
+ const html = await (await createUnifiedLiffHandlers({ admission: async () => admission, sheet: () => SHEET }).GET(new Request("https://local.test/liff/sheet", cookies))).text();
+ const payload = JSON.parse(html.match(/id="line-bootstrap">(.*?)<\/script>/)![1]);
+ assert.deepEqual([payload.liffId, payload.entry, payload.externalStaff, payload.joinCsrfPrefix], [SHEET, "sheet", false, undefined]); assert.doesNotMatch(html, /1234567890-Shared/);
+ const main = await (await createUnifiedLiffHandlers({ admission: async () => admission }).GET(new Request("https://local.test/liff", cookies))).text();
+ assert.doesNotMatch(main, /"entry"|1234567890-Sheet/);
+});
+test("PLT-78-AC4 the sheet's entry takes a tenant to the helper's form and nothing else", async () => {
+ const calls: unknown[] = [];
+ const post = (query: string, more: object = { entry: "sheet" }, sheet: () => string | null = () => SHEET) => createUnifiedLiffHandlers({ admission: async () => admission, sheet, resolve: async input => {
+  calls.push(input.selectors); return { kind: "portal", config: { unified: true, liffId: admission.channel.liff_id, orgId: org, persona: "tenant", csrf: proof.csrf, flow: null } };
+ } }).POST(new Request("https://local.test/api/line/entry", { method: "POST", headers: { origin: "https://local.test", "content-type": "application/json", cookie: `${LINE_BROWSER_COOKIE}=${proof.browser}; ${LINE_CSRF_COOKIE}=${proof.csrf}` }, body: JSON.stringify({ query, csrf: proof.csrf, ...more }) }));
+ const next = `&next=${encodeURIComponent(sheetNext)}`, good = `?portal=tenant&org=${org}${next}`;
+ const opened = await post(good); assert.equal(opened.status, 200); assert.equal((await opened.json()).config.liffId, SHEET, "its own id only"); assert.deepEqual(calls.splice(0), [{ kind: "portal", portal: "tenant", org, next: sheetNext }]);
+ for (const query of ["", "?portal=tenant", `?portal=tenant&org=${org}`, `?portal=tenant&flow=${"a".repeat(43)}`, `?handoff=${"a".repeat(43)}`, `?portal=owner&org=${org}`, `${good}&mode=manage`,
+  `?join=${"a".repeat(24)}`, `?portal=tenant&org=${org}&next=${encodeURIComponent("/t/helper")}`, `?portal=tenant&org=${org}&next=${encodeURIComponent("/t/repair/new")}`, `?portal=owner&org=${org}${next}`]) assert.notEqual((await post(query)).status, 200, query);
+ // An invitation finished in this browser, with every proof it needs: the sheet does not pick it up.
+ const slot = "a".repeat(24), names = phoneCookieNames(slot);
+ const join = (more: object) => createUnifiedLiffHandlers({ admission: async () => admission, sheet: () => SHEET, resolve: async () => { calls.push("join"); return { kind: "portal", config: { persona: "tenant", purpose: "invite", unified: true,
+  lineJoin: true, flow: "f".repeat(43), csrf: proof.csrf, verified: true, joinWithoutCredentials: true, liffId: "fixture" } }; } }).POST(new Request("https://local.test/api/line/entry", { method: "POST",
+  headers: { origin: "https://local.test", "content-type": "application/json", cookie: `${names.browser}=${proof.browser}; ${names.csrf}=${proof.csrf}; ${names.flow}=${"f".repeat(43)}` }, body: JSON.stringify({ query: `?join=${slot}`, csrf: proof.csrf, ...more }) }));
+ assert.equal((await join({})).status, 200); assert.deepEqual(calls.splice(0), ["join"]); assert.equal((await join({ entry: "sheet" })).status, 400); assert.deepEqual(calls, []);
+ for (const more of [{ entry: "other" }, { entry: "" }, { entry: "sheet", alias: "tenant" }]) assert.notEqual((await post(good, more)).status, 200);
+ assert.equal((await post(good, undefined, () => null)).status, 404); assert.deepEqual(calls, []);
+ // The first LIFF app opens the same page while there is no second one.
+ assert.equal((await post(good, {})).status, 200);
+});
+test("PLT-78-AC4 a sign-in returns to the address it began at, from a list of two; the sheet refuses a flow and a handoff before any request", async () => {
+ const start = async (pathname: string, entry: string | undefined, search: string, loggedIn = false) => {
+  const calls: string[] = [], panel = { innerHTML: "" };
+  const sandbox = { URL, URLSearchParams, document: { getElementById: (id: string) => id === "line-panel" ? panel : null }, window: {}, history: { replaceState() {} },
+   location: { origin: "https://local.test", pathname, href: `https://local.test${pathname}${search}`, assign: (path: string) => calls.push(path) },
+   config: { liffId: "id", csrf: "fixture", fallbackPanel: "fallback", ...(entry === undefined ? {} : { entry }) },
+   sdk: { init: async () => {}, isLoggedIn: () => loggedIn, getIDToken: () => "fixture", login: ({ redirectUri }: { redirectUri: string }) => { calls.push(redirectUri); } },
+   fetch: async (path: string, init?: { body: string }) => { calls.push(path + (path === "/api/line/entry" ? ` ${JSON.parse(init!.body).entry}` : ""));
+    return Response.json(path === "/api/line/entry" ? { kind: "portal", config: { persona: "tenant", purpose: "login", orgId: org, returnPath: sheetNext, flow: null, csrf: "fixture" }, panel: "<p></p>" } : { next: sheetNext, flow: "fixture" }); } };
+  runInNewContext(script, sandbox);
+  await runInNewContext("runUnifiedEntry(config,sdk).then(resolved => resolved && runLinePortal(resolved,sdk))", sandbox);
+  return { calls, panel: panel.innerHTML };
+ };
+ const query = `?portal=tenant&org=${org}&next=${encodeURIComponent(sheetNext)}`;
+ for (const [pathname, entry, path] of [["/liff/sheet", "sheet", "/liff/sheet"], ["/liff", undefined, "/liff"], ["/elsewhere", "sheet", "/liff/sheet"], ["/liff/sheet", undefined, "/liff"], ["/elsewhere", "/evil", "/liff"]] as const) {
+  const target = new URL((await start(pathname, entry, query)).calls[0]); assert.equal(target.pathname, path); assert.equal(target.searchParams.get("next"), sheetNext);
+ }
+ const signedIn = (await start("/liff/sheet", "sheet", query, true)).calls;
+ assert.equal(signedIn[0], "/api/line/entry sheet"); assert.equal(signedIn.at(-1), sheetNext); assert.equal((await start("/liff", undefined, query, true)).calls[0], "/api/line/entry undefined");
+ for (const search of [`?portal=tenant&flow=${"a".repeat(43)}`, `?handoff=${"a".repeat(43)}`]) for (const loggedIn of [true, false])
+  assert.deepEqual(await start("/liff/sheet", "sheet", search, loggedIn), { calls: [], panel: "fallback" }, search);
 });

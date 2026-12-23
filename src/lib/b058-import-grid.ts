@@ -2,7 +2,10 @@ import {
   IMPORT_FIELDS,
   REQUIRED_FIELDS,
   fieldAliases,
+  hasFullFirstMonth,
+  hasOpenDeposit,
   ignoredNationalIdHeaders,
+  isDebtHeader,
   importDateIso,
   issueFields,
   matchColumns,
@@ -14,6 +17,8 @@ import {
   type ImportField,
   type ImportIssue,
   type ImportRequestRow,
+  rentalKind,
+  IMPORT_NOTICE,
 } from "../server/owner-import";
 import type { ImportRegion } from "../server/import-region";
 
@@ -60,6 +65,12 @@ export type GridRow = {
   checked: boolean;
   /** The server says the row is already in Condola (B-006 no-repeat rule); it is skipped, never re-created. */
   exists: boolean;
+  /** What the server wants said beside a row that can be imported (MGT-222-AC5). */
+  notices: ImportIssue[];
+  /** A lease that began before today, with a deposit (MGT-186-AC8). */
+  openDeposit: boolean;
+  /** A lease whose part first month is billed in full (MGT-185a-AC5). */
+  fullFirstMonth: boolean;
 };
 export type ParsedGrid = { rows: GridRow[]; missing: ImportField[]; ignored: number[] };
 
@@ -92,7 +103,7 @@ export function proposeMapping(headers: string[]): { mapping: GridMapping; pendi
   const ignored = new Set(nationalIdColumns(headers));
   const used = new Set(mapping.filter((field): field is ImportField => field !== null));
   headers.forEach((header, col) => {
-    if (mapping[col] !== null || ignored.has(col)) return;
+    if (mapping[col] !== null || ignored.has(col) || isDebtHeader(header)) return;
     const key = normHeader(header);
     if (key.length < 2) return;
     let best: { field: ImportField; length: number } | null = null;
@@ -189,7 +200,7 @@ export function readGridDate(raw: string, today: string): { iso: string; ambiguo
 const DATE_FIELDS = new Set<ImportField>(["startDate", "endDate"]);
 
 function rentalIsRoom(raw: string) {
-  return ["分租", "by_room", "room", "byroom"].includes(raw.trim().toLowerCase().replace(/\s+/g, ""));
+  return rentalKind(raw) === "room";
 }
 
 /** Server and commit issues that block a row (errors), and the already-in-Condola verdict. */
@@ -240,7 +251,7 @@ export function parseImportTable(input: GridInput): ParsedGrid {
     });
   });
   const requests = tableToRows(shown, columnMap, input.rowNumbers);
-  const parsed = validateImportRows(requests, today, input.region);
+  const parsed = validateImportRows(requests, today, input.region), day = input.region?.today ?? today;
   const fieldColumns = new Map<ImportField, number[]>();
   safeMapping.forEach((field, col) => { if (field) fieldColumns.set(field, [...(fieldColumns.get(field) ?? []), col]); });
   const rows: GridRow[] = requests.map((request, index) => {
@@ -259,6 +270,9 @@ export function parseImportTable(input: GridInput): ParsedGrid {
     return {
       index, line: request.line, cells, rowIssues, request, key, checked: verdict !== undefined,
       exists: Boolean(verdict?.some(issue => issue.key === "im_row_exists")),
+      openDeposit: Boolean(parsed[index] && hasOpenDeposit(parsed[index], day)),
+      fullFirstMonth: Boolean(parsed[index] && hasFullFirstMonth(parsed[index], day)),
+      notices: (verdict ?? []).filter(issue => issue.key === IMPORT_NOTICE),
     };
   });
   const missing = REQUIRED_FIELDS.filter(field => columnMap[field] === null);
@@ -513,5 +527,5 @@ export function commitOutcome(sent: readonly GridRow[], gridSkipped: readonly Gr
   const skipped = [...gridSkipped, ...already].sort((a, b) => a.index - b.index);
   // duplicateRows counts the same rows; a mismatch means the lines could not be matched, so do not over-report imports.
   const unmatched = Math.max(0, result.duplicateRows - already.length);
-  return { imported: imported.length - Math.min(unmatched, imported.length), skipped, skippedCount: skipped.length + unmatched };
+  return { imported: imported.length - Math.min(unmatched, imported.length), added: imported, skipped, skippedCount: skipped.length + unmatched };
 }

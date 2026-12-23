@@ -3,6 +3,7 @@ import { makeT } from "@/i18n";
 import { writePdfDownload } from "@/server/audit";
 import { maybe, svc } from "@/server/db";
 import { ownerPrivacy, tenantDisplayNames } from "@/server/auth";
+import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { maskTenantNames } from "@/server/privacy";
 import {
   buildLeasePdf,
@@ -122,7 +123,14 @@ export async function statementPdfForSession(session: Session, id: string, expec
         lineType: line.lineType,
         description: line.description,
         amount: line.amount,
+        date: line.date,
+        due: line.due,
+        correction: line.correction,
       })),
+      headings: await brandV3EnabledForOrg(session.orgId),
+      feeKind: statement.feeKind,
+      feePercentBp: statement.feePercentBp,
+      feeLimited: statement.feeLimited,
       addresses: found.addresses,
       audience: session.kind === "owner" ? "owner" : "staff",
     },

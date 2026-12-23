@@ -4,14 +4,21 @@ import { withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { FlowError } from "./errors";
 import { isUuid } from "./repair-rules";
 import { reconcileSnapshot } from "./owner-net-ledger-rules";
+import type { CorrectionNote } from "./correction-notes";
 import type { Session } from "./types";
 
-export type StatementLine = { line_type: string; description: string | null; amount: string };
+/** `date` is the day of a cost (MGT-213-AC1). */
+export type StatementLine = { line_type: string; description: string | null; amount: string; date?: string | null;
+  /** MGT-198-AC8h: a correction of an earlier report, and what this one should take of it. */ due?: string; correction?: CorrectionNote };
 type Identity = { versionId: string | null; versionNo: number };
 export type Figures = Identity & {
   opening: string; rent: string; directRent: string | null; other: string; fee: string;
   expenses: string; payouts: string; closing: string; prepayDraws: string;
   deposit: string | null; calculationPolicy: string | null;
+  /** How the fee was set when this version was issued. Words only, never an amount. */
+  feeKind?: string | null; feePercentBp?: string | null;
+  /** MGT-213-AC5: less than the full fee was deducted from this version. Null when it did not store that. */
+  feeLimited?: boolean | null;
 };
 type Header = {
   id: string; owner_id: string; owner_name: string; period_start: string;

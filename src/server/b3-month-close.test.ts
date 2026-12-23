@@ -37,7 +37,8 @@ test("MGT-26 R1-CLOSE: the selected month can be submitted only after all four c
   assert.match(all, /11 月月結：還有 4 件事尚未處理完。/);
   assert.match(all, /完成 11 月月結/);
   assert.match(all, /銀行明細有 4 筆待你查看/); // r16 formal tone (Ron 11/23) over the 11/13 frame wording 要你看
-  assert.match(all, /3 份屋主報表尚未做/);
+  // Spec-Change: MGT-182 string 20 (Design): the report list and 月結 use the same word, 尚未製作.
+  assert.match(all, /3 份屋主報表尚未製作/);
   assert.match(all, /2 筆支出尚未確認/);
   assert.match(all, /應繳和已確認繳款對不起來/);
   assert.match(all, /尚未解釋的差額 NT\$0\.01/);
@@ -148,6 +149,8 @@ function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
   const transaction: typeof tx = async (_, fn) => fn({ query: async (sql: string, args: string[]) => {
     if (/^(SET LOCAL|SAVEPOINT|RELEASE|ROLLBACK TO)/.test(sql)) return { rows: [] };
     const flag = (key: string) => {
+      // Spec-Change: MGT-182 adds a switch of its own. These cases are about the others, with it off; owner-report-check.test.ts has it on.
+      if (key === "statement_money_check") return false;
       if (key !== feature) return true;
       if (mode === "lookup-error") throw new Error("synthetic lookup failure");
       return mode !== "off";
@@ -159,7 +162,7 @@ function preview(feature: string, mode: "off" | "lookup-error" | "timeout") {
     if (sql.includes("platform_settings")) return { rows: [{ value: { enabled: true, allowed_org_ids: [org] },
       feature_flags: { [args[1]]: flag(args[1]) } }] };
     if (sql.includes("p.source = 'tenant_portal'")) return { rows: [{ count: 0 }] };
-    if (sql.includes("public.expenses")) return { rows: [{ count: 0 }] };
+    if (sql.includes("public.expenses") && !sql.startsWith("WITH roster")) return { rows: [{ count: 0 }] };
     if (sql.includes("public.invoices")) return { rows: [] };
     const line = sql === BANK_SUMMARY_SQL_FOR_TEST ? "bank" : "statements";
     reads.push(line);

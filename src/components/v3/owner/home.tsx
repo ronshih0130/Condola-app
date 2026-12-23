@@ -18,6 +18,7 @@ import { partyRelayCopy } from "../../../i18n/lanes/brand-v3-party-relay";
 import type { OwnerRenewalHome } from "../../../server/b094-owner-renewal";
 import { OwnerRenewalQuestion, OwnerRenewalNotices } from "../o/renewal/renewal";
 
+import { mgt226Copy } from "../../../i18n/lanes/brand-v3-mgt226";
 import { ownerPaymentCopy } from "../../../i18n/lanes/brand-v3-owner-payment";
 import { CompletionCheck } from "../completion-check";
 import { PaymentDrawer, PaymentRows, type PaymentState } from "./payment";
@@ -110,7 +111,7 @@ export function OwnerHomeV3({ name, locale, state, estimate, summary, overviewHr
       onDone={(id, rejected) => {
         const handled = paymentRows.find(row => row.id === id);
         if (handled) setHandledPayments(previous => [...previous, handled.rejectionVersion]);
-        setPaymentToast(rejected ? paymentCopy.rejectedToast : paymentCopy.confirmed);
+        setPaymentToast(rejected === "same" ? mgt226Copy(locale).sameDone : rejected ? paymentCopy.rejectedToast : paymentCopy.confirmed);
         router.replace("/o", { scroll: false });
         router.refresh();
       }} />}

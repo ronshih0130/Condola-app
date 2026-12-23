@@ -109,10 +109,13 @@ test("TEN-56-AC4: a tenant lists and opens only their own lease's repairs; inter
 
   const closed = await tenantRepairView(alice.s, shared.lease, done);
   assert.deepEqual(closed.state === "progress" && closed.repair.steps.at(-1), { id: "done", state: "done", current: true, date: "2026-11-16" });
-  // a co-tenant on the same lease sees the same repair (one lease, shared)
-  assert.equal((await tenantRepairView(roommate.s, shared.lease, leak)).state, "progress");
+  // Spec-Change: PLT-60-AC14f-4 and MGT-204-AC9b. A repair that names no tenant is the main tenant's; the co-tenant gets
+  // its category, progress and visit time only, also by its address.
+  assert.equal((await tenantRepairView(roommate.s, shared.lease, leak)).state, "list");
   const roommateList = await tenantRepairView(roommate.s, shared.lease, undefined);
-  assert.deepEqual(roommateList.state === "list" && roommateList.repairs.map(r => r.title).sort(), ["浴室天花板滴水", "燈泡"].sort());
+  assert.deepEqual(roommateList.state === "list" && roommateList.repairs, []);
+  assert.deepEqual(roommateList.state === "list" && roommateList.shared?.map(r => r.stage).sort(), ["dispatched", "done"]);
+  for (const hidden of ["浴室天花板滴水", "越來越嚴重", "燈泡", leak]) assert.ok(!JSON.stringify(roommateList).includes(hidden), hidden);
 
   // another lease's repair through my lease: the list, never its detail
   assert.equal((await tenantRepairView(alice.s, shared.lease, theirs)).state, "list");

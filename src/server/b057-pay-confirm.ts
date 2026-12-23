@@ -1,7 +1,11 @@
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
 import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
+import { confirmPlanOn, type ConfirmPlan } from "./mgt195-confirm-plan";
+import { recordedQuestionOn, type RecordedQuestion } from "./one-transfer";
 import { requireOrgScope } from "./org-guard";
+import { ALLOCATION_BILLS_SQL, type AllocationInvoice } from "./payment-allocation";
+import { paymentReportMonthSql, reportStartSql } from "./payment-report-month";
 import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
 import type { Session } from "./types";
@@ -19,6 +23,16 @@ export type PayConfirmPanel = { state: "unavailable" | "not_found" | "forbidden"
    * live successor is its own submitted row with its own id (the one the report list links to). */
   state: "ready"; id: string; status: PaymentStatus; amountMinor: string; currency: string; paidOn: string;
   last5: string | null; note: string | null; place: string; tenant: string | null;
+  /** MGT-195-AC1: the bills this report will pay. Absent when it is no longer waiting, or no bills can take the amount. */
+  plan?: ConfirmPlan;
+  /** MGT-226-AC3, AC4: payments that may be this report's money. The panel asks about them before anything can be confirmed. */
+  recorded?: RecordedQuestion;
+  /** MGT-226-AC5: closed as the same payment, so it was not refused. */
+  same?: true;
+  /** MGT-200-AC1: the later month (YYYY-MM) this payment counts in: what confirming it now would give, or what was saved. */
+  reportMonth?: string | null;
+  /** The owner's first report, when the payment is dated before it (MGT-200-AC7). */
+  reportStart?: string | null;
   proxyOwner?: string;
   proxyOwnerContactId?: string;
 };
@@ -34,7 +48,8 @@ const STATUSES: readonly string[] = ["submitted", "confirmed", "rejected", "reve
  * org-scoped payments.payer_contact_id join as the report list (b3-money-month.ts), so a co-tenant's report names the
  * co-tenant, not the primary tenant (payment review 2). */
 export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.amount_minor::text AS "amountMinor", p.currency,
- p.paid_on::text AS "paidOn", p.payer_account_last5 AS last5, nullif(btrim(coalesce(p.reference, '')), '') AS note,
+ p.paid_on::text AS "paidOn", to_char(CASE WHEN p.status = 'submitted' THEN ${paymentReportMonthSql("p.org_id", "p.property_id", "p.currency", "p.paid_on")}
+   ELSE p.report_month END, 'YYYY-MM') AS "reportMonth", ${reportStartSql("p.org_id", "p.property_id", "p.currency", "p.paid_on")} AS "reportStart", p.payer_account_last5 AS last5, nullif(btrim(coalesce(p.reference, '')), '') AS note,
  pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
  FROM payments p
  JOIN leases l ON l.id = p.lease_id AND l.org_id = p.org_id
@@ -43,6 +58,9 @@ export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.a
  LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = l.org_id
  LEFT JOIN contacts c ON c.id = p.payer_contact_id AND c.org_id = $1
  WHERE p.org_id = $1 AND p.id = $2 AND p.source = 'tenant_portal'`;
+
+const PLAN_INVOICES_SQL = `SELECT id::text,balance_minor::text,period_start::text FROM invoices
+ WHERE org_id=$1 AND lease_id=(SELECT lease_id FROM payments WHERE org_id=$1 AND id=$2) AND ${ALLOCATION_BILLS_SQL}`;
 
 /** P-ADM, P-MGR, P-ACC (pay.record, the same key actionConfirmPayment guards). P-MNT throws errors.forbidden
  * (MGT-114-AC6); the page renders that as the panel's no-permission state. */
@@ -55,14 +73,19 @@ export async function brandPayConfirm(session: Session, paymentId: string, deps:
     return await (deps.transaction ?? tx)(admitted.userId, async client => {
       await client.query("SET LOCAL statement_timeout = '2s'");
       return withEffectiveReadAuthority(client, admitted, "pay.record", async () => {
-        const row = (await client.query<{ id: string; status: string; amountMinor: string; currency: string; paidOn: string; last5: string | null; note: string | null; place: string; tenant: string | null }>(
+        const row = (await client.query<{ id: string; status: string; amountMinor: string; currency: string; paidOn: string; reportMonth: string | null; reportStart: string | null; last5: string | null; note: string | null; place: string; tenant: string | null }>(
           PAY_CONFIRM_SQL, [admitted.orgId, paymentId])).rows[0];
         if (!row) return { state: "not_found" as const };
         const available = (await client.query<{ present: boolean }>(
           "SELECT to_regprocedure('app.b010_f1_panel_owner(uuid,text,uuid)') IS NOT NULL AS present")).rows[0]?.present;
         const owner = available ? (await client.query<{ owner_name: string; owner_contact_id: string }>(
           "SELECT owner_name,owner_contact_id::text FROM app.b010_f1_panel_owner($1,$2,$3)", [admitted.orgId, admitted.environment, paymentId])).rows[0] : undefined;
-        return { state: "ready" as const, ...row, ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
+        const report = { id: row.id, amount_minor: row.amountMinor };
+        const invoices = row.status === "submitted" ? (await client.query<AllocationInvoice>(PLAN_INVOICES_SQL, [admitted.orgId, paymentId])).rows : null;
+        const plan = invoices && await confirmPlanOn(client, admitted.orgId, report, invoices);
+        const recorded = invoices && await recordedQuestionOn(client, admitted.orgId, report, invoices);
+        const same = row.status === "rejected" && (await client.query<{ same: boolean }>("SELECT app.staff_report_same($1::uuid,$2::uuid) AS same", [admitted.orgId, paymentId])).rows[0]?.same === true;
+        return { state: "ready" as const, ...row, ...(plan ? { plan } : {}), ...(recorded ? { recorded } : {}), ...(same && { same }), ...(owner ? { proxyOwner: owner.owner_name, proxyOwnerContactId: owner.owner_contact_id } : {}), status: (STATUSES.includes(row.status) ? row.status : "other") as PaymentStatus };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {

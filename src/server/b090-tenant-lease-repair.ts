@@ -1,10 +1,11 @@
 import { loadTenantReopenPending } from "./b097-vendor-close";
 import { logServerError } from "./errors";
 import { timeLeadApplies, visitWhen, type SlotKind, type TimeState, type TenantVisit, type VisitChoice } from "./b088-visit-rules";
-import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
+import { tenantRecordedAnswer, tenantVisitAsk, tenantVisitEnabledForOrg, tenantVisits, type RecordedAnswer, type VisitAsk } from "./b088-visit";
 import { homeRepairStep } from "./b090-tenant-home-rules";
 import { tenantLeaseMoney, tenantRepairs, tenantSignedLeasePdfs, ticketDetail } from "./queries";
 import { isUuid } from "./repair-rules";
+import { tenantSharedRepairs, type SharedRepair } from "./mgt204-shared-repairs";
 import { ticketPhotoRecovery } from "./upload-recovery";
 import type { Session } from "./types";
 
@@ -69,32 +70,58 @@ export type TenantRepairVisit = {
   proposalReason?: string | null;
   phoneAgreed?: boolean;
   autoSlot?: SlotKind | null;
+  /** TEN-56-AC12, MGT-205-AC10: no answer counts, so the tenant is asked: the reopen it is for, "" when never reopened. */
+  chooseAgain?: string;
+  /** The company entered this repair. */
+  byStaff?: true;
+  /** 授權進入 can be taken back; "without_times" by somebody who no longer lives there. */
+  withdraw?: "with_times" | "without_times";
+  /** MGT-205-AC3: the answer is the company's note, never shown as the tenant's own. */
+  recorded?: RecordedAnswer;
 };
 export type TenantRepairProgress = {
   id: string; number: string; title: string; description: string | null; category: string; status: string;
   stage: RepairStage; steps: RepairStep[]; visit?: TenantRepairVisit;
-  /** RM-REOPEN: a tenant-safe B097 signal, never the staff reason. */
+  /** RM-REOPEN: a tenant-safe signal of a reopen, never the staff reason. */
   reopened?: true;
+};
+/** PLT-60-AC14f-4: a repair of somebody else on the lease. Category, progress and the agreed visit time, nothing else. */
+export type TenantSharedRepairRow = {
+  repairCategory: string | null; category: string; stage: RepairStage | null; steps: RepairStep[]; when: { date: string; time: string } | null;
 };
 export type TenantRepairView =
   | { state: "error" }
   /** visitsOn: B-088's tenant_visit flag (with brand_v3) — the 新增報修 form gains the visit section. */
-  | { state: "list"; repairs: TenantRepairRow[]; visitsOn?: true }
+  | { state: "list"; repairs: TenantRepairRow[]; shared?: TenantSharedRepairRow[]; visitsOn?: true }
   | { state: "progress"; repair: TenantRepairProgress; comments: Detail["comments"]; photos: Detail["photos"];
       uploadRecovery: Awaited<ReturnType<typeof ticketPhotoRecovery>> };
 
 export type RepairDeps = { repairs?: typeof tenantRepairs; detail?: typeof ticketDetail; recovery?: typeof ticketPhotoRecovery;
-  visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg; reopenPending?: typeof loadTenantReopenPending };
+  visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg; recorded?: typeof tenantRecordedAnswer; reopenPending?: typeof loadTenantReopenPending;
+  visitAsk?: typeof tenantVisitAsk; shared?: typeof tenantSharedRepairs };
 
 /** Time leads before work starts or during a reopened turn; proposal id only where the tenant may answer. */
-export function repairVisit(visit: TenantVisit | undefined, status: string, locale: "zh-TW" | "en", reopened = false): TenantRepairVisit {
+export function repairVisit(visit: TenantVisit | undefined, status: string, locale: "zh-TW" | "en", reopened = false, ask: VisitAsk | null = null): TenantRepairVisit {
   const state: TimeState = visit && (timeLeadApplies(status) || reopened) ? visit.state : "none";
   return {
     choice: visit?.choice ?? null, currentSlots: visit?.currentSlots ?? [], state,
-    appointmentId: state === "question" || state === "agreed" ? visit?.appointmentId ?? null : null,
+    // Somebody who has left reads the agreed visit, without the buttons.
+    appointmentId: (state === "question" || state === "agreed") && ask?.livesThere !== false ? visit?.appointmentId ?? null : null,
     when: visit?.start && (state === "question" || state === "agreed" || state === "informed") ? visitWhen(visit.start, visit.timezone, locale) : null,
+    ...(ask && ask.chooseAgain !== null && visit ? { chooseAgain: ask.chooseAgain, ...(ask.byStaff ? { byStaff: true as const } : {}) } : {}),
+    ...(ask?.mayWithdraw ? { withdraw: ask.livesThere ? "with_times" as const : "without_times" as const } : {}),
     ...(visit?.proposalReason!==undefined ? {proposalReason:state==="question"?visit.proposalReason:null,
       phoneAgreed:state==="agreed"&&visit.phoneAgreed===true,autoSlot:state==="agreed"?visit.autoSlot??null:null}:{}),
+  };
+}
+
+function sharedRow(repair: SharedRepair, visitsOn: boolean, locale: Session["locale"]): TenantSharedRepairRow {
+  const stage = repairStage(repair.status);
+  const agreed = visitsOn && repair.visitAt !== null;
+  return {
+    repairCategory: repair.repairCategory, category: repair.category, stage,
+    steps: stage ? repairSteps(stage, repair.completedOn, visitsOn ? (agreed ? "agreed" : "none") : undefined) : [],
+    when: agreed ? visitWhen(repair.visitAt!, repair.timezone, locale) : null,
   };
 }
 
@@ -117,10 +144,14 @@ export async function tenantRepairView(session: Session, leaseId: string, select
       const t = own.ticket;
       const stage = repairStage(t.status);
       if (!stage) return { state: "error" };
-      const reopenPending = stage === "working" ? await (deps.reopenPending ?? loadTenantReopenPending)(session, leaseId, t.id) : null;
+      // Staff can reopen a repair into any open status, so every open repair asks (VEN-29-AC6).
+      const reopenPending = stage !== "done" && stage !== "cancelled" ? await (deps.reopenPending ?? loadTenantReopenPending)(session, leaseId, t.id) : null;
+      // Read before the visit: if staff reopen it in between, the form carries the older reopen and is refused.
+      const ask = visitsOn && stage !== "done" && stage !== "cancelled" ? await (deps.visitAsk ?? tenantVisitAsk)(session, leaseId, t.id) : null;
       const currentVisit = visitsOn ? (await readVisits(session, leaseId, [t.id])).find(v => v.ticketId === t.id) : undefined;
       const reopenedTurn = reopenPending !== null;
-      const visit = visitsOn ? repairVisit(currentVisit, t.status, session.locale, reopenedTurn) : undefined;
+      const recorded = currentVisit?.choice === "home" ? await (deps.recorded ?? tenantRecordedAnswer)(session, leaseId, t.id) : null;
+      const visit = visitsOn ? { ...repairVisit(currentVisit, t.status, session.locale, reopenedTurn, ask), ...(recorded ? { recorded } : {}) } : undefined;
       // If the time changed between reads, use the same filtered visit for both the lead and the time.
       const reopened = reopenedTurn && (currentVisit
         ? currentVisit.state !== "agreed" && currentVisit.state !== "informed"
@@ -135,7 +166,11 @@ export async function tenantRepairView(session: Session, leaseId: string, select
       };
     }
     const repairs = rows.map(r => ({ id: r.id, number: r.number, title: r.title, category: r.category, stage: repairStage(r.status) }));
-    return visitsOn ? { state: "list", repairs, visitsOn: true } : { state: "list", repairs };
+    // The roommates' cards are extra. A failed read must not take the tenant's own repairs and the form down.
+    const shared = await (deps.shared ?? tenantSharedRepairs)(session, leaseId, visitsOn)
+      .then(found => found.map(r => sharedRow(r, visitsOn, session.locale)))
+      .catch(error => { logServerError("mgt204_shared_repairs", error); return []; });
+    return { state: "list", repairs, ...(shared.length ? { shared } : {}), ...(visitsOn ? { visitsOn: true as const } : {}) };
   } catch (error) {
     logServerError("b090_tenant_repair", error);
     return { state: "error" };

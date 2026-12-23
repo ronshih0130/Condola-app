@@ -83,7 +83,9 @@ test("TEN-56-AC11: clicking switches the actual chip state/tip; clicking again c
 
 const form = (value?: string) => {
   const f = new FormData();
-  for (const [key, text] of Object.entries({ leaseId: "lease", title: "Synthetic repair", description: "", visit: "authorised_entry", requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" })) f.set(key, text);
+  for (const [key, text] of Object.entries({ leaseId: "lease", title: "Synthetic repair", description: "", visit: "home", requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" })) f.set(key, text);
+  // Spec-Change: MGT-205-AC9 (CoS 2026-12-22): the tenant's form offers 在家 only, with its times.
+  f.set("slots", "weekend");
   if (value !== undefined) f.set("repairCategory", value);
   return f;
 };
@@ -140,7 +142,7 @@ test("TEN-56-AC11 / GS-02: a failed visit save retains the category, selection a
   const state = await call(form("熱水器"));
   assert.equal(state.draft.repairCategory, "熱水器");
   const html = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease" requestId="request" action={async () => null}
-    labels={newRepairLabels(makeT("zh-TW"), "zh-TW")} initial={state} />);
+    labels={newRepairLabels(makeT("zh-TW"), "zh-TW", "安居物業")} initial={state} />);
   assert.ok(html.includes(expected[3][1]));
   assert.match(html, /name="repairCategory" value="熱水器"/);
   assert.match(html, /aria-pressed="true">熱水器/);
@@ -149,9 +151,11 @@ test("TEN-56-AC11 / GS-02: a failed visit save retains the category, selection a
 function createBody(text: string) {
   return text.slice(text.indexOf("export async function createTicket("), text.indexOf("\nexport async function updateTicket("));
 }
-function domainHarness(text: string, on = true, helperOpen = false, draftOpen = true) {
+/** MGT-204-AC10: asked once in the tenant's half, right after the insert: did staff take this person off the lease meanwhile? */
+const STILL_TENANT = "SELECT app.is_lease_tenant($1) AS ok";
+function domainHarness(text: string, on = true, helperOpen = false, draftOpen = true, livesThere = true, stillTenant = true, lived = true) {
   const statements: { sql: string; args: unknown[] }[] = [];
-  let reads = 0, transactions = 0;
+  let reads = 0, transactions = 0, asked = 0;
   const lease = { property_id: "property", unit_id: "unit", target_room_id: null, org_id: "org" };
   const client = { query: async (sql: string, args: unknown[] = []) => { statements.push({ sql, args }); } };
   const deps = {
@@ -161,15 +165,18 @@ function domainHarness(text: string, on = true, helperOpen = false, draftOpen = 
     guardEffectiveSession: async (s: unknown) => s,
     tx: async (_u: unknown, fn: (c: typeof client) => unknown) => { transactions++; return fn(client); },
     withEffectiveAuthority: async (_c: unknown, _s: unknown, _p: unknown, fn: () => unknown) => fn(),
-    assertCustomAuthorityOn: async () => {}, assertCurrentArchiveCaller: async () => {},
-    one: async (_c: unknown, sql: string, args: unknown[] = []) => sql.includes("helper_form_sent") ? (statements.push({ sql, args }), { open: draftOpen }) : sql.includes("FROM leases") ? lease : { id: "ticket" },
+    assertCustomAuthorityOn: async () => {}, assertPerm: () => {}, assertCurrentArchiveCaller: async () => {},
+    one: async (_c: unknown, sql: string, args: unknown[] = []) => sql.includes("helper_form_sent") ? (statements.push({ sql, args }), { open: draftOpen })
+      : sql === "SELECT app.tenant_lives_there($1) AS ok" ? (asked++, assert.deepEqual(args, ["lease"]), { ok: livesThere })
+      : sql === STILL_TENANT ? (statements.push({ sql, args }), { ok: stillTenant })
+      : sql.includes("lp.role IN ('primary','co_tenant','occupant')") ? (assert.deepEqual(args, ["lease", "user"]), { lived }) : sql.includes("FROM leases") ? lease : { id: "ticket" },
     maybe: async () => ({ id: "contact" }), admitLeaseArchiveAncestry: async () => lease,
     nextTicketNumber: async () => 1001, requireOrgScope: () => "org", markTryout: async () => {},
     isUuid: (value: string) => /^[0-9a-f-]{36}$/.test(value),
     helperWindow: () => helperOpen ? new Date() : null,
     recordInitialVisitOn: async () => { statements.push({ sql: "VISIT", args: [] }); },
   };
-  return { create: compile(createBody(text), {}, deps).createTicket, statements, counts: () => ({ reads, transactions }) };
+  return { create: compile(createBody(text), {}, deps).createTicket, statements, counts: () => ({ reads, transactions, asked }) };
 }
 const tenant = { kind: "tenant", orgId: "org", userId: "user" };
 const input = { leaseId: "lease", category: "other", title: "Synthetic", description: "" };
@@ -198,7 +205,11 @@ test("TEN-56-AC11: domain writes the category in the same tenant INSERT, before 
     const old = domainHarness(before), current = domainHarness(head, false);
     const legacyInput = { ...input, category: legacyCategory };
     await old.create(tenant, legacyInput); await current.create(tenant, legacyInput);
-    assert.deepEqual(current.statements, old.statements);
+    // Spec-Change: MGT-204-AC10 (CoS 2026-12-23). One question more, also on 2.0: right after the insert, about this lease. Everything else is the same.
+    const asked = current.statements.findIndex(s => s.sql === STILL_TENANT);
+    assert.deepEqual(current.statements[asked].args, ["lease"]);
+    assert.match(current.statements[asked - 1].sql, /INSERT INTO maintenance_tickets/);
+    assert.deepEqual(current.statements.filter((_, i) => i !== asked), old.statements);
     assert.equal(current.counts().reads, 0, "legacy callers do not gain a brand lookup");
   }
   for (const [actor, value, flag] of [[tenant, "bogus", true], [tenant, "漏水", false], [{ ...tenant, kind: "staff" }, "漏水", true]] as const) {
@@ -206,6 +217,33 @@ test("TEN-56-AC11: domain writes the category in the same tenant INSERT, before 
     await assert.rejects(h.create(actor, { ...input, repairCategory: value }), FlowError);
     assert.equal(h.counts().transactions, 0);
   }
+});
+
+test("a tenant who has moved out reports nothing new, on 2.0 and 3.0; staff are never asked that question", async () => {
+  const head = source("src/server/domain.ts");
+  for (const on of [true, false]) {
+    const gone = domainHarness(head, on, true, true, false);
+    await assert.rejects(gone.create(tenant, input), /errors\.repairMovedOut/);
+    const never = domainHarness(head, on, true, true, false, true, false);
+    await assert.rejects(never.create(tenant, input), /errors\.repairNotLiving/, "a guarantor");
+    for (const h of [gone, never])
+      assert.ok(!h.statements.some(s => /INSERT INTO|helper_/.test(s.sql)), "nothing is written, and the open LINE draft stays as it is");
+  }
+  const staff = domainHarness(head, true, false, true, false);
+  await staff.create({ ...tenant, kind: "staff" }, input);
+  assert.equal(staff.counts().asked, 0);
+});
+
+test("MGT-204-AC10: a tenant who was taken off the lease while the repair was being saved is refused, on 2.0 and 3.0; staff are never asked", async () => {
+  const head = source("src/server/domain.ts");
+  for (const on of [true, false]) {
+    const gone = domainHarness(head, on, false, true, true, false);
+    await assert.rejects(gone.create(tenant, input, on ? { choice: "authorised_entry" } : undefined), /errors\.forbidden/);
+    assert.equal(gone.statements.at(-1)!.sql, STILL_TENANT, "nothing is written after the no; the transaction takes the insert back");
+  }
+  const staff = domainHarness(head, true, false, true, true, false);
+  await staff.create({ ...tenant, kind: "staff" }, input);
+  assert.ok(!staff.statements.some(s => s.sql === STILL_TENANT));
 });
 
 test("PLT-60: outside the staging window createTicket runs no helper statement; inside it, one more, before the repair", async () => {
@@ -235,5 +273,16 @@ test("TEN-56-AC11: migration is transactional, bounded, nullable and constrained
   assert.match(sql, /COMMIT;\s*$/);
   assert.doesNotMatch(sql, /\b(?:UPDATE|GRANT|REVOKE|FUNCTION|NOT NULL|DEFAULT|DISABLE)\b/i);
   const page = "src/app/t/repair/page.tsx";
-  assert.equal(source(page), execFileSync("git", ["show", `${BASE}:${page}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
+  // Spec-Change: TEN-64-AC7 — a Brand 3.0 page opens the company of the lease it shows; the page is otherwise the one below.
+  const added = ['import { openLeaseCompany } from "@/lib/lease-open";\n', '    if (!helper?.lease) openLeaseCompany(session, lease, "/t/repair");\n'];
+  for (const line of added) assert.equal(source(page).split(line).length, 2, line);
+  assert.equal(added.reduce((text, line) => text.replace(line, ""), source(page)), execFileSync("git", ["show", `${BASE}:${page}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";')
+    // Spec-Change: PLT-78-AC4 under brand_v3 only, a link from the LINE group opens the group's lease; the v2 page below is unchanged.
+    .replace('import { TenantRepairV3Route }', 'import { helperLink, type RepairParams, TenantRepairV3Route }')
+    .replace("  const { session, lease } = scope?.state === \"ok\" ? { session: current, lease: scope.lease } : await", `  // PLT-78-AC4: a link from the LINE group is about that group's lease, also for a tenant with several. It never uses the picker's.
+  const asked: RepairParams = scope?.state === "none" ? await searchParams : {};
+  const helper = asked.new === "helper" || asked.view === "list" || asked.id ? await helperLink(current, asked) : null;
+  const { session, lease } = scope?.state === "ok" ? { session: current, lease: scope.lease }
+    : helper?.lease ? { session: current, lease: helper.lease } : await`)
+    .replace("company={lease.firm_name} params={params}\n", "company={lease.firm_name} params={params} {...(helper ? { helper } : {})}\n"));
 });

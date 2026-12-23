@@ -9,16 +9,17 @@ import { AI_CHECK_LIST, judge, nextStep } from "./ai-check-list";
 import { aiRequest, createAiExtract, HELPER_AI_KEY, mostNano, type AiDeps } from "./ai-extract";
 import type { AiSpend, AiUsage } from "./ai-spend";
 import { forAi, saidFields, textForAi } from "./ai-text";
-import { DANGER_ROWS } from "./danger";
+import { DANGER_ROWS, findDanger } from "./danger";
 import { NO_FIELDS, type RepairContext } from "./extract";
 import { createHelperResponder } from "./respond";
-import type { HelperStore } from "./store";
+import type { HelperDraft, HelperStore } from "./store";
+import { startsRepair } from "./words";
 
 const env = { CONDOLA_ENV: "staging", HELPER_GROUP_TEST_UNTIL: "2026-12-29T00:00:00+08:00", CRON_SECRET: "local-cron", [HELPER_AI_KEY]: "local-made-up-key" };
 const now = new Date("2026-12-22T04:00:00Z");
 type Answer = Record<string, unknown>;
 const empty: Answer = { item: null, symptom: null, started: null, slots: [] };
-type Reply = { status?: number; stop?: string; text?: string; throws?: Error; hang?: boolean };
+type Reply = { status?: number; error?: Record<string, unknown>; stop?: string; text?: string; throws?: Error; hang?: boolean };
 /** A stand-in for the model. Each call takes the next reply; the last one repeats. */
 function model(...replies: Reply[]) {
   const sent: { url: string; headers: Headers; body: string }[] = [];
@@ -27,7 +28,7 @@ function model(...replies: Reply[]) {
     sent.push({ url: String(url), headers: new Headers(init.headers), body: String(init.body) });
     if (reply.throws) throw reply.throws;
     if (reply.hang) return new Promise((_, reject) => { init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))); });
-    if (reply.status) return Response.json({ type: "error", error: { type: "api_error", message: "private detail" } }, { status: reply.status });
+    if (reply.status) return Response.json({ type: "error", error: reply.error ?? { type: "api_error", message: "private detail" } }, { status: reply.status });
     return Response.json({ id: "msg_local", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_sequence: null,
       content: [{ type: "thinking", thinking: "", signature: "local" }, { type: "text", text: reply.text ?? JSON.stringify(empty) }],
       stop_reason: reply.stop ?? "end_turn", usage: { input_tokens: 900, output_tokens: 120 } });
@@ -126,6 +127,26 @@ test("PLT-42-AC2 times at home: only what the words give, even when the model re
     ["不是週末都可以", [D, E]], ["只要不是週末都可以", [D, E]], ["除了星期三都可以", all], ["週末 都可以", [W]], ["平日 晚上 都可以", [E]], ["週六早上或晚上", [W]], ["平日白天或晚上", [D, E]], ["晚上要加班", []],
     ["週一到週五不行，其他時間都可以", [W]], ["週一到週五要上班，其他時間都可以", [E, W]], ["星期一至星期五沒空，其餘時間都行", [W]], ["除了週一到週五都可以", [W]], ["平日晚上 週末 都可以", [E, W]], ["平日晚上 週末都可以", [E, W]]] as const) assert.deepEqual(slots(words, true), want, words);
 });
+test("PLT-42-AC2 a time the model left out: taken from the words when they say it plainly, otherwise the helper asks", () => {
+  const D = "weekday_day", E = "weekday_evening", W = "weekend";
+  const slots = (words: string, model: string[] = [], asked = false) => { const { words: sent, entry } = forAi(words); return saidFields({ ...empty, slots: model } as never, sent ?? "", { asked, entry }).slots; };
+  for (const [words, want] of [["開了十分鐘就自己關掉，晚上七點後我在", [E]], ["冷氣吹一下就停，晚上8點以後我都在家", [E]], ["洗衣機不會轉，平日晚上七點半後有空", [E]], ["按了沒反應，週六晚上七點後我在", [W]],
+    ["燈不亮，平日白天或週末我都在家", [D, W]], ["馬桶不通，下班後我都在家喔", [E]]] as const) assert.deepEqual(slots(words), want, words);
+  // Too open, ruled out, past, a condition, one day, somebody else, or about being let in: nothing is filled in, and the helper asks.
+  for (const words of ["轉不動，七點後我在", "晚上七點後", "冷氣晚上都有怪聲", "昨天晚上我在家的時候壞的", "昨天晚上不冷，我在家", "今天晚上我在家", "25號晚上我在家", "週三晚上我在家", "晚上鄰居在家", "師傅晚上幾點會到？我在家", "晚上我在嗎", "晚上我不在",
+    "平日晚上我在，週末不行", "平日要上班，晚上我在家", "除了晚上我都在家", "那天晚上我在", "如果晚上我在家", "晚上我在公司", "晚上我在，直接進來就好", "冷氣不冷，平日白天我都沒在家", "馬桶不通，白天我不會在家", "水龍頭滴水，週末很少在家", "燈不亮，週末不一定在家",
+    "燈不亮，白天沒在家，你們自己來修就好", "平日白天在公司晚上我在家", "週末很忙平日晚上我在家", "禮拜天我在家，水管塞住了", "只要晚上我在家，冷氣就跳電", "冷氣就跳電，只要晚上我在家", "燈不亮，水電說晚上有空", "室友在，晚上有空", "請問你們週末有空",
+    "除非週末我在家", "晚上我在，先不用來修了", "燈不亮，明天 晚上我在家", "燈不亮，週六，晚上我在家", "燈不亮，不用來了，週末在家", "請問 週末有空", "晚上我在家，麻煩白天來",
+    "燈不亮，二十五號 晚上我在家", "燈不亮，本週，晚上我在家", "燈不亮，不用過來了，週末在家", "燈不亮，已經修好了，週末在家", "燈不亮，爸爸 晚上有空", "燈不亮，不知道 週末有空", "冷氣不冷，每次都是 晚上我在家"]) assert.deepEqual(slots(words), [], words);
+  // The same when the model names a time that the words rule out.
+  for (const words of ["冷氣不冷，平日白天我都沒在家", "馬桶不通，白天我不會在家", "燈不亮，白天沒在家，你們自己來修就好"]) assert.deepEqual(slots(words, [D]), [], words);
+  // Being away once does not take away a time that was offered, and 至少在家 is not 少在家.
+  for (const [words, model] of [["今天不會在家，週末都可以", [W]], ["昨天沒在家，回來發現馬桶塞住，平日晚上可以", [E]], ["平日不一定，晚上七點後都在", [E]], ["週末至少在家到中午", [W]]] as const) assert.deepEqual(slots(words, [...model], true), model, words);
+  // What the model did find stays as it is.
+  assert.deepEqual(slots("燈不亮，平日白天或週末我都在家", [W]), [W]);
+  // On the whole list: never a time that was not said.
+  for (const one of AI_CHECK_LIST) for (const slot of slots(one.text, [], one.question === "time")) assert.ok(one.want.slots?.includes(slot as never), `${one.text}: ${slot}`);
+});
 test("PLT-42 a sentence about being let in gives no times at home, whatever the model says", async () => {
   for (const text of ["沒人在也都可以", "不在家也都可以修", "你們進去就好，隨時都可以", "我不在家也沒關係，隨時都可以來", "大門沒鎖，每天都可以", "鑰匙在鞋櫃裡，都可以"]) {
     const m = model(says({ slots: ["weekday_day", "weekday_evening", "weekend"] }));
@@ -186,15 +207,15 @@ const ron = "U" + "a".repeat(32), roommate = "U" + "c".repeat(32), groupId = "C"
 let serial = 0;
 const say = (text: string, userId = ron) => ({ webhookEventId: `e-${++serial}`, type: "message", timestamp: now.getTime(), replyToken: "t",
   source: { type: "group", groupId, userId }, message: { id: `m-${serial}`, type: "text", text } }) as unknown as WebhookEvent;
-function group(m: ReturnType<typeof model>, spend = counter().spend) {
+function group(m: ReturnType<typeof model>, spend = counter().spend, draft: HelperDraft | null = null, log: (code: string) => void = () => {}) {
   let tenant = "", confirms = 0;
   const refuse = async () => assert.fail("not expected");
-  const store: HelperStore = { joinReady: refuse, redeem: refuse, saveUrgent: async () => true, left: refuse, presented: async () => true, unclear: async () => true, gone: refuse, answer: refuse,
-    context: async () => ({ setupId: "s", orgId: org, company: "範例物業", phone: "", isTenant: false }), entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
-    turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", agreed: true, draft: null } : null; },
-    begin: async (_c, _g, _p, _m, text) => ({ id: "d", version: 1, text }), advance: async () => true, drop: async () => true, sayOnce: async () => true,
+  const store: HelperStore = { greet: refuse, joined: refuse, parted: refuse, speaker: async () => "staff", redeem: refuse, saveUrgent: async () => true, left: refuse, noticeRound: async () => 0, told: refuse, presented: async () => true, unclear: async () => true, gone: refuse, answer: refuse,
+    context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: org, company: "範例物業", phone: "", isTenant: false }), entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
+    turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", reads: true, tell: false, draft } : null; },
+    begin: async (_c, _g, _p, _m, text) => ({ id: "d", version: 1, text, replaced: false }), show: async () => true, press: async () => null, drop: async () => true, sayOnce: async () => true,
     confirm: async () => { confirms++; return null; } };
-  const helper = createHelperResponder({ env, now: () => now, store, log: () => {}, extract: reader(m, { spend, tryMs: 30 }) });
+  const helper = createHelperResponder({ env, now: () => now, store, log: () => {}, extract: reader(m, { spend, tryMs: 30, log }) });
   return { helper, confirms: () => confirms, async run(raw: WebhookEvent) {
     let said: readonly LineReplyMessage[] = [];
     await answerEvents([{ e: raw, fresh: true }], channel, { helper, transport: { reply: async (_t, messages) => { said = messages; return { status: "accepted" }; } } });
@@ -222,6 +243,27 @@ test("PLT-42 in the group: every failure ends in the approved button, and danger
   }
 });
 
+// https://platform.claude.com/docs/en/api/errors: a limit set in the Console, the account's own monthly cap, and a billing problem.
+const SPENT: [Reply, number][] = [
+  [{ status: 400, error: { type: "invalid_request_error", message: "You have reached your specified API usage limits. private detail" } }, 1],
+  [{ status: 400, error: { type: "invalid_request_error", message: "You have reached your specified workspace API usage limits. private detail" } }, 1],
+  [{ status: 429, error: { type: "rate_limit_error", message: "You have reached your API usage limits: private detail", details: { error_code: "enforced_spend_limit_reached" } } }, 2],
+  [{ status: 402, error: { type: "billing_error", message: "private detail" } }, 1],
+];
+test("PLT-42-AC1 the money at the API is used up: the approved button at once, no draft, nothing about money, danger words still answered", async () => {
+  const asked: HelperDraft = { id: "33333333-3333-4333-8333-333333333333", version: 2, state: "ask_time", fields: { ...NO_FIELDS, item: "冷氣", symptom: "不冷" }, presented: false, hasMessage: true };
+  for (const [reply, calls] of SPENT) for (const [draft, text] of [[null, "冷氣不冷"], [asked, "看你們方便"]] as const) {
+    const logs: string[] = [], m = model(reply), g = group(m, counter().spend, draft, code => { logs.push(code); });
+    const said = await g.run(say(text));
+    assert.match(said, /要建立報修嗎？.*建立報修/, `${reply.status} ${text}`);
+    assert.doesNotMatch(said, /private detail|limit|額度|費用|US\$|為你建立此筆報修/);
+    assert.equal(m.sent.length, calls, "at most one retry"); assert.equal(g.confirms(), 0);
+    assert.deepEqual(logs, Array(calls).fill("http_error"), "a code only");
+    const row = DANGER_ROWS[0]; assert.ok((await g.run(say(`冷氣壞了，${row.words[0]}`))).includes(row.line));
+    assert.equal(m.sent.length, calls, "danger words make no call");
+  }
+});
+
 test("PLT-42 several messages in one delivery share one reading time; after it the approved button comes at once", async () => {
   const g = group(model(says({ item: "冷氣", symptom: "不冷" })));
   assert.match(JSON.stringify((await g.helper.answer(say("冷氣不冷"), channel, true, performance.now() - 1)).messages), /要建立報修嗎？/);
@@ -246,6 +288,14 @@ test("PLT-42 check 6: at least 30 made-up messages, each with an expected result
   // Even a model that fills everything in cannot turn an unclear message into a draft.
   for (const one of unclear) assert.notEqual(nextStep(one.question, { status: "ok", fields: saidFields({ item: "冷氣", symptom: "不冷", started: "昨天", slots: ["weekday_day", "weekday_evening", "weekend"] }, textForAi(one.text) ?? "", { asked: one.question === "time", entry: forAi(one.text).entry }) }), "draft", one.text);
   assert.deepEqual(judge(AI_CHECK_LIST[1], { status: "ok", fields: { item: "冰箱", symptom: "不冷", started: null, slots: ["weekend"] } }), { invented: ["symptom", "slots"], missed: [], wrong: ["item"] });
+  // PLT-78-AC8: at least ten everyday sentences whose only right answer is silence, and they get here by an added word only.
+  const quiet = AI_CHECK_LIST.filter(one => one.quiet); assert.ok(quiet.length >= 10);
+  for (const one of quiet) {
+    assert.equal(startsRepair(one.text), "maybe", one.text); assert.equal(findDanger(one.text), null, one.text);
+    assert.equal(nextStep(one.question, { status: "ok", fields: { item: "車子", symptom: "卡住", started: null, slots: [] } }, one.text), "silent", one.text);
+    assert.notEqual(nextStep(one.question, { status: "unclear", broken: true }, one.text), "silent", one.text);
+  }
+  for (const text of ["車子卡住了", "他都沒反應", "我手機螢幕破了", "家裡沒水喝了"]) assert.ok(quiet.some(one => one.text === text), text);
   assert.deepEqual(judge(AI_CHECK_LIST[0], { status: "unclear" }), { invented: [], missed: ["item", "symptom", "started"], wrong: [] });
 });
 test("PLT-42 check 6: the list runs only on staging, in the window, with the cron secret, through the same counter", async () => {
@@ -254,10 +304,10 @@ test("PLT-42 check 6: the list runs only on staging, in the window, with the cro
   const deps = { env, now, fetch: m.fetch, log: () => {}, spend: { ...c.spend, reserve: async (purpose: "group" | "check", nano: number) => { purposes.push(purpose); return c.spend.reserve(purpose, nano); } } };
   for (const [request, over] of [[post("1", "wrong"), {}], [post(), { CONDOLA_ENV: "production" }], [post(), { HELPER_GROUP_TEST_UNTIL: undefined }], [post(), { CRON_SECRET: undefined }]] as const)
     assert.equal((await runAiCheck(request, { ...deps, env: { ...env, ...over } })).status, 404);
-  for (const part of ["0", "5", "x", "1.5"]) assert.equal((await runAiCheck(post(part), deps)).status, 400);
+  for (const part of ["0", "7", "x", "1.5"]) assert.equal((await runAiCheck(post(part), deps)).status, 400);
   assert.equal(m.sent.length, 0);
   const seen: number[] = [];
-  for (const part of ["1", "2", "3", "4"]) {
+  for (const part of ["1", "2", "3", "4", "5", "6"]) {
     const response = await runAiCheck(post(part), deps); assert.equal(response.status, 200);
     const { results } = await response.json() as { results: { id: number; status: string; usd: number; invented: string[] }[] };
     seen.push(...results.map(one => one.id));

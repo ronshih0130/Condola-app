@@ -60,6 +60,7 @@ test("staff can add, edit, and void an expense; the statement only keeps approve
   const draftNote = `draft${stamp}`;
   let linkedId = "";
   let linkedNote = "";
+  let since: { id: string; day: string }[] = [];
   try {
     const place = await tx(USERS.admin, async (client) => {
       const row = await client.query<{ id: string; unit_id: string }>(
@@ -260,7 +261,8 @@ test("staff can add, edit, and void an expense; the statement only keeps approve
     await approveExpense(manager, repairId);
     const postedRepair = await getExpense(accountant, repairId);
     assert.equal(postedRepair?.status, "posted");
-    assert.equal(postedRepair?.included, false);
+    // Spec-Change: MGT-218-AC4, an approved cost for the owner counts at once, also while its repair is open: the owner's report takes it then.
+    assert.equal(postedRepair?.included, true);
     await tx(USERS.admin, (client) =>
       client.query(`UPDATE maintenance_tickets SET status = 'closed', closed_at = now() WHERE id = $1`, [ticket.id]),
     );
@@ -390,6 +392,9 @@ test("staff can add, edit, and void an expense; the statement only keeps approve
          ON CONFLICT (org_id, period_month) DO NOTHING`,
         [ORG_ID, USERS.admin],
       );
+      // The owner already had the property then: money from before an owner's first report counts later instead (MGT-200-AC7).
+      since = (await client.query<{ id: string; day: string }>("SELECT id::text, effective_from::text AS day FROM property_owners WHERE org_id = $1 AND property_id = $2", [ORG_ID, place.id])).rows;
+      await client.query("UPDATE property_owners SET effective_from = '2019-01-01' WHERE id = ANY($1::uuid[])", [since.map((row) => row.id)]);
       return { posted: posted.rows[0].id, draft: draftRow.rows[0].id };
     });
     await assert.rejects(
@@ -489,6 +494,7 @@ test("staff can add, edit, and void an expense; the statement only keeps approve
       }
     }
     await svc(null, async (client) => {
+      for (const row of since) await client.query("UPDATE property_owners SET effective_from = $2 WHERE id = $1", [row.id, row.day]);
       await client.query(
         `UPDATE maintenance_tickets
             SET status = 'in_progress', closed_at = NULL

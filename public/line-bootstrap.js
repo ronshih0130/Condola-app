@@ -21,6 +21,9 @@ function handoffReturnPath(persona, value) {
  if (persona === "tenant" && path === "/t/pay" && exact(["lease", "payment", "month"]) && id("lease") && id("payment") && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.get("month"))) return value;
  if (persona === "tenant" && new RegExp(`^/t/handover/${uuid}$`, "i").test(path) && exact(["phase", "version"]) && id("version") && ["move_in", "move_out"].includes(params.get("phase"))) return value;
  if (persona === "tenant" && path === "/t/repair" && exact(["id"]) && id("id")) return value;
+ if (persona === "tenant" && ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list"].includes(value)) return value;
+ // PLT-78-AC4: the helper's sheet names one group and, for a card, one repair. The page asks the database who may see them.
+ if (persona === "tenant" && path === "/t/repair/new" && (exact(["group"]) || exact(["group", "card"]) && id("card")) && id("group")) return value;
  if (persona === "owner" && path === "/o" && exact(["property", "ticket", "version"]) && id("property") && id("ticket") && id("version")) return value;
  return null;
 }
@@ -35,13 +38,15 @@ function stripLineRedirectParams(url) {
  }
  return url;
 }
+/** PLT-78-AC4: the only two addresses a sign-in may come back to. Never taken from the page's own address. */
+function entryPath(config) { return config.entry === "sheet" ? "/liff/sheet" : "/liff"; }
 function entryLoginRedirect(config, restored) {
  const clean = stripLineRedirectParams(new URL(restored.href));
  for (const key of [...clean.searchParams.keys()]) {
   if (!["portal", "org", "next", "flow", "mode", "handoff"].includes(key)) clean.searchParams.delete(key);
  }
  if (config.alias) { clean.searchParams.delete("handoff"); if (!clean.searchParams.has("portal")) clean.searchParams.set("portal", config.alias); }
- return location.origin + "/liff" + clean.search;
+ return location.origin + entryPath(config) + clean.search;
 }
 function claimLineRetry() {
  try {
@@ -70,6 +75,8 @@ async function runUnifiedEntry(config, sdk) {
   return null;
  }
  if (restored.searchParams.has("liff.state")) return failUnifiedEntry(config);
+ // The sheet takes neither a phone handoff nor a flow: whatever began at /liff ends there.
+ if (config.entry === "sheet" && (restored.searchParams.has("handoff") || restored.searchParams.has("flow"))) return failUnifiedEntry(config);
  if (restored.searchParams.has("handoff")) {
   const code = restored.searchParams.get("handoff");
   const app = stripLineRedirectParams(new URL(restored.href));
@@ -121,7 +128,7 @@ async function runUnifiedEntry(config, sdk) {
   return null;
  }
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
-  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}) }) });
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}), ...(config.entry === "sheet" ? { entry: "sheet" } : {}) }) });
  if (!response.ok) {
   const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
   if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow") && claimLineRetry()) {
@@ -172,7 +179,7 @@ async function runUnifiedEntry(config, sdk) {
  clearLineRetry();
  // Same-origin, server-escaped HTML only. Scripts from panels are never executed.
  panel.innerHTML = result.panel;
- return { ...result.config, unified: true };
+ return { ...result.config, unified: true, ...(config.entry === "sheet" ? { entry: "sheet" } : {}) };
 }
 function cleanLineAppQuery() {
  const url = stripLineRedirectParams(new URL(location.href));
@@ -187,7 +194,7 @@ function unifiedRedirect(config) {
   if (config.purpose === "manage") params.set("mode", "manage");
   if (config.returnPath) params.set("next", config.returnPath);
  }
- return location.origin + "/liff?" + params;
+ return location.origin + entryPath(config) + "?" + params;
 }
 
 function failUnifiedLoad(config) {
@@ -196,11 +203,12 @@ function failUnifiedLoad(config) {
   panel.innerHTML = config.loadFailedPanel;
   const retry = document.getElementById("line-load-retry");
   const url = stripLineRedirectParams(new URL(location.href));
-  if (retry) retry.href = (["/t/liff", "/o/liff", "/v/liff"].includes(url.pathname) ? url.pathname : "/liff") + url.search;
+  if (retry) retry.href = (["/t/liff", "/o/liff", "/v/liff"].includes(url.pathname) ? url.pathname : entryPath(config)) + url.search;
  }
  return null;
 }
 async function recoverUnifiedStartup(config) {
+ if (config.entry === "sheet") return failUnifiedLoad(config);
  try {
   const resumed = await resumeUnifiedFlow(config);
   if (resumed) { clearLineRetry(); return { config: resumed, sdk: null }; }
@@ -209,7 +217,7 @@ async function recoverUnifiedStartup(config) {
 }
 async function startUnifiedEntry(config, loadSdk) {
  // PLT-75: this is our own completed web OAuth redirect, never a LIFF primary URL.
- const slot = !config.alias && /^\?join=([a-f0-9]{24})$/.exec(location.search)?.[1];
+ const slot = !config.alias && config.entry !== "sheet" && /^\?join=([a-f0-9]{24})$/.exec(location.search)?.[1];
  if (slot) {
   try {
    const prefix = config.joinCsrfPrefix + slot + "=";
@@ -267,7 +275,38 @@ function phonePostOptions(flow) {
  return /^line-[a-f0-9]{24}$/.test(flow) ? { referrer: "", referrerPolicy: "origin", redirect: "error" } : {};
 }
 
+/** PLT-55. Inside LINE only the page can ask whether this person has added the official account. One question beside the
+ * sign-in: nothing waits for it and nothing fails with it. Only LINE's own yes or no is sent, with the ID token that
+ * proves who it is and with the time since the question. An error, no permission or no answer within three seconds sends nothing. */
+function askFriendship(config, sdk) {
+ let answer = Promise.resolve(null), age = () => -1;
+ try {
+  if (config.askFriend === true && sdk && sdk.isLoggedIn()) {
+   // One of the two clocks can stand still while the phone sleeps, the other can be set.
+   const ticks = performance.now(), clock = Date.now();
+   age = () => Math.ceil(Math.max(performance.now() - ticks, Date.now() - clock));
+   answer = Promise.race([
+    Promise.resolve(sdk.getFriendship()).then(result => result?.friendFlag),
+    new Promise(resolve => setTimeout(resolve, 3000)),
+   ]).catch(() => null);
+  }
+ } catch { /* No answer. */ }
+ return flow => {
+  void answer.then(friend => {
+   if (typeof friend !== "boolean" || !flow) return;
+   return fetch("/api/line/friendship", { method: "POST", credentials: "same-origin", cache: "no-store", keepalive: true,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow, csrf: config.csrf, idToken: sdk.getIDToken() || "", friend: String(friend), age: String(age()) }) });
+  }).catch(() => {});
+ };
+}
+
 async function runLinePortal(config, sdk) {
+ // A page that waits for a form asks when the form is sent: an answer from the opening of the page would be too old by then.
+ const form = !config.verified && (config.purpose === "invite" && !config.lineJoin
+  || config.persona === "tenant" && ["bind", "manage"].includes(config.purpose));
+ const reportFriendship = form ? () => {} : askFriendship(config, sdk);
+ // LINE has already confirmed the person and the page waits for them to agree. Otherwise the sign-in below reports.
+ if (config.verified) reportFriendship(config.flow);
  if (config.lineJoin && (config.joinDead || config.joinContactCompany)) return;
  if (config.lineJoin && (config.joinExpired || config.verified && config.emailCode)) return runInviteEmailCode(config);
   const init = async value => { if (!value.unified) await sdk.init({ liffId: value.liffId }); };
@@ -290,7 +329,7 @@ async function runLinePortal(config, sdk) {
       if (!response.ok) throw new Error("cookie_unavailable");
     }
     function next(path) {
-      if (config.unified) { if (lineLandingAllowed(config.persona, path)) location.assign(path); else showError(); return; }
+      if (config.unified) { location.assign(signedInLanding(config.persona, path)); return; }
       // The server picks the landing route; guard navigation even against a malformed response.
       if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || signingLanding(config.persona, path) || handoffReturnPath(config.persona, path)) location.assign(path);
       else showError();
@@ -402,6 +441,7 @@ async function runLinePortal(config, sdk) {
       }
       if (config.lineJoin && config.purpose === "invite" && !config.verified) {
         await post("/api/line/session", { flow: config.flow, idToken: liff.getIDToken() });
+        reportFriendship(config.flow);
         // Re-render only after this proof-bound flow has verified LINE. No account hints in the URL.
         location.assign(config.unified ? unifiedRedirect(config) : location.pathname + "?flow=" + encodeURIComponent(config.flow));
         return;
@@ -415,6 +455,7 @@ async function runLinePortal(config, sdk) {
               liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
               return;
             }
+            const reportFriendship = askFriendship(config, sdk);
             let handle = config.flow;
             if (config.purpose === "manage") {
               await verifyPassword(form);
@@ -426,6 +467,7 @@ async function runLinePortal(config, sdk) {
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
               ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
             });
+            reportFriendship(handle);
             if (form.elements.password) form.elements.password.value = "";
             if (form.elements.secondFactor) form.elements.secondFactor.value = "";
             await confirmSession();
@@ -446,6 +488,7 @@ async function runLinePortal(config, sdk) {
       let flow = config.flow;
       if (!flow) flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}) })).flow;
       const result = await post("/api/line/session", { flow, idToken: liff.getIDToken() });
+      reportFriendship(flow);
       if (result.next) await confirmSession();
       next(result.next || "/login");
     } catch (error) { showError(error); }
@@ -497,9 +540,12 @@ async function runLinePortal(config, sdk) {
       };
       const flow = config.flow || (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf })).flow;
       const result = await post("/api/line/session", { flow, idToken: sdk.getIDToken(), csrf: config.csrf });
+      reportFriendship(flow);
       if (landings.includes(result.next) || handoffReturnPath(config.persona, result.next)) {
         if (config.unified && result.next !== "/v/liff/job" && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
         location.assign(result.next);
+      } else if (config.unified && result.next && (await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) {
+        location.assign(signedInLanding(config.persona, result.next));
       }
     } catch { /* Existing Email entry remains available; no tokens enter URLs/storage/logs. */ }
   }
@@ -513,7 +559,7 @@ async function runLinePortal(config, sdk) {
         return response.json();
       };
       const navigate = function (result) {
-        if (config.unified) { if (lineLandingAllowed(config.persona, result?.next)) location.assign(result.next); return; }
+        if (config.unified) { if (result?.next) location.assign(signedInLanding(config.persona, result.next)); return; }
         if (result && typeof result.next === "string" &&
             (/^\/(t|o\/statements|vendor-account)$/.test(result.next) ||
              /^\/consent(?:\/portal)?\?next=%2F(?:t|o%2Fstatements|vendor-account)$/.test(result.next) || handoffReturnPath(config.persona, result.next))) {
@@ -552,6 +598,7 @@ async function runLinePortal(config, sdk) {
       });
       if (!flow) return;
       const result = await post("/api/line/session", { flow: flow.flow, idToken: sdk.getIDToken(), csrf: config.csrf });
+      if (result) reportFriendship(flow.flow);
       // Server and client allowlists apply; never copy tokens to navigation or storage.
       if (config.unified && result?.next && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
       navigate(result);
@@ -575,6 +622,13 @@ function lineLandingAllowed(persona, value) {
  if (value === "/login" || landings.includes(value) || signingLanding(persona, value) || handoffReturnPath(persona, value)) return true;
  const prefix = persona === "vendor" ? "/consent?next=" : "/consent/portal?next=";
  return landings.some(path => value === prefix + encodeURIComponent(path) || (persona !== "vendor" && value === prefix + encodeURIComponent(path) + "&v=3"));
+}
+/** The person IS signed in here. An address this page does not know leads to their own start page, never to
+ * "sign in again" and never to that address. Tenant and owner start pages check the session and the terms
+ * themselves; the vendor's does not ask for the terms, so a vendor goes through the terms page, which forwards when they are current. */
+function signedInLanding(persona, value) {
+ if (lineLandingAllowed(persona, value)) return value;
+ return persona === "tenant" ? "/t" : persona === "owner" ? "/o/statements" : "/consent?next=%2Fvendor-account";
 }
 /** A known flow can retain the existing web OAuth path when the SDK is unavailable.
  * Pending SDK state and bare discovery must not resume as web OAuth. */
@@ -653,9 +707,9 @@ function runInviteEmailCode(config) {
    return work(async () => {
     const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true" });
     form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
-    if (!lineLandingAllowed("tenant", result.next)) throw new Error("line_unavailable");
+    if (!result.next) throw new Error("line_unavailable");
     if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");
-    location.assign(result.next);
+    location.assign(signedInLanding("tenant", result.next));
    });
   };
  }

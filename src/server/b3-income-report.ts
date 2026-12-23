@@ -5,17 +5,19 @@ import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { assertPerm } from "./perms";
+import { paymentMonthDaySql, paymentTurnDaySql } from "./payment-report-month";
 import type { Session } from "./types";
 
 export type IncomeReportInput = { mode?: string; month?: string; from?: string; to?: string; property?: string; owner?: string; cursor?: string };
 export type IncomeReportPeriod = { mode: "month" | "range"; month: string; start: string; end: string };
 export type IncomeReportLine = {
-  key: string; date: string; kind: "income" | "expense" | "deposit" | "earlyRent" | "prepayment"; item: string;
+  key: string; date: string; kind: "income" | "expense" | "expenseCorrection" | "deposit" | "earlyRent" | "prepayment"; item: string;
   paidOn: string | null; serviceMonthStart: string | null; leaseId: string | null;
   propertyId: string; property: string; ownerId: string | null; owner: string | null;
   currency: string; amountMinor: string; sourceAmountMinor: string; sourceId: string; invoiceId: string | null; allocationId: string | null;
 };
-export type IncomeReportTotal = { currency: string; incomeMinor: string; expenseMinor: string; netMinor: string; depositMinor: string; earlyRentMinor: string; prepaymentMinor: string };
+export type IncomeReportTotal = { currency: string; incomeMinor: string; expenseMinor: string; netMinor: string; depositMinor: string; earlyRentMinor: string; prepaymentMinor: string;
+  /** Part of the expenses: corrections of earlier ones. Absent when there are none. */ correctionMinor?: string };
 export type IncomeReportReady = {
   state: "ready"; period: IncomeReportPeriod; timezone: string; count: number;
   totals: IncomeReportTotal[]; rows: IncomeReportLine[]; nextCursor: string | null;
@@ -74,14 +76,15 @@ export const INCOME_REPORT_UNALLOCATED_SQL = `unallocated_payments AS (
 )`;
 
 /** Both ranges use integer minor units (PostgreSQL sum(bigint) is exact numeric).
- * Order allocations by paid_on, confirmed_at ASC NULLS LAST, payment id, allocation id:
+ * MGT-200: a late payment is placed in the month it counts in (date), and keeps its real date (paid_on).
+ * Order allocations by turn (the same as in the owner reports), paid_on, confirmed_at ASC NULLS LAST, payment id, allocation id:
  * cash chronology first, confirmation order for same-day receipts, stable unique ties last.
  * Compute over ALL confirmed allocations before filtering dates; joining invoice lines
  * first would multiply each allocation in the running sum. Line order is unchanged.
  * Inputs are org/lease/currency scoped below; each invoice's lines appear only once. */
 export const INCOME_REPORT_WATERFALL_SQL = `allocation_ranges AS (
   SELECT a.*, coalesce(sum(allocated_amount) OVER (
-    PARTITION BY invoice_id, currency ORDER BY date, confirmed_at ASC NULLS LAST, source_id, allocation_id
+    PARTITION BY invoice_id, currency ORDER BY turn, paid_on, confirmed_at ASC NULLS LAST, source_id, allocation_id
     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS allocation_start
   FROM allocation_inputs a
 ), line_ranges AS (
@@ -120,10 +123,10 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
        AND po.property_id = p.id AND po.owner_contact_id = $5
        AND po.effective_from <= $3::date AND (po.effective_to IS NULL OR po.effective_to >= $2::date)))
 ), payment_inputs AS (
-  SELECT pay.id AS source_id, pay.amount_minor AS source_amount, pay.paid_on AS date, btrim(pay.currency) AS currency,
+  SELECT pay.id AS source_id, pay.amount_minor AS source_amount, ${paymentMonthDaySql("pay")} AS date, ${paymentTurnDaySql("pay")} AS turn, pay.paid_on, btrim(pay.currency) AS currency,
     p.id AS property_id, p.name AS property, p.owner_id, p.owner_name AS owner,
     l.id AS lease_id, pay.confirmed_at,
-    (date_trunc('month', pay.paid_on) + interval '1 month - 1 day')::date AS payment_month_end
+    (date_trunc('month', ${paymentMonthDaySql("pay")}) + interval '1 month - 1 day')::date AS payment_month_end
   FROM payments pay
   JOIN leases l ON l.id = pay.lease_id AND l.org_id = $1
   JOIN props p ON p.id = l.property_id
@@ -138,15 +141,17 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
   SELECT il.invoice_id, il.id AS line_id, il.charge_type, il.line_no, il.description AS item, il.amount_minor AS line_amount
   FROM invoice_lines il JOIN (SELECT DISTINCT invoice_id FROM allocation_inputs) i ON i.invoice_id = il.invoice_id
   WHERE il.org_id = $1
-), ${INCOME_REPORT_WATERFALL_SQL}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, report_lines AS (
+), ${INCOME_REPORT_WATERFALL_SQL}, ${INCOME_REPORT_RECOGNITION_SQL}, ${INCOME_REPORT_UNALLOCATED_SQL}, corrections AS MATERIALIZED (
+  SELECT * FROM app.expense_corrections_booked($1, $2::date, $3::date)
+), report_lines AS (
   SELECT allocation_id::text || ':' || line_id::text AS key,
     CASE WHEN kind = 'income' THEN income_date ELSE date END AS date, kind,
     item, property_id, property, owner_id, owner, currency, amount,
-    source_id, invoice_id, allocation_id, source_amount, date AS paid_on, service_month_start, lease_id
+    source_id, invoice_id, allocation_id, source_amount, paid_on, service_month_start, lease_id
   FROM recognized_portions
   UNION ALL
   SELECT source_id::text, date, 'prepayment', '', property_id, property, owner_id, owner, currency, amount,
-    source_id, NULL::uuid, NULL::uuid, source_amount, date, NULL::date, lease_id
+    source_id, NULL::uuid, NULL::uuid, source_amount, paid_on, NULL::date, lease_id
   FROM unallocated_payments WHERE amount > 0
   UNION ALL
   SELECT e.id::text, coalesce(e.report_month, e.incurred_on), 'expense', coalesce(e.description, e.category),
@@ -155,13 +160,22 @@ export const INCOME_REPORT_POPULATION_SQL = `WITH props AS MATERIALIZED (
   FROM expenses e JOIN props p ON p.id = e.property_id
   WHERE e.org_id = $1 AND e.status IN ('approved','posted') AND e.bill_to IN ('owner','manager')
     AND coalesce(e.report_month, e.incurred_on) BETWEEN $2::date AND $3::date
+    AND NOT EXISTS (SELECT 1 FROM corrections n WHERE n.expense_id = e.id AND n.entered)
+  UNION ALL
+  -- MGT-198-AC8m: a corrected expense keeps its row. The whole difference is a line of its own, in the month fixed when it was corrected.
+  -- A Taipower bill that was entered with its correction (AC8e, from 0) has only that line.
+  SELECT c.correction_id::text, c.booked, 'expenseCorrection', coalesce(nullif(btrim(e.description), ''), e.category),
+    p.id, p.name, p.owner_id, p.owner_name, btrim(e.currency), c.amount_minor,
+    e.id, NULL::uuid, NULL::uuid, c.amount_minor, NULL::date, NULL::date, NULL::uuid
+  FROM corrections c JOIN expenses e ON e.id = c.expense_id AND e.org_id = $1 JOIN props p ON p.id = e.property_id
 )`;
 export const INCOME_REPORT_SUMMARY_SQL = `${INCOME_REPORT_POPULATION_SQL}
 SELECT (SELECT count(*)::int FROM report_lines) AS count,
-  coalesce(jsonb_agg(t ORDER BY currency), '[]'::jsonb) AS totals FROM (
+  coalesce(jsonb_agg(jsonb_strip_nulls(to_jsonb(t)) ORDER BY currency), '[]'::jsonb) AS totals FROM (
     SELECT currency, coalesce(sum(amount) FILTER (WHERE kind = 'income'), 0)::text AS "incomeMinor",
-      coalesce(sum(amount) FILTER (WHERE kind = 'expense'), 0)::text AS "expenseMinor",
-      (coalesce(sum(amount) FILTER (WHERE kind = 'income'), 0) - coalesce(sum(amount) FILTER (WHERE kind = 'expense'), 0))::text AS "netMinor",
+      coalesce(sum(amount) FILTER (WHERE kind IN ('expense','expenseCorrection')), 0)::text AS "expenseMinor",
+      (coalesce(sum(amount) FILTER (WHERE kind = 'income'), 0) - coalesce(sum(amount) FILTER (WHERE kind IN ('expense','expenseCorrection')), 0))::text AS "netMinor",
+      sum(amount) FILTER (WHERE kind = 'expenseCorrection')::text AS "correctionMinor",
       coalesce(sum(amount) FILTER (WHERE kind = 'deposit'), 0)::text AS "depositMinor",
       coalesce(sum(amount) FILTER (WHERE kind = 'earlyRent'), 0)::text AS "earlyRentMinor",
       coalesce(sum(amount) FILTER (WHERE kind = 'prepayment'), 0)::text AS "prepaymentMinor"

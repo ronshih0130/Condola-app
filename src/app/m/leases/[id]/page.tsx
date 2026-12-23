@@ -50,12 +50,15 @@ import { can } from "@/server/perms";
 import { majorField } from "@/server/portfolio";
 import { isUuid } from "@/server/repair-rules";
 import { leaseDetail, threadMessages } from "@/server/queries";
+import { waitingReportRows } from "@/server/waiting-report-rows";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
 import { billingPreviewsEnabled } from "@/server/billing-preview-rules";
 import { paymentRequestEnabled } from "@/server/payment-request-status";
 import { paymentRequestCopy } from "@/i18n/lanes/reminders";
 import { leaseEndOwing } from "@/server/b124-lease-end";
+import { tenantsWithoutRentReminder } from "@/server/rent-reminder-left-out";
+import { rentReminderLines } from "@/i18n/lanes/rent-reminder-left-out";
 import { leaseEndCopy } from "@/i18n/lanes/b124-lease-end";
 
 export const dynamic = "force-dynamic";
@@ -86,8 +89,12 @@ export default async function LeasePage({
   const { lease, signatures } = detail;
   const firstInvoicePreview = tab === "summary" ? await moveInPreview(session, id) : null;
   const paymentRequestScoped = tab === "ledger" && detail.dueMinor > 0 && await paymentRequestEnabled(session);
+  // MGT-226-AC1: 「登錄繳款」 asks about reports that still wait.
+  const waitingReports = tab === "ledger" && detail.dueMinor > 0 && can(session, "pay.record") ? await waitingReportRows(session, id) : [];
   // B-124 MGT-157-AC7: 「已退租・待收」 on the 帳單 tab while lease_end_invoices is ON (and only then).
   const leaseEndBadge = tab === "ledger" && await leaseEndOwing(session, id);
+  // MGT-216: Brand 3.0 companies only, as the reminders. An English session keeps this page.
+  const noReminder = tab === "ledger" && detail.dueMinor > 0 ? rentReminderLines(await tenantsWithoutRentReminder(session, id), session.locale) : [];
   const canInvite = session.role === "admin" || session.role === "manager";
   // MGT-110-AC8: no deposit entry while either presentation or deposit flag is OFF.
   const depositEntry = tab === "summary" && session.kind === "staff" && can(session, "pay.record")
@@ -310,7 +317,7 @@ export default async function LeasePage({
             <h3>{t("i_invoice")}</h3>
             <span className="sp" />
             {detail.dueMinor > 0 ? (
-              <PayDialog key={`${session.userId}:${session.orgId}:${id}:${paymentRequestScoped}`} leaseId={id} dueMinor={detail.dueMinor} unpaidMinor={unpaidBalanceMinor(detail.invoices)} currency={lease.currency} label={t("s_a924c4c")} returnTo="staff" requestScope={paymentRequestScoped ? { actorId:session.userId, orgId:session.orgId, copy:paymentRequestCopy[session.locale] } : undefined} />
+              <PayDialog key={`${session.userId}:${session.orgId}:${id}:${paymentRequestScoped}`} leaseId={id} reports={waitingReports} dueMinor={detail.dueMinor} unpaidMinor={unpaidBalanceMinor(detail.invoices)} currency={lease.currency} label={t("s_a924c4c")} returnTo="staff" requestScope={paymentRequestScoped ? { actorId:session.userId, orgId:session.orgId, copy:paymentRequestCopy[session.locale] } : undefined} />
             ) : null}
           </div>
           {detail.invoices.length === 0 ? (
@@ -365,6 +372,7 @@ export default async function LeasePage({
             </table>
           )}
           <div className="bd">
+            {noReminder.map((line, index) => <p className="small" key={index} data-testid="bill-no-reminder" data-reason={line.reason}>{line.text}{line.fill && <> <Link href={line.fill.href}>{line.fill.label}</Link></>}</p>)}
             <p className="small">{t("i_money_note", { brand: t("i_brand") })}</p>
           </div>
         </div>

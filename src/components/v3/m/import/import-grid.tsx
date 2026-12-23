@@ -4,15 +4,16 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useLocale, useT } from "../../../locale";
 import { claimFormSubmit, releaseFormSubmit } from "../../../submit-once";
 import { brandV3ImportGridCopy } from "../../../../i18n/lanes/brand-v3-import-grid";
+import { depositNote, firstMonthNote, openingNote } from "../../../../i18n/lanes/import-notes";
 import { csvDocument, readSpreadsheet } from "../../../../lib/spreadsheet";
 import { desktopStore, gateMode, type GateMode } from "../../../../lib/b058-desktop-gate";
 import {
-  applyColumnFix, applySuggestion, cellKey, commitGridCell, commitOutcome, currentTable, cursorAfterSuggestion, focusGridCell, gridSummary,
+  applyColumnFix, applySuggestion, cellKey, commitGridCell, commitOutcome, currentTable, cursorAfterSuggestion, focusGridCell, gridSummary, rowStanding,
   moveCell, moveGridCell, parseImportTable, rebaseCursor, refocusGridCell, rowsToCheck, skippedRowsCsv, type GridAt, type GridCursor, type GridRow, type GridState, type GridYellow,
 } from "../../../../lib/b058-import-grid";
 import { loadGridFile, previewInBatches } from "../../../../lib/b058-import-grid-io";
 import {
-  fieldLabel, ignoredNationalIdHeaders, templateHeaders,
+  fieldLabel, ignoredNationalIdHeaders, openingBalanceRows, templateHeaders,
   type ImportField, type ImportIssue, type ImportRequestRow, type ImportResult,
 } from "../../../../server/owner-import";
 import type { ImportRegion } from "../../../../server/import-region";
@@ -31,18 +32,18 @@ import {
 const DESKTOP = typeof window === "undefined" ? desktopStore(undefined) : desktopStore(window);
 const ACCEPT = ".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/*,.pdf,application/pdf";
 
-type GateProps = { detailsEnabled?: boolean; region?: ImportRegion | null };
+type GateProps = { detailsEnabled?: boolean; region?: ImportRegion | null; bills?: boolean };
 
 export function ImportGridGate(props: GateProps) {
   return <ImportGate mode={gateMode(useSyncExternalStore(DESKTOP.subscribe, DESKTOP.getSnapshot, DESKTOP.getServerSnapshot))} {...props} />;
 }
 
 /** What each gate decision mounts: pending → skeleton only; phone → the notice only; desktop → the grid app. */
-export function ImportGate({ mode, detailsEnabled = false, region = null }: GateProps & { mode: GateMode }) {
+export function ImportGate({ mode, detailsEnabled = false, region = null, bills = false }: GateProps & { mode: GateMode }) {
   const locale = useLocale();
   if (mode === "pending") return <ImportGateSkeleton />;
   if (mode === "phone") return <ImportPhoneNotice locale={locale} onCopy={copyPageLink} />;
-  return <ImportGridApp detailsEnabled={detailsEnabled} region={region} />;
+  return <ImportGridApp detailsEnabled={detailsEnabled} region={region} bills={bills} />;
 }
 
 /** 「複製連結」: this page's URL to the clipboard. Nothing is sent anywhere (no SMS, 0 outbound). */
@@ -62,7 +63,7 @@ type Phase =
   | { kind: "done"; imported: number; skipped: number };
 type Loaded = { fileName: string; source: string[][]; rowNumbers: number[]; signature: string };
 
-export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: boolean; region: ImportRegion | null }) {
+export function ImportGridApp({ detailsEnabled, region, bills = false }: { detailsEnabled: boolean; region: ImportRegion | null; bills?: boolean }) {
   const locale = useLocale();
   const t = useT();
   const c = brandV3ImportGridCopy(locale);
@@ -80,6 +81,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [doneRows, setDoneRows] = useState<GridRow[]>([]);
+  const [added, setAdded] = useState<GridRow[]>([]);
   const guard = useRef(false);
   const tableRef = useRef<HTMLDivElement>(null);
   // The current file load; aborted by a newer load and when the gate unmounts the grid (Codex r1 SHOULD 3).
@@ -93,7 +95,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   }) : { rows: [], missing: [], ignored: [] }, [loaded, table, detailsEnabled, grid.mapping, grid.pending, region, verdicts, fieldName]);
   const summary = useMemo(() => gridSummary(parsed.rows, grid.reviewed), [parsed.rows, grid.reviewed]);
   const headers = loaded?.source[0] ?? [];
-  const visibleRows = mode === "fix" ? summary.needsWork : parsed.rows;
+  const visibleRows = mode === "fix" ? parsed.rows.filter(row => rowStanding(row, grid.reviewed).needsWork || row.notices.length > 0) : parsed.rows;
 
   // The server preview (B-006 no-repeat and conflict rules) for rows whose current content has no verdict yet.
   const [previewFailed, setPreviewFailed] = useState(false);
@@ -286,6 +288,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
       // X, Y and the download come from the commit response (B-006: a row already stored is skipped, not imported).
       const outcome = commitOutcome(rows, summary.skipped, result);
       setDoneRows(outcome.skipped);
+      setAdded(outcome.added);
       setNotice("");
       setPhase({ kind: "done", imported: outcome.imported, skipped: outcome.skippedCount });
     } catch {
@@ -304,13 +307,17 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   if (phase.kind === "error") {
     return <ImportErrorView locale={locale} fileName={phase.fileName} notice={phase.notice} picker={picker} onRetry={() => { if (file) void loadFile(file); }} />;
   }
+  const leaseNotes = (rows: GridRow[], done: boolean) => !bills ? [] : [depositNote(locale, rows.filter(row => row.openDeposit).length),
+    firstMonthNote(locale, rows.filter(row => row.fullFirstMonth).map(row => loaded?.rowNumbers[row.index + 1] ?? row.line), done)].filter(Boolean);
+  const openingNotice = openingNote(locale, openingBalanceRows(table), phase.kind === "done");
   if (phase.kind === "done") {
-    return <ImportDoneView locale={locale} imported={phase.imported} skipped={phase.skipped} onDownload={() => downloadSkipped(doneRows)} />;
+    return <ImportDoneView locale={locale} notice={openingNotice} notes={leaseNotes(added, true)} imported={phase.imported} skipped={phase.skipped} onDownload={() => downloadSkipped(doneRows)} />;
   }
 
   const ignoredHeaders = ignoredNationalIdHeaders(headers);
   const notices = [
     ...(ignoredHeaders.length ? [t("im_ignored", { cols: ignoredHeaders.join("、") })] : []),
+    ...(openingNotice ? [openingNotice] : []),
     ...(parsed.missing.length ? [t("im_map_miss", { n: parsed.missing.length })] : []),
     ...(previewFailed ? [t("i_generic")] : []),
     ...(notice ? [notice] : []),
@@ -318,6 +325,7 @@ export function ImportGridApp({ detailsEnabled, region }: { detailsEnabled: bool
   return <div ref={tableRef}>
     <ImportGridView locale={locale} headers={headers} mapping={grid.mapping} pending={grid.pending} ignored={parsed.ignored}
       rows={parsed.rows} reviewed={grid.reviewed} mode={mode} focus={cursor.focus} peek={peek} draft={cursor.draft} dialog={dialog} notices={notices}
+      notes={leaseNotes(summary.importable, false)}
       counts={{ total: summary.total, needsWork: summary.needsWork.length, importable: summary.importable.length, skipped: summary.skipped.length }}
       canConfirm={!busy && summary.importable.length > 0 && summary.waiting === 0}
       fieldName={fieldName} reason={reason}

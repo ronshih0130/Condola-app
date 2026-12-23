@@ -1,0 +1,4 @@
+{
+  "addOnly": true,
+  "reason": "MGT-220-AC2 (CoS 2026-12-23): one new private table, app.utility_reviews, for a 試算 of a month that is already registered. RLS without policies; only service_role may select, insert and delete. No other table, function, trigger, data or flag changes."
+}

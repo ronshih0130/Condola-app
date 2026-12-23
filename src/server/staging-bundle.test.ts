@@ -12,6 +12,8 @@ test("the staging tarball contains the scheduled worker entry and the OpenNext w
     mkdirSync(path.join(root, "public/fonts"), { recursive: true });
     mkdirSync(path.join(root, "src/server/fonts"), { recursive: true });
     writeFileSync(path.join(root, "custom-worker.mjs"), readFileSync("custom-worker.mjs"));
+    copyFileSync("cold-start.mjs", path.join(root, "cold-start.mjs"));
+    copyFileSync("stale-form.mjs", path.join(root, "stale-form.mjs"));
     copyFileSync(
       "public/fonts/DroidSansFallback-subset.ttf",
       path.join(root, "public/fonts/DroidSansFallback-subset.ttf"),
@@ -31,6 +33,8 @@ test("the staging tarball contains the scheduled worker entry and the OpenNext w
     });
     const names = execFileSync("tar", ["-tzf", out], { encoding: "utf8" });
     assert.match(names, /^\.\/custom-worker\.mjs$/m);
+    assert.match(names, /^\.\/cold-start\.mjs$/m);
+    assert.match(names, /^\.\/stale-form\.mjs$/m);
     assert.doesNotMatch(names, /^\.\/id-purge-cron\.mjs$/m);
     assert.match(names, /^\.\/\.open-next\/worker\.js$/m);
     assert.match(names, /^\.\/public\/fonts\/DroidSansFallback-subset\.ttf$/m);
@@ -70,4 +74,10 @@ test("B137 runtime encryption key is registered without bundling its value", () 
   }
   assert.match(readFileSync("scripts/cf-deploy-staging.sh", "utf8"), /unset DATABASE_URL[\s\S]*?LINE_RECIPIENT_ENCRYPTION_KEY/);
   assert.match(readFileSync(".env.example", "utf8"), /^# LINE_RECIPIENT_ENCRYPTION_KEY /m);
+});
+
+test("no env uploads source maps: Cloudflare refuses a version whose maps are larger than 60 MiB", () => {
+  const worker = readFileSync("wrangler.jsonc", "utf8");
+  assert.deepEqual(worker.match(/"upload_source_maps"\s*:\s*\w+/g), ['"upload_source_maps": false'], "set once, for every env");
+  assert.ok(worker.indexOf('"upload_source_maps"') < worker.indexOf('"env": {'), "at the top level, which every env inherits");
 });

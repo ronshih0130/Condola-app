@@ -1,8 +1,8 @@
-// Cron calls scheduled(): reminders and LINE pushes at 09:00 Asia/Taipei, the ID-photo
-// purge at 03:00, all as OpenNext routes.
-// Keep this entry under 4 KB, with no database driver. The TTFs are Wrangler Data
-// modules for the watermark code (no filesystem here).
+// Cron calls scheduled(): reminders and LINE pushes at 09:00 Asia/Taipei, ID-photo purge at 03:00.
+// Keep this entry under 4 KB, with no database driver.
 import { default as handler } from "./.open-next/worker.js";
+import { coldStart } from "./cold-start.mjs";
+import { staleForms } from "./stale-form.mjs";
 import cjkFont from "./public/fonts/DroidSansFallback-subset.ttf";
 import latinFont from "./src/server/fonts/DejaVuSans.ttf";
 
@@ -20,7 +20,7 @@ function siteRequest(env, pathname) {
 }
 
 // PLT-34: writing this host's condola_org also expires a .condola.app copy.
-// Next's own cookie API keeps one Set-Cookie per name.
+// Next's cookie API keeps one Set-Cookie per name.
 async function site(request, env, ctx) {
   const response = await handler.fetch(request, env, ctx);
   if (env.CONDOLA_ENV === "production" && response.headers.getSetCookie()
@@ -30,8 +30,8 @@ async function site(request, env, ctx) {
   return response;
 }
 
-const worker = {
-  fetch: site,
+const worker = coldStart({
+  fetch: staleForms(site),
   async scheduled(controller, env, ctx) {
     const secret = env.CRON_SECRET || "";
     if (controller.cron === REMINDER_CRON) {
@@ -96,8 +96,8 @@ const worker = {
       }
     })());
   },
-};
+});
 
 export default worker;
 
-// Don't re-export handler.DOQueueHandler: it is undefined, so workerd won't start.
+// Don't re-export handler.DOQueueHandler: undefined, workerd won't start.

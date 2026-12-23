@@ -1,0 +1,2 @@
+node --import tsx --test --test-force-exit
+src/server/mgt224.test.tsx

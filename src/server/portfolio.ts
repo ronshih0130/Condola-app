@@ -516,6 +516,8 @@ export type PropertyElectricityInput = {
   bill: string;
   usage: string;
   rate: string;
+  /** The last bill as the page showed it when it was opened. Missing: the page is from before it was sent along. */
+  opened?: { bill: string; usage: string };
 };
 
 function electricityChoice(value: string): { meterSplit: "none" | "even" | "days_occupied" | "sub_meter"; method: string; rate: boolean } | null {
@@ -529,15 +531,31 @@ function electricityChoice(value: string): { meterSplit: "none" | "even" | "days
   throw new FlowError("errors.required");
 }
 
-function optionalMajor(raw: string) {
+function optionalMajor(raw: string, field: string) {
   const text = raw.trim();
   if (!text) return null;
   const value = Number(text);
-  if (!Number.isFinite(value) || value < 0) throw new FlowError("errors.amount");
+  if (!Number.isFinite(value) || value < 0) throw new FlowError("errors.amount", { field });
   return value;
 }
 
-/** Taipower number, split, and bill fields. Blank bill fields leave existing bills alone. */
+/** The page shows the last bill of any month. Only what the person changed is registered, never the last bill again for this month.
+ * Refused when another bill became the last one since the page was opened: the unchanged half would still be the older bill's. */
+async function billToRegister(client: Client, orgId: string, meterId: string, typed: { bill: number; usage: number }, opened: PropertyElectricityInput["opened"]) {
+  const shown = opened && (opened.bill.trim() === "" ? null : { bill: Number(opened.bill), usage: Number(opened.usage) });
+  if (shown && shown.bill === typed.bill && shown.usage === typed.usage) return false;
+  // As propertyEditor reads it. Two bills can end on the same day; the page may have shown either.
+  const { rows: last } = await client.query<{ amount: string; usage: string }>(
+    `SELECT total_amount_minor::text AS amount, total_usage::text AS usage FROM utility_bills
+      WHERE org_id = $1 AND meter_id = $2 AND period_end = (SELECT max(period_end) FROM utility_bills WHERE meter_id = $2)`, [orgId, meterId]);
+  const isLast = (figures: { bill: number; usage: number }) => last.some((row) => Number(row.amount) === toMinor(figures.bill) && Number(row.usage) === figures.usage);
+  if (isLast(typed)) return false;
+  const current = shown === undefined ? false : shown === null ? last.length === 0 : isLast(shown);
+  if (!current) throw new FlowError("errors.taipowerBillChanged", { field: "bill" });
+  return true;
+}
+
+/** Taipower number, split, and bill fields. Blank or unchanged bill fields leave existing bills alone. */
 async function savePropertyElectricity(
   client: Client,
   session: Session,
@@ -550,11 +568,11 @@ async function savePropertyElectricity(
   const split = choice?.meterSplit ?? "none";
   const billRaw = input.bill.trim();
   const usageRaw = input.usage.trim();
-  if ((billRaw === "") !== (usageRaw === "")) throw new FlowError("errors.amount");
-  const bill = optionalMajor(billRaw);
+  if ((billRaw === "") !== (usageRaw === "")) throw new FlowError("errors.required", { field: billRaw === "" ? "bill" : "usage" });
+  const bill = optionalMajor(billRaw, "bill");
   const usage = usageRaw === "" ? null : Number(usageRaw);
-  if (usage !== null && (!Number.isFinite(usage) || usage <= 0)) throw new FlowError("errors.amount");
-  const rate = choice && !choice.rate ? null : optionalMajor(input.rate);
+  if (usage !== null && (!Number.isFinite(usage) || usage <= 0)) throw new FlowError("errors.amount", { field: "usage" });
+  const rate = choice && !choice.rate ? null : optionalMajor(input.rate, "rate");
   const any = Boolean(serial || choice || bill !== null || rate !== null);
   const unit = await maybe<{ id: string }>(
     client,
@@ -603,7 +621,7 @@ async function savePropertyElectricity(
       [meter.id, serial, split, rateSource, rateMinor, session.orgId],
     );
   }
-  if (bill !== null && usage !== null) {
+  if (bill !== null && usage !== null && await billToRegister(client, session.orgId, meterId, { bill, usage }, input.opened)) {
     await client.query(
       `INSERT INTO utility_bills (
          org_id, meter_id, provider, period_start, period_end, currency, total_amount_minor, total_usage, entered_by
@@ -637,6 +655,8 @@ async function savePropertyElectricity(
   }
 }
 
+/** MGT-223: 地址 and 屋主 may both be skipped when a property is made, so an edit may leave them out too. One that is
+ * already there can't be emptied. A refusal carries the form's field name. */
 export async function updateProperty(
   session: Session,
   propertyId: string,
@@ -651,14 +671,15 @@ export async function updateProperty(
 ) {
   session = await guardEffectiveSession(session, "props.edit");
   assertPerm(session, "props.edit");
-  if (!input.name.trim() || !input.street.trim() || !input.ownerContactId) throw new FlowError("errors.required");
+  if (!input.name.trim()) throw new FlowError("errors.required", { field: "name" });
   await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
     const target = await lockArchiveAncestry(client, session.orgId, {kind:"property",id:propertyId}, true);
     await assertCurrentArchiveCaller(client,session);
     if (target.propertyArchived) throw new FlowError("errors.notFound");
-    const property = await maybe<{ country_code: string; currency: string }>(
+    const property = await maybe<{ country_code: string; currency: string; has_address: boolean }>(
       client,
-      `SELECT country_code, currency FROM properties WHERE id = $1 AND org_id = $2 AND archived_at IS NULL`,
+      `SELECT country_code, currency, btrim(concat(address->>'street', address->>'line')) <> '' AS has_address
+         FROM properties WHERE id = $1 AND org_id = $2 AND archived_at IS NULL`,
       [propertyId, session.orgId],
     );
     if (!property) throw new FlowError("errors.notFound");
@@ -666,25 +687,40 @@ export async function updateProperty(
     const city = input.city.trim();
     const district = input.district.trim();
     const street = input.street.trim();
-    const display = country === "TW" ? typedAddressDisplay(city, district, street) : [street, city, district].filter(Boolean).join(", ");
-    await client.query(
-      `UPDATE properties
-          SET name = $3,
-              address = address || $4::jsonb,
-              address_display = $5,
-              updated_at = now()
-        WHERE id = $1 AND org_id = $2`,
-      [propertyId, session.orgId, input.name.trim(), JSON.stringify({ country, city, district, street }), display],
-    );
-    await client.query(`UPDATE property_owners SET is_primary = false WHERE property_id = $1 AND owner_contact_id <> $2`, [
-      propertyId,
-      input.ownerContactId,
-    ]);
-    await keepOrEnsureOwner(client, session.orgId, propertyId, input.ownerContactId);
-    await client.query(
-      `UPDATE property_owners SET is_primary = true WHERE property_id = $1 AND owner_contact_id = $2`,
-      [propertyId, input.ownerContactId],
-    );
+    if (!street && (city || district || property.has_address)) throw new FlowError("errors.required", { field: "street" });
+    if (street) {
+      const display = country === "TW" ? typedAddressDisplay(city, district, street) : [street, city, district].filter(Boolean).join(", ");
+      await client.query(
+        `UPDATE properties
+            SET name = $3,
+                address = address || $4::jsonb,
+                address_display = $5,
+                updated_at = now()
+          WHERE id = $1 AND org_id = $2`,
+        [propertyId, session.orgId, input.name.trim(), JSON.stringify({ country, city, district, street }), display],
+      );
+    } else {
+      await client.query(`UPDATE properties SET name = $3, updated_at = now() WHERE id = $1 AND org_id = $2`,
+        [propertyId, session.orgId, input.name.trim()]);
+    }
+    try {
+      if (input.ownerContactId) {
+        await client.query(`UPDATE property_owners SET is_primary = false WHERE property_id = $1 AND owner_contact_id <> $2`, [
+          propertyId,
+          input.ownerContactId,
+        ]);
+      }
+      await ensureOwnerOrKeepEmpty(client, session.orgId, propertyId, input.ownerContactId);
+    } catch (error) {
+      if (error instanceof FlowError) throw new FlowError(error.key, { ...error.vars, field: "ownerContactId" });
+      throw error;
+    }
+    if (input.ownerContactId) {
+      await client.query(
+        `UPDATE property_owners SET is_primary = true WHERE property_id = $1 AND owner_contact_id = $2`,
+        [propertyId, input.ownerContactId],
+      );
+    }
     await savePropertyElectricity(client, session, propertyId, property.currency.trim(), input.electricity);
     await assertCurrentArchiveCaller(client,session);
   }), requireOrgScope(session));

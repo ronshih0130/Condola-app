@@ -8,7 +8,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TenantRepairProgressV3, visitLead, type VisitControls } from "../components/v3/tenant/repair";
 import { TenantHomeV3 } from "../components/v3/tenant/home";
-import { keptVisit, newRepairLabels } from "../components/v3/tenant/repair-route";
+import { keptVisit, newRepairLabels, NewRepairError } from "../components/v3/tenant/repair-route";
 import { NewRepairVisitForm } from "../components/v3/tenant/repair-new-visit";
 import * as categoryModule from "./b128-repair-category";
 import * as errorsModule from "./errors";
@@ -38,7 +38,8 @@ test("TEN-56-AC1: slots are the three kinds in canonical order; 在家 needs one
   assert.equal(visitFormInput("home", []), "required");
   assert.equal(visitFormInput(null, ["weekend"]), "required");
   assert.equal(visitFormInput("", []), "required");
-  assert.deepEqual(visitFormInput("authorised_entry", []), { choice: "authorised_entry", slots: [] });
+  // Spec-Change: MGT-205-AC9 (CoS 2026-12-22): 授權進入 is not offered on the tenant's form until somebody can be named to open the door.
+  assert.equal(visitFormInput("authorised_entry", []), "invalid");
   assert.equal(visitFormInput("phone", ["weekend"]), "invalid", "no phone option (Ron chose two)");
   assert.equal(visitFormInput("home", ["weekend", "x"]), "invalid");
   assert.equal(sheetSlots([]), "required");
@@ -92,7 +93,7 @@ test("TEN-56-AC4 / AC9 (r2 #1): steps — 約好時間 current and unfinished wh
 
 // ---------- RT-REPAIR markup ----------
 
-const controls = (sheet: VisitControls["sheet"] = null): VisitControls => ({ sheet, requestId: "rq", respond: "/respond" as never, withdraw: "/withdraw" as never });
+const controls = (sheet: VisitControls["sheet"] = null): VisitControls => ({ sheet, requestId: "rq", respond: "/respond" as never, withdraw: "/withdraw" as never, chooseAgain: "/again" as never, changeAnswer: "/change" as never });
 const when = { date: "11/21（六）", time: "14:00" };
 function progress(status: string, visit: TenantRepairProgress["visit"]): TenantRepairProgress {
   const stage = repairStage(status)!;
@@ -189,7 +190,7 @@ test("PR-008: the repair view reads visits only with tenant_visit ON; OFF is the
     appointmentId: A1, start: START, end: null, timezone: "Asia/Taipei" };
   let reads = 0;
   const deps = (on: boolean) => ({ repairs: (async () => [row]) as never, detail: (async () => detail) as never, recovery: (async () => null) as never,
-    visitFlag: (async () => on) as never, visits: (async () => { reads++; return [visit]; }) as never });
+    shared: (async () => []) as never, visitFlag: (async () => on) as never, recorded: async () => null, visits: (async () => { reads++; return [visit]; }) as never });
   const off = await tenantRepairView(session, "lease", T1, deps(false));
   assert.ok(off.state === "progress" && !("visit" in off.repair));
   assert.deepEqual(off.state === "progress" && off.repair.steps.map(s => s.id), ["reported", "dispatched", "working", "done"]);
@@ -201,15 +202,17 @@ test("PR-008: the repair view reads visits only with tenant_visit ON; OFF is the
   assert.equal((await tenantRepairView(session, "lease", undefined, deps(true))).state === "list" && (await tenantRepairView(session, "lease", undefined, deps(true)) as { visitsOn?: true }).visitsOn, true);
 });
 
-const labels = newRepairLabels(((key: string) => key) as never, "zh-TW");
-test("TEN-56-AC1 RT-REPAIR-NEW (tenant_visit ON): today's fields, then the visit section (radios, note, three slot checkboxes, request id), then 送出報修", () => {
+const labels = newRepairLabels(((key: string) => key) as never, "zh-TW", "安居物業");
+test("TEN-56-AC1 RT-REPAIR-NEW (tenant_visit ON): today's fields, then the visit section (在家, whom to ask, three slot checkboxes, request id), then 送出報修", () => {
   const on = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease-a" requestId={A1} action={(async () => null) as never} labels={labels} />);
   assert.match(on, /^<form data-testid="repair-new-visit" action="[^"]*"><input type="hidden" name="leaseId" value="lease-a"\/><h3>i_repair_new<\/h3><div class="fg" data-testid="repair-category">/);
   // Spec-Change: stories.md Round 25 TEN-56-AC11 replaces the v3 category select.
   assert.match(on, /<legend class="f">類別（選填）<\/legend>/);
   assert.deepEqual([...on.matchAll(/class="t-rp-category-chip" aria-pressed="false">([^<]+)</g)].map(m => m[1]), ["漏水", "電力", "冷氣", "熱水器", "門鎖", "其他"]);
   assert.match(on, /<fieldset class="fg t-rp-visit" data-testid="repair-visit"><legend class="f">師傅來的時候<\/legend><input type="hidden" name="requestId" value="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"\/>/);
-  assert.match(on, /<input type="radio" required="" name="visit" value="home"\/> 我會在家，請先與我約定時間<\/label><label class="t-rp-option"><input type="radio" required="" name="visit" value="authorised_entry"\/> 我不在也可以進來（授權進入）<\/label><p class="t-rp-muted">僅限此件報修，可隨時取消。<\/p>/);
+  // Spec-Change: MGT-205-AC9 (CoS 2026-12-22): 在家 is the only choice, so there are no radios; the form says whom to ask instead.
+  assert.match(on, /<input type="hidden" name="visit" value="home"\/><p>我會在家，請先與我約定時間<\/p><p class="t-rp-muted">如到訪時無人在家，請聯絡安居物業安排。<\/p><\/fieldset>/);
+  assert.doesNotMatch(on, /type="radio"|authorised_entry|授權進入/);
   assert.match(on, /<legend class="f">方便的時段（可以多選）<\/legend>/);
   assert.deepEqual(pillsOf(on).map(([label, value, checked]) => `${label}:${value}:${checked}`), ["平日白天:weekday_day:false", "平日晚上:weekday_evening:false", "週末:weekend:false"]);
   assert.match(on, /<\/fieldset><button class="btn pri block" type="submit" data-testid="submit-repair">i_submit_repair<\/button><\/form>/);
@@ -252,6 +255,17 @@ const filled = () => {
   return form;
 };
 
+test("a refused 新增報修 says why, with the company's name and no retry: moved out, or never lived there", () => {
+  for (const [locale, error, text] of [["zh-TW", "errors.repairMovedOut", "依安居物業的紀錄，你已搬離此處，因此無法新增報修。如有需要，請聯絡安居物業。先前的報修和訊息仍可查看。"],
+    ["zh-TW", "errors.repairNotLiving", "只有目前住在此處的租客可以新增報修。如有需要，請聯絡安居物業。"],
+    ["en", "errors.repairNotLiving", "Only tenants who currently live here can report a repair. If you need help, please contact 安居物業."]] as const) {
+    const out = renderToStaticMarkup(<NewRepairVisitForm leaseId="lease-a" requestId={A1} action={(async () => null) as never} labels={newRepairLabels(((key: string) => key) as never, locale, "安居物業")}
+      initial={{ error, attempt: 1, draft: null } as never} />);
+    assert.ok(out.includes(`data-testid="repair-visit-failed"><p>${text}</p></div>`), error);
+    assert.equal(renderToStaticMarkup(<NewRepairError t={((key: string) => key) as never} error={error} locale={locale} company="安居物業" />).replace(/<[^>]+>/g, ""), text, "the form without visits");
+  }
+});
+
 test("GS-02 failed 新增報修: the action returns the typed draft; the form comes back with every value kept and 「再試一次」", async () => {
   let created = 0;
   const { actions, redirects } = compileActions({
@@ -270,8 +284,8 @@ test("GS-02 failed 新增報修: the action returns the typed draft; the form co
   assert.match(out, /name="repairCategory" value=""/, "legacy draft has no R25 category");
   assert.match(out, /name="title"[^>]*value="浴室天花板滴水"/);
   assert.match(out, /<textarea class="inp" name="description">越來越嚴重。<\/textarea>/);
-  const radios = [...out.matchAll(/<input type="radio"([^>]*)\/>/g)].map(m => `${/value="(\w+)"/.exec(m[1])![1]}:${/ checked=""/.test(m[1])}`);
-  assert.deepEqual(radios, ["home:true", "authorised_entry:false"]);
+  // Spec-Change: MGT-205-AC9 (CoS 2026-12-22): one choice, no radios.
+  assert.match(out, /<input type="hidden" name="visit" value="home"\/>/);
   assert.deepEqual(pillsOf(out).map(([, value, checked]) => `${value}:${checked}`), ["weekday_day:false", "weekday_evening:true", "weekend:true"]);
   assert.match(out, new RegExp(`name="requestId" value="${A1}"`), "the retry reuses the same request id");
   // a missing slot is the required-fields line, with the draft kept and no retry button
@@ -357,6 +371,12 @@ test("RT-HOME (TEN-56-AC3): a time question is the card line with 「去確認�
 test("P52: every zh-TW string is verbatim from the approved frames / stories / TEN-56-AC9 (hub 6d2e469)", () => {
   assert.deepEqual(zh, {
     visitLabel: "師傅來的時候", home: "我會在家，請先與我約定時間", entry: "我不在也可以進來（授權進入）", entryNote: "僅限此件報修，可隨時取消。",
+    // Spec-Change: MGT-205-AC9 (CoS 2026-12-22).
+    nobodyHome: "如到訪時無人在家，請聯絡{company}安排。",
+    // Spec-Change: adopted by the CoS 2026-12-22: a new repair by somebody who has moved out is refused.
+    movedOut: "依{company}的紀錄，你已搬離此處，因此無法新增報修。如有需要，請聯絡{company}。先前的報修和訊息仍可查看。",
+    // Spec-Change: adopted, Design 2026-12-23: the same place, somebody who never lived there, such as a guarantor.
+    notLiving: "只有目前住在此處的租客可以新增報修。如有需要，請聯絡{company}。",
     slotsLabel: "方便的時段（可以多選）", slots: { weekday_day: "平日白天", weekday_evening: "平日晚上", weekend: "週末" }, sentHome: "我會在家，請先與我約定時間",
     question: "師傅想 {date} {time} 到，可以嗎？", yes: "可以", change: "換個時間", changeHint: "「換個時間」會從你勾的時段（{slots}）再挑一個。", slotJoin: "、",
     changeSheetLine: "請從你方便的時段挑選，師傅會再提出時間。", send: "送出", notNow: "先不要", agreed: "師傅將於 {date} {time} 到場。",
@@ -429,6 +449,49 @@ test("B-088 parity (r1 NIT): createTicket without a visit runs the pinned baseli
     assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
     stripped = stripped.replace(line, "");
   }
+  // Spec-Change: MGT-205-AC1 / AC5 (CoS 2026-12-22). Remove only the optional staff branch that says whose repair it is and records the
+  // answer (each line exactly once); without it every statement and parameter is the baseline's. DB behaviour: staff-visit-answer.integration.test.ts.
+  for (const line of [
+    "  reporter?: StaffReporter,\n",
+    "  // MGT-205 (AC1, AC5): only the staff 3.0 forms say whose repair it is and when that tenant is home; without it, nothing changes.\n",
+    "  if (reporter && session.kind !== \"staff\") throw new FlowError(\"errors.forbidden\");\n",
+    "    if (reporter) await recordStaffReporterOn(client, session, ticket.id, reporter);\n",
+  ]) {
+    assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
+    stripped = stripped.replace(line, "");
+  }
+  // Spec-Change: CoS 2026-12-22; Design 2026-12-23. Remove only the check that somebody who doesn't live there reports nothing new
+  // (exactly once). It reads one yes or no before the repair, and only when it refuses whether they ever lived there; DB behaviour: visit-choice-after-reopen.integration.test.ts.
+  for (const line of [
+    "      // Somebody who has moved out reports nothing new; the insert policy says the same. First: after a terminated lease they can't read the home either.\n",
+    "      if (!(await one<{ ok: boolean }>(client, `SELECT app.tenant_lives_there($1) AS ok`, [input.leaseId])).ok) {\n" +
+      "        // A guarantor never lived there, so the sentence about moving out isn't theirs.\n" +
+      "        const { lived } = await one<{ lived: boolean }>(client, `SELECT EXISTS (SELECT 1 FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id\n" +
+      "          WHERE lp.lease_id = $1 AND c.user_id = $2 AND lp.role IN ('primary','co_tenant','occupant')) AS lived`, [input.leaseId, session.userId]);\n" +
+      "        throw new FlowError(lived ? \"errors.repairMovedOut\" : \"errors.repairNotLiving\");\n" +
+      "      }\n",
+  ]) {
+    assert.equal(stripped.split(line).length, 2, `exactly one ${JSON.stringify(line)}`);
+    stripped = stripped.replace(line, "");
+  }
+  // Spec-Change: MGT-204-AC10 (CoS 2026-12-23). Remove only the question, right after the tenant's insert, whether staff took this person off
+  // the lease while the insert waited (exactly once); a no refuses the repair. DB behaviour: mgt204-add-cotenant.integration.test.ts.
+  const stillTenant = "      // MGT-204-AC10: the insert waits while staff take this person off the lease. Whoever reported a repair can open it, so ask again.\n" +
+    "      if (!(await one<{ ok: boolean }>(client, `SELECT app.is_lease_tenant($1) AS ok`, [input.leaseId])).ok) throw new FlowError(\"errors.forbidden\");\n";
+  assert.equal(stripped.split(stillTenant).length, 2);
+  assert.ok(head.indexOf(stillTenant) > head.indexOf("INSERT INTO maintenance_tickets") && head.indexOf(stillTenant) < head.indexOf("app.note_ticket_opened"),
+    "asked in the tenant's half only, after the insert and before anything else is written");
+  stripped = stripped.replace(stillTenant, "");
+  // Spec-Change: the next number is read on the transaction's own connection, so a report never holds one connection while it waits for a second.
+  assert.equal(stripped.split("await nextTicketNumber(client, lease.org_id)").length, 2);
+  stripped = stripped.replace("await nextTicketNumber(client, lease.org_id)", "await nextTicketNumber(lease.org_id)");
+  // Spec-Change: staff take the company's number lock before they read the number, as the tenant's half does; nothing else in their half changes.
+  const staffLock = "    // The tenant's form and the helper wait at this lock too: without it, two repairs saved at the same moment read the same number and the later one is refused.\n" +
+    "    await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`tickets:${session.orgId}`]);\n";
+  assert.equal(stripped.split(staffLock).length, 2);
+  assert.ok(head.indexOf(staffLock) > head.indexOf("app.b074_photo_repair_lookup") && head.indexOf(staffLock) < head.indexOf("coalesce(max(ticket_number), 1000)"),
+    "the lock comes after the look for an earlier attempt and before the number is read");
+  stripped = stripped.replace(staffLock, "");
   assert.equal(stripped, base, "every other character of createTicket (all SQL text and parameters) equals the baseline");
   assert.ok(head.indexOf("if (visit) await recordInitialVisitOn") > head.indexOf("app.note_ticket_opened") && head.indexOf("if (visit) await recordInitialVisitOn") < head.indexOf("tryoutOrgId: lease.org_id"),
     "the visit write sits only in the tenant branch, after the opening comment");

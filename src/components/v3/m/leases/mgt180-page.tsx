@@ -1,6 +1,7 @@
 import { mgt190 } from "../../../../i18n/lanes/brand-v3-mgt190";
 import { actionCancelLease } from "../../../../server/mgt190-action";
 import { CancelLease } from "./mgt180-cancel";
+import { InviteLanding } from "./invite-landing";
 import React, { Suspense } from "react";
 import Link from "@/components/link";
 import { notFound, redirect } from "next/navigation";
@@ -21,6 +22,7 @@ import { realEmailLaneEnabled } from "../../../../server/real-email-lane";
 import { receiptsEnabled, readReceipts } from "../../../../server/b011-receipts";
 import { loadR3mo, r3moEnabled } from "../../../../server/b011-r3mo";
 import { readHandover } from "../../../../server/handover";
+import { tenantsWithoutRentReminder } from "../../../../server/rent-reminder-left-out";
 import { mgt180RenewalFacts } from "../../../../server/mgt180-old-routes";
 import { canReviewId, loadLeaseIdCheck } from "../../../../server/id-docs";
 import { taipeiStamp } from "../../../../server/id-crypto";
@@ -39,6 +41,12 @@ import { mgt169Copy } from "../../../../i18n/lanes/brand-v3-mgt169";
 import { mgt172Copy } from "../../../../i18n/lanes/brand-v3-mgt172";
 import { mgt180Copy } from "../../../../i18n/lanes/brand-v3-mgt180";
 import { brandV3AuditCopy } from "../../../../i18n/lanes/brand-v3-r5-audit";
+import { mgt202 } from "../../../../i18n/lanes/brand-v3-mgt202";
+import { actionSaveMoveOutDate } from "../../../../server/move-out-date-action";
+import { MoveOutForm } from "./move-out-form";
+import { coTenantBlockText, mgt204Copy } from "../../../../i18n/lanes/brand-v3-mgt204";
+import { actionAddCoTenant, actionCoTenantOptions, actionRemoveCoTenant } from "../../../../server/cotenants-action";
+import { AddCoTenantDialog, RemoveCoTenantDialog } from "./cotenants";
 import { actionCorrectImportedLease } from "../../../../server/imported-lease-terms-action";
 import { ImportedLeaseTermsBlocked, ImportedLeaseTermsForm } from "./mgt201-form";
 import { InviteCardV3 } from "../invite-card";
@@ -58,11 +66,11 @@ import { SettlementEditor } from "../../settlement-r3mo/editor";
 import { AuditError, entryText } from "../settings/audit";
 import { mgt180CanMessage, mgt180Crumb, mgt180EmptyBills, mgt180IsNavigation, mgt180LineOne, mgt180LineTwo, mgt180Room, mgt180Route, mgt180SigningAtTop,
   mgt180SigningLeadApplies, mgt180Tabs,
-  mgt180TermsEdit, mgt180Title, type Mgt180Tab } from "./mgt180-rules";
+  mgt180MoveOutHref, mgt180TermsEdit, mgt180Title, type Mgt180Tab } from "./mgt180-rules";
 import { MGT180_SIGNING_ANCHOR, Mgt180BillsCard, Mgt180Error, Mgt180Header, Mgt180Loading, Mgt180Styles, Mgt180Successor, Mgt180TenantsCard, Mgt180TermsCard,
   mgt180MessageLabel } from "./mgt180-view";
 
-export type Mgt180Query = { saved?: string; tab?: string; created?: string; idv?: string; edit?: string; history?: string; after?: string; error?: string; changed?: string };
+export type Mgt180Query = { saved?: string; added?: string; tab?: string; created?: string; idv?: string; edit?: string; history?: string; after?: string; error?: string; changed?: string };
 
 /**
  * MGT-180 (Round 50): the Brand 3.0 lease page at /m/leases/[id]. Returns null (the host renders the shipped page,
@@ -75,7 +83,7 @@ export async function mgt180LeasePage({ session, id, query }: { session: Session
   if (!(await brandV3EnabledForOrg(session.orgId).catch(() => false))) return null;
   // Admission before any streaming, so B1-NOPERM and 404 are real responses. AC5: P-MNT, other companies and
   // non-staff get B1-NOPERM (the /m/noperm page is B1-NOPERM under brand_v3).
-  const read = await readMgt180Lease(session, id);
+  const read = await readMgt180Lease(session, id, { moveOutForm: query.edit === "moveout" });
   if (read.state === "forbidden") redirect("/m/noperm?need=props.view");
   if (read.state === "not_found") notFound();
   if (read.state !== "ready") return <><Mgt180Styles /><Mgt180Error id={id} /></>;
@@ -145,11 +153,13 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
           action={actionCancelLease} idempotencyKey={randomUUID()} />);
   }
   const title = displaySampleName(mgt180Title(lease));
+  const noReminder = route.tab === "pay" && bills.state === "ready" ? await tenantsWithoutRentReminder(viewer, id) : undefined;
   return <section className="v3-lease" data-testid="mgt180-lease" data-tab={route.tab}>
     {lease.archiveState !== "active" && <p className="v3-lease-note">{archiveCopy("zh-TW")[lease.archiveState === "inherited" ? "inherited" : "archived"]}</p>}
     <Mgt180Header id={id} crumb={mgt180Crumb({ propertyName: displaySampleName(lease.propertyName) }, name)} title={title} line={line} urgent={urgent}
+      lineLink={line?.kind === "activePast" && lease.moveOut?.act && !lease.movedOutOn ? { href: mgt180MoveOutHref(id), text: mgt202.record } : undefined}
       tenant={primary && name ? { name, href: `/m/tenants/${encodeURIComponent(primary.contactId)}` } : undefined} room={room} menu={menu} tabs={tabs} current={route.tab} />
-    {lease.cancel && <>
+    {(lease.cancel || lease.coTenants) && <>
       {/* eslint-disable-next-line @next/next/no-css-tags -- same dialog as signing, including leases without a signing card */}
       <link rel="stylesheet" href="/brand/v3/esign.css" />
     </>}
@@ -167,7 +177,7 @@ async function Mgt180Body({ id, query, read }: { id: string; query: Mgt180Query;
         signingCard={signingCard} signingV3={signingV3} paperV3={paperV3} leasesEdit={leasesEdit} depositTab={gates.deposit} settlementTab={gates.settlement} room={room}
         successor={renewal.successor} />
       : route.tab === "pay" ? bills.state === "ready"
-        ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} />
+        ? <Mgt180BillsCard id={id} bills={bills.months} payRecord={payRecord} signingComplete={mgt180EmptyBills(lease) === "none"} signingLink={signingCard} noReminder={noReminder} />
         : <Mgt180Error id={id} />
       : route.tab === "fees" ? <Fees viewer={viewer} id={id} lease={lease} leasesEdit={leasesEdit} />
       : route.tab === "deposit" ? <Deposit viewer={viewer} id={id} />
@@ -261,6 +271,27 @@ async function LeaseHistory({ viewer, id, title, after, tab }: { viewer: Session
   </section>;
 }
 
+/** MGT-204: what an administrator or manager can do on the 租客 card. The invitation cards below it follow from the row alone. */
+function coTenantChange(id: string, lease: Mgt180Lease, tenants: Mgt180Tenant[], role: string, cards: TenantInviteCard[] | null, addedId?: string) {
+  const state = lease.coTenants, copy = mgt204Copy("zh-TW");
+  if (!state) return;
+  const person = tenants.find(tenant => tenant.role === "co_tenant" && tenant.contactId === addedId);
+  const card = person && cards?.find(row => row.contactId === person.contactId)?.data;
+  const own = card?.state === "pending" || (card?.state === "none" && !card.closed);
+  return {
+    saved: person && (own ? copy.addedInvite : copy.added)(displaySampleName(person.name)),
+    add: !state.add ? undefined : state.add.blocked
+      ? <p className="v3-lease-note" data-testid="cotenant-blocked">{coTenantBlockText(state.add.blocked, role === "admin")}</p>
+      : <AddCoTenantDialog leaseId={id} paper={state.add.paper} admin={role === "admin"} idempotencyKey={randomUUID()} options={actionCoTenantOptions} action={actionAddCoTenant} />,
+    row: (tenant: Mgt180Tenant) => {
+      const can = tenant.role === "co_tenant" ? state.remove[tenant.contactId] : undefined, name = displaySampleName(tenant.name);
+      return can === "allowed" ? { below: <RemoveCoTenantDialog leaseId={id} contactId={tenant.contactId} name={name} invited={state.invited.includes(tenant.contactId)}
+          idempotencyKey={randomUUID()} action={actionRemoveCoTenant} /> }
+        : can === "joined" ? { below: <p className="v3-lease-note" data-testid="cotenant-joined">{copy.joined(name)}</p>, saysJoined: true } : null;
+    },
+  };
+}
+
 /** AC3 概要: cards side by side in the page (never nested), in the story's order, each only when it applies. */
 async function Summary({ viewer, id, query, lease, tenants, role, cards, joined, signingCard, signingV3, paperV3, leasesEdit, depositTab, settlementTab, room, successor }: {
   viewer: Session; id: string; query: Mgt180Query; lease: Mgt180Lease; tenants: Mgt180Tenant[]; role: string; cards: TenantInviteCard[] | null;
@@ -306,8 +337,10 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
   return <div className="v3-lease-cards" data-testid="mgt180-summary">
     {banner}
     {signingTop && signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>}
-    <Mgt180TenantsCard tenants={tenants} joined={manager ? joined : null} phones={manager && tenants.some(t => "phone" in t)} />
+    <Mgt180TenantsCard tenants={tenants} joined={manager ? joined : null} phones={manager && tenants.some(t => "phone" in t)}
+      change={leasesEdit ? coTenantChange(id, lease, tenants, role, cards, query.added) : undefined} />
     {manager && cards && cards.length > 0 && <section id="tenant-invite" data-lease-page={id} className="v3-invite-page v3-lease-slot" data-slot="invites">
+      <InviteLanding />
       {/* eslint-disable-next-line @next/next/no-css-tags */}
       <link rel="stylesheet" href="/brand/v3/invite-card.css" />
       {cards.map(card => <div key={`tenant:${card.contactId}:${id}`} id={`tenant-invite-${card.contactId}`} data-failed={failed.includes(card.contactId) || undefined}>
@@ -323,6 +356,9 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
               rentFrequency: lease.rentFrequency, depositMinor: lease.depositMinor }}
             depositMonths={lease.depositMonths ?? ""} depositReason={lease.depositReason ?? ""} billingEnabled={billing}
             startDate={lease.startDate ?? ""} endDate={lease.endDate ?? ""} currency={lease.currency} updatedAt={editing.version} />
+        : lease.moveOut?.form ? <MoveOutForm key={lease.moveOut.form.version} leaseId={id} facts={lease.moveOut.form} idempotencyKey={randomUUID()} action={actionSaveMoveOutDate} />
+        : query.saved === "moveout" && lease.moveOut?.act && lease.movedOutOn ? <LeaseTermsSaved text={mgt202.saved} />
+        : query.saved === "moveout-removed" && lease.moveOut?.act && !lease.movedOutOn ? <LeaseTermsSaved text={mgt202.removed} />
         : query.edit === "terms" && lease.correction ? lease.correction.facts.blocked ? <ImportedLeaseTermsBlocked blocked={lease.correction.facts.blocked} />
           : <ImportedLeaseTermsForm key={lease.correction.facts.version} leaseId={id} form={lease.correction} settlementOn={settlementTab}
               changedMeanwhile={query.changed !== undefined} idempotencyKey={randomUUID()} action={actionCorrectImportedLease} />

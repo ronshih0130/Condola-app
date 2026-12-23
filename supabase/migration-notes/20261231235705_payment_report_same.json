@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-226 (CoS 2026-12-23): a tenant's report of money that staff had already recorded is closed without paying a bill. One private table, app.payment_report_same (RLS on, SELECT for service_role only), its insert check, one function for service_role that closes the report and writes its rows together, and app.staff_report_same, which tells staff yes or no for one report. A removed report takes its rows with it; a removed recorded payment leaves the row with an empty payment, so nothing blocks a clean-up and the report doesn't turn into an ordinary rejection. No existing function, table, policy, trigger, data or flag changes. The app version before this one keeps working and shows such a report as a rejection with the sentence stored as its reason; SELECT DISTINCT org_id,report_id FROM app.payment_report_same lists them."
+}

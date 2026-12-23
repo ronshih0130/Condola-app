@@ -13,8 +13,10 @@ export type TenantPayFacts = {
   lastLast5: string | null;
   /** The property's local date (YYYY-MM-DD): the 匯款日期 default (TEN-53-AC1). */
   today: string;
-  /** TEN-52-AC3: the newest PAY_HISTORY_MONTHS months of the caller's own reports, aggregated in SQL over every report. */
+  /** TEN-52-AC3: the newest PAY_HISTORY_MONTHS bill months with a payment that counts or an own report, aggregated in SQL. */
   months: PayMonthFacts[];
+  /** TEN-52-AC3: the list holds only the caller's own payments (an occupant's always does), so the page says so. */
+  ownOnly?: boolean;
   /** Older months exist beyond the ones listed. */
   olderMonths: boolean;
   /** B-117 TEN-53-AC8: the caller's own still-waiting reports (修改／撤回 and the edit prefill), newest first. */
@@ -24,19 +26,25 @@ export type TenantPayFacts = {
   /** B-117 (PR-061 a): the TEN-51 redo reason (the lease's newest refused report, if it is the caller's own), read
    * directly so a history page full of withdrawn reports can never hide it. */
   redoReason?: string | null;
+  /** TEN-59-AC2: the bills that are no longer asked for. */
+  stopped?: StoppedBill[];
+  /** TEN-59-AC1, ended lease only: the lease's newest report was refused, is the caller's own, and nothing is waiting. */
+  canReReport?: boolean;
 };
 
 export type OwnPendingReport = { id: string; amountMinor: number; currency: string; paidOn: string; last5: string | null; reference: string | null };
 export type BillMonth = { month: string; state: "due" | "overdue" | "paid" };
+/** TEN-59-AC2: a bill the company voided, or stopped collecting after the lease ended. The amount is what is no longer asked for. */
+export type StoppedBill = { month: string; kind: "void" | "written_off"; amountMinor: number };
 export const OWN_PENDING_LIMIT = 20;
 
 /** Q38 (Round 10 batch 2; the design session confirmed Q10): the billing month's own state from its invoices (period
- * month, not draft/void, total > 0): any unpaid → 逾期未繳 when its earliest unpaid due date is before the property's
+ * month, not draft or stopped, total > 0): any unpaid → 逾期未繳 when its earliest unpaid due date is before the property's
  * today, else 待繳; all paid → 已繳清. A month with no bill has no entry (no badge). */
 export function billMonths(invoices: { status: string; total: number; balance: number; dueOn: string; periodStart: string | null }[], today: string): BillMonth[] {
   const by = new Map<string, { unpaidDue: string | null; any: boolean }>();
   for (const i of invoices) {
-    if (!i.periodStart || ["draft", "void"].includes(i.status) || !(i.total > 0)) continue;
+    if (!i.periodStart || ["draft", "void", "written_off"].includes(i.status) || !(i.total > 0)) continue;
     const month = i.periodStart.slice(0, 7), m = by.get(month) ?? { unpaidDue: null, any: false };
     m.any = true;
     if (["open", "partially_paid"].includes(i.status) && i.balance > 0 && (m.unpaidDue === null || i.dueOn < m.unpaidDue)) m.unpaidDue = i.dueOn;
@@ -46,16 +54,36 @@ export function billMonths(invoices: { status: string; total: number; balance: n
     ({ month, state: m.unpaidDue === null ? "paid" : m.unpaidDue < today ? "overdue" : "due" }));
 }
 
+/** TEN-59-AC2: one line per stopped bill, newest month first, however old: where it is left out, the page would say that all was paid. Never the reason. */
+export function stoppedBills(invoices: { status: string; balance: number; dueOn: string; periodStart: string | null }[]): StoppedBill[] {
+  return invoices.flatMap(i => (i.status === "void" || i.status === "written_off") && i.balance > 0
+    ? [{ month: (i.periodStart ?? i.dueOn).slice(0, 7), kind: i.status, amountMinor: i.balance } as StoppedBill] : []).sort((a, b) => b.month.localeCompare(a.month));
+}
+
+/** Nothing is owed or waiting and a bill was stopped: the page says that nothing is due, never that all of it was paid. */
+export function onlyStopped(pay: TenantPayState, stopped: readonly StoppedBill[] | undefined): boolean {
+  return Boolean(stopped?.length) && pay.owedMinor === null && pay.pendingMinor === 0
+    && (pay.headline.kind === "paid" || (pay.headline.kind === "none" && pay.headline.state === "nonpayable"));
+}
+
 /** 「之前的繳款」 shows this many most recent months; each line lists at most PAY_MONTH_REPORTS of its reports. */
 export const PAY_HISTORY_MONTHS = 12;
+/** An ended lease lists every month: its page is the only place left for them, and nothing is added any more. */
+export const PAY_ENDED_MONTHS = 240;
 export const PAY_MONTH_REPORTS = 20;
 
-export type PayReport = { id: string; status: "submitted" | "confirmed" | "rejected" | "reversed" | "withdrawn" | "replaced"; amountMinor: number; currency: string; paidOn: string; rejectionReason: string | null };
-/** B-117: a tenant's withdrawn (撤回) or replaced (修改) report. Never counted, never decides a month's status. */
-export const TENANT_CHANGED = ["withdrawn", "replaced"] as const;
+/** How a payment was recorded: by the caller, by staff, matched to a bank line, or reported by a roommate. */
+const RECORDED = ["own", "company", "bank", "roommate"] as const;
+export type PayRecordedBy = (typeof RECORDED)[number];
+/** One payment in one month. Only an own report has an id, and a roommate's has no day either: the server never sends them. */
+export type PayReport = { id: string | null; status: "submitted" | "confirmed" | "rejected" | "recorded" | "reversed" | "withdrawn" | "replaced"; amountMinor: number; currency: string; paidOn: string | null; rejectionReason: string | null;
+  /** MGT-226 string 8b, with status "recorded": the amount the company recorded. Absent: string 8. */
+  recordedMinor?: number; by?: PayRecordedBy };
+/** B-117: a tenant's withdrawn (撤回) or replaced (修改) report, and MGT-226: one that was already recorded. Never counted, never decides a month's status. */
+export const TENANT_CHANGED = ["withdrawn", "replaced", "recorded"] as const;
 const changed = (status: string) => (TENANT_CHANGED as readonly string[]).includes(status);
 
-/** One month (of 匯款日期) over all of the caller's own reports, computed in SQL by the reader. */
+/** One bill month over everything the caller may see in it, computed in SQL by the reader. */
 export type PayMonthFacts = {
   month: string; count: number; countedMinor: number; anySubmitted: boolean; anyConfirmed: boolean;
   newestStatus: PayReport["status"]; newestAmountMinor: number; currency: string; newestRejectedReason: string | null; reports: PayReport[];
@@ -64,9 +92,9 @@ export type PayMonthFacts = {
 };
 export type PayMonthRow = { ym: string; n: number; currencies: number; counted: string; any_submitted: boolean; any_confirmed: boolean; newest_status: string; newest_amount: string; currency: string; newest_reason: string | null;
   newest_live_status?: string | null; newest_live_amount?: string | null };
-export type PayMonthReportRow = { id: string; status: string; amount: string; currency: string; paid_on: string; rejected_reason: string | null; ym: string };
+export type PayMonthReportRow = { id: string | null; kind?: string; status: string; amount: string; currency: string; paid_on: string | null; rejected_reason: string | null; ym: string };
 
-const STATUSES = ["submitted", "confirmed", "rejected", "reversed", "withdrawn", "replaced"] as const;
+const STATUSES = ["submitted", "confirmed", "rejected", "recorded", "reversed", "withdrawn", "replaced"] as const;
 const isStatus = (v: string): v is PayReport["status"] => (STATUSES as readonly string[]).includes(v);
 const minor = (v: string) => {
   if (!/^-?\d+$/.test(v)) throw new Error("Invalid amount");
@@ -76,7 +104,7 @@ const minor = (v: string) => {
 };
 
 /** Shapes the reader's SQL rows; null (the reader answers "unavailable") on anything inconsistent, e.g. mixed currencies in a month. */
-export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[]): PayMonthFacts[] | null {
+export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[], recorded: ReadonlyMap<string, string | null> = new Map()): PayMonthFacts[] | null {
   const out: PayMonthFacts[] = [];
   try {
     for (const m of months) {
@@ -88,8 +116,13 @@ export function payMonthFacts(months: PayMonthRow[], rows: PayMonthReportRow[]):
       if (live === null && !changed(m.newest_status)) return null;
       const reports: PayReport[] = [];
       for (const r of rows.filter(x => x.ym === m.ym)) {
-        if (!isStatus(r.status) || r.currency !== m.currency || !/^\d{4}-\d{2}-\d{2}$/.test(r.paid_on)) return null;
-        reports.push({ id: r.id, status: r.status, amountMinor: minor(r.amount), currency: r.currency, paidOn: r.paid_on, rejectionReason: r.status === "rejected" ? r.rejected_reason : null });
+        const by = r.kind === undefined ? undefined : RECORDED.find(kind => kind === r.kind);
+        if (r.kind !== undefined && !by) return null;
+        const own = by === undefined || by === "own";
+        const recordedMinor = r.status === "recorded" && r.id ? recorded.get(r.id) : undefined;
+        if (!isStatus(r.status) || r.currency !== m.currency || own !== (r.id !== null)
+          || (by === "roommate" ? r.paid_on !== null : !/^\d{4}-\d{2}-\d{2}$/.test(r.paid_on ?? ""))) return null;
+        reports.push({ id: r.id, status: r.status, amountMinor: minor(r.amount), currency: r.currency, paidOn: r.paid_on, rejectionReason: r.status === "rejected" ? r.rejected_reason : null, ...(recordedMinor ? { recordedMinor: minor(recordedMinor) } : {}), ...(by ? { by } : {}) });
       }
       out.push({
         month: m.ym, count: m.n, countedMinor: minor(m.counted), anySubmitted: m.any_submitted === true, anyConfirmed: m.any_confirmed === true,
@@ -134,7 +167,8 @@ export function tenantPayState(bill: TenantHomeBill, facts: TenantHomeFacts, lea
   const restMinor = unreportedRest(owed, pendingMinor);
   let badge: PayBadge;
   switch (headline.kind) {
-    case "total_due":
+    // Only a signer knows that the total is late (MGT-204-AC7); whoever else sees the total alone doesn't (F20).
+    case "total_due": badge = { kind: facts.signerBill && bill.overdue ? "overdue" : "due" }; break;
     case "due": badge = { kind: "due" }; break;
     case "overdue": badge = { kind: "overdue" }; break;
     case "reported": badge = { kind: "sent" }; break;
@@ -155,8 +189,8 @@ export type PayHistoryStatus = PayReport["status"] | "bill_due" | "bill_overdue"
 export type PayHistoryLine = { month: string; status: PayHistoryStatus; amountMinor: number | null; currency: string; reason: string | null; count: number; reports: PayReport[] };
 
 /**
- * TEN-52-AC3 「之前的繳款」: one line per month, newest first. A report is not tied to a billing month, so the month is
- * the month of its 匯款日期 (paid_on). Status: any waiting → 等待確認; else any confirmed → 已確認; else the newest
+ * TEN-52-AC3 「之前的繳款」: one line per bill month, newest first. A payment stands under the month of the bill it paid, not
+ * the month it was sent in; one that paid two months stands in both, each with its part. Status: any waiting → 等待確認; else any confirmed → 已確認; else the newest
  * report's own status (未通過 with its reason, 確認已撤銷). The amount counts confirmed and waiting reports; a month with
  * only refused ones shows the newest refused amount. Totals come from the SQL aggregate over every report.
  * B-117 (TEN-53-AC9a, Q38): withdrawn and replaced reports never count and never decide the status; when every report in

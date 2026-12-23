@@ -8,11 +8,13 @@ import type { Session } from "./types";
 /**
  * B-064 (r5 design note §5.2): where an opened row goes. Every redirect, own page or parent, carries the same
  * context (`via=n`, `nk`, `nt`, `nz`) plus the scope (tenant `lease`, owner `property`, staff `bill`+`month`) and
- * the item. The open route reads nothing beyond the gateway (and, for staff money, one keyset positioning query);
+ * the item. The open route reads nothing beyond the gateway (and, for staff money, one keyset positioning query and an edited report's bill month);
  * the landing page re-validates scope and item on its own GET (PLT-43-AC2, AC8).
  */
-export type Landing = { location: string; leaseCookie?: string; orgCookie?: string; noticeCookie?: boolean };
-export type LandingDeps = { billCursor: (month: string, leaseId: string) => Promise<{ found: boolean; cursor?: string }> };
+export type Landing = { location: string; leaseCookie?: string; /** No lease chosen. */ noLease?: boolean; orgCookie?: string; noticeCookie?: boolean };
+export type LandingDeps = { billCursor: (month: string, leaseId: string) => Promise<{ found: boolean; cursor?: string }>;
+  /** The lease and bill month of an edited report as it stands now (moneyReportBill); null keeps the gateway's month. */
+  reportBill?: (reportId: string) => Promise<{ lease: string; month: string } | null> };
 
 const list = (portal: "t" | "o" | "m", query: string) => `/${portal}/notifications?${query}`;
 function withContext(path: string, opened: CenterOpened, extra: Record<string, string | null | undefined>) {
@@ -60,9 +62,12 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
   if (dest.kind === "esign") return dest.lease ? { location: withContext(`/m/leases/${encodeURIComponent(dest.lease)}${opened.item.kind === "esign_signer_assigned" ? "/esign" : ""}`, opened, {}), noticeCookie: true }
     : { location: list("m", "denied=1"), noticeCookie: true };
   if (!dest.month || !/^\d{4}-\d{2}$/.test(dest.month)) return { location: list("m", "denied=1"), noticeCookie: true };
-  const position = dest.lease ? await deps.billCursor(dest.month, dest.lease).catch(() => ({ found: false })) : { found: false };
-  const base = moneyHref(dest.month, "all", position.found ? (position as { cursor?: string }).cursor : undefined);
-  return { location: withContext(base, opened, { bill: position.found ? dest.lease : null }), noticeCookie: true };
+  // A pending report has no allocation yet, so the gateway only knows the day it was paid; the bill may be another month's.
+  const bill = opened.item.kind === "payment_report_edited" ? await deps.reportBill?.(dest.ref).catch(() => null) : null;
+  const { month, lease } = bill ?? { month: dest.month, lease: dest.lease };
+  const position = lease ? await deps.billCursor(month, lease).catch(() => ({ found: false })) : { found: false };
+  const base = moneyHref(month, "all", position.found ? (position as { cursor?: string }).cursor : undefined);
+  return { location: withContext(base, opened, { bill: position.found ? lease : null }), noticeCookie: true };
 }
 
 export function vendorLanding(opened: CenterOpened | null): Landing {
@@ -81,12 +86,12 @@ export function landingResponse(landing: Landing, headers: Record<string, string
       o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : "", maxAge === null ? "" : `Max-Age=${maxAge}`].filter(Boolean).join("; "));
   };
   // The picker's own cookie (actionPickLease sets it with httpOnly false and no Max-Age; keep that shape).
-  if (landing.leaseCookie) {
+  if (landing.leaseCookie || landing.noLease) {
     const o = appCookieOptions({ httpOnly: false });
-    out.append("Set-Cookie", [`${cookieName(LEASE_COOKIE)}=${encodeURIComponent(landing.leaseCookie)}`, `Path=${o.path}`, "SameSite=Lax",
-      o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : ""].filter(Boolean).join("; "));
+    out.append("Set-Cookie", [`${cookieName(LEASE_COOKIE)}=${encodeURIComponent(landing.leaseCookie ?? "")}`, `Path=${o.path}`, "SameSite=Lax",
+      o.secure ? "Secure" : "", o.domain ? `Domain=${o.domain}` : "", landing.leaseCookie ? "" : "Max-Age=0"].filter(Boolean).join("; "));
   }
-  // OWN-37-AC1: the owner's portal has no lease picker; the remembered company decides what it opens.
+  // OWN-37-AC1: the owner's portal has no lease picker; the remembered company decides what it opens. TEN-64-AC7: also for a tenant without a chosen lease.
   if (landing.orgCookie) {
     const o = orgCookieOptions();
     out.append("Set-Cookie", [`${cookieName(ORG_COOKIE)}=${encodeURIComponent(landing.orgCookie)}`, `Path=${o.path}`, "SameSite=Lax", "HttpOnly",

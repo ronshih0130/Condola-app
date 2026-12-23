@@ -154,8 +154,9 @@ test("MGT172 describe retains byte-identical legacy SQL and statement sequence",
   const end=auth.indexOf("/** Hosted team logins",start);
   assert.ok(start>=0 && end>start);
   // Spec-Change: Hyperdrive staging — statement_timeout is SET LOCAL inside the invite transaction (transaction pooling).
+  // Spec-Change: Brand 4.0 — the same SELECT also reads the organization's brand_v4 flag, for looks only.
   assert.equal(createHash("sha256").update(auth.slice(start,end)).digest("hex"),
-    "fbda5016e789abc000c6fd44a1c8d398a2a93d2a023e8b51c68b5ad1b85839f8");
+    "c0971256f8d25209ea9f5292a2843b5f3c14d899856128e2cc348e7707f8ca93");
 });
 
 // Spec-Change: MGT-172 — the start is part of the lease commit; no follow-up
@@ -198,7 +199,8 @@ test("MGT172 replay adapter only reads the receipt, never starts signing or sett
 // Spec-Change: MGT-172 — lock/replay ordering and common recovery gate.
 test("MGT172 keyed replay precedes optional signing validation; locked OFF aborts before lease write",()=>{
   const domain=readFileSync("src/server/domain.ts","utf8").split("export async function createLease(")[1].split("export async function updateLease(")[0];
-  const replay=domain.indexOf("if (replay?.tenantUserId)");
+  // Spec-Change: PLT-77-AC9 — a lease whose tenant has no login (cancelled join, inviting closed) replays too.
+  const replay=domain.indexOf("if (replay) {");
   // Spec-Change: MGT-172 CoS 12/07 — wizard-only prospective tenant flag.
   const validation=domain.indexOf("await validateLeaseCreateSigning(signing, wizardCreate && !tenantContactId)");
   const lock=domain.indexOf("carryRoomInvite = await lockRoomInviteFlagOn");
@@ -252,6 +254,7 @@ test("Rule A checks known invitation conflicts and allows a hand-over before any
   }).outputText;
   const exports:Record<string,unknown>={};
   let available=true, orgAvailable=true;
+  const closed=new Set<string>();
   new Function("require","exports",code)((name:string)=>{
     if(name==="./access")return {EsignDenied,EsignUnavailable,esignEnabled:()=>available,requireEsign:()=>{},requireManagement:()=>{},
       requireEsignOrganization:async()=>{if(!orgAvailable)throw new EsignUnavailable("E-sign unavailable");}};
@@ -261,6 +264,9 @@ test("Rule A checks known invitation conflicts and allows a hand-over before any
     if(name==="./create-signing-state")return {joinedContactSql};
     if(name==="../portal-invite")return {pendingPortalInviteConflict};
     if(name==="../portal-tenant-gate")return {roomInviteTargetSql};
+    if(name==="../b109b-run-split")return {asService:async(_:unknown,fn:()=>Promise<unknown>)=>fn()};
+    // PLT-77-AC9: a cancelled join that left something closes inviting that contact.
+    if(name==="../join-records")return {reinviteClosedOn:async(_:unknown,o:string,contact:string)=>{assert.equal(o,org);return closed.has(contact);}};
     assert.fail("unexpected preflight dependency");
   },exports);
   const validate=exports.validateWizardSigning as typeof import("./esign/send-preflight").validateWizardSigning;
@@ -295,6 +301,14 @@ test("Rule A checks known invitation conflicts and allows a hand-over before any
     else if(["elsewhere","otherLease","otherRole"].includes(mode))await assert.rejects(result,{reason:"Invitation unavailable: errors.portalRenew"});
     else await result;
   }
+  for(const contact of [id,owner]){
+    closed.clear(); closed.add(contact);
+    await assert.rejects(validate(client(sql=>{
+      assert.doesNotMatch(sql,/\b(INSERT|UPDATE|DELETE)\b|FROM invitations i/i);
+      return {rows:sql.includes("org_brand_v3_effective")?[{v3:true}]:[{id:sql.includes("FROM property_owners")?owner:id,unjoined:true}],rowCount:0};
+    }),session,input,target),{reason:"Invitation unavailable: errors.joinInviteClosed"});
+  }
+  closed.clear();
   orgAvailable=false;
   await validate(client(()=>assert.fail("org availability OFF must return before reads")),session,input,target);
   available=false;

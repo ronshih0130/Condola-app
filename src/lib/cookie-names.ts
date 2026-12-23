@@ -18,6 +18,7 @@ export const LINE_FLOW_COOKIE = "condola_line_flow";
 export const LINE_JOIN_RECOVERY_COOKIE = "condola_line_join_recovery";
 export const LINE_PKCE_COOKIE = "condola_line_pkce";
 export const LINE_TICKS_COOKIE = "condola_line_ticks";
+export const LINE_SUBJECT_COOKIE = "condola_line_subject";
 export const LINE_JOB_COOKIE = "condola_line_job";
 export const LINE_EXTERNAL_COOKIE = "condola_line_external";
 export const LINE_JOINED_COOKIE = "condola_line_joined";
@@ -30,6 +31,7 @@ const scoped = new Set<string>([
   SESSION_COOKIE, CHALLENGE_COOKIE, ENV_COOKIE, ORG_COOKIE, TENANT_FOCUS_COOKIE, BACKUP_COOKIE,
   PORTAL_ROLE_COOKIE, LEASE_COOKIE, PERSONA_COOKIE, RESET_FLASH_COOKIE, NOTICE_COOKIE, UNIT_QR_COOKIE,
   LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_JOIN_RECOVERY_COOKIE, LINE_PKCE_COOKIE, LINE_TICKS_COOKIE,
+  LINE_SUBJECT_COOKIE,
   LINE_JOB_COOKIE, LINE_EXTERNAL_COOKIE, LINE_JOINED_COOKIE, ...Object.values(ESIGN_LINE_COOKIES),
 ]);
 

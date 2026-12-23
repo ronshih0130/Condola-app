@@ -8,7 +8,6 @@ import {
   STATEMENT_EXPENSE_STATUSES,
   expenseCanBeApproved,
   expenseCountsOnStatement,
-  repairCostOnStatement,
   majorInput,
   monthIsClosed,
   normalizeExpense,
@@ -25,15 +24,8 @@ test("owner statements include only approved and posted expenses billed to the o
     assert.equal(expenseCountsOnStatement(status, "manager"), false);
   }
   assert.equal(STATEMENT_EXPENSE_SQL, "status IN ('approved','posted') AND bill_to = 'owner'");
-  assert.equal(
-    repairCostOnStatement({ status: "posted", billTo: "owner", ticketId: "t", ticketStatus: "resolved" }),
-    false,
-  );
-  assert.equal(
-    repairCostOnStatement({ status: "posted", billTo: "owner", ticketId: "t", ticketStatus: "closed" }),
-    true,
-  );
-  assert.equal(repairCostOnStatement({ status: "posted", billTo: "owner", ticketId: null, ticketStatus: null }), true);
+  // Spec-Change: MGT-218-AC4, a repair's cost counts whether the repair is closed or not, as the report itself has always counted it.
+  // The rule that asked for a closed repair (repairCostOnStatement) is gone; the reopened repair: mgt218-closed-cost.integration.test.ts.
 });
 
 test("the statement query uses the shared status predicate", () => {
@@ -171,7 +163,7 @@ test("approving a draft posts it and leaves the repair ticket link alone", () =>
   assert.match(page, /expense-ticket/);
   assert.match(page, /editable && !row\.on_issued/);
   const zh = readFileSync(new URL("../i18n/zh-TW.json", import.meta.url), "utf8");
-  assert.match(zh, /也不能作廢/);
+  assert.match(zh, /目前無法作廢/);
   assert.doesNotMatch(zh, /作廢後再建/);
   const srcAgain = readFileSync(new URL("./expenses.ts", import.meta.url), "utf8");
   assert.equal(srcAgain.includes("Math.round"), false);

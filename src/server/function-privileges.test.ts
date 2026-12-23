@@ -1139,6 +1139,14 @@ test("B-011 S1a/S1b gateways and helpers are in the function-privilege probe; th
   assert.doesNotMatch(sql.replace(/--[^\n]*/g, ""), /CREATE OR REPLACE FUNCTION app\.mf3_|GRANT[^;]*TO (anon|authenticated)|\bCASCADE\b/);
 });
 
+test("TEN-52-AC3: the replaced top-up reader stays service-only and differs from the first one only in the tenant's role", () => {
+  const body = (sql: string) => /FUNCTION app\.b011_topup_view\([\s\S]*?\nEND \$\$;/.exec(sql)![0];
+  const next = read("supabase/migrations/20261231235485_ten52_topup_signers.sql");
+  assert.equal(body(next).replace("AND lp.role IN ('primary','co_tenant') ", ""), body(read("supabase/migrations/20261123180000_b011_s1b_refund_topup.sql")));
+  assert.match(next, /REVOKE ALL ON FUNCTION app\.b011_topup_view\(uuid,uuid,text,uuid,text,uuid\) FROM PUBLIC, anon, authenticated;/);
+  assert.match(next, /GRANT EXECUTE ON FUNCTION app\.b011_topup_view\(uuid,uuid,text,uuid,text,uuid\) TO service_role;/);
+});
+
 // TEN-57 AC6 / design r3.1: all new callable SQL is service-only; phase0 baselines remain frozen.
 test("B-089 gateways and private tables are included in the catalog privilege probe", () => {
   const sql = read("supabase/migrations/20261127130000_b089_tenant_intent.sql");
@@ -1351,7 +1359,7 @@ test("J3.2 S2b: private withdrawals and helper, one service-only registration ga
   assert.match(sql, /'frozen', v_frozen,\s+'withdrawn', v_withdrawn/);
   assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "release")') < ts.indexOf("await writeShares(client, session.orgId, runId"), "release before the lines change");
   assert.ok(ts.indexOf('syncElectricityRegistrations(client, session, runId, "check")') > ts.indexOf("await writeShares(client, session.orgId, runId"), "check after the lines change");
-  assert.match(ts, /if \(!prior && existing && \['posted','pending_repost'\]\.includes\(existing\.status\)\) throw new FlowError\("errors\.utilityState"\);/,
+  assert.match(ts, /if \(!prior && existing && \['posted','pending_repost'\]\.includes\(existing\.status\)\) throw new FlowError\(v3 \? "errors\.utilityAgain" : "errors\.utilityState"\);/,
     "a run confirmed after the correction check is refused, not rewritten without its release");
   assert.match(gateway, /IF v_run\.status = 'void' AND p_mode <> 'void' THEN RAISE EXCEPTION 'errors\.utilityState'/);
   assert.match(gateway, /g\.lease_id IS DISTINCT FROM l\.lease_id/);

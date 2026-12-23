@@ -15,6 +15,7 @@ import * as repairRules from "./repair-rules";
 import * as historyRules from "./tenant-payment-history-rules";
 import * as monthlyDue from "./tenant-monthly-due-rules";
 import * as leaseDue from "./tenant-lease-due";
+import { withoutMgt226HostEdits } from "./mgt226-reviewed-edits";
 import { withF20TenantHistory } from "./f20-privacy-expectations";
 import type { Session } from "./types";
 
@@ -44,6 +45,7 @@ function compile(source: string, log: Log, db: Db) {
     "./errors": { logServerError: (tag: string) => { log.push(["error", tag]); } },
     "./consent": consent, "./money": money, "./pay-note": payNote, "./repair-rules": repairRules,
     "./tenant-payment-history-rules": historyRules, "./tenant-monthly-due-rules": monthlyDue, "./tenant-lease-due": leaseDue,
+    "./same-payment-reader": { sameReportsOf: async () => { log.push(["same"]); return []; } },
   };
   const exports: Record<string, unknown> = {};
   new Function("require", "exports", code)((name: string) => {
@@ -192,7 +194,8 @@ test("PR-043 (B-090 slice 2): only the v3 繳款 path uses the new pay reader", 
   const view = grep("tenantPayView\\(").filter(file => !/\.test\.tsx?$/.test(file));
   assert.deepEqual(view, ["src/components/v3/tenant/pay-route.tsx", "src/server/b090-tenant-pay.ts"]);
   const route = grep("TenantPayV3Route").filter(file => !/\.test\.tsx?$/.test(file));
-  assert.deepEqual(route, ["src/app/t/pay/page.tsx", "src/components/v3/tenant/pay-route.tsx"]);
+  // Spec-Change: TEN-59-AC1 — an ended lease with an open bill shows the same v3 body on its own page (ended-lease-pay.tsx, /t/history/[leaseId]).
+  assert.deepEqual(route, ["src/app/t/pay/page.tsx", "src/components/ended-lease-pay.tsx", "src/components/v3/tenant/pay-route.tsx"]);
   // The v3 view asks the shared reader only for options origin/main already accepts.
   assert.match(readFileSync("src/server/b090-tenant-pay.ts", "utf8"), /readHistory\(session, leaseId, \{ view: "current", turn: true \}\)/);
 });
@@ -204,10 +207,52 @@ test("PR-043 (B-090 slice 2): only the v3 繳款 path uses the new pay reader", 
 // is unchanged from origin/main.
 const PAY_BASE = "9e296fd97e2cd52a98ce94c9c10ff0cd56312562"; // origin/main after the slice 1 re-land (#239)
 const PAY_PAGE = "src/app/t/pay/page.tsx", LEASE_LIB = "src/lib/tenant-lease.ts";
+/** TEN-59-AC1: the older payee block shows nothing to a person the gateway refuses. */
+function withPayeeLeftOut(source: string): string {
+  const at = "  const t = makeT(session.locale);\n";
+  assert.equal(source.split(at).length, 2);
+  return source.replace(at, `  // TEN-59-AC1: nothing about the account for somebody who may not see it.\n  if (view.kind === "denied") return null;\n${at}`);
+}
+// Spec-Change: TEN-59-AC1 — the report dialog can be told that its lease has ended, so the result leads back to that lease's page. Without
+// it (繳款, staff) the dialog renders what it did.
+function withEndedLeaseDialog(source: string): string {
+  for (const [from, to] of [
+    ["  requestScope,\n}: {\n  leaseId: string;\n  dueMinor: number;", "  requestScope,\n  ended = false,\n}: {\n  /** TEN-59-AC1: the lease has ended; the report leads back to its own page. */\n  ended?: boolean;\n  leaseId: string;\n  dueMinor: number;"],
+    ['value={returnTo === "tenant" ? "tenant" : "staff"} />\n', 'value={returnTo === "tenant" ? "tenant" : "staff"} />\n          {ended ? <input type="hidden" name="endedLease" value={leaseId} /> : null}\n'],
+  ]) {
+    assert.equal(source.split(from).length, 2, "dialogs.tsx edit applies exactly once");
+    source = source.replace(from, () => to);
+  }
+  return source;
+}
+// Spec-Change: MGT-176 — a staff save of a payment account that the gateway refuses for what was entered has its own error, so the
+// form can say so. Exactly these edits, once each; the tenant's read in payee.ts stays byte for byte.
+function withRefusedPayeeSave(source: string): string {
+  for (const [from, to] of [
+    ['import { tenantPayeeDecision, validUuid } from "./payee-rules";\n', `import { tenantPayeeDecision, validUuid } from "./payee-rules";
+
+/** The gateway read the request and refused what was entered. Every other failure stays the general one. */
+export class PayeeInputRefused extends Error {
+  constructor() { super("Payee input refused"); }
+}
+
+/** The error for a staff write that wasn't saved. */
+function writeFailure(result: Result<unknown>) {
+  return result.reason === "invalid_input" ? new PayeeInputRefused() : new Error("Payee access unavailable");
+}
+`],
+    ['throw new Error("Payee access unavailable");\n  return result.data.accountId;', 'throw writeFailure(result);\n  return result.data.accountId;'],
+    ['{ accountId, invalid: !valid });\n  if (!result.ok || !result.data) throw new Error("Payee access unavailable");', '{ accountId, invalid: !valid });\n  if (!result.ok || !result.data) throw writeFailure(result);'],
+  ]) {
+    assert.equal(source.split(from).length, 2, "payee.ts edit applies exactly once");
+    source = source.replace(from, () => to);
+  }
+  return source;
+}
 const show = (rev: string, path: string) => execFileSync("git", ["show", `${rev}:${path}`], { encoding: "utf8" });
 type PayCase = { leases: unknown[]; leaseId: string | null; history: unknown; money: unknown };
 // B-117: the 修改／撤回 actions are passed to the v3 body only (recorded like the report action).
-const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions"]; // B-064: the notification landing (via=n) is v3-only
+const payV3Modules = ["@/components/v3/tenant/pay-route", "@/server/actions", "@/components/v3/notifications/tenant-landing", "@/server/b117-report-actions", "@/server/ended-lease-bills", "@/components/v3/tenant/ended-bills"]; // TEN-64: Brand 3.0 only; B-064: the notification landing (via=n) is v3-only
 
 async function runPayPage(pageSource: string, libSource: string, c: PayCase, params: Record<string, unknown>) {
   const log: unknown[][] = [];
@@ -235,7 +280,8 @@ async function runPayPage(pageSource: string, libSource: string, c: PayCase, par
   const lib = jsx(libSource, name => { if (name in shared) return shared[name]; throw new Error(`Unmocked lib dependency: ${name}`); });
   const mocks: Record<string, unknown> = {
     ...shared,
-    "@/lib/tenant-lease": lib,
+    "@/lib/tenant-lease": lib, "@/lib/tenant-pay-home": {},
+    "@/lib/lease-open": { openLeaseCompany: () => assert.fail("TEN-64-AC7 is Brand 3.0 only") },
     "@/server/brand-v3": { brandV3EnabledForOrg: async (orgId: string) => { log.push(["flag", orgId]); return false; } },
     "@/server/consent-gate": { requireCurrentConsent: record("consent", undefined) },
     "@/server/brand-v2": { brandV2EnabledForOrg: record("brand_v2", true) },
@@ -308,10 +354,21 @@ test("PR-043 / OQ-107 (B-090 slice 2): brand_v3 OFF /t/pay makes origin/main's r
     // Spec-Change (B-117 PR-061 a; TEN-53-AC9a): tenant-payment-history.tsx labels tenant-withdrawn/replaced reports (one edit).
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
     const expected = file === "src/server/queries.ts" ? withQueriesEdits(show(PAY_BASE, file))
-      : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';") : show(PAY_BASE, file);
+      : file === "src/components/tenant-payment-history.tsx" ? withB117TenantHistoryEdits(show(PAY_BASE, file)).replace("import Link from 'next/link';", "import Link from '@/components/link';")
+        // Spec-Change: TEN-64 (CoS, 2026-12-23) — on an ended lease somebody who didn't sign reads their own reports without the balance's note, with 撤回 beside one that waits.
+        .replace("allowReport = true, v3 = false }:", "allowReport = true, balance = true, withdraw = false, v3 = false }:")
+        .replace("allowReport?: boolean; v3?: boolean }", "allowReport?: boolean; /** The balance stands on the same page. */ balance?: boolean; /** TEN-64: 撤回 beside each report that waits. */ withdraw?: boolean; v3?: boolean }")
+        .replace('    <p className="small">{t.currentBillNote}</p>\n', '    {balance ? <p className="small">{t.currentBillNote}</p> : null}\n')
+        .replace("import { makeT, type Locale } from '@/i18n';\n", "$&import { brandV3TenantPayCopy } from '@/i18n/lanes/brand-v3-tenant-pay';\n")
+        .replace("{t.reportDetails}</Link></p>\n", `$&      {withdraw && report.status === 'submitted' ? <p><Link href={{ pathname, query: { withdraw: report.id } }} data-testid="tenant-report-withdraw">{brandV3TenantPayCopy(locale).withdraw}</Link></p> : null}\n`)
+      : file === "src/server/payee.ts" ? withRefusedPayeeSave(show(PAY_BASE, file))
+      : file === "src/components/dialogs.tsx" ? withEndedLeaseDialog(show(PAY_BASE, file))
+      // Spec-Change: TEN-59-AC1 — nothing about the account for somebody who may not see it (one edit).
+      : file === "src/components/tenant-payee.tsx" ? withPayeeLeftOut(show(PAY_BASE, file)) : show(PAY_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
+    // Spec-Change: MGT-226 — minus exactly the lines about a payment that was already recorded.
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, readFileSync(file, "utf8")))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
 });
 
@@ -369,6 +426,7 @@ async function runS3Page(pageSource: string, libSource: string, c: S3Case, param
   const mocks: Record<string, unknown> = {
     ...shared,
     "@/lib/tenant-lease": lib,
+    "@/lib/lease-open": { openLeaseCompany: () => assert.fail("TEN-64-AC7 is Brand 3.0 only") },
     "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => { throw new Error("B089 gate while brand_v3 OFF"); } },
     "@/server/tenant-lease-history": { tenantLatestClosedLeaseForHandover: async () => { assert.fail("closed handover history while brand_v3 OFF"); }, tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
     "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
@@ -631,6 +689,28 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
       : file === "src/server/actions.ts" ? show(S3_BASE, file)
         // Spec-Change: MGT-198-AC1 — 試算 also sends who pays the Taipower bill; nothing else in the shared action changes.
         .replace('    overrideReason: text(formData.get("overrideReason")),\n', '$&    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n')
+        // Spec-Change: a billed electricity reading (CoS 2026-12-22) — under 3.0 a refused 試算 keeps the typed readings and price; without it the address is the same.
+        .replace('import { meterUsageKwh } from "./utility-post";\n', '$&import { brandV3ReadForOrg } from "./brand-v3";\nimport { typedReadingParams } from "../lib/typed-readings";\n')
+        .replace("function utilityBack(formData: FormData) {\n", "/** `keep` (3.0): the readings and the price too, so a refused registration isn't typed again. */\nfunction utilityBack(formData: FormData, keep = false) {\n")
+        .replace('  if (kwh) params.set("kwh", kwh);\n', `$&  if (keep) {
+    params.set("rate", text(formData.get("rate")).trim().slice(0, 16));
+    for (const row of typedReadingParams(formData.getAll("spaceId").map((space, index) => ({ space: String(space), prev: fieldAt(formData, "prevKwh", index) ?? "", curr: fieldAt(formData, "currKwh", index) ?? "" })))) params.append("typed", row);
+  }
+`)
+        .replace('  const back = utilityBack(formData);\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n', '  let keep = false;\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n    keep = await brandV3ReadForOrg(session.orgId);\n')
+        .replace(/(await prepareUtilityRun\(session, utilityInput\(formData\)\);\n[^\n]*\n  \} catch \(error\) \{\n    bounce\()back, error/, "$1utilityBack(formData, keep), error")
+        // Spec-Change: MGT-182-AC6 — 「產生報表」 refused because an earlier report comes first goes back to the preview, which names it. Only with statement_money_check.
+        .replace('    bounce("/m/statements", error);\n', `    if (error instanceof FlowError && error.key === "errors.earlierReportMissing") {
+      redirect(\`/m/statements/preview?\${new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")) })}\`);
+    }
+$&`)
+        // Spec-Change: MGT-220 (CoS 2026-12-23) — under 3.0 試算 of a registered month is a review of its own, and 確認登記電費 confirms it.
+        .replace('import { brandV3ReadForOrg } from "./brand-v3";\n', '$&import { confirmElectricityReview, reviewElectricity } from "./utility-correction";\n')
+        .replace('    taipowerPayer: text(formData.get("taipowerPayer")) || undefined,\n', '$&    twoMeters: text(formData.get("meters")) === "2",\n')
+        .replace("  if (keep) {\n", `$&    for (const [key, field] of [["bill", "billTotal"], ["kwh", "totalKwh"], ["again", "again"], ["meters", "meters"]]) if (formData.has(field)) params.set(key, text(formData.get(field)).trim().slice(0, 16));\n`)
+        .replace("    const result = await prepareUtilityRun(session, utilityInput(formData));\n", '    const result = keep ? await reviewElectricity(session, utilityInput(formData), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData)), review: null };\n')
+        .replace("&month=${encodeURIComponent(month)}`);\n  } catch (error) {\n    bounce(utilityBack", () => '&month=${encodeURIComponent(month)}${result.review ? `&review=${result.review}` : ""}`);\n  } catch (error) {\n    bounce(utilityBack')
+        .replace("    await confirmUtilityRun(session, runId);\n", '    const review = text(formData.get("review"));\n    if (review) next.set("review", review);\n    await (review ? confirmElectricityReview(session, runId, review) : confirmUtilityRun(session, runId));\n    next.delete("review");\n')
         // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
         .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
           ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>
@@ -640,8 +720,16 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         // Spec-Change: PLT-60 (Ron 2026-12-22, one staging test) — forward the LINE group draft a tenant's form was opened from; absent on every other form.
         .replace('import { repairCategoryInput } from "./b128-repair-category";\n', '$&import { helperDraftInput } from "./b088-visit-rules";\n')
         .replace('      ...repairCategoryInput(formData),\n', '$&      ...helperDraftInput(formData),\n')
+        // Spec-Change: PLT-78-AC4 a form opened from the LINE group returns to the group's lease; every other form as before.
+        .replace('import { helperDraftInput } from', 'import { helperDraftInput, repairReturn } from')
+        .replace('"staff" ? "/m/tickets" : "/t/repair";\n  try {\n    const session = await guardEffectiveSession(await getSession(), "tickets.update");\n    const id = await createTicket(', '"staff" ? "/m/tickets" : repairReturn(formData);\n  try {\n    const session = await guardEffectiveSession(await getSession(), "tickets.update");\n    const id = await createTicket(')
+        .replace('`/m/tickets/${id}` : `/t/repair?done=1&id=${id}`', '`/m/tickets/${id}` : repairReturn(formData, id)')
         // Spec-Change: TEN-53-AC2/8, hub stories at 8d26d2b; B086 accepts only the optional screenshot intent.
         .replace('      requestId: text(formData.get("requestId")) || undefined,\n', '      requestId: text(formData.get("requestId")) || undefined,\n      ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),\n')
+        // Spec-Change: TEN-59-AC1 — a tenant's report leads back to the page it was sent from: 繳款, or the ended lease's own page.
+        .replace('import { paymentReturnTo } from "./payment-return-to";\n', '$&import { tenantPayHome } from "../lib/tenant-pay-home";\n')
+        .replace('  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay";\n', '  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : tenantPayHome(formData);\n')
+        .replace('redirect(staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay?done=1");', 'redirect(staff ? back : `${back}?done=1`);')
         // Spec-Change: CoS 12/22 owner links — the owner page also sends which properties it showed
         .replace(/(await updateOwner\(session, ownerId, \{[^}]*propertyIds: propertyIds\(formData\),\n)/, '$1      shownPropertyIds: formData.getAll("shownPropertyId").map(String),\n')
         // Spec-Change: MGT-172 AC7 create-lease result carries the signing outcome
@@ -657,10 +745,23 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
         .replace("  const rateRaw = text(formData.get(\"electricRate\")).trim();", "  // The create-property wizard always presents the shared-meter step; owner pays is an explicit choice.\n  if (!split) throw new FlowError(\"errors.required\", { field: \"i_split\", step: 4 });\n  const rateRaw = text(formData.get(\"electricRate\")).trim();")
         // Spec-Change: GO F1 (CoS 12/08, MGT-120): the 確認已繳款 panel maps proxy refusals back into the drawer; proxySaveFailed only for genuine failures
         .replace("import { readProxyOwnerConfirmed } from \"./b010-proxy-confirm-rules\";\n\nexport async function actionConfirmPayment(formData: FormData) {\n  await requireCurrentConsent();\n  const returnTo = paymentReturnTo(formData.get(\"returnTo\"));\n  const id = text(formData.get(\"paymentId\"));\n  try {\n    const session = await guardEffectiveSession(await getSession(), \"pay.record\");\n    await confirmPayment(session, id, {\n      proxyOwnerConfirmed: readProxyOwnerConfirmed(formData.get(\"proxyOwnerConfirmed\")),\n      source: \"staff_ui\",\n    });\n    redirect(returnTo);\n  } catch (error) {\n    // MGT-169-AC6: retain the review drawer for this specific refusal.\n    const panel = error instanceof FlowError && error.key === \"errors.firstBillCustodianMissing\"\n      && formData.get(\"confirmPanel\") === \"1\" && returnTo.startsWith(\"/m/payments?\")\n      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);\n    bounce(panel ? `${returnTo}&confirm=${encodeURIComponent(id)}` : returnTo, error);\n", "import { ERRORS } from \"../i18n/errors\";\nimport { readProxyOwnerConfirmed } from \"./b010-proxy-confirm-rules\";\n\nexport async function actionConfirmPayment(formData: FormData) {\n  await requireCurrentConsent();\n  const returnTo = paymentReturnTo(formData.get(\"returnTo\"));\n  const id = text(formData.get(\"paymentId\"));\n  const panel = formData.get(\"confirmPanel\") === \"1\" && returnTo.startsWith(\"/m/payments?\")\n    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);\n  const reopen = `${returnTo}&confirm=${encodeURIComponent(id)}`;\n  const proxy = readProxyOwnerConfirmed(formData.get(\"proxyOwnerConfirmed\"));\n  const shownOwner = text(formData.get(\"proxyOwnerContactId\"));\n  const proxyOwnerContactId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(shownOwner) ? shownOwner.toLowerCase() : undefined;\n  try {\n    const session = await guardEffectiveSession(await getSession(), \"pay.record\");\n    const result = await confirmPayment(session, id, {\n      proxyOwnerConfirmed: proxy,\n      source: \"staff_ui\",\n      ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),\n    });\n    redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);\n  } catch (error) {\n    if (isRedirect(error)) throw error;\n    const key = error instanceof FlowError ? error.key : \"errors.generic\";\n    if (panel && (key === \"errors.proxyOwnerConfirmRequired\" || key === \"errors.proxyCollectorChanged\")) redirect(reopen);\n    if (panel && (key === \"errors.proxyAlreadyConfirmed\" || key === \"errors.firstBillCustodianMissing\" || proxy && key === \"errors.paymentChangedByTenant\")) {\n      bounce(reopen, error);\n    }\n    if (panel && proxy && (key === \"errors.generic\" || !Object.hasOwn(ERRORS, key))) {\n      logServerError(\"b010_f1_confirm\", error);\n      redirect(`${reopen}&error=errors.proxySaveFailed`);\n    }\n    bounce(returnTo, error);\n")
+        // Spec-Change: MGT-195-AC1/AC2 — the panel sends the bills it showed, a changed plan reopens it, and success names the payment.
+        .replace('import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";\n', '$&import { confirmedHref } from "./mgt195-after-confirm";\n')
+        .replace('  const shownOwner = text(formData.get("proxyOwnerContactId"));\n', '$&  const confirmPlan = formData.has("confirmPlan") ? text(formData.get("confirmPlan")) : undefined;\n')
+        .replace('      ...(panel ? { confirmPanel: true, ', '      ...(confirmPlan === undefined ? {} : { confirmPlan }),\n$&')
+        .replace('redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);', 'redirect(panel ? await confirmedHref(session, returnTo, id, result.proxied === true) : returnTo);')
+        .replace('key === "errors.firstBillCustodianMissing" || proxy &&', 'key === "errors.firstBillCustodianMissing" || key === "errors.paymentPlanChanged" || proxy &&')
+        // Spec-Change: MGT-223-AC3 — a refused 編輯物件 answers the open form, which keeps what was typed, instead of leaving the page.
+        .replace("export async function actionUpdateProperty(formData: FormData) {", "/** A refusal goes back to the open form, which keeps what was typed; a finished save leaves by redirect. */\nexport async function actionUpdateProperty(formData: FormData): Promise<ActionState> {")
+        .replace("  const back = `/m/properties/${propertyId}/edit`;\n", "")
+        // Spec-Change: 編輯物件 also sends the last bill as it was shown, so that an unchanged one isn't registered again for this month.
+        .replace('        rate: text(formData.get("rate")),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);', '        rate: text(formData.get("rate")),\n        ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) } } : {}),\n      },\n    });\n    redirect(`/m/properties/${propertyId}`);')
+        .replace("    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    bounce(back, error);\n", "    redirect(`/m/properties/${propertyId}`);\n  } catch (error) {\n    if (!(error instanceof FlowError) && !isRedirect(error)) console.error(\"action failed:\", error instanceof Error ? error.message : String(error));\n    return actionError(error);\n")
       : show(S3_BASE, file);
     // Spec-Change: copy audit Ruling 3, Z2, Z13, Z15
     // Spec-Change: F20 (Ron 2026-12-19) lease total due from app.f20_lease_due
-    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, readFileSync(file, "utf8"))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
+    // Spec-Change: MGT-226 — minus exactly the lines about a payment that was already recorded.
+    assert.equal(withoutRepairVendorDisplayEdits(file, withoutCopyC2Edits(file, withoutMgt226HostEdits(file, readFileSync(file, "utf8")))), withCookieNames(file, withOneBrandRead(file, expected)), `${file} is origin/main's`);
   }
   // B-089 exact-once reviewed edits contain the prior/current JSX as inert strings, not runtime callers.
   const callers = (pattern: string) => grep(pattern).filter(file => !/\.test\.tsx?$/.test(file) && file !== "src/server/b089-tenant-reviewed-edits.ts");

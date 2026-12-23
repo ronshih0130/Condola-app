@@ -5,6 +5,7 @@ import { ManagerStatusTag } from "../components/v3/m/status-tag";
 import * as ownStatus from "../i18n/lanes/brand-v3-own-status";
 import * as payConfirmCopy from "../i18n/lanes/brand-v3-pay-confirm";
 import * as mgt169 from "../i18n/lanes/brand-v3-mgt169";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
 // Spec-Change: 07-brand/brand-3.0-1113/data-components-spec.md §5 (PLT-58-AC4 overdue and icons).
 import { ResponsiveList } from "../components/v3/m/responsive-list";
 import { listSlots } from "./b131-render-fixtures";
@@ -201,7 +202,7 @@ const viewOf = () => compile("src/components/v3/m/money/money.tsx", {
   "../../../ui": { ErrorBanner: () => null }, "../../role-avatar": { RoleAvatar: () => null },
   "./reject-feedback": { MoneyRejectReadResult },
   "../../../../i18n/lanes/brand-v3-own-status": ownStatus, "../../../../i18n/lanes/brand-v3-pay-confirm": payConfirmCopy,
-  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
+  "../../../../i18n/lanes/brand-v3-mgt169": mgt169, "../../../../i18n/lanes/brand-v3-mgt226": mgt226, "./rejected-toast": { RejectedToast: () => null }, "./screenshot": { ConfirmScreenshot: () => null }, "../status-tag": { ManagerStatusTag: ({ children }: { children?: React.ReactNode }) => children },
 }).MoneyPage as typeof View;
 const row = (status: MoneyMonthBill["status"], leaseId: string, leaseEnd?: MoneyLeaseEnd): MoneyMonthBill => ({ leaseId, status, month: "2026-11", place: "和平東路一段 5 樓",
   tenantName: "陳怡君", currency: "TWD", dueDate: "2026-11-05", propertyToday: "2026-12-02", totalMinor: "300000", confirmedMinor: status === "paid" ? "300000" : "0",
@@ -298,6 +299,7 @@ const REVIEWED: Record<string, [number, string]> = {
   "src/server/taipower-bill.ts": [5, "Spec-Change: MGT-198 AC2 to AC4b, status of expenses (4) and of one electricity registration, not invoices"],
   "supabase/migrations/20261231235360_mgt198_taipower_payer.sql": [2, "Spec-Change: MGT-198-AC4, fn_expense_locks as before (owner_statements status) and the one-bill-per-day constraint (expenses status), not invoices"],
   "supabase/migrations/20261231234960_mgt185a_deposit_hold.sql": [1, "Spec-Change: MGT-185-AC2, a written-off deposit bill was issued, so the deposit is never asked for or billed again"],
+  "supabase/migrations/20261231235590_mgt224_deposit_before_signing.sql": [3, "Spec-Change: MGT-224-AC2, which deposit was billed, not who owes it: a written-off bill was issued, so its deposit is never billed again (as MGT-185-AC2); the bill that is being made now is never written off"],
   "src/server/imported-lease-terms.ts": [1, "MGT-201: a written-off bill was issued too, so it locks the start date and bounds the end date; no balance"],
   "src/server/b3-money-month.ts": [1, "Spec-Change: docs/j32/C-design.md § Bill-level 看紀錄 (MGT-136-AC1, hub #336; row rule agreed by Design 12/06): history identity only; written_off counts toward ambiguity, never receivable totals"],
   "supabase/migrations/20261215090000_j32_c_deposit.sql": [2, "MGT-169-AC6 amended: app.deposit_settlement_records status filters, not invoices"],
@@ -305,6 +307,8 @@ const REVIEWED: Record<string, [number, string]> = {
   "src/server/queries.ts": [4, "dashboard 'billed' keeps written_off (it was billed, OQ-9), two utility runs and one owner_statements roster check"],
   "src/server/statement-current.ts": [1, "MGT-27: current projection filters owner_statements.status only, no invoice balance"],
   "supabase/migrations/20261231130000_stmt_v1b_version_details.sql": [1, "MGT-27: app.statement_document filters owner_statements.status only, no invoice balance"],
+  "supabase/migrations/20261231235520_report_row_headings.sql": [1, "MGT-213: the same app.statement_document with three more returned fields; owner_statements.status only"],
+  "supabase/migrations/20261231235610_report_fee_limited.sql": [1, "MGT-213-AC5: the same app.statement_document with one more returned field; owner_statements.status only"],
   "src/server/move-in-invoice.ts": [1, "move-in existence check at signing, no sum"],
   "src/server/move-in-preview.ts": [1, "move-in existence check, no sum"],
   "src/server/utility-reconciliation.ts": [1, "utility_allocation_runs status"],
@@ -571,6 +575,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
   const ended = { ended: true, endDate: "2026-11-30", stop: null, bills: [RENT], canStop: true, canVoid: true, counted: true };
   const data = { month: "2026-11", tab: "all", bills: { state: "ready", rows: [{ leaseId: LEASE, status: "overdue", leaseEnd: ended }] }, reports: { state: "forbidden" } };
   const pageModule = compile("src/components/v3/m/money/page.tsx", {
+    "next/navigation": { redirect: () => assert.fail("no bill= link here") },
     "../../../../server/b086-screenshots": { screenshotsEnabledForOrg: async () => false, openScreenshot: async () => assert.fail("OFF") },
     "./screenshot": { ConfirmScreenshot: () => null },
     "../../../../server/money-page": { readMoneyPage: async () => data },
@@ -587,6 +592,7 @@ test("money page: a viewer without tenants.contact keeps the page (remind:false)
     // MGT-169 (harness only): read only for a submitted panel or ?rlog=, which this fixture never has.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
+    "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => assert.fail("OFF") }, "./confirmed-line": {},
     "../../../../server/errors": { FlowError }, "./confirm-panel": { moneyConfirmBannerError, MoneyLoading: () => null, PayConfirmDrawer: () => null },
     "../../../../i18n/lanes/brand-v3-pay-confirm": { payConfirmCopy: () => ({ title: "", emptyMonth: "" }) },
   }) as { MoneyMonthPage: (p: { session: Session; params: object }) => Promise<React.ReactElement> };

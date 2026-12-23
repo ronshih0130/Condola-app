@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import type { LineFlow } from "./login-link";
+import { HOLD_LIMIT } from "../person-lock";
 import { mintedLoginEmail } from "../portal-login";
 
 export type JoinAccount = { id: string; has_password: boolean; last_sign_in_at: Date | null };
@@ -68,7 +69,7 @@ async function pristineAccountOn(c: Client, contactUser: string | null,
 export async function pristineWizardUserOn(c: Client, userId: string, contactId: string,
  requireMintedEmail = false, mode: "wait" | "nowait" = "wait"): Promise<boolean> {
  const account = (await c.query<JoinAccount & { email: string | null }>(`SELECT id,email,
-  encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at
+  encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at,${HOLD_LIMIT}
   FROM auth.users WHERE id=$1 FOR UPDATE${mode === "nowait" ? " NOWAIT" : ""}`, [userId])).rows[0];
  if (!account || (requireMintedEmail && !mintedLoginEmail(account.email ?? ""))) return false;
  return pristineAccountOn(c, userId, account, contactId);

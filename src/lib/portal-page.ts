@@ -17,6 +17,12 @@ export function sameId(left: string, right: string) {
   return left.trim().toLowerCase() === right.trim().toLowerCase();
 }
 
+/** MGT-205-AC8: a reopened repair shows its tenant's invitation; the server checks that this repair waits for that person. */
+export function ticketInvitePageMatches(pathname: string, ticketId: string) {
+  const match = /^\/m\/tickets\/([^/]+)$/.exec(pathname.replace(/\/+$/, ""));
+  return !!match && sameId(match[1], ticketId);
+}
+
 /** R42 tenant page. Do not change the legacy owner/lease target parser. */
 export function tenantInvitePageMatches(pathname: string, contactId: string) {
   const match = /^\/m\/tenants\/([^/]+)$/.exec(pathname.replace(/\/+$/, ""));

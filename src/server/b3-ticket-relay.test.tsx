@@ -195,6 +195,10 @@ test("TK-RELAY-END / MGT-150-AC5: hub #155 end pills 已結案 / 已解決 ok, �
   const closed = estimateRelay(facts({ rule: "R1", holder: "none", step: "done", canAct: false, status: "closed", current: owner, jobs: job({ reported: true }) }));
   assert.deepEqual(shape(closed.nodes), ["t:report:done", "m:dispatch:done", "o:approve_estimate:done", "v:do_repair:done", "m:confirm_cost:done"]);
   assert.equal(closed.end, "closed"); assert.equal(closed.why, null); assert.equal(closed.now, null);
+  // MGT-218-AC4: the vendor's cost waits for staff, who can still confirm it on a closed repair.
+  const unpaid = estimateRelay(facts({ rule: "R1", holder: "none", step: "done", canAct: false, status: "closed", pendingCost: true, jobs: job({ reported: true }) }));
+  assert.deepEqual(shape(unpaid.nodes), ["t:report:done", "m:dispatch:done", "v:do_repair:done", "m:confirm_cost:next"]);
+  assert.deepEqual([unpaid.end, unpaid.now, unpaid.why], ["closed", null, null]);
   const resolved = estimateRelay(facts({ rule: "R4", holder: "none", step: "done", canAct: false, status: "resolved", jobs: job({ reported: true }) }));
   assert.deepEqual(shape(resolved.nodes), ["t:report:done", "m:dispatch:done", "v:do_repair:done"]);
   assert.equal(resolved.end, "resolved");
@@ -266,7 +270,9 @@ test("estimate relay invariants over every rule × status × estimate state", ()
     if (rule === "R1" || rule === "R4") {
       // TK-RELAY-END: no current step, an end pill, no why-line, no lead.
       assert.equal(now.length, 0); assert.ok(relay.end); assert.equal(relay.why, null); assert.equal(relay.lead, null);
-      assert.ok(relay.nodes.every(n => n.state === "done"));
+      // Spec-Change: MGT-218-AC4 (review 2026-12-23): on a closed repair 核對費用 is done only when the reported cost is confirmed.
+      const waits = rule === "R1" && status === "closed" && pendingCost;
+      assert.ok(relay.nodes.every(n => n.state === (waits && n.step === "confirm_cost" ? "next" : "done")));
       if (status !== "cancelled") assert.equal(relay.nodes.some(n => n.party === "o"), current?.requiresOwner === true);
       continue;
     }
@@ -410,6 +416,14 @@ test("loader: estimate path composes the turn, the current head and facts; state
     publicFacts: fail });
   assert.equal(decidedBy, "00000000-0000-4000-8000-0000000000d1");
   assert.ok(out.state === "ready" && out.view === "estimate" && out.relay.lead?.name === "張先生");
+  // PLT-77: the answer of an account that was removed since keeps its name; without it the rest still shows.
+  for (const [answerRemoved, name] of [[async () => ({ name: "張先生", confirm: false }), "張先生"], [async () => null, null]] as const) {
+    const kept = await loadTicketRelay(staff, TICKET, { turns: turnsFor(detail), answerRemoved,
+      approvals: async () => [approvalRow({ decision: "rejected", decided_by: "00000000-0000-4000-8000-0000000000d1" })],
+      estimateFacts: async () => ({ status: "in_progress", tenant: "周小姐", vendor: "陳師傅", owner: null, pendingCost: false }) });
+    assert.ok(kept.state === "ready" && kept.view === "estimate");
+    assert.equal(kept.relay.lead?.name ?? null, name);
+  }
   const never = (async () => { throw new Error("must not run"); }) as never;
   assert.deepEqual(await loadTicketRelay(staff, "not-a-uuid", { turns: never }), { state: "forbidden" });
   for (const state of ["off", "unavailable"] as const)

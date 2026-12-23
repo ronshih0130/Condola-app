@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { coldStart } from "../../cold-start.mjs";
+import { staleForms } from "../../stale-form.mjs";
 
 // Execute the real entry's scheduled handler with only its generated Worker and
 // font imports stubbed. No OpenNext build, database or network is required.
@@ -10,7 +12,7 @@ function workerWithFetch(fetch: (request: Request) => Promise<Response>) {
     .replace(/^import .*;$/gm, "")
     .replace("export default worker;", "worker;");
   return runInNewContext(source, {
-    handler: { fetch }, cjkFont: new ArrayBuffer(0), latinFont: new ArrayBuffer(0), Request, console,
+    handler: { fetch }, cjkFont: new ArrayBuffer(0), latinFont: new ArrayBuffer(0), coldStart, staleForms, Request, console,
   }) as { scheduled: (controller: { cron: string }, env: Record<string, string>, ctx: { waitUntil: (promise: Promise<unknown>) => void }) => Promise<void> };
 }
 

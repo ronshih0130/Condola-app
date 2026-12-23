@@ -40,6 +40,7 @@ function compile(source: string, mocks: Record<string, unknown> | ((name: string
   new Function("require", "exports", code)((name: string) => {
     if (name === "@/lib/cookie-names") return requireHere("../lib/cookie-names");
     if (name === "@/lib/signing-mail") return requireHere("../lib/signing-mail");
+    if (name === "@/server/public-origin") return requireHere("./public-origin");
     // Lauren 2b: migrated routes import the real wrapper, compiled with the same mocks (consent, session, errors).
     if (name === "@/server/flag-gate" && (typeof mocks === "function" || !(name in mocks))) return compile(read("src/server/flag-gate.ts"), mocks);
     // Lauren 2d: migrated gate pages import the real page wrapper, compiled with the same mocks (consent, session, notFound).
@@ -89,6 +90,11 @@ const cases = [
   // B-074 / MGT-143 R6-FAB 「記錄收到的錢」: brand_v3 OFF or a failed lookup 404s before params or the pay.record reader.
   { path: "src/app/m/payments/record/page.tsx" },
   { path: "src/app/m/tickets/new/photo/page.tsx" },
+  // MGT-200-AC8, money in no owner's report: brand_v3 OFF or a failed lookup 404s before the list is read.
+  { path: "src/app/m/statements/unreported/page.tsx" },
+  // MGT-198-AC8, 更正: brand_v3 OFF or a failed lookup 404s before the expense or the registration is read.
+  { path: "src/app/m/expenses/[id]/correct/page.tsx" },
+  { path: "src/app/m/expenses/bill/page.tsx" },
 ];
 /** Routes behind brand_v3 AND their own flag: with brand_v3 ON, the item flag OFF (or a throwing lookup) is the 404. */
 const itemCases = [
@@ -521,6 +527,8 @@ const tenantCases = [
   // B-090 slice 3 (RT-REPAIR / RT-LEASE, read parts): 報修 list, one repair's progress (and its cancel step), 我的租約.
   { path: "src/app/t/repair/page.tsx", kind: "page", at: ["/t/repair", `/t/repair?id=${TICKET}`, `/t/repair?id=${TICKET}&cancel=1`, "/t/repair?done=1"] },
   { path: "src/app/t/lease/page.tsx", kind: "page", at: ["/t/lease"] },
+  // TEN-64-AC7: 訊息 opens the company of the lease it shows; OFF it is today's page.
+  { path: "src/app/t/messages/page.tsx", kind: "page", at: ["/t/messages", "/t/messages?error=errors.generic"] },
   // WALK-1222 E11: the e-sign section under 我的租約. A nested layout that reads in a page's order; OFF keeps the section, also empty.
   { path: "src/app/t/lease/layout.tsx", kind: "page", at: ["/t/lease"] },
   // B-114 (TEN-58, TEN-58-AC10): the tenant handover page, with and without the phase parameter (OFF ignores it).
@@ -551,7 +559,7 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
   const lease = { lease_id: UNIT, firm_name: "Firm", property_name: "P", unit_label: "2F", room_label: null, address_display: null, lease_status: "active" };
   const mocks: Record<string, unknown> = {
     "@/server/b089-tenant-intent": { tenantIntentEnabledForOrg: async () => { throw new Error("B089 gate while brand_v3 OFF"); } },
-    "@/server/tenant-lease-history": { tenantLatestClosedLeaseForHandover: async () => { assert.fail("closed handover history while brand_v3 OFF"); }, tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
+    "@/server/tenant-lease-history": { tenantCancelledThreads: async () => [], tenantLatestClosedLeaseForHandover: async () => { assert.fail("closed handover history while brand_v3 OFF"); }, tenantEndedLeaseList: async () => { assert.fail("ended history while brand_v3 OFF"); } },
     "@/i18n/lanes/brand-v3-b089": { B089_COPY: {} },
     "@/server/brand-v3": { brandV3EnabledForOrg: (orgId: string) => brandV3EnabledForOrg(orgId, {}, async id => {
       calls.push("flag"); lookups.push(id);
@@ -580,8 +588,13 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/server/esign/flow": { esignFlow: { list: read("esign_list", { versions: [] }) } },
     "@/components/esign-section": { EsignSection: stub("esign-section") },
     "@/components/repair-thread": { RepairThread: stub("repair-thread") },
+    // MGT-207: each message with its sender and time, and the line for a shared lease, are not behind the flag; this lease has no conversation and no roommate.
+    "@/components/conversation": { ConversationMessages: () => null }, "@/i18n/lanes/brand-v3-messages": {},
+    "@/server/conversations": { conversationMessages: () => assert.fail("no conversation to read"), sharesLease: async () => false },
     "@/components/line-join-notice": { LineJoinNotice: stub("line-join-notice") },
     "@/components/v3/illustrations": { Illustration: stub("illustration") },
+    "@/server/ended-lease-bills": recordingDependency("v3:@/server/ended-lease-bills", calls), "@/components/v3/tenant/ended-bills": {}, "@/lib/tenant-pay-home": {},
+    "@/lib/lease-open": { openLeaseCompany: () => assert.fail("TEN-64-AC7 is Brand 3.0 only") },
     "@/components/pdf-download-button": { PdfDownloadButton: stub("pdf") },
     "@/components/first-period-summary": { FirstPeriodSummary: stub("first-period") },
     "@/i18n/tenant-signed-pdf": { tenantSignedPdfStrings: () => ({ title: "x", notice: "x", current: "x", historical: "x", uploaded: "x", view: "x", download: "x" }) },
@@ -602,14 +615,16 @@ async function runTenantEntry(source: string, kind: "page" | "layout", at: strin
     "@/components/tenant-payment-history": { TenantBillSummary: stub("bill-summary"), TenantPaymentHistory: stub("history") },
     "@/components/brand": { BrandImage: () => null },
     // The report action is passed to the v3 form only: touching it at all counts as a v3 read.
-    "@/server/actions": recordingDependency("v3:@/server/actions", calls, { actionPickLease: "/pick", actionTicket: "/ticket", actionCancelRepair: "/cancel" }),
+    "@/server/actions": recordingDependency("v3:@/server/actions", calls, { actionPickLease: "/pick", actionTicket: "/ticket", actionCancelRepair: "/cancel", actionMessage: "/message", actionStartTenantThread: "/thread" }),
     "@/components/v3/wait-mark": { WaitMark: stub("wait-mark") },
+    "@/server/tenant-thread": { tenantThreadCreateEnabled: read("thread_create", true) }, "@/server/errors": { logServerError() {} }, "@/i18n/lanes/brand-v3-mgt190": {}, "node:crypto": { randomUUID: () => UNIT },
     "@/components/dialogs": { PayDialog: stub("pay-dialog") },
     "@/components/ui": { ErrorBanner: stub("error-banner"), chargeKey: (k: string) => k, statusClass: (k: string) => k, statusKey: (k: string) => k },
     "@/components/tenant-payee": { TenantPayee: stub("payee") },
     "@/server/pay-note": { tenantPayeeVisible: () => true, unsignedRentNoteKey: () => null },
     "@/server/format": { moneyLabel: () => "NT$1", electricityMonthLabel: () => "m", signedMoney: () => "NT$1", formatDate: () => "d" },
     "@/server/sandbox-data": { displaySampleName: (x: string) => x },
+    "@/server/esign/signer-ui": { leasesToSign3: async () => [] },
     "@/i18n": { makeT: () => (key: string) => key, dictionary: () => ({}) },
     "@/i18n/lanes/reminders": { reminderCopy: () => ({ tenantTitle: "x" }) },
     "@/i18n/tenant-payment-history": { tenantPaymentHistoryCopy: () => ({ unavailable: "x" }) },
@@ -674,6 +689,7 @@ async function runB117Action(name: (typeof B117_ACTIONS)[number], gate: "v3_off"
     "@/server/session": { getSession: async () => { calls.push("session"); return { orgId: ORG, kind: "tenant", role: null }; } },
     "@/server/b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => { calls.push("guard"); return s; } },
     "@/server/errors": { FlowError: class extends Error { constructor(public key: string) { super(key); } } },
+    "@/lib/tenant-pay-home": { tenantPayHome: (form: FormData) => { form.get("endedLease"); return "/t/pay"; } },
     "@/server/b117-report-change": {
       changeTenantReport: async () => { calls.push("write"); return { state: "changed" }; },
       tenantReportEditEnabledForOrg: (orgId: string) => tenantReportEditEnabledForOrg(orgId,
@@ -742,11 +758,12 @@ test("B-114 tenant handover actions: brand_v3 OFF or a failed lookup stops after
   assert.match(read(B114_ACTIONS), /from "\.\/brand-v3"/);
 });
 
-// B-088 TEN-VISIT (REVIEW-CHECKLIST 13; CEO Q5 ruling 2026-11-21 16:55 PST, PR-008): the three server actions behind
+// Spec-Change: TEN-56-AC12 (CoS 2026-12-22): the fourth action, choosing the times again after a reopen, passes the same gate.
+// B-088 TEN-VISIT (REVIEW-CHECKLIST 13; CEO Q5 ruling 2026-11-21 16:55 PST, PR-008): the server actions behind
 // brand_v3 AND the tenant_visit item flag. brand_v3 OFF, the item flag OFF, or an item lookup that throws: the action
 // redirects notFound right after consent, session and the flag reads; it reads no form field, calls no gateway or
 // createTicket (no write) and writes no audit row.
-const visitActionCases = ["actionTenantRepairV3", "actionWithdrawEntry", "actionRespondTime"] as const;
+const visitActionCases = ["actionTenantRepairV3", "actionWithdrawEntry", "actionRespondTime", "actionChooseVisitAgain", "actionChangeAnswer"] as const;
 test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing redirect notFound before any form read, write or audit", async () => {
   for (const mode of ["brand_v3 OFF", "tenant_visit OFF", "tenant_visit lookup throws"] as const) {
     const calls: string[] = [];
@@ -767,6 +784,8 @@ test("B-088 visit actions: brand_v3 OFF, tenant_visit OFF or its lookup throwing
         }),
         respondTime: async () => { calls.push("WRITE:respond"); return "recorded"; },
         withdrawEntry: async () => { calls.push("WRITE:withdraw"); return "recorded"; },
+        chooseVisitAgain: async () => { calls.push("WRITE:chooseAgain"); return "recorded"; },
+        changeRecordedAnswer: async () => { calls.push("WRITE:changeAnswer"); return "recorded"; },
       },
       "./b128-repair-category": { repairCategoryInput: () => { calls.push("READ:repairCategory"); return {}; } },
       "./b088-visit-rules": await import("./b088-visit-rules"),
@@ -1378,8 +1397,8 @@ test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed 
     ["posting OFF (previews ON)", async () => true, async (_o, k) => k === "billing_previews"],
     ["ON", async () => true, async () => true],
   ];
-  for (const [label, v3, item] of cases) for (const name of ["rejectReportAction", "generateBillsAction"] as const) {
-    if (name === "rejectReportAction" && label.startsWith("posting")) continue;
+  for (const [label, v3, item] of cases) for (const name of ["rejectReportAction", "samePaymentAction", "generateBillsAction"] as const) {
+    if (name !== "generateBillsAction" && label.startsWith("posting")) continue;
     const calls: string[] = [];
     const brandOn = async () => { try { return (await v3()) === true; } catch { return false; } };
     const action = compile(read("src/server/b169-actions.ts"), {
@@ -1399,12 +1418,13 @@ test("MGT-169 rejectReportAction and generateBillsAction: flag OFF and a failed 
       "./b169-paths": await import("./b169-paths"),
       "./errors": { FlowError },
       "./b169-reject": { rejectReport: async () => { calls.push("command"); return { ok: true }; } },
+      "./same-payment": { recordSamePayment: async () => { calls.push("command"); return { ok: true }; } },
     })[name] as (input: unknown) => Promise<unknown>;
     const input = new Proxy({}, { get() { calls.push("input"); throw new Error("input read"); }, ownKeys() { calls.push("input"); return []; } });
     const off = label !== "ON";
-    const gate = name === "rejectReportAction" ? ["flag"] : label.startsWith("brand") ? ["flag"] : ["flag", "item-flag"];
+    const gate = name !== "generateBillsAction" ? ["flag"] : label.startsWith("brand") ? ["flag"] : ["flag", "item-flag"];
     if (!off) {
-      if (name === "rejectReportAction") assert.deepEqual(await action(input), { ok: true });
+      if (name !== "generateBillsAction") assert.deepEqual(await action(input), { ok: true });
       else {
         const form = new FormData(); form.set("month", "2026-12"); form.append("lease", `${UNIT}:${"a".repeat(64)}`);
         // Spec-Change: Design hub #332 — only a row that failed in this visit is a failed row
@@ -1723,6 +1743,7 @@ test('B005 S4a OFF /signup matches baseline render and adds exactly one settings
     '@/components/brand':{AuthBrand:()=>React.createElement('span',null,'brand')},
     '@/server/brand-v2':{brandV2Enabled:()=>false},
     '@/components/signup-form':{SignupForm:()=>React.createElement('form')},
+    '@/server/shown-terms':{shownTerms:async()=>'shown'},
     '@/server/session':{requestPrefs:async()=>({locale:'zh-TW'})},
   };
   const props={searchParams:Promise.resolve({})};
@@ -2938,6 +2959,7 @@ test("Design hub #332 rent-only action: authoritative readback keeps failed subm
     "./b169-paths": await import("./b169-paths"),
     "./errors": { FlowError },
     "./b169-reject": {},
+    "./same-payment": {},
   }).generateBillsAction as (form: FormData) => Promise<import("./b169-bills").BillsView>;
   const form = new FormData();
   form.set("month", month);
@@ -2978,6 +3000,7 @@ test("MGT-169-AC7/AC8 S2c r3: readback forbidden redirects, unavailable returns 
     "./b169-paths": await import("./b169-paths"),
     "./errors": { FlowError },
     "./b169-reject": {},
+    "./same-payment": {},
   }).generateBillsAction as (form: FormData) => Promise<import("./b169-bills").BillsView | null>;
   await assert.rejects(action(form), { message: "REDIRECT:/m/noperm?need=stmt.generate" });
   preview = { state: "unavailable" };
@@ -3237,7 +3260,12 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/server/perms":{can:()=>true},"@/server/session":{getSession:async()=>({orgId:ORG,locale:"zh-TW"})},
    // MGT-198 is 3.0 only: outside it the reader gives null and the page shows nothing new.
    "@/components/v3/m/utilities/taipower-form":{TaipowerChoice:noop},"@/components/v3/m/utilities/taipower-panel":{TaipowerPanel:noop},
-   "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
+   "@/i18n/lanes/brand-v3-taipower":{taipowerCopy:()=>({})},"@/i18n/lanes/brand-v3-expense-correct-staff":{expenseCorrectStaffCopy:()=>({})},"@/server/statement-corrections":{},"@/server/expense-correction-view":{},"@/server/taipower-bill":{taipowerView:async()=>null},"@/server/taipower-action":{actionRecordTaipowerBill:noop},
+   // 3.0 only too: the last registered reading.
+   "@/server/brand-v3":{brandV3ReadForOrg:async()=>false},
+   "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{registeredMonth:async()=>null,electricityReview:async()=>null},
+   "@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
+   "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},
    "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
   });
   const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11"})});
@@ -3362,7 +3390,7 @@ test("MGT-176 new API and owner page fail closed before input or business reads"
 // OWN-38 AC8 — the complete S1 server-action registry. No UI/route in S1.
 test("B062 O-PAY actions: OFF and lookup failure refuse before input or any business operation", async () => {
   const file="src/server/b062-owner-payment-actions.ts";
-  const entries=["ownerPendingPaymentsAction","ownerConfirmPaymentAction","ownerRejectPaymentAction"];
+  const entries=["ownerPendingPaymentsAction","ownerConfirmPaymentAction","ownerRejectPaymentAction","ownerSamePaymentAction"];
   for (const enabled of [false,"error"]) {
     const calls:string[]=[];
     const compiled=compile(read(file),{
@@ -3375,6 +3403,7 @@ test("B062 O-PAY actions: OFF and lookup failure refuse before input or any busi
         ownerPaymentsEnabled:async()=>{calls.push("flag");if(enabled==="error")throw new Error("lookup");return enabled;},
         isOwnerPaymentPersona:()=>assert.fail("persona before item flag"),
       },
+      "./same-payment":{ownerRecordSamePayment:()=>assert.fail("writer while OFF")},
       "./b062-owner-payments":{decideOwnerPayment:()=>assert.fail("writer while OFF"),ownerPendingPayments:()=>assert.fail("reader while OFF")},
     });
     assert.deepEqual(Object.keys(compiled).sort(),[...entries].sort());
@@ -3438,6 +3467,25 @@ test("PLT-55 channels GET and POST map gateway denial to 404 and unexpected erro
       assert.equal(calls, 1);
       assert.equal(response.status, status);
     }
+  }
+});
+
+test("MGT-204-AC3/AC10 brand_v3 OFF or failed stops adding and removing a co-tenant before input, authority, reader, writer and audit", async () => {
+  for (const failed of [false, true]) for (const action of ["actionCoTenantOptions", "actionAddCoTenant", "actionRemoveCoTenant"] as const) {
+    const calls: string[] = [];
+    const unexpected = () => assert.fail("MGT-204 reached while OFF");
+    const mod = compile(read("src/server/cotenants-action.ts"), {
+      "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+      "next/cache": { revalidatePath: unexpected },
+      "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
+      "./session": { getSession: async () => { calls.push("session"); return { kind: "staff", orgId: ORG }; } },
+      "./brand-v3": { brandV3EnabledForOrg: async () => { calls.push("v3"); if (failed) throw new Error("lookup"); return false; } },
+      "./b017-custom-role-governance": { guardEffectiveSession: unexpected },
+      "./errors": { FlowError, logServerError: unexpected },
+      "./cotenants": { coTenantOptions: unexpected, addCoTenant: unexpected, removeCoTenant: unexpected },
+    }) as unknown as Record<typeof action, (input: unknown) => Promise<unknown>>;
+    await assert.rejects(() => mod[action](new Proxy({}, { get: unexpected })), /NEXT_NOT_FOUND/);
+    assert.deepEqual(calls, ["consent", "session", "v3"]);
   }
 });
 
@@ -3535,52 +3583,83 @@ test("HELPER_URGENT_RESULTS: a take refreshes 今天 and 通知; a failure says 
   assert.equal(broken.at(-1), "logged");
 });
 
-// PLT-69 (staging test, helper_group_test): the page 「AI 如何協助你」 and its action. Not a tenant on staging inside the
-// test window, or the company flag OFF / failing → 404 before the form, any read or any write.
-function helperReport(on: { audience?: boolean; flag?: boolean }, calls: string[], data: Record<string, unknown>) {
-  const mocks = {
-    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); }, redirect: (to: string) => { throw new Error(`NEXT_REDIRECT ${to}`); } },
-    "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
-    "./b017-custom-role-governance": { guardEffectiveSession: async (session: unknown, key: string) => { calls.push(key); return session; } },
-    "./session": { getSession: async () => { calls.push("session"); return { kind: "tenant", role: null, orgId: ORG, locale: "zh-TW" }; } },
-    "./errors": { FlowError, logServerError: () => calls.push("logged") },
-    "./helper-report": { helperTenantAudience: () => on.audience ?? true, ...data },
-    "./helper-urgent": { helperGroupTestEnabledForOrg: async () => { calls.push("flag"); return on.flag ?? true; } },
-    "@/components/v3/tenant/helper-consent": { HelperConsentPage: () => null },
+// 「小幫手可以幫你做什麼」 (staging test, helper_group_test) only explains. Not a tenant on staging inside the test window, or the
+// company flag OFF / failing → 404 before any read. It has no action: nothing on it can be saved.
+function helperExplain(on: { audience?: boolean; flag?: boolean }, hasHelperGroup: () => unknown) {
+  const all: Record<string, unknown> = {
+    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (session: unknown) => session },
+    "@/server/session": { getSession: async () => ({ kind: "tenant", role: null, orgId: ORG, locale: "zh-TW" }) },
+    "@/server/errors": { FlowError, logServerError: () => {} },
+    "@/server/helper-report": { helperTenantAudience: () => on.audience ?? true, hasHelperGroup },
+    "@/server/helper-urgent": { helperGroupTestEnabledForOrg: async () => on.flag ?? true },
+    "@/components/v3/tenant/helper-explain": { HelperExplainPage: () => null },
     "@/server/flag-gate": { FLAG_GATE },
   };
-  const all = { ...mocks, ...Object.fromEntries(Object.entries(mocks).filter(([name]) => name.startsWith("./")).map(([name, value]) => [name.replace("./", "@/server/"), value])) };
-  return {
-    action: compile(read("src/server/helper-report-actions.ts"), all) as typeof import("./helper-report-actions"),
-    page: compile(read("src/app/t/helper/page.tsx"), (name: string) => {
-      if (name === "@/server/page-flag-gate") return compile(read("src/server/page-flag-gate.ts"), all);
-      if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
-      return (all as Record<string, unknown>)[name] ?? assert.fail(`Unmocked dependency: ${name}`);
-    }) as { default: (props: object) => Promise<unknown> },
-  };
+  const mocks = { ...all, ...Object.fromEntries(Object.entries(all).filter(([name]) => name.startsWith("@/server/")).map(([name, value]) => [name.replace("@/server/", "./"), value])) };
+  return compile(read("src/app/t/helper/page.tsx"), (name: string) => {
+    if (name === "@/server/page-flag-gate") return compile(read("src/server/page-flag-gate.ts"), mocks);
+    if (["react", "react/jsx-runtime"].includes(name)) return requireHere(name);
+    return (mocks as Record<string, unknown>)[name] ?? assert.fail(`Unmocked dependency: ${name}`);
+  }) as { default: (props: object) => Promise<unknown> };
 }
-test("HELPER_CONSENT_FLAG_OFF: the page and its action are 404 outside the test, with the flag OFF, and without a linked group", async () => {
-  const none = { readHelperConsent: () => assert.fail("HELPER_CONSENT_FLAG_OFF: read"), setHelperConsent: () => assert.fail("HELPER_CONSENT_FLAG_OFF: write") };
-  for (const on of [{ audience: false }, { flag: false }]) {
-    const input = new Proxy(new FormData(), { get() { assert.fail("HELPER_CONSENT_FLAG_OFF: form read"); } });
-    await assert.rejects(() => helperReport(on, [], none).action.actionHelperConsent({ result: "idle" }, input), /NEXT_NOT_FOUND/);
-    await assert.rejects(() => helperReport(on, [], none).page.default({}), /NEXT_NOT_FOUND/);
-  }
-  await assert.rejects(() => helperReport({}, [], { readHelperConsent: async () => null }).page.default({}), /NEXT_NOT_FOUND/);
-  assert.ok(await helperReport({}, [], { readHelperConsent: async () => ({ choice: null }) }).page.default({}));
+test("HELPER_EXPLAIN_FLAG_OFF: the page is 404 outside the test, with the flag OFF, and without a linked group", async () => {
+  for (const on of [{ audience: false }, { flag: false }])
+    await assert.rejects(() => helperExplain(on, () => assert.fail("HELPER_EXPLAIN_FLAG_OFF: read")).default({}), /NEXT_NOT_FOUND/);
+  await assert.rejects(() => helperExplain({}, async () => false).default({}), /NEXT_NOT_FOUND/);
+  assert.ok(await helperExplain({}, async () => true).default({}));
 });
-test("HELPER_CONSENT_RESULTS: ai saves, manual saves and opens the form, anything else or a failure says so", async () => {
-  const send = (choice: string, set: (...args: unknown[]) => Promise<boolean>, calls: string[] = []) => {
-    const form = new FormData(); form.set("choice", choice); form.set("userId", "ignored");
-    return helperReport({}, calls, { setHelperConsent: set }).action.actionHelperConsent({ result: "idle" }, form);
+
+// The sheet of 「修改或加照片」 and 「建立報修」 (staging test, helper_group_test, PLT-78-AC4): the page and 「送出報修」 share helperSheetOpen.
+// Not a tenant on staging inside the test window, or the company's helper, 3.0 or visit switch OFF → 404 before any read, the form or a write.
+type SheetSwitches = { audience?: boolean; helper?: boolean; v3?: boolean; visit?: boolean; broken?: boolean };
+function helperSheetModules(on: SheetSwitches, reached: (what: string) => unknown) {
+  const lookup = (value: boolean | undefined) => async () => { if (on.broken) throw new Error("db"); return value ?? true; };
+  const all: Record<string, unknown> = {
+    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
+    "next/headers": { headers: async () => new Headers() },
+    "@/server/consent-gate": { requireCurrentConsent: async () => {} },
+    "@/server/b017-custom-role-governance": { guardEffectiveSession: async (session: unknown) => session },
+    "@/server/session": { getSession: async () => ({ kind: "tenant", role: null, orgId: ORG, locale: "zh-TW" }) },
+    "@/server/errors": { FlowError, logServerError: () => {} },
+    "@/server/helper-report": { helperTenantAudience: () => on.audience ?? true, readHelperSheet: async () => reached("read"), readHelperSheetTicket: async () => { reached("ticket"); return null; } },
+    "@/server/helper-urgent": { helperGroupTestEnabledForOrg: lookup(on.helper) },
+    "@/server/brand-v3": { brandV3EnabledForOrg: lookup(on.v3) },
+    "@/server/b088-visit": { tenantVisitEnabledForOrg: lookup(on.visit) },
+    "@/server/b088-visit-rules": { canonicalSlots: (slots: string[]) => slots },
+    "@/server/repair-rules": { isUuid: () => true },
+    "@/server/domain": { createTicket: async () => { reached("write"); return "T"; } },
+    "@/server/queries": { tenantLeases: async () => { reached("leases"); return [{ lease_id: UNIT, firm_name: "安居物業" }]; } },
+    "@/server/flag-gate": { FLAG_GATE },
+    "@/server/line/helper/links": { helperSheetPath: (group: string) => `/t/repair/new?group=${group}` },
+    "@/server/line/helper/sheet-done": { helperSheetLiffId: () => null, inLine: () => false, SHEET_DONE_PATH: "" },
+    "@/components/v3/tenant/helper-sheet": { HelperSheet: () => null },
+    "@/i18n": { makeT: () => (key: string) => key },
+    "@/i18n/lanes/line-helper": { helperGroupCopy: { already: "already", lost: "lost", create: "create" } },
   };
-  const seen: unknown[] = [];
-  assert.deepEqual(await send("ai", async (_s, choice) => { seen.push(choice); return true; }), { result: "saved" });
-  await assert.rejects(() => send("manual", async (_s, choice) => { seen.push(choice); return true; }), /NEXT_REDIRECT \/t\/repair\?new=helper/);
-  assert.deepEqual(seen, ["ai", "manual"]);
-  assert.deepEqual(await send("all", async () => assert.fail("write")), { result: "failed" });
-  assert.deepEqual(await send("ai", async () => false), { result: "failed" });
-  const calls: string[] = [];
-  assert.deepEqual(await send("ai", async () => { throw new Error("db"); }, calls), { result: "failed" });
-  assert.equal(calls.at(-1), "logged");
+  const mocks: Record<string, unknown> = { ...all, ...Object.fromEntries(Object.entries(all).filter(([name]) => name.startsWith("@/server/")).map(([name, value]) => [name.replace("@/server/", "./"), value])) };
+  const load = (name: string) => ["react", "react/jsx-runtime"].includes(name) ? requireHere(name) : mocks[name] ?? assert.fail(`Unmocked dependency: ${name}`);
+  const server = compile(read("src/server/helper-sheet.ts"), load); mocks["@/server/helper-sheet"] = mocks["./helper-sheet"] = server;
+  const action = compile(read("src/server/helper-sheet-action.ts"), load); mocks["@/server/helper-sheet-action"] = action;
+  mocks["@/server/page-flag-gate"] = compile(read("src/server/page-flag-gate.ts"), mocks);
+  return { action: (action as typeof import("./helper-sheet-action")).actionHelperSheet, page: (compile(read("src/app/t/repair/new/page.tsx"), load) as { default: (props: object) => Promise<unknown> }).default };
+}
+test("HELPER_SHEET_FLAG_OFF: the page and 「送出報修」 are 404 outside the test and with any of the three switches OFF; a failing lookup reads and writes nothing", async () => {
+  const props = new Proxy({}, { get() { assert.fail("HELPER_SHEET_FLAG_OFF: address read"); } }), form = new Proxy(new FormData(), { get() { assert.fail("HELPER_SHEET_FLAG_OFF: form read"); } });
+  for (const [on, error] of [[{ audience: false }, /NEXT_NOT_FOUND/], [{ helper: false }, /NEXT_NOT_FOUND/], [{ v3: false }, /NEXT_NOT_FOUND/], [{ visit: false }, /NEXT_NOT_FOUND/], [{ broken: true }, /db/]] as const) {
+    const { page, action } = helperSheetModules(on, what => assert.fail(`HELPER_SHEET_FLAG_OFF: ${what}`));
+    await assert.rejects(() => page(props), error, JSON.stringify(on)); await assert.rejects(() => action(form), error, JSON.stringify(on));
+  }
+});
+test("HELPER_SHEET_RESULTS: no form for a person outside the group; a card that is over offers the same group's empty form; 「送出報修」 answers with the repair", async () => {
+  const shown = async (answer: unknown) => JSON.stringify(await helperSheetModules({}, what => what === "read" ? answer : null).page({ searchParams: Promise.resolve({ group: ORG, card: UNIT }) }));
+  assert.match(await shown(null), /i_not_found/); assert.match(await shown({ state: "new", leaseId: ORG }), /i_not_found/, "a lease that is not theirs");
+  assert.match(await shown({ state: "sent", leaseId: UNIT }), /already/); assert.doesNotMatch(await shown({ state: "sent", leaseId: UNIT }), /href/);
+  assert.match(await shown({ state: "lost", leaseId: UNIT }), new RegExp(`lost.*/t/repair/new\\?group=${ORG}"`));
+  assert.match(await shown({ state: "new", leaseId: UNIT }), /"company":"安居物業"/);
+  const form = new FormData(); for (const [name, value] of [["group", ORG], ["requestId", UNIT], ["what", "門鎖卡住"], ["slots", "weekend"]]) form.append(name, value);
+  const seen: string[] = [];
+  assert.deepEqual(await helperSheetModules({}, what => { seen.push(what); return { state: "new", leaseId: UNIT }; }).action(form), { ticketId: "T" }); assert.deepEqual(seen, ["ticket", "read", "write"]);
+  assert.deepEqual(await helperSheetModules({}, () => null).action(form), { error: "errors.notFound" });
 });

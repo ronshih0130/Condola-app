@@ -1,0 +1,4 @@
+tsx --test --test-concurrency=1
+src/server/one-transfer.integration.test.ts
+src/server/one-transfer-pages.integration.test.tsx
+src/server/one-transfer-story.integration.test.ts

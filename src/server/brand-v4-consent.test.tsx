@@ -8,7 +8,7 @@ import { GateV4 } from "../components/v4/gate";
 
 (globalThis as { React?: typeof React }).React = React;
 const form = (extra: object = {}) => renderToStaticMarkup(
-  <ConsentGateForm action={async () => {}} variant="service" next="/m" titleKey="i_reconsent_title" {...extra} />,
+  <ConsentGateForm shown="x" action={async () => {}} variant="service" next="/m" titleKey="i_reconsent_title" {...extra} />,
 );
 const bare = (html: string) => html.replace(/ class="[^"]*"/g, "");
 
@@ -31,13 +31,23 @@ test("a refused submit shows the same sentence once, under the tick instead of a
 });
 
 test("the 4.0 frame holds one task with one solid button", () => {
-  const html = renderToStaticMarkup(<GateV4><ConsentGateForm action={async () => {}} variant="service" next="/m" titleKey="i_reconsent_title" look="v4" /></GateV4>);
+  const html = renderToStaticMarkup(<GateV4><ConsentGateForm shown="x" action={async () => {}} variant="service" next="/m" titleKey="i_reconsent_title" look="v4" /></GateV4>);
   assert.match(html, /^<div class="b4"><div class="b4-region"><div class="b4-gate"><div><form class="b4-form"/);
   assert.equal(html.match(/b4-btn pri/g)?.length, 1);
 });
 
-test("the page keeps every redirect ahead of the look, and the portal consent page is not converted", () => {
-  const page = readFileSync("src/app/consent/page.tsx", "utf8");
-  assert.ok(page.lastIndexOf("redirect(next)") < page.indexOf("pageBrandV4("));
-  assert.doesNotMatch(readFileSync("src/app/consent/portal/page.tsx", "utf8"), /look=|brand-v4/);
+test("tenants and owners: the same form too, with the invite marker still posted back", () => {
+  const portal = { variant: "portal", titleKey: "i_portal_consent_title", marker: "3" };
+  const today = form(portal), v4 = form({ ...portal, look: "v4" });
+  assert.equal(bare(v4), bare(today));
+  assert.match(v4, /name="v" value="3"/);
+});
+
+test("both pages keep every redirect ahead of the look, and the same action", () => {
+  for (const [path, action] of [["src/app/consent/page.tsx", "actionAcceptReconsent"], ["src/app/consent/portal/page.tsx", "actionAcceptPortalConsent"]]) {
+    const page = readFileSync(path, "utf8");
+    assert.ok(page.lastIndexOf("redirect(") < page.indexOf("await pageBrandV4("), path);
+    const forms = page.match(/<ConsentGateForm action=\{(\w+)\}/g) ?? [];
+    assert.ok(forms.length >= 2 && forms.every(f => f.includes(action)), path);
+  }
 });

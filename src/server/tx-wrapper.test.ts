@@ -101,6 +101,30 @@ for (const [branch, scope] of scopes) {
   }
 }
 
+test("tx statement limit: without the option nothing changes; with it only the first claim carries the number", async t => {
+  const run = async (options: Parameters<typeof tx>[3]) => {
+    const calls = record(t, true);
+    await tx(user, async () => {}, { orgId: org }, options);
+    t.mock.restoreAll();
+    return calls;
+  };
+  const plain = await run({ readOnly: true });
+  assert.deepEqual(plain[1], ["SELECT set_config('request.jwt.claim.sub', $1, true)", [user]]);
+  assert.ok(!plain.some(([sql]) => sql.includes("statement_timeout")));
+  assert.deepEqual(await run({ readOnly: true, statementLimitMs: undefined }), plain);
+  for (const ms of [100, 2_000, 30_000]) {
+    const limited = await run({ readOnly: true, statementLimitMs: ms });
+    assert.deepEqual(limited[1], ["SELECT set_config('request.jwt.claim.sub', $1, true), set_config('statement_timeout', $2::int::text, true)", [user, ms]]);
+    assert.deepEqual(limited.toSpliced(1, 1), plain.toSpliced(1, 1), "every other statement is the same");
+  }
+});
+test("tx statement limit: anything but whole milliseconds in the range is refused before a connection is opened", async t => {
+  const calls = record(t, true), connect = t.mock.method(Client.prototype, "connect", async () => {}), work = t.mock.fn(async () => {});
+  for (const bad of [0, -1, 99, 30_001, 2.5, NaN, Infinity, "2000", "2s", "0', true), set_config('x", null, {}, [2_000]] as unknown[])
+    await assert.rejects(tx(user, work, { orgId: org }, { statementLimitMs: bad as number }), RangeError, String(bad));
+  assert.deepEqual([calls.length, connect.mock.callCount(), work.mock.callCount()], [0, 0, 0]);
+});
+
 for (const failure of ["app.b041_bearer_projection", role]) {
   test(`tx wrapper: ${failure} failure rolls back before work`, async t => {
     const calls = record(t, true, failure);

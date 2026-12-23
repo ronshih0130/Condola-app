@@ -696,10 +696,11 @@ test("every server auth page passes the flag and join omits the OFF client prop"
       }
     }
   }
-  assert.equal(usages, 13, "update when auth pages change");
+  // Spec-Change: PLT-77-AC5 (stories.md) adds /no-access, the page of an account whose join was cancelled.
+  assert.equal(usages, 14, "update when auth pages change");
   const joinPage = read("src/app/join/page.tsx");
   assert.ok(joinPage.includes(
-    '<TeamJoin {...(brandV2Enabled() ? { brandV2: true } : {})} />',
+    '<TeamJoin shown={await shownTerms()} {...(brandV2Enabled() ? { brandV2: true } : {})} />',
   ));
   assert.doesNotMatch(joinPage, /brandV2=\{/);
   const teamJoin = read("src/components/team-join.tsx");

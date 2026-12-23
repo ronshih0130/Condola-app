@@ -2,8 +2,9 @@
 
 import { cookieName, LEASE_COOKIE, TENANT_FOCUS_COOKIE } from "@/lib/cookie-names";
 import { repairCategoryInput } from "./b128-repair-category";
-import { helperDraftInput } from "./b088-visit-rules";
+import { helperDraftInput, repairReturn } from "./b088-visit-rules";
 import { paymentReturnTo } from "./payment-return-to";
+import { tenantPayHome } from "../lib/tenant-pay-home";
 
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 
@@ -48,6 +49,9 @@ import { getSession, sessionTokenHash } from "./session";
 import { assertTeamInvitesAllowed } from "./team-invites";
 import type { OrgRole } from "./types";
 import { meterUsageKwh } from "./utility-post";
+import { brandV3ReadForOrg } from "./brand-v3";
+import { confirmElectricityReview, reviewElectricity } from "./utility-correction";
+import { typedReadingParams } from "../lib/typed-readings";
 import { confirmUtilityRun, prepareUtilityRun, voidUtilityRun } from "./utility-posting";
 
 export type ActionState = {
@@ -330,11 +334,25 @@ export async function actionSign(formData: FormData) {
   }
 }
 
-export async function actionRecordPayment(formData: FormData) {
+/** MGT-226-AC2: staff's 「登錄繳款」 dialog. When a report arrived that it didn't show, nothing is saved, and the answer is the
+ * reports that wait now, so that the dialog can ask and keep what was typed. */
+export async function actionRecordByHand(formData: FormData): Promise<WaitingReportRow[] | undefined> {
   await requireCurrentConsent();
+  formData.set("returnTo", "staff");
+  const waiting = await recordFromForm(formData);
+  return waiting ? waitingReportRows(await getSession(), text(formData.get("leaseId"))) : undefined;
+}
+
+export async function actionRecordPayment(formData: FormData): Promise<void> {
+  await requireCurrentConsent();
+  if (await recordFromForm(formData)) bounce(`/m/leases/${text(formData.get("leaseId"))}?tab=ledger`, new FlowError("errors.paymentReportWaiting"));
+}
+
+/** True: refused because a report waits that the form didn't show. Both actions above check the consent first. */
+async function recordFromForm(formData: FormData): Promise<true | undefined> {
   const leaseId = text(formData.get("leaseId"));
   const staff = text(formData.get("returnTo")) !== "tenant";
-  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay";
+  const back = staff ? `/m/leases/${leaseId}?tab=ledger` : tenantPayHome(formData);
   try {
     const session = await guardEffectiveSession(await getSession(), "pay.record");
     await recordPayment(session, {
@@ -344,16 +362,24 @@ export async function actionRecordPayment(formData: FormData) {
       last5: text(formData.get("last5")).trim(),
       reference: text(formData.get("reference")),
       requestId: text(formData.get("requestId")) || undefined,
+      ...(staff ? { reportsShown: text(formData.get("reportsShown")) } : {}),
       ...(formData.has("screenshotIntentId") ? { screenshotIntentId: text(formData.get("screenshotIntentId")) } : {}),
     });
-    redirect(staff ? `/m/leases/${leaseId}?tab=ledger` : "/t/pay?done=1");
+    redirect(staff ? back : `${back}?done=1`);
   } catch (error) {
+    if (staff && error instanceof FlowError && error.key === "errors.paymentReportWaiting") return true;
     bounce(back, error);
   }
 }
 
 import { ERRORS } from "../i18n/errors";
 import { readProxyOwnerConfirmed } from "./b010-proxy-confirm-rules";
+import { confirmedHref } from "./mgt195-after-confirm";
+import { reportPanelOn } from "./payment-panel-links";
+import { recordSamePayment } from "./same-payment";
+import { waitingReportRows, type WaitingReportRow } from "./waiting-report-rows";
+import { reportHref } from "../lib/report-href";
+import type { Session } from "./types";
 
 export async function actionConfirmPayment(formData: FormData) {
   await requireCurrentConsent();
@@ -364,20 +390,26 @@ export async function actionConfirmPayment(formData: FormData) {
   const reopen = `${returnTo}&confirm=${encodeURIComponent(id)}`;
   const proxy = readProxyOwnerConfirmed(formData.get("proxyOwnerConfirmed"));
   const shownOwner = text(formData.get("proxyOwnerContactId"));
+  const confirmPlan = formData.has("confirmPlan") ? text(formData.get("confirmPlan")) : undefined;
   const proxyOwnerContactId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(shownOwner) ? shownOwner.toLowerCase() : undefined;
+  let session: Session | undefined;
   try {
-    const session = await guardEffectiveSession(await getSession(), "pay.record");
+    session = await guardEffectiveSession(await getSession(), "pay.record");
     const result = await confirmPayment(session, id, {
       proxyOwnerConfirmed: proxy,
       source: "staff_ui",
+      ...(confirmPlan === undefined ? {} : { confirmPlan }),
+      ...(formData.has("recordedShown") ? { recordedShown: text(formData.get("recordedShown")) } : {}),
       ...(panel ? { confirmPanel: true, ...(proxy && proxyOwnerContactId ? { proxyOwnerContactId } : {}) } : {}),
     });
-    redirect(panel && result.proxied ? `${returnTo}&proxyDone=${encodeURIComponent(id)}` : returnTo);
+    redirect(panel ? await confirmedHref(session, returnTo, id, result.proxied === true) : returnTo);
   } catch (error) {
     if (isRedirect(error)) throw error;
     const key = error instanceof FlowError ? error.key : "errors.generic";
+    // MGT-226-AC4, AC9: the question, in the panel or, where there is none, on the report's row of the older list.
+    if (session && key === "errors.paymentMaybeRecorded") redirect(panel ? reopen : reportHref(await reportPanelOn(session), id));
     if (panel && (key === "errors.proxyOwnerConfirmRequired" || key === "errors.proxyCollectorChanged")) redirect(reopen);
-    if (panel && (key === "errors.proxyAlreadyConfirmed" || key === "errors.firstBillCustodianMissing" || proxy && key === "errors.paymentChangedByTenant")) {
+    if (panel && (key === "errors.proxyAlreadyConfirmed" || key === "errors.firstBillCustodianMissing" || key === "errors.paymentPlanChanged" || proxy && key === "errors.paymentChangedByTenant")) {
       bounce(reopen, error);
     }
     if (panel && proxy && (key === "errors.generic" || !Object.hasOwn(ERRORS, key))) {
@@ -386,6 +418,15 @@ export async function actionConfirmPayment(formData: FormData) {
     }
     bounce(returnTo, error);
   }
+}
+
+/** MGT-226-AC5 on the older list: 「確認是同一筆」. The panel uses samePaymentAction. */
+export async function actionSamePayment(formData: FormData) {
+  await requireCurrentConsent();
+  const paymentId = text(formData.get("paymentId"));
+  const session = await guardEffectiveSession(await getSession(), "pay.record");
+  const result = await recordSamePayment(session, { paymentId, recordedShown: text(formData.get("recordedShown")) });
+  redirect(result.ok ? "/m/payments/list?done=same" : `/m/payments/list?error=${result.reason === "changed" ? "errors.joinChanged" : "errors.generic"}`);
 }
 
 export async function actionRejectPayment(formData: FormData) {
@@ -419,6 +460,8 @@ export async function actionApproveMatch(formData: FormData) {
     await approveMatch(session, text(formData.get("suggestionId")));
     redirect("/m/bank");
   } catch (error) {
+    // MGT-226-AC7: the sentence and 「查看回報」 stand on that row.
+    if (error instanceof FlowError && error.key === "errors.paymentMaybeRecorded") redirect(`/m/bank?recorded=${encodeURIComponent(text(formData.get("suggestionId")))}`);
     bounce("/m/bank", error);
   }
 }
@@ -441,6 +484,9 @@ export async function actionStatement(formData: FormData) {
       const params = new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")), changed: "1" });
       redirect(`/m/statements/preview?${params.toString()}`);
     }
+    if (error instanceof FlowError && error.key === "errors.earlierReportMissing") {
+      redirect(`/m/statements/preview?${new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")) })}`);
+    }
     bounce("/m/statements", error);
   }
 }
@@ -448,7 +494,7 @@ export async function actionStatement(formData: FormData) {
 export async function actionTicket(formData: FormData) {
   await requireCurrentConsent();
   const leaseId = text(formData.get("leaseId"));
-  const back = text(formData.get("returnTo")) === "staff" ? "/m/tickets" : "/t/repair";
+  const back = text(formData.get("returnTo")) === "staff" ? "/m/tickets" : repairReturn(formData);
   try {
     const session = await guardEffectiveSession(await getSession(), "tickets.update");
     const id = await createTicket(session, {
@@ -460,7 +506,7 @@ export async function actionTicket(formData: FormData) {
       description: text(formData.get("description")),
       priority: text(formData.get("priority")) || "normal",
     });
-    redirect(back === "/m/tickets" ? `/m/tickets/${id}` : `/t/repair?done=1&id=${id}`);
+    redirect(back === "/m/tickets" ? `/m/tickets/${id}` : repairReturn(formData, id));
   } catch (error) {
     bounce(back, error);
   }
@@ -472,7 +518,7 @@ export async function actionSaveRepair(formData: FormData) {
   const back = `/m/tickets/${ticketId}`;
   try {
     const session = await guardEffectiveSession(await getSession(), "tickets.update");
-    await saveRepairRecord(session, ticketId, {
+    const expense = await saveRepairRecord(session, ticketId, {
       status: text(formData.get("status")),
       note: text(formData.get("note")),
       internal: formData.get("internal") === "on",
@@ -484,7 +530,8 @@ export async function actionSaveRepair(formData: FormData) {
       completedOn: text(formData.get("completedOn")),
       postExpense: formData.get("postExpense") === "on",
     });
-    redirect(back);
+    // A new value each time, so a second save says so again.
+    redirect(`${back}?saved=${Date.now()}${expense ? `&expense=${expense}` : ""}`);
   } catch (error) {
     bounce(back, error);
   }
@@ -711,10 +758,10 @@ export async function actionUpdateOwner(formData: FormData) {
   }
 }
 
-export async function actionUpdateProperty(formData: FormData) {
+/** A refusal goes back to the open form, which keeps what was typed; a finished save leaves by redirect. */
+export async function actionUpdateProperty(formData: FormData): Promise<ActionState> {
   await requireCurrentConsent();
   const propertyId = text(formData.get("propertyId"));
-  const back = `/m/properties/${propertyId}/edit`;
   try {
     const session = await guardEffectiveSession(await getSession(), "props.edit");
     await updateProperty(session, propertyId, {
@@ -729,11 +776,13 @@ export async function actionUpdateProperty(formData: FormData) {
         bill: text(formData.get("bill")),
         usage: text(formData.get("usage")),
         rate: text(formData.get("rate")),
+        ...(formData.has("openedBill") ? { opened: { bill: text(formData.get("openedBill")), usage: text(formData.get("openedUsage")) } } : {}),
       },
     });
     redirect(`/m/properties/${propertyId}`);
   } catch (error) {
-    bounce(back, error);
+    if (!(error instanceof FlowError) && !isRedirect(error)) console.error("action failed:", error instanceof Error ? error.message : String(error));
+    return actionError(error);
   }
 }
 
@@ -852,6 +901,7 @@ function utilityInput(formData: FormData) {
     billTotalMajor: bill,
     overrideReason: text(formData.get("overrideReason")),
     taipowerPayer: text(formData.get("taipowerPayer")) || undefined,
+    twoMeters: text(formData.get("meters")) === "2",
     readings: spaceIds.map((spaceId, index) => {
       const previousText = String(fieldAt(formData, "prevKwh", index) ?? "").trim();
       const currentText = String(fieldAt(formData, "currKwh", index) ?? "").trim();
@@ -869,7 +919,8 @@ function utilityInput(formData: FormData) {
   };
 }
 
-function utilityBack(formData: FormData) {
+/** `keep` (3.0): the readings and the price too, so a refused registration isn't typed again. */
+function utilityBack(formData: FormData, keep = false) {
   const params = new URLSearchParams();
   const unitId = text(formData.get("unitId"));
   const month = text(formData.get("periodStart")).slice(0, 7);
@@ -881,6 +932,11 @@ function utilityBack(formData: FormData) {
   const kwh = text(formData.get("totalKwh")).trim().slice(0, 16);
   if (bill) params.set("bill", bill);
   if (kwh) params.set("kwh", kwh);
+  if (keep) {
+    for (const [key, field] of [["bill", "billTotal"], ["kwh", "totalKwh"], ["again", "again"], ["meters", "meters"]]) if (formData.has(field)) params.set(key, text(formData.get(field)).trim().slice(0, 16));
+    params.set("rate", text(formData.get("rate")).trim().slice(0, 16));
+    for (const row of typedReadingParams(formData.getAll("spaceId").map((space, index) => ({ space: String(space), prev: fieldAt(formData, "prevKwh", index) ?? "", curr: fieldAt(formData, "currKwh", index) ?? "" })))) params.append("typed", row);
+  }
   const query = params.toString();
   return query ? `/m/rent/utilities?${query}` : "/m/rent/utilities";
 }
@@ -889,13 +945,14 @@ export async function actionPrepareUtility(formData: FormData) {
   await requireCurrentConsent();
   const unitId = text(formData.get("unitId"));
   const month = text(formData.get("periodStart")).slice(0, 7);
-  const back = utilityBack(formData);
+  let keep = false;
   try {
     const session = await guardEffectiveSession(await getSession(), "leases.edit");
-    const result = await prepareUtilityRun(session, utilityInput(formData));
-    redirect(`/m/rent/utilities?run=${result.runId}&unit=${encodeURIComponent(unitId)}&month=${encodeURIComponent(month)}`);
+    keep = await brandV3ReadForOrg(session.orgId);
+    const result = keep ? await reviewElectricity(session, utilityInput(formData), text(formData.get("again"))) : { ...await prepareUtilityRun(session, utilityInput(formData)), review: null };
+    redirect(`/m/rent/utilities?run=${result.runId}&unit=${encodeURIComponent(unitId)}&month=${encodeURIComponent(month)}${result.review ? `&review=${result.review}` : ""}`);
   } catch (error) {
-    bounce(back, error);
+    bounce(utilityBack(formData, keep), error);
   }
 }
 
@@ -909,7 +966,10 @@ export async function actionConfirmUtility(formData: FormData) {
   if (unitId) next.set("unit", unitId);
   try {
     const session = await guardEffectiveSession(await getSession(), "leases.edit");
-    await confirmUtilityRun(session, runId);
+    const review = text(formData.get("review"));
+    if (review) next.set("review", review);
+    await (review ? confirmElectricityReview(session, runId, review) : confirmUtilityRun(session, runId));
+    next.delete("review");
     revalidatePath("/m/rent/utilities");
     revalidatePath("/m/expenses");
     revalidatePath("/m/statements");

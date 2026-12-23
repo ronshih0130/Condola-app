@@ -52,11 +52,25 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
   for (const [before, after] of [
     ['  const brandV3 = await brandV3EnabledForOrg(session.orgId);\n  const detail = await ticketDetail(session, id, brandV3);', '  const detail = await ticketDetail(session, id);'],
     ['const relay = brandV3 ?', 'const relay = await brandV3EnabledForOrg(session.orgId) ?'],
+    // Spec-Change: PLT-77-AC11 (stories.md). The visit card also shows when a cancelled join ended the visit; v3 only.
+    ['{visit||visitNotice?<>', '{visit?<>'],
+    [' locale={session.locale} notice={visitNotice}\n', ' locale={session.locale}\n'], // Spec-Change: MGT-205-AC3: after the card gained `locale` and `answer`
+    // Spec-Change: PLT-77 (review 2026-12-22): the sentence about a removed approver comes from the same v3 file.
+    ['import { EstimateApproverRemoved, TicketEstimatesV3 } from', 'import { TicketEstimatesV3 } from'],
     ['async function TicketDetailBody({\n', 'export default async function TicketDetailPage({\n'],
     ['vendor={dispatch?.job?.vendorName??assignedVendorName}', 'vendor={dispatch?.job?.vendorName??ticket.vendor_name??null}'],
+    // Spec-Change: MGT-205-AC13 (CoS and Design 2026-12-23): the visit block also gets what the form for a time agreed by phone needs.
+    [' visit={visit}\n            phone={{subject:ticket.title,vendor:dispatch?.job?.vendorName??assignedVendorName,nowIso:new Date().toISOString()}}/>:null}/></>:null}\n', ' visit={visit}/>:null}/></>:null}\n'],
     // Spec-Change: CoS 2026-12-22 repair costs need a payer: the same checkbox, now stopped in the browser when none is chosen.
-    ['import { RepairPostExpense } from "@/components/repair-post-expense";\n', ''],
-    ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} payerMessage={t("i_expense_payer")} />\n',
+    // Spec-Change: MGT-215 (stories.md, 2026-12-22): the missing payer is named under 「費用負擔」 and a save says so by its button.
+    ['import { RepairPayerNote, RepairPostExpense } from "@/components/repair-post-expense";\nimport { RepairSaved } from "@/components/repair-saved";\n', ''],
+    ['import { moneyLabel } from "@/server/format";\n', ''],
+    [' vendor?: string; saved?: string; expense?: string }>;', ' vendor?: string }>;'],
+    [' aria-describedby="repair-payer-note" data-testid="repair-bearer">', ' data-testid="repair-bearer">'],
+    ['            <RepairPayerNote message={t("i_expense_payer")} />\n', ''],
+    ['  // MGT-215-AC1: only the expense this repair is linked to, with the cost it was made from.\n  const savedExpense = canPost && query.expense && query.expense === ticket.expense_id && ticket.final_cost ? ticket.expense_id : null;\n', ''],
+    ['            <RepairSaved stamp={canWrite && query.saved ? query.saved : null}>\n              {savedExpense ? <>\n                {t("i_repair_saved_expense", { amount: moneyLabel(ticket.final_cost!, currency, session.locale) })}{" "}\n                <Link href={`/m/expenses/${savedExpense}`} data-testid="repair-saved-expense">{t("i_repair_saved_view")}</Link>\n              </> : t("i_saved")}\n            </RepairSaved>\n', ''],
+    ['            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} />\n',
       '            <label className="small">\n              <input type="checkbox" name="postExpense" data-testid="repair-post-expense" /> {t("i_repair_post_expense")}\n              <div className="tiny muted">{t("i_repair_expense_hint", { amount: draftAmount })}</div>\n            </label>\n'],
     [vendorDisplay.join('\n'), vendorDisplay.slice(6, 10).map(line => line.slice(2)).join('\n')],
   ]) {
@@ -66,6 +80,12 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
   // Spec-Change: screens.md row 989 (RM-REOPEN, MGT-146-AC5, CoS 2026-12-10): exact v3-only reopen entry.
   // Every other byte must still match the original baseline; the exact added reader short-circuits on OFF.
   for (const addition of [
+    // Spec-Change: PLT-77-AC11 (stories.md). One v3-only read of the ended permission; null with brand_v3 OFF.
+    // Spec-Change: PLT-77 (review 2026-12-22): one more v3-only read, who approved the estimate before the join was cancelled.
+    'import { joinEstimateAnswer, joinVisitNotice } from "@/server/join-card";\n',
+    '  // PLT-77: the person who approved the current estimate may have had the join cancelled since.\n  const estimateAnswer = relay ? await joinEstimateAnswer(session, ticket.id) : null;\n',
+    '        {estimateAnswer?.confirm ? <EstimateApproverRemoved locale={session.locale} /> : null}\n',
+    '  // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.\n  const visitNotice = brandV3 && canWrite && session.kind==="staff" ? await joinVisitNotice(session,ticket.id).catch(()=>null) : null;\n',
     'import { loadStaffReopenOffer } from "@/server/b097-vendor-close";\nimport { TicketReopenV3 } from "@/components/v3/m/tickets/ticket-reopen";\n',
     '  const reopenOffer = relay ? await loadStaffReopenOffer({ brandV3: true, canWrite, session, ticketId: ticket.id, status: ticket.status }) : null;\n',
     '        {reopenOffer ? <TicketReopenV3 key={ticket.id} ticketId={ticket.id} locale={session.locale} offer={reopenOffer} /> : null}\n',
@@ -73,10 +93,18 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     '  const assignedVendorName = ticket.assigned_vendor_name ? displaySampleName(ticket.assigned_vendor_name) : null;\n',
     "import { TicketVisitCard } from \"@/components/v3/m/tickets/ticket-visit\";\nimport { vendorVisitCopy } from \"@/i18n/lanes/brand-v3-vendor-visit\";\nimport { loadStaffVisit } from \"@/server/b095-vendor-visit\";\n",
     "  const visitRead = relay && canWrite && session.kind===\"staff\" && [\"admin\",\"manager\"].includes(session.role??\"\")\n    ? await loadStaffVisit(session,ticket.id).then(value=>({value,failed:false})).catch(()=>({value:null,failed:true}))\n    : {value:null,failed:false};\n  const visit=visitRead.value;\n",
-    "      {visitRead.failed?<section className=\"card pad\" role=\"alert\"><p>{vendorVisitCopy.unavailable}</p>\n        <Link className=\"btn\" href={`/m/tickets/${ticket.id}`}>{vendorVisitCopy.retry}</Link></section>:null}\n      {visit?<>{/* eslint-disable-next-line @next/next/no-css-tags */}\n        <link rel=\"stylesheet\" href=\"/brand/v3/ticket-visit.css\"/>\n        <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}\n          vendor={dispatch?.job?.vendorName??ticket.vendor_name??null} nowIso={new Date().toISOString()}/></>:null}\n",
+    "      {visitRead.failed?<section className=\"card pad\" role=\"alert\"><p>{vendorVisitCopy.unavailable}</p>\n        <Link className=\"btn\" href={`/m/tickets/${ticket.id}`}>{vendorVisitCopy.retry}</Link></section>:null}\n      {visit?<>{/* eslint-disable-next-line @next/next/no-css-tags */}\n        <link rel=\"stylesheet\" href=\"/brand/v3/ticket-visit.css\"/>\n        <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}\n          vendor={dispatch?.job?.vendorName??ticket.vendor_name??null} nowIso={new Date().toISOString()} locale={session.locale}\n          answer={visit?<VisitAnswer session={session} ticketId={ticket.id} visit={visit}/>:null}/></>:null}\n",
     "import { loadProxyAcceptanceContext } from \"@/server/b119-vendor-acceptance\";\nimport { VendorAcceptanceHost } from \"@/components/v3/m/tickets/vendor-acceptance-host\";\n",
     "  // B-119 B3 (MGT-152-AC4): vendor_proxy_acceptance + brand_v3; the SQL context read owns admission and eligibility.\n  const proxyAcceptance = relay && canWrite && session.kind===\"staff\" && [\"admin\",\"manager\"].includes(session.role??\"\")\n    ? await loadProxyAcceptanceContext(session, ticket.id).catch((error: unknown) => {\n      console.error(\"b119: proxy acceptance context unavailable\", error instanceof Error ? error.message : \"unknown\");\n      return null;\n    }) : null;\n",
     "        {proxyAcceptance?.eligible ? <VendorAcceptanceHost key={`${ticket.id}:${proxyAcceptance.jobId}`} ticketId={ticket.id} jobId={proxyAcceptance.jobId}\n          vendorName={proxyAcceptance.vendorName} place={displaySampleName(ticket.place)} /> : null}\n",
+    // Spec-Change: MGT-205-AC8 (CoS 2026-12-22): a reopened repair says who has to choose the visit times again; brand_v3 staff only.
+    // An answer whose author has left is no choice any more, so the page needs no rule of its own for it.
+    'import { VisitAgainCard } from "@/components/v3/m/tickets/visit-again";\n',
+    '      {relay&&canWrite&&session.kind==="staff"&&["admin","manager"].includes(session.role??"")&&!visitRead.failed&&!visit?.choice\n        ?<VisitAgainCard session={session} ticketId={ticket.id}/>:null}\n',
+    // Spec-Change: MGT-205-AC2, AC3, AC6, AC7 (CoS 2026-12-22): the visit block says who wrote the tenant's times down, or that nobody knows them
+    // yet (the addition above gained `locale` and `answer`); brand_v3 staff only.
+    'import { VisitAnswer, VisitAnswerCard } from "@/components/v3/m/tickets/visit-answer";\n',
+    '      {visit&&!visit.choice?<VisitAnswerCard session={session} ticketId={ticket.id} visit={visit}/>:null}\n',
     // Spec-Change: brand-3.0 stories MGT-116-AC7 G-LOAD (CoS 2026-12-21): v3-only in-page Suspense skeleton; the body is the original page function, renamed.
     'import { Suspense } from "react";\nimport { PageSkeleton, Skeleton } from "@/components/v3/kit/skeleton";\n',
     '\n\n/** MGT-116-AC7 / G-LOAD (CoS 12/21): Brand 3.0 staff stream the ticket body behind the kit skeleton; v2 renders it directly. */\nexport default async function TicketDetailPage(props: Parameters<typeof TicketDetailBody>[0]) {\n  await requireCurrentConsent(undefined, "page");\n  const session = await getSession();\n  if (session.kind !== "staff" || !(await brandV3EnabledForOrg(session.orgId))) return TicketDetailBody(props);\n  return <Suspense fallback={<TicketSkeleton />}><TicketDetailBody {...props} /></Suspense>;\n}\n\nfunction TicketSkeleton() {\n  return <PageSkeleton>\n    <Skeleton delay={false} kind="line" width={60} />\n    <Skeleton delay={false} kind="block" height={80} />\n    <Skeleton delay={false} kind="rows" rows={3} columns={2} />\n  </PageSkeleton>;\n}',

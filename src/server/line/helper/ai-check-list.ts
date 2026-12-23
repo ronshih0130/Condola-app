@@ -1,8 +1,10 @@
 import type { SlotKind } from "../../b088-visit-rules";
 import type { RepairContext, RepairExtraction, RepairFields } from "./extract";
+import { startsRepair } from "./words";
 
 type Want = { item?: RegExp; symptom?: RegExp; started?: RegExp; slots?: SlotKind[] };
-export type CheckCase = { id: number; question: RepairContext["question"]; text: string; want: Want };
+export type CheckCase = { id: number; question: RepairContext["question"]; text: string; want: Want;
+  /** PLT-78-AC8: ordinary talk with an added start word. The only right answer is silence. */ quiet?: true };
 const day = "weekday_day", evening = "weekday_evening", weekend = "weekend";
 /** PLT-42 check 6. Made-up messages, no real person or place. A field that is not in `want` was not said, so nothing may come back for it. */
 const LIST: Omit<CheckCase, "id">[] = [
@@ -48,12 +50,31 @@ const LIST: Omit<CheckCase, "id">[] = [
   { question: "none", text: "冷氣每天晚上都有怪聲，從上週六開始", want: { item: /冷氣/, symptom: /怪聲/, started: /上週六/ } },
   { question: "none", text: "我是林大文，浴室的排水孔塞住了，除了禮拜天都在家", want: { item: /排水孔/, symptom: /塞住/, slots: [day, evening] } },
   { question: "none", text: "大門密碼鎖打不開，12號開始的", want: { item: /密碼鎖|大門/, symptom: /打不開/, started: /12號/ } },
+  // Only added start words, and something in the home is broken: never silence.
+  { question: "none", text: "廚房水龍頭一直滴水", want: { item: /水龍頭/, symptom: /滴水/ } },
+  { question: "none", text: "走廊的燈不亮了，從前天開始", want: { item: /燈/, symptom: /不亮/, started: /前天/ } },
+  { question: "none", text: "冷氣開很久還是不涼，週末在家", want: { item: /冷氣/, symptom: /不涼/, slots: [weekend] } },
+  { question: "none", text: "浴室沒有水了", want: { item: /浴室|水/, symptom: /沒有?水/ } },
+  { question: "none", text: "房間的窗戶玻璃破了", want: { item: /窗戶|玻璃/, symptom: /破了/ } },
+  { question: "none", text: "洗衣機不能用", want: { item: /洗衣機/, symptom: /不能用/ } },
+  { question: "none", text: "抽屜卡住拉不出來", want: { item: /抽屜/, symptom: /卡住|拉不出來/ } },
+  { question: "none", text: "後陽台的門鎖不起來", want: { item: /門/, symptom: /鎖不起來/ } },
+  ...["車子卡住了", "他都沒反應", "我手機螢幕破了", "家裡沒水喝了", "我被塞車卡住了，會晚一點到", "傳訊息給他都沒反應", "雨傘一直滴水，我放在公司了",
+    "公司的電腦壞掉了，今天要加班", "我的腳踏車輪胎破了", "這張優惠券不能用了", "機車開不了，我搭捷運過去", "咖啡店今天的咖啡不夠冷", "捷運站的手扶梯壞掉", "工作卡住了，好煩"]
+    .map(text => ({ question: "none" as const, text, want: {}, quiet: true as const })),
+  // An hour in the evening, next to a fault (2026-12-23: the first of these, number 28, was asked for its time again).
+  { question: "none", text: "冷氣吹一下就停，晚上七點後我在", want: { item: /冷氣/, symptom: /就停/, slots: [evening] } },
+  { question: "none", text: "洗衣機不會轉，晚上八點以後我都在家", want: { item: /洗衣機/, symptom: /不會轉/, slots: [evening] } },
+  { question: "symptom", text: "插了電也沒反應，平日晚上七點半後有空", want: { symptom: /沒反應/, slots: [evening] } },
+  { question: "symptom", text: "按了會跳電，週六晚上七點後我在", want: { symptom: /跳電/, slots: [weekend] } },
+  { question: "symptom", text: "轉不動，七點後我在", want: { symptom: /轉不動/, slots: [day, evening] } },
 ];
 export const AI_CHECK_LIST: readonly CheckCase[] = LIST.map((one, index) => ({ id: index + 1, ...one }));
 
 /** What the helper does next with this answer, as in report.ts. */
-export function nextStep(question: CheckCase["question"], got: RepairExtraction): "offer" | "ask_symptom" | "ask_time" | "ask_again" | "draft" {
+export function nextStep(question: CheckCase["question"], got: RepairExtraction, text = ""): "silent" | "offer" | "ask_symptom" | "ask_time" | "ask_again" | "draft" {
   const fields = got.status === "ok" ? got.fields : null;
+  if (question === "none" && startsRepair(text) === "maybe" && (got.status === "unavailable" || !got.broken)) return "silent";
   if (question === "none") return !fields?.item ? "offer" : !fields.symptom ? "ask_symptom" : !fields.slots.length ? "ask_time" : "draft";
   if (question === "symptom") return !fields?.symptom ? "ask_again" : !fields.slots.length ? "ask_time" : "draft";
   return fields?.slots.length ? "draft" : "ask_again";
@@ -62,6 +83,8 @@ export type Judged = { invented: (keyof RepairFields)[]; missed: (keyof RepairFi
 /** invented = a field nobody said. wrong = said, but this is something else. missed = said, but empty: the helper asks. */
 export function judge(one: CheckCase, got: RepairExtraction): Judged {
   const out: Judged = { invented: [], missed: [], wrong: [] };
+  // Nothing of it is used.
+  if (one.quiet && nextStep(one.question, got, one.text) === "silent") return out;
   const fields = got.status === "ok" ? got.fields : null;
   for (const key of ["item", "symptom", "started"] as const) {
     const value = fields?.[key] ?? null, want = one.want[key];

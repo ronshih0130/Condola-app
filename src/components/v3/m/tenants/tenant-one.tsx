@@ -10,6 +10,8 @@ import { statusKey } from "../../../ui";
 import { EmptyIllustration } from "../../../empty-illustration";
 import { RoleAvatar } from "../../role-avatar";
 import { TenantsLoading } from "./tenants";
+import type { JoinCard } from "../../../../server/join-card";
+import { JoinCardV3 } from "../join-card";
 import { phoneHistoryHref } from "./phone-history";
 import { phoneHistoryCopy } from "../../../../i18n/lanes/brand-v3-phone-history";
 
@@ -23,9 +25,9 @@ export function tenantOneLead(data: TenantOneReady, locale: Locale) {
   return tenantOneCopy(locale).lead.replace(/\{(name|unit|date)\}/g,(_,key:keyof typeof values) => values[key]);
 }
 
-export function TenantOneView({ data,locale,id,editor,canAddLease=false }: {
+export function TenantOneView({ data,locale,id,editor,canAddLease=false,join }: {
   editor?: { editable: boolean; render: () => React.ReactNode };
-  data: TenantOneResult | { state: "forbidden" }; locale: Locale; id: string; canAddLease?: boolean;
+  data: TenantOneResult | { state: "forbidden" }; locale: Locale; id: string; canAddLease?: boolean; join?: JoinCard | null;
 }) {
   const c = tenantsCopy(locale), d = tenantOneCopy(locale), t = makeT(locale);
   if (data.state!=="ready") return <section className="v3-tenants"><h1>{c.title}</h1>
@@ -33,6 +35,8 @@ export function TenantOneView({ data,locale,id,editor,canAddLease=false }: {
       <Link className="btn" href={`/m/tenants/${encodeURIComponent(id)}`}>{c.retry}</Link></div>}</section>;
   return <section className="v3-tenants v3-tenant-one" data-testid="v3-tenant-one">
     <header className="v3-tenants-lead"><RoleAvatar role="t" locale={locale} decorative /><h1>{tenantOneLead(data,locale)}</h1></header>
+    {/* Inviting again starts from the contact card's own correction area or the lease on this plain page. */}
+    {join && <JoinCardV3 card={join} kind="tenant" contactId={id} name={data.name} />}
     <section className="v3-tenants-card v3-tenant-one-contact" aria-labelledby="tenant-contact-title">
       <h2 id="tenant-contact-title">{d.contact}</h2>
       <dl>
