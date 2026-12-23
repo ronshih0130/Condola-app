@@ -1,5 +1,6 @@
 import { tenantBillDetail, type TenantBillDetail } from "./b090-tenant-bill-detail";
 import { logServerError } from "./errors";
+import { withDepositRest, type tenantDepositRest } from "./mgt224-tenant-deposit";
 import { tenantPayee } from "./payee";
 import { tenantPayeeDisplay, type PayeeAccount } from "./payee-rules";
 import { tenantPaymentHistory } from "./tenant-payment-history";
@@ -37,7 +38,7 @@ export type TenantPayView =
     noticeMonth?: number;
   };
 
-type Deps = { read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; editEnabled?: (orgId: string) => Promise<boolean> };
+type Deps = { depositRest?: typeof tenantDepositRest; read?: typeof tenantPayRead; history?: typeof tenantPaymentHistory; payee?: typeof tenantPayee; editEnabled?: (orgId: string) => Promise<boolean> };
 
 function accountOf(account: PayeeAccount, number: string): TenantPayAccount {
   const text = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : null;
@@ -60,7 +61,7 @@ export async function tenantPayView(session: Session, leaseId: string, deps: Dep
     if (facts.state !== "ready") return { state: "error" };
     const history = await readHistory(session, leaseId, { view: "current", turn: true });
     if (history.state !== "ready" || !history.turn) return { state: "error" };
-    const detail = tenantBillDetail(facts.bill, facts.facts, history, leaseId);
+    const detail = await withDepositRest(tenantBillDetail(facts.bill, facts.facts, history, leaseId), session, leaseId, deps.depositRest);
     const pay = tenantPayState(facts.bill, facts.facts, history.lease.canReport);
     const lateDay = lateBillNote(pay.headline, facts.facts);
     // TEN-52-AC5: a failed payee read shows the error in that card only, never a wrong account.
