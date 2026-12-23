@@ -2,12 +2,15 @@ import { daysBetween } from "@/lib/b071-renewal-ui";
 import type { Locale } from "@/i18n";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
 import { propertyCopy } from "@/i18n/lanes/brand-v3-property";
+import { mgt173Copy } from "@/i18n/lanes/brand-v3-mgt173";
 import { moneyLabel } from "@/server/format";
 import type { PropertyRoom } from "@/server/b3-property-rules";
 import { displaySampleName } from "@/server/sandbox-data";
+import { urgentList, type RoomUrgency } from "../v3/m/properties/overview-rules";
 import { mgt172RoomStatus } from "../v3/m/properties/room-row-rules";
 import type { Mgt172Rooms } from "../v3/m/properties/room-rows";
 import { listDate } from "../v3/m/wide-list-format";
+import type { TodoRow } from "./property-todos";
 
 export type RoomKind = "overdue" | "reported" | "vacant" | "";
 export type RoomCell = {
@@ -55,4 +58,25 @@ export function floorPlan(cells: RoomCell[]): Floor[] | null {
   if (!cells.length || cells.some(cell => cell.floor === null)) return null;
   return [...new Set(cells.map(cell => cell.floor!))].sort((a, b) => b - a)
     .map(n => ({ n, label: floorLabel(n), ids: cells.filter(cell => cell.floor === n).map(cell => cell.id) }));
+}
+
+export type TodoWords = Record<"confirm" | "record" | "create" | "room" | "lease", string>;
+/** The same sentences and order as the 3.0 line (MGT-173), all of them, each with the one place to deal with it. */
+export function todoRows(todos: RoomUrgency[], cells: RoomCell[], rooms: Mgt172Rooms, words: TodoWords, locale: Locale): TodoRow[] {
+  const sentences = mgt173Copy(locale);
+  return urgentList(cells.map(cell => ({ id: cell.id, label: cell.no })), todos).map(item => {
+    const cell = cells.find(entry => entry.id === item.roomId)!, invite = rooms.rows.find(row => row.id === item.roomId)?.invite;
+    const money = item.kind === "overdue" || item.kind === "reported";
+    const room = cell.href ? { label: words.room, href: cell.href } : undefined;
+    const action = item.kind === "reported" && item.href ? { label: words.confirm, href: item.href }
+      : item.kind === "renewal" && item.href ? { label: rooms.manage ? words.record : words.lease, href: item.href }
+      : item.kind === "joined" && rooms.manage && invite ? { label: words.create, href: `/m/leases/new?roomId=${encodeURIComponent(item.roomId)}&tenantId=${encodeURIComponent(invite.contactId)}` }
+      : room ?? (item.href ? { label: words.lease, href: item.href } : undefined);
+    return {
+      key: `${item.kind}-${item.roomId}`, tone: item.tone,
+      text: sentences[item.kind].replace("{月}", rooms.month ?? "—").replace("{date}", item.date ?? "").replace("{房間}", () => cell.no),
+      detail: [cell.name, money ? cell.amount : ""].filter(Boolean).join(locale === "en" ? ", " : "，"),
+      action: action && { ...action, about: `${action.label}${locale === "en" ? ", " : "，"}${cell.no}` },
+    };
+  });
 }

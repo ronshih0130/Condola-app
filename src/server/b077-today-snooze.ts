@@ -70,12 +70,14 @@ export function parseSnoozeList(value: unknown): TodaySnoozes {
 }
 
 /** MGT-142-AC2/AC3/AC7/AC9: the matched snoozes among the current candidates. Throws on any failure (the caller fails open). */
-export async function readTodaySnoozes(input: Session, candidates: SnoozeCandidate[], deps: Deps = {}): Promise<TodaySnoozes> {
+export async function readTodaySnoozes(input: Session, candidates: SnoozeCandidate[],
+  /** begun: the caller's transaction already carries scoped()'s limits and company (今天 shares one). */
+  deps: Deps & { begun?: boolean } = {}): Promise<TodaySnoozes> {
   const session = await admitted(input);
   if (!candidates.length) return { state: "ready", today: null, matched: [] };
   if (candidates.length > SNOOZE_CANDIDATE_LIMIT) throw new Error("Too many snooze candidates");
   return (deps.transaction ?? svc)(session.userId, async client => {
-    await scoped(session)(client);
+    if (!deps.begun) await scoped(session)(client);
     const row = (await client.query<{ result: unknown }>(
       "SELECT app.b077_snooze_list($1::uuid,$2::uuid,$3::text,$4::uuid,$5::jsonb) AS result",
       [session.orgId, session.liveOrgId, session.environment, session.sessionId, JSON.stringify(candidates)])).rows[0];

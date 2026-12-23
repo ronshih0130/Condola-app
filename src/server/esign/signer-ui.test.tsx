@@ -85,7 +85,8 @@ test("TEN-60-AC5: resend 59/60 seconds, five/day, disabled countdown and verbati
   assert.ok(capped.includes("今天已重寄 5 次，請明天再試，或聯絡安居物業。"));
   assert.doesNotMatch(capped, /<button[^>]*>重寄驗證碼/);
   assert.match(render({ status: "pending_identity", secondsUntilResend: 1, challenge }), /disabled=""[^>]*>1 秒後可重新寄送/);
-  assert.match(render({ status: "pending_identity", challenge, identityFailed: true }), /Email 碼錯誤或已逾期，請重試或聯繫公司。/);
+  // Spec-Change: TEN-60-AC2, WALK-1222 E8 (adopted 2026-12-22): the wrong-code sentence.
+  assert.match(render({ status: "pending_identity", challenge, identityFailed: true }), /驗證碼不正確或已逾期，請再試一次，或重新寄送。/);
   assert.doesNotMatch(render({ status: "pending_identity", challenge: null }), /驗證碼已寄至/);
 });
 
@@ -785,6 +786,40 @@ test("TEN-62-AC1/2: unsigned home has either preparation copy or a single signin
   }
 });
 
+test("TEN-60-AC3: after the tenant signs, 首頁 says once who is left, by role only, and when the first bill comes", async () => {
+  const home = compile("src/components/v3/tenant/home.tsx", {}), route = compile("src/components/esign-signer-v3-route.tsx", {
+    "../server/errors": { logServerError() {} }, "../server/esign/actions-v3": {}, "./esign-signer-v3": ui,
+    "../server/esign/signer-ui": { signerTasksUI3: async () => tasks },
+  });
+  let tasks: SignerView3[] = [];
+  const show = async (view: SignerView3 | null, headline: object, locale = "zh-TW") => {
+    tasks = view ? [view] : [];
+    const task = await route.TenantSigningHome3({ ...session, locale }, base.leaseId);
+    return renderToStaticMarkup(React.createElement(home.TenantHomeV3, { view: { headline, repairs: [], currency: "TWD" }, locale, company: "測試公司", name: "", ...task }));
+  };
+  const unsigned = { kind: "none", state: "unsigned" }, done: SignerView3 = { ...base, status: "completed" };
+  for (const [waitingFor, line, en] of [
+    ["owner", "你已完成簽署，正在等待屋主簽署。", "You have signed. Waiting for the owner to sign."],
+    ["company", "你已完成簽署，正在等待公司簽署。", "You have signed. Waiting for the company to sign."],
+    ["others", "你已完成簽署，正在等待其他簽署人簽署。", "You have signed. Waiting for the other signers."],
+    [null, "你已完成簽署，正在等待其他簽署人簽署。", "You have signed. Waiting for the other signers."],
+  ] as const) {
+    const html = await show({ ...done, waitingFor }, unsigned);
+    assert.equal(html.split(line).length, 2, "said once");
+    assert.match(html, /所有人完成簽署後，第一張帳單會顯示在這裡。/);
+    assert.doesNotMatch(html, /簽約完成後|正在準備租約|陳怡君|<a |<button/);
+    const english = await show({ ...done, waitingFor }, unsigned, "en");
+    assert.ok(english.includes(en) && english.includes("Your first bill appears here once everyone has signed."));
+  }
+  // A bill is already there: the page keeps its own headline and only the waiting line is added.
+  const billed = await show({ ...done, waitingFor: "owner" }, { kind: "none", state: "no_invoice" });
+  assert.match(billed, /正在等待屋主簽署。/); assert.doesNotMatch(billed, /第一張帳單/);
+  // Not signed yet: as before.
+  const before = await show(base, unsigned);
+  assert.match(before, /簽約完成後，帳單會顯示在這裡。/); assert.match(before, /前往簽署/); assert.doesNotMatch(before, /你已完成簽署/);
+  assert.match(await show(null, unsigned), /正在準備租約/);
+});
+
 test("TEN-62-AC2: direct visits, stale steps and an earlier signature can all reach upload", async () => {
   for (const status of ["pending_consent", "pending_identity", "pending_review", "pending_signature", "completed"] as const) {
     const view = { ...base, status, needsIdPhotos: true, identityAvailable: { email: false, line: false } };
@@ -871,4 +906,38 @@ test("TEN-62: v3 primary writes reject missing photos before any state, evidence
   const line = new LineIdentity({ enabled: () => true, callbackOrigin: "https://example.invalid", run });
   line.gate = line.currentConsent = async () => {};
   await assert.rejects(line.start(actor, base), { key: "errors.idDocRequired" });
+});
+
+test("WALK-1222 E7: 「同意並開始簽署」 says it is working at once, and a second press sends nothing", async () => {
+  let release = () => {};
+  const calls: string[] = [], held = new Promise<void>(resolve => { release = resolve; });
+  const h = interactive({}, { step: async form => { calls.push(String(form.get("step"))); await held; return { ok: true, leaseId: base.leaseId }; } });
+  const find = (label: string) => h.draw().find(n => n.type === "button" && n.props.children === label);
+  const first = find("同意並開始簽署")!.props.onClick();
+  const busy = find("處理中…");
+  assert.ok(busy, "the pressed button changes before the server answers");
+  assert.equal(busy.props["aria-busy"], true);
+  assert.ok(find("不同意，改為紙本簽約"), "only the pressed button changes");
+  await busy.props.onClick(); await find("不同意，改為紙本簽約")!.props.onClick();
+  assert.deepEqual(calls, ["consent"]);
+  release(); await first;
+  assert.ok(find("同意並開始簽署"), "ready again after the answer");
+});
+test("WALK-1222 E9: 「下載 PDF」 is an outline button above the contract", () => {
+  const presentation = elements(tree({ status: "pending_review" }, [])).find(n => n.props.onReview)!.props.presentation;
+  const html = renderToStaticMarkup(React.createElement(review.EsignReview, { caseId: "c", versionId: "v", pages: 1, locale: "zh-TW", presentation }));
+  assert.match(html, /<a class="btn sec" href="\/api\/esign\/[^"]+"[^>]*>下載 PDF<\/a>/);
+  assert.ok(html.indexOf("下載 PDF") < html.indexOf('aria-label="閱讀租約內容"'));
+});
+test("WALK-1222 E11: on 3.0 no empty legacy 「電子簽約」 card under 我的租約; a legacy signing and the page before 3.0 keep it", async () => {
+  for (const v3 of [true, false]) for (const versions of [[], [{ id: "legacy" }]]) {
+    const layout = compile("src/app/t/lease/layout.tsx", {
+      "@/server/consent-gate": { requireCurrentConsent: async () => {} }, "@/server/session": { getSession: async () => ({ orgId: "org", locale: "zh-TW" }) }, "@/lib/tenant-lease": { selectedLease: async (session: unknown) => ({ session, lease: { lease_id: "lease" } }) },
+      "@/server/brand-v3": { brandV3EnabledForOrg: async (org: string) => org === "org" && v3 },
+      "@/server/esign/access": { EsignDenied: class extends Error {}, EsignUnavailable: class extends Error {}, esignAvailableFor: async () => true, esignEnabled: () => true },
+      "@/server/esign/flow": { esignFlow: { list: async () => ({ versions }) } }, "@/components/esign-section": { EsignSection: () => React.createElement("section", null, "電子簽約") },
+    });
+    const html = renderToStaticMarkup(await layout.default({ children: React.createElement("main") }));
+    assert.equal(html, versions.length || !v3 ? "<main></main><section>電子簽約</section>" : "<main></main>");
+  }
 });

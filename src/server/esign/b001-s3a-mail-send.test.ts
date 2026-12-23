@@ -47,7 +47,7 @@ test('phase 2 awaits every notice before commit, suppresses sender, and rolls ba
         if (sql.includes('AS case_id')) return { rows: [] };
         if (sql.includes(' AS terms FROM leases')) return { rows: [{ terms: 'a'.repeat(64) }] };
         if (sql.includes('b001s3_bell_signer')) { writes++; return { rows: [] }; }
-        if (sql.includes('o.name AS company')) return { rows: [{ company: '安居物業', property: '測試物件', deadline: '2026-12-24' }] };
+        if (sql.includes('o.name AS company')) return { rows: [{ company: '安居物業', property: '測試物件', place: '測試物件', deadline: '2026-12-24' }] };
         throw new Error('Unexpected fixture query: ' + sql);
       } } as unknown as Connection;
       const flow = new Flow({ enabled: () => true, timeoutMs: 5,

@@ -31,10 +31,11 @@ import type { Session } from "./types";
 const origin = "https://staging.condola.app";
 const noMail = { ok:true, messageId:"local-only" };
 let attempts=0, reject=false;
-const recipients:string[]=[];
-const captured = () => setEmailBinding({send:async({to})=>{
+const recipients:string[]=[], subjects:unknown[]=[];
+const captured = () => setEmailBinding({send:async({to,subject}:{to:string;subject?:unknown})=>{
   attempts++;
   recipients.push(to);
+  subjects.push(subject);
   return reject ? {ok:false,rejected:true} : noMail;
 }});
 const flag = async (on:boolean) => {
@@ -252,6 +253,16 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       assert.equal(attempts,before+1);
     });
 
+    // TEN-60-AC11, signing walk 2026-12-22. Both senders: the create form's own mail and the lease page's send.
+    await t.test("TEN-60-AC11 the signing mail subject names the property, and the room only for a room lease",async()=>{
+      const company=(await query<{name:string}>("SELECT name FROM organizations WHERE id=$1",[ORG_ID])).rows[0].name;
+      for(const room of [false,true]) for(const from of ["create","lease page"] as const) {
+        const space=await target(room), tenant=await contact(), data=await input(space.id,tenant.id), before=subjects.length;
+        const made=await createLease(staff,from==="create"?data:{...data,signing:undefined});
+        if(from==="lease page") await sendSigning3(staff,{...data.signing!,leaseId:made.leaseId,foreign:[]},origin);
+        assert.deepEqual(subjects.slice(before),[`租多啦｜${company}邀請你簽署租約（MGT172 synthetic${room?" R":""}）`],`${from}, ${room?"room":"whole unit"}`);
+      }
+    });
     await t.test("AC2 room invite reports enqueue only when durable B028 email attempt exists; no synchronous mail",async()=>{
       const keys=["notification_events_v2","notification_delivery_v2"];
       const savedFlags=(await query("SELECT key,value FROM platform_settings WHERE key=ANY($1::text[])",[keys])).rows;
