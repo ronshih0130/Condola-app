@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { buildStoredConsent } from "./consent";
+import { commitImportBatch, dryRunImport, previewImport } from "./import-batch";
+import type { ImportRequestRow } from "./owner-import";
+import { ORG_ID, USERS, scheduleHarness } from "./r34-handover-schedule-fixtures";
+import type { Session } from "./types";
+
+let h: Awaited<ReturnType<typeof scheduleHarness>>, admin: Session;
+test.before(async () => {
+  h = await scheduleHarness();
+  admin = { userId: USERS.admin, sessionId: h.sessions.admin, email: "admin@example.test", name: "Synthetic", kind: "staff", role: "admin", orgId: ORG_ID,
+    liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent: buildStoredConsent("signup") };
+});
+test.after(async () => { await h?.cleanup(); });
+
+const one = async (sql: string, args: unknown[]) => (await h.db.query(sql, args)).rows[0];
+type Kind = "whole_unit" | "by_room";
+type Made = { mark: string; property: string; unit: string; room: string | null };
+/** `page`: as the 3.0 page 「新增物件」 saves a property, without an address yet. */
+async function place(kind: Kind, page: boolean): Promise<Made> {
+  const mark = randomUUID().slice(0, 8);
+  const property = (await one(`INSERT INTO properties(org_id,name,address,address_display,country_code,currency,timezone,jurisdiction_id,default_rental_mode)
+    SELECT $1,$2,'{"country":"TW"}',$3,'TW','TWD','Asia/Taipei',id,$4 FROM jurisdictions WHERE code='TW' RETURNING id`, [ORG_ID, `合成${mark}`, page ? null : `台北市合成路${mark}號`, kind])).id;
+  const unit = (await one("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'5F',$3) RETURNING id", [ORG_ID, property, kind])).id;
+  const room = kind === "by_room" ? (await one("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'A') RETURNING id", [ORG_ID, unit])).id : null;
+  const owner = (await one("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,$2,true) RETURNING id", [ORG_ID, `屋主${mark}`])).id;
+  await h.db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,is_primary) VALUES($1,$2,$3,true)", [ORG_ID, property, owner]);
+  return { mark, property, unit, room };
+}
+async function lease(at: Made, over: { status?: string; esign?: string; start?: string; end?: string; movedOut?: string } = {}) {
+  const id = (await one(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'TWD',2000000) RETURNING id`, [ORG_ID, at.property, at.unit, at.room ? null : at.unit, at.room, over.status ?? "active", over.esign ?? "imported",
+    over.start ?? "2026-01-01", over.end ?? "2032-12-31", over.movedOut ?? null])).id;
+  const tenant = (await one("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'合成租客',true) RETURNING id", [ORG_ID])).id;
+  await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, id, tenant]);
+}
+let phone = 912300000;
+const row = (at: { mark: string }, over: Partial<ImportRequestRow> = {}): ImportRequestRow => ({
+  line: 7, propertyName: `合成${at.mark}`, address: `台北市合成路${at.mark}號`, ownerName: `屋主${at.mark}`, ownerEmail: "", rentalMode: "整層", unitLabel: "5F", roomLabel: "", roomType: "",
+  area: "", rent: "20000", tenantName: `新租客${at.mark}`, tenantPhone: `0${phone++}`, tenantEmail: "", startDate: "2026-06-01", endDate: "2033-05-31", deposit: "0", dueDay: "5",
+  electricity: "", rate: "", billKwh: "", billAmount: "", opening: "", depositReason: "", rateReason: "", notes: "", ...over,
+});
+const roomRow = (at: Made, over: Partial<ImportRequestRow> = {}) => row(at, { rentalMode: "分租", roomLabel: "A", roomType: "套房", ...over });
+const named = (issues: { line: number; key: string; severity: string }[]) => issues.filter(issue => issue.severity === "error").map(issue => [issue.line, issue.key]);
+const leases = async (at: Made) => (await one("SELECT count(*)::int AS n FROM leases WHERE property_id=$1", [at.property])).n;
+/** The preview, the check of the whole file and the save all name the same row, and nothing is saved. */
+async function refused(at: Made, rows: ImportRequestRow[], expected: [number, string][], label: string) {
+  const before = await leases(at), file = { fileName: `${at.mark}.csv`, rows };
+  assert.deepEqual(named(await previewImport(admin, file)), expected, `${label}: preview`);
+  assert.deepEqual(named((await dryRunImport(admin, file)).errors), expected, `${label}: check`);
+  const saved = await commitImportBatch(admin, file);
+  assert.deepEqual([named(saved.errors), saved.created.leases], [expected, 0], `${label}: save`);
+  assert.equal(await leases(at), before, `${label}: nothing saved`);
+}
+
+const states: [string, Parameters<typeof lease>[1]][] = [
+  ["active", {}],
+  ["not active yet", { status: "pending_signature", esign: "not_sent" }],
+  ["online signing in progress", { status: "pending_signature", esign: "sent" }],
+  ["signed by one side", { status: "pending_signature", esign: "partially_signed" }],
+  ["starts later", { start: "2028-01-01" }],
+  ["ended, its days still count", { status: "ended", start: "2025-01-01", end: "2026-05-31", movedOut: "2026-07-10" }],
+];
+for (const page of [false, true]) {
+  const how = page ? "a property from the 3.0 page, without an address" : "a property with an address";
+  test(`the preview names a row that overlaps a lease, on ${how}`, async () => {
+    for (const [label, over] of states) {
+      const whole = await place("whole_unit", page); await lease(whole, over);
+      await refused(whole, [row(whole)], [[7, "im_e_occupied"]], `whole unit, ${label}`);
+      await refused(whole, [roomRow(whole)], [[7, "im_e_mode"]], `a room in a whole unit, ${label}`);
+      const room = await place("by_room", page); await lease(room, over);
+      await refused(room, [roomRow(room)], [[7, "im_e_occupied"]], `room, ${label}`);
+      await refused(room, [row(room)], [[7, "im_e_mode"]], `the whole of a unit rented by room, ${label}`);
+    }
+    // The way of renting changed after the lease ended: its days still count at the other level.
+    const gone = states[states.length - 1][1];
+    const nowRooms = await place("whole_unit", page); await lease(nowRooms, gone);
+    await h.db.query("UPDATE units SET rental_mode='by_room' WHERE id=$1", [nowRooms.unit]);
+    await refused(nowRooms, [roomRow(nowRooms)], [[7, "im_e_occupied"]], "a room on days of a whole-unit lease");
+    const nowWhole = await place("by_room", page); await lease(nowWhole, gone);
+    await h.db.query("UPDATE units SET rental_mode='whole_unit' WHERE id=$1", [nowWhole.unit]);
+    await refused(nowWhole, [row(nowWhole)], [[7, "im_e_occupied"]], "a whole unit on days of a room's lease");
+  });
+
+  test(`a free unit that is already there takes the lease, on ${how}`, async () => {
+    for (const kind of ["whole_unit", "by_room"] as const) {
+      const at = await place(kind, page);
+      const saved = await commitImportBatch(admin, { fileName: `${at.mark}.csv`, rows: [kind === "by_room" ? roomRow(at) : row(at)] });
+      assert.deepEqual([named(saved.errors), saved.created.properties, saved.created.units, saved.created.rooms, saved.created.leases], [[], 0, 0, 0, 1]);
+      assert.equal((await one("SELECT unit_id FROM leases WHERE property_id=$1", [at.property])).unit_id, at.unit);
+    }
+  });
+}
+
+test("the preview names a row whose unit or room is archived", async () => {
+  for (const page of [false, true]) {
+    const at = await place("whole_unit", page);
+    await h.db.query("UPDATE units SET archived_at=now() WHERE id=$1", [at.unit]);
+    await refused(at, [row(at)], [[7, "im_e_archived"]], "unit");
+    const by = await place("by_room", page);
+    await h.db.query("UPDATE rooms SET archived_at=now() WHERE id=$1", [by.room]);
+    await refused(by, [roomRow(by)], [[7, "im_e_archived"]], "room");
+  }
+});
+
+test("the preview names a row with the Email of another tenant, saved or in the same file", async () => {
+  const at = await place("whole_unit", false), email = `t.${at.mark}@example.test`;
+  await h.db.query("INSERT INTO contacts(org_id,display_name,is_tenant,email) VALUES($1,'合成租客',true,$2)", [ORG_ID, email]);
+  await refused(at, [row(at, { tenantEmail: email.toUpperCase() })], [[7, "im_e_tenant_email"]], "saved");
+  const file = `f.${at.mark}@example.test`;
+  await refused(at, [row(at, { tenantEmail: file }), row(at, { line: 8, unitLabel: "6F", tenantName: "另一位", tenantEmail: file })], [[8, "im_e_tenant_email"]], "file");
+  // The same person on two units, and an archived tenant's Email, are fine.
+  await h.db.query("UPDATE contacts SET archived_at=now() WHERE org_id=$1 AND email=$2", [ORG_ID, email]);
+  const first = row(at, { tenantEmail: email });
+  const saved = await commitImportBatch(admin, { fileName: `${at.mark}.csv`, rows: [first, { ...first, line: 8, unitLabel: "6F" }] });
+  assert.deepEqual([named(saved.errors), saved.created.leases, saved.created.tenants], [[], 2, 1]);
+});
+
+test("a refusal that only shows at saving names its row too, also with a reason for the deposit", async () => {
+  // Stands for a rule of the database that the plan doesn't know.
+  await h.db.query(`CREATE FUNCTION app.test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF TG_TABLE_NAME='leases' THEN IF NEW.rent_amount_minor=7770000 THEN RAISE EXCEPTION 'x' USING ERRCODE='23P01'; END IF;
+    ELSIF NEW.label='77F' THEN RAISE EXCEPTION 'x' USING ERRCODE='23505'; END IF; RETURN NEW; END $$`);
+  for (const table of ["leases", "units"]) await h.db.query(`CREATE TRIGGER zz_test_refuse BEFORE INSERT ON public.${table} FOR EACH ROW EXECUTE FUNCTION app.test_refuse()`);
+  try {
+    const at = await place("whole_unit", true);
+    for (const [over, key] of [
+      [{ rent: "77700" }, "im_e_occupied"], [{ rent: "77700", deposit: "310800", depositReason: "合成原因" }, "im_e_occupied"], [{ unitLabel: "77F" }, "im_e_saved"],
+    ] as [Partial<ImportRequestRow>, string][]) {
+      const saved = await commitImportBatch(admin, { fileName: `${at.mark}.csv`, rows: [row(at, { line: 2, unitLabel: "1F" }), row(at, { line: 3, unitLabel: "2F", ...over }), row(at, { line: 4, unitLabel: "3F" })] });
+      assert.deepEqual([named(saved.errors), saved.created.leases, saved.created.units], [[[3, key]], 0, 0]);
+      assert.equal(await leases(at), 0);
+      assert.equal((await one("SELECT count(*)::int AS n FROM units WHERE property_id=$1", [at.property])).n, 1);
+    }
+  } finally { for (const table of ["leases", "units"]) await h.db.query(`DROP TRIGGER zz_test_refuse ON public.${table}`); }
+});
+
+test("a unit that someone adds while the import runs is used, not refused", async () => {
+  const at = await place("whole_unit", true), c = await h.begin("admin");
+  try {
+    await c.query("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'6F','whole_unit')", [ORG_ID, at.property]);
+    const saving = commitImportBatch(admin, { fileName: `${at.mark}.csv`, rows: [row(at, { unitLabel: "6F" })] });
+    saving.catch(() => {});
+    for (let i = 0; !(await h.db.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")).rowCount; i++) {
+      assert.ok(i < 100, "the import never waited");
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await c.query("COMMIT");
+    const saved = await saving;
+    assert.deepEqual([named(saved.errors), saved.created.units, saved.created.leases], [[], 0, 1]);
+  } finally { await h.close(c); }
+});

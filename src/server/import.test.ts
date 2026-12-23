@@ -231,6 +231,16 @@ test("row checks cover deposit cap, ended leases, duplicates, due day, and phone
   assert.ok(whole.issues.some((issue) => issue.key === "im_e_whole_room"));
 });
 
+test("the import takes the words of its own page for the way of renting, with or without spaces", () => {
+  const kind = (rentalMode: string, roomLabel = "") => {
+    const [parsed] = validateImportRows([lease({ rentalMode, roomLabel, roomType: roomLabel ? "套房" : "" })], "2026-10-21");
+    return parsed.issues.some(issue => issue.key === "im_e_type") ? null : parsed.kind;
+  };
+  for (const word of ["整層", "整層出租", " 整層 出租 ", "整層\u3000出租", "整戶"]) assert.equal(kind(word), "whole_unit", word);
+  for (const word of ["分租", "分房出租", "分房 出租 "]) assert.equal(kind(word, "A"), "room", word);
+  for (const word of ["", "出租", "整層分租"]) assert.equal(kind(word), null, word);
+});
+
 test("MGT-202: a row over days that a recorded move-out date takes is named in the preview", () => {
   const key = (row: ImportRequestRow, taken: ReturnType<typeof emptyIndex>["taken"]) => {
     const [parsed] = validateImportRows([row], "2026-10-21"), index = emptyIndex();
@@ -540,7 +550,10 @@ test("a confirmed import is one transaction and the screen posts it once", () =>
   assert.match(source, /phoneMatchKeys/);
   assert.doesNotMatch(source, /normalize\(coalesce/);
   assert.doesNotMatch(source, /NFKC\)/);
-  assert.doesNotMatch(source, /SAVEPOINT/i);
+  // Spec-Change: savepoints only find which rows the database refused. That function always throws afterwards, so no part of a file is ever kept.
+  const from = source.indexOf("async function writeRows"), finder = source.slice(from, source.indexOf("function materializeIds"));
+  assert.doesNotMatch(source.replace(finder, ""), /await client\.query\([^)]*SAVEPOINT/i);
+  assert.match(finder, /if \(all\) \{[\s\S]*if \(!named\) throw all\.error;\s*throw new RowsRefused\(plans\);\s*\}\s*await client\.query\("RELEASE SAVEPOINT import_rows"\);\s*\}\s*$/);
   assert.doesNotMatch(source, /IMPORT_COMMIT_BATCH/);
   assert.equal(wizard.match(/postImport\("commit"/g)?.length, 1);
   assert.match(wizard, /import-ignored-id/);
