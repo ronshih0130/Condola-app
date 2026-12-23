@@ -10,7 +10,7 @@ import {
   TENANT_HISTORY_CONTEXT_SQL as ctx, TENANT_HISTORY_OWN_REPORT_SQL as personal, TENANT_HISTORY_PARTY_SQL as party, tenantHistorySessionValid,
 } from "./tenant-payment-history";
 import { tenantHomeFacts, type TenantHomeBill, type TenantHomeFacts } from "./b090-tenant-home-rules";
-import { billMonths, OWN_PENDING_LIMIT, PAY_HISTORY_MONTHS, PAY_MONTH_REPORTS, payMonthFacts, type PayMonthReportRow, type PayMonthRow, type TenantPayFacts } from "./b090-tenant-pay-rules";
+import { billMonths, OWN_PENDING_LIMIT, PAY_HISTORY_MONTHS, PAY_MONTH_REPORTS, payMonthFacts, stoppedBills, type PayMonthReportRow, type PayMonthRow, type TenantPayFacts } from "./b090-tenant-pay-rules";
 import type { Session } from "./types";
 
 /**
@@ -114,6 +114,7 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
         pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, ...(!lease.signs && { ownOnly: true }), olderMonths: months.rows.length > PAY_HISTORY_MONTHS,
           ownPending: pending.rows.map(r => ({ id: r.id, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on, last5: r.last5, reference: r.reference })),
           billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today),
+          stopped: stoppedBills(invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start }))),
           redoReason: refused.rows[0]?.reason ?? null, ...(ended ? { canReReport: due.canReReport } : {}) },
       };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });

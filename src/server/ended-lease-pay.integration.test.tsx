@@ -311,6 +311,34 @@ test("TEN-59-AC1 a report with a screenshot follows the same rule", async () => 
   await assert.rejects(prepare(old), "the last bill is paid");
 });
 
+for (const look of ["3.0", "4.0"] as const) {
+  test(`TEN-59-AC2 a stopped bill is not to pay any more and keeps one line without the reason (${look})`, async () => {
+    await flags(true);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ brand_v4: look === "4.0" })]);
+    const t = await tenant(), old = await lease(t, "ended", [300000, 124000, 50000]), others = await tenant(), theirs = await lease(others, "ended", [77700]);
+    as(t);
+    assert.ok(!(await history(old)).includes("tenant-pay-stopped"), "nothing is stopped yet");
+    // Fixture only: the company's own path (B-124) is tested in b124-bill-stop.integration.test.ts.
+    const stop = (leaseId: string, month: string, status: string) => withClient(async client => {
+      await client.query("BEGIN"); await client.query("SET LOCAL session_replication_role=replica");
+      const done = await client.query("UPDATE invoices SET status=$3::invoice_status, void_reason=CASE WHEN $3='void' THEN 'Synthetic secret reason' END WHERE lease_id=$1 AND period_start=$2::date", [leaseId, `${month}-01`, status]);
+      await client.query("COMMIT"); assert.equal(done.rowCount, 1);
+    });
+    await stop(old, "2025-03", "written_off"); await stop(old, "2025-04", "void"); await stop(theirs, "2025-03", "void");
+    const lines = (html: string) => [...html.matchAll(/data-testid="tenant-pay-stopped"[^>]*data-status="([a-z_]+)"/g)].map(m => m[1]);
+    const open = await history(old);
+    assert.deepEqual(lines(open), ["void", "written_off"], "newest month first");
+    assert.match(open, new RegExp(ACCOUNT), "the third bill is still open"); assert.ok(offers(await history(old, { report: "1" })));
+    await stop(old, "2025-05", "written_off");
+    const none = await history(old, { report: "1" });
+    closed(none, "all stopped"); assert.deepEqual(lines(none), ["written_off", "void", "written_off"]);
+    assert.match(none, /目前沒有要繳的。/); assert.doesNotMatch(none, /已繳清|Synthetic secret reason|NT\$777/);
+    as(others);
+    assert.deepEqual(lines(await history(theirs)), ["void"], "each lease has only its own");
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  });
+}
+
 test("TEN-59-AC1 the shared check has no grants", async () => {
   for (const role of ["anon", "authenticated", "service_role"]) {
     assert.equal((await sql("SELECT has_function_privilege($1,'app.tenant_lease_reportable(uuid,uuid,public.lease_status)','EXECUTE') AS ok", [role])).rows[0].ok, false, role);

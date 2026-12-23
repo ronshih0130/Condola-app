@@ -26,21 +26,25 @@ export type TenantPayFacts = {
   /** B-117 (PR-061 a): the TEN-51 redo reason (the lease's newest refused report, if it is the caller's own), read
    * directly so a history page full of withdrawn reports can never hide it. */
   redoReason?: string | null;
+  /** TEN-59-AC2: the bills that are no longer asked for. */
+  stopped?: StoppedBill[];
   /** TEN-59-AC1, ended lease only: the lease's newest report was refused, is the caller's own, and nothing is waiting. */
   canReReport?: boolean;
 };
 
 export type OwnPendingReport = { id: string; amountMinor: number; currency: string; paidOn: string; last5: string | null; reference: string | null };
 export type BillMonth = { month: string; state: "due" | "overdue" | "paid" };
+/** TEN-59-AC2: a bill the company voided, or stopped collecting after the lease ended. The amount is what is no longer asked for. */
+export type StoppedBill = { month: string; kind: "void" | "written_off"; amountMinor: number };
 export const OWN_PENDING_LIMIT = 20;
 
 /** Q38 (Round 10 batch 2; the design session confirmed Q10): the billing month's own state from its invoices (period
- * month, not draft/void, total > 0): any unpaid → 逾期未繳 when its earliest unpaid due date is before the property's
+ * month, not draft or stopped, total > 0): any unpaid → 逾期未繳 when its earliest unpaid due date is before the property's
  * today, else 待繳; all paid → 已繳清. A month with no bill has no entry (no badge). */
 export function billMonths(invoices: { status: string; total: number; balance: number; dueOn: string; periodStart: string | null }[], today: string): BillMonth[] {
   const by = new Map<string, { unpaidDue: string | null; any: boolean }>();
   for (const i of invoices) {
-    if (!i.periodStart || ["draft", "void"].includes(i.status) || !(i.total > 0)) continue;
+    if (!i.periodStart || ["draft", "void", "written_off"].includes(i.status) || !(i.total > 0)) continue;
     const month = i.periodStart.slice(0, 7), m = by.get(month) ?? { unpaidDue: null, any: false };
     m.any = true;
     if (["open", "partially_paid"].includes(i.status) && i.balance > 0 && (m.unpaidDue === null || i.dueOn < m.unpaidDue)) m.unpaidDue = i.dueOn;
@@ -48,6 +52,20 @@ export function billMonths(invoices: { status: string; total: number; balance: n
   }
   return [...by].sort(([a], [b]) => b.localeCompare(a)).map(([month, m]) =>
     ({ month, state: m.unpaidDue === null ? "paid" : m.unpaidDue < today ? "overdue" : "due" }));
+}
+
+/** TEN-59-AC2: one line per stopped bill, newest month first, as many months back as the payments go. Never the reason. */
+export function stoppedBills(invoices: { status: string; balance: number; dueOn: string; periodStart: string | null }[]): StoppedBill[] {
+  const lines = invoices.flatMap(i => (i.status === "void" || i.status === "written_off") && i.balance > 0
+    ? [{ month: (i.periodStart ?? i.dueOn).slice(0, 7), kind: i.status, amountMinor: i.balance } as StoppedBill] : []).sort((a, b) => b.month.localeCompare(a.month));
+  const months = [...new Set(lines.map(line => line.month))].slice(0, PAY_HISTORY_MONTHS);
+  return lines.filter(line => months.includes(line.month));
+}
+
+/** Nothing is owed or waiting and a bill was stopped: the page says that nothing is due, never that all of it was paid. */
+export function onlyStopped(pay: TenantPayState, stopped: readonly StoppedBill[] | undefined): boolean {
+  return Boolean(stopped?.length) && pay.owedMinor === null && pay.pendingMinor === 0
+    && (pay.headline.kind === "paid" || (pay.headline.kind === "none" && pay.headline.state === "nonpayable"));
 }
 
 /** 「之前的繳款」 shows this many most recent months; each line lists at most PAY_MONTH_REPORTS of its reports. */

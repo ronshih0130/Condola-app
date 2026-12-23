@@ -9,7 +9,7 @@ import { payeeStrings } from "../../../i18n/payee";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
 import { moneyLabel } from "../../../server/format";
 import type { TenantPayAccount, TenantPayView } from "../../../server/b090-tenant-pay";
-import type { OwnPendingReport, PayBadge, PayHistoryLine, PayHistoryStatus, PayReport } from "../../../server/b090-tenant-pay-rules";
+import { onlyStopped, type OwnPendingReport, type PayBadge, type PayHistoryLine, type PayHistoryStatus, type PayReport, type StoppedBill } from "../../../server/b090-tenant-pay-rules";
 import { groupedMajor, serverErrorField, type ReportField, type ReportProblem } from "../../../server/b090-tenant-pay-form";
 import { CompletionCheck } from "../completion-check";
 import { WaitMark } from "../wait-mark";
@@ -143,24 +143,32 @@ function HistoryReport({ r, locale, actions, showReason }: { r: PayReport; local
   </li>;
 }
 
+/** TEN-59-AC2 (R11-TEN-STOPPED): a bill no longer asked for, struck through, with no reason. */
+function StoppedBillLine({ bill, currency, company, today, locale }: { bill: StoppedBill; currency: string; company: string; today: string; locale: Locale }) {
+  return <p className="t-pay-hrow t-pay-stopped" data-testid="tenant-pay-stopped" data-month={bill.month} data-status={bill.kind}>
+    <span>{payMonthLabel(bill.month, today, locale)}　<s className="num">{money(bill.amountMinor, currency, locale)}</s></span>
+    <span className="t-pay-badge t-pay-mute">{brandV3TenantPayCopy(locale).stopped[bill.kind].replace("{company}", company)}</span></p>;
+}
+
 /** TEN-52-AC3: one line per bill month, newest first; the line opens that month's payments. */
-export function TenantPayHistory({ lines, today, locale, older = false, ownOnly = false, actions, anchorMonth }: { lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; ownOnly?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
+export function TenantPayHistory({ lines, today, locale, older = false, ownOnly = false, actions, anchorMonth, stopped }: { stopped?: { bills: StoppedBill[]; currency: string; company: string }; lines: PayHistoryLine[]; today: string; locale: Locale; older?: boolean; ownOnly?: boolean; actions?: HistoryActions; anchorMonth?: string }) {
   // The line about other payments always shows where it applies: appearing only with a gap would say that somebody else has paid.
-  if (!lines.length && !ownOnly) return null;
+  if (!lines.length && !ownOnly && !stopped?.bills.length) return null;
   const copy = brandV3TenantPayCopy(locale), bill = tenantPaymentHistoryCopy(locale);
   // Only the most recent months are listed (complete totals each). Older months exist when `older`; there is no approved
   // wording or tenant page for them yet, so no link is shown (reported for Ron).
   return <div className="t-pay-card" data-testid="tenant-pay-history" data-older={older ? "true" : undefined}><h2>{copy.historyTitle}</h2>
-    {lines.map(line => {
+    {[...lines.map(line => {
       const month = payMonthLabel(line.month, today, locale);
-      return <details key={line.month} id={anchorMonth === line.month ? `pay-month-${line.month}` : undefined} className="t-pay-hrow" data-month={line.month} data-status={line.status} data-count={line.count}>
+      return { month: line.month, row: <details key={line.month} id={anchorMonth === line.month ? `pay-month-${line.month}` : undefined} className="t-pay-hrow" data-month={line.month} data-status={line.status} data-count={line.count}>
         <summary><span>{month}{line.amountMinor === null ? null : <>　<span className="num">{money(line.amountMinor, line.currency, locale)}</span></>}</span>
           {historyLabel(line.status, locale) === null ? null
             : <span className={`t-pay-badge t-pay-${historyTone[line.status]}`}>{line.status === "confirmed" ? <CompletionCheck /> : line.status === "submitted" ? <WaitMark /> : null}{historyLabel(line.status, locale)}</span>}</summary>
         {line.status === "rejected" ? <p className="t-pay-reason">{line.reason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${line.reason}` : bill.rejectionReasonUnavailable}</p> : null}
         <ul aria-label={copy.reportsIn.replace("{month}", month)}>{line.reports.map((r, i) => <HistoryReport key={r.id ?? `r${i}`} r={r} locale={locale} actions={actions} showReason={r.by !== undefined && line.status !== "rejected"} />)}</ul>
-      </details>;
-    })}
+      </details> };
+    }), ...(stopped?.bills ?? []).map((b, i) => ({ month: b.month, row: <StoppedBillLine key={`stopped-${i}`} bill={b} currency={stopped!.currency} company={stopped!.company} today={today} locale={locale} /> }))]
+      .sort((a, b) => b.month.localeCompare(a.month)).map(entry => entry.row)}
     {ownOnly ? <p className="t-pay-reason" data-testid="tenant-pay-own-only">{copy.ownOnly}</p> : null}
   </div>;
 }
@@ -174,27 +182,27 @@ export function TenantPayV3({ view, locale, place, company, brand, notice, ancho
   const { pay } = view;
   const badge = badgeOf(pay.badge, view.currency, locale);
   // The waiting line carries 修改／撤回 of a single report; once nothing is owed there is no such line and the list carries them.
-  const single = pay.waiting ? singleOwnPending(view) : null;
+  const single = pay.waiting ? singleOwnPending(view) : null, stopped = onlyStopped(pay, view.stopped);
   // CoS 12/21: a confirmed report is corrected through the company, which relays to an owner-direct payee.
   const actions: HistoryActions = { enabled: view.editEnabled === true, company, home: view.home,
     pending: new Set((view.ownPending ?? []).filter(r => r.id !== single?.id).map(r => r.id)) };
   return <section className="v3-tenant-pay" data-testid="tenant-pay-v3" data-headline={pay.headline.kind}>
     {locale === "zh-TW" && pay.headline.kind === "none" && pay.headline.state === "unsigned" ? <UnsignedLease company={company} />
-      : <header className="v3-lead"><h1 className="t-pay-lead">{tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1></header>}
+      : <header className="v3-lead"><h1 className="t-pay-lead">{stopped ? copy.stopped.nothingDue : tenantHomeSentence(pay.headline, view.currency, locale, "", waitingParty(view, locale, company), view.detail)}</h1></header>}
     {notice ? <p className="t-pay-alert" role="alert" data-testid="tenant-pay-notice">{notice}</p> : null}
     <TenantPayRedo view={view} locale={locale} />
     <TenantPayWaiting view={view} locale={locale} company={company} />
-    <div className="t-pay-card" data-testid="tenant-pay-bill">
+    {stopped ? null : <div className="t-pay-card" data-testid="tenant-pay-bill">
       <p className="t-pay-kv"><span>{copy.place}</span><b>{place}</b></p>
       {pay.owedMinor !== null ? <p className="t-pay-kv"><span>{copy.amount}</span><b className="num" data-testid="tenant-pay-amount">{money(pay.owedMinor, view.currency, locale)}</b></p> : null}
       <div className="t-pay-kv"><span>{copy.status}</span><span className={`t-pay-badge t-pay-${badge.tone}`} data-testid="tenant-pay-status">{pay.badge.kind === "paid" ? <CompletionCheck /> : null}{badge.text}</span></div>
       {view.detail ? <TenantBillDetails detail={view.detail} currency={view.currency} locale={locale} /> : null}
       {view.lateDay ? <p className="t-bill-detail" data-testid="tenant-bill-late">{brandV3TenantHomeCopy(locale).lateBill(view.lateDay)}</p> : null}
       {pay.canReport ? <Link className="t-pay-solid" href={`${view.home ?? "/t/pay"}?report=1`} data-testid="tenant-pay-report">{copy.report}</Link> : null}
-    </div>
+    </div>}
     {view.noticeMonth && view.account?.kind==="account" ? <p className="t-pay-card" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p>:null}
     {view.account ? <TenantPayAccountCard account={view.account} locale={locale} brand={brand} home={view.home} /> : null}
-    <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} />
+    <TenantPayHistory lines={view.history} today={view.today} locale={locale} older={view.olderMonths} ownOnly={view.ownOnly} actions={actions} anchorMonth={anchorMonth} stopped={view.stopped && { bills: view.stopped, currency: view.currency, company }} />
     <ReportDraftSweep />
   </section>;
 }
