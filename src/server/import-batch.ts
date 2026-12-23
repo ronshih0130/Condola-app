@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { writeAudit } from "./audit";
 import { one, tx } from "./db";
-import { FlowError } from "./errors";
+import { FlowError, sqlStateForLog } from "./errors";
 import { depositExceedsCap } from "./lease-rules";
 import {
   IMPORT_DRY_BATCH,
@@ -188,7 +188,7 @@ export async function commitImportBatch(
       reported = done;
       onProgress?.(done, total);
     };
-    const result = await tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
+    const write = () => tx(session.userId, async (client) => withEffectiveAuthority(client, session, "props.edit", async () => {
       const region = await loadImportRegion(client, session.orgId);
       const parsed = validateImportRows(rows, undefined, region, input.sameOwners);
       if (!parsed.length) return { totals: totalsFromPlans([], fileName, false), saved: false };
@@ -220,6 +220,11 @@ export async function commitImportBatch(
       await assertCurrentArchiveCaller(client,session);
       return { totals, saved: !rejected };
     }), scope(session));
+    // Another lease took a row's days after the rows were planned (MGT-202). Everything is rolled back; planning once more names the row.
+    const result = await write().catch((error: unknown) => {
+      if (sqlStateForLog(error) !== "23P01") throw error;
+      return write();
+    });
     if (result.saved) {
       try {
         await writeAudit(session.orgId, session.userId, "import_batch", {

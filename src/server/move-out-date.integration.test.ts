@@ -357,6 +357,22 @@ test("MGT-202: the import preview names the row whose lease starts on days of an
   const refused = await commitImportBatch(admin, { fileName: `b-${mark}.csv`, rows: [next1(`${past}-15`)] });
   assert.deepEqual([errors(refused), refused.created.leases], [[[7, "im_e_occupied"]], 0]);
   await assert.rejects(neighbour(id, `${past}-15`, "2032-12-31"), { code: "23P01" });
+  // The day is written while the import runs: the import waits, then its answer names the same row and nothing is saved.
+  await h.db.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [id, `${past}-10`]);
+  const c = await h.begin("admin");
+  try {
+    await c.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [id, last(past)]);
+    const racing = commitImportBatch(admin, { fileName: `r-${mark}.csv`, rows: [next1(`${past}-15`)] });
+    racing.catch(() => {});
+    for (let i = 0; ; i++) {
+      if ((await h.db.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")).rowCount) break;
+      assert.ok(i < 100, "the import never waited");
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await c.query("COMMIT");
+    const raced = await racing;
+    assert.deepEqual([errors(raced), raced.created.leases], [[[7, "im_e_occupied"]], 0]);
+  } finally { await h.close(c); }
   assert.deepEqual(errors(await dryRunImport(admin, { fileName: `c-${mark}.csv`, rows: [next1(`${thisMonth}-01`)] })), []);
   assert.equal((await commitImportBatch(admin, { fileName: `c-${mark}.csv`, rows: [next1(`${thisMonth}-01`)] })).created.leases, 1);
   const second = (await one("SELECT id FROM leases WHERE unit_id=(SELECT unit_id FROM leases WHERE id=$1) AND id<>$1", [id])).id;
@@ -440,6 +456,21 @@ test("MGT-202-AC4b: after the nightly run ended the lease the day can be correct
   for (const other of [today, days(today, -10), "2025-01-01"]) assert.deepEqual(await save(id, other), { state: "saved", day: other });
   assert.deepEqual(await save(id, "2024-12-31"), { state: "beforeStart" });
   assert.deepEqual(await one("SELECT status::text, moved_out_on::text AS day FROM leases WHERE id=$1", [id]), { status: "ended", day: "2025-01-01" });
+});
+
+test("MGT-202: an ended lease of a whole unit can still be corrected after the unit was switched to rooms, up to the next lease's days", async () => {
+  const id = await lease({ end: last(past) });
+  await h.db.query("UPDATE leases SET moved_out_on=$2 WHERE id=$1", [id, last(past)]);
+  await nightly(id);
+  const { org_id, unit_id } = await one("SELECT org_id, unit_id FROM leases WHERE id=$1", [id]);
+  await h.db.query("UPDATE units SET rental_mode='by_room' WHERE id=$1", [unit_id]);
+  const room = (await one("INSERT INTO rooms(org_id,unit_id,label) VALUES($1,$2,'A') RETURNING id", [org_id, unit_id])).id;
+  assert.equal((await save(id, `${past}-20`, { reason: "更正" })).state, "saved");
+  assert.equal(await stored(id), `${past}-20`);
+  await h.db.query(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    SELECT org_id,property_id,unit_id,$2,'active','imported',$3,'2032-12-31','TWD',1000000 FROM leases WHERE id=$1`, [id, room, `${past}-25`]);
+  assert.equal((await save(id, last(past), { reason: "更正" })).state, "overlap");
+  assert.equal(await stored(id), `${past}-20`);
 });
 
 test("MGT-202-AC1: who sees the row, who may save, and nothing with the switch off", async () => {

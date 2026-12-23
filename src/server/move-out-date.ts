@@ -121,7 +121,7 @@ export async function saveMoveOutDate(input: Session, change: MoveOutChange): Pr
       if (!await isMoveOutNoticeEnabled(client, orgId)) throw new FlowError("errors.notFound");
       // The key both bill writers take first, before any row. A bill being made finishes before this reads, or plans again after it saves.
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))", [orgId, `monthly-rent:${leaseId}`]);
-      await admitLeaseArchiveAncestry(client, orgId, leaseId);
+      await admitLeaseArchiveAncestry(client, orgId, leaseId, true);
       const lease = await client.query("SELECT 1 FROM leases WHERE org_id=$1 AND id=$2 FOR UPDATE", [orgId, leaseId]);
       if (!lease.rowCount) throw new FlowError("errors.notFound");
       await lockLeaseSigningOn(client, session, leaseId);

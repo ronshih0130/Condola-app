@@ -62,14 +62,15 @@ export async function admitFreshLeaseAncestry(c:Connection,orgId:string,targetId
   return {kind:candidate.kind,ancestry};
 }
 
-/** Resolve and recheck the actual lease target; the caller must authorize the lease. */
-export async function admitLeaseArchiveAncestry(c:Connection,orgId:string,leaseId:string) {
+/** Resolve and recheck the actual lease target; the caller must authorize the lease.
+ * `endedKeepsUnit` (MGT-202): an ended whole-unit lease is still found after its unit was switched to rooms. */
+export async function admitLeaseArchiveAncestry(c:Connection,orgId:string,leaseId:string,endedKeepsUnit=false) {
   if (!isUuid(orgId) || !isUuid(leaseId)) throw new FlowError("errors.notFound");
-  const read=async()=> (await c.query<{property_id:string;unit_id:string;target_room_id:string|null}>(`SELECT property_id::text,unit_id::text,target_room_id::text FROM public.leases WHERE org_id=$1 AND id=$2`,[orgId,leaseId])).rows[0];
+  const read=async()=> (await c.query<{property_id:string;unit_id:string;target_room_id:string|null;ended:boolean}>(`SELECT property_id::text,unit_id::text,target_room_id::text,status='ended' AS ended FROM public.leases WHERE org_id=$1 AND id=$2`,[orgId,leaseId])).rows[0];
   const before=await read(); if(!before)throw new FlowError("errors.notFound");
   const ancestry=await admitActiveArchiveAncestry(c,orgId,before.target_room_id ? {kind:'room',id:before.target_room_id} : {kind:'unit',id:before.unit_id});
   const after=await read();
-  if(!after || after.property_id!==before.property_id || after.unit_id!==before.unit_id || after.target_room_id!==before.target_room_id || ancestry.propertyId!==before.property_id || ancestry.unitId!==before.unit_id || (!before.target_room_id && ancestry.mode!=='whole_unit'))throw new FlowError("errors.notFound");
+  if(!after || after.property_id!==before.property_id || after.unit_id!==before.unit_id || after.target_room_id!==before.target_room_id || ancestry.propertyId!==before.property_id || ancestry.unitId!==before.unit_id || (!before.target_room_id && ancestry.mode!=='whole_unit' && !(endedKeepsUnit && after.ended)))throw new FlowError("errors.notFound");
   return after;
 }
 
