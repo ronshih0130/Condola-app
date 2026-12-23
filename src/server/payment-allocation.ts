@@ -9,8 +9,9 @@ export type PaymentAllocation = {
   status: "paid" | "partially_paid";
 };
 
-/** The bills a payment goes to, in the order it pays them. The writer and the 確認已繳款 panel (MGT-195-AC1) both read this. */
-export const ALLOCATION_INVOICES = "status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,period_start,created_at,id";
+/** Which bills a payment pays, and in what order. The confirmation itself (lockAllocationInvoices, domain.ts), its panel
+ * (MGT-195-AC1) and the readers that plan the same payment all use this one text. */
+export const ALLOCATION_BILLS_SQL = "status IN ('open','partially_paid') AND balance_minor>0 ORDER BY due_date,period_start,created_at,id";
 
 /** OWN-38-AC3: inputs are already ordered by due_date, period_start, created_at, id.
  * Exact minor-unit arithmetic; the same plan is used for preview and writes. */

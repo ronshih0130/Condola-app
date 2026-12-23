@@ -1,5 +1,5 @@
 import { isOwnerPaymentPersona, lockOwnerDecision, pendingReportsOn, reportPreview, rejectionVersion, ownerPaymentsEnabled } from "./b062-owner-payment-context";
-import { ALLOCATION_INVOICES, planPaymentAllocation, type AllocationInvoice, type PaymentAllocation } from "./payment-allocation";
+import { ALLOCATION_BILLS_SQL, planPaymentAllocation, type AllocationInvoice, type PaymentAllocation } from "./payment-allocation";
 import { confirmPlanOn } from "./mgt195-confirm-plan";
 import { confirmPlanValue } from "../lib/confirm-plan";
 import { lockRepairAssignment } from "./b073-offboarding";
@@ -2118,7 +2118,7 @@ export async function lockAllocationInvoices(client: Client, orgId: string, leas
   if (!locked.length) return [];
   // MGT-143-AC4: legacy writers keep the exact two-column query; only the
   // OWN-38 preview witness also needs the locked invoice's billing period.
-  return many<LockedInvoice>(client, `SELECT id::text,balance_minor::text${includePeriodStart ? ",period_start::text" : ""} FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND ${ALLOCATION_INVOICES}`, [orgId,leaseId,locked.map((row) => row.id)]);
+  return many<LockedInvoice>(client, `SELECT id::text,balance_minor::text${includePeriodStart ? ",period_start::text" : ""} FROM invoices WHERE org_id=$1 AND lease_id=$2 AND id=ANY($3::uuid[]) AND ${ALLOCATION_BILLS_SQL}`, [orgId,leaseId,locked.map((row) => row.id)]);
 }
 
 export async function allocateAndLedger(

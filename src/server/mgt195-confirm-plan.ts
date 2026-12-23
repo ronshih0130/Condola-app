@@ -17,7 +17,7 @@ const safe = (minor: string) => {
 /**
  * MGT-195-AC1: which bills a reported payment pays, for the 確認已繳款 panel and for the check when it is saved. The bills
  * and their amounts are planPaymentAllocation's, the plan the payment itself writes; `invoices` is that writer's list in
- * that writer's order (ALLOCATION_INVOICES). 包含 is what is left of each line, so it adds up to what the bill still asks for.
+ * that writer's order (ALLOCATION_BILLS_SQL). 包含 is what is left of each line, so it adds up to what the bill still asks for.
  * The version covers what the panel shows. Null: this amount can't be shared out over the bills.
  */
 export async function confirmPlanOn(client: Client, orgId: string, payment: { id: string; amount_minor: string }, invoices: readonly AllocationInvoice[]): Promise<ConfirmPlan | null> {

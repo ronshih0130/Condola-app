@@ -1,3 +1,5 @@
+import { ALLOCATION_BILLS_SQL, planPaymentAllocation, type AllocationInvoice } from "./payment-allocation";
+import type { Client } from "pg";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { leaseEndEnabledForOrg, type MoneyLeaseEnd, type MoneyStopBill, type MoneyStoppedBill, type StopKind } from "./b124-lease-end";
 import { guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
@@ -611,14 +613,18 @@ export async function moneyMonthReports(session: Session, input: ReportsInput, d
  * with ONE keyset query over the reader's own population (POPULATION_SQL, unchanged) — the key of the row just
  * before the target in the list order (due_date, lease_id) becomes the cursor. Same admission as moneyMonthBills.
  * `found: false` (void invoice, ended lease, no such row) means: open the month's first page without a highlight.
+ * The money page passes its own lease_end_invoices decision (`deps.leaseEnd`); without it the base rows are searched.
  */
-export const BILL_CURSOR_SQL_FOR_TEST = `${POPULATION_SQL}
-, target AS (SELECT b.due_date, b.lease_id FROM selected_bills b WHERE b.lease_id = $4::uuid)
+const billCursorSql = (population: string, rows: "selected_bills" | "b124_rows") => `${population}
+, target AS (SELECT b.due_date, b.lease_id FROM ${rows} b WHERE b.lease_id = $4::uuid)
 SELECT EXISTS (SELECT 1 FROM target) AS found,
-       (SELECT to_char(p.due_date, 'YYYY-MM-DD') FROM selected_bills p, target t
+       (SELECT to_char(p.due_date, 'YYYY-MM-DD') FROM ${rows} p, target t
          WHERE (p.due_date, p.lease_id) < (t.due_date, t.lease_id) ORDER BY p.due_date DESC, p.lease_id DESC LIMIT 1) AS before_date,
-       (SELECT p.lease_id::text FROM selected_bills p, target t
+       (SELECT p.lease_id::text FROM ${rows} p, target t
          WHERE (p.due_date, p.lease_id) < (t.due_date, t.lease_id) ORDER BY p.due_date DESC, p.lease_id DESC LIMIT 1) AS before_id`;
+export const BILL_CURSOR_SQL_FOR_TEST = billCursorSql(POPULATION_SQL, "selected_bills");
+/** The rows the page lists with lease_end_invoices ON: ended leases and stopped months too. */
+const B124_BILL_CURSOR_SQL = billCursorSql(B124_POPULATION_SQL, "b124_rows");
 export type MoneyBillCursor = { found: false } | { found: true; cursor: string | undefined };
 export async function moneyMonthBillCursor(session: Session, month: string, leaseId: string, deps: Deps = {}): Promise<MoneyBillCursor> {
   const v3 = deps.v3 ?? brandV3ReadForOrg;
@@ -627,6 +633,7 @@ export async function moneyMonthBillCursor(session: Session, month: string, leas
   const admitted = await guardEffectiveSession(session, "stmt.view");
   assertPerm(admitted, "stmt.view");
   const first = inputMonth(month);
+  const leaseEnd = await deps.leaseEnd?.(admitted.orgId).catch(() => false) === true;
   const scope = { kind: "bills" as const, org: admitted.orgId, month, status: null };
   const now = (deps.now ?? (() => new Date()))().toISOString();
   return transaction(admitted.userId, async client => {
@@ -637,7 +644,7 @@ export async function moneyMonthBillCursor(session: Session, month: string, leas
         "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
       if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
       const row = (await client.query<{ found: boolean; before_date: string | null; before_id: string | null }>(
-        BILL_CURSOR_SQL_FOR_TEST, [admitted.orgId, first, now, leaseId.toLowerCase()])).rows[0];
+        leaseEnd ? B124_BILL_CURSOR_SQL : BILL_CURSOR_SQL_FOR_TEST, [admitted.orgId, first, now, leaseId.toLowerCase()])).rows[0];
       if (!row?.found) return { found: false as const };
       return { found: true as const, cursor: row.before_date && row.before_id ? cursorFor({ v: 1, ...scope, date: row.before_date, id: row.before_id }) : undefined };
     });
@@ -662,6 +669,89 @@ SELECT i.id::text AS invoice_id
   JOIN eligible_invoices i ON i.lease_id = a.lease_id AND i.month = a.month
  WHERE a.report_id = $4::uuid
  ORDER BY b.due_date, b.month, i.due_date, i.id LIMIT 1`;
+}
+
+/** The bill month a report belongs to: the oldest unpaid one. `only` is true when confirming the report now would pay bills
+ * of that month and no other; otherwise it also pays another month's bills, or is more than is owed. */
+export type ReportBill = { month: string; only: boolean };
+/**
+ * The month THIS page lists each report's bill under, for links that open the report (今天, the bell). Reused, never a
+ * second rule: a pending report through the page's own `attachments`, a rejected one through the bill stored with the
+ * rejection (rejectedTargetsCte). Allocations are written only when a report is confirmed, so a pending one is attached to
+ * one month at most. Confirming pays the lease's bills by due date, whatever their month, so a pending report also returns
+ * those bills in that order, and reportBillsFrom asks the confirmation's own plan. A report that belongs to no bill returns
+ * no row. The population is narrowed to these reports' leases, so the organization's other bills and payments are not read.
+ * $1 org, $2 any first-of-month (unused by these parts), $3 the captured instant, $4 the report ids, $5 their lease ids.
+ */
+const reportLeases = (sql: string) => anchored(anchored(anchored(sql,
+  "   WHERE pa.org_id = $1 GROUP BY pa.invoice_id\n",
+  "   WHERE pa.org_id = $1 AND pa.invoice_id = ANY(ARRAY(SELECT x.id FROM invoices x WHERE x.org_id = $1 AND x.lease_id = ANY($5::uuid[])))\n   GROUP BY pa.invoice_id\n"),
+  "   WHERE l.org_id = $1 AND l.status IN (", "   WHERE l.org_id = $1 AND l.id = ANY($5::uuid[]) AND l.status IN ("),
+  `SELECT p.* FROM payments p WHERE ${PENDING_TENANT_REPORT_SQL}\n`, `SELECT p.* FROM payments p WHERE ${PENDING_TENANT_REPORT_SQL} AND p.id = ANY($4::uuid[])\n`);
+const reportBillsText = (population: string) => `${reportLeases(population)}, ${rejectedTargetsCte(" AND p.id = ANY($4::uuid[])")}, report_months AS (
+  SELECT a.report_id AS id, a.month, CASE WHEN b.currency = r.currency THEN r.amount_minor END AS amount, r.lease_id AS pays
+    FROM attachments a
+    JOIN payments r ON r.org_id = $1 AND r.id = a.report_id AND r.lease_id = a.lease_id
+    JOIN bill_rows b ON b.lease_id = a.lease_id AND b.month = a.month
+  UNION
+  SELECT t.id, t.month, NULL, NULL FROM rejected_targets t
+), report_month AS (
+  SELECT id, min(month) AS month, CASE WHEN count(*) = 1 THEN min(amount) END AS amount, min(pays::text)::uuid AS pays
+    FROM report_months GROUP BY id
+)
+SELECT m.id::text, to_char(m.month, 'YYYY-MM') AS month, m.amount::text AS amount,
+       CASE WHEN m.amount IS NOT NULL THEN (SELECT jsonb_agg(to_jsonb(o)) FROM (
+         SELECT id::text, balance_minor::text, period_start::text FROM invoices
+          WHERE org_id = $1 AND lease_id = m.pays AND ${ALLOCATION_BILLS_SQL}) o) END AS bills
+  FROM report_month m`;
+const REPORT_BILLS_SQL = reportBillsText(POPULATION_SQL), B124_REPORT_BILLS_SQL = reportBillsText(B124_POPULATION_SQL);
+export const reportBillsSql = (leaseEnd: boolean) => leaseEnd ? B124_REPORT_BILLS_SQL : REPORT_BILLS_SQL;
+/** `amount` and `bills` (in the order a payment pays them): only for a pending report on one month in the bill's currency. */
+export type ReportBillRow = { id: string; month: string; amount: string | null; bills: AllocationInvoice[] | null };
+/** The parameters of reportBillsSql, in its order. */
+export function reportBillsParams(orgId: string, reports: { id: string; lease: string }[], now: Date): unknown[] {
+  const at = now.toISOString();
+  return [orgId, `${at.slice(0, 7)}-01`, at, reports.map(r => r.id), [...new Set(reports.map(r => r.lease))]];
+}
+/** Would confirming this report now pay bills of its month only? More than is owed can't be confirmed at all. */
+function paysOnlyItsMonth({ month, amount, bills }: ReportBillRow): boolean {
+  if (amount === null || !bills) return false;
+  try { return planPaymentAllocation(amount, bills).every(part => part.periodStart?.slice(0, 7) === month); }
+  catch (error) { if (error instanceof FlowError) return false; throw error; }
+}
+export const reportBillsFrom = (rows: ReportBillRow[]) => new Map<string, ReportBill>(rows.map(row => [row.id, { month: row.month, only: paysOnlyItsMonth(row) }]));
+/** Runs inside the caller's pay.record snapshot; it opens no transaction and checks no permission of its own. */
+export async function reportBillsOn(client: Client, orgId: string, reports: { id: string; lease: string }[], leaseEnd: boolean, now: Date): Promise<Map<string, ReportBill>> {
+  if (!reports.length) return new Map();
+  return reportBillsFrom((await client.query<ReportBillRow>(reportBillsSql(leaseEnd), reportBillsParams(orgId, reports, now))).rows);
+}
+/** The tenant may edit a report more than once; a notice names the version it replaced. $1 org, $2 any version. */
+const LIVE_REPORT_SQL = `WITH RECURSIVE versions AS (
+  SELECT p.id, p.lease_id, p.status FROM payments p WHERE p.org_id = $1 AND p.id = $2::uuid AND p.source = 'tenant_portal'
+  UNION
+  SELECT p.id, p.lease_id, p.status FROM payments p JOIN versions v ON p.replaces_payment_id = v.id WHERE p.org_id = $1
+)
+SELECT id::text, lease_id::text AS lease FROM versions WHERE status = 'submitted'`;
+/** The bell's 「租客已修改回報」: the lease and bill month of the report as it stands now, or null when it is no longer
+ * pending or belongs to no bill. Same admission as moneyMonthReports. */
+export async function moneyReportBill(session: Session, reportId: string, deps: Deps = {}): Promise<{ lease: string; month: string } | null> {
+  if (!uuid.test(reportId) || !(await (deps.v3 ?? brandV3ReadForOrg)(session.orgId))) return null;
+  const admitted = await guardEffectiveSession(session, "pay.record");
+  assertPerm(admitted, "pay.record");
+  const leaseEnd = await (deps.leaseEnd ?? leaseEndEnabledForOrg)(admitted.orgId).catch(() => false) === true;
+  return (deps.transaction ?? tx)(admitted.userId, async client => {
+    await client.query("SET LOCAL statement_timeout = '2s'");
+    await client.query("SET LOCAL enable_seqscan = off");
+    return withEffectiveReadAuthority(client, admitted, "pay.record", async () => {
+      const staff = await client.query<{ ok: boolean | null }>(
+        "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
+      if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
+      const live = (await client.query<{ id: string; lease: string }>(LIVE_REPORT_SQL, [admitted.orgId, reportId])).rows[0];
+      if (!live) return null;
+      const bill = (await reportBillsOn(client, admitted.orgId, [live], leaseEnd, (deps.now ?? (() => new Date()))())).get(live.id);
+      return bill ? { lease: live.lease, month: bill.month } : null;
+    });
+  }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
 }
 
 /**

@@ -3,7 +3,7 @@ import { tx } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { confirmPlanOn, type ConfirmPlan } from "./mgt195-confirm-plan";
 import { requireOrgScope } from "./org-guard";
-import { ALLOCATION_INVOICES, type AllocationInvoice } from "./payment-allocation";
+import { ALLOCATION_BILLS_SQL, type AllocationInvoice } from "./payment-allocation";
 import { paymentReportMonthSql } from "./payment-report-month";
 import { assertPerm } from "./perms";
 import { isUuid } from "./repair-rules";
@@ -53,7 +53,7 @@ export const PAY_CONFIRM_SQL = `SELECT p.id::text, p.status::text AS status, p.a
  WHERE p.org_id = $1 AND p.id = $2 AND p.source = 'tenant_portal'`;
 
 const PLAN_INVOICES_SQL = `SELECT id::text,balance_minor::text,period_start::text FROM invoices
- WHERE org_id=$1 AND lease_id=(SELECT lease_id FROM payments WHERE org_id=$1 AND id=$2) AND ${ALLOCATION_INVOICES}`;
+ WHERE org_id=$1 AND lease_id=(SELECT lease_id FROM payments WHERE org_id=$1 AND id=$2) AND ${ALLOCATION_BILLS_SQL}`;
 
 /** P-ADM, P-MGR, P-ACC (pay.record, the same key actionConfirmPayment guards). P-MNT throws errors.forbidden
  * (MGT-114-AC6); the page renders that as the panel's no-permission state. */
