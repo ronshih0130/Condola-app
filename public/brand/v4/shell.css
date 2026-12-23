@@ -203,6 +203,7 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .no
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy:has(.shell-add):has(.shell-bell) .shell-avatar { grid-column:5; }
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-add .v3-quick-trigger { position:static; width:44px; height:44px; padding:0; border:0; border-radius:var(--r-md); background:none; box-shadow:none; color:var(--c-text); font-size:22px; }
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .v3-quick-sheet[style*="--quick-top"] { inset:calc(var(--quick-top) + 8px) 16px auto auto; width:min(320px,calc(100vw - 32px)); max-height:calc(100dvh - var(--quick-top) - 24px); border:1px solid var(--c-border); border-radius:var(--r-md); }
+  html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .appbar.navy .v3-quick-sheet button:focus-visible { outline-offset:2px; }
   html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .v3-quick-sheet::backdrop { background:var(--c-dim); opacity:1; }
 }
 /* 選擇租約: every lease looks the same; none is the main button */
