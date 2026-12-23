@@ -1,6 +1,7 @@
 import { mgt190 } from "../../../../i18n/lanes/brand-v3-mgt190";
 import { actionCancelLease } from "../../../../server/mgt190-action";
 import { CancelLease } from "./mgt180-cancel";
+import { InviteLanding } from "./invite-landing";
 import React, { Suspense } from "react";
 import Link from "@/components/link";
 import { notFound, redirect } from "next/navigation";
@@ -314,6 +315,7 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
     {signingTop && signing && <div id={MGT180_SIGNING_ANCHOR} className="v3-lease-slot" data-slot="signing">{signing}</div>}
     <Mgt180TenantsCard tenants={tenants} joined={manager ? joined : null} phones={manager && tenants.some(t => "phone" in t)} />
     {manager && cards && cards.length > 0 && <section id="tenant-invite" data-lease-page={id} className="v3-invite-page v3-lease-slot" data-slot="invites">
+      <InviteLanding />
       {/* eslint-disable-next-line @next/next/no-css-tags */}
       <link rel="stylesheet" href="/brand/v3/invite-card.css" />
       {cards.map(card => <div key={`tenant:${card.contactId}:${id}`} id={`tenant-invite-${card.contactId}`} data-failed={failed.includes(card.contactId) || undefined}>

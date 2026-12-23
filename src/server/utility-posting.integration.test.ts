@@ -1556,6 +1556,37 @@ test("公共用電 and 電費（帳單差額） are separate owner lines, includ
   }
 });
 
+test("electricity of a month whose owner report is delivered counts in the next one, from a new lease and from the board (MGT-200)", async () => {
+  const stamp = `late${Date.now().toString(36)}`, period = currentUtilityPeriod();
+  // Issued CALC-S1 history is immutable. Dispose the clone with its original rows.
+  const clone = await cloneTestDatabase();
+  try {
+    const [byLease, byBoard] = await Promise.all(["L", "B"].map((label) => createProperty(admin, {
+      name: `已交付電費 ${label} ${stamp}`, city: "台北市", district: "松山區", street: `交付路${label}${stamp}`, currency: "TWD",
+      ownerMode: "new", ownerName: `交付屋主${label}`, ownerPhone: "0912000777", ownerEmail: `late.${label}.${stamp}@example.com`, canViewTenantPhone: false,
+      unitLabel: "3F", floor: "3", rentalMode: "by_room", rooms: [1, 2].map((n) => ({ label: String(n), roomType: "suite", baseRentMajor: 10000 })),
+      electric: { split: "even", rateMajor: 5, openings: [] },
+    })));
+    for (const home of [byLease, byBoard]) await generateStatement(admin, { ownerContactId: home.ownerContactId, month: period.start.slice(0, 7) });
+    await createLeaseFromForm(admin, form({ tenantName: "交付租客", tenantPhone: "0912345678", tenantEmail: `late.${stamp}@example.com`, lineUserId: "",
+      startDate: period.start, months: "12", rent: "10000", depositMonths: "2", depositReason: "", dueDay: "5", splitMethod: "even", billTotal: "2000",
+      usage: "400", rate: "5", overrideReason: "", roomId: byLease.roomIds[0] }));
+    const unit = await query<{ id: string }>("SELECT id::text AS id FROM units WHERE property_id = $1", [byBoard.propertyId]);
+    const prepared = await prepareUtilityRun(admin, { unitId: unit.rows[0].id, periodStart: period.start, periodEnd: period.end, rateMajor: 5,
+      totalKwh: null, billTotalMajor: 3000, overrideReason: "", readings: [] });
+    await confirmUtilityRun(admin, prepared.runId);
+    const next = addDays(period.end, 1);
+    for (const [home, amount] of [[byLease, "200000"], [byBoard, "300000"]] as const) {
+      const { rows } = await query<{ day: string; month: string; amount: string; booked: string }>(
+        `SELECT e.incurred_on::text AS day, e.report_month::text AS month, e.amount_minor::text AS amount, t.effective_date::text AS booked
+           FROM expenses e JOIN ledger_transactions t ON t.id = e.ledger_transaction_id WHERE e.property_id = $1 AND e.status = 'posted'`, [home.propertyId]);
+      assert.deepEqual(rows, [{ day: period.end, month: next, amount, booked: next }]);
+    }
+  } finally {
+    await clone.cleanup();
+  }
+});
+
 test("平均分攤 accepts a blank total kWh and the owner expense is visible when confirm returns", async () => {
   const stamp = Date.now().toString(36);
   const period = currentUtilityPeriod();
