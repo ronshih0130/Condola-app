@@ -4,8 +4,8 @@ import type { Locale } from "../../../i18n";
 import { brandV3TenantPayCopy } from "../../../i18n/lanes/brand-v3-tenant-pay";
 import { signedHomeCopy3, signerCopy3, type SignedWait3 } from "../../../i18n/lanes/brand-v3-signer";
 import { brandV3TenantHomeCopy } from "../../../i18n/lanes/brand-v3-tenant-home";
-import { brandV4TenantCopy } from "../../../i18n/lanes/brand-v4-tenant";
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
+import { brandV4TenantCopy } from "../../../i18n/lanes/brand-v4-tenant";
 import { mgt224Copy } from "../../../i18n/lanes/brand-v3-mgt224";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
 import { moneyLabel, signedMoneyLabel } from "../../../server/format";
@@ -46,6 +46,11 @@ export function tenantHomeSentence(headline: TenantHomeHeadline, currency: strin
   if (detail?.month && headline.kind === "partial" && detail.overdueDays > 0 && detail.pendingMinor === 0) {
     return copy.billLatePartial.replace("{month}", copy.month(detail.month)).replace("{amount}", money(detail.balanceMinor))
       .replace("{days}", copy.days(detail.overdueDays));
+  }
+  // What is left of several months belongs to none of them alone, so no month is named.
+  if (detail && !detail.month && headline.kind === "partial") {
+    return (detail.pendingMinor > 0 ? brandV4TenantCopy(locale).reportedRest.replace("{pending}", money(detail.pendingMinor)).replace("{rest}", "{amount}")
+      : brandV3TenantPayCopy(locale).badge.partial).replace("{amount}", money(headline.restMinor));
   }
   switch (headline.kind) {
     case "total_due": return `${tenantPaymentHistoryCopy(locale).dueTotal} ${money(headline.amountMinor)}`;
@@ -94,7 +99,9 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
   const reported = detail.othersReport && detail.month ? brandV4TenantCopy(locale).monthReported.replace("{month}", copy.month(detail.month)) : null;
   return <div className="t-bill-detail">
     {detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
-      {detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
+      {/* With several months, which one is late: the total above holds months that are not due yet. */}
+      {detail.overdueDays && detail.lateMonth ? brandV4TenantCopy(locale).lateDays.replace("{month}", copy.month(detail.lateMonth)).replace("{days}", copy.days(detail.overdueDays))
+        : detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
     </div> : null}
     {detail.rows.length ? <details><summary>{copy.details}</summary>
       <dl>

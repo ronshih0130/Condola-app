@@ -294,6 +294,50 @@ for (const v4 of [false, true]) {
     assert.equal(lead(page), "應繳總額 NT$1,250"); assert.ok(text(page).includes("逾期未繳")); if (!v4) assert.equal(status(page), "逾期");
   });
 
+  test(`MGT-204-AC7 bills of two months, one of them late: only who may read the bills reads which; all of it reported by the other signer, nobody else reads that it is late (${brand})`, async () => {
+    await flags(true, true, [ORG_ID], v4);
+    // Every element apart, so that an amount never runs into the month after it, and 11 月 is never read as 1 月.
+    const spaced = (html: string) => html.replace(/<(style|script|svg)[\s\S]*?<\/\1>/g, " ").replaceAll("<!-- -->", "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    // Rent alone and a deposit with electricity; the first bill 40 days late, then on time as well.
+    for (const [first, next] of [["recurring", "recurring"], ["move_in", "utility"]] as const) for (const due of [-40, 9]) {
+      const label = `${first} and ${next}, due ${due}`, later = day(due < 0 ? 9 : 45), named = (month: string, then = "") => new RegExp(`(?<!\\d)${month} 月${then}`);
+      const make = async () => { const h = await household(first, day(due)); await bill(h.id, h.main, next, later, 25000); return { ...h, next: copy.month(later.slice(0, 7)) }; };
+      type Two = Awaited<ReturnType<typeof make>>;
+      /** The main tenant reads which month is late, and in 4.0 the word stands beside that month alone. The second signer: the total, that it is late or the first date, no month. */
+      const asks = async (h: Two, when: string) => {
+        const mine = await both(h.main, h.id), theirs = await both(h.second, h.id), over = `${h.month} 月已逾期 40 天`;
+        for (const [name, html] of Object.entries(mine)) {
+          const words = spaced(html), at = `${label}, ${when}: the main tenant's ${name}: ${words}`;
+          assert.ok(lead(html).startsWith("應繳總額 NT$1,250"), at); assert.equal(words.includes(over), due < 0, at); assert.equal(words.includes(h.by), due > 0, at);
+          assert.doesNotMatch(words, named(h.next, "已逾期"), at);
+          if (v4) { assert.equal(named(h.month, " 逾期未繳 NT\\$1,000").test(words), due < 0, at); assert.match(words, named(h.next, " NT\\$250"), at); }
+        }
+        for (const [name, html] of Object.entries(theirs)) {
+          const words = spaced(html), at = `${label}, ${when}: the second signer's ${name}: ${words}`;
+          assert.ok(lead(html).startsWith("應繳總額 NT$1,250"), at); assert.equal(words.includes("逾期未繳"), due < 0, at); assert.equal(words.includes(h.by), due > 0, at);
+          // 「之前的繳款」 puts a signer's own report under its month, as before; the bill itself has none.
+          const bills = when === "open" ? words : words.split("之前的繳款")[0];
+          assert.doesNotMatch(bills, named(h.month), at); assert.doesNotMatch(bills, named(h.next), at); assert.ok(!words.includes("已逾期"), at);
+          for (const mark of [...PRIVATE, "NT$1,000", "NT$250"]) assert.ok(!html.includes(mark), `${at}: ${mark}`);
+        }
+        assert.ok(mine.pay.includes(REPORT) && theirs.pay.includes(REPORT), label);
+      };
+      for (const by of ["main", "second"] as const) {
+        const h = await make(), other = by === "main" ? h.second : h.main; await asks(h, "open");
+        const payment = await sent(h.id, h[by], 125000), seen = await both(other, h.id), own = await both(h[by], h.id);
+        for (const [name, html] of Object.entries(seen)) {
+          const words = spaced(html), at = `${label}, sent by ${by}: the other one's ${name}: ${words}`;
+          assert.match(lead(html), /^已回報 NT\$1,250，等.*確認。$/, at); assert.ok(words.indexOf(h.by) > words.indexOf("已回報 NT$1,250"), at);
+          for (const mark of ["應繳", "逾期", "待繳", "月帳單已回報", "去繳款", "回報已繳", "確認後此處會打勾"]) assert.ok(!words.includes(mark), `${at}: ${mark}`);
+          if (by === "main") { assert.doesNotMatch(words, named(h.month), at); assert.doesNotMatch(words, named(h.next), at); }
+        }
+        for (const [name, html] of Object.entries(own)) assert.equal(text(html).includes("逾期"), due < 0, `${label}: the sender's ${name}`);
+        await rejectPayment(admin, payment, "synthetic"); await asks(h, "not accepted");
+        for (const html of Object.values(await both(h.occupant, h.id))) { assert.equal(lead(html), "應繳總額 NT$1,250"); assert.doesNotMatch(spaced(html), named(h.month)); assert.doesNotMatch(spaced(html), named(h.next)); assert.ok(!text(html).includes("逾期") && !text(html).includes(h.by), label); }
+      }
+    }
+  });
+
   test(`MGT-204-AC7 somebody who lives there without having signed sees the total and what waits, as before (${brand})`, async () => {
     await flags(true, true, [ORG_ID], v4);
     const h = await household(); let seen = await both(h.occupant, h.id);

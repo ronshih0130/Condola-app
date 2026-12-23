@@ -530,6 +530,35 @@ for (const look of ["3.0", "4.0"] as const) for (const running of [true, false])
   });
 }
 
+// Two unpaid months of rent only (March NT$3,000, April NT$900, both late): the total and each month, for those who may read the bills.
+for (const look of ["3.0", "4.0"] as const) for (const addressed of [true, false]) {
+  test(`TEN-52-AC6 / F20 two unpaid months of rent (${look}), ${addressed ? "addressed to the main tenant" : "no addressee"}: who reads what`, async () => {
+    await flags(true);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ brand_v4: look === "4.0" })]);
+    const first = await tenant(), second = await tenant(), occupant = await tenant(), guarantor = await tenant(), former = await tenant();
+    const id = await lease(first, "active", [300000, 90000]);
+    await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant'),($1,$2,$4,'occupant'),($1,$2,$5,'guarantor'),($1,$2,$6,'co_tenant')", [ORG_ID, id, second.contact, occupant.contact, guarantor.contact, former.contact]);
+    if (addressed) await sql("UPDATE invoices SET bill_to_contact_id=$2 WHERE lease_id=$1", [id, first.contact]);
+    await sql("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [id, former.contact]);
+    const reads = async (person: Tenant) => {
+      as(person);
+      const page = (await pay()).replaceAll("<!-- -->", "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+      assert.doesNotMatch(page, /3 月租金/, "one month's name for two months");
+      if (!page.includes("NT$")) return page.trim(); // the whole page, word for word
+      const total = page.includes("應繳總額 NT$3,900"), months = /3 月.*NT\$3,000/.test(page) && /4 月.*NT\$900/.test(page), late = page.includes("逾期");
+      if (!months) assert.doesNotMatch(page, /NT\$3,000|NT\$900(?!\d)|[34] 月/, "no part of a month either");
+      if (look === "4.0" && months) assert.match(page, /3 月 逾期未繳 NT\$3,000 4 月 逾期未繳 NT\$900/);
+      return { total, months, late };
+    };
+    const all = { total: true, months: true, late: true }, totalOnly = { total: true, months: false, late: false };
+    assert.deepEqual({ first: await reads(first), second: await reads(second), occupant: await reads(occupant), guarantor: await reads(guarantor), former: await reads(former) },
+      // As it was: a bill without an addressee is readable for everybody on the lease, occupants included. Every bill the system issues has one.
+      // Whoever signed also reads that the total is late, without a month (MGT-204-AC7).
+      { first: all, second: addressed ? { ...totalOnly, late: true } : all, occupant: addressed ? totalOnly : all, guarantor: "繳款 目前無法載入，請再試一次。 再試一次", former: "目前沒有資料。" });
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+  });
+}
+
 test("TEN-59-AC1 the shared checks have no grants", async () => {
   for (const role of ["anon", "authenticated", "service_role"]) {
     for (const check of ["app.tenant_lease_reportable(uuid,uuid,public.lease_status)", "app.ended_lease_signer(uuid,uuid,uuid)"]) {

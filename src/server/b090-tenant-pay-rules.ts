@@ -164,7 +164,8 @@ export function tenantPayState(bill: TenantHomeBill, facts: TenantHomeFacts, lea
   const restMinor = unreportedRest(owed, pendingMinor);
   let badge: PayBadge;
   switch (headline.kind) {
-    case "total_due": badge = { kind: bill.overdue ? "overdue" : "due" }; break;
+    // Only a signer knows that the total is late (MGT-204-AC7); whoever else sees the total alone doesn't (F20).
+    case "total_due": badge = { kind: facts.signerBill && bill.overdue ? "overdue" : "due" }; break;
     case "due": badge = { kind: "due" }; break;
     case "overdue": badge = { kind: "overdue" }; break;
     case "reported": badge = { kind: "sent" }; break;

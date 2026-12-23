@@ -15,6 +15,10 @@ export type TenantBillDetail = {
   othersReport?: true;
   /** Empty for a signer whose bill is addressed to another one: its lines stay with that person (MGT-204-AC7). */
   rows: { month: string; key: DueComponentKey; amountMinor: number }[];
+  /** Which of several unpaid months are past their due date and still owe something, credits counted; oldest first. */
+  lateMonths?: string[];
+  /** The month `overdueDays` counts from, with several unpaid months. */
+  lateMonth?: string;
   /** MGT-224-AC2: the deposit on this bill is only the rest. */
   depositRest?: DepositRest;
 };
@@ -41,12 +45,18 @@ export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, h
   // Nothing to add while all of what is left is reported on time: a date to pay by could make them pay twice. Somebody who
   // didn't report reads that the month is reported first, then the date (MGT-204-AC7a).
   const told = facts.pendingMinor >= bill.balanceMinor ? !facts.overdue : bill.paidMinor === 0 && facts.pendingMinor === 0;
-  if (!rows.length || (told && !facts.othersReport && rows.every(row => row.key === "rent"))) return;
+  // That sentence names one month. Several unpaid months need the total and each month, also when all of it is rent.
+  const oneSentence = told && !facts.othersReport && (periods.length === 1 || facts.pendingMinor >= bill.balanceMinor);
+  if (!rows.length || (oneSentence && rows.every(row => row.key === "rent"))) return;
   const totalMinor = sumMinor(rows.map(row => row.amountMinor));
   if (sumMinor(periods.map(p => safeMinor(p.paidMinor))) !== bill.paidMinor || totalMinor - bill.paidMinor !== bill.balanceMinor) return;
+  // A month whose credits cancel its open bill has nothing left to be late with.
+  const late = periods.length > 1 && facts.overdue ? (facts.lateMonths ?? [facts.overdue.month]).filter(ym => periods.some(p => p.periodYm === ym && safeMinor(p.dueMinor) > 0)) : [];
   // The lease balance can span months. Only attach a month to the lead when it covers the full balance.
   return {
     month: periods.length === 1 ? month : null, dueOn, overdueDays: facts.overdue?.days ?? 0, ...(facts.othersReport && { othersReport: true as const }),
     balanceMinor: bill.balanceMinor, pendingMinor: facts.pendingMinor, totalMinor, rows,
+    ...(late.length && { lateMonths: late }),
+    ...(facts.overdue && late.includes(facts.overdue.month) && { lateMonth: facts.overdue.month }),
   };
 }

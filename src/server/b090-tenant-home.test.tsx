@@ -227,7 +227,7 @@ test("TEN-54-AC1: facts come from the property's own date; months follow period_
     { status: "partially_paid", balance: 500, dueOn: "2026-11-05", periodStart: null },
     { status: "void", balance: 99, dueOn: "2026-01-01", periodStart: null },
   ], "2026-11-08", 700);
-  assert.deepEqual(f, { pendingMinor: 700, nextDue: { month: "2026-11", dueOn: "2026-11-05" }, overdue: { month: "2026-11", days: 3 }, paidMonth: "2026-10" });
+  assert.deepEqual(f, { pendingMinor: 700, nextDue: { month: "2026-11", dueOn: "2026-11-05" }, overdue: { month: "2026-11", days: 3 }, lateMonths: ["2026-11"], paidMonth: "2026-10" });
   assert.equal(tenantHomeFacts([{ status: "open", balance: 1, dueOn: "2026-11-08", periodStart: null }], "2026-11-08", 0).overdue, null, "due today is not overdue");
   assert.throws(() => tenantHomeFacts([], "11/8", 0));
   assert.throws(() => tenantHomeFacts([], "2026-11-08", -1));
