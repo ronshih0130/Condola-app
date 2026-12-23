@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { PendingSubmit } from "@/components/pending-submit";
 
 type Action = (formData: FormData) => void | Promise<void>;
@@ -18,6 +18,9 @@ function Copy({ text, words }: { text: string; words: TwoStepWords }) {
   return <button type="button" className="b4-lk" aria-live="polite" onClick={() => void navigator.clipboard?.writeText(text).then(() => setDone(true), () => {})}>{done ? words.copied : words.copy}</button>;
 }
 
+/** The page is built again after a wrong code, so the tab remembers which field it was. Never the code itself. */
+const WAY = "condola-two-step-way";
+
 /** Drawings login-code, login-backup, mfa-setup, mfa-desktop. One field, one action and one name (`code`), as in 3.0; the
  * choice between the app and a backup code is only which field is drawn, and it stays after a wrong code. */
 export function TwoStepV4({ setup, enroll, next, wrong, words, action }: {
@@ -29,8 +32,11 @@ export function TwoStepV4({ setup, enroll, next, wrong, words, action }: {
 }) {
   const [backup, setBackup] = useState(false), [failed, setFailed] = useState<"app" | "backup">("app");
   const show = wrong && failed === (backup ? "backup" : "app"), way = backup ? "backup" : "app";
+  useEffect(() => {
+    try { if (wrong && !enroll && sessionStorage.getItem(WAY) === "backup") { setBackup(true); setFailed("backup"); } } catch { /* storage is off: the app field shows */ }
+  }, [wrong, enroll]);
   return <form className="b4-form" action={action} onSubmit={event => {
-    setFailed(way);
+    try { sessionStorage.setItem(WAY, way); } catch { /* as above */ }
     const field = event.currentTarget.elements.namedItem("code");
     if (backup && field instanceof HTMLInputElement) field.value = backupCode(field.value);
   }}>

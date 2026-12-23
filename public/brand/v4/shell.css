@@ -143,6 +143,7 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-qr { display:grid; justify-content:center; padding:4px 0 12px; }
 .b4.b4.b4.b4 .b4-qr svg { width:200px; height:200px; }
 .b4.b4.b4.b4 .b4-key { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:48px; border-bottom:1px solid var(--c-border); }
+.b4.b4.b4.b4 .b4-key .b4-lk { flex:none; white-space:nowrap; }
 .b4.b4.b4.b4 .b4-key code { font-weight:600; overflow-wrap:anywhere; }
 .b4.b4.b4.b4 .b4-codes { display:grid; grid-template-columns:1fr 1fr; border-top:1px solid var(--c-text); }
 .b4.b4.b4.b4 .b4-codes li { display:flex; align-items:center; min-height:44px; border-bottom:1px solid var(--c-border); font-size:1.0625rem; font-weight:600; }

@@ -45,7 +45,7 @@ export function LoginV4({ locale, line, demoLine, next, footer, params, errorKey
           {params.reset === "1" ? <p className="b4-note" role="status">{t("i_password_updated")}</p> : null}
           {fromLine ? null : error}
           <input type="hidden" name="next" value={next} />
-          <label className="b4-f">{c.email}<EmailFieldV4 /></label>
+          <label className="b4-f">{c.email}<EmailFieldV4 keep={Boolean(params.error)} /></label>
           <label className="b4-f">{t("i_password")}
             <input className="b4-inp" name="password" type="password" data-testid="login-password" autoComplete="current-password" />
           </label>

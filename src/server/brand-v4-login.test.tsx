@@ -132,6 +132,21 @@ test("backup codes: all of them, copy before continue, and on to the same place 
   assert.doesNotMatch(again, /請收好|複製全部/, "a reload after they were shown");
 });
 
+test("the tab remembers only which field was used, never what was typed", () => {
+  const source = readFileSync("src/components/v4/two-step.tsx", "utf8");
+  assert.deepEqual(source.match(/(?:session|local)Storage\.\w+\([^)]*\)/g), ["sessionStorage.getItem(WAY)", "sessionStorage.setItem(WAY, way)"]);
+  assert.match(source, /way = backup \? "backup" : "app"/);
+});
+
+test("the typed Email is kept only in the page's memory and only after a failed try; a code on its way is not called wrong", () => {
+  const entry = readFileSync("src/components/v4/login-entry.tsx", "utf8"), two = readFileSync("src/components/v4/two-step.tsx", "utf8");
+  assert.match(entry, /useState\(\(\) => keep \? typed : ""\)/);
+  assert.match(entry, /if \(!keep\) typed = "";/);
+  assert.doesNotMatch(entry, /Storage|cookie/);
+  assert.match(readFileSync("src/components/v4/login.tsx", "utf8"), /<EmailFieldV4 keep=\{Boolean\(params\.error\)\} \/>/);
+  assert.doesNotMatch(two.slice(two.indexOf("onSubmit="), two.indexOf("<h1")), /setFailed/);
+});
+
 test("a backup code works with or without the dash, in either case", () => {
   for (const text of ["7KQM-R2XA", "7kqmr2xa", " 7kqm r2xa ", "7KQM–R2XA"]) assert.equal(backupCode(text), "7KQM-R2XA", text);
   assert.equal(backupCode(" 123456 "), "123456", "anything else is sent as typed");

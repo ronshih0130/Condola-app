@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
 /**
@@ -31,9 +31,12 @@ export function LoginEntryV4({ line, startOpen, copy, children }: {
   );
 }
 
-/** After a wrong password the same page comes back without a reload, so the typed Email is still here. It stays in this
- * page's memory: never in the address and never stored. */
-export function EmailFieldV4() {
-  const [email, setEmail] = useState("");
-  return <input className="b4-inp" name="email" type="email" data-testid="login-email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} />;
+let typed = "";
+
+/** After a wrong password the page is built again without a reload, so the typed Email is kept beside it, in this page's
+ * memory only: never in the address, never stored, and gone when the form opens for any other reason. */
+export function EmailFieldV4({ keep }: { keep: boolean }) {
+  const [email, setEmail] = useState(() => keep ? typed : "");
+  useEffect(() => { if (!keep) typed = ""; }, [keep]);
+  return <input className="b4-inp" name="email" type="email" data-testid="login-email" autoComplete="username" value={email} onChange={event => { typed = event.target.value; setEmail(typed); }} />;
 }
