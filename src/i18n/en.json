@@ -60,6 +60,7 @@
  "im_e_occupied": "This space already has another lease in the same period",
  "im_e_archived": "This unit or room is archived in Condola. Please restore it first, or skip this row.",
  "im_e_property_which": "Condola has more than one property named \"{v}\", so it can't tell which one is meant. Please give those properties an address or another name first, or skip this row.",
+ "im_e_other_property_new": "This unit at this address is registered under \"{a}\", not \"{b}\". Please change the property name to \"{a}\", correct the address, or skip this row.",
  "im_e_other_property": "This unit at this address is registered under \"{a}\", not \"{b}\". Please change the property name to \"{a}\". If it is a different unit of \"{b}\", add the address and the unit to \"{b}\" first, or skip this row.",
  "im_e_tenant_email": "Tenant {name} already uses this email. For the same person, please enter the same name and phone number; for a different person, enter another email or leave it blank.",
  "im_e_tenant_email_no_phone": "Tenant {name} already uses this email, but has no phone number in Condola. For the same person, please add the phone number in Condola first; for a different person, enter another email or leave it blank.",
