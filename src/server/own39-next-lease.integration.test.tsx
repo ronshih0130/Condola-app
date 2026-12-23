@@ -18,9 +18,10 @@ import OwnerUnitPage from "../app/o/units/[unitId]/page";
 import { ownerUnit } from "./b092-owner-unit";
 import { ownerUnits } from "./b092-owner-units";
 import { buildStoredConsent } from "./consent";
-import { query, withClient } from "./db";
+import { query } from "./db";
 import { testMailCatalog } from "./esign/mail-v3-fixture";
 import { EsignFlow } from "./esign/flow";
+import { EsignRepo } from "./esign/repo";
 import { EsignFlowV3 } from "./esign/v3";
 import { ORG_ID, USERS } from "./ids";
 import * as mail from "./mail";
@@ -81,8 +82,9 @@ async function person(kind: "owner" | "tenant", name: string) {
   await query("INSERT INTO auth.users(id,email,raw_user_meta_data,email_confirmed_at,last_sign_in_at,role,aud) VALUES($1,$2,'{}'::jsonb,now(),now(),'authenticated','authenticated')", [user, email]);
   await query("INSERT INTO profiles(id,display_name) VALUES($1,$2) ON CONFLICT (id) DO UPDATE SET display_name=EXCLUDED.display_name", [user, name]);
   const contact = (await query<{ id: string }>("INSERT INTO contacts(org_id,display_name,email,user_id,is_owner,is_tenant) VALUES($1,$2,$3,$4,$5,$6) RETURNING id::text", [ORG_ID, name, email, user, kind === "owner", kind === "tenant"])).rows[0].id;
-  return { contact, session: await session(user, kind) };
+  return { contact, email, session: await session(user, kind) };
 }
+type Person = Awaited<ReturnType<typeof person>>;
 const day = async (offset: number) => (await query<{ day: string }>("SELECT ((clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date + $1::int)::text AS day", [offset])).rows[0].day;
 async function owns(property: string, contact: string, from = "2000-01-01", to: string | null = null) {
   await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from,effective_to) VALUES($1,$2,$3,$4,$5)", [ORG_ID, property, contact, from, to]);
@@ -255,12 +257,23 @@ test("OWN-39-AC1: more than one tenant, and names the company hides, read 「租
 });
 
 test("OWN-39-AC5: a voided, declined, expired or cancelled signing returns the row to what it was", async () => {
-  const signedByOwner = async (tenants = 1) => {
-    const at = await place(), people = await Promise.all(Array.from({ length: tenants }, () => person("tenant", "陳承租")));
-    const id = await lease(at, await day(30), people.map(p => p.contact)), sent = await send(id);
+  // A sent deadline is a date and doesn't change, so a short one goes in where instants are stored.
+  let deadline = 0;
+  const sendUntil = async (leaseId: string, owner: Person, tenant: Person): Promise<Sent> => {
+    const sent = { leaseId, caseId: randomUUID(), versionId: randomUUID() }, repo = new EsignRepo({ check: async () => true }), pdf = await PDFDocument.create();
+    pdf.addPage(); deadline = Date.now() + 8000;
+    const signBy = new Date(deadline).toISOString(), signer = (p: Person, role: "owner" | "tenant") =>
+      ({ id: p.session.userId, role, email: p.email, identityMethods: ["email" as const], documentCheckRequired: false, contactId: p.contact });
+    await repo.createCase3(admin, { ...sent, newCase: true, previousVersionId: null, body: "Expiry fixture", pdfBytes: new Uint8Array(await pdf.save()),
+      signingPair: "owner_tenant", signBy, pending: [], signers: [signer(tenant, "tenant"), signer(owner, "owner")] });
+    await repo.apply(admin, sent.caseId, { type: "send", versionId: sent.versionId, at: new Date().toISOString(), termsVersion: "esign-explicit-v1", presumedConsentDeadline: signBy });
+    return sent;
+  };
+  const signedByOwner = async (how: (id: string, owner: Person, tenant: Person) => Promise<Sent> = id => send(id)) => {
+    const at = await place(), tenant = await person("tenant", "陳承租"), id = await lease(at, await day(30), [tenant.contact]), sent = await how(id, at.owner, tenant);
     await sign(at.owner.session, sent);
     assert.equal((await next(at.owner.session, at.unit))?.state, "waiting");
-    return { ...at, id, sent, tenant: people[0].session, owner: at.owner.session };
+    return { ...at, id, sent, tenant: tenant.session, owner: at.owner.session };
   };
   const empty = async (f: Awaited<ReturnType<typeof signedByOwner>>, why: string) => {
     assert.equal(await next(f.owner, f.unit), undefined, why);
@@ -281,11 +294,8 @@ test("OWN-39-AC5: a voided, declined, expired or cancelled signing returns the r
   await v3.step(declined.tenant, { type: "object", ...declined.sent });
   await empty(declined, "declined");
 
-  const expired = await signedByOwner();
-  await withClient(async c => { // The deadline of a sent version doesn't change, so the test moves it past the guard.
-    await c.query("BEGIN"); await c.query("SET LOCAL session_replication_role = replica");
-    await c.query("UPDATE esign_versions SET sign_by=clock_timestamp()-interval '1 minute' WHERE id=$1", [expired.sent.versionId]); await c.query("COMMIT");
-  });
+  const expired = await signedByOwner(sendUntil);
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, deadline - Date.now()) + 300));
   await empty(expired, "expired");
 
   const cancelled = await signedByOwner();
