@@ -803,14 +803,14 @@ const listMocks = {
 };
 type StatementPage = { default: (props: unknown) => Promise<React.ReactNode> };
 
-async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false) {
+async function renderManagerRoster(roster: unknown[], locale: i18n.Locale = actor.locale, generate = false, v3 = false, expense = false) {
   const Page = compile<StatementPage>(source("src/app/m/statements/page.tsx"), {
     ...listMocks, "@/components/management-empty-state": {}, "@/server/owner-transfers": {}, "@/i18n/owner-transfer": {},
     "@/components/dialogs": { StatementForm: () => null }, "@/components/rf": compile(source("src/components/rf.tsx"), {}),
     "@/server/auth-actions": {}, "@/server/actions": {}, "@/server/money": {},
     "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "manager", locale }) },
     "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
-    "@/server/perms": { can: (_s: Session, permission: string) => generate && permission === "stmt.generate", rolesFor: () => [] },
+    "@/server/perms": { can: (_s: Session, permission: string) => (generate && permission === "stmt.generate") || (expense && permission === "exp.add"), rolesFor: () => [] },
     "@/server/queries": { ...listMocks["@/server/queries"], listOwners: async () => [], listProperties: async () => [],
       statementRoster: async () => roster },
   }).default;
@@ -824,6 +824,14 @@ test("V1B-R3 / MGT-27: manager roster keeps good money and links a refused row t
   assert.match(bad, /href="\/m\/statements\/legacy"/);
   assert.doesNotMatch(bad, /\$|data-version|chip|<form|已交付/);
   assert.match(good, /NT\$15,000/);
+});
+
+test("MGT-193-AC5: under 3.0 屋主報表 has the 支出紀錄 link and no second expense form; v2 is unchanged", async () => {
+  const v3 = await renderManagerRoster([row], "zh-TW", true, true, true);
+  assert.match(v3, /href="\/m\/expenses"[^>]*data-testid="open-expenses"/);
+  assert.doesNotMatch(v3, /data-testid="expense-form"|範例檔名|name="receipt"/);
+  const v2 = await renderManagerRoster([row], "zh-TW", true, false, true);
+  assert.match(v2, /data-testid="open-expenses"/); assert.match(v2, /data-testid="expense-form"/);
 });
 
 test("V1B-R5 / MGT-27: R1-STMT marks only issued corrections in a mixed roster", async () => {

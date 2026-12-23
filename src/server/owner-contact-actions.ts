@@ -26,6 +26,7 @@ export async function actionCorrectOwner(formData: FormData) {
       email: text(formData.get("email")),
       phone: phone.trim() ? normalizePhone(phone, text(formData.get("phoneCountry")) || "+886") ?? phone : "",
       propertyIds: formData.getAll("propertyId").map(String),
+      shownPropertyIds: formData.getAll("shownPropertyId").map(String),
     });
     next = tenant ? `/m/tenants/${encodeURIComponent(ownerId)}` : withdrawn ? back : "/m/owners";
   } catch (error) {

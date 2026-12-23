@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
 import { VendorTokenShell } from "@/components/v3/vendor/token-shell";
 import { CaseStyles } from "@/components/v3/vendor/vendor-case";
@@ -22,6 +22,8 @@ export default async function VendorCaseDonePage({ params }: { params: Promise<{
   const brand = await vendorTokenBrand(token, true);
   if (!brand) notFound();
   const loaded = await loadVendorCase(token);
+  // An estimate that went to the owner meanwhile: the job page says so. The note stays in this tab, the photos on the job.
+  if (loaded?.state === "ready" && vendorCaseStage(loaded.value) === "owner_wait") redirect(`/v/${encodeURIComponent(token)}`);
   if (!loaded || (loaded.state === "ready" && vendorCaseStage(loaded.value) !== "open")) notFound();
   const prefs = await requestPrefs();
   const t = makeT(prefs.locale);
