@@ -492,9 +492,10 @@ test("TEN-59-AC2 after a long lease: an early stopped bill keeps its line, and e
   assert.match(page, /目前沒有要繳的。/); assert.doesNotMatch(page, /已繳清|Synthetic secret reason/);
 });
 
-for (const running of [true, false]) for (const addressed of [true, false]) {
-  test(`TEN-59-AC2 / F20 who sees a stopped bill: ${running ? "moved out, lease still running" : "lease ended"}, ${addressed ? "addressed to the first tenant" : "no addressee"}`, async () => {
+for (const look of ["3.0", "4.0"] as const) for (const running of [true, false]) for (const addressed of [true, false]) {
+  test(`TEN-59-AC2 / F20 who sees a stopped bill (${look}): ${running ? "moved out, lease still running" : "lease ended"}, ${addressed ? "addressed to the first tenant" : "no addressee"}`, async () => {
     await flags(true);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||$2::jsonb WHERE id=$1", [ORG_ID, JSON.stringify({ brand_v4: look === "4.0" })]);
     await sql("INSERT INTO platform_settings(key,value) VALUES('lease_end_invoices',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
     await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"lease_end_invoices\":true}'::jsonb WHERE id=$1", [ORG_ID]);
     const first = await tenant(), second = await tenant(), occupant = await tenant(), guarantor = await tenant(), archived = await tenant(), removed = await tenant(), later = await tenant(), stranger = await tenant();
@@ -511,19 +512,21 @@ for (const running of [true, false]) for (const addressed of [true, false]) {
     await sql("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, id, later.contact]);
     /** Whether the database lets this person read the open bill of April. */
     const readsOpen = (person: Tenant) => { as(person); return tx(person.user, async c => (await c.query("SELECT 1 FROM public.invoices WHERE id=$1", [april])).rowCount === 1, { orgId: ORG_ID, environment: "live" }); };
-    const sees = async (person: Tenant) => {
+    // `due`: the page really opened for this person and asks for the open NT$900.
+    const sees = async (person: Tenant, due: boolean) => {
       as(person);
       const page = running ? await pay() : await history(id);
-      assert.doesNotMatch(page, /Synthetic secret reason/);
+      assert.doesNotMatch(page, /Synthetic secret reason/); assert.equal(/NT\$900(?!\d)/.test(page), due, "the open bill, or the total due");
       const line = page.includes("tenant-pay-stopped");
       if (!line) assert.doesNotMatch(page, /停止向你收取|NT\$3,000/);
       return line;
     };
-    assert.deepEqual({ first: await sees(first), second: await sees(second), occupant: await sees(occupant), guarantor: await sees(guarantor), later: await sees(later), archived: await sees(archived), removed: await sees(removed), stranger: await sees(stranger) },
+    assert.deepEqual({ first: await sees(first, true), second: await sees(second, true), occupant: await sees(occupant, running), guarantor: await sees(guarantor, false), later: await sees(later, true), archived: await sees(archived, false), removed: await sees(removed, false), stranger: await sees(stranger, false) },
       // The second signer: only a bill without an addressee, which that person could already read while it was open.
       { first: true, second: !addressed, occupant: false, guarantor: false, later: !addressed, archived: false, removed: false, stranger: false });
     // Never more than an open bill from that time: whoever gets the line may read such a bill.
     assert.deepEqual([await readsOpen(first), await readsOpen(second), await readsOpen(later)], [true, !addressed, !addressed]);
+    await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   });
 }
 

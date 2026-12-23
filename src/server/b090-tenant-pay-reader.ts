@@ -112,13 +112,14 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
         `SELECT p.rejected_reason AS reason FROM public.payments p WHERE ${personal}
            AND p.status='rejected' ORDER BY p.submitted_at DESC,p.id DESC LIMIT 1`,
         [s.orgId, s.userId, leaseId]) : { rows: [] };
+      // For the people who signed: somebody who only lives there sees their own payments and the total due, no bill.
+      const stopped = lease.signs ? stoppedBills(invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start }))) : [];
       return {
         state: "ready" as const, bill: { ...bill, currency: lease.currency }, facts,
         pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, ...(!lease.signs && { ownOnly: true }), olderMonths: months.rows.length > most,
           ownPending: pending.rows.map(r => ({ id: r.id, amountMinor: safeMinor(r.amount), currency: r.currency, paidOn: r.paid_on, last5: r.last5, reference: r.reference })),
           billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today),
-          // For the people who signed: somebody who only lives there sees their own payments and the total due, no bill.
-          ...(lease.signs && { stopped: stoppedBills(invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start }))) }),
+          ...(stopped.length > 0 && { stopped }),
           redoReason: refused.rows[0]?.reason ?? null, ...(ended ? { canReReport: due.canReReport } : {}) },
       };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
