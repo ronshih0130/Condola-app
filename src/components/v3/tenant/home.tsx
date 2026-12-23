@@ -97,7 +97,9 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
   const asked = detail.pendingMinor < detail.balanceMinor || detail.overdueDays > 0;
   return <div className="t-bill-detail">
     {asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
-      {detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
+      {/* With several months, which one is late: the total above holds months that are not due yet. */}
+      {detail.overdueDays && detail.lateMonth ? brandV4TenantCopy(locale).lateDays.replace("{month}", copy.month(detail.lateMonth)).replace("{days}", copy.days(detail.overdueDays))
+        : detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
     </div> : null}
     <details><summary>{copy.details}</summary>
       <dl>

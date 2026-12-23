@@ -22,18 +22,19 @@ const text = (node: React.ReactElement) => renderToStaticMarkup(<AppRouterContex
 
 const RENT = 1_800_000, BILLS = [["2026-12", "2026-12-05"], ["2027-01", "2027-01-05"]] as const;
 const SOON = "2026-12-01", ONE_LATE = "2026-12-23", BOTH_LATE = "2027-01-22";
-type Case = { n?: 1 | 2; today: string; paid?: number; pending?: number; deposit?: number; total?: boolean };
+type Case = { n?: 1 | 2; today: string; paid?: number; pending?: number; deposit?: number; credit?: number; total?: boolean };
 
-/** December and January, NT$18,000 rent each (`deposit`: also on January's bill; `paid`: towards December): all four pages through the real rules. */
-function pages({ n = 2, today, paid = 0, pending = 0, deposit = 0, total = false }: Case) {
+/** December and January, NT$18,000 rent each (`deposit`: also on January's bill; `paid`: towards December; `credit`: a credit bill of its own for December): all four pages through the real rules. */
+function pages({ n = 2, today, paid = 0, pending = 0, deposit = 0, credit = 0, total = false }: Case) {
   const bills = BILLS.slice(0, n).map(([ym, dueOn], i) => ({ ym, dueOn, total: RENT + (i ? deposit : 0), paid: i ? 0 : paid }));
-  const balanceMinor = bills.reduce((sum, b) => sum + b.total - b.paid, 0);
+  const balanceMinor = bills.reduce((sum, b) => sum + b.total - b.paid, -credit);
   const facts: TenantHomeFacts = { ...tenantHomeFacts(bills.map(b => ({ status: b.paid ? "partially_paid" : "open", balance: b.total - b.paid, dueOn: b.dueOn, periodStart: `${b.ym}-01` })), today, pending),
     ...(total && { leaseTotalOnly: true as const }) };
   const bill: TenantHomeBill = { state: paid ? "partial" : "due", overdue: facts.overdue !== null, balanceMinor, paidMinor: paid, currency: "TWD" };
   const line = (b: (typeof bills)[number], lineNo: number, chargeType: string, amount: number) => ({ invoiceId: b.ym, invoiceNumber: b.ym, periodStart: `${b.ym}-01`, dueOn: b.dueOn, currency: "TWD",
     invoicePaidMinor: String(b.paid), lineNo, chargeType, amountMinor: String(amount), description: null });
-  const monthlyDue = monthlyDuePeriods(bills.flatMap((b, i) => [line(b, 1, "rent", RENT), ...(i && deposit ? [line(b, 2, "deposit", deposit)] : [])]));
+  const monthlyDue = monthlyDuePeriods(bills.flatMap((b, i) => [line(b, 1, "rent", RENT), ...(i && deposit ? [line(b, 2, "deposit", deposit)] : []),
+    ...(!i && credit ? [{ ...line(b, 1, "utility", -credit), invoiceId: "credit", invoiceNumber: "credit", invoicePaidMinor: "0" }] : [])]));
   const detail = tenantBillDetail(bill, facts, { state: "ready", lease: { id: "l" }, bill: { balanceMinor, currency: "TWD" }, monthlyDue } as unknown as TenantPaymentHistory, "l");
   const state = tenantPayState(bill, facts, true);
   const home = { state: "ready", headline: state.headline, detail, waiting: tenantHomeWaiting(state.headline, facts), redo: false, currency: "TWD", repairs: [] } as Extract<TenantHomeView, { state: "ready" }>;
@@ -58,7 +59,9 @@ test("several unpaid months: every page asks for all of it and names no single m
 
 test("several unpaid months in 3.0: when it is due or that it is late, then the charges of each month", () => {
   const late = pages({ today: BOTH_LATE }), soon = pages({ today: SOON });
-  for (const page of [late.home3, late.pay3]) assert.match(page, /逾期未繳 · 12\/5 查看明細 2026 年 12 月 · 租金 NT\$18,000 .*2027 年 1 月 · 租金 NT\$18,000 .*合計 NT\$36,000/);
+  // The total holds a month that is not due yet, so the line says which month is late and for how long.
+  for (const page of [pages({ today: ONE_LATE }).home3, pages({ today: ONE_LATE }).pay3]) assert.match(page, /^應繳總額 NT\$36,000 .*12 月已逾期 18 天 查看明細/);
+  for (const page of [late.home3, late.pay3]) assert.match(page, /12 月已逾期 48 天 查看明細 2026 年 12 月 · 租金 NT\$18,000 .*2027 年 1 月 · 租金 NT\$18,000 .*合計 NT\$36,000/);
   for (const page of [soon.home3, soon.pay3]) assert.match(page, /12\/5 前繳。 查看明細/);
 });
 
@@ -84,7 +87,15 @@ test("the lines add up to the bill's total, and less what is paid and reported t
 
 test("all of it reported: nothing is asked for again; only a late bill still says so", () => {
   for (const page of each({ today: SOON, pending: 3_600_000 })) { assert.match(page, /^已回報 NT\$36,000，等/); assert.doesNotMatch(page, /前繳|逾期|12 月|1 月/); }
-  for (const page of each({ today: ONE_LATE, pending: 3_600_000 })) { assert.match(page, /^已回報 NT\$36,000，等/); assert.match(page, /逾期未繳/); }
+  for (const page of each({ today: ONE_LATE, pending: 3_600_000 })) { assert.match(page, /^已回報 NT\$36,000，等/); assert.match(page, /逾期未繳|12 月已逾期 18 天/); }
+});
+
+test("a month whose credit cancels its bill owes nothing, so it isn't marked as late", () => {
+  const even = pages({ today: BOTH_LATE, credit: RENT }), part = pages({ today: BOTH_LATE, credit: 600_000 });
+  assert.deepEqual(even.detail?.lateMonths, ["2027-01"]); assert.deepEqual(part.detail?.lateMonths, ["2026-12", "2027-01"]);
+  for (const page of [even.home4, even.pay4]) assert.match(page, /^應繳總額 NT\$18,000 .* 12 月 NT\$0 1 月 逾期未繳 NT\$18,000/);
+  for (const page of [part.home4, part.pay4]) assert.match(page, /^應繳總額 NT\$30,000 .* 12 月 逾期未繳 NT\$12,000 1 月 逾期未繳 NT\$18,000/);
+  for (const page of [even.home3, even.pay3]) assert.match(page, /^應繳總額 NT\$18,000 /);
 });
 
 test("somebody who sees only the lease's total reads no month, no charge and nothing on being late (F20)", () => {

@@ -544,15 +544,16 @@ for (const look of ["3.0", "4.0"] as const) for (const addressed of [true, false
       as(person);
       const page = (await pay()).replaceAll("<!-- -->", "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
       assert.doesNotMatch(page, /3 月租金/, "one month's name for two months");
+      if (page.trim() === "目前沒有資料。") return "empty";
       const total = page.includes("應繳總額 NT$3,900"), months = /3 月.*NT\$3,000/.test(page) && /4 月.*NT\$900/.test(page), late = page.includes("逾期");
       if (!months) assert.doesNotMatch(page, /NT\$3,000|NT\$900(?!\d)|[34] 月/, "no part of a month either");
       if (look === "4.0" && months) assert.match(page, /3 月 逾期未繳 NT\$3,000 4 月 逾期未繳 NT\$900/);
       return { total, months, late };
     };
-    const all = { total: true, months: true, late: true }, totalOnly = { total: true, months: false, late: false }, nothing = { total: false, months: false, late: false };
+    const all = { total: true, months: true, late: true }, totalOnly = { total: true, months: false, late: false };
     assert.deepEqual({ first: await reads(first), second: await reads(second), occupant: await reads(occupant), guarantor: await reads(guarantor), former: await reads(former) },
       // As it was: a bill without an addressee is readable for everybody on the lease, occupants included. Every bill the system issues has one.
-      { first: all, second: addressed ? totalOnly : all, occupant: addressed ? totalOnly : all, guarantor: nothing, former: nothing });
+      { first: all, second: addressed ? totalOnly : all, occupant: addressed ? totalOnly : all, guarantor: "empty", former: "empty" });
     await sql("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v4\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   });
 }

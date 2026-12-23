@@ -12,8 +12,10 @@ export type TenantBillDetail = {
   pendingMinor: number;
   totalMinor: number;
   rows: { month: string; key: DueComponentKey; amountMinor: number }[];
-  /** Which of several unpaid months are past their due date. */
+  /** Which of several unpaid months are past their due date and still owe something, credits counted; oldest first. */
   lateMonths?: string[];
+  /** The month `overdueDays` counts from, with several unpaid months. */
+  lateMonth?: string;
   /** MGT-224-AC2: the deposit on this bill is only the rest. */
   depositRest?: DepositRest;
 };
@@ -41,10 +43,13 @@ export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, h
   if (!rows.length || (oneSentence && rows.every(row => row.key === "rent"))) return;
   const totalMinor = sumMinor(rows.map(row => row.amountMinor));
   if (sumMinor(periods.map(p => safeMinor(p.paidMinor))) !== bill.paidMinor || totalMinor - bill.paidMinor !== bill.balanceMinor) return;
+  // A month whose credits cancel its open bill has nothing left to be late with.
+  const late = periods.length > 1 && facts.overdue ? (facts.lateMonths ?? [facts.overdue.month]).filter(ym => periods.some(p => p.periodYm === ym && safeMinor(p.dueMinor) > 0)) : [];
   // The lease balance can span months. Only attach a month to the lead when it covers the full balance.
   return {
     month: periods.length === 1 ? month : null, dueOn, overdueDays: facts.overdue?.days ?? 0,
     balanceMinor: bill.balanceMinor, pendingMinor: facts.pendingMinor, totalMinor, rows,
-    ...(periods.length > 1 && facts.lateMonths && { lateMonths: facts.lateMonths }),
+    ...(late.length && { lateMonths: late }),
+    ...(facts.overdue && late.includes(facts.overdue.month) && { lateMonth: facts.overdue.month }),
   };
 }
