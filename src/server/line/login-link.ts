@@ -8,6 +8,7 @@ import { lineAuthorizationUrl } from "./oauth-authorize";
 import { brandV2Enabled } from "../brand-v2";
 import { inviteBrandV3 } from "../invite-brand";
 import { finishVendorFlowOn, vendorScopeOn } from "./vendor-scope";
+import { vendorLinkEnabledOn } from "../vendor-repair";
 import { hashVendorToken, vendorTokenAcceptable } from "../vendor-repair-rules";
 import { randomBytes } from "node:crypto";
 import type { Client } from "pg";
@@ -454,14 +455,20 @@ export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMet
   if (existing && existing.user_id !== result.userId) rejectLine(409, "account_mismatch");
   const review = async (action: "list" | "skip") => (await c.query<{ result: { jobs: unknown[]; userId: string; identityId: string; orgId: string } }>(
    `SELECT ${HOLD_LIMIT}, app.b101_review($1,$2,$3,NULL) result`, [f.id, brandV2Enabled(), action])).rows[0].result;
+  const signedIn = async (who: { userId: string; identityId: string; orgId: string }) => {
+   const token = await lineSessionOn(c, f, who.userId, who.identityId, meta, auth.sessionToken);
+   // B026 portal path. B-063: /vendor-account itself is the workbench (V-HOME) when it is open for that org.
+   return { next: await consentNextOn(c, who.userId, { persona: "vendor", return_path: "/vendor-account" }), token, orgId: who.orgId, persona: f.persona };
+  };
+  // VEN-01: while the company's vendor_link is not in effect there is no list to confirm: the vendor is signed in and nothing
+  // is linked. b101_match holds the company's and the list's rows, so the answer cannot change before this transaction ends.
+  if (!(await vendorLinkEnabledOn(c, f.org_id))) return signedIn({ ...result, orgId: f.org_id });
   // VEN-15-AC3/AC4: ANY sign-in (first or repeat) with open, not-yet-linked jobs shows V-LINK; nothing is linked and
   // no session is issued until the vendor confirms there (POST /v/link).
   if ((await review("list")).jobs.length) return { next: "/v/link" };
   // Zero candidates: nothing was shown, so nothing is confirmed. "skip" writes no job link or line_confirmed event.
   const closed = await review("skip");
-  const token = await lineSessionOn(c, f, closed.userId, closed.identityId, meta, auth.sessionToken);
-  // B026 portal path. B-063: /vendor-account itself is the workbench (V-HOME) when it is open for that org.
-  return { next: await consentNextOn(c, closed.userId, { persona: "vendor", return_path: "/vendor-account" }), token, orgId: closed.orgId, persona: f.persona };
+  return signedIn(closed);
  }
  const job = await finishVendorFlowOn(c, f);
  if (job) return job;

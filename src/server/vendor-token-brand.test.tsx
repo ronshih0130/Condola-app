@@ -2,6 +2,7 @@ import { withoutCopyC2Edits } from "./copy-limits-reviewed-edits";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import React from "react";
@@ -39,7 +40,9 @@ function compile(text: string, mocks: Record<string, unknown>) {
 const token = Buffer.alloc(32, 1).toString("base64url");
 const context: VendorTokenBrand = { name: "Vendor A", company: "Company A", property: "Property A", status: "assigned", accounts: true };
 const job: VendorJobPage = { title: "This job only", description: "Description", address: "Address A", place: "Unit A", window: "Monday", currency: "TWD", reported: false,
-  issuePhotos: [{ id: "issue-photo", name: "issue.jpg" }], donePhotos: [{ id: "done-photo", name: "done.jpg" }] };
+  issuePhotos: [{ id: "issue-photo", name: "issue.jpg" }], donePhotos: [{ id: "done-photo", name: "done.jpg" }],
+  // Spec-Change: VEN-01, the loader always says whether staff shared the repair.
+  vendorLink: { capability: "write", sharingApproved: true, typeFields: [] } };
 const pageSource = source("src/app/v/[token]/page.tsx");
 const legacyNotificationSource = execFileSync("git", ["show", "3e87c93:src/components/notification-center-entry.tsx"], { encoding: "utf8" });
 const baseline = execFileSync("git", ["show", "3e87c93:src/app/v/[token]/page.tsx"], { encoding: "utf8" });
@@ -183,7 +186,8 @@ test("ON: exact token job only; existing photo, report and appointment forms sur
   const current = page(pageSource, { enabled: true, state: { locked: false, requestId: "request", versionId: "version" } });
   const html = await current.html();
   // B101 adds a read-only match gate on the ON branch; the legacy/OFF snapshot is unchanged.
-  assert.deepEqual(current.calls, ["job", "brand:true", "state", "line-match"]);
+  // Spec-Change: VEN-01, a shared link always asks for the case first.
+  assert.deepEqual(current.calls, ["job", "brand:true", "case", "state", "line-match"]);
   for (const marker of ["v-token-v3", "vendor-issue-photo", "vendor-done-photo", "vendor-photo", "vendor-submit", "vendor-propose", "vendor-reject", "vendor-complete"]) assert.ok(html.includes(`data-testid="${marker}"`), marker);
   for (const path of ["/existing-vendor-report", "/api/vendor-job-response", "/api/vendor-job-completion", "/api/vendor-jobs/photos/sign", "/api/vendor-jobs/photos/confirm"]) assert.ok(html.includes(path));
   assert.match(html, /name="requestId" value="request"/); assert.match(html, /name="versionId" value="version"/);
@@ -348,7 +352,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(source(file))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutVendorLinkOff(source(file)))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
   }
@@ -381,6 +385,31 @@ function withoutContactMatch(text: string) {
 }
 
 // Spec-Change: MGT-218-AC4, a reported cost can be confirmed after the repair was closed or reopened, and the owner's month is locked first.
+// Spec-Change: VEN-01, a link shows what staff shared or waits. The new loader is pinned; the earlier one stands in for it, so
+// every other byte is still compared.
+function withoutVendorLinkOff(text: string) {
+  const prior = execFileSync("git", ["show", "3cb0c1d3c:src/server/vendor-repair.ts"], { encoding: "utf8" });
+  const block = (value: string, start: string, end?: string) => {
+    const from = value.indexOf(start), to = end ? value.indexOf(end, from) : value.length;
+    assert.ok(from >= 0 && to > from, start);
+    return value.slice(from, to);
+  };
+  const report = "export async function submitVendorReport(", stream = "/** Authorize and deliver private bytes in one transaction";
+  const loader = block(text, "/** The open link of a repair of which nothing is shared", report);
+  assert.equal(createHash("sha256").update(loader).digest("hex"), "cf616cb841bc8c421462e1e1beb61d70ecb1a7efc42ed2e2e58f7e92ce1d8277");
+  return text
+    .replace("export async function vendorLinkEnabledOn(", "async function vendorLinkEnabledOn(")
+    // Spec-Change: MGT-184-AC8, staff get no link while the vendor can't open it.
+    .replace("  /** An open job whose vendor reads nothing and gets no message, because the company's vendor_link is not in effect. No link is given. */\n  unreachable?: boolean;\n", "")
+    .replace("  const unreachable = job.link_open && !(await vendorLinkEnabledForOrg(session.orgId));\n", "")
+    .replace('      link: unreachable ? "" : link,\n', "      link,\n")
+    .replace("      ...(unreachable ? { unreachable: true } : {}),\n", "")
+    .replace("  removeRepairObject,\n  signRepairUpload,\n", "  removeRepairObject,\n  signRepairUpload,\n  signTicketPhotoUrls,\n")
+    .replace(loader, () => block(prior, "/** Internal: caller owns", report))
+    .replace(stream, () => block(prior, "export async function findVendorPhoto(", stream) + stream)
+    .replace("export const openVendorPhoto = streamVendorPhoto;\n", () => block(prior, "export async function openVendorPhoto("));
+}
+
 function withoutClosedCost(text: string) {
   for (const [from, to] of [
     ["import { lockOwnerMonths } from \"./owner-open-month\";\n", ""],
@@ -457,6 +486,10 @@ function withoutGs32(file: string, text: string) {
 function withoutB066(file: string, text: string) {
   if (file !== "src/app/v/[token]/estimate/page.tsx") return text;
   const swap = (from: string, to: string) => { assert.equal(text.split(from).length, 2, from); text = text.replace(from, to); };
+  // Spec-Change: VEN-01, without vendor_link the estimate page goes to the link's waiting page; strip exactly that.
+  swap('import { notFound, redirect } from "next/navigation";', 'import { notFound } from "next/navigation";');
+  swap('import { vendorEstimateContext, vendorEstimateWaits } from', 'import { vendorEstimateContext } from');
+  swap('  // VEN-01: without vendor_link the link is the waiting page.\n  if (!context && await vendorEstimateWaits(token)) redirect(`/v/${encodeURIComponent(token)}`);\n', "");
   swap('import { vendorCaseAdmitted } from "@/server/b105-vendor-case";\nimport { LEGACY, renderEstimateV3 } from "./estimate-v3";\n', "");
   swap(`({ params, searchParams }: {
   params: Promise<{ token: string }>; searchParams: Promise<{ compose?: string }>;
@@ -501,9 +534,6 @@ test("B-105 case view replaces the V-TOKEN job content; no legacy report, appoin
   assert.match(html, /<nav class="v-token-tabs"[^>]*>.*<a href="[^"]*\/notifications">.*<span>通知<\/span><\/a><\/nav>/);
   const unavailable = await page(pageSource, { enabled: true, job: shared, vendorCase: { state: "unavailable" } }).html();
   assert.match(unavailable, /data-stage="unavailable"/);
-  const legacy = page(pageSource, { enabled: true, vendorCase: { state: "ready", value } });
-  assert.doesNotMatch(await legacy.html(), /vendor-case/);
-  assert.ok(!legacy.calls.includes("case"), "non-enhanced links never ask for the case");
   for (const sharingApproved of [false]) {
     const unshared = page(pageSource, { enabled: true, vendorCase: { state: "ready", value }, job: { ...job, vendorLink: { capability: "write", sharingApproved, typeFields: [] } } });
     assert.doesNotMatch(await unshared.html(), /vendor-case/);

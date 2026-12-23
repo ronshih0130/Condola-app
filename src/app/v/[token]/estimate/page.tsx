@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import Link from "@/components/link";
 import { FlowError } from "@/server/errors";
-import { vendorEstimateContext } from "@/server/vendor-estimates";
+import { vendorEstimateContext, vendorEstimateWaits } from "@/server/vendor-estimates";
 import { vendorEstimateCopy as copy } from "@/i18n/vendor-estimates";
 import { EstimateForm } from "./estimate-form";
 import { TicketPhotoUpload } from "@/components/ticket-photos";
@@ -21,6 +21,8 @@ export default async function VendorEstimatePage({ params, searchParams }: {
     if ((error instanceof FlowError && error.key === "errors.forbidden") || code === "42501") notFound();
     throw error;
   });
+  // VEN-01: without vendor_link the link is the waiting page.
+  if (!context && await vendorEstimateWaits(token)) redirect(`/v/${encodeURIComponent(token)}`);
   if (!context) notFound();
   // B-066: the 3.0 page only after the existing lock-free, write-free vendor_job_v3 probe answers true; OFF, a
   // refusal or a failed probe keeps this legacy page with today's markup (design note r3.1 §4.1).
