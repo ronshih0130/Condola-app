@@ -484,6 +484,19 @@ test("PLT-60-AC14f-4: the agreed visit time reaches the other tenant, an open qu
   assert.deepEqual(await both("agreed"), { own: null, roommate: null, stage: "working" }, "the latest completion was not reopened");
 });
 
+test("MGT-204-AC9b: a repair by a tenant who is not on the lease stays closed when somebody is added", async () => {
+  const main = await tenant("Main tenant"), gone = await tenant("Gone"), later = await tenant("Later tenant");
+  const l = await lease(main);
+  // An old row: it names the login that filed it and no contact.
+  const theirs = await repair(l, "Synthetic private title", { user: gone.s.userId });
+  await closedTo(main, l, theirs);
+  await add(l, later);
+  assert.equal(await reporter(theirs.id), null);
+  for (const p of [main, later]) await closedTo(p, l, theirs);
+  // One entered by staff is still the main tenant's.
+  assert.equal(await reporter((await repair(l, "Synthetic private title")).id), main.contact);
+});
+
 test("MGT-204: what the migration does to a lease that has two people already", async () => {
   const main = await tenant("Main tenant"), second = await tenant("Second tenant"), alone = await tenant("Alone");
   // The rows as they are before the migration: its triggers have not touched them.
