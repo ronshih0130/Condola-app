@@ -161,9 +161,14 @@ test("a backup code works with or without the dash, in either case", () => {
 });
 
 test("forgot: the answer never says whether the Email has an account; the limits keep their own", () => {
-  const forgot = (flash: Parameters<typeof ForgotV4>[0]["flash"]) => renderToStaticMarkup(<ForgotV4 locale="zh-TW" flash={flash} action={act} />);
+  const forgot = (flash: Parameters<typeof ForgotV4>[0]["flash"], showLine = true) => renderToStaticMarkup(<ForgotV4 locale="zh-TW" flash={flash} showLine={showLine} action={act} />);
   assert.match(forgot({ sent: false }), /請輸入你的 Email，我們會寄送重設密碼的連結。.*name="email".*寄送重設連結.*回到登入/);
   assert.match(forgot({ sent: true }), /請到信箱收信.*data-testid="forgot-sent">如果這個 Email 有租多啦帳號.*重新寄送重設信/);
+  // PLT-81-AC11: one line for everybody, before and after sending, and none while the sign-in page has no LINE button.
+  for (const flash of [{ sent: false }, { sent: true }, { sent: true, limited: true }]) {
+    assert.doesNotMatch(forgot(flash, false), /LINE|forgot-line/);
+    assert.equal(forgot(flash).split('data-testid="forgot-line">如果你是用 LINE 加入的，請用 LINE 登入。<').length, 2);
+  }
   for (const [flash, id] of [[{ sent: true, withheld: true }, "forgot-withheld"], [{ sent: true, limited: true }, "forgot-limit"]] as const) {
     assert.ok(forgot(flash).includes(id));
     assert.doesNotMatch(forgot(flash), /請到信箱收信|forgot-sent/);

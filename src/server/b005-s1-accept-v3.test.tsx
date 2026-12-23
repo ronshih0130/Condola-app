@@ -993,25 +993,17 @@ test("PLT-59 /login and invite card: only an admitted tenant scope with both fla
 
 test("PLT-59 login OFF byte pin: only the new gated outline link is added", () => {
  const source = readFileSync("src/app/login/page.tsx", "utf8");
- assert.match(source, /if \(!await lineCardEnabled\(\)\) return null;/);
+ // Spec-Change: PLT-81-AC11 — the check moved to its own module, which 「忘記密碼」 asks too.
+ assert.match(readFileSync("src/server/line/login-url.ts", "utf8"), /if \(!await lineCardEnabled\(\)\) return null;/);
  // Spec-Change: PLT-59 PR 3, CoS 12/07 A1 — strip only the live entry additions; demo markup stays pinned.
- const off = source.replace('import { lineCardEnabled } from "@/server/line/card-gate";\n', "")
+ const off = source.replace('import { loginLineUrl } from "@/server/line/login-url";\n', "")
   // PLT-56-AC6: pin the backup continuation separately and retain both original source checks.
   .replace('import { sameAppPath } from "@/server/public-origin";\n', "")
   .replace('href={sameAppPath(next) || "/auth/continue"}', 'href="/auth/continue"')
-  .replace('import { unifiedEntryAdmission } from "@/server/line/entry";\n', "")
-  .replace('import { buildLiffUrl, LIFF_ID } from "@/server/line/liff-url";\n', "")
   .replace('import { lineTenantCopy } from "@/i18n/line-tenant";\n', "")
   .replace(`async function loginLineEntry(locale: Parameters<typeof lineTenantCopy>[0]) {
-  // Fails closed: any flag, DB or configuration error hides the LINE link and leaves Email login working.
-  try {
-    if (!await lineCardEnabled()) return null;
-    const liffId = (await unifiedEntryAdmission())?.channel?.liff_id;
-    if (!liffId || !LIFF_ID.test(liffId)) return null;
-    return <a className="btn block" href={buildLiffUrl({ liffId })} data-testid="login-line-entry">{lineTenantCopy(locale).login}</a>;
-  } catch {
-    return null;
-  }
+  const href = await loginLineUrl();
+  return href ? <a className="btn block" href={href} data-testid="login-line-entry">{lineTenantCopy(locale).login}</a> : null;
 }
 
 `, "")
@@ -1067,12 +1059,12 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
   const offOn = async (enabled: boolean, liffId: string | null = "1234567890-Configured", demo = false, demoLogin = true, opts: Opts = {}) => {
     const noop = () => null;
     const mocks: Record<string, unknown> = {
-      "@/server/line/card-gate": { lineCardEnabled: async () => {
+      "./card-gate": { lineCardEnabled: async () => {
         opts.reads?.push("gate");
         if (opts.fail === "gate") throw new Error("flag store unavailable");
         return enabled;
       } },
-      "@/server/line/entry": { unifiedEntryAdmission: async () => {
+      "./entry": { unifiedEntryAdmission: async () => {
         opts.reads?.push("admission");
         assert.equal(enabled, true, "OFF must not read LIFF configuration");
         if (opts.fail === "admission") throw new Error("line_channels unavailable");
@@ -1086,7 +1078,7 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       "@/server/auth": { CHALLENGE_COOKIE: "c", peekChallenge: async () => null },
       "@/server/backup": { BACKUP_COOKIE: "b", backupDisplay: () => (opts.backupCodes ? { codes: ["1111-2222"], clearCookie: true } : null) },
       "@/components/backup-codes": { BackupCodes: () => React.createElement("ol", { "data-testid": "backup-codes" }) },
-      "@/server/line/liff-url": await import("./line/liff-url"),
+      "./liff-url": await import("./line/liff-url"),
       "@/i18n/line-tenant": { lineTenantCopy },
       "next/headers": { cookies: async () => ({ get: () => undefined }) },
       "@/i18n": { makeT: () => (key: string) => key },
@@ -1099,6 +1091,9 @@ test("PLT-59 /login renders approved LINE outline link only ON; email form uncha
       "@/server/session": { readSession: async () => (opts.session ? { userId: "u" } : null), requestPrefs: async () => ({ locale: "zh-TW" }) },
       "@/server/join-removed": { removedCompany: async () => { if (opts.removed instanceof Error) throw opts.removed; return opts.removed ?? null; } },
     };
+    const entry = ts.transpileModule(readFileSync("src/server/line/login-url.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const gate = {}; mocks["@/server/line/login-url"] = gate;
+    new Function("require", "exports", entry)((name: string) => mocks[name] ?? {}, gate);
     const exports: { default?: (props: { searchParams: Promise<object> }) => Promise<React.ReactNode> } = {};
     new Function("require", "exports", "React", code)((name: string) => mocks[name] ?? {}, exports, React);
     return renderToStaticMarkup(await exports.default!({ searchParams: Promise.resolve(opts.params ?? {}) }));

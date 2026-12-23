@@ -11,6 +11,9 @@ export type TenantBillDetail = {
   balanceMinor: number;
   pendingMinor: number;
   totalMinor: number;
+  /** MGT-204-AC7a: all of it is reported, and not by the reader: the page says so and names the date, never that it is late. */
+  othersReport?: true;
+  /** Empty for a signer whose bill is addressed to another one: its lines stay with that person (MGT-204-AC7). */
   rows: { month: string; key: DueComponentKey; amountMinor: number }[];
   /** Which of several unpaid months are past their due date and still owe something, credits counted; oldest first. */
   lateMonths?: string[];
@@ -22,6 +25,9 @@ export type TenantBillDetail = {
 
 /** TEN-52-AC6 / TEN-54-AC6. The original components survive even when a payment cleared a whole line. */
 export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, history: TenantPaymentHistory, leaseId: string): TenantBillDetail | undefined {
+  if (facts.signerBill && bill.balanceMinor > 0) {
+    return { ...facts.signerBill, balanceMinor: bill.balanceMinor, pendingMinor: facts.pendingMinor, totalMinor: bill.balanceMinor, ...(facts.othersReport && { othersReport: true as const }), rows: [] };
+  }
   if (facts.leaseTotalOnly || !facts.nextDue || bill.balanceMinor <= 0 || history.state !== "ready" ||
       history.lease.id !== leaseId || history.bill.balanceMinor !== bill.balanceMinor || history.bill.currency !== bill.currency) return;
   const { month, dueOn } = facts.nextDue;
@@ -36,10 +42,11 @@ export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, h
   }
   // Review MEDIUM: only a rent-only bill keeps 「{month} 月租金」; any other kind (deposit alone, utility alone) is a 帳單.
   // Its sentence says only what is left once part of it is paid or reported, so then the due date and the total come from here.
-  // Nothing to add while all of what is left is reported on time: a date to pay by could make them pay twice.
+  // Nothing to add while all of what is left is reported on time: a date to pay by could make them pay twice. Somebody who
+  // didn't report reads that the month is reported first, then the date (MGT-204-AC7a).
   const told = facts.pendingMinor >= bill.balanceMinor ? !facts.overdue : bill.paidMinor === 0 && facts.pendingMinor === 0;
   // That sentence names one month. Several unpaid months need the total and each month, also when all of it is rent.
-  const oneSentence = told && (periods.length === 1 || facts.pendingMinor >= bill.balanceMinor);
+  const oneSentence = told && !facts.othersReport && (periods.length === 1 || facts.pendingMinor >= bill.balanceMinor);
   if (!rows.length || (oneSentence && rows.every(row => row.key === "rent"))) return;
   const totalMinor = sumMinor(rows.map(row => row.amountMinor));
   if (sumMinor(periods.map(p => safeMinor(p.paidMinor))) !== bill.paidMinor || totalMinor - bill.paidMinor !== bill.balanceMinor) return;
@@ -47,7 +54,7 @@ export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, h
   const late = periods.length > 1 && facts.overdue ? (facts.lateMonths ?? [facts.overdue.month]).filter(ym => periods.some(p => p.periodYm === ym && safeMinor(p.dueMinor) > 0)) : [];
   // The lease balance can span months. Only attach a month to the lead when it covers the full balance.
   return {
-    month: periods.length === 1 ? month : null, dueOn, overdueDays: facts.overdue?.days ?? 0,
+    month: periods.length === 1 ? month : null, dueOn, overdueDays: facts.overdue?.days ?? 0, ...(facts.othersReport && { othersReport: true as const }),
     balanceMinor: bill.balanceMinor, pendingMinor: facts.pendingMinor, totalMinor, rows,
     ...(late.length && { lateMonths: late }),
     ...(facts.overdue && late.includes(facts.overdue.month) && { lateMonth: facts.overdue.month }),
