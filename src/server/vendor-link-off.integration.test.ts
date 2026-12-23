@@ -112,10 +112,13 @@ async function page(token: string, path: "" | "photos" | "time" | "done" = "") {
 const status = async (s: Sent, id: string) => (await getPhoto(new Request("https://example.invalid"), { params: Promise.resolve({ token: s.token, id }) })).status;
 
 /** The waiting page and nothing else: no word of the repair, no place, no photo, on every page of the link and by address. */
-async function onlyWaiting(s: Sent, label: string) {
-  const job = await loadVendorJob(s.token);
+async function onlyWaiting(s: Sent, label: string, inEffect = false) {
+  const job = await loadVendorJob(s.token) as Awaited<ReturnType<typeof loadVendorJob>> & { expiresAt?: string };
   assert.deepEqual({ ...job, currency: "" }, { title: "", description: "", address: "", place: "", window: "", currency: "", reported: false, issuePhotos: [], donePhotos: [],
+    // In effect the loader also knows how the repair stands and until when the link runs, as before; the page says neither.
+    ...(inEffect ? { status: "assigned", expiresAt: job?.expiresAt } : {}),
     vendorLink: { capability: "write", sharingApproved: false, typeFields: [] } }, label);
+  if (inEffect) assert.ok(job?.expiresAt, label);
   const first = await page(s.token);
   assert.equal(first.refused, null, label);
   assert.match(first.html, /data-testid="vendor-sharing-waiting"/, label);
@@ -139,7 +142,7 @@ for (const brand of [true, false]) for (const [label, company, listed] of [["the
     for (const [name, s] of Object.entries({ open, shared, accepted, later })) await onlyWaiting(s, name);
     // Back in effect: what staff had shared is there again, and nothing of the other two.
     await vendorLink(true, true);
-    for (const s of [open, later]) await onlyWaiting(s, "nothing shared");
+    for (const s of [open, later]) await onlyWaiting(s, "nothing shared", true);
     for (const s of [shared, accepted]) {
       const html = (await page(s.token)).html;
       assert.ok(html.includes("Shared text") && !html.includes(`${s.word} t`));
