@@ -15,18 +15,11 @@ export function load<T>(file: string, mocks: Record<string, unknown> = {}): T {
   return exports as T;
 }
 
-/** The policy with the legacy repair kind `ticket_status` admitted, for tests of the B-038 sender itself: claims, quota,
- * retries and fallback. The real list refuses this kind, which the F14 tests and one B-038 test check. */
-export const ticketStatusPolicy: typeof policy = (() => {
-  const events = { ...policy.SHARED_FIRST_RELEASE_LINE_EVENTS, ticket_status: "tenant" };
-  return { ...policy, SHARED_FIRST_RELEASE_LINE_EVENTS: events,
-    isFirstReleaseLineEvent: (kind, persona, lane = "shared") => kind === "ticket_status"
-      ? persona === "tenant" && lane === "shared" : policy.isFirstReleaseLineEvent(kind, persona, lane),
-    bindFirstReleaseLinePolicy: async client => { await client.query("SELECT set_config('app.f14_line_events',$1,true)", [JSON.stringify(events)]); },
-    suppressFirstReleaseLineExpiry: async (client, orgId) => {
-      await client.query("SELECT app.f14_suppress_expiring_pushes($1,$2::jsonb)", [orgId, JSON.stringify(events)]);
-    } };
-})();
+/** The policy with LINE still sending the legacy repair kind `ticket_status`, for tests of the B-038 sender itself: claims,
+ * quota, retries and fallback. The real policy never sends this kind by LINE; tests with the real sender check that. */
+export const ticketStatusPolicy: typeof policy = { ...policy, SHARED_FIRST_RELEASE_LINE_EVENTS: policy.LINE_OR_EMAIL_EVENTS,
+  isFirstReleaseLineEvent: (kind, persona, lane = "shared") => (kind === "ticket_status" && persona === "tenant" && lane === "shared")
+    || policy.isFirstReleaseLineEvent(kind, persona, lane) };
 /** The B-038 sender and its dispatcher under that policy. */
 export function loadRepairPushes() {
   const events = { "./first-release-events": ticketStatusPolicy };

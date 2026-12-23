@@ -22,7 +22,7 @@ An event or recipient persona outside the allowlist for its delivery lane is sup
 | `owner_receipt_confirmation_requested` | Owner | RD-08 #458, #461; MGT-120-AC9; gap2 OPR first notice when the owner-direct payment report is submitted |
 | `owner_receipt_confirmation_reminder` | Owner | RD-08 #461; MGT-120-AC9; gap2 OPR one reminder 72 hours after submission |
 
-`ticket_status`, the legacy repair progress of B-038, is not in the list. Its queued rows close with `first_release_event_denied`, without LINE and without the LINE-triggered Email; the in-app notice stays. Repair visits reach the tenant through the `visit_*` kinds.
+`ticket_status`, the legacy repair progress of B-038, is not in the list: LINE never sends it. Its LINE-triggered Email is queued as before, whenever the LINE message doesn't go out, which is now always (`line_unavailable`). The SQL gateways therefore receive `LINE_OR_EMAIL_EVENTS`, the shared list with this one kind added. The sender runs only for companies that aren't on Brand 3.0. Repair visits reach the tenant through the `visit_*` kinds.
 
 The two owner events are exclusive to the owner payment reminder (OPR) lane: a first notice on submission (OPR-AC1) and one reminder 72 hours later (OPR-AC2). Delivery requires the `owner_payment_reminders` flag, which defaults to false, and all existing OPR delivery gates. The shared B-033 lane, its expiry processing and its LINE-triggered Email fallback deny both kinds with `first_release_event_denied`, even when the OPR flag is enabled. The three `visit_*` keys are existing copy keys.
 

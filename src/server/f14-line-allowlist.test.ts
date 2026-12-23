@@ -122,6 +122,11 @@ test("F14 explicit approved kind/persona pairs pass and all other kinds fail clo
   }
   assert.equal(Object.isFrozen(OPR_FIRST_RELEASE_LINE_EVENTS), true);
   assert.equal(Object.isFrozen(SHARED_FIRST_RELEASE_LINE_EVENTS), true);
+  const { isLineOrEmailEvent, LINE_OR_EMAIL_EVENTS } = await import("./line/first-release-events");
+  assert.deepEqual(LINE_OR_EMAIL_EVENTS, { ...shared, ticket_status: "tenant" });
+  for (const [kind, persona] of Object.entries(LINE_OR_EMAIL_EVENTS)) for (const who of ["tenant", "owner", "vendor", "staff"])
+    assert.equal(isLineOrEmailEvent(kind, who), who === persona, `${kind} ${who}`);
+  assert.equal(isLineOrEmailEvent("owner_receipt_confirmation_requested", "owner"), false);
 });
 
 function workerMocks(query: (sql: string, params?: unknown[]) => Promise<unknown>) {
@@ -620,21 +625,21 @@ test("F14 an approved persisted tenant repair event still goes through quota and
 
 test("F14 expiry maintenance suppresses disallowed reservations before any LINE fallback", async () => {
   const operations: string[] = [];
-  const { SHARED_FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
+  // Spec-Change: PLT-55 — the SQL gateways also keep `ticket_status`, for its Email; LINE itself refuses it.
+  const { LINE_OR_EMAIL_EVENTS } = await import("./line/first-release-events");
   const query = async (sql: string, params?: unknown[]) => {
     if (sql.includes("set_config('app.f14_line_events'")) {
-      assert.deepEqual(JSON.parse(String(params?.[0])), SHARED_FIRST_RELEASE_LINE_EVENTS);
+      assert.deepEqual(JSON.parse(String(params?.[0])), LINE_OR_EMAIL_EVENTS);
       operations.push("bind"); return rows();
     }
     if (sql.includes("set_config")) return rows();
     if (sql.includes("f14_suppress_expiring_pushes")) {
       const policy = JSON.parse(String(params?.[1]));
-      assert.equal(policy.visit_proposed, "tenant");
-      assert.equal(Object.hasOwn(policy, "ticket_status"), false);
+      assert.equal(policy.ticket_status, "tenant");
       assert.equal(Object.hasOwn(policy, "approval_requested"), false);
       assert.equal(Object.hasOwn(policy, "owner_receipt_confirmation_requested"), false);
       assert.equal(Object.hasOwn(policy, "owner_receipt_confirmation_reminder"), false);
-      assert.deepEqual(policy, SHARED_FIRST_RELEASE_LINE_EVENTS);
+      assert.deepEqual(policy, LINE_OR_EMAIL_EVENTS);
       operations.push("policy"); return rows();
     }
     if (sql.includes("b033_push_expire")) { operations.push("expire"); return rows([{ expired: 0 }]); }
@@ -844,7 +849,7 @@ test("F14 legacy LINE Email scope receives the central kind/persona policy", asy
     if (sql.includes("b028_delivery_claim")) return rows([{ attempt_id: "attempt", token: "fixture", source_kind: "line_notification",
       source_id: "source", recipient_key: "contact:fixture", attempt: 1 }]);
     if (sql.includes("f14_email_fallback_scope")) {
-      assert.equal(policy?.visit_proposed, "tenant", "F14 fallback scope lacks the central persona policy");
+      assert.equal(policy?.ticket_status, "tenant", "F14 fallback scope lacks the central persona policy");
       return rows();
     }
     if (sql.includes("f14_suppress_delivery_attempt")) return rows();

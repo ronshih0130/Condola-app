@@ -9,7 +9,7 @@ import type { Client } from "pg";
 import { svc } from "./db";
 import { sqlStateForLog } from "./errors";
 import { readLineConfig } from "./line/config";
-import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineExpiry } from "./line/first-release-events";
+import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, isLineOrEmailEvent, suppressFirstReleaseLineExpiry } from "./line/first-release-events";
 
 export type DeliveryChannel = "email" | "line";
 export type DeliveryStatus = "queued" | "claimed" | "captured" | "accepted" | "failed" | "unknown" | "skipped";
@@ -212,7 +212,7 @@ export async function runDeliveryAttempts(orgId: string, adapter: DeliveryAdapte
       const emailAllowed = scope?.personas?.some(persona => {
         if (claim.source_kind === "b028_event") return isLegacyEventEmail(scope.kind, persona, claim.recipient_key);
         if (claim.source_kind === "b120_handoff" && (persona === "staff" || isLegacyHandoverEmail(scope.kind, persona))) return true;
-        return isFirstReleaseLineEvent(scope.kind, persona);
+        return isLineOrEmailEvent(scope.kind, persona);
       });
       if (!emailAllowed || scope?.preference_suppressed) {
         const reason = emailAllowed ? "preference" : FIRST_RELEASE_LINE_DENIED;

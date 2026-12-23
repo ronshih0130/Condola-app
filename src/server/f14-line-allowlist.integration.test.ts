@@ -238,8 +238,8 @@ test("F14 legacy Email uses the exact persisted recipient, rejects cross-org and
   assert.deepEqual((await db.query("SELECT DISTINCT status,failure_code FROM app.b028_delivery_attempts WHERE id=ANY($1::uuid[])", [[wrong, foreign]])).rows,
     [{ status: "failed", failure_code: FIRST_RELEASE_LINE_DENIED }]);
   // The generic legacy LINE fallback also binds the exact contact key.
-  // visit_proposed is allowlisted for tenants and supports this lease-less fixture.
-  const notice = (await db.query("INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'visit_proposed','fixture','en') RETURNING id",
+  // ticket_status is allowlisted for tenants and supports this lease-less fixture.
+  const notice = (await db.query("INSERT INTO public.notifications(org_id,recipient_contact_id,event_type,template_key,locale) VALUES($1,$2,'ticket_status','fixture','en') RETURNING id",
     [org, contact])).rows[0].id;
   const wrongFallback = await enqueueDelivery(org, "line_notification", notice, `contact:${otherContact}`, "email");
   assert.equal(await runDeliveryAttempts(org, email, 10, { env }), 1);
@@ -315,7 +315,7 @@ test("F14 inconsistent reservation is isolated while other rows suppress, expire
     VALUES($1,$2,$3,'fixture','en') RETURNING id`, [org, contact, kind])).rows[0].id as string;
   const wrongNotice = await notice("handover_published");
   const deniedNotice = await notice("handover_published");
-  const allowedNotice = await notice("visit_proposed");
+  const allowedNotice = await notice("ticket_status");
   const deniedClaim = randomUUID(), allowedClaim = randomUUID();
   const period = (await db.query("SELECT date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date::text AS period")).rows[0].period;
   await db.query("UPDATE public.line_push_usage SET reserved_count=reserved_count+3 WHERE line_channel_id=$1 AND period_month=$2", [channel, period]);
