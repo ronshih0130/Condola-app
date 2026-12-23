@@ -479,6 +479,8 @@ test("MGT-193-AC3: 詢問續約意願 exists only while 續約 is on for the org
   try {
     await query(`UPDATE platform_settings SET value = '{"enabled":true,"allowed_org_ids":[]}'::jsonb WHERE key = 'lease_renewal'`);
     await without("not on the platform list");
+    await query(`UPDATE platform_settings SET value = '"on"'::jsonb WHERE key = 'lease_renewal'`);
+    await without("a setting that isn't well formed is off, here and on the 續約 page");
   } finally { await query("UPDATE platform_settings SET value = $1::jsonb WHERE key = 'lease_renewal'", [JSON.stringify(value)]); }
   assert.equal((await ready(o.staff.admin)).counts.renewalAsk, 1);
 });

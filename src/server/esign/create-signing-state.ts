@@ -9,7 +9,7 @@ import type { Session } from "../types";
 import { svc } from "../db";
 import { guardEffectiveSession, withEffectiveAuthority, assertCustomAuthorityOn } from "../b017-custom-role-governance";
 import { assertCurrentArchiveCaller } from "../record-archive-caller";
-import { roomInviteEnabledForOrg } from "../room-invite";
+import { readRoomInviteEnabled, roomInviteEnabledForOrg } from "../room-invite";
 import { roomInviteEnabledOn, lockRoomInviteFlagOn } from "../portal-tenant-gate";
 import { maskInviteEmail } from "../../lib/invite-mask";
 import { inviteStoredEmail, portalInviteUrl, readPortalTokenForSigning } from "../portal-invite";
@@ -244,8 +244,9 @@ export type InviteFailureTurn = { invitationId:string; leaseId:string; name:stri
 export type InviteFailureTurns = {state:"ready"; rows:InviteFailureTurn[]} | {state:"off"|"unavailable"};
 export async function readInviteFailureTurns(session:Session, propertyId?:string):Promise<InviteFailureTurns> {
   // Spec-Change: MGT-172 — OFF and local permission denial precede authority/business reads.
-  if (!management(session) || !esignEnabled() || !await roomInviteEnabledForOrg(session.orgId)) return {state:"off"};
+  if (!management(session) || !esignEnabled()) return {state:"off"};
   try {
+    if (!await readRoomInviteEnabled(session.orgId)) return {state:"off"}; // MGT-193-AC1: a failed lookup is not "off"
     return await staffOperation(session,async c=>{
       const {rows}=await c.query<{invitationId:string;leaseId:string;name:string;failedAt:Date}>(`
         SELECT d.invitation_id::text AS "invitationId",d.lease_id::text AS "leaseId",ct.display_name AS name,d.updated_at AS "failedAt"

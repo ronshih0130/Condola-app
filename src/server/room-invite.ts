@@ -14,11 +14,15 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
  * failed lookup. The write transaction must recheck if this probe succeeds. */
 export async function roomInviteEnabledForOrg(orgId: string) {
   try {
-    const result=await query<{enabled:boolean}>(`SELECT ${roomInviteFlagSql("$1::uuid")} AS enabled`,[orgId]);
-    return result.rows[0]?.enabled===true;
+    return await readRoomInviteEnabled(orgId);
   } catch {
     return false;
   }
+}
+/** The same probe for a reader that must tell "off" from "could not be read" (MGT-193-AC1). */
+export async function readRoomInviteEnabled(orgId: string) {
+  const result=await query<{enabled:boolean}>(`SELECT ${roomInviteFlagSql("$1::uuid")} AS enabled`,[orgId]);
+  return result.rows[0]?.enabled===true;
 }
 
 export type RoomInviteRow =

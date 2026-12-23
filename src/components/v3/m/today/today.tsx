@@ -288,7 +288,8 @@ export function TodayPage({ session, turns, monthly, setup, setupFailed = false,
   const scopy = brandV3SnoozeCopy(session.locale);
   const ready = overview.state === "ready" ? overview : null;
   const collapsed = ready?.collapsed ?? [];
-  const slot = snoozeOn && ready ? <SnoozedList rows={snoozedRows(collapsed, ready.snoozeToday, session.locale)}
+  // With a source missing, 「沒有收起的事。」 could be untrue: its snoozed rows are not here.
+  const slot = snoozeOn && ready && !(partial && !collapsed.length) ? <SnoozedList rows={snoozedRows(collapsed, ready.snoozeToday, session.locale)}
     count={translate(scopy, "collapsed", { count: collapsed.length })} copy={scopy} failed={turns.snoozes?.state === "unavailable"} /> : null;
   const choices = snoozeOn && ready ? (item: TodayRow) => snoozeChoices(item, ready.snoozeToday) : undefined;
   const body = overview.state === "unavailable" ? <section className="card v3-today-message" data-testid="today-failure">
