@@ -49,6 +49,15 @@ test("a property without an address and an owner can be saved, and only its name
   assert.deepEqual([editor?.name, editor?.owner_contact_id], [next.name, null]);
 });
 
+test("the electricity settings can be saved while both are still missing (MGT-223-AC1)", async () => {
+  const id = await made(), before = await stored(id);
+  await assert.doesNotReject(() => updateProperty(admin, id, input({ electricity: { serial: "SYN-223", split: "even", bill: "3000", usage: "600", rate: "5.5" } })), "MGT223_SAVE_WITHOUT_BOTH_REFUSED");
+  const after = await stored(id), editor = await propertyEditor(admin, id);
+  assert.deepEqual(after.meters.map((meter: Record<string, unknown>) => [meter.serial_number, meter.split_method, meter.rate_source, Number(meter.rate_minor_per_unit)]), [["SYN-223", "even", "fixed_rate", 550]]);
+  assert.deepEqual([editor?.meter_serial, editor?.bill_minor, Number(editor?.usage)], ["SYN-223", "300000", 600], "the page shows them again");
+  assert.deepEqual([after.property, after.owners], [before.property, []], "the address and the owner are still missing");
+});
+
 test("the address and the owner can be added one at a time, in either order", async () => {
   const first = await made(), second = await made(), someone = await owner();
   await updateProperty(admin, first, input({ city: "台北市", district: "信義區", street: "範例路1號" }));
