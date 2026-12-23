@@ -12,7 +12,7 @@ import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { can } from "@/server/perms";
 import { s3StatementRows, statementServicePeriod, statementSignedMoney, statementUnitPrice } from "@/server/statement-format";
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
-import { chargeName, statementLines } from "@/server/statement-groups";
+import { calculatedTerms, chargeName, statementLines } from "@/server/statement-groups";
 import { statementPreview } from "@/server/statement-preview";
 import { previewEarlierMissing } from "@/server/owner-report-check";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
@@ -132,7 +132,7 @@ function StatementAmounts({ preview, locale, v3 }: {
     {v3 ? <>
       {/* MGT-213-AC2: what the owner will see. The two rows below it are for staff only and count in no group. */}
       <StatementGroups v2 lines={statementLines(preview)} currency={preview.currency} year={preview.start} locale={locale}
-        terms={{ calculationPolicy: preview.calculationPolicy, feeKind: preview.rule?.kind, feePercentBp: preview.rule?.percent_bp?.toString() }} />
+        terms={calculatedTerms(preview)} />
       <PreviewTable rows={excluded.map(line => ({ ...line, affectsBalance: false }))} />
     </> : <>
       <h3>{copy.property}</h3>

@@ -17,6 +17,8 @@ const copy = {
     refused: "尚未設定{owner}的管理費，無法產生報表。", link: "設定管理費", askAdmin: "請由管理員設定管理費。",
     // MGT-213-AC1 (adopted 2026-12-22): the fee's row on the report.
     ofRent: "已確認租金的 {n}%",
+    // MGT-213-AC5 (adopted 2026-12-23): under that row, when less than the full fee was deducted. It never says how much is left.
+    limited: "管理費以這份報表中公司收到的租金為上限，因此扣除的金額較少。",
     listUnset: "尚未設定", failed: "沒有存成功，請再試一次。",
   },
   en: {
@@ -32,6 +34,7 @@ const copy = {
     save: "Save changes", saved: "Management fee saved.", readOnly: "Only admins can change billing settings. You can view them.",
     refused: "No management fee is set for {owner}, so the report can't be generated.", link: "Set management fee", askAdmin: "Please ask an admin to set the management fee.",
     ofRent: "{n}% of confirmed rent",
+    limited: "The management fee is limited to the rent the company received in this report, so less was deducted.",
     listUnset: "Not set", failed: "Could not save. Please try again.",
   },
 };
