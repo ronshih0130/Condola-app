@@ -67,6 +67,7 @@ Plain vars (not secrets):
 | `LINE_LOGIN_ENABLED` | `false` |
 | `MAIL_PROVIDER` | `cloudflare` |
 | `PAPER_CONTRACT_V3_ENABLED` | `true` (each company also needs `paper_contract_v3`) |
+| `COLD_START_WARM_UP` | not set, so off. Exactly `on` allows the warm-up in `cold-start.mjs`, which also needs its cron line; there is none yet |
 
 `CONDOLA_ENV=staging` is a locked environment: demo mode and the demo LINE sign-in stay off, and the process refuses to start if either flag is `true`. The same lock applies to `production` and the older name `staging-real`.
 
