@@ -7,6 +7,7 @@ import { repairApprovalsEnabled } from "./repair-approval";
 import { assertIdentifiers } from "./repair-approval-rules";
 import { maybe, svc, tx } from "./db";
 import { insertPostedRepairExpense } from "./expenses";
+import { lockOwnerMonths } from "./owner-open-month";
 import { FlowError } from "./errors";
 import { loadOrgCountry } from "./org-country";
 import { assertPerm, can, canTicketPhotos } from "./perms";
@@ -50,6 +51,8 @@ import {
   displayVendorPhone,
   hashVendorToken,
   newVendorToken,
+  confirmableTicket,
+  openAgainAfterReport,
   reportableTicket,
   vendorCompletedOn,
   vendorCostMinor,
@@ -957,6 +960,18 @@ export async function submitVendorReportOn(client: Client, opened: OpenJob, toke
     );
 }
 
+/**
+ * Confirming a cost normally closes the repair, and the database (app.b026_work_guard) refuses that while the vendor's
+ * current estimate isn't approved. A repair that stays open never changes status, so the same check is asked here by
+ * closing it inside a savepoint that is always rolled back. A refusal reads the same as for a repair that closes.
+ */
+async function assertEstimateLetsClose(client: Client, orgId: string, ticketId: string) {
+  await client.query("SAVEPOINT vendor_cost_estimate");
+  try {
+    await client.query("UPDATE maintenance_tickets SET status = 'closed'::ticket_status WHERE id = $1 AND org_id = $2", [ticketId, orgId]);
+  } finally { await client.query("ROLLBACK TO SAVEPOINT vendor_cost_estimate"); }
+}
+
 export async function confirmVendorCost(session: Session, ticketId: string, jobId: string) {
   session = await guardEffectiveSession(session, "tickets.update");
   assertStaff(session);
@@ -965,6 +980,8 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
   if (!isUuid(ticketId) || !isUuid(jobId)) throw new FlowError("errors.notFound");
   if (!(await orgVendorDispatchEnabled(session.orgId))) throw new FlowError("errors.forbidden");
   await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
+    // The owner's month before the repair (lock order: owner-open-month.ts). Booking the cost takes it again.
+    await lockOwnerMonths(client, session.orgId);
     await assertDispatchFlag(client, session.orgId);
     if (await vendorLinkEnabledOn(client, session.orgId)) {
       await lockTicketThenJobs(client, session.orgId, ticketId);
@@ -986,7 +1003,8 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
     );
     if (!job || !job.reported || job.confirmed || !job.reported_cost) throw new FlowError("errors.notFound");
     const ticket = await loadTicket(client, ticketId, session.orgId);
-    if (!ticket || !reportableTicket(ticket.status)) throw new FlowError("errors.notFound");
+    // MGT-218-AC4: a reported cost can be confirmed until it is booked, also after the repair was closed. Never on a cancelled one.
+    if (!ticket || !confirmableTicket(ticket.status)) throw new FlowError("errors.notFound");
     const existing = await maybe<{ id: string }>(
       client,
       `SELECT id::text FROM expenses
@@ -995,6 +1013,9 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       [session.orgId, ticket.id],
     );
     if (existing) throw new FlowError("errors.expenseState");
+    // A repair that staff took up again stays open: only the cost is booked, its status and dates are left alone.
+    const openAgain = openAgainAfterReport(ticket.status), nextStatus = openAgain ? ticket.status : "closed";
+    if (openAgain) await assertEstimateLetsClose(client, session.orgId, ticket.id);
     const amount = Number(job.reported_cost);
     const today = taipeiToday();
     const incurredOn = vendorCompletedOn(ticket.scheduled_on, today);
@@ -1009,7 +1030,6 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       amountCents: amount,
       incurredOn,
     });
-    const nextStatus = "closed";
     await client.query(
       `UPDATE maintenance_tickets
           SET expense_id = $3::uuid,
@@ -1017,11 +1037,11 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
               currency = $5,
               cost_bearer = 'owner',
               status = $6::ticket_status,
-              completed_on = COALESCE(completed_on, $7::date),
-              resolved_at = coalesce(resolved_at, now()),
-              closed_at = coalesce(closed_at, now())
+              completed_on = CASE WHEN $8 THEN completed_on ELSE COALESCE(completed_on, $7::date) END,
+              resolved_at = CASE WHEN $8 THEN resolved_at ELSE coalesce(resolved_at, now()) END,
+              closed_at = CASE WHEN $8 THEN closed_at ELSE coalesce(closed_at, now()) END
         WHERE id = $1 AND org_id = $2`,
-      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, posted.incurred],
+      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, posted.incurred, openAgain],
     );
     await client.query(
       `UPDATE repair_vendor_jobs

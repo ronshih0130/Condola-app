@@ -2,7 +2,9 @@ import type { Client } from "pg";
 import type { tenantLeases } from "./queries";
 import { many, tx } from "./db";
 import { effectiveReadOptions, guardEffectiveSession, withEffectiveReadAuthority } from "./b017-custom-role-governance";
+import { FlowError } from "./errors";
 import { requireOrgScope } from "./org-guard";
+import { dropSetUpsOn, lockPersonOn } from "./person-lock";
 import { tenantCancellation } from "./tenant-lease-history";
 import { mgt190, mgt190English } from "../i18n/lanes/brand-v3-mgt190";
 import type { Session } from "./types";
@@ -87,9 +89,16 @@ export async function revokeTenantSession(session: Session, sessionId: string) {
   if (!tenant(session) || !uuid.test(sessionId) || sessionId === session.sessionId) return { state: "unavailable" as const };
   session = await guardEffectiveSession(session, null);
   try {
-    const ok = await tx(session.userId, async (client) => (await client.query<{ ok: boolean }>(
-      `SELECT app.b020_revoke_session($1,$2,$3) AS ok`, [session.orgId, sessionId, session.sessionId])).rows[0].ok, requireOrgScope(session));
-    return { state: ok ? "revoked" as const : "unavailable" as const };
+    await tx(session.userId, async (client) => {
+      const ended = (await client.query<{ ok: boolean }>(
+        `SELECT app.b020_revoke_session($1,$2,$3) AS ok`, [session.orgId, sessionId, session.sessionId])).rows[0].ok;
+      // Nothing ended: the open set-ups stay too.
+      if (!ended) throw new FlowError("errors.notFound");
+    }, requireOrgScope(session), { first: async (client) => {
+      await lockPersonOn(client, session.userId);
+      await dropSetUpsOn(client, session.userId);
+    } });
+    return { state: "revoked" as const };
   } catch { return { state: "unavailable" as const }; }
 }
 
