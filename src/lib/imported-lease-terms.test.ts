@@ -18,6 +18,8 @@ test("MGT-201-AC2: before a bill every field can change; after one the start dat
   assert.deepEqual(problems({}, all), []);
   assert.deepEqual(problems(billed, { ...all, startDate: "2025-05-01" }), []);
   assert.deepEqual(problems(billed, all), [{ field: "startDate", why: "billed" }]);
+  assert.deepEqual(problems({ leftOn: "2026-11-15" }, { startDate: "2026-11-16" }), [{ field: "startDate", why: "afterMoveOut" }]);
+  assert.deepEqual(problems({ leftOn: "2026-11-15" }, { startDate: "2026-11-15" }), []);
 });
 
 test("MGT-201-AC2: the end date is not before the start, today, the newest billed month or a planned move-out", () => {

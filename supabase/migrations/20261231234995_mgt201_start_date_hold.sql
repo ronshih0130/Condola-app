@@ -24,11 +24,23 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION app.mgt201_deposit_decides(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
 
--- For the form and the save: the same answer as the trigger's, and whether a move-out settlement was sent (MGT-201-AC7).
-CREATE FUNCTION app.mgt201_lease_facts(p_org uuid, p_lease uuid) RETURNS TABLE(deposit_decides boolean, settlement_sent boolean)
+-- For the form and the save: the same answer as the trigger's, whether a move-out settlement was sent (MGT-201-AC7), whether a paper
+-- contract is on file, whether complete bills are on, and whether a tenant or the current owner has joined.
+CREATE FUNCTION app.mgt201_lease_facts(p_org uuid, p_lease uuid)
+RETURNS TABLE(deposit_decides boolean, settlement_sent boolean, paper boolean, full_bill boolean, tenant_joined boolean, owner_joined boolean)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT app.mgt201_deposit_decides(p_org,p_lease),
-    EXISTS(SELECT FROM app.deposit_settlement_versions d WHERE d.org_id=p_org AND d.lease_id=p_lease)
+    EXISTS(SELECT FROM app.deposit_settlement_versions d WHERE d.org_id=p_org AND d.lease_id=p_lease),
+    EXISTS(SELECT FROM app.lease_paper_contracts c WHERE c.org_id=p_org AND c.lease_id=p_lease),
+    app.j32_flag_on(p_org,'full_bill_v1'),
+    EXISTS(SELECT FROM public.lease_parties lp JOIN public.contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id
+      WHERE lp.org_id=p_org AND lp.lease_id=p_lease AND lp.role IN ('primary','co_tenant') AND c.user_id IS NOT NULL AND c.is_tenant AND c.archived_at IS NULL),
+    EXISTS(SELECT FROM public.leases l JOIN public.organizations o ON o.id=l.org_id
+      JOIN public.property_owners po ON po.org_id=l.org_id AND po.property_id=l.property_id
+      JOIN public.contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
+      WHERE l.org_id=p_org AND l.id=p_lease AND c.user_id IS NOT NULL AND c.is_owner AND c.archived_at IS NULL
+        AND po.effective_from<=(statement_timestamp() AT TIME ZONE o.timezone)::date
+        AND (po.effective_to IS NULL OR po.effective_to>(statement_timestamp() AT TIME ZONE o.timezone)::date))
 $$;
 REVOKE ALL ON FUNCTION app.mgt201_lease_facts(uuid,uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.mgt201_lease_facts(uuid,uuid) TO service_role;

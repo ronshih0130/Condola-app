@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
-import { nextMonth, termsApplyFrom, type ImportedLeaseFacts } from "@/lib/imported-lease-terms";
+import { nextMonth, termsApplyFrom, type ImportedLeaseFacts, type ImportedLeaseForm } from "@/lib/imported-lease-terms";
 import { readBillPreview } from "./b169-bills";
 import { buildStoredConsent } from "./consent";
 import { tx } from "./db";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
 import { ORG2_ID } from "./ids";
 import { commitImportBatch } from "./import-batch";
-import { correctImportedLease, importedLeaseFactsOn } from "./imported-lease-terms";
+import { correctImportedLease, importedLeaseFormOn } from "./imported-lease-terms";
+import { readMgt180Lease } from "./mgt180-lease-page";
 import { readFullBillPreview } from "./j32-full-bill-preview";
 import { writeMonthlyRent } from "./monthly-rent-writer";
 import { centerSessionOpen, centerSessionPage } from "./notification-center";
@@ -46,11 +47,12 @@ async function lease(over: Record<string, string> = {}, not: string = randomUUID
   assert.deepEqual(result.errors, []);
   return (await one("SELECT l.id FROM leases l JOIN properties p ON p.id=l.property_id WHERE p.name=$1 AND l.id<>$2", [over.propertyName ?? name, not])).id as string;
 }
-async function facts(id: string): Promise<ImportedLeaseFacts> {
-  const read = await tx(admin.userId, client => importedLeaseFactsOn(client, ORG_ID, id), requireOrgScope(admin), { isolation: "repeatable read", readOnly: true });
+async function form(id: string): Promise<ImportedLeaseForm> {
+  const read = await tx(admin.userId, client => importedLeaseFormOn(client, ORG_ID, id), requireOrgScope(admin), { isolation: "repeatable read", readOnly: true });
   assert.ok(read);
   return read;
 }
+const facts = async (id: string): Promise<ImportedLeaseFacts> => (await form(id)).facts;
 function change(id: string, f: ImportedLeaseFacts, over: Partial<Parameters<typeof correctImportedLease>[1]> = {}) {
   return { leaseId: id, version: f.version, reason: "匯入時填錯", depositReason: "", idempotencyKey: randomUUID(),
     rentMinor: f.rentMinor, depositMinor: f.depositMinor, startDate: f.startDate, endDate: f.endDate, dueDay: f.dueDay, ...over };
@@ -64,7 +66,8 @@ async function bill(id: string, month: string) {
 }
 
 test("MGT-201-AC2/3/5: every term is saved at once, with who, old, new and the reason, and no bill is made", async () => {
-  const id = await lease(), f = await facts(id);
+  const id = await lease(), { facts: f, ...rest } = await form(id);
+  assert.deepEqual([rest.paper, rest.fullBill, rest.joined, rest.policy.regionalEnabled], [false, false, { tenant: false, owner: false }, false]);
   assert.deepEqual([f.billed, f.billedMonth, f.rentMonths, f.blocked, f.depositHeld, f.depositDecides], [false, null, [], null, true, true]);
   const input = change(id, f, { rentMinor: 1350000, depositMinor: 2000000, startDate: "2025-06-01", endDate: "2033-05-31", dueDay: 28 });
   assert.deepEqual(await correctImportedLease(admin, input), { state: "saved", depositWarn: false });
@@ -227,10 +230,20 @@ test("MGT-201-AC1: only a company admin, only an active imported lease, and neve
   const id = await lease(), f = await facts(id), input = change(id, f, { rentMinor: 1100000 });
   await assert.rejects(correctImportedLease({ ...admin, role: "manager", userId: USERS.manager, sessionId: h.sessions.manager }, input), { key: "errors.forbidden" });
   await assert.rejects(correctImportedLease({ ...admin, role: null, kind: "tenant", userId: USERS.tenant, sessionId: h.sessions.tenant }, input), { key: "errors.forbidden" });
+  // The lease page offers it to the same person only.
+  const manager: Session = { ...admin, role: "manager", userId: USERS.manager, sessionId: h.sessions.manager };
+  for (const [who, offered] of [[admin, true], [manager, false]] as const) {
+    const page = await readMgt180Lease(who, id);
+    assert.equal(page.state, "ready");
+    assert.equal(page.lease.correction !== undefined, offered);
+    if (offered) assert.deepEqual(page.lease.correction, await form(id));
+  }
   await assert.rejects(correctImportedLease(admin, { ...input, reason: "  " }), { key: "errors.required" });
   await assert.rejects(correctImportedLease(admin, change(id, f)), { key: "errors.required" });
   await assert.rejects(correctImportedLease(admin, { ...input, leaseId: randomUUID() }), { key: "errors.notFound" });
   await h.db.query("UPDATE leases SET status='ended' WHERE id=$1", [id]);
+  const ended = await readMgt180Lease(admin, id);
+  assert.ok(ended.state === "ready" && ended.lease.correction === undefined);
   assert.deepEqual(await correctImportedLease(admin, input), { state: "stale" });
   assert.equal((await saved(id)).rent, "1000000");
 });
@@ -256,11 +269,13 @@ test("MGT-201-AC6: the correction and its notice are saved together, for each jo
   // Nobody has joined yet: the correction is saved and nobody is told.
   assert.equal((await correctImportedLease(admin, change(id, await facts(id), { dueDay: 6 }))).state, "saved");
   assert.equal(await count(id), 0);
+  assert.deepEqual((await form(id)).joined, { tenant: false, owner: false });
   const tenant = await join(who.tenant, "tenant"), owner = await join(who.owner, "owner");
   const co = (await one("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'合成同住人',true) RETURNING id", [ORG_ID])).id as string;
   await h.db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, id, co]);
   const coTenant = await join(co, "tenant");
   assert.deepEqual(await rows(tenant), []);
+  assert.deepEqual((await form(id)).joined, { tenant: true, owner: true });
 
   const input = change(id, await facts(id), { rentMinor: 1350000, depositMinor: 2400000, endDate: "2033-05-31", dueDay: 10, reason: "只給公司看的原因" });
   assert.equal((await correctImportedLease(admin, input)).state, "saved");

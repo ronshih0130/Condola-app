@@ -7,6 +7,8 @@ import { FlowError, logServerError } from "./errors";
 import { requireOrgScope } from "./org-guard";
 import { cancellationOn, cancelOfferOn, type CancelBlocked, type Cancellation, type CancelOffer } from "./mgt190";
 import { leaseTermsFactsOn } from "./lease-terms";
+import { importedLeaseFormOn } from "./imported-lease-terms";
+import type { ImportedLeaseForm } from "../lib/imported-lease-terms";
 import { leaseTermsEditable } from "./lease-rules";
 import { assertPerm, can } from "./perms";
 import { isUuid } from "./repair-rules";
@@ -30,6 +32,8 @@ export type Mgt180Lease = {
   cancel?: CancelOffer | CancelBlocked; cancellation?: Cancellation;
   /** open means the 3.0 edit needs an admin void, including unfinished evidence. */
   editor?: { open: boolean; version: string; preparedTerms: string; offer?: { signing: string; invited: boolean } };
+  /** MGT-201: an active imported lease, for a company admin only. */
+  correction?: ImportedLeaseForm;
   updatedAt: string; signed: boolean; depositMonths: string | null; depositReason: string | null; firstPeriodBasis: unknown; savedProrate: boolean | null;
   propertyId: string; propertyName: string; unitId: string; unitLabel: string; rentalMode: string;
   roomId: string | null; roomLabel: string | null; unitCount: number;
@@ -117,6 +121,11 @@ export async function readMgt180Lease(session: Session, leaseId: string, deps: D
             lease.editor = { open: !!facts.offer, preparedTerms: facts.preparedTerms, version: `${lease.updatedAt}|${facts.signatures}`,
               ...(admin && facts.offer ? { offer: facts.offer } : {}) };
           }
+        }
+        if (money && role === "admin" && lease.status === "active" && lease.esign === "imported" && lease.archiveState === "active" && can(admitted, "leases.edit")
+          && await customAuthorityAllowsOn(client, admitted, "leases.edit") && await customAuthorityAllowsOn(client, admitted, null)) {
+          const correction = await importedLeaseFormOn(client, admitted.orgId, lease.id);
+          if (correction) lease.correction = correction;
         }
         const contact = role !== "accountant" && await customAuthorityAllowsOn(client, admitted, "tenants.contact");
         const tenants = (await client.query<Mgt180Tenant>(MGT180_TENANTS_SQL, [admitted.orgId, leaseId, contact])).rows

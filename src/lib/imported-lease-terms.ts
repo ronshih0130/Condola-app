@@ -1,3 +1,4 @@
+import type { DepositPolicy } from "../server/deposit-rules";
 /**
  * MGT-201: correcting the terms of an imported lease. The form and the server share these rules, so what the form says
  * before 「儲存」 is what the server checks. Months are 「YYYY-MM」, days 「YYYY-MM-DD」, money is in minor units.
@@ -29,10 +30,13 @@ export type ImportedLeaseFacts = ImportedTerms & {
 };
 export type TermsProblem =
   | { field: "rent" | "deposit" | "dueDay"; why: "amount" | "day" }
-  | { field: "startDate"; why: "billed" | "date" }
+  | { field: "startDate"; why: "billed" | "date" | "afterMoveOut" }
   | { field: "endDate"; why: "date" | "beforeStart" | "beforeToday" }
   | { field: "endDate"; why: "beforeBilled"; month: string }
   | { field: "endDate"; why: "beforeMoveOut"; on: string };
+
+/** What the form needs besides the facts. */
+export type ImportedLeaseForm = { facts: ImportedLeaseFacts; policy: DepositPolicy; paper: boolean; fullBill: boolean; joined: { tenant: boolean; owner: boolean } };
 
 export const IMPORTED_TERMS_MONEY_MAX = 100_000_000_00;
 const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -64,6 +68,7 @@ export function termsProblems(facts: ImportedLeaseFacts, next: ImportedTerms): T
   if (changed.has("startDate")) {
     if (!realDay(next.startDate)) return [...problems, { field: "startDate", why: "date" }];
     if (facts.billed) problems.push({ field: "startDate", why: "billed" });
+    else if (facts.leftOn !== null && next.startDate > facts.leftOn) problems.push({ field: "startDate", why: "afterMoveOut" });
   }
   // An open-ended lease may stay open-ended; an end date can be corrected but not removed.
   if (changed.has("endDate") && (next.endDate === null || !realDay(next.endDate))) return [...problems, { field: "endDate", why: "date" }];
@@ -99,4 +104,10 @@ export function depositAfterStart(facts: ImportedLeaseFacts, next: ImportedTerms
   if (!facts.depositDecides || next.startDate === facts.startDate || next.depositMinor === 0) return null;
   const held = next.startDate < facts.entryDay;
   return held === facts.depositHeld ? null : held ? "held" : "billed";
+}
+
+/** AC6: the owner's page shows rent and dates, once the lease has started. app.mgt201_notify decides the same while saving. */
+export function toldOnSave(form: Pick<ImportedLeaseForm, "facts" | "joined">, next: ImportedTerms) {
+  return { tenant: form.joined.tenant, owner: form.joined.owner && next.startDate <= form.facts.today
+    && changedTerms(form.facts, next).some(field => field === "rentMinor" || field === "startDate" || field === "endDate") };
 }

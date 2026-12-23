@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Client } from "pg";
-import { changedTerms, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedTerms, type TermsProblem } from "@/lib/imported-lease-terms";
+import { changedTerms, termsApplyFrom, termsProblems, type ImportedLeaseFacts, type ImportedLeaseForm, type ImportedTerms, type TermsProblem } from "@/lib/imported-lease-terms";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { asService } from "./b109b-run-split";
 import { EFFECTIVE_MOVE_OUT_NOTICE_SQL } from "./b089-effective-notice";
@@ -59,22 +59,27 @@ const FACTS_SQL = `SELECT l.rent_amount_minor::text AS "rentMinor", l.deposit_am
 async function readOn(client: Client, orgId: string, leaseId: string) {
   const row = (await client.query<Row>(FACTS_SQL, [orgId, leaseId])).rows[0];
   if (!row) return null;
-  const more = await asService(client, async () => (await client.query<{ open: boolean; signed: boolean; settled: boolean; planned: string | null; decides: boolean }>(
+  const more = await asService(client, async () => (await client.query<{ open: boolean; signed: boolean; settled: boolean; planned: string | null; decides: boolean;
+    paper: boolean; fullBill: boolean; tenantJoined: boolean; ownerJoined: boolean }>(
     `SELECT coalesce(s.open, false) AS open, coalesce(s.signed, false) AS signed,
        (SELECT n.planned_on::text FROM ${EFFECTIVE_MOVE_OUT_NOTICE_SQL}($1,$2,$3::date) n) AS planned,
-       m.settlement_sent AS settled, m.deposit_decides AS decides
+       m.settlement_sent AS settled, m.deposit_decides AS decides,
+       m.paper, m.full_bill AS "fullBill", m.tenant_joined AS "tenantJoined", m.owner_joined AS "ownerJoined"
        FROM app.mgt201_lease_facts($1,$2) m, (SELECT bool_or(${SIGNING_OPEN_SQL}) AS open, bool_or(v.status IN ('fully_signed','superseded') OR v.completed_at IS NOT NULL) AS signed
          FROM esign_cases ec JOIN esign_versions v ON v.case_id=ec.id WHERE ec.org_id=$1 AND ec.lease_id=$2) s`, [orgId, leaseId, row.today])).rows[0]);
   const { propertyId, renewalId, ...rest } = row;
   const facts: ImportedLeaseFacts = { ...rest, rentMinor: Number(row.rentMinor), depositMinor: Number(row.depositMinor),
     plannedMoveOut: more.planned, depositDecides: more.decides,
     blocked: more.open ? { by: "signing" } : more.signed ? { by: "signed" } : more.settled ? { by: "settlement" } : renewalId ? { by: "renewal", leaseId: renewalId } : null };
-  return { facts, propertyId };
+  return { facts, propertyId, paper: more.paper, fullBill: more.fullBill, joined: { tenant: more.tenantJoined, owner: more.ownerJoined } };
 }
 
 /** For the lease page, inside its own admitted read. The caller has checked that this is an admin; null means no 「修改」. */
-export async function importedLeaseFactsOn(client: Client, orgId: string, leaseId: string): Promise<ImportedLeaseFacts | null> {
-  return (await readOn(client, orgId, leaseId))?.facts ?? null;
+export async function importedLeaseFormOn(client: Client, orgId: string, leaseId: string): Promise<ImportedLeaseForm | null> {
+  const read = await readOn(client, orgId, leaseId);
+  if (!read) return null;
+  const { propertyId, ...form } = read;
+  return { ...form, policy: await resolveDepositPolicy(client, orgId, propertyId, read.facts.startDate) };
 }
 
 export async function correctImportedLease(input: Session, change: CorrectImportedTerms): Promise<CorrectedTerms> {
