@@ -27,8 +27,8 @@ for (const unified of [false, true]) for (const missing of ["portal off", "chann
   let dispatched: import("./quota").LinePush | undefined, configReads = 0;
   const query = async (sql: string) => {
    if (sql.startsWith("SET LOCAL")) return fromRows([]);
-   if (sql.includes("b037_prepare")) return fromRows([{ state: "eligible", channel_id: "channel", notification_id: "notice", link_id: "link", recipient_contact_id: "contact", liff_id: "legacy tenant", kind: "rent_due", locale: "en", due_date: "2026-12-05" }]);
-   if (sql.includes("line_rent_period")) return fromRows([{ period: null }]);
+   if (sql.includes("b037_prepare")) return fromRows([{ state: "eligible", channel_id: "channel", notification_id: "notice", link_id: "link", recipient_contact_id: "contact", liff_id: "legacy tenant", kind: "rent_due", locale: "en", due_date: "2026-12-05", currency: "TWD" }]);
+   if (sql.includes("line_rent_bill")) return fromRows([{ period_start: null }]);
    if (sql.includes("b033_unified_enabled")) return fromRows([{ enabled: unified }]);
    if (sql.includes("b033_liff_entry_config")) { configReads++; return fromRows([]); }
    if (sql.includes("b037_mark")) return fromRows([{ state: unified ? "fallback" : "sent" }]);

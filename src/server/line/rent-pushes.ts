@@ -7,6 +7,7 @@ import { b120OpenCopy } from "@/i18n/b120-handoff";
 import { RENT_REMINDER_SENTENCES } from "../b129-reminder-copy";
 import { rentReminderDates } from "../b136-rent-mail";
 import type { Locale } from "@/i18n";
+import type { Client } from "pg";
 import { readLineConfig, type LineEnv } from "./config";
 import { dispatchLinePush } from "./quota";
 import { FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim } from "./first-release-events";
@@ -98,8 +99,14 @@ export async function dispatchRentPush(orgId: string, claimId: string, at: Remin
  return dispatchRentPushCore(orgId, claimId, at, transport, resolveRecipient, env, options, false);
 }
 
+const isRent = (kind: RentPushKind | null) => kind === "rent_due" || kind === "rent_overdue";
+type RentBill = { period_start: string | null; amount_minor: string; currency: string; due_date: string | null };
+async function rentBillOn(c: Client, orgId: string, claimId: string) {
+ return (await c.query<RentBill>("SELECT period_start,amount_minor::text,currency,due_date FROM app.line_rent_bill($1,$2)", [orgId, claimId])).rows[0] ?? null;
+}
+
 async function dispatchRentPushCore(orgId: string, claimId: string, at: ReminderClock, transport: Pick<LineTransport, "push">,
- resolveRecipient: LineRecipientResolver, env: LineEnv, { skipWithoutRecipient, ...options }: DispatchOptions, v3: boolean): Promise<RentPushResult> {
+ resolveRecipient: LineRecipientResolver, env: LineEnv, { skipWithoutRecipient, ...options }: DispatchOptions, v3: boolean, again = false): Promise<RentPushResult> {
  if (!readLineConfig(env).platformEnabled) return { claimId, outcome: "disabled" };
  const transaction = v3 ? handoffTransaction(env) : svc;
  if (v3) {
@@ -113,8 +120,7 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
   if (row?.state === "eligible" && isFirstReleaseLineEvent(row.kind, "tenant")) {
    const entry = await linePushEntryOn(c, orgId, "tenant", row.channel_id, row.liff_id);
    row.liffMode = entry.mode; row.liff_id = entry.liffId;
-   if (row.kind === "rent_due" || row.kind === "rent_overdue") row.period_start = (await c.query<{ period: string | null }>(
-    "SELECT app.line_rent_period($1,$2) AS period", [orgId, claimId])).rows[0]?.period ?? null;
+   if (isRent(row.kind)) row.period_start = (await rentBillOn(c, orgId, claimId))?.period_start ?? null;
   }
   return row;
  });
@@ -127,6 +133,8 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
   return { claimId, outcome: "suppressed", reason: FIRST_RELEASE_LINE_DENIED };
  }
  if (!p.channel_id || !p.notification_id) return { claimId, outcome: "unavailable" };
+ // The approved sentence is in NT$, as in the mail. A bill in another currency gets no message.
+ if (isRent(p.kind) && p.currency?.trim() !== "TWD") return { claimId, outcome: "unavailable" };
  // B-137 runner: no LINE recipient (unbound/unfollowed/opted out, or unresolvable) leaves the claim open.
  // Only the read-mostly claim resolver runs; never b037_push_fallback, the dispatcher or an Email path.
  const skipNoRecipient = async (): Promise<RentPushResult> => {
@@ -145,6 +153,15 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
    ? await resolveRecipient({ orgId, channelId: p.channel_id, linkId: p.link_id, contactId: p.recipient_contact_id }).catch(() => null)
    : null;
   if (!address && skipWithoutRecipient) return skipNoRecipient();
+  let changed = false;
+  // Right before sending: the bill still says what the text says.
+  const sameBill = async (c: Client) => {
+   if (!isRent(p.kind)) return true;
+   const bill = await rentBillOn(c, orgId, claimId);
+   changed = !bill || String(p.amount_minor) !== bill.amount_minor || p.currency !== bill.currency || p.due_date !== bill.due_date
+    || (p.period_start ?? null) !== bill.period_start;
+   return !changed;
+  };
   const result = await dispatchLinePush({ orgId, notificationId: p.notification_id, claimId, channelId: p.channel_id, persona: "tenant", entry: { liffId: p.liff_id, mode: p.liffMode ?? "legacy" },
    to: address?.to ?? "", identityPepper: address?.identityPepper ?? "", messages: [{ type: "text", text: rentPushMessage(p, orgId) }] },
   transport, env, { ...options, fallbackGateway: "b037", authorize: async c => {
@@ -152,7 +169,7 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
    if (v3) {
     const ok = (await c.query<{ ok: boolean }>("SELECT app.b136_line_current($1,$2,$3) AS ok",
      [orgId, claimId, reminderClock(at)().toISOString()])).rows[0]?.ok === true;
-    return ok ? "ok" : "off";
+    return !ok ? "off" : await sameBill(c) ? "ok" : "defer";
    }
    // B-137: prepare uses b037_enabled and b037_event_reason. Recheck
    // the same legacy/LINE/delivery/rent and source gates before reservation,
@@ -168,8 +185,11 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
      AND (jsonb_typeof(f.value->'allowed_org_ids')='array') IS TRUE
      AND (f.value->'allowed_org_ids' @> jsonb_build_array(o.id::text)) IS TRUE) AS ok`,
     [orgId, sourceFlag])).rows[0]?.ok === true;
-   return ok ? "ok" : "off";
+   return !ok ? "off" : await sameBill(c) ? "ok" : "defer";
   } });
+  // Nothing was sent or reserved: once more with what the bill says now. If it changes again, the next run sends it.
+  if (changed && result.status === "deferred" && !again)
+   return dispatchRentPushCore(orgId, claimId, at, transport, resolveRecipient, env, { skipWithoutRecipient, ...options }, v3, true);
   if (result.status === "suppressed") return { claimId, outcome: "suppressed", reason: result.reason ?? FIRST_RELEASE_LINE_DENIED };
   if (result.status === "busy") return { claimId, outcome: "busy" };
   if (result.status === "disabled" || result.status === "fallback_unavailable") return { claimId, outcome: "disabled" };

@@ -732,6 +732,26 @@ for (const locale of ["zh-TW", "en"] as const) test(`evidence: captured ${locale
  }
 });
 
+test("PLT-55 part of the bill is paid between reading and sending: only the new amount goes out, once", async () => {
+ await enableAll();
+ await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=$1", [rent.contact]);
+ await link(rent.contact, rent.user);
+ await schedule(0);
+ const transport = capture();
+ const open = async () => Number((await db.query("SELECT balance_minor::text b FROM invoices WHERE id=$1", [rent.invoice])).rows[0].b);
+ const before = await open();
+ let reads = 0;
+ const paying: LineRecipientResolver = async input => {
+  if (!reads++) await db.query("UPDATE invoices SET paid_minor=paid_minor+100000,status='partially_paid' WHERE id=$1", [rent.invoice]);
+  return resolver(input);
+ };
+ await runLineRentPushes(at(0), transport, paying, env);
+ assert.equal(reads, 2, "read once more");
+ assert.equal(await open(), before - 100000);
+ assert.equal(transport.calls.length, 1);
+ assert.ok(transport.calls[0].messages[0].text.includes(`尚欠 NT$${((before - 100000) / 100).toLocaleString("en-US")}，`));
+});
+
 for (const kind of ["payment", "rent"] as const) test(`no usable OA (${kind}): terminal line_unavailable with exactly one Email for the recipient`, async () => {
  await enableAll();
  const who = kind === "rent" ? rent : pay;

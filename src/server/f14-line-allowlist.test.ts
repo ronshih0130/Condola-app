@@ -177,8 +177,8 @@ test("F14 PLT-55 rent returns the dispatcher's preference suppression without ma
   const calls: string[] = [];
   const mocks = workerMocks(async (sql, params) => {
     if (sql.includes("b037_prepare")) return rows([{ state: "eligible", kind: "rent_due", notification_id: "notice",
-      channel_id: "channel", link_id: "link", recipient_contact_id: "contact", liff_id: "legacy", due_date: "2026-12-05" }]);
-    if (sql.includes("line_rent_period")) return rows([{ period: null }]);
+      channel_id: "channel", link_id: "link", recipient_contact_id: "contact", liff_id: "legacy", due_date: "2026-12-05", amount_minor: "0", currency: "TWD" }]);
+    if (sql.includes("line_rent_bill")) return rows([{ period_start: null, amount_minor: "0", currency: "TWD", due_date: "2026-12-05" }]);
     if (sql.startsWith("SET LOCAL") || sql.includes("pg_advisory_xact_lock") || sql.includes("b033_push_reservations")
       || sql.includes("b033_push_fallbacks")) return rows();
     if (sql.includes("AS eligible")) return rows([{ event_kind: "rent_due", enabled: true, eligible: true, fallback_ready: true }]);
