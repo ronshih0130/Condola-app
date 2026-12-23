@@ -1,4 +1,4 @@
-import { guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
+import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority, withEffectiveReadAuthority } from "@/server/b017-custom-role-governance";
 import type { Client } from "pg";
 import { tx } from "./db";
 import { sqlStateForLog } from "./errors";
@@ -117,6 +117,7 @@ async function calculateSnapshot(client: Client, session: Session, statement: St
  * calculation and saves nothing, so 月結 never holds a month for a report that nobody can correct, or one that still fits.
  * A database that is busy or too slow is no answer, so that error goes on. */
 export async function correctionReceipts(client: Client, session: Session, statementId: string) {
+  await assertCustomAuthorityOn(client, session, "stmt.view");
   await client.query("SAVEPOINT correction_calculates");
   try {
     const statement = await statementFor(client, session, statementId);

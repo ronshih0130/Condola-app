@@ -696,6 +696,11 @@ test("PR-043 (B-090 slice 3): no shared reader changes; only the v3 報修 / 我
 `)
         .replace('  const back = utilityBack(formData);\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n', '  let keep = false;\n  try {\n    const session = await guardEffectiveSession(await getSession(), "leases.edit");\n    keep = await brandV3ReadForOrg(session.orgId);\n')
         .replace(/(await prepareUtilityRun\(session, utilityInput\(formData\)\);\n[^\n]*\n  \} catch \(error\) \{\n    bounce\()back, error/, "$1utilityBack(formData, keep), error")
+        // Spec-Change: MGT-182-AC6 — 「產生報表」 refused because an earlier report comes first goes back to the preview, which names it. Only with statement_money_check.
+        .replace('    bounce("/m/statements", error);\n', `    if (error instanceof FlowError && error.key === "errors.earlierReportMissing") {
+      redirect(\`/m/statements/preview?\${new URLSearchParams({ owner: text(formData.get("ownerContactId")), month: text(formData.get("month")) })}\`);
+    }
+$&`)
         // Spec-Change: docs/privacy/f25-id-consent-row.md AC1 — forward all four rendered notice fields.
         .replace('      consent: text(formData.get("consent")) === "on",\n', '$&' +
           ["noticeSha", "fullTextSha", "uploadTextSha", "noticeBinding"].map(field =>

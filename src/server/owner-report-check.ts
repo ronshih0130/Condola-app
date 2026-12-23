@@ -1,5 +1,5 @@
 import type { Client } from "pg";
-import { withEffectiveReadAuthority, guardEffectiveSession } from "./b017-custom-role-governance";
+import { assertCustomAuthorityOn, withEffectiveReadAuthority, guardEffectiveSession } from "./b017-custom-role-governance";
 import { effectiveBrand } from "./b3-month-close";
 import { many, tx } from "./db";
 import { FlowError, logServerError } from "./errors";
@@ -62,7 +62,7 @@ const MISSING = (closing: boolean) => `WITH money AS MATERIALIZED (
     FROM due d JOIN public.contacts c ON c.org_id=$1 AND c.id=d.owner AND c.is_owner AND c.archived_at IS NULL
    WHERE ($3::uuid IS NULL OR c.id=$3::uuid)
      AND NOT EXISTS (SELECT 1 FROM public.owner_statements s WHERE s.org_id=$1 AND s.owner_contact_id=c.id AND s.currency=d.currency
-       AND s.period_start=d.period AND s.status<>'void')
+       AND s.period_start=d.period AND s.status IN ('draft','issued'))
    ORDER BY d.period, c.display_name, c.id`;
 type Missing = { ownerId: string; owner: string; month: string; currency: string; mixed: boolean; fee: boolean; previous: string | null };
 type Receipt = { allocation_id: string; rent: string; utility: string; other: string; deposit: string };
@@ -100,6 +100,7 @@ async function unreadableReports(client: Client, session: Session, changed: Chan
  * What nobody can put right never hides something that somebody can.
  */
 export async function ownerReportCheck(client: Client, session: Session, month: string, may: { make: boolean; setFee: boolean }): Promise<ReportCheck> {
+  await assertCustomAuthorityOn(client, session, "stmt.view");
   const args = [session.orgId, `${month}-01`];
   const missing = await many<Missing>(client, MISSING(true), [...args, null]);
   const changed = await many<Changed>(client, CHANGED, args);
@@ -161,7 +162,7 @@ export type EarlierReport = { month: string; unreadable: { statementId: string; 
  * from. An earlier month whose report nobody can make (two currencies, or it starts from a report nobody can read) doesn't count, or the owner
  * would never get a report again.
  */
-export async function earlierReportFirst(client: Client, session: Session, ownerId: string, month: string): Promise<EarlierReport | null> {
+async function earlierReportFirst(client: Client, session: Session, ownerId: string, month: string): Promise<EarlierReport | null> {
   const missing = (await many<Missing>(client, MISSING(true), [session.orgId, `${month}-01`, ownerId])).filter(row => !row.mixed);
   // A role that may make reports and not see them can't ask which ones are unreadable: the calculation then refuses by itself.
   const changed = can(session, "stmt.view") && missing.some(row => row.previous)
@@ -175,6 +176,12 @@ export async function earlierReportFirst(client: Client, session: Session, owner
     if (!first && row.month < month) return { month: row.month, unreadable: null };
   }
   return null;
+}
+
+/** For making a report, in its transaction. */
+export async function earlierReportForIssue(client: Client, session: Session, ownerId: string, month: string) {
+  await assertCustomAuthorityOn(client, session, "stmt.generate");
+  return earlierReportFirst(client, session, ownerId, month);
 }
 
 /** The same answer for the preview page. A failed read says nothing there: generateStatement asks again and refuses by itself. */
