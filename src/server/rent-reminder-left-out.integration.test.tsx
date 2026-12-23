@@ -73,7 +73,7 @@ async function deliveries(on: boolean) {
   await sql("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object('notification_delivery_v2',$2::boolean) WHERE id=$1", [ORG_ID, on]);
   await setting("notification_delivery_v2", on);
 }
-const rule = (type: "rent_due" | "rent_overdue", days: number[], enabled = true, channel = "email") => sql(`INSERT INTO reminder_rules(org_id,event_type,offsets_days,channels,is_enabled) VALUES($1,$2,$3::smallint[],ARRAY[$4],$5)
+const rule = (type: "rent_due" | "rent_overdue", days: number[], enabled = true, channel = "email") => sql(`INSERT INTO reminder_rules(org_id,event_type,offsets_days,channels,is_enabled) VALUES($1,$2,$3::smallint[],ARRAY[$4::channel_type],$5)
   ON CONFLICT(org_id,event_type) DO UPDATE SET offsets_days=excluded.offsets_days,channels=excluded.channels,is_enabled=excluded.is_enabled`, [ORG_ID, type, days, channel, enabled]);
 const companyMail = (on: boolean) => sql("UPDATE organizations SET settings=settings||jsonb_build_object('email_tenant_rent_overdue',$2::boolean) WHERE id=$1", [ORG_ID, on]);
 async function person(name: string) {
@@ -118,7 +118,8 @@ async function page(role: Role, id: string, tab: string, locale: "zh-TW" | "en" 
   const node = await LeasePage({ params: Promise.resolve({ id }), searchParams: Promise.resolve({ tab }) });
   const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
   const { prelude } = await prerenderToNodeStream(<AppRouterContext.Provider value={router}>{node}</AppRouterContext.Provider>);
-  let out = ""; for await (const chunk of prelude) out += chunk.toString(); return out;
+  let out = ""; for await (const chunk of prelude) out += chunk.toString();
+  return out.replaceAll("<!-- -->", ""); // React's marks between two pieces of text
 }
 const lines = (html: string) => [...html.matchAll(/data-testid="bill-no-reminder"[^>]*>([^<]*)</g)].map(m => m[1].trim().replaceAll("&#x27;", "'"));
 const zh = (names: string) => `${names}尚未加入租多啦，不會收到繳款提醒 Email。如需提醒，請直接聯絡。`;
