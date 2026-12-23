@@ -85,7 +85,8 @@ test("audited payee gateway keeps disclosure, denial and isolation in one durabl
     assert.equal(read.value.ok, true); assert.equal(read.value.data.account.account_number, fields.accountNumber);
     await client.query(`UPDATE leases SET start_date=current_date+1 WHERE id=$1`, [lease]);
     const future = await invoke("tenant", tenantSession, USERS.tenant, org, "live", lease);
-    assert.equal(future.value.reason, "forbidden"); assert.equal(future.value.data, null);
+    // Spec-Change: TEN-52 (CoS 2026-12-22): an active lease shows the account before its first day.
+    assert.equal(future.value.reason, "ok"); assert.equal(future.value.data.account.account_number, fields.accountNumber);
     await client.query(`UPDATE leases SET start_date=current_date-1,status='pending_signature' WHERE id=$1`, [lease]);
     const pending = await invoke("tenant", tenantSession, USERS.tenant, org, "live", lease);
     assert.equal(pending.value.reason, "forbidden"); assert.equal(pending.value.data, null);
@@ -113,6 +114,7 @@ test("audited payee gateway keeps disclosure, denial and isolation in one durabl
     await client.query(`INSERT INTO bank_accounts(id,org_id,property_id,nickname,currency) VALUES ($1,$2,$3,'Other property account','TWD')`, [otherPropertyAccount, org, otherProperty]);
     const wrongProperty = await invoke("assign", adminSession, USERS.admin, org, "live", lease, { accountId: otherPropertyAccount });
     assert.equal(wrongProperty.value.ok, false);
+    assert.equal(wrongProperty.value.reason, "invalid_input", "the form can say why");
     assert.equal((await client.query(`SELECT payee_bank_account_id::text AS id FROM leases WHERE id=$1`, [lease])).rows[0].id, accountId);
     // Existing assignment is rechecked if privileged historical data changes.
     await client.query(`UPDATE bank_accounts SET property_id=$1 WHERE id=$2`, [property, accountId]);

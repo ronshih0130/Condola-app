@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "TEN-52, MGT-176 (CoS 2026-12-22): a tenant of the lease sees the payment account while the lease is active, whatever its first and last day, and after it has ended while a bill of that lease is open. One new private helper, app.payee_lease_readable, without grants; app.m176_gateway_internal and app.payee_gateway use it in place of their date checks. Bodies are checked by hash before and after; signatures, SECURITY DEFINER, search_path, owner, grants and every insert into app.payee_access_log are unchanged. No table, policy, trigger, data or flag change."
+}
