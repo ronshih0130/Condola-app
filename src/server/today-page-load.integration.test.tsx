@@ -188,7 +188,7 @@ async function open(as: Actor) {
   }));
 }
 
-const LIMIT = 40, AT_ONCE = 4;
+const LIMIT = 40, AT_ONCE = 4, CONNECTIONS = 6;
 type Turns = TodayPageData["turns"];
 type Load = { turns: Turns; interim: TodayPageData["interim"]; signings: unknown; leaseSteps: unknown; monthly: unknown; failed: TodayPageData["failed"]; urgent: unknown; html: string };
 /** A refusal or a database failure is an answer to compare; anything else is a broken test and is thrown. */
@@ -229,6 +229,8 @@ test("一次開頁：40 句以內、同時最多 4 句，每張清單都有資�
     console.log(role, `${load.statements.length} statements, ${load.peak} at once, ${load.connections} connections, db ${Math.round(load.dbMs)} ms, wall ${Math.round(load.wallMs)} ms`);
     assert.ok(load.statements.length <= LIMIT, `${role}: ${load.statements.length} statements\n${load.statements.map(s => s.replace(/\s+/g, " ").slice(0, 120)).join("\n")}`);
     assert.ok(load.peak <= AT_ONCE, `${role}: ${load.peak} at once`);
+    // Session, brand, switches, the plan reminder, the setup card, and one for all of 今天's transactions.
+    assert.ok(load.connections <= CONNECTIONS, `${role}: ${load.connections} connections`);
     const { turns } = load.value.today.props as { turns: Turns };
     assert.ok(turns.payments.state === "ready" && turns.payments.mine.length > 0);
     assert.deepEqual(turns.payments.mine[0].bill, { month: await monthAgo(2), only: true }, `${role}: the month its link opens`);

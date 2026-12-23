@@ -12,7 +12,7 @@ import { staffRepairTodayTurns } from "./b3-repair-turns";
 import { monthCloseFrom, TODAY_BANK_SQL_FOR_TEST, TODAY_KIND_FLAGS, TODAY_MONTH_CLOSE_SQL_FOR_TEST, TODAY_REPLY_SQL_FOR_TEST, type MonthCloseSqlRow } from "./b3-today-kinds";
 import { repairFactsFrom, repairFactsSql, todayRepairRows, type RepairFactRow, type RepairJobFacts } from "./b3-today-repairs";
 import { companySwitchOn, leaseEndSwitchOn, ownSwitch, readCompanySwitches } from "./company-switches";
-import { svc, tx } from "./db";
+import { svcOn, txOn, type svc } from "./db";
 import { FlowError, logServerError } from "./errors";
 import { companySigningsToday3 } from "./esign/signer-ui";
 import { readTodaySignings } from "./esign/today-reads";
@@ -20,6 +20,7 @@ import { readLeaseSteps } from "./today-lease-steps";
 import { helperUrgentAudience, URGENT_ITEMS_SQL, type UrgentItem } from "./helper-urgent";
 import { isMoveOutNoticeGloballyEnabled, moveOutNoticeAdmitted } from "./move-out-notice";
 import { requireOrgScope } from "./org-guard";
+import { PageConnection } from "./page-connection";
 import { can } from "./perms";
 import { dashboard } from "./queries";
 import { SharedRead } from "./shared-read";
@@ -32,12 +33,12 @@ import { vendorLinkOn } from "./vendor-link-rules";
  * Everything 今天 (/m, Brand 3.0) reads besides the setup card, for one page load.
  *
  * Each list's own reader opens its own transaction and asks again who the viewer is: about 190 statements for one page,
- * ten at once. Here the lists of one load take turns on one connection, in three short transactions:
+ * ten at once. Here the lists of one load take turns on ONE connection, in three short transactions one after the other:
  *  - the service gateway's repairs, which share-lock the viewer's session row until it commits, so nothing waits in it;
  *  - the signed-in person's (row security, one read-only snapshot, one admission): payments, rentals, overdue bills, bank,
  *    month close, replies, the month's bills, the small numbers, urgent items and the repairs' titles;
  *  - the service gateway's signings, failed signing invitations and 「稍後再說」.
- * A load never holds one connection while it waits for another, so any number of loads finish on a small pool.
+ * A load holds that one connection and never waits for another while it does, so any number of loads finish on a small pool.
  * The SQL, the row rules, the role each list asks for (app.has_role in the same snapshot as the rows) and the failure
  * rule (refused is an absent list, a failure is that list's own "can't read") are the readers' own; they still answer
  * every other page. The answers live as long as this call: nothing is kept for the next request or another person.
@@ -163,9 +164,10 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
   const switches = gate.state === "ready" && gate.switches.today ? gate.switches : null;
   const absent = gate.state === "unavailable" ? { state: "unavailable" as const } : off;
 
+  const connection = new PageConnection();
   let paymentsNext = switches !== null && access.paymentAllowed;
   const person = new SharedRead<{ viewer: Admission; limit: Limit }>(
-    async work => tx(session.userId, work, requireOrgScope(session), { isolation: "repeatable read", readOnly: true, statementLimitMs: 2_000 }),
+    work => connection.use(client => txOn(client, session.userId, work, requireOrgScope(session), { isolation: "repeatable read", readOnly: true, statementLimitMs: 2_000 })),
     async client => {
       const viewer = (await client.query<Admission>(ADMISSION_SQL,
         [org, session.sessionId, session.userId, session.environment, session.liveOrgId, paymentsNext ? "off" : "on"])).rows[0];
@@ -176,7 +178,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     if (open.limit !== limit) await client.query("SELECT set_config('statement_timeout', $1, true)", [limit]);
     open.limit = limit;
   };
-  const service = new SharedRead<{ limit: Limit | null }>(work => svc(session.userId, work, { isolation: "repeatable read" }), async () => ({ limit: null }), deadline);
+  const service = new SharedRead<{ limit: Limit | null }>(work => connection.use(client => svcOn(client, session.userId, work, { isolation: "repeatable read" })), async () => ({ limit: null }), deadline);
   let serviceBy = deadline;
   /** The gateway readers' own limits, company and environment (beginRepairSnapshot, and the snooze reader's). */
   const gateway = (limit: Limit): typeof svc => (_user, work) => service.read(async (client, open) => {
@@ -244,7 +246,7 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
       ...(["bank", "monthClose", "reply", "interim", "urgent"] as const).map(key => keys.includes(key)), keys.includes("repairs") ? repairIds : null, next])
       .then(result => { open.limit = next; return result.rows[0]; });
     const replying = switches !== null && ownSwitch(switches, TODAY_KIND_FLAGS.reply) && tenantThreadCreateOn(switches.tenant_thread, switches.flags, org);
-    const urgentOn = helperUrgentAudience(session) && await readCompanySwitches(org).then(row => ownSwitch(row, "helper_group_test"), () => false);
+    const urgentOn = helperUrgentAudience(session) && gate.state === "ready" && ownSwitch(gate.switches, "helper_group_test");
     // Refused or switched off is decided here, exactly as each reader decides it; undefined = to be read below.
     const admitted = await readTodayTurn(() => person.read(async (_client, { viewer }) => ({ state: "ready" as const, viewer }), figuresBy), "numbers");
     const viewer = admitted.state === "ready" ? admitted.viewer : null;
@@ -292,20 +294,19 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
   async function readMonthly(): Promise<TodayFigure<TodayMonthly>> {
     if (!can(session, "stmt.view")) return off;
     return readTodayTurn(async () => {
-      const monthly = await person.read(async (client, open): Promise<TodayMonthly> => {
+      const data = await person.read(async (client, open): Promise<TodayMonthly> => {
         const { period, currency } = open.viewer;
         if (!period || !currency) throw new Error("Missing monthly context");
         await limited(client, open, "5s");
         const rows = (await client.query<BillRow & { lease_id: string }>(MONTH_BILLS_SQL, [org])).rows;
         return { rows, month: Number(period.slice(5)), defaultCurrency: currency };
       }, figuresBy);
-      const noBills = await todayBillsNotice(session, monthly, id => companySwitchOn(id, "billing_previews")).catch(() => undefined);
-      return { state: "ready" as const, data: noBills ? { ...monthly, noBills } : monthly };
+      return { state: "ready" as const, data };
     }, "monthly");
   }
 
   try { return await inTurn(); }
-  finally { await Promise.all([person.close(), service.close()]); }
+  finally { await Promise.all([person.close(), service.close()]); await connection.close(); }
 
   async function inTurn(): Promise<TodayPageData> {
     // 1. The repairs. Their titles are the signed-in person's to read, so they wait for the next transaction.
@@ -342,8 +343,11 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
     // In its own transaction this read waited for a parallel page load of the same viewer; here it asks once more instead.
     const withSnoozes = switches ? { ...turns, snoozes: await readTodayTurn(() => snoozes().catch(error => { if (conflict(error)) return snoozes(); throw error; }), "snoozes") } : turns;
     await service.close();
+    await connection.close();
+    // Its switch is the one this request already read; were it read again, no connection is held any more.
+    const noBills = monthly.state === "ready" ? await todayBillsNotice(session, monthly.data, id => companySwitchOn(id, "billing_previews")).catch(() => undefined) : undefined;
     return {
-      turns: withSnoozes, monthly: monthly.state === "ready" ? monthly.data : undefined, interim: interim.state === "ready" ? interim.data : undefined,
+      turns: withSnoozes, monthly: monthly.state === "ready" ? { ...monthly.data, ...(noBills ? { noBills } : {}) } : undefined, interim: interim.state === "ready" ? interim.data : undefined,
       failed: { monthly: monthly.state === "unavailable", interim: interim.state === "unavailable" },
       signings: await readTodayTurn(async () => { if (signing.signings.status === "rejected") throw signing.signings.reason; return signing.signings.value; }, "signings"),
       leaseSteps: await readTodayTurn(async () => { if (signing.leaseSteps.status === "rejected") throw signing.leaseSteps.reason; return signing.leaseSteps.value; }, "leaseSteps"),
