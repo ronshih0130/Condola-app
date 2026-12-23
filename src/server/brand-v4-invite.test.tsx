@@ -54,7 +54,9 @@ const controls = (html: string) => [...html.matchAll(/<(form|input|button|a)\b([
   .map(([, tag, attributes, text]) => `${tag}${attributes.replace(/ class="[^"]*"/, "")}>${text ?? ""}`)
   // Approved 4.0 wording: the drawing drops the question mark of 「忘記密碼？」.
   .map(line => line.replace(">忘記密碼？", ">忘記密碼"));
-const solid = (html: string) => html.match(/class="b4-btn pri wide"/g)?.length ?? 0;
+/** Every message that a screen reader announces, in order. */
+const messages = (html: string) => [...html.matchAll(/<(\w+)\b[^>]* role="(alert|status)"[^>]*>(.*?)<\/\1>/g)].map(([, , role, text]) => `${role}: ${text.replace(/<[^>]+>/g, "")}`);
+const solid = (html: string) => [...html.matchAll(/ class="([^"]*)"/g)].filter(([, names]) => ["b4-btn", "pri"].every(name => names.split(" ").includes(name))).length;
 const withPublic = async <T,>(value: string | undefined, work: () => Promise<T>) => {
   const before = process.env.BRAND_V4_PUBLIC;
   if (value === undefined) delete process.env.BRAND_V4_PUBLIC; else process.env.BRAND_V4_PUBLIC = value;
@@ -63,7 +65,7 @@ const withPublic = async <T,>(value: string | undefined, work: () => Promise<T>)
 
 test("4.0 changes how the invitation looks: every field, tick, button, link and value is the one 3.0 has", async () => {
   const { now, show } = await invitation();
-  let compared = 0, redirected = 0;
+  let compared = 0, redirected = 0, said = 0;
   const either = (query: Record<string, string>, token: string) => show(query, token).catch((error: Error) => { assert.match(error.message, /^\/accept\//); return error.message; });
   for (const kind of ["tenant", "owner"]) for (const line of [true, false]) for (const card of [true, false]) for (const email of ["lin@example.test", ""])
     for (const [query, token, trip] of [[{}, TOKEN, 1], [{ mode: "create" }, TOKEN, 1], [{ mode: "signin" }, TOKEN, 1], [{ error: "weak" }, TOKEN, 1], [{ mode: "signin", error: "auth" }, TOKEN, 1],
@@ -77,12 +79,13 @@ test("4.0 changes how the invitation looks: every field, tick, button, link and 
       assert.ok(after.includes('data-testid="invite-accept-v4"') && !after.includes("inv-v3"), label);
       assert.deepEqual(controls(after), controls(before), label);
       assert.ok(controls(after).length >= 2, label);
+      assert.deepEqual(messages(after), messages(before), label); said += messages(after).length;
       assert.ok(solid(after) <= 1, label);
       assert.equal(after.match(/<h1/g)?.length, 1, label);
       compared += 1;
     }
   assert.equal(compared + redirected, 144);
-  assert.ok(compared > 120, `${compared} pages`);
+  assert.ok(compared > 120 && said > 40, `${compared} pages, ${said} messages`);
 });
 
 test("only the exact boolean true on a 3.0 company turns 4.0 on, and it costs no extra read", async () => {

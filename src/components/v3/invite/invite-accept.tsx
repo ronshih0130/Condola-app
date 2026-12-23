@@ -20,7 +20,8 @@ const LOOKS = {
 } as const;
 const looks = (look: Look) => LOOKS[look ?? "v3"];
 /** 4.0 puts text links in their own row. */
-const Links = ({ look, children }: { look: Look; children: React.ReactNode }) => look ? <div className="b4-row b4-gate-lks">{children}</div> : <>{children}</>;
+/** `solo`: the button inside is the main one now. The wrapper stays, so a focused button keeps its focus. */
+const Links = ({ look, solo, children }: { look: Look; solo?: boolean; children: React.ReactNode }) => look ? <div className={solo ? undefined : "b4-row b4-gate-lks"}>{children}</div> : <>{children}</>;
 const EmailButton = ({ look, className, onClick, children }: { look: Look; className: string; onClick: () => void; children: React.ReactNode }) =>
   <button className={look ? looks(look)[className.endsWith("sec") ? "sec" : "pri"] : className} type="button" onClick={onClick} data-testid="invite-v3-email">{children}</button>;
 
@@ -189,7 +190,7 @@ export function InviteAcceptV3({ locale, token, action, lead, identity, signing 
     return <div className={css.stack} data-testid="invite-v3-join-here">
       {head}
       <CardJoinHere key={lineReturn} token={token} from={lineReturn} shown={joinHere} retry={lineIncomplete} locale={locale} onUnavailable={setLineDown} look={look} />
-      <Links look={lineDown ? undefined : look}><button className={lineDown ? css.pri : css.txt} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button></Links>
+      <Links look={look} solo={lineDown}><button className={lineDown ? css.pri : css.txt} type="button" onClick={() => setMode("create")} data-testid="invite-v3-email">{copy.email}</button></Links>
     </div>;
   }
   if (!mode) {

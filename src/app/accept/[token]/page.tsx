@@ -130,7 +130,7 @@ export default async function AcceptPage({
       const mode = query.mode === "create" || query.mode === "signin" ? query.mode : query.error ? "create" : null;
       const title = v3Copy.title.replaceAll("{company}", company);
       const card = (
-          <InviteAcceptV3 look={v4 ? "v4" : undefined} joinTitle={title} locale={prefs.locale} token={token} action={actionAcceptInviteV3}
+          <InviteAcceptV3 {...(v4 && { look: "v4" as const, joinTitle: title })} locale={prefs.locale} token={token} action={actionAcceptInviteV3}
             lead={(signing ? v3Copy.signLead : v3Copy.lead).replaceAll("{company}", company)} identity={identityLine}
             signing={signing ? { label: v3Copy.signDeadline, deadline: signingDate3(signing.signBy, signing.timezone), next: v3Copy.signNext } : null}
             line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain} joinHere={joinHere ? { terms: TERMS_VERSION, privacy: PRIVACY_VERSION } : undefined}
