@@ -140,13 +140,13 @@ async function tab(leaseId: string) {
   const { openMinor, unrecordedMinor } = view.billDeposit as BillDepositState;
   return { open: openMinor, unrecorded: unrecordedMinor, bill: (view.paidDepositBill as { amountMinor: string } | undefined)?.amountMinor ?? null };
 }
-/** The tenant reports the whole first bill, and staff confirm it. */
-async function pay(leaseId: string) {
+/** The tenant reports the first bill, all of it or `amount`, and staff confirm it. */
+async function pay(leaseId: string, amount?: number) {
   const { id } = (await h.db.query(`INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,payer_account_last5,submitted_by)
-    SELECT l.org_id,l.property_id,l.id,lp.contact_id,l.currency,i.balance_minor,'2026-12-07','bank_transfer','submitted','tenant_portal','12345',$2
-    FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.role='primary' JOIN invoices i ON i.lease_id=l.id AND i.status='open' WHERE l.id=$1 RETURNING id`, [leaseId, USERS.tenant])).rows[0];
+    SELECT l.org_id,l.property_id,l.id,lp.contact_id,l.currency,coalesce($3::bigint,i.balance_minor),'2026-12-07','bank_transfer','submitted','tenant_portal','12345',$2
+    FROM leases l JOIN lease_parties lp ON lp.lease_id=l.id AND lp.role='primary' JOIN invoices i ON i.lease_id=l.id AND i.status='open' WHERE l.id=$1 RETURNING id`, [leaseId, USERS.tenant, amount ?? null])).rows[0];
   await confirmPayment(admin, id, { source: "staff_ui" });
-  assert.equal((await firstBill(leaseId)).status, "paid");
+  assert.equal((await firstBill(leaseId)).status, amount ? "partially_paid" : "paid");
   return id as string;
 }
 const voidReceipt = async (leaseId: string, receiptId: string) => assert.equal((await receiptAction(admin, async () => ({ action: "void",
@@ -157,6 +157,8 @@ async function active(way: Way, ...amounts: number[]) {
   await (await ways[way](lease))();
   return { lease, receipts };
 }
+const change = async (leaseId: string, receiptId: string, amount: number) => assert.equal((await receiptAction(admin, async () => ({ action: "correct",
+  form: { requestId: randomUUID(), leaseId, receiptId, expectedRevision: 1, receivedOn: "2026-12-05", amountMinor: String(amount), method: "bank_transfer" } }))).status, "saved");
 const afterConfirm = async (payment: string) => (await confirmedPayment(admin, payment))!.deposit;
 /** Answers once `pid` holds up somebody else. */
 async function holdsUp(pid: number) {
@@ -216,7 +218,7 @@ test("MGT-224-AC2: the tenant sees how the rest was worked out, and nothing extr
   assert.ok(reader, "the tenant isn't told how the rest was worked out");
   const { tenantDepositRest } = reader;
   for (const [amounts, rest] of [[[PART], { paidMinor: PART, restMinor: REST }], [[], undefined]] as const) {
-    const { lease } = await active("a paper contract", ...amounts);
+    const { lease, receipts } = await active("a paper contract", ...amounts);
     const userId = randomUUID(), sessionId = randomUUID(), consent = buildStoredConsent("signup");
     await h.db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [userId, randomUUID() + "@example.test"]);
     await h.db.query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '1 hour')", [sessionId, userId, randomUUID()]);
@@ -229,6 +231,14 @@ test("MGT-224-AC2: the tenant sees how the rest was worked out, and nothing extr
       if (view.state !== "ready") assert.fail(view.state);
       assert.equal(view.detail?.balanceMinor, RENT + (rest?.restMinor ?? DEPOSIT));
       assert.deepEqual(view.detail.depositRest, rest);
+    }
+    assert.deepEqual((await preview(lease)).deposit, rest ? partly : null);
+    if (rest) {
+      await voidReceipt(lease, receipts[0]);
+      assert.equal(await tenantDepositRest(tenant, lease), undefined, "the tenant is still told that the voided part was paid");
+      assert.equal((await preview(lease)).deposit, null, "staff are still told that the voided part was paid");
+      await record(lease, PART);
+      assert.deepEqual([await tenantDepositRest(tenant, lease), (await preview(lease)).deposit], [rest, partly], "recorded again");
     }
     assert.equal(await tenantDepositRest({ ...tenant, userId: USERS.tenant, sessionId: h.sessions.tenant }, lease), undefined, "nobody else's lease");
   }
@@ -308,6 +318,64 @@ test("MGT-224-AC5: void the part from before the signing: it is open. Void the p
   assert.deepEqual(await afterConfirm(payment), { amountMinor: String(REST), recordedMinor: "0", rest: true, canRecord: true });
 });
 
+/** 14,000 before the signing and 6,000 on the bill, then something changes. After every step: what is open on no bill, what still comes with
+ * the bill, and whether staff are asked to record it. The two amounts are always what is agreed minus everything recorded. */
+type Step = [does: string, run: (lease: string, first: string) => Promise<unknown>, open: number, unrecorded: number, asks: boolean];
+const later: Record<string, Step[]> = {
+  "the first receipt is corrected to the whole deposit": [
+    ["bill paid", lease => pay(lease), 0, REST, true],
+    ["corrected to 17,000", (lease, first) => change(lease, first, 1700000), 0, 300000, true]],
+  "the first receipt is corrected to all of it at once": [
+    ["bill paid", lease => pay(lease), 0, REST, true],
+    ["corrected to 20,000", (lease, first) => change(lease, first, DEPOSIT), 0, 0, false]],
+  "voided and recorded again while the bill is unpaid": [
+    ["voided", voidReceipt, PART, REST, false],
+    ["recorded again", lease => record(lease, PART), 0, REST, false],
+    ["bill paid", lease => pay(lease), 0, REST, true],
+    ["the bill's part recorded", lease => record(lease, REST), 0, 0, false]],
+  "voided and recorded again after the bill was paid": [
+    ["bill paid", lease => pay(lease), 0, REST, true],
+    ["voided", voidReceipt, PART, REST, true],
+    ["recorded again", lease => record(lease, PART), 0, REST, true]],
+  "voided, nothing recorded, then the bill is paid": [
+    ["voided", voidReceipt, PART, REST, false],
+    ["bill paid", lease => pay(lease), PART, REST, true],
+    ["the bill's part recorded", lease => record(lease, REST), PART, 0, false]],
+  "voided and only 6,000 recorded, before the bill is paid": [
+    ["voided", voidReceipt, PART, REST, false],
+    ["recorded 6,000", lease => record(lease, REST), PART - REST, REST, false],
+    ["bill paid", lease => pay(lease), PART - REST, REST, true]],
+  "the bill's part recorded before its payment is confirmed, then voided": [
+    ["recorded 6,000", lease => record(lease, REST), 0, 0, false],
+    ["bill paid", lease => pay(lease), 0, 0, false],
+    ["voided", voidReceipt, PART, 0, false]],
+  "lowered to 10,000 while the bill is unpaid": [
+    ["lowered", (lease, first) => change(lease, first, 1000000), 400000, REST, false],
+    ["recorded 4,000", lease => record(lease, 400000), 0, REST, false],
+    ["bill paid", lease => pay(lease), 0, REST, true]],
+  "a bill that is paid in part": [
+    ["13,000 of 16,000 paid", lease => pay(lease, 1300000), 0, REST, false],
+    ["recorded 3,000", lease => record(lease, 300000), 0, 300000, false],
+    ["voided", voidReceipt, PART, 300000, false]],
+};
+for (const [name, steps] of Object.entries(later)) test(`MGT-224-AC3/AC5: ${name}: nobody is asked for more than is missing`, async t => {
+  const { lease, receipts: [first] } = await active("a paper contract", PART);
+  for (const [does, run, open, unrecorded, asks] of steps) {
+    await run(lease, first);
+    assert.deepEqual(await tab(lease), { open: String(open), unrecorded: String(unrecorded), bill: asks ? String(REST) : null }, does);
+    const recorded = Number((await h.db.query(`SELECT coalesce(sum(x.amount_minor),0) AS sum FROM app.deposit_receipt_heads d
+      JOIN app.deposit_receipts x ON x.id=d.current_revision_id WHERE d.lease_id=$1 AND x.event_type='receipt'`, [lease])).rows[0].sum);
+    assert.equal(open + unrecorded, Math.max(DEPOSIT - recorded, 0), does);
+    t.diagnostic(`${name} | ${does} | recorded ${recorded / 100} | open on no bill ${open / 100} | comes with the bill ${unrecorded / 100}${asks ? " | staff are asked to record it" : ""}`);
+  }
+});
+
+test("MGT-224-AC3: the confirmed line of a corrected receipt says what is missing, not more", async () => {
+  const { lease, receipts: [first] } = await active("a paper contract", PART), payment = await pay(lease);
+  await change(lease, first, DEPOSIT);
+  assert.equal(await afterConfirm(payment), null, "all 20,000 are recorded");
+});
+
 test("MGT-224-AC5: after a bill without a deposit, a voided or lowered receipt is open and bills nothing by itself", async () => {
   const { lease, receipts } = await active("a paper contract", DEPOSIT), bill = await firstBill(lease);
   assert.deepEqual(await tab(lease), { open: "0", unrecorded: "0", bill: null });
@@ -355,6 +423,19 @@ test("MGT-224: a lease with recorded money can't be cancelled before the receipt
   assert.equal(await state(), "money");
   await voidReceipt(lease, receiptId);
   assert.equal(await state(), "clear");
+});
+
+test("MGT-224: the new table and functions belong to the receipts' owner and only the server may run them", async () => {
+  const table = (await h.db.query(`SELECT c.relrowsecurity AS rls, c.relowner=(SELECT r.relowner FROM pg_class r WHERE r.oid='app.deposit_receipts'::regclass) AS owner,
+      (SELECT count(*)::int FROM aclexplode(c.relacl) a WHERE a.grantee<>c.relowner) AS others, (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid=c.oid) AS policies
+    FROM pg_class c WHERE c.oid='app.mgt224_bill_receipts'::regclass`)).rows;
+  assert.deepEqual(table, [{ rls: true, owner: true, others: 0, policies: 0 }]);
+  const functions = (await h.db.query(`SELECT p.proname AS name, p.prosecdef AS definer, p.proowner=(SELECT relowner FROM pg_class WHERE oid='app.deposit_receipts'::regclass) AS owner,
+      (SELECT string_agg(x, ' ') FROM unnest(p.proconfig) x WHERE x LIKE 'search_path=%') AS path, p.proacl IS NOT NULL AS acl,
+      ARRAY(SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END FROM aclexplode(p.proacl) a WHERE a.grantee<>p.proowner ORDER BY 1) AS runs
+    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='app' AND p.proname LIKE 'mgt224%' ORDER BY 1`)).rows;
+  assert.deepEqual(functions, ["mgt224_bill_takes", "mgt224_deposit_state", "mgt224_first_bill_deposit", "mgt224_paid_before"].map(name =>
+    ({ name, definer: true, owner: true, path: "search_path=pg_catalog, pg_temp", acl: true, runs: ["service_role"] })));
 });
 
 test("MGT-224: the list of what a bill took off is private, and only a first bill that is being made can write it", async () => {

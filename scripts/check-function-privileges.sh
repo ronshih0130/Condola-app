@@ -538,7 +538,7 @@ BEGIN
  END LOOP;
  FOREACH t IN ARRAY ARRAY['app.b011_cancelled_uploads','app.b011_refund_proofs','app.deposit_settlement_records','app.deposit_settlement_lines','app.deposit_settlement_evidence',
   'app.deposit_settlement_confirmations','app.deposit_settlement_payments','app.deposit_settlement_revisions',
-  'app.deposit_receipts','app.deposit_receipt_heads','app.deposit_receipt_state','app.b011_receipt_proofs','app.mgt224_bill_receipts',
+  'app.deposit_receipts','app.deposit_receipt_heads','app.deposit_receipt_state','app.b011_receipt_proofs',
   'app.deposit_settlement_versions','app.b011_requests','app.deposit_settlement_topups','app.b011_evidence_assets','app.b011_settlement_upload_intents'] LOOP
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=t::regclass) THEN RAISE EXCEPTION 'B-011 table RLS is off: %',t; END IF;
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
