@@ -1381,7 +1381,7 @@ export async function upsertInvitedUser(client: Client, email: string, name: str
             SET encrypted_password = crypt($2, gen_salt('bf')),
                 email_confirmed_at = coalesce(email_confirmed_at, now()),
                 updated_at = now()
-          WHERE id = $1`,
+          WHERE id = $1 RETURNING ${HOLD_LIMIT}`,
         [id, password],
       );
     } else {

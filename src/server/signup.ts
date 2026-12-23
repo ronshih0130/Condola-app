@@ -13,7 +13,7 @@ import { redeemPartnerCode } from "./partners";
 import { countryByCode } from "@/countries";
 import { normalizePhone } from "./lease-rules";
 import { passwordAcceptable } from "./password";
-import { markOf, PERSON_MARK, tryAgain } from "./person-lock";
+import { HOLD_LIMIT, markOf, PERSON_MARK, tryAgain } from "./person-lock";
 import { seedSandboxForNewFirm } from "./sandbox";
 import { writeConsent, type ConsentRepository } from "./consent";
 import { passConsentGate } from "./consent-gate";
@@ -234,7 +234,7 @@ async function markConfirmed(userId: string, email: string) {
   await inTx(async (client) => {
     const updated = await client.query(
       `UPDATE auth.users SET email_confirmed_at = now(), updated_at = now()
-        WHERE id = $1 AND email_confirmed_at IS NULL`,
+        WHERE id = $1 AND email_confirmed_at IS NULL RETURNING ${HOLD_LIMIT}`,
       [userId],
     );
     if (updated.rowCount === 1) {
@@ -539,7 +539,7 @@ async function changeEmail(input: ChangeSignupInput, holds: MailHold[]) {
   }
   const token = await inTx(async (client) => {
     if (!url || !service) {
-      await client.query(`UPDATE auth.users SET email = $2, email_confirmed_at = NULL, updated_at = now() WHERE id = $1`, [checked.id, next]);
+      await client.query(`UPDATE auth.users SET email = $2, email_confirmed_at = NULL, updated_at = now() WHERE id = $1 RETURNING ${HOLD_LIMIT}`, [checked.id, next]);
     }
     await client.query(`UPDATE profiles SET email = $2 WHERE id = $1`, [checked.id, next]);
     return rotateVerification(client, checked.id, next, false);
@@ -604,7 +604,7 @@ async function changeSignupEmailV3Core(input: ChangeSignupInput, holds: MailHold
         }
       }
     } else {
-      await client.query("UPDATE auth.users SET email=$2,updated_at=now() WHERE id=$1 AND email_confirmed_at IS NULL",[existing.id,next]);
+      await client.query(`UPDATE auth.users SET email=$2,updated_at=now() WHERE id=$1 AND email_confirmed_at IS NULL RETURNING ${HOLD_LIMIT}`,[existing.id,next]);
     }
     await client.query("UPDATE profiles SET email=$2 WHERE id=$1",[existing.id,next]);
     await client.query("UPDATE signup_verifications SET used_at=now() WHERE user_id=$1 AND used_at IS NULL",[existing.id]);
@@ -641,7 +641,7 @@ export async function confirmSignupToken(token: string, meta: RequestMeta) {
       AND EXISTS(SELECT 1 FROM auth.users u WHERE u.id=signup_verifications.user_id AND lower(u.email)=lower(signup_verifications.email))
       RETURNING user_id::text,email`,[sha256(raw)]);
     const row=used.rows[0]; if(!row)return null;
-    const mark=(await client.query<{mark:string}>(`UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING ${PERSON_MARK} AS mark`,[row.user_id])).rows[0]?.mark;
+    const mark=(await client.query<{mark:string}>(`UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()),updated_at=now() WHERE id=$1 RETURNING ${PERSON_MARK} AS mark,${HOLD_LIMIT}`,[row.user_id])).rows[0]?.mark;
     await recordFunnel("email_confirmed",{userId:row.user_id,email:row.email},client);
     await writeAudit(null,row.user_id,"email_confirmed",{email:row.email},client);
     return {...row,mark};

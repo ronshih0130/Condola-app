@@ -87,10 +87,80 @@ test("every statement that takes the person's row limits how long a silent conne
   assert.equal(found, 8);
 });
 
+/** An UPDATE of the row without the limit, and why it needs none. The pattern stands in the same function, before the UPDATE. */
+const UPDATES: Record<string, { before: RegExp; why: string }> = {
+  "auth.ts#setUserPassword": { before: /await query\(\s*`$/, why: "one statement, no transaction" },
+  "auth.ts#continueSignIn": { before: /await query\(\s*`$/, why: "one statement, no transaction" },
+  "auth.ts#provisionAcceptedLogin": { before: /SELECT app\.provision_portal_user\(/, why: "a new row of this transaction; nobody else can wait for it" },
+  "auth.ts#acceptPortalInvite": { before: /\$\{HOLD_LIMIT\}\s+FROM auth\.users WHERE id = \$1 FOR UPDATE`/, why: "the row is held with the limit" },
+  "line/login-link.ts#acceptLineLink": { before: /\$\{HOLD_LIMIT\} FROM auth\.users [^`]*FOR UPDATE`/, why: "the row is held with the limit" },
+  "portal-invite.ts#replaceWizardEmail": { before: /./, why: "called by correctWizardLoginOn only, see below" },
+  "consent.ts#CONSENT_WRITE_SQL": { before: /./, why: "one statement, or finishInviteLinkOn, see below" },
+};
+/** Database functions that take the person's row so that a sign-in has to wait. FOR KEY SHARE doesn't make it wait. */
+const FUNCTIONS: Record<string, string> = {
+  "app.b101_match": "limit", "app.b101_review": "limit",
+  "app.b041_lock_principal": "called by the two triggers below only",
+  "app.b041_member_status_cleanup": "trigger: whoever ends a membership holds the row with the limit, see above",
+  "app.b041_staff_binding_guard": "trigger on app.staff_line_bindings: the app doesn't write that table",
+  "app.b005_unit_qr_complete": "FOR SHARE, no limit", "app.b028_claim_scheduled": "FOR SHARE, no limit",
+};
+const appFiles = () => files("src").filter(one => /\.tsx?$/.test(one) && !/\.test\.|fixture|\/seed\.ts$/.test(one));
+
+test("an UPDATE of the person's row has the limit too, or needs none", () => {
+  const without = new Set<string>();
+  let limited = 0;
+  for (const file of appFiles()) {
+    const source = readFileSync(file, "utf8"), starts = [...source.matchAll(START)];
+    for (const hit of source.matchAll(/\b(?:UPDATE(?:\s+ONLY)?|MERGE\s+INTO|DELETE\s+FROM)\s+"?auth"?\s*\.\s*"?users\b[^;`]*/gi)) {
+      if (hit[0].includes("${HOLD_LIMIT}")) { limited += 1; continue; }
+      const start = starts.filter(one => one.index < hit.index).at(-1), place = `${file.replace(/^src\/server\//, "")}#${start?.[1] ?? start?.[2]}`;
+      without.add(place);
+      assert.ok(UPDATES[place], `${place}: add HOLD_LIMIT, see src/server/person-lock.ts`);
+      assert.match(source.slice(start?.index ?? 0, hit.index), UPDATES[place].before, `${place}: ${UPDATES[place].why}`);
+    }
+  }
+  assert.equal(limited, 5);
+  assert.deepEqual([...without].sort(), Object.keys(UPDATES).sort());
+  const all = appFiles().map(file => readFileSync(file, "utf8")).join("\n");
+  assert.equal(all.match(/\breplaceWizardEmail\(/g)?.length, 2);
+  assert.match(all, /await pristineWizardUserOn\([^)]*\)\) \{[\s\S]{0,900}await replaceWizardEmail\(/);
+  // With a client: only where a person joins by LINE, after acceptLineLink or invite-email-code.ts has taken the row.
+  assert.deepEqual([...all.matchAll(/\bwriteConsentSql\((\w+, \w+(?:, \w+)?)\)/g)].map(call => call[1]).sort(), ["id, row", "userId, record, c"]);
+});
+
+test("a database function that takes the person's row is called with the limit", () => {
+  const latest = new Map<string, string>();
+  for (const file of files("supabase/migrations").filter(one => one.endsWith(".sql")).sort()) {
+    for (const [, name, , , body] of readFileSync(file, "utf8").matchAll(/\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([\w.]+)\s*\(([\s\S]*?)\bAS\s+(\$\w*\$)([\s\S]*?)\3/gi)) {
+      latest.set(name.toLowerCase(), body.replace(/--.*$/gm, ""));
+    }
+  }
+  const takes = (body: string) => /\b(UPDATE|DELETE\s+FROM)\s+auth\.users\b|\bapp\.b041_lock_principal\s*\(/i.test(body)
+    || [...body.matchAll(/\bauth\.users\b(?:\s+(?:AS\s+)?(\w+))?[^;]*?\bFOR\s+(?:NO\s+KEY\s+UPDATE|UPDATE|SHARE)\b(?:\s+OF\s+([\w\s,]+?)(?=\s+(?:NOWAIT|SKIP)|\s*[;)]))?/gi)]
+      .some(([, alias, of]) => !of || of.split(",").some(one => one.trim() === alias));
+  assert.deepEqual([...latest].filter(([, body]) => takes(body)).map(([name]) => name).sort(), Object.keys(FUNCTIONS).sort(),
+    "A database function that takes the person's row is called with HOLD_LIMIT in the same statement. Then list it here.");
+  let calls = 0;
+  for (const file of appFiles()) {
+    const source = readFileSync(file, "utf8");
+    for (const [name, how] of Object.entries(FUNCTIONS)) {
+      for (const hit of source.matchAll(new RegExp(`\\b${name.replace(".", "\\.")}\\(`, "g"))) {
+        if (how.includes("FOR SHARE")) continue;
+        assert.equal(how, "limit", `${file}: ${name}`);
+        calls += 1;
+        assert.match(source.slice(source.lastIndexOf("SELECT", hit.index), hit.index), /^SELECT \$\{HOLD_LIMIT\}, $/, `${file}: ${name}`);
+      }
+    }
+    assert.doesNotMatch(source, /\b(?:INSERT\s+INTO|UPDATE)\s+app\.staff_line_bindings\b/i, file);
+  }
+  assert.equal(calls, 3);
+});
+
 test("LINE is asked before the LINE account and the person are taken", () => {
-  const TAKES = /\b(lockLineAccountOn|lockPersonOn|credentialsOn|sessionFromFlowOn|lineSessionOn)\(/, ASKS = /\b(verifyFlowOn|exchange|resolve|fetch|sendMail)\(/;
+  const TAKES = /\b(lockLineAccountOn|lockPersonOn|credentialsOn|sessionFromFlowOn|lineSessionOn|vendorMatchReviewOn)\(/, ASKS = /\b(verifyFlowOn|exchange|resolve|fetch|sendMail)\(/;
   let asks = 0;
-  for (const file of ["login-link.ts", "invite-email-code.ts", "entry.ts", "invite-handoff.ts"]) {
+  for (const file of ["login-link.ts", "invite-email-code.ts", "entry.ts", "invite-handoff.ts", "vendor-match-routes.ts"]) {
     for (const part of readFileSync(`src/server/line/${file}`, "utf8").split(/^(?=export |async function |function |const )/m)) {
       const body = part.slice(part.indexOf("{")), first = body.search(TAKES);
       if (!ASKS.test(body) || first < 0) continue;

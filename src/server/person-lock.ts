@@ -22,7 +22,8 @@ import type { Client } from "pg";
  *
  * Every statement that takes the row also sets HOLD_LIMIT: when nothing comes from the app for that long, the database
  * ends the transaction, and the row is free again with nothing changed. So nothing outside the database is asked while
- * the row is held; LINE has answered before.
+ * the row is held; LINE has answered before. That includes an UPDATE of the row, and a database function that takes it
+ * (person-lock.test.ts finds both).
  */
 type Sql = Pick<Client, "query">;
 

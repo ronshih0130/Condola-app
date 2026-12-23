@@ -426,12 +426,12 @@ export async function sessionFromFlowOn(c: Client, f: LineFlow, meta: RequestMet
  if (f.return_path === "/v/link") {
   // B101 only accepts the existing OAuth state/nonce/PKCE path; no bare LIFF ID-token binding.
   const result = (await c.query<{ result: { userId: string; identityId: string } }>(
-   "SELECT app.b101_match($1,$2) result", [f.id, brandV2Enabled()])).rows[0].result;
+   `SELECT ${HOLD_LIMIT}, app.b101_match($1,$2) result`, [f.id, brandV2Enabled()])).rows[0].result;
   await credentialsOn(c, result.userId, auth, false);
   const existing = await sessionOn(c, auth.sessionToken);
   if (existing && existing.user_id !== result.userId) rejectLine(409, "account_mismatch");
   const review = async (action: "list" | "skip") => (await c.query<{ result: { jobs: unknown[]; userId: string; identityId: string; orgId: string } }>(
-   "SELECT app.b101_review($1,$2,$3,NULL) result", [f.id, brandV2Enabled(), action])).rows[0].result;
+   `SELECT ${HOLD_LIMIT}, app.b101_review($1,$2,$3,NULL) result`, [f.id, brandV2Enabled(), action])).rows[0].result;
   // VEN-15-AC3/AC4: ANY sign-in (first or repeat) with open, not-yet-linked jobs shows V-LINK; nothing is linked and
   // no session is issued until the vendor confirms there (POST /v/link).
   if ((await review("list")).jobs.length) return { next: "/v/link" };
