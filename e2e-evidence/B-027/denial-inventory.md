@@ -6,12 +6,12 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 
 | Surface | File:line | Role | Expected | Test name |
 |---|---|---|---|---|
-| /m/properties/[id] loader | src/server/queries.ts:305 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/properties/[id] loader |
-| /m/leases/[id] loader | src/server/queries.ts:683 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/leases/[id] loader |
-| /m/tenants/[id] loader | src/server/queries.ts:1880 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tenants/[id] loader |
-| /m/statements/[id] loader | src/server/queries.ts:1028 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/statements/[id] loader |
-| /m/tickets/[id] loader | src/server/queries.ts:1187 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tickets/[id] loader |
-| signed PDF bytes reader | src/server/queries.ts:799 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: signed PDF bytes reader |
+| /m/properties/[id] loader | src/server/queries.ts:306 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/properties/[id] loader |
+| /m/leases/[id] loader | src/server/queries.ts:684 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/leases/[id] loader |
+| /m/tenants/[id] loader | src/server/queries.ts:1881 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tenants/[id] loader |
+| /m/statements/[id] loader | src/server/queries.ts:1029 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/statements/[id] loader |
+| /m/tickets/[id] loader | src/server/queries.ts:1188 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: /m/tickets/[id] loader |
+| signed PDF bytes reader | src/server/queries.ts:800 | foreign staff Admin; own Admin/Manager | null; same fixture non-null | B027 loader: signed PDF bytes reader |
 | lease PDF API | src/app/api/pdf/leases/[id]/route.ts:11 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: lease PDF API |
 | statement PDF API | src/app/api/pdf/statements/[id]/route.ts:11 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: statement PDF API |
 | signed PDF download | src/app/m/leases/[id]/signed/route.ts:11 | foreign staff Admin; own Admin/Manager | 404, no body/filename/URL leakage; own 200 or photo 302 | B027 HTTP: signed PDF download |
@@ -24,15 +24,15 @@ Real loaders, HTTP handlers, session cookies, authorization and PostgreSQL RLS a
 | direct photo file metadata and legacy attachment bytes | src/server/b027-denial-inventory.integration.test.ts:239 | foreign staff; own Admin/Manager | zero rows; same fixture exact filename/path/bytes | B027 direct photo data remains isolated across organizations |
 | direct files metadata via authenticated RLS | src/server/b027-denial-inventory.integration.test.ts:252 | Accountant; own Admin positive control | zero filename/path rows (GAP-01 fixed by 20261106232000) | B027 GAP-01 Accountant must not read ticket photo file metadata |
 | direct ticket attachment bytes via authenticated RLS | src/server/b027-denial-inventory.integration.test.ts:347 | Accountant; foreign staff and own Admin controls | zero bytes rows (GAP-02 fixed by 20261106232000) | B027 GAP-02 Accountant must not read legacy ticket attachment bytes |
-| /m/tickets/[id] photo metadata loader | src/server/queries.ts:1187 | Accountant; own Admin positive control | empty photos (no filenames/paths/ids), count only (GAP-03 fixed) | B027 GAP-03 Accountant ticket loader must not return photo metadata |
+| /m/tickets/[id] photo metadata loader | src/server/queries.ts:1188 | Accountant; own Admin positive control | empty photos (no filenames/paths/ids), count only (GAP-03 fixed) | B027 GAP-03 Accountant ticket loader must not return photo metadata |
 | public.id_document_objects catalog | src/server/b027-denial-inventory.integration.test.ts:388 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE false | B027 grants: public.id_document_objects |
 | public.lease_signed_pdfs catalog | src/server/b027-denial-inventory.integration.test.ts:389 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT/INSERT/DELETE; RLS ON; FORCE false | B027 grants: public.lease_signed_pdfs |
 | public.payee_account_numbers catalog | src/server/b027-denial-inventory.integration.test.ts:390 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE false | B027 grants: public.payee_account_numbers |
 | public.audit_log catalog | src/server/b027-denial-inventory.integration.test.ts:391 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.audit_log |
 | public.consents catalog | src/server/b027-denial-inventory.integration.test.ts:392 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.consents |
 | public.platform_settings catalog | src/server/b027-denial-inventory.integration.test.ts:393 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT; RLS ON; FORCE false | B027 grants: public.platform_settings |
-| public.files catalog | src/server/b027-denial-inventory.integration.test.ts:394 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT/INSERT/UPDATE/DELETE; RLS ON; FORCE false | B027 grants: public.files |
-| public.vendor_document_pdf_bytes catalog | src/server/b027-denial-inventory.integration.test.ts:396 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE true | B027 grants: public.vendor_document_pdf_bytes |
+| public.files catalog | src/server/b027-denial-inventory.integration.test.ts:395 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated SELECT/INSERT/UPDATE/DELETE; RLS ON; FORCE false | B027 grants: public.files |
+| public.vendor_document_pdf_bytes catalog | src/server/b027-denial-inventory.integration.test.ts:397 | anon / authenticated (effective, inherited + PUBLIC + columns) | anon none; authenticated none; RLS ON; FORCE true | B027 grants: public.vendor_document_pdf_bytes |
 
 ## Seven-table grants contract
 
@@ -46,7 +46,7 @@ All seven tables are in `public`. Each checks effective table and every column p
 | public.audit_log | company activity and sensitive row snapshots | SELECT; anon none | Admin SELECT only + B-017 RESTRICTIVE b017_company_audit_floor | false |
 | public.consents | user legal consent evidence | SELECT; anon none | own-user SELECT; no client mutation | false |
 | public.platform_settings | global control plane and rollout settings | SELECT; anon none | authenticated SELECT intentionally global; no client mutation | false |
-| public.files | private object paths and filenames | SELECT, INSERT, UPDATE, DELETE; anon none | member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor | false |
+| public.files | private object paths and filenames | SELECT, INSERT, UPDATE, DELETE; anon none | member CRUD (ticket-photo bucket SELECT only for tickets.update roles) + portal own/attached-photo policies; GAP-01 fixed; + B-017 RESTRICTIVE b017_file_photo_floor + PLT-77 RESTRICTIVE plt77_files_detached (no file of a contact whose join was cancelled) | false |
 
 These seven existing migrations enable RLS but do not FORCE it. The test pins that fact rather than claiming owner isolation. Supplemental `vendor_document_pdf_bytes` asserts ENABLE + FORCE and no client grants, exercising the forced expectation where the migration requires it. Service roles and table owners remain trusted. `platform_settings` reads are intentionally global; they are not an org-denial surface. Files' Accountant ticket-photo metadata exposure (GAP-01) is closed by 20261106232000.
 
@@ -135,6 +135,7 @@ Every current `src/app/**/route.ts` is listed below. Selected read routes execut
 | src/app/api/payee/[leaseId]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/payment-report-screenshots/[id]/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/payment-report-screenshots/route.ts:1 | Enumerated only; outside representative selection |
+| src/app/api/payments/report-month/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/payments/request-status/route.ts:1 | Enumerated only; outside representative selection |
 | src/app/api/pdf/leases/[id]/route.ts:1 | HTTP handler executed above |
 | src/app/api/pdf/statements/[id]/route.ts:1 | HTTP handler executed above |

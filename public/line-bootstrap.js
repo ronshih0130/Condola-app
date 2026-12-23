@@ -21,6 +21,7 @@ function handoffReturnPath(persona, value) {
  if (persona === "tenant" && path === "/t/pay" && exact(["lease", "payment", "month"]) && id("lease") && id("payment") && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.get("month"))) return value;
  if (persona === "tenant" && new RegExp(`^/t/handover/${uuid}$`, "i").test(path) && exact(["phase", "version"]) && id("version") && ["move_in", "move_out"].includes(params.get("phase"))) return value;
  if (persona === "tenant" && path === "/t/repair" && exact(["id"]) && id("id")) return value;
+ if (persona === "tenant" && ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list"].includes(value)) return value;
  if (persona === "owner" && path === "/o" && exact(["property", "ticket", "version"]) && id("property") && id("ticket") && id("version")) return value;
  return null;
 }
@@ -290,7 +291,7 @@ async function runLinePortal(config, sdk) {
       if (!response.ok) throw new Error("cookie_unavailable");
     }
     function next(path) {
-      if (config.unified) { if (lineLandingAllowed(config.persona, path)) location.assign(path); else showError(); return; }
+      if (config.unified) { location.assign(signedInLanding(config.persona, path)); return; }
       // The server picks the landing route; guard navigation even against a malformed response.
       if (["/t", "/o/statements", "/vendor-account", "/t/liff", "/v/liff", "/o/liff", "/login", "/consent/portal?next=%2Ft", "/consent/portal?next=%2Fo%2Fstatements", "/consent?next=%2Fvendor-account"].includes(path) || signingLanding(config.persona, path) || handoffReturnPath(config.persona, path)) location.assign(path);
       else showError();
@@ -500,6 +501,8 @@ async function runLinePortal(config, sdk) {
       if (landings.includes(result.next) || handoffReturnPath(config.persona, result.next)) {
         if (config.unified && result.next !== "/v/liff/job" && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
         location.assign(result.next);
+      } else if (config.unified && result.next && (await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) {
+        location.assign(signedInLanding(config.persona, result.next));
       }
     } catch { /* Existing Email entry remains available; no tokens enter URLs/storage/logs. */ }
   }
@@ -513,7 +516,7 @@ async function runLinePortal(config, sdk) {
         return response.json();
       };
       const navigate = function (result) {
-        if (config.unified) { if (lineLandingAllowed(config.persona, result?.next)) location.assign(result.next); return; }
+        if (config.unified) { if (result?.next) location.assign(signedInLanding(config.persona, result.next)); return; }
         if (result && typeof result.next === "string" &&
             (/^\/(t|o\/statements|vendor-account)$/.test(result.next) ||
              /^\/consent(?:\/portal)?\?next=%2F(?:t|o%2Fstatements|vendor-account)$/.test(result.next) || handoffReturnPath(config.persona, result.next))) {
@@ -575,6 +578,13 @@ function lineLandingAllowed(persona, value) {
  if (value === "/login" || landings.includes(value) || signingLanding(persona, value) || handoffReturnPath(persona, value)) return true;
  const prefix = persona === "vendor" ? "/consent?next=" : "/consent/portal?next=";
  return landings.some(path => value === prefix + encodeURIComponent(path) || (persona !== "vendor" && value === prefix + encodeURIComponent(path) + "&v=3"));
+}
+/** The person IS signed in here. An address this page does not know leads to their own start page, never to
+ * "sign in again" and never to that address. Tenant and owner start pages check the session and the terms
+ * themselves; the vendor's does not ask for the terms, so a vendor goes through the terms page, which forwards when they are current. */
+function signedInLanding(persona, value) {
+ if (lineLandingAllowed(persona, value)) return value;
+ return persona === "tenant" ? "/t" : persona === "owner" ? "/o/statements" : "/consent?next=%2Fvendor-account";
 }
 /** A known flow can retain the existing web OAuth path when the SDK is unavailable.
  * Pending SDK state and bare discovery must not resume as web OAuth. */
@@ -653,9 +663,9 @@ function runInviteEmailCode(config) {
    return work(async () => {
     const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true" });
     form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
-    if (!lineLandingAllowed("tenant", result.next)) throw new Error("line_unavailable");
+    if (!result.next) throw new Error("line_unavailable");
     if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");
-    location.assign(result.next);
+    location.assign(signedInLanding("tenant", result.next));
    });
   };
  }

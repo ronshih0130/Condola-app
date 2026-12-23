@@ -12,9 +12,11 @@ import { PortalResendEntry } from "@/components/portal-resend-entry";
 import { PortalInviteButton } from "@/components/portal-invite-button";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { InviteCardV3 } from "@/components/v3/m/invite-card";
+import { JoinCardV3 } from "@/components/v3/m/join-card";
 import { inviteCardCopy } from "@/i18n/lanes/brand-v3-invite-card";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { inviteCardV3, type InviteCardData } from "@/server/invite-card";
+import { joinCard } from "@/server/join-card";
 import { actionCorrectOwner } from "@/server/owner-contact-actions";
 import { portalLoginReady } from "@/server/portal-invite";
 import { ownerInviteState } from "@/server/owner-invite-state";
@@ -59,6 +61,8 @@ export default async function EditOwnerPage({
     : null;
   // R20-INVITE-ELSEWHERE-O (MGT-160-AC9): a pending invitation elsewhere also gets the 3.0 page, without actions.
   const cardData = card && card.state !== "joined" ? card : null;
+  // PLT-74-AC7 / PLT-77: 「已加入」 replaces 「邀請」, and a cancelled join stays on the page. zh-TW only.
+  const join = card && session.locale === "zh-TW" ? await joinCard(session, owner.id).catch(() => null) : null;
   const inviteArea = {
     name: owner.name, phone: owner.phone, email: owner.email,
     withdrawn: invite.withdrawn && (!card || card.state === "none"),
@@ -77,8 +81,11 @@ export default async function EditOwnerPage({
         <ErrorBanner t={t} error={query.error} />
         <div key={`${owner.id}:${invite.revision}:${query.try ?? ""}`} data-owner-page={owner.id} className="v3-invite-page">
           <OwnerInviteArea {...inviteArea}>
-            <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} name={owner.name} data={cardData}
-              requestId={randomUUID()} locale={session.locale} />
+            {join && !join.joined ? <JoinCardV3 card={join} kind="owner" contactId={owner.id} name={owner.name} live={cardData.state !== "none"}>
+              <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} name={owner.name} data={cardData}
+                requestId={randomUUID()} locale={session.locale} />
+            </JoinCardV3> : <InviteCardV3 key={`owner:${owner.id}`} kind="owner" contactId={owner.id} title={c.ownerTitle} name={owner.name} data={cardData}
+              requestId={randomUUID()} locale={session.locale} />}
           </OwnerInviteArea>
           <OwnerForm
             key={owner.id}
@@ -106,7 +113,9 @@ export default async function EditOwnerPage({
       <ErrorBanner t={t} error={query.error} />
       <div key={`${owner.id}:${invite.revision}:${query.try ?? ""}`} data-owner-page={owner.id}>
         <OwnerInviteArea {...inviteArea}>
-          {staffInviter ? (
+          {join?.joined ? (
+            <JoinCardV3 card={join} kind="owner" contactId={owner.id} name={owner.name} />
+          ) : staffInviter ? (
             <PortalInviteButton key={owner.id} kind="owner" contactId={owner.id} activated={activated} reinviting={inviteArea.withdrawn} />
           ) : null}
           <PortalResendEntry session={session} kind="owner" contactId={owner.id} />

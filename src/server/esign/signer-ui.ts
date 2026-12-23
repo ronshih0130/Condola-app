@@ -4,6 +4,7 @@ import { signerCanAct3, signerHasFrame3, signerState3 } from "../../lib/esign-si
 import { brandV3ReadForOrg } from "../brand-v3";
 import type { Session } from "../types";
 import { FlowError, logServerError } from "../errors";
+import { can } from "../perms";
 import { esignAvailableFor, esignEnabled, management } from "./access";
 import { esignFlowV3 } from "./v3";
 
@@ -12,7 +13,7 @@ export type SignerReadDeps = {
   enabled: () => boolean; brand: (id: string) => Promise<boolean>;
   available: (session: Session) => Promise<boolean>; flow: Reads; link?: () => Promise<string | null>;
 };
-const defaults: SignerReadDeps & { flow: Pick<typeof esignFlowV3, "companyAssignments"> } = { enabled: esignEnabled, brand: brandV3ReadForOrg, available: esignAvailableFor, flow: esignFlowV3,
+const defaults: SignerReadDeps & { flow: Pick<typeof esignFlowV3, "openSignings"> } = { enabled: esignEnabled, brand: brandV3ReadForOrg, available: esignAvailableFor, flow: esignFlowV3,
   link: async () => (await headers()).get("x-esign-link") };
 /** The answer itself; a switch that can't be read throws. */
 async function admission(session: Session, deps: Omit<SignerReadDeps, "flow">) {
@@ -57,6 +58,11 @@ export async function signerTasksUI3(session: Session, leaseId?: string, deps: S
   } catch (error) { logServerError("esign.signer.tasks", error); return []; }
 }
 
+/** The leases in the open company that wait for this person's own signature. A failed read marks none. */
+export async function leasesToSign3(session: Session, deps: SignerReadDeps = defaults): Promise<string[]> {
+  return (await signerTasksUI3(session, undefined, deps)).map(view => view.leaseId);
+}
+
 export async function signerLeaseUI3(session: Session, leaseId: string, deps: SignerReadDeps = defaults) {
   const view = await signerLeaseRead3(session, leaseId, deps);
   return view && "versionId" in view && signerHasFrame3(view) ? view : null;
@@ -85,11 +91,15 @@ export async function companySigningUI3(session: Session, leaseId: string, deps:
   try { return await signerVersion3(session, leaseId, deps) ?? await signerVersion3(session, leaseId, { ...deps, link: undefined }); }
   catch (error) { if (refused(error)) return null; throw error; }
 }
-export type CompanyAssignment3 = Awaited<ReturnType<typeof esignFlowV3.companyAssignments>>[number];
-/** R15-TODAY-SIGN: 今天 cards. The caller maps a thrown read to 今天's own failure state. */
-export async function companySigningsToday3(session: Session, deps: Omit<SignerReadDeps, "flow"> & { flow: Pick<typeof esignFlowV3, "companyAssignments"> } = defaults) {
+export type OpenSigning3 = Awaited<ReturnType<typeof esignFlowV3.openSignings>>[number];
+/** MGT-210: 今天's signing rows. The caller maps a thrown read to 今天's own failure state. */
+export async function companySigningsToday3(session: Session, deps: Omit<SignerReadDeps, "flow"> & { flow: Pick<typeof esignFlowV3, "openSignings"> } = defaults) {
   if (!(await companySigningAvailable3(session, deps))) return { state: "off" as const };
-  try { return { state: "ready" as const, rows: await deps.flow.companyAssignments(session) }; }
+  try {
+    const rows = await deps.flow.openSignings(session);
+    // A role that may sign but not open leases gets its own signings only: no names it can't see anywhere else.
+    return { state: "ready" as const, rows: can(session, "props.view") ? rows : rows.filter(row => row.mine) };
+  }
   catch (error) { if (refused(error)) return { state: "off" as const }; throw error; }
 }
 export async function ownerLeaseFilesUI3(session: Session, target: Parameters<typeof esignFlowV3.ownerLeaseFiles>[1],

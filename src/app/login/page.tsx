@@ -12,6 +12,7 @@ import { AuthBrand } from "@/components/brand";
 import { brandV2Enabled, brandV2Tokens } from "@/server/brand-v2";
 import { pageBrandV4 } from "@/server/brand-v4";
 import { LoginV4 } from "@/components/v4/login";
+import { LoginStepV4 } from "@/components/v4/login-step";
 import { BackupCodes } from "@/components/backup-codes";
 import { PendingSubmit } from "@/components/pending-submit";
 import { BACKUP_COOKIE, backupDisplay } from "@/server/backup";
@@ -21,6 +22,7 @@ import { CHALLENGE_COOKIE, peekChallenge } from "@/server/auth";
 import { appFooterText, footerHasProductLine } from "@/line-copy";
 import { demoModeEnabled, lineLoginEnabled, showDemoLineCopy } from "@/server/demo";
 import { roleHomeForSession } from "@/server/role-home-v3";
+import { removedCompany } from "@/server/join-removed";
 import { sameAppPath } from "@/server/public-origin";
 import { readSession, requestPrefs } from "@/server/session";
 
@@ -46,7 +48,7 @@ async function loginLineEntry(locale: Parameters<typeof lineTenantCopy>[0]) {
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; step?: string; next?: string; reset?: string; demoReset?: string; email?: string }>;
+  searchParams: Promise<{ other?: string; error?: string; step?: string; next?: string; reset?: string; demoReset?: string; email?: string }>;
 }) {
   const params = await searchParams;
   const prefs = await requestPrefs();
@@ -56,6 +58,9 @@ export default async function LoginPage({
   const demoLine = showDemoLineCopy(null);
   const loginFooter = appFooterText(t("i_login_footer"), demoLine);
   if (session && params.step !== "backup") redirect(await roleHomeForSession(session));
+  // PLT-77-AC5: signed in, but the last access was a cancelled join. Any answer of a sign-in attempt still shows here.
+  if (!session && !params.other && !params.error && !params.step && !params.email && !params.reset
+    && await removedCompany().catch(() => null)) redirect("/no-access");
   const jar = await cookies();
   const challenge = params.step === "2fa" || params.step === "enroll" ? await peekChallenge(jar.get(cookieName(CHALLENGE_COOKIE))?.value ?? "") : null;
   const backup = params.step === "backup" ? backupDisplay(jar.get(cookieName(BACKUP_COOKIE))?.value) : null;
@@ -78,6 +83,11 @@ export default async function LoginPage({
     return <LoginV4 locale={prefs.locale} line={liveLine?.props.href ?? null} demoLine={demoLine && lineLoginEnabled()} next={next}
       footer={{ text: loginFooter, demo: footerHasProductLine(loginFooter) }} params={params} errorKey={errorKey}
       signIn={actionSignIn} lineLogin={actionLineLogin} resend={actionResendSignup} />;
+  }
+  if (!emailForm && await pageBrandV4(session?.orgId)) {
+    return <LoginStepV4 locale={prefs.locale} codes={params.step === "backup" ? backup?.codes ?? [] : null} after={sameAppPath(next) || "/auth/continue"}
+      setup={params.step === "enroll" && challenge?.secret && challenge.otpauth ? { secret: challenge.secret, otpauth: challenge.otpauth } : null} next={next}
+      enroll={params.step === "enroll"} wrong={Boolean(params.error)} demo={demoModeEnabled()} action={actionSecondFactor} />;
   }
   return (
     <div className="auth-wrap">

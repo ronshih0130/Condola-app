@@ -9,11 +9,11 @@ import { isUuid } from "../repair-rules";
 import type { Session } from "../types";
 import { esignEnabled, esignOrgSql, management } from "./access";
 import { inviteFailuresSql, inviteFailureTurn, type InviteFailureTurns } from "./create-signing-state";
-import { COMPANY_ASSIGNMENTS_SQL, liveSessionSql, SIGNING_AUTHORIZE_SQL, signingMemberSql, type CompanyAssignmentRow } from "./v3";
+import { liveSessionSql, OPEN_SIGNINGS_SQL, SIGNING_AUTHORIZE_SQL, signingMemberSql, type OpenSigningRow } from "./v3";
 
 /** The caller's transaction has its limits, company and environment before `work` runs, so the first statement has them too. */
 type Read = <T>(work: (client: Client) => Promise<T>) => Promise<T>;
-type Signings = { state: "ready"; rows: CompanyAssignmentRow[] } | { state: "off" };
+type Signings = { state: "ready"; rows: OpenSigningRow[] } | { state: "off" };
 type Admission = { esign: boolean; live: boolean; caller: boolean; room_invite: boolean; member: { role: string; paused: boolean } | null; v2: unknown; v3: unknown };
 export type TodaySignings = { signings: PromiseSettledResult<Signings>; inviteFailures: PromiseSettledResult<InviteFailureTurns> };
 
@@ -28,9 +28,9 @@ const ADMISSION_SQL = `SELECT EXISTS (${esignOrgSql("$3", "$5", "$4")}) AS esign
   (SELECT feature_flags->'brand_v3' FROM organizations WHERE id=$3) AS v3`;
 /** $1 org, $2 the viewer, $3 and $4 which lists are asked. */
 const LISTS_SQL = `SELECT
-  CASE WHEN $3::boolean THEN (SELECT coalesce(jsonb_agg(to_jsonb(a)), '[]'::jsonb) FROM (${COMPANY_ASSIGNMENTS_SQL}) a) END AS signings,
+  CASE WHEN $3::boolean THEN (SELECT coalesce(jsonb_agg(to_jsonb(a)), '[]'::jsonb) FROM (${OPEN_SIGNINGS_SQL}) a) END AS signings,
   CASE WHEN $4::boolean THEN (SELECT coalesce(jsonb_agg(to_jsonb(d)), '[]'::jsonb) FROM (${inviteFailuresSql()}) d) END AS invites`;
-type Lists = { signings: CompanyAssignmentRow[] | null; invites: { invitationId: string; leaseId: string; name: string; failedAt: string }[] | null };
+type Lists = { signings: OpenSigningRow[] | null; invites: { invitationId: string; leaseId: string; name: string; failedAt: string }[] | null };
 
 const off = { state: "off" } as const;
 /** The readers' own rule: refused or not found is an absent list, anything else is a failure. */
@@ -41,7 +41,7 @@ async function settle<T>(read: () => Promise<T>): Promise<PromiseSettledResult<T
 }
 
 /**
- * 今天's two signing sources (MGT-158-AC6, MGT-172) for a native staff role, in one service transaction of the page: the
+ * 今天's two signing sources (MGT-210, MGT-172) for a native staff role, in one service transaction of the page: the
  * same checks in the same order as companySigningsToday3 and readInviteFailureTurns, which answer the other pages. A
  * failure of one list does not touch the other.
  */

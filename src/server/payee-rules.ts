@@ -47,6 +47,9 @@ export function tenantPayeeDisplay(view: TenantPayeeView): PayeeDisplay {
   const number = account ? payeeAccount(account.account_number, account.account_last5) : "";
   return account && number ? { kind: "account", account, number } : { kind: "none" };
 }
+/** A payee save that didn't go through: the entered values were refused, or something else failed. */
+export type PayeeSaveRefusal = { error: "invalid" | "failed" };
+
 export type PayeeInput = {
   id?: string;
   holderName: string;

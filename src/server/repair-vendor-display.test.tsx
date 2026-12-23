@@ -56,6 +56,7 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/server/b3-ticket-relay": { loadTicketRelay: async () => ({ state: "unavailable" }) },
     "@/server/b097-vendor-close": { loadStaffReopenOffer: async () => null },
     "@/server/b095-vendor-visit": { loadStaffVisit: async () => null },
+    "@/server/join-card": { joinVisitNotice: async () => null, joinEstimateAnswer: async () => null },
     "@/server/gs32-vendor-docs": { loadTicketDocuments: async () => null },
     "@/server/b066-estimate-versions": { loadTicketEstimatesV3: async () => null },
     "@/server/b119-vendor-acceptance": { loadProxyAcceptanceContext: async () => null },
@@ -68,7 +69,7 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/components/v3/m/tickets/ticket-relay": { TicketRelayV3: omit },
     "@/components/v3/m/tickets/ticket-reopen": { TicketReopenV3: omit },
     "@/components/v3/m/tickets/ticket-documents": { TicketDocumentsV3: omit },
-    "@/components/v3/m/tickets/ticket-estimates": { TicketEstimatesV3: omit },
+    "@/components/v3/m/tickets/ticket-estimates": { TicketEstimatesV3: omit, EstimateApproverRemoved: omit },
     "@/components/v3/m/tickets/ticket-visit": { TicketVisitCard: omit },
     "@/components/v3/m/tickets/vendor-acceptance-host": { VendorAcceptanceHost: omit },
     "@/components/v3/kit/skeleton": requireHere("../components/v3/kit/skeleton"),
@@ -152,7 +153,7 @@ test("repair list and history readers project the contact only on v3 and scope t
     customRolesAdmitted: () => false,
   };
   const queries = loadSource<typeof import("./queries")>("src/server/queries.ts", {
-    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-fee-rules": {}, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
+    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-fee-rules": {}, "./payment-report-month": {}, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
     "./statement-current": {}, "./owner-rent-payments": {},
     "./tenant-lease-due": {},
     "./list-search": listSearch, "./money": {}, "./errors": {}, "./tenant-signed-pdf-rules": {},
