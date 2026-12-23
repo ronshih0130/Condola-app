@@ -38,6 +38,12 @@ export const HOLD_LIMIT = `set_config('idle_in_transaction_session_timeout', '5s
 /** The longest the app waits for one of these transactions. A little longer than HOLD_LIMIT. */
 const ANSWER_WAIT_MS = 6000;
 
+/** The account has a password. */
+export const HAS_PASSWORD = `coalesce(btrim(encrypted_password),'')<>''`;
+/** Who may reset, for a query that calls auth.users `u`: whoever has a password, and whoever joined with LINE and entered
+ * our code from the mail to this very address (PLT-59). With another address since then, the code proves nothing. */
+export const MAY_RESET = `(coalesce(btrim(u.encrypted_password),'')<>'' OR EXISTS (SELECT 1 FROM app.plt59_email_codes c
+  WHERE c.user_id = u.id AND c.consumed_at IS NOT NULL AND c.email_hash = encode(sha256(convert_to(u.email::text,'UTF8')),'hex')))`;
 /** The password as it is now, as a digest. Read together with (or before) checking a password, compared under the lock. */
 export const PERSON_MARK = `encode(sha256(convert_to(coalesce(encrypted_password,''),'UTF8')),'hex')`;
 export const markOf = (encryptedPassword: string | null | undefined) =>

@@ -1,0 +1,1 @@
+{ "addOnly": false, "reason": "Three functions of the rent reminder mails keep their name, arguments, answer and grants; only how often they check a row changes. The app version before this works with it unchanged." }

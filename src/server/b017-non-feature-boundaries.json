@@ -299,6 +299,10 @@
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; re-reviewed 2026-12-23: the form gets the checksums of the texts it links to, nothing else is read",
     "sha256": "8723d883e2838cb9a7eeacce3bcbc5b43c6c038d5b39b1128705395ba295654d"
   },
+  "src/app/forgot/page.tsx#ForgotPage": {
+    "reason": "Public account recovery request; no role and no company data. PLT-81-AC11 reads only whether the sign-in page offers LINE (loginLineUrl, the configured platform channel; fail closed), the same answer for every visitor and before any address is entered.",
+    "sha256": "c42b8fa5560960c83538b2d128379e2661aa7b300e8edf837a03dc0145f5cb84"
+  },
   "src/app/reset/[token]/page.tsx#ResetPage": {
     "reason": "Account identity and consent bootstrap; independent from organization custom grants; Brand 4.0 (2026-12-22) reads the signed-in session's organization and its brand switches, or the site-wide switch without a session, only to choose the look; same check of the link, fields and action",
     "sha256": "2128d51842f3184bf6d5d1358834974d7c92fe16f0f52b813650b9a1cb26168b"
