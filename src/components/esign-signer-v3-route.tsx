@@ -86,7 +86,7 @@ export async function OwnerLeaseFilesEntry3({ session, unitId, roomId }: { sessi
 }
 export type OwnerLeaseFile3 = NonNullable<Awaited<ReturnType<typeof ownerLeaseFilesUI3>>>;
 export function OwnerSignedFile3({ lease, paper }: { lease: OwnerLeaseFile3; paper?: React.ReactNode }) {
-  return <section className="card pad"><h1>租約與合約</h1><h2>目前租約</h2>
+  return <section className="card pad"><h1>租約與合約</h1><h2>{lease.waiting ? signerCopy3.waitingHeading : "目前租約"}</h2>
     <dl>
       {lease.tenantName ? <><dt>租客</dt><dd>{lease.tenantName}</dd></> : null}
       <dt>期間</dt><dd>{lease.startDate}～{lease.endDate}</dd>
@@ -96,6 +96,7 @@ export function OwnerSignedFile3({ lease, paper }: { lease: OwnerLeaseFile3; pap
       <h2>已簽署的租約</h2>{lease.pages !== null ? <p>PDF・{lease.pages} 頁</p> : null}
       <a href={`/api/esign/${lease.caseId}/${lease.versionId}?final=1&lease=${lease.leaseId}`} target="_blank" rel="noreferrer">下載</a>
     </div> : null)}
+    {lease.waiting ? <Link className="btn sec block" href="/o">{signerCopy3.waitingHome}</Link> : null}
   </section>;
 }
 export function TenantSignedFile3({ view }: { view: SignerView3 | null }) {
