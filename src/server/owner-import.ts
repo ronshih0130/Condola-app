@@ -1203,36 +1203,24 @@ function dateField(line: number, field: "startDate" | "endDate", raw: string, is
     return null;
   }
   if (!text) return null;
-  const serial = excelSerialDate(text);
-  if (serial) return serial;
-  const roc = rocDate(text);
-  if (roc) {
-    if (roc === "invalid") issues.push({ line, severity: "error", key: "im_e_date", vars: { v: shown(text) }, fields: [field] });
-    return roc === "invalid" ? null : roc;
-  }
-  const western = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(text);
-  const iso = western ? calendarDate(Number(western[1]), Number(western[2]), Number(western[3])) : null;
-  if (!iso || iso === "invalid") {
-    issues.push({ line, severity: "error", key: "im_e_date", vars: { v: shown(text) }, fields: [field] });
-    return null;
-  }
+  const iso = importDateIso(text);
+  if (!iso) issues.push({ line, severity: "error", key: "im_e_date", vars: { v: shown(text) }, fields: [field] });
   return iso;
 }
 
+/** ROC 80. A two-digit year such as 「26/12/1」 reads as ROC 26, 1937: no lease here is that old, so the person corrects the cell. */
+const LEASE_DATE_FROM = "1991-01-01";
+
 /**
- * B-058 grid display: one of the importer's own accepted date forms (Excel serial, the regional year form, Y-M-D)
- * as ISO, or null when the text is none of them. Same readers as dateField; nothing new is accepted here.
+ * A lease's start or end in one of the accepted forms (Excel serial, the regional year form, Y-M-D) as ISO, or null.
+ * The import and the B-058 grid both read with it.
  */
 export function importDateIso(raw: string): string | null {
   const text = raw.normalize("NFKC").trim().replace(/\s+/g, "");
   if (!text || text.length > IMPORT_FIELD_MAX) return null;
-  const serial = excelSerialDate(text);
-  if (serial) return serial;
-  const roc = rocDate(text);
-  if (roc) return roc === "invalid" ? null : roc;
   const western = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(text);
-  const iso = western ? calendarDate(Number(western[1]), Number(western[2]), Number(western[3])) : null;
-  return iso && iso !== "invalid" ? iso : null;
+  const iso = excelSerialDate(text) ?? rocDate(text) ?? (western ? calendarDate(Number(western[1]), Number(western[2]), Number(western[3])) : null);
+  return iso && iso !== "invalid" && iso >= LEASE_DATE_FROM ? iso : null;
 }
 
 function excelSerialDate(text: string) {
