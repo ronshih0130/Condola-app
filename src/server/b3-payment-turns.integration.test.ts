@@ -5,6 +5,7 @@ import { Client } from "pg";
 import { COUNTS_SQL_FOR_TEST, LISTS_SQL_FOR_TEST, PAYMENT_TURN_LIST_LIMIT, staffPaymentTurns, tenantPaymentTurn } from "./b3-payment-turns";
 import { governCustomRole, guardEffectiveSession } from "./b017-custom-role-governance";
 import { buildStoredConsent } from "./consent";
+import { asApiRole } from "./esign/line-source-guard.test";
 import { query, tx } from "./db";
 import { FlowError } from "./errors";
 import { tenantPaymentHistory } from "./tenant-payment-history";
@@ -296,8 +297,16 @@ test("database-level denial of the reader's own SQL: anon is denied; a pinned no
       await db.query("SET LOCAL ROLE anon");
       await assert.rejects(db.query(sql, sql === LISTS_SQL_FOR_TEST ? [o.orgId, 50] : [o.orgId]), (e: unknown) => {
         const err = e as { code?: string; message?: string };
-        return err.code === "42501" && /^permission denied for table (payments|invoices)$/.test(err.message ?? "");
+        // Spec-Change: MGT-226 — the text also asks app.staff_report_same, and anon is already stopped at that schema.
+        return err.code === "42501" && /^permission denied for (table (payments|invoices)|schema app)$/.test(err.message ?? "");
       });
+    } finally { await db.query("ROLLBACK"); }
+  }
+  for (const table of ["payments", "invoices"]) {
+    await db.query("BEGIN");
+    try {
+      await asApiRole(db, "anon");
+      await assert.rejects(db.query(`SELECT 1 FROM ${table}`), { code: "42501", message: `permission denied for table ${table}` });
     } finally { await db.query("ROLLBACK"); }
   }
   await db.query("BEGIN");

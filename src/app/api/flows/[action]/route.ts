@@ -26,6 +26,8 @@ import type { Session } from "@/server/types";
 
 type Handler = (session: Session, body: Record<string, never>) => Promise<unknown>;
 
+/** MGT-226-AC7: which recorded payments the caller was asked about. */
+const recordedShown = (body: Record<string, unknown>) => typeof body.recordedShown === "string" ? body.recordedShown : undefined;
 const handlers: Record<string, Handler> = {
   createProperty: (session, body) => createProperty(session, body as never),
   createLease: (session, body) => createLease(session, body as never),
@@ -33,10 +35,10 @@ const handlers: Record<string, Handler> = {
   simulateTenantSignature: (session, body) => simulateTenantSignature(session, String(body.leaseId ?? "")),
   signLease: (session, body) => signLease(session, body as never),
   recordPayment: (session, body) => recordPayment(session, body as never),
-  confirmPayment: (session, body) => confirmPayment(session, String(body.paymentId ?? ""), {proxyOwnerConfirmed: body.proxyOwnerConfirmed === (true as never), source:"api"}),
+  confirmPayment: (session, body) => confirmPayment(session, String(body.paymentId ?? ""), {proxyOwnerConfirmed: body.proxyOwnerConfirmed === (true as never), source:"api", recordedShown: recordedShown(body)}),
   rejectPayment: (session, body) => rejectPayment(session, String(body.paymentId ?? ""), String(body.reason ?? "")),
   importBankCsv: (session, body) => importBankCsv(session, String(body.csv ?? "")),
-  approveMatch: (session, body) => approveMatch(session, String(body.suggestionId ?? "")),
+  approveMatch: (session, body) => approveMatch(session, String(body.suggestionId ?? ""), { recordedShown: recordedShown(body) }),
   generateStatement: (session, body) => generateStatement(session, body as never),
   createTicket: (session, body) => createTicket(session, body as never),
   updateTicket: (session, body) => updateTicket(session, String(body.ticketId ?? ""), body as never),

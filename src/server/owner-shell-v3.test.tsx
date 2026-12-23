@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as i18n from "../i18n";
 import * as paymentCopy from "../i18n/lanes/brand-v3-owner-payment";
+import * as mgt226 from "../i18n/lanes/brand-v3-mgt226";
 import * as copy from "../i18n/lanes/brand-v3";
 import { receiptTitleCopy } from "../i18n/owner-finance-replies";
 import * as repairCopy from "../i18n/lanes/repair-owner-policy";
@@ -326,7 +327,7 @@ function ownerHome() {
   const runtime = { "react": React, "react/jsx-runtime": requireHere("react/jsx-runtime"), "node:crypto": requireHere("node:crypto") };
   const load = (file: string, mocks: Record<string, unknown>) => compile(source(file), { ...runtime, ...mocks });
   const emergency = load("src/app/o/approvals/emergency.tsx", { "@/server/repair-approval-rules": rules });
-  return load("src/components/v3/owner/home.tsx", { "../../../i18n/lanes/brand-v3-owner-payment": paymentCopy, "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": approvalCopy,
+  return load("src/components/v3/owner/home.tsx", { "../../../i18n/lanes/brand-v3-owner-payment": paymentCopy, "../../../i18n/lanes/brand-v3-mgt226": mgt226, "./payment": {}, "../completion-check": {}, "../../../i18n": i18n, "../../../i18n/lanes/brand-v3": copy, "../../../i18n/repair-approval": approvalCopy,
     "../../../server/repair-approval-rules": rules, "../../../app/o/approvals/decision-request": wire, "../../../app/o/approvals/emergency": emergency,
     "../illustrations": { Illustration }, "../wait-mark": { WaitMark }, "next/navigation": { useRouter: () => ({ refresh() {}, replace() {} }) },
     "../party-relay": partyRelay, "../../../i18n/lanes/brand-v3-ticket-relay": ticketRelayLane,

@@ -1,4 +1,5 @@
 import { LegacyPaymentsList } from "@/components/legacy-payments-list";
+import { recordedStep } from "@/components/recorded-row";
 import { dailyOpsPayConfirmEnabledForOrg } from "@/server/b057-daily-ops-flags";
 import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { requireCurrentConsent } from "@/server/consent-gate";
@@ -7,11 +8,11 @@ import { getSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
 
-export default async function PaymentsListPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+export default async function PaymentsListPage({ searchParams }: { searchParams: Promise<{ error?: string; ask?: string; step?: string; done?: string }> }) {
   await requireCurrentConsent(undefined, "page");
   const session = await getSession();
   const params = await searchParams;
   const v3 = await brandV3EnabledForOrg(session.orgId);
-  return LegacyPaymentsList({ session, v3, error: params.error, returnTo: "/m/payments/list",
+  return LegacyPaymentsList({ session, v3, error: params.error, returnTo: "/m/payments/list", recorded: recordedStep(params), sameSaved: params.done === "same",
     ...(v3 && await dailyOpsPayConfirmEnabledForOrg(session.orgId) ? { panelLinks: paymentPanelLinks } : {}) });
 }
