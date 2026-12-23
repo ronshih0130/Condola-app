@@ -15,7 +15,7 @@ import { totpCode } from "./totp";
 import { lineHash, type LinePersona } from "./line/login-token";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_FLOW_COOKIE, LINE_PKCE_COOKIE } from "./line/login-routes";
 import { createLineCodeExchange } from "./line/oauth-exchange";
-import { randomProof } from "./line/login-link";
+import { callbackLineLogin, randomProof } from "./line/login-link";
 import { dispatchLinePush, type LinePush } from "./line/quota";
 import { createCapturedLineTransport } from "./line/transport";
 import { GET as vendorAccount } from "../app/api/vendor-account/route";
@@ -191,26 +191,75 @@ test("PLT-34 LINE sign-in and the web share one count of second-step codes per p
  await parsed(done); assert.ok(sessionCookie(done));
  assert.equal(await count(), 0);
 });
+// Where a pooler lends its connections per transaction, a request that holds one and waits for a second can wait forever.
+async function mostConnections(work: () => Promise<Response>, status = 200) {
+ const { connect } = Client.prototype;
+ let open = 0, top = 0;
+ Client.prototype.connect = function (this: Client) { top = Math.max(top, ++open); this.once("end", () => { open -= 1; }); return (connect as () => Promise<unknown>).call(this); } as typeof connect;
+ try { await parsed(await work(), status); } finally { Client.prototype.connect = connect; }
+ return top;
+}
 test("PLT-34 a LINE sign-in or join with a code holds one database connection at a time", async () => {
  const factor = "JBSWY3DPEHPK3PXP";
  await bindPersona("tenant");
  await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
- // Where a pooler lends its connections per transaction, a request that holds one and waits for a second can wait forever.
- const most = async (work: () => Promise<Response>, status = 200) => {
-  const { connect } = Client.prototype;
-  let open = 0, top = 0;
-  Client.prototype.connect = function (this: Client) { top = Math.max(top, ++open); this.once("end", () => { open -= 1; }); return (connect as () => Promise<unknown>).call(this); } as typeof connect;
-  try { await parsed(await work(), status); } finally { Client.prototype.connect = connect; }
-  return top;
- };
  const wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
  for (const [code, status] of [[wrong, 401], [totpCode(factor), 200]] as const) {
   browser = randomProof(); csrf = randomProof();
   const login = await flow();
-  assert.equal(await most(() => session(req("/api/line/session", { flow: login.flow, idToken: jwt(), secondFactor: code })), status), 1);
+  assert.equal(await mostConnections(() => session(req("/api/line/session", { flow: login.flow, idToken: jwt(), secondFactor: code })), status), 1);
   const invite = await inviteFlow();
-  assert.equal(await most(() => acceptFlow(invite.flow, { secondFactor: code }), status), 1);
+  assert.equal(await mostConnections(() => acceptFlow(invite.flow, { secondFactor: code }), status), 1);
  }
+});
+test("PLT-34 the extra confirmation of somebody signed in holds one database connection at a time", async () => {
+ const factor = "JBSWY3DPEHPK3PXP";
+ const token = await createSession(USERS.tenant, false, meta);
+ await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
+ const confirmed = async () => (await db.query("SELECT count(*)::int n FROM app.b033_line_stepups r JOIN auth_sessions s ON s.id=r.session_id WHERE s.token_hash=$1", [lineHash(token)])).rows[0].n;
+ const counted = async () => (await db.query("SELECT attempts FROM app.b033_line_limits WHERE key_hash=$1", [secondStepKey(USERS.tenant, "2fa")])).rows[0]?.attempts;
+ const step = (secondFactor: string) => reauth(req("/api/line/reauth", { orgId: ORG_ID, persona: "tenant", password: DEMO_PASSWORD, secondFactor }, { session: token }));
+ const wrong = String((Number(totpCode(factor)) + 500000) % 1000000).padStart(6, "0");
+ assert.equal(await mostConnections(() => step(wrong), 401), 1);
+ assert.equal(await counted(), 1); assert.equal(await confirmed(), 0);
+ assert.equal(await mostConnections(() => step(totpCode(factor))), 1);
+ assert.equal(await counted(), 0); assert.equal(await confirmed(), 1);
+});
+test("PLT-34 LINE's callback takes no authenticator code, not even a right one", async () => {
+ const factor = "JBSWY3DPEHPK3PXP";
+ await bindPersona("tenant");
+ await db.query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2) ON CONFLICT(user_id) DO UPDATE SET enabled=true,totp_secret=$2", [USERS.tenant, factor]);
+ const sessions = async () => (await db.query("SELECT (SELECT count(*)::int FROM auth_sessions) web, (SELECT count(*)::int FROM app.b033_line_sessions) line")).rows[0];
+ const before = await sessions();
+ // Starts a sign-in up to LINE's answer. The identity LINE confirms is the right one, so only the second step is missing.
+ const answered = async () => {
+  browser = randomProof(); csrf = randomProof();
+  const f = await flow(), started = await start(req(`/api/line/login/start?flow=${f.flow}`));
+  const url = new URL(started.headers.get("location")!), state = url.searchParams.get("state")!;
+  const verifier = new RegExp(`${LINE_PKCE_COOKIE}=([^;,]+)`).exec(started.headers.get("set-cookie")!)![1];
+  const spent = { times: 0 };
+  const resolveSecret = async () => ({ secret, identityPepper: pepper, destination: "local-bot" });
+  const exchangeCode = async () => { spent.times += 1; return jwt({ nonce: url.searchParams.get("nonce") }); };
+  return { flow: f.flow as string, state, verifier, spent, resolveSecret, exchangeCode };
+ };
+ // Through the address, beside LINE's own parameters.
+ const a = await answered(), code = totpCode(factor);
+ const res = await createLineHandlers(a).callback(req(`/api/line/login/callback?state=${a.state}&code=local-code&secondFactor=${code}`, undefined,
+  { cookies: `${LINE_FLOW_COOKIE}=${a.flow}; ${LINE_PKCE_COOKIE}=${a.verifier}; secondFactor=${code}` }));
+ assert.equal((await parsed(res, 401)).error, "reauth_required");
+ assert.equal(sessionCookie(res), undefined); assert.equal(a.spent.times, 1);
+ // Handed straight to the function behind it, as a later caller might. LINE's one-time code is spent once, so the step did not run twice.
+ const b = await answered();
+ await assert.rejects(callbackLineLogin({ flow: b.flow, state: b.state, code: "local-code", verifier: b.verifier, origin }, { browser, csrf },
+  b.resolveSecret, b.exchangeCode, meta, { secondFactor: totpCode(factor) }), { status: 401, code: "reauth_required" });
+ assert.equal(b.spent.times, 1);
+ assert.deepEqual(await sessions(), before);
+ assert.equal((await db.query("SELECT 1 FROM app.b033_line_limits WHERE key_hash=$1", [secondStepKey(USERS.tenant, "2fa")])).rowCount, 0);
+ // The same person and the same kind of code do sign in where a code belongs.
+ browser = randomProof(); csrf = randomProof();
+ const login = await flow();
+ const done = await session(req("/api/line/session", { flow: login.flow, idToken: jwt(), secondFactor: totpCode(factor) }));
+ await parsed(done); assert.ok(sessionCookie(done));
 });
 test("PLT-34 one count per person covers LINE sign-in, joining by LINE and the web", async () => {
  const factor = "JBSWY3DPEHPK3PXP";
