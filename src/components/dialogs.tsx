@@ -5,6 +5,7 @@ import { actionApproveMatch, actionImportCsv, actionRecordPayment, actionStateme
 import { taipeiToday } from "@/server/money";
 import { useLocale, useT } from "./locale";
 import { partialPaymentCopy } from "@/i18n/copy-limits";
+import { PaymentMonthNote } from "./v3/m/money/payment-month-note";
 
 type ScrollMark = { el: HTMLElement | Window; left: number; top: number };
 
@@ -45,6 +46,16 @@ function restoreAndHold(marks: ScrollMark[]) {
   };
   window.addEventListener("scroll", onScroll, true);
   window.setTimeout(() => window.removeEventListener("scroll", onScroll, true), 520);
+}
+
+/** The date starts at today each time the dialog opens. Staff see which report a late one counts in (MGT-200-AC1); a tenant sees no note. */
+function PaidOnField({ leaseId }: { leaseId: string | null }) {
+  const locale = useLocale();
+  const [day, setDay] = useState(taipeiToday);
+  return <>
+    <input className="inp" type="date" name="paidOn" value={day} onChange={(event) => setDay(event.target.value)} />
+    {leaseId ? <PaymentMonthNote locale={locale} leaseId={leaseId} day={day} /> : null}
+  </>;
 }
 
 export function PayDialog({
@@ -198,7 +209,7 @@ export function PayDialog({
           </div>
           <div className="fg">
             <label className="f">{t("i_paid_on")}</label>
-            <input className="inp" type="date" name="paidOn" defaultValue={taipeiToday()} />
+            <PaidOnField leaseId={returnTo === "staff" ? leaseId : null} />
           </div>
           <div className="fg">
             <label className="f">{t("i_last5")}</label>

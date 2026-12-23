@@ -278,14 +278,27 @@ export async function depositHoldEnabled(orgId: string, client: Pick<Client, "qu
   return rows[0].enabled;
 }
 
+const STATEMENT_LIMIT_MS = { min: 100, max: 30_000 };
+/**
+ * tx()'s optional time limit for each statement, set together with the caller's id, so every later statement has it and no
+ * extra one is sent. Whole milliseconds in a fixed range, bound as a number; 0 would mean "no limit" and is refused.
+ * set_config(..., true) ends with the transaction. Without the option nothing is added.
+ */
+function statementLimit(ms: number | undefined): { sql: string; values: number[] } {
+  if (ms === undefined) return { sql: "", values: [] };
+  if (!Number.isInteger(ms) || ms < STATEMENT_LIMIT_MS.min || ms > STATEMENT_LIMIT_MS.max) throw new RangeError("Statement limit out of range");
+  return { sql: ", set_config('statement_timeout', $2::int::text, true)", values: [ms] };
+}
+
 /** Run as the signed-in persona so Postgres RLS applies. */
-export async function tx<T>(userId: string, fn: (client: Client, holds?: boolean) => Promise<T>, scope?: TxScope, options?: { isolation?: "repeatable read" | "serializable"; readOnly?: boolean; depositHold?: boolean }): Promise<T> {
+export async function tx<T>(userId: string, fn: (client: Client, holds?: boolean) => Promise<T>, scope?: TxScope, options?: { isolation?: "repeatable read" | "serializable"; readOnly?: boolean; depositHold?: boolean; statementLimitMs?: number }): Promise<T> {
+  const limit = statementLimit(options?.statementLimitMs);
   return withClient(async (client) => {
     try {
       const isolation = options?.isolation === "serializable" ? " ISOLATION LEVEL SERIALIZABLE" : options?.isolation === "repeatable read" ? " ISOLATION LEVEL REPEATABLE READ" : "";
       await client.query(`BEGIN${isolation}${options?.readOnly ? " READ ONLY" : ""}`);
       // The projection reads auth.uid(), so the sub must already be visible.
-      await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [userId]);
+      await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)${limit.sql}`, [userId, ...limit.values]);
       const bearer = await requestSessionTokenHash();
       const project = bearer && UUID_TEXT.test(userId);
       const unpinned = scope && "pin" in scope;

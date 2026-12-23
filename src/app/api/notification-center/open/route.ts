@@ -3,7 +3,7 @@ import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { guardEffectiveSession } from "@/server/b017-custom-role-governance";
 import { CenterBusyError, CenterDeniedError, centerSessionOpen } from "@/server/notification-center";
 import { landingResponse, readOpenForm, sessionLanding } from "@/server/b064-notification-landing";
-import { moneyMonthBillCursor } from "@/server/b3-money-month";
+import { moneyMonthBillCursor, moneyReportBill } from "@/server/b3-money-month";
 
 export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
@@ -25,7 +25,8 @@ export const POST = withFlagGate({
   if (!recipientId) return new Response(null, { status: 400, headers });
   try {
     const opened = await centerSessionOpen(session, recipientId);
-    return landingResponse(await sessionLanding(session, opened, { billCursor: (month, lease) => moneyMonthBillCursor(session, month, lease) }), headers);
+    return landingResponse(await sessionLanding(session, opened, { billCursor: (month, lease) => moneyMonthBillCursor(session, month, lease),
+      reportBill: report => moneyReportBill(session, report) }), headers);
   } catch (error) {
     if (error instanceof CenterBusyError) return new Response(null, { status: 303, headers: { ...headers, Location: `/${portal}/notifications?busy=1` } });
     if (error instanceof CenterDeniedError) return landingResponse(await sessionLanding(session, null, { billCursor: async () => ({ found: false }) }), headers);

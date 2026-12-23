@@ -3,6 +3,7 @@ import type { StaffRentalTurns } from "../server/b3-rental-turns";
 import type { StaffOverdueTurns } from "../server/b3-overdue-turns";
 import type { TodayRepairRow, TodayRepairs } from "../server/b3-today-repairs";
 import type { TodayBank, TodayMonthClose, TodayReply } from "../server/b3-today-kinds";
+import { mgt180BillHref } from "../components/v3/m/leases/mgt180-rules";
 import { snoozable } from "./b077-today-snooze";
 export { snoozable, snoozeChoices, returnLabel, type ReturnLabel, type SnoozeChoice } from "./b077-today-snooze";
 
@@ -25,7 +26,7 @@ export type TodayRow =
   | { type: "repair"; row: TodayRepairRow }
   | { type: "bank"; row: { count: number; oldestMonth: string | null; since: string | null } }
   | { type: "monthClose"; row: NonNullable<Extract<TodayMonthClose, { state: "ready" }>["row"]> }
-  | { type: "reply"; row: { threads: number; oldest: string | null } }
+  | { type: "reply"; row: { threads: number; oldest: string | null; onlyThread?: string } }
   | { type: "inviteFailure"; row: import("../server/esign/create-signing-state").InviteFailureTurn };
 export type TodayMoreKind = "payments" | "vacant" | "renewal" | "early" | "overdue" | "repairs";
 export type TodayMore = { href: string; count: number; kind: TodayMoreKind };
@@ -100,7 +101,7 @@ export function todayMineRows({ payments, rentals, repairs, bank, monthClose, re
   return [
     ...(p?.mine ?? []).map(row => ({ type: "payment" as const, row })), ...(r?.mine ?? []).map(row => ({ type: "rental" as const, row })),
     ...(fix?.mine ?? []).map(row => ({ type: "repair" as const, row })),
-    ...(m && m.threads > 0 ? [{ type: "reply" as const, row: { threads: m.threads, oldest: m.oldest } }] : []),
+    ...(m && m.threads > 0 ? [{ type: "reply" as const, row: { threads: m.threads, oldest: m.oldest, ...(m.onlyThread ? { onlyThread: m.onlyThread } : {}) } }] : []),
     ...(b && b.count > 0 ? [{ type: "bank" as const, row: { count: b.count, oldestMonth: b.oldestMonth, since: b.since } }] : []),
     ...(c?.row ? [{ type: "monthClose" as const, row: c.row }] : []),
     ...(inviteFailures?.state === "ready" ? inviteFailures.rows.map(row => ({ type: "inviteFailure" as const, row })) : []),
@@ -190,10 +191,25 @@ export function todayOverview(turns: TodayTurns) {
 export function bankHref(oldestMonth: string | null): string {
   return oldestMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(oldestMonth) ? `/m/bank?month=${oldestMonth}` : "/m/bank";
 }
-export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>): string {
+/** One bill's row in its month. `bill` lets the money page find a row past its first page, and send a bill it does not list
+ * to the lease page (readMoneyPage). */
+function billRowHref(month: string, leaseId: string): string {
+  const lease = encodeURIComponent(leaseId);
+  return `/m/payments?month=${encodeURIComponent(month)}&tab=all&bill=${lease}#bill-${lease}`;
+}
+/** The bill's own month. The confirm panel opens only when that one month takes the whole report, and only with
+ * pay.record. No known bill month: 待你處理, which lists the reports without a bill, never a guessed month. */
+function paymentHref({ id, leaseId, step, bill }: Extract<TodayRow, { type: "payment" }>["row"], payRecord: boolean): string {
+  if (!bill) return "/m/payments?tab=yours";
+  if (payRecord && step === "confirm_payment" && bill.only) return mgt180BillHref({ month: bill.month, status: "reported", leaseId, reportId: id }, true);
+  return billRowHref(bill.month, leaseId);
+}
+export function todayRowHref(item: TodayRow, roomUnits: Record<string, string>, payRecord = false): string {
+  // 待你回覆 is one row for every waiting conversation (MGT-148-AC2): with several, the list is where they all are.
+  if (item.type === "reply" && item.row.onlyThread) return `/m/messages/${encodeURIComponent(item.row.onlyThread)}`;
   switch (item.type) {
-    case "payment": return "/m/payments";
-    case "overdue": return "/m/rent";
+    case "payment": return paymentHref(item.row, payRecord);
+    case "overdue": return item.row.oldestPeriod ? billRowHref(item.row.oldestPeriod, item.row.leaseId) : "/m/rent";
     case "repair": return `/m/tickets/${encodeURIComponent(item.row.ticketId)}`;
     case "bank": return bankHref(item.row.oldestMonth);
     case "monthClose": return `/m/close?month=${encodeURIComponent(item.row.period)}`;
