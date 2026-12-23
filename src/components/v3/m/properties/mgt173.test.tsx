@@ -141,7 +141,10 @@ test("MGT-173 copy card exact seven keys; v2 route byte-identical",()=>{
     renewal:"{房間} 的租約 {date} 到期。",
     missing:"還有 {k} 件待補資料。",
   });
-  assert.equal(createHash("sha256").update(readFileSync("src/app/m/properties/[id]/page.tsx")).digest("hex"),"7512a3c7bd963c354d2c27da27b29a1a72742a25c80ed8a5a2355d30368486d9");
+  // Spec-Change: Brand 4.0 — three marked lines switch to the 4.0 page; without them the file is still the pinned one.
+  const route=readFileSync("src/app/m/properties/[id]/page.tsx","utf8").split("\n"), v4=route.filter(line=>line.includes("V4"));
+  assert.equal(v4.length,3);
+  assert.equal(createHash("sha256").update(route.filter(line=>!line.includes("V4")).join("\n")).digest("hex"),"7512a3c7bd963c354d2c27da27b29a1a72742a25c80ed8a5a2355d30368486d9");
 });
 
 test("MGT-173 AC2: every MGT-172 manage/money state renders byte-identical rows when a single unit",()=>{

@@ -4,7 +4,8 @@ import test from "node:test";
 import { allowTestMail } from "../../tests/mail-env";
 import { query, withClient } from "./db";
 import { reserveMailRecipients, sendMail, useEmailBinding } from "./mail";
-import { MAIL_DAILY_KEY, reserveMailSlot } from "./mail-limit";
+import { MAIL_DAILY_KEY, reserveMailSlot, returnMailSlots, takeMailSlots } from "./mail-limit";
+import { formatTaipeiDate } from "./time";
 import { cloneTestDatabase } from "./test-database-clone";
 
 test("a rolled-back caller and two concurrent senders share the last Taipei slot", { timeout: 60_000 }, async t => {
@@ -98,4 +99,26 @@ test("signings take all their slots or none: the 30th and 31st, two at once, and
   assert.equal(await reserveMailSlot(until, 31), false);
   assert.equal(await reserveMailSlot(until, 0), false);
   assert.equal(await count(), 2);
+});
+
+test("slots given back: exact with other senders at work, never below zero, and only on their own day", { timeout: 60_000 }, async t => {
+  const clone = await cloneTestDatabase();
+  const saved = process.env;
+  process.env = { ...saved, HYPERDRIVE_ENABLED: "false", MAIL_DAILY_LIMIT: "30" };
+  t.after(async () => { process.env = saved; await clone.cleanup(); });
+  await query("DELETE FROM app.b033_line_limits WHERE key_hash=$1", [MAIL_DAILY_KEY]);
+  const until = Date.now() + 3_600_000, today = formatTaipeiDate(new Date()), yesterday = formatTaipeiDate(new Date(Date.now() - 86_400_000));
+  const count = async () => (await query<{ attempts: number }>("SELECT attempts FROM app.b033_line_limits WHERE key_hash=$1", [MAIL_DAILY_KEY])).rows[0].attempts;
+  assert.equal(await takeMailSlots(until, 5), "ok");
+  assert.deepEqual(await Promise.all([returnMailSlots(today, 2), takeMailSlots(until, 3), returnMailSlots(today, 1), takeMailSlots(until, 4)]), [undefined, "ok", undefined, "ok"]);
+  assert.equal(await count(), 9);
+  await returnMailSlots(yesterday, 4);
+  await returnMailSlots(today, 10);
+  assert.equal(await count(), 9);
+  await returnMailSlots(today, 9);
+  assert.equal(await count(), 0);
+  assert.equal(await takeMailSlots(until, 31), "over");
+  assert.equal(await takeMailSlots(until, 30), "ok", "a day given back in full is open again");
+  assert.equal(await takeMailSlots(until), "full");
+  assert.equal(await count(), 30);
 });
