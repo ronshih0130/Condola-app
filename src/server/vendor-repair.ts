@@ -51,6 +51,7 @@ import {
   hashVendorToken,
   newVendorToken,
   confirmableTicket,
+  openAgainAfterReport,
   reportableTicket,
   vendorCompletedOn,
   vendorCostMinor,
@@ -1011,7 +1012,8 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       amountCents: amount,
       incurredOn,
     });
-    const nextStatus = "closed";
+    // A repair that staff took up again stays open: only the cost is booked, its status and dates are left alone.
+    const openAgain = openAgainAfterReport(ticket.status), nextStatus = openAgain ? ticket.status : "closed";
     await client.query(
       `UPDATE maintenance_tickets
           SET expense_id = $3::uuid,
@@ -1019,11 +1021,11 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
               currency = $5,
               cost_bearer = 'owner',
               status = $6::ticket_status,
-              completed_on = COALESCE(completed_on, $7::date),
-              resolved_at = coalesce(resolved_at, now()),
-              closed_at = coalesce(closed_at, now())
+              completed_on = CASE WHEN $8 THEN completed_on ELSE COALESCE(completed_on, $7::date) END,
+              resolved_at = CASE WHEN $8 THEN resolved_at ELSE coalesce(resolved_at, now()) END,
+              closed_at = CASE WHEN $8 THEN closed_at ELSE coalesce(closed_at, now()) END
         WHERE id = $1 AND org_id = $2`,
-      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, posted.incurred],
+      [ticket.id, session.orgId, posted.expenseId, amount, currency, nextStatus, posted.incurred, openAgain],
     );
     await client.query(
       `UPDATE repair_vendor_jobs

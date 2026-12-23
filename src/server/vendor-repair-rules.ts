@@ -60,6 +60,14 @@ export function confirmableTicket(status: string) {
   return reportableTicket(status) || status === "closed";
 }
 
+/**
+ * Staff took the repair up again after the vendor's report: the report itself sets 已解決 (submitVendorReportOn), so an open
+ * status on a reported repair can only come from staff, by 重開 or on the repair form.
+ */
+export function openAgainAfterReport(status: string) {
+  return DISPATCHABLE.has(status);
+}
+
 export function vendorPhone(raw: string, callingCode: string) {
   const phone = normalizePhone(raw, callingCode);
   if (!phone) throw new FlowError("errors.phone");

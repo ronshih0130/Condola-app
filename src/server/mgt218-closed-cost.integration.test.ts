@@ -3,9 +3,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { completeVendorCase } from "./b097-vendor-close";
+import { completeVendorCase, staffReopenRepair } from "./b097-vendor-close";
 import { query } from "./db";
 import { ORG_ID, USERS } from "./ids";
+import { saveRepairRecord } from "./repairs";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -46,15 +47,27 @@ async function reported() {
   return { ticket, job, token };
 }
 const done = async (f: { token: string }) => assert.equal((await completeVendorCase(f.token, { requestId: randomUUID(), note: null })).status, "recorded");
-const booked = async (ticket: string) => (await query(`SELECT amount_minor::text AS amount, status::text FROM expenses WHERE org_id=$1 AND ticket_id=$2`, [ORG_ID, ticket])).rows;
+const booked = async (ticket: string) => (await query(`SELECT amount_minor::text AS amount, status::text, bill_to::text FROM expenses WHERE org_id=$1 AND ticket_id=$2`, [ORG_ID, ticket])).rows;
+/** Beside the expense: what the repair says about the payer, one booking in the owner's ledger, and one audit record of who confirmed what. */
+async function bookedOnce(f: { ticket: string; job: string }) {
+  assert.deepEqual(await booked(f.ticket), [{ amount: "180000", status: "posted", bill_to: "owner" }]);
+  const row = (await query<{ bearer: string; expense: string; ledger: string }>(`SELECT t.cost_bearer::text AS bearer, e.id::text AS expense, e.ledger_transaction_id::text AS ledger
+    FROM maintenance_tickets t JOIN expenses e ON e.id=t.expense_id WHERE t.id=$1`, [f.ticket])).rows[0];
+  assert.equal(row.bearer, "owner");
+  const ledger = (await query(`SELECT x.id::text, x.kind::text, (SELECT jsonb_object_agg(l.account, l.amount_minor) FROM ledger_entries l WHERE l.transaction_id=x.id) AS lines,
+      (SELECT count(*)::int FROM ledger_entries l WHERE l.transaction_id=x.id) AS n
+    FROM ledger_transactions x WHERE x.org_id=$1 AND x.source_table='expenses' AND x.source_id=$2`, [ORG_ID, row.expense])).rows;
+  assert.deepEqual(ledger, [{ id: row.ledger, kind: "expense", lines: { expense: 180000, owner_payable: -180000 }, n: 2 }]);
+  const audit = (await query("SELECT actor_user_id::text AS who, new_row FROM audit_log WHERE org_id=$1 AND event_type='repair_cost_confirm' AND new_row->>'ticketId'=$2", [ORG_ID, f.ticket])).rows;
+  assert.deepEqual(audit, [{ who: USERS.admin, new_row: { event: "repair_cost_confirm", ticketId: f.ticket, jobId: f.job, expenseId: row.expense, costMinor: 180000 } }]);
+}
 /** Everything a confirmation may write about the repair. */
-const state = async (ticket: string) => (await query(`SELECT t.status::text, t.closed_at, t.completed_on::text, t.final_cost_minor::text AS cost, t.expense_id::text,
+const state = async (ticket: string) => (await query(`SELECT t.status::text, t.closed_at, t.resolved_at, t.completed_on::text, t.final_cost_minor::text AS cost, t.expense_id::text,
     (SELECT count(*)::int FROM ticket_comments c WHERE c.ticket_id=t.id) AS notes,
     (SELECT count(*)::int FROM app.b097_completions c WHERE c.ticket_id=t.id AND c.superseded_at IS NULL AND c.reopened_at IS NULL) AS completions,
     (SELECT count(*)::int FROM repair_vendor_jobs j WHERE j.ticket_id=t.id AND j.confirmed_at IS NOT NULL) AS confirmed
   FROM maintenance_tickets t WHERE t.id=$1`, [ticket])).rows[0];
 const refused = (key: string) => (error: unknown) => (error as { key?: string }).key === key;
-const once = [{ amount: "180000", status: "posted" }];
 
 test("MGT-218-AC4: the vendor reports the cost and then 回報完工; staff can still confirm the cost", async () => {
   const f = await reported();
@@ -62,18 +75,18 @@ test("MGT-218-AC4: the vendor reports the cost and then 回報完工; staff can 
   const before = await state(f.ticket);
   assert.equal(before.status, "closed");
   await assert.doesNotReject(confirmVendorCost(staff, f.ticket, f.job), "the cost of a closed repair can't be confirmed");
-  assert.deepEqual(await booked(f.ticket), once);
+  await bookedOnce(f);
   const { expense_id, ...after } = await state(f.ticket);
   assert.ok(expense_id);
   // The repair stays closed at the vendor's time, without another note, and can still be reopened as before.
-  assert.deepEqual(after, { status: "closed", closed_at: before.closed_at, completed_on: before.completed_on, cost: "180000", notes: before.notes, completions: 1, confirmed: 1 });
+  assert.deepEqual(after, { status: "closed", closed_at: before.closed_at, resolved_at: before.resolved_at, completed_on: before.completed_on, cost: "180000", notes: before.notes, completions: 1, confirmed: 1 });
 });
 
 test("MGT-218-AC4: the same when staff closed the repair", async () => {
   const f = await reported();
   await query("UPDATE maintenance_tickets SET status='closed',closed_at=now() WHERE id=$1", [f.ticket]);
   await confirmVendorCost(staff, f.ticket, f.job);
-  assert.deepEqual(await booked(f.ticket), once);
+  await bookedOnce(f);
 });
 
 test("MGT-218-AC4: two people at once, and once more later, book it once", async () => {
@@ -82,7 +95,7 @@ test("MGT-218-AC4: two people at once, and once more later, book it once", async
   const results = await Promise.allSettled([confirmVendorCost(staff, f.ticket, f.job), confirmVendorCost(staff, f.ticket, f.job)]);
   assert.deepEqual(results.map(result => result.status).sort(), ["fulfilled", "rejected"]);
   await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), refused("errors.notFound"));
-  assert.deepEqual(await booked(f.ticket), once);
+  await bookedOnce(f);
 });
 
 test("MGT-218-AC4: a cancelled repair stays cancelled and books nothing", async () => {
@@ -92,6 +105,7 @@ test("MGT-218-AC4: a cancelled repair stays cancelled and books nothing", async 
   await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), refused("errors.notFound"));
   assert.deepEqual(await state(f.ticket), before);
   assert.deepEqual(await booked(f.ticket), []);
+  assert.equal((await query("SELECT count(*)::int AS n FROM audit_log WHERE event_type='repair_cost_confirm' AND new_row->>'ticketId'=$1", [f.ticket])).rows[0].n, 0);
 });
 
 test("MGT-218-AC4: a second report with another cost changes nothing, before and after confirming", async () => {
@@ -103,7 +117,7 @@ test("MGT-218-AC4: a second report with another cost changes nothing, before and
   const before = await state(f.ticket);
   await again();
   assert.deepEqual(await state(f.ticket), before);
-  assert.deepEqual(await booked(f.ticket), once);
+  await bookedOnce(f);
   assert.equal((await query("SELECT reported_cost_minor::text AS cost FROM repair_vendor_jobs WHERE id=$1", [f.job])).rows[0].cost, "180000");
 });
 
@@ -112,5 +126,50 @@ test("MGT-218-AC4: an expense staff already added counts; the reported cost isn'
   await done(f);
   await query(`INSERT INTO expenses(org_id,property_id,ticket_id,category,currency,amount_minor,incurred_on,paid_by,bill_to,status) VALUES($1,$2,$3,'repair','TWD',170000,current_date,'manager_firm','owner','draft')`, [ORG_ID, property, f.ticket]);
   await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), refused("errors.expenseState"));
-  assert.deepEqual(await booked(f.ticket), [{ amount: "170000", status: "draft" }]);
+  assert.deepEqual(await booked(f.ticket), [{ amount: "170000", status: "draft", bill_to: "owner" }]);
+});
+
+test("MGT-218-AC4: staff reopened the repair: the cost is booked, the repair stays open, and the vendor completes it again", async () => {
+  const f = await reported();
+  await done(f);
+  assert.equal((await staffReopenRepair(staff, { ticketId: f.ticket, requestId: randomUUID(), reason: "Synthetic: still leaking" })).status, "reopened");
+  const before = await state(f.ticket);
+  assert.deepEqual([before.status, before.closed_at, before.resolved_at, before.completed_on], ["in_progress", null, null, null]);
+  await confirmVendorCost(staff, f.ticket, f.job);
+  const { expense_id, ...after } = await state(f.ticket);
+  assert.ok(expense_id);
+  const { expense_id: none, ...unchanged } = before;
+  assert.equal(none, null);
+  assert.deepEqual(after, { ...unchanged, confirmed: 1 }, "status, dates and notes are left alone");
+  await bookedOnce(f);
+  // The vendor's page still takes 回報完工, and staff can reopen that close too.
+  await done(f);
+  const closed = await state(f.ticket);
+  assert.deepEqual([closed.status, closed.completions, closed.confirmed, closed.expense_id], ["closed", 1, 1, expense_id]);
+  await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), refused("errors.notFound"));
+  await bookedOnce(f);
+  assert.equal((await staffReopenRepair(staff, { ticketId: f.ticket, requestId: randomUUID(), reason: "Synthetic: once more" })).status, "reopened");
+});
+
+test("MGT-218-AC4: staff put the repair back to 處理中 on the form: it stays open too; a reported repair still closes with its cost", async () => {
+  const back = await reported(), plain = await reported();
+  await saveRepairRecord(staff, back.ticket, { status: "in_progress", note: "", internal: false, estimated: "", finalCost: "", costBearer: "undecided", scheduledOn: "", completedOn: "", postExpense: false });
+  await confirmVendorCost(staff, back.ticket, back.job);
+  const open = await state(back.ticket);
+  assert.deepEqual([open.status, open.closed_at, open.completed_on], ["in_progress", null, null]);
+  await bookedOnce(back);
+  assert.equal((await state(plain.ticket)).status, "resolved");
+  await confirmVendorCost(staff, plain.ticket, plain.job);
+  const closed = await state(plain.ticket);
+  assert.equal(closed.status, "closed"); assert.ok(closed.closed_at && closed.completed_on);
+  await bookedOnce(plain);
+});
+
+test("MGT-218-AC4: a cost staff typed in while closing gives way to the vendor's confirmed cost", async () => {
+  const f = await reported();
+  await saveRepairRecord(staff, f.ticket, { status: "closed", note: "", internal: false, estimated: "", finalCost: "1500", costBearer: "tenant", scheduledOn: "", completedOn: "", postExpense: false });
+  assert.equal((await state(f.ticket)).cost, "150000");
+  await confirmVendorCost(staff, f.ticket, f.job);
+  assert.equal((await state(f.ticket)).cost, "180000");
+  await bookedOnce(f);
 });
