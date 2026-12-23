@@ -22,6 +22,19 @@ $$;
 REVOKE ALL ON FUNCTION app.mgt204_reads_message(uuid, timestamptz) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.mgt204_reads_message(uuid, timestamptz) TO authenticated;
 
+DO $policies$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT * FROM (VALUES
+    ('messages', 'portal_messages_read', '((deleted_at IS NULL) AND app.in_thread(thread_id))'),
+    ('thread_participants', 'portal_participants_read', 'app.in_thread(thread_id)')) AS x(tab, pol, qual)
+  LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policies p WHERE p.schemaname = 'public' AND p.tablename = r.tab AND p.policyname = r.pol
+        AND p.permissive = 'PERMISSIVE' AND p.cmd = 'SELECT' AND p.roles = '{authenticated}' AND p.with_check IS NULL AND p.qual = r.qual) THEN
+      RAISE EXCEPTION 'MGT-204 preflight: policy % changed', r.pol USING ERRCODE = '23514';
+    END IF;
+  END LOOP;
+END $policies$;
 -- portal_msg_att_read selects through messages with RLS applied, so attachments follow this policy.
 ALTER POLICY portal_messages_read ON public.messages USING (
   deleted_at IS NULL AND app.mgt204_reads_message(thread_id, created_at)
@@ -86,14 +99,15 @@ CREATE TRIGGER mgt204_participant_once BEFORE INSERT ON public.thread_participan
 
 -- ---------- Repairs that name no tenant ----------
 
--- Whose repair it is on a lease with two or more people: the person on the lease who filed it, else (entered by staff) the
--- main tenant. A repair a tenant files names that tenant already. NULL on a lease with one person: nothing changes there.
+-- Whose repair it is on a lease with two or more tenants: the one who filed it, else (entered by staff) the main tenant.
+-- A repair a tenant files names that tenant already. NULL on a lease with one tenant: nothing changes there. A guarantor
+-- is no tenant of the lease.
 CREATE FUNCTION app.mgt204_repair_tenant(p_org uuid, p_lease uuid, p_reporter uuid) RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WITH people AS (
     SELECT lp.contact_id, c.user_id, row_number() OVER (ORDER BY lp.role = 'primary' DESC, lp.created_at, lp.id) AS place
       FROM public.lease_parties lp JOIN public.contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id
-     WHERE lp.org_id = p_org AND lp.lease_id = p_lease)
+     WHERE lp.org_id = p_org AND lp.lease_id = p_lease AND lp.role <> 'guarantor')
   SELECT CASE WHEN (SELECT count(*) FROM people) > 1 THEN coalesce(
     (SELECT contact_id FROM people WHERE user_id = p_reporter ORDER BY place LIMIT 1),
     (SELECT contact_id FROM people ORDER BY place LIMIT 1)) END
@@ -169,6 +183,31 @@ $$;
 REVOKE ALL ON FUNCTION app.mgt204_shared_repairs(uuid, uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.mgt204_shared_repairs(uuid, uuid, boolean) TO authenticated;
 
+-- ---------- Who answers about a visit (PLT-60-AC14f-4) ----------
+
+-- The visit choice, 「可以」, 「換個時間」 and the withdrawal of 授權進入 belong to the tenant whose repair it is, checked on
+-- the locked repair. What staff record after a phone call has its own functions. Bodies from
+-- 20261121150000_b088_ten_visit.sql, checked before and after by MD5; owner, grants and settings stay.
+DO $visit$
+DECLARE r record; body text; amended text;
+  c_after constant text := $q$ AND s.expires_at>clock_timestamp()) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
+$q$;
+  c_check constant text := $q$ -- The answer belongs to the tenant whose repair it is (PLT-60-AC14f-4).
+ IF NOT coalesce(app.tenant_owns_ticket(p_ticket),false) THEN RAISE EXCEPTION 'errors.forbidden' USING ERRCODE='42501'; END IF;
+$q$;
+BEGIN
+  FOR r IN SELECT * FROM (VALUES
+    ('app.b088_record_visit(uuid,uuid,text,uuid,boolean,uuid,uuid,text,text,text[])'::regprocedure, '24913e8af80b8b57f01d2e2323a139bd', '044e77a9ff03895ee57d721ddd4cc469'),
+    ('app.b088_respond_time(uuid,uuid,text,uuid,boolean,uuid,uuid,uuid,text,text[])'::regprocedure, '42054b82f404afe025a13157c94a764e', '713694c2c646d2aa09131b9a04755a38')) AS x(fn, was, becomes)
+  LOOP
+    SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = r.fn;
+    IF md5(body) <> r.was THEN RAISE EXCEPTION 'MGT-204 preflight: % changed', r.fn USING ERRCODE = '23514'; END IF;
+    amended := replace(body, c_after, c_after || c_check);
+    IF md5(amended) <> r.becomes THEN RAISE EXCEPTION 'MGT-204: % patch failed', r.fn USING ERRCODE = '23514'; END IF;
+    EXECUTE replace(pg_catalog.pg_get_functiondef(r.fn), body, amended);
+  END LOOP;
+END $visit$;
+
 -- ---------- Who wrote a message, for a tenant (MGT-207-AC1, PLT-60-AC14f-2) ----------
 
 -- First and last character, 「林○美」; of two characters only the first. One ○ always, so it doesn't tell the length.
@@ -205,7 +244,7 @@ $$;
 REVOKE ALL ON FUNCTION app.mgt207_shares_lease(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION app.mgt207_shares_lease(uuid, uuid) TO authenticated;
 
--- ---------- Leases that have two or more people today ----------
+-- ---------- Leases that have two or more tenants today ----------
 
 -- BACKFILL
 -- Somebody who is in the conversation keeps the time they joined it. Somebody who is not in it could read nothing, so

@@ -401,6 +401,20 @@ test("MGT-204-AC9b: on a lease with two people, each repair belongs to one and t
   assert.equal((await one("SELECT has_function_privilege('anon','app.mgt204_shared_repairs(uuid,uuid,boolean)','EXECUTE') AS yes")).yes, false);
 });
 
+test("MGT-204-AC9b: a guarantor is no second tenant: the repair and the conversation stay the one tenant's", async () => {
+  const main = await tenant("Main tenant"), guarantor = await tenant("Guarantor"), second = await tenant("Second tenant");
+  const l = await lease(main);
+  await add(l, guarantor, "guarantor");
+  const byStaff = await repair(l, "Synthetic private title");
+  assert.equal(await reporter(byStaff.id), null, "one tenant: as today");
+  assert.equal(await sharesLease(main.s, l), false);
+  await add(l, second);
+  assert.equal(await reporter(byStaff.id), main.contact);
+  // Also on a lease without a main tenant, it is never the guarantor's.
+  await db.query("UPDATE lease_parties SET rent_share_bp=NULL, role='co_tenant' WHERE lease_id=$1 AND contact_id=$2", [l, main.contact]);
+  assert.equal(await reporter((await repair(l, "Synthetic private title")).id), main.contact);
+});
+
 test("MGT-204-AC9b: a repair being entered while somebody is added is the main tenant's", async () => {
   const main = await tenant("Main tenant"), second = await tenant("Second tenant");
   const l = await lease(main);

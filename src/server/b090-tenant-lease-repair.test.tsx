@@ -338,6 +338,19 @@ test("PLT-60-AC14f-4: another tenant's repair is a card with category, steps and
   assert.match(render(await read({ status: "closed", completedOn: "2026-11-16" }, true)), /已完成・2026年11月16日/);
 });
 
+test("PLT-60-AC14f-4: when the other tenants' cards can't be read, the tenant's own repairs and the form stay", async t => {
+  const logged = t.mock.method(console, "error", () => {});
+  const view = await tenantRepairView(session, "lease", undefined, { ...deps(), shared: (async () => { throw new Error("synthetic"); }) as never });
+  assert.ok(view.state === "list");
+  assert.equal(view.repairs.length, rows.length);
+  assert.equal(view.shared, undefined);
+  assert.match(JSON.stringify(logged.mock.calls.map(c => c.arguments)), /mgt204_shared_repairs/);
+  const html = renderToStaticMarkup(<TenantRepairListV3 repairs={view.repairs} shared={undefined} locale="zh-TW" notices={null}
+    empty={{ title: "還沒有報修紀錄", hint: "hint" }} newForm={<form data-testid="synthetic-form" />} />);
+  assert.match(html, /浴室天花板滴水/);
+  assert.match(html, /data-testid="synthetic-form"/);
+});
+
 // ---------- the brand_v3 ON routes ----------
 const link = { __esModule: true, default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> };
 const tFn = () => (key: string, vars?: unknown) => vars ? `${key}:${JSON.stringify(vars)}` : key;

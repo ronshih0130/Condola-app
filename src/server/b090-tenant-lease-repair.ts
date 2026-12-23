@@ -151,7 +151,10 @@ export async function tenantRepairView(session: Session, leaseId: string, select
       };
     }
     const repairs = rows.map(r => ({ id: r.id, number: r.number, title: r.title, category: r.category, stage: repairStage(r.status) }));
-    const shared = (await (deps.shared ?? tenantSharedRepairs)(session, leaseId, visitsOn)).map(r => sharedRow(r, visitsOn, session.locale));
+    // The roommates' cards are extra. A failed read must not take the tenant's own repairs and the form down.
+    const shared = await (deps.shared ?? tenantSharedRepairs)(session, leaseId, visitsOn)
+      .then(found => found.map(r => sharedRow(r, visitsOn, session.locale)))
+      .catch(error => { logServerError("mgt204_shared_repairs", error); return []; });
     return { state: "list", repairs, ...(shared.length ? { shared } : {}), ...(visitsOn ? { visitsOn: true as const } : {}) };
   } catch (error) {
     logServerError("b090_tenant_repair", error);
