@@ -5,6 +5,7 @@ import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments"
 import { selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import { confirmPayment, rejectPayment } from "./domain";
 import { ORG_ID } from "./ids";
+import { ownerRecordSamePayment } from "./same-payment";
 import { admin, coTenant, day, db, it, lease, leaseIs, line, lineNowWorld, link, orgFlags, payment, people, rows, run, settled, shown } from "./test-line-now";
 
 // OWN-38-AC6, AC9 (line-push-v1-strings.md, section 1): when the owner decided on the payment themselves, the LINE message says 「屋主」.
@@ -90,6 +91,36 @@ test("the owner refuses a report that stands on no bill any more: the sentence w
   assert.deepEqual(line.pushes.map(push => push.text.split("\n")[0]), ["屋主未能確認你的繳款回報，請查看原因。"]);
 });
 
+test("the owner says it is the same payment as the one recorded: the report closes without a message", async () => {
+  await toTheOwner();
+  const first = await payment();
+  assert.deepEqual(await byOwner(first, "confirm"), { ok: true });
+  await settled();
+  line.pushes = [];
+  const again = await payment({ report: true }), listed = await ownerPendingPayments(owner.session, again);
+  assert.ok(listed.state === "ready" && listed.rows[0]?.recorded, JSON.stringify(listed));
+  assert.deepEqual(await ownerRecordSamePayment(owner.session, { paymentId: again, recordedShown: listed.rows[0].recorded.shown }), { ok: true });
+  await settled();
+  await run();
+  assert.deepEqual([line.pushes, await rows({ source: again }, "tenant")], [[], []]);
+});
+
+test("a second decision about the same payment is refused and sends nothing", async () => {
+  await toTheOwner();
+  for (const decision of ["confirm", "reject"] as const) {
+    const id = await payment();
+    assert.deepEqual(await byOwner(id, decision), { ok: true });
+    await settled();
+    const sent = line.pushes.length;
+    assert.equal((await decideOwnerPayment(owner.session, "reject", { paymentId: id, reason: "Synthetic second" })).ok, false, decision);
+    await assert.rejects(rejectPayment(admin, id, "Synthetic second", { quiet: true, bell: true }));
+    await settled();
+    assert.equal(line.pushes.length, sent);
+    assert.equal((await rows({ source: id }, "tenant")).length, 1);
+  }
+  await nothingOwed();
+});
+
 test("the company's switch for payment results is off: the owner's decision sends nothing, now and later", async () => {
   await toTheOwner();
   await orgFlags({ line_rent_push: false });
@@ -104,7 +135,7 @@ test("the company's switch for payment results is off: the owner's decision send
 
 /** The database as it was before the migration: the undo script, and afterwards the migration once more. */
 async function asBefore<T>(work: () => Promise<T>): Promise<T> {
-  const file = "20261231235825_owner_decided_line.sql";
+  const file = "20261231235830_owner_decided_line.sql";
   await db.query(readFileSync(`scripts/rollback/${file}`, "utf8"));
   try { return await work(); } finally { await db.query(readFileSync(`supabase/migrations/${file}`, "utf8")); }
 }

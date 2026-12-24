@@ -8,7 +8,8 @@
 --   app.b120_context, which the app asks before it writes a message, also says that the owner decided ('decidedByOwner'). For every
 --     other message it answers what it answered before.
 -- The Email and the line in the bell come from other records (app.b028_notification_events, app.b017_occurrences) and stay as they
--- are. Nothing here sends, no switch or right changes, and no row is written. The sentences are the app's.
+-- are. If LINE is on and can't reach the tenant, staff read the line they read after their own decision (app.line_now_staff_note).
+-- Nothing here sends, no switch or right changes, and no row is written. The sentences are the app's.
 BEGIN;
 SET LOCAL lock_timeout='5s';
 SET LOCAL statement_timeout='60s';
