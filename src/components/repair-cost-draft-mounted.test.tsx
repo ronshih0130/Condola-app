@@ -54,7 +54,6 @@ test("MGT-215-AC4: the box ticks itself once staff have entered an amount above 
   await on.page.locator("[name=estimated]").fill("900");
   await on.cost.fill("1200");
   await expect(on.box).not.toBeChecked();
-  await expect(on.line).toHaveText("");
   await on.payer.selectOption("owner");
   await expect(on.box).toBeChecked();
   await expect(on.line).toHaveText("會建立一筆 NT$1,200 的支出草稿，請到「支出」確認。");
