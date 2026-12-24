@@ -49,32 +49,41 @@ async function overdueGates(session: Session): Promise<{ enabled: boolean }> {
   return { enabled: row.enabled === true };
 }
 
+const LEASE_BY_ID = (lease: string) => `LATERAL (SELECT x.id, x.org_id, x.property_id, x.unit_id, x.target_room_id FROM leases x WHERE x.id = ${lease} OFFSET 0)`;
+const PROPERTY_BY_ID = "LATERAL (SELECT x.id, x.org_id, x.name, x.timezone FROM properties x WHERE x.id = l.property_id OFFSET 0)";
+const UNIT_BY_ID = "LATERAL (SELECT x.id, x.org_id, x.label FROM units x WHERE x.id = l.unit_id OFFSET 0)";
+const ROOM_BY_ID = "LATERAL (SELECT x.id, x.org_id, x.label FROM rooms x WHERE x.id = l.target_room_id OFFSET 0)";
+
 /** $1 selected org, $2 one captured instant, $3 selected environment.
  * Reuse the payment reader's complete P1/P2 population verbatim, in this snapshot:
  * no copied predicate that can drift, and no change to existing payment consumers.
  * No active/archive restriction: collectible ended-lease debt remains eligible.
- * Materialize matter leases to avoid re-evaluating the RLS-filtered payment join per invoice.
+ * Materialize matter leases to avoid re-evaluating the RLS-filtered payment read per invoice.
+ * What belongs to a bill is searched by its own id, and the org is compared outside that search, as in the text above:
+ * so the time does not depend on what the statistics know. The sample marks of the org are read once.
  */
 const MATTERS_SQL = `${PAYMENT_TURN_MATTERS_SQL}, matter_leases AS MATERIALIZED (
-  SELECT DISTINCT p.lease_id FROM matters m JOIN payments p ON p.id = m.id AND p.org_id = $1
+  SELECT DISTINCT m.lease_id FROM matters m
+), marks AS MATERIALIZED (
+  SELECT sm.entity_table, sm.entity_id FROM sample_marks sm WHERE sm.org_id = $1 AND $3::text <> 'sandbox'
 ), overdue_invoices AS (
   SELECT i.id, i.lease_id, i.currency, i.balance_minor, i.due_date, i.period_start,
          ($2::timestamptz AT TIME ZONE pr.timezone)::date AS today
     FROM invoices i
-    JOIN leases l ON l.id = i.lease_id AND l.org_id = $1
-    JOIN properties pr ON pr.id = l.property_id AND pr.org_id = $1 AND i.property_id = pr.id
-    JOIN units u ON u.id = l.unit_id AND u.org_id = $1
-    LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1
+    JOIN ${LEASE_BY_ID("i.lease_id")} l ON l.org_id = $1
+    JOIN ${PROPERTY_BY_ID} pr ON pr.org_id = $1 AND i.property_id = pr.id
+    JOIN ${UNIT_BY_ID} u ON u.org_id = $1
+    LEFT JOIN ${ROOM_BY_ID} r ON r.org_id = $1
    WHERE i.org_id = $1 AND i.status IN ('open','partially_paid') AND i.balance_minor > 0
      AND i.due_date < ($2::timestamptz AT TIME ZONE pr.timezone)::date
      AND NOT EXISTS (SELECT 1 FROM matter_leases ml WHERE ml.lease_id = i.lease_id)
-     AND ($3::text = 'sandbox' OR NOT EXISTS (
-       SELECT 1 FROM sample_marks sm WHERE sm.org_id = $1
-         AND ((sm.entity_table = 'invoices' AND sm.entity_id = i.id)
+     AND NOT EXISTS (
+       SELECT 1 FROM marks sm
+        WHERE (sm.entity_table = 'invoices' AND sm.entity_id = i.id)
            OR (sm.entity_table = 'leases' AND sm.entity_id = l.id)
            OR (sm.entity_table = 'properties' AND sm.entity_id = pr.id)
            OR (sm.entity_table = 'units' AND sm.entity_id = u.id)
-           OR (sm.entity_table = 'rooms' AND sm.entity_id = r.id))))
+           OR (sm.entity_table = 'rooms' AND sm.entity_id = r.id))
 ), overdue AS (
   SELECT lease_id, currency, sum(balance_minor)::text AS amount_minor,
          min(due_date) AS oldest_due_date,
@@ -83,8 +92,8 @@ const MATTERS_SQL = `${PAYMENT_TURN_MATTERS_SQL}, matter_leases AS MATERIALIZED 
          today - min(due_date) AS day_number,
          count(*)::int AS invoice_count,
          -- Subline choice (hub screens.md T-ROWS, PR #15): exactly one invoice with rent lines only.
-         bool_and(NOT EXISTS (SELECT 1 FROM invoice_lines il
-                               WHERE il.org_id = $1 AND il.invoice_id = overdue_invoices.id AND il.charge_type <> 'rent')) AS rent_only
+         bool_and(NOT EXISTS (SELECT 1 FROM (SELECT x.org_id, x.charge_type FROM invoice_lines x WHERE x.invoice_id = overdue_invoices.id OFFSET 0) il
+                               WHERE il.org_id = $1 AND il.charge_type <> 'rent')) AS rent_only
     FROM overdue_invoices
    GROUP BY lease_id, currency, today
 )`;
@@ -95,15 +104,15 @@ const LISTS = `SELECT m.lease_id::text, m.currency::text, m.amount_minor, m.olde
        m.oldest_month, m.oldest_period, m.day_number, (m.invoice_count = 1 AND m.rent_only) AS single_rent_invoice, tenant.display_name AS tenant_name,
        pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place
   FROM (SELECT * FROM overdue ORDER BY oldest_due_date, lease_id, currency LIMIT $4) m
-  JOIN leases l ON l.id = m.lease_id AND l.org_id = $1
-  JOIN properties pr ON pr.id = l.property_id AND pr.org_id = $1
-  JOIN units u ON u.id = l.unit_id AND u.org_id = $1
-  LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1
+  JOIN ${LEASE_BY_ID("m.lease_id")} l ON l.org_id = $1
+  JOIN ${PROPERTY_BY_ID} pr ON pr.org_id = $1
+  JOIN ${UNIT_BY_ID} u ON u.org_id = $1
+  LEFT JOIN ${ROOM_BY_ID} r ON r.org_id = $1
   LEFT JOIN LATERAL (
-    SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.id = lp.contact_id AND c.org_id = $1
-     WHERE lp.org_id = $1 AND lp.lease_id = m.lease_id AND lp.role = 'primary' AND c.archived_at IS NULL
-       AND ($3::text = 'sandbox' OR NOT EXISTS (
-         SELECT 1 FROM sample_marks sm WHERE sm.org_id = $1 AND sm.entity_table = 'contacts' AND sm.entity_id = c.id))
+    SELECT c.display_name FROM (SELECT x.id, x.org_id, x.contact_id, x.role FROM lease_parties x WHERE x.lease_id = m.lease_id OFFSET 0) lp
+      JOIN LATERAL (SELECT x.id, x.org_id, x.display_name, x.archived_at FROM contacts x WHERE x.id = lp.contact_id OFFSET 0) c ON c.org_id = $1
+     WHERE lp.org_id = $1 AND lp.role = 'primary' AND c.archived_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM marks sm WHERE sm.entity_table = 'contacts' AND sm.entity_id = c.id)
      ORDER BY lp.id LIMIT 1
   ) tenant ON true
  ORDER BY m.oldest_due_date, m.lease_id, m.currency`;
