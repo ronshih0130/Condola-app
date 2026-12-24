@@ -1,7 +1,9 @@
 import { b120Copy } from "@/i18n/b120-handoff";
 import { ownerPaymentPath } from "@/lib/pay-link";
+import { ownerPaymentPeriod } from "../../i18n/lanes/brand-v3-owner-payment";
 import { ownerPaymentReminderCopy } from "@/i18n/lanes/owner-payment-reminders";
 import { isUuid } from "../repair-rules";
+import { onlyRentLines } from "../tenant-monthly-due-rules";
 import { svc } from "../db";
 import { FlowError } from "../errors";
 import type { Client } from "pg";
@@ -16,13 +18,17 @@ import { submitOwnerReminderPush } from "./quota";
 import type { LineRecipientResolver } from "./rent-pushes";
 import type { LineTransport, PushRequest } from "./transport";
 
-const RENT = "月租金";
-type Stage = keyof typeof ownerPaymentReminderCopy["zh-TW"];
+type Stage = "reported" | "day3";
 type Claim = { stage_id: string; payment_id: string; owner_contact_id: string; stage: Stage; claim_id: string };
 type Context =
   | { status: "suppressed" | "no_recipient" | "retry" }
   | { status: "ready"; contactId: string; stage: Stage; channelId: string; linkId: string;
-      providerId: string; providerHash: string; propertyLabel: string; month?: number; months?: { from: string; to: string }; amountMinor: string };
+      providerId: string; providerHash: string; propertyLabel: string; amountMinor: string;
+      /** Bills with rent lines alone: one month, or a range. */
+      month?: number; months?: Range;
+      /** Any other bill: its months, and each kind of line with the sign of its amount. */
+      bills?: Range & { charges: { chargeType: string; sign: number }[] } };
+type Range = { from: string; to: string };
 type Outcome = "delivered" | "pre_send_failure" | "suppressed" | "unknown";
 type Status = "sent" | "no_recipient" | "suppressed" | "retry" | "unknown";
 type Admission = "reserved" | "suppressed" | "no_recipient" | "retry";
@@ -52,21 +58,21 @@ export function ownerReminderPropertyLabel(label: string): string | null {
   return label.trim() || null;
 }
 
-/** The months with 「月租金」: "12 月租金", or PLT-55-AC15's range "11–12 月租金". Across a year both ends carry their year:
- * "2025年12月–2026年1月租金". */
-function reminderMonths({ month, months }: Ready): string | null {
-  if (!months) return Number.isInteger(month) && month! >= 1 && month! <= 12 ? `${month} ${RENT}` : null;
-  const [from, to] = [months.from, months.to].map(value => /^(\d{4})-(0[1-9]|1[0-2])$/.exec(value));
-  if (month !== undefined || !from || !to || months.from >= months.to) return null;
-  if (from[1] === to[1]) return `${Number(from[2])}–${Number(to[2])} ${RENT}`;
-  return `${from[1]}年${Number(from[2])}月–${to[1]}年${Number(to[2])}${RENT}`;
+/** The month or months the context names, in exactly one of its forms. */
+function reminderMonths({ month, months, bills }: Ready): string | null {
+  if ([month, months, bills].filter(value => value !== undefined).length !== 1) return null;
+  if (month !== undefined) return Number.isInteger(month) && month >= 1 && month <= 12 ? String(month) : null;
+  const { from, to } = (months ?? bills)!;
+  if (![from, to].every(value => /^\d{4}-(0[1-9]|1[0-2])$/.test(value)) || from > to || (months && from === to)) return null;
+  return ownerPaymentPeriod([from, to], "zh-TW");
 }
 
 /** Without a property when its label was refused. */
 function reminderMessage(context: Ready, property: string | null, url: string): string | null {
+  const onlyRent = !context.bills || onlyRentLines(context.bills.charges.map(line => ({ chargeType: line.chargeType, amountMinor: String(line.sign) })));
   const month = reminderMonths(context);
   if (!month || !/^[1-9][0-9]{0,19}$/.test(context.amountMinor)) return null;
-  const template = ownerPaymentReminderCopy["zh-TW"][context.stage];
+  const template = ownerPaymentReminderCopy["zh-TW"][onlyRent ? "rent" : "bill"][context.stage];
   if (!template) return null;
   const vars = {
     month,

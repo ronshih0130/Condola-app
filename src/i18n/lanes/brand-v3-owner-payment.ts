@@ -47,6 +47,29 @@ export function ownerPaymentCopy(locale: Locale) {
   };
 }
 
+/** For a payment that also pays more than rent (onlyRentLines) the same places say 「{month} 月帳單」. */
+export function ownerPaymentWords(locale: Locale, moreThanRent: boolean) {
+  const copy = ownerPaymentCopy(locale), en = locale === "en";
+  return !moreThanRent ? copy : {
+    ...copy,
+    title: en ? "Confirm you received this payment" : "確認已收到此筆款項",
+    row: (property: string, month: string, amount: string) => en ? `${property} · ${month} bill · ${amount}` : `${property} ${month} 月帳單 ${amount}`,
+    lead: (month: string, amount: string) => en ? `The tenant reports paying ${amount} on the ${month} bill. Tap once you've received it.` : `${month} 月帳單，租客回報已繳 ${amount}，收到款項後請點選確認。`,
+    monthRent: (month: string) => en ? `${month} bill` : `${month} 月帳單`,
+    confirmed: en ? "Recorded: you've confirmed you received this payment." : "已記錄你確認收到此筆款項。",
+  };
+}
+
+/** What stands before 「 月租金」 or 「 月帳單」 for these months (YYYY-MM…): "12", "11–12", and across a year
+ * "2026 年 12 月–2027 年 1". The page, the records and the LINE message all use this. */
+export function ownerPaymentPeriod(months: readonly string[], locale: Locale): string {
+  if (!months.length) return "—";
+  const sorted = months.map(month => month.slice(0, 7)).sort();
+  const [from, to] = [sorted[0], sorted[sorted.length - 1]].map(month => ({ year: month.slice(0, 4), month: ownerPaymentMonth(Number(month.slice(5)), locale) }));
+  if (from.year !== to.year) return locale === "en" ? `${from.month} ${from.year}–${to.month} ${to.year}` : `${from.year} 年 ${from.month} 月–${to.year} 年 ${to.month}`;
+  return from.month === to.month ? from.month : `${from.month}–${to.month}`;
+}
+
 export function ownerPaymentMonth(month: number, locale: Locale) {
   return locale === "en" ? new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2000, month - 1, 1))) : String(month);
 }

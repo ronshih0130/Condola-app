@@ -127,8 +127,9 @@ async function bindOwner(owner: Owner, capture = true) {
   return { subject, linkId };
 }
 
+type Line = ["rent" | "utility" | "deposit", number];
 async function beforeReport(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean | string[];
-  propertyLabel?: string; chargeTypes?: ("rent" | "utility")[]; currency?: "TWD" | "USD" } = {}) {
+  propertyLabel?: string; /** Each month's lines, in minor units. */ lines?: Line[][]; currency?: "TWD" | "USD" } = {}) {
   const owner = await syntheticOwner(db);
   const payer = await decisionSession(db, USERS.tenant, "tenant");
   const manager = await decisionSession(db, USERS.manager, "staff", "manager");
@@ -140,10 +141,10 @@ async function beforeReport(options: { bind?: boolean; capture?: boolean; multiM
   const lease = await one("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported',current_date-60,current_date+365,$4,0) RETURNING id", [ORG_ID, property, unit, currency]);
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, contact]);
   await selectOwnerAccount(db, ORG_ID, property, lease, owner.contact);
-  for (const period of Array.isArray(options.multiMonth) ? options.multiMonth : options.multiMonth ? ["2026-11-01", "2026-12-01"] : ["2026-12-01"]) {
+  for (const [at, period] of (Array.isArray(options.multiMonth) ? options.multiMonth : options.multiMonth ? ["2026-11-01", "2026-12-01"] : ["2026-12-01"]).entries()) {
     const invoice = await one("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$6,$5::date,$5::date,'open') RETURNING id", [ORG_ID, property, lease, randomUUID(), period, currency]);
-    for (const [index, chargeType] of (options.chargeTypes ?? ["rent"]).entries()) {
-      await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',100000,100000)", [ORG_ID, invoice, index + 1, chargeType]);
+    for (const [index, [chargeType, minor]] of (options.lines?.[at] ?? [["rent", 100000]] satisfies Line[]).entries()) {
+      await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',$5,$5)", [ORG_ID, invoice, index + 1, chargeType, minor]);
     }
   }
   return { owner, payer, manager, property, lease };
@@ -1061,7 +1062,8 @@ for (const cap of ["missing org budget", "org budget exhausted", "channel quota 
 }
 
 // Spec-Change: PLT-55-AC15 (approved 12/19) — a report over several months has a sentence now, with the range of months.
-for (const [kind, multiMonth, months] of [["one year", true, "11–12 月租金"], ["two years", ["2025-12-01", "2026-01-01"], "2025年12月–2026年1月租金"]] as const) {
+// Spec-Change: PLT-55-AC15 (Design 12/23) — across a year the range is written with spaces, as on the owner's page.
+for (const [kind, multiMonth, months] of [["one year", true, "11–12 月租金"], ["two years", ["2025-12-01", "2026-01-01"], "2025 年 12 月–2026 年 1 月租金"]] as const) {
   test(`PLT-55-AC15: a report over months of ${kind} names the range at both stages`, async () => {
     const f = await fixture({ multiMonth: multiMonth === true ? true : [...multiMonth] });
     const first = await run();
@@ -1073,24 +1075,45 @@ for (const [kind, multiMonth, months] of [["one year", true, "11–12 月租金"
   });
 }
 
-test("PLT-55-AC15: a range with a bill that isn't rent alone still sends nothing", async () => {
-  const f = await fixture({ multiMonth: true, chargeTypes: ["rent", "utility"] });
-  assert.equal((await run()).calls.length, 0);
-  assert.equal((await stages(f.payment))[0].state, "suppressed");
-});
-
-for (const [kind, chargeTypes] of [["utility-only", ["utility"]], ["mixed rent and utility", ["rent", "utility"]]] as const) {
-  test(`OPR-AC1_SEND_RENT_ONLY: ${kind} has no approved rent sentence`, async () => {
-    const f = await fixture({ chargeTypes: [...chargeTypes] });
+// Spec-Change: PLT-55-AC8/AC15 — a payment for a bill with more than rent on it is told to the owner too, and isn't called rent.
+// Until now both stages stayed silent (OPR-AC1_SEND_RENT_ONLY, and the range with such a bill).
+for (const [kind, multiMonth, lines, months] of [
+  ["rent plus electricity", false, [[["rent", 100000], ["utility", 50000]]], "12 月帳單"],
+  ["electricity alone", false, [[["utility", 100000]]], "12 月帳單"],
+  ["the first month with the deposit", false, [[["rent", 100000], ["deposit", 200000]]], "12 月帳單"],
+  ["bills of two years", ["2026-12-01", "2027-01-01"], [[["rent", 100000], ["utility", 50000]], [["rent", 100000]]], "2026 年 12 月–2027 年 1 月帳單"],
+  ["a mixed month and a month of rent", true, [[["rent", 100000], ["utility", 50000]], [["rent", 100000]]], "11–12 月帳單"],
+  ["a month of rent and a mixed month", true, [[["rent", 100000]], [["rent", 100000], ["utility", 50000]]], "11–12 月帳單"],
+  ["electricity of NT$0", false, [[["rent", 100000], ["utility", 0]]], "12 月租金"],
+] as [string, boolean | string[], Line[][], string][]) {
+  test(`PLT-55-AC8: the owner hears of a payment for ${kind} at both stages`, async () => {
+    const f = await fixture({ multiMonth, lines });
+    const amount = multiMonth ? "1,500" : "100", rent = months.endsWith("月租金");
     const first = await run();
-    assert.equal(first.calls.length, 0, "OPR_NON_RENT: non-rent allocation reached LINE");
-    assert.equal((await stages(f.payment))[0].state, "suppressed");
+    assertPush(first.calls, f.binding!.subject, f.payment, (await stages(f.payment))[0].id,
+      `Synthetic property ${months}${rent ? ` NT$${amount}，租客回報已繳，請確認是否已收到。` : `，租客回報已繳 NT$${amount}，請確認是否已收到。`}`);
     await advanceToDay3(f.payment);
-    assert.equal((await run()).calls.length, 0, "OPR_NON_RENT: non-rent day-3 allocation reached LINE");
-    assert.deepEqual((await stages(f.payment)).map(row => row.state), ["suppressed", "suppressed"]);
-    assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+    assertPush((await run()).calls, f.binding!.subject, f.payment, (await stages(f.payment))[1].id,
+      `Synthetic property ${months}${rent ? ` NT$${amount} 尚待你確認是否已收到。` : `，租客回報已繳 NT$${amount}，尚待你確認是否已收到。`}`);
   });
 }
+
+test("PLT-55-AC8: the bill beside the one that is paid doesn't count", async () => {
+  const f = await fixture({ multiMonth: ["2026-12-01", "2027-01-01"], lines: [[["rent", 200000]], [["utility", 50000]]] });
+  assertPush((await run()).calls, f.binding!.subject, f.payment, (await stages(f.payment))[0].id,
+    "Synthetic property 12 月租金 NT$1,500，租客回報已繳，請確認是否已收到。");
+});
+
+test("PLT-55-AC8: the answer for a mixed bill has no month that an older app would call rent", async () => {
+  const mixed = await fixture({ lines: [[["rent", 100000], ["utility", 50000]]] });
+  const { context } = await claimedContext(mixed.payment, mixed.owner.contact);
+  assert.deepEqual([context.month, context.months], [undefined, undefined]);
+  assert.deepEqual(context.bills, { from: "2026-12", to: "2026-12", charges: [{ sign: 1, chargeType: "rent" }, { sign: 1, chargeType: "utility" }] });
+  const credit = await fixture({ lines: [[["rent", 100000], ["rent", -10000]]] });
+  assert.deepEqual((await claimedContext(credit.payment, credit.owner.contact)).context.bills.charges.map((line: { sign: number }) => line.sign).sort(), [-1, 1]);
+  const rent = (await claimedContext(...await fixture().then(f => [f.payment, f.owner.contact] as const))).context;
+  assert.deepEqual([rent.month, rent.bills], [12, undefined]);
+});
 
 for (const [kind, propertyLabel] of [
   ["consecutive digits", "Synthetic 000000"],

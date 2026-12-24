@@ -42,6 +42,29 @@ test("OWN-38-AC1 one row and stable deep link",()=>{
   assert.match(html,new RegExp("/o\\?payment="+row.id));
   assert.equal((html.match(/待確認繳款/g)??[]).length,1);
 });
+test("OWN-38: a payment that also pays more than rent is called a bill, each part by its own bill", () => {
+  const mixed = { ...row, moreThanRent: ["2"] };
+  assert.match(renderToStaticMarkup(<Rows rows={[mixed]}/>), /信義路公寓 11–12 月帳單 NT\$20,000/);
+  const html = drawer(mixed);
+  assert.match(html, /確認已收到此筆款項/); assert.match(html, /11–12 月帳單，租客回報已繳 NT\$20,000，收到款項後請點選確認。/);
+  assert.match(html, /<dt>11 月租金<\/dt>/); assert.match(html, /<dt>12 月帳單<\/dt>/);
+  assert.doesNotMatch(drawer(row) + renderToStaticMarkup(<Rows rows={[row]}/>), /帳單|款項<\/h2>/);
+  const record = {id:row.id,property:row.property,amount_minor:row.amountMinor,currency:row.currency,months:["2026-12"],actor_role:"owner",actor_name:"Synthetic",confirmed_at:"2026-12-09 14:20"};
+  assert.match(renderToStaticMarkup(<PaymentRecords rows={[{...record,moreThanRent:true}]}/>), /信義路公寓 12 月帳單 NT\$20,000/);
+  assert.match(renderToStaticMarkup(<PaymentRecords rows={[record]}/>), /信義路公寓 12 月租金 NT\$20,000/);
+  assert.equal(paymentCopy.ownerPaymentWords("zh-TW", true).confirmed, "已記錄你確認收到此筆款項。");
+  assert.equal(paymentCopy.ownerPaymentWords("zh-TW", false).confirmed, "已記錄你確認收到此筆租金。");
+});
+test("OWN-38: months of two years carry their years, on the page and in the records", () => {
+  const plan = row.preview!.plan.map((part, at) => ({ ...part, periodStart: ["2026-12-01", "2027-01-01"][at] }));
+  const years = { ...row, preview: { ...row.preview!, plan } };
+  assert.match(renderToStaticMarkup(<Rows rows={[years]}/>), /信義路公寓 2026 年 12 月–2027 年 1 月租金 NT\$20,000/);
+  assert.match(renderToStaticMarkup(<Rows rows={[{ ...years, moreThanRent: ["1"] }]}/>), /2026 年 12 月–2027 年 1 月帳單 NT\$20,000/);
+  assert.match(renderToStaticMarkup(<Rows locale="en" rows={[years]}/>), /December 2026–January 2027 rent/);
+  const records = renderToStaticMarkup(<PaymentRecords rows={[{id:row.id,property:row.property,amount_minor:row.amountMinor,currency:row.currency,months:["2026-12","2027-01"],actor_role:"owner",actor_name:"Synthetic",confirmed_at:"2027-01-09 14:20"}]}/>);
+  assert.match(records, /2026 年 12 月–2027 年 1 月租金/);
+  assert.equal(paymentCopy.ownerPaymentPeriod(["2025-12-01", "2026-12-01"], "zh-TW"), "2025 年 12 月–2026 年 12");
+});
 test("OWN-38-AC2 readonly report and cancel",()=>{
   const html=drawer(row);
   assert.match(html,/確認已收到此筆租金/); // Spec-Change: r16 tone (CoS 12/19) 這筆→此筆
