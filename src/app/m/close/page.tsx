@@ -13,6 +13,7 @@ import { maybe, tx } from "@/server/db";
 import { requireOrgScope } from "@/server/org-guard";
 import { utilityReconciliation } from "@/server/utility-reconciliation";
 import { billingPreviewCopy } from "@/i18n/billing-preview";
+import { monthName } from "@/i18n/lanes/brand-v3-taipower";
 import { statementSignedMoney } from "@/server/format";
 
 export const dynamic = "force-dynamic";
@@ -47,7 +48,7 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
         {/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/esign.css" />
       </> : <PageHeader title={t("i_nav_close")} />}
-      <ErrorBanner t={t} error={params.error} />
+      <ErrorBanner t={t} error={params.error} vars={{ month: monthName(month, session.locale) }} />
       {!checks && params.saved === "1" ? <div className="alert ok">{t("i_month_closed")}</div> : null}
       {checks && monthSwitch}
       {utility ? <section className="card pad" data-testid="utility-reconciliation">

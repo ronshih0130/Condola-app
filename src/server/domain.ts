@@ -3339,14 +3339,14 @@ export async function closeMonth(session: Session, month: string, note: string, 
     if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
     await lockOwnerTransferPeriod(client, session.orgId);
     await lockOwnerMonths(client, session.orgId);
-    const existing = await maybe<{ id: string }>(
+    const existing = await maybe<{ closed_by: string }>(
       client,
-      `SELECT id::text FROM month_closes WHERE org_id = $1 AND period_month = $2::date`,
+      `SELECT closed_by::text FROM month_closes WHERE org_id = $1 AND period_month = $2::date`,
       [session.orgId, `${month}-01`],
     );
     if (existing) {
       if (!await currentOwnerTransferStaff(client, session)) throw new FlowError("errors.forbidden");
-      throw new FlowError("errors.paymentState");
+      throw new FlowError(existing.closed_by === session.userId ? "errors.paymentState" : "errors.monthClosedFirst");
     }
     const checks = await assertMonthCloseReadyOn(client, session, month);
     checked = checks !== null;

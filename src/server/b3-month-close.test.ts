@@ -106,6 +106,13 @@ test("MGT-26 R1-CLOSE: raw and wrapped lock/statement timeouts map to retry and 
     "Other data is being updated right now. Please try again in a moment.");
 });
 
+test("after-start 12/24: 月結 says that a colleague closed the month first, and which month", () => {
+  const said = (locale: "zh-TW" | "en", month: string) => errorText(makeT(locale), "errors.monthClosedFirst", { month });
+  assert.equal(said("zh-TW", "11 月"), "同事已先完成 11 月月結，你這次的操作未儲存。請重新整理。");
+  assert.equal(said("en", "November"), "A colleague has already closed November. Your action wasn't saved. Please refresh.");
+  assert.match(readFileSync("src/app/m/close/page.tsx", "utf8"), /error=\{params\.error\} vars=\{\{ month: monthName\(month, session\.locale\) \}\}/);
+});
+
 test("MGT-26 R1-CLOSE: both retry and stale banners retain the selected month", () => {
   assert.equal(errorText(makeT("zh-TW"), "errors.monthClosePending"), "本月尚有未完成的項目，請重新整理後確認。");
   assert.equal(errorText(makeT("en"), "errors.monthClosePending"), "This month still has open items. Refresh and check again.");
