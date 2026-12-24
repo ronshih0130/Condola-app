@@ -440,6 +440,7 @@ test("TEN-52 / TEN-53: the view composes the v3 reader and the existing readers 
     assert.equal(await told(600_000, { ownPending: own }), undefined, "their own report stands in the list already");
     assert.equal(await told(0, { ownPending: [] }), undefined);
     assert.equal(await told(1_000_000, { ownPending: own, ownOnly: true }), undefined, "somebody who only lives there");
+    asked.length = 0;
   }
   const v = await tenantPayView(session, "l", deps());
   assert.deepEqual(asked, [["read", "l"], ["history", "l", { view: "current", turn: true }], ["payee", "l", true]],
