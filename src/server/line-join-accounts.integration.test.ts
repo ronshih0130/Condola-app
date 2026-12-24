@@ -25,6 +25,8 @@ import { useEmailBinding as setEmailBinding, type MailMessage } from "./mail";
 import { tx } from "./db";
 import { requireOrgScope } from "./org-guard";
 import { PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions";
+import { inviteCardV3, leaseInviteCardsV3 } from "./invite-card";
+import { joinCard } from "./join-card";
 import { issuePortalInvite } from "./portal-invite";
 import { ownerPropertyNames, tenantLeases } from "./queries";
 import { directoryContactEditView, editDirectoryContact } from "./tenant-directory-edit";
@@ -731,4 +733,56 @@ test("PLT-59-AC10 an owner whose LINE was disconnected everywhere, with a passwo
  // Without a password only the company can help, and the card says so at once.
  await db.query("UPDATE auth.users SET encrypted_password=NULL WHERE id=$1", [known.user]);
  await companyOnly(again, next);
+});
+
+test("PLT-74-AC7 an owner who joined with LINE alone has joined on the staff page: no invitation is offered; everybody who hasn't joined keeps theirs", async () => {
+ const { here, there } = await companies();
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"line_owner_portal\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+ const staffCard = async (contact: string) => inviteCardV3(here.admin, { kind: "owner", contactId: contact });
+ const state = async (contact: string) => (await staffCard(contact))?.state;
+ const owner = await newOwner();
+ assert.equal(await state(owner.contact), "pending", "invited, not joined");
+ // LINE proved who it is, and the person stopped there.
+ const flow = await start(owner.token);
+ await verified(flow);
+ assert.equal(await state(owner.contact), "pending");
+ const stopped = await newOwner();
+ await verified(await start(stopped.token));
+ await db.query("UPDATE invitations SET status='revoked' WHERE id=$1", [stopped.id]);
+ assert.deepEqual(await staffCard(stopped.contact), { state: "none", lapsed: true }, "a revoked invitation is no join");
+ // The join itself.
+ assert.equal((await join(flow, AGREED)).status, 200);
+ assert.deepEqual((await passwords(owner.email!)).map(row => row.encrypted_password), [null]);
+ assert.deepEqual(await staffCard(owner.contact), { state: "joined" });
+ assert.equal((await joinCard(here.admin, owner.contact))?.joined?.method, "line");
+ // A link that staff made while the page still said otherwise doesn't take the join back.
+ await inviteOwner(owner.contact, owner.email);
+ assert.deepEqual(await staffCard(owner.contact), { state: "joined" });
+ // An invitation that ran out is no join either.
+ const late = await newOwner();
+ await db.query("UPDATE invitations SET created_at=now()-interval '9 days',expires_at=now()-interval '2 days' WHERE id=$1", [late.id]);
+ assert.deepEqual(await staffCard(late.contact), { state: "none", lapsed: true });
+ // An account on the record, without any invitation accepted.
+ const messages = await newOwner(null);
+ await db.query("UPDATE invitations SET status='revoked' WHERE id=$1", [messages.id]);
+ await db.query("UPDATE contacts SET user_id=$2 WHERE id=$1", [messages.contact, (await account(null)).user]);
+ assert.equal(await state(messages.contact), "none", "an account on the record is no join");
+ // The same account and LINE at another company: nobody joined there.
+ const user = (await contactUser(owner.contact))!;
+ const abroad = (await db.query("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name,user_id) VALUES($1,true,false,'Fixture',$2) RETURNING id::text", [ORG2_ID, user])).rows[0].id as string;
+ assert.deepEqual(await inviteCardV3(there.admin, { kind: "owner", contactId: abroad }), { state: "none" }, "joined at another company");
+ // A cancelled join is none.
+ await cancel({ at: here, contact: owner.contact });
+ assert.equal(await state(owner.contact), "none");
+ assert.equal((await joinCard(here.admin, owner.contact))?.joined, null);
+});
+
+test("PLT-74-AC7 a tenant who joined with LINE alone has joined on the lease, also where room invitations are off", async () => {
+ const { here } = await companies(), home = await lease(here, address());
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"room_invite_v1\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+ const link = await home.link();
+ assert.deepEqual((await leaseInviteCardsV3(here.admin, home.lease))?.map(row => row.data.state), ["pending"]);
+ assert.equal((await (await byLine(link, false)).press()).status, 200);
+ assert.deepEqual((await passwords(home.email)).map(row => row.encrypted_password), [null]);
+ assert.deepEqual(await leaseInviteCardsV3(here.admin, home.lease), []);
 });
