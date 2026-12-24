@@ -18,9 +18,9 @@ import { recordingQuestion } from "./recording-question";
 import { rejectedReportHistory } from "./b169-history";
 import { recordSamePayment } from "./same-payment";
 import { decideEstimate, submitEstimate } from "./repair-approval";
-import { admin, age, allowPeople, answerAgain, askLine, at, bill, cancelTheJoin, cancelVisit, confirm, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, it,
+import { admin, age, allowPeople, answerAgain, askLine, at, bill, cancelTheJoin, cancelVisit, confirm, coTenant, confirmed, cutOff, daily, day, db, emails, failing, finishAndReopen, FLAGS, handover, it,
   LATE1, LATE2, lease, line, lineNowWorld, link, neverConnected, linkIs, linkIsWell, lost, nameOf, newUser, nextRun, noPlace, note, nothingOwed, NOT_SENT, ON, earlierReports, onItsWay, orgFlags, OUR_SWITCHES, paid, paidThenCutOff, payLine,
-  payment, people, person, place, propose, rejected, reopenAndAnswer, repair, reporting, respond, row, rows, run, sentence, setPlatform, settled, shown, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
+  payment, people, person, place, propose, recordLine, rejected, reopenAndAnswer, repair, reporting, respond, row, rows, run, sentence, setPlatform, settled, shown, staffPhone, tenant, tooMany, toTenant, toVendor, UNSURE, visitLine,
   withEmail, withEnv, type Repair } from "./test-line-now";
 import { revokeVendorJob } from "./vendor-repair";
 
@@ -819,16 +819,8 @@ test("H9 two records at the same moment", async () => {
   assert.match(ends[1], /^visit_agreed:suppressed\/already_(open|told)$/);
 });
 
-/** A new version of the lease's handover record, sent to its tenants. */
-async function handover() {
-  await db.query("INSERT INTO app.handover_records(org_id,lease_id,phase) VALUES($1,$2,'move_in') ON CONFLICT(org_id,lease_id,phase) DO NOTHING", [ORG_ID, lease.id]);
-  return (await db.query(`INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by)
-    SELECT $1,$2,r.id,coalesce((SELECT max(v.revision) FROM app.handover_versions v WHERE v.record_id=r.id),0)+1,'',$3
-    FROM app.handover_records r WHERE r.org_id=$1 AND r.lease_id=$2 AND r.phase='move_in' RETURNING id::text`, [ORG_ID, lease.id, USERS.admin])).rows[0].id as string;
-}
 const reply = (version: string, user: string) => db.query(`INSERT INTO app.handover_replies(org_id,lease_id,version_id,actor_id,actor_kind,response,note,request_id)
   VALUES($1,$2,$3,$4,'tenant','confirm','',$5)`, [ORG_ID, lease.id, version, user, randomUUID()]);
-const recordLine = (name: string) => `${NOT_SENT}請直接聯絡${name}查看點交紀錄。`;
 test("H10 two people, two ends", async () => {
   const t = await coTenant();
   try {
