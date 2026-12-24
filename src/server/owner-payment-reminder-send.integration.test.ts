@@ -127,7 +127,7 @@ async function bindOwner(owner: Owner, capture = true) {
   return { subject, linkId };
 }
 
-type Line = ["rent" | "utility" | "deposit", number];
+type Line = ["rent" | "utility" | "deposit" | "credit", number];
 async function beforeReport(options: { bind?: boolean; capture?: boolean; multiMonth?: boolean | string[];
   propertyLabel?: string; /** Each month's lines, in minor units. */ lines?: Line[][]; currency?: "TWD" | "USD" } = {}) {
   const owner = await syntheticOwner(db);
@@ -1083,8 +1083,8 @@ for (const [kind, multiMonth, lines, months] of [
   ["rent plus electricity", false, [[["rent", 100000], ["utility", 50000]]], "12 月帳單"],
   ["electricity alone", false, [[["utility", 100000]]], "12 月帳單"],
   ["the first month with the deposit", false, [[["rent", 100000], ["deposit", 200000]]], "12 月帳單"],
-  ["bills of two years", ["2026-12-01", "2027-01-01"], [[["rent", 100000], ["utility", 50000]], [["rent", 100000]]], "2026 年 12 月–2027 年 1 月帳單"],
-  ["a mixed month and a month of rent", true, [[["rent", 100000], ["utility", 50000]], [["rent", 100000]]], "11–12 月帳單"],
+  ["bills of two years", ["2026-12-01", "2027-01-01"], [[["rent", 50000], ["utility", 50000]], [["rent", 100000]]], "2026 年 12 月–2027 年 1 月帳單"],
+  ["a mixed month and a month of rent", true, [[["rent", 50000], ["utility", 50000]], [["rent", 100000]]], "11–12 月帳單"],
   ["a month of rent and a mixed month", true, [[["rent", 100000]], [["rent", 100000], ["utility", 50000]]], "11–12 月帳單"],
   ["electricity of NT$0", false, [[["rent", 100000], ["utility", 0]]], "12 月租金"],
 ] as [string, boolean | string[], Line[][], string][]) {
@@ -1111,7 +1111,7 @@ test("PLT-55-AC8: the answer for a mixed bill has no month that an older app wou
   const { context } = await claimedContext(mixed.payment, mixed.owner.contact);
   assert.deepEqual([context.month, context.months], [undefined, undefined]);
   assert.deepEqual(context.bills, { from: "2026-12", to: "2026-12", charges: [{ sign: 1, chargeType: "rent" }, { sign: 1, chargeType: "utility" }] });
-  const credit = await fixture({ lines: [[["rent", 100000], ["rent", -10000]]] });
+  const credit = await fixture({ lines: [[["rent", 100000], ["credit", -10000]]] });
   assert.deepEqual((await claimedContext(credit.payment, credit.owner.contact)).context.bills.charges.map((line: { sign: number }) => line.sign).sort(), [-1, 1]);
   const rent = (await claimedContext(...await fixture().then(f => [f.payment, f.owner.contact] as const))).context;
   assert.deepEqual([rent.month, rent.bills], [12, undefined]);
