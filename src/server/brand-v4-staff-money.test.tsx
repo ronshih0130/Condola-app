@@ -5,6 +5,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { MONEY_FILTERS_V4, moneyParamsV4, StaffMoneyV4, type StaffMoneyPropsV4 } from "../components/v4/staff-money";
+import { MoneyPage } from "../components/v3/m/money/money";
 import { leaseEndUi } from "../components/v3/m/money/lease-end";
 import type { MoneyMonthBill, MoneyMonthReport } from "./b3-money-month";
 import type { Session } from "./types";
@@ -46,7 +47,7 @@ test("the head says the month, what waits and what is late; nothing late, no red
 
 test("the phone's row shows the whole bill, and below it what is paid and what is left", () => {
   const part = row(page({ bills: bills([bill("overdue", "a", { confirmedMinor: "500000", remainingMinor: "450000" })]) }), "a");
-  assert.match(part, /<div class="b4-sum"><b class="num">NT\$9,500<\/b>/); assert.match(part, /已繳 NT\$5,000・還差 NT\$4,500/); assert.match(part, /逾期未繳<\/span><span class="num"> 17 天/); assert.match(part, /等租客繳款/);
+  assert.match(part, /<div class="b4-due"><b class="num">NT\$9,500<\/b>/); assert.match(part, /已繳 NT\$5,000・還差 NT\$4,500/); assert.match(part, /逾期未繳<\/span><span class="num"> 17 天/); assert.match(part, /等租客繳款/);
   const english = { ...session(), locale: "en" } as Session, late = row(page({ session: english }), "overdue");
   assert.match(late, /, 17 days late</); assert.doesNotMatch(late, /17 天|days overdue/);
   assert.doesNotMatch(row(page(), "paid"), /還差|等租客繳款|確認已繳款/);
@@ -56,8 +57,12 @@ test("every report opens its own panel; the amount is written only when it isn't
   const one = row(page(), "reported");
   // Reported at 02:00 on 12/21 in Taipei.
   assert.match(one, />租客回報 12\/21</); assert.match(one, /href="\/m\/payments\?month=2026-12&tab=all&confirm=r1"/); assert.doesNotMatch(one, /<form/);
-  const two = row(page({ reports: reports([report("r2", { amountMinor: "300000", submittedAt: "2026-12-21T18:00:00Z", bankTransactionId: "bank" }), report("r1", { amountMinor: "650000" })]) }), "reported");
-  assert.ok(two.indexOf("NT$6,500・租客回報 12/21") < two.indexOf("NT$3,000・租客回報 12/22・銀行明細")); assert.ok(two.indexOf("confirm=r1") < two.indexOf("confirm=r2"));
+  // Each of several reports has its own line, and its button stands on that line.
+  const several = reports([report("r2", { amountMinor: "300000", submittedAt: "2026-12-21T18:00:00Z", bankTransactionId: "bank" }), report("r1", { amountMinor: "650000" })]);
+  const both = page({ reports: several }), pairs = (html: string) => [...html.matchAll(/data-testid="money-report-line"><span class="b4-m">([^<]*)<\/span><a [^>]*confirm=(r\d)"/g)].map(match => `${match[1]} ${match[2]}`);
+  assert.deepEqual(pairs(row(both, "reported")), ["NT$6,500・租客回報 12/21 r1", "NT$3,000・租客回報 12/22・銀行明細 r2"]); assert.equal(row(both, "reported").match(/confirm=/g)?.length, 2); assert.doesNotMatch(one, /money-report-line/);
+  const table = /<table class="b4-tb.*?<\/table>/.exec(page({ reports: several, bills: bills([bill("reported")], { filteredTotals: [] }) }))![0];
+  assert.match(table, /<td colSpan="2">/i); assert.equal(pairs(table).length, 2); assert.equal(table.match(/data-row-link/g)?.length, 1);
   assert.doesNotMatch(page({ session: session("maintenance") }), /confirm=|\/m\/payments\/list/);
 });
 
@@ -86,6 +91,13 @@ test("「看紀錄」 opens a panel and never lines inside the row", () => {
   const stop = { ended: false, endDate: null, bills: [], canStop: false, canVoid: false, counted: false, stop: { count: 1, amountMinor: "950000", kind: "written_off", items: [{ charge: "rent", kind: "written_off" }] } } as unknown as MoneyMonthBill["leaseEnd"];
   const ended = page({ bills: bills([bill("stopped", "s", { leaseEnd: stop })]), leaseEnd: { ui: leaseEndUi, canStop: true, canRead: true, remind: true, history: { leaseId: "s", data: { state: "ready", lines: [{ at: "2026-12-20T14:20:00", actor: "陳安禾", charge: "rent", month: "2026-12", kind: "written_off", reason: "已經搬走。" }] } as never } } });
   assert.match(row(ended, "s"), /已轉呆帳/); assert.match(row(ended, "s"), /NT\$9,500/); assert.doesNotMatch(row(ended, "s"), /已經搬走/); assert.match(ended, /<dialog.*陳安禾把12 月租金轉呆帳・原因：已經搬走。/);
+});
+
+test("「不再收這筆」 is the same button with the same dialog in 3.0 and in 4.0", () => {
+  const leaseEnd = { ended: true, endDate: "2026-12-10", stop: null, bills: [{ id: "i", charge: "rent", amountMinor: "950000", paid: false }], canStop: true, canVoid: true, counted: true } as unknown as MoneyMonthBill["leaseEnd"];
+  const props = { session: session(), month: "2026-12", tab: "all" as const, bills: bills([bill("overdue", "a", { leaseEnd })]), reports: reports([]), payConfirm: true, leaseEnd: { ui: leaseEndUi, canStop: true, canRead: true, remind: true, history: null } };
+  const old = renderToStaticMarkup(<AppRouterContext.Provider value={router}><MoneyPage {...props} /></AppRouterContext.Provider>), button = /<button type="button" class="btn txt" data-focus-key="a:stop" data-testid="money-stop">不再收這筆<\/button>/;
+  assert.match(old, button); assert.match(page(props), button);
 });
 
 test("a failed read says so with 「再試一次」 and shows no zero; no permission says so", () => {

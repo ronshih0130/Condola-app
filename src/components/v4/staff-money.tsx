@@ -89,7 +89,7 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
   /** Where the status comes from, one line each: under the status on the computer, under the row's words on the phone. */
   const lines = (bill: MoneyMonthBill, items: MoneyMonthReport[]): ReactNode[] => {
     const rejected = changes?.rejected?.[bill.leaseId], withdrawn = changes?.withdrawn[bill.leaseId];
-    return [...items.map(report => reportLine(report, items.length === 1 ? bill : undefined)),
+    return [items.length === 1 ? reportLine(items[0], bill) : null,
       !items.length && rejected && zone ? <span data-testid="money-rejected">{fill(c169.rejectedLine, { date: short(rejected) })}</span> : null,
       withdrawn && zone ? <span data-testid="money-withdrawn">{translate(c, "withdrawnLine", { date: short(withdrawn), time: clock(withdrawn) })}</span> : null,
       ...(zone ? proxyAudit?.byLease[bill.leaseId] ?? [] : []).map(row => row.actor_role && row.actor_name ? <span key={row.payment_id} data-testid="proxy-audit">{payConfirmCopy(locale).proxyAudit.replace("{角色}", t(`i_role_${row.actor_role}`))
@@ -101,6 +101,9 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
   const Lines = ({ of }: { of: ReactNode[] }) => of.map((line, n) => <span className="b4-m b4-line" key={n}>{line}</span>);
   const Confirm = ({ report, row = false }: { report: MoneyMonthReport; row?: boolean }) => confirms ? <Link className="b4-btn" href={`${here}&confirm=${encodeURIComponent(report.id)}`} scroll={false} data-focus-key={`${report.id}:confirm`} data-testid="confirm-payment"
     aria-label={[c.confirm, displaySampleName(report.place), displaySampleName(report.tenantName ?? ""), money(report.amountMinor, report.currency)].filter(Boolean).join(" ")} {...(row ? { "data-row-link": "" } : {})}>{c.confirm}</Link> : null;
+  // Several reports on one bill: each stands on its own line, with its own button beside it.
+  const Several = ({ items, row = false }: { items: MoneyMonthReport[]; row?: boolean }) => items.length < 2 ? null : <div className="b4-reps">{items.map((report, n) => <div className="b4-rep" key={report.id} data-testid="money-report-line">
+    <span className="b4-m">{reportLine(report)}</span><Confirm report={report} row={row && n === 0} /></div>)}</div>;
   // The history of a stopped bill opens in a panel, so its lines never stand inside the row.
   const Acts = ({ bill, one }: { bill: MoneyMonthBill; one: boolean }) => leaseEnd ? <leaseEnd.ui.Actions bill={bill} month={month} locale={locale} view={{ ...leaseEnd, history: null }} oneAction={one}
     tenant={displaySampleName(bill.tenantName ?? "")} logHref={`${here}&log=${bill.leaseId}#bill-${bill.leaseId}`} /> : null;
@@ -115,8 +118,8 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
         <span className="b4-line"><Status bill={bill} /></span>
         {part ? <span className="b4-m b4-line num" data-testid="money-partial-amounts">{translate(c, "partialAmounts", { paid: money(bill.confirmedMinor, bill.currency), balance: money(bill.remainingMinor, bill.currency) })}</span> : null}
         <Lines of={lines(bill, items)} />{cell.narrowWaiting ? <span className="b4-m b4-line">{c.waiting}</span> : null}</div>
-      <div className="b4-sum"><b className="num">{money(leaseEnd?.ui.amount(bill) ?? bill.totalMinor, bill.currency)}</b>
-        {items.map(report => <Confirm key={report.id} report={report} />)}<Acts bill={bill} one={false} />{cell.history ? billHistory?.links[bill.leaseId] : null}</div></li>;
+      <div className="b4-due"><b className="num">{money(leaseEnd?.ui.amount(bill) ?? bill.totalMinor, bill.currency)}</b>
+        {items.length === 1 ? <Confirm report={items[0]} /> : null}<Acts bill={bill} one={false} />{cell.history ? billHistory?.links[bill.leaseId] : null}</div><Several items={items} /></li>;
   };
   const looseTitle = ({ report, other }: typeof loose[number]) => <><b>{other ? c.other : displaySampleName(report.place)}</b><span className="b4-m b4-line">{[other ? displaySampleName(report.place) : "", who(report.tenantName)].filter(Boolean).join(comma)}</span></>;
   const looseStatus = (report: MoneyMonthReport) => <><span className="b4-line"><span className="b4-st warn">{c.reported}</span></span><Lines of={[reportLine(report)]} /></>;
@@ -131,8 +134,8 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
         return <tr key={bill.leaseId} id={`bill-${bill.leaseId}`} {...marked(bill)} data-clickable={items.length && confirms ? "" : undefined}>
           <td><b>{displaySampleName(bill.place)}</b><span className="b4-m b4-line">{[who(bill.tenantName), leaseEnd?.ui.subline(bill, locale)].filter(Boolean).join(comma)}</span></td>
           {figure(bill, bill.totalMinor)}{figure(bill, bill.confirmedMinor)}{figure(bill, bill.remainingMinor)}<td className="num">{listDate(bill.dueDate, bill.propertyToday)}</td>
-          <td><Status bill={bill} /><Lines of={lines(bill, items)} /></td>
-          <td className="r">{cell.wide === "report" ? <div className="b4-sum">{items.map((report, n) => <Confirm key={report.id} report={report} row={n === 0} />)}</div> : cell.wide === "lease" ? <Acts bill={bill} one /> : cell.wide === "waiting" ? <span className="b4-m">{c.waiting}</span> : cell.wide === "history" ? billHistory?.links[bill.leaseId] : "—"}</td></tr>;
+          {items.length > 1 ? <td colSpan={2}><Status bill={bill} /><Several items={items} row /><Lines of={lines(bill, items)} /></td> : <><td><Status bill={bill} /><Lines of={lines(bill, items)} /></td>
+          <td className="r">{cell.wide === "report" ? <div className="b4-due">{items.map(report => <Confirm key={report.id} report={report} row />)}</div> : cell.wide === "lease" ? <Acts bill={bill} one /> : cell.wide === "waiting" ? <span className="b4-m">{c.waiting}</span> : cell.wide === "history" ? billHistory?.links[bill.leaseId] : "—"}</td></>}</tr>;
       })}</LinkedRows>
     {total && total.count > 0 && visible.length ? <tfoot><tr><th scope="row">{wideListCopy.total.replace("{n}", String(total.count))}</th>{[total.due, total.paid, total.remaining].map((sum, n) => <td key={n} className="r num">{money(String(sum), "TWD")}</td>)}<td colSpan={3} /></tr></tfoot> : null}
   </table></div> : null;
@@ -161,7 +164,7 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
     {ready && reports.state !== "ready" && reports.state !== "forbidden" ? <Failed what={c.yours} /> : null}
     {ready || reported ? <nav className="b4-flt" aria-label={c.status}>{MONEY_FILTERS_V4.filter(item => item.tab !== "yours" || reports.state !== "forbidden").map(item => <Link key={item.tab} href={href(month, item.tab)} aria-current={item.on.includes(tab) ? "page" : undefined} data-testid={`money-tab-${item.label}`}>{c[item.label]} <span className="num">{count(item.tab) ?? "—"}</span></Link>)}</nav> : null}
     {visible.length + loose.length ? <ResponsiveList className="b4-money-list" enabled={wide} wide={table}>
-      <ul className={`b4-list${wide ? " v3-narrow-only" : ""}`}>{loose.map(line => <li key={line.report.id} data-testid={line.other ? "money-other" : "money-report-only"}><div>{looseTitle(line)}{looseStatus(line.report)}</div><div className="b4-sum"><Confirm report={line.report} /></div></li>)}{visible.map(phoneRow)}</ul></ResponsiveList>
+      <ul className={`b4-list${wide ? " v3-narrow-only" : ""}`}>{loose.map(line => <li key={line.report.id} data-testid={line.other ? "money-other" : "money-report-only"}><div>{looseTitle(line)}{looseStatus(line.report)}</div><div className="b4-due"><Confirm report={line.report} /></div></li>)}{visible.map(phoneRow)}</ul></ResponsiveList>
       : none ? <p data-testid="money-empty">{isMoneySummaryTab(tab) && summary ? summary.emptyMonth.replace("{month}", String(Number(month.slice(5)))) : emptyMonth && ready?.counts.all === 0 ? emptyMonth : t("i_empty")}</p> : null}
     {cursor !== undefined || nextCursor || confirms ? <nav className="b4-money-end">{cursor === undefined ? null : <Link className="b4-lk" href={first}>{c.first}</Link>}{nextCursor ? <Link className="b4-lk" href={href(month, tab, nextCursor)}>{c.next}</Link> : null}
       {confirms ? <Link className="b4-lk" href="/m/payments/list">{t("i_nav_inbox")}</Link> : null}</nav> : null}
@@ -175,7 +178,7 @@ export function StaffMoneyV4({ session, month, tab, bills, reports, error, curso
       {line.screenshot ? <ConfirmScreenshot paymentId={line.id} view="history" /> : null}</div></li>)}</ul></>) : null}
     {stopped ? sheet(<LeaseEndHistory data={stopped} locale={locale} />) : null}
     {billHistory?.panel && logged ? sheet(<><p>{displaySampleName(logged.place)}<br /><span className="b4-m">{billName("bill", logged.month, locale)}</span></p>{billHistory.panel}</>) : null}
-    {panel}
+    {panel ? <div className="b4-money-panel">{panel}</div> : null}
     {proxyAudit?.doneOwner ? <RejectedToast param="proxyDone" testId="proxy-toast" message={ownStatusCopy(locale).proxyDone.replace("{屋主}", () => displaySampleName(proxyAudit.doneOwner!))} /> : null}
     {/* The toasts and the panels keep their 3.0 parts; shell.css gives them the 4.0 look. */}
     {/* eslint-disable-next-line @next/next/no-css-tags */}
