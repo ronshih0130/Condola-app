@@ -8,7 +8,7 @@ import test, { type TestContext } from "node:test";
 import { webkit, type Page } from "playwright";
 import { lineTenantCopy } from "../../i18n/line-tenant";
 import { launchMountedBrowser, mountedBrowserAvailable } from "../mounted-browser";
-import { lineEntryPanel, type PortalBootstrap } from "./entry";
+import { createUnifiedLiffHandlers, lineEntryPanel, type EntryAdmission, type PortalBootstrap } from "./entry";
 import { handoffLiffUrl } from "./handoff-pushes";
 import { parseLiffSelectors } from "./liff-url";
 import { LineError, verifyLoginClaims, type LinePersona } from "./login-token";
@@ -56,6 +56,13 @@ const matters: [string, LinePersona, string, string, "" | "flow" | "invite" | "j
  ["the helper's sheet", "tenant", `/liff/sheet?${new URLSearchParams({ portal: "tenant", org, next: sheet })}`, sheet, ""],
 ];
 
+/** What the page carries for the ways that end without a sign-in, from the page itself. */
+async function panels() {
+ const served = await createUnifiedLiffHandlers({ admission: async () => ({ channel: { liff_id: liffId }, scopes: [] }) as unknown as EntryAdmission }).GET(new Request(origin + "/liff"));
+ const { fallbackPanel, incompletePanel, incompleteJoinPanel, loadFailedPanel } = JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(await served.text())![1]);
+ return { fallbackPanel, incompletePanel, incompleteJoinPanel, loadFailedPanel };
+}
+
 /** One browser. `member` is the LINE account that belongs to the company; `line.who` the one that answers at LINE. */
 async function browserOf(t: TestContext, engine: string, inLine = false) {
  const launched = engine === "chromium" ? await launchMountedBrowser() : await webkit.launch({ timeout: 60000 });
@@ -70,8 +77,8 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
   if (url.origin === origin) {
    const body = request.postData() ? JSON.parse(request.postData()!) as Record<string, string> : {};
    if (path === "/liff" || path === "/liff/sheet") server.opened++;
-   if (path === "/liff" || path === "/liff/sheet") return html(`<meta charset="utf-8"><main id="line-panel"></main><script type="application/json" id="line-bootstrap">${JSON.stringify({ unified: true, liffId, csrf: "proof", ...(path === "/liff/sheet" ? { entry: "sheet" } : {}), incompletePanel: `<p id="line-status" role="status">${copy.incomplete}</p><button type="button" id="line-again">${copy.login}</button><a href="/login">${copy.fallback}</a>`, incompleteJoinPanel: `<p id="line-status" role="status">${copy.incompleteLineOnly}</p><button type="button" id="line-again">${copy.login}</button>`,
-    fallbackPanel: `<a href="/login">${copy.fallback}</a><p id="line-status" role="status">${copy.unavailable}</p>`, loadFailedPanel: "<p>load failed</p>" })}</script><script src="/line-bootstrap.js"></script>`);
+   if (path === "/liff" || path === "/liff/sheet") return html(`<meta charset="utf-8"><link rel="stylesheet" href="/line-bootstrap.css"><main id="line-panel"></main><script type="application/json" id="line-bootstrap">${JSON.stringify({ unified: true, liffId, csrf: "proof", ...(path === "/liff/sheet" ? { entry: "sheet" } : {}), ...await panels() })}</script><script src="/line-bootstrap.js"></script>`);
+   if (path === "/line-bootstrap.css") return route.fulfill({ contentType: "text/css", body: readFileSync("public" + path, "utf8") });
    if (path === "/line-bootstrap.js" || path === "/line-liff-sdk.js") return route.fulfill({ contentType: "text/javascript", body: readFileSync("public" + path, "utf8") });
    if (!path.startsWith("/api/")) return html("<main>page</main>");
    const answer = async () => {
@@ -122,7 +129,8 @@ type At = Awaited<ReturnType<typeof browserOf>>;
 const open = (page: Page, url: string) => page.goto(origin + "/liff" + new URL(url).search);
 const ended = async (page: Page, target: string) => { await page.waitForURL(origin + target); assert.equal(await page.locator("main").innerText(), "page"); };
 const status = async (page: Page, text: string) => { await page.locator("#line-status:visible").waitFor(); assert.equal(await page.locator("#line-status").innerText(), text); assert.deepEqual(await page.locator('a[href="/login"]').allInnerTexts(), text === copy.incompleteLineOnly ? [] : [copy.fallback]);
- assert.equal(await page.locator("#line-again").count(), text === copy.unavailable ? 0 : 1); };
+ // The one thing to press is solid.
+ assert.deepEqual(await page.locator("#line-again").evaluateAll(all => all.map(one => getComputedStyle(one).backgroundColor)), text === copy.unavailable ? [] : ["rgb(20, 50, 92)"]); };
 /** Signed in to LINE here, more than an hour ago. */
 async function longAgo({ page, line, calls }: At) {
  await open(page, link("rent reminder")[2]); await ended(page, home.tenant); assert.equal(line.asked, 1);
