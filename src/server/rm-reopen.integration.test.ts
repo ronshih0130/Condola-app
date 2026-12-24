@@ -824,8 +824,13 @@ test("PLT-55-AC5: the existing B120 delivery admits a reopen with handoff ON and
     assert.equal((await reopen(f)).status, "reopened");
     const [row, duplicate] = await reopenBells(f);
     assert.ok(!duplicate && row.bell === null);
-    const recipients = (await db.query(`SELECT q.recipient_id FROM app.b120_pending($1,false,100) q
-      JOIN app.b120_handoff_recipients r ON r.org_id=$1 AND r.id=q.recipient_id WHERE r.event_id=$2`, [ORG_ID, row.event])).rows;
+    // Spec-Change: PLT-55 / G4: LINE isn't asked about a reopening yet and nobody gets an Email, so the message ends with the save.
+    const deliveries = async () => (await db.query(`SELECT d.status,d.recipient_id FROM app.b120_handoff_deliveries d
+      JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id WHERE r.org_id=$1 AND r.event_id=$2`, [ORG_ID, row.event])).rows;
+    assert.deepEqual((await deliveries()).map(d => d.status), ["suppressed"]);
+    await db.query(`UPDATE app.b120_handoff_deliveries d SET status='pending',reason=NULL,checked=true,close_at=clock_timestamp()+interval '1 day'
+      FROM app.b120_handoff_recipients r WHERE r.org_id=d.org_id AND r.id=d.recipient_id AND r.org_id=$1 AND r.event_id=$2`, [ORG_ID, row.event]);
+    const recipients = await deliveries();
     assert.equal(recipients.length, 1);
     // Inspect the existing SQL context and both approved renderers without running a worker.
     await db.query("BEGIN");

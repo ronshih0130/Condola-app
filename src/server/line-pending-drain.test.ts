@@ -12,10 +12,12 @@ test("G4 / PLT-55 the operator pin covers the exact drain migration", () => {
   assert.ok(doc.includes("raw SHA-256 of `" + path.split("/").at(-1) + "` against `" + digest + "`"));
 });
 
-test("PLT-55 H3 both LINE rechecks bind the pending claim before dispatch", () => {
+// Spec-Change: PLT-55 / G4: one worker is left here. The LINE-only one is replaced by app.line_now_start, which takes the message's
+// own row before every request (line-send-now.integration.test.ts).
+test("PLT-55 H3 the LINE recheck binds the pending claim before dispatch", () => {
   const worker = readFileSync("src/server/line/handoff-pushes.ts", "utf8");
   const hooks = worker.split("authorize: async c => {").slice(1);
-  assert.equal(hooks.length, 2);
+  assert.equal(hooks.length, 1);
   for (const hook of hooks) {
     const body = hook.split("} });")[0];
     assert.match(body, /pendingHandoff\(c, orgId, row.recipient_id, ctx.claimId, envV2/);
@@ -100,16 +102,18 @@ test("Gate b G4 / PLT-55 maintenance has a closed write and application call inv
   assert.doesNotMatch(code, /SKIP LOCKED/i);
 });
 
-test("PLT-55 H3 both worker paths fail closed on false or absent claim authority", async () => {
+// Spec-Change: PLT-55 / G4: the LINE-only path is gone. Its messages go out through line-now.ts, where only the answer
+// "go" of app.line_now_start leads to a request (line/line-now.test.ts, "only go asks LINE").
+test("PLT-55 H3 the worker fails closed on false or absent claim authority", async () => {
   const { load } = await import("./line/test-first-release-events");
   const row = { claim_id: "claim", recipient_id: "recipient", kind: "payment_confirmed", persona: "tenant" };
   const context = { ...row, claimId: row.claim_id, notificationId: "notice", vars: { month: "12", amount_minor: "100" },
     locale: "zh-TW", company: "Fixture", contactId: "contact", channelId: "channel", linkId: "link",
     liffId: "legacy", destination: "/t/payments" };
-  for (const lineOnly of [true, false]) for (const ok of [true, false, null]) {
+  for (const ok of [true, false, null]) {
     const calls: unknown[] = [];
     const client = { query: async (sql: string, args?: unknown[]) => {
-      if (/b120_pending_line|f14_b120_pending/.test(sql)) return { rows: [row] };
+      if (/f14_b120_pending/.test(sql)) return { rows: [row] };
       if (sql.includes("b120_context")) return { rows: [{ context }] };
       if (sql.includes("app.active_org_id")) calls.push(args);
       if (sql.includes("app.b120_line_authorized")) {
@@ -126,11 +130,10 @@ test("PLT-55 H3 both worker paths fail closed on false or absent claim authority
     });
     const outcomes = await worker.runHandoffPushes("org", {
       env: { BRAND_V2: "true", LINE_PLATFORM_ENABLED: "true" },
-      lineOnlyKinds: lineOnly ? new Set([row.kind]) : undefined,
       transport: { push: async () => assert.fail("unexpected transport") },
       resolveRecipient: async () => ({ to: "fixture", identityPepper: "fixture" }),
     });
-    assert.deepEqual(calls, [["org"], ["org", row.recipient_id, row.claim_id, true, lineOnly ? ["line_rent_push"] : []]]);
+    assert.deepEqual(calls, [["org"], ["org", row.recipient_id, row.claim_id, true]]);
     assert.deepEqual(outcomes, [{ claimId: row.claim_id, status: ok ? "ok" : "off" }]);
   }
 });

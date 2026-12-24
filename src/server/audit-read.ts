@@ -438,6 +438,8 @@ export type AuditView = {
   other: boolean;
   masked: boolean;
   reason: string;
+  /** Our own code word instead of somebody's text: the label to show, and `reason` is empty. */
+  reasonKey: string | null;
   recordKey: string;
   recordText: string;
   href: string | null;
@@ -445,12 +447,19 @@ export type AuditView = {
   when: string;
 };
 
+/** Written by the program, not by a person. A code word that isn't listed here shows nothing. */
+const REASON_LABELS: Record<string, string> = {
+  operator_drain: "i_audit_r_operator_drain", operator_settle: "i_audit_r_operator_settle",
+};
+const REASON_CODE = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
+
 export function presentAudit(row: RawAudit, hit: RecordHit | null): AuditView {
   const name = maskAuditText(row.actor_name || "").text;
   const changes = summarizeChanges(row.changed_cols);
   const rawReason = row.event_type === "m176_payee_change" && row.table_name === "bank_accounts"
     ? maskHistoricalPayeeChangeLine(row.reason ?? "") : row.reason || "";
-  const redundant = rawReason === row.event_type || rawReason === row.action || (row.table_name === "auth_events" && rawReason === row.row_id);
+  const code = REASON_CODE.test(rawReason);
+  const redundant = code || rawReason === row.event_type || rawReason === row.action || (row.table_name === "auth_events" && rawReason === row.row_id);
   const maskedReason = maskAuditText(redundant ? "" : rawReason);
   const leftover = maskedReason.text.replace(/•/g, "").trim();
   const record = resolveRecord(row.table_name, row.row_id, hit);
@@ -463,6 +472,7 @@ export function presentAudit(row: RawAudit, hit: RecordHit | null): AuditView {
     other: changes.other,
     masked: changes.masked || maskedReason.masked,
     reason: leftover ? maskedReason.text : "",
+    reasonKey: code && Object.hasOwn(REASON_LABELS, rawReason) ? REASON_LABELS[rawReason] : null,
     recordKey: record.recordKey,
     recordText: record.recordText,
     href: record.href,

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import { handoffTransaction } from "./handoff-policy";
 import { readLineConfig, type LineEnv } from "./config";
-import type { LineMessage, LineTransport, PushOutcome, PushPreparation, PushRequest } from "./transport";
+import type { LineAnswer, LineMessage, LineTransport, PushOutcome, PushPreparation, PushRequest } from "./transport";
 import { providerUserHash } from "./webhook";
 import { bindFirstReleaseLinePolicy, FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 
@@ -94,6 +94,21 @@ export function submitOwnerReminderPush(transport: Pick<LineTransport, "push">, 
   eventKind: string | null, prepared?: PreparedPush) {
   return boundedPush(transport, { ...request, persona: "owner", claimId: request.headers["X-Line-Retry-Key"] },
     LINE_TRANSPORT_TIMEOUT_MS, eventKind, "opr", prepared);
+}
+/** PLT-55: the one question to LINE of line-now.ts, which has taken the place and written it down before. Never throws. */
+export async function askLineNow(transport: Pick<LineTransport, "push" | "ask">, request: PushRequest, event: { kind: string; persona: string },
+  timeoutMs: number): Promise<LineAnswer> {
+  const eventKind = event.kind, req = { persona: event.persona }, lane = "shared";
+  if (!isFirstReleaseLineEvent(eventKind, req.persona, lane)) return "settings";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answer: Promise<LineAnswer> = transport.ask ? transport.ask(request) : transport.push(request).then(({ status }) =>
+      status === "accepted" || status === "duplicateAccepted" ? "accepted" : status === "failed" ? "refused" : "unclear");
+    return await Promise.race([answer, new Promise<LineAnswer>(resolve => {
+      timer = setTimeout(() => resolve("unclear"), Math.min(timeoutMs, LINE_TRANSPORT_TIMEOUT_MS));
+    })]);
+  } catch { return "unclear"; }
+  finally { if (timer) clearTimeout(timer); }
 }
 /** Business caller authorizes notification scope. There are no legacy producer callers in slice 1. */
 /** B-039: business re-authorization inside the dispatcher's decision transaction (after replay checks,

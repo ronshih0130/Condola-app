@@ -28,7 +28,7 @@ export function AuditRows({ entries, t, testId }: { entries: AuditView[]; t: T; 
                 {entry.fields.length ? <div className="small muted">{entry.fields.map((key) => t(key)).join(t("i_list_sep"))}</div> : null}
                 {entry.other ? <div className="small muted">{t("i_audit_f_other")}</div> : null}
                 {entry.masked ? <div className="small muted">{t("i_audit_masked")}</div> : null}
-                {entry.reason ? <div className="small">{entry.reason}</div> : null}
+                {entry.reasonKey || entry.reason ? <div className="small">{entry.reasonKey ? t(entry.reasonKey) : entry.reason}</div> : null}
               </td>
               <td data-label={t("i_audit_which")}>
                 {entry.href ? <Link href={entry.href}>{record}</Link> : record}

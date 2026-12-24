@@ -15,6 +15,7 @@ import type { Session } from "./types";
 import { FlowError } from "./errors";
 import { cloneTestDatabase } from "./test-database-clone";
 import { asApiRole } from "./esign/line-source-guard.test";
+import { transactionSettings } from "./tx-settings";
 
 const migration = readFileSync(new URL("../../supabase/migrations/20261030151300_partner_agreement_consents.sql", import.meta.url), "utf8");
 const attestationMigration = readFileSync(new URL("../../supabase/migrations/20261030151301_partner_consent_attestation.sql", import.meta.url), "utf8");
@@ -448,7 +449,8 @@ test("AC4 concurrency: admin suspended while signing is refused or serialized", 
     // Explicitly reproduce svcOn(): no additional org/GUC scope is implicit.
     await a.query(
       // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
-      `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`,
+      // Spec-Change: PLT-55 / G4: every own transaction says our LINE switch too (src/server/tx-settings.ts).
+      `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), ${transactionSettings()}`,
       [user],
     );
     await asApiRole(a, "service_role");
