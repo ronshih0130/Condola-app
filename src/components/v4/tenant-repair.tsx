@@ -53,8 +53,8 @@ function rowLine(repair: TenantRepairRow, visits: readonly TenantVisit[], locale
  * wave3 t-list, t-shared, t-empty: what is open, then what was. 「新增報修」 is a page of its own. The repairs of the others on
  * the lease show their category, stage and agreed time, and open nothing (PLT-60-AC14f-4).
  */
-export function TenantRepairListV4({ view, visits, locale, company, message, canReport, group }: {
-  view: List; visits: readonly TenantVisit[]; locale: Locale; company: string; message: string | null; canReport: boolean; group: boolean;
+export function TenantRepairListV4({ view, visits, locale, company, message, canReport, group, sent = false }: {
+  view: List; visits: readonly TenantVisit[]; locale: Locale; company: string; message: string | null; canReport: boolean; group: boolean; /** Sent, but the repair itself can't be opened here. */ sent?: boolean;
 }) {
   const t = makeT(locale), copy = brandV3TenantLeaseRepairCopy(locale).repair, copy4 = brandV4TenantCopy(locale);
   const shared = view.shared ?? [], empty = !view.repairs.length && !shared.length;
@@ -73,6 +73,7 @@ export function TenantRepairListV4({ view, visits, locale, company, message, can
   return <Page view="list">
     <div className="b4-ttl"><h1 className="b4-h1">{copy.title}</h1>{empty ? null : add}</div>
     {message ? <p className="b4-note danger" role="alert" data-testid="error-banner">{message}</p> : null}
+    {sent ? <p className="b4-note" role="status" data-testid="repair-sent">{t("i_repair_success_alone")}</p> : null}
     {empty ? <div className="b4-empty" data-testid="repair-tenant-empty"><p className="b4-say">{t("i_repair_tenant_empty")}</p>
       {canReport ? <p className="b4-m">{t("i_repair_tenant_empty_hint")}</p> : null}{add}</div> : null}
     {part(copy4.openRepairs, false)}

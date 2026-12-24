@@ -162,6 +162,7 @@ test("which address shows the form: 新增報修 and the group's link do; a sent
   const group = await start({ new: "helper" }, { helper: { leaseId: "l", draftId: "d", draft: { category: "", title: "冷氣：不冷", description: "", visit: "", slots: [], requestId: "" } } });
   assert.match(group, /name="from" value="helper"/); assert.match(group, /name="helperDraft" value="d"/); assert.match(group, /value="冷氣：不冷"/);
   for (const params of [{}, { done: "1", new: "helper" }, { id, new: "1" }, { error: "errors.generic" }]) assert.match(await start(params), /data-view="list"/, JSON.stringify(params));
+  assert.match(await start({ done: "1" }), /role="status"[^>]*>報修已送出，你可以在「報修」查看進度。/);
   const closed = await start({ new: "helper" }, { closed: true });
   assert.match(closed, /data-view="list"/); assert.doesNotMatch(closed, /新增報修/);
   assert.match(await start({ error: "errors.required" }, {}, {}), /data-view="new".*還有必填欄位沒有填/, "without the visit times the form's own error comes back to the form");

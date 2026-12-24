@@ -27,7 +27,7 @@ export async function TenantRepairStartV4({ view, session, leaseId, company, par
   const refusedForm = !view.visitsOn && Boolean(params.error) && params.error !== "errors.notFound";
   if (!closed && !params.id && !params.done && (params.new || refusedForm)) return <TenantRepairNewV4 locale={session.locale} leaseId={leaseId} group={group} message={message} words={labels} visitsOn={Boolean(view.visitsOn)}
     prefill={helper?.draft ?? undefined} helperDraft={helper?.draftId} requestId={globalThis.crypto.randomUUID()} create={actionTenantRepairV3} ticket={ticket} />;
-  return <TenantRepairListV4 view={view} visits={await openVisits(session, leaseId, view)} locale={session.locale} company={company} message={message} canReport={!closed} group={group} />;
+  return <TenantRepairListV4 view={view} visits={await openVisits(session, leaseId, view)} locale={session.locale} company={company} message={message} canReport={!closed} group={group} sent={Boolean(params.done)} />;
 }
 
 /** `/t/repair?id=`: one repair of the tenant's own. */
