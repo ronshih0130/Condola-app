@@ -27,6 +27,17 @@ export const paymentCopyNoMonthEn = {
   "payment_confirmed": "{company} has confirmed your payment of NT${amount}.",
   "payment_rejected": "{company} couldn't confirm your payment report. Please check the reason."
 } as const;
+/** OWN-38-AC6, AC9, line-push-v1-strings.md section 1 (PROPOSED, 2026-12-23): the owner decided on the payment. LINE only. */
+export const ownerPaymentResultCopy = {
+  "zh-TW": {
+    payment_confirmed: { oneMonth: "屋主已確認你 {month} 月的繳款 NT${amount}。", noMonth: "屋主已確認你的繳款 NT${amount}。" },
+    payment_rejected: { oneMonth: "屋主未能確認你 {month} 月的繳款回報，請查看原因。", noMonth: "屋主未能確認你的繳款回報，請查看原因。" },
+  },
+  en: {
+    payment_confirmed: { oneMonth: "The owner has confirmed your {month} payment of NT${amount}.", noMonth: "The owner has confirmed your payment of NT${amount}." },
+    payment_rejected: { oneMonth: "The owner couldn't confirm your payment report for {month}. Please check the reason.", noMonth: "The owner couldn't confirm your payment report. Please check the reason." },
+  },
+} as const;
 export const eventCopy = {
   "payment_confirmed": {
     "subject": "繳款回報已確認",

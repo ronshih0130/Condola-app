@@ -139,6 +139,9 @@ const OUTBOUND = ["app.b005_resend_requests", "app.b010_payment_commands", "app.
   "app.b039_dispatch_events", "app.b136_rent_event_owners", "app.b136_rent_admissions", "app.b120_handoff_deliveries", "app.b120_handoff_events", "app.b120_handoff_recipients", "public.deliveries", "public.email_log",
   "public.line_push_usage", "public.notifications"];
 /** The only tables the quiet 不通過 with the bell may change: the payment, its audit row and the B-028 bell rows (plus their usage meter). */
+/** One LINE message of the send-at-once lane: the event, its receiver and the message. */
+const HANDOFF = ["app.b120_handoff_events", "app.b120_handoff_recipients", "app.b120_handoff_deliveries"];
+const SEND_WRITES = ["app.b120_handoff_deliveries", "app.b033_org_push_budgets", "app.b033_push_reservations", "public.line_push_usage", "public.notifications", "public.deliveries"];
 const BELL_WRITES = ["app.b017_center_resolutions", "app.b017_occurrences", "app.b028_center_events", "app.b028_center_recipients", "app.usage_events", "public.audit_log", "public.payments"];
 
 // ---- fixtures ---------------------------------------------------------------------------------------------------------
@@ -165,6 +168,11 @@ async function lease(orgId = ORG_ID) {
   const inv = (await db.query<{ id: string }>("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD','2090-04-05','2090-04-01','open') RETURNING id::text", [orgId, p, l, randomUUID()])).rows[0].id;
   await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',100000,100000)", [orgId, inv]);
   return { payer, co, lease: l };
+}
+/** The decision made exactly one LINE message, and it is the payer's. */
+async function oneLineMessage(payment: string, contact: string) {
+  assert.deepEqual((await db.query(`SELECT r.contact_id::text,r.persona FROM app.b120_handoff_events e JOIN app.b120_handoff_recipients r ON r.org_id=e.org_id AND r.event_id=e.id
+    WHERE e.source_id=$1 AND e.kind IN ('payment_confirmed','payment_rejected')`, [payment])).rows, [{ contact_id: contact, persona: "tenant" }]);
 }
 const report = async (s: Session, leaseId: string) => (await recordPayment(s, { leaseId, amountMajor: 500, paidOn: "2026-04-03", last5: "12345", reference: "" })).paymentId;
 /** The persona's bell rows, 3.0 list and legacy list. The bell must admit the session (a refusal would prove nothing). */
@@ -297,7 +305,6 @@ test("J3 bell P56 v2 ON: with every send flag and gate ON, quiet rejection sends
       const diff = changed(before, after);
       t.diagnostic(`v2 ON, bell=${withBell}: tables changed: ${diff.join(", ")}`);
       const SOURCE = ["app.b010_source_events", "app.b017_old_source_transactions"];
-      const HANDOFF = ["app.b120_handoff_events", "app.b120_handoff_recipients", "app.b120_handoff_deliveries"];
       const allowed = [...SOURCE, ...HANDOFF, ...(withBell ? BELL_WRITES : ["public.payments", "public.audit_log", "app.usage_events"])];
       for (const table of OUTBOUND) assert.ok(before.has(table), `${table} exists`);
       assert.deepEqual(diff.filter(table => OUTBOUND.includes(table) && !SOURCE.includes(table)).sort(), [...HANDOFF].sort(), "only B-120 queues changed");
@@ -336,7 +343,6 @@ test("J3 bell P56 v2 ON: with every send flag and gate ON, quiet rejection sends
         JOIN app.b120_handoff_deliveries d ON d.org_id=r.org_id AND d.recipient_id=r.id
         WHERE e.org_id=$1 AND e.source_id=$2 AND e.kind='payment_rejected'`, [ORG_ID,id])).rows;
       assert.deepEqual(sent, [{contact_id:f.payer.contact,status:"sent"}]);
-      const SEND_WRITES = ["app.b120_handoff_deliveries", "app.b033_org_push_budgets", "app.b033_push_reservations", "public.line_push_usage", "public.notifications", "public.deliveries"];
       assert.deepEqual(changed(after, await fingerprint()).filter(table => OUTBOUND.includes(table) && !SEND_WRITES.includes(table)), [], "pull workers write only B-120 LINE delivery tables");
       assert.deepEqual(await rejectReport(manager, { paymentId: id, reason: "Retry" }, { bell: withBell }), { ok: true });
       assert.equal((await db.query("SELECT 1 FROM app.b010_source_events WHERE payment_id=$1", [id])).rowCount, 1);
@@ -399,7 +405,7 @@ async function expectReminderClosure(paymentId: string, ownerContact: string) {
   };
 }
 
-test("OWN-38-AC9 P56: all send flags ON, collecting owner quietly rejects with zero outbound", async t => {
+test("OWN-38-AC9 P56: all send flags ON, collecting owner rejects: one LINE message for the payer, no Email", async t => {
   const on=await allSendFlagsOn(true);
   await setOwnerPaymentFlags(db,true);
   try {
@@ -426,10 +432,12 @@ test("OWN-38-AC9 P56: all send flags ON, collecting owner quietly rejects with z
       await assertRemindersClosed();
       const after=await fingerprint(),diff=changed(before,after);
       t.diagnostic(`OWN-38 AC9 tables changed: ${diff.join(", ")}`);
-      const allowed=[...BELL_WRITES,"app.b010_source_events","app.b017_old_source_transactions","app.b062_rejection_actors","app.owner_payment_reminders"];
+      // Spec-Change: OWN-38-AC6, AC9 (CoS 12/24): the payer gets one LINE message about the owner's decision; nothing else goes out.
+      const allowed=[...BELL_WRITES,...HANDOFF,"app.b010_source_events","app.b017_old_source_transactions","app.b062_rejection_actors","app.owner_payment_reminders"];
       for(const table of OUTBOUND)assert.ok(before.has(table),`${table} exists`);
       assert.deepEqual(diff.filter(table=>!allowed.includes(table)),[]);
-      assert.deepEqual(diff.filter(table=>OUTBOUND.includes(table) && table !== "app.b010_source_events"),[]);
+      assert.deepEqual(diff.filter(table=>OUTBOUND.includes(table) && table !== "app.b010_source_events").sort(),[...HANDOFF].sort());
+      await oneLineMessage(id,f.payer.contact);
       const events=(await db.query<{id:string;kind:string;source:string;actor_id:string}>("SELECT id::text,kind,source,actor_id::text FROM app.b010_source_events WHERE org_id=$1 AND payment_id=$2",[ORG_ID,id])).rows;
       assert.equal(events.length,1);
       assert.deepEqual([events[0].kind,events[0].source,events[0].actor_id],["payment_rejected","payment_result_in_app_only",owner.session.userId]);
@@ -441,7 +449,7 @@ test("OWN-38-AC9 P56: all send flags ON, collecting owner quietly rejects with z
       assert.ok(!(await db.query<{event_id:string}>("SELECT event_id::text FROM app.b037_pending(clock_timestamp(),200)")).rows.some(e=>e.event_id===events[0].id));
       await runSenders(spies);
       assert.deepEqual(spies,drained,"no additional email, LINE, SMS, resolver or network activity");
-      assert.deepEqual(changed(after,await fingerprint()).filter(table=>OUTBOUND.includes(table)),[]);
+      assert.deepEqual(changed(after,await fingerprint()).filter(table=>OUTBOUND.includes(table) && !SEND_WRITES.includes(table)),[]);
       await setFlags(["brand_v3"],false);
       assert.equal((await db.query("SELECT app.b037_enabled($1) AS enabled",[ORG_ID])).rows[0].enabled,true);
       const beforeClaim=await fingerprint();
@@ -457,7 +465,7 @@ test("OWN-38-AC9 P56: all send flags ON, collecting owner quietly rejects with z
   }
 });
 
-test("OWN-38-AC6: all send flags ON, collecting owner confirms with zero outbound", async t => {
+test("OWN-38-AC6: all send flags ON, collecting owner confirms: one LINE message for the payer, no Email", async t => {
   const on=await allSendFlagsOn(true);
   await setOwnerPaymentFlags(db,true);
   try {
@@ -494,11 +502,13 @@ test("OWN-38-AC6: all send flags ON, collecting owner confirms with zero outboun
       // and payer's in-app bell may change. The two B010 tables are not queues:
       // verify their exact owner-direct receipt and in-app-only source below.
       const confirmationRecords=["app.b010_payment_confirmations","app.b010_source_events"];
-      const allowed=[...BELL_WRITES,...confirmationRecords,"app.b017_old_source_transactions","app.m176_payment_attributions","app.owner_month_guards","app.owner_payment_reminders",
+      // Spec-Change: OWN-38-AC6, AC9 (CoS 12/24): the payer gets one LINE message about the owner's decision; nothing else goes out.
+      const allowed=[...BELL_WRITES,...HANDOFF,...confirmationRecords,"app.b017_old_source_transactions","app.m176_payment_attributions","app.owner_month_guards","app.owner_payment_reminders",
         "public.invoices","public.payment_allocations","public.ledger_transactions","public.ledger_entries"];
       for(const table of OUTBOUND)assert.ok(before.has(table),`${table} exists`);
       assert.deepEqual(diff.filter(table=>!allowed.includes(table)),[]);
-      assert.deepEqual(diff.filter(table=>OUTBOUND.includes(table) && !confirmationRecords.includes(table)),[]);
+      assert.deepEqual(diff.filter(table=>OUTBOUND.includes(table) && !confirmationRecords.includes(table)).sort(),[...HANDOFF].sort());
+      await oneLineMessage(id,f.payer.contact);
       assert.deepEqual((await db.query("SELECT status::text FROM public.payments WHERE id=$1",[id])).rows,[{status:"confirmed"}]);
       assert.deepEqual((await db.query("SELECT status::text,balance_minor::text FROM public.invoices WHERE id=$1",[preview.plan[0].invoiceId])).rows,[{status:"paid",balance_minor:"0"}]);
       assert.deepEqual((await db.query("SELECT confirmed_via,actor_user_id::text FROM app.b010_payment_confirmations WHERE org_id=$1 AND payment_id=$2",[ORG_ID,id])).rows,[{confirmed_via:"owner_direct",actor_user_id:owner.session.userId}]);
@@ -510,7 +520,7 @@ test("OWN-38-AC6: all send flags ON, collecting owner confirms with zero outboun
       assert.ok(!(await db.query<{event_id:string}>("SELECT event_id::text FROM app.b037_pending(clock_timestamp(),200)")).rows.some(e=>e.event_id===events[0].id));
       await runSenders(spies);
       assert.deepEqual(spies,drained,"no additional email, LINE, SMS, resolver or network activity");
-      assert.deepEqual(changed(after,await fingerprint()).filter(table=>OUTBOUND.includes(table)),[]);
+      assert.deepEqual(changed(after,await fingerprint()).filter(table=>OUTBOUND.includes(table) && !SEND_WRITES.includes(table)),[]);
       await setFlags(["brand_v3"],false);
       const beforeClaim=await fingerprint();
       assert.equal((await db.query("SELECT app.b037_enabled($1) AS enabled",[ORG_ID])).rows[0].enabled,true);
@@ -590,8 +600,10 @@ test("OWN-38-AC9 P56: owner rejects an ended-lease report with all send flags ON
       const after = await fingerprint(), diff = changed(before, after);
       t.diagnostic(`OWN-38 AC9 ended lease tables changed: ${diff.join(", ")}`);
       for (const table of OUTBOUND) assert.ok(before.has(table), `${table} exists`);
-      const allowed = [...BELL_WRITES, "app.b010_source_events", "app.b017_old_source_transactions", "app.b062_rejection_actors", "app.owner_payment_reminders"];
-      assert.deepEqual(diff.filter(table => OUTBOUND.includes(table) && table !== "app.b010_source_events"), [], "no LINE, email, SMS or other outbound table changed");
+      // Spec-Change: OWN-38-AC6, AC9 (CoS 12/24): the payer gets one LINE message about the owner's decision; nothing else goes out.
+      const allowed = [...BELL_WRITES, ...HANDOFF, "app.b010_source_events", "app.b017_old_source_transactions", "app.b062_rejection_actors", "app.owner_payment_reminders"];
+      assert.deepEqual(diff.filter(table => OUTBOUND.includes(table) && table !== "app.b010_source_events").sort(), [...HANDOFF].sort(), "one LINE message, no email, SMS or other outbound table changed");
+      await oneLineMessage(id, f.payer.contact);
       assert.deepEqual(diff.filter(table => !allowed.includes(table)), [], "no invoice, allocation, ledger, balance or other financial table changed");
       assert.deepEqual((await db.query("SELECT kind,source,actor_id::text FROM app.b010_source_events WHERE org_id=$1 AND payment_id=$2", [ORG_ID, id])).rows,
         [{ kind: "payment_rejected", source: "payment_result_in_app_only", actor_id: owner.session.userId }]);
@@ -612,7 +624,7 @@ test("OWN-38-AC9 P56: owner rejects an ended-lease report with all send flags ON
       });
       await runSenders(spies);
       assert.deepEqual(spies, drained, "no additional LINE, email, SMS, resolver or network activity");
-      assert.deepEqual(changed(after, await fingerprint()).filter(table => OUTBOUND.includes(table)), [], "pull workers leave outbound tables unchanged");
+      assert.deepEqual(changed(after, await fingerprint()).filter(table => OUTBOUND.includes(table) && !SEND_WRITES.includes(table)), [], "the run writes only the LINE message's own tables");
     }));
   } finally {
     await setOwnerPaymentFlags(db, false);
