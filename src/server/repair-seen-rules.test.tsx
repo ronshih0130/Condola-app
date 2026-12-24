@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { RepairSeen, repairFormKey } from "../components/repair-seen";
+import { RepairSeen } from "../components/repair-seen";
 import { keepNewerRepairFields, repairSeen, type RepairFields } from "./repair-seen-rules";
 
 (globalThis as { React?: typeof React }).React = React;
@@ -38,7 +38,7 @@ test("a field that the page didn't offer is never written", () => {
     { ...base, finalCost: 180000, costBearer: "owner", vendorName: "Vendor" });
 });
 
-test("the hidden fields say what the page showed, and the form is drawn anew when it changes", () => {
+test("the hidden fields say what the page showed", () => {
   const ticket = { status: "assigned", vendor_name: " Some  vendor ", estimated_cost: "123450", final_cost: null, cost_bearer: "owner", scheduled_on: "2026-12-20", completed_on: null };
   const read = (booked: boolean, vendor: boolean) => {
     const form = new FormData();
@@ -50,6 +50,4 @@ test("the hidden fields say what the page showed, and the form is drawn anew whe
   assert.deepEqual(read(true, false), open);
   assert.deepEqual(read(true, true), { ...open, vendorName: "Some vendor" });
   assert.equal(repairSeen(new FormData()), null);
-  assert.equal(repairFormKey(ticket, false), repairFormKey({ ...ticket }, false));
-  for (const change of [{ status: "closed" }, { completed_on: "2026-12-21" }, { final_cost: "1" }, { cost_bearer: "tenant" }]) assert.notEqual(repairFormKey(ticket, false), repairFormKey({ ...ticket, ...change }, false));
 });

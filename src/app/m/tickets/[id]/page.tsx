@@ -6,7 +6,7 @@ import { makeT } from "@/i18n";
 import { RepairPayerNote, RepairPostExpense } from "@/components/repair-post-expense";
 import { RepairCostBooked, type BookedRepairCost } from "@/components/repair-cost-booked";
 import { RepairSaved } from "@/components/repair-saved";
-import { RepairSeen, repairFormKey } from "@/components/repair-seen";
+import { RepairSeen } from "@/components/repair-seen";
 import { RepairThread } from "@/components/repair-thread";
 import { VendorDispatch } from "@/components/vendor-dispatch";
 import { ErrorBanner, PageHeader, statusKey } from "@/components/ui";
@@ -160,7 +160,7 @@ async function TicketDetailBody({
       </p>
       {ticket.description ? <p>{ticket.description}</p> : null}
       <div className="grid2">
-        <form key={repairFormKey(ticket, Boolean(booked), !brandV3)} className="card pad" action={canWrite ? actionSaveRepair : undefined} data-testid="repair-record">
+        <form className="card pad" action={canWrite ? actionSaveRepair : undefined} data-testid="repair-record">
           <input type="hidden" name="ticketId" value={ticket.id} />
           <RepairSeen ticket={ticket} booked={Boolean(booked)} vendor={!brandV3} />
           <div className="fg">

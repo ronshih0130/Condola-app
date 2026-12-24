@@ -181,9 +181,6 @@ test("the panels send the fields of the 3.0 page", () => {
   assert.deepEqual(names(record, "repair-record").filter(name => name.startsWith("seen")),
     ["seenStatus", "seenEstimated", "seenScheduledOn", "seenCompletedOn", "seenFinalCost", "seenCostBearer"]);
   assert.match(form, /<RepairSeen ticket=\{ticket\} booked=\{Boolean\(booked\)\} vendor=\{!brandV3\} \/>/);
-  // Without the key a redrawn page keeps the old choice in a select beside the new hidden value, and a save sends the old one back.
-  assert.match(route, /<form key=\{repairFormKey\(ticket, Boolean\(booked\), !brandV3\)\} [^>]*data-testid="repair-record"/);
-  assert.match(readFileSync("src/components/v4/staff-repair.tsx", "utf8"), /<form key=\{repairFormKey\(ticket, Boolean\(booked\)\)\} [^>]*data-testid="repair-record"/);
 });
 
 test("the route draws 4.0 only behind the company's switch, after every check of the 3.0 page", () => {

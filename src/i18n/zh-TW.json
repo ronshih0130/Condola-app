@@ -1952,7 +1952,7 @@
  "i_cost_done_tenant": "已確認費用，由租客負擔",
  "i_cost_done_split": "已確認費用，屋主負擔 {amount}",
  "i_cost_change": "要更改費用負擔，請先作廢這筆支出，再重新確認費用。",
- "i_repair_changed": "此報修在你開啟頁面後已由他人更新，剛才的修改尚未儲存。請確認目前內容後再修改。",
+ "i_repair_changed": "此筆報修在你開啟頁面後已有變動，因此你的修改未儲存。請先確認目前的內容；如仍需修改，請重新填寫。",
  "i_cost_payer_changed": "費用負擔剛被修改，請確認後再送出。",
  "i_cost_differs": "這筆草稿是 {draft}，報修儲存的實際費用是 {saved}。請先改成相同金額，再核准並記帳。",
  "i_vendor_page_title": "維修工作",

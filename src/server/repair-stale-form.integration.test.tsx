@@ -111,7 +111,7 @@ async function press(action: (form: FormData) => Promise<unknown>, fields: Recor
 const save = (fields: Record<string, string>, typed: Record<string, string> = {}) => press(actionSaveRepair, { ...fields, ...typed });
 const saves = (address: string) => assert.match(address, /\?saved=\d+/);
 const refuses = (address: string) => assert.equal(new URL(address, "http://x").searchParams.get("error"), "errors.repairChanged");
-const sentence = "此報修在你開啟頁面後已由他人更新";
+const sentence = "此筆報修在你開啟頁面後已有變動";
 
 for (const look of designs) {
   test(`${look}: the estimate saved after 指派 keeps 已指派 and the vendor`, async () => {
@@ -226,4 +226,26 @@ test("2.0: the vendor's name is a field there; left alone it keeps a newer vendo
   assert.deepEqual(await stored(ticket), kept);
   saves(await save(await open(ticket), { vendorName: "Synthetic vendor" }));
   assert.equal((await stored(ticket)).vendor, vendor);
+});
+
+test("an archived place takes no new status, date or vendor name from the form, whatever its hidden fields say; the rest is saved as before", async () => {
+  await use("2.0");
+  const ticket = await repair("in_progress"), left = await open(ticket), before = await stored(ticket);
+  const notFound = (address: string) => assert.equal(new URL(address, "http://x").searchParams.get("error"), "errors.notFound");
+  await query("UPDATE properties SET archived_at=clock_timestamp() WHERE id=$1", [property]);
+  try {
+    for (const typed of [{ status: "on_hold" }, { scheduledOn: "2027-01-15" }, { vendorName: "Synthetic vendor" }, { vendorName: "New name" }] as Record<string, string>[]) notFound(await save(left, typed));
+    notFound(await save(left, { seenStatus: "assigned", status: "on_hold" }));
+    assert.deepEqual(await stored(ticket), before);
+    saves(await save(left, { estimated: "900" }));
+    assert.deepEqual(await stored(ticket), { ...before, estimated: "90000" });
+  } finally { await query("UPDATE properties SET archived_at=NULL WHERE id=$1", [property]); }
+});
+
+test("dates in the wrong order are called that when nobody else changed the repair", async () => {
+  await use("3.0");
+  const ticket = await repair("in_progress"), left = await open(ticket), before = await stored(ticket);
+  const address = await save(left, { scheduledOn: "2027-01-15", completedOn: "2027-01-10", status: "resolved" });
+  assert.equal(new URL(address, "http://x").searchParams.get("error"), "errors.date");
+  assert.deepEqual(await stored(ticket), before);
 });

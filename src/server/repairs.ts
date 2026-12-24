@@ -162,8 +162,8 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
       `SELECT status::text, scheduled_on::text, vendor_name, estimated_cost_minor::text, final_cost_minor::text, cost_bearer::text, completed_on::text FROM maintenance_tickets WHERE id=$1 AND org_id=$2`,[ticketId,session.orgId]);
     if (!prior) throw new FlowError("errors.notFound");
     const operative = (row:StoredFields) => {
-      const { status, scheduledOn, vendorName } = onTopOf(row).fields;
-      return Boolean((status!==row.status && !["resolved","closed","cancelled"].includes(status)) || (scheduledOn && scheduledOn!==row.scheduled_on) || (vendorName && vendorName!==(seen ? oneLine(row.vendor_name ?? "") : row.vendor_name ?? "")));
+      const { fields: { status, scheduledOn, vendorName }, touched } = onTopOf(row);
+      return Boolean((status!==row.status && !["resolved","closed","cancelled"].includes(status)) || (scheduledOn && scheduledOn!==row.scheduled_on) || ((!touched || touched.has("vendorName")) && vendorName && vendorName!==(row.vendor_name ?? "")));
     };
     const admitted = operative(prior);
     if (admitted) await admitTicketArchiveAncestry(client,session.orgId,ticketId);
