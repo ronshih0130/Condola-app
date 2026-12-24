@@ -5,7 +5,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { depositTopupView, parseTopupView, recordDepositTopup, type TopupView } from "./mf3-deposit-topup";
-import { TopupError, TopupReadView, TopupStaffView } from "../components/v3/topup/topup";
+import { TopupError, TopupStaffView } from "../components/v3/topup/topup";
 import { TopupDupToast, TopupSheetForm } from "../components/v3/topup/topup-sheet";
 import { brandV3TopupCopy } from "../i18n/lanes/brand-v3-topup";
 import { bigintMinor, checkTopupAmount, dateIn, latestLocalToday, parseTopupAmount, TOPUP_MAX_MINOR, topupDateAllowed, topupDay, topupMinorWithinCap, topupMoney, topupOver, validTopupDate } from "../lib/deposit-topup";
@@ -94,18 +94,6 @@ test("MGT-151-AC1/AC2 staff view: crumb, lead, the shared card, dated entries an
   const none = text(render(<TopupStaffView view={{ ...view("staff"), paidMinor: "0", entries: [] }} locale="zh-TW" />));
   assert.ok(none.includes("應補 NT$3,000・已補 NT$0"));
   assert.ok(!none.includes("收到的補款"));
-});
-
-test("MGT-151-AC1/AC2 tenant and owner: the same version, read only, no button", () => {
-  const staffBody = text(render(<TopupStaffView view={view("staff")} locale="zh-TW" />));
-  for (const kind of ["tenant", "owner"] as const) {
-    const html = render(<TopupReadView view={view(kind)} locale="zh-TW" kind={kind} />), body = text(html);
-    for (const s of ["退租結算", "押金實收NT$24,000", "扣款合計NT$27,000", "應補 NT$3,000・已補 NT$1,000", "11/20NT$1,000"]) {
-      assert.ok(body.includes(s), `${kind} ${s}`); assert.ok(staffBody.includes(s), `staff ${s}`);
-    }
-    assert.doesNotMatch(html, /<button|<form|記錄已收|href=/);
-    assert.ok(!body.includes("林小美"));
-  }
 });
 
 test("MGT-151-AC3/AC5 sheet: required fields, warn over 應補 and still 確定; a failed save keeps input with 「再試一次」", () => {

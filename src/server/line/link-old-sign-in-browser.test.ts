@@ -59,8 +59,8 @@ const matters: [string, LinePersona, string, string, "" | "flow" | "invite" | "j
 /** What the page carries for the ways that end without a sign-in, from the page itself. */
 async function panels() {
  const served = await createUnifiedLiffHandlers({ admission: async () => ({ channel: { liff_id: liffId }, scopes: [] }) as unknown as EntryAdmission }).GET(new Request(origin + "/liff"));
- const { fallbackPanel, incompletePanel, incompleteJoinPanel, loadFailedPanel, reauthCopy } = JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(await served.text())![1]);
- return { fallbackPanel, incompletePanel, incompleteJoinPanel, loadFailedPanel, reauthCopy };
+ const { fallbackPanel, incompletePanel, incompleteJoinPanel, otherAccountPanel, loadFailedPanel, reauthCopy } = JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(await served.text())![1]);
+ return { fallbackPanel, incompletePanel, incompleteJoinPanel, otherAccountPanel, loadFailedPanel, reauthCopy };
 }
 
 /** One browser. `member` is the LINE account that belongs to the company; `line.who` the one that answers at LINE. */
@@ -68,7 +68,7 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
  const launched = engine === "chromium" ? await launchMountedBrowser() : await webkit.launch({ timeout: 60000 });
  t.after(() => launched.close());
  const context = await launched.newContext({ viewport: { width: 390, height: 850 }, userAgent: "iPhone Mobile Safari" });
- const member = person(), line = { who: member, asked: 0, back: "" }, server = { refuse: false, keys: true, used: false, once: false, invite: false, join: false, verified: false, job: false, opened: 0, fault: "" }, asking = { stay: false }, calls: string[] = [], failures: string[] = [];
+ const member = person(), line = { who: member, asked: 0, back: "" }, server = { refuse: false, keys: true, used: false, once: false, invite: false, join: false, verified: false, job: false, other: false, opened: 0, fault: "" }, asking = { stay: false }, calls: string[] = [], failures: string[] = [];
  const checked = (token: string) => verifyLoginClaims(server.refuse ? "not.a.proof" : token, "unused", channel, undefined, Date.now(), server.keys ? certs : noCerts);
  await context.route("**/*", async route => {
   const request = route.request(), url = new URL(request.url()), path = url.pathname;
@@ -81,6 +81,7 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
    if (path === "/line-bootstrap.css") return route.fulfill({ contentType: "text/css", body: readFileSync("public" + path, "utf8") });
    if (path === "/line-liff-sdk.js" && server.fault === "no file") return route.abort();
    if (path === "/line-bootstrap.js" || path === "/line-liff-sdk.js") return route.fulfill({ contentType: "text/javascript", body: readFileSync("public" + path, "utf8") });
+   if (path === "/api/auth/sign-out") { calls.push("sign-out"); server.other = false; return html("<main>signed out</main>"); }
    if (!path.startsWith("/api/")) return html("<main>page</main>");
    const answer = async () => {
     if (path === "/api/line/entry") {
@@ -88,6 +89,8 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
      if (route.kind !== "portal" && route.kind !== "flow" && route.kind !== "persona") throw new LineError(400, "invalid_request");
      if (route.kind === "flow" && server.used) throw new LineError(409, "already_consumed");
      if (body.idToken) await checked(body.idToken);
+     // As in resolveBoundLineEntry: without a company in the address the entry itself finds whose LINE it is.
+     if (server.other && route.kind === "persona") throw new LineError(409, "account_mismatch");
      const config: PortalBootstrap = { unified: true, liffId, orgId: org, persona: route.portal, csrf: "proof", flow: route.kind === "flow" ? route.flow : null, purpose: server.invite || server.join ? "invite" : "login", company: "Example",
       ...(server.join ? { lineJoin: true, joinWithoutCredentials: true, verified: server.verified } : {}),
       ...(route.kind === "portal" && route.next ? { returnPath: route.next } : {}) };
@@ -96,7 +99,7 @@ async function browserOf(t: TestContext, engine: string, inLine = false) {
     if (path === "/api/line/handoff/redeem") { await checked(body.idToken); return { kind: "flow", flow: body.code }; }
     if (path === "/api/line/flows") { assert.equal(body.orgId, org); asked = body; return { flow }; }
     // The company in the address is only asked for. This is where it is decided, as in exchangeLineSession.
-    if (path === "/api/line/session") { if ((await checked(body.idToken)).sub !== member) return { action: "account_required" }; if (server.join) server.verified = true; else if (server.once && body.flow === flow) server.used = true; return { next: server.job ? "/v/liff/job" : asked.returnPath ?? home[asked.persona as LinePersona] }; }
+    if (path === "/api/line/session") { if ((await checked(body.idToken)).sub !== member) return { action: "account_required" }; if (server.other) throw new LineError(409, "account_mismatch"); if (server.join) server.verified = true; else if (server.once && body.flow === flow) server.used = true; return { next: server.job ? "/v/liff/job" : asked.returnPath ?? home[asked.persona as LinePersona] }; }
     if (path === "/api/line/links") return { links: [] };
     throw new LineError(404, "not_found");
    };
@@ -171,6 +174,20 @@ for (const engine of ["chromium", "webkit"]) {
    await open(page, link(name)[2]); await (name === "payment result" ? ended(page, "/login") : status(page, copy.unavailable));
    assert.deepEqual([line.asked, calls], [1, ["entry", "entry", "flows", "session"]], name);
   }
+ });
+ run("somebody else is signed in here: the page says so without a name, and 登出 is the one thing to press", async at => {
+  const { page, server, calls } = at;
+  for (const [name, url, asked] of [["rent reminder", link("rent reminder")[2], ["flows", "session"]], ["owner's answer needed", link("owner's answer needed")[2], ["flows", "session"]],
+   ["vendor", link("vendor")[2], ["flows", "session"]], ["the way in for one role", "https://liff.line.me/x?portal=tenant", []]] as const) {
+   server.other = true; calls.length = 0;
+   await open(page, url); await page.locator('form[action="/api/auth/sign-out"] button:visible').waitFor();
+   assert.equal((await page.locator("#line-panel").innerText()).replace(/\s+/g, " ").trim(), "此瀏覽器目前登入的是另一個帳號。請先登出，再從 LINE 重新開啟。 登出", name);
+   assert.deepEqual([calls.filter(call => call !== "entry"), await page.locator("#line-panel a").count()], [asked, 0], name);
+   assert.deepEqual(await solid(page, "#line-panel button"), solidBlue);
+   await page.click("#line-panel button"); await page.getByText("signed out").waitFor(); assert.equal(calls.at(-1), "sign-out");
+  }
+  // Signed out, the same link leads in.
+  await open(page, link("rent reminder")[2]); await ended(page, home.tenant);
  });
  run("the proof is refused again: one trip, then the sentence with both ways", async at => {
   const { page, line, server, calls } = at;

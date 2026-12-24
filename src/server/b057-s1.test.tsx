@@ -264,6 +264,8 @@ test("/m/leases flag OFF: R3-LIST keeps today's reader for every role and the ou
     const seen: string[] = [];
     const reader = (name: string) => async () => { seen.push(name); return { state: "ready", q: "z", page: 1, total: 1, filteredCount: 0, lastPage: 1, hasNext: false, rows: [] }; };
     const mod = compile(read("src/components/v3/m/leases/page.tsx"), {
+      // Brand 4.0 is off here; src/server/brand-v4-leases.test.tsx tests the switch.
+      "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/leases-list": {}, "../../../v4/lease-turns": {},
       "../../../../server/b3-leases": { brandLeases: reader("brandLeases"), brandLeasesReadOnly: reader("brandLeasesReadOnly"), nativeStaffRole },
       "../../../../server/mgt175-lists": { readMgt175List: async () => { seen.push("mgt175"); return { state:role==="accountant"?"forbidden":"ready",rows:[] }; } },
       "../lists/list": { mgt175Href:()=>"/m/leases" },

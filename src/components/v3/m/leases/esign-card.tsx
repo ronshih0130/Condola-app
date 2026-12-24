@@ -7,6 +7,7 @@ import { inviteCardCopy, inviteElsewhereLine } from "../../../../i18n/lanes/bran
 import type { Locale } from "../../../../i18n";
 import type { CalendarMode, OrgRole } from "../../../../server/types";
 import { importedSigningDay, importedSigningShown, refusalSentence, sendRefusal, staffSigningRole, type SendForm, type SigningAction, type SigningLog, type SigningView } from "./esign-model";
+import { SendSheet } from "../../../v4/send-sheet";
 import { SigningDocumentForm, SigningLogContent, SigningSendForm, SigningStatus, SigningVoidForm } from "./esign-views";
 
 export type EsignCardProps = { leaseId: string; role: OrgRole | null; view: SigningView; data: SendForm; log: SigningLog;
@@ -14,7 +15,10 @@ export type EsignCardProps = { leaseId: string; role: OrgRole | null; view: Sign
   /** Paper is wired by the shared card; a signer link requires a real 3.0 staff destination. */
   signerHref?: string; paperEntry?: ReactNode; onPaper?: () => void;
   /** MGT-158-AC26: the org-local 匯入日 (YYYY-MM-DD) of an imported lease; null/absent for any other lease. */
-  imported?: string | null };
+  imported?: string | null;
+  /** Brand 4.0: the long form opens in a panel; `headline`: the page heading already says the sentence of this card;
+   * `inRow`: tenants whose invitation stands only in their row here. */
+  v4?: { headline: boolean; inRow?: string[] } };
 
 // Re-exported for the paper card (a client module that already depends on this one).
 export { importedSigningShown } from "./esign-model";
@@ -40,14 +44,15 @@ function ImportedSigning({ imported, paperEntry, locale = "zh-TW", calendar = "g
     {paperEntry}
   </section>;
 }
-function SigningController({ leaseId, role, view, data, log, send, step, invitations, signerInvitations, signerHref, paperEntry, onPaper, locale = "zh-TW", calendar = "gregorian" }: EsignCardProps) {
+function SigningController({ leaseId, role, view, data, log, send, step, invitations, signerInvitations, signerHref, paperEntry, onPaper, locale = "zh-TW", calendar = "gregorian", v4 }: EsignCardProps) {
   const c = esignCopy(locale);
   const router = useRouter();
   const self = data.organization.firm_kind === "self";
   const resend = view.mode === "online" ? view.resend : null;
   // MGT-188-AC3: the earlier file carries the earlier amounts, so 重新送出 keeps it only while the lease is unchanged.
   const reusePdf = !!resend?.leaseTerms && resend.leaseTerms === data.preparedTerms;
-  const [editing, setEditing] = useState(view.mode === "none" || view.state === "voided");
+  const unsent = view.mode === "none" || view.state === "voided";
+  const [editing, setEditing] = useState(unsent);
   const [pair, setPair] = useState(self ? "company_tenant" : resend?.pair ?? "");
   const [company, setCompany] = useState(self ? data.organization.created_by : resend?.companySignerId ?? data.defaultCompanySigner ?? "");
   const [date, setDate] = useState(data.organization.maximum);
@@ -126,17 +131,22 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
     } catch { setError(c.saveFailure); }
     finally { locked.current = false; setBusy(false); }
   }
-  return <section id="esign" className="v3-esign" data-testid="esign-v3" aria-label={c.title}><h2>{c.title}</h2>
-    {view.mode === "online" && view.state === "voided" && <p className="v3-esign-note">{c.voided}</p>}
-    {editing ? <>
+  const status = view.mode === "online" ? <SigningStatus locale={locale} calendar={calendar} view={view} role={role} timezone={data.organization.timezone} ownerSelf={self}
+      invitations={invitations} signerInvitations={signerInvitations} signerHref={signerHref} paperReady={!!onPaper} headline={v4?.headline} onResend={() => { setError(""); setEditing(true); }}
+      onVoid={paper => { setAfterVoidPaper(paper); setReason(paper && view.halted === "objection" ? c.objectionVoidReason : ""); open("void"); }}
+      onLog={() => open("log")} onDocument={id => { setDocumentSigner(id); setDocumentType(""); open("document"); }} /> : null;
+  const sendForm = (paper?: ReactNode) => <>
       {resend && view.mode === "online" ? <a className="btn txt" href={`/api/esign/${view.caseId}/${resend.previousVersionId}`} target="_blank" rel="noreferrer">{c.download}</a> : null}
       <SigningSendForm locale={locale} data={data} leaseId={leaseId} pair={pair} companySigner={company} date={date} foreign={foreign}
-        busy={busy} error={error} errorLink={errorLink} reusePdf={reusePdf} paperEntry={paperEntry} onPair={setPair} onCompany={setCompany} onDate={setDate}
+        busy={busy} error={error} errorLink={errorLink} reusePdf={reusePdf} paperEntry={paper} onPair={setPair} onCompany={setCompany} onDate={setDate}
         onForeign={(id, checked) => setForeign(list => checked ? [...new Set([...list, id])] : list.filter(v => v !== id))} onSubmit={submitSend} />
-    </> : view.mode === "online" ? <SigningStatus locale={locale} calendar={calendar} view={view} role={role} timezone={data.organization.timezone} ownerSelf={self}
-      invitations={invitations} signerInvitations={signerInvitations} signerHref={signerHref} paperReady={!!onPaper} onResend={() => { setError(""); setEditing(true); }}
-      onVoid={paper => { setAfterVoidPaper(paper); setReason(paper && view.halted === "objection" ? c.objectionVoidReason : ""); open("void"); }}
-      onLog={() => open("log")} onDocument={id => { setDocumentSigner(id); setDocumentType(""); open("document"); }} /> : null}
+    </>;
+  return <section id="esign" className="v3-esign" data-testid="esign-v3" aria-label={c.title}><h2>{c.title}</h2>
+    {view.mode === "online" && view.state === "voided" && <p className="v3-esign-note">{c.voided}</p>}
+    {v4 ? <>
+      {unsent || view.mode === "online" && view.state === "expired" ? <SendSheet label={unsent ? c.send : c.resend} title={c.send} close={c.close} busy={busy} alert={error}>{sendForm()}</SendSheet> : null}
+      {unsent ? paperEntry : status}
+    </> : editing ? sendForm(paperEntry) : status}
     {!editing && view.mode === "online" && view.state === "expired" && paperEntry}
     {modal && view.mode === "online" ? <dialog ref={dialog} className="v3-esign-dialog" aria-label={modal === "void" ? c.voidTitle : modal === "log" ? c.log : esignText(c.documentTitle, { name: view.signers.find(s => s.userId === documentSigner)?.name ?? "" })}
       onCancel={event => { event.preventDefault(); close(); }}>

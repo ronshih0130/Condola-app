@@ -192,7 +192,7 @@ function compile(path: string, mocks: Record<string, unknown>) {
   }, exports);
   return exports;
 }
-const pageDeps = { "../../owner/overview": overviewUi, "../../owner/units": unitsUi, "../../notifications/notifications": notificationsUi,
+const pageDeps = { "../../owner/overview": overviewUi, "../../owner/units": unitsUi, "../../topup/entry": { OwnerSettlementCard: () => <i data-owner-settlements="" /> }, "../../notifications/notifications": notificationsUi,
   "../../../../lib/notification-context": notificationContext, "../../../../server/repair-rules": { isUuid } };
 test("O-OVW page: one admitted read; forbidden (a revoked session included) → B1-NOPERM; unavailable/off → O-STATES error; ready → the cards", async () => {
   const run = async (result: unknown) => {
@@ -206,6 +206,7 @@ test("O-OVW page: one admitted read; forbidden (a revoked session included) → 
   // OWN-33-AC1: 「我的物件」 (RO-UNITS with its RO-UNIT links) below the cards; no notice without via=n.
   const ready = await run({ state: "ready", units, money });
   assert.ok(ready.indexOf('data-testid="owner-overview"') < ready.indexOf('data-testid="owner-units"'));
+  assert.ok(ready.indexOf('data-testid="owner-units"') < ready.indexOf("data-owner-settlements"), "OWN-22: the sent settlements below them");
   assert.match(ready, /<h2>我的物件<\/h2>/); assert.match(ready, /href="\/o\/units\//); assert.doesNotMatch(ready, /notification-context|owner-property-/);
   // B-064 OWN-29-AC6: via=n for a listed property → the line and the anchor; an unlisted property → neither.
   params = { via: "n", property: P.toUpperCase(), nk: "vendor_job_assigned", nt: "2026-11-29T01:00:00Z", nz: "Asia/Taipei" };

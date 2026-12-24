@@ -8,10 +8,9 @@ import { displaySampleName } from "../../../server/sandbox-data";
 import { TopupSheet } from "./topup-sheet";
 
 /**
- * MO-TOPUP (MGT-151-AC1/AC2; frames 「第七輪・第二批」). Staff get the crumb, the lead, the card titled
- * 結算（三方同一版） and 「記錄已收」; the tenant and the owner get the same figures and entries with no button.
+ * MO-TOPUP (MGT-151-AC1/AC2; frames 「第七輪・第二批」) for staff: the crumb, the lead, the card titled 結算（三方同一版） and
+ * 「記錄已收」. The tenant and the owner read the same figures in sent.tsx.
  */
-export type TopupKind = "staff" | "tenant" | "owner";
 const fill = (text: string, values: Record<string, string>) => text.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "");
 
 function Figures({ view, locale }: { view: TopupView; locale: Locale }) {
@@ -49,18 +48,6 @@ export function TopupStaffView({ view, locale }: { view: TopupView; locale: Loca
       {view.entries.length ? <><h3>{c.entries}</h3><Entries view={view} /></> : null}
       {view.canRecord ? <TopupSheet locale={locale} leaseId={view.leaseId} settlementId={view.settlementId}
         currency={view.currency} minorUnit={view.minorUnit} owedMinor={view.owedMinor} paidMinor={view.paidMinor} /> : null}
-    </div>
-  </section>;
-}
-
-/** Tenant and owner: the same version, read only (no button: the money is paid outside the app). */
-export function TopupReadView({ view, locale, kind }: { view: TopupView; locale: Locale; kind: "tenant" | "owner" }) {
-  const c = brandV3TopupCopy(locale);
-  return <section className="v3-topup" data-testid={`topup-${kind}`}>
-    <div className="v3-topup-head"><h1>{c.title}</h1></div>
-    <div className="v3-topup-card">
-      <Figures view={view} locale={locale} />
-      {view.entries.length ? <Entries view={view} /> : null}
     </div>
   </section>;
 }
