@@ -134,6 +134,14 @@ test("a total equal to the rooms' sum, and 平均分攤 with and without a total
   }
 });
 
+test("a bill below the price by a rounding only: the second 「試算」, unchanged, isn't refused", async () => {
+  // 202 kWh × 4.3 is NT$869, the two rooms are NT$434 each: no difference is left, but the bill is below the price of the total.
+  const h = await home(), first = await tryIt(await open(h.start), { taipowerPayer: "company", rate: "4.3", prevKwh: ["0", "0"], currKwh: ["101", "101"], billTotal: "868", totalKwh: "202" });
+  const page = await open(first), before = await stored(first);
+  assert.deepEqual(await stored(await tryIt(page)), before);
+  assert.deepEqual(has(page), { billTotal: "868", totalKwh: "202" });
+});
+
 test("「尚未設定電費」 isn't said of a unit with a split", async () => {
   const h = await home();
   assert.doesNotMatch(await open(`${h.start}&historyUnit=${h.unit}`), /尚未設定電費|最近的分攤/);

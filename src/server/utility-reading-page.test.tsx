@@ -20,13 +20,13 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|"
 const requireHere = createRequire(import.meta.url);
 
 /** 電費登記 itself, with its data given here. */
-async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true; twoMeters?: boolean; /** The 試算 that its figures are from. */ review?: string ; /** What was typed for it. */ typed?: { billMajor: string | null; totalKwh: number | null } } | null = null, others = 0, review: object | null = null) {
+async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true; twoMeters?: boolean; /** The 試算 that its figures are from. */ review?: string ; /** Its Taipower bill, once registered. */ bill?: string; /** What was typed for it. */ typed?: { billMajor: string | null; totalKwh: number | null } } | null = null, others = 0, review: object | null = null) {
   const noop = () => null;
   const space = { unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", space_id: ROOM, space_label: "A", method: "by_reading", rate: "4", lease_id: null, tenant: null };
   // The list has 48 units a page; this one is the last of them, and is listed as well when it is asked for.
   const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked);
   const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4, twoMeters: run.twoMeters === true, ...(run.review && { review: run.review }), ...(run.typed && { typed: run.typed }),
-    correctionSpaces: run.open ? [space] : [], correctionAvailable: !!run.open, correctionBillMajor: null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
+    correctionSpaces: run.open ? [space] : [], correctionAvailable: !!run.open, correctionBillMajor: run.bill ?? null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
     lines: [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
   const mocks: Record<string, unknown> = {
     "next/server": { connection: async () => {} }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
@@ -277,4 +277,19 @@ test("after 試算 the bill and the total stand in the fields as they were typed
 
 test("「尚未設定電費」 stands only where no unit has a split, not where nothing is registered yet", async () => {
   assert.doesNotMatch(await page(view()), /empty UTIL|最近的分攤/, "a unit with a split, and no registration");
+});
+
+test("the address fills the form only after a refusal, for a new 試算 and for a correction", async () => {
+  const sent = { unit: UNIT, bill: "999", kwh: "888", rate: "9", meters: "2", again: "second" }, shown = (html: string) => ["utility-bill", "utility-total-kwh"].map(id => field(html, id));
+  const second = (html: string) => /<input[^>]*value="second"[^>]*checked|<input[^>]*checked[^>]*value="second"/.test(html);
+  const draft = { status: "draft", previousKwh: 1100, typed: { billMajor: "6000", totalKwh: 1050 } }, registered = { status: "posted", previousKwh: 1100, open: true as const, bill: "7000" };
+  for (const [run, stands] of [[null, ["", ""]], [draft, ["6000", "1050"]], [registered, ["7000", ""]]] as const) {
+    const alone = await page(view(), sent, run);
+    assert.deepEqual([shown(alone), second(alone), asked.at(-1)!.rate], [stands, false, undefined], "a link on its own");
+    assert.deepEqual(shown(await page(view(), { unit: UNIT, bill: "", kwh: "" }, run)), stands, "nor does it empty a field");
+    const refused = await page(view(), { ...sent, error: "errors.utilityLower" }, run);
+    assert.deepEqual([shown(refused), second(refused), asked.at(-1)!.rate], [["999", "888"], run === registered, "9"], "after a refusal");
+  }
+  assert.deepEqual(shown(await page(null, sent)), ["", ""], "outside 3.0 too");
+  assert.deepEqual(shown(await page(null, { ...sent, error: "errors.utilityState" })), ["999", "888"]);
 });
