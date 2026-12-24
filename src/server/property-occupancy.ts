@@ -17,6 +17,10 @@ export function isPropertyOccupyingLease(status: string | null) {
 export const RENTED_LEASE_SQL = `l.status IN (${occupyingStatuses.map(status => `'${status}'`).join(",")}) AND CASE WHEN l.moved_out_on IS NULL AND l.terminated_on IS NULL THEN true
  ELSE NOT app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,(SELECT (now() AT TIME ZONE rp.timezone)::date FROM properties rp WHERE rp.id=l.property_id)) END`;
 
+/** MGT-231: the tenant of lease `l` has left, by the same rule and the same calendar as RENTED_LEASE_SQL. */
+const TENANT_LEFT_SQL = `CASE WHEN l.moved_out_on IS NULL AND l.terminated_on IS NULL THEN false
+ ELSE app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,(SELECT (now() AT TIME ZONE rp.timezone)::date FROM properties rp WHERE rp.id=l.property_id)) END`;
+
 export function propertyTargetsSql(org: string, property: string) {
   return `SELECT r.id,r.unit_id,u.label AS unit_label,r.label,r.room_type::text AS room_type,'room' AS kind,u.floor
  FROM rooms r JOIN units u ON u.id=r.unit_id AND u.org_id=r.org_id
@@ -27,11 +31,12 @@ export function propertyTargetsSql(org: string, property: string) {
  WHERE u.org_id=${org} AND u.property_id=${property} AND u.rental_mode = 'whole_unit' AND u.archived_at IS NULL`;
 }
 
+/** The one lease a room shows: active, else pending_signature, else draft. A lease whose tenant has left comes last, so the next one stands (MGT-231-AC3). */
 export function propertyLeaseStatusSql(org: string, property: string, projection: "status" | "id" | "end_date" | "renewal_status" = "status") {
   return `(SELECT l.${projection}::text FROM leases l WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
  AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
  AND l.status IN ('draft','pending_signature','active')
- ORDER BY CASE l.status WHEN 'active' THEN 0 WHEN 'pending_signature' THEN 1 ELSE 2 END,l.id LIMIT 1)`;
+ ORDER BY CASE l.status WHEN 'active' THEN CASE WHEN ${TENANT_LEFT_SQL} THEN 3 ELSE 0 END WHEN 'pending_signature' THEN 1 ELSE 2 END,l.id LIMIT 1)`;
 }
 
 /** One target `t` of propertyTargetsSql is rented today. */
