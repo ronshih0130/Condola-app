@@ -71,6 +71,8 @@ npx wrangler@4.151.2 deploy --env production
 
 Export `CLOUDFLARE_API_TOKEN` for the deploy. Export `CLOUDFLARE_ACCOUNT_ID` only when the token can see more than one account. Do not export `DATABASE_URL`, the Supabase keys, the `ID_DOC_*` keys, or `CRON_SECRET` in that shell. The Worker reads them from the secrets above. Cron `0 1 * * *` sends reminders at 09:00 Asia/Taipei. Cron `0 19 * * *` purges ID photos at 03:00 Asia/Taipei as `service_role`.
 
+`wrangler versions upload` and `versions deploy` leave the Worker's cron times as they are. When a release changes them in `wrangler.jsonc`, `scripts/wr-prod.sh triggers deploy` (under `secrets-run-prod.sh`, from the release's own checkout, no options) sets them after the 100% rollout. It stops if anything but the times would change, and reads them back.
+
 ## ID_PURGE_ENABLED (global destructive Class B kill switch)
 
 Owner: PE. Retain as a long-lived kill switch; review quarterly under PRINCIPLES section 5.

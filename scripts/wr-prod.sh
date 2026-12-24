@@ -21,6 +21,16 @@
 #   versions view <version-uuid> [--json]
 #   versions upload [--message <text>] [--tag <text>] [--dry-run]
 #   versions deploy <version-uuid>@<0-100>%... [--message <text>] [--yes|-y] [--dry-run]
+#   triggers deploy
+#
+# "triggers deploy" takes no option at all. versions upload and versions deploy leave the
+# Worker's schedule times as they are, so a new time in wrangler.jsonc needs this command.
+# It does more than that: it also replaces the Worker's list of custom domains, moves a
+# domain or DNS record here from elsewhere without asking, and sets workers.dev. So it runs
+# only from the released commit (HEAD carries a rel- tag, wrangler.jsonc is that commit's
+# file), only when the times are the one thing that can change, prints the times before and
+# after, and reads them back from Cloudflare. It reads with GET only; Wrangler does the write.
+# A refusal before the write exits 1. Exit 3: the write was tried and did not end as planned.
 #
 # Launch boundary: the first step below refuses unless this is the clean environment
 # the loader builds: privileged bash (#!/bin/bash -p: no BASH_ENV/ENV, no imported
@@ -41,6 +51,8 @@ umask 077
 
 # Must match trusted_path in scripts/secrets-run-prod.sh.
 trusted_path=/opt/homebrew/bin:/usr/bin:/bin
+# Read by "triggers deploy" only. Tests replace this one line in a copy.
+cloudflare_api=https://api.cloudflare.com/client/v4
 
 # Messages are fixed text: caller-supplied arguments and values are never echoed.
 die() { printf 'wr-prod: %s\n' "$*" >&2; exit 1; }
@@ -84,7 +96,7 @@ git_bin=$(trusted_tool git)
 # PLT-06: inspect data only, before any deploy can reach Wrangler. Only an
 # explicit false clears the hold. Bare deploy remains outside the allowlist.
 case "${1:-} ${2:-}" in
-  "deploy "*|"versions upload"|"versions deploy")
+  "deploy "*|"versions upload"|"versions deploy"|"triggers deploy")
     if ! "$python_bin" -I -c '
 import json, os, stat, sys
 root = os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1])))
@@ -119,6 +131,7 @@ case "${1:-} ${2:-}" in
   "versions view") words=2 flags="--json" values="" positional=uuid ;;
   "versions upload") words=2 flags="--dry-run" values="--message --tag" positional=none ;;
   "versions deploy") words=2 flags="--yes -y --dry-run" values="--message" positional=spec ;;
+  "triggers deploy") words=2 flags="" values="" positional=none ;;
   *) die "Refusing subcommand not on the allowlist (contents withheld)." ;;
 esac
 refuse() { die "Refusing argument $1: not on the allowlist (contents withheld)."; }
@@ -225,6 +238,164 @@ print(entry)
 root=${paths%%$'\n'*}
 wrangler_js=${paths#*$'\n'}
 cd "$root"
+if [ "${args[*]}" = "triggers deploy" ]; then
+  exec "$python_bin" -I -c '
+import json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+git_bin, root, node_bin, wrangler_js, api = sys.argv[1:]
+def say(message):
+    print("wr-prod: " + message, flush=True)
+def stop(message, code=1):
+    print("wr-prod: " + message, file=sys.stderr, flush=True)
+    sys.exit(code)
+
+# 1. The released commit and its configuration.
+def git(*words):
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""),
+           "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C", "LANG": "C"}
+    done = subprocess.run([git_bin, "--no-replace-objects", "-C", root, *words], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    if done.returncode != 0:
+        stop("Cannot read the released commit with git.")
+    return done.stdout
+commit = git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+tags = [t for t in git("tag", "--points-at", "HEAD").decode("utf-8", "replace").split() if re.fullmatch(r"rel-\d{8}\.\d+", t)]
+if not tags:
+    stop("HEAD is not a released commit (no rel- tag on it).")
+text = git("cat-file", "blob", commit + ":wrangler.jsonc")
+with open(os.path.join(root, "wrangler.jsonc"), "rb") as source:
+    if source.read() != text:
+        stop("wrangler.jsonc is not the file of the released commit.")
+def parse(source):
+    token = r"""("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/"""
+    source = re.sub(token, lambda m: m.group(1) or " ", source, flags=re.S)
+    source = re.sub(r"""("(?:\\.|[^"\\])*")|,(?=\s*[}\]])""", lambda m: m.group(1) or "", source, flags=re.S)
+    return json.loads(source)
+try:
+    shared = parse(text.decode("utf-8"))
+    config = shared["env"]["production"]
+    worker = config["name"]
+    planned = config["triggers"]["crons"]
+    domains = sorted(route["pattern"] for route in config["routes"])
+    plain = (re.fullmatch(r"[a-z0-9-]+", worker) and planned and len(set(planned)) == len(planned)
+             and all(isinstance(cron, str) and re.fullmatch(r"[0-9*,/A-Z -]+", cron) for cron in planned)
+             and list(config["triggers"]) == ["crons"] and config["workers_dev"] is False
+             and all(set(route) == {"pattern", "custom_domain"} and route["custom_domain"] is True for route in config["routes"])
+             and not [key for key in ("route", "queues", "workflows", "addresses", "preview_urls") if key in config or key in shared])
+except (ValueError, KeyError, TypeError, AttributeError):
+    plain = False
+if not plain:
+    stop("The production part of wrangler.jsonc sets more than schedule times and custom domains, or cannot be read.")
+
+# 2. What stands at Cloudflare. GET only, no proxy, no redirect (it would carry the token along).
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *unused):
+        return None
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+class Unread(Exception):
+    pass
+def get(path):
+    request = urllib.request.Request(api + path, headers={
+        "Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"], "User-Agent": "condola-wr-prod"})
+    try:
+        with opener.open(request, timeout=20) as answer:
+            body = json.load(answer)
+    except urllib.error.HTTPError as error:
+        raise Unread("Cloudflare answered %d; nobody widens the token for this." % error.code
+                     if error.code in (401, 403) else "Cloudflare answered %d." % error.code)
+    except Exception:
+        raise Unread("no readable answer from Cloudflare.")
+    if not isinstance(body, dict) or body.get("success") is not True:
+        raise Unread("no readable answer from Cloudflare.")
+    return body.get("result")
+def look():
+    script = "/accounts/" + account + "/workers/scripts/" + worker
+    try:
+        address = get(script + "/subdomain")
+        found = {
+            "times": sorted(entry["cron"] for entry in get(script + "/schedules")["schedules"]),
+            "domains": sorted(entry["hostname"] for entry in get("/accounts/" + account + "/workers/domains?service=" + worker)
+                              if entry["service"] == worker),
+            "workers.dev": address["enabled"], "previews": address["previews_enabled"],
+        }
+    except (KeyError, TypeError):
+        raise Unread("no readable answer from Cloudflare.")
+    if type(found["workers.dev"]) is not bool or type(found["previews"]) is not bool:
+        raise Unread("no readable answer from Cloudflare.")
+    return found
+def show(label, times):
+    say(label + ": " + (" | ".join(times) or "none"))
+try:
+    account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+    if not account:
+        accounts = get("/accounts")
+        if not isinstance(accounts, list) or len(accounts) != 1:
+            raise Unread("the token does not name exactly one account.")
+        account = accounts[0]["id"]
+    if not re.fullmatch(r"[0-9a-f]{32}", account):
+        raise Unread("the account id is not readable.")
+    before = look()
+except Unread as error:
+    stop("Nothing was changed: " + str(error))
+except (KeyError, TypeError):
+    stop("Nothing was changed: no readable answer from Cloudflare.")
+
+# 3. Say it, and stop if anything but the times could change.
+say("release " + tags[0] + ", commit " + commit + ", Worker " + worker)
+show("times now", before["times"])
+show("times in wrangler.jsonc of this commit", planned)
+show("added", [cron for cron in planned if cron not in before["times"]])
+show("removed", [cron for cron in before["times"] if cron not in planned])
+if before["domains"] != domains:
+    stop("Nothing was changed: the custom domains at Cloudflare are not the ones in wrangler.jsonc, and this command would replace them.")
+if before["workers.dev"]:
+    stop("Nothing was changed: workers.dev is on at Cloudflare, and this command would turn it off.")
+if before["times"] == sorted(planned):
+    say("Nothing to do: these times stand there already.")
+    sys.exit(0)
+
+# 4. The one command. Not a terminal, so Wrangler asks nothing; the questions it would ask are settled above.
+inherit = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "CLOUDFLARE_API_TOKEN")
+env = {k: os.environ[k] for k in inherit if k in os.environ}
+env.update(CLOUDFLARE_ENV="production", CLOUDFLARE_ACCOUNT_ID=account)
+clean = None
+try:
+    done = subprocess.run([node_bin, wrangler_js, "triggers", "deploy", "--config", os.path.join(root, "wrangler.jsonc"),
+                           "--env-file", "/dev/null", "--env", "production"], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=120)
+    clean = done.returncode == 0
+    output = done.stdout.decode("utf-8", "replace").replace(account, "<account>").replace(env["CLOUDFLARE_API_TOKEN"], "<token>")
+    print(output, end="" if output.endswith("\n") else "\n", flush=True)
+except subprocess.TimeoutExpired:
+    say("Wrangler did not finish within two minutes.")
+except OSError:
+    stop("Nothing was changed: Wrangler did not start.")
+
+# 5. Read it back, also after an error: Wrangler sends the times beside the domains, so one can arrive without the other.
+after = None
+for attempt in range(3):
+    if attempt:
+        time.sleep(2)
+    try:
+        after = look()
+    except Unread as error:
+        reason = str(error)
+        continue
+    if after["times"] == sorted(planned):
+        break
+if after is None:
+    stop("Wrangler has run, but the times could not be read back: " + reason + " Read them before anything else.", 3)
+show("times now, read back", after["times"])
+wrong = []
+if after["times"] != sorted(planned):
+    wrong.append("the times are not the planned ones")
+wrong += [key + " changed" for key in ("domains", "workers.dev", "previews") if after[key] != before[key]]
+if wrong:
+    stop("Not as planned: " + "; ".join(wrong) + ". Stop and look.", 3)
+if not clean:
+    stop("The times stand as planned and nothing else changed, but Wrangler reported an error. Read its output.", 3)
+say("Done: the times are the ones in wrangler.jsonc of this commit, nothing else changed.")
+' "$git_bin" "$root" "$node_bin" "$wrangler_js" "$cloudflare_api"
+fi
 # --config pins this repo's wrangler.jsonc (no --cwd, script-dir or redirect discovery).
 # --env-file /dev/null stops wrangler loading .env, .env.local or .env.production*
 # from the repo into its own environment.
