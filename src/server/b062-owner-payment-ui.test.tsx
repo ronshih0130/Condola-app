@@ -65,6 +65,18 @@ test("OWN-38: months of two years carry their years, on the page and in the reco
   assert.match(records, /2026 年 12 月–2027 年 1 月租金/);
   assert.equal(paymentCopy.ownerPaymentPeriod(["2025-12-01", "2026-12-01"], "zh-TW"), "2025 年 12 月–2026 年 12");
 });
+test("PLT-55 bell: the owner's line names the bills a report pays, and asks for nothing once it is finished", () => {
+  const rent = { chargeType: "rent", amountMinor: "1500000" }, power = { chargeType: "utility", amountMinor: "80000" };
+  const line = (bills: { month: string; lines: typeof rent[] }[], waiting = true, locale: "zh-TW" | "en" = "zh-TW") =>
+    paymentCopy.ownerReportLine({ waiting, amountMinor: "1580000", currency: "TWD", bills }, locale);
+  assert.deepEqual(line([{ month: "2026-12", lines: [rent] }]), { title: "租客回報已繳，待你確認", lines: ["12 月租金，NT$15,800"] });
+  assert.deepEqual(line([{ month: "2026-12", lines: [rent] }, { month: "2027-01", lines: [rent, power] }], false),
+    { title: "此筆繳款回報已無需確認", lines: ["2026 年 12 月–2027 年 1 月帳單，NT$15,800"] });
+  assert.deepEqual(line([{ month: "2026-12", lines: [rent, power] }], true, "en"),
+    { title: "Tenant reported a payment. Please confirm", lines: ["December bill, NT$15,800"] });
+  assert.equal(line([], false, "en").title, "This payment report no longer needs confirming");
+  assert.deepEqual(line([]).lines, []);
+});
 test("OWN-38-AC2 readonly report and cancel",()=>{
   const html=drawer(row);
   assert.match(html,/確認已收到此筆租金/); // Spec-Change: r16 tone (CoS 12/19) 這筆→此筆

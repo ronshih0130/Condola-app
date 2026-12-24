@@ -76,6 +76,7 @@ test("PLT-55 amendments 5/6: legacy job uniqueness survives alongside B120 event
 
 test("PLT-55 AC3 amendment 10: only approved copy, formal R16, gaps and en fail closed", () => {
  assert.equal(renderB120Copy("tenant_joined", "zh-TW", { tenant: "測試租客" }), "測試租客已加入");
+ assert.equal(renderB120Copy("owner_joined", "zh-TW", { owner: "測試屋主" }), "測試屋主已加入");
  assert.equal(renderB120Copy("payment_report_edited", "zh-TW", {}), "租客已修改回報");
  assert.equal(renderB120Copy("payment_report_withdrawn", "zh-TW", {}), "租客已撤回回報");
  assert.equal(handoffContent(ctx)?.text, "測試公司已留下入住點交紀錄，請查看。");

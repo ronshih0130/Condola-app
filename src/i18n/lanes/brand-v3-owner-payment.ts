@@ -1,5 +1,8 @@
 import { makeT, type Locale } from "../index";
 import { mgt169Copy } from "./brand-v3-mgt169";
+import { centerCopy } from "./notification-center";
+import { moneyLabel } from "../../server/format";
+import { onlyRentLines } from "../../server/tenant-monthly-due-rules";
 
 const roles: Record<string, string> = {
   owner: "i_role_owner", admin: "i_role_admin", manager: "i_role_manager",
@@ -68,6 +71,18 @@ export function ownerPaymentPeriod(months: readonly string[], locale: Locale): s
   const [from, to] = [sorted[0], sorted[sorted.length - 1]].map(month => ({ year: month.slice(0, 4), month: ownerPaymentMonth(Number(month.slice(5)), locale) }));
   if (from.year !== to.year) return locale === "en" ? `${from.month} ${from.year}–${to.month} ${to.year}` : `${from.year} 年 ${from.month} 月–${to.year} 年 ${to.month}`;
   return from.month === to.month ? from.month : `${from.month}–${to.month}`;
+}
+
+/** A tenant's report in the owner's bell: each bill it pays with its month (YYYY-MM) and its lines. */
+export type OwnerReport = { waiting: boolean; amountMinor: string; currency: string; bills: { month: string; lines: { chargeType: string; amountMinor: string }[] }[] };
+/** 「{month} 月帳單，NT$…」 or, for rent alone, 「{month} 月租金，NT$…」 (Design 12/23; EN is a draft). Finished, the title asks for nothing. */
+export function ownerReportLine(report: OwnerReport, locale: Locale): { title: string; lines: string[] } {
+  const en = locale === "en", { monthRent } = ownerPaymentWords(locale, report.bills.some(bill => !onlyRentLines(bill.lines)));
+  return {
+    title: report.waiting ? centerCopy(locale).kinds.owner_payment_reported : en ? "This payment report no longer needs confirming" : "此筆繳款回報已無需確認",
+    // Which bills it pays can't always be told; then only the title stands.
+    lines: report.bills.length ? [`${monthRent(ownerPaymentPeriod(report.bills.map(bill => bill.month), locale))}${en ? ", " : "，"}${moneyLabel(report.amountMinor, report.currency, locale)}`] : [],
+  };
 }
 
 export function ownerPaymentMonth(month: number, locale: Locale) {
