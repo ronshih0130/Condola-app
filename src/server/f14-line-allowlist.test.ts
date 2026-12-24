@@ -88,9 +88,10 @@ for (const kind of ["owner_receipt_confirmation_requested", "owner_receipt_confi
 
 test("F14 explicit approved kind/persona pairs pass and all other kinds fail closed", async () => {
   const { OPR_FIRST_RELEASE_LINE_EVENTS, SHARED_FIRST_RELEASE_LINE_EVENTS, DISABLED_FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent } = await import("./line/first-release-events");
+  // Spec-Change: PLT-55 — `ticket_status` (legacy repair progress) left the list and is refused like any other kind.
   const shared = {
     rent_due: "tenant", rent_overdue: "tenant", payment_confirmed: "tenant", payment_rejected: "tenant",
-    ticket_status: "tenant", visit_proposed: "tenant", visit_agreed_in_slots: "tenant", visit_agreed: "tenant",
+    visit_proposed: "tenant", visit_agreed_in_slots: "tenant", visit_agreed: "tenant",
     dispatch_assigned: "vendor", dispatch_rescheduled: "vendor", dispatch_cancelled: "vendor",
     vendor_time_confirmed: "vendor", vendor_acceptance_recorded: "vendor", vendor_case_reopened: "vendor",
   };
@@ -113,7 +114,7 @@ test("F14 explicit approved kind/persona pairs pass and all other kinds fail clo
   }
   for (const denied of [null, undefined, "", "HANDOVER_PUBLISHED", "handover_published", "handover_confirmed_on_behalf",
     "approval_requested", "repair_approval_requested", "approval_reminder_24h", "emergency_owner_notice", "owner_agreement_recorded",
-    "renewal_requested", "report_version_recorded", "tenant_joined", "esign_sign_requested", "message", "postback", "constructor", "__proto__", "future_kind"]) {
+    "renewal_requested", "report_version_recorded", "tenant_joined", "esign_sign_requested", "message", "postback", "constructor", "__proto__", "future_kind", "ticket_status"]) {
     for (const persona of ["tenant", "owner", "vendor", "staff", "webhook"]) {
       assert.equal(isFirstReleaseLineEvent(denied, persona), false);
       assert.equal(isFirstReleaseLineEvent(denied, persona, "opr"), false);
@@ -121,6 +122,11 @@ test("F14 explicit approved kind/persona pairs pass and all other kinds fail clo
   }
   assert.equal(Object.isFrozen(OPR_FIRST_RELEASE_LINE_EVENTS), true);
   assert.equal(Object.isFrozen(SHARED_FIRST_RELEASE_LINE_EVENTS), true);
+  const { isLineOrEmailEvent, LINE_OR_EMAIL_EVENTS } = await import("./line/first-release-events");
+  assert.deepEqual(LINE_OR_EMAIL_EVENTS, { ...shared, ticket_status: "tenant" });
+  for (const [kind, persona] of Object.entries(LINE_OR_EMAIL_EVENTS)) for (const who of ["tenant", "owner", "vendor", "staff"])
+    assert.equal(isLineOrEmailEvent(kind, who), who === persona, `${kind} ${who}`);
+  assert.equal(isLineOrEmailEvent("owner_receipt_confirmation_requested", "owner"), false);
 });
 
 function workerMocks(query: (sql: string, params?: unknown[]) => Promise<unknown>) {
@@ -171,7 +177,8 @@ test("F14 PLT-55 rent returns the dispatcher's preference suppression without ma
   const calls: string[] = [];
   const mocks = workerMocks(async (sql, params) => {
     if (sql.includes("b037_prepare")) return rows([{ state: "eligible", kind: "rent_due", notification_id: "notice",
-      channel_id: "channel", link_id: "link", recipient_contact_id: "contact", liff_id: "legacy" }]);
+      channel_id: "channel", link_id: "link", recipient_contact_id: "contact", liff_id: "legacy", due_date: "2026-12-05", amount_minor: "0", currency: "TWD" }]);
+    if (sql.includes("line_rent_bill")) return rows([{ period_start: null, amount_minor: "0", currency: "TWD", due_date: "2026-12-05" }]);
     if (sql.startsWith("SET LOCAL") || sql.includes("pg_advisory_xact_lock") || sql.includes("b033_push_reservations")
       || sql.includes("b033_push_fallbacks")) return rows();
     if (sql.includes("AS eligible")) return rows([{ event_kind: "rent_due", enabled: true, eligible: true, fallback_ready: true }]);
@@ -546,7 +553,7 @@ test("F14 source scan every LINE push is gated and Reply API is restricted to we
 test("F14 an approved persisted tenant repair event still goes through quota and settles", async () => {
   let calls = 0, settled = 0, preferenceChecks = 0;
   const query = async (sql: string, params?: unknown[]) => {
-    if (sql.includes("AS eligible")) return rows([{ event_kind: "ticket_status", enabled: true, eligible: true, fallback_ready: true,
+    if (sql.includes("AS eligible")) return rows([{ event_kind: "visit_proposed", enabled: true, eligible: true, fallback_ready: true,
       recipient_contact_id: "contact", link_id: "link", line_provider_id: "provider", provider_user_hash: providerUserHash("provider", target, "fixture") }]);
     if (sql.includes("b033_push_reservations") || sql.includes("b033_push_fallbacks") || sql.includes("pg_advisory_xact_lock")) return rows();
     if (sql.includes("app.b120_notification_allowed(")) {
@@ -570,10 +577,11 @@ test("F14 an approved persisted tenant repair event still goes through quota and
 
 test("F14 expiry maintenance suppresses disallowed reservations before any LINE fallback", async () => {
   const operations: string[] = [];
-  const { SHARED_FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
+  // Spec-Change: PLT-55 — the SQL gateways also keep `ticket_status`, for its Email; LINE itself refuses it.
+  const { LINE_OR_EMAIL_EVENTS } = await import("./line/first-release-events");
   const query = async (sql: string, params?: unknown[]) => {
     if (sql.includes("set_config('app.f14_line_events'")) {
-      assert.deepEqual(JSON.parse(String(params?.[0])), SHARED_FIRST_RELEASE_LINE_EVENTS);
+      assert.deepEqual(JSON.parse(String(params?.[0])), LINE_OR_EMAIL_EVENTS);
       operations.push("bind"); return rows();
     }
     if (sql.includes("set_config")) return rows();
@@ -583,7 +591,7 @@ test("F14 expiry maintenance suppresses disallowed reservations before any LINE 
       assert.equal(Object.hasOwn(policy, "approval_requested"), false);
       assert.equal(Object.hasOwn(policy, "owner_receipt_confirmation_requested"), false);
       assert.equal(Object.hasOwn(policy, "owner_receipt_confirmation_reminder"), false);
-      assert.deepEqual(policy, SHARED_FIRST_RELEASE_LINE_EVENTS);
+      assert.deepEqual(policy, LINE_OR_EMAIL_EVENTS);
       operations.push("policy"); return rows();
     }
     if (sql.includes("b033_push_expire")) { operations.push("expire"); return rows([{ expired: 0 }]); }

@@ -280,6 +280,10 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
   await saveRepairRecord(admin,f.ticket,{status:"in_progress",note:"Synthetic status change",internal:false,vendorName:"",
     estimated:"",finalCost:"",costBearer:"undecided",scheduledOn:"",completedOn:"",postExpense:false});
   assert.equal((await run()).length,0,"PLT55 status-only update");
+  // The older repair lane never runs for a 3.0 company, also with every switch on: no LINE message and no Email in its place.
+  assert.equal((await db.query("SELECT app.b038_repair_enabled($1) AS on",[ORG_ID])).rows[0].on,false,"PLT55 status-only update: the lane is off");
+  assert.equal((await db.query("SELECT 1 FROM app.b038_repair_pushes WHERE org_id=$1",[ORG_ID])).rowCount,0,"PLT55 status-only update: nothing is queued");
+  assert.equal((await db.query("SELECT 1 FROM app.b028_delivery_attempts d JOIN public.notifications n ON n.id=d.source_id WHERE d.org_id=$1 AND n.event_type='ticket_status'",[ORG_ID])).rowCount,0,"PLT55 status-only update: no Email");
   await t.test("hub #509: all three repair handoffs reach EN LINE recipients", async () => {
     const next=await prepare();
     await db.query("UPDATE contacts SET locale='en' WHERE id=ANY($1::uuid[])", [[next.contact,lease.contact]]);

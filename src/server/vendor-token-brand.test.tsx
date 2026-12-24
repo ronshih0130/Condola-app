@@ -398,7 +398,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutVendorLinkOff(source(file)))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(source(file))))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
@@ -509,6 +509,27 @@ function withoutVendorLinkOff(text: string) {
     .replace(loader, () => block(prior, "/** Internal: caller owns", report))
     .replace(stream, () => block(prior, "export async function findVendorPhoto(", stream) + stream)
     .replace("export const openVendorPhoto = streamVendorPhoto;\n", () => block(prior, "export async function openVendorPhoto("));
+}
+
+// Spec-Change: MGT-218, the button books the vendor's cost only while the repair doesn't say something else.
+function withoutCostAsSaved(text: string) {
+  for (const [from, to] of [
+    ["  booksWhatIsSaved,\n  REPAIR_HAS_EXPENSE_SQL,\n  reportedCostStands,\n  type ReportedCost,\n", ""],
+    ["  final_cost_minor: string | null;\n  cost_bearer: string;\n", ""],
+    ["  /** Whether 「確認並記入屋主支出」 may be offered, and if not, why. */\n  cost: ReportedCost;\n  savedPayer: string;\n  savedCost: string | null;\n", ""],
+    ["t.assigned_vendor_contact_id::text, t.final_cost_minor::text, t.cost_bearer::text\n", "t.assigned_vendor_contact_id::text\n"],
+    ["      status: string;\n      saved_cost: string | null;\n      saved_payer: string;\n      has_expense: boolean;\n", ""],
+    ["              t.status::text, t.final_cost_minor::text AS saved_cost, t.cost_bearer::text AS saved_payer,\n              ${REPAIR_HAS_EXPENSE_SQL} AS has_expense,\n", ""],
+    ["         JOIN maintenance_tickets t ON t.id = j.ticket_id AND t.org_id = j.org_id\n        WHERE j.ticket_id = $1 AND j.org_id = $2\n        ORDER BY", "        WHERE j.ticket_id = $1 AND j.org_id = $2\n        ORDER BY"],
+    ["      cost: reportedCostStands({ status: job.status, payer: job.saved_payer, cost: job.saved_cost, hasExpense: job.has_expense }, job.reported_cost),\n      savedPayer: job.saved_payer,\n      savedCost: job.saved_cost,\n", ""],
+    ["              j.revoked_at IS NOT NULL AS revoked,\n              (SELECT x.id::text FROM expenses x WHERE x.id = j.expense_id AND x.org_id = j.org_id AND x.ticket_id = j.ticket_id) AS expense_id\n", "              j.revoked_at IS NOT NULL AS revoked,\n              j.expense_id::text\n"],
+    ["  /** What the button booked, while it still counts. Voiding takes the expense off the repair. */\n", ""],
+    ["    // Decided on the locked repair, whatever the page still showed.\n    if (!booksWhatIsSaved({ payer: ticket.cost_bearer, cost: ticket.final_cost_minor }, job.reported_cost)) throw new FlowError(\"errors.expenseState\");\n", ""],
+  ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
 }
 
 function withoutClosedCost(text: string) {

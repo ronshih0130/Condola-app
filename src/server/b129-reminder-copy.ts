@@ -62,11 +62,23 @@ export function overdueAdminMail(v: Parameters<typeof legacy.overdueAdminMail>[0
 [查看收款]({url})`, { ...v, place: [v.property, v.space].filter(Boolean).join(" ") });
 }
 
+/** The approved rent sentences, one source for the mails and the LINE message. {month}: "12" or "December". */
+export const RENT_REMINDER_SENTENCES = {
+  "zh-TW": {
+    rent_due: "{company}提醒你：{month} 月帳單尚欠 NT${amount}，將於 {due} 到期。",
+    rent_overdue: "{company}提醒你：{month} 月帳單尚欠 NT${amount}，已過繳款日 {due}。",
+  },
+  en: {
+    rent_due: "A reminder from {company}: NT${amount} of your {month} bill is still unpaid. It is due on {due}.",
+    rent_overdue: "A reminder from {company}: NT${amount} of your {month} bill is still unpaid. It was due on {due}.",
+  },
+} as const;
+
 type RentTenantVars = Parameters<typeof legacy.overdueTenantMail>[0];
 export function dueTenantMail(v: RentTenantVars) {
   return render("租多啦｜{month} 月帳單將於 {due} 到期", `{name}你好：
 
-{company}提醒你：{month} 月帳單尚欠 NT\${amount}，將於 {due} 到期。
+${RENT_REMINDER_SENTENCES["zh-TW"].rent_due}
 
 如已繳款，可在租多啦回報已繳。
 
@@ -76,7 +88,7 @@ export function dueTenantMail(v: RentTenantVars) {
 export function overdueTenantMail(v: RentTenantVars) {
   return render("租多啦｜{month} 月帳單已過繳款日", `{name}你好：
 
-{company}提醒你：{month} 月帳單尚欠 NT\${amount}，已過繳款日 {due}。
+${RENT_REMINDER_SENTENCES["zh-TW"].rent_overdue}
 
 如已繳款，請在租多啦回報已繳，方便{company}核對${v.contact ? `；繳款問題請聯絡{company}：{contact}。` : `。請聯絡{company}。`}
 
@@ -89,13 +101,13 @@ const renderEn = (subject: string, body: string, v: RentTenantVars) =>
 
 /** month is the month's name ("December") and due a full date ("December 5, 2026"). */
 export function dueTenantMailEn(v: RentTenantVars) {
-  return renderEn("Condola | Your {month} bill is due on {due}", `A reminder from {company}: NT\${amount} of your {month} bill is still unpaid. It is due on {due}.
+  return renderEn("Condola | Your {month} bill is due on {due}", `${RENT_REMINDER_SENTENCES.en.rent_due}
 
 If you've already paid, you can submit your payment details in Condola.`, v);
 }
 
 export function overdueTenantMailEn(v: RentTenantVars) {
-  return renderEn("Condola | Your {month} bill is past due", `A reminder from {company}: NT\${amount} of your {month} bill is still unpaid. It was due on {due}.
+  return renderEn("Condola | Your {month} bill is past due", `${RENT_REMINDER_SENTENCES.en.rent_overdue}
 
 If you've already paid, please submit your payment details in Condola so that {company} can check the payment. ${v.contact ? "For questions about the payment, contact {company}: {contact}." : "For questions, please contact {company}."}`, v);
 }
