@@ -20,6 +20,7 @@ import { runDeliveryAttempts, type DeliveryAdapter, type DeliveryRequest } from 
 import { readB136RentStatusOn } from "./b136-rent-status";
 import { tenantsWithoutRentReminder } from "./rent-reminder-left-out";
 import type { Session } from "./types";
+import { pushText } from "./test-line-text";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const pepper = "local-b037-pepper", env = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
@@ -204,8 +205,8 @@ test("A1 committed unpaid rent_due event claims exactly one recipient/version/of
  const call = transport.calls[0];
  assert.equal(call.to, l.to); assert.equal(call.headers["X-Line-Retry-Key"], rows[0].claim_id);
  // Spec-Change: PLT-55 / PLT-57 — the rent reminder is the mails' sentence.
- assert.match(call.messages[0].text, /提醒你：\d{1,2} 月帳單尚欠 NT\$[0-9,]+，將於 \d{4}年\d{1,2}月\d{1,2}日 到期。\n開啟租多啦\nhttps:/);
- assertLiffOnly(call.messages[0].text);
+ assert.match(pushText(call.messages[0]), /提醒你：\d{1,2} 月帳單尚欠 NT\$[0-9,]+，將於 \d{4}年\d{1,2}月\d{1,2}日 到期。\n開啟租多啦\nhttps:/);
+ assertLiffOnly(pushText(call.messages[0]));
  // Replays and a second worker run never claim or push the same occurrence again.
  const again = await runLineRentPushes(at(0), transport, resolver, env);
  assert.deepEqual([again.claimed, again.results.length, transport.calls.length], [0, 0, 1]);
@@ -231,15 +232,15 @@ test("A1 payment results push from committed payment status; reversed/manual eve
  assert.equal((await claims(reversed)).length, 0);
  assert.deepEqual((await claims(confirmed)).map(r => [r.reminder_offset, r.state]), [[0, "sent"]]);
  assert.equal(transport.calls[0].to, l.to);
- assert.match(transport.calls[0].messages[0].text, /reconciled and confirmed/);
- assertLiffOnly(transport.calls[0].messages[0].text);
+ assert.match(pushText(transport.calls[0].messages[0]), /reconciled and confirmed/);
+ assertLiffOnly(pushText(transport.calls[0].messages[0]));
  // A rejected result follows its own committed status.
  const rejected = await paymentEvent("payment_rejected", await rejectedPayment());
  await runLineRentPushes(new Date(), transport, resolver, env);
  assert.deepEqual((await claims(rejected)).map(r => r.state), ["sent"]);
- assert.match(transport.calls[1].messages[0].text, /could not be reconciled/);
- assert.doesNotMatch(transport.calls[1].messages[0].text, /local reason/);
- assertLiffOnly(transport.calls[1].messages[0].text);
+ assert.match(pushText(transport.calls[1].messages[0]), /could not be reconciled/);
+ assert.doesNotMatch(pushText(transport.calls[1].messages[0]), /local reason/);
+ assertLiffOnly(pushText(transport.calls[1].messages[0]));
 });
 
 for (const scenario of ["paid", "terminated", "stale_day", "timezone_change", "recipient_lease", "payment_changed"] as const) {
@@ -711,9 +712,9 @@ for (const locale of ["zh-TW", "en"] as const) test(`evidence: captured ${locale
  assert.deepEqual(rows.map(r => r.kind), kinds);
  evidence.payloads[locale] = {};
  for (const [i, call] of transport.calls.entries()) {
-  assertLiffOnly(call.messages[0].text);
+  assertLiffOnly(pushText(call.messages[0]));
   assert.equal(call.headers["X-Line-Retry-Key"], rows[i].claim_id);
-  evidence.payloads[locale][kinds[i]] = call.messages[0].text;
+  evidence.payloads[locale][kinds[i]] = pushText(call.messages[0]);
  }
  // Spec-Change: PLT-55 / PLT-57 — before and after the due date the message is the mails' sentence, with the bill's own month.
  const bill = (await db.query(`SELECT o.name company,i.due_date::text due,coalesce(i.period_start,i.due_date)::text period,
@@ -726,7 +727,7 @@ for (const locale of ["zh-TW", "en"] as const) test(`evidence: captured ${locale
   `A reminder from ${bill.company}: ${amount} of your ${name(month)} bill is still unpaid. It was due on ${name(m)} ${d}, ${y}.`,
  ] : [`${bill.company}提醒你：${month} 月帳單尚欠 ${amount}，將於 ${y}年${m}月${d}日 到期。`, `${bill.company}提醒你：${month} 月帳單尚欠 ${amount}，已過繳款日 ${y}年${m}月${d}日。`];
  for (const [i, sentence] of expected.entries()) {
-  const lines = transport.calls[i].messages[0].text.split("\n");
+  const lines = pushText(transport.calls[i].messages[0]).split("\n");
   assert.deepEqual(lines.slice(0, 2), [sentence, locale === "en" ? "Open Condola" : "開啟租多啦"]);
   assert.equal(lines.length, 3); assert.match(lines[2], /^https:\/\/liff\.line\.me\//);
  }
@@ -749,7 +750,7 @@ test("PLT-55 part of the bill is paid between reading and sending: only the new 
  assert.equal(reads, 2, "read once more");
  assert.equal(await open(), before - 100000);
  assert.equal(transport.calls.length, 1);
- assert.ok(transport.calls[0].messages[0].text.includes(`尚欠 NT$${((before - 100000) / 100).toLocaleString("en-US")}，`));
+ assert.ok(pushText(transport.calls[0].messages[0]).includes(`尚欠 NT$${((before - 100000) / 100).toLocaleString("en-US")}，`));
 });
 
 for (const kind of ["payment", "rent"] as const) test(`no usable OA (${kind}): terminal line_unavailable with exactly one Email for the recipient`, async () => {

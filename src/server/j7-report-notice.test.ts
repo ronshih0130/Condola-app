@@ -50,7 +50,7 @@ test("J7: bellCopy enriches only the report place, drops missing titles and pres
     { kind: "payment_report_edited", vars: {}, title: "租客已修改回報", place: row.place },
     { kind: "payment_report_withdrawn", vars: {}, title: "租客已撤回回報", place: row.place },
     // Spec-Change: the bell uses the approved sentence that LINE and Email already use (hub line-push-v1-strings.md).
-    { kind: "vendor_time_confirmed", vars: { date: "2026-11-02", time: "10:00", address: "信義路", property: "信義公寓" }, title: "信義公寓的到場時間 2026-11-02 10:00 已確認。", place: row.place },
+    { kind: "vendor_time_confirmed", vars: { date: "2026-11-02", time: "10:00", address: "信義路", property: "信義公寓" }, title: "信義公寓的到場時間 11/2 10:00 已確認。", place: row.place },
     { kind: "vendor_acceptance_recorded", vars: { company: "測試公司", date: "2026-11-02" }, title: "測試公司已記錄你接下此案（2026-11-02）。", place: row.place },
     { kind: reportKind, vars: { month: "10" }, title: null, place: row.place },
   ];

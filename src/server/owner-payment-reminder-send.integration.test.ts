@@ -23,6 +23,7 @@ import { createCapturedLineTransport, type PushOutcome, type LineTransport } fro
 import { createCaptureAdapter, enqueueDelivery, runDeliveryAttempts } from "./notification-delivery";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { pushText } from "./test-line-text";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const env = {
@@ -234,7 +235,7 @@ function assertPush(calls: Awaited<ReturnType<typeof run>>["calls"], destination
   assert.equal(call.request.headers["X-Line-Retry-Key"] === stageId, true, "OPR stable stage retry key");
   assert.equal(call.request.messages.length, 1, "OPR one message");
   // Spec-Change: PLT-55-AC8 — the link goes through LINE, for this company, to this payment. It was the page's own address.
-  assert.equal(call.request.messages[0].text === `${sentence}\n開啟租多啦\nhttps://liff.line.me/local-owner?${new URLSearchParams({ org: ORG_ID, next: `/o?payment=${payment}` })}`,
+  assert.equal(pushText(call.request.messages[0]) === `${sentence}\n開啟租多啦\nhttps://liff.line.me/local-owner?${new URLSearchParams({ org: ORG_ID, next: `/o?payment=${payment}` })}`,
     true, "OPR approved copy and the payment's link");
 }
 
@@ -1463,7 +1464,7 @@ const lineSecret = randomBytes(32).toString("hex");
 const linkOf = (calls: Awaited<ReturnType<typeof run>>["calls"]) => {
   assert.equal(calls.length, 1);
   assert.ok(calls[0].method === "push");
-  return new URL(calls[0].request.messages[0].text!.split("\n").at(-1)!);
+  return new URL(pushText(calls[0].request.messages[0]).split("\n").at(-1)!);
 };
 /** The one LINE page for all roles, as companies have it. Before an owner is connected: new channel settings forget the recipients. */
 async function oneEntry(on = true) {

@@ -19,6 +19,7 @@ import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
 import {
   proposeVendorVisit,
 } from "./b095-vendor-visit";
+import { pushText } from "./test-line-text";
 
 // PLT-55-AC1 / PLT-57-AC4: capture B-137 repair handoffs on a disposable DB.
 // Run: CONDOLA_RLS_DISPOSABLE=YES DATABASE_URL=… (never staging). Synthetic users only.
@@ -201,7 +202,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
   const f=await fixture({accept:null});
   await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=ANY($1::uuid[])", [[f.contact,lease.contact,other.id]]);
   await setPlatform("line_push", {...ON,allowed_contact_ids:[...targets.keys()]});
-  const labels=(await db.query(`SELECT o.name company,p.name property,to_char($2::timestamptz AT TIME ZONE p.timezone,'YYYY-MM-DD') date,
+  const labels=(await db.query(`SELECT o.name company,p.name property,to_char($2::timestamptz AT TIME ZONE p.timezone,'FMMM/FMDD') date,to_char($2::timestamptz AT TIME ZONE p.timezone,'FMMonth FMDD') AS day,
     to_char($2::timestamptz AT TIME ZONE p.timezone,'HH24:MI') time FROM organizations o JOIN properties p ON p.org_id=o.id
     WHERE p.id=$1`,[lease.property,T1])).rows[0];
   const run=async (origin: string = "https://example.invalid", mode: "accepted" | "timeout" = "accepted") => {
@@ -214,8 +215,8 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     const call=calls[0];
     assert.ok(call.method==="push");
     assert.equal(call.request.to,targets.get(contact)!.to);
-    assert.equal(call.request.messages[0].type,"text");
-    const messageText = (call.request.messages[0] as {text:string}).text;
+    assert.equal(call.request.messages[0].type,"flex");
+    const messageText = pushText(call.request.messages[0]);
     const lastBreak = messageText.lastIndexOf("\n");
     assert.equal(messageText.slice(0,lastBreak), sentence + "\n開啟租多啦");
     assert.match(messageText.slice(lastBreak+1), /^https:\/\//);
@@ -293,8 +294,8 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
       const call=calls[0];
       assert.ok(call.method==="push");
       assert.equal(call.request.to,targets.get(contact)!.to);
-      assert.equal(call.request.messages[0].type,"text");
-      const text=(call.request.messages[0] as {text:string}).text;
+      assert.equal(call.request.messages[0].type,"flex");
+      const text=pushText(call.request.messages[0]);
       const lines=text.split("\n");
       assert.equal(lines.length,3);
       assert.equal(lines[0],sentence);
@@ -304,9 +305,9 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     try {
       await expectEnPush(next.contact,`${labels.company} has assigned you a repair job: ${labels.property} · ${repairLabel}.`);
       const appointmentId=await propose(next);
-      await expectEnPush(lease.contact,`${labels.company}'s technician would like to come on ${labels.date} at ${labels.time} to handle "${repairLabel}". Please confirm whether that works for you.`);
+      await expectEnPush(lease.contact,`${labels.company}'s technician would like to come on ${labels.day} at ${labels.time} to handle "${repairLabel}". Please confirm whether that works for you.`);
       await respond(next,appointmentId,"accepted");
-      await expectEnPush(next.contact,`The arrival time for ${labels.property}, ${labels.date} at ${labels.time}, is confirmed.`);
+      await expectEnPush(next.contact,`The arrival time for ${labels.property}, ${labels.day} at ${labels.time}, is confirmed.`);
       assert.equal((await run()).length,0);
     } finally {
       await db.query("UPDATE contacts SET locale='zh-TW' WHERE id=$1", [lease.contact]);

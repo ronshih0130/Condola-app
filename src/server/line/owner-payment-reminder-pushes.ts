@@ -1,4 +1,3 @@
-import { b120Copy } from "@/i18n/b120-handoff";
 import { ownerPaymentPath } from "@/lib/pay-link";
 import { ownerPaymentPeriod } from "../../i18n/lanes/brand-v3-owner-payment";
 import { ownerPaymentReminderCopy } from "@/i18n/lanes/owner-payment-reminders";
@@ -13,10 +12,11 @@ import { FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent } from "./first-rele
 import { handoffLiffUrl } from "./handoff-pushes";
 import { providerUserHash } from "./identity-hash";
 import type { LiffMode } from "./liff-url";
+import { openButtonMessage } from "./open-button";
 import { liveLineTransportReady } from "./live-transport";
 import { submitOwnerReminderPush } from "./quota";
 import type { LineRecipientResolver } from "./rent-pushes";
-import type { LineTransport, PushRequest } from "./transport";
+import type { LinePushMessage, LineTransport, PushRequest } from "./transport";
 import { transactionSettings } from "../tx-settings";
 
 type Stage = "reported" | "day3";
@@ -69,7 +69,7 @@ function reminderMonths({ month, months, bills }: Ready): string | null {
 }
 
 /** Without a property when its label was refused. */
-function reminderMessage(context: Ready, property: string | null, url: string): string | null {
+function reminderMessage(context: Ready, property: string | null, url: string): LinePushMessage | null {
   const onlyRent = !context.bills || onlyRentLines(context.bills.charges.map(line => ({ chargeType: line.chargeType, amountMinor: String(line.sign) })));
   const month = reminderMonths(context);
   if (!month || !/^[1-9][0-9]{0,19}$/.test(context.amountMinor)) return null;
@@ -80,7 +80,7 @@ function reminderMessage(context: Ready, property: string | null, url: string): 
     amount: new Intl.NumberFormat("zh-TW").format((BigInt(context.amountMinor) + BigInt(50)) / BigInt(100)),
   };
   const sentence = template.replace(/\{(month|amount)\}/g, (_, key: keyof typeof vars) => vars[key]);
-  return `${property ? `${property} ` : ""}${sentence}\n${b120Copy.open}\n${url}`;
+  return openButtonMessage(`${property ? `${property} ` : ""}${sentence}`, "zh-TW", url);
 }
 
 /** Through LINE, which signs the owner in at the reminder's company and opens the payment. While this
@@ -218,7 +218,7 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         return;
       }
       const request: PushRequest = { channelId: context.channelId, to: target.to,
-        messages: [{ type: "text", text: message }], headers: { "X-Line-Retry-Key": claim.stage_id } };
+        messages: [message], headers: { "X-Line-Retry-Key": claim.stage_id } };
       // The live transport prepares the channel credential without performing
       // HTTP. Test-only captured transports require no credential resolution.
       const prepared = await transport.preparePush?.(request);

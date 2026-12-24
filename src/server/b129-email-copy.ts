@@ -2,6 +2,7 @@
 import { accountCopy, emailShared, eventCopy, eventCopyEn, invitationCopy, paymentCopyNoMonth } from '../i18n/lanes/brand-v3-email';
 import { isRepairCategory, type RepairCategory } from '../lib/repair-category';
 import type { REPAIR_CATS } from '../lib/repair-labels';
+import { shortDay } from '../lib/short-day';
 import { MAIL_FOOTER, passwordResetMail, renderTemplate, signupConfirmMail } from './mail-copy';
 
 function safeVars(vars: Record<string, string>): boolean {
@@ -116,6 +117,7 @@ export function eventSentence(kind: string, locale: string, input: Record<string
   if (copy.body.includes('{date}') && !/^\d{4}-\d{2}-\d{2}$/.test(vars.date ?? '')) return null;
   if (copy.body.includes('{expiry}') && !/^\d{4}-\d{2}-\d{2}$/.test(vars.expiry ?? '')) return null;
   if (copy.body.includes('{time}') && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(vars.time ?? '')) return null;
+  if (copy.body.includes('{date}') && copy.body.includes('{time}')) vars.date = shortDay(vars.date, locale);
   if (copy.body.includes('{source}') && !/^(?:電話|LINE|當面|其他)$/.test(vars.source ?? '')) return null;
   const result = render(copy.subject, copy.body, vars);
   return result ? { title: result.subject, text: result.text.slice(0, -('\n\n' + MAIL_FOOTER).length) } : null;

@@ -31,6 +31,8 @@ import type { Session } from "./types";
 import { vendorAccountHistory } from "./vendor-accounts";
 import { vendorNotificationAccess } from "./vendor-notification-access";
 import { approveVendorSharing, dispatchVendor, loadVendorDispatch } from "./vendor-repair";
+import { pushText } from "./test-line-text";
+import type { LinePushMessage } from "./line/transport";
 
 // VEN-33 from the vendor's press to the company's bell, page and cancellation. The LINE account is synthetic, LINE's
 // addresses and the Worker's waitUntil are stand-ins. Disposable database only.
@@ -64,8 +66,8 @@ test.before(async () => {
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     if (String(url) === "https://api.line.me/friendship/v1/status") return friend();
     assert.equal(String(url), "https://api.line.me/v2/bot/message/push", "no other address is asked");
-    const body = JSON.parse(String(init!.body)) as { to: string; messages: { text: string }[] };
-    pushes.push({ to: body.to, text: body.messages[0].text, key: new Headers(init!.headers).get("X-Line-Retry-Key")! });
+    const body = JSON.parse(String(init!.body)) as { to: string; messages: LinePushMessage[] };
+    pushes.push({ to: body.to, text: pushText(body.messages[0]), key: new Headers(init!.headers).get("X-Line-Retry-Key")! });
     return new Response("{}", { status: status() });
   }) as typeof fetch;
 });

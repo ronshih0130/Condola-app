@@ -69,7 +69,7 @@ test('PLT-57-AC2/4 all Q4 titles/sentences shared by LINE and Email; AC1 closing
   assert.ok(eventMail({kind,locale:'zh-TW',vars:month===undefined?rest:{...vars,month},company:vars.company,name:'收件人',persona:'tenant',url})!.text.includes(text));
  }
  // Spec-Change: Ron 2026-12-23 decided one sentence for everybody who is told of a confirmed visit time.
- for(const kind of ['visit_agreed','visit_agreed_in_slots','vendor_time_confirmed']) assert.equal(eventSentence(kind,'zh-TW',vars)!.text,'測試物件的到場時間 2026-11-26 12:00 已確認。');
+ for(const kind of ['visit_agreed','visit_agreed_in_slots','vendor_time_confirmed']) assert.equal(eventSentence(kind,'zh-TW',vars)!.text,'測試物件的到場時間 11/26 12:00 已確認。');
 });
 test('PLT-57 missing data/unapproved locale cannot fabricate outbound; HTML escapes names', () => {
  // Spec-Change: hub #509 adds EN LINE sentences for three repair kinds; the tenant's two agreed-time kinds use the vendor's.
