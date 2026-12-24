@@ -7,12 +7,13 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // "wr-prod.sh triggers deploy" on this machine only: a copy of the wrapper in a temp git repository, a stand-in
-// for Cloudflare on 127.0.0.1 and a stand-in for Wrangler. Both work on one state file. Two lines of the copy
-// differ from the original, trusted_path (as in wr-prod-privacy.test.mjs) and cloudflare_api; the first test says so.
+// for Cloudflare on 127.0.0.1 and a stand-in for Wrangler. Both work on one state file. Three lines of the
+// copy differ from the original: trusted_path (as in wr-prod-privacy.test.mjs), cloudflare_api and triggers_seconds.
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const original = readFileSync(join(repo, "scripts/wr-prod.sh"), "utf8");
 const trustedLine = "trusted_path=/opt/homebrew/bin:/usr/bin:/bin";
 const apiLine = "cloudflare_api=https://api.cloudflare.com/client/v4";
+const limitLine = "triggers_seconds=120";
 const account = "0123456789abcdef0123456789abcdef", token = "FIXTURE_ONLY_TOKEN";
 const old = ["0 1 * * *", "0 19 * * *"], quarter = "7,22,37,52 * * * *", planned = [...old, quarter];
 
@@ -43,7 +44,7 @@ require("node:http").createServer((q, r) => {
   if (path === "/accounts") return send(200, s.accounts.map(id => ({ id })));
   if (name === "schedules") return send(200, { schedules: s.times.map(cron => ({ cron })) });
   if (name === "subdomain") return send(200, { enabled: s.dev, previews_enabled: s.previews });
-  if (name === "domains") return send(200, s.domains.map(hostname => ({ hostname, service: "condola-prod" })));
+  if (name === "domains") return send(200, s.domains.map(hostname => ({ hostname, service: "condola-prod", ...s.domain })).concat({ hostname: "elsewhere.condola.app", service: "another" }));
   send(404);
 }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });
 `;
@@ -51,8 +52,11 @@ require("node:http").createServer((q, r) => {
 const wrangler = `
 const fs = require("node:fs"), dir = ${"`${__dirname}/../../..`"}, file = dir + "/state.json", s = JSON.parse(fs.readFileSync(file, "utf8"));
 fs.writeFileSync(dir + "/deployed.json", JSON.stringify({ argv: process.argv.slice(2), names: Object.keys(process.env).sort(), env: process.env.CLOUDFLARE_ENV, account: process.env.CLOUDFLARE_ACCOUNT_ID, terminal: Boolean(process.stdin.isTTY || process.stdout.isTTY) }));
-fs.writeFileSync(file, JSON.stringify({ ...s, times: ${JSON.stringify([...planned].reverse())}, ...s.deploy }));
-console.log("deployed for account " + process.env.CLOUDFLARE_ACCOUNT_ID + " with " + process.env.CLOUDFLARE_API_TOKEN);
+const write = () => fs.writeFileSync(file, JSON.stringify({ ...s, times: ${JSON.stringify([...planned].reverse())}, ...s.deploy }));
+// As the real one does, a second process does the work; here it hangs and would write later.
+if (s.late) { require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], process.argv[2]), 9000)", file, JSON.stringify({ ...s, times: ${JSON.stringify(planned)} })], { stdio: "inherit" }); setInterval(() => {}, 1000); }
+else write();
+console.log("\u26c5 deployed for account " + process.env.CLOUDFLARE_ACCOUNT_ID + " with " + process.env.CLOUDFLARE_API_TOKEN);
 process.exitCode = s.exit ?? 0;
 `;
 const jsonc = (change = {}, crons = planned) => `{
@@ -68,7 +72,7 @@ before(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "wr-triggers-")));
   const write = (file, text, mode = 0o644) => { mkdirSync(dirname(join(root, file)), { recursive: true }); writeFileSync(join(root, file), text, { mode }); };
   trusted = trustedLine.slice("trusted_path=".length);
-  if (["python3", "node", "git"].some(tool => !owned(which(tool, trusted)))) {
+  if (process.env.WR_PROD_TEST_LOCAL_TOOLS === "1" || ["python3", "node", "git"].some(tool => !owned(which(tool, trusted)))) {
     mkdirSync(join(root, "bin"));
     copyFileSync(process.execPath, join(root, "bin/node"));
     chmodSync(join(root, "bin/node"), 0o755);
@@ -76,11 +80,12 @@ before(async () => {
     if (existsSync(lib)) symlinkSync(realpathSync(lib), join(root, "lib"), "dir");
     trusted = `${join(root, "bin")}:/usr/bin:/bin`;
   }
+  mkdirSync(join(root, ".open-next/assets"), { recursive: true });
   write("config/partner-consent-documents.json", '{"privacy_version_provisional":false}\n');
   write("node_modules/wrangler/bin/wrangler.js", wrangler);
   server = spawn(process.execPath, ["-e", standIn, root, account, token], { stdio: ["ignore", "pipe", "inherit"] });
   api = `http://127.0.0.1:${await new Promise(done => server.stdout.once("data", data => done(String(data).trim())))}`;
-  write("scripts/wr-prod.sh", original.replace(trustedLine, `trusted_path=${trusted}`).replace(apiLine, `cloudflare_api=${api}`), 0o755);
+  write("scripts/wr-prod.sh", original.replace(trustedLine, `trusted_path=${trusted}`).replace(apiLine, `cloudflare_api=${api}`).replace(limitLine, "triggers_seconds=6"), 0o755);
   write("wrangler.jsonc", jsonc());
   execFileSync("git", ["init", "-q", root]);
   git("add", "wrangler.jsonc", "scripts", "config");
@@ -94,7 +99,7 @@ after(() => {
 
 function run(args = ["triggers", "deploy"], change = {}, env = {}) {
   for (const file of ["asked", "deployed.json"]) rmSync(join(root, file), { force: true });
-  writeFileSync(join(root, "state.json"), JSON.stringify({ accounts: [account], times: old, domains: ["app.condola.app"], dev: false, previews: true, ...change }));
+  writeFileSync(join(root, "state.json"), JSON.stringify({ accounts: [account], times: old, domains: ["app.condola.app"], dev: false, previews: false, ...change }));
   const result = spawnSync(join(root, "scripts/wr-prod.sh"), args, { cwd: tmpdir(), encoding: "utf8", timeout: 60000,
     env: { HOME: root, PATH: trusted, CLOUDFLARE_ENV: "production", CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: account, DATABASE_URL: "FIXTURE_ONLY_DB", ...env } });
   assert.ifError(result.error);
@@ -120,10 +125,10 @@ function withConfig(text, body, { tag = true } = {}) {
   }
 }
 
-test("only two lines of the test copy differ: where the tools are and where Cloudflare is", () => {
+test("only three lines of the test copy differ: where the tools are, where Cloudflare is and how long Wrangler may take", () => {
   const copy = readFileSync(join(root, "scripts/wr-prod.sh"), "utf8").split("\n"), lines = original.split("\n");
   assert.equal(lines.filter(line => line.startsWith("cloudflare_api=")).length, 1);
-  assert.deepEqual(lines.filter((line, i) => line !== copy[i]).filter(line => line !== trustedLine), [apiLine]);
+  assert.deepEqual(lines.filter((line, i) => line !== copy[i]).filter(line => line !== trustedLine), [apiLine, limitLine]);
 });
 
 test("triggers deploy shows the times, runs the one command, and reads the times back", () => {
@@ -177,7 +182,7 @@ test("only the released commit with its own wrangler.jsonc", () => {
 test("a configuration that sets more than times and custom domains is refused", () => {
   const domain = { pattern: "app.condola.app", custom_domain: true };
   for (const change of [{ workers_dev: true }, { workers_dev: undefined }, { preview_urls: true }, { queues: {} }, { workflows: [] }, { routes: ["app.condola.app/*"] }, { routes: [{ ...domain, zone_name: "x" }] },
-    { routes: [{ ...domain, custom_domain: false }] }, { triggers: { crons: planned, events: [] } }, { triggers: { crons: [] } }, { triggers: undefined }, { name: "../x" }]) {
+    { routes: [{ ...domain, custom_domain: false }] }, { triggers: { crons: planned, events: [] } }, { triggers: { crons: [] } }, { triggers: { crons: [...planned, quarter] } }, { triggers: undefined }, { name: "../x" }]) {
     withConfig(jsonc(change), () => refused(run(), /sets more than schedule times/));
     assert.equal(asked().length, 0, JSON.stringify(change));
   }
@@ -193,7 +198,10 @@ test("a configuration that sets more than times and custom domains is refused", 
 
 test("another domain, workers.dev on, or an unreadable answer stops before the command", () => {
   for (const domains of [[], ["app.condola.app", "other.condola.app"], ["other.condola.app"]]) refused(run(undefined, { domains }), /custom domains at Cloudflare are not the ones/);
-  refused(run(undefined, { dev: true }), /workers\.dev is on/);
+  refused(run(undefined, { dev: true }), /workers\.dev or its previews are on/);
+  refused(run(undefined, { previews: true }), /workers\.dev or its previews are on/);
+  for (const domain of [{ enabled: false }, { previews_enabled: true }]) refused(run(undefined, { domain }), /a custom domain is turned off or has previews/);
+  assert.equal(run(undefined, { domain: { enabled: true, previews_enabled: false } }).status, 0);
   for (const name of ["schedules", "subdomain", "domains"]) {
     refused(run(undefined, { fault: { [name]: 403 } }), /Nothing was changed: Cloudflare answered 403; nobody widens the token/);
     refused(run(undefined, { fault: { [name]: 500 } }), /Nothing was changed: Cloudflare answered 500/);
@@ -222,8 +230,57 @@ test("a write that did not end as planned exits 3 and says what stands", () => {
   };
   unplanned({ deploy: { times: old }, exit: 1 }, /Not as planned: the times are not the planned ones\. Stop and look/);
   unplanned({ deploy: { times: old } }, /the times are not the planned ones/);
-  unplanned({ deploy: { previews: false } }, /Not as planned: previews changed/);
+  unplanned({ deploy: { previews: true } }, /Not as planned: previews changed/);
+  unplanned({ deploy: { dev: true } }, /Not as planned: workers\.dev changed/);
+  unplanned({ deploy: { domain: { enabled: false } } }, /Not as planned: domain settings changed/);
   unplanned({ deploy: { domains: [] } }, /Not as planned: domains changed/);
-  unplanned({ exit: 1 }, /times stand as planned and nothing else changed, but Wrangler reported an error/);
+  unplanned({ exit: 1 }, /times stand as planned and the domains are as before, but Wrangler did not end cleanly/);
   unplanned({ faultAfter: { schedules: 500 } }, /could not be read back: Cloudflare answered 500/);
+});
+
+test("a checkout that isn't built and a variable nobody knows stop before the command", () => {
+  const assets = join(root, ".open-next/assets");
+  rmSync(assets, { recursive: true });
+  try { refused(run(), /this checkout is not built/); } finally { mkdirSync(assets); }
+  // A proxy in the environment never gets this far: the wrapper refuses a variable it doesn't know.
+  refused(run(undefined, {}, { https_proxy: "http://127.0.0.1:9" }), /Unexpected inherited variable/);
+});
+
+test("Wrangler's signs in a terminal without them, and a reader that has left, don't keep the times from being read back", () => {
+  const plain = run(undefined, {}, { LC_ALL: "en_US.ISO8859-1" });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, /Done:/);
+  run(undefined, { times: planned }); // clears the marks of the last run
+  rmSync(join(root, "asked"));
+  writeFileSync(join(root, "state.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(root, "state.json"), "utf8")), times: old }));
+  const left = spawnSync("/bin/bash", ["-c", '"$0" triggers deploy | head -n 5; echo "exit ${PIPESTATUS[0]}"', join(root, "scripts/wr-prod.sh")], { cwd: tmpdir(), encoding: "utf8", timeout: 60000,
+    env: { HOME: root, PATH: trusted, CLOUDFLARE_ENV: "production", CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: account } });
+  assert.ok(deployed());
+  assert.match(left.stdout, /exit 0/);
+  assert.doesNotMatch(left.stderr, /Nothing was changed|Traceback/);
+  assert.equal(asked().filter(q => q.url.endsWith("/schedules")).length, 2, "read back");
+});
+
+test("when Wrangler takes too long, it and the process it started are gone before the times are read back", async () => {
+  const result = run(undefined, { late: true });
+  assert.equal(result.status, 3, result.stdout + result.stderr);
+  assert.match(result.stdout, /Wrangler was stopped: no end within its time/);
+  assert.match(result.stdout, /deployed for account <account>/, "what Wrangler had said so far");
+  assert.match(result.stderr, /the times are not the planned ones/);
+  await new Promise(done => setTimeout(done, 5000));
+  assert.deepEqual(JSON.parse(readFileSync(join(root, "state.json"), "utf8")).times, old, "nothing was written afterwards");
+});
+
+test("an interrupted run stops Wrangler, reads the times back and exits 3", async () => {
+  run(undefined, { times: planned });
+  writeFileSync(join(root, "state.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(root, "state.json"), "utf8")), times: old, late: true }));
+  const child = spawn(join(root, "scripts/wr-prod.sh"), ["triggers", "deploy"], { cwd: tmpdir(), env: { HOME: root, PATH: trusted, CLOUDFLARE_ENV: "production", CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: account } });
+  const ended = new Promise(done => child.on("close", done));
+  let said = "";
+  child.stdout.on("data", data => said += data);
+  for (let i = 0; i < 100 && !deployed(); i++) await new Promise(done => setTimeout(done, 50));
+  child.kill("SIGINT");
+  assert.equal(await ended, 3);
+  assert.match(said, /Wrangler was stopped: interrupted/);
+  assert.match(said, /times now, read back: 0 1 \* \* \* \| 0 19 \* \* \*/);
 });

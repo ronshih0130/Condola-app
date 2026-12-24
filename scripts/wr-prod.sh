@@ -26,7 +26,7 @@
 # "triggers deploy" takes no option at all. versions upload and versions deploy leave the
 # Worker's schedule times as they are, so a new time in wrangler.jsonc needs this command.
 # It does more than that: it also replaces the Worker's list of custom domains, moves a
-# domain or DNS record here from elsewhere without asking, and sets workers.dev. So it runs
+# domain or DNS record here from elsewhere without asking, and sets workers.dev and previews. So it runs
 # only from the released commit (HEAD carries a rel- tag, wrangler.jsonc is that commit's
 # file), only when the times are the one thing that can change, prints the times before and
 # after, and reads them back from Cloudflare. It reads with GET only; Wrangler does the write.
@@ -51,8 +51,9 @@ umask 077
 
 # Must match trusted_path in scripts/secrets-run-prod.sh.
 trusted_path=/opt/homebrew/bin:/usr/bin:/bin
-# Read by "triggers deploy" only. Tests replace this one line in a copy.
+# Read by "triggers deploy" only. Tests replace these two lines in a copy.
 cloudflare_api=https://api.cloudflare.com/client/v4
+triggers_seconds=120
 
 # Messages are fixed text: caller-supplied arguments and values are never echoed.
 die() { printf 'wr-prod: %s\n' "$*" >&2; exit 1; }
@@ -240,12 +241,24 @@ wrangler_js=${paths#*$'\n'}
 cd "$root"
 if [ "${args[*]}" = "triggers deploy" ]; then
   exec "$python_bin" -I -c '
-import json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
-git_bin, root, node_bin, wrangler_js, api = sys.argv[1:]
+import json, os, re, signal, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+git_bin, root, node_bin, wrangler_js, api = sys.argv[1:6]
+limit = int(sys.argv[6])
+for stream in (sys.stdout, sys.stderr):
+    stream.reconfigure(errors="backslashreplace")
+written = False
+# Before the write, words that nobody can read end the run. After it, they never keep the times from being read back.
+def tell(stream, message):
+    try:
+        print(message, file=stream, flush=True)
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+        if not written:
+            sys.exit(1)
 def say(message):
-    print("wr-prod: " + message, flush=True)
+    tell(sys.stdout, "wr-prod: " + message)
 def stop(message, code=1):
-    print("wr-prod: " + message, file=sys.stderr, flush=True)
+    tell(sys.stderr, "wr-prod: " + message)
     sys.exit(code)
 
 # 1. The released commit and its configuration.
@@ -311,13 +324,15 @@ def look():
     script = "/accounts/" + account + "/workers/scripts/" + worker
     try:
         address = get(script + "/subdomain")
+        attached = [entry for entry in get("/accounts/" + account + "/workers/domains?service=" + worker) if entry["service"] == worker]
         found = {
             "times": sorted(entry["cron"] for entry in get(script + "/schedules")["schedules"]),
-            "domains": sorted(entry["hostname"] for entry in get("/accounts/" + account + "/workers/domains?service=" + worker)
-                              if entry["service"] == worker),
+            "domains": sorted(entry["hostname"] for entry in attached),
+            # As wrangler.jsonc means them: served, without previews. An answer without these two fields counts as that.
+            "domain settings": all(entry.get("enabled", True) is True and entry.get("previews_enabled", False) is False for entry in attached),
             "workers.dev": address["enabled"], "previews": address["previews_enabled"],
         }
-    except (KeyError, TypeError):
+    except (KeyError, TypeError, AttributeError):
         raise Unread("no readable answer from Cloudflare.")
     if type(found["workers.dev"]) is not bool or type(found["previews"]) is not bool:
         raise Unread("no readable answer from Cloudflare.")
@@ -347,28 +362,50 @@ show("added", [cron for cron in planned if cron not in before["times"]])
 show("removed", [cron for cron in before["times"] if cron not in planned])
 if before["domains"] != domains:
     stop("Nothing was changed: the custom domains at Cloudflare are not the ones in wrangler.jsonc, and this command would replace them.")
-if before["workers.dev"]:
-    stop("Nothing was changed: workers.dev is on at Cloudflare, and this command would turn it off.")
+if not before["domain settings"]:
+    stop("Nothing was changed: a custom domain is turned off or has previews at Cloudflare, and this command would reset that.")
+if before["workers.dev"] or before["previews"]:
+    stop("Nothing was changed: workers.dev or its previews are on at Cloudflare, and this command would turn them off.")
 if before["times"] == sorted(planned):
     say("Nothing to do: these times stand there already.")
     sys.exit(0)
+if not os.path.isdir(os.path.join(root, ".open-next", "assets")):
+    stop("Nothing was changed: this checkout is not built (.open-next/assets), and Wrangler would refuse.")
 
 # 4. The one command. Not a terminal, so Wrangler asks nothing; the questions it would ask are settled above.
 inherit = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "CLOUDFLARE_API_TOKEN")
 env = {k: os.environ[k] for k in inherit if k in os.environ}
 env.update(CLOUDFLARE_ENV="production", CLOUDFLARE_ACCOUNT_ID=account)
-clean = None
+clean, output = False, b""
+# Wrangler starts a second process. Both are one group, so that neither can still write after the times were read back.
+def interrupt(*unused):
+    raise KeyboardInterrupt
+for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(name, interrupt)
 try:
-    done = subprocess.run([node_bin, wrangler_js, "triggers", "deploy", "--config", os.path.join(root, "wrangler.jsonc"),
-                           "--env-file", "/dev/null", "--env", "production"], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=120)
-    clean = done.returncode == 0
-    output = done.stdout.decode("utf-8", "replace").replace(account, "<account>").replace(env["CLOUDFLARE_API_TOKEN"], "<token>")
-    print(output, end="" if output.endswith("\n") else "\n", flush=True)
-except subprocess.TimeoutExpired:
-    say("Wrangler did not finish within two minutes.")
+    child = subprocess.Popen([node_bin, wrangler_js, "triggers", "deploy", "--config", os.path.join(root, "wrangler.jsonc"),
+                              "--env-file", "/dev/null", "--env", "production"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True)
 except OSError:
     stop("Nothing was changed: Wrangler did not start.")
+written = True
+ended = ""
+try:
+    output = child.communicate(timeout=limit)[0]
+    clean = child.returncode == 0
+except (subprocess.TimeoutExpired, KeyboardInterrupt) as reason:
+    ended = "Wrangler was stopped: " + ("interrupted." if isinstance(reason, KeyboardInterrupt) else "no end within its time.")
+for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(name, signal.SIG_IGN)
+try:
+    os.killpg(child.pid, signal.SIGKILL)
+except OSError:
+    pass
+if ended:
+    output = child.communicate()[0]
+tell(sys.stdout, output.decode("utf-8", "replace").replace(account, "<account>").replace(env["CLOUDFLARE_API_TOKEN"], "<token>").rstrip("\n"))
+if ended:
+    say(ended)
 
 # 5. Read it back, also after an error: Wrangler sends the times beside the domains, so one can arrive without the other.
 after = None
@@ -388,13 +425,13 @@ show("times now, read back", after["times"])
 wrong = []
 if after["times"] != sorted(planned):
     wrong.append("the times are not the planned ones")
-wrong += [key + " changed" for key in ("domains", "workers.dev", "previews") if after[key] != before[key]]
+wrong += [key + " changed" for key in ("domains", "domain settings", "workers.dev", "previews") if after[key] != before[key]]
 if wrong:
     stop("Not as planned: " + "; ".join(wrong) + ". Stop and look.", 3)
 if not clean:
-    stop("The times stand as planned and nothing else changed, but Wrangler reported an error. Read its output.", 3)
-say("Done: the times are the ones in wrangler.jsonc of this commit, nothing else changed.")
-' "$git_bin" "$root" "$node_bin" "$wrangler_js" "$cloudflare_api"
+    stop("The times stand as planned and the domains are as before, but Wrangler did not end cleanly. Read its output.", 3)
+say("Done: the times are the ones in wrangler.jsonc of this commit. Domains, workers.dev and previews are as before.")
+' "$git_bin" "$root" "$node_bin" "$wrangler_js" "$cloudflare_api" "$triggers_seconds"
 fi
 # --config pins this repo's wrangler.jsonc (no --cwd, script-dir or redirect discovery).
 # --env-file /dev/null stops wrangler loading .env, .env.local or .env.production*
