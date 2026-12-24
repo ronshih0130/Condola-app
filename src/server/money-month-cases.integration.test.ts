@@ -276,7 +276,7 @@ test("one home alone has the figures it had when the whole company was read: eac
   for (const leaseEnd of [false, true]) {
     await switched("lease_end_invoices", leaseEnd);
     for (const role of ["admin", "manager", "accountant"] as const) for (const [name, home] of Object.entries(homes)) {
-      if (name === "archivedHome") continue; // An archived home has no such page.
+      if (name === "archivedHome" || name === "endedArchived") continue; // An archived home has no such page.
       if (role !== "admin" && !["stopped", "part", "waiting", "pair"].includes(name)) continue;
       const before = await fromTheWholeCompany(sessions[role], home.p), now = await propertyPage(sessions[role], home.p); furthest = Math.max(furthest, before.pages);
       assert.deepEqual([now.money, now.month, now.moneyUnread], [true, "12", undefined], `${name}, ${role}`); assert.equal(before.unread, false);
