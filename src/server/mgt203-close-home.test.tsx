@@ -166,7 +166,7 @@ async function tenantLease({ status = "active", online, scans = 0, paper, open, 
       signedPdfs: Array.from({ length: scans }, (_, n) => ({ id: `scan${n}`, current: n === 0, created_at: "2026-01-01T00:00:00Z" })),
       money: { lease: { place: "測試公寓", firm: "公司", status } } }) },
     "./lease": { TenantLeaseV3: ({ before, after }: { before: React.ReactNode; after: React.ReactNode }) => <>{before}{after}</> },
-    "./handover-entry": { TenantHandoverLeaseEntry: () => null }, "./intent-entry": {},
+    "./handover-entry": { TenantHandoverLeaseEntry: () => null }, "./intent-entry": {}, "../topup/entry": { TenantSettlementEntry: () => null },
     "../../first-period-summary": { FirstPeriodSummary: () => null },
     "../../pdf-download-button": { PdfDownloadButton: ({ href, label }: { href: string; label: string }) => <a href={href}>{label}</a> },
   }).TenantLeaseV3Route as unknown as (p: unknown) => React.ReactElement<{ children: React.ReactElement }>;
