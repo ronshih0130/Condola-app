@@ -82,7 +82,7 @@ export type DepositKeeper = 'owner' | 'company' | null;
 export function depositKeeper(receipts: unknown): DepositKeeper {
  if (!Array.isArray(receipts)) return null;
  const last = new Map<string, { revision: number; eventType: string; depositCustodian?: unknown }>();
- for (const row of receipts) if (!(last.get(row.receiptId)?.revision! > row.revision)) last.set(row.receiptId, row);
+ for (const row of receipts) if (row.revision > (last.get(row.receiptId)?.revision ?? 0)) last.set(row.receiptId, row);
  const keepers = new Set([...last.values()].filter(row => row.eventType !== 'void').map(row => row.depositCustodian));
  const [only] = keepers;
  return keepers.size === 1 && (only === 'owner' || only === 'company') ? only : null;
