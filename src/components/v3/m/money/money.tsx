@@ -236,7 +236,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
           {visible.map(bill => {
             const items = forBill(bill);
             const tenant = displaySampleName(bill.tenantName ?? "");
-            const subline = leaseEnd?.ui.subline(bill, locale);
+            const subline = leaseEnd?.ui.subline(bill, locale), received = leaseEnd?.ui.received(bill);
             const historyLink = billHistory?.links[bill.leaseId];
             const cell = billActionCell(bill, items.length > 0, reportReady, leaseEnd, !!historyLink);
             return <tr key={bill.leaseId} id={`bill-${bill.leaseId}`} {...(highlight === bill.leaseId ? { className: "noti-highlight", "aria-current": "true" as const } : {})} data-testid="money-bill" data-status={bill.status === "reported" && !reportReady ? undefined : bill.status}>
@@ -247,7 +247,7 @@ export function MoneyPage({ session, month, tab, bills, reports, error, cursor, 
               <td data-label={copy.status}>{leaseEnd?.ui.status(bill, locale) ?? (bill.status === "stopped" ? null : bill.status === "reported" && !reportReady ? <span className="v3-money-status">—</span> : <WideStatus status={bill.status}>{bill.status === "paid" && <CompletionCheck />}{copy[bill.status]}</WideStatus>)}{leaseEnd && <leaseEnd.ui.Chip bill={bill} locale={locale} />}{BigInt(bill.confirmedMinor) > BigInt(0) && BigInt(bill.confirmedMinor) < BigInt(bill.totalMinor) &&
                 <span className="v3-money-sub" data-testid="money-partial-amounts">{text("partialAmounts", {
                   paid: moneyLabel(bill.confirmedMinor, bill.currency, locale), balance: moneyLabel(bill.remainingMinor, bill.currency, locale),
-                })}</span>}</td>
+                })}</span>}{received && <span className="v3-money-sub" data-testid="money-received-amount">{copy.paid} {moneyLabel(received, bill.currency, locale)}</span>}</td>
               {/* B-117 AC9b: the reader (app.b117_withdrawn_notices) alone decides suppression (a later report for this row, or 7
                   days); an earlier report still pending on the row keeps its own line and the notice shows beside it. */}
               <td data-label={copy.source}>{items.length ? (items.map(edited).find(Boolean) ?? copy.tenantReport) : rejectedAt(bill) ? rejectedSource(bill) : changes?.withdrawn[bill.leaseId] || proxyAudit?.byLease[bill.leaseId]?.length ? null : "—"}
