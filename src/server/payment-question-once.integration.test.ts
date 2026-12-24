@@ -1,5 +1,5 @@
 // Before money is recorded or a tenant's report is confirmed, the company is asked whether that payment is already recorded (MGT-226). What it
-// finds, in which order and with which months is as before; each table is read by the ids found one step earlier, whatever the statistics say.
+// finds, in which order and with which months is as before; each step searches its table by the ids that the step before found.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -20,7 +20,8 @@ import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
-/** The question as it was written until now, word for word. */
+/** The question as it was written until now, word for word. If the rule itself changes later (MGT-226), this copy has to change with it:
+ * then it is the rule in the plain form, and the comparison still shows that the fast form says the same. */
 const BEFORE = `WITH entry AS (
        SELECT r.lease_id, r.currency::text, r.amount_minor, r.paid_on, r.payer_contact_id, (WITH RECURSIVE v AS (SELECT r.replaces_payment_id AS prior, r.submitted_at AS sent
   UNION SELECT o.replaces_payment_id, o.submitted_at FROM payments o JOIN v ON o.org_id=$1::uuid AND o.id=v.prior) SELECT min(sent) FROM v) AS sent, true AS report
@@ -87,6 +88,8 @@ test.before(async () => {
   await db.connect();
   for (const { t } of await q<{ t: string }>("SELECT c.oid::regclass::text t FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname IN ('app','public')")) await q(`ALTER TABLE ${t} SET (autovacuum_enabled=false)`);
   await q(`ALTER DATABASE "${new URL(clone.url).pathname.slice(1)}" SET track_functions='all'`);
+  // Without the change, one case below would run for hours instead of failing.
+  await q(`ALTER DATABASE "${new URL(clone.url).pathname.slice(1)}" SET statement_timeout='60s'`);
   await setOwnerPaymentFlags(db, true);
   for (const key of ["brand_v2", "brand_v3"]) {
     await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, ORG_ID]);
@@ -109,6 +112,91 @@ async function lease(org = ORG_ID, people = [tenant, roommate]): Promise<Lease> 
   for (const [i, who] of people.entries()) await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [org, id, who, i ? "co_tenant" : "primary"]);
   return { org, id, property, people };
 }
+
+/** Homes with one lease and tenant each, eight paid months and two open bills. The first `reports` of them have a report that waits. */
+const months = (homes: number, name: string, reports = 1, org = ORG_ID) => plain(async () => {
+  await q(`CREATE TABLE app.${name} AS SELECT n,gen_random_uuid() p,gen_random_uuid() u,gen_random_uuid() l,gen_random_uuid() c,gen_random_uuid() r FROM generate_series(1,${homes}) n`);
+  await q(`CREATE TABLE app.${name}_months AS SELECT h.*,m,gen_random_uuid() i,gen_random_uuid() y,(date_trunc('month',current_date::timestamp)+(m-9)*interval '1 month')::date d FROM app.${name} h,generate_series(0,9) m`);
+  await q(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) SELECT p,$1,'Synthetic '||p,'TW','TWD','Asia/Taipei' FROM app.${name}`, [org]);
+  await q(`INSERT INTO units(id,org_id,property_id,label) SELECT u,$1,p,'A' FROM app.${name}`, [org]);
+  await q(`INSERT INTO contacts(id,org_id,display_name,is_tenant) SELECT c,$1,'Synthetic',true FROM app.${name}`, [org]);
+  await q(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) SELECT l,$1,p,u,u,'active','imported',current_date-400,current_date+300,'TWD',0 FROM app.${name}`, [org]);
+  await q(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,l,c,'primary' FROM app.${name}`, [org]);
+  await q(`INSERT INTO invoices(id,org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor,paid_minor) SELECT i,$1,p,l,i::text,'TWD',d+4,d,(CASE WHEN m>7 THEN 'open' ELSE 'paid' END)::invoice_status,1200000,CASE WHEN m>7 THEN 0 ELSE 1200000 END FROM app.${name}_months`, [org]);
+  await q(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) SELECT $1,i,1,'rent','Synthetic',1200000,1200000 FROM app.${name}_months`, [org]);
+  await q(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,confirmed_by,confirmed_at) SELECT y,$1,p,l,c,'TWD',1200000,d+4,'bank_transfer','confirmed','manager_entry',$2,d+4 FROM app.${name}_months WHERE m<8`, [org, USERS.admin]);
+  await q(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) SELECT $1,y,i,1200000 FROM app.${name}_months WHERE m<8`, [org]);
+  await q(`INSERT INTO payments(id,org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source) SELECT r,$1,p,l,c,'TWD',1200000,current_date,'bank_transfer','submitted','tenant_portal' FROM app.${name} WHERE n<=$2::int`, [org, reports]);
+  return q<{ lease: string; report: string }>(`SELECT l::text AS lease,r::text AS report FROM app.${name} ORDER BY n`);
+});
+const bothEntries = (of: { lease: string; report: string }): [string, NewEntry][] => [["by hand", { leaseId: of.lease, currency: "TWD", amount_minor: "1200000", paidOn: day(0) }], ["a report", { id: of.report, amount_minor: "1200000" }]];
+/** The statement as the app sends it now, with its values. */
+async function sent(entry: NewEntry): Promise<{ now: string; values: unknown[] }> {
+  const open = await q<AllocationInvoice>(`SELECT id::text,balance_minor::text,period_start::text FROM invoices WHERE org_id=$1 AND lease_id=coalesce($2::uuid,(SELECT lease_id FROM payments WHERE id=$3::uuid)) AND ${ALLOCATION_BILLS_SQL}`,
+    [ORG_ID, "leaseId" in entry ? entry.leaseId : null, "id" in entry ? entry.id : null]);
+  const all: { now: string; values: unknown[] }[] = [];
+  await recordedPaymentsOn({ query: async (now: string, values: unknown[]) => { all.push({ now, values }); return { rows: [] }; } } as unknown as Client, ORG_ID, entry, open);
+  return all[0];
+}
+/** How often a statement asked for the permission of a row, as staff. Before and after in one transaction: the counter also holds what the
+ * connection did earlier. `rowByRow`: with a plan that joins row by row and uses no index. */
+const permissions = (sql: string, values: unknown[], rowByRow = false) => tx(admin.userId, async (client) => {
+  if (rowByRow) for (const way of ["hashjoin", "mergejoin", "material", "memoize", "indexscan", "bitmapscan"]) await client.query(`SET LOCAL enable_${way}=off`);
+  const calls = async () => Number((await client.query("SELECT coalesce(sum(calls),0) AS n FROM pg_stat_xact_user_functions WHERE schemaname='app' AND funcname='is_member'")).rows[0].n);
+  const before = await calls(); await client.query(sql, values); return (await calls()) - before;
+}, { orgId: ORG_ID, environment: "live" });
+/** All payments, their shares and the bills: a question that reads each of these tables once stays below twice this number. */
+const rowsNow = async () => Number((await q<{ n: string }>("SELECT (SELECT count(*) FROM payments)+(SELECT count(*) FROM payment_allocations)+(SELECT count(*) FROM invoices) AS n"))[0].n);
+
+// These cases come first, while the database has the few payments of the demo data: its statistics know almost none, as before the first import.
+test("even a plan that joins row by row and uses no index reads each table once, not once for every row of another one", async (t) => {
+  await q("ANALYZE");
+  const [home] = await months(12, "zz_few"), rows = await rowsNow();
+  for (const [kind, entry] of bothEntries(home)) {
+    const { now, values } = await sent(entry), was = await permissions(BEFORE, values, true), is = await permissions(now, values, true);
+    t.diagnostic(`${kind}, ${rows} rows: before ${was}, now ${is}`);
+    assert.ok(is <= rows * 2, `${kind}: the permission of a row was asked ${is} times for ${rows} rows`); assert.ok(was > rows * 2, `${kind}: the question from before stays within the limit too: ${was}`);
+  }
+});
+
+test("statistics that know almost no payments: each table is read once at most; the question from before goes far beyond", async (t) => {
+  const [home] = await months(40, "zz_import"), rows = await rowsNow();
+  for (const [kind, entry] of bothEntries(home)) {
+    const { now, values } = await sent(entry), was = await permissions(BEFORE, values), is = await permissions(now, values);
+    t.diagnostic(`${kind}, ${rows} rows: before ${was}, now ${is}`);
+    assert.ok(is <= rows * 2, `${kind}: the permission of a row was asked ${is} times for ${rows} rows`); assert.ok(was > rows * 2, `${kind}: the question from before stays within the limit too: ${was}`);
+  }
+});
+
+test("the same statistics and 5,500 payments: a page opens within 1 second, a payment is saved within 2", async (t) => {
+  const homes = await months(690, "zz_many", 2), took: [string, number, number][] = [];
+  const timed = async (what: string, limit: number, work: () => Promise<unknown>) => { const from = performance.now(); await work(); took.push([what, performance.now() - from, limit]); };
+  const one = homes[2], typed = (of: typeof one, amountMajor: number) => ({ leaseId: of.lease, amountMajor, paidOn: day(0) });
+  await timed("page by hand", 1000, () => recordingQuestion(manager, typed(one, 12000), "zh-TW"));
+  await timed("save by hand", 2000, () => recordPayment(manager, { ...typed(one, 12000), last5: "12345", reference: "", requestId: randomUUID() }));
+  await timed("page by hand, it asks", 1000, async () => assert.ok(await recordingQuestion(manager, typed(one, 12000), "zh-TW")));
+  await timed("save by hand, it asks", 2000, () => assert.rejects(recordPayment(manager, { ...typed(one, 12000), last5: "12345", reference: "", requestId: randomUUID() }), /paymentMaybeRecorded/));
+  await timed("page to confirm", 1000, async () => assert.equal((await brandPayConfirm(manager, homes[0].report)).state, "ready", "it opens"));
+  await timed("save to confirm", 2000, () => confirmPayment(manager, homes[0].report));
+  await recordPayment(manager, { ...typed(homes[1], 11985), last5: "12345", reference: "", requestId: randomUUID(), reportsShown: [homes[1].report] });
+  await timed("page to confirm, it asks", 1000, async () => { const page = await brandPayConfirm(manager, homes[1].report); assert.ok(page.state === "ready" && page.recorded, "it opens and asks"); });
+  await timed("save to confirm, it asks", 2000, () => assert.rejects(confirmPayment(manager, homes[1].report), /paymentMaybeRecorded/));
+  t.diagnostic(took.map(([what, ms]) => `${what} ${ms.toFixed(0)} ms`).join("; "));
+  for (const [what, ms, limit] of took) assert.ok(ms <= limit, `${what} took ${ms.toFixed(0)} ms`);
+});
+
+test("fresh statistics and many rows of another company: only the lease's own rows are read", async (t) => {
+  await months(400, "zz_others", 1, ORG2_ID); await q("ANALYZE");
+  const [home] = await q<{ lease: string; report: string }>("SELECT l::text AS lease,r::text AS report FROM app.zz_import WHERE n=1"), rows = await rowsNow();
+  for (const [kind, entry] of bothEntries(home)) {
+    const { now, values } = await sent(entry), was = await permissions(BEFORE, values), is = await permissions(now, values);
+    // With two lists of bill ids joined by || the database reads every bill. Nobody should bring that back.
+    const joined = now.replace("UNION SELECT unnest($3::uuid[]))", ") || $3::uuid[]");
+    assert.notEqual(joined, now, "the one list of bill ids"); const all = await permissions(joined, values);
+    t.diagnostic(`${kind}, ${rows} rows: before ${was}, now ${is}, with two lists ${all}`);
+    assert.ok(is <= 200, `${kind}: the permission of a row was asked ${is} times`); assert.ok(all > 1_000, `${kind}: with two lists only ${all} times`);
+  }
+});
 
 test("the named cases, page and save: old and new find the same", async (t) => {
   const bill = async (l: Lease, month: number, amount: number, issued = -40) => {
@@ -232,52 +320,4 @@ test("random companies: the same payments in the same order as before, for staff
   }
   t.diagnostic(`${count} questions; payments found: ${JSON.stringify(Object.fromEntries(sizes))}; wrong questions noticed: ${JSON.stringify(Object.fromEntries(told))}`);
   for (const [name, times] of told) assert.ok(times > 3, `"${name}" was noticed ${times} times, PAYMENT_QUESTION_SEED=${seed}`);
-});
-
-/** Homes with one lease each, eight paid months and two open bills. */
-const months = (homes: number, name: string) => plain(async () => {
-  await q(`CREATE TABLE app.${name} AS SELECT n,gen_random_uuid() p,gen_random_uuid() u,gen_random_uuid() l FROM generate_series(1,${homes}) n`);
-  await q(`CREATE TABLE app.${name}_months AS SELECT h.*,m,gen_random_uuid() i,gen_random_uuid() y,(date_trunc('month',current_date::timestamp)+(m-9)*interval '1 month')::date d FROM app.${name} h,generate_series(0,9) m`);
-  await q(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) SELECT p,$1,'Synthetic '||p,'TW','TWD','Asia/Taipei' FROM app.${name}`, [ORG_ID]);
-  await q(`INSERT INTO units(id,org_id,property_id,label) SELECT u,$1,p,'A' FROM app.${name}`, [ORG_ID]);
-  await q(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor) SELECT l,$1,p,u,u,'active','imported',current_date-400,'TWD',0 FROM app.${name}`, [ORG_ID]);
-  await q(`INSERT INTO invoices(id,org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor,paid_minor) SELECT i,$1,p,l,i::text,'TWD',d+4,d,(CASE WHEN m>7 THEN 'open' ELSE 'paid' END)::invoice_status,1200000,CASE WHEN m>7 THEN 0 ELSE 1200000 END FROM app.${name}_months`, [ORG_ID]);
-  await q(`INSERT INTO payments(id,org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source,confirmed_by,confirmed_at) SELECT y,$1,p,l,'TWD',1200000,d+4,'bank_transfer','confirmed','manager_entry',$2,d+4 FROM app.${name}_months WHERE m<8`, [ORG_ID, USERS.admin]);
-  await q(`INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) SELECT $1,y,i,1200000 FROM app.${name}_months WHERE m<8`, [ORG_ID]);
-  const [of] = await q<{ l: string; p: string }>(`SELECT l::text,p::text FROM app.${name} ORDER BY n LIMIT 1`);
-  const report = await add("INSERT INTO payments(org_id,property_id,lease_id,currency,amount_minor,paid_on,method,status,source) VALUES($1,$2,$3,'TWD',1200000,current_date,'bank_transfer','submitted','tenant_portal')", [ORG_ID, of.p, of.l]);
-  return [{ leaseId: of.l, currency: "TWD", amount_minor: "1200000", paidOn: day(0) }, { id: report, amount_minor: "1200000" }] as const satisfies NewEntry[];
-});
-/** How often `work` asked for the permission of a row. Before and after in one transaction: the counter also holds what the connection did earlier. */
-const permissions = (work: (client: Client) => Promise<unknown>, rowByRow = false) => tx(admin.userId, async (client) => {
-  if (rowByRow) for (const way of ["hashjoin", "mergejoin", "material", "memoize", "indexscan", "bitmapscan"]) await client.query(`SET LOCAL enable_${way}=off`);
-  const calls = async () => Number((await client.query("SELECT coalesce(sum(calls),0) AS n FROM pg_stat_xact_user_functions WHERE schemaname='app' AND funcname='is_member'")).rows[0].n);
-  const before = await calls(); await work(client); return (await calls()) - before;
-}, { orgId: ORG_ID, environment: "live" });
-const openOf = (client: Client, entry: NewEntry) => client.query<AllocationInvoice>(`SELECT id::text,balance_minor::text,period_start::text FROM invoices WHERE org_id=$1 AND lease_id=coalesce($2::uuid,(SELECT lease_id FROM payments WHERE id=$3::uuid)) AND ${ALLOCATION_BILLS_SQL}`,
-  [ORG_ID, "leaseId" in entry ? entry.leaseId : null, "id" in entry ? entry.id : null]).then((r) => r.rows);
-
-/** All payments, their shares and the bills: a question that reads each of these tables once stays below twice this number. */
-const rowsNow = async () => Number((await q<{ n: string }>("SELECT (SELECT count(*) FROM payments)+(SELECT count(*) FROM payment_allocations)+(SELECT count(*) FROM invoices) AS n"))[0].n);
-
-test("even a plan that joins row by row and uses no index reads each table once, not once for every row of another one", async (t) => {
-  const entries = await months(12, "zz_few"), rows = await rowsNow();
-  for (const entry of entries) {
-    const open = await openOf(db, entry), kind = "id" in entry ? "a report" : "by hand", values: unknown[][] = [];
-    await recordedPaymentsOn({ query: async (_: string, with_: unknown[]) => { values.push(with_); return { rows: [] }; } } as unknown as Client, ORG_ID, entry, open);
-    const was = await permissions((client) => client.query(BEFORE, values[0]), true), is = await permissions((client) => recordedPaymentsOn(client, ORG_ID, entry, open), true);
-    t.diagnostic(`${kind}, ${rows} rows: before ${was}, now ${is}`);
-    assert.ok(is <= rows * 2, `${kind}: the permission of a row was asked ${is} times for ${rows} rows`); assert.ok(was > is * 3, `${kind}: before ${was}, now ${is}`);
-  }
-});
-
-test("with statistics older than the payments, the question reads each table once, by hand and for a report", async (t) => {
-  // As after an import: the statistics know of almost no payment. The rows of the cases before are taken out of them.
-  await plain(async () => { for (const table of ["payment_allocations", "payments", "invoices"]) await q(`ALTER TABLE ${table} DISABLE TRIGGER ALL`); try { await q("DELETE FROM payment_allocations"); await q("DELETE FROM app.payment_report_same"); await q("DELETE FROM payments"); await q("DELETE FROM invoice_lines"); await q("DELETE FROM invoices"); } finally { for (const table of ["payment_allocations", "payments", "invoices"]) await q(`ALTER TABLE ${table} ENABLE TRIGGER ALL`); } });
-  await q("VACUUM ANALYZE payments"); await q("VACUUM ANALYZE payment_allocations"); await q("VACUUM ANALYZE invoices");
-  const entries = await months(60, "zz_many"), rows = await rowsNow();
-  for (const entry of entries) {
-    const open = await openOf(db, entry), kind = "id" in entry ? "a report" : "by hand", is = await permissions((client) => recordedPaymentsOn(client, ORG_ID, entry, open));
-    t.diagnostic(`${kind}, ${rows} rows: ${is}`); assert.ok(is <= rows * 2, `${kind}: the permission of a row was asked ${is} times for ${rows} rows`);
-  }
 });

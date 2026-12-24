@@ -51,6 +51,9 @@ const firstSent = (p: string) => `(WITH RECURSIVE v AS (SELECT ${p}.replaces_pay
     WHERE n.id=v.prior OFFSET 0) o WHERE o.org_id=$1::uuid) SELECT min(sent) FROM v)`;
 /** The month the question shows: a first bill issued on 28 December is due in January and is still December's. */
 const BILL_MONTH = "date_trunc('month', coalesce(i.period_start,i.due_date)::timestamp)";
+/** What the question reads of a payment. */
+const PAYMENT_COLUMNS = `p.id, p.org_id, p.lease_id, p.payer_contact_id, p.currency, p.amount_minor, p.paid_on, p.status, p.source, p.submitted_at,
+  p.confirmed_at, p.replaces_payment_id`;
 const BILL_PLACE = "(i.due_date, coalesce(i.period_start,'infinity'), i.created_at, i.id)";
 
 /**
@@ -64,8 +67,9 @@ const BILL_PLACE = "(i.due_date, coalesce(i.period_start,'infinity'), i.created_
  * A changed report counts from its first version, or an edit after the hand entry would hide it. `invoices` is what the save
  * itself pays from, in its order (ALLOCATION_BILLS_SQL).
  *
- * Each table is read by the ids that the step before found, and the company is compared outside of that search. Joined in one go, a plan
- * made while the statistics are older than the rows, as after an import, went through the company's payments, shares and bills for each other.
+ * Each step searches its table by the ids that the step before found, and the company is compared outside of that search. Joined in one go,
+ * a plan made while the statistics know almost no payments, as before the first import, went through payments, shares and bills for each
+ * other. The bills are searched by one list of ids: with two lists joined by || the whole table was read, at any size.
  */
 export async function recordedPaymentsOn(client: Client, orgId: string, entry: NewEntry, invoices: readonly AllocationInvoice[]): Promise<RecordedPayment[]> {
   let plan: PaymentAllocation[] | null = null;
@@ -74,17 +78,17 @@ export async function recordedPaymentsOn(client: Client, orgId: string, entry: N
   return (await client.query<RecordedPayment>(
     `WITH entry AS (
        SELECT r.lease_id, r.currency::text, r.amount_minor, r.paid_on, r.payer_contact_id, ${firstSent("r")} AS sent, true AS report
-         FROM (SELECT * FROM payments WHERE id=$2::uuid OFFSET 0) r WHERE r.org_id=$1::uuid
+         FROM (SELECT ${PAYMENT_COLUMNS} FROM payments p WHERE p.id=$2::uuid OFFSET 0) r WHERE r.org_id=$1::uuid
        UNION ALL SELECT $6::uuid, $7::text, $8::bigint, $9::date, NULL, NULL, false WHERE $6::uuid IS NOT NULL
      ), money AS MATERIALIZED (
-       SELECT * FROM payments WHERE lease_id=ANY(ARRAY(SELECT lease_id FROM entry)) OFFSET 0
+       SELECT ${PAYMENT_COLUMNS} FROM payments p WHERE p.lease_id=ANY(ARRAY(SELECT lease_id FROM entry)) OFFSET 0
      ), counted AS MATERIALIZED (
        SELECT * FROM money WHERE org_id=$1::uuid AND status='confirmed'
      ), shares AS MATERIALIZED (
        SELECT a.org_id, a.payment_id, a.invoice_id FROM payment_allocations a WHERE a.payment_id=ANY(ARRAY(SELECT id FROM counted)) OFFSET 0
      ), bills AS MATERIALIZED (
        SELECT i.id, i.org_id, i.created_at, i.period_start, ${BILL_PLACE} AS place, ${BILL_MONTH} AS month
-         FROM invoices i WHERE i.id=ANY(ARRAY(SELECT invoice_id FROM shares WHERE org_id=$1::uuid) || $3::uuid[]) OFFSET 0
+         FROM invoices i WHERE i.id=ANY(ARRAY(SELECT invoice_id FROM shares WHERE org_id=$1::uuid UNION SELECT unnest($3::uuid[]))) OFFSET 0
      ), pays AS (
        SELECT created_at, place, month FROM bills WHERE org_id=$1::uuid AND id=ANY($3::uuid[])
      ), paid AS (
