@@ -122,6 +122,7 @@
   "src/server/auth-actions.ts#actionAccept": null,
   "src/server/auth-actions.ts#actionDescribeTeamJoin": null,
   "src/server/auth-actions.ts#actionAcceptTeamJoin": null,
+  "src/server/auth-actions.ts#actionResumeTeamJoin": null,
   "src/server/auth-actions.ts#actionIssueTeamInviteLink": "team.manage",
   "src/server/auth-actions.ts#actionCreateTeamInviteLink": "team.manage",
   "src/server/auth-actions.ts#actionIssuePortalInvite": "leases.edit",

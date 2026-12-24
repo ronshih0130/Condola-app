@@ -6,7 +6,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { PDFDocument } from "pdf-lib";
 import { Client } from "pg";
-import { setup, staff, line, web, facts } from "./b005-s2b-test-fixture";
+import { setup, staff, line, web, emailJoin, facts } from "./b005-s2b-test-fixture";
 import { query, tx, withClient, svc } from "./db";
 import { ORG_ID,ORG2_ID,USERS } from "./ids";
 import { issuePortalInvite,hashInviteToken,readPortalTokenForSigning } from "./portal-invite";
@@ -620,7 +620,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
       await t.test(`AC2/5 archived ${kind}: web and LINE refuse without writes; fresh lease refuses`,async()=>{
         const space=await target(kind==="room"),c=await contact(),issued=await issue(space.id,c.id);
         const fixture={token:issued.token,id:issued.id,contact:c.id,lease:"",email:c.email!,kind:"tenant" as const};
-        const join=await line(fixture);
+        const join=await line(fixture), byEmail=await emailJoin(fixture);
         const ref={kind:kind==="room"?"room" as const:"unit" as const,id:space.id};
         const view=await archiveView(staff,ref);
         assert.equal(view.state,"ready");
@@ -642,7 +642,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         });
         const before=await snapshot();
         // Assert the discriminant first so a failed acceptance cannot print a session.
-        const result=await web(fixture);
+        const result=await byEmail();
         assert.equal(result.ok,false);
         if(!result.ok) {
           assert.equal(result.error,"invalid");
@@ -899,7 +899,7 @@ test("MGT-172 room invite, accept, create-signing and delivery receipts",async t
         const i=await issue(space.id,c.id),join=await line({token:i.token,id:i.id,contact:c.id,lease:"",email:c.email!,kind:"tenant"});
         assert.equal(await join.callback(await join.start()),200);
         // Spec-Change: PLT-59 PR 3 (#487) — a LINE-only join without credentials requires portal consent; refused and rolled back without it.
-        assert.equal(await join.run(true),403);
+        assert.equal(await join.run(true,null),403);
         assert.equal(await join.run(true,"true"),200);
         const made=await createLease(staff,await input(space.id,c.id));
         const facts=(await query(`SELECT (u.encrypted_password IS NULL OR btrim(u.encrypted_password)='') AS passwordless,

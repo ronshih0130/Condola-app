@@ -413,7 +413,7 @@ async function runLinePortal(config, sdk) {
         if (askTermsAgain(config, form, error?.terms)) { form.hidden = false; return; }
         showError(error);
         // Another person's LINE cannot be helped by asking again. Anything else can: show the last step.
-        if (!joined && !["identity_conflict", "contact_company"].includes(error?.message)) form.hidden = false;
+        if (!joined && !["identity_conflict", "contact_company", "join_by_email"].includes(error?.message)) form.hidden = false;
       }
     }
     // Recovery management remains usable without a LINE SDK or live provider availability.
@@ -808,20 +808,37 @@ function sayTermsChanged(form, sentence, change) {
 
 function lineResponseError(result) {
  const error = new Error(result?.error || "line_unavailable");
- if (result?.error === "contact_company" && typeof result.company === "string") error.company = result.company;
+ if (["contact_company", "cannot_join", "join_by_email"].includes(result?.error) && typeof result.company === "string") error.company = result.company;
+ if (/^line-[a-f0-9]{24}$/.test(result?.way)) error.way = result.way;
  if (result?.linked === true) error.linked = true;
  if (result?.error === "terms_changed" && /^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(result.terms?.shown)) error.terms = result.terms;
  return error;
 }
+/** Nothing else on this card can help: only the sentence and the way to Email stay. */
+function onlyEmailWay(status) {
+ for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = part.id !== "line-email-way";
+}
 function showLineStatus(status, error) {
  if (!status) return;
  const copy = status.dataset;
- if (error?.message === "contact_company" && error.company?.trim() && copy?.contactCompany) {
+ if (error?.message === "join_by_email" && copy?.byEmail) {
+  status.textContent = copy.byEmail;
+  // Inside LINE the page has no address of the invitation until this answer brings one.
+  if (!document.getElementById("line-email-way") && error.way) {
+   const way = document.createElement("a");
+   way.id = "line-email-way"; way.className = "inv-v3-btn pri"; way.href = "/accept/" + error.way + "?mode=create"; way.textContent = copy.emailWay;
+   status.after(way);
+  }
+  onlyEmailWay(status);
+ } else if (["contact_company", "join_by_email"].includes(error?.message) && error.company?.trim() && copy?.contactCompany) {
   status.textContent = copy.contactCompany.replace("{company}", () => error.company);
+ } else if (error?.message === "cannot_join" && error.company?.trim() && copy?.cannotJoin) {
+  status.textContent = copy.cannotJoin.replace("{company}", () => error.company);
+  // Nothing on this card can help.
+  for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = true;
  } else if (error?.message === "identity_conflict" && error.linked && copy?.linked) {
   status.textContent = copy.linked;
-  // Nothing else on this card can help: only the sentence and the way to Email stay.
-  for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = part.id !== "line-email-way";
+  onlyEmailWay(status);
  } else if (error?.message === "rate_limited" && copy?.wait) status.textContent = copy.wait;
  else if (copy?.unavailable) status.textContent = copy.unavailable;
  status.hidden = false;

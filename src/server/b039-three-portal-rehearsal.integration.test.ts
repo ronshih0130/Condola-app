@@ -1,4 +1,5 @@
 import "next/dist/server/node-environment-baseline";
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -17,7 +18,7 @@ import type { Session } from "./types";
 import { lineHash, type LinePersona } from "./line/login-token";
 import { randomProof } from "./line/login-link";
 import { LINE_JOB_COOKIE } from "./line/vendor-scope";
-import { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
+import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
 import { dispatchLinePush, type LinePush } from "./line/quota";
 import { runVendorDispatchPushes } from "./line/dispatch-push";
 import { createCapturedLineTransport } from "./line/transport";
@@ -37,6 +38,7 @@ import { GET as ownerEntry } from "../app/(line)/o/liff/route";
 import { GET as vendorEntry, POST as vendorEntryProof } from "../app/(line)/v/liff/route";
 import { GET as vendorJobPage } from "../app/(line)/v/liff/job/route";
 import { GET as vendorJob, POST as vendorReport } from "../app/api/line/vendor-job/route";
+import { shownTerms } from "./shown-terms";
 
 // Local-only rehearsal of the hosted J1/J3/J5 LINE checks. ALL LINE flags ON, but only inside this disposable
 // clone; captured transports; fetch throws. The hosted staging rehearsal is a separate, pending step.
@@ -111,6 +113,8 @@ test.before(async () => { clone = await cloneTestDatabase(); db = new Client({ c
  for (const key of ["line_platform","line_push","notification_delivery_v2","line_tenant_portal","line_vendor_portal","line_owner_portal","line_dispatch_push","vendor_account"]) await flag(key);
  await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"vendor_dispatch\":true,\"vendor_link\":true}' WHERE id=$1",[ORG_ID]);
  channel=(await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
+ await flag("plt59_line_join"); process.env.ESIGN_EMAIL_SECRET=randomBytes(32).toString("hex");
+ await db.query("UPDATE platform_settings SET value=value||'{\"expires_at\":\"2099-01-01T00:00:00Z\"}'::jsonb WHERE key='plt59_line_join'");
  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')",[channel]);
  await db.query("UPDATE line_channels SET login_channel_id='b039r-login',login_channel_secret_ref='b039r-local' WHERE id=$1",[channel]);
  await db.query("SELECT app.b033_channel_verify($1)",[channel]);
@@ -121,7 +125,7 @@ test.before(async () => { clone = await cloneTestDatabase(); db = new Client({ c
  admin = { userId:USERS.admin,sessionId:sid,orgId:ORG_ID,liveOrgId:ORG_ID,kind:"staff",role:"admin",environment:"live",locale:"zh-TW",calendar:"gregorian",email:"local@example.test",name:"Local",leaseId:null };
 });
 test.after(async () => { globalThis.fetch=savedFetch; __setVendorLinkKillSwitchForTests(false); await db?.end(); await clone?.cleanup();
- for (const key of ["DEMO_MODE","ID_DOC_ENCRYPTION_KEY","LINE_PLATFORM_ENABLED","LINE_CHANNEL_SECRETS"]) { if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key]; } });
+ for (const key of ["DEMO_MODE","ID_DOC_ENCRYPTION_KEY","LINE_PLATFORM_ENABLED","LINE_CHANNEL_SECRETS","ESIGN_EMAIL_SECRET"]) { if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key]; } });
 
 // The journeys share state and run in order (node:test is sequential within a file).
 const state: { tenantContact?: string; lease?: string; ownerContact?: string; tenantLink?: string; ownerLink?: string; ownerSession?: string;
@@ -132,7 +136,8 @@ test("J1 /t /o /v: LIFF bootstraps, tenant invite acceptance, owner and vendor b
   const r = await call(`/${persona}/liff`, entry(req(`/${persona}/liff?org=${ORG_ID}`)));
   assert.match(r.headers.get("set-cookie") ?? "", /Secure/); assert.match(await r.text(), new RegExp(`local-${persona === "t" ? "tenant" : persona === "o" ? "owner" : "vendor"}`));
  }
- // Tenant: Email invitation continued in LINE (existing account password), atomic link + session.
+ // Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+ // Tenant: Email invitation continued in LINE (the code from the mail of the existing account), atomic link + session.
  state.tenantContact = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant",[ORG_ID,USERS.tenant])).rows[0].id;
  state.lease = (await db.query("SELECT lease_id FROM lease_parties WHERE org_id=$1 AND contact_id=$2 AND role='primary'",[ORG_ID,state.tenantContact])).rows[0].lease_id;
  await db.query("DELETE FROM line_account_links WHERE contact_id=$1",[state.tenantContact]);
@@ -142,7 +147,11 @@ test("J1 /t /o /v: LIFF bootstraps, tenant invite acceptance, owner and vendor b
   VALUES($1,$2,'tenant',$3,$4,$5,$6,'pending',now()+interval '1 day',$7)`,[randomUUID(),ORG_ID,state.tenantContact,state.lease,email,lineHash(inviteToken),USERS.admin]);
  const invite = await json("tenant invite flow", flows(req("/api/line/flows",{ purpose:"invite",orgId:ORG_ID,persona:"tenant",inviteToken })),201);
  assert.match(invite.liffUrl,/^\/t\/liff/);
- const accepted = await json("tenant invite accept", accept(req("/api/line/invites/accept",{ flow:invite.flow,idToken:jwt(subs.tenant),password:DEMO_PASSWORD,consentTextKey:"line.binding.v1" })));
+ await json("tenant invite LINE proof", session(req("/api/line/session",{ flow:invite.flow,idToken:jwt(subs.tenant) })));
+ let mail = "";
+ const mailer = createLineHandlers({ sendJoinMail: async message => { mail = message.text; return { ok:true,messageId:"local",provider:"cloudflare" }; } });
+ await json("tenant invite code", mailer.accept(req("/api/line/invites/accept",{ flow:invite.flow,emailAction:"send" })));
+ const accepted = await json("tenant invite accept", accept(req("/api/line/invites/accept",{ flow:invite.flow,idToken:jwt(subs.tenant),emailCode:/(\d{6})/.exec(mail)![1],consentTextKey:"line.binding.v1",portalConsent:"true", shownTerms: await shownTerms() })));
  assert.equal(accepted.next,"/t"); state.tenantLink = accepted.linkId; recipients.set(accepted.linkId,subs.tenant);
  // Owner: password session + explicit step-up + bind.
  state.ownerContact = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_owner",[ORG_ID,USERS.owner])).rows[0].id;
