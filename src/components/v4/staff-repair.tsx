@@ -29,11 +29,14 @@ import type { UploadRecoveryView } from "@/lib/upload-recovery-types";
 import type { VendorChoice, VendorDispatchView } from "@/server/vendor-repair";
 import { VENDOR_CATEGORIES, VENDOR_CATEGORY_KEY, VENDOR_LINK_DAYS } from "@/server/vendor-repair-rules";
 import { actionApproveVendorSharing } from "@/server/vendor-link-actions";
+import { RepairCostBooked, type BookedRepairCost } from "../repair-cost-booked";
+import { RepairCostCheck } from "../repair-cost-check";
 import { RepairPayerNote, RepairPostExpense } from "../repair-post-expense";
 import { statusKey } from "../ui";
 import { vendorOption } from "../vendor-dispatch";
 import { DispatchLink } from "../v3/m/ops-drawer";
 import { repairLead } from "../v3/tenant/repair";
+import { VendorLineMessageLines } from "../v3/m/vendor-line-message";
 import { PhoneAgreementDialog } from "../v3/vendor/vendor-visit-phone";
 import { RepairPhotosV4, RepairUploadV4 } from "./repair-photos";
 import { SheetV4 } from "./sheet";
@@ -48,9 +51,12 @@ export type StaffRepairPropsV4 = {
   /** The 3.0 cards that ask the tenant for times (MGT-205), 重開, and what only some repairs have: documents, estimates, approvals. */
   asks: ReactNode; reopen: ReactNode; more: ReactNode;
   can: { write: boolean; post: boolean; photos: boolean; /** 更新進度 is on for this company. */ progress: boolean };
-  uploadRecovery: UploadRecoveryView; savedExpense: string | null; query: { error?: string; vendor?: string; saved?: string; sheet?: string };
+  uploadRecovery: UploadRecoveryView; savedExpense: string | null; /** MGT-218-AC5 */ booked: BookedRepairCost | null; query: { error?: string; vendor?: string; saved?: string; voided?: string; sheet?: string };
   /** 更新進度, already opened. */ progress: ReactNode; nowIso: string; locale: Locale; calendar: CalendarMode;
 };
+/** The look of the two cards that 3.0 and 4.0 share for a repair's cost. */
+const CHECK = { form: "b4-form", field: "b4-f", label: "", input: "b4-inp", button: "b4-btn pri wide", note: "b4-help", wrong: "b4-err" };
+const BOOKED = { box: "b4-turn", note: "b4-m", label: "b4-m", link: "b4-lk" };
 const Hidden = ({ ticket, job }: { ticket: string; job?: string }) => <><input type="hidden" name="ticketId" value={ticket} />{job ? <input type="hidden" name="jobId" value={job} /> : null}</>;
 // eslint-disable-next-line @next/next/no-css-tags -- the styles of the 3.0 visit forms
 const Styles = () => <link rel="stylesheet" href="/brand/v3/ticket-visit.css" />;
@@ -71,14 +77,14 @@ export function staffVisitLead(visit: StaffVisit, vendor: string | null, locale:
 export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, can, locale }: Pick<StaffRepairPropsV4, "detail" | "relay" | "dispatch" | "visit" | "visitNotice" | "can" | "locale">) {
   const c = ticketRelayCopy(locale), old = brandV3TodayCopy(locale), { status } = detail.ticket, job = dispatch?.job ?? null, steps = repairStepWords(locale);
   const plan = relay?.state === "ready" && relay.view === "estimate" ? relay.relay : null, now = plan?.now ?? null, why = plan?.why ?? null, declined = why === "blocked_declined";
-  const awaiting = !!job && job.reported && !job.confirmed && !job.revoked, stage = repairStage(status);
-  // MGT-215-AC4, MGT-218-AC1: 「確認並記入屋主支出」 only while the repair has no expense and says nothing else than the vendor reported.
-  const hasExpense = !!detail.ticket.expense_id && detail.ticket.expense_status !== "void", cost = !awaiting || hasExpense ? "done" as const : job.cost, checks = cost !== "done";
+  // MGT-218-AC4: a reported cost waits until it is booked, whoever pays; again once that expense is voided.
+  const hasExpense = !!detail.ticket.expense_id && detail.ticket.expense_status !== "void", checks = !!job && !job.revoked && !hasExpense && job.cost === "check";
+  const awaiting = checks || !!job && job.reported && !job.confirmed && !job.revoked, stage = repairStage(status);
   const ended = stage === "cancelled" || (stage === "done" && !now && !checks);
   // As in 3.0: a new dispatch only without a job, or with one that is over.
   const canDispatch = !!dispatch && can.write && (!job || job.revoked || (!job.linkOpen && !awaiting && !job.confirmed));
   const hidden = !!job && !job.revoked && !!job.sharing && !job.sharing.approved && !job.reported, unshared = hidden && can.write && job.linkOpen && !job.unreachable;
-  const primary = ended ? null : checks && can.write && can.post ? cost === "book" ? "confirm" as const : "record" as const : unshared ? "sharing" as const : now?.you && now.step === "dispatch" ? canDispatch ? "dispatch" as const : declined || can.progress ? "panel" as const : null
+  const primary = ended ? null : checks && can.write && can.post ? Number(job.savedCost ?? job.reportedCost) ? "confirm" as const : "record" as const : unshared ? "sharing" as const : now?.you && now.step === "dispatch" ? canDispatch ? "dispatch" as const : declined || can.progress ? "panel" as const : null
     : can.progress && (now?.you && now.step === "in_progress" || relay?.state === "ready" && relay.view === "maintenance" && stage !== "reported") ? "progress" as const
     // Whose turn it is could not be read: a repair nobody has yet can still be dispatched.
     : !now && stage === "reported" && canDispatch ? "dispatch" as const : null;
@@ -87,6 +93,8 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
   const word = c.statusLine.replace("{status}", c.mntStatus[MAINTENANCE_STATUS_WORD[status as keyof typeof MAINTENANCE_STATUS_WORD]] ?? "");
   const say = ended ? repairLead(stage!, locale, "")
     : unshared ? c.why.blocked_unshared
+    // A closed repair is nobody's turn, but its cost can still wait.
+    : !now && (primary === "confirm" || primary === "record") ? `${moneyPageCopy(locale).yours}${colon}${steps.confirm_cost}`
     : plan?.lead ? c.lead[plan.lead.kind].replace("{name}", () => plan.lead!.name)
     : now?.you ? `${moneyPageCopy(locale).yours}${colon}${now.step === "in_progress" ? repairsOpsCopy(locale).actProgress : upper(steps[now.step as "dispatch"])}`
     : now?.party === "v" && now.step === "do_repair" && visitLine ? visitLine
@@ -94,7 +102,7 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
     : word;
   // The line steps back when the vendor declined, and is not over while the cost still has to be checked.
   const at = declined && now?.step === "dispatch" ? "reported" as const : stage === "done" && !ended ? "working" as const : stage;
-  return { say, why: why && c.why[why] !== say && !(declined && plan?.lead) ? c.why[why] : null, primary, awaiting, cost, hasExpense, ended, canDispatch, declined, vendor, visitLine: visitLine === say || awaiting || ended || declined || hidden ? null : visitLine,
+  return { say, why: why && c.why[why] !== say && !(declined && plan?.lead) ? c.why[why] : null, primary, awaiting, checks, hasExpense, ended, canDispatch, declined, vendor, visitLine: visitLine === say || awaiting || ended || declined || hidden ? null : visitLine,
     // The vendor can't act on this link: declined, or its content isn't approved yet. No time can be agreed then (app.b095_staff_record_phone refuses it).
     idle: declined || hidden,
     steps: at ? repairSteps(at, detail.ticket.completed_on, visit?.state) : [] };
@@ -102,7 +110,7 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
 
 /** Brand 4.0, one repair for staff (wave3 `m-new` … `m-done`): title, the line, whose turn, at most one solid button, the vendor and the visit, the request, the messages. Long forms open in a panel with an address (`?sheet=`). */
 export function StaffRepairV4(props: StaffRepairPropsV4) {
-  const { detail, relay, dispatch, visit, visitNotice, can, query, locale, calendar } = props, { ticket } = detail, t = makeT(locale), dict = dictionary(locale), copy = brandV4RepairsCopy(locale), ops = repairsOpsCopy(locale), share = vendorLinkCopy(locale);
+  const { detail, relay, dispatch, visit, visitNotice, can, query, booked, locale, calendar } = props, { ticket } = detail, t = makeT(locale), dict = dictionary(locale), copy = brandV4RepairsCopy(locale), ops = repairsOpsCopy(locale), share = vendorLinkCopy(locale);
   const turn = staffRepairTurn(props), job = dispatch?.job ?? null, vendors = dispatch?.vendors ?? [], currency = ticket.currency || ticket.property_currency, money = (minor: string) => moneyLabel(minor, currency, locale);
   const room = displaySampleName(ticket.place.replace(ticket.property_name, "")), running = !turn.ended && !turn.awaiting;
   const page = `/m/tickets/${ticket.id}`, open = (sheet: string) => `${page}?sheet=${sheet}`, day = (at: string) => formatDate(at, locale, calendar, dict);
@@ -116,13 +124,16 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
   const fact = (label: string, value: ReactNode, testid?: string) => value ? <div data-testid={testid}><dt>{label}</dt><dd>{value}</dd></div> : null;
   const said = detail.comments.filter(entry => entry.body), filed = detail.comments.find(entry => entry.status_to && !entry.status_from), writes = can.write;
   const sheet = query.sheet ?? (query.vendor ? "dispatch" : undefined), sheetProps = { close: t("i_close"), back: page };
-  const problem = query.error ? <p className="b4-note danger" role="alert" data-testid="error-banner">{errorText(t, query.error)}</p> : null;
-  const jobLine = !job ? null : job.confirmed && job.expenseId ? null : job.revoked ? t("i_vendor_status_revoked") : job.unreachable ? vendorUnreachable(locale, job.vendorName) : job.linkOpen ? turn.idle ? null : t("i_vendor_status_open", { when: day(job.expiresAt) }) : t("i_vendor_status_expired");
-  const primary = turn.primary === "confirm" ? <form action={actionConfirmVendor}><Hidden ticket={ticket.id} job={job!.jobId} /><button className="b4-btn pri wide" type="submit" data-testid="vendor-confirm">{t("i_vendor_confirm")}</button></form>
-    // Another payer or amount is saved: the card says why and names both ways out, which are in 修繕紀錄.
-    : turn.primary === "record" ? <><div className="b4-keep" data-testid="vendor-confirm-why"><p>{turn.cost === "payer" ? t("i_vendor_confirm_payer", { payer: t(`i_bearer_${job!.savedPayer}`) })
-      : t("i_vendor_confirm_amount", { saved: money(job!.savedCost ?? "0"), reported: money(job!.reportedCost!) })}</p>{job!.savedCost === "0" ? null : <p>{t("i_vendor_confirm_ways", { reported: money(job!.reportedCost!) })}</p>}</div>
-      <Link className="b4-btn pri wide" href={open("record")} scroll={false}>{t("i_repair_history")}</Link></>
+  const asked = ticket.final_cost ?? job?.reportedCost;
+  const problem = query.error ? <p className="b4-note danger" role="alert" data-testid="error-banner">{query.error === "errors.ownerPart" && asked ? t("i_cost_part_wrong", { cost: money(asked) }) : errorText(t, query.error)}</p> : null;
+  const jobLine = !job || booked ? null : job.revoked ? t("i_vendor_status_revoked") : job.unreachable ? vendorUnreachable(locale, job.vendorName) : job.linkOpen ? turn.idle ? null : t("i_vendor_status_open", { when: day(job.expiresAt) }) : t("i_vendor_status_expired");
+  const check = turn.primary === "confirm" || turn.primary === "record" ? <RepairCostCheck action={actionConfirmVendor} ticketId={ticket.id} jobId={job!.jobId} savedPayer={job!.savedPayer} savedCost={job!.savedCost}
+    reportedCost={job!.reportedCost!} currency={currency} locale={locale} look={CHECK} /> : null;
+  const draft = turn.hasExpense && !booked && can.post ? <Link className="b4-lk" href={`/m/expenses/${ticket.expense_id}`} data-testid="repair-expense-view">{t("i_repair_saved_view")}</Link> : null;
+  const bookedCost = booked ? <RepairCostBooked booked={booked} canOpen={can.post} currency={currency} t={t} locale={locale} look={BOOKED} /> : null;
+  const primary = turn.primary === "confirm" ? check
+    // 0 is saved: the card says why nothing can be booked, and the amount is changed in 修繕紀錄.
+    : turn.primary === "record" ? <>{check}<Link className="b4-btn pri wide" href={open("record")} scroll={false}>{t("i_repair_history")}</Link></>
     : turn.primary === "sharing" ? <Link className="b4-btn pri wide" href={open("sharing")} scroll={false}>{share.review}</Link>
     : turn.primary === "dispatch" ? <Link className="b4-btn pri wide" href={open("dispatch")} scroll={false}>{job ? brandV4TodayCopy(locale).again : ops.actDispatch}</Link>
     // A declined job is still open: the list's panel is the one that replaces it.
@@ -134,17 +145,23 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
     <header><h1 className="b4-h1">{ticket.title}</h1><p className="b4-m"><Link href={`/m/properties/${ticket.property_id}`} data-testid="repair-property">{name(ticket.property_name)}</Link>{room ? ` ${room}` : ""}</p></header>
     {sheet ? null : problem}
     {query.saved ? <p className="b4-note" role="status" data-testid="repair-saved">{props.savedExpense ? <>{t("i_repair_saved_expense", { amount: money(ticket.final_cost!) })} <Link className="b4-lk" href={`/m/expenses/${props.savedExpense}`} data-testid="repair-saved-expense">{t("i_repair_saved_view")}</Link></> : t("i_saved")}</p> : null}
+    {query.voided === "1" ? <p className="b4-note" role="status" data-testid="expense-voided">{t("i_expense_voided")}</p> : null}
     <RepairStepsV4 steps={turn.steps} locale={locale} />
     <div className="b4-turn"><p className="b4-say" data-testid="ticket-relay-lead">{turn.say}</p>
-      {turn.why ? <p data-testid="ticket-relay-why">{turn.why}</p> : null}{primary}</div>
+      {turn.why ? <p data-testid="ticket-relay-why">{turn.why}</p> : null}{primary}
+      {job?.reported && draft ? <p data-testid="vendor-draft">{t("i_repair_expense_linked")} {draft}</p> : null}
+      {sheet === "record" || !(relay?.state === "ready" && relay.view === "estimate") ? null : bookedCost}</div>
     {vendor || job || visiting || props.visitFailed ? <section className="b4-turn" aria-label={ops.vendor} data-testid="vendor-dispatch">
       {visitNotice ? <p role="status" data-testid="join-visit-ended">{visitNotice === "vendor" ? plt77.visitVendor : plt77.visitNone}</p> : visiting && turn.visitLine ? <p>{turn.visitLine}</p> : null}
-      <dl className="b4-facts">{fact(ops.vendor, vendor || (visitNotice ? plt77.noVendor : ""))}{fact(plt77.arrival, arrival)}
+      <dl className="b4-facts">{fact(ops.vendor, vendor ? job && !job.revoked && job.vendorHref ? <Link className="b4-lk" href={job.vendorHref} data-testid="vendor-page">{vendor}</Link> : vendor : visitNotice ? plt77.noVendor : "")}{fact(plt77.arrival, arrival)}
         {fact(copy.cost, job?.reported && job.reportedCost && !turn.ended ? money(job.reportedCost) : null, "vendor-reported")}
         {turn.ended && ticket.completed_on ? fact(t("i_repair_completed"), day(ticket.completed_on)) : null}
-        {turn.ended && relay?.state === "ready" && relay.view === "estimate" && ticket.final_cost ? <>{fact(t("i_repair_final"), money(ticket.final_cost))}{fact(t("i_repair_bearer"), t(COST_BEARER_KEY[ticket.cost_bearer as keyof typeof COST_BEARER_KEY]))}</> : null}
+        {/* The vendor reported after staff had booked: another amount than the booked one is still said. */}
+        {turn.ended && booked && job?.reported && job.reportedCost !== booked.cost ? fact(copy.cost, money(job.reportedCost!), "vendor-reported") : null}
+        {turn.ended && !booked && relay?.state === "ready" && relay.view === "estimate" && ticket.final_cost ? <>{fact(t("i_repair_final"), money(ticket.final_cost))}{fact(t("i_repair_bearer"), t(COST_BEARER_KEY[ticket.cost_bearer as keyof typeof COST_BEARER_KEY]))}</> : null}
         {job && !job.revoked ? <>{fact(t("i_vendor_phone"), job.phone)}{fact(ops.window, job.window)}</> : null}</dl>
       {jobLine && running ? <p className="b4-m" data-testid="vendor-job-status">{jobLine}</p> : null}
+      {linked && !turn.declined && job?.lineMessage ? <VendorLineMessageLines locale={locale} message={job.lineMessage} vendor={vendor} /> : null}
       {job?.notificationOff && contactNotificationCopy[locale].off ? <p className="b4-m">{contactNotificationCopy[locale].off}</p> : null}
       {props.reopenedNotes.map(note => <p key={note} className="b4-note" data-testid="reopened-line-note">{note}</p>)}
       {props.visitFailed ? <div role="alert"><p>{vendorVisitCopy.unavailable}</p><Link className="b4-btn" href={page}>{vendorVisitCopy.retry}</Link></div> : null}
@@ -158,11 +175,10 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
         {canPhone ? <PhoneAgreementDialog scope={{ type: "staff", ticketId: ticket.id, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.currentSlots} nowIso={props.nowIso}
           subject={`${ticket.title}・${vendor}`} prefill={visitNotice ? null : visitSelection(visit.start ?? visit.priorStart, visit.timezone)} /> : null}
       </div> : null}
-      {job && !turn.ended && (linked || (job.linkOpen && writes)) || job?.confirmed && job.expenseId ? <div className="b4-row b4-ways">
+      {job && !turn.ended && (linked || (job.linkOpen && writes)) ? <div className="b4-row b4-ways">
         {linked && !turn.declined ? <Link className="b4-lk" href={open("link")} scroll={false}>{ops.shareLink}</Link> : null}
-        {writes && job!.linkOpen && !job!.unreachable && job!.sharing?.approved && !turn.declined ? <Link className="b4-lk" href={open("sharing")} scroll={false}>{share.review}</Link> : null}
-        {writes && job!.linkOpen && !job!.confirmed ? <form action={actionRevokeVendor}><Hidden ticket={ticket.id} job={job!.jobId} /><button className="b4-lk" type="submit" data-testid="vendor-revoke">{t("i_vendor_revoke")}</button></form> : null}
-        {job!.confirmed && job!.expenseId ? <Link className="b4-lk" href={`/m/expenses/${job!.expenseId}`} data-testid="vendor-confirmed">{t("i_vendor_confirmed")}</Link> : null}
+        {writes && job.linkOpen && !job.unreachable && job.sharing?.approved && !turn.declined ? <Link className="b4-lk" href={open("sharing")} scroll={false}>{share.review}</Link> : null}
+        {writes && job.linkOpen && !job.confirmed ? <form action={actionRevokeVendor}><Hidden ticket={ticket.id} job={job.jobId} /><button className="b4-lk" type="submit" data-testid="vendor-revoke">{t("i_vendor_revoke")}</button></form> : null}
       </div> : null}
     </section> : null}
     <div className="b4-keep b4-asks">{props.asks}{props.reopen}</div>
@@ -193,9 +209,9 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
         {/* eslint-disable-next-line @next/next/no-img-element -- a short-lived signed URL */}
         <img src={`/api/tickets/photos/${photo.id}`} alt="" /><span>{t("i_repair_photo_alt", { n: index + 1 })}</span></label><a className="b4-lk" href={`/api/tickets/photos/${photo.id}`} target="_blank" rel="noreferrer" aria-label={`${ops.view} ${t("i_repair_photo_alt", { n: index + 1 })}`}>{ops.view}</a></div>)}</fieldset> : null}
       <button className="b4-btn pri wide" type="submit">{share.approve}</button></form></SheetV4>
-    : sheet === "link" && linked ? <SheetV4 title={ops.shareLink} {...sheetProps}><div className="b4-share"><p>{translate(copy, "linkHint", { days: VENDOR_LINK_DAYS })}</p><DispatchLink link={job!.link} shareLabel={ops.shareLink} copyLabel={ops.copyLink} copied={ops.copied} failed={ops.copyFailed} /></div></SheetV4>
+    : sheet === "link" && linked ? <SheetV4 title={ops.shareLink} {...sheetProps}><div className="b4-share"><p>{translate(copy, "linkHint", { days: VENDOR_LINK_DAYS })}</p><DispatchLink quiet={job!.lineMessage === "sent" || job!.lineMessage === "sentFirst"} link={job!.link} shareLabel={ops.shareLink} copyLabel={ops.copyLink} copied={ops.copied} failed={ops.copyFailed} /></div></SheetV4>
     : sheet === "record" ? <SheetV4 title={t("i_repair_history")} {...sheetProps}>{problem}<RecordForm ticket={ticket} currency={currency} canWrite={writes} canPost={can.post} hasExpense={turn.hasExpense} t={t} locale={locale}
-      waitingCost={ticket.status !== "cancelled" && job && !job.confirmed && !job.revoked ? Number(job.reportedCost) : 0} /></SheetV4>
+      booked={bookedCost} draft={draft} waitingCost={turn.checks ? Number(job!.reportedCost) : 0} /></SheetV4>
     : sheet === "history" ? <SheetV4 title={t("i_repair_timeline")} {...sheetProps}><ul className="b4-list">{detail.comments.filter(entry => entry.status_to).map(entry => <li key={entry.id}><div><b>{entry.author}</b> <span className="b4-m">{day(entry.at)}</span><br />{entry.status_from ? `${t(statusKey(entry.status_from))} → ${t(statusKey(entry.status_to!))}` : t("i_repair_filed")}</div></li>)}</ul></SheetV4>
     : sheet === "progress" ? props.progress : null}
   </div></div>;
@@ -220,18 +236,18 @@ function VendorForms({ ticket, vendors, picked, window, t }: { ticket: string; v
 }
 
 /** 修繕紀錄 (`m-record`): the 3.0 form field by field. */
-function RecordForm({ ticket, currency, canWrite, canPost, hasExpense, t, locale, waitingCost }: { ticket: Detail["ticket"]; currency: string; canWrite: boolean; canPost: boolean; hasExpense: boolean; t: T; locale: Locale; waitingCost: number }) {
+function RecordForm({ ticket, currency, canWrite, canPost, hasExpense, booked, draft, t, locale, waitingCost }: { ticket: Detail["ticket"]; currency: string; canWrite: boolean; canPost: boolean; hasExpense: boolean; /** What stands for cost and payer once they are booked, and the way to a draft. */ booked: ReactNode; draft: ReactNode; t: T; locale: Locale; waitingCost: number }) {
   const field = (label: string, name: string, value: string, extra: object = {}) => <label className="b4-f">{label}<input className="b4-inp" name={name} defaultValue={value} {...extra} /></label>;
   return <form action={canWrite ? actionSaveRepair : undefined} data-testid="repair-record"><fieldset className="b4-form b4-plain" disabled={!canWrite}><Hidden ticket={ticket.id} />
     <label className="b4-f">{t("i_status")}<select className="b4-inp" name="status" defaultValue={ticket.status}>{REPAIR_STATUSES.map(status => <option key={status} value={status}>{t(statusKey(status))}</option>)}</select></label>
     {field(`${t("i_repair_estimate")} (${currency})`, "estimated", minorToInput(ticket.estimated_cost), { inputMode: "decimal" })}
-    {field(`${t("i_repair_final")} (${currency})`, "finalCost", minorToInput(ticket.final_cost), { inputMode: "decimal" })}
-    <div><label className="b4-f">{t("i_repair_bearer")}<select className="b4-inp" name="costBearer" defaultValue={ticket.cost_bearer} aria-describedby="repair-payer-note">{Object.entries(COST_BEARER_KEY).map(([value, key]) => <option key={value} value={value}>{t(key)}</option>)}</select></label><RepairPayerNote message={t("i_expense_payer")} /></div>
+    {booked ?? <>{field(`${t("i_repair_final")} (${currency})`, "finalCost", minorToInput(ticket.final_cost), { inputMode: "decimal" })}
+    <div><label className="b4-f">{t("i_repair_bearer")}<select className="b4-inp" name="costBearer" defaultValue={ticket.cost_bearer} aria-describedby="repair-payer-note">{Object.entries(COST_BEARER_KEY).map(([value, key]) => <option key={value} value={value}>{t(key)}</option>)}</select></label><RepairPayerNote message={t("i_expense_payer")} /></div></>}
     {field(t("i_repair_scheduled"), "scheduledOn", ticket.scheduled_on ?? "", { type: "date" })}
     {field(t("i_repair_completed"), "completedOn", ticket.completed_on ?? "", { type: "date" })}
     <label className="b4-f">{t("i_note")}<textarea className="b4-inp" name="note" rows={3} defaultValue="" /></label>
     {canWrite ? <Internal t={t} /> : null}
-    {hasExpense ? <p data-testid="repair-expense-linked">{t("i_repair_expense_linked")}</p>
+    {booked ? null : hasExpense ? <p data-testid="repair-expense-linked">{t("i_repair_expense_linked")} {draft}</p>
       : canPost && canWrite ? <div className="b4-post"><RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={locale} waitingCost={waitingCost} /></div> : null}
     {canWrite ? <button className="b4-btn pri wide" type="submit" data-testid="repair-save">{t("i_repair_save")}</button> : null}</fieldset></form>;
 }

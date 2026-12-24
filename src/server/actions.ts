@@ -637,7 +637,12 @@ export async function actionConfirmVendor(formData: FormData) {
   const back = `/m/tickets/${ticketId}`;
   try {
     const session = await guardEffectiveSession(await getSession(), "tickets.update");
-    await confirmVendorCost(session, ticketId, text(formData.get("jobId")));
+    await confirmVendorCost(session, ticketId, text(formData.get("jobId")), {
+      payer: text(formData.get("payer")),
+      ownerPart: text(formData.get("ownerPart")),
+      seenPayer: text(formData.get("seenPayer")),
+      seenCost: text(formData.get("seenCost")),
+    });
     redirect(back);
   } catch (error) {
     bounce(back, error);

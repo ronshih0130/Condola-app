@@ -112,6 +112,12 @@ test("PLT-52-AC9 / RV-JOB: relay inside the job card above the stage primary; R2
   const r2 = view({ relay: "confirm_cost" });
   assert.match(r2, /<h1>費用已送出，等安居物業核對。<\/h1>/); assert.match(r2, /處理中/);
   assert.doesNotMatch(r2, /vendor-case-report|v-token-primary|已回報，待公司核對/);
+  // MGT-218-AC9: the turn still says 核對費用 when a draft booked the cost; once checked there is no relay and nothing to press.
+  const waiting = view({ relay: "confirm_cost", cost: { company: "安居物業", checked: false } });
+  assert.match(waiting, /<h1>費用已送出，等安居物業核對。<\/h1>/); assert.match(waiting, /vendor-case-relay/);
+  const checked = view({ relay: "confirm_cost", cost: { company: "安居物業", checked: true } });
+  assert.match(checked, /<h1>安居物業已核對費用。<\/h1>/);
+  assert.doesNotMatch(checked, /費用已送出|處理中|vendor-case-relay|vendor-case-report|v-token-primary/);
   const r6 = view({ relay: "dispatch" });
   assert.match(r6, /<h1>本案待安居物業派工。<\/h1>/); assert.match(r6, />待派工</);
   assert.doesNotMatch(r6, /vendor-case-report|v-token-primary/);

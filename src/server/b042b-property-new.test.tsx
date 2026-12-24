@@ -135,6 +135,7 @@ test("B042B_PAGE_TITLE: the 3.0 page title is 「新增物件」 with the lead s
     "../../../../server/b042b-actions": { actionCreatePropertyV3: async () => ({ ok: false, error: "errors.generic" }) },
     "../../../../server/b042b-property-new": { listB042bPropertyChoices: async () => [], listB042bOwners: async () => [] },
     "./new-flow": { PropertyNewFlow: Flow },
+    "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/property-new": { PropertyNewV4: () => null },
   };
   const Page = compile("src/components/v3/m/properties/new-page.tsx", mocks).PropertyNewV3Page as (p: { session: unknown }) => Promise<React.ReactElement>;
   const html = renderToStaticMarkup(await Page({ session: { role: "manager", locale: "zh-TW" } }));
