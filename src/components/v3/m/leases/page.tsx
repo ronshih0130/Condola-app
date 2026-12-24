@@ -12,7 +12,7 @@ import { brandLeasePanel, type LeasePanel } from "../../../../server/b3-lease-pa
 import { isUuid } from "../../../../server/repair-rules";
 import { dailyOpsPanelEnabledForOrg } from "../../../../server/b057-daily-ops-flags";
 import { pageBrandV4 } from "../../../../server/brand-v4";
-import { LeasesListV4 } from "../../../v4/leases-list";
+import { leaseRows, LeasesListV4 } from "../../../v4/leases-list";
 import { readLeaseTurns } from "../../../v4/lease-turns";
 
 /** A 403 from the drawer reader becomes its no-permission state; anything else the drawer's read error (MGT-113-AC7). */
@@ -37,8 +37,11 @@ export async function LeasesV3Page({ session, params }: { session: Session; para
           closeHref={mgt175Href("leases",list)} retryHref={mgt175Href("leases",{...list,lease:params.lease})}/></>;
         }
       }
-      if (v4 && data.state !== "off") return <LeasesListV4 data={data} turns={await readLeaseTurns(session, data)} locale={session.locale} params={params} canCreate={canCreate} panel={panel}/>;
-      return <LeasesView data={{state:"mgt175",list:data}} locale={session.locale} params={params} canCreate={canCreate} ops panel={panel}/>;
+      const turns = await readLeaseTurns(session, data);
+      if (v4 && data.state !== "off") return <LeasesListV4 data={data} turns={turns} locale={session.locale} params={params} canCreate={canCreate} panel={panel}/>;
+      // MGT-175-AC1: an unsigned lease stands under whoever has to act, by the rule of 今天 and of the 4.0 list.
+      const list = data.state === "ready" ? {...data,rows:leaseRows(data.rows,turns,session.locale)} : data;
+      return <LeasesView data={{state:"mgt175",list}} locale={session.locale} params={params} canCreate={canCreate} ops panel={panel}/>;
     }
     // daily_ops_panel OFF: preserve the original R3-LIST reader and UI.
     const data = await brandLeases(session, params);

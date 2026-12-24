@@ -283,6 +283,33 @@ async function unbookedRepairs(client: Client, s: Session, month: string): Promi
   }
 }
 
+/** The month 月結 opens when the address names none: the earliest ended month with money that is still open, the one the
+ * page asks for first (MGT-193-AC2). With all of them closed it is last month, which then reads as closed; with nothing
+ * recorded before this month, this month as before. Only 3.0; null leaves the page's own default. */
+export const MONTH_TO_CLOSE_SQL_FOR_TEST = `SELECT to_char(coalesce(
+    (SELECT min(m.period) FROM (${moneyMonthsSql("$1::uuid")}) m WHERE m.period < cal.this_month AND NOT ${monthClosedSql("$1::uuid", "m.period")}),
+    CASE WHEN ${monthClosedSql("$1::uuid", "cal.last_month")} THEN cal.last_month ELSE cal.this_month END), 'YYYY-MM') AS month
+  FROM (SELECT date_trunc('month', d.today)::date AS this_month, (date_trunc('month', d.today) - interval '1 month')::date AS last_month
+          FROM (SELECT (coalesce($2::timestamptz, CURRENT_TIMESTAMP) AT TIME ZONE o.timezone)::date AS today FROM public.organizations o WHERE o.id=$1::uuid) d) cal`;
+export async function monthToClose(session: Session, now?: Date, transaction: typeof tx = tx): Promise<string | null> {
+  const s = await guardEffectiveSession(session, "month.close");
+  assertPerm(s, "month.close");
+  try {
+    return await transaction(s.userId, async client => {
+      await client.query("SET LOCAL statement_timeout = '2s'");
+      return withEffectiveReadAuthority(client, s, "month.close", async () => {
+        if (!await effectiveBrand(client, s.orgId)) return null;
+        if (!await currentOwnerTransferStaff(client, s)) throw new FlowError("errors.forbidden");
+        return (await one<{ month: string }>(client, MONTH_TO_CLOSE_SQL_FOR_TEST, [s.orgId, now?.toISOString() ?? null])).month;
+      });
+    }, requireOrgScope(s), { isolation: "repeatable read", readOnly: true });
+  } catch (error) {
+    if (error instanceof FlowError && error.key === "errors.forbidden") throw error;
+    logServerError("month_to_close", error);
+    return null;
+  }
+}
+
 /** Only a confirmed v3 read can select the checklist. */
 export async function monthCloseReadiness(session: Session, month: string, transaction: typeof tx = tx,
   leaseEnds: (orgId: string) => Promise<boolean> = leaseEndEnabledForOrg): Promise<CloseChecks | null> {

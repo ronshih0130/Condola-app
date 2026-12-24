@@ -79,9 +79,10 @@ export function status(row:ListRow,locale:Locale) {
   const [label,canonical]=words[row.status]??[t(statusKey(row.status)),makeT("zh-TW")(statusKey(row.status))];
   return {status:label,canonical};
 }
-function Pill({row,locale}:{row:ListRow;locale:Locale}){
+function Pill({row,locale}:{row:ListRow&{line?:string};locale:Locale}){
   const s=status(row,locale);
-  return <ManagerStatusTag status={s.canonical} data-testid="mgt175-status">{s.status}</ManagerStatusTag>;
+  // An unsigned lease also says what it waits for, in the words of 今天.
+  return <><ManagerStatusTag status={s.canonical} data-testid="mgt175-status">{s.status}</ManagerStatusTag>{row.line&&<small data-testid="mgt175-line">{row.line}</small>}</>;
 }
 function roomActions(row:ListRow,locale:Locale,manage:boolean,instance:string) {
   if(!row.room||!manage)return [];

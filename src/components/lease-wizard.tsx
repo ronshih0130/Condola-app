@@ -683,7 +683,6 @@ export function LeaseWizard({
               <label className="f">{t("i_base_rent")}</label>
               <input className="inp" data-testid="rent" inputMode="decimal" readOnly={locked} value={rent} aria-invalid={rentError || undefined} aria-describedby={rentError ? "rent-error" : undefined} onChange={(event) => { setRent(event.target.value); setRentError(false); }} />
               {rentError ? <p className="hint" role="alert" id="rent-error" data-testid="rent-error">{t("i_step_incomplete", { field: t("i_base_rent") })}</p> : null}
-              <div className="hint">{t("s_759b7ba")}</div>
               {room ? <div className="hint">{t("i_base_hint", { amount: money(room.baseRentMinor / 100, currency, locale) })}</div> : null}
             </div>
           </div>

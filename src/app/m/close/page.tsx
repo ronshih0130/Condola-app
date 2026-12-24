@@ -3,7 +3,7 @@ import { requireCurrentConsent } from "@/server/consent-gate";
 import { makeT } from "@/i18n";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { CloseMonthSwitch, MonthCloseChecklist } from "@/components/v3/m/month-close";
-import { monthCloseReadiness } from "@/server/b3-month-close";
+import { monthCloseReadiness, monthToClose } from "@/server/b3-month-close";
 import { readMonthLeft } from "@/server/report-left-over";
 import { can } from "@/server/perms";
 import { actionCloseMonth } from "@/server/auth-actions";
@@ -24,7 +24,7 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
   const session = await guardEffectiveSession(await getSession(), "month.close");
   const t = makeT(session.locale);
   const params = await searchParams;
-  const month = params.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : taipeiToday().slice(0, 7);
+  const month = params.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : await monthToClose(session) ?? taipeiToday().slice(0, 7);
   const checks = await monthCloseReadiness(session, month);
   // MGT-228-AC10: only a line to read. Closing the month never asks for it.
   const left = checks && can(session, "stmt.view") ? await readMonthLeft(session, month) : [];
