@@ -235,7 +235,7 @@ export default async function UtilityPostingPage({
               tenants: money(registered.lines.reduce((sum, line) => line.bearer === "tenant" ? sum + Number(line.amount) : sum, 0), registered.run.currency) })}
             sums={reading?.sums ? fill(ec[`later${kindKey}`], { month: readingMonth(reading.sums, session.locale) }) : null}
             one={params.meters !== undefined ? params.meters !== "2" : review ? !review.typed.twoMeters : reading?.one === true}
-            values={{ bill: registered?.correctionBillMajor ?? "", total: registered ? readingValue(registered.correctionTotalKwh) : "",
+            values={{ bill: (registered ? registered.correctionBillMajor : registration?.typed?.billMajor) ?? "", total: readingValue(registered ? registered.correctionTotalKwh : registration?.typed?.totalKwh),
               ...Object.fromEntries(fields.flatMap(({ space, prev, curr }) => [[`prev:${space.space_id}`, prev], [`curr:${space.space_id}`, curr]])) }}
             typed={typedFields} empty={empty} asks={{ prev: rc.emptyPrev, curr: rc.emptyCurr }}
             spaces={fields.map(({ space, last, kwh }) => ({ id: space.space_id, name: space.space_label, label: `${space.space_label} · ${space.tenant || t("i_vacant")} · ${methodLabel(t, space.method)}`, kwh,
@@ -380,7 +380,8 @@ export default async function UtilityPostingPage({
           ) : null}
         </div>
       ) : null}
-      <div className="card" style={{ marginTop: 16 }}>
+      {/* Nothing registered yet says nothing about the split: 「尚未設定電費」 stands above, only when no unit has one. */}
+      {board.runs.length === 0 && board.runPage === 1 ? null : <div className="card" style={{ marginTop: 16 }}>
         <div className="hd">
           <h3>{t("i_utility_runs")}</h3>
         </div>
@@ -388,9 +389,7 @@ export default async function UtilityPostingPage({
           {board.runPage > 1 && <Link className="btn sm" href={utilityHref({month, unit: selected?.id, historyUnit: params.historyUnit, runPage: board.runPage - 1})}>{t("i_utility_prev")}</Link>}
           {board.runHasMore && <Link className="btn sm" href={utilityHref({month, unit: selected?.id, historyUnit: params.historyUnit, runPage: board.runPage + 1})}>{t("i_utility_next")}</Link>}
         </div>
-        {board.runs.length === 0 ? (
-          units.size > 0 ? <ManagementEmptyState session={session} page="UTIL" actionHref={selected ? `/m/properties/${selected.propertyId}/edit` : undefined} /> : null
-        ) : (
+        {board.runs.length === 0 ? null : (
           <table className="t">
             <tbody>
               {board.runs.map((run) => (
@@ -409,7 +408,7 @@ export default async function UtilityPostingPage({
             </tbody>
           </table>
         )}
-      </div>
+      </div>}
     </>
   );
 }

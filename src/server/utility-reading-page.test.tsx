@@ -20,17 +20,17 @@ const text = (html: string) => html.replace(/<[^>]+>/g, "|").replace(/\|+/g, "|"
 const requireHere = createRequire(import.meta.url);
 
 /** 電費登記 itself, with its data given here. */
-async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true; twoMeters?: boolean; /** The 試算 that its figures are from. */ review?: string } | null = null, others = 0, review: object | null = null) {
+async function page(reading: ReadingView | null, params: Record<string, string> = {}, run: { status: string; previousKwh: number; /** It can be corrected on the page. */ open?: true; twoMeters?: boolean; /** The 試算 that its figures are from. */ review?: string ; /** What was typed for it. */ typed?: { billMajor: string | null; totalKwh: number | null } } | null = null, others = 0, review: object | null = null) {
   const noop = () => null;
   const space = { unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", space_id: ROOM, space_label: "A", method: "by_reading", rate: "4", lease_id: null, tenant: null };
   // The list has 48 units a page; this one is the last of them, and is listed as well when it is asked for.
   const spaces = (asked?: string) => [...Array.from({ length: others }, (_, n) => ({ ...space, unit_id: `other-${n}`, unit_label: `other ${n}`, rate: "3" })), space].filter((row, n) => n < 48 || row.unit_id === asked);
-  const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4, twoMeters: run.twoMeters === true, ...(run.review && { review: run.review }),
+  const detail = run && { run: { id: RUN, unit_id: UNIT, property_id: UNIT, property_name: "Synthetic", unit_label: "1F", currency: "TWD", status: run.status, period_start: "2026-12-01", period_end: "2026-12-31" }, rateMajor: 4, twoMeters: run.twoMeters === true, ...(run.review && { review: run.review }), ...(run.typed && { typed: run.typed }),
     correctionSpaces: run.open ? [space] : [], correctionAvailable: !!run.open, correctionBillMajor: null, adjustments: { publicKwhMilli: 0, billGapWarn: false, publicAmountMinor: 0, billGapMinor: 0, remainderMinor: 0 },
     lines: [1, 2].map(n => ({ id: `line${n}`, room_id: ROOM, space_label: "A", bearer: "tenant", tenant: "Synthetic", description: "電費", amount: "100", usage: "1", previousKwh: run.previousKwh, currentKwh: 1170 })) };
   const mocks: Record<string, unknown> = {
     "next/server": { connection: async () => {} }, "@/components/link": { default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a> },
-    "@/components/management-empty-state": { ManagementEmptyState: noop }, "@/server/consent-gate": { requireCurrentConsent: async () => null },
+    "@/components/management-empty-state": { ManagementEmptyState: ({ page }: { page: string }) => <i>empty {page}</i> }, "@/server/consent-gate": { requireCurrentConsent: async () => null },
     "@/i18n/lanes/brand-v3-j32": { j32Copy: () => ({ reasons: {} }) }, "@/i18n": { makeT }, "@/i18n/record-archive": { archiveCopy: () => ({}) },
     "@/components/ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <b>banner {error}</b> : null, PageHeader: noop }, "@/server/actions": {}, "@/server/brand-v2": { brandV2EnabledForOrg: async () => true },
     "@/components/utility-confirm": { PendingSubmit: noop, UtilityConfirmForm: ({ review }: { review?: string }) => <i>{["confirm", review].filter(Boolean).join(" ")}</i> }, "@/components/utility-unit-select": { UtilityUnitSelect: noop }, "@/server/format": format, "@/server/money": money,
@@ -264,4 +264,17 @@ test("MGT-220: a correction that isn't confirmed is shown as one: which bill it 
   // A month that no correction here puts right isn't a dead end; a month that isn't registered doesn't need it.
   assert.match((await page(view({ last: {} }), {}, { ...posted, open: true })).match(/data-testid="electricity-again">[\s\S]*?<\/fieldset>/)![0], /<a href="mailto:service@condola\.app">聯絡租多啦<\/a>/);
   assert.doesNotMatch(await page(view({ last: {} })), /mailto:/);
+});
+
+test("after 試算 the bill and the total stand in the fields as they were typed; a blank one stays blank, and what a refusal kept goes first", async () => {
+  const draft = { status: "draft", previousKwh: 1100 }, both = (html: string) => ["utility-bill", "utility-total-kwh"].map(id => field(html, id));
+  assert.deepEqual(both(await page(view(), {}, { ...draft, typed: { billMajor: "6000", totalKwh: 1050 } })), ["6000", "1050"]);
+  assert.deepEqual(both(await page(view(), {}, { ...draft, typed: { billMajor: null, totalKwh: null } })), ["", ""]);
+  assert.deepEqual(both(await page(view(), {}, { ...draft, typed: { billMajor: "0", totalKwh: 0 } })), ["0", "0"]);
+  assert.deepEqual(both(await page(view(), {}, draft)), ["", ""], "a draft from before MGT-198");
+  assert.deepEqual(both(await page(view(), { unit: UNIT, bill: "", kwh: "1060", error: "errors.amount" }, { ...draft, typed: { billMajor: "6000", totalKwh: 1050 } })), ["", "1060"]);
+});
+
+test("「尚未設定電費」 stands only where no unit has a split, not where nothing is registered yet", async () => {
+  assert.doesNotMatch(await page(view()), /empty UTIL|最近的分攤/, "a unit with a split, and no registration");
 });

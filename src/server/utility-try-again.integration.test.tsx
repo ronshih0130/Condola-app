@@ -1,0 +1,142 @@
+// 電費登記: 「試算」 pressed twice. The page and the action themselves on a disposable clone: what the form sends is what stands in its fields.
+import { inRequest } from "./test-request-cache";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test, { mock } from "node:test";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import nextHeaders from "next/headers";
+import nextServer from "next/server";
+import React from "react";
+import { prerenderToNodeStream } from "react-dom/static";
+import UtilityPostingPage from "@/app/m/rent/utilities/page";
+import { actionPrepareUtility } from "./actions";
+import { buildStoredConsent } from "./consent";
+import { query, withClient } from "./db";
+import { ORG_ID, USERS } from "./ids";
+import { sessionTokenHash } from "./session";
+import { insertTestAuthSession } from "./test-auth-session";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import type { Session } from "./types";
+import { confirmElectricityReview } from "./utility-correction";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+Object.assign(globalThis, { React });
+const MONTH = "2026-11", manager: Session = { userId: USERS.manager, sessionId: "", email: "manager@example.invalid", name: "Synthetic", kind: "staff", role: "manager",
+  orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+const token = randomUUID();
+
+test.before(async () => {
+  clone = await cloneTestDatabase();
+  const consent = buildStoredConsent("reconsent");
+  await query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5) ON CONFLICT (user_id) DO UPDATE SET terms_version=excluded.terms_version, privacy_version=excluded.privacy_version, accepted_at=excluded.accepted_at",
+    [USERS.manager, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  manager.sessionId = await withClient(c => insertTestAuthSession(c, manager.userId));
+  await query("UPDATE auth_sessions SET token_hash=$2 WHERE id=$1", [manager.sessionId, sessionTokenHash(token)]);
+  await query(`INSERT INTO platform_settings(key,value) VALUES('brand_v3',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [ORG_ID]);
+  await query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]);
+  await query("UPDATE organizations SET feature_flags=feature_flags||'{\"brand_v2\":true,\"brand_v3\":true}'::jsonb WHERE id=$1", [ORG_ID]);
+  mock.method(nextHeaders, "cookies", async () => ({ get: (key: string) => key.endsWith("condola_session") ? { value: token } : undefined }));
+  mock.method(nextHeaders, "headers", async () => new Headers({ "x-pathname": "/m/rent/utilities" }));
+  mock.method(nextServer, "connection", async () => {});
+});
+test.after(async () => { mock.restoreAll(); await clone?.cleanup(); });
+
+const insert = async (sql: string, values: unknown[]) => (await query<{ id: string }>(`${sql} RETURNING id::text`, values)).rows[0].id;
+/** One flat with a let room A and an empty room B. */
+async function home(method = "by_reading") {
+  const property = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei')", [ORG_ID, `Synthetic ${randomUUID()}`]);
+  const owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic owner',true)", [ORG_ID]);
+  await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, property, owner]);
+  const unit = await insert("INSERT INTO units(org_id,property_id,label,rental_mode,electricity_method,rate_per_kwh) VALUES($1,$2,'1F','by_room',$3,5)", [ORG_ID, property, method]);
+  const rooms = [];
+  for (const label of ["A", "B"]) rooms.push(await insert("INSERT INTO rooms(org_id,unit_id,label,electricity_method,rate_per_kwh) VALUES($1,$2,$3,$4,5)", [ORG_ID, unit, label, method]));
+  const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
+    VALUES($1,$2,$3,$4,'active','imported','2026-01-01','2027-12-31','TWD',1000000)`, [ORG_ID, property, unit, rooms[0]]);
+  const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [ORG_ID]);
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
+  return { property, unit, start: `/m/rent/utilities?unit=${unit}&month=${MONTH}` };
+}
+type Fields = [name: string, value: string][];
+const router = { push() {}, replace() {}, refresh() {}, prefetch() {}, back() {}, forward() {} } as never;
+const open = (href: string) => inRequest(async () => {
+  const page = await UtilityPostingPage({ searchParams: Promise.resolve(Object.fromEntries(new URL(href, "http://127.0.0.1").searchParams)) });
+  const errors: unknown[] = [];
+  const { prelude } = await prerenderToNodeStream(<AppRouterContext.Provider value={router}>{page}</AppRouterContext.Provider>, { onError: error => { errors.push(error); } });
+  let html = "";
+  for await (const chunk of prelude) html += chunk;
+  if (errors.length) throw errors[0];
+  return html;
+});
+/** The fields of the form as a browser sends them. An unanswered radio button isn't sent. */
+function fields(html: string): Fields {
+  const form = html.match(/<form[^>]*data-testid="utility-form"[\s\S]*?<\/form>/)?.[0] ?? assert.fail("the form isn't there");
+  return [...form.matchAll(/<input[^>]*>/g)].flatMap(([input]): Fields => {
+    const name = input.match(/ name="([^"]*)"/)?.[1];
+    return name && !name.startsWith("$") && !(input.includes('type="radio"') && !input.includes("checked")) ? [[name, input.match(/ value="([^"]*)"/)?.[1] ?? ""]] : [];
+  });
+}
+const has = (html: string) => Object.fromEntries(fields(html).filter(([name]) => name === "billTotal" || name === "totalKwh"));
+/** 「試算」 with the form as it stands, and `typed` over it (in order, for the rooms' fields). Gives the page's next address. */
+async function tryIt(html: string, typed: Record<string, string | string[]> = {}) {
+  const form = new FormData(), seen: Record<string, number> = {};
+  for (const [name, value] of fields(html)) {
+    const over = typed[name], at = seen[name] = (seen[name] ?? -1) + 1;
+    form.append(name, over === undefined ? value : Array.isArray(over) ? over[at] : over);
+  }
+  if (typeof typed.taipowerPayer === "string") form.append("taipowerPayer", typed.taipowerPayer);
+  const thrown = await inRequest(() => actionPrepareUtility(form)).then(() => assert.fail("no redirect"), (error: { digest?: string }) => error);
+  const to = thrown.digest?.match(/^NEXT_REDIRECT;\w+;(.*);\d+;$/)?.[1] ?? assert.fail(String(thrown));
+  assert.doesNotMatch(to, /error=/);
+  return to;
+}
+async function confirm(href: string) {
+  const at = new URL(href, "http://127.0.0.1").searchParams, review = (await query<{ id: string }>("SELECT inputs->>'review' AS id FROM utility_allocation_runs WHERE id=$1", [at.get("run")])).rows[0].id;
+  await confirmElectricityReview(manager, at.get("run")!, review);
+}
+const costs = async (property: string) => (await query("SELECT description, amount_minor::int AS amount FROM expenses WHERE property_id=$1 AND status<>'void'", [property])).rows;
+const stored = async (href: string) => (await query("SELECT inputs - 'review' - 'order' AS inputs, total_amount_minor AS total FROM utility_allocation_runs WHERE id=$1", [new URL(href, "http://127.0.0.1").searchParams.get("run")])).rows[0];
+/** Room A 900 kWh, the empty room B 100. */
+const READ = { prevKwh: ["100", "200"], currKwh: ["1000", "300"], taipowerPayer: "company" };
+
+test("「試算」 twice, the second one unchanged: the bill and the total still stand in the form, and the owner's cost is still there", async () => {
+  const h = await home(), first = await tryIt(await open(h.start), { ...READ, billTotal: "6000", totalKwh: "1050" });
+  assert.doesNotMatch(first, /6000|1050|bill|kwh/, "no figure in the address");
+  const page = await open(first);
+  assert.deepEqual(has(page), { billTotal: "6000", totalKwh: "1050" });
+  const before = await stored(first), second = await tryIt(page);
+  assert.deepEqual(await stored(second), before, "worked out from the same figures");
+  assert.deepEqual(has(await open(second)), { billTotal: "6000", totalKwh: "1050" });
+  await confirm(second);
+  assert.deepEqual(await costs(h.property), [{ description: "台電帳單", amount: 600000 }]);
+});
+
+test("a bill that is really emptied is none: the tenant's part stays, nothing is deducted, and the field stays blank", async () => {
+  const h = await home(), first = await tryIt(await open(h.start), { ...READ, billTotal: "6000", totalKwh: "" });
+  const page = await open(first);
+  assert.deepEqual(has(page), { billTotal: "6000", totalKwh: "" }, "the rooms' sum isn't offered as a typed total");
+  const second = await tryIt(page, { billTotal: "" });
+  assert.deepEqual(has(await open(second)), { billTotal: "", totalKwh: "" });
+  await confirm(second);
+  assert.deepEqual(await costs(h.property), []);
+});
+
+test("a total equal to the rooms' sum, and 平均分攤 with and without a total", async () => {
+  const equal = await home(), first = await tryIt(await open(equal.start), { ...READ, billTotal: "6000", totalKwh: "1000" });
+  assert.deepEqual(has(await open(first)), { billTotal: "6000", totalKwh: "1000" }, "the bill is compared with it");
+  // Nothing in the run tells this total from a blank one. The next 試算 gives the same.
+  const none = await home(), blank = await tryIt(await open(none.start), { ...READ, billTotal: "", totalKwh: "1000" }), before = await stored(blank), page = await open(blank);
+  assert.deepEqual(has(page), { billTotal: "", totalKwh: "" });
+  assert.deepEqual(await stored(await tryIt(page)), before);
+  for (const totalKwh of ["", "1000"]) {
+    const even = await home("even"), href = await tryIt(await open(even.start), { taipowerPayer: "company", billTotal: "6000", totalKwh });
+    assert.deepEqual(has(await open(href)), { billTotal: "6000", totalKwh });
+  }
+});
+
+test("「尚未設定電費」 isn't said of a unit with a split", async () => {
+  const h = await home();
+  assert.doesNotMatch(await open(`${h.start}&historyUnit=${h.unit}`), /尚未設定電費|最近的分攤/);
+});

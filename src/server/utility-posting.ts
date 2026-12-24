@@ -349,6 +349,8 @@ async function loadRun(client: Client, orgId: string, runId: string) {
     correctionSpaces:correctionAvailable?correctionSpaces:[],
     correctionBillMajor:billMinor===null?null:String(Number(billMinor)/100),
     correctionTotalKwh:typeof total==='number'?total:null,
+    // A 試算 that isn't registered: what was typed for it (3.0).
+    ...(run.status === "draft" && taipower && { typed: { billMajor: taipower.billMinor === null ? null : String(taipower.billMinor / 100), totalKwh: typedTotal(stored) } }),
     lines: lines.map((line) => ({
       ...line,
       description: line.method === "even" ? "電費（平均分攤）" : utilityLineDescription(usageMilliFromText(line.usage), rateMajor),
@@ -1228,6 +1230,18 @@ async function requireTaipowerPayer(client: Client, session: Session, propertyId
 async function runInputs(client: Client, runId: string) {
   const row = await maybe<{ inputs: unknown }>(client, `SELECT inputs FROM utility_allocation_runs WHERE id = $1`, [runId]);
   return row?.inputs ?? null;
+}
+
+/**
+ * The total kWh that was typed for a run, or null for a blank one. A run keeps the rooms' sum in place of a blank total, and that sum must
+ * not come back as a typed figure: it would stay behind when a reading changes. So a total by readings counts as typed only where it made a
+ * difference. One that equals the rooms' sum, with no bill to compare or with none left over, comes back blank and gives the same result.
+ */
+function typedTotal(inputs: Record<string, unknown> | null): number | null {
+  if (typeof inputs?.totalKwh !== "number") return null;
+  const even = Array.isArray(inputs.readings) && inputs.readings.every((row) => (row as { method?: unknown })?.method === "even");
+  const shared = parseSharedRecord(inputs.sharedMeter), { publicKwhMilli, billGapMinor: gap } = ownerAdjustments(inputs);
+  return even || (shared ? shared.seededTotalMilli === null : publicKwhMilli !== 0 || gap !== 0) ? inputs.totalKwh : null;
 }
 
 function ownerAdjustments(inputs: unknown) {
