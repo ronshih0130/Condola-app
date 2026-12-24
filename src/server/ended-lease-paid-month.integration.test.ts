@@ -141,7 +141,8 @@ test("a written-off part and a bill that is still owed, in one row: each by its 
 });
 
 test("a new tenant in the same home and month stands next to the former one, each once; a reversed payment leaves the number", async () => {
-  const c = await company(), at = await home(c), former = await lease(c, at), first = await bill(c, at, former, 5600), payment = await pay(c, at, former, first, 5600); await moveOut(former);
+  const c = await company(), at = await home(c), former = await lease(c, at), first = await bill(c, at, former, 5600), payment = await pay(c, at, former, first, 5600);
+  await q("UPDATE leases SET status='ended',moved_out_on=$2::date WHERE id=$1", [former, `${month}-01`]);
   const next = await lease(c, at, `${month}-02`), second = await bill(c, at, next, 7000); await pay(c, at, next, second, 3000);
   for (const on of [false, true]) {
     const r = await read(c, on), want = { due: 12600, confirmed: 8600, paid: 1, bills: 2 }; assert.deepEqual([r.money, r.today, r.todayPage], [want, want, want], `switch ${on}`);
