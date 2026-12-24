@@ -473,8 +473,8 @@ test("owner invite derives persona on the server despite tenant/client scope hin
  const f = await flow({ purpose: "invite", inviteToken: i.token, persona: "tenant", orgId: ORG2_ID, contactId: contact });
  assert.match(f.liffUrl, /^\/o\/liff/);
  // Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
- // An owner joins by Email (PLT-74-AC5), whatever the browser claims to be.
- assert.equal((await parsed(await acceptFlow(f.flow), 409)).error, "contact_company");
+ // Spec-Change: PLT-74-AC2, an owner joins with LINE like a tenant: this address has an account, so its code comes first.
+ assert.equal((await parsed(await acceptFlow(f.flow), 401)).error, "email_code_required");
  assert.equal((await db.query("SELECT persona FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(f.flow)])).rows[0].persona, "owner");
  assert.equal((await db.query("SELECT count(*)::int n FROM line_account_links WHERE contact_id=$1", [i.contact])).rows[0].n, 0); await unconsumed(i.id);
 });
@@ -825,7 +825,7 @@ test("step-up admission survives incorrect passwords and rejects CSRF before cre
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b033_line_stepups")).rows[0].n, 0);
 });
 
-for (const persona of ["tenant", "owner"] as const) test(`web OAuth invite: callback verifies via mocked LINE token endpoint, ${persona === "tenant" ? "bootstrap shows verified, accept without idToken links and signs in" : "bootstrap and accept send the owner to the company"} (${persona})`, async () => {
+for (const persona of ["tenant", "owner"] as const) test(`web OAuth invite: callback verifies via mocked LINE token endpoint, bootstrap shows verified, accept without idToken links and signs in (${persona})`, async () => {
  const i = await invite({ persona, user: false });
  await db.query("DELETE FROM line_account_links WHERE contact_id=$1", [i.contact]);
  const f = await flow({ purpose: "invite", inviteToken: i.token });
@@ -856,15 +856,11 @@ for (const persona of ["tenant", "owner"] as const) test(`web OAuth invite: call
  const config = JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(html)![1]);
  assert.equal(config.verified, true); assert.equal(config.purpose, "invite");
  // Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
- assert.equal(html.includes('id="line-confirm"'), persona === "tenant"); assert.ok(!html.includes('name="password"'));
+ assert.ok(html.includes('id="line-confirm"')); assert.ok(!html.includes('name="password"'));
  const res = await accept(req("/api/line/invites/accept", { flow: f.flow, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms() }));
- if (persona === "owner") {
-  assert.equal((await parsed(res, 409)).error, "contact_company"); await unconsumed(i.id);
-  assert.deepEqual(await identityCounts(), { identities: 0, sessions: 0, links: 0 });
-  return;
- }
+ // Spec-Change: PLT-74-AC2, an owner joins with LINE like a tenant, and lands on the owner's pages.
  const value = await parsed(res);
- assert.equal(value.next, "/t"); assert.ok(sessionCookie(res));
+ assert.equal(value.next, persona === "tenant" ? "/t" : "/o/statements"); assert.ok(sessionCookie(res));
  const linkRows = (await db.query("SELECT status FROM line_account_links WHERE contact_id=$1 AND persona=$2", [i.contact, persona])).rows;
  assert.equal(linkRows.length, 1); assert.equal(linkRows[0].status, "linked");
  assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [i.id])).rows[0].status, "accepted");

@@ -28,7 +28,9 @@ test("PLT-34-AC4 nested payment destinations survive exactly one query encoding"
 test("PLT-34-AC4 explicit malformed selectors never become bare discovery", () => {
  assert.deepEqual(parseLiffSelectors(""), { kind: "bare" });
  for (const query of ["?portal=", "?portal=staff", "?portal=tenant&portal=owner", `?org=${org}`, "?next=/t", "?flow=x", "?wat=x", "?liff.state=%3Fportal%3Dtenant",
-  `?portal=tenant&org=${org}&flow=${handle}`, `?portal=owner&org=${org}&mode=manage`, `?portal=tenant&org=${org}&mode=other`]) assert.throws(() => parseLiffSelectors(query), query);
+  `?portal=tenant&org=${org}&flow=${handle}`, `?portal=vendor&org=${org}&mode=manage`, `?portal=tenant&org=${org}&mode=other`]) assert.throws(() => parseLiffSelectors(query), query);
+ // Spec-Change: PLT-74-AC9, owners have the LINE settings too.
+ for (const portal of ["tenant", "owner"]) assert.equal(parseLiffSelectors(`?portal=${portal}&org=${org}&mode=manage`).kind, "portal");
 });
 test("PLT-34-AC4 next rejects cross-portal, absolute, encoded and ambiguous redirects", () => {
  for (const next of ["https://evil.test/", "//evil.test/", "/\\evil", "/t#x", "/t\r\nLocation:x", "/o/statements", "/t/../o", "/%74", "/%252ft", "/t?next=https://evil.test", `/v/${handle}`]) {
