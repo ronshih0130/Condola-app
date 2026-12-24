@@ -23,10 +23,18 @@ export async function tenantLineInviteOrg(token: string): Promise<string | null>
  const entry = await lineInviteEntry(token);
  return entry && entry.persona === "tenant" ? entry.orgId : null;
 }
-export async function tenantLineEntryEnabled(orgId: string) {
+async function lineEntryEnabled(orgId: string, persona: "tenant" | "owner") {
  if (!readLineConfig().platformEnabled) return false;
  return withClient(async c => (await c.query<{ enabled: boolean }>(
-  "SELECT app.b033_portal_enabled($1,'tenant') AS enabled", [orgId])).rows[0]?.enabled === true);
+  "SELECT app.b033_portal_enabled($1,$2) AS enabled", [orgId, persona])).rows[0]?.enabled === true);
+}
+export const tenantLineEntryEnabled = (orgId: string) => lineEntryEnabled(orgId, "tenant");
+/** PLT-55-AC10: where the LINE row of the notifications page leads. A tenant's link opens the page that connects LINE, not the
+ * sign-in, which only knows a LINE that is connected already. Without LINE for this role there is no link. */
+export async function notificationLineHref(orgId: string, persona: "tenant" | "owner"): Promise<string | undefined> {
+ if (!await lineEntryEnabled(orgId, persona).catch(() => false)) return undefined;
+ const org = encodeURIComponent(orgId);
+ return persona === "tenant" ? `/t/liff?org=${org}&mode=manage` : `/o/liff?org=${org}`;
 }
 /** PLT-76-AC11: this browser is signed in as someone the invitation does not lead to. Asked before anybody ticks a box;
  * the join decides again under its own locks. It looks at the person, so an invitation without an Email counts too. */

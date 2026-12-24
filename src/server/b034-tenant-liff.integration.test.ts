@@ -21,6 +21,13 @@ import { sessionOn, lineTransaction } from "./line/login-link";
 import { tenantLineInviteOrg, tenantLineEntryEnabled } from "./line/tenant-entry";
 import { GET as vendorAccount } from "../app/api/vendor-account/route";
 import { randomProof } from "./line/login-link";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { PreferenceCard, type Channels } from "../components/v3/notifications/preferences";
+import { NotificationsV3Route } from "../components/v3/notifications/route";
+import { svc } from "./db";
+import { sessionTokenHash } from "./session";
+import type { Session } from "./types";
 import { dispatchLinePush, type LinePush } from "./line/quota";
 import { createCapturedLineTransport } from "./line/transport";
 import { POST as reauth } from "../app/api/line/reauth/route";
@@ -318,9 +325,9 @@ test("tenant identity cannot switch into owner/vendor or use a job token as an a
  assert.equal((await db.query("SELECT count(*)::int n FROM app.b026_vendor_accounts WHERE user_id=$1", [USERS.tenant])).rows[0].n, 0);
 });
 
-async function browserHarness(options: { flow?: string; dropSession?: boolean; sdk?: boolean; manageToken?: string } = {}) {
+async function browserHarness(options: { flow?: string; dropSession?: boolean; sdk?: boolean; manageToken?: string; href?: string } = {}) {
  const query = options.flow ? `flow=${options.flow}` : `org=${ORG_ID}${options.manageToken ? "&mode=manage" : ""}`;
- const entry = await tenantEntry(req(`/t/liff?${query}`, undefined, { session: options.manageToken }));
+ const entry = await tenantEntry(req(options.href ?? `/t/liff?${query}`, undefined, { session: options.manageToken }));
  assert.equal(entry.status, 200);
  const html = await entry.text(), raw = /id="line-bootstrap">([^<]+)<\/script>/.exec(html)![1];
  const config = JSON.parse(raw);
@@ -383,6 +390,41 @@ test("existing-account binding requires real password step-up and fresh shared f
  assert.deepEqual(h.calls.map(c => c.path), ["/api/line/reauth", "/api/line/flows", "/api/line/bind", "/api/line/links"]);
  assert.deepEqual(h.navigation, ["/t"]); assert.equal(h.jar.get("condola_session"), password);
  assert.deepEqual(await identityCounts(), { identities: 1, sessions: 1, links: 1 });
+});
+/** The notifications page as this person gets it: the row LINE, and the address behind its link. */
+async function notificationsLineRow(token: string, persona: "tenant" | "owner", userId: string) {
+ for (const key of ["brand_v2", "brand_v3", "notification_center_v2"]) {
+  await db.query("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
+  await db.query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+ }
+ const channels = await svc(null, async c => (await c.query<{ channels: Channels }>("SELECT app.b120_self_channels($1,$2,$3,false) AS channels", [sessionTokenHash(token), ORG_ID, persona])).rows[0].channels);
+ const own = (await db.query("SELECT s.id,o.environment::text FROM auth_sessions s, organizations o WHERE s.token_hash=$1 AND o.id=$2", [sessionTokenHash(token), ORG_ID])).rows[0];
+ const brand = process.env.BRAND_V2; process.env.BRAND_V2 = "true";
+ const page = await NotificationsV3Route({ session: { kind: persona, orgId: ORG_ID, liveOrgId: ORG_ID, environment: own.environment, sessionId: own.id, userId, locale: "zh-TW" } as Session, party: persona === "tenant" ? "t" : "o", query: {} })
+  .finally(() => { if (brand === undefined) delete process.env.BRAND_V2; else process.env.BRAND_V2 = brand; });
+ const parts = (page.props as { children: { props?: Record<string, unknown> }[] }).children, panel = parts.find(part => part?.props && "orgId" in part.props);
+ assert.ok(panel, "the panel with the notification switches is on the page");
+ const html = renderToStaticMarkup(createElement(PreferenceCard, { ...panel.props, prefs: { handoffAction: true, handoffResult: true }, channels } as Parameters<typeof PreferenceCard>[0]));
+ return { row: /<dt>LINE<\/dt><dd[^>]*>(.*?)<\/dd>/.exec(html)![1], href: /href="([^"]*liff[^"]*)"/.exec(html)?.[1].replaceAll("&amp;", "&") };
+}
+test("a tenant signed in by Email connects LINE from the row on the notifications page", async () => {
+ const token = await createSession(USERS.tenant, false, meta), before = await notificationsLineRow(token, "tenant", USERS.tenant);
+ assert.match(before.row, /^未綁定<a /); assert.ok(before.href);
+ const h = await browserHarness({ manageToken: token, href: before.href });
+ // Without this page the LINE sign-in answers that it knows no such LINE, and the person is back where they were.
+ assert.deepEqual(h.navigation, []); assert.equal(h.config.purpose, "manage"); assert.ok(h.form.onsubmit, "the page that connects LINE");
+ h.form.elements.consent.checked = true; await h.form.onsubmit!({ preventDefault() {} });
+ assert.deepEqual(h.navigation, ["/t"]);
+ assert.deepEqual(await identityCounts(), { identities: 1, sessions: 1, links: 1 });
+ const after = await notificationsLineRow(token, "tenant", USERS.tenant);
+ assert.doesNotMatch(after.row, /未綁定/); assert.equal(after.href, undefined);
+});
+for (const persona of ["tenant", "owner"] as const) test(`without LINE for ${persona}s the row on the notifications page has no link`, async () => {
+ const user = persona === "tenant" ? USERS.tenant : USERS.owner, token = await createSession(user, false, meta);
+ await db.query("DELETE FROM line_account_links");
+ assert.ok((await notificationsLineRow(token, persona, user)).href);
+ await enabled(persona, false);
+ assert.deepEqual(await notificationsLineRow(token, persona, user), { row: "未綁定", href: undefined });
 });
 for (const global of [false, true]) test(`settings ${global ? "global" : "org"} unlink remains available without the SDK`, async () => {
  await accepted(); const password = await createSession(USERS.tenant, false, meta);
