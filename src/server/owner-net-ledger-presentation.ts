@@ -2,7 +2,7 @@ import { makeT } from "@/i18n";
 import { ownerActorLabel } from "@/i18n/lanes/brand-v3-owner-payment";
 import { contextInstant } from "@/lib/notification-context";
 import { formatInZone } from "./time";
-import { isS3Statement, s3StatementRows } from "./statement-format";
+import { isS3Statement, s3StatementRows, shownMinor } from "./statement-format";
 import { computeOwnerNet, reconcileSnapshot } from "./owner-net-ledger-rules";
 import type { ownerNetLedgerView } from "./owner-net-ledger";
 
@@ -63,7 +63,7 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
       payouts: n("payouts_minor"), prepayDraws: n("prepay_draws_minor"),
     });
     return {
-      lines: result.lines.map((l) => ({ key: l.key, amount: fmt(l.amountMinor), affectsBalance: l.affectsBalance })),
+      lines: result.lines.map((l) => ({ key: l.key, amount: fmt(shownMinor(l.key, l.amountMinor)), affectsBalance: l.affectsBalance })),
       // 「本期淨額為負」 describes the period net, not the closing balance.
       net: fmt(result.net), negative: result.net < BigInt(0), reconciles: result.closing === n("closing_minor"),
       hasDirectRent: n("direct_rent_minor") !== BigInt(0),
@@ -76,7 +76,7 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
   };
   const time = (value: string | null) => statementHistoryTime(value, ledger.timezone);
   const items = (lines: Ledger["original"]["lines"]) => lines?.map(line => ({
-    label: line.description ?? "—", amount: fmt(BigInt(line.amount)),
+    label: line.description ?? "—", amount: fmt(shownMinor(line.line_type, line.amount)),
   }));
   const deposit = (value?: string | null) => value && BigInt(value) !== BigInt(0)
     ? makeT(input.locale === "zh-TW" ? "zh-TW" : "en")("i_deposit_separate", { amount: fmt(BigInt(value)) })

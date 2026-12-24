@@ -221,7 +221,7 @@ test("O-RPT / OWN-27-AC4 / OWN-02 / OWN-21: original document figures and lines,
     const { OwnerReportView } = ui();
     const html = renderToStaticMarkup(<OwnerReportView data={data} locale={locale} />);
     const Document = document.StatementDocument;
-    const expected = renderToStaticMarkup(<Document v2 t={i18n.makeT(locale)} locale={locale} row={row} lines={data.reports[0].lines} note={<p className="small">{i18n.makeT(locale)("i_actor")}</p>} />);
+    const expected = renderToStaticMarkup(<Document v2 headings t={i18n.makeT(locale)} locale={locale} row={row} lines={data.reports[0].lines} note={<p className="small">{i18n.makeT(locale)("i_actor")}</p>} />);
     for (const id of ["statement-opening", "statement-rent", "statement-fee", "statement-payouts", "statement-net", "statement-closing", "statement-formula", "statement-line", "statement-line-amount"]) {
       const matches = (text: string) => [...text.matchAll(new RegExp(`data-testid="${id}"[^>]*>(.*?)</(?:td|p)>`, "g"))].map(m => m[1]);
       assert.deepEqual(matches(html), matches(expected), id); assert.ok(matches(expected).length, id);
@@ -599,7 +599,8 @@ test("CALC-1b / MGT-60-AC3: preview, issued document, owner report, B014 and PDF
     assert.ok(ownerHtml.includes(payoutLabel));
     const preview = await renderPreview(directRow, locale);
     assert.ok(preview.includes(`<dt>${directLabel}</dt><dd>${fmt("10000")}</dd>`));
-    assert.ok(preview.includes(`<dt>${payoutLabel}</dt><dd>${fmt("5000")}</dd>`));
+    // Spec-Change: MGT-213-AC6 (2026-12-24) — what the company transferred is deducted, so it has a minus sign.
+    assert.ok(preview.includes(`<dt>${payoutLabel}</dt><dd>${fmt("-5000")}</dd>`));
     const pdfDoc = buildStatementPdf({...directRow,orgId:"org",ownerName:"Owner",periodStart:"2026-10-01",
       periodEnd:"2026-10-31",lines:[],addresses:[],audience:"owner"},locale,"gregorian",t);
     const pdfRows = pdfDoc.blocks.flatMap(block => block.kind === "rows" ? block.rows : []);
@@ -624,7 +625,8 @@ for (const locale of ["zh-TW", "en"] as const) {
       ? ["期初", "租金", "代收水電及其他費用", "屋主直收", "管理費", "代墊", "公司已匯給屋主", "應匯（期末）"]
       : ["Opening", "Rent", "Utilities and other charges", "Rent paid directly to the owner (shown only)",
         "Management fee", "Advances", "Recorded company-to-owner transfers", "Amount to transfer (closing balance)"];
-    const values = ["−NT$2", "NT$300", "NT$170", "NT$77", "NT$60", "NT$340", "−NT$3", "NT$71"];
+    // Spec-Change: MGT-213-AC6 (2026-12-24) — the fee and the costs have a minus sign, a transfer that came back has none.
+    const values = ["−NT$2", "NT$300", "NT$170", "NT$77", "−NT$60", "−NT$340", "NT$3", "NT$71"];
     const expected = labels.map((label,i) => [label,values[i]]);
     const current = { ...row, opening:"-200", rent:"30000", other:"17000", directRent:"7700", fee:"6000",
       expenses:"34000", payouts:"-300", closing:"7100", calculationPolicy:"calc-s3-v1" };
@@ -663,7 +665,7 @@ for (const locale of ["zh-TW", "en"] as const) {
     const sep = locale === "zh-TW" ? "：" : ": ";
     assert.deepEqual(history[3],expected.map(pair=>pair.join(sep)));
     assert.deepEqual(history[2],expected.filter(([label])=>label!==labels[2])
-      .map(([label,value])=>label+sep+(label===labels[7] ? "NT$1" : label===labels[5] ? "NT$240" : value)));
+      .map(([label,value])=>label+sep+(label===labels[7] ? "NT$1" : label===labels[5] ? "−NT$240" : value)));
     const legacy = ownerNetLedgerCopy(locale);
     for (const old of history.slice(0,2)) {
       assert.ok(old[2].startsWith(legacy.lines.direct_rent+sep));
@@ -1034,11 +1036,12 @@ test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and 
   const owner = "00000000-0000-4000-8000-000000000011", figures = { ...row, opening: "0", rent: "1500000", other: "30000", fee: "150000", expenses: "250000", payouts: "0", closing: "1130000", calculationPolicy: "calc-s3-v1" };
   const line = { id: "l1", charge_type: "rent", description: "rent", quantity: "1", unit_amount_minor: "1200000", amount_minor: "1200000", service_period: null };
   const allocation = { id: "a1", lines: [line], residual: big(0), attributed: { rent: big(1200000), utility: big(0), deposit: big(2400000), other: big(0) } };
+  // Spec-Change: MGT-213-AC6 (2026-12-24) — the fee and the costs have a minus sign.
   const expected = {
-    "zh-TW": [["租金", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["代收水電及其他費用", "電費｜NT$300"], ["管理費", "已確認租金的 10%｜NT$1,500"],
-      ["代墊", `${i18n.makeT("zh-TW")("i_exp_cat_cleaning")}｜10/5｜NT$500`, "更換水龍頭｜10/20｜NT$2,000"]],
-    en: [["Rent", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["Utilities and other charges", "Electricity｜NT$300"], ["Management fee", "10% of confirmed rent｜NT$1,500"],
-      ["Advances", `${i18n.makeT("en")("i_exp_cat_cleaning")}｜10/5｜NT$500`, "更換水龍頭｜10/20｜NT$2,000"]],
+    "zh-TW": [["租金", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["代收水電及其他費用", "電費｜NT$300"], ["管理費", "已確認租金的 10%｜−NT$1,500"],
+      ["代墊", `${i18n.makeT("zh-TW")("i_exp_cat_cleaning")}｜10/5｜−NT$500`, "更換水龍頭｜10/20｜−NT$2,000"]],
+    en: [["Rent", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["Utilities and other charges", "Electricity｜NT$300"], ["Management fee", "10% of confirmed rent｜−NT$1,500"],
+      ["Advances", `${i18n.makeT("en")("i_exp_cat_cleaning")}｜10/5｜−NT$500`, "更換水龍頭｜10/20｜−NT$2,000"]],
   };
   for (const locale of ["zh-TW", "en"] as const) {
     const preview = renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
@@ -1068,6 +1071,36 @@ test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and 
   }
 });
 
+test("MGT-213-AC6: from top to bottom the shown amounts add up to 應匯, on the preview, the report and its PDF, and a deduction isn't red", async () => {
+  // Fee and costs; a cost and a transfer that come back; a report that ends below zero; nothing at all.
+  const cases = [{ opening: "20000", rent: "1500000", other: "30000", fee: "150000", expenses: "250000", payouts: "100000" }, { opening: "-20000", rent: "300000", other: "0", fee: "30000", expenses: "-9000", payouts: "-1000" },
+    { opening: "0", rent: "0", other: "0", fee: "0", expenses: "77000", payouts: "0" }, { opening: "0", rent: "0", other: "0", fee: "0", expenses: "0", payouts: "0" }];
+  const shown = (text: string) => { const plain = text.replace(/<[^>]+>/g, "").replaceAll(",", ""); assert.match(plain, /^−?NT\$\d+$/); return Number(plain.replace("−", "-").replace("NT$", "")); };
+  const minus = (value: string) => Number(value) > 0 ? "−" : "";
+  for (const figures of cases) for (const locale of ["zh-TW", "en"] as const) for (const calculationPolicy of ["calc-s3-v1", "calc-s1-v1", null]) {
+    const t = i18n.makeT(locale), s3 = calculationPolicy === "calc-s3-v1";
+    const closing = String(Number(figures.opening) + Number(figures.rent) + Number(figures.other) - Number(figures.fee) - Number(figures.expenses) - Number(figures.payouts));
+    const report = { ...row, ...figures, closing, directRent: "70000", calculationPolicy };
+    const lines = [{ line_type: "management_fee", description: "fee", amount: figures.fee }, { line_type: "expense", description: "Heater", amount: figures.expenses }];
+    // These don't count: rent paid directly to the owner, and, in the older calculations, the subtotal of the month.
+    const skip = [t("i_stmt_direct_rent"), t("i_net_owner"), t("owner_owes")];
+    const adds = (rows: string[][], where: string) => { const counted = rows.filter(([label]) => !skip.includes(label)); assert.ok(counted.length >= 6, where);
+      assert.equal(counted.slice(0, -1).reduce((sum, [, amount]) => sum + shown(amount), 0), shown(counted.at(-1)![1]), `${where} ${calculationPolicy}`); };
+    const html = renderToStaticMarkup(<document.StatementDocument v2 headings t={t} locale={locale} row={report} lines={lines} />);
+    adds(tableRows(html), "report");
+    if (s3) adds([...(await renderPreview(report, locale)).matchAll(/<dt>(.*?)<\/dt><dd>(.*?)<\/dd>/g)].map(m => m.slice(1)), "preview");
+    const pdf = buildStatementPdf({ ...report, orgId: "org", ownerName: "Owner", headings: true, audience: "owner", periodStart: row.period_start, periodEnd: row.period_end, addresses: [],
+      lines: lines.map(({ line_type, ...item }) => ({ lineType: line_type, ...item })) }, locale, "gregorian", t);
+    const [sum, ...groups] = pdf.blocks.flatMap(block => block.kind === "rows" ? [block.rows.map(item => [item.label, item.value])] : []);
+    adds(sum, "PDF");
+    // The rows below have the sign of their line above.
+    const under = groupsOf(html).map(([, ...rows]) => rows.map(text => text.split("｜").at(-1)!)).flat();
+    assert.deepEqual(under, groups.flat().map(([, amount]) => amount));
+    if (Number(figures.expenses)) assert.equal(under.at(-1), `${minus(figures.expenses)}NT$${Math.abs(Number(figures.expenses) / 100).toLocaleString("en-US")}`);
+    for (const [, red] of html.matchAll(/data-testid="statement-(\S+)"><span class="amount-neg">/g)) assert.ok(["opening", "closing", "net"].includes(red), red);
+  }
+});
+
 test("MGT-213-AC5: when less than the full fee was deducted, down to 0, the reason stands under the fee's row on the preview, the report and its PDF", async () => {
   const owner = "00000000-0000-4000-8000-000000000011";
   const sentences = { "zh-TW": "管理費以這份報表中公司收到的租金為上限，因此扣除的金額較少。",
@@ -1078,7 +1111,7 @@ test("MGT-213-AC5: when less than the full fee was deducted, down to 0, the reas
     { rule: fixed, assessed: 98700, applied: 60000 }, { rule: fixed, assessed: 98700, applied: 0 }, { rule: fixed, assessed: 98700, applied: 98700 }];
   for (const locale of ["zh-TW", "en"] as const) for (const { rule, assessed, applied } of cases) {
     const fee = i18n.makeT(locale)("i_fee"), copyOf = ownerFee.ownerFeeCopy(locale), label = rule === fixed ? copyOf.fixed : copyOf.ofRent.replace("{n}", "10");
-    const limited = applied < assessed, amount = `NT$${applied / 100}`;
+    const limited = applied < assessed, amount = `${applied ? "−" : ""}NT$${applied / 100}`; // Spec-Change: MGT-213-AC6 — with its minus sign
     const calc = { ...calculated, propertyAmounts: [{ ...calculated.propertyAmounts[1], rent: big(applied) }], expenses: [], fee: big(applied), rule,
       feeOffset: { assessed: big(assessed), applied: big(applied), open: big(assessed - applied) } };
     const figures = { ...row, opening: "0", rent: String(applied), other: "0", fee: String(applied), expenses: "0", payouts: "0", closing: "0", calculationPolicy: "calc-s3-v1" };
