@@ -57,6 +57,7 @@ import { closeMonth, reversePayment } from "./domain";
 import { addExpense, approveExpense, createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError, isDbTimeout } from "./errors";
 import { portalPageTarget, sameId, tenantInvitePageMatches, ticketInvitePageMatches } from "@/lib/portal-page";
+import { can } from "./perms";
 import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
 import { openPhoneReturn, phoneAlias, phoneCookieNames, phoneReturnSeconds, sealPhoneReturn } from "./line/phone-return";
 import { acceptInviteV3Core } from "./invite-accept-v3";
@@ -889,7 +890,7 @@ export async function actionApproveExpense(formData: FormData) {
   const id = text(formData.get("expenseId"));
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    await approveExpense(session, id);
+    await approveExpense(session, id, { seenPayer: text(formData.get("seenPayer")), ownerPart: text(formData.get("ownerPart")) });
     redirect(`/m/expenses/${id}?approved=1`);
   } catch (error) {
     bounce(id ? `/m/expenses/${id}` : "/m/expenses", error);
@@ -901,8 +902,9 @@ export async function actionVoidExpense(formData: FormData) {
   const id = text(formData.get("expenseId"));
   try {
     const session = await guardEffectiveSession(await getSession(), "exp.add");
-    await voidExpense(session, id, text(formData.get("reason")));
-    redirect(`/m/expenses/${id}?voided=1`);
+    const { ticketId } = await voidExpense(session, id, text(formData.get("reason")));
+    // MGT-218-AC5: back to the repair, where the cost can be confirmed again.
+    redirect(ticketId && can(session, "tickets.update") ? `/m/tickets/${ticketId}?voided=1` : `/m/expenses/${id}?voided=1`);
   } catch (error) {
     bounce(id ? `/m/expenses/${id}` : "/m/expenses", error);
   }

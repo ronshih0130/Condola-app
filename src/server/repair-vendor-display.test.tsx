@@ -11,6 +11,7 @@ import * as repairsOps from "../i18n/lanes/brand-v3-repairs-ops";
 import * as repairLabels from "../lib/repair-labels";
 import * as sampleName from "../sample-name";
 import * as perms from "./perms";
+import * as repairCostRules from "./repair-cost-rules";
 import * as repairRules from "./repair-rules";
 import * as listSearch from "./list-search";
 import type { Session } from "./types";
@@ -67,6 +68,7 @@ function pageMocks(brandV3: boolean, assignedVendorName: string | null, onDispat
     "@/components/repair-thread": { RepairThread: omit },
     "@/components/repair-post-expense": { RepairPostExpense: omit, RepairPayerNote: omit },
     "@/components/repair-saved": { RepairSaved: omit },
+    "@/components/repair-cost-booked": { RepairCostBooked: omit }, "@/lib/repair-cost-words": { bookedCostLine: () => "" }, "@/server/repair-cost-rules": repairCostRules,
     "@/server/format": { moneyLabel: omit },
     "@/components/vendor-dispatch": { VendorDispatch: omit },
     "@/components/ui": { ErrorBanner: omit, PageHeader: omit, statusKey: () => "i_status" },
@@ -138,14 +140,16 @@ test("MGT-215-AC4: the page passes on the cost that the vendor reported and staf
     for await (const chunk of (await prerenderToNodeStream(page)).prelude) void chunk;
     return seen;
   };
-  const job = { reported: true, reportedCost: "120000", confirmed: false, revoked: false };
+  // Spec-Change: MGT-218-AC4, the job says whether its cost still waits ("check"), also after it was confirmed and that expense voided.
+  const job = { reported: true, reportedCost: "120000", confirmed: false, revoked: false, cost: "check" };
   assert.deepEqual(await waits(null), [0]);
-  assert.deepEqual(await waits({ ...job, reported: false, reportedCost: null }), [0]);
+  assert.deepEqual(await waits({ ...job, reported: false, reportedCost: null, cost: "done" }), [0]);
   assert.deepEqual(await waits(job), [120000]);
   assert.deepEqual(await waits(job, { status: "closed" }), [120000]);
-  assert.deepEqual(await waits({ ...job, confirmed: true }), [0]);
+  assert.deepEqual(await waits({ ...job, confirmed: true, cost: "done" }), [0]);
+  assert.deepEqual(await waits({ ...job, confirmed: true }), [120000]);
   assert.deepEqual(await waits({ ...job, revoked: true }), [0]);
-  assert.deepEqual(await waits(job, { status: "cancelled" }), [0]);
+  assert.deepEqual(await waits({ ...job, cost: "done" }, { status: "cancelled" }), [0]);
 });
 
 test("MGT-215-AC4: the vendor card offers its confirmation only while the repair has no expense", async () => {
@@ -195,7 +199,7 @@ test("repair list and history readers project the contact only on v3 and scope t
     customRolesAdmitted: () => false,
   };
   const queries = loadSource<typeof import("./queries")>("src/server/queries.ts", {
-    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-fee-rules": {}, "./payment-report-month": {}, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
+    "./property-occupancy": { propertyOccupancySql: () => "" }, "./owner-fee-rules": {}, "./payment-report-month": { reportStartSql: () => "" }, "./owner-scope": {}, "./perms": {}, "./signed-pdf-http": {},
     "./statement-current": {}, "./owner-rent-payments": {},
     "./tenant-lease-due": {},
     "./list-search": listSearch, "./money": {}, "./errors": {}, "./tenant-signed-pdf-rules": {},
@@ -238,10 +242,15 @@ test("repair list and history readers project the contact only on v3 and scope t
   }
 
   statements.length = 0;
-  await queries.ticketDetail(session, ticketId);
+  // Spec-Change: MGT-218-AC5, the statement a tenant's page sends stays the baseline's; staff's own also asks for the repair's booked expense.
+  await queries.ticketDetail({ ...session, kind: "tenant", role: null }, ticketId);
   await queries.ticketDetail(session, ticketId, true);
+  await queries.ticketDetail(session, ticketId);
   const baseline: { "ticket-detail": string[] } = JSON.parse(readFileSync(new URL("./fixtures/b031-upload-off-sql.json", import.meta.url), "utf8"));
   assert.equal(statements[0].sql, baseline["ticket-detail"].find(sql => sql.includes("FROM maintenance_tickets t")));
+  assert.doesNotMatch(statements[0].sql, /expense_(payer|amount|day|month|start)/);
+  assert.equal(statements[2].sql.replace(/, e\.bill_to::text AS expense_payer[\s\S]*? AS expense_start/, ""), statements[0].sql);
+  assert.notEqual(statements[2].sql, statements[0].sql);
   assert.match(statements[1].sql, /vc\.display_name AS assigned_vendor_name/);
   assert.match(statements[1].sql, /vc\.org_id = t\.org_id AND vc\.id = t\.assigned_vendor_contact_id/);
   assert.doesNotMatch(statements[1].sql, /t\.vendor_name/);

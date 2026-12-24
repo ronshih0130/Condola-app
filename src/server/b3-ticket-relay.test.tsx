@@ -26,7 +26,7 @@ const names = { tenant: "周小姐", vendor: "陳師傅", owner: "張先生" };
 const facts = (over: Partial<EstimateFacts> & { rule: RepairRule; holder?: RepairHolder; step?: RepairStep; canAct?: boolean }): EstimateFacts => ({
   turn: { rule: over.rule, holder: over.holder ?? "manager", step: over.step ?? "dispatch", sinceExact: false, viewerCanAct: over.canAct ?? true },
   status: over.status ?? "in_progress", current: over.current === undefined ? null : over.current,
-  pendingCost: over.pendingCost ?? false, names: over.names ?? names, ...(over.jobs ? { jobs: over.jobs } : {}),
+  pendingCost: over.pendingCost ?? false, costBooked: over.costBooked, names: over.names ?? names, ...(over.jobs ? { jobs: over.jobs } : {}),
 });
 const shape = (nodes: RelayNode[] | null) => nodes?.map(n => `${n.party}:${n.step}:${n.state}`);
 const html = (relay: TicketRelay, locale: "zh-TW" | "en" = "zh-TW") =>
@@ -240,6 +240,19 @@ test("GS-44: a stale cross-read never guesses; resolved re-estimate stays withou
   }
   const r5resolved = estimateRelay(facts({ rule: "R5", step: "re_estimate", status: "resolved", current: { requiresOwner: true, decision: "rejected", emergency: false } }));
   assert.ok(r5resolved.nodes); assert.equal(r5resolved.why, null); assert.ok(r5resolved.hidden.includes("resolved_other"));
+});
+
+test("MGT-218-AC4: a booked cost is a done step, also while the turn still says 核對費用", () => {
+  const steps = (input: EstimateFacts) => { const r = estimateRelay(input); return { steps: r.nodes!.map(n => `${n.party}:${n.step}:${n.state}`), end: r.end, why: r.why, now: r.now?.step }; };
+  const done = ["t:report:done", "m:dispatch:done", "v:do_repair:done", "m:confirm_cost:done"];
+  for (const canAct of [true, false]) {
+    assert.deepEqual(steps(facts({ rule: "R2", step: "confirm_cost", status: "resolved", canAct, costBooked: true })), { steps: done, end: "resolved", why: null, now: undefined });
+    assert.deepEqual(steps(facts({ rule: "R2", step: "confirm_cost", status: "in_progress", canAct, costBooked: true })),
+      { steps: [...done, "m:in_progress:now"], end: null, why: null, now: "in_progress" });
+  }
+  const owner = { requiresOwner: true, decision: null, emergency: false };
+  for (const input of [facts({ rule: "R3", holder: "owner", step: "approve_estimate", current: owner }), facts({ rule: "R8", step: "in_progress" }), facts({ rule: "R8-blocked", step: "dispatch" })])
+    for (const costBooked of [true, false]) assert.equal(estimateRelay({ ...input, costBooked }).nodes!.at(-1)!.state, costBooked ? "done" : "next");
 });
 
 test("estimate relay invariants over every rule × status × estimate state", () => {

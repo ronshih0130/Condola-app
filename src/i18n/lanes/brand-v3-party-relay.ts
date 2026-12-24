@@ -9,15 +9,23 @@ const copy = {
   "zh-TW": {
     yourDecision: "你的決定",
     costSent: "費用已送出，等{company}核對。",
+    costChecked: "{company}已核對費用。",
     awaitDispatch: "本案待{company}派工。",
   },
   en: {
     yourDecision: "Your decision",
     costSent: "Cost sent. Waiting for {company} to check it.",
+    costChecked: "{company} has checked the cost.",
     awaitDispatch: "Waiting for {company} to dispatch this work order.",
   },
 } satisfies Record<Locale, unknown>;
 
 export function partyRelayCopy(locale: Locale) {
   return copy[locale] ?? copy["zh-TW"];
+}
+
+/** MGT-218-AC9: what a vendor who has reported a cost reads. It never says whose expense it becomes. */
+export function vendorCostLine(locale: Locale, { company, checked }: { company: string; checked: boolean }) {
+  const words = partyRelayCopy(locale);
+  return (checked ? words.costChecked : words.costSent).replace("{company}", () => company);
 }
