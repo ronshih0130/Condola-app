@@ -118,7 +118,7 @@ test("OWN-38 AC1–AC9 owner payment decisions use the selected account, preview
 
   await t.test("OWN-38: the page and the records know which payment paid more than rent",async()=>{
     const f=await fixture();
-    const line=(bill:string,no:number,type:string,minor:number)=>q("INSERT INTO public.invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',$5,$5)",[ORG_ID,bill,no,type,minor]);
+    const line=(bill:string,no:number,type:string,minor:number)=>q("INSERT INTO public.invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',$5::bigint,$5::bigint)",[ORG_ID,bill,no,type,minor]);
     await line(f.first,2,"utility",0);await line(f.second,2,"utility",50000);
     const pending=async(id:string)=>{const listed=await ownerPendingPayments(owner.session,id);assert.ok(listed.state==="ready");return listed.rows[0];};
     const confirm=async(id:string)=>assert.deepEqual(await decideOwnerPayment(owner.session,"confirm",{paymentId:id,version:(await preview(id)).version}),{ok:true});

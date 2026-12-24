@@ -144,7 +144,7 @@ async function beforeReport(options: { bind?: boolean; capture?: boolean; multiM
   for (const [at, period] of (Array.isArray(options.multiMonth) ? options.multiMonth : options.multiMonth ? ["2026-11-01", "2026-12-01"] : ["2026-12-01"]).entries()) {
     const invoice = await one("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$6,$5::date,$5::date,'open') RETURNING id", [ORG_ID, property, lease, randomUUID(), period, currency]);
     for (const [index, [chargeType, minor]] of (options.lines?.[at] ?? [["rent", 100000]] satisfies Line[]).entries()) {
-      await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',$5,$5)", [ORG_ID, invoice, index + 1, chargeType, minor]);
+      await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,$3,$4,'Synthetic',$5::bigint,$5::bigint)", [ORG_ID, invoice, index + 1, chargeType, minor]);
     }
   }
   return { owner, payer, manager, property, lease };
