@@ -63,12 +63,16 @@ export function confirmableTicket(status: string) {
 /** The repair `t` has an expense that counts. */
 export const REPAIR_HAS_EXPENSE_SQL = "EXISTS (SELECT 1 FROM expenses x WHERE x.org_id = t.org_id AND x.ticket_id = t.id AND x.status <> 'void')";
 
+const bookedFor = (org: string, ticket: string) => `EXISTS (SELECT 1 FROM expenses x
+  WHERE x.org_id = ${org} AND x.ticket_id = ${ticket} AND x.status IN ('approved','posted'))`;
+/** The cost of the repair `t` is booked, by the button or by a draft that was approved. Not while it is a draft, nor once voided. */
+export const REPAIR_COST_BOOKED_SQL = bookedFor("t.org_id", "t.id");
+
 /**
  * MGT-218-AC9: the company confirmed the cost that the vendor of job `j` reported, or booked it as an expense. That stays so when the
  * expense is voided: voiding cuts its link to the repair, so then the repair's own history names it. Not for a job given out afterwards.
  */
-export const COST_CHECKED_SQL = `(j.confirmed_at IS NOT NULL OR EXISTS (SELECT 1 FROM expenses x
-  WHERE x.org_id = j.org_id AND x.ticket_id = j.ticket_id AND x.status IN ('approved','posted'))
+export const COST_CHECKED_SQL = `(j.confirmed_at IS NOT NULL OR ${bookedFor("j.org_id", "j.ticket_id")}
   OR EXISTS (SELECT 1 FROM audit_log a JOIN expenses x ON x.org_id = a.org_id AND x.id::text = a.new_row->>'expense_id'
   WHERE a.table_name = 'maintenance_tickets' AND a.row_id = j.ticket_id::text AND a.org_id = j.org_id AND x.approved_at >= j.created_at))`;
 

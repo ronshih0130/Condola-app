@@ -50,7 +50,7 @@ export type VendorCaseViewProps = {
   completion?: CaseCompletion | null;
   /** PLT-52-AC9/AC10: the admitted one-snapshot projection for an open case; null draws no relay. */
   relay?: VendorRelayKind | null;
-  /** MGT-218-AC9: only for a closed case; an open one says it with its relay. Absent: no cost was reported. */
+  /** MGT-218-AC9: for a closed case, and for an open one whose cost is checked. Until then its relay says it. Absent: no cost was reported. */
   cost?: { company: string; checked: boolean };
   /** B-066 (VEN-19-AC1, AC8, AC11): this job's estimate lead and primary; null keeps today's. */
   estimate?: CaseEstimateView | null;
@@ -100,10 +100,12 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   }
   const reopened = props.stage === "open" || props.stage === "accept" ? props.reopened : undefined;
   // GS-62 / GS-63: only an open case with one of the drawn projections gets a relay (RV-RELAY, RV-RELAY-WAIT).
-  const relay = !reopened && props.stage === "open" && vendorRelayDrawn(props.relay ?? null) ? props.relay! : null;
+  const drawn = !reopened && props.stage === "open" && vendorRelayDrawn(props.relay ?? null) ? props.relay! : null;
+  // MGT-218-AC9: the turn stays at 核對費用 when the cost was booked by a draft. Once it is checked nothing waits: no relay, only the sentence.
+  const checked = drawn === "confirm_cost" && props.cost?.checked === true, relay = checked ? null : drawn;
   // No 回報完工 primary while the company holds the case, nor on R7a (completion already reported; its own
   // 開立費用文件 primary has no job-link destination yet, OQ-097).
-  const noPrimary = relay === "confirm_cost" || relay === "dispatch" || relay === "report_cost";
+  const noPrimary = checked || relay === "confirm_cost" || relay === "dispatch" || relay === "report_cost";
   // B-066: an estimate lead/primary shows only when no relay holds the turn; its solid revision then moves to 其他.
   const estimate = !reopened && props.stage === "open" && !relay && !noPrimary ? props.estimate ?? null : null;
   const revision = props.revision === "solid" && estimate?.kind !== "returned" ? "other" : props.revision ?? null;
@@ -140,7 +142,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     : props.stage === "closed" && props.cost ? vendorCostLine(props.locale, props.cost)
     : relay === "confirm_cost" ? partyRelayCopy(props.locale).costSent.replace("{company}", firm)
     : relay === "dispatch" ? partyRelayCopy(props.locale).awaitDispatch.replace("{company}", firm)
-    : visitLead ?? (estimate?.kind === "approved" && !waits ? copy.leadApproved : null);
+    : visitLead ?? (estimate?.kind === "approved" && !waits ? copy.leadApproved : props.cost?.checked ? vendorCostLine(props.locale, props.cost) : null);
   // B-119 B4 (MGT-152-AC4): keep the existing lead and add the proxy status on active accepted cases only.
   const proxy = props.stage === "open" || props.stage === "owner_wait" ? props.proxy : null;
   const proxyLead = proxy ? copy.proxyRecorded

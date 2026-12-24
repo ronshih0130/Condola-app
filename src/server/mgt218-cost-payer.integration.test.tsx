@@ -328,6 +328,9 @@ test("the vendor reports after staff booked: the booked cost stays, and staff se
       assert.equal(textOf(page, "repair-final"), "NT$1,500");
       assert.match(textOf(page, "vendor-reported")!, /NT\$1,800/);
       assert.doesNotMatch(page, /data-testid="vendor-confirm"/);
+      if (v3) assert.deepEqual(relayOf(page), { check: "done", now: undefined, solved: true });
+      const vendor = await vendorPage(f.token);
+      assert.ok(vendor.includes(checkedLine()) && !vendor.includes(sentLine()), `${v3}: checked`);
     } finally { await brand(true); }
   }
 });
@@ -394,6 +397,39 @@ test("while a draft exists the repair leads to it and offers no second way to bo
   const own = await expensePage(`/m/expenses/${draft}`);
   assert.equal(textOf(own, "expense-payer"), "費用負擔 分攤");
   assert.match(own, /name="seenPayer" value="split"[\s\S]*name="ownerPart"/);
+});
+
+/** The steps of the relay on a repair page: 「核對費用」 with its state, and which step is the current one. */
+function relayOf(page: string) {
+  const steps = [...page.matchAll(/<li class="v3-st [^"]*" data-state="(\w+)"[\s\S]*?<\/li>/g)].map(m => [m[1], m[0]] as const);
+  return { check: steps.find(([, step]) => step.includes("核對費用"))?.[0], now: ["核對費用", "處理中"].find(word => steps.some(([state, step]) => state === "now" && step.includes(word))),
+    solved: steps.some(([state, step]) => state === "end" && step.includes("已解決")) };
+}
+const sentLine = () => `費用已送出，等${company}核對。`, checkedLine = () => `${company}已核對費用。`;
+
+test("booked through a draft while the repair stays open: both pages know that the cost is checked", async () => {
+  const f = await reported(), address = `/m/tickets/${f.ticket}`;
+  const pages = async () => { const [vendor, staff] = [await vendorPage(f.token), await repairPage(address)];
+    return { sent: vendor.includes(sentLine()), checked: vendor.includes(checkedLine()), report: vendor.includes('data-testid="vendor-case-report"'), relay: vendor.includes('data-testid="vendor-case-relay"'),
+      ...relayOf(staff), button: staff.includes('data-testid="vendor-confirm"') }; };
+  const waits = { sent: true, checked: false, report: false, relay: true, check: "now", now: "核對費用", solved: false };
+  assert.deepEqual(await pages(), { ...waits, button: true }, "reported");
+  const draft = await draftOf(f, "1800", "owner");
+  assert.deepEqual(await pages(), { ...waits, button: false }, "a draft isn't booked");
+  assert.equal(await press(actionApproveExpense, { expenseId: draft, seenPayer: "owner", ownerPart: "" }), `/m/expenses/${draft}?approved=1`);
+  assert.equal(await one("SELECT status::text AS v FROM maintenance_tickets WHERE id=$1", [f.ticket]), "resolved", "the repair stays open");
+  const over = { sent: false, checked: true, report: false, relay: false, check: "done", now: undefined, solved: true, button: false };
+  assert.deepEqual(await pages(), over, "booked");
+  assert.doesNotMatch(await repairPage(address), /已標成已解決，但還/);
+  // Staff take the repair up again: the cost stays checked, the current step is the repair itself.
+  await save(f.ticket, "1800", "owner", { status: "in_progress" });
+  assert.deepEqual(await pages(), { ...over, now: "處理中", solved: false }, "in progress again");
+  await save(f.ticket, "1800", "owner");
+  // 作廢: staff check it again, the vendor's page doesn't go back.
+  await press(actionVoidExpense, { expenseId: draft, reason: "Synthetic" });
+  assert.deepEqual(await pages(), { ...waits, sent: false, checked: true, relay: false, button: true }, "voided");
+  await confirmCost(admin, f.ticket, f.job, "tenant");
+  assert.deepEqual(await pages(), { ...over, solved: false }, "booked again by the button, which closes the repair");
 });
 
 test("the vendor reads who checks the cost, in both designs, and never whose expense it is", async () => {

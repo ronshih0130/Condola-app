@@ -11,7 +11,7 @@ import { isUuid } from "./repair-rules";
 import { displaySampleName } from "./sandbox-data";
 import type { Session } from "./types";
 import { vendorLinkOn } from "./vendor-link-rules";
-import { REPAIR_HAS_EXPENSE_SQL, reportedCostStands } from "./vendor-repair-rules";
+import { REPAIR_COST_BOOKED_SQL, REPAIR_HAS_EXPENSE_SQL, reportedCostStands } from "./vendor-repair-rules";
 import { estimateRelay, maintenanceRelay, type Decision, type EstimateRelay, type MaintenanceRelay } from "../lib/b3-ticket-relay";
 
 export type TicketRelay =
@@ -21,7 +21,8 @@ export type TicketRelay =
 
 type PublicFacts = { tenant: string | null; vendor: string | null };
 type EstimateRead = PublicFacts & { status: RepairStatus; pendingCost: boolean; owner: string | null;
-  currentJobId?: string | null; currentJobCreatedAt?: string | null; currentUnshared?: boolean; anyJob?: boolean; latestRevoked?: boolean; jobReported?: boolean; jobConfirmed?: boolean };
+  currentJobId?: string | null; currentJobCreatedAt?: string | null; currentUnshared?: boolean; anyJob?: boolean; latestRevoked?: boolean; jobReported?: boolean; jobConfirmed?: boolean;
+  /** MGT-218-AC4: the cost that the current job reported is booked, by the button or by an approved draft. */ costBooked?: boolean };
 type Deps = {
   turns?: (session: Session, options: { ticketId: string }) => Promise<StaffRepairTurns>;
   approvals?: (session: Session, input: { ticketId: string }) => Promise<ManagerApprovalRow[]>;
@@ -72,6 +73,7 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
          coalesce(j.id IS NOT NULL AND j.reported_at IS NOT NULL AND j.confirmed_at IS NULL, false) AS "pendingCost",
          coalesce(j.reported_at IS NOT NULL, false) AS "costReported", t.final_cost_minor::text AS cost, j.reported_cost_minor::text AS "reportedCost",
          ${REPAIR_HAS_EXPENSE_SQL} AS "hasExpense",
+         coalesce(j.reported_at IS NOT NULL, false) AND ${REPAIR_COST_BOOKED_SQL} AS "costBooked",
          CASE WHEN $3::uuid IS NOT NULL THEN
            (SELECT c.display_name FROM property_owners po
               JOIN contacts c ON c.org_id = po.org_id AND c.id = po.owner_contact_id
@@ -98,6 +100,7 @@ async function readEstimateFacts(input: Session, ticketId: string, decidedBy: st
     const { waiting, featureFlags, vendorLink, costReported, cost, reportedCost, hasExpense, ...facts } = row;
     // On a closed repair 核對費用 waits until the cost is booked, also when it was booked and then voided.
     if (row.status === "closed") facts.pendingCost = costReported && reportedCostStands({ status: row.status, cost, hasExpense }, reportedCost) !== "done";
+    else if (row.costBooked) facts.pendingCost = false;
     // Older links need no sharing step, as on 今天.
     return { ...facts, currentUnshared: waiting && vendorLinkOn(vendorLink, featureFlags, session.orgId) };
   }),
@@ -150,7 +153,7 @@ export async function loadTicketRelay(session: Session, ticketId: string, deps: 
       current: current ? { requiresOwner: current.requires_owner_decision === true, decision: (current.decision as Decision | null) ?? null,
         emergency: current.emergency_category !== null && current.emergency_category !== undefined,
         eventKind: current.appointment_event_kind ?? null, eventAt: current.appointment_occurred_at ?? null } : null,
-      pendingCost: facts.pendingCost === true,
+      pendingCost: facts.pendingCost === true, costBooked: facts.costBooked === true,
       jobs: { currentCreatedAt: facts.currentJobCreatedAt ?? null, currentUnshared: facts.currentUnshared === true, any: facts.anyJob === true, latestRevoked: facts.latestRevoked === true,
         reported: facts.jobReported === true, confirmed: facts.jobConfirmed === true },
       names: { tenant: clean(facts.tenant), vendor: clean(facts.vendor), owner: clean(facts.owner ?? removed?.name) },
