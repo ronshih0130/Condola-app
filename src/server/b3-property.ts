@@ -1,4 +1,4 @@
-import { CURRENT_PRIMARY_OWNER_SQL, propertyTargetsSql, propertyLeaseStatusSql } from "./property-occupancy";
+import { CURRENT_PRIMARY_OWNER_SQL, propertyTargetsSql, propertyLeaseStatusSql, propertyRentedSql } from "./property-occupancy";
 import { brandV3ReadForOrg } from "./brand-v3";
 import { guardEffectiveSession, withEffectiveReadAuthority, customAuthorityAllowsOn } from "./b017-custom-role-governance";
 import { tx } from "./db";
@@ -48,7 +48,7 @@ export const PROPERTY_SQL = `SELECT p.id::text,p.name,p.archived_at IS NOT NULL 
  WHERE p.org_id=$1 AND p.id=$2::uuid`;
 
 // One row per rentable target, no pagination cap and no lease-party fan-out.
-// Same occupancy definition as today's dashboard: active OR pending_signature.
+// "rentedToday": the shared rule of every 「出租 x／y」. The lease of the row stays the selected one, also after its tenant has left.
 // Address belongs to property, floor to unit, owner to property, not to each room.
 export const PROPERTY_ROOMS_SQL = `WITH targets AS (
  ${propertyTargetsSql("$1", "$2::uuid")}
@@ -70,6 +70,7 @@ export const PROPERTY_ROOMS_SQL = `WITH targets AS (
    AND c.is_tenant AND c.archived_at IS NULL) THEN true ELSE NULL END AS "tenantReady",
  ${propertyLeaseStatusSql("$1", "p.id")} AS "leaseStatus",
  ${propertyLeaseStatusSql("$1", "p.id", "id")} AS "leaseId",
+ ${propertyRentedSql("$1", "p.id")} AS "rentedToday",
  ${propertyLeaseStatusSql("$1", "p.id", "end_date")} AS "endDate",
  ${propertyLeaseStatusSql("$1", "p.id", "renewal_status")} AS "renewalStatus",
  (nullif(btrim(p.address->>'city'),'') IS NOT NULL

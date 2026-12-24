@@ -5,6 +5,7 @@ import { tx } from "./db";
 import { FlowError } from "./errors";
 import { ilikePattern, textSearch } from "./list-search";
 import { requireOrgScope } from "./org-guard";
+import { RENTED_LEASE_SQL } from "./property-occupancy";
 import { canGlobalSearch, canSearchPhone, canSearchOwners } from "./b074-search-authority";
 export { canGlobalSearch, canSearchPhone, canSearchOwners } from "./b074-search-authority";
 import type { Session } from "./types";
@@ -45,10 +46,10 @@ const PROPERTIES = `SELECT p.id::text AS id,p.name,coalesce(p.address_display,''
  + (SELECT count(*)::int FROM rooms r JOIN units u ON u.org_id=r.org_id AND u.id=r.unit_id
      WHERE r.org_id=$1 AND u.property_id=p.id AND u.archived_at IS NULL AND r.archived_at IS NULL AND u.rental_mode='by_room') AS rooms,
  (SELECT count(DISTINCT l.target_unit_id)::int FROM leases l JOIN units u ON u.org_id=l.org_id AND u.id=l.target_unit_id
-     WHERE l.org_id=$1 AND l.property_id=p.id AND l.status IN ('active','pending_signature') AND u.archived_at IS NULL AND u.rental_mode='whole_unit')
+     WHERE l.org_id=$1 AND l.property_id=p.id AND ${RENTED_LEASE_SQL} AND u.archived_at IS NULL AND u.rental_mode='whole_unit')
  + (SELECT count(DISTINCT l.target_room_id)::int FROM leases l JOIN rooms r ON r.org_id=l.org_id AND r.id=l.target_room_id
      JOIN units u ON u.org_id=r.org_id AND u.id=r.unit_id
-     WHERE l.org_id=$1 AND l.property_id=p.id AND l.status IN ('active','pending_signature') AND r.archived_at IS NULL AND u.archived_at IS NULL AND u.rental_mode='by_room') AS occupied
+     WHERE l.org_id=$1 AND l.property_id=p.id AND ${RENTED_LEASE_SQL} AND r.archived_at IS NULL AND u.archived_at IS NULL AND u.rental_mode='by_room') AS occupied
  FROM properties p WHERE p.org_id=$1 AND p.archived_at IS NULL AND (
  ${textSearch(["p.name","coalesce(p.address_display,'')"])} OR EXISTS (
  SELECT 1 FROM units u LEFT JOIN rooms r ON r.org_id=u.org_id AND r.unit_id=u.id AND r.archived_at IS NULL AND u.rental_mode='by_room'

@@ -1,7 +1,7 @@
 import { listSuite } from "../../scripts/run-test-lists.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import React from "react";
@@ -18,7 +18,7 @@ import { ownerNetLedgerCopy } from "../i18n/owner-net-ledger";
 import { reportRepliesCopy } from "../i18n/owner-finance-replies";
 import { repliesPanelView } from "./owner-finance-replies-presentation";
 import { buildStatementPdf } from "./pdf-docs";
-import { buildSnapshot } from "./owner-net-ledger-rules";
+import { attributePaymentBig, buildSnapshot, paidPerLineBig } from "./owner-net-ledger-rules";
 import { ledgerPanelView } from "./owner-net-ledger-presentation";
 import * as copy from "../i18n/lanes/brand-v3";
 import * as correctStaff from "../i18n/lanes/brand-v3-expense-correct-staff";
@@ -74,7 +74,9 @@ const link = { __esModule: true, default: "a" };
 const docMocks = { "@/components/brand": { BrandImage: () => <span data-testid="logo" /> }, "@/server/format": format, "@/server/statement-format": statementFormat,
   "@/components/v3/m/wide-list-format": listFormat, "@/server/statement-groups": statementGroupsModule };
 const document = compile(source("src/components/statement-document.tsx"), docMocks);
-const previewRows = { "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule, "@/server/report-left-over-rules": leftRules, "@/components/v3/m/left-over-note": leftNoteView, "@/server/format": format, "@/server/money": money,
+// Loaded this way, so that this file also runs, and fails in the tests of the list, on code from before it.
+const chargeRows = existsSync("src/server/report-charge-rows.ts") ? requireHere("./report-charge-rows") as typeof import("./report-charge-rows") : undefined;
+const previewRows = { "@/server/report-charge-rows": chargeRows, "@/components/statement-document": document, "@/server/statement-groups": statementGroupsModule, "@/server/report-left-over-rules": leftRules, "@/components/v3/m/left-over-note": leftNoteView, "@/server/format": format, "@/server/money": money,
   "@/i18n/lanes/brand-v3-close": closeCopy, "@/components/v3/m/month-close": { monthLabel }, "@/server/owner-report-check": { previewEarlierReport: async () => null } };
 const pageHeader = compile(source("src/components/ui.tsx"), { "@/i18n/errors": {} });
 const pdf = { PdfDownloadButton: (props: Record<string, unknown>) => <button data-href={props.href}>{String(props.label)}</button> };
@@ -1035,7 +1037,7 @@ const groupsOf = (html: string) => [...html.matchAll(/<table[^>]*data-testid="st
 test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and amounts, and no stored code", async () => {
   const owner = "00000000-0000-4000-8000-000000000011", figures = { ...row, opening: "0", rent: "1500000", other: "30000", fee: "150000", expenses: "250000", payouts: "0", closing: "1130000", calculationPolicy: "calc-s3-v1" };
   const line = { id: "l1", charge_type: "rent", description: "rent", quantity: "1", unit_amount_minor: "1200000", amount_minor: "1200000", service_period: null };
-  const allocation = { id: "a1", lines: [line], residual: big(0), attributed: { rent: big(1200000), utility: big(0), deposit: big(2400000), other: big(0) } };
+  const allocation = { id: "a1", amount_minor: "1200000", prior_minor: "0", lines: [line], residual: big(0), attributed: { rent: big(1200000), utility: big(0), deposit: big(2400000), other: big(0) } };
   // Spec-Change: MGT-213-AC6 (2026-12-24) — the fee and the costs have a minus sign.
   const expected = {
     "zh-TW": [["租金", "乙物件｜NT$3,000", "測試物件｜NT$12,000"], ["代收水電及其他費用", "電費｜NT$300"], ["管理費", "已確認租金的 10%｜−NT$1,500"],
@@ -1068,6 +1070,76 @@ test("MGT-213-AC1/AC2: the preview shows the finished report's groups, rows and 
     assert.deepEqual(pdf.blocks.filter(block => block.kind === "rows" && block.heading).map(block => [block.heading, ...block.kind === "rows" ? block.rows.map(item => item.value) : []]),
       expected[locale].map(([heading, ...rows]) => [heading, ...rows.map(text => text.split("｜").at(-1))]));
     assert.match(JSON.stringify(pdf.blocks), /更換水龍頭 · [^"]*20/);
+  }
+});
+
+// Words: hub partner-walk-words-1224.md, part 5.
+const chargeLine = (id: string, charge_type: string, amount_minor: string, service_period: string | null, description = charge_type) =>
+  ({ id, charge_type, description, quantity: "1", unit_amount_minor: amount_minor, amount_minor, service_period });
+const paidFor = (id: string, invoice_id: string, amount: number, prior: number, lines: ReturnType<typeof chargeLine>[], attributed: Partial<Record<"rent" | "utility" | "deposit" | "other", number>>, is_deposit = false) => ({
+  id: `p-${id}`, is_deposit, unallocated: big(0), allocations: [{ id, invoice_id, amount_minor: String(amount), prior_minor: String(prior), lines, residual: big(0),
+    attributed: { rent: big(attributed.rent ?? 0), utility: big(attributed.utility ?? 0), deposit: big(attributed.deposit ?? 0), other: big(attributed.other ?? 0) } }] });
+const january = "[2027-01-01,2027-02-01)", december = "[2026-12-01,2027-01-01)";
+const homes = { full: { place: "南京套房 201", month: "2027-01" }, part: { place: "民生東路 3F", month: "2027-01" }, moveIn: { place: "南京套房 202", month: "2027-01" } };
+
+test("owner report, the staff's list of recorded charges: each line names its home, and a partly paid bill shows what was received with the bill under it", async () => {
+  const owner = "00000000-0000-4000-8000-000000000011";
+  const payments = [
+    paidFor("a1", "full", 2300000, 0, [chargeLine("l1", "rent", "2100000", january), chargeLine("l2", "utility", "200000", december, "電費 12/1–12/31")], { rent: 2100000, utility: 200000 }),
+    paidFor("a2", "part", 2000000, 0, [chargeLine("l3", "rent", "3600000", january), chargeLine("l4", "add_on", "100000", null, "停車費")], { rent: 2000000 }),
+  ];
+  const expected = {
+    "zh-TW": [["南京套房 201・1 月租金", "NT$21,000", ""], ["南京套房 201・12 月電費", "NT$2,000", ""], ["民生東路 3F・1 月租金", "NT$20,000", "帳單 NT$36,000"]],
+    en: [["南京套房 201 · January rent", "NT$21,000", ""], ["南京套房 201 · December electricity", "NT$2,000", ""], ["民生東路 3F · January rent", "NT$20,000", "Bill NT$36,000"]],
+  };
+  const figures = { ...row, opening: "0", rent: "4100000", other: "200000", fee: "0", expenses: "0", payouts: "0", closing: "4300000", calculationPolicy: "calc-s3-v1" };
+  for (const locale of ["zh-TW", "en"] as const) {
+    const html = renderToStaticMarkup(await compile<StatementPage>(source("src/app/m/statements/preview/page.tsx"), {
+      ...listMocks, "@/i18n/billing-preview": billingPreview, ...previewRows, "next/navigation": { redirect: () => assert.fail("unrelated redirect") }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => true },
+      "@/server/session": { getSession: async () => ({ ...actor, kind: "staff", role: "admin", locale }) }, "@/server/perms": { can: () => true },
+      "@/components/dialogs": { PreviewGenerateForm: () => null }, "@/server/queries": { statementRoster: async () => [{ ...row, id: null, owner_id: owner, owner_name: "王屋主", generated: false }] },
+      "@/server/statement-preview": { statementPreview: async () => ({ ...figures, ...calculated, expenses: [], left: null, homes, start: "2026-10-01", end: "2026-10-31", expenseTotal: big(0), netInput: { prepayDraws: "0" }, payments }) },
+    }).default({ searchParams: Promise.resolve({ owner, month: "2026-10" }) }));
+    const list = html.slice(html.indexOf(`<h3>${billingPreview.billingPreviewCopy(locale).partial}</h3>`));
+    const rows = [...list.matchAll(/<tr><td>(.*?)<div class="small muted">.*?<\/div><\/td><td class="num"><div class="small muted">.*?<\/div>(.*?)(?:<div class="small muted"><span class="v3-finance-value">(.*?)<\/span><\/div>)?<\/td><\/tr>/g)].map(([, name, amount, under]) => [name, amount, under ?? ""]);
+    assert.deepEqual(rows, expected[locale]);
+    // The list adds up to the rent and the electricity above it.
+    assert.equal(rows.reduce((sum, [, amount]) => sum + Number(amount.replace(/\D/g, "")), 0), 43000);
+  }
+});
+
+test("owner report, the staff's list: later payments, a deposit, credits and unknown homes", () => {
+  assert.ok(chargeRows, "the staff's list names no home and shows whole bills");
+  const list = (payments: unknown[], of: typeof homes | null = homes) => chargeRows.reportChargeRows(payments as Parameters<NonNullable<typeof chargeRows>["reportChargeRows"]>[0], of, "zh-TW")
+    .map(({ name, received, bill }) => [name, Number(received), bill === null ? null : Number(bill)]);
+  const both = [chargeLine("l1", "rent", "3600000", january), chargeLine("l2", "utility", "300000", december)];
+  // The rest of the rent and the electricity come in a second payment.
+  assert.deepEqual(list([paidFor("a", "part", 2000000, 0, both, {}), paidFor("b", "part", 1900000, 2000000, both, {})]),
+    [["民生東路 3F・1 月租金", 2000000, 3600000], ["民生東路 3F・1 月租金", 1600000, 3600000], ["民生東路 3F・12 月電費", 300000, null]]);
+  const moveIn = [chargeLine("l1", "rent", "1200000", null, "rent"), chargeLine("l2", "deposit", "2400000", null, "deposit")];
+  assert.deepEqual(list([paidFor("a", "moveIn", 2400000, 0, moveIn, {}, true), paidFor("b", "moveIn", 1200000, 0, moveIn, {})]),
+    [["南京套房 202・押金", 2400000, null], ["南京套房 202・1 月租金", 1200000, null]]);
+  // A credit against electricity lowers what the electricity asks. A bill paid at once keeps its lines as they were made.
+  const credited = [...both, chargeLine("l3", "credit", "-100000", null, "沖銷電費 11 月")];
+  assert.deepEqual(list([paidFor("a", "full", 3700000, 0, credited, {})]).map(([, received]) => received), [3600000, 100000]);
+  assert.deepEqual(list([paidFor("a", "full", 3800000, 0, credited, {})]), [["南京套房 201・1 月租金", 3600000, null], ["南京套房 201・12 月電費", 300000, null], ["南京套房 201・沖銷電費 11 月", -100000, null]]);
+  // Electricity without its own dates has no month: the bill's month is another one. Two months of use are both named.
+  assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", null)], {})]), [["南京套房 201・電費", 300000, null]]);
+  assert.deepEqual(list([paidFor("a", "full", 300000, 0, [chargeLine("l", "utility", "300000", "[2026-10-05,2026-12-05)")], {})]), [["南京套房 201・10–12 月電費", 300000, null]]);
+  assert.deepEqual(list([paidFor("a", "gone", 300000, 0, [chargeLine("l", "rent", "300000", january)], {})], null), [["1 月租金", 300000, null]]);
+});
+
+test("the staff's list follows the calculation: per kind of charge, its amounts are the calculation's", () => {
+  const kinds = ["rent", "add_on", "late_fee", "one_off", "maintenance", "utility", "deposit", "adjustment", "credit"];
+  let seed = 12241;
+  const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  for (let turn = 0; turn < 3000; turn++) {
+    const lines = Array.from({ length: 1 + next(6) }, () => { const charge_type = kinds[next(kinds.length)]; const credit = charge_type === "credit";
+      return { charge_type, amount_minor: big(credit ? -next(500) : charge_type === "adjustment" ? next(400) - 200 : next(1000)), description: credit && next(2) ? "沖銷電費" : "x" }; });
+    const paid = big(next(4000)), each = paidPerLineBig(lines, paid), whole = attributePaymentBig(lines, paid);
+    const sum = (match: (type: string) => boolean) => each.reduce((total, line, n) => match(lines[n].charge_type) ? total + line.paid : total, big(0));
+    assert.deepEqual({ rent: sum(type => type === "rent"), utility: sum(type => type === "utility"), deposit: sum(type => type === "deposit"),
+      other: sum(type => !["rent", "utility", "deposit"].includes(type)) }, whole);
   }
 });
 
@@ -1415,7 +1487,7 @@ test("J7 self-test #6: transfer copy explains the deduction and the need for a n
 
 test("J7 self-test #7: preview prices use bill currency and service periods end on the last covered day", async () => {
   const line = { description: "Rent", quantity: "1", unit_amount_minor: "800000.000000", amount_minor: "800000" };
-  const payments = [{ unallocated: BigInt(0), allocations: [{ id: "a", attributed: { deposit: BigInt(0) }, residual: BigInt(0), lines: [
+  const payments = [{ unallocated: BigInt(0), allocations: [{ id: "a", amount_minor: "2400000", prior_minor: "0", attributed: { deposit: BigInt(0) }, residual: BigInt(0), lines: [
     { ...line, id: "1", service_period: "[2026-12-01,2027-01-01)" },
     { ...line, id: "2", service_period: "[2024-02-29,2024-03-01)", unit_amount_minor: "345.500000" },
     { ...line, id: "3", service_period: null },
