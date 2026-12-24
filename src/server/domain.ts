@@ -24,6 +24,7 @@ import { assertMonthCloseReadyOn, effectiveBrand, monthCloseError } from "./b3-m
 import { confirmedReports, earlierReportForIssue, statementCheckOn } from "./owner-report-check";
 import { currentOwnerTransferStaff, lockOwnerTransferPeriod } from "./owner-transfer-period-lock";
 import { lockOwnerMonths } from "./owner-open-month";
+import { recordedForMatch } from "./bank-match-rows";
 import { assertOtherPayment, assertReportsShown, lockLeaseReports } from "./one-transfer";
 import { CURRENT_PRIMARY_OWNER_SQL } from "./property-occupancy";
 import { assertPaidOn } from "./paid-date";
@@ -2814,11 +2815,13 @@ export async function approveMatch(session: Session, suggestionId: string, optio
     if (!suggestion || suggestion.status !== "suggested" || !suggestion.payment_id) {
       throw new FlowError("errors.matchState");
     }
-    const initialPayment=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2`,[suggestion.payment_id,session.orgId]);
+    // After 「是同一筆」 the suggestion stands for the payment that was recorded before the report came.
+    const recorded = await recordedForMatch(client, session.orgId, suggestion.id), paymentId = recorded ?? suggestion.payment_id;
+    const initialPayment=await maybe<{lease_id:string}>(client,`SELECT lease_id::text FROM payments WHERE id=$1 AND org_id=$2`,[paymentId,session.orgId]);
     if (!initialPayment) throw new FlowError("errors.matchState");
     await lockOwnerMonths(client, session.orgId);
     const enabled=await lockPaymentResultContext(client,session,initialPayment.lease_id);
-    const center=await beginPaymentCenter(client,session,{leaseId:initialPayment.lease_id,paymentId:suggestion.payment_id,action:"legacy_match"});
+    const center=await beginPaymentCenter(client,session,{leaseId:initialPayment.lease_id,paymentId,action:"legacy_match"});
     const line = await maybe<{ status: string }>(client,
       `SELECT status::text FROM bank_transactions WHERE id=$1 AND org_id=$2 FOR UPDATE`,
       [suggestion.bank_transaction_id, session.orgId]);
@@ -2829,7 +2832,8 @@ export async function approveMatch(session: Session, suggestionId: string, optio
         lockedSuggestion.bank_transaction_id !== suggestion.bank_transaction_id || lockedSuggestion.payment_id !== suggestion.payment_id) throw new FlowError("errors.matchState");
     const lockedPayment = await maybe<{ status: string; bank_transaction_id: string | null; lease_id: string; amount_minor: string; method: string }>(client,
       `SELECT status::text,bank_transaction_id::text,lease_id::text,amount_minor::text,method::text FROM payments WHERE id=$1 AND org_id=$2 FOR UPDATE`,
-      [suggestion.payment_id, session.orgId]);
+      [paymentId, session.orgId]);
+    if (await recordedForMatch(client, session.orgId, suggestion.id) !== recorded) throw new FlowError("errors.matchState");
     if (lockedPayment && lockedPayment.lease_id === initialPayment.lease_id && tenantChanged(lockedPayment.status)) throw new FlowError("errors.paymentChangedByTenant");
     // B-078 (CEO 2026-11-21): a cash payment is never approvable as a bank match.
     if (!lockedPayment || lockedPayment.method === "cash" || lockedPayment.lease_id !== initialPayment.lease_id || lockedPayment.bank_transaction_id || !["submitted", "confirmed"].includes(lockedPayment.status)) throw new FlowError("errors.matchState");
@@ -2841,12 +2845,12 @@ export async function approveMatch(session: Session, suggestionId: string, optio
     if (enabled) {
       // B-010 CAP-M-35: legacy suggestion approval follows the same rule as
       // bank matching: owner-collected payments need the proxy confirmation flow.
-      const collector = await maybe<{collector:string}>(client,`SELECT collector FROM app.b010_payment_collector($1)`,[suggestion.payment_id]);
+      const collector = await maybe<{collector:string}>(client,`SELECT collector FROM app.b010_payment_collector($1)`,[paymentId]);
       if (!collector || collector.collector !== "management") throw new FlowError("errors.proxyOwnerConfirmRequired");
     }
     await client.query(
-      `UPDATE bank_match_suggestions SET status = 'approved', decided_by = $2, decided_at = now() WHERE id = $1`,
-      [suggestion.id, session.userId],
+      `UPDATE bank_match_suggestions SET status = 'approved', payment_id = $3, decided_by = $2, decided_at = now() WHERE id = $1`,
+      [suggestion.id, session.userId, paymentId],
     );
     await client.query(
       `UPDATE bank_match_suggestions
@@ -2868,7 +2872,7 @@ export async function approveMatch(session: Session, suggestionId: string, optio
       client,
       `SELECT id, org_id::text, property_id::text, lease_id::text, currency, amount_minor::text, payer_contact_id::text, status::text
          FROM payments WHERE id = $1 FOR UPDATE`,
-      [suggestion.payment_id],
+      [paymentId],
     );
     if (payment.status === "submitted") {
       await assertOtherPayment(client, session.orgId, payment, invoices, options.recordedShown); // MGT-226-AC7
