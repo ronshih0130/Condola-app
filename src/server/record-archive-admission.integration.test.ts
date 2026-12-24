@@ -11,6 +11,7 @@ import { addressKey } from './owner-import';
 import { dispatchVendor } from './vendor-repair';
 import { EsignFlow } from './esign/flow';
 import { EsignRepo } from './esign/repo';
+import { joinSigners } from "./esign/signing-party-fixture";
 import { buildStoredConsent } from './consent';
 import { PDFDocument } from 'pdf-lib';
 import { FlowError } from './errors';
@@ -568,6 +569,7 @@ test('an existing enhanced-signing email challenge can be read-only replayed aft
  const u=(await query<{id:string}>(`INSERT INTO units(org_id,property_id,label) VALUES($1,$2,'one') RETURNING id::text`,[ORG_ID,p])).rows[0].id;
  const lease=(await query<{id:string}>(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'draft','2098-01-01','2098-12-31','TWD',0) RETURNING id::text`,[ORG_ID,p,u])).rows[0].id;
  const caseId=randomUUID(),versionId=randomUUID(),at=new Date().toISOString(),expiresAt=new Date(Date.now()+3600000).toISOString();
+ await joinSigners(query,lease,{tenant:[USERS.tenant]});
  const repo=new EsignRepo({check:async()=>false},undefined,()=>true);
  await repo.createCase(admin,{caseId,leaseId:lease,versionId,body:'Synthetic',pdfBytes:new TextEncoder().encode('%PDF-1.7 synthetic'),signers:[{id:USERS.owner,role:'owner',email:'owner@example.test'},{id:USERS.tenant,role:'tenant',email:'tenant@example.test'}]});
  await repo.apply(admin,caseId,{type:'send',versionId,at,termsVersion:'synthetic',presumedConsentDeadline:expiresAt});
