@@ -592,6 +592,8 @@ async function jobPage(token: string): Promise<string> {
 }
 /** The pictures the page asks for, and what the photo route itself answers for each of these photos. */
 const pictures = async (f: Fixture) => [...(await jobPage(f.token)).matchAll(/<img src="\/api\/vendor-jobs\/[^/"]+\/photos\/([0-9a-f-]{36})"/g)].map(m => m[1]);
+/** Only yes or no: the page's text has the vendor's link in it. */
+const says = async (f: Fixture, what: RegExp) => what.test(await jobPage(f.token));
 const answers = async (f: Fixture, ids: string[]) => {
   const { GET } = await import("../app/api/vendor-jobs/[token]/photos/[id]/route");
   return Promise.all(ids.map(async id => (await GET(new Request("http://localhost/photo"), { params: Promise.resolve({ token: f.token, id }) })).status));
@@ -610,7 +612,7 @@ test("MGT-184-AC2: the job page shows the photos staff ticked, in the approval t
 
   await approve([first.id]);
   assert.deepEqual([await pictures(f), await answers(f, all)], [[first.id], [200, 404, 404]], "one ticked, before the vendor answers");
-  assert.match(await jobPage(f.token), /<h3[^>]*>工作照片<\/h3>/);
+  assert.ok(await says(f, /<h3[^>]*>工作照片<\/h3>/), "the part has its title");
   await decide(f, "accepted");
   assert.deepEqual(await pictures(f), [first.id], "accepted");
   // Their own photo of the work stays on 「現場照片」.
@@ -629,7 +631,10 @@ test("MGT-184-AC2: the job page shows the photos staff ticked, in the approval t
 
   await approve([]);
   assert.deepEqual([await pictures(f), await answers(f, all)], [[], [404, 404, 404]], "none ticked");
-  assert.doesNotMatch(await jobPage(f.token), /工作照片|vendor-case-shared/, "the part is left out");
+  assert.equal(await says(f, /工作照片|vendor-case-shared/), false, "the part is left out");
+  // The vendor's own photo can be ticked too; it stays where it is, on 「處理前 / 後照片」, and is not shown twice.
+  await approve([own.id]);
+  assert.deepEqual([await pictures(f), await says(f, /工作照片/), await answers(f, [own.id])], [[], false, [200]]);
 }));
 
 test("MGT-184-AC2: a stopped, expired or reassigned link and a job that has ended show no shared photo, and the route refuses it", () => withStorage(async () => {

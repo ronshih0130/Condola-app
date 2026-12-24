@@ -85,7 +85,7 @@ test("MGT-184-AC2: the ticked photos stand below 「工作說明」, before the 
   for (const stage of ["accept", "open", "owner_wait"] as const) {
     const html = view({ stage, sharedPhotos, sharedDescription: "天花板滴水" });
     assert.match(html, /<div class="v-case-shared" role="group" aria-labelledby="([^"]+)"[^>]*><h3 id="\1">工作照片<\/h3>/, stage);
-    assert.deepEqual([...html.matchAll(/<a href="([^"]+)"><img src="\1" alt="([^"]+)"/g)].map(m => [m[1].split("/").at(-1), m[2]]),
+    assert.deepEqual([...html.matchAll(/<a href="([^"]+)" target="_blank" rel="noreferrer"><img src="\1" alt="([^"]+)"/g)].map(m => [m[1].split("/").at(-1), m[2]]),
       [[sharedPhotos[0].id, "照片 1"], [sharedPhotos[1].id, "照片 2"]], stage);
     const at = html.indexOf("v-case-shared"), button = html.indexOf("v-case-block");
     assert.ok(html.indexOf("天花板滴水") < at && (button < 0 || at < button), `${stage}: below the description, above the buttons`);

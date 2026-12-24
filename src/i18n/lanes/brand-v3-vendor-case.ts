@@ -12,6 +12,9 @@ const copy = {
     status: "狀態",
     // VEN-01 / J5.2: existing i_vlink_issue wording.
     workDescription: "工作說明",
+    // MGT-184-AC2: the words of the older vendor page (i_vlink_photos, i_repair_photo_alt).
+    sharedPhotos: "工作照片",
+    sharedPhoto: "照片 {n}",
     dueLabel: "約定完工日",
     duePreset: "管理員已填寫約定完工日，接單時看得到、不會被清掉。",
     dueHelp: "超過此日期仍未完工，管理方會看到逾期。未填寫也可以接單。",
@@ -54,6 +57,8 @@ const copy = {
     badgeAccept: "Waiting for you to accept",
     status: "Status",
     workDescription: "Work description",
+    sharedPhotos: "Work photos",
+    sharedPhoto: "Photo {n}",
     dueLabel: "Agreed completion date",
     duePreset: "The company admin set an agreed completion date. You can see it when you accept, and it will not be cleared.",
     dueHelp: "If the work order is not finished by this date, the property management company will see it as overdue. You can accept without a date.",
