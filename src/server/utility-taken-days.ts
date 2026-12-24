@@ -22,7 +22,7 @@ export function takenOf(bill: BillPeriod, periods: BillPeriod[]): TakenDays | nu
 /** Taipower bills in force of the unit, by their own days or those of the registration that wrote them. */
 const bills = (client: Client, orgId: string, unitId: string, bill: BillPeriod) => many<BillPeriod>(client, `SELECT e.period_start::text AS start, e.period_end::text AS "end"
     FROM expenses e LEFT JOIN utility_allocation_runs r ON r.id = e.utility_run_id AND r.org_id = e.org_id
-   WHERE e.org_id = $1 AND coalesce(r.unit_id, e.unit_id) = $2 AND e.status <> 'void' AND e.period_start <= $4::date AND e.period_end >= $3::date
+   WHERE e.org_id = $1 AND coalesce(r.unit_id, e.unit_id) = $2 AND e.status IN ('draft', 'submitted', 'approved', 'rejected', 'posted') AND e.period_start <= $4::date AND e.period_end >= $3::date
    ORDER BY e.period_start`, [orgId, unitId, bill.start, bill.end]);
 
 /**

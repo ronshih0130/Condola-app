@@ -189,8 +189,8 @@ test("electricity lines are prefixed with the billing month", () => {
   const pay = readFileSync(new URL("../app/t/pay/page.tsx", import.meta.url), "utf8");
   const utilities = readFileSync(new URL("../app/m/rent/utilities/page.tsx", import.meta.url), "utf8");
   assert.match(pay, /electricityMonthLabel\(line\.periodStart/);
-  // Spec-Change: MGT-198-AC4c — a period that isn't one calendar month goes by its days, so the page gives its last day too.
-  assert.match(utilities, /electricityMonthLabel\(detail\.run\.period_start, line\.description, detail\.run\.period_end, session\.locale\)/);
+  // Spec-Change: MGT-198-AC4c — a period that isn't one calendar month goes by its days, so the page asks electricityPeriodLabel, which gives a month to electricityMonthLabel.
+  assert.match(utilities, /electricityPeriodLabel\(\{ start: detail\.run\.period_start, end: detail\.run\.period_end \}, line\.description, session\.locale\)/);
   assert.match(utilities, /resultUnit\.unit_id/);
   assert.match(utilities, /units\.get\(resultUnit\.unit_id\)/);
   assert.match(utilities, /UtilityUnitSelect/);

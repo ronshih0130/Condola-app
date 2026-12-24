@@ -12,7 +12,7 @@ import { brandV2EnabledForOrg } from "@/server/brand-v2";
 import { brandV3ReadForOrg } from "@/server/brand-v3";
 import { PendingSubmit, UtilityConfirmForm } from "@/components/utility-confirm";
 import { UtilityUnitSelect } from "@/components/utility-unit-select";
-import { electricityMonthLabel, signedMoney } from "@/server/format";
+import { signedMoney } from "@/server/format";
 import { monthBounds, taipeiToday, toMinor } from "@/server/money";
 import { can } from "@/server/perms";
 import { listUtilityBoard, utilityRunDetail } from "@/server/utility-posting";
@@ -34,7 +34,7 @@ import { readingView } from "@/server/utility-last-reading";
 import { electricityReview, openElectricity, typedElectricity } from "@/server/utility-correction";
 import { takenDays } from "@/server/utility-taken-days";
 import { billDaysCopy, longBillText, takenBillText, takenDaysText } from "@/i18n/lanes/brand-v3-bill-days";
-import { isDay, periodKey } from "@/lib/bill-period";
+import { electricityPeriodLabel, isDay, periodKey } from "@/lib/bill-period";
 
 export const dynamic = "force-dynamic";
 export const fetchCache = "force-no-store";
@@ -337,7 +337,7 @@ export default async function UtilityPostingPage({
                 <tr key={line.id} data-testid="utility-share">
                   <td>
                     {line.bearer === "owner" ? t("i_utility_owner_vacant") : line.tenant || t("i_vacant")}
-                    <div className="small muted" data-testid="utility-share-desc">{electricityMonthLabel(detail.run.period_start, line.description, detail.run.period_end, session.locale)}</div>
+                    <div className="small muted" data-testid="utility-share-desc">{electricityPeriodLabel({ start: detail.run.period_start, end: detail.run.period_end }, line.description, session.locale)}</div>
                     {line.deductedFromDeposit&&<div className="small muted">{j32Copy(session.locale).reasons.deducted_from_deposit}</div>}
                   </td>
                   <td className="num">{money(Number(line.amount), detail.run.currency)}</td>

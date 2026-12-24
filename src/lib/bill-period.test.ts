@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { billDaysCopy, longBillText, takenBillText, takenDaysText } from "../i18n/lanes/brand-v3-bill-days";
 import { readingMonth } from "../i18n/lanes/brand-v3-reading";
-import { electricityMonthLabel } from "../server/format";
 import { takenOf } from "../server/utility-taken-days";
-import { isDay, isPeriodKey, periodDays, periodFrom, periodKey, periodName, periodOf } from "./bill-period";
+import { electricityPeriodLabel, isDay, isPeriodKey, periodDays, periodFrom, periodKey, periodName, periodOf } from "./bill-period";
 
 const november = { start: "2026-11-01", end: "2026-11-30" }, both = { start: "2026-11-01", end: "2026-12-31" }, across = { start: "2026-12-01", end: "2027-01-31" };
 
@@ -15,9 +14,9 @@ test("MGT-198-AC4c: a calendar month keeps its name, any other period goes by it
   assert.deepEqual([both, across].map(period => periodName(period, "zh-TW")), ["2026/11/1 至 12/31", "2026/12/1 至 2027/1/31"]);
   assert.deepEqual([both, across].map(period => periodName(period, "en")), ["Nov 1 to Dec 31, 2026", "Dec 1, 2026 to Jan 31, 2027"]);
   assert.equal(readingMonth(periodKey(both), "zh-TW"), "2026/11/1 至 12/31");
-  assert.equal(electricityMonthLabel(november.start, "電費", november.end), "2026年11月 電費");
-  assert.equal(electricityMonthLabel(both.start, "電費", both.end), "2026/11/1 至 12/31 電費");
-  assert.equal(electricityMonthLabel(both.start, "2026/11/1 至 12/31 電費", both.end), "2026/11/1 至 12/31 電費", "once");
+  assert.equal(electricityPeriodLabel(november, "電費", "zh-TW"), "2026年11月 電費");
+  assert.equal(electricityPeriodLabel(both, "電費", "zh-TW"), "2026/11/1 至 12/31 電費");
+  assert.equal(electricityPeriodLabel(both, "2026/11/1 至 12/31 電費", "zh-TW"), "2026/11/1 至 12/31 電費", "once");
 });
 
 test("MGT-198-AC4c: days, both ends counted, and what is left of a month", () => {

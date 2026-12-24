@@ -1,4 +1,5 @@
 import type { Locale } from "../i18n";
+import { electricityMonthLabel } from "../server/format";
 import { addDays, monthBounds } from "../server/money";
 
 /** MGT-198-AC4c: the first and last day of an electricity bill. */
@@ -39,4 +40,10 @@ export function periodEnds({ start, end }: BillPeriod, locale: Locale): { from: 
 export function periodName(period: BillPeriod, locale: Locale): string {
   const { from, to } = periodEnds(period, locale);
   return locale === "en" ? `${from} to ${to}` : `${from} 至 ${to}`;
+}
+/** 「2026年11月 電費」, 「2026/11/1 至 12/31 電費」: a line's text with its period, once. */
+export function electricityPeriodLabel(period: BillPeriod, description: string, locale: Locale): string {
+  if (!periodKey(period).includes("/")) return electricityMonthLabel(period.start, description);
+  const text = description.trim(), days = periodName(period, locale);
+  return !text || text.startsWith(days) ? text : `${days} ${text}`;
 }

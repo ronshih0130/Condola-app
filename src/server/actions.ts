@@ -942,14 +942,14 @@ function utilityBack(formData: FormData, keep = false) {
   const sourceRunId = text(formData.get("sourceRunId"));
   if (sourceRunId) { params.set("run", sourceRunId); if (unitId) params.set("historyUnit", unitId); }
   if (/^\d{4}-\d{2}$/.test(month)) params.set("month", month);
-  // MGT-198-AC4c: a new registration's days are typed. A correction keeps its own.
-  if (keep && !sourceRunId) for (const [key, field] of [["from", "periodStart"], ["to", "periodEnd"]]) params.set(key, text(formData.get(field)).trim().slice(0, 10));
   const bill = text(formData.get("billTotal")).trim().slice(0, 16);
   const kwh = text(formData.get("totalKwh")).trim().slice(0, 16);
   if (bill) params.set("bill", bill);
   if (kwh) params.set("kwh", kwh);
   if (keep) {
     for (const [key, field] of [["bill", "billTotal"], ["kwh", "totalKwh"], ["again", "again"], ["meters", "meters"]]) if (formData.has(field)) params.set(key, text(formData.get(field)).trim().slice(0, 16));
+    // MGT-198-AC4c: a new registration's days are typed. A correction keeps its own.
+    if (!sourceRunId) for (const [key, field] of [["from", "periodStart"], ["to", "periodEnd"]]) params.set(key, text(formData.get(field)).trim().slice(0, 10));
     params.set("rate", text(formData.get("rate")).trim().slice(0, 16));
     for (const row of typedReadingParams(formData.getAll("spaceId").map((space, index) => ({ space: String(space), prev: fieldAt(formData, "prevKwh", index) ?? "", curr: fieldAt(formData, "currKwh", index) ?? "" })))) params.append("typed", row);
   }

@@ -1,5 +1,4 @@
 import { translate, type Dict, type Locale } from "@/i18n";
-import { periodKey, periodName } from "@/lib/bill-period";
 
 function groupedAmount(minor: number | string, locale: Locale, digits: number) {
   return new Intl.NumberFormat(locale === "zh-TW" ? "zh-Hant-TW" : "en-US", {
@@ -25,14 +24,9 @@ export function formatMoney(minor: number | string, currency: string, locale: Lo
   }).format(Number(minor) / 100);
 }
 
-/** Billing month in front of an electricity line, as `2026年11月` with no zero-padded month. A label that already starts with that month stays as it is.
- * With the period's last day `end`, any period but one calendar month goes by its days (MGT-198-AC4c): `2026/11/1 至 12/31 電費`. */
-export function electricityMonthLabel(period: string | null | undefined, description: string, end?: string, locale: Locale = "zh-TW") {
+/** Billing month in front of an electricity line, as `2026年11月` with no zero-padded month. A label that already starts with that month stays as it is. */
+export function electricityMonthLabel(period: string | null | undefined, description: string) {
   const text = description.trim();
-  if (text && period && end && periodKey({ start: period, end }).includes("/")) {
-    const days = periodName({ start: period, end }, locale);
-    return text.startsWith(days) ? text : `${days} ${text}`;
-  }
   const match = period?.match(/^(\d{4})-(\d{2})/);
   const monthNumber = match ? Number(match[2]) : 0;
   if (!match || monthNumber < 1 || monthNumber > 12 || !text) return text;
