@@ -11,7 +11,7 @@ const source = `
   import { makeT } from "./src/i18n";
   import { RepairPayerNote, RepairPostExpense } from "./src/components/repair-post-expense";
   const root = createRoot(document.getElementById("root"));
-  window.show = ({ cost = "", payer = "undecided", currency = "TWD", locale = "zh-TW", again = 0 }) => {
+  window.show = ({ cost = "", payer = "undecided", currency = "TWD", locale = "zh-TW", again = 0, waits = false }) => {
     const t = makeT(locale);
     flushSync(() => root.render(<form key={again} onSubmit={event => { event.preventDefault(); (window.sent ??= []).push(Object.fromEntries(new FormData(event.target))); }}>
       <input name="estimated" defaultValue="" />
@@ -19,12 +19,12 @@ const source = `
       <select name="costBearer" defaultValue={payer}>{["owner", "tenant", "manager", "split", "undecided"].map(value => <option key={value}>{value}</option>)}</select>
       <RepairPayerNote message={t("i_expense_payer")} />
       <textarea name="note" />
-      <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={locale} />
+      <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={locale} vendorCostWaits={waits} />
       <button>save</button>
     </form>));
   };
 `;
-type Shown = { cost?: string; payer?: string; currency?: string; locale?: string; again?: number };
+type Shown = { cost?: string; payer?: string; currency?: string; locale?: string; again?: number; waits?: boolean };
 
 async function form(t: TestContext) {
   const { build } = await import("esbuild");
@@ -146,4 +146,21 @@ test("MGT-215-AC4: the line stands only by a ticked box, with the typed amount a
   await on.show({ cost: "1200", payer: "owner", currency: "USD", locale: "en", again: 1 });
   await on.box.check();
   await expect(on.line).toHaveText("This creates a draft expense of $1,200.00. Confirm it under Expenses.");
+});
+
+test("MGT-215-AC4: while a cost reported by the vendor waits for confirmation the box ticks only by hand", { timeout: 120000 }, async t => {
+  const on = await form(t);
+  if (!on) return;
+  const { expect } = await import("@playwright/test");
+  await on.show({ cost: "1200", waits: true });
+  await on.payer.selectOption("owner");
+  await on.cost.fill("1300");
+  await expect(on.box).not.toBeChecked();
+  await expect(on.line).toHaveText("");
+  await on.box.check();
+  await expect(on.line).toHaveText("會建立一筆 NT$1,300 的支出草稿，請到「支出」確認。");
+  // Confirmed or withdrawn since: the same form ticks itself again.
+  await on.show({ cost: "1200", again: 1 });
+  await on.payer.selectOption("owner");
+  await expect(on.box).toBeChecked();
 });

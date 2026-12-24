@@ -124,6 +124,27 @@ test("MGT-150: v3 shows the assigned name or dash and submits no vendorName", as
   }
 });
 
+test("MGT-215-AC4: the page says when a cost reported by the vendor waits for confirmation", async () => {
+  const waits = async (job: Record<string, unknown> | null, ticket: Record<string, unknown> = {}) => {
+    const seen: unknown[] = [], mocks = pageMocks(false, null, () => {}), { ticketDetail } = mocks["@/server/queries"] as { ticketDetail(): Promise<{ ticket: object }> };
+    const page = await loadPage({ ...mocks,
+      "@/server/queries": { ticketDetail: async () => { const detail = await ticketDetail(); return { ...detail, ticket: { ...detail.ticket, ...ticket } }; } },
+      "@/server/vendor-repair": { loadVendorDispatch: async () => ({ job, vendors: [] }) },
+      "@/components/repair-post-expense": { RepairPayerNote: omit, RepairPostExpense: (props: { vendorCostWaits: unknown }) => { seen.push(props.vendorCostWaits); return null; } },
+    })({ params: Promise.resolve({ id: ticketId }), searchParams: Promise.resolve({}) });
+    for await (const chunk of (await prerenderToNodeStream(page)).prelude) void chunk;
+    return seen;
+  };
+  const job = { reported: true, reportedCost: "120000", confirmed: false, revoked: false };
+  assert.deepEqual(await waits(null), [false]);
+  assert.deepEqual(await waits({ ...job, reported: false, reportedCost: null }), [false]);
+  assert.deepEqual(await waits(job), [true]);
+  assert.deepEqual(await waits(job, { status: "closed" }), [true]);
+  assert.deepEqual(await waits({ ...job, confirmed: true }), [false]);
+  assert.deepEqual(await waits({ ...job, revoked: true }), [false]);
+  assert.deepEqual(await waits(job, { status: "cancelled" }), [false]);
+});
+
 test("MGT-150: v2 still posts the editable free-text value", async () => {
   const form = await renderPage(false, "Assigned Vendor");
   const input = form.match(/<input[^>]*name="vendorName"[^>]*>/)?.[0];

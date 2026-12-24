@@ -18,14 +18,17 @@ function typedCost(form: HTMLFormElement) {
 /** 「記入支出草稿」 on a repair without an expense. MGT-215-AC4: a cost with a payer isn't saved without a word, so the box
  *  ticks itself when staff enter or change one of them, never when the page opens. It takes back only its own tick, when
  *  the amount or the payer is gone. Staff who untick it keep it unticked until the page is loaded again.
+ *  While a cost reported by the vendor waits for 「確認並記入屋主支出」 it never ticks itself: a draft would block that button.
  *  `hint` has "{amount}" where the amount goes. */
-export function RepairPostExpense({ label, hint, currency, locale }: { label: string; hint: string; currency: string; locale: Locale }) {
+export function RepairPostExpense({ label, hint, currency, locale, vendorCostWaits }: {
+  label: string; hint: string; currency: string; locale: Locale; vendorCostWaits: boolean;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const [amount, setAmount] = useState(0);
   useEffect(() => {
     const box = input.current, form = box?.closest("form");
     if (!box || !form) return;
-    let own = false, declined = false, timer = 0;
+    let own = false, declined = vendorCostWaits, timer = 0;
     const show = () => setAmount(box.checked ? typedCost(form) : 0);
     const entered = ({ target }: Event) => {
       const payer = form.elements.namedItem("costBearer");
@@ -54,7 +57,7 @@ export function RepairPostExpense({ label, hint, currency, locale }: { label: st
       form.removeEventListener("input", entered);
       form.removeEventListener("reset", reset);
     };
-  }, []);
+  }, [vendorCostWaits]);
   return (
     <label className="small">
       <input ref={input} type="checkbox" name="postExpense" data-testid="repair-post-expense" /> {label}
