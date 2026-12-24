@@ -230,7 +230,7 @@ function VendorForms({ ticket, vendors, picked, window, t }: { ticket: string; v
   if (!vendors.length) return <div className="b4-form" data-testid="vendor-empty"><p>{t("i_vendor_none")}<br /><span className="b4-m">{t("i_vendor_none_hint")}</span></p>{add}</div>;
   return <div className="b4-form"><form action={actionDispatchVendor} className="b4-form" data-testid="vendor-dispatch-form"><Hidden ticket={ticket} />
     <label className="b4-f">{t("i_vendor_pick")}<select className="b4-inp" name="vendorId" required defaultValue={vendors.some(v => v.id === picked) ? picked : ""}><option value="">{t("i_vendor_choose")}</option>{vendors.map(v => <option key={v.id} value={v.id}>{vendorOption(v, t)}</option>)}</select></label>
-    <label className="b4-f">{t("i_vendor_window")}<input className="b4-inp" name="contactWindow" required defaultValue={window} /></label>
+    <label className="b4-f">{t("i_vendor_contact_hours")}<input className="b4-inp" name="contactWindow" required data-required-message={t("i_vendor_contact_hours_empty")} defaultValue={window} /></label>
     <p className="b4-m">{t("i_vendor_record_only")}<br />{t("i_vendor_notify_tenant")}<br />{t("i_vendor_notify_tenant_hint")}</p>
     <button className="b4-btn pri wide" type="submit">{t("i_vendor_dispatch_send")}</button></form>
     <details><summary className="b4-lk">{t("i_vendor_add")}</summary>{add}</details></div>;

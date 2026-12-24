@@ -1916,6 +1916,8 @@
  "i_vendor_trade": "類別",
  "i_vendor_name": "廠商名稱",
  "i_vendor_phone": "電話",
+ "i_vendor_contact_hours": "聯絡時段",
+ "i_vendor_contact_hours_empty": "請填寫聯絡時段。",
  "i_vendor_window": "時段",
  "i_vendor_window_hint": "{start}–{end}",
  "i_vendor_pending_owner_approval": "待屋主核准",

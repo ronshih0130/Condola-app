@@ -12,7 +12,7 @@ const source = `
   const group = (form, first) => <form id={form} onSubmit={e => { e.preventDefault(); window.sent += 1; }}>
     <label><input type="radio" name="visit" value="home" required /> home</label>
     <label><input type="radio" name="visit" value="entry" required /> entry</label>
-    <textarea name="note" required defaultValue={first ? "" : "x"} />
+    <textarea name="note" required defaultValue={first ? "" : "x"} data-required-message={first ? "請填寫聯絡時段。" : undefined} />
     <button>send</button>
   </form>;
   createRoot(document.getElementById("root")).render(<><RequiredValidity message="請填寫此欄位" />{group("a", true)}{group("b", false)}</>);
@@ -42,6 +42,7 @@ test("a required choice can be sent after pressing send too early", { timeout: 1
   assert.equal(await message("b", "entry"), "請填寫此欄位", "a group in another form is left alone");
   await send("a");
   assert.equal(await sent(), 0, "the empty note still stops the form");
+  assert.equal(await page.$eval("#a textarea", e => (e as HTMLTextAreaElement).validationMessage), "請填寫聯絡時段。", "a field may have its own words");
   await page.fill("#a textarea", "leak");
   await send("a");
   assert.equal(await sent(), 1, "the form can be sent after a choice");

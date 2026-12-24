@@ -8,6 +8,7 @@ import ts from "typescript";
 import * as i18n from "../i18n";
 import * as brand from "../i18n/lanes/brand-v3";
 import * as ownerPayment from "../i18n/lanes/brand-v3-owner-payment";
+import * as transferOwners from "../components/owner-transfer-owners";
 import * as transferCopy from "../i18n/owner-transfer";
 import * as archive from "../i18n/record-archive";
 import * as billing from "../i18n/monthly-billing-preview";
@@ -46,7 +47,7 @@ async function render(path: string, mocks: Record<string, unknown>, baseline: bo
 }
 
 test("Design N3 / MGT-60: staff transfer labels honor team access, including reversals and missing options", async () => {
-  let reads = 0, unavailable = false;
+  let reads = 0, unavailable = false, options: unknown[] = [];
   async function transfers(v3: boolean, role: string, baseline = false) {
     const records = ["self", "other", "missing", "masked"].map((created_by, i) => ({
       amountMinor: "500000", ownerId: "raw-owner", header: {
@@ -59,8 +60,8 @@ test("Design N3 / MGT-60: staff transfer labels honor team access, including rev
       ...base, "@/i18n/owner-transfer": transferCopy, "@/i18n/record-archive": archive,
       "@/server/session": { getSession: async () => ({ ...session, role }) },
       "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 },
-      "@/server/owner-transfer-actions": {}, "@/server/owner-transfer-input": {},
-      "@/server/owner-transfers": { ownerTransferView: async () => ({ records, options: [] }) },
+      "./owner-transfer-owners": transferOwners, "@/server/owner-transfer-actions": {}, "@/server/owner-transfer-input": {},
+      "@/server/owner-transfers": { ownerTransferView: async () => ({ records, options }) },
       "@/server/queries": { listTeam: async () => {
         reads++;
         if (unavailable) throw new Error("team unavailable");
@@ -87,6 +88,15 @@ test("Design N3 / MGT-60: staff transfer labels honor team access, including rev
   assert.match(html, /建立時間：2026-12-22 02:58<\/p>/);
   assert.match(html, /NT\$5,000/);
   assert.doesNotMatch(html, /raw-|Unrelated|example.invalid/);
+  // Design 2026-12-24: 3.0 has one choice per owner; the report adds up all transfers to them. 2.0 keeps one per property.
+  options = ["甲", "乙"].map(name => ({ propertyId: "raw-" + name, ownerId: "raw-owner", property: name + "大樓", owner: "王小明", currency: "TWD", minorUnit: 2,
+    archiveState: "active", periods: [{ from: "2026-01-01", to: null }] }));
+  const chosen = await transfers(true, "admin");
+  assert.match(chosen, /<label>屋主<select[^>]*><option value="" selected="">請選擇<\/option><option value="raw-owner:TWD">王小明（甲大樓、乙大樓）<\/option><\/select>/);
+  assert.match(chosen, /請填實際匯出的金額，包含此位屋主的所有物件。/);
+  assert.equal(chosen.match(/<p>王小明（甲大樓、乙大樓）<\/p>/g)?.length, 4);
+  assert.equal(await transfers(false, "admin"), await transfers(false, "admin", true));
+  options = [];
   unavailable = true;
   const fallback = await transfers(true, "admin");
   assert.match(fallback, /記錄人：管理員Alex/);

@@ -1916,6 +1916,8 @@
  "i_vendor_trade": "Category",
  "i_vendor_name": "Vendor name",
  "i_vendor_phone": "Phone",
+ "i_vendor_contact_hours": "Contact hours",
+ "i_vendor_contact_hours_empty": "Please enter the contact hours.",
  "i_vendor_window": "Time",
  "i_vendor_window_hint": "{start}–{end}",
  "i_vendor_pending_owner_approval": "Pending owner approval",
