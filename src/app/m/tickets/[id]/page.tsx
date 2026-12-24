@@ -69,7 +69,6 @@ async function TicketDetailBody({
   const assignedVendorName = ticket.assigned_vendor_name ? displaySampleName(ticket.assigned_vendor_name) : null;
   const currency = ticket.currency || ticket.property_currency;
   const readonly = t("i_repair_readonly_role");
-  const draftAmount = minorToInput(ticket.final_cost) || minorToInput(ticket.estimated_cost) || "0";
   // MGT-215-AC1: only the expense this repair is linked to, with the cost it was made from.
   const savedExpense = canPost && query.expense && query.expense === ticket.expense_id && ticket.final_cost ? ticket.expense_id : null;
   // MGT-150 (TK-RELAY / TK-RELAY-MNT): brand_v3 only; the relay reader owns its own admission.
@@ -213,7 +212,7 @@ async function TicketDetailBody({
           {ticket.expense_id && ticket.expense_status !== "void" ? (
             <p data-testid="repair-expense-linked">{t("i_repair_expense_linked")}</p>
           ) : canPost && canWrite ? (
-            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} />
+            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={session.locale} />
           ) : null}
           <div style={{ marginTop: 12 }}>
             <button
