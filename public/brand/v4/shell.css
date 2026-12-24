@@ -287,9 +287,8 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-shell .shell-content .no
 html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card.pad { background:var(--c-surface); border:1px solid var(--c-line-2); border-radius:var(--r-md); box-shadow:none; color:var(--c-text); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card.pad:hover { background:var(--c-surface-2); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] [data-testid="lease-picker"] form > button.card .small { color:var(--c-text-2); }
-/* tenant pages not redrawn yet: a label never breaks beside a long value; the times stand clear of 「送出報修」 */
-html[data-brand="v2"][data-brand-v3][data-brand-v4] :is(.v3-tenant-repair .t-rp-kv,.v3-tenant-lease .t-ls-kv) > span:first-child { flex:none; max-width:60%; }
-html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-tenant-repair .t-rp-form .t-rp-visit { margin-bottom:16px; }
+/* a tenant page not redrawn yet: a label never breaks beside a long value */
+html[data-brand="v2"][data-brand-v3][data-brand-v4] .v3-tenant-lease .t-ls-kv > span:first-child { flex:none; max-width:60%; }
 /* the language switch of a page without the app's own bar */
 html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg { border:1px solid var(--c-line-2); }
 html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) { background:none; color:var(--c-text); }
@@ -297,3 +296,32 @@ html[data-brand="v2"][data-brand-v3][data-brand-v4] header.top .seg a:not(.on) {
 .b4.b4.b4.b4 .b4-key { flex-wrap:wrap; }
 .b4.b4.b4.b4 .b4-key code { flex:1 1 0; min-width:0; }
 .b4.b4.b4.b4 .b4-copy-failed { flex:1 0 100%; margin:0; }
+/* 報修: the tenant's list, form and progress (wave3) */
+.b4.b4.b4.b4 .b4-repair .b4-ttl { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.b4.b4.b4.b4 .b4-repair .b4-back { justify-self:start; margin-bottom:-18px; }
+.b4.b4.b4.b4 .b4-list > li.b4-open { display:block; padding:0; }
+.b4.b4.b4.b4 .b4-open > a { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; min-height:62px; padding:10px 0; color:inherit; text-decoration:none; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-open > a:hover b { text-decoration:underline; text-underline-offset:.2em; }
+.b4.b4.b4.b4 .b4-open svg { color:var(--c-text-2); }
+.b4.b4.b4.b4 .b4-repair .b4-steps { grid-template-columns:none; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); }
+.b4.b4.b4.b4 .b4-turn { display:grid; gap:12px; }
+.b4.b4.b4.b4 .b4-words { white-space:pre-line; overflow-wrap:anywhere; }
+.b4.b4.b4.b4 .b4-repair .b4-words + .b4-facts { margin-top:12px; }
+.b4.b4.b4.b4 .b4-pics { display:flex; flex-wrap:wrap; gap:8px; }
+.b4.b4.b4.b4 .b4-pics a { display:block; border-radius:var(--r-md); }
+.b4.b4.b4.b4 .b4-pics img { display:block; width:88px; height:88px; object-fit:cover; border-radius:var(--r-md); background:var(--c-surface-2); color:var(--c-text-2); font-size:var(--fs-note); }
+.b4.b4.b4.b4 .b4-say-more { margin-top:14px; }
+.b4.b4.b4.b4 .b4-say-more[open] > summary { margin-bottom:16px; }
+.b4.b4.b4.b4 .b4-repair .b4-ways { margin-top:0; gap:0 24px; }
+.b4.b4.b4.b4 .b4-photo-up .ticket-photo-heading { margin:0 0 4px; font-size:.875rem; font-weight:600; }
+/* choices as boxes: 類別, 方便的時段 */
+.b4.b4.b4.b4 .b4-legend,.b4.b4.b4.b4 .b4-pick legend,.b4.b4.b4.b4 .t-rp-category legend { margin:0 0 8px; padding:0; font-size:.875rem; font-weight:600; color:var(--c-text); }
+.b4.b4.b4.b4 :is(.b4-pick > div,.t-rp-category .t-rp-pills) { display:flex; flex-wrap:wrap; gap:8px; }
+.b4.b4.b4.b4 .b4-pick label { position:relative; }
+.b4.b4.b4.b4 .b4-pick input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
+.b4.b4.b4.b4 :is(.b4-pick label > span,.t-rp-category .t-rp-category-chip) { display:inline-flex; align-items:center; min-height:44px; padding:0 14px; border:1px solid var(--c-border-strong); border-radius:var(--r-md); background:var(--c-surface); color:var(--c-text); font-size:1rem; font-weight:400; }
+.b4.b4.b4.b4 :is(.b4-pick input:checked + span,.t-rp-category .t-rp-category-chip[aria-pressed=true]) { border-color:var(--c-text); box-shadow:inset 0 0 0 1px var(--c-text); font-weight:700; }
+.b4.b4.b4.b4 .b4-pick input:focus-visible + span { outline:2px solid var(--c-focus); outline-offset:2px; }
+.b4.b4.b4.b4 :is(.b4-pick,.b4-repair .b4-form) .b4-err { margin-top:8px; }
+.b4.b4.b4.b4 .t-rp-category .t-rp-muted { margin:10px 0 0; color:var(--c-text-2); font-size:1rem; }
+.b4.b4.b4.b4 .b4-form > .fg { margin:0; }
