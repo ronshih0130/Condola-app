@@ -39,21 +39,27 @@ test("photos with a 4.0 report, in a browser: sent after the repair exists, one 
   await files.setInputFiles([file("a.png"), file("b.png"), file("c.txt", "text/plain")]);
   await page.getByText("TYPE").waitFor(); await page.getByRole("button", { name: "REMOVE c.txt" }).click();
   await files.setInputFiles(Array.from({ length: 7 }, (_, n) => file(`more${n}.png`)));
-  await page.getByText("LIMIT").waitFor(); assert.equal(await files.count(), 0, "eight photos: no room for another");
+  await page.getByText("LIMIT").waitFor(); await files.waitFor({ state: "detached" }); // eight photos: no room for another
   for (let n = 0; n < 6; n++) await page.getByRole("button", { name: `REMOVE more${n}.png` }).click();
 
   // Not saved, then no answer at all: words, times, photos and the request id stay, and nothing was uploaded.
   for (const answer of [{ error: "errors.generic" }, "throw"]) {
-    await answers([answer]); await page.evaluate(() => { const form = document.querySelector("form")!; form.requestSubmit(); });
+    await answers([answer]); await send.click();
     await page.waitForFunction(() => document.querySelector('[data-testid="submit-repair"]')?.textContent === "RETRY" && !document.querySelector<HTMLButtonElement>('[data-testid="submit-repair"]')!.disabled);
     assert.equal(await page.getByLabel("TITLE").inputValue(), "冷氣不冷"); assert.equal(await page.getByText("a.png").count(), 1); assert.deepEqual(uploads, []);
+    assert.equal(await page.getByLabel("TITLE").isDisabled(), answer === "throw", "it may have been saved: the next try sends the same words");
   }
   const before = (await sent()).length; assert.equal(before, 2);
+  assert.deepEqual((await sent()).map(form => form.includes("again=1")), [false, true]);
   assert.ok((await sent()).every(form => form.includes("requestId=R") && form.includes("photos=1") && form.includes("slots=weekend")));
 
-  await answers([{ error: "", sent: { id: "T", href: "/t/repair?done=1&id=T" } }]); await send.click();
+  await answers([{ error: "", sent: { id: "T", href: "/t/repair?done=1&id=T" } }]);
+  await page.evaluate(() => { const button = document.querySelector<HTMLButtonElement>('[data-testid="submit-repair"]')!; button.click(); button.click(); });
   await page.getByText("SENT").waitFor(); await page.getByTestId("repair-new-photos-retry").waitFor();
-  assert.equal((await sent()).length, before + 1); assert.match((await page.getByRole("alert").textContent())!, /b\.png.*STORAGE/); assert.doesNotMatch((await page.getByRole("alert").textContent())!, /a\.png/);
+  const last = (await sent()).slice(before); assert.equal(last.length, 1, "two taps in one moment, one request");
+  for (const value of ["requestId=R", "again=1", "title=冷氣不冷", "slots=weekend"]) assert.ok(last[0].includes(value), value);
+  assert.equal(await page.evaluate(() => location.pathname + location.search), "/t/repair?done=1&id=T", "a reload shows the repair");
+  assert.match((await page.getByRole("alert").textContent())!, /b\.png.*STORAGE/); assert.doesNotMatch((await page.getByRole("alert").textContent())!, /a\.png/);
   assert.equal(await page.getByRole("link", { name: "VIEW" }).getAttribute("href"), "/t/repair?done=1&id=T");
   assert.deepEqual(uploads, ["sign a.png", "put", "confirm a.png", "sign b.png"]);
   refuse = false; await page.getByTestId("repair-new-photos-retry").click();

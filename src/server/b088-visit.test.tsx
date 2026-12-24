@@ -309,6 +309,22 @@ test("photos with a report: only a form that says so gets the repair back; a ref
   assert.deepEqual([refused.error, refused.sent], ["errors.required", undefined]);
 });
 
+test("a report sent again after a lost answer: the repair of the first try comes back, with or without photos; a first try never looks", async () => {
+  let found: string | null = "ticket-1"; const looked: unknown[] = [];
+  const again = (key: string) => compileActions({
+    "./domain": { createTicket: async () => { throw new errorsModule.FlowError(key); } },
+    "./b088-visit": { tenantVisitEnabledForOrg: async () => true, respondTime: async () => "recorded", withdrawEntry: async () => "recorded" },
+    "./report-again": { findSentReport: async (_: unknown, lease: string, draft: { title: string }) => { looked.push([lease, draft.title]); return found; } },
+  });
+  const form = (over: Record<string, string>) => { const f = filled(); for (const [k, v] of Object.entries(over)) f.set(k, v); return f; };
+  const required = again("errors.required"), changed = again("errors.helperDraftChanged");
+  assert.deepEqual((await required.actions.actionTenantRepairV3(null, form({ again: "1", photos: "1" })) as { sent: object }).sent, { id: "ticket-1", href: "/t/repair?done=1&id=ticket-1" });
+  await assert.rejects(changed.actions.actionTenantRepairV3(null, form({ again: "1" })), /NEXT_REDIRECT/); assert.deepEqual(changed.redirects, ["/t/repair?done=1&id=ticket-1"]);
+  assert.equal(looked.length, 2);
+  assert.equal((await required.actions.actionTenantRepairV3(null, form({ photos: "1" })) as { error: string }).error, "errors.required"); assert.equal(looked.length, 2, "only a repeated try");
+  found = null; assert.equal((await required.actions.actionTenantRepairV3(null, form({ again: "1" })) as { error: string }).error, "errors.required");
+});
+
 test("GS-02 stale 「換個時間」: the kept slots survive the failed save, a newer proposal and the reopened sheet (and 先不要)", async () => {
   const { actions, redirects } = compileActions({
     "./domain": { createTicket: async () => T1 },

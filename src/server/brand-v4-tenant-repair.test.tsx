@@ -82,7 +82,7 @@ test("new: the same fields as the 3.0 form, photos that are not posted with it, 
   assert.match(html, /<h1 class="b4-h1">新增報修<\/h1>/); assert.match(html, /class="b4-back"[^>]*href="\/t\/repair"|href="\/t\/repair"[^>]*class="b4-back"|data-testid="tenant-repair-back"/);
   assert.match(html, /<label class="b4-f">簡短說明<input/, "the optional fields say 選填, so this one carries no star");
   assert.match(html, /我會在家，請先與我約定時間.*如到訪時無人在家，請聯絡示範物業安排。/);
-  assert.equal(solids(html), 1); assert.match(html, /新增照片（選填）<\/b><input type="file" multiple="" accept="[^"]*heif"\/>/, "no name: the form itself never carries a file");
+  assert.equal(solids(html), 1); assert.match(html, /新增照片（選填）<\/b><input type="file" multiple="" accept="[^"]*heif" disabled=""\/>/, "waits for the page's script; no name: the form itself never carries a file");
   const plain = text(<TenantRepairNewV4 locale="zh-TW" leaseId="l" group={false} message="有誤" words={words} visitsOn={false} requestId="r" create={async () => null} ticket={noop} />);
   assert.doesNotMatch(plain, /name="slots"|name="visit"/); assert.match(plain, /role="alert"[^>]*>有誤/);
 });

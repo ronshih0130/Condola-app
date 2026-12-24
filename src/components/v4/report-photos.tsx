@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
 import { PHOTO_LIMIT, PHOTO_MIMES } from "../../server/repair-rules";
 import { preparedFile } from "../ticket-photo-batch";
 import { confirmSignedTicketPhoto, PhotoUploadError, uploadSignedTicketPhoto, type PhotoConfirmation } from "../ticket-photos";
@@ -23,7 +23,8 @@ export function useReportPhotos(words: ReportPhotoWords | undefined) {
     setPreparing(true); setNote(files.length > free ? words.limit : "");
     try {
       for (const file of files.slice(0, free)) {
-        const checked = await preparedFile(file, words), key = crypto.randomUUID();
+        // A file that cannot be read (left in the cloud, for example) keeps its line, and the others go on.
+        const checked = await preparedFile(file, words).catch(() => ({ error: words.type })), key = crypto.randomUUID();
         change([...list.current, "error" in checked ? { key, name: file.name, error: checked.error } : { key, name: checked.file.name, ...checked }]);
       }
     } finally { setPreparing(false); }
@@ -55,28 +56,37 @@ export function useReportPhotos(words: ReportPhotoWords | undefined) {
 }
 type Controls = ReturnType<typeof useReportPhotos>;
 
+const noChange = () => () => {};
 /** The chosen photos with 「移除」, and 「新增照片（選填）」 while there is room. */
 export function ReportPhotosV4({ control, words, disabled }: { control: Controls; words: ReportPhotoWords; disabled: boolean }) {
-  const { photos, note, preparing, choose, remove } = control;
+  const { photos, note, preparing, choose, remove } = control, input = useRef<HTMLInputElement>(null);
+  // Before the page's script runs nobody would notice a chosen file.
+  const ready = useSyncExternalStore(noChange, () => true, () => false);
   return <div className="b4-report-photos" data-testid="repair-new-photos">
-    {photos.length ? <ul className="b4-list" aria-live="polite">{photos.map(photo => <li key={photo.key}>
+    <ul className="b4-list" aria-live="polite">{photos.map(photo => <li key={photo.key}>
       <div>{photo.name}{photo.error ? <p className="b4-err">{photo.error}</p> : null}</div>
-      <button type="button" className="b4-lk" aria-label={`${words.remove} ${photo.name}`} disabled={disabled} onClick={() => remove(photo.key)}>{words.remove}</button></li>)}</ul> : null}
+      <button type="button" className="b4-lk" aria-label={`${words.remove} ${photo.name}`} disabled={disabled} onClick={() => { remove(photo.key); requestAnimationFrame(() => input.current?.focus()); }}>{words.remove}</button></li>)}</ul>
     {photos.length < PHOTO_LIMIT ? <label className="b4-up"><b>{words.add}</b>
-      <input type="file" multiple accept={`${PHOTO_MIMES.join(",")},.heic,.heif,image/heic,image/heif`} disabled={disabled || preparing} onChange={choose} /></label> : null}
+      <input ref={input} type="file" multiple accept={`${PHOTO_MIMES.join(",")},.heic,.heif,image/heic,image/heif`} disabled={disabled || preparing || !ready} onChange={choose} /></label> : null}
     {note ? <p className="b4-err" role="alert">{note}</p> : null}
   </div>;
 }
 
 /** After 「送出報修」: the repair exists, whatever happens to its photos. When all are in, the repair's own page opens. */
 export function ReportSentV4({ control, words, sent }: { control: Controls; words: ReportPhotoWords; sent: { id: string; href: string } }) {
-  const { photos, uploading, upload } = control, started = useRef(false), [ended, setEnded] = useState(false);
-  const run = async () => { if (await upload(sent.id)) window.location.replace(sent.href); else setEnded(true); };
-  const first = useRef(run);
-  useEffect(() => { if (!started.current) { started.current = true; void first.current(); } }, []);
+  const { photos, uploading, upload } = control, started = useRef(false), here = useRef(false), said = useRef<HTMLParagraphElement>(null), [ended, setEnded] = useState(false);
+  // Somebody who went to another page meanwhile stays there.
+  const run = async () => { said.current?.focus(); const all = await upload(sent.id); if (!here.current) return; if (all) window.location.replace(sent.href); else setEnded(true); };
+  const first = useRef(run), href = useRef(sent.href);
+  useEffect(() => {
+    here.current = true;
+    // From here on the address is the repair's own: a reload shows it, never an empty new form.
+    if (!started.current) { started.current = true; window.history.replaceState(null, "", href.current); void first.current(); }
+    return () => { here.current = false; };
+  }, []);
   const left = photos.filter(photo => photo.file && !photo.done);
   return <div className="b4-report-sent" data-testid="repair-new-sent">
-    <p className="b4-say" role="status">{words.sent}</p>
+    <p className="b4-say" role="status" tabIndex={-1} ref={said}>{words.sent}</p>
     {ended && !uploading ? <><div className="b4-note danger" role="alert">{left.map(photo => <p key={photo.key}><b>{photo.name}</b><br />{photo.error}</p>)}
       <button type="button" className="b4-btn" data-testid="repair-new-photos-retry" onClick={() => void run()}>{words.retry}</button></div>
       <a className="b4-lk" href={sent.href}>{words.view}</a></> : <p className="b4-m" role="status">{words.uploading}</p>}
