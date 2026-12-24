@@ -284,12 +284,18 @@ async function unbookedRepairs(client: Client, s: Session, month: string): Promi
 }
 
 /** The month 月結 opens when the address names none: the earliest ended month with money that is still open, the one the
- * page asks for first (MGT-193-AC2), else last month. Only 3.0; null leaves the page's own default. */
-export const MONTH_TO_CLOSE_SQL_FOR_TEST = `SELECT to_char(coalesce(
-    (SELECT min(m.period) FROM (${moneyMonthsSql("$1::uuid")}) m WHERE m.period < cal.this_month AND NOT ${monthClosedSql("$1::uuid", "m.period")}),
-    cal.this_month - interval '1 month'), 'YYYY-MM') AS month
-  FROM (SELECT date_trunc('month', (coalesce($2::timestamptz, CURRENT_TIMESTAMP) AT TIME ZONE o.timezone)::date)::date AS this_month
-          FROM public.organizations o WHERE o.id=$1::uuid) cal`;
+ * page asks for first (MGT-193-AC2); else last month, but only when something is recorded before this month, because one
+ * confirmed close also closes every month before it. Null leaves the page on this month; so does everything but 3.0. */
+export const MONTH_TO_CLOSE_SQL_FOR_TEST = `WITH cal AS (
+    SELECT date_trunc('month', (coalesce($2::timestamptz, CURRENT_TIMESTAMP) AT TIME ZONE o.timezone)::date)::date AS this_month
+      FROM public.organizations o WHERE o.id=$1::uuid
+  ), money AS (SELECT m.period FROM (${moneyMonthsSql("$1::uuid")}) m, cal WHERE m.period < cal.this_month)
+  SELECT to_char(coalesce(
+    (SELECT min(money.period) FROM money WHERE NOT ${monthClosedSql("$1::uuid", "money.period")}),
+    CASE WHEN EXISTS (SELECT 1 FROM money)
+           OR EXISTS (SELECT 1 FROM public.month_closes mc WHERE mc.org_id=$1::uuid AND mc.period_month < cal.this_month)
+      THEN cal.this_month - interval '1 month' END), 'YYYY-MM') AS month
+  FROM cal`;
 export async function monthToClose(session: Session, now?: Date, transaction: typeof tx = tx): Promise<string | null> {
   const s = await guardEffectiveSession(session, "month.close");
   assertPerm(s, "month.close");
@@ -299,7 +305,7 @@ export async function monthToClose(session: Session, now?: Date, transaction: ty
       return withEffectiveReadAuthority(client, s, "month.close", async () => {
         if (!await effectiveBrand(client, s.orgId)) return null;
         if (!await currentOwnerTransferStaff(client, s)) throw new FlowError("errors.forbidden");
-        return (await one<{ month: string }>(client, MONTH_TO_CLOSE_SQL_FOR_TEST, [s.orgId, now?.toISOString() ?? null])).month;
+        return (await one<{ month: string | null }>(client, MONTH_TO_CLOSE_SQL_FOR_TEST, [s.orgId, now?.toISOString() ?? null])).month;
       });
     }, requireOrgScope(s), { isolation: "repeatable read", readOnly: true });
   } catch (error) {

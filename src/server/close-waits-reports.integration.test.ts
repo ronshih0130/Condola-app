@@ -33,8 +33,8 @@ async function person(orgId: string, kind: "staff" | "tenant", role: Session["ro
   if (role) await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,$3::org_role,'active')", [orgId, userId, role]);
   return { userId, sessionId, email: "", name: "Synthetic", kind, role, orgId, liveOrgId: orgId, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null, consent };
 }
-/** One company and one tenant whose only bill is November 2025, NT$10,000. */
-async function company() {
+/** One company and one tenant whose only bill is November 2025, NT$10,000; or no bill at all. */
+async function company(billed = true) {
   const org = await insert("INSERT INTO organizations(name,country_code,default_currency,timezone,feature_flags) VALUES('Synthetic close','TW','TWD','Asia/Taipei',$1::jsonb)",
     [JSON.stringify({ brand_v2: true, brand_v3: true, payment_results_v2: true })]);
   await db.query(`INSERT INTO platform_settings(key,value) VALUES('payment_results_v2',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
@@ -47,8 +47,10 @@ async function company() {
   const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,currency,rent_amount_minor)
     VALUES($1,$2,$3,$4,'active','imported','2025-11-01','2030-10-31','TWD',1000000)`, [org, property, unit, room]);
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, lease, contact]);
-  const invoice = await insert("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD','2025-11-05','2025-11-01','open')", [org, property, lease, randomUUID()]);
-  await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',1000000,1000000)", [org, invoice]);
+  if (billed) {
+    const invoice = await insert("INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,'TWD','2025-11-05','2025-11-01','open')", [org, property, lease, randomUUID()]);
+    await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic rent',1000000,1000000)", [org, invoice]);
+  }
   const report = async (paidOn: string, amountMajor = 1000) =>
     (await recordPayment(tenant, { leaseId: lease, amountMajor, paidOn, last5: "12345", reference: "" })).paymentId;
   const checks = async (month: string) => { const read = await monthCloseReadiness(accountant, month); assert.ok(read); return read; };
@@ -144,15 +146,14 @@ test("MGT-218-AC4: 月結 counts exactly the repairs that show 「核對費用�
   assert.ok(expected > 0);
 });
 
-test("MGT-193-AC2: 月結 without a month opens the earliest ended month that is open, else last month", async () => {
+test("MGT-193-AC2: 月結 without a month opens the earliest ended month that is open, else last month if anything is recorded before this month, else this month", async () => {
   const { org, accountant, checks } = await company();
   const at = (day: string) => monthToClose(accountant, new Date(`${day}T04:00:00Z`));
   const close = (month: string) => db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2::date,$3)", [org, `${month}-01`, accountant.userId]);
-  // The only money is November 2025's bill.
-  assert.equal(await at("2025-11-20"), "2025-10", "November isn't over and nothing is older: last month");
-  const empty = await checks("2025-10");
-  assert.deepEqual([empty.closedAt, empty.earlier, empty.notEnded, closeStatus(empty).pending], [null, null, false, 0], "nothing is said to be missing there");
-  assert.equal(await at("2025-12-02"), "2025-11");
+  // The only money is November 2025's bill. Null is the page's own default, this month.
+  assert.equal(await at("2025-10-15"), null, "the first money is still to come");
+  assert.equal(await at("2025-11-20"), null, "first money in this month: never the empty month before it");
+  assert.equal(await at("2025-12-02"), "2025-11", "the same company one month later");
   assert.equal(await at("2026-03-15"), "2025-11", "an older month comes first");
   assert.equal((await checks("2026-03")).earlier, "2025-11", "the page asks for the same month");
   // Taipei is already in December while UTC is still in November.
@@ -160,10 +161,17 @@ test("MGT-193-AC2: 月結 without a month opens the earliest ended month that is
   await close("2025-11");
   assert.equal(await at("2025-12-15"), "2025-11", "all closed: last month, which reads as closed");
   assert.equal(await at("2026-03-15"), "2026-02", "nothing recorded since: last month");
-  assert.equal(await at("2025-10-15"), "2025-09", "a later close covers the months before it");
 
   const other = await company();
   assert.equal(await monthToClose(other.accountant, new Date("2026-03-15T04:00:00Z")), "2025-11", "another company's close counts nothing");
+  // Nothing at all: this month, which says itself that it isn't over.
+  const none = await company(false), now = new Date(), thisMonth = new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 7);
+  assert.deepEqual([await monthToClose(none.accountant, new Date("2026-03-15T04:00:00Z")), await monthToClose(none.accountant, now)], [null, null]);
+  assert.equal((await none.checks(thisMonth)).notEnded, true);
+  // A closed month counts as recorded, also without money.
+  await db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,'2025-12-01',$2)", [none.org, none.accountant.userId]);
+  assert.deepEqual([await monthToClose(none.accountant, new Date("2025-12-20T04:00:00Z")), await monthToClose(none.accountant, new Date("2026-03-15T04:00:00Z"))], [null, "2026-02"]);
+
   await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1", [org]);
   assert.equal(await at("2026-03-15"), null, "the older design keeps its own default");
   await assert.rejects(monthToClose(await person(other.org, "staff", "maintenance")), { key: "errors.forbidden" });
