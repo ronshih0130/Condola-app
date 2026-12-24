@@ -80,6 +80,21 @@ test("RV-JOB-ACCEPT: lead, 待接單, empty date with vendor help, one solid 接
   assert.match(outsideSheet(html), /class="v-token-secondary v-case-block"[^>]*aria-haspopup="dialog"[^>]*>不接受</);
 });
 
+test("MGT-184-AC2: the ticked photos stand below 「工作說明」, before the first button; none ticked, a closed or a declined job leaves the part out", () => {
+  const sharedPhotos = [{ id: "00000000-0000-4000-8000-00000000000a" }, { id: "00000000-0000-4000-8000-00000000000b" }];
+  for (const stage of ["accept", "open", "owner_wait"] as const) {
+    const html = view({ stage, sharedPhotos, sharedDescription: "天花板滴水" });
+    assert.match(html, /<div class="v-case-shared" role="group" aria-labelledby="([^"]+)"[^>]*><h3 id="\1">工作照片<\/h3>/, stage);
+    assert.deepEqual([...html.matchAll(/<a href="([^"]+)" target="_blank" rel="noreferrer"><img src="\1" alt="([^"]+)"/g)].map(m => [m[1].split("/").at(-1), m[2]]),
+      [[sharedPhotos[0].id, "照片 1"], [sharedPhotos[1].id, "照片 2"]], stage);
+    const at = html.indexOf("v-case-shared"), button = html.indexOf("v-case-block");
+    assert.ok(html.indexOf("天花板滴水") < at && (button < 0 || at < button), `${stage}: below the description, above the buttons`);
+  }
+  for (const html of [view({ sharedPhotos: [] }), view({}), view({ stage: "closed", sharedPhotos }), view({ stage: "declined", sharedPhotos }), view({ stage: "unavailable", sharedPhotos })])
+    assert.doesNotMatch(html, /工作照片|v-case-shared|<img/);
+  assert.match(view({ sharedPhotos, locale: "en" }), />Work photos<[\s\S]*alt="Photo 1"/);
+});
+
 test("RV-JOB-ACCEPT with a dispatch date: prefilled, the approved note shown, and it cannot be cleared", () => {
   const html = view({ presetDate: "2026-11-21" });
   assert.ok(html.includes("管理員已填寫約定完工日，接單時看得到、不會被清掉。"));

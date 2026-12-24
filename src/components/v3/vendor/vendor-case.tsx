@@ -9,6 +9,7 @@ import { vendorTokenCopy } from "../../../i18n/lanes/brand-v3-vendor-token";
 import type { VendorCase, VendorCaseStage } from "../../../server/b105-vendor-case";
 import { CaseDecision, ReloadButton } from "./vendor-case-decision";
 import { CaseShareEntry } from "./case-share-entry";
+import { VendorSharedPhoto } from "./vendor-shared-photo";
 import { vendorCloseCopy } from "../../../i18n/lanes/brand-v3-vendor-close";
 import { brandV3Copy } from "../../../i18n/lanes/brand-v3";
 import { partyRelayCopy, vendorCostLine } from "../../../i18n/lanes/brand-v3-party-relay";
@@ -33,6 +34,8 @@ export type VendorCaseViewProps = {
   heading: string;
   /** VEN-01: approved shared work description from the admitted vendor link. */
   sharedDescription?: string;
+  /** MGT-184-AC2: the photos staff ticked in the approval that counts now, as the page's own read lists them. */
+  sharedPhotos?: { id: string }[];
   /** VEN-01: only the active, shared job. Contact hours are not an appointment. */
   dispatch?: { address: string; contactWindow: string; status: string };
   company: string;
@@ -125,6 +128,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const when = visit ? visitDisplay(visit.start,visit.timezone) : null;
   const dispatch = props.stage === "closed" ? undefined : props.dispatch;
   const labels = vendorTokenCopy(props.locale);
+  const photos = props.stage === "closed" ? [] : props.sharedPhotos ?? [];
   // J5.3 V-TOKEN 約定到場: the agreed visit itself, not the open-stage `visit` gate above, so an
   // agreed time stays shown while an estimate is being filled, returned or waiting on the owner.
   // Keeps the agreement gates (no blocker, not reopened); drops only the estimate/primary/stage ones.
@@ -180,6 +184,23 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const waitLead = waits ? visitAgainCopy(props.locale).vendor : null;
   const report = reportButton ? <a className="v-token-primary v-case-block" href={`${path}/done`}
     data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null;
+  const details = badge || dispatch || props.sharedDescription ? <dl>
+    {badge || dispatch ? <div><dt>{copy.status}</dt><dd>{badge
+      ? <span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span>
+      : dispatch?.status}</dd></div> : null}
+    {dispatch ? <>
+      <div><dt>{labels.address}</dt><dd>{dispatch.address || "—"}</dd></div>
+      <div><dt>{labels.appointment}</dt><dd>{arrival ? `${arrival.day} ${arrival.time}` : "—"}</dd></div>
+      {dispatch.contactWindow ? <div><dt>{labels.contactWindow}</dt><dd>{dispatch.contactWindow}</dd></div> : null}
+    </> : null}
+    {props.sharedDescription ? <div className="v-case-description"><dt>{copy.workDescription}</dt><dd>{props.sharedDescription}</dd></div> : null}
+  </dl> : null;
+  const shared = photos.length ? <div className="v-case-shared" role="group" aria-labelledby={`${id}-photos`} data-testid="vendor-case-shared">
+    <h3 id={`${id}-photos`}>{copy.sharedPhotos}</h3>
+    <ul className="v-case-tiles">{photos.map((photo, index) => <li key={photo.id}>
+      <VendorSharedPhoto src={`/api/vendor-jobs/${encodeURIComponent(props.token)}/photos/${photo.id}`} label={copy.sharedPhoto.replace("{n}", String(index + 1))} />
+    </li>)}</ul>
+  </div> : null;
   return <>
     {props.lineDone ? <><CaseStyles />{props.lineDone}</> : <CaseStyles />}
     {lead || waitLead || proxyLead ? <div className="v-token-lead">{lead || waitLead ? <h1>{lead ?? waitLead}</h1> : null}
@@ -189,17 +210,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     {props.visitSent && visit && (visit.state==="question"||visit.state==="agreed") ? <p className="v-case-toast" role="status">{visitCopy.sent}</p> : null}
     <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`} data-stage={props.stage}>
       <h2 id={`${id}-job`}>{props.heading}</h2>
-      {badge || dispatch || props.sharedDescription ? <dl>
-        {badge || dispatch ? <div><dt>{copy.status}</dt><dd>{badge
-          ? <span className={`v-case-badge v-case-badge-${badge.tone}`}>{badge.text}</span>
-          : dispatch?.status}</dd></div> : null}
-        {dispatch ? <>
-          <div><dt>{labels.address}</dt><dd>{dispatch.address || "—"}</dd></div>
-          <div><dt>{labels.appointment}</dt><dd>{arrival ? `${arrival.day} ${arrival.time}` : "—"}</dd></div>
-          {dispatch.contactWindow ? <div><dt>{labels.contactWindow}</dt><dd>{dispatch.contactWindow}</dd></div> : null}
-        </> : null}
-        {props.sharedDescription ? <div className="v-case-description"><dt>{copy.workDescription}</dt><dd>{props.sharedDescription}</dd></div> : null}
-      </dl> : null}
+      {shared ? <>{details}{shared}</> : details}
       {props.stage === "accept" || proxy ? <CaseDecision locale={props.locale} token={props.token} stage={props.stage}
         presetDate={props.stage === "accept" ? props.presetDate : null} scheduledOn={props.stage === "accept" ? props.scheduledOn : null} /> : null}
       {relay ? <VendorCaseRelay kind={relay} firm={props.company} locale={props.locale} /> : null}
