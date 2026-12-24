@@ -28,7 +28,7 @@ test("MGT-202-AC3: a billed month stays whole, never suggests voiding, and later
   const covers = [whole("2026-12", 31), whole("2027-01", 31, "unpaid"), whole("2027-02", 28, "void"), whole("2027-03", 31, "written_off")];
   const kept = "12 月的帳單已以整月開立，不會更動。之後不再開立帳單。";
   assert.deepEqual(text({ covers, unpaid: 1 }, "2026-12-15"), [kept, electricity("11、12"), refund, "2027 年 1 月的帳單也已開立，不會自動取消。",
-    "租客還有 1 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。", taken]);
+    "租客還有 1 張帳單未繳。租約結束後，已加入的租客仍可在租多啦回報繳款。", taken]);
   assert.deepEqual(text({ covers: [covers[0]] }, "2026-12-31"), [kept, electricity("11、12"), taken], "the last day leaves no difference");
   // Its electricity goes on the next bill, unless a bill has it already.
   for (const over of [{ electricity: false }, { electricityTo: "2026-12-31" }]) assert.deepEqual(text({ covers: [covers[0]], ...over }, "2026-12-15"), [kept, refund, taken]);
@@ -39,7 +39,7 @@ test("MGT-202-AC3: a billed month stays whole, never suggests voiding, and later
   assert.equal(text({ covers: [covers[0], whole("2027-01", 31)], stopBills: true }, "2026-12-15")[3], "2027 年 1 月的帳單也已開立，不會自動取消。", "nothing left to stop collecting");
   assert.equal(text({ covers: [whole("2026-10", 31), whole("2026-11", 30), whole("2026-12", 31), whole("2027-01", 31)] }, "2026-10-15")[3], "11、12 月、2027 年 1 月的帳單也已開立，不會自動取消。");
   assert.equal(text({ unpaid: 2, reminders: true, electricity: false }, "2026-12-15")[1],
-    "租客還有 2 張帳單未繳。租約結束後，租客無法在租多啦回報繳款，請自行聯絡租客。搬離日過後，系統不會再自動提醒。");
+    "租客還有 2 張帳單未繳。租約結束後，已加入的租客仍可在租多啦回報繳款。搬離日過後，系統不會再自動提醒，請自行提醒租客。");
   assert.doesNotMatch(text({ covers, unpaid: 1 }, "2026-12-15").join(), /作廢/);
 });
 
