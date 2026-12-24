@@ -74,7 +74,7 @@ test("PLT-55 bell: the owner's line names the bills a report pays, and asks for 
     { title: "此筆繳款回報已無需確認", lines: ["2026 年 12 月–2027 年 1 月帳單，NT$15,800"] });
   assert.deepEqual(line([{ month: "2026-12", lines: [rent, power] }], true, "en"),
     { title: "Tenant reported a payment. Please confirm", lines: ["December bill, NT$15,800"] });
-  assert.equal(line([], false, "en").title, "This payment report no longer needs confirming");
+  assert.equal(line([], false, "en").title, "These payment details no longer need confirming");
   assert.deepEqual(line([]).lines, []);
 });
 test("OWN-38-AC2 readonly report and cancel",()=>{

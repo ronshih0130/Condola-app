@@ -79,7 +79,7 @@ export type OwnerReport = { waiting: boolean; amountMinor: string; currency: str
 export function ownerReportLine(report: OwnerReport, locale: Locale): { title: string; lines: string[] } {
   const en = locale === "en", { monthRent } = ownerPaymentWords(locale, report.bills.some(bill => !onlyRentLines(bill.lines)));
   return {
-    title: report.waiting ? centerCopy(locale).kinds.owner_payment_reported : en ? "This payment report no longer needs confirming" : "此筆繳款回報已無需確認",
+    title: report.waiting ? centerCopy(locale).kinds.owner_payment_reported : en ? "These payment details no longer need confirming" : "此筆繳款回報已無需確認",
     // Which bills it pays can't always be told; then only the title stands.
     lines: report.bills.length ? [`${monthRent(ownerPaymentPeriod(report.bills.map(bill => bill.month), locale))}${en ? ", " : "，"}${moneyLabel(report.amountMinor, report.currency, locale)}`] : [],
   };
