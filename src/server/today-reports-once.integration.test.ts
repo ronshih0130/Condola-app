@@ -92,11 +92,12 @@ const BEFORE: typeof NOW = {
   reports: whole(MATTERS_BEFORE, `SELECT holder, step, count(*)::int AS count FROM matters GROUP BY holder, step ORDER BY holder, step`, `SELECT m.id::text, m.rule, m.holder, m.step,
        to_char(m.since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS since, m.since_exact,
        pr.timezone, p.amount_minor::text AS amount, p.currency::text AS currency, p.paid_on::text AS paid_on,
-       p.lease_id::text AS lease_id, pr.name || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
+       p.lease_id::text AS lease_id, pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
   FROM (SELECT x.*, row_number() OVER (PARTITION BY x.holder ORDER BY x.since, x.id) AS rn FROM matters x) m
   JOIN payments p ON p.id = m.id AND p.org_id = $1
   JOIN leases l ON l.id = p.lease_id
   JOIN properties pr ON pr.id = l.property_id
+  JOIN units u ON u.id = l.unit_id
   LEFT JOIN rooms r ON r.id = l.target_room_id
   LEFT JOIN contacts c ON c.id = p.payer_contact_id
  WHERE m.rn <= $2

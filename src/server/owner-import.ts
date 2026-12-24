@@ -210,6 +210,12 @@ export function ignoredNationalIdHeaders(headers: string[]): string[] {
   return found;
 }
 
+/** Every column of the file that the import doesn't take. The amounts still owed have a notice of their own (openingBalanceRows). */
+export function ignoredHeaders(headers: string[]): string[] {
+  const mapped = new Set(Object.values(matchColumns(headers)).filter((index): index is number => index !== null));
+  return [...new Set(headers.filter((header, index) => !mapped.has(index) && !isDebtHeader(header)).map((header) => header.trim()).filter(Boolean))];
+}
+
 function isNationalIdHeader(key: string) {
   return key.includes("身分證") || key.includes("nationalid") || key.includes("idnumber") || key === "tenantid";
 }
