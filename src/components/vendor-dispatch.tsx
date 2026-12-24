@@ -59,7 +59,7 @@ export function VendorDispatch({
       <p className="tiny muted" data-testid="vendor-notify-via">{t("i_vendor_notify_tenant_hint")}</p>
       {job ? (
         <p className="small" data-testid="vendor-job-status">
-          {job.confirmed
+          {job.confirmed && job.expenseId
             ? t("i_vendor_confirmed")
             : job.revoked
               ? t("i_vendor_status_revoked")

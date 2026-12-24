@@ -27,12 +27,17 @@ test("a reported cost: the button books it only while the repair says nothing el
     ["done", "done", "done", "done"]);
 });
 
-test("the vendor card: the button, or in its place the reason and the two ways out, only for staff who could press it", () => {
+/** The real card, without the server's actions. */
+function loadCard() {
   const file = resolve("src/components/vendor-dispatch.tsx"), load = createRequire(file), exports: Record<string, unknown> = {};
   const { outputText } = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } });
   new Function("require", "exports", outputText)((name: string) => name === "@/server/actions" || name === "@/server/vendor-link-actions"
     ? new Proxy({}, { get: () => () => undefined }) : load(name), exports);
-  const { VendorDispatch } = exports as typeof import("./vendor-dispatch");
+  return (exports as typeof import("./vendor-dispatch")).VendorDispatch;
+}
+
+test("the vendor card: the button, or in its place the reason and the two ways out, only for staff who could press it", () => {
+  const VendorDispatch = loadCard();
   const show = (cost: ReportedCost, { locale = "zh-TW" as Locale, canConfirm = true, savedPayer = "undecided", savedCost = "200000" } = {}) => {
     const html = renderToStaticMarkup(<VendorDispatch t={makeT(locale)} locale={locale} calendar="gregorian" ticketId="synthetic-ticket" canDispatch={false} canConfirm={canConfirm} currency="TWD"
       selectedVendorId="" vendors={[]} job={{ jobId: "synthetic-job", vendorName: "Synthetic vendor", phone: "", window: "", expiresAt: "2026-11-01", link: "", linkOpen: false,
@@ -55,4 +60,16 @@ test("the vendor card: the button, or in its place the reason and the two ways o
   for (const cost of ["book", "payer", "amount"] as const) assert.deepEqual(show(cost, { savedPayer: "tenant", canConfirm: false }), [false, null]);
   // The sentences name what the form shows.
   for (const locale of ["zh-TW", "en"] as const) assert.ok(makeT(locale)("i_vendor_confirm_ways").includes(makeT(locale)("i_repair_post_expense")));
+});
+
+test("the vendor card says 「已記入屋主支出」 only while what the button booked still counts", () => {
+  const VendorDispatch = loadCard();
+  for (const linkOpen of [true, false]) for (const expenseId of ["synthetic-expense", null]) {
+    const html = renderToStaticMarkup(<VendorDispatch t={makeT("zh-TW")} locale="zh-TW" calendar="gregorian" ticketId="synthetic-ticket" canDispatch={false} canConfirm currency="TWD"
+      selectedVendorId="" vendors={[]} job={{ jobId: "synthetic-job", vendorName: "Synthetic vendor", phone: "", window: "", expiresAt: "2026-11-01", link: "", linkOpen,
+        reported: true, reportedCost: "180000", cost: expenseId ? "done" : "book", savedPayer: "owner", savedCost: "180000", confirmed: true, revoked: false, expenseId }} />);
+    const status = /data-testid="vendor-job-status">([^<]*)</.exec(html)?.[1];
+    assert.equal(status, expenseId ? "已記入屋主支出" : makeT("zh-TW")(linkOpen ? "i_vendor_status_open" : "i_vendor_status_expired", { when: "2026年11月1日" }));
+    assert.deepEqual([html.split("已記入屋主支出").length - 1, html.includes('data-testid="vendor-confirm"')], [expenseId ? 2 : 0, false]);
+  }
 });
