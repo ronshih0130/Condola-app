@@ -1,0 +1,4 @@
+{
+  "addOnly": false,
+  "reason": "MGT-228 (CoS 2026-12-23): two new STABLE SECURITY DEFINER readers for the company's staff: app.owner_report_left_over (what issued owner reports couldn't deduct, cost by cost) and app.owner_report_unpaid_bills (the lines and confirmed payments of open bills that the company collects, for the report preview). Both first call app.expense_correction_admit, so only an active admin, manager or accountant of the active company whose effective permissions hold stmt.view gets an answer; search_path is fixed; EXECUTE for authenticated only. They write nothing and change no table, policy or existing function. No stored amount, report or balance changes, and owners, tenants and vendors read nothing new. Function and privilege review required."
+}

@@ -72,7 +72,8 @@ async function TicketDetailBody({
   const assignedVendorName = ticket.assigned_vendor_name ? displaySampleName(ticket.assigned_vendor_name) : null;
   const currency = ticket.currency || ticket.property_currency;
   const readonly = t("i_repair_readonly_role");
-  const draftAmount = minorToInput(ticket.final_cost) || minorToInput(ticket.estimated_cost) || "0";
+  // One repair, one expense: with it neither 「記入支出草稿」 nor the vendor card's 「確認並記入屋主支出」 can do anything.
+  const hasExpense = Boolean(ticket.expense_id && ticket.expense_status !== "void");
   // MGT-215-AC1: only the expense this repair is linked to, with the cost it was made from.
   const savedExpense = canPost && query.expense && query.expense === ticket.expense_id && ticket.final_cost ? ticket.expense_id : null;
   // MGT-150 (TK-RELAY / TK-RELAY-MNT): brand_v3 only; the relay reader owns its own admission.
@@ -221,10 +222,11 @@ async function TicketDetailBody({
               <div className="tiny muted">{t("i_repair_internal_hint")}</div>
             </label>
           ) : null}
-          {ticket.expense_id && ticket.expense_status !== "void" ? (
+          {hasExpense ? (
             <p data-testid="repair-expense-linked">{t("i_repair_expense_linked")}</p>
           ) : canPost && canWrite ? (
-            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint", { amount: draftAmount })} />
+            <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={session.locale}
+              waitingCost={ticket.status !== "cancelled" && dispatch?.job && !dispatch.job.confirmed && !dispatch.job.revoked ? Number(dispatch.job.reportedCost) : 0} />
           ) : null}
           <div style={{ marginTop: 12 }}>
             <button
@@ -270,7 +272,7 @@ async function TicketDetailBody({
           lineNotes={reopenedNotes}
           ticketId={ticket.id}
           canDispatch={canWrite}
-          canConfirm={canWrite && canPost}
+          canConfirm={canWrite && canPost && !hasExpense}
           job={dispatch.job}
           vendors={dispatch.vendors}
           selectedVendorId={query.vendor && isUuid(query.vendor) ? query.vendor : ""}
