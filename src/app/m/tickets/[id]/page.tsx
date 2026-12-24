@@ -30,7 +30,7 @@ import { VisitAnswer, VisitAnswerCard } from "@/components/v3/m/tickets/visit-an
 import { TicketVisitCard } from "@/components/v3/m/tickets/ticket-visit";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
 import { loadStaffVisit } from "@/server/b095-vendor-visit";
-import { approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";
+import { agreedTimeLineNote, approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";
 import { joinEstimateAnswer, joinVisitNotice } from "@/server/join-card";
 import { loadTicketEstimatesV3 } from "@/server/b066-estimate-versions";
 import { loadProxyAcceptanceContext } from "@/server/b119-vendor-acceptance";
@@ -82,7 +82,7 @@ async function TicketDetailBody({
     : {value:null,failed:false};
   const visit=visitRead.value;
   // PLT-55-AC16a: the tenant who doesn't know the agreed time, else the vendor.
-  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id) ?? await visitLineNote(session, ticket.id, "confirmed")
+  const lineNote = visit?.state === "agreed" ? await agreedTimeLineNote(session, ticket.id)
     : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;
   const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];
   // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.

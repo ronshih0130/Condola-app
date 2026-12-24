@@ -13,7 +13,7 @@ import type { PayConfirmPanel } from "../b057-pay-confirm";
 import type { StaffVisit } from "../b095-vendor-visit";
 import type { Session } from "../types";
 import { TicketEstimatesV3 } from "../../components/v3/m/tickets/ticket-estimates";
-import { approvalLineNotes, handoverLineNotes, paymentLineNotes, reopenedLineNotes, visitLineNote } from "./staff-note";
+import { agreedTimeLineNote, approvalLineNotes, handoverLineNotes, paymentLineNotes, reopenedLineNotes, visitLineNote } from "./staff-note";
 
 // PLT-55-AC16: the sentences, where they stand, and who can get them.
 const session = { userId: "u", orgId: "o", liveOrgId: "o", environment: "live", kind: "staff", role: "admin", locale: "zh-TW", calendar: "gregorian" } as unknown as Session;
@@ -90,7 +90,9 @@ test("nobody but staff of a live company can get a sentence, and only staff page
   t.mock.method(Client.prototype, "end", async () => {});
   t.mock.method(console, "error", () => {});
   const readers = { payment: async (who: Session) => (await paymentLineNotes(who, [id])).size, visit: async (who: Session) => (await visitLineNote(who, id)) ? 1 : 0,
-    question: async (who: Session) => (await visitLineNote(who, id, "question")) ? 1 : 0, confirmed: async (who: Session) => (await visitLineNote(who, id, "confirmed")) ? 1 : 0, approval: async (who: Session) => (await approvalLineNotes(who, id)).length,
+    question: async (who: Session) => (await visitLineNote(who, id, "question")) ? 1 : 0, confirmed: async (who: Session) => (await visitLineNote(who, id, "confirmed")) ? 1 : 0,
+    // Spec-Change: the agreed time asks for the tenant and else for the vendor, with the same permission.
+    agreed: async (who: Session) => (await agreedTimeLineNote(who, id)) ? 1 : 0, approval: async (who: Session) => (await approvalLineNotes(who, id)).length,
     reopened: async (who: Session) => (await reopenedLineNotes(who, id)).length, handover: async (who: Session) => (await handoverLineNotes(who, id)).length };
   const reads = async (over: object) => {
     const found: string[] = [];
@@ -104,7 +106,7 @@ test("nobody but staff of a live company can get a sentence, and only staff page
   for (const who of [{ kind: "tenant" }, { kind: "owner" }, { kind: "vendor" }, { environment: "sandbox" }, { liveOrgId: "x" }]) assert.deepEqual(await reads(who), [], JSON.stringify(who));
   // Maintenance staff never get the owner's line: the database, which answers with the owner's name, isn't asked for them.
   // Spec-Change: PLT-55-AC16a, whoever works on the repair also reads the vendor's line.
-  assert.deepEqual(await reads({ role: "maintenance" }), ["visit", "question", "confirmed", "reopened"]);
+  assert.deepEqual(await reads({ role: "maintenance" }), ["visit", "question", "confirmed", "agreed", "reopened"]);
   assert.deepEqual(await reads({}), Object.keys(readers));
   const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? files(path.join(dir, entry.name)) : /\.tsx?$/.test(entry.name) && !/^test-|\.test\.tsx?$/.test(entry.name) ? [path.join(dir, entry.name)] : []);
