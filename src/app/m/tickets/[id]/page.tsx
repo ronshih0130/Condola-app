@@ -140,7 +140,7 @@ async function TicketDetailBody({
       {visit||visitNotice?<>{/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/ticket-visit.css"/>
         <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}
-          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()} locale={session.locale} notice={visitNotice} lineNote={lineNote} stop={agreementStop(dispatch?.job,relay,new Date().toISOString())}
+          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()} locale={session.locale} notice={visitNotice} lineNote={lineNote} stop={agreementStop(dispatch,relay,new Date().toISOString())}
           answer={visit?<VisitAnswer session={session} ticketId={ticket.id} visit={visit}
             phone={{subject:ticket.title,vendor:dispatch?.job?.vendorName??assignedVendorName,nowIso:new Date().toISOString()}}/>:null}/></>:null}
       {relay&&canWrite&&session.kind==="staff"&&["admin","manager"].includes(session.role??"")&&!visitRead.failed&&!visit?.choice

@@ -162,6 +162,14 @@ test("nothing speaks of a visit or a valid link while the vendor can't act on it
     const closed = page({ detail: detail("assigned", { assigned_vendor_name: "示範水電" }), relay: relay("v", "do_repair", false, why), dispatch: with_(over), visit: visit("none") });
     assert.equal(closed.split("廠商的連結已失效，要重新分享或重新派工。").length, 2); assert.doesNotMatch(closed, /記下電話約好的時間|等廠商提時間/);
   }
+  // Staff who may not open photos don't get the sharing, a vendor can be noted without a job, and a time that was offered can still be accepted.
+  const noted = { detail: detail("assigned", { assigned_vendor_name: "示範水電" }), visit: visit("none") };
+  for (const view of [page({ ...noted, relay: relay("v", "do_repair", false, "blocked_unshared"), dispatch: with_({ sharing: undefined }) }), page({ ...noted, relay: relay("m", "dispatch", true), dispatch: { job: null, vendors } })])
+    assert.doesNotMatch(view, /記下電話約好的時間|等廠商提時間/);
+  const offered = page({ ...noted, visit: visit("question", { start: at }), relay: relay("v", "do_repair"), dispatch: with_({ linkOpen: false, expiresAt: "2026-12-01 01:00:00+00" }) });
+  assert.match(offered, /等租客確認/); assert.doesNotMatch(offered, /記下電話約好的時間/);
+  const checking = page({ ...noted, detail: detail("in_progress"), relay: relay("m", "confirm_cost", true), dispatch: with_({ linkOpen: false, expiresAt: "2026-12-01 01:00:00+00", reported: true, reportedCost: "100000", cost: "check" }) });
+  assert.doesNotMatch(checking, /要重新分享或重新派工|記下電話約好的時間/, "nothing can be dispatched while the cost waits");
 });
 
 test("a cancelled join, a failed read and a missed LINE message each say what to do", () => {

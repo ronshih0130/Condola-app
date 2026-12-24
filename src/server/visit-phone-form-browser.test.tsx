@@ -104,7 +104,7 @@ test("Design 2026-12-24 mounted: the form for a tenant who has answered also sta
   await form.getByRole("checkbox").check();
   const chosen = await form.locator('[aria-pressed="true"]').allTextContents();
   assert.deepEqual(chosen, ["12/26（六）", "10:00"]);
-  for (const [reply, line] of [[{ status: "rejected_state" }, "狀態已變更，請重新整理。"], [{ status: "rejected_state", reason: "undecided" }, refused.undecided], [{ status: "rejected_closed" }, "狀態已變更，請重新整理。"]] as const) {
+  for (const [reply, line] of [[{ status: "rejected_state" }, "狀態已變更，請重新整理。"], [{ status: "rejected_closed" }, "狀態已變更，請重新整理。"], [{ status: "rejected_invalid" }, "請再確認日期和時間。"]] as const) {
     replies.push(reply); await save.click();
     await expect(form.getByRole("alert")).toHaveText(line);
     assert.deepEqual(await form.locator('[aria-pressed="true"]').allTextContents(), chosen); await expect(form.getByRole("checkbox")).toBeChecked();

@@ -130,6 +130,11 @@ test("MGT-206-AC6: after 送出完工 the job page says that the job is reported
   assert.ok(html.includes("處理前／後照片")); assert.equal(solids(html), 0);
   assert.match(view({ stage: "closed", closedByReport: true, locale: "en" }), /<h1>You reported this work order as done\. It is now closed\.<\/h1>/);
   assert.doesNotMatch(view({ stage: "closed", closedByReport: false }), /<h1/);
+  // MGT-218-AC9 stays: what became of the cost, below it.
+  for (const [checked, words] of [[false, "費用已送出，等示範公司核對。"], [true, "示範公司已核對費用。"]] as const) {
+    const out = view({ stage: "closed", closedByReport: true, cost: { company: "示範公司", checked } });
+    assert.ok(out.includes(`<h1>已回報完工，本案已結案。</h1><p role="status">${words}</p>`), out); assert.ok(view({ stage: "closed", cost: { company: "示範公司", checked } }).includes(`<h1>${words}</h1>`));
+  }
   assert.doesNotMatch(view({ stage: "open", closedByReport: true }), /已結案/, "opened again: the sentence goes");
   const page = readFileSync("src/app/v/[token]/page.tsx", "utf8");
   assert.match(page, /const closedByReport = stage === "closed" && \(await loadVendorDone\(token\)\.catch\(\(\) => null\)\)\?\.closedByThisJob === true;/);

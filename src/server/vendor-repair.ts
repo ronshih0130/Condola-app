@@ -785,7 +785,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
           WHERE a.ticket_id = $1 AND a.org_id = $2 AND NOT a.is_internal
             AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $3) AND app.b097_photo_shown(a.id, a.vendor_job_id, a.phase)
           ORDER BY a.created_at`, [ticketId, session.orgId, job.id]);
-      return { vendorHref, sharing: { approved: Boolean(state?.approved), photos: photos.rows, description: state?.before || undefined,
+      return { vendorHref, sharing: { approved: Boolean(state?.approved), photos: photos.rows, description: brandV3 && state?.before || undefined,
         lineMessage: state?.approved && job.link_open ? await vendorLineMessageOn(client, session.orgId, job.id) : undefined } };
     }))
     : {};

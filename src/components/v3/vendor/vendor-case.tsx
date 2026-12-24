@@ -184,6 +184,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     {props.lineDone ? <><CaseStyles />{props.lineDone}</> : <CaseStyles />}
     {lead || waitLead || proxyLead ? <div className="v-token-lead">{lead || waitLead ? <h1>{lead ?? waitLead}</h1> : null}
       {lead && waitLead ? <p role="status">{waitLead}</p> : null}
+      {props.stage === "closed" && props.closedByReport && props.cost ? <p role="status">{vendorCostLine(props.locale, props.cost)}</p> : null}
       {reopened && acceptLead ? <p>{acceptLead}</p> : null}{proxyLead ? <p role="status">{proxyLead}</p> : null}</div> : null}
     {props.visitSent && visit && (visit.state==="question"||visit.state==="agreed") ? <p className="v-case-toast" role="status">{visitCopy.sent}</p> : null}
     <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`} data-stage={props.stage}>
