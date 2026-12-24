@@ -829,8 +829,10 @@ test("the sent settlement: the tenant who signs and the current owner read it, n
     { read: async () => { throw new Error("storage reached"); } });
   // A draft is nobody's business yet.
   for (const [who, kind] of [["tenant", "tenant"], ["owner", "owner"]] as const) {
-    assert.deepEqual(await read(who, kind), { state: "none" }); assert.equal(await file(who, kind), null);
+    assert.equal((await read(who, kind)).state, "none"); assert.equal(await file(who, kind), null);
   }
+  // Nor is it said to a stranger that there is nothing yet.
+  for (const [who, kind] of [["tenant2", "tenant"], ["owner2", "owner"]] as const) assert.deepEqual(await read(who, kind), { state: "forbidden" });
   assert.deepEqual(await listed("owner"), []);
   await send(f); f.rev++;
   // A correction in the making stays with the company too.
@@ -838,7 +840,7 @@ test("the sent settlement: the tenant who signs and the current owner read it, n
   const tenant = await read("tenant", "tenant"), owner = await read("owner", "owner");
   assert.ok(tenant.state === "ready" && owner.state === "ready");
   assert.deepEqual({ ...tenant.view, place: null }, { ...owner.view, place: null }, "one version for both");
-  assert.equal(tenant.view.place, null); assert.ok(owner.view.place);
+  assert.equal(tenant.view.place, null); assert.ok(owner.view.place); assert.ok(owner.view.firm);
   assert.deepEqual(tenant.view.versions.map(v => [v.versionNo, v.depositMinor, v.totalMinor, v.lines.map(l => [l.category, l.amountMinor, l.files])]),
     [[1, "1000", "100", [["cleaning", "100", [attached.evidenceId]]]]]);
   for (const id of [USERS.admin, USERS.manager, "createdBy", "sourceLeaseCharge", "draft", "custod", "storage"]) assert.equal(JSON.stringify(owner.view).includes(id), false, id);
@@ -846,7 +848,7 @@ test("the sent settlement: the tenant who signs and the current owner read it, n
   assert.deepEqual(await listed("owner"), [lease]);
   const refused = async (label: string, who: keyof typeof USERS, kind: Session["kind"]) => {
     assert.deepEqual(await read(who, kind), { state: "forbidden" }, label);
-    await assert.rejects(file(who, kind), (e: unknown) => denied(e) || (e as { key?: string }).key === "errors.forbidden", label);
+    await assert.rejects(file(who, kind), (e: unknown) => denied(e) || denied((e as { cause?: unknown }).cause ?? {}) || (e as { key?: string }).key === "errors.forbidden", label);
     if (kind === "owner") assert.deepEqual(await listed(who), [], label);
   };
   await refused("the tenant of another lease", "tenant2", "tenant");
@@ -874,5 +876,5 @@ test("the sent settlement: the tenant who signs and the current owner read it, n
     assert.equal((await read("tenant", "tenant")).state, "ready"); assert.equal((await read("owner", "owner")).state, "ready"); assert.deepEqual(await listed("owner"), [lease]);
   } finally { await db.query("BEGIN"); await db.query("SET LOCAL session_replication_role=replica"); await db.query("UPDATE public.leases SET status=$2 WHERE id=$1", [lease, was]); await db.query("COMMIT"); }
   await flags(false);
-  assert.deepEqual(await read("tenant", "tenant"), { state: "none" }); assert.deepEqual(await listed("owner"), []);
+  assert.deepEqual(await read("tenant", "tenant"), { state: "off" }); assert.deepEqual(await listed("owner"), []);
 });

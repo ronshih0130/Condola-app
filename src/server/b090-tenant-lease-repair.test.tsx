@@ -503,7 +503,7 @@ function leaseRouteMocks(state: LeaseState) {
     "../../pdf-download-button": { PdfDownloadButton: (p: { href: string; testId: string }) => <i data-stub="pdf" data-href={p.href} data-testid={p.testId} /> },
     "./lease": leaseComponents,
     // Who may read the settlement: deposit-settlement-s1c.integration.test.ts.
-    "../topup/entry": { TenantSettlementEntry: ({ leaseId, href }: { leaseId: string; href: string }) => state.settled ? <a data-stub="settlement" href={href}>{leaseId}</a> : null },
+    "../topup/entry": { TenantSettlementEntry: ({ leaseId }: { leaseId: string }) => state.settled ? <a data-stub="settlement">{leaseId}</a> : null },
     // UI-only admission double preserves the production selected-lease invariant; real admission is covered by DB integration.
     "./handover-entry": compile(source("src/components/v3/tenant/handover-entry.tsx"), {
       "@/components/link": link, "../../../i18n/lanes/brand-v3-tenant-handover": requireHere("../i18n/lanes/brand-v3-tenant-handover"),
@@ -544,7 +544,7 @@ test("TEN-57-AC1 ON: the terms card with PDF, signed copies, first-period summar
 
 test("TEN-48: the way to the sent settlement, on the lease's page and when only its closed page is left", async () => {
   for (const state of [{}, { intentEnabled: true, money: { currency: "TWD", lease: { ...leaseMoney, status: "ended" } } }])
-    assert.match(await renderLeaseRoute({ ...state, settled: true }), /<a data-stub="settlement" href="\/t\/settlement">lease-a<\/a>/);
+    assert.match(await renderLeaseRoute({ ...state, settled: true }), /<a data-stub="settlement">lease-a<\/a>/);
 });
 
 // DS-2: hub #210 af845ed5, TEN-57 / TEN-58 AC1/AC2.

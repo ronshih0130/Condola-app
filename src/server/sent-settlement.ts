@@ -10,10 +10,14 @@ import type { Session } from "./types";
  * TEN-48 / OWN-22: the settlement the company has sent, for the tenants who sign the lease and for the property's current
  * owner. depositSettlementView decides who reads; this picks the fields the page shows, by name, and nothing else leaves it.
  */
-export type SentLine = { lineId: string; category: string; note: string | null; amountMinor: string; corrected: boolean; priorMinor: string | null; files: string[] };
-export type SentVersion = { versionNo: number; sentAt: string; depositMinor: string; totalMinor: string; lines: SentLine[]; removed: { category: string; amountMinor: string }[] };
+export type SentLine = { lineId: string; category: string; note: string | null; amountMinor: string; corrected: boolean; priorMinor: string | null; /** Something else than its amount was changed. */ edited: boolean; files: string[] };
+export type SentVersion = { versionNo: number; sentAt: string; depositMinor: string; totalMinor: string; lines: SentLine[]; removed: { category: string; amountMinor: string }[];
+  /** What this version put in that the one before it didn't have, and the deposit it had. */
+  added: { category: string; amountMinor: string }[]; priorDepositMinor: string | null };
 export type SentSettlement = {
   settlementId: string; leaseId: string;
+  /** The company that sent it. */
+  firm: string;
   /** Only for the owner, who may have several. */
   place: string | null;
   currency: string; minorUnit: number; position: SettlementPositionView;
@@ -21,7 +25,8 @@ export type SentSettlement = {
   versions: SentVersion[];
   refunds: { amountMinor: string; on: string }[]; topups: { amountMinor: string; on: string }[];
 };
-export type SentSettlementRead = { state: "none" | "forbidden" | "unavailable" } | { state: "ready"; view: SentSettlement };
+/** none: this reader may see it, and nothing was sent yet. */
+export type SentSettlementRead = { state: "off" | "forbidden" | "unavailable" } | { state: "none"; firm: string } | { state: "ready"; view: SentSettlement };
 
 type Row = Record<string, unknown>;
 const bad = (): never => { throw new Error("Invalid sent settlement"); };
@@ -30,19 +35,22 @@ const text = (v: unknown): string => typeof v === "string" ? v : bad();
 const minor = (v: unknown): string => settlementMinor(v) ? v as string : bad();
 const day = (v: unknown): string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : bad();
 
-export function sentSettlementOf(view: Row & { settlementId: string; position: SettlementPositionView | null }, place: string | null = null): SentSettlement {
+export function sentSettlementOf(view: Row & { settlementId: string; position: SettlementPositionView | null }, firm: string, place: string | null = null): SentSettlement {
   if (!view.position || !Number.isInteger(view.minorUnit)) return bad();
   const raw = list(view.versions);
   const versions = raw.map((v, i): SentVersion => {
     if (!Number.isInteger(v.versionNo) || !Number.isFinite(Date.parse(text(v.sentAt)))) return bad();
-    const before = i ? list(raw[i - 1].lines) : [];
+    const before = i ? list(raw[i - 1].lines) : [], lines = list(v.lines), prior = i ? minor(raw[i - 1].depositMinor) : null;
+    const files = (line: Row) => list(line.evidence).map(e => text(e.assetId)).sort().join();
     return {
       versionNo: v.versionNo as number, sentAt: v.sentAt as string, depositMinor: minor(v.depositMinor), totalMinor: minor(v.totalMinor),
-      lines: list(v.lines).map(l => {
+      priorDepositMinor: prior === v.depositMinor ? null : prior,
+      added: i ? lines.filter(l => !before.some(b => b.lineId === l.copiedFromLineId)).map(l => ({ category: text(l.category), amountMinor: minor(l.amountMinor) })) : [],
+      lines: lines.map(l => {
         const old = before.find(b => b.lineId === l.copiedFromLineId), note = l.note === null ? null : text(l.note);
         const priorMinor = old && old.amountMinor !== l.amountMinor ? minor(old.amountMinor) : null;
-        return { lineId: text(l.lineId), category: text(l.category), note, amountMinor: minor(l.amountMinor), priorMinor,
-          corrected: priorMinor !== null || Boolean(old && (old.category !== l.category || (old.note ?? null) !== note)),
+        const edited = Boolean(old && (old.category !== l.category || (old.note ?? null) !== note || files(old) !== files(l)));
+        return { lineId: text(l.lineId), category: text(l.category), note, amountMinor: minor(l.amountMinor), priorMinor, edited, corrected: priorMinor !== null || edited,
           files: list(l.evidence).map(e => text(e.evidenceId)) };
       }),
       removed: list(v.removed).flatMap(r => {
@@ -53,7 +61,7 @@ export function sentSettlementOf(view: Row & { settlementId: string; position: S
   });
   if (versions.at(-1)?.versionNo !== view.position.versionNo) return bad();
   return {
-    settlementId: view.settlementId, leaseId: text(view.leaseId), place, currency: text(view.currency), minorUnit: view.minorUnit as number,
+    settlementId: view.settlementId, leaseId: text(view.leaseId), firm, place, currency: text(view.currency), minorUnit: view.minorUnit as number,
     position: view.position, versions: versions.reverse(),
     refunds: list(view.refunds).map(r => ({ amountMinor: minor(r.amountMinor), on: day(r.paidOn) })),
     topups: list(view.topups).map(r => ({ amountMinor: minor(r.amountMinor), on: day(r.receivedOn) })),
@@ -66,20 +74,19 @@ const PLACE_JOINS = `JOIN public.properties p ON p.org_id=l.org_id AND p.id=l.pr
 
 export async function sentSettlement(session: Session, leaseId: string, deps: { v3?: typeof brandV3EnabledForOrg; transaction?: typeof svc } = {}): Promise<SentSettlementRead> {
   if (session.kind !== "tenant" && session.kind !== "owner") return { state: "forbidden" };
-  if (!(await (deps.v3 ?? brandV3EnabledForOrg)(session.orgId))) return { state: "none" };
+  if (!(await (deps.v3 ?? brandV3EnabledForOrg)(session.orgId))) return { state: "off" };
   const read = await depositSettlementView(session, leaseId, deps);
-  if (read.state === "off") return { state: "none" };
-  if (read.state !== "ready") return { state: read.state };
+  if (read.state !== "ready" && read.state !== "none") return { state: read.state };
   try {
-    const place = session.kind === "tenant" ? null : await (deps.transaction ?? svc)(session.userId, async client => (await client.query<{ place: string }>(
-      `SELECT ${PLACE} AS place FROM public.leases l ${PLACE_JOINS} WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0]?.place ?? null);
-    return { state: "ready", view: sentSettlementOf(read.view, place) };
+    const named = await (deps.transaction ?? svc)(session.userId, async client => (await client.query<{ firm: string; place: string }>(
+      `SELECT o.name AS firm, ${PLACE} AS place FROM public.leases l JOIN public.organizations o ON o.id=l.org_id ${PLACE_JOINS} WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0]);
+    if (read.state !== "ready") return { state: "none", firm: text(named?.firm) };
+    return { state: "ready", view: sentSettlementOf(read.view, text(named?.firm), session.kind === "tenant" ? null : named.place) };
   }
   catch (error) { logServerError("sent_settlement", error); return { state: "unavailable" }; }
 }
 
-export type OwnerSettlementRow = { leaseId: string; place: string; versionNo: number; sentAt: string };
-const OWNER_SETTLEMENTS_SHOWN = 5;
+export type OwnerSettlementRow = { leaseId: string; place: string; /** The day the tenant left, or leaves. */ leftOn: string };
 
 /** The way in for the owner: the latest sent settlements of the properties owned today. An empty unit has no page of its own. */
 export async function ownerSentSettlements(input: Session, deps: OwnerDeps = {}): Promise<OwnerSettlementRow[]> {
@@ -91,16 +98,15 @@ export async function ownerSentSettlements(input: Session, deps: OwnerDeps = {})
       await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env',$2,true)", [session.orgId, session.environment]);
       // The gateway decides per lease again; this only lists the leases it may be asked about.
       const { rows } = await client.query<OwnerSettlementRow>(`WITH leases AS MATERIALIZED (
-          SELECT l.id, ${PLACE} AS place FROM public.leases l JOIN public.organizations o ON o.id=l.org_id ${PLACE_JOINS}
+          SELECT l.id, ${PLACE} AS place, coalesce(l.moved_out_on, l.terminated_on, l.end_date)::text AS left_on FROM public.leases l JOIN public.organizations o ON o.id=l.org_id ${PLACE_JOINS}
           WHERE l.org_id=$1 AND l.status IN ('active','ended','terminated') AND EXISTS (
             SELECT 1 FROM public.property_owners po JOIN public.contacts c ON c.org_id=po.org_id AND c.id=po.owner_contact_id
             WHERE po.org_id=l.org_id AND po.property_id=l.property_id AND c.user_id=$5 AND c.is_owner AND c.archived_at IS NULL
               AND po.effective_from <= (clock_timestamp() AT TIME ZONE o.timezone)::date
               AND (po.effective_to IS NULL OR po.effective_to > (clock_timestamp() AT TIME ZONE o.timezone)::date))
-          ORDER BY coalesce(l.moved_out_on, l.terminated_on, l.end_date) DESC NULLS LAST, l.id LIMIT 200
+          ORDER BY l.status='active', coalesce(l.moved_out_on, l.terminated_on, l.end_date) DESC NULLS LAST, l.id LIMIT 200
         ), read AS MATERIALIZED (SELECT x.*, app.b011_view($1,$2,$3,$4,'owner',x.id) AS view FROM leases x)
-        SELECT x.id::text AS "leaseId", x.place, (x.view->>'sentVersion')::int AS "versionNo", x.view->'versions'->-1->>'sentAt' AS "sentAt"
-        FROM read x WHERE x.view IS NOT NULL ORDER BY (x.view->'versions'->-1->>'sentAt')::timestamptz DESC LIMIT ${OWNER_SETTLEMENTS_SHOWN}`,
+        SELECT x.id::text AS "leaseId", x.place, x.left_on AS "leftOn" FROM read x WHERE x.view IS NOT NULL ORDER BY x.left_on DESC, x.id`,
         [session.orgId, session.liveOrgId, session.environment, session.sessionId, session.userId]);
       return rows;
     });

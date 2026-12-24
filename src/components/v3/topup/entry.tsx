@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Suspense } from "react";
 import Link from "@/components/link";
 import { dictionary, type Locale } from "../../../i18n";
 import { sentSettlementCopy } from "../../../i18n/lanes/brand-v3-sent-settlement";
@@ -12,26 +12,33 @@ export const sentSettlementHref = (leaseId: string) => `/t/settlement?lease=${en
 // eslint-disable-next-line @next/next/no-css-tags -- scoped to html[data-brand-v3]
 const Styles = () => <link rel="stylesheet" href="/brand/v3/topup.css" />;
 
-export async function TenantSettlementEntry({ session, leaseId, href = sentSettlementHref(leaseId) }: { session: Session; leaseId: string; href?: string }) {
+const SHOWN = 5;
+
+export async function TenantSettlementEntry({ session, leaseId }: { session: Session; leaseId: string }) {
   if ((await sentSettlement(session, leaseId)).state !== "ready") return null;
-  return <div className="v3-sent-entry" data-testid="tenant-settlement-entry"><Styles /><Link href={href}>{sentSettlementCopy(session.locale).title}</Link></div>;
+  const c = sentSettlementCopy(session.locale);
+  return <div className="v3-sent-entry" data-testid="tenant-settlement-entry"><Styles /><Link href={sentSettlementHref(leaseId)}><span>{c.title}</span><span aria-hidden="true">{c.view}</span></Link></div>;
 }
 
-const taipeiDay = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei" }).format(new Date(iso));
-
-export async function OwnerSettlementCard({ session }: { session: Session }) {
+/** The rest of 首頁 doesn't wait for it. */
+export function OwnerSettlementCard({ session }: { session: Session }) {
+  return <Suspense fallback={null}><OwnerSettlementRead session={session} /></Suspense>;
+}
+async function OwnerSettlementRead({ session }: { session: Session }) {
   return <OwnerSettlementList rows={await ownerSentSettlements(session)} session={session} />;
 }
 export function OwnerSettlementList({ rows, session: { locale, calendar } }: { rows: OwnerSettlementRow[]; session: Pick<Session, "locale" | "calendar"> & { locale: Locale } }) {
   const c = sentSettlementCopy(locale);
-  return rows.length ? <section className="v3-owner-units owner-units card" data-testid="owner-settlements">
-    <h2>{c.title}</h2>
-    <ul className="owner-units-lines">{rows.map(row => <li key={row.leaseId} className="owner-units-line owner-units-linked">
+  const line = (row: OwnerSettlementRow) => <li key={row.leaseId} className="owner-units-line owner-units-linked">
       <Link className="owner-units-link" href={`/o/leases/${row.leaseId}/settlement`}>
         <span className="owner-units-place">{displaySampleName(row.place)}</span>
-        <span className="owner-units-sub">{c.version(row.versionNo)}・{formatDate(taipeiDay(row.sentAt), locale, calendar, dictionary(locale))}</span>
+        <span className="owner-units-sub">{c.left(formatDate(row.leftOn, locale, calendar, dictionary(locale)))}</span>
         <span className="owner-units-status" aria-hidden="true">›</span>
       </Link>
-    </li>)}</ul>
+    </li>;
+  return rows.length ? <section className="v3-owner-units owner-units card" data-testid="owner-settlements">
+    <h2>{c.title}</h2>
+    <ul className="owner-units-lines">{rows.slice(0, SHOWN).map(line)}</ul>
+    {rows.length > SHOWN ? <details className="v3-sent-more"><summary>{c.more}</summary><ul className="owner-units-lines">{rows.slice(SHOWN).map(line)}</ul></details> : null}
   </section> : null;
 }

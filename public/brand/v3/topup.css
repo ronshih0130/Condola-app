@@ -60,5 +60,11 @@ html[data-brand="v2"][data-brand-v3] .v3-topup .v3-sent-history > li > time { di
 html[data-brand="v2"][data-brand-v3] .v3-topup .v3-sent-history summary { display:flex; align-items:center; min-height:44px; cursor:pointer; color:var(--c-brand-ink); font-weight:600; }
 html[data-brand="v2"][data-brand-v3] .v3-topup .v3-sent-ask { justify-self:start; display:inline-flex; align-items:center; }
 html[data-brand="v2"][data-brand-v3] .v3-sent-entry { margin:0 0 16px; padding:8px 20px; background:var(--c-surface); border:1px solid var(--c-border); border-radius:var(--r-lg); box-shadow:var(--shadow-1); }
-html[data-brand="v2"][data-brand-v3] .v3-sent-entry a { display:flex; align-items:center; min-height:44px; color:var(--c-brand-ink); font-weight:600; }
+html[data-brand="v2"][data-brand-v3] .v3-sent-entry a { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:44px; color:var(--c-brand-ink); font-weight:600; }
 html[data-brand="v2"][data-brand-v3] .v3-sent-entry a:focus-visible, html[data-brand="v2"][data-brand-v3] .v3-topup .v3-sent-lines a:focus-visible, html[data-brand="v2"][data-brand-v3] .v3-topup .v3-sent-history summary:focus-visible { outline:2px solid var(--c-focus); outline-offset:2px; border-radius:4px; }
+html[data-brand="v2"][data-brand-v3] .v3-topup .v3-sent-history details .v3-sent-fold, html[data-brand="v2"][data-brand-v3] .v3-topup .v3-sent-history details[open] .v3-sent-view { display:none; }
+html[data-brand="v2"][data-brand-v3] .v3-topup .v3-sent-history details[open] .v3-sent-fold { display:inline; }
+html[data-brand="v2"][data-brand-v3] .v3-sent-more[open] > summary { display:none; }
+html[data-brand="v2"][data-brand-v3] .v3-sent-more > summary { display:flex; align-items:center; min-height:44px; cursor:pointer; color:var(--c-brand-ink); font-weight:600; border-top:1px solid var(--c-divider); }
+html[data-brand="v2"][data-brand-v3] .v3-sent-more > ul { border-top:1px solid var(--c-divider); }
+html[data-brand="v2"][data-brand-v3] .v3-sent-more > summary:focus-visible { outline:2px solid var(--c-focus); outline-offset:2px; border-radius:4px; }

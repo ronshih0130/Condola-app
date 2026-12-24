@@ -52,7 +52,7 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
   const lease = <TenantLeaseV3 terms={view.terms} place={displaySampleName(money.lease.place)} locale={session.locale} calendar={session.calendar}
     before={<>{intent?.noLease ? null : intent?.node}{task?.needsIdPhotos ? <SignerRoute3 view={task} party="t" /> : null}</>}
     after={<>
-      <TenantSettlementEntry session={session} leaseId={leaseId} href="/t/settlement" />
+      <TenantSettlementEntry session={session} leaseId={leaseId} />
       {paper}
       <FirstPeriodSummary basis={money.lease.first_period_basis} locale={session.locale} />
       {!signed || signedOnline || signedPdfs.length > 0 ? <div className="t-ls-card t-ls-docs">
@@ -82,7 +82,7 @@ async function TenantLeaseBody({ session, leaseId, intentEnabled = false }: Prop
 
 /** DS-2: keep only the already-authorized TEN-58 handover entry for the closed lease, and its sent settlement (TEN-48). */
 export function TenantLeaseHandoverOnly({ session, leaseId }: Pick<Props, "session" | "leaseId">) {
-  return <><p>{B089_COPY.noLease}</p><TenantHandoverLeaseEntry session={session} leaseId={leaseId} /><TenantSettlementEntry session={session} leaseId={leaseId} href="/t/settlement" /></>;
+  return <><p>{B089_COPY.noLease}</p><TenantHandoverLeaseEntry session={session} leaseId={leaseId} /><TenantSettlementEntry session={session} leaseId={leaseId} /></>;
 }
 
 /** NOLEASE entry: selection is deferred to the server GET, never cookie-less admission here. */
