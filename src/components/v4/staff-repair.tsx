@@ -117,7 +117,7 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
   const said = detail.comments.filter(entry => entry.body), filed = detail.comments.find(entry => entry.status_to && !entry.status_from), writes = can.write;
   const sheet = query.sheet ?? (query.vendor ? "dispatch" : undefined), sheetProps = { close: t("i_close"), back: page };
   const problem = query.error ? <p className="b4-note danger" role="alert" data-testid="error-banner">{errorText(t, query.error)}</p> : null;
-  const jobLine = !job ? null : job.confirmed ? null : job.revoked ? t("i_vendor_status_revoked") : job.unreachable ? vendorUnreachable(locale, job.vendorName) : job.linkOpen ? turn.idle ? null : t("i_vendor_status_open", { when: day(job.expiresAt) }) : t("i_vendor_status_expired");
+  const jobLine = !job ? null : job.confirmed && job.expenseId ? null : job.revoked ? t("i_vendor_status_revoked") : job.unreachable ? vendorUnreachable(locale, job.vendorName) : job.linkOpen ? turn.idle ? null : t("i_vendor_status_open", { when: day(job.expiresAt) }) : t("i_vendor_status_expired");
   const primary = turn.primary === "confirm" ? <form action={actionConfirmVendor}><Hidden ticket={ticket.id} job={job!.jobId} /><button className="b4-btn pri wide" type="submit" data-testid="vendor-confirm">{t("i_vendor_confirm")}</button></form>
     // Another payer or amount is saved: the card says why and names both ways out, which are in 修繕紀錄.
     : turn.primary === "record" ? <><div className="b4-keep" data-testid="vendor-confirm-why"><p>{turn.cost === "payer" ? t("i_vendor_confirm_payer", { payer: t(`i_bearer_${job!.savedPayer}`) })

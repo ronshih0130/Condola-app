@@ -90,6 +90,9 @@ test("a repair with an expense offers neither 確認並記入屋主支出 nor �
     const state = settled({ cost: "book" }, { expense_id: "e1", expense_status: status });
     assert.equal(books(page(state)), false); const form = page({ ...state, ...record }); assert.doesNotMatch(form, box); assert.match(form, /已連結支出/);
   }
+  // Confirmed, then the expense was voided: as in 3.0 the link's state stands there again, not 「已記入屋主支出」.
+  const undone = page(settled({ confirmed: true, expenseId: null, cost: "done" })), booked = page(settled({ confirmed: true, expenseId: "e1", cost: "done" }));
+  const over = makeT("zh-TW")("i_vendor_status_expired"); assert.ok(undone.includes(over)); assert.doesNotMatch(undone, /已記入屋主支出/); assert.ok(!booked.includes(over)); assert.match(booked, /已記入屋主支出/);
   const voided = settled({}, { expense_id: "e1", expense_status: "void" });
   assert.ok(books(page(voided))); assert.match(page({ ...voided, ...record }), box);
   assert.match(page({ ...settled({}), ...record }), box);
