@@ -223,15 +223,18 @@ test("PLT-59 PR2 consent unticked and cross-org hints refuse without consumption
  assert.deepEqual(await parsed(await accept(f.flow,{emailCode:code(),orgId:ORG2_ID}),409),{error:"account_mismatch"});await unbound(f.id);
  assert.equal((await row(f.flow)).consumed_at,null);assert.equal((await row(f.flow)).wrong_attempts,0);
 });
-test("CoS: after PR 2 -> email code required for never-activated account failing guard",async()=>{
- const user=await wizard();await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','invited')",[ORG2_ID,user]);
+test("CoS: after PR 2 -> an account that was used before asks for the code from the mail",async()=>{
+ const user=await wizard();
+ // Spec-Change: PLT-59, an unused account that holds something at another company opens with that company's invitation (line-join-accounts).
+ await db.query("UPDATE auth.users SET last_sign_in_at=now() WHERE id=$1",[user]);
  const f=await invite();await verify(f.flow);assert.match(await page(f.flow),/plt59-line-send/);assert.doesNotMatch(await page(f.flow),/name="password"/);
  assert.equal((await parsed(await accept(f.flow),401)).error,'email_code_required');await unbound(f.id);
  await parsed(await send(f.flow));await parsed(await accept(f.flow,{emailCode:code(),portalConsent:"true"}));
 });
-test("PLT-59 PR2 flag OFF keeps old form and creates no code rows or new audit",async()=>{
- await flag(false);const f=await invite();assert.ok(!f.cookies.includes(cookieName(LINE_JOIN_RECOVERY_COOKIE)));await verify(f.flow);assert.match(await page(f.flow),/name="password"/);
- await parsed(await send(f.flow),404);assert.equal(messages.length,0);
+// Spec-Change: PLT-59-AC10, with the switch off the card has no form and says to contact the company.
+test("PLT-59 PR2 flag OFF shows no form and creates no code rows or new audit",async()=>{
+ await flag(false);const f=await invite();assert.ok(!f.cookies.includes(cookieName(LINE_JOIN_RECOVERY_COOKIE)));await verify(f.flow);assert.doesNotMatch(await page(f.flow),/name="password"|<input/);
+ assert.equal((await parsed(await send(f.flow),409)).error,"contact_company");assert.equal(messages.length,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM audit_log WHERE table_name='plt59_email_codes'")).rows[0].n,0);
 });
@@ -247,9 +250,9 @@ test("PLT-59 PR2 AC8 minted email stays fail-closed with no send card, code row 
  assert.equal(messages.length,0);
  assert.equal((await db.query("SELECT count(*)::int n FROM app.plt59_email_codes")).rows[0].n,0);await unbound(f.id);
  assert.equal((await db.query("SELECT user_id FROM contacts WHERE id=$1",[contact])).rows[0].user_id,user);
- // Flag OFF keeps PR 1's path and code (the pinned invitation email asks for credentials): never the company line.
+ // The same with the switch off.
  await flag(false);const off=await invite();await verify(off.flow);
- assert.deepEqual(await parsed(await accept(off.flow),401), { error: "reauth_required" });
+ assert.deepEqual(await parsed(await accept(off.flow),409), { error: "contact_company", company });
  assert.equal(messages.length,0);await unbound(off.id);await flag(true);
 });
 test("PLT-59 PR2 expired flow renders restart, fresh flow pins same invitation and requires LINE verification again",async()=>{

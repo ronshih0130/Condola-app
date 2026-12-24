@@ -1,6 +1,7 @@
 // B-005 S2a (Ron PR-075, PR-077; MGT-158-AC18): the LINE invite accept admits a co_tenant party whose contact is not
 // archived, and still refuses an occupant, a guarantor, an archived contact and a foreign-org hint. Fixture as in
 // b033-line-login-link.integration.test.ts (local verifier, no external HTTP).
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -14,6 +15,7 @@ import { LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
 import { POST as flows } from "../app/api/line/flows/route";
 import { POST as accept } from "../app/api/line/invites/accept/route";
+import { shownTerms } from "./shown-terms";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const origin = "https://app.condola.app", secret = "local-login-secret", pepper = "local-identity-pepper";
@@ -52,7 +54,7 @@ async function flowFor(token: string) {
  return { status: 201, flow: (await res.json()).flow as string };
 }
 async function acceptStatus(flow: string, extra: Record<string, unknown> = {}) {
- const res = await accept(req("/api/line/invites/accept", { flow, idToken: jwt(), password: "ValidLocalPass903", consentTextKey: "line.binding.v1", ...extra }));
+ const res = await accept(req("/api/line/invites/accept", { flow, idToken: jwt(), consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms(), ...extra }));
  return res.status;
 }
 async function status(id: string) { return (await db.query("SELECT status FROM invitations WHERE id=$1", [id])).rows[0].status as string; }
@@ -75,6 +77,8 @@ test.beforeEach(async () => {
   await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
   await db.query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
  }
+ await db.query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'", [JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID], expires_at: "2099-01-01T00:00:00Z" })]);
+ await db.query("UPDATE organizations SET feature_flags=feature_flags || '{\"plt59_line_join\":true}'::jsonb WHERE id=$1", [ORG_ID]);
  const channel = (await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active")).rows[0].id;
  await db.query("SELECT app.b033_liff_configure($1,'local-tenant','local-vendor','local-owner')", [channel]);
  await db.query("UPDATE line_channels SET login_channel_id='local-login',login_channel_secret_ref='local-ref' WHERE id=$1", [channel]);

@@ -5,12 +5,15 @@ import { randomUUID } from "node:crypto";
 import { describeInvite, provisionAcceptedLogin } from "./auth";
 import { query, withClient } from "./db";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
-import { brand, facts, fixture, setup, v3, web, type Fixture } from "./b005-s2b-test-fixture";
+import { brand, emailJoin, facts, fixture, setup, v3, web, type Fixture } from "./b005-s2b-test-fixture";
 // Spec-Change: test isolation — b005-s2b fixture restores org flags/settings; b029 pins brand_v3 OFF for the legacy paper path (B029 order pollution).
 let cleanup: () => Promise<void>;
 test.before(async()=>{ cleanup=await setup(); });
 test.after(async()=>{ await cleanup?.(); });
 
+// Spec-Change: PLT-81-AC1 — at a 3.0 company the first step closes an ineligible invitation, and no mail goes out. The code
+// for `join` is fetched while the invitation is still good, so its refusal is about the invitation, in both versions.
+const closed={kind:"refused",closed:true};
 const mutations: Record<string,(f:Fixture)=>Promise<unknown>> = {
   archive:f=>query("UPDATE contacts SET archived_at=now() WHERE id=$1",[f.contact]),
   notTenant:f=>query("UPDATE contacts SET is_tenant=false WHERE id=$1",[f.contact]),
@@ -36,13 +39,13 @@ for(const version of [false,true]) {
   test(`MGT-160 PLT-56 S2B-G6 ${version?"v3":"v2"} tenant nullLease: MGT-172 AC2 OFF denies, ON joins`,async()=>{
     await brand(version);
     await roomFlag(false);
-    const f=await fixture(); await preLeaseTarget(f);
+    const f=await fixture(), join=await emailJoin(f); await preLeaseTarget(f);
     const before=await facts(f);
     assert.equal((await describeInvite(f.token)).state,"ready","P3 keeps ready presentation");
-    assert.deepEqual(await web(f),{ok:false,error:"invalid",kind:"tenant"});
+    assert.deepEqual(await join(),{ok:false,error:"invalid",kind:"tenant"});
     assert.deepEqual(await facts(f),before,"OFF refusal is write-free");
     if(version) {
-      assert.deepEqual(await v3(f),{kind:"redirect",to:`/accept/${f.token}?mode=create`});
+      assert.deepEqual(await v3(f),closed);
       assert.deepEqual(await facts(f),before,"v3 OFF refusal is write-free");
     }
     try {
@@ -59,13 +62,13 @@ for(const version of [false,true]) {
   });
   for(const [name,mutate] of Object.entries(mutations)) test(`MGT-160 PLT-56 S2B-G6 ${version?"v3":"v2"} tenant ${name}`,async()=>{
     await brand(version);
-    const f=await fixture(); await mutate(f);
+    const f=await fixture(), join=await emailJoin(f); await mutate(f);
     const before=await facts(f);
     assert.equal((await describeInvite(f.token)).state,"ready","P3 keeps ready presentation");
-    assert.deepEqual(await web(f),{ok:false,error:"invalid",kind:"tenant"});
+    assert.deepEqual(await join(),{ok:false,error:"invalid",kind:"tenant"});
     assert.deepEqual(await facts(f),before,"G6 refusal is write-free");
     if(version) {
-      assert.deepEqual(await v3(f),{kind:"redirect",to:`/accept/${f.token}?mode=create`});
+      assert.deepEqual(await v3(f),closed);
       assert.deepEqual(await facts(f),before,"v3 refusal creates no consent/session");
     }
   });
@@ -77,10 +80,11 @@ for(const version of [false,true]) {
     assert.equal(after.invitation.status,"accepted"); assert.ok(after.contact.user_id); assert.equal(after.secrets,0);
   });
   for(const mutation of ["archived_at=now()","is_owner=false"]) test(`MGT-160 PLT-56 S2B-G6 ${version?"v3":"v2"} owner ${mutation}`,async()=>{
-    await brand(version); const f=await fixture("owner");
+    await brand(version); const f=await fixture("owner"), join=await emailJoin(f);
     await query(`UPDATE contacts SET ${mutation} WHERE id=$1`,[f.contact]);
     const before=await facts(f);
-    assert.deepEqual(await web(f),{ok:false,error:"invalid",kind:"owner"});
+    assert.deepEqual(await join(),{ok:false,error:"invalid",kind:"owner"});
+    if(version) assert.deepEqual(await v3(f),closed);
     assert.deepEqual(await facts(f),before);
   });
 }
@@ -101,7 +105,7 @@ test("MGT-160 PLT-56 S2B-G6 weak/account/auth precedence and v3 admission",async
       [{table_name:"organizations",action:"update",row_id:ORG_ID,changed_cols:["feature_flags"]}]);
     const ready=await facts(f);
     assert.deepEqual(ready,{...prior,audits:prior.audits+1},"only the fixture flag audit changes");
-    assert.deepEqual(await v3(f,on?false:true),{kind:"redirect",to:on?`/accept/${f.token}?mode=create&error=consent`:`/accept/${f.token}`});
+    assert.deepEqual(await v3(f),closed);
     assert.deepEqual(await facts(f),ready,"v3 refusal is write-free");
   }
 });
@@ -148,11 +152,11 @@ test("MGT-160 PLT-56 S2B-G6 ineligible login precedes actual wrong password",asy
 
 test("#324 co-tenant opt-in OFF: web accept leaves the synthetic invite and contact unchanged", async () => {
   await brand(true);
-  const f = await fixture();
+  const f = await fixture(), join = await emailJoin(f);
   await query(`UPDATE organizations SET feature_flags=feature_flags-'cotenant_portal_invite' WHERE id=$1`, [ORG_ID]);
   try {
     const before = await facts(f);
-    assert.deepEqual(await web(f), { ok:false,error:"invalid",kind:"tenant" });
+    assert.deepEqual(await join(), { ok:false,error:"invalid",kind:"tenant" });
     assert.deepEqual(await facts(f), before);
   } finally {
     await query(`UPDATE organizations SET feature_flags=feature_flags || '{"cotenant_portal_invite":true}'::jsonb WHERE id=$1`, [ORG_ID]);

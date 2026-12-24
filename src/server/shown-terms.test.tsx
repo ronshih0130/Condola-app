@@ -20,6 +20,7 @@ import { staleForms } from "../../stale-form.mjs";
 import { acceptInviteV3Core } from "./invite-accept-v3";
 import { refuseOtherPartnerText, verifiedPartnerDocuments } from "./partner-consent";
 import { partnerTestRuntime, shownBy } from "./partner-consent-test-fixture";
+import * as joinCode from "./join-code";
 import * as terms from "./shown-terms";
 
 (globalThis as typeof globalThis & { React?: typeof React }).React = React;
@@ -68,6 +69,7 @@ function actions() {
     "./signup-admission": { brandV3SignupEnabled: async () => v3, signupCohort: async () => null }, "./partner-consent": { partnerRequestMeta: () => ({ ip: null, ua: null }) },
     "./unit-qr-ingress": { unitQrClientIp: () => null, unitQrIngress: () => ({}) }, "./public-origin": { requestOrigin: () => "https://app.test" },
     "./line/phone-return": { phoneAlias: /^line-[a-f0-9]{24}$/ }, "./invite-accept-v3": { acceptInviteV3Core },
+    "./join-code": joinCode, "./join-by-code": { joinByCode: write("join", { answer: { step: "form", error: "email" } }) },
     "./auth": { describeInviteForPage: write("invitation read", { view: { kind: "tenant", state: "ready" }, page: { brandV3: true } }),
       teamInviteName: async () => "", describeInvite: async () => ({ kind: "team_member", state: "ready", email: "a@example.test" }),
       acceptInvite: write("join", { ok: false, error: "auth", kind: "tenant" }) },
@@ -89,7 +91,7 @@ const PLACES = [
   { name: "asked again, staff and vendors", file: "./consent-actions.ts", action: "actionAcceptReconsent", fields: { next: "/m" }, again: "/consent?next=%2Fm&error=terms" },
   { name: "asked again, tenants and owners", file: "./consent-actions.ts", action: "actionAcceptPortalConsent", as: "tenant", fields: { next: "/t", v: "3" }, again: "/consent/portal?next=%2Ft&error=terms&v=3" },
   { name: "a tenant or owner joins by Email", file: "./auth-actions.ts", action: "actionAcceptInviteV3",
-    fields: { token: "abc", mode: "create", password: "Fresh1234", confirm: "Fresh1234" }, again: "/accept/abc?mode=create&error=terms" },
+    fields: { token: "abc", mode: "create", step: "send", password: "Fresh1234", confirm: "Fresh1234" }, again: "/accept/abc?mode=create&error=terms" },
 ] as const;
 
 for (const place of PLACES) {
@@ -114,7 +116,7 @@ for (const place of PLACES) {
 
 test("a member joins the team: another text is refused before the invitation is accepted", async () => {
   const at = actions(), join = at.load("./auth-actions.ts").actionAcceptTeamJoin;
-  const input = { token: "a".repeat(43), name: "Mei", password: "Fresh1234", confirm: "Fresh1234", consent: true };
+  const input = { token: "a".repeat(43), step: "send", name: "Mei", password: "Fresh1234", confirm: "Fresh1234", consent: true };
   assert.deepEqual(await join({ ...input, shown: `${now.terms}.${other}` }), { change: "privacy", shown: current });
   assert.deepEqual(await join(input), { ok: false, error: "errors.consentRequired" });
   assert.deepEqual(at.written, []);
@@ -160,11 +162,12 @@ test("guard: every form that accepts one of the two texts sends what it showed",
   const uses = sources.filter(({ text }) => /<(?:LegalConsentCheckbox|PartnerConsentFields)\b/.test(text));
   assert.deepEqual(uses.map(({ file }) => file).sort(), [
     "src/components/consent-check.tsx", "src/components/firm-steps.tsx", "src/components/partner-consent-form.tsx", "src/components/signup-form.tsx",
-    "src/components/team-join.tsx", "src/components/v3/invite/invite-accept.tsx", "src/components/v3/signup/account.tsx", "src/components/v3/signup/firm.tsx",
+    "src/components/team-join.tsx", "src/components/v3/invite/invite-accept.tsx", "src/components/v3/invite/join-by-email.tsx", "src/components/v3/signup/account.tsx", "src/components/v3/signup/firm.tsx",
   ]);
   for (const { file, text } of uses) {
-    assert.match(text, /= ?useShownTerms(?:<PartnerTextRefusal>)?\(/, file);
-    assert.match(text, /ref=\{terms\.ref\}/, file); assert.match(text, /terms\.send\(\(\) ?=> ?\w+\(/, file);
+    // The Email part of the invitation card gets the hook of the card, and the staff form keeps its element too.
+    if (!file.endsWith("join-by-email.tsx")) assert.match(text, /= ?useShownTerms(?:<PartnerTextRefusal>)?\(/, file);
+    assert.match(text, /ref=\{terms\.ref\}|\{ ref: termsRef \} = terms;/, file); assert.match(text, /terms\.send\(\(\) ?=> ?\w+\(/, file);
     for (const tag of text.match(/<LegalConsentCheckbox\b[^>]*/g) ?? []) {
       // The card on a phone sends its tick through the LINE join, which compares what it showed itself.
       assert.match(tag, file.endsWith("invite-accept.tsx") && tag.includes("checked={portal}") ? /shown=\{null\}/ : /shown=\{terms\.shown\}/, file);
@@ -183,14 +186,13 @@ test("guard: every server entry that reads one of the two ticks compares the tex
       if (!ts.isFunctionDeclaration(node) || !/\b\w+\.get\("(?:consent|partnerConsent)"\)/.test(node.getText())) return;
       const name = node.name!.text, body = node.getText();
       if (/^src\/components\//.test(file)) return; // the form itself, above
-      // `actionAccept` is the older join: it records no acceptance, /consent/portal follows. The core of the 3.0 join is
-      // called by its action alone.
-      if (name === "actionAccept" || name === "acceptInviteV3Core") return;
+      // `actionAccept` is the older join: it records no acceptance, /consent/portal follows.
+      if (name === "actionAccept") return;
       assert.match(body, /await refuseOtherTerms\(|get\(SHOWN_PRIVACY_FIELD\)/, `${file} ${name}`);
       checked.push(name);
     });
   }
-  assert.deepEqual(checked.sort(), ["actionAcceptPortalConsent", "actionAcceptReconsent", "actionCreateFirm", "actionStartSignup", "createFirmV3", "startSignupV3", "submitPartnerConsent"]);
+  assert.deepEqual(checked.sort(), ["actionAcceptInviteV3", "actionAcceptPortalConsent", "actionAcceptReconsent", "actionCreateFirm", "actionStartSignup", "createFirmV3", "startSignupV3", "submitPartnerConsent"]);
   assert.deepEqual(sources.filter(({ text }) => /\bacceptInviteV3Core\(formData/.test(text) && !/export async function acceptInviteV3Core/.test(text)).map(({ file }) => file), ["src/server/auth-actions.ts"]);
   assert.match(readFileSync("src/server/auth-actions.ts", "utf8"), /actionAcceptInviteV3\([^]*?refuseOtherTerms\([^]*?acceptInviteV3Core\(formData/);
 });

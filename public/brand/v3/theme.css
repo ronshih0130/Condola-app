@@ -83,10 +83,13 @@ html[data-brand="v2"][data-brand-v3] .v3-lead a:not(.btn) { color: var(--c-brand
 html[data-brand="v2"][data-brand-v3] .v3-lead .party { border-color: var(--c-primary); }
 html[data-brand="v2"][data-brand-v3] .main { min-width: 0; }
 html[data-brand="v2"][data-brand-v3] .btn.pri:focus-visible { outline: 2px solid #fff; outline-offset: -4px; box-shadow: 0 0 0 2px var(--c-focus); }
+/* 選擇要查看的租約: every lease looks the same; none looks chosen. */
+html[data-brand="v2"][data-brand-v3] [data-v2-page="t-home"][data-testid="lease-picker"] form > button,
+html[data-brand="v2"][data-brand-v3] [data-v2-page="t-home"][data-testid="lease-picker"] form > button:hover,
+html[data-brand="v2"][data-brand-v3] [data-v2-page="t-home"][data-testid="lease-picker"] form > button:active { background: var(--c-surface); border-color: var(--c-border); color: var(--c-primary); }
 /* Match the inherited navy actions, including tenant actions without .pri. */
 html[data-brand="v2"][data-brand-v3] [data-v2-page="t-home"] [data-testid="idv-home-link"]:focus-visible,
 html[data-brand="v2"][data-brand-v3] [data-v2-page="t-home"]:not(:has([data-testid="idv-home-link"])) .fbtn:focus-visible,
-html[data-brand="v2"][data-brand-v3] [data-v2-page="t-home"][data-testid="lease-picker"] form:first-of-type > button:focus-visible,
 html[data-brand="v2"][data-brand-v3] [data-v2-page="m-home"][data-v2-action="primary"]:focus-visible,
 html[data-brand="v2"][data-brand-v3] [data-v2-page="v-job"] [data-v2-report="vendor"] [data-testid="vendor-submit"]:focus-visible,
 html[data-brand="v2"][data-brand-v3] .es-primary .btn:focus-visible,
