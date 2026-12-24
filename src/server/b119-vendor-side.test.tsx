@@ -99,18 +99,26 @@ test("proxy decline opens the existing sheet, posts declined to the existing end
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { reload: () => { reloaded++; } } } });
   try {
-    const file = new URL("../components/v3/vendor/vendor-case.tsx", import.meta.url);
-    const requireHere = createRequire(file);
-    const output = ts.transpileModule(readFileSync(file, "utf8"), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-    }).outputText;
-    const exports: Record<string, unknown> = {};
+    // Spec-Change: VEN-01, the case is drawn on the server; its decision buttons are their own browser part, compiled the same way.
     let ids = 0;
-    new Function("require", "exports", output)((name: string) => name === "react" ? {
+    const hooks = {
       ...React, useId: () => `test-${++ids}`,
       useRef: () => ({ current: { showModal: () => { opened++; }, close: () => {} } }),
       useState: (initial: unknown) => [typeof initial === "function" ? initial() : initial, () => {}],
-    } : requireHere(name), exports);
+    };
+    const load = (path: string, parts: Record<string, unknown> = {}) => {
+      const file = new URL(path, import.meta.url);
+      const requireHere = createRequire(file);
+      const output = ts.transpileModule(readFileSync(file, "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+      }).outputText;
+      const exports: Record<string, unknown> = {};
+      new Function("require", "exports", output)((name: string) => name === "react" ? hooks : parts[name] ?? requireHere(name), exports);
+      return exports;
+    };
+    const exports = load("../components/v3/vendor/vendor-case.tsx", {
+      "./vendor-case-decision": load("../components/v3/vendor/vendor-case-decision.tsx"),
+    });
     const Component = exports.VendorCaseView as (p: VendorCaseViewProps) => React.ReactNode;
     type Element = React.ReactElement<Record<string, unknown>>;
     function all(node: React.ReactNode): Element[] {

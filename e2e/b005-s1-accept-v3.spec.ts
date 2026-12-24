@@ -4,6 +4,7 @@
 // columns), identical mounted v2 LINE button behaviour. Phase B (brand_v3 ON, head): the 3.0 card, mounted
 // 「用 LINE 加入」 pending/failure/retry/success, Email join in place, sign-in join, dead link, LINE-off state.
 // No outbound: every LINE request is intercepted in the browser; the dev servers have no channel credentials.
+import { enterJoinCode } from "./join-code";
 import { readFileSync, statSync } from "node:fs";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { Client } from "pg";
@@ -137,12 +138,12 @@ test("Phase B — brand_v3 ON (head): the mounted 3.0 card", async ({ page }) =>
   await page.getByTestId("invite-v3-consent").check();
   await page.screenshot({ path: `${SHOTS}/r17-accept-email-390.png`, fullPage: true });
   await page.getByTestId("invite-v3-submit").click();
-  await page.waitForURL(/mode=create&error=mismatch/);
   await expect(page.locator(".inv-v3 [data-testid=invite-v3-error]")).toHaveText("兩次密碼不一致。請再輸入一次。");
-  await page.getByTestId("invite-v3-password").fill("Fresh1234");
+  await expect(page.getByTestId("invite-v3-consent")).toBeChecked();
   await page.getByTestId("invite-v3-confirm").fill("Fresh1234");
-  await page.getByTestId("invite-v3-consent").check();
   await page.getByTestId("invite-v3-submit").click();
+  await expect(page.locator(".inv-v3 [data-testid=invite-v3-error]")).toHaveText("驗證碼未能寄出，請再試一次。"); // No mail leaves this run.
+  await enterJoinCode(page, fx.tenant, await page.getByTestId("invite-v3-email-input").inputValue(), "Fresh1234");
   await page.waitForURL((url) => url.pathname === "/t" || url.pathname.startsWith("/t/"));
   const consent = await db.query<{ n: string }>(`SELECT count(*)::text AS n FROM public.consents s JOIN invitations i ON i.accepted_by = s.user_id
     WHERE i.code_hash = encode(sha256(convert_to($1, 'UTF8')), 'hex') AND s.source = 'portal'`, [fx.tenant]);

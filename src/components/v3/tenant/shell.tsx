@@ -22,7 +22,7 @@ export const TENANT_TABS = [
 export function tenantShellCurrent(path: string, more: readonly { id: string; href: string }[]): string | undefined {
   const clean = path.split(/[?#]/)[0].replace(/\/+$/, "") || "/t";
   if (clean === "/t") return "home";
-  const within = (href: string) => { const base = href.split("?")[0]; return clean === base || clean.startsWith(`${base}/`); };
+  const within = (href: string) => { const base = href.split("?")[0]; return base !== "/t" && (clean === base || clean.startsWith(`${base}/`)); };
   return TENANT_TABS.slice(1).find(tab => within(tab.href))?.id ?? more.find(entry => within(entry.href))?.id;
 }
 

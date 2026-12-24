@@ -112,7 +112,8 @@ test("MGT-160-AC10 first fills, formatting, casing and name changes preserve the
   assert.equal((await web(f)).ok, false);
   const next = await issue(f, false);
   assert.ok(!next.activated);
-  assert.equal(await (await line({ ...f, token: next.token })).run(), 200);
+  // Spec-Change: PLT-74-AC5, an owner joins by Email and connects LINE after signing in.
+  assert.equal((await web({ ...f, token: next.token })).ok, true);
 });
 
 test("MGT-160-AC10 a failed property save rolls back the correction, withdrawal, audit and secret removal", async () => {
@@ -233,11 +234,11 @@ test("MGT-177-AC9 owner correction updates a shared tenant login and leaves a no
   assert.equal((await state(f)).user_id,user);
 });
 
-for (const mode of ["web", "LINE"] as const) for (const first of ["join", "correction"] as const) {
-  test(`MGT-160-AC10 ${mode} race, ${first} locks first`, async () => {
+// Only by Email: joining with LINE writes nothing for an owner (line-join-accounts).
+for (const first of ["join", "correction"] as const) {
+  test(`MGT-160-AC10 web race, ${first} locks first`, async () => {
     const f = await fixture("owner"), email = address();
-    const flow = mode === "LINE" ? await line(f) : null;
-    const join = async () => flow ? await flow.run() === 200 : (await web(f)).ok;
+    const join = async () => (await web(f)).ok;
     const save = () => updateOwner(staff, f.contact, edit(email));
     await withClient(async observer => {
       await observer.query("BEGIN");

@@ -56,16 +56,69 @@ function claimLineRetry() {
   return true;
  } catch { return false; }
 }
+function lineRetryKept() {
+ try { return sessionStorage.getItem(lineRetryKey) !== null; } catch { return false; }
+}
 function clearLineRetry() {
  try { sessionStorage.removeItem(lineRetryKey); } catch { /* Storage can be unavailable. */ }
+}
+/** When a form here last sent somebody to LINE. At that moment LINE's file held no sign-in, so one that is there later is
+ * newer. LINE's proof is good for an hour, but its file calls the person signed in for longer. Only this time is kept, where
+ * LINE's file keeps its sign-in: LINE can come back in another window. */
+const lineAskedKey = "condola-line-asked";
+function noteLineAsked() {
+ try {
+  const now = String(Date.now());
+  localStorage.setItem(lineAskedKey, now);
+  return localStorage.getItem(lineAskedKey) === now;
+ } catch { return false; }
+}
+function lineAskedLately() {
+ try {
+  const age = Date.now() - Number(localStorage.getItem(lineAskedKey));
+  return age >= 0 && age < 50 * 60000;
+ } catch { return false; }
 }
 function failUnifiedEntry(config) {
  const panel = document.getElementById("line-panel");
  if (panel && typeof config.fallbackPanel === "string") panel.innerHTML = config.fallbackPanel;
  return null;
 }
+/** How this page was opened, kept for the ways in further down. */
+let wayIn = {};
+/** Back and a reload are no press. */
+function openedAgain() {
+ try { return ["back_forward", "reload"].includes(performance.getEntriesByType("navigation")[0]?.type); } catch { return false; }
+}
+/** On the way in, outside LINE: a trip belongs to a press. Opening the page counts for one. Whoever comes back without a sign-in
+ * reads that here, and the button starts the next trip. Forms ask LINE from their own press, not here. */
+function goToLine(sdk, redirectUri) {
+ const refused = sdk.isLoggedIn(), claimed = claimLineRetry(), panel = document.getElementById("line-panel");
+ if (sdk.isInClient?.() === true) { if (refused && !claimed) return failUnifiedEntry(wayIn); }
+ // Without a sign-in there is nothing to lose where the browser keeps no mark.
+ else if (wayIn.again || (refused ? !claimed : wayIn.returned || !claimed && lineRetryKept())) {
+  // LINE's proof was refused: that sign-in is given up. What the person does next is a press again.
+  if (refused) sdk.logout();
+  clearLineRetry();
+  if (!panel || typeof wayIn.incompletePanel !== "string") return failUnifiedEntry(wayIn);
+  panel.innerHTML = wayIn.incompletePanel;
+  const press = document.getElementById("line-again");
+  if (press) press.onclick = () => { claimLineRetry(); sdk.login({ redirectUri }); };
+  return null;
+ }
+ if (refused) sdk.logout();
+ sdk.login({ redirectUri });
+ return null;
+}
 class LineSdkStartupError extends Error {}
 async function runUnifiedEntry(config, sdk) {
+ wayIn = { ...config, again: openedAgain(), returned: false };
+ const opened = new URL(location.href);
+ if (opened.searchParams.has("error") && !opened.searchParams.has("liff.state")) {
+  // A "no" at LINE. LINE's file can stop at it, and then this page wouldn't open.
+  wayIn.returned = true;
+  history.replaceState(null, "", entryLoginRedirect(config, opened).slice(location.origin.length));
+ }
  try { await sdk.init({ liffId: config.liffId }); }
  catch { throw new LineSdkStartupError(); }
  const restored = new URL(location.href);
@@ -84,7 +137,7 @@ async function runUnifiedEntry(config, sdk) {
    history.replaceState(null, "", "/liff");
    return failUnifiedEntry(config);
   }
-  if (!sdk.isLoggedIn()) { sdk.login({ redirectUri: entryLoginRedirect(config, restored) }); return null; }
+  if (!sdk.isLoggedIn()) return goToLine(sdk, entryLoginRedirect(config, restored));
   let csrf = config.recoveredProof ? "" : config.csrf;
   async function redeem(restart = false) {
    const response = await fetch("/api/line/handoff/redeem", { method: "POST", credentials: "same-origin", cache: "no-store",
@@ -92,9 +145,7 @@ async function runUnifiedEntry(config, sdk) {
    history.replaceState(null, "", "/liff");
    if (!response.ok) {
     const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
-    if (error === "invalid_line_token" && claimLineRetry()) {
-     sdk.logout(); sdk.login({ redirectUri: entryLoginRedirect(config, restored) }); return;
-    }
+    if (error === "invalid_line_token") { goToLine(sdk, entryLoginRedirect(config, restored)); return; }
     failUnifiedEntry(config); return;
    }
    const result = await response.json();
@@ -123,19 +174,12 @@ async function runUnifiedEntry(config, sdk) {
   try { await redeem(); } catch { history.replaceState(null, "", "/liff"); return failUnifiedEntry(config); }
   return null;
  }
- if (!sdk.isLoggedIn() && !restored.searchParams.has("flow") && restored.searchParams.get("mode") !== "manage") {
-  sdk.login({ redirectUri: entryLoginRedirect(config, restored) });
-  return null;
- }
+ if (!sdk.isLoggedIn() && !restored.searchParams.has("flow") && restored.searchParams.get("mode") !== "manage") return goToLine(sdk, entryLoginRedirect(config, restored));
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}), ...(config.entry === "sheet" ? { entry: "sheet" } : {}) }) });
  if (!response.ok) {
   const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
-  if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow") && claimLineRetry()) {
-   sdk.logout();
-   sdk.login({ redirectUri: entryLoginRedirect(config, restored) });
-   return null;
-  }
+  if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow")) return goToLine(sdk, entryLoginRedirect(config, restored));
   if (response.status === 401 && restored.searchParams.get("mode") === "manage"
       && (restored.searchParams.get("portal") ?? config.alias) === "tenant"
       && error === "reauth_required") {
@@ -162,8 +206,9 @@ async function runUnifiedEntry(config, sdk) {
   return failUnifiedEntry(config);
  }
  if (result.kind !== "portal" || !["tenant", "owner", "vendor"].includes(result.config?.persona)) return failUnifiedEntry(config);
+ // Without a sign-in no proof was looked at yet, and a trip already made still counts.
+ if (sdk.isLoggedIn()) clearLineRetry();
  if (config.alias) {
-  clearLineRetry();
   const params = new URLSearchParams({ portal: result.config.persona });
   if (result.config.flow) params.set("flow", result.config.flow);
   else {
@@ -176,12 +221,14 @@ async function runUnifiedEntry(config, sdk) {
  }
  const panel = document.getElementById("line-panel");
  if (!panel || typeof result.panel !== "string" || /<script\b/i.test(result.panel)) return failUnifiedEntry(config);
- clearLineRetry();
  // Same-origin, server-escaped HTML only. Scripts from panels are never executed.
  panel.innerHTML = result.panel;
  return { ...result.config, unified: true, ...(config.entry === "sheet" ? { entry: "sheet" } : {}) };
 }
-function cleanLineAppQuery() {
+/** What LINE added goes. The page keeps its own address, so Back and a reload open this page again and not the way in. A flow is
+ * good for one sign-in and doesn't stay. */
+function cleanLineAppQuery(config) {
+ if (!config.flow) { history.replaceState(null, "", unifiedRedirect(config).slice(location.origin.length)); return; }
  const url = stripLineRedirectParams(new URL(location.href));
  for (const key of ["portal", "org", "next", "flow", "mode", "handoff"]) url.searchParams.delete(key);
  history.replaceState(null, "", url.pathname + url.search + url.hash);
@@ -321,7 +368,7 @@ async function runLinePortal(config, sdk) {
     async function post(path, body, method = "POST") {
       const response = await fetch(path, { method, credentials: "same-origin", cache: "no-store", ...phonePostOptions(config.flow),
         headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, csrf: config.csrf }) });
-      if (!response.ok) throw lineResponseError(await response.json().catch(() => null));
+      if (!response.ok) throw Object.assign(lineResponseError(await response.json().catch(() => null)), { status: response.status });
       return response.json();
     }
     async function confirmSession() {
@@ -343,7 +390,7 @@ async function runLinePortal(config, sdk) {
     async function once(work) {
       if (busy) return;
       busy = true;
-      try { await work(); } catch (error) { if (!recoverPhoneJoin(config.flow, error)) showError(error); } finally { busy = false; }
+      try { await work(); } catch (error) { if (!askTermsAgain(config, form, error?.terms) && !recoverPhoneJoin(config.flow, error)) showError(error); } finally { busy = false; }
     }
     async function finishTicked() {
       const waiting = document.getElementById("line-finishing");
@@ -356,9 +403,10 @@ async function runLinePortal(config, sdk) {
       } catch (error) {
         if (recoverPhoneJoin(config.flow, error)) return;
         if (waiting) waiting.hidden = true;
+        if (askTermsAgain(config, form, error?.terms)) { form.hidden = false; return; }
         showError(error);
         // Another person's LINE cannot be helped by asking again. Anything else can: show the last step.
-        if (!joined && !["identity_conflict", "contact_company"].includes(error?.message)) form.hidden = false;
+        if (!joined && !["identity_conflict", "contact_company", "join_by_email"].includes(error?.message)) form.hidden = false;
       }
     }
     // Recovery management remains usable without a LINE SDK or live provider availability.
@@ -381,18 +429,19 @@ async function runLinePortal(config, sdk) {
       // No LIFF SDK: drive the LINE Login v2.1 WEB OAuth redirect instead.
       if ((config.purpose === "invite" || config.purpose === "bind") && config.verified) {
         // The OAuth callback already verified the LINE identity; bind without an id_token.
-        const missing = document.getElementById("line-consent-missing");
+        const missing = document.getElementById("line-consent-missing"), changed = document.getElementById("line-terms-changed");
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
             if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) {
               if (missing) missing.hidden = false;
+              if (changed) changed.hidden = true; // Only the newest sentence.
               return;
             }
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: config.flow, password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
-              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
+              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true", shownTerms: form.elements.shownTerms?.value } : {}),
             });
             if (form.elements.password) form.elements.password.value = "";
             if (form.elements.secondFactor) form.elements.secondFactor.value = "";
@@ -413,6 +462,7 @@ async function runLinePortal(config, sdk) {
           }
           submit.disabled = false;
         }
+        if (config.termsChange && changed) sayTermsChanged(form, changed, config.termsChange);
         // PLT-76-AC11: both boxes were ticked in this window before LINE. The server holds them; finish without a card.
         if (config.joinTicked === true && config.purpose === "invite" && config.joinWithoutCredentials) await finishTicked();
         return;
@@ -433,10 +483,11 @@ async function runLinePortal(config, sdk) {
     try {
       await init(config);
       // SDK redirect processing must finish first. Strip every provider/query fragment afterward.
-      if (config.unified) cleanLineAppQuery(); else history.replaceState(null, "", location.pathname);
+      if (config.unified) cleanLineAppQuery(config); else history.replaceState(null, "", location.pathname);
       if (!liff.isLoggedIn() && config.purpose !== "manage") {
         const context = config.flow ? `flow=${encodeURIComponent(config.flow)}` : `org=${encodeURIComponent(config.orgId)}${config.purpose === "manage" ? "&mode=manage" : ""}`;
-        liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?${context}${handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""}` });
+        if (config.unified) { goToLine(liff, unifiedRedirect(config)); return; }
+        liff.login({ redirectUri: `${location.origin}${location.pathname}?${context}${handoffReturnPath(config.persona, config.returnPath) ? "&next=" + encodeURIComponent(config.returnPath) : ""}` });
         return;
       }
       if (config.lineJoin && config.purpose === "invite" && !config.verified) {
@@ -447,14 +498,23 @@ async function runLinePortal(config, sdk) {
         return;
       }
       if (["invite", "bind", "manage"].includes(config.purpose)) {
+        // Inside LINE the sign-in is LINE's own and new with each opening.
+        const settingsOutside = config.purpose === "manage" && !liff.isInClient?.();
+        // Straight from the press: a phone opens the LINE app only then. LINE may answer with another account, so the
+        // person confirms again afterwards, and nothing typed stays behind.
+        const askLine = () => {
+          for (const name of ["password", "secondFactor"]) if (form.elements[name]) form.elements[name].value = "";
+          form.elements.consent.checked = false;
+          noteLineAsked();
+          liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
+        };
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
             if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) return;
-            if (!liff.isLoggedIn()) {
-              liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
-              return;
-            }
+            if (!liff.isLoggedIn()) { askLine(); return; }
+            // Without a time to go by, once. Where none can be kept the server decides, or every press would lead to LINE.
+            if (settingsOutside && !lineAskedLately() && noteLineAsked()) { liff.logout(); askLine(); return; }
             const reportFriendship = askFriendship(config, sdk);
             let handle = config.flow;
             if (config.purpose === "manage") {
@@ -465,7 +525,11 @@ async function runLinePortal(config, sdk) {
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: handle, idToken: liff.getIDToken(), password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
-              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
+              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true", shownTerms: form.elements.shownTerms?.value } : {}),
+            }).catch(error => {
+              // Only this answer is about LINE's proof. The sentence shows, and the next press asks LINE.
+              if (settingsOutside && error.status === 401 && error.message === "invalid_line_token") liff.logout();
+              throw error;
             });
             reportFriendship(handle);
             if (form.elements.password) form.elements.password.value = "";
@@ -531,8 +595,9 @@ async function runLinePortal(config, sdk) {
       await init(config);
       // SDK redirect processing must finish before the URL is normalized to the opaque flow/org hint.
       const redirect = location.pathname + (config.flow ? "?flow=" + encodeURIComponent(config.flow) : config.orgId ? "?org=" + encodeURIComponent(config.orgId) : "");
-      if (config.unified) cleanLineAppQuery(); else history.replaceState(null, "", redirect);
-      if (!sdk.isLoggedIn()) { sdk.login({ redirectUri: config.unified ? unifiedRedirect(config) : location.origin + redirect }); return; }
+      if (config.unified) cleanLineAppQuery(config); else history.replaceState(null, "", redirect);
+      if (!sdk.isLoggedIn() && config.unified) { goToLine(sdk, unifiedRedirect(config)); return; }
+      if (!sdk.isLoggedIn()) { sdk.login({ redirectUri: location.origin + redirect }); return; }
       const post = async (path, value) => {
         const response = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
         if (!response.ok) throw new Error("authentication_required");
@@ -588,9 +653,9 @@ async function runLinePortal(config, sdk) {
       }
       await init(config);
       const entry = location.pathname + (config.flow ? "?flow=" + encodeURIComponent(config.flow) : handoffReturnPath(config.persona, config.returnPath) ? "?org=" + encodeURIComponent(config.orgId) + "&next=" + encodeURIComponent(config.returnPath) : "");
-      if (config.unified) cleanLineAppQuery(); else history.replaceState(null, "", entry);
+      if (config.unified) cleanLineAppQuery(config); else history.replaceState(null, "", entry);
       if (!sdk.isLoggedIn()) {
-        sdk.login({ redirectUri: config.unified ? unifiedRedirect(config) : location.origin + entry });
+        if (config.unified) goToLine(sdk, unifiedRedirect(config)); else sdk.login({ redirectUri: location.origin + entry });
         return;
       }
       const flow = config.flow ? { flow: config.flow } : await post("/api/line/flows", {
@@ -682,7 +747,7 @@ function runInviteEmailCode(config) {
   busy = true; sync();
   try { await task(); }
   catch (error) {
-   if (recoverPhoneJoin(config.flow, error)) return;
+   if (askTermsAgain(config, form, error.terms) || recoverPhoneJoin(config.flow, error)) return;
    if (error.message === "flow_expired") { reload(); return; }
    if (["code_locked", "send_locked", "code_expired", "resend_wait"].includes(error.message)) {
     try { install(await post({ emailAction: "view", emailError: error.message })); } catch (error) {
@@ -705,7 +770,7 @@ function runInviteEmailCode(config) {
   form.onsubmit = event => {
    event.preventDefault(); sync(); if (submit.disabled) return;
    return work(async () => {
-    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true" });
+    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: form.elements.shownTerms?.value });
     form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
     if (!result.next) throw new Error("line_unavailable");
     if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");
@@ -716,21 +781,59 @@ function runInviteEmailCode(config) {
  sync(); if (send) timer = setInterval(sync, 1000);
 }
 
+/** Nothing was saved: the texts are other ones now, or the page didn't say which it showed. Everything stays in place but
+ * the tick, and the next click names the current texts. A panel of an earlier release has no room for that: load it anew. */
+function askTermsAgain(config, form, terms) {
+ if (!terms) return false;
+ const { portalConsent, shownTerms } = form?.elements ?? {}, sentence = document.getElementById("line-terms-changed");
+ if (!portalConsent || !shownTerms || !sentence) { location.reload(); return true; }
+ shownTerms.value = terms.shown;
+ portalConsent.checked = false;
+ portalConsent.onchange?.();
+ sayTermsChanged(form, sentence, terms.change);
+ return true;
+}
+function sayTermsChanged(form, sentence, change) {
+ for (const id of ["line-consent-missing", "line-status", "plt59-code-error"]) { const other = document.getElementById(id); if (other) other.hidden = true; }
+ // Screen readers read an alert when its text is put in.
+ sentence.textContent = sentence.dataset[change] ?? sentence.dataset.unknown;
+ sentence.hidden = false;
+ form.elements.portalConsent.addEventListener("change", () => { sentence.hidden = true; }, { once: true });
+}
+
 function lineResponseError(result) {
  const error = new Error(result?.error || "line_unavailable");
- if (result?.error === "contact_company" && typeof result.company === "string") error.company = result.company;
+ if (["contact_company", "cannot_join", "join_by_email"].includes(result?.error) && typeof result.company === "string") error.company = result.company;
+ if (/^line-[a-f0-9]{24}$/.test(result?.way)) error.way = result.way;
  if (result?.linked === true) error.linked = true;
+ if (result?.error === "terms_changed" && /^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(result.terms?.shown)) error.terms = result.terms;
  return error;
+}
+/** Nothing else on this card can help: only the sentence and the way to Email stay. */
+function onlyEmailWay(status) {
+ for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = part.id !== "line-email-way";
 }
 function showLineStatus(status, error) {
  if (!status) return;
  const copy = status.dataset;
- if (error?.message === "contact_company" && error.company?.trim() && copy?.contactCompany) {
+ if (error?.message === "join_by_email" && copy?.byEmail) {
+  status.textContent = copy.byEmail;
+  // Inside LINE the page has no address of the invitation until this answer brings one.
+  if (!document.getElementById("line-email-way") && error.way) {
+   const way = document.createElement("a");
+   way.id = "line-email-way"; way.className = "inv-v3-btn pri"; way.href = "/accept/" + error.way + "?mode=create"; way.textContent = copy.emailWay;
+   status.after(way);
+  }
+  onlyEmailWay(status);
+ } else if (["contact_company", "join_by_email"].includes(error?.message) && error.company?.trim() && copy?.contactCompany) {
   status.textContent = copy.contactCompany.replace("{company}", () => error.company);
+ } else if (error?.message === "cannot_join" && error.company?.trim() && copy?.cannotJoin) {
+  status.textContent = copy.cannotJoin.replace("{company}", () => error.company);
+  // Nothing on this card can help.
+  for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = true;
  } else if (error?.message === "identity_conflict" && error.linked && copy?.linked) {
   status.textContent = copy.linked;
-  // Nothing else on this card can help: only the sentence and the way to Email stay.
-  for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = part.id !== "line-email-way";
+  onlyEmailWay(status);
  } else if (error?.message === "rate_limited" && copy?.wait) status.textContent = copy.wait;
  else if (copy?.unavailable) status.textContent = copy.unavailable;
  status.hidden = false;

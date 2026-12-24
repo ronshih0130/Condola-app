@@ -1,8 +1,10 @@
 // Spec-Change: PLT-59 PR 3 — successful flagged card joins now require both explicit consents.
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
@@ -14,6 +16,7 @@ import { lineHash } from "./line/login-token";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE, LINE_JOIN_RECOVERY_COOKIE } from "./line/login-routes";
 import { randomProof } from "./line/login-link";
 import { createLiffBootstrap } from "./line/bootstrap";
+import { connectLine } from "./line/test-connect-line";
 import { makeT } from "../i18n";
 import { lineJoinEnabledOn } from "./line/invite-join";
 
@@ -52,7 +55,7 @@ async function invite() {
  return { ...f, id, cookies: response.headers.get("set-cookie") ?? "" } as { flow: string; expiresAt: string; id: string; cookies: string };
 }
 async function accept(flow: string, fields: Record<string, unknown> = {}) {
- return handlers.accept(req("/api/line/invites/accept", { flow, idToken: jwt(), consentTextKey: "line.binding.v1", ...fields }));
+ return handlers.accept(req("/api/line/invites/accept", { flow, idToken: jwt(), consentTextKey: "line.binding.v1", shownTerms: await shownTerms(), ...fields }));
 }
 async function wizard() {
  const email = `plt59-${randomUUID()}@example.test`;
@@ -64,6 +67,8 @@ async function wizard() {
  await db.query("UPDATE contacts SET user_id=$2,email=$3 WHERE id=$1", [contact, id, email]);
  return id;
 }
+/** The tenant of the demo data has connected LINE to this contact. */
+const connected = () => connectLine(db, handlers, { user: USERS.tenant, org: ORG_ID, contact, idToken: jwt() });
 async function page(flow: string) { const res = await createLiffBootstrap("tenant")(req(`/t/liff?flow=${flow}`)); assert.equal(res.status, 200); return res.text(); }
 async function verify(flow: string) { await parsed(await handlers.session(req("/api/line/session", { flow, idToken: jwt() }))); }
 async function pending(id: string) { assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [id])).rows[0].status, "pending"); }
@@ -145,17 +150,18 @@ test("PLT-59 PR3 existing credentialed account without portal consent retains PR
  await pending(f.id);
  assert.equal((await db.query("SELECT count(*)::int n FROM public.consents WHERE user_id=$1 AND source='portal'", [USERS.tenant])).rows[0].n, before);
 });
-test("PLT-59 AC0: collected-email invite with no pinned email stays EXISTING with flag ON", async () => {
+// Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+test("PLT-59 AC0: collected-email invite with no pinned email is sent to the company with flag ON", async () => {
  const email = `plt59-collected-${randomUUID()}@example.test`;
  await db.query("UPDATE contacts SET user_id=NULL,email=NULL WHERE id=$1", [contact]);
  const f = await invite(); await verify(f.flow);
  assert.equal((await db.query("SELECT email FROM invitations WHERE id=$1", [f.id])).rows[0].email, null);
  const html = await page(f.flow);
- assert.match(html, /"lineJoin":true/); assert.match(html, /"joinWithoutCredentials":false/);
- assert.match(html, /name="password"/); assert.doesNotMatch(html, /plt59-line-new/);
+ assert.match(html, /"lineJoin":true/); assert.match(html, /"joinContactCompany":true/);
+ assert.doesNotMatch(html, /name="password"|plt59-line-new/);
  // Even a supplied password cannot substitute for prior verification of a collected address.
  for (const fields of [{ email }, { email, password: DEMO_PASSWORD }]) {
-  const response = await accept(f.flow, fields); assert.deepEqual(await parsed(response, 401), { error: "reauth_required" });
+  const response = await accept(f.flow, fields); assert.equal((await parsed(response, 409)).error, "contact_company");
   assert.doesNotMatch(response.headers.get("set-cookie") ?? "", /condola_line_joined=|condola_session=/);
   await pending(f.id);
  }
@@ -163,12 +169,13 @@ test("PLT-59 AC0: collected-email invite with no pinned email stays EXISTING wit
  assert.equal((await db.query("SELECT count(*)::int n FROM auth.users WHERE email=$1", [email])).rows[0].n, 0);
  assert.equal((await db.query("SELECT count(*)::int n FROM line_account_links WHERE contact_id=$1", [contact])).rows[0].n, 0);
 });
+// Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
 test("PLT-59 PR3 collected address of existing account retains base refusal without portal consent", async () => {
  const email = (await db.query("SELECT email FROM auth.users WHERE id=$1", [USERS.tenant])).rows[0].email;
  await db.query("UPDATE contacts SET user_id=NULL,email=NULL WHERE id=$1", [contact]);
  const f = await invite(); await verify(f.flow);
- assert.match(await page(f.flow), /"joinWithoutCredentials":false/);
- assert.deepEqual(await parsed(await accept(f.flow, { email, password: DEMO_PASSWORD }), 401), { error: "email_code_required" });
+ assert.match(await page(f.flow), /"joinContactCompany":true/);
+ assert.equal((await parsed(await accept(f.flow, { email, password: DEMO_PASSWORD }), 409)).error, "contact_company");
  await pending(f.id);
  assert.equal((await db.query("SELECT count(*)::int n FROM public.consents WHERE user_id=$1 AND source='portal'", [USERS.tenant])).rows[0].n, 0);
 });
@@ -357,11 +364,12 @@ test("PLT-59 AC8: minted wizard eligibility is rechecked on accept after a NEW p
  assert.equal((await parsed(await accept(f.flow), 409)).error, "contact_company");
  await mintedUnbound(f.id, fixture);
 });
-test("PLT-59 OFF: no-email wizard stays account_mismatch", async () => {
+// Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+test("PLT-59 OFF: no-email wizard is sent to the company", async () => {
  const fixture = await mintedWizard(); await flag(false);
  const f = await invite(); await verify(f.flow);
- assert.doesNotMatch(await page(f.flow), /"lineJoin":true|joinWithoutCredentials|joinContactCompany/);
- assert.deepEqual(await parsed(await accept(f.flow), 409), { error: "account_mismatch" });
+ assert.match(await page(f.flow), /"joinContactCompany":true/); assert.doesNotMatch(await page(f.flow), /joinWithoutCredentials|name="password"/);
+ assert.equal((await parsed(await accept(f.flow), 409)).error, "contact_company");
  await mintedUnbound(f.id, fixture);
 });
 test("PLT-59 AC8: no-email wizard cannot join with a different active session", async () => {
@@ -410,8 +418,7 @@ for (const guard of ["staff active", "staff invited", "staff removed", "staff LI
  assert.equal((await db.query("SELECT count(*)::int n FROM line_account_links WHERE contact_id=$1", [contact])).rows[0].n, 0);
 });
 test("PLT-59 AC8: same verified live LINE joins an activated account with no password", async () => {
- // PR 1 legacy binding is setup only; assertions exercise flag-ON same_LINE/history behavior.
- await flag(false); const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD })); await flag(true);
+ await connected();
  const second = await invite(); await verify(second.flow); assert.match(await page(second.flow), /plt59-line-new/);
  await parsed(await accept(second.flow, { portalConsent: "true" }));
 });
@@ -436,15 +443,13 @@ test("PLT-59 acceptance rechecks guard after a NEW preview; consent and cross-or
  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','invited')", [ORG2_ID, user]);
  await parsed(await accept(f.flow), 401); await pending(f.id);
 });
-test("PLT-59 OFF: new account still requires password, legacy page and five minute flow", async () => {
+// Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
+test("PLT-59 OFF: a new account is sent to the company, whatever is typed, with the five minute flow", async () => {
  await flag(false); await db.query("UPDATE contacts SET user_id=NULL,email=$2 WHERE id=$1", [contact, `plt59-${randomUUID()}@example.test`]);
  const f = await invite(); assert.ok(Date.parse(f.expiresAt) - Date.now() <= 300000); assert.equal(f.cookies, "");
- await verify(f.flow); const html = await page(f.flow); assert.match(html, /name="password"/); assert.doesNotMatch(html, /lineJoin|plt59-line-new/);
- await parsed(await accept(f.flow), 401);
- // Spec-Change: PLT-59 PR 3 — OFF accepts exactly the legacy input; no card legal consent is written.
- await parsed(await accept(f.flow, { password: DEMO_PASSWORD }));
- const user = (await db.query("SELECT user_id FROM contacts WHERE id=$1", [contact])).rows[0].user_id;
- assert.equal((await db.query("SELECT count(*)::int n FROM public.consents WHERE user_id=$1", [user])).rows[0].n, 0);
+ await verify(f.flow); const html = await page(f.flow); assert.match(html, /"joinContactCompany":true/); assert.doesNotMatch(html, /name="password"|plt59-line-new/);
+ for (const fields of [{}, { password: DEMO_PASSWORD }]) assert.equal((await parsed(await accept(f.flow, fields), 409)).error, "contact_company");
+ assert.equal((await db.query("SELECT user_id FROM contacts WHERE id=$1", [contact])).rows[0].user_id, null); await pending(f.id);
 });
 test("PLT-59 invite TTL and proof cookies are 15 minutes; ordinary login remains five", async () => {
  const f = await invite(), ttl = Date.parse(f.expiresAt) - Date.now(); assert.ok(ttl > 890000 && ttl <= 900000); assert.match(f.cookies, /Max-Age=900/i);
@@ -459,16 +464,14 @@ test("PLT-59 invite TTL and proof cookies are 15 minutes; ordinary login remains
 });
 
 test("PLT-59 AC8 fail closed: same LINE with MFA requires email proof and the account factor", async () => {
- // PR 1 legacy binding is setup only; assertions exercise flag-ON same_LINE/history behavior.
- await flag(false); const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD })); await flag(true);
+ await connected();
  await db.query("INSERT INTO user_mfa(user_id,enabled) VALUES($1,true) ON CONFLICT(user_id) DO UPDATE SET enabled=true", [USERS.tenant]);
  const second = await invite(); await verify(second.flow); assert.match(await page(second.flow), /"requiresTotp":true/); assert.match(await page(second.flow), /plt59-line-send/); assert.doesNotMatch(await page(second.flow), /name="password"/);
  await parsed(await accept(second.flow), 401); await pending(second.id);
 });
 
 test("PLT-59 AC8 fail closed: same LINE with org-required 2FA stays EXISTING", async () => {
- // PR 1 legacy binding is setup only; assertions exercise flag-ON same_LINE/history behavior.
- await flag(false); const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD })); await flag(true);
+ await connected();
  // Isolate the organization requirement from user_mfa.enabled, including a different org.
  await db.query("DELETE FROM user_mfa WHERE user_id=$1", [USERS.tenant]);
  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance','active')", [ORG2_ID, USERS.tenant]);
@@ -482,8 +485,7 @@ test("PLT-59 AC8 fail closed: same LINE with org-required 2FA stays EXISTING", a
 });
 
 for (const history of ["unlinked identity", "revoked identity", "unlinked contact link"] as const) test(`PLT-59 AC8 fail closed: same LINE with ${history} stays EXISTING`, async () => {
- // PR 1 legacy binding is setup only; assertions exercise flag-ON same_LINE/history behavior.
- await flag(false); const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD })); await flag(true);
+ await connected();
  const link = (await db.query("SELECT id,login_identity_id FROM line_account_links WHERE contact_id=$1 AND status='linked'", [contact])).rows[0];
  assert.ok(link);
  if (history === "unlinked contact link") {
@@ -510,7 +512,7 @@ test("PLT-59 anonymous visitor cannot verify/classify/accept a flow without its 
 });
 
 for (const status of ["invited", "removed"] as const) test(`PLT-59 same-LINE branch uses only active 2FA memberships (${status})`, async () => {
- await flag(false); const first = await invite(); await parsed(await accept(first.flow, { password: DEMO_PASSWORD })); await flag(true);
+ await connected();
  await db.query("DELETE FROM user_mfa WHERE user_id=$1", [USERS.tenant]);
  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'maintenance',$3)", [ORG2_ID, USERS.tenant, status]);
  await db.query("UPDATE organizations SET settings=settings||'{\"require_2fa\":true}'::jsonb WHERE id=$1", [ORG2_ID]);

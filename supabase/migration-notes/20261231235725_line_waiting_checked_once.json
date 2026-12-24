@@ -1,0 +1,1 @@
+{ "addOnly": false, "reason": "Three functions behind the waiting LINE messages keep their names, arguments, answers, locks and grants; only how often they check a row changes. The app version before this works with it unchanged. LINE sending is off." }

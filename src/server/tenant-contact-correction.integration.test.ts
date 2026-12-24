@@ -23,6 +23,7 @@ import { portalResendControl, resendPortalInvite } from "./portal-resend";
 import { readRoomInviteState } from "./room-invite";
 import { closeDirectoryEdit, directoryContactEditView, directoryEditStatus, editDirectoryContact } from "./tenant-directory-edit";
 import { insertTestAuthSession } from "./test-auth-session";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
 
@@ -221,8 +222,6 @@ test("MGT-177-AC9 a second company using the login protects it even when staff c
 test("MGT-177-AC9 LINE reissue uses the corrected wizard login both directly and with email proof",async()=>{
   const prior=process.env.ESIGN_EMAIL_SECRET;
   process.env.ESIGN_EMAIL_SECRET=randomUUID();
-  await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[{enabled:true,allowed_org_ids:[ORG_ID],expires_at:"2099-01-01T00:00:00Z"}]);
-  await query(`UPDATE organizations SET feature_flags=feature_flags||'{"plt59_line_join":true}'::jsonb WHERE id=$1`,[ORG_ID]);
   try {
     for(const codeRequired of [false,true]){
       const f=await wizardTenant(), intent=await edit(f);
@@ -243,7 +242,7 @@ test("MGT-177-AC9 LINE reissue uses the corrected wizard login both directly and
           return {ok:true,provider:"cloudflare",messageId:"local"};
         });
         assert.ok(code);
-        await acceptLineLink({flow:join.flow,emailCode:code,consentTextKey:"line.binding.v1",portalConsent:"true"},
+        await acceptLineLink({flow:join.flow,emailCode:code,consentTextKey:"line.binding.v1",portalConsent:"true",shownTerms:await shownTerms()},
           join.proof,async()=>null,meta,"invite");
       } else assert.equal(await join.run(true,"true"),200);
       assert.ok((await query("SELECT 1 FROM invitations WHERE contact_id=$1 AND status='accepted' AND accepted_by=$2",
@@ -252,7 +251,6 @@ test("MGT-177-AC9 LINE reissue uses the corrected wizard login both directly and
     }
   } finally {
     if(prior===undefined)delete process.env.ESIGN_EMAIL_SECRET;else process.env.ESIGN_EMAIL_SECRET=prior;
-    await query("UPDATE organizations SET feature_flags=feature_flags-'plt59_line_join' WHERE id=$1",[ORG_ID]);
   }
 });
 
@@ -285,10 +283,7 @@ test("MGT-177-AC9 shared contact with a tenant invitation: same transaction, act
   await assert.rejects(waiting.callback(started),dead);
   assert.equal(await verified.run(true),404);
   assert.deepEqual(await lineTransaction(c=>inviteJoinViewOn(c,verified.flow,verified.proof)),{lineJoin:true,joinDead:true});
-  await query("UPDATE platform_settings SET value=$1 WHERE key='plt59_line_join'",[{enabled:true,allowed_org_ids:[ORG_ID],expires_at:"2099-01-01T00:00:00Z"}]);
-  await query(`UPDATE organizations SET feature_flags=feature_flags||'{"plt59_line_join":true}'::jsonb WHERE id=$1`,[ORG_ID]);
-  try { await assert.rejects(lineTransaction(c=>emailJoinContextOn(c,verified.flow,verified.proof)),dead); }
-  finally { await query("UPDATE organizations SET feature_flags=feature_flags-'plt59_line_join' WHERE id=$1",[ORG_ID]); }
+  await assert.rejects(lineTransaction(c=>emailJoinContextOn(c,verified.flow,verified.proof)),dead);
   assert.equal((await tenantPageInviteV3(staff,f.contact,f.lease))?.data.state,"none");
   assert.equal((await view(f,manager)).withdrawn,true);
   assert.equal((await view(f)).withdrawn,true);

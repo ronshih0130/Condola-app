@@ -358,18 +358,21 @@ test('F15 repair free text withheld closes LINE and Email without retry', async 
 
 // F15 reason precedence: other invalid context keeps the B120 context-unavailable reason,
 // even when the same repair event also lacks a controlled category.
-for (const { label, overrides, lineReason, emailReason } of [
+for (const { label, vendorLink = true, overrides, lineReason, emailReason } of [
  { label: 'missing Email address', overrides: { email: null }, lineReason: 'f15_free_text_withheld', emailReason: 'b120_context_unavailable' },
  { label: 'invalid date', overrides: { vars: { date: 'invalid' } }, lineReason: 'b120_context_unavailable', emailReason: 'b120_context_unavailable' },
  { label: 'invalid destination', overrides: { destination: '/invalid' }, lineReason: 'b120_context_unavailable', emailReason: 'b120_context_unavailable' },
  { label: 'missing category only', overrides: {}, lineReason: 'f15_free_text_withheld', emailReason: 'f15_free_text_withheld' },
-] satisfies { label: string; overrides: Partial<HandoffContext>; lineReason: string; emailReason: string }[]) {
+ // VEN-01: complete, but the company's vendor_link is not in effect.
+ { label: 'vendor_link not in effect', vendorLink: false, overrides: { vars: { date: '2026-12-19', repair_category: '漏水' } }, lineReason: 'b120_context_unavailable', emailReason: 'b120_context_unavailable' },
+] satisfies { label: string; vendorLink?: boolean; overrides: Partial<HandoffContext>; lineReason: string; emailReason: string }[]) {
  test(`F15 repair withholding reason: ${label}`, async t => {
   const repair: HandoffContext = { ...ctx, kind: 'vendor_case_reopened', persona: 'vendor',
    vars: { date: '2026-12-19' }, destination: '/v/synthetic', ...overrides };
   const lineReasons: unknown[] = [], emailReasons: unknown[] = [];
   mockDb(t, (query, args) => {
    if (query.includes('app.f14_b120_pending')) return [{claim_id:id,recipient_id:id,kind:repair.kind,persona:repair.persona}];
+   if (query.includes('AS vendor_link')) return [{feature_flags:{vendor_link:vendorLink},vendor_link:{enabled:true,allowed_org_ids:[id]}}];
    if (query.includes('app.b120_context')) return [{context:repair}];
    if (query.includes('app.b120_withhold')) lineReasons.push(args[3] ?? 'b120_context_unavailable');
    if (query.includes('app.b028_delivery_claim')) return [{attempt_id:id,token:'synthetic',source_kind:'b120_handoff',source_id:id,recipient_key:'handoff:'+id,attempt:1}];

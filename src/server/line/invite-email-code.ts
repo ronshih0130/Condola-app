@@ -8,7 +8,8 @@ import { verifyTotp } from "../totp";
 import { HOLD_LIMIT } from "../person-lock";
 import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
-import { joinCompanyOn, inviteJoinBranchOn, lineJoinEnabledOn, mintedWizardJoinOn, type JoinAccount } from "./invite-join";
+import { shownTerms } from "../shown-terms";
+import { joinCompanyOn, inviteJoinBranchOn, lineInviteJoinOn, mintedWizardJoinOn, tenantHereAlreadyOn, waitsForAnotherInvitationOn, type JoinAccount } from "./invite-join";
 import { flowOn, inviteOn, lineTransaction, lockLineAccountOn, finishInviteLinkOn, inviteJoinPlaceOn, restoreSubjectOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
 import type { SecretResolver } from "./webhook";
@@ -51,7 +52,7 @@ type EmailAccount = JoinAccount & { email: string; email_confirmed_at: Date | nu
 export async function emailJoinContextOn(c: Client, handle: string, proof: BrowserProof,
  verify?: { idToken?: string; sealedSubject?: string; resolve: SecretResolver }) {
  const peek = await flowOn(c, handle, proof);
- if (peek.kind !== "invite" || peek.persona !== "tenant" || !await lineJoinEnabledOn(c, peek.org_id)) return null;
+ if (peek.kind !== "invite" || !await lineInviteJoinOn(c, peek.org_id, peek.persona)) return null;
  if (!peek.contact_id || !peek.invitation_id || !peek.invitation_hash) rejectLine(404, "not_found");
  await lockPortalContact(c, peek.contact_id);
  const invitation = await inviteOn(c, peek.invitation_id, peek.invitation_hash);
@@ -132,7 +133,12 @@ export async function deliverJoinCode(message: MailMessage, mail: typeof sendMai
 export async function sendInviteEmailCode(handle: string, proof: BrowserProof, mail: typeof sendMail = sendMail) {
  const prepared = await lineTransaction(async c => {
   const ctx = await emailJoinContextOn(c, handle, proof);
-  if (!ctx) rejectLine(404, "not_found");
+  if (!ctx) {
+   // The end date can pass while the card is open.
+   const f = await flowOn(c, handle, proof);
+   if (f.kind === "invite" && !await lineInviteJoinOn(c, f.org_id, f.persona)) rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
+   rejectLine(404, "not_found");
+  }
   const { f, account } = ctx;
   const counts = await sendBudgetOn(c, account.id);
   const error = counts.n >= 5 ? "send_locked" : counts.resend_at && Date.now() < counts.resend_at.getTime() ? "resend_wait" : null;
@@ -153,7 +159,7 @@ export async function sendInviteEmailCode(handle: string, proof: BrowserProof, m
   const company = await joinCompanyOn(c, f.org_id);
   const joinIdentity = await inviteJoinPlaceOn(c, f, ctx.invitation.lease_id);
   const emailCode = await emailCodeViewOn(c, f, account);
-  const view = { lineJoin: true as const, verified: true, company, joinIdentity, emailCode };
+  const view = { lineJoin: true as const, verified: true, company, joinIdentity, emailCode, shownTerms: await shownTerms() };
   return { ctx, id, message: joinCodeMessage(account.email, code, company), view } as const;
  });
  if ("error" in prepared) rejectLine(429, prepared.error!);
@@ -185,7 +191,7 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
   const { f, account, mfa, invitation } = ctx;
   const fail = async (error: string, status = 401) => {
    await auditEmailCodeOn(c, f, account.id, account.email, "plt59_email_failure", error);
-   return { error, status } as const;
+   return { error, status, company: undefined } as const;
   };
   if (input.orgId && input.orgId !== f.org_id || input.contactId && input.contactId !== f.contact_id
    || input.email && normalizeEmail(input.email) !== normalizeEmail(account.email)) return fail("account_mismatch",409);
@@ -202,6 +208,12 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
   // Do not record wrong attempts or consume the challenge on an unticked card.
   if (input.portalConsent !== "true") return fail("consent_required",403);
   const matches = joinCodeMatches(row, input.emailCode ?? "", row.code_hash);
+  // Only after the right code. Nothing is written, not even in the inviting company's record, and the code stays good.
+  if (matches) {
+   const refuse = async (error: "cannot_join" | "contact_company") => ({ error, status: 409, company: await joinCompanyOn(c, f.org_id) } as const);
+   if (await waitsForAnotherInvitationOn(c, account.id, f.contact_id)) return refuse("cannot_join");
+   if (await tenantHereAlreadyOn(c, f.org_id, account.id, f.contact_id)) return refuse("contact_company");
+  }
   let factor = !mfa.required;
   if (matches && !factor && mfa.enabled && mfa.secret && input.secondFactor) {
    // One count per person with the web sign-in. While they wait, no authenticator code is read.
@@ -231,6 +243,6 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
   } catch { /* No credentials, raw errors or addresses in fallback logs. */ }
   throw error;
  });
- if (result && "error" in result) throw new LineError(result.status, result.error);
+ if (result && "error" in result) throw new LineError(result.status, result.error, result.company);
  return result;
 }

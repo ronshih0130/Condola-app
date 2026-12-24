@@ -30,9 +30,9 @@ function receiptDb(t: TestContext) {
     tax_id: "04595257", phone_e164: "+12025550100", address: "測試地址", qualification_attested_at: day,
     seal_file_id: randomUUID(), vendor_code: "J511" };
   const ticket = { id: randomUUID(), org_id, assigned_vendor_contact_id: profile.contact_id, status: "closed",
-    title: "水電維修", work_address: "測試工地", ticket_number: "1001",
+    work_address: "測試工地", ticket_number: "1001",
     final_cost_minor: "80000", type_fields: { pricing: { mode: "lump_sum" } } };
-  const grant = { id: randomUUID(), org_id, ticket_id: ticket.id, vendor_profile_id: profile.id,
+  const grant = { id: randomUUID(), org_id, job_id: randomUUID(), ticket_id: ticket.id, vendor_profile_id: profile.id,
     buyer_selection: { kind: "company", name: "測試買方", address: "測試地址", tax_id: "04595257" } };
   let seal: Buffer = readFileSync("public/favicon-32x32.png");
   const issued_at = day + " 10:00:00+00";
@@ -95,6 +95,9 @@ function receiptDb(t: TestContext) {
       }
       return reply(...rows);
     }
+    // VEN-01: the row is named by what staff shared of the repair.
+    if (sql.includes("AS vendor_link")) return reply({ feature_flags: { vendor_link: true }, vendor_link: { enabled: true, allowed_org_ids: [org_id] } });
+    if (sql.includes("j.shared_description")) return reply({ id: grant.job_id, shared: "水電維修", category: "plumbing" });
     if (sql === "ROLLBACK") rollbacks++;
     if (sql === "COMMIT" || sql === "ROLLBACK") { tx.clear(); stages.clear(); return reply(); }
     if (/^(BEGIN|SET LOCAL|SELECT set_config|SELECT key FROM platform_settings)/.test(sql)

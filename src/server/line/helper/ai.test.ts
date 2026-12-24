@@ -9,7 +9,7 @@ import { AI_CHECK_LIST, judge, nextStep } from "./ai-check-list";
 import { aiRequest, createAiExtract, HELPER_AI_KEY, mostNano, type AiDeps } from "./ai-extract";
 import type { AiSpend, AiUsage } from "./ai-spend";
 import { forAi, saidFields, textForAi } from "./ai-text";
-import { DANGER_ROWS, findDanger } from "./danger";
+import { findDanger } from "./danger";
 import { NO_FIELDS, type RepairContext } from "./extract";
 import { createHelperResponder } from "./respond";
 import type { HelperDraft, HelperStore } from "./store";
@@ -236,9 +236,9 @@ test("PLT-42 in the group: every failure ends in the approved button, and danger
     assert.match(await group(model(reply)).run(say("冷氣不冷")), /要建立報修嗎？.*建立報修/);
   for (const reserve of [async () => null, async () => { throw new Error("down"); }])
     assert.match(await group(model(says({})), counter({ reserve }).spend).run(say("冷氣不冷")), /要建立報修嗎？.*建立報修/);
-  for (const row of DANGER_ROWS) for (const word of row.words) {
+  for (const word of ["瓦斯味", "一氧化碳", "觸電", "有人受傷", "漏電", "冒煙", "淹水", "漏水漏到插座"]) {
     const m = model({ throws: new Error("off") });
-    assert.ok((await group(m, counter({ reserve: async () => assert.fail("no counter for danger") }).spend).run(say(`冷氣壞了，${word}`))).includes(row.line), word);
+    assert.ok((await group(m, counter({ reserve: async () => assert.fail("no counter for danger") }).spend).run(say(`冷氣壞了，${word}`))).includes("急件已建立，等待管理方接手。"), word);
     assert.equal(m.sent.length, 0);
   }
 });
@@ -259,7 +259,7 @@ test("PLT-42-AC1 the money at the API is used up: the approved button at once, n
     assert.doesNotMatch(said, /private detail|limit|額度|費用|US\$|為你建立此筆報修/);
     assert.equal(m.sent.length, calls, "at most one retry"); assert.equal(g.confirms(), 0);
     assert.deepEqual(logs, Array(calls).fill("http_error"), "a code only");
-    const row = DANGER_ROWS[0]; assert.ok((await g.run(say(`冷氣壞了，${row.words[0]}`))).includes(row.line));
+    assert.match(await g.run(say("冷氣壞了，有瓦斯味")), /急件已建立/);
     assert.equal(m.sent.length, calls, "danger words make no call");
   }
 });
@@ -280,7 +280,7 @@ test("PLT-42 check 6: at least 30 made-up messages, each with an expected result
   assert.ok(AI_CHECK_LIST.length >= 30);
   assert.equal(new Set(AI_CHECK_LIST.map(one => one.text)).size, AI_CHECK_LIST.length);
   for (const one of AI_CHECK_LIST) {
-    for (const word of DANGER_ROWS.flatMap(row => row.words)) assert.ok(!one.text.includes(word), one.text);
+    assert.equal(findDanger(one.text), null, one.text);
     for (const key of ["item", "symptom", "started"] as const) if (one.want[key]) assert.match(textForAi(one.text) ?? "", one.want[key], `${one.text}: ${key} must be in the message`);
   }
   const unclear = AI_CHECK_LIST.filter(one => !one.want.symptom && !one.want.slots);

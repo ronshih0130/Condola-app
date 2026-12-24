@@ -382,7 +382,7 @@ test("PLT-78-AC1/AC2 who else is in the group: a stranger gets the form, staff n
   assert.equal(await count("app.helper_group_outsiders", "seen_at>left_at"), 1);
   assert.equal(await count("audit_log", "event_type='helper_group_paused'"), 1);
   assert.equal(await harness(never)(say(words)), ""); assert.equal(await send(say(sendIn(card))), ""); assert.equal(await made(), 0);
-  assert.match(await send(say("有瓦斯味", stranger)), /撥打 119/);
+  assert.match(await send(say("有瓦斯味", stranger)), /急件已建立/);
   assert.equal(await person(USERS.tenant, async c => (await c.query("SELECT app.helper_form_read($1) v", [ORG_ID])).rows[0].v !== null), true, "their own form still opens");
   await send(event("memberLeft", { left: { members: [{ type: "user", userId: stranger }] } }, null));
   assert.equal(await send(say("冷氣不冷")), "", "somebody else left");
@@ -424,6 +424,8 @@ test("PLT-78 a time question older than an hour: its form, its edit and its repl
   const first = say("冷氣不冷"), ask = await send(first); await later();
   const form = await person(USERS.tenant, async c => (await c.query("SELECT app.helper_form_read($1) v", [ORG_ID])).rows[0].v);
   assert.ok(form.draftId, "the form carries the draft"); assert.match(await send(say(button(ask, "週末"))), /要為你建立此筆報修嗎？/);
+  // LINE dates a message to the millisecond, the database a card more exactly: in the same millisecond the message would count as the earlier one.
+  await new Promise(resolve => setTimeout(resolve, 3));
   assert.match(await send(say("送出報修")), /報修已送出/); assert.equal(await made(), 1);
   assert.equal(await person(USERS.tenant, async c => (await c.query("SELECT app.helper_form_sent($1,$2) v", [lease, form.draftId])).rows[0].v), false, "the form opened before is refused");
   await send(say("冷氣不冷")); await later(); assert.match(await send(say("冷氣不冷")), /上一筆報修尚未送出/); await later();

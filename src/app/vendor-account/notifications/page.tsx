@@ -31,7 +31,7 @@ export default async function VendorNotificationsPage({ searchParams }: { search
     <VendorNotificationsContent credential={access.credential} scope={scope} locale={locale} cursor={query.cursor} />
   </Suspense>;
   return <VendorShellV3 locale={locale} name={scope.name} company={scope.company} notifications>
-    <NotificationStyles />{!query.denied && !query.busy && <NotificationPreferencesPanel key={scope.orgId} locale={locale} orgId={scope.orgId} persona="vendor" />}{body}
+    <NotificationStyles />{!query.denied && !query.busy && <NotificationPreferencesPanel key={scope.orgId} locale={locale} orgId={scope.orgId} persona="vendor" lineHref={`/v/liff?org=${encodeURIComponent(scope.orgId)}`} />}{body}
   </VendorShellV3>;
 }
 

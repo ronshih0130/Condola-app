@@ -6,6 +6,7 @@ import { expireLeases } from "@/server/lease-expiry";
 import { purgeHelper } from "@/server/line/helper/purge";
 import { expireLineRecords } from "@/server/line/retention";
 import { runDueIdDocuments } from "@/server/id-docs";
+import { sweepVendorPhotos } from "@/server/b097-vendor-photos";
 
 export const dynamic = "force-dynamic";
 
@@ -58,6 +59,8 @@ export async function POST(request: Request) {
     logServerError("purge-id-documents", error);
     return NextResponse.json({ error: "purge_failed" }, { status: 500 });
   } finally {
+    // VEN-29-AC4a, after the work above, also when that failed: photos of finished work that no report sent, once the vendor's job has ended. At most 200 a run. It never throws.
+    if (!dryRun && params.get("maintenance") === "1") await sweepVendorPhotos();
     // Last, so it cannot delay the work above, and also when that failed. It never throws.
     if (!dryRun && params.get("maintenance") === "1") await expireLineRecords();
   }
