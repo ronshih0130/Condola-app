@@ -34,6 +34,7 @@ import { statusKey } from "../ui";
 import { vendorOption } from "../vendor-dispatch";
 import { DispatchLink } from "../v3/m/ops-drawer";
 import { repairLead } from "../v3/tenant/repair";
+import { VendorLineMessageLines } from "../v3/m/vendor-line-message";
 import { PhoneAgreementDialog } from "../v3/vendor/vendor-visit-phone";
 import { RepairPhotosV4, RepairUploadV4 } from "./repair-photos";
 import { SheetV4 } from "./sheet";
@@ -139,12 +140,13 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
       {turn.why ? <p data-testid="ticket-relay-why">{turn.why}</p> : null}{primary}</div>
     {vendor || job || visiting || props.visitFailed ? <section className="b4-turn" aria-label={ops.vendor} data-testid="vendor-dispatch">
       {visitNotice ? <p role="status" data-testid="join-visit-ended">{visitNotice === "vendor" ? plt77.visitVendor : plt77.visitNone}</p> : visiting && turn.visitLine ? <p>{turn.visitLine}</p> : null}
-      <dl className="b4-facts">{fact(ops.vendor, vendor || (visitNotice ? plt77.noVendor : ""))}{fact(plt77.arrival, arrival)}
+      <dl className="b4-facts">{fact(ops.vendor, vendor ? job && !job.revoked && job.vendorHref ? <Link className="b4-lk" href={job.vendorHref} data-testid="vendor-page">{vendor}</Link> : vendor : visitNotice ? plt77.noVendor : "")}{fact(plt77.arrival, arrival)}
         {fact(copy.cost, job?.reported && job.reportedCost && !turn.ended ? money(job.reportedCost) : null, "vendor-reported")}
         {turn.ended && ticket.completed_on ? fact(t("i_repair_completed"), day(ticket.completed_on)) : null}
         {turn.ended && relay?.state === "ready" && relay.view === "estimate" && ticket.final_cost ? <>{fact(t("i_repair_final"), money(ticket.final_cost))}{fact(t("i_repair_bearer"), t(COST_BEARER_KEY[ticket.cost_bearer as keyof typeof COST_BEARER_KEY]))}</> : null}
         {job && !job.revoked ? <>{fact(t("i_vendor_phone"), job.phone)}{fact(ops.window, job.window)}</> : null}</dl>
       {jobLine && running ? <p className="b4-m" data-testid="vendor-job-status">{jobLine}</p> : null}
+      {linked && !turn.declined && job?.lineMessage ? <VendorLineMessageLines locale={locale} message={job.lineMessage} vendor={vendor} /> : null}
       {job?.notificationOff && contactNotificationCopy[locale].off ? <p className="b4-m">{contactNotificationCopy[locale].off}</p> : null}
       {props.reopenedNotes.map(note => <p key={note} className="b4-note" data-testid="reopened-line-note">{note}</p>)}
       {props.visitFailed ? <div role="alert"><p>{vendorVisitCopy.unavailable}</p><Link className="b4-btn" href={page}>{vendorVisitCopy.retry}</Link></div> : null}
@@ -193,7 +195,7 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
         {/* eslint-disable-next-line @next/next/no-img-element -- a short-lived signed URL */}
         <img src={`/api/tickets/photos/${photo.id}`} alt="" /><span>{t("i_repair_photo_alt", { n: index + 1 })}</span></label><a className="b4-lk" href={`/api/tickets/photos/${photo.id}`} target="_blank" rel="noreferrer" aria-label={`${ops.view} ${t("i_repair_photo_alt", { n: index + 1 })}`}>{ops.view}</a></div>)}</fieldset> : null}
       <button className="b4-btn pri wide" type="submit">{share.approve}</button></form></SheetV4>
-    : sheet === "link" && linked ? <SheetV4 title={ops.shareLink} {...sheetProps}><div className="b4-share"><p>{translate(copy, "linkHint", { days: VENDOR_LINK_DAYS })}</p><DispatchLink link={job!.link} shareLabel={ops.shareLink} copyLabel={ops.copyLink} copied={ops.copied} failed={ops.copyFailed} /></div></SheetV4>
+    : sheet === "link" && linked ? <SheetV4 title={ops.shareLink} {...sheetProps}><div className="b4-share"><p>{translate(copy, "linkHint", { days: VENDOR_LINK_DAYS })}</p><DispatchLink quiet={job!.lineMessage === "sent" || job!.lineMessage === "sentFirst"} link={job!.link} shareLabel={ops.shareLink} copyLabel={ops.copyLink} copied={ops.copied} failed={ops.copyFailed} /></div></SheetV4>
     : sheet === "record" ? <SheetV4 title={t("i_repair_history")} {...sheetProps}>{problem}<RecordForm ticket={ticket} currency={currency} canWrite={writes} canPost={can.post} hasExpense={turn.hasExpense} t={t} locale={locale}
       waitingCost={ticket.status !== "cancelled" && job && !job.confirmed && !job.revoked ? Number(job.reportedCost) : 0} /></SheetV4>
     : sheet === "history" ? <SheetV4 title={t("i_repair_timeline")} {...sheetProps}><ul className="b4-list">{detail.comments.filter(entry => entry.status_to).map(entry => <li key={entry.id}><div><b>{entry.author}</b> <span className="b4-m">{day(entry.at)}</span><br />{entry.status_from ? `${t(statusKey(entry.status_from))} → ${t(statusKey(entry.status_to!))}` : t("i_repair_filed")}</div></li>)}</ul></SheetV4>
