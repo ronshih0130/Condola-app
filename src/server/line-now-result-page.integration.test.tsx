@@ -195,17 +195,17 @@ for (const [entry, during] of ENTRIES) {
       await during([lease.contact, t.contact], async () => {
         const all = await everyButton(t);
         assert.equal(all.filter(m => m.next.startsWith("/t/pay?") && !m.next.includes("month=")).length, 2, "two of them name no month");
+        if (terms !== "not accepted yet") await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,now()-interval '1 year','2020-01-01','2020-01-01','portal')", [t.user]);
         for (const m of all) {
-          await db.query("DELETE FROM consents WHERE user_id=$1", [t.user]);
-          if (terms !== "not accepted yet") await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,now()-interval '1 year','2020-01-01','2020-01-01','portal')", [t.user]);
           jar.clear();
           const way = await throughLine(m.link, people.get(t.contact)!, jar);
           assert.ok(way, `${m.name}: the entry goes on`);
           const over = new URL(way, "https://staging.condola.app");
           assert.deepEqual([over.pathname, consentNextPath(over.searchParams.get("next")!, "/t")], ["/consent/portal", m.next], m.name);
-          await agrees(t.user);
-          reads(await opened(m.next), m.says, m.name);
         }
+        // Accepted now, still signed in: the page behind it.
+        await agrees(t.user);
+        for (const m of all) reads(await opened(m.next), m.says, m.name);
       });
     } finally { await t.leave(); }
   });
