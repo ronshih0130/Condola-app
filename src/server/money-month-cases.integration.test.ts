@@ -259,7 +259,7 @@ test("a row of another company never counts, even if one of our rows were linked
   const property = a.home("x7", { unit: { property_id: far.p, label: "C" }, lease: { property_id: far.p } }); a.bill(property); a.report(property, 1);
   const calendar = a.home("x8", { lease: { property_id: far.p } }); a.bill(calendar);
   const bills = a.home("x9"); a.bill(bills); b.bill(bills); b.bill(bills, MONTH, 5, { status: "void", void_reason: "Synthetic" });
-  const ended = a.home("x10", { lease: { status: "ended", end_date: "2026-12-05", moved_out_on: "2026-12-05" } }); a.pay(ended, 12, [[a.bill(ended, MONTH, 12, { status: "paid", paid_minor: 1_200_000 }), 12]]); b.bill(ended);
+  const ended = a.home("x10", { lease: { status: "ended", end_date: "2026-12-05", moved_out_on: "2026-12-05" } }); a.bill(ended, MONTH, 12, { status: "paid", paid_minor: 1_200_000 }); b.bill(ended); // No confirmed payment: only an open bill would make it count.
   const lines = a.home("x11"); b.out.invoice_lines.push({ id: randomUUID(), org_id: OTHER, invoice_id: a.bill(lines), line_no: 2, charge_type: "utility", description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 });
   b.out.invoice_lines.push({ id: randomUUID(), org_id: OTHER, invoice_id: a.bill(lines, MONTH, 1, { status: "void", void_reason: "Synthetic" }), line_no: 2, charge_type: "utility", description: "Synthetic", quantity: 1, unit_amount_minor: 1, amount_minor: 1 });
   const people = a.home("x12"); a.bill(people); b.party(people.l, a.contact("not the tenant"), "primary", { id: "00000000-0000-4000-8000-000000000001" });

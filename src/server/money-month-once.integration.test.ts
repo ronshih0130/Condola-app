@@ -155,8 +155,9 @@ const WRONG: Record<string, { step: Step; kinds: readonly MonthStatement[] }> = 
   "older months of a lease with a report are not read": { step: ["OR i.lease_id = ANY(ARRAY(SELECT r.lease_id FROM report_leases r))", ""], kinds: ["sums", "list"] },
   "the lease of a bill that a report is allocated to is not read": { step: ["SELECT i.lease_id FROM pending_reports p\n", "SELECT i.lease_id FROM (SELECT * FROM pending_reports WHERE false) p\n"], kinds: ["reportList"] },
   "leases with bills in two currencies are not looked for": { step: ["i.currency <> l.currency", "false"], kinds: ["reportSums"] },
-  "an archived room counts": { step: ["ON r.org_id = $1 AND r.archived_at IS NULL", "ON r.org_id = $1"], kinds: ["sums"] },
-  "an archived property counts": { step: ["ON pr.org_id = $1 AND pr.archived_at IS NULL", "ON pr.org_id = $1"], kinds: ["sums"] },
+  "an archived room counts": { step: ["(r.archived_at IS NULL OR", "(true OR"], kinds: ["sums"] },
+  "an archived property counts": { step: ["(pr.archived_at IS NULL OR", "(true OR"], kinds: ["sums"] },
+  "a month of an ended lease goes with its archived property": { step: ["pr.archived_at IS NULL OR t.lease_status IN ('ended','terminated','cancelled')", "pr.archived_at IS NULL"], kinds: ["sums"] },
   "the day of the home's property decides, not of the lease's": { step: ["CASE WHEN t.lease_property_id = pr.id THEN pr.timezone ELSE lp.timezone END", "pr.timezone"], kinds: ["sums"] },
   "a whole home with rooms counts": { step: ["WHERE rx.org_id = $1 AND rx.archived_at IS NULL", "WHERE false"], kinds: ["sums"] },
   "a report's own shares are not looked at": { step: ["pa WHERE pa.org_id = $1)\n), selected_bill_facts", "pa WHERE false)\n), selected_bill_facts"], kinds: ["reportList"] },
@@ -164,16 +165,24 @@ const WRONG: Record<string, { step: Step; kinds: readonly MonthStatement[] }> = 
   "the tenant is any person of the lease": { step: ["AND lp.role = 'primary'", ""], kinds: ["list"] },
 };
 const WRONG_ENDED: typeof WRONG = {
+  "what was received on an ended lease does not count": { step: [" OR coalesce(a.confirmed, 0) > 0)\n", ")\n"], kinds: ["sums"] },
+  "what was received before a write-off does not count": { step: ["CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received", "0 AS received"], kinds: ["sums"] },
+  "what was received on a voided bill counts": { step: ["CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received", "coalesce(a.confirmed, 0) AS received"], kinds: ["sums"] },
   "a stopped bill of another month counts": { step: ["AND i.period_start >= $2::date AND i.period_start < ($2::date + interval '1 month')::date OFFSET 0) i ON", "OFFSET 0) i ON"], kinds: ["list"] },
   "a bill that is paid can still be collected": { step: ["i.status IN ('open','partially_paid') AND i.balance_minor > 0 AND i.total_minor > 0\n     AND i.period_start IS NOT NULL AND date_trunc", "i.status <> 'draft' AND i.total_minor > 0\n     AND i.period_start IS NOT NULL AND date_trunc"], kinds: ["list"] },
-  "an ended lease shows its paid months": { step: ["AND x.period_start IS NOT NULL AND", "OR x.period_start IS NOT NULL AND"], kinds: ["sums"] },
+  "a bill of an ended lease that is only marked as paid counts": { step: ["AND x.period_start IS NOT NULL AND", "OR x.period_start IS NOT NULL AND"], kinds: ["sums"] },
   "a report on the lease does not keep its bill from being stopped": { step: ["WHERE sp.org_id = $1 AND sp.status = 'submitted'", "WHERE false"], kinds: ["list"] },
+};
+/** Without lease_end_invoices. */
+const WRONG_OFF: typeof WRONG = {
+  "what an ended lease still owes counts": { step: ["OR e.lease_status IN ('ended','terminated','cancelled') THEN", "THEN"], kinds: ["sums"] },
+  "the written-off part counts": { step: ["CASE WHEN i.status = 'written_off' OR", "CASE WHEN"], kinds: ["sums"] },
 };
 
 test("random companies: the same sums to the cent, rows, order and reports as before, for staff", async (t) => {
   const seed = process.env.MONEY_MONTH_SEED ? Number(process.env.MONEY_MONTH_SEED) : 812_1223; let state = seed, count = 0;
   const pick = (n: number) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor(state / 65536) % n; }, one = <T>(from: readonly T[]) => from[pick(from.length)];
-  const told = new Map([...Object.keys(WRONG), ...Object.keys(WRONG_ENDED)].map((name) => [name, 0])), met = { bills: 0, reports: 0, stopped: 0, currencies: 0, unavailable: 0, ended: 0 }, slowest = { before: 0, now: 0 };
+  const told = new Map([...Object.keys(WRONG), ...Object.keys(WRONG_ENDED), ...Object.keys(WRONG_OFF)].map((name) => [name, 0])), met = { bills: 0, reports: 0, stopped: 0, currencies: 0, unavailable: 0, ended: 0 }, slowest = { before: 0, now: 0 };
   // Every row of the random companies: written as lists, one statement for each table.
   const rows = async (table: string, columns: string, list: unknown[]) => { if (list.length) await q(`INSERT INTO ${table}(${columns}) SELECT ${columns} FROM jsonb_populate_recordset(NULL::${table},$1::jsonb)`, [JSON.stringify(list)]); };
   for (let round = 0; round < 24; round++) {
@@ -242,7 +251,7 @@ test("random companies: the same sums to the cent, rows, order and reports as be
         for (let row = reports[2], n = 0; row && n < 3; n++) { const next = await same("reportList", [...base, row.attachment === "other" ? 0 : 1, row.submittedAt, row.id, 3]); row = next[2]; }
         for (const row of [list[1], list[list.length - 1]]) if (row) await same("place", [...base, row.leaseId]);
         await same("place", [...base, randomUUID()]);
-        for (const [name, { step: [from, to], kinds }] of Object.entries(way === "on" ? { ...WRONG, ...WRONG_ENDED } : WRONG)) for (const { kind, values, old } of all.filter((x) => kinds.includes(x.kind))) {
+        for (const [name, { step: [from, to], kinds }] of Object.entries(way === "on" ? { ...WRONG, ...WRONG_ENDED } : { ...WRONG, ...WRONG_OFF })) for (const { kind, values, old } of all.filter((x) => kinds.includes(x.kind))) {
           if (told.get(name)! > 3) break; // Noticed often enough: the time goes to the others.
           const wrong = NOW[way][kind].replaceAll(from, to); assert.notEqual(wrong, NOW[way][kind], `${name}: nothing to change in ${kind}`);
           if (!isDeepStrictEqual(await ask(wrong, values), old)) told.set(name, told.get(name)! + 1);
