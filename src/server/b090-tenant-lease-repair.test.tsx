@@ -380,6 +380,7 @@ function repairRouteMocks(state: RepairState) {
     "../../../server/types": {},
     "../../repair-thread": { RepairThread: (p: { ticketId: string; comments: { id: string }[]; photos: { id: string }[]; allowInternal: boolean; returnTo: string }) =>
       <i data-stub="thread" data-ticket={p.ticketId} data-comments={p.comments.map(c => c.id).join(",")} data-photos={p.photos.map(f => f.id).join(",")} data-internal={String(p.allowInternal)} data-return={p.returnTo} /> },
+    "../../../server/brand-v4": { pageBrandV4: async () => false }, "../../v4/tenant-repair-route": {}, // 4.0 has its own test
     "../../ui": { ErrorBanner: ({ error }: { error?: string }) => error ? <div data-stub="error-banner">{error}</div> : null },
     "./repair": repairComponents,
   };
