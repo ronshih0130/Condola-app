@@ -19,6 +19,7 @@ import { tenantShellCurrent } from "../components/v3/tenant/shell";
 import { homeRepairStep } from "./b090-tenant-home-rules";
 import * as repairRules from "./repair-rules";
 import { repairStage, repairSteps, tenantLeaseTerms, tenantLeaseView, tenantRepairView, type TenantRepairProgress } from "./b090-tenant-lease-repair";
+import type { TenantVisit, TimeState } from "./b088-visit-rules";
 import type { Session } from "./types";
 
 // B-090 slice 3 re-land (PENDING-RON PR-043): RT-REPAIR (TEN-56-AC4/AC5, read part) and RT-LEASE (TEN-57-AC1, read part).
@@ -235,6 +236,40 @@ test("RT-REPAIR list: the RT-HOME card per repair (報修・{title}, step badge,
   assert.doesNotMatch(unknown, /t-rp-badge/, "no badge rather than a guessed one");
 });
 
+test("after-start 12/24: the list's badge is the step that the repair's own page marks", () => {
+  const badge = (status: string, state?: TimeState) => {
+    const row = rows[0];
+    const out = renderToStaticMarkup(<TenantRepairListV3 repairs={[{ id: row.id, number: row.number, title: row.title, category: row.category, stage: repairStage(status) }]}
+      visits={state ? [{ ticketId: row.id, state } as TenantVisit] : []} locale="zh-TW" notices={null} empty={{ title: "", hint: "" }} newForm={null} />);
+    return out.match(/<span class="t-rp-badge"[^>]*>([^<]+)</)![1];
+  };
+  assert.deepEqual((["agreed", "informed", "waiting", "question", "none", undefined] as const).map(state => badge("assigned", state)),
+    ["約好時間", "約好時間", "約好時間", "約時間・等你確認", "已派工", "已派工"]);
+  assert.equal(badge("open", "agreed"), "約好時間");
+  // Once the work starts, and after it, the time no longer counts.
+  assert.deepEqual(["in_progress", "closed", "cancelled"].map(status => badge(status, "agreed")), ["處理中", "已完成", "已取消"]);
+  // Another tenant's repair: its card says when somebody comes, and its badge says the same.
+  const shared = renderToStaticMarkup(<TenantRepairListV3 repairs={[]} shared={{ items: [{ repairCategory: null, category: "plumbing", stage: "dispatched", steps: [], when: { date: "11/20（五）", time: "10:30" } }], categoryLabel: () => "漏水" }}
+    locale="zh-TW" notices={null} empty={{ title: "", hint: "" }} newForm={null} />);
+  assert.match(shared, /<span class="t-rp-badge">約好時間<\/span>/);
+});
+
+test("after-start 12/24: the visits are read for the open repairs only, and a failed read leaves the list", async t => {
+  const asked: unknown[] = [], logged: unknown[] = [];
+  let fail = false;
+  const { openVisits } = compile(source("src/server/tenant-open-visits.ts"), {
+    "./b088-visit": { tenantVisits: async (_s: Session, lease: string, ids: string[]) => { asked.push([lease, ids]); if (fail) throw new Error("db"); return ids.map(ticketId => ({ ticketId })); } },
+    "./errors": { logServerError: (where: string) => { logged.push(where); } },
+  }) as typeof import("./tenant-open-visits");
+  const repairs = rows.map(r => ({ id: r.id, number: r.number, title: r.title, category: r.category, stage: repairStage(r.status) }));
+  assert.deepEqual(await openVisits(session, "lease-a", { state: "list", repairs, visitsOn: true }), [{ ticketId: ID.open }, { ticketId: ID.assigned }]);
+  assert.deepEqual(await openVisits(session, "lease-a", { state: "list", repairs }), [], "without tenant_visit nothing is read");
+  assert.deepEqual(asked, [["lease-a", [ID.open, ID.assigned]]]);
+  fail = true;
+  assert.deepEqual(await openVisits(session, "lease-a", { state: "list", repairs, visitsOn: true }), []);
+  assert.deepEqual(logged, ["tenant_repair_list_visits"]);
+});
+
 test("G-LOAD / G-ERR: skeletons carry no status, count or amount; errors show the approved pair with 「再試一次」", () => {
   for (const out of [renderToStaticMarkup(<TenantRepairLoading />), renderToStaticMarkup(<TenantLeaseLoading />)]) {
     assert.match(out, /aria-busy="true"/);
@@ -370,6 +405,7 @@ function repairRouteMocks(state: RepairState) {
     // B-088 modules the route imports (used only with tenant_visit ON), loaded only when the route asks for them.
     get "../../../i18n/lanes/brand-v3-tenant-visit"() { return requireHere("../i18n/lanes/brand-v3-tenant-visit"); },
     get "../../../server/b088-visit-rules"() { return requireHere("./b088-visit-rules"); },
+    "../../../server/tenant-open-visits": { openVisits: async () => [] }, // its own test above
     "../../../server/helper-report": { helperTenantAudience: () => false, readHelperForm: () => assert.fail("PLT-60: no draft is read outside the helper test") },
     "../../../server/queries": { tenantLeases: () => assert.fail("PLT-78: only a link from the LINE group reads the leases here") },
     "../../../server/errors": { logServerError: () => {} },

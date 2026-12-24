@@ -4,7 +4,7 @@ import { dictionary, type Locale } from "../../../i18n";
 import { brandV3TenantLeaseRepairCopy } from "../../../i18n/lanes/brand-v3-tenant-lease-repair";
 import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenant-visit";
 import { staffVisitAnswerCopy } from "../../../i18n/lanes/brand-v3-staff-visit-answer";
-import { SLOT_KINDS, type SlotKind } from "../../../server/b088-visit-rules";
+import { SLOT_KINDS, type SlotKind, type TenantVisit, type TimeState } from "../../../server/b088-visit-rules";
 import { formatDate } from "../../../server/format";
 import type { RepairStage, RepairStep, TenantRepairProgress, TenantRepairRow, TenantRepairVisit, TenantSharedRepairRow } from "../../../server/b090-tenant-lease-repair";
 import type { CalendarMode } from "../../../server/types";
@@ -16,6 +16,13 @@ export function repairStageLabel(stage: RepairStage, locale: Locale): string {
   return stage === "cancelled" ? copy.cancelled : copy.steps[stage];
 }
 
+/** The list's badge: the step that the repair's own page marks, so 約好時間 before the work starts, once a time is asked, agreed or announced. */
+function repairBadge(stage: RepairStage, time: TimeState | undefined, locale: Locale): string {
+  return (stage === "reported" || stage === "dispatched") && time && time !== "none" ? scheduledLabel(time, locale) : repairStageLabel(stage, locale);
+}
+const scheduledLabel = (time: TimeState | undefined, locale: Locale) =>
+  time === "question" ? brandV3TenantVisitCopy(locale).scheduledAsk : brandV3TenantLeaseRepairCopy(locale).repair.steps.scheduled;
+
 /** TEN-56-AC4: one sentence on whose turn it is / what happens next, from the ticket status only (PR-042). */
 export function repairLead(stage: RepairStage, locale: Locale, company: string): string {
   return brandV3TenantLeaseRepairCopy(locale).repair.lead[stage].replace("{company}", company);
@@ -26,8 +33,8 @@ export function repairLead(stage: RepairStage, locale: Locale, company: string):
  * No repairs: drawing 08 with today's empty words. Today's 新增報修 form follows (`newForm`, rendered by the route).
  * `shared` (PLT-60-AC14f-4): repairs of the others on the lease, by category, with their steps and agreed visit. They open nothing.
  */
-export function TenantRepairListV3({ repairs, shared, locale, calendar, notices, empty, newForm }: {
-  repairs: TenantRepairRow[]; shared?: { items: TenantSharedRepairRow[]; categoryLabel: (repair: TenantSharedRepairRow) => string };
+export function TenantRepairListV3({ repairs, visits = [], shared, locale, calendar, notices, empty, newForm }: {
+  repairs: TenantRepairRow[]; /** Of the open repairs, for their badges. */ visits?: readonly TenantVisit[]; shared?: { items: TenantSharedRepairRow[]; categoryLabel: (repair: TenantSharedRepairRow) => string };
   locale: Locale; calendar?: CalendarMode; notices: ReactNode; empty: { title: string; hint: string }; newForm: ReactNode;
 }) {
   const copy = brandV3TenantLeaseRepairCopy(locale).repair;
@@ -42,14 +49,14 @@ export function TenantRepairListV3({ repairs, shared, locale, calendar, notices,
     {repairs.map(repair => <div key={repair.id} className="t-rp-card" data-testid={`tenant-repair-${repair.number}`}>
       <div className="t-rp-row">
         <h2>{copy.cardTitle.replace("{title}", repair.title)}</h2>
-        {repair.stage ? <span className="t-rp-badge" data-testid={`tenant-repair-status-${repair.number}`}>{repairStageLabel(repair.stage, locale)}</span> : null}
+        {repair.stage ? <span className="t-rp-badge" data-testid={`tenant-repair-status-${repair.number}`}>{repairBadge(repair.stage, visits.find(v => v.ticketId === repair.id)?.state, locale)}</span> : null}
       </div>
       <Link className="t-rp-text" href={`/t/repair?id=${encodeURIComponent(repair.id)}`}>{copy.viewProgress}</Link>
     </div>)}
     {shared?.items.map((repair, i) => <div key={i} className="t-rp-card" data-testid="tenant-shared-repair">
       <div className="t-rp-row">
         <h2>{copy.cardTitle.replace("{title}", () => shared.categoryLabel(repair))}</h2>
-        {repair.stage ? <span className="t-rp-badge">{repairStageLabel(repair.stage, locale)}</span> : null}
+        {repair.stage ? <span className="t-rp-badge">{repairBadge(repair.stage, repair.when ? "agreed" : undefined, locale)}</span> : null}
       </div>
       {repair.when ? <p>{fill(brandV3TenantVisitCopy(locale).agreed, repair.when)}</p> : null}
       <RepairSteps steps={repair.steps} locale={locale} calendar={calendar ?? "gregorian"} />
@@ -76,8 +83,7 @@ export function visitLead(visit: TenantRepairVisit | undefined, locale: Locale):
 }
 
 function stepLabel(step: RepairStep, visit: TenantRepairVisit | undefined, locale: Locale): string {
-  const copy = brandV3TenantLeaseRepairCopy(locale).repair;
-  return step.id === "scheduled" && step.current && visit?.state === "question" ? brandV3TenantVisitCopy(locale).scheduledAsk : copy.steps[step.id];
+  return step.id === "scheduled" ? scheduledLabel(step.current ? visit?.state : undefined, locale) : brandV3TenantLeaseRepairCopy(locale).repair.steps[step.id];
 }
 
 function RepairSteps({ steps, visit, locale, calendar }: { steps: RepairStep[]; visit?: TenantRepairVisit; locale: Locale; calendar: CalendarMode }) {

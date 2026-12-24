@@ -1,5 +1,6 @@
 import { contactNotificationCopy } from "@/i18n/lanes/notification-center";
 import { dictionary, type T, type Locale } from "@/i18n";
+import { RepairCostCheck } from "@/components/repair-cost-check";
 import { actionAddVendor, actionConfirmVendor, actionDispatchVendor, actionRevokeVendor } from "@/server/actions";
 import { formatDate, moneyLabel } from "@/server/format";
 import type { CalendarMode } from "@/server/types";
@@ -34,6 +35,8 @@ export function VendorDispatch({
   locale,
   calendar,
   lineNotes = [],
+  bookedLine = null,
+  draftId = null,
 }: {
   ticketId: string;
   canDispatch: boolean;
@@ -47,6 +50,10 @@ export function VendorDispatch({
   calendar: CalendarMode;
   /** PLT-55-AC16c: the vendor didn't get the LINE message that this repair was reopened. */
   lineNotes?: readonly string[];
+  /** MGT-218: who pays, once this repair's cost is booked (bookedCostLine). */
+  bookedLine?: string | null;
+  /** The repair's expense while it is a draft, for staff who may open it. Then the cost is booked there and not here. */
+  draftId?: string | null;
 }) {
   const dict = dictionary(locale);
   const sharingCopy = vendorLinkCopy(locale);
@@ -63,8 +70,8 @@ export function VendorDispatch({
       <p className="tiny muted" data-testid="vendor-notify-via">{t("i_vendor_notify_tenant_hint")}</p>
       {job ? (
         <p className="small" data-testid="vendor-job-status">
-          {job.confirmed && job.expenseId
-            ? t("i_vendor_confirmed")
+          {job.confirmed && job.expenseId && bookedLine
+            ? bookedLine
             : job.revoked
               ? t("i_vendor_status_revoked")
               : job.unreachable
@@ -119,29 +126,19 @@ export function VendorDispatch({
           {t("i_vendor_reported")} {moneyLabel(job.reportedCost, currency, locale)}
         </p>
       ) : null}
-      {job?.confirmed && job.expenseId ? (
+      {job?.confirmed && job.expenseId && bookedLine ? (
         <p data-testid="vendor-confirmed">
-          <a href={`/m/expenses/${job.expenseId}`}>{t("i_vendor_confirmed")}</a>
+          <a href={`/m/expenses/${job.expenseId}`}>{bookedLine}</a>
         </p>
       ) : null}
-      {awaiting && canConfirm && job?.cost === "book" ? (
-        <form action={actionConfirmVendor}>
-          <input type="hidden" name="ticketId" value={ticketId} />
-          <input type="hidden" name="jobId" value={job.jobId} />
-          <button className="btn pri" type="submit" data-testid="vendor-confirm">
-            {t("i_vendor_confirm")}
-          </button>
-        </form>
+      {job?.reported && draftId ? (
+        <p data-testid="vendor-draft">
+          {t("i_repair_expense_linked")} <a href={`/m/expenses/${draftId}`}>{t("i_repair_saved_view")}</a>
+        </p>
       ) : null}
-      {awaiting && canConfirm && job?.reportedCost && (job.cost === "payer" || job.cost === "amount") ? (
-        <div className="small" data-testid="vendor-confirm-why">
-          <p>
-            {job.cost === "payer"
-              ? t("i_vendor_confirm_payer", { payer: t(`i_bearer_${job.savedPayer}`) })
-              : t("i_vendor_confirm_amount", { saved: moneyLabel(job.savedCost ?? "0", currency, locale), reported: moneyLabel(job.reportedCost, currency, locale) })}
-          </p>
-          {job.savedCost === "0" ? null : <p>{t("i_vendor_confirm_ways", { reported: moneyLabel(job.reportedCost, currency, locale) })}</p>}
-        </div>
+      {canConfirm && job?.cost === "check" && job.reportedCost && !job.revoked ? (
+        <RepairCostCheck action={actionConfirmVendor} ticketId={ticketId} jobId={job.jobId} savedPayer={job.savedPayer} savedCost={job.savedCost}
+          reportedCost={job.reportedCost} currency={currency} locale={locale} />
       ) : null}
       {job?.linkOpen && canDispatch && !job.confirmed ? (
         <form action={actionRevokeVendor} style={{ marginTop: 8 }}>
