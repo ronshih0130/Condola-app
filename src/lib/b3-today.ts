@@ -309,8 +309,11 @@ export function monthlyBillTotals(rows: BillRow[], defaultCurrency?: string): [s
     .sort(([a], [b]) => a === b ? 0 : a === defaultCurrency ? -1 : b === defaultCurrency ? 1 : a.localeCompare(b));
 }
 export type TodayMonthly = { rows: BillRow[]; month: number; defaultCurrency: string;
-  /** MGT-169-AC5 (R35-TODAY-NOBILL, billing_previews ON): this month has no bill yet; preview = P-ADM / P-ACC get 「預覽帳單」. */
-  noBills?: { preview: boolean } };
+  /** MGT-233-AC2: leases that should have a bill this month and have none. */
+  missing?: number;
+  /** MGT-169-AC5 (R35-TODAY-NOBILL, billing_previews ON): this month has no bill yet; preview = P-ADM / P-ACC get 「預覽帳單」.
+   * MGT-233-AC1: with `leases`, the month has bills and that many leases still have none. */
+  noBills?: { preview: boolean; leases?: number } };
 export function hasMonthlyFigure(data: TodayMonthly | undefined): data is TodayMonthly {
   return data !== undefined && monthlyBillTotals(data.rows).length > 0;
 }

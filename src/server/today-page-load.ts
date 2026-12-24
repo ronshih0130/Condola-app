@@ -25,6 +25,7 @@ import { dashboard } from "./queries";
 import { remindersNamed } from "./reminders-not-sent";
 import { SharedRead, type Answers, type Ask, type ReadSettings } from "./shared-read";
 import { tenantThreadCreateOn } from "./tenant-thread";
+import { LEASES_WITHOUT_BILL_SQL } from "./leases-without-bill";
 import { ENDED_BILLS_SQL, withEndedBills, type EndedBill } from "./today-ended-bills";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns, TODAY_READS, todayAccess, type TodayFigure } from "./today-v3";
 import type { Session } from "./types";
@@ -155,8 +156,10 @@ const MONTH_BILLS_SQL = `SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) AS
    AND (u.rental_mode = 'whole_unit' OR r.id IS NOT NULL OR NOT EXISTS (
      SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.archived_at IS NULL AND u.rental_mode = 'by_room'))
  ORDER BY p.name, u.label, r.label, l.id) b`;
-/** With lease_end_invoices: beside them what leases that are over add to the figure. */
-const MONTH_BILLS_WITH_ENDED_SQL = `SELECT m.bills, (SELECT coalesce(jsonb_agg(to_jsonb(e)), '[]'::jsonb) FROM (${ENDED_BILLS_SQL}) e) AS ended FROM (${MONTH_BILLS_SQL}) m`;
+/** MGT-233: beside them how many leases should have a bill this month and have none. */
+const MONTH_SQL = `SELECT m.bills, (${LEASES_WITHOUT_BILL_SQL}) AS missing FROM (${MONTH_BILLS_SQL}) m`;
+/** With lease_end_invoices: also what leases that are over add to the figure. */
+const MONTH_WITH_ENDED_SQL = `SELECT m.bills, (${LEASES_WITHOUT_BILL_SQL}) AS missing, (SELECT coalesce(jsonb_agg(to_jsonb(e)), '[]'::jsonb) FROM (${ENDED_BILLS_SQL}) e) AS ended FROM (${MONTH_BILLS_SQL}) m`;
 
 const refused = () => new FlowError("errors.forbidden");
 const answer = async <T>(asked: PromiseSettledResult<T>): Promise<T> => { if (asked.status === "rejected") throw asked.reason; return asked.value; };
@@ -214,9 +217,9 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
   const month: Ask<Admission, TodayMonthly> = { ...FIGURE, by: figuresBy,
     ask: ({ period, currency }) => {
       if (!period || !currency) throw new Error("Missing monthly context");
-      return { sql: gate.state === "ready" && leaseEndSwitchOn(gate.switches) ? MONTH_BILLS_WITH_ENDED_SQL : MONTH_BILLS_SQL, values: [org] };
+      return { sql: gate.state === "ready" && leaseEndSwitchOn(gate.switches) ? MONTH_WITH_ENDED_SQL : MONTH_SQL, values: [org] };
     },
-    from: (row: { bills: (BillRow & { lease_id: string })[]; ended?: EndedBill[] }, { period, currency }) => ({ rows: row.ended ? withEndedBills(row.bills, row.ended) : row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) };
+    from: (row: { bills: (BillRow & { lease_id: string })[]; missing: number; ended?: EndedBill[] }, { period, currency }) => ({ missing: row.missing, rows: row.ended ? withEndedBills(row.bills, row.ended) : row.bills, month: Number(period!.slice(5)), defaultCurrency: currency! }) };
 
   /** The small numbers. Refused or switched off is decided here, exactly as each reader decides it.
    * `repairIds`: the repairs whose titles are still to be read, or null. */

@@ -1,0 +1,124 @@
+// MGT-233-AC4: 今天 and the bill preview give the same number of leases without a bill, for one company with every kind of lease, on both ways
+// 今天 is read. A cloned disposable database, synthetic data only.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { decisionSession } from "./b062-owner-payments.test.fixture";
+import { enableFullBillForTest } from "./fixtures/j32-full-bill";
+import { USERS } from "./ids";
+import { readFullBillPreview } from "./j32-full-bill-preview";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import { inRequest } from "./test-request-cache";
+import { readTodayPage } from "./today-page-load";
+import { readTodayMonthlyTurn } from "./today-v3";
+import type { Session } from "./types";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+const ORG = randomUUID(), OTHER = randomUUID(), EMPTY = randomUUID(), ORGS = [ORG, OTHER, EMPTY];
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined, db: Client;
+let days: { month: string; first: string; last: string; before: string; next: string };
+const q = async <T extends object = { id: string }>(sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as T[];
+const flag = async (key: string, on: boolean) => {
+  await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',to_jsonb($2::text[]))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, ORGS]);
+  await q("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=ANY($1::uuid[])", [ORGS, key, on]);
+};
+
+test.before(async () => {
+  clone = await cloneTestDatabase(); db = new Client({ connectionString: clone.url }); await db.connect();
+  for (const id of ORGS) {
+    await q("INSERT INTO organizations(id,name,country_code,default_currency,timezone,environment) VALUES($1,'Synthetic','TW','TWD','Asia/Taipei','live')", [id]);
+    await q("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'admin','active'),($1,$3,'manager','active')", [id, USERS.admin, USERS.manager]);
+  }
+  for (const key of ["brand_v2", "brand_v3", "today_home", "today_dash", "lease_end_invoices", "billing_previews"]) await flag(key, true);
+  await enableFullBillForTest(db, ORG, [OTHER, EMPTY]);
+  days = (await q<typeof days>(`SELECT to_char(d,'YYYY-MM') AS month, d::text AS first, (d+interval '1 month - 1 day')::date::text AS last,
+    (d-1)::text AS before, (d+interval '1 month')::date::text AS next FROM (SELECT date_trunc('month',current_date)::date AS d) t`))[0];
+});
+test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
+
+type Lease = { id: string; property: string; contact: string | null };
+async function lease(extra: { org?: string; start?: string; status?: string; rent?: number; frequency?: string; currency?: string; payer?: boolean; deposit?: number } = {}): Promise<Lease> {
+  const org = extra.org ?? ORG, currency = extra.currency ?? "TWD";
+  const property = (await q("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW',$3,'Asia/Taipei') RETURNING id::text", [org, `Synthetic ${randomUUID().slice(0, 8)}`, currency]))[0].id;
+  const unit = (await q("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'3F','whole_unit') RETURNING id::text", [org, property]))[0].id;
+  const id = (await q(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor,rent_frequency,deposit_amount_minor)
+    VALUES($1,$2,$3,$3,$4,'imported',$5,'2099-12-31',$6,$7,$8,$9) RETURNING id::text`, [org, property, unit, extra.status ?? "active", extra.start ?? "2025-01-01", currency, extra.rent ?? 1_200_000, extra.frequency ?? "monthly", extra.deposit ?? 0]))[0].id;
+  if (extra.payer === false) return { id, property, contact: null };
+  const contact = (await q("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true) RETURNING id::text", [org]))[0].id;
+  await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [org, id, contact]);
+  return { id, property, contact };
+}
+async function bill(of: Lease, extra: { org?: string; charge?: string; month?: string; status?: string } = {}) {
+  const org = extra.org ?? ORG, first = extra.month ?? days.first, charge = extra.charge ?? "rent";
+  const id = (await q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status) VALUES($1,$2,$3,$4,'TWD',$5::date,$5::date,($5::date+interval '1 month - 1 day')::date,'open') RETURNING id::text`,
+    [org, of.property, of.id, `T-${randomUUID().slice(0, 12)}`, first]))[0].id;
+  await q(`INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor,service_period)
+    VALUES($1,$2,1,$3::charge_type,'Synthetic',1200000,1200000,CASE WHEN $3='rent' THEN daterange($4::date,($4::date+interval '1 month')::date,'[)') END)`, [org, id, charge, first]);
+  if (extra.status) await q("UPDATE invoices SET status=$2::invoice_status WHERE id=$1", [id, extra.status]);
+  return id;
+}
+async function notice(of: Lease, on: string) {
+  await db.query("BEGIN");
+  await q("INSERT INTO app.lease_move_out_notices(org_id,lease_id,current_revision) VALUES($1,$2,1)", [ORG, of.id]);
+  await q(`INSERT INTO app.lease_move_out_notice_versions(org_id,lease_id,revision,status,planned_move_out_on,source,giver_contact_id,giver_side,giver_party_key,notice_on,recorder_user_id)
+    VALUES($1,$2,1,'active',$3,'tenant_app',$4,'tenant','tenant',$3::date-30,$5)`, [ORG, of.id, on, of.contact, USERS.tenant]);
+  await db.query("COMMIT");
+}
+const session = (org = ORG, user: "admin" | "manager" = "admin") => decisionSession(db, USERS[user], "staff", user, org);
+/** What 今天 says, asked both ways; the two must agree. */
+async function today(as: Session) {
+  const page = (await inRequest(() => readTodayPage(as))).monthly, alone = await inRequest(() => readTodayMonthlyTurn(as));
+  assert.ok(page && alone.state === "ready"); assert.equal(alone.data.missing, page.missing, "both ways of reading 今天");
+  assert.deepEqual(alone.data.noBills, page.noBills);
+  return page;
+}
+const LEFT_OUT = ["voided_month", "unsupported_frequency", "unsupported_currency", "zero_rent"];
+
+test("one company with every kind of lease: 今天 counts what the preview would still bill or asks to put right", async () => {
+  const kinds: Record<string, { counts: boolean; make: () => Promise<Lease> }> = {
+    "no bill yet": { counts: true, make: () => lease() },
+    "starts on the month's last day": { counts: true, make: () => lease({ start: days.last }) },
+    "starts next month": { counts: false, make: () => lease({ start: days.next }) },
+    "waits for signatures": { counts: false, make: () => lease({ status: "pending_signature" }) },
+    "moved out last month": { counts: false, make: async () => { const l = await lease(); await q("UPDATE leases SET status='ended',moved_out_on=$2 WHERE id=$1", [l.id, days.before]); return l; } },
+    "announced for last month": { counts: false, make: async () => { const l = await lease(); await notice(l, days.before); return l; } },
+    "moves out this month": { counts: true, make: async () => { const l = await lease(); await notice(l, days.last); return l; } },
+    "billed": { counts: false, make: async () => { const l = await lease(); await bill(l); return l; } },
+    "voided": { counts: false, make: async () => { const l = await lease(); await bill(l, { status: "void" }); return l; } },
+    "written off": { counts: false, make: async () => { const l = await lease(); await bill(l, { status: "written_off" }); return l; } },
+    "billed last month only": { counts: true, make: async () => { const l = await lease(); await bill(l, { month: `${days.before.slice(0, 7)}-01` }); return l; } },
+    "a bill for the deposit only": { counts: true, make: async () => { const l = await lease(); await bill(l, { charge: "deposit" }); return l; } },
+    "paid every three months": { counts: false, make: () => lease({ frequency: "quarterly" }) },
+    "rent 0": { counts: false, make: () => lease({ rent: 0 }) },
+    "in another currency": { counts: false, make: () => lease({ currency: "USD" }) },
+    "nobody to bill": { counts: true, make: () => lease({ payer: false }) },
+    "rent with cents": { counts: true, make: () => lease({ rent: 1_200_050 }) },
+    "deposit still to confirm": { counts: true, make: async () => { const l = await lease({ deposit: 2_400_000 });
+      assert.equal((await q<{ hold: string }>("SELECT deposit_hold AS hold FROM leases WHERE id=$1", [l.id]))[0].hold, "pending"); return l; } },
+  };
+  const made = new Map<string, string>(); let want = 0;
+  const admin = await session();
+  for (const [name, kind] of Object.entries(kinds)) {
+    made.set((await kind.make()).id, name); want += Number(kind.counts);
+    const seen = await today(admin); assert.equal(seen.missing, want, name);
+  }
+  const preview = await inRequest(() => readFullBillPreview(admin, days.month)); assert.ok(preview.state === "ready", preview.state);
+  const toBill = preview.rows.filter(row => row.state !== "generated" && !LEFT_OUT.includes(row.reason ?? "") && !["moved out last month", "announced for last month"].includes(made.get(row.leaseId) ?? ""));
+  assert.deepEqual(toBill.map(row => made.get(row.leaseId)).sort(), Object.entries(kinds).filter(([, kind]) => kind.counts).map(([name]) => name).sort(), "the preview's own rows");
+  assert.equal((await today(admin)).missing, toBill.length);
+  assert.deepEqual((await today(admin)).noBills, { preview: true, leases: want });
+  assert.deepEqual((await today(await session(ORG, "manager"))).noBills, { preview: false, leases: want }, "the manager reads it without the link");
+  for (const on of [false, true]) { await flag("lease_end_invoices", on); assert.equal((await today(admin)).missing, want, `lease_end_invoices ${on}`); }
+  await flag("billing_previews", false); assert.equal((await today(admin)).noBills, undefined); await flag("billing_previews", true);
+});
+test("another company's leases never count; two bills for one lease count once; all billed says nothing", async () => {
+  const admin = await session(OTHER); const one = await lease({ org: OTHER }), two = await lease({ org: OTHER });
+  assert.equal((await today(admin)).missing, 2); assert.deepEqual((await today(admin)).noBills, { preview: true }, "no bill at all: the older sentence");
+  await bill(one, { org: OTHER }); await bill(one, { org: OTHER, charge: "utility" });
+  assert.deepEqual((await today(admin)).noBills, { preview: true, leases: 1 });
+  await bill(two, { org: OTHER }); const done = await today(admin);
+  assert.deepEqual([done.missing, done.noBills], [0, undefined]);
+  assert.equal((await today(await session(EMPTY))).missing, 0);
+});

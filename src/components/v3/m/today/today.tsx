@@ -208,7 +208,7 @@ export function waitingParties(copy: ReturnType<typeof brandV3TodayCopy>, waitin
 }
 export function ConfirmedBills({ data, locale }: { data: TodayMonthly; locale: Locale }) {
   const copy = brandV3TodayCopy(locale);
-  return <div className="v3-today-monthly" data-testid="today-monthly">{monthlyBillTotals(data.rows, data.defaultCurrency).map(([currency, sum]) => {
+  return <div className="v3-today-monthly" data-testid="today-monthly">{monthlyBillTotals(data.rows, data.defaultCurrency).map(([currency, sum], at) => {
     const percent = sum.due > BigInt(0) ? Number(sum.received * BigInt(100) / sum.due) : undefined;
     const zero = sum.received === BigInt(0);
     const progress = translate(copy, zero || percent === undefined ? "billProgressWithoutPercent" : "billProgress", {
@@ -217,10 +217,19 @@ export function ConfirmedBills({ data, locale }: { data: TodayMonthly; locale: L
     return <section className="card v3-today-bills" key={currency} data-testid="confirmed-bills" data-currency={currency}>
       <div><h2>{translate(copy, "confirmedBills", { month: data.month })}</h2>
         <p className={`v3-today-amount${zero ? " v3-today-amount-empty" : ""}`}>{zero ? copy.noConfirmed : moneyLabel(sum.received.toString(), currency, locale)}</p>
+        {at === 0 && <MissingBills data={data} locale={locale} />}
         <Link href="/m/rent">{copy.source}</Link></div>
       <div>{percent !== undefined && <progress value={Math.max(0, Math.min(100, percent))} max={100} aria-label={progress} />}<p>{progress}</p></div>
     </section>;
   })}</div>;
+}
+/** MGT-233-AC1: the month has bills, and this many leases still have none; the same switch and the same link as NoBills. */
+export function MissingBills({ data, locale, link }: { data: TodayMonthly; locale: Locale; link?: string }) {
+  const leases = data.noBills?.leases;
+  if (!leases) return null;
+  const copy = mgt169Copy(locale);
+  return <p className="v3-today-missing" data-testid="today-missing-bills">{fill(leases === 1 ? copy.todayMissingOne : copy.todayMissing, { month: data.month, n: leases })}
+    {data.noBills?.preview && <> <Link className={link} href={BILLS_PATH} data-testid="today-preview-bills">{copy.previewLink}</Link></>}</p>;
 }
 /** R35-TODAY-NOBILL (MGT-169-AC5): with no bill yet this month the large-number block says so; no NT$0 and no progress
  * bar. Only roles that can generate bills (P-ADM, P-ACC) get the 「預覽帳單」 text link to R1-BILL; no 今天 row is added. */

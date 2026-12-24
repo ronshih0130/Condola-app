@@ -239,12 +239,14 @@ export async function generateBills(input: Session, form: { month: unknown; entr
   return { month, outcomes };
 }
 
-export type TodayBillsNotice = { preview: boolean };
+export type TodayBillsNotice = { preview: boolean; leases?: number };
 /** R35-TODAY-NOBILL: the current month has active leases on the rent roll but no bill yet. P-ADM / P-ACC
- * (stmt.generate) also get 「預覽帳單」. Absent when billing_previews is OFF, so 今天 is unchanged. */
+ * (stmt.generate) also get 「預覽帳單」.
+ * MGT-233-AC1: once the month has a bill, how many leases still have none. Absent when billing_previews is OFF, so 今天 is unchanged. */
 export async function todayBillsNotice(session: Session, monthly: TodayMonthly, lookup?: Lookup): Promise<TodayBillsNotice | undefined> {
   const rows: unknown[] = monthly.rows;
-  if (hasMonthlyFigure(monthly) || !rows.some(row => !!(row as { lease_id?: string | null }).lease_id)) return undefined;
+  const leases = hasMonthlyFigure(monthly) ? monthly.missing ?? 0 : undefined;
+  if (leases === 0 || (leases === undefined && !rows.some(row => !!(row as { lease_id?: string | null }).lease_id))) return undefined;
   if (!(await billPreviewEnabledForOrg(session.orgId, lookup))) return undefined;
-  return { preview: session.kind === "staff" && can(session, "stmt.generate") };
+  return { preview: session.kind === "staff" && can(session, "stmt.generate"), ...(leases ? { leases } : {}) };
 }

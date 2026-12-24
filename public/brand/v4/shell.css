@@ -309,6 +309,7 @@ body:has(> [data-brand-v4], .signup-v3 > [data-brand-v4]) { background:var(--c-s
 .b4.b4.b4.b4 .b4-today .b4-fold > summary { display:flex; justify-content:space-between; gap:12px; }
 .b4.b4.b4.b4 .b4-today .b4-fold > .b4-list { margin-bottom:16px; }
 .b4.b4.b4.b4 .b4-today a.b4-month { color:inherit; text-decoration:none; }
+.b4.b4.b4.b4 .b4-today .v3-today-missing { margin-top:-16px; }
 .b4.b4.b4.b4 .b4-today .v3-today-snoozed { padding:0; border-top:0; }
 .b4.b4.b4.b4 .b4-today .b4-more { margin-right:20px; }
 .b4.b4.b4.b4 .b4-today > .b4-keep:empty { display:none; }

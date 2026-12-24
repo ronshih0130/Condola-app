@@ -6,7 +6,7 @@ import { hasMonthlyFigure, monthlyBillTotals, type TodayMonthly, type TodaySourc
 import { moneyLabel } from "@/server/format";
 import type { SetupProgress } from "@/server/onboarding-progress";
 import type { Session } from "@/server/types";
-import { NoBills, setupOnlyRemaining, snoozedRows, waitLabel } from "../v3/m/today/today";
+import { MissingBills, NoBills, setupOnlyRemaining, snoozedRows, waitLabel } from "../v3/m/today/today";
 import { SignupNotice } from "../v3/m/today/signup-notice";
 import { SnoozedList, SnoozeProvider } from "../v3/m/today/snooze";
 import { TodayGroupV4 } from "./today-group";
@@ -56,9 +56,10 @@ export function TodayV4({ session, turns, monthly, query, monthlyFailed = false,
     {unread ? <Retry source="setup" text={old.setupFailed} label={old.retry} /> : null}
     {view.othersCount ? <details className="b4-fold" data-testid="b4-today-others"><summary>{copy.waiting}{partial ? null : <> <span className="b4-m num">{translate(copy, "items", { count: view.othersCount })}</span></>}</summary>
       <ul className="b4-list">{view.others.map(line => <li key={line.key} data-turn-kind={line.kind}><Link className="b4-today-row" href={line.href}><b>{line.title}</b>{line.detail ? <><br /><span className="b4-m">{line.detail}</span></> : null}</Link><span className="b4-m">{line.wait}</span></li>)}</ul>{whole(view.othersAll)}</details> : null}
-    {hasMonthlyFigure(monthly) ? monthlyBillTotals(monthly.rows, monthly.defaultCurrency).map(([currency, sum]) => <Link key={currency} className="b4-month" href="/m/rent" data-testid="confirmed-bills" data-currency={currency}>
+    {hasMonthlyFigure(monthly) ? <>{monthlyBillTotals(monthly.rows, monthly.defaultCurrency).map(([currency, sum]) => <Link key={currency} className="b4-month" href="/m/rent" data-testid="confirmed-bills" data-currency={currency}>
         <span>{translate(copy, "confirmed", { month: monthly.month })} {sum.received === BigInt(0) ? old.noConfirmed : <b className="num">{moneyLabel(sum.received.toString(), currency, locale)}</b>}</span>
-        <span className="b4-m num">{translate(copy, "due", { amount: moneyLabel(sum.due.toString(), currency, locale) })}</span></Link>)
+        <span className="b4-m num">{translate(copy, "due", { amount: moneyLabel(sum.due.toString(), currency, locale) })}</span></Link>)}
+        <MissingBills data={monthly} locale={locale} link="b4-lk" /></>
       : noBills ? <div className="b4-keep"><NoBills month={noBills.month} preview={noBills.preview} locale={locale} /></div>
       : monthlyFailed ? <Retry source="monthly" text={translate(old, "sourceFailed", { item: t("i_invoice") })} label={old.retry} /> : null}
     {snoozeOn && !(partial && !collapsed.length) ? <div className="b4-keep"><SnoozeProvider><SnoozedList rows={collapsed} count={translate(snooze, "collapsed", { count: collapsed.length })} copy={snooze} failed={turns.snoozes?.state === "unavailable"} /></SnoozeProvider></div> : null}
