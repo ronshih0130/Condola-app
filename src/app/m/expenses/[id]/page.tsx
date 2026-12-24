@@ -8,13 +8,16 @@ import { lateMoneyText } from "@/i18n/lanes/brand-v3-late-payment";
 import { expenseCorrectStaffCopy } from "@/i18n/lanes/brand-v3-expense-correct-staff";
 import { fill, taipowerCopy } from "@/i18n/lanes/brand-v3-taipower";
 import { ExpenseForm } from "@/components/expense-form";
+import { OwnerPartField } from "@/components/repair-cost-check";
 import { SettleCorrection } from "@/components/v3/m/expenses/correct-form";
 import { ErrorBanner, PageHeader, expenseCategoryKey, expenseStatusClass, expenseStatusKey } from "@/components/ui";
 import { brandV3ReadForOrg } from "@/server/brand-v3";
 import { actionSettleCorrection } from "@/server/expense-correction-action";
 import { correctionText } from "@/server/expense-correction-view";
 import { taipeiToday } from "@/server/money";
+import { COST_BEARER_KEY } from "@/lib/repair-labels";
 import { can } from "@/server/perms";
+import { BOOKED_STATUSES } from "@/server/repair-cost-rules";
 import { readExpenseCorrections } from "@/server/statement-corrections";
 import { ExpenseIncluded } from "@/components/v3/m/expenses/included";
 import { readExpensesLeft } from "@/server/report-left-over";
@@ -60,12 +63,20 @@ export default async function ExpenseDetailPage({
   const reported = said.reported !== null && ["approved", "posted"].includes(row.status) && Number(row.amount_minor) > 0;
   const editable = row.status !== "void" && !row.month_closed;
   const canApprove = expenseCanBeApproved(row.status) && !row.month_closed;
+  // MGT-218: until it is booked, the repair decides who pays. Of a split cost the expense is the owner's part.
+  const booked = BOOKED_STATUSES.includes(row.status), payer = booked ? row.bill_to : row.repair_payer ?? row.bill_to;
+  const money = (minor: string) => moneyLabel(minor, row.currency, session.locale);
+  const differs = !booked && row.repair_cost != null && Number(row.repair_cost) !== Number(row.amount_minor) ? row.repair_cost : null;
+  const errorSays = query.error === "errors.ownerPart" ? t("i_cost_part_wrong", { cost: money(booked && row.repair_cost ? row.repair_cost : row.amount_minor) })
+    : query.error === "errors.repairCostDiffers" && differs ? <>{t("i_cost_differs", { draft: money(row.amount_minor), saved: money(differs) })}{" "}
+      {row.ticket_id && row.ticket_number && can(session, "tickets.update") ? <Link href={`/m/tickets/${row.ticket_id}`} data-testid="expense-differs-ticket">{t("i_expense_ticket", { number: row.ticket_number })}</Link> : null}</> : undefined;
   // MGT-200: where it really counts, once it is saved or approved.
   const counted = row.report_month && (row.report_start || !row.period_start) ? <p data-testid="expense-month-saved">{lateMoneyText(session.locale, "saved", { day: row.incurred_on, month: row.report_month.slice(0, 7), start: row.report_start, item: "expense" })}</p> : null;
   return (
     <>
       <PageHeader title={categoryLabel} crumb={<Link href="/m/expenses">{t("i_nav_expenses")}</Link>} />
-      <ErrorBanner t={t} error={query.error} />
+      {errorSays ? <div className="alert bad" data-testid="error-banner">{errorSays}</div>
+        : <ErrorBanner t={t} error={query.error === "errors.repairCostDiffers" ? undefined : query.error} />}
       {query.saved === "1" ? (
         <div className="alert ok" data-testid="expense-saved">
           {t("i_expense_saved")}
@@ -103,6 +114,7 @@ export default async function ExpenseDetailPage({
         {row.description ? <p>{row.description}</p> : null}
         {changes.map((change, i) => <p className="small" key={i} data-testid="expense-electricity-again">{fill(againCopy(session.locale).changed, { amount: moneyLabel(change.amountMinor, row.currency, session.locale), name: change.name,
           day: formatDate(change.day, session.locale, session.calendar, dictionary(session.locale)) })}</p>)}
+        {row.repair_payer ? <p className="small" data-testid="expense-payer">{t("i_repair_bearer")} {t(COST_BEARER_KEY[payer])}</p> : null}
         {row.ticket_id && row.ticket_number ? (
           <p>
             <Link href={`/m/tickets/${row.ticket_id}`} data-testid="expense-ticket">
@@ -136,6 +148,8 @@ export default async function ExpenseDetailPage({
           {canApprove ? (
             <form className="card pad" action={actionApproveExpense} data-testid="expense-approve-form" style={{ maxWidth: 640, marginBottom: 16 }}>
               <input type="hidden" name="expenseId" value={row.id} />
+              <input type="hidden" name="seenPayer" value={payer} />
+              {payer === "split" ? <OwnerPartField cost={Number(row.amount_minor)} currency={row.currency} locale={session.locale} /> : null}
               <button className="btn pri" type="submit" data-testid="expense-approve">
                 {t("i_expense_approve")}
               </button>

@@ -1,5 +1,10 @@
 // The tenant and Today parity tests still pin every byte outside the 12/12 vendor display changes.
 const queryEdits = [
+  // MGT-218-AC5: the staff repair page also gets the repair's booked expense. Nobody else does.
+  ["import { latePaymentOwnerSql, ownedInMonthSql, reportStartSql } from \"./payment-report-month\";\n", "import { latePaymentOwnerSql, ownedInMonthSql } from \"./payment-report-month\";\n", 1],
+  ["const REPAIR_EXPENSE_COLUMNS = `, e.bill_to::text AS expense_payer, e.amount_minor::text AS expense_amount,\n              e.incurred_on::text AS expense_day, e.report_month::text AS expense_month,\n              CASE WHEN e.report_month IS NOT NULL THEN ${reportStartSql(\"e.org_id\", \"e.property_id\", \"e.currency\", \"e.incurred_on\")} END AS expense_start`;\n\n", "", 1],
+  ["      /** The booked cost, for staff only: a tenant who owns the home too may read expenses, and their own repair page needs none of it. */\n      expense_payer?: string | null;\n      expense_amount?: string | null;\n      expense_day?: string | null;\n      /** The later month it counts in, and YYYY-MM of the owner's first report when it is dated before that. */\n      expense_month?: string | null;\n      expense_start?: string | null;\n", "", 1],
+  ["              e.status::text AS expense_status${session.kind === \"staff\" ? REPAIR_EXPENSE_COLUMNS : \"\"}\n", "              e.status::text AS expense_status\n", 1],
   ['const ASSIGNED_VENDOR_JOIN = "\\n         LEFT JOIN contacts vc ON vc.org_id = t.org_id AND vc.id = t.assigned_vendor_contact_id";\n\n', "", 1],
   ["propertyDetail(session: Session, id: string, brandV3 = false)", "propertyDetail(session: Session, id: string)", 1],
   ["  brandV3 = false,\n", "", 1],
@@ -17,6 +22,8 @@ const queryEdits = [
 export function withoutRepairVendorDisplayEdits(file: string, source: string) {
   const edits = file === "src/server/queries.ts" ? queryEdits : file === "src/server/actions.ts" ? [
     ['vendorName: formData.has("vendorName") ? text(formData.get("vendorName")) : undefined,', 'vendorName: text(formData.get("vendorName")),', 1] as const,
+    // MGT-218-AC1: 「核對費用」 sends the chosen payer, the owner's part and what the page showed.
+    ["    await confirmVendorCost(session, ticketId, text(formData.get(\"jobId\")), {\n      payer: text(formData.get(\"payer\")),\n      ownerPart: text(formData.get(\"ownerPart\")),\n      seenPayer: text(formData.get(\"seenPayer\")),\n      seenCost: text(formData.get(\"seenCost\")),\n    });\n", "    await confirmVendorCost(session, ticketId, text(formData.get(\"jobId\")));\n", 1] as const,
     // MGT-215: after a save the page says what was saved, so the action hands over the time and the draft cost.
     ["    const expense = await saveRepairRecord(session, ticketId, {", "    await saveRepairRecord(session, ticketId, {", 1] as const,
     ['    // A new value each time, so a second save says so again.\n    redirect(`${back}?saved=${Date.now()}${expense ? `&expense=${expense}` : ""}`);\n', "    redirect(back);\n", 1] as const,
