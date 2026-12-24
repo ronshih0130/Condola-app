@@ -4,15 +4,18 @@ import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { makeT } from "@/i18n";
 import { RepairPayerNote, RepairPostExpense } from "@/components/repair-post-expense";
+import { RepairCostBooked, type BookedRepairCost } from "@/components/repair-cost-booked";
 import { RepairSaved } from "@/components/repair-saved";
 import { RepairThread } from "@/components/repair-thread";
 import { VendorDispatch } from "@/components/vendor-dispatch";
 import { ErrorBanner, PageHeader, statusKey } from "@/components/ui";
+import { bookedCostLine } from "@/lib/repair-cost-words";
 import { COST_BEARER_KEY, REPAIR_CAT_KEY, REPAIR_STATUSES } from "@/lib/repair-labels";
 import { actionSaveRepair } from "@/server/actions";
 import { canTicketPhotos, can } from "@/server/perms";
 import { isUuid, minorToInput } from "@/server/repair-rules";
 import { ticketDetail } from "@/server/queries";
+import { BOOKED_STATUSES, bookedAs } from "@/server/repair-cost-rules";
 import { moneyLabel } from "@/server/format";
 import { displaySampleName } from "@/server/sandbox-data";
 import { getSession } from "@/server/session";
@@ -30,7 +33,7 @@ import { VisitAnswer, VisitAnswerCard } from "@/components/v3/m/tickets/visit-an
 import { TicketVisitCard } from "@/components/v3/m/tickets/ticket-visit";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
 import { loadStaffVisit } from "@/server/b095-vendor-visit";
-import { approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";
+import { agreedTimeLineNote, approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";
 import { joinEstimateAnswer, joinVisitNotice } from "@/server/join-card";
 import { loadTicketEstimatesV3 } from "@/server/b066-estimate-versions";
 import { loadProxyAcceptanceContext } from "@/server/b119-vendor-acceptance";
@@ -50,7 +53,7 @@ async function TicketDetailBody({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; vendor?: string; saved?: string; expense?: string }>;
+  searchParams: Promise<{ error?: string; vendor?: string; saved?: string; expense?: string; voided?: string }>;
 }) {
   await requireCurrentConsent(undefined, "page");
   const { id } = await params;
@@ -72,8 +75,16 @@ async function TicketDetailBody({
   const assignedVendorName = ticket.assigned_vendor_name ? displaySampleName(ticket.assigned_vendor_name) : null;
   const currency = ticket.currency || ticket.property_currency;
   const readonly = t("i_repair_readonly_role");
-  // One repair, one expense: with it neither 「記入支出草稿」 nor the vendor card's 「確認並記入屋主支出」 can do anything.
+  // One repair, one expense: with it neither 「記入支出草稿」 nor the vendor card's 「核對費用」 can do anything.
   const hasExpense = Boolean(ticket.expense_id && ticket.expense_status !== "void");
+  // MGT-218-AC5: once it is booked, payer and cost are text here. A draft still takes them from this form.
+  const booked: BookedRepairCost | null = hasExpense && BOOKED_STATUSES.includes(ticket.expense_status ?? "") ? {
+    payer: ticket.cost_bearer, cost: ticket.final_cost,
+    expense: { id: ticket.expense_id!, status: ticket.expense_status!, billTo: ticket.expense_payer!, amount: ticket.expense_amount!,
+      day: ticket.expense_day!, month: ticket.expense_month ?? null, start: ticket.expense_start ?? null },
+  } : null;
+  const bookedFor = booked && bookedAs(booked, booked.expense);
+  const waitingCost = ticket.final_cost ?? dispatch?.job?.reportedCost ?? null;
   // MGT-215-AC1: only the expense this repair is linked to, with the cost it was made from.
   const savedExpense = canPost && query.expense && query.expense === ticket.expense_id && ticket.final_cost ? ticket.expense_id : null;
   // MGT-150 (TK-RELAY / TK-RELAY-MNT): brand_v3 only; the relay reader owns its own admission.
@@ -84,7 +95,7 @@ async function TicketDetailBody({
     : {value:null,failed:false};
   const visit=visitRead.value;
   // PLT-55-AC16a: the tenant who doesn't know the agreed time, else the vendor.
-  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id) ?? await visitLineNote(session, ticket.id, "confirmed")
+  const lineNote = visit?.state === "agreed" ? await agreedTimeLineNote(session, ticket.id)
     : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;
   const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];
   // PLT-77-AC11. Read on its own: a repair without the visit feature still has to say it.
@@ -105,7 +116,7 @@ async function TicketDetailBody({
     }) : null;
   // Brand 4.0: the same reads, drawn by its own page.
   if (relay && await pageBrandV4(session.orgId)) return <StaffRepairRouteV4 session={session} query={query} canWrite={canWrite} canPost={canPost}
-    read={{ detail, relay, dispatch, uploadRecovery, savedExpense, reopenOffer, visitRead, lineNote, reopenedNotes, visitNotice, documents, estimates, approvalNotes, estimateAnswer, proxyAcceptance }} />;
+    read={{ detail, relay, dispatch, uploadRecovery, savedExpense, booked, reopenOffer, visitRead, lineNote, reopenedNotes, visitNotice, documents, estimates, approvalNotes, estimateAnswer, proxyAcceptance }} />;
   return (
     <>
       {relay ? <>
@@ -133,7 +144,10 @@ async function TicketDetailBody({
       {relay&&canWrite&&session.kind==="staff"&&["admin","manager"].includes(session.role??"")&&!visitRead.failed&&!visit?.choice
         ?<VisitAgainCard session={session} ticketId={ticket.id}/>:null}
       {visit&&!visit.choice?<VisitAnswerCard session={session} ticketId={ticket.id} visit={visit}/>:null}
-      <ErrorBanner t={t} error={query.error} />
+      {query.error === "errors.ownerPart" && waitingCost
+        ? <div className="alert bad" data-testid="error-banner">{t("i_cost_part_wrong", { cost: moneyLabel(waitingCost, currency, session.locale) })}</div>
+        : <ErrorBanner t={t} error={query.error} />}
+      {query.voided === "1" ? <div className="alert ok" data-testid="expense-voided">{t("i_expense_voided")}</div> : null}
       {relay ? null : <h2>
         #{ticket.number} {ticket.title}
       </h2>}
@@ -181,6 +195,7 @@ async function TicketDetailBody({
               data-testid="repair-estimate"
             />
           </div>
+          {booked ? <RepairCostBooked booked={booked} canOpen={canPost} currency={currency} t={t} locale={session.locale} /> : <>
           <div className="fg">
             <label className="f">
               {t("i_repair_final")} ({currency})
@@ -205,6 +220,7 @@ async function TicketDetailBody({
             </select>
             <RepairPayerNote message={t("i_expense_payer")} />
           </div>
+          </>}
           <div className="fg">
             <label className="f">{t("i_repair_scheduled")}</label>
             <input className="inp" type="date" name="scheduledOn" defaultValue={ticket.scheduled_on ?? ""} disabled={!canWrite} data-testid="repair-scheduled" />
@@ -223,11 +239,12 @@ async function TicketDetailBody({
               <div className="tiny muted">{t("i_repair_internal_hint")}</div>
             </label>
           ) : null}
-          {hasExpense ? (
-            <p data-testid="repair-expense-linked">{t("i_repair_expense_linked")}</p>
+          {booked ? null : hasExpense ? (
+            <p data-testid="repair-expense-linked">{t("i_repair_expense_linked")}{" "}
+              {canPost ? <Link href={`/m/expenses/${ticket.expense_id}`} data-testid="repair-expense-view">{t("i_repair_saved_view")}</Link> : null}</p>
           ) : canPost && canWrite ? (
             <RepairPostExpense label={t("i_repair_post_expense")} hint={t("i_repair_expense_hint")} currency={currency} locale={session.locale}
-              waitingCost={ticket.status !== "cancelled" && dispatch?.job && !dispatch.job.confirmed && !dispatch.job.revoked ? Number(dispatch.job.reportedCost) : 0} />
+              waitingCost={dispatch?.job?.cost === "check" && !dispatch.job.revoked ? Number(dispatch.job.reportedCost) : 0} />
           ) : null}
           <div style={{ marginTop: 12 }}>
             <button
@@ -271,6 +288,8 @@ async function TicketDetailBody({
       {dispatch ? (
         <VendorDispatch
           lineNotes={reopenedNotes}
+          bookedLine={bookedFor && bookedCostLine(t, bookedFor, moneyLabel(booked!.expense.amount, currency, session.locale))}
+          draftId={hasExpense && !booked && canPost ? ticket.expense_id : null}
           ticketId={ticket.id}
           canDispatch={canWrite}
           canConfirm={canWrite && canPost && !hasExpense}

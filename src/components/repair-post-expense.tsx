@@ -18,8 +18,8 @@ function typedCost(form: HTMLFormElement) {
 /** 「記入支出草稿」 on a repair without an expense. MGT-215-AC4: a cost with a payer isn't saved without a word, so the box
  *  ticks itself when staff enter or change one of them, never when the page opens. It takes back only its own tick, when
  *  the amount or the payer is gone. Staff who untick it keep it unticked until the page is loaded again.
- *  `waitingCost` is what the vendor reported and 「確認並記入屋主支出」 would book to the owner. For just that the box doesn't tick
- *  itself, because a draft would block that button. Another amount or payer isn't what the button books, so it ticks.
+ *  `waitingCost` is what the vendor reported, while 「核對費用」 on the vendor card still waits. For just that amount and 屋主 the
+ *  box doesn't tick itself, because a draft takes the place of that button. Another amount or payer is staff's own entry, so it ticks.
  *  `hint` has "{amount}" where the amount goes. */
 export function RepairPostExpense({ label, hint, currency, locale, waitingCost }: {
   label: string; hint: string; currency: string; locale: Locale; waitingCost: number;

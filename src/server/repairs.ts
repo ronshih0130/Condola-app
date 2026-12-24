@@ -30,6 +30,7 @@ import {
   photoFileId,
   tenantCancelAllowed,
 } from "./repair-rules";
+import { BOOKED_STATUSES } from "./repair-cost-rules";
 import type { Session } from "./types";
 import { requireOrgScope } from "./org-guard";
 
@@ -139,7 +140,7 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
   assertCostBearer(input.costBearer || "undecided");
   const vendorName = cleanVendorName(input.vendorName ?? "");
   const estimated = parseOptionalMoney(input.estimated);
-  const finalCost = parseOptionalMoney(input.finalCost);
+  let finalCost = parseOptionalMoney(input.finalCost);
   const scheduledOn = parseOptionalDate(input.scheduledOn);
   const requestedCompleted = parseOptionalDate(input.completedOn);
   const completedOn = completionDate(input.status, requestedCompleted, taipeiToday());
@@ -168,26 +169,26 @@ export async function saveRepairRecord(session: Session, ticketId: string, input
           [ticket.expense_id, session.orgId],
         )
       : null;
-    const existingExpense =
-      liveExpenseId(linked) ??
-      (
-        await maybe<{ id: string }>(
+    const existing = liveExpenseId(linked) ? linked
+      : await maybe<{ id: string; status: string }>(
           client,
-          `SELECT id::text FROM expenses
+          `SELECT id::text, status::text FROM expenses
             WHERE org_id = $1 AND ticket_id = $2 AND status <> 'void'
             ORDER BY created_at
             LIMIT 1`,
           [session.orgId, ticket.id],
-        )
-      )?.id ??
-      null;
+        );
+    const existingExpense = existing?.id ?? null;
+    // MGT-218-AC5: while the cost is booked, repair and expense say the same payer and cost, whatever the form sends.
+    const booked = existing && BOOKED_STATUSES.includes(existing.status);
+    if (booked) finalCost = ticket.final_cost_minor === null ? null : Number(ticket.final_cost_minor);
     const link = expenseLinkPlan({
       post: input.postExpense,
       finalMinor: finalCost,
       expenseId: existingExpense,
       canPost: can(session, "exp.add"),
     });
-    const bearer = input.costBearer || "undecided";
+    const bearer = booked ? ticket.cost_bearer : input.costBearer || "undecided";
     // Someone must pay it before it becomes an expense. Otherwise it would reach no report and no bill.
     if (link === "create" && bearer === "undecided") throw new FlowError("errors.expensePayer");
 
