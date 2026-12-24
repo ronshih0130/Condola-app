@@ -24,18 +24,19 @@ RETURNS TABLE(claim_id uuid,recipient_id uuid) LANGUAGE plpgsql SECURITY DEFINER
 DECLARE item record; held record; v_out boolean; v_stale boolean; v_left integer:=greatest(1,least(p_limit,100));
 BEGIN
  IF app.b120_enabled(p_org,p_env_v2) IS NOT TRUE THEN RETURN; END IF;
- FOR item IN SELECT d.claim_id,d.recipient_id,d.close_at,r.persona,r.contact_id,r.preference_key,e.event
+ FOR item IN SELECT d.claim_id,d.recipient_id,d.close_at,r.persona,r.contact_id,r.preference_key,e.org_id AS event_org,e.event
   FROM app.b120_handoff_deliveries d
   CROSS JOIN LATERAL (SELECT x.org_id,x.event_id,x.persona,x.contact_id,x.preference_key FROM app.b120_handoff_recipients x
    WHERE x.id=d.recipient_id OFFSET 0) r
-  CROSS JOIN LATERAL (SELECT x.org_id,x.admitted_at,x AS event FROM app.b120_handoff_events x WHERE x.id=r.event_id OFFSET 0) e
-  WHERE d.org_id=p_org AND d.status='pending' AND r.org_id=d.org_id AND e.org_id=r.org_id
+  LEFT JOIN LATERAL (SELECT x.org_id,x.admitted_at,x AS event FROM app.b120_handoff_events x WHERE x.id=r.event_id OFFSET 0) e ON true
+  WHERE d.org_id=p_org AND d.status='pending' AND r.org_id=d.org_id
   ORDER BY d.attempted_at NULLS FIRST,e.admitted_at,d.claim_id
  LOOP
+  -- Whether the person said no is their own matter; everything else needs an event of this company.
   -- Preserve the switch reason if a pending repair is also stale. Both ends leave out a message that somebody else holds.
   v_out:=item.persona<>'staff' AND item.close_at>clock_timestamp()
    AND NOT app.b120_category_allowed(p_org,item.persona,item.contact_id,item.preference_key);
-  v_stale:=NOT v_out AND app.b120_repair_fresh(item.event) IS NOT TRUE;
+  v_stale:=NOT v_out AND item.event_org IS NOT DISTINCT FROM p_org AND app.b120_repair_fresh(item.event) IS NOT TRUE;
   IF v_out OR v_stale THEN
    SELECT x.org_id,x.status INTO held FROM app.b120_handoff_deliveries x WHERE x.claim_id=item.claim_id FOR UPDATE SKIP LOCKED;
    IF FOUND THEN
@@ -46,6 +47,7 @@ BEGIN
     CONTINUE;
    END IF;
   END IF;
+  CONTINUE WHEN item.event_org IS DISTINCT FROM p_org;
   -- The page may be full already. The messages behind it are still closed above, but nobody asks whether they may go out.
   CONTINUE WHEN v_left=0 OR app.b120_authorized(p_org,item.recipient_id,p_env_v2) IS NOT TRUE;
   RETURN QUERY SELECT item.claim_id,item.recipient_id;

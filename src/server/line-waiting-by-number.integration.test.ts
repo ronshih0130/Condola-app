@@ -157,6 +157,8 @@ test("with statistics from one message, 1,000 waiting messages are read by numbe
   try {
     // app.b120_close_stale_repairs has its own list and its own test (line-waiting-checked-once).
     await q("CREATE OR REPLACE FUNCTION app.b120_close_stale_repairs(p_org uuid,p_kinds text[],p_allowed jsonb) RETURNS void LANGUAGE sql AS 'SELECT NULL::void'");
+    // So does app.f14_suppress_line_claim, which closes one message, at most 25 times in a run. Here is what the list itself reads.
+    await q("CREATE OR REPLACE FUNCTION app.f14_suppress_line_claim(p_org uuid,p_claim uuid,p_notification uuid) RETURNS void LANGUAGE sql AS $$ UPDATE app.b120_handoff_deliveries SET status='suppressed' WHERE claim_id=p_claim $$");
     await q("SAVEPOINT one");
   } catch (error) { await q("ROLLBACK"); throw error; }
   try {
