@@ -177,8 +177,8 @@ test("after-start 12/24: both who signed read the total that waits for the lease
   for (const one of [first, second]) assert.equal((await page(one)).leaseWaitingMinor, 1000);
   const lives = await page(occupant);
   assert.equal("leaseWaitingMinor" in lives, false); assert.equal(lives.ownOnly, true);
-  // Neither signer's page has the other one's amount on its own.
-  assert.doesNotMatch(JSON.stringify(await page(first)), /(?<!\d)400(?!\d)/); assert.doesNotMatch(JSON.stringify(await page(second)), /(?<!\d)600(?!\d)/);
+  // Neither signer's page has the other one's amount on its own. As a value: the digits alone can also be part of a random id.
+  assert.doesNotMatch(JSON.stringify(await page(first)), /:"?400"?[,}\]]/); assert.doesNotMatch(JSON.stringify(await page(second)), /:"?600"?[,}\]]/);
   // Their terms are accepted, so it's their part in the lease that decides.
   for (const one of [guarantor, stranger]) {
     await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)",
