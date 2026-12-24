@@ -72,8 +72,9 @@ export type MoneyMonthReports = { state: "off" } | { state: "unavailable" } | {
 type Deps = { v3?: (orgId: string) => Promise<boolean>; transaction?: typeof tx; now?: () => Date;
   /** B-124 item flag (lease_end_invoices); a failed lookup is OFF. */
   leaseEnd?: (orgId: string) => Promise<boolean> };
-type BillsInput = { month: string; status?: MoneyMonthFilterStatus; cursor?: string };
-type ReportsInput = { month: string; cursor?: string };
+/** `leaseIds`: only these leases, for the pages of one home. All their bills then come at once, however many they are. */
+type BillsInput = { month: string; status?: MoneyMonthFilterStatus; cursor?: string; leaseIds?: readonly string[] };
+type ReportsInput = { month: string; cursor?: string; leaseIds?: readonly string[] };
 
 /** MGT-141 round 6 supersedes screens.md month-page B.2 / phase-3 spec §3.1's
  * five-display-status restriction. Wording approved by Ron 2026-11-15 11:42 PT (PENDING-RON PR-018).
@@ -207,7 +208,7 @@ const edited = (sql: string, edits: [from: string, to: string][]) => edits.reduc
  * what the planner knows about the tables (right after an import it knows next to nothing). Joined in one go, a row was looked
  * up by its organization, that is by reading all of the organization's rows again, each with its row security. Here each row
  * is read by its own key alone, in a LATERAL subquery that OFFSET 0 keeps the planner from merging, and the organization is
- * compared outside it. The other readers of the population keep its text as it is.
+ * compared outside it. The lease page has its own form of these steps, further down; the other readers of the population keep its text as it is.
  */
 /** Ends a subquery that the planner may not merge into the statement around it. */
 const APART = "OFFSET 0)";
@@ -472,9 +473,11 @@ const B124_POPULATION_SQL = edited(B124_RENT_ROLL_SQL, HOMES_OF_ENDED);
 const STOP_LINES = "SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = s.id AND", BILL_LINES = STOP_LINES.replace("= s.id", "= i.id");
 const ownLines = (sql: string, from: string) => sql.replaceAll(from, from.replace("invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = ",
   "(SELECT il.org_id, il.charge_type FROM invoice_lines il WHERE il.invoice_id = ").replace(".id AND", `.id ${APART} il WHERE il.org_id = $1 AND`));
-const B124_STEPS = ownLines(edited(inSteps(B124_RENT_ROLL_SQL, [
-  ["(SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id\n",
-   `(SELECT 1 FROM (SELECT x.org_id, x.period_start, x.status, x.balance_minor FROM invoices x WHERE x.lease_id = i.lease_id ${APART} x WHERE x.org_id = $1\n`],
+const ENDED_MONTH_STEP: [from: string, to: string] = ["(SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id\n",
+  `(SELECT 1 FROM (SELECT x.org_id, x.period_start, x.status, x.balance_minor FROM invoices x WHERE x.lease_id = i.lease_id ${APART} x WHERE x.org_id = $1\n`];
+/** Still with the rent roll's homes: the money page adds the homes of ended leases, the lease page drops the condition altogether. */
+const B124_RENT_ROLL_STEPS = ownLines(inSteps(B124_RENT_ROLL_SQL, [
+  ENDED_MONTH_STEP,
   ["    FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id\n" +
    "    LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id\n" +
    "   WHERE i.org_id = $1 AND i.status IN ('void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL\n" +
@@ -485,7 +488,7 @@ const B124_STEPS = ownLines(edited(inSteps(B124_RENT_ROLL_SQL, [
 ${CONFIRMED_OF_BILL}   WHERE i.status IN ('void','written_off') AND i.total_minor > 0\n`],
   // Read by the list for the rows of its page, below.
   [`), b124_targets AS (\n${B124_TARGETS}`, ""],
-]), HOMES_OF_ENDED), STOP_LINES);
+]), STOP_LINES), B124_STEPS = edited(B124_RENT_ROLL_STEPS, HOMES_OF_ENDED);
 /** What can still be collected on the lease of row b in the month; no row when nothing can. */
 const TARGETS_OF_ROW = ownLines([
   ["  SELECT i.lease_id, bool_or(", "  SELECT bool_or("],
@@ -600,6 +603,14 @@ SELECT p.id::text, p.lease_id::text AS "leaseId", p.amount_minor::text AS "amoun
 export const B124_REPORTS_SUMMARY_SQL_FOR_TEST = anchored(REPORTS_SUMMARY_SQL_FOR_TEST, REPORTS_POPULATION_SQL, B124_REPORTS_POPULATION_SQL);
 export const B124_REPORTS_LIST_SQL_FOR_TEST = anchored(REPORTS_LIST_SQL_FOR_TEST, REPORTS_POPULATION_SQL, B124_REPORTS_POPULATION_SQL);
 
+/** The bills of some leases only, whose ids are in $n, and the reports that are of one of these leases or name one of their bills. A report that names
+ * a bill of a lease outside the list is there without that bill. */
+const forLeases = (sql: string, n: number) => anchored(anchored(sql, " AND l.status IN (", ` AND l.id = ANY($${n}::uuid[]) AND l.status IN (`), PENDING_REPORTS,
+  `${PENDING_REPORTS}     AND (p.lease_id = ANY($${n}::uuid[]) OR EXISTS (SELECT 1 FROM (SELECT pa.org_id, pa.invoice_id FROM payment_allocations pa WHERE pa.payment_id = p.id ${APART} pa
+       JOIN invoices i ON i.id = pa.invoice_id AND i.org_id = $1 WHERE pa.org_id = $1 AND i.lease_id = ANY($${n}::uuid[])))\n`);
+/** Without a lease list the statement is the money page's own text, unchanged. */
+const scopedSql = (sql: string, n: number, ids?: readonly string[]) => ids ? forLeases(sql, n) : sql;
+
 type Cursor = { v: 1; kind: "bills" | "reports"; org: string; month: string; status: MoneyMonthStatus | null; date: string; id: string; group?: number };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function validDate(s: string): boolean {
@@ -673,6 +684,7 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
     assertPerm(admitted, "stmt.view");
     const month = inputMonth(input.month);
     if (input.status !== undefined && !MONEY_MONTH_FILTER_STATUSES.includes(input.status)) throw new Error("Invalid status");
+    const limit = Math.max(MONEY_MONTH_LIST_LIMIT, input.leaseIds?.length ?? 0);
     const scope = { kind: "bills" as const, org: admitted.orgId, month: input.month, status: input.status ?? null };
     const cursor = readCursor(input.cursor, scope);
     const now = (deps.now ?? (() => new Date()))().toISOString();
@@ -688,12 +700,12 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
           "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
         if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
         const params = [admitted.orgId, month, now];
-        const summary = (await client.query<BillsSummary>(leaseEnd ? B124_BILLS_SUMMARY_SQL_FOR_TEST : BILLS_SUMMARY_SQL_FOR_TEST, params)).rows[0];
+        const summary = (await client.query<BillsSummary>(scopedSql(leaseEnd ? B124_BILLS_SUMMARY_SQL_FOR_TEST : BILLS_SUMMARY_SQL_FOR_TEST, 4, input.leaseIds), input.leaseIds ? [...params, input.leaseIds] : params)).rows[0];
         if (!summary || summary.invalid_currencies !== 0) throw new Error("Incomplete bill summary");
         const counts = { all: summary.all_count, paid: 0, reported: 0, overdue: 0, due_today: 0, future: 0, ...summary.counts };
-        const page = (await client.query<BillRow>(leaseEnd ? B124_BILLS_LIST_SQL_FOR_TEST : BILLS_LIST_SQL_FOR_TEST,
-          [...params, input.status ?? null, cursor?.date ?? null, cursor?.id ?? null, MONEY_MONTH_LIST_LIMIT + 1])).rows;
-        const rows = page.slice(0, MONEY_MONTH_LIST_LIMIT).map((raw): MoneyMonthBill => {
+        const page = (await client.query<BillRow>(scopedSql(leaseEnd ? B124_BILLS_LIST_SQL_FOR_TEST : BILLS_LIST_SQL_FOR_TEST, 8, input.leaseIds),
+          [...params, input.status ?? null, cursor?.date ?? null, cursor?.id ?? null, limit + 1, ...(input.leaseIds ? [input.leaseIds] : [])])).rows;
+        const rows = page.slice(0, limit).map((raw): MoneyMonthBill => {
           const { has_pending_report } = raw;
           const row = { leaseId: raw.leaseId, month: raw.month, place: raw.place, tenantName: raw.tenantName, currency: raw.currency, dueDate: raw.dueDate,
             totalMinor: raw.totalMinor, confirmedMinor: raw.confirmedMinor, remainingMinor: raw.remainingMinor, propertyToday: raw.propertyToday, billInvoiceId: raw.billInvoiceId ?? null };
@@ -710,7 +722,7 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
           totals: summary.totals, outstanding: { leaseCount: summary.owing, currencies: summary.outstanding }, rows,
           ...(summary.filtered_totals ? { filteredTotals: summary.filtered_totals } : {}),
           ...(summary.overdue ? { overdue: summary.overdue } : {}),
-          nextCursor: page.length > MONEY_MONTH_LIST_LIMIT && last ? cursorFor({ v: 1, ...scope, date: last.dueDate, id: last.leaseId }) : null };
+          nextCursor: page.length > limit && last ? cursorFor({ v: 1, ...scope, date: last.dueDate, id: last.leaseId }) : null };
       });
     }, requireOrgScope(admitted), { isolation: "repeatable read", readOnly: true });
   } catch (error) {
@@ -743,10 +755,10 @@ export async function moneyMonthReports(session: Session, input: ReportsInput, d
           "SELECT app.has_role($1::uuid, '{admin,manager,accountant}'::org_role[]) AS ok", [admitted.orgId]);
         if (staff.rows[0]?.ok !== true) throw new FlowError("errors.forbidden");
         const params = [admitted.orgId, month, now];
-        const summary = (await client.query<ReportsSummary>(leaseEnd ? B124_REPORTS_SUMMARY_SQL_FOR_TEST : REPORTS_SUMMARY_SQL_FOR_TEST, params)).rows[0];
+        const summary = (await client.query<ReportsSummary>(scopedSql(leaseEnd ? B124_REPORTS_SUMMARY_SQL_FOR_TEST : REPORTS_SUMMARY_SQL_FOR_TEST, 4, input.leaseIds), input.leaseIds ? [...params, input.leaseIds] : params)).rows[0];
         if (!summary || summary.invalid_currencies !== 0) throw new Error("Incomplete report summary");
-        const page = (await client.query<MoneyMonthReport>(leaseEnd ? B124_REPORTS_LIST_SQL_FOR_TEST : REPORTS_LIST_SQL_FOR_TEST,
-          [...params, cursor?.group ?? null, cursor?.date ?? null, cursor?.id ?? null, MONEY_MONTH_LIST_LIMIT + 1])).rows;
+        const page = (await client.query<MoneyMonthReport>(scopedSql(leaseEnd ? B124_REPORTS_LIST_SQL_FOR_TEST : REPORTS_LIST_SQL_FOR_TEST, 8, input.leaseIds),
+          [...params, cursor?.group ?? null, cursor?.date ?? null, cursor?.id ?? null, MONEY_MONTH_LIST_LIMIT + 1, ...(input.leaseIds ? [input.leaseIds] : [])])).rows;
         const rows = page.slice(0, MONEY_MONTH_LIST_LIMIT), last = rows.at(-1);
         return { state: "ready" as const, month: input.month, today: summary.today, timezone: summary.timezone, yourTurn: summary.count, attachedCount: summary.attached,
           otherCount: summary.other, otherScope: "all_pending" as const,
@@ -944,29 +956,45 @@ SELECT (SELECT to_char(min(a.month), 'YYYY-MM') FROM attachments a WHERE a.repor
  * page; with it ON, a month whose every bill was stopped carries its latest stop kind (R11-STOPPED-ROW) and a counted
  * month carries its stop chip (R11-ROW-MIXED). "reportId" is the month's first attached pending report (as
  * mgt175CurrentMonthSql), for the confirm panel. $1 org, $2 any first-of-month (unused parts), $3 captured instant,
- * $4 the one lease id. Every predicate on $4 is this lease only (PLT-60-AC14).
+ * $4 the one lease id. Every predicate on $4 is this lease only (PLT-60-AC14). Read step by step as on the money page, from the
+ * lease to its bills and to the payments of those bills, so that the rows read do not grow with the company.
  */
 // AC4 lists EVERY bill of this lease, so unlike the money page the population is this one lease in any signed state, and with
 // lease_end_invoices ON a fully paid month of an ended lease stays (B124_COLLECTIBLE_MONTH dropped). Exact anchors:
 // a missing one fails at load, and the money page's own text is untouched.
 const ONE_LEASE_FROM = "   WHERE l.org_id = $1 AND l.status IN ('pending_signature','active')\n";
-const ONE_LEASE_TO = "   WHERE l.org_id = $1 AND l.id = $4::uuid AND l.status IN ('pending_signature','active','ended','terminated','cancelled')\n";
+const ONE_LEASE_TO = "   WHERE l.org_id = $1 AND l.status IN ('pending_signature','active','ended','terminated','cancelled')\n";
 // The rent roll's space eligibility (a non-archived room or property; a by-room unit's whole-unit lease only while the
 // unit has no live room) decides who is in the rent roll, not which bills a lease has: an ended lease whose room or property was
 // archived since keeps its history here (Codex r4). The lease still resolves to exactly one unit and property.
-const leasePageSpaces = (sql: string) => [
-  ["    LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1 AND r.archived_at IS NULL\n",
-    "    LEFT JOIN rooms r ON r.id = l.target_room_id AND r.org_id = $1\n"],
-  ["    JOIN properties pr ON pr.id = u.property_id AND pr.org_id = $1 AND pr.archived_at IS NULL\n",
-    "    JOIN properties pr ON pr.id = u.property_id AND pr.org_id = $1\n"],
-  ["   WHERE (t.room_id IS NOT NULL AND u.rental_mode = 'by_room')\n" +
+const LEASE_PAGE_SPACES: [from: string, to: string][] = [
+  ["ON r.org_id = $1 AND r.archived_at IS NULL\n", "ON r.org_id = $1\n"],
+  ["ON pr.org_id = $1 AND pr.archived_at IS NULL\n", "ON pr.org_id = $1\n"],
+  ["\n     AND ((t.room_id IS NOT NULL AND u.rental_mode = 'by_room')\n" +
    "      OR (t.room_id IS NULL AND (u.rental_mode = 'whole_unit' OR NOT EXISTS (\n" +
-   "            SELECT 1 FROM rooms rx WHERE rx.unit_id = u.id AND rx.org_id = $1 AND rx.archived_at IS NULL)))\n", ""],
-].reduce((out, [from, to]) => anchored(out, from, to), sql);
-const LEASE_POPULATION_SQL = leasePageSpaces(anchored(POPULATION_SQL, ONE_LEASE_FROM, ONE_LEASE_TO));
-const B124_LEASE_POPULATION_SQL = leasePageSpaces(anchored(anchored(B124_RENT_ROLL_SQL,
+   `            SELECT 1 FROM (SELECT rx.org_id, rx.archived_at FROM rooms rx WHERE rx.unit_id = u.id ${APART} rx WHERE rx.org_id = $1 AND rx.archived_at IS NULL))))\n`, "\n"],
+];
+// The reports that can wait for a bill of this lease: its own, and those allocated to one of its bills. Read by the lease and by
+// its bills, so that the page of one lease never reads the payments of the whole company.
+const LEASE_REPORTS = `  SELECT p.* FROM (SELECT p.* FROM payments p WHERE p.lease_id = $4::uuid ${APART} p WHERE ${PENDING_TENANT_REPORT_SQL}
+  UNION ALL
+  SELECT p.* FROM (
+    SELECT DISTINCT pa.payment_id
+      FROM (SELECT i.id, i.org_id FROM invoices i WHERE i.lease_id = $4::uuid ${APART} i
+      JOIN LATERAL (SELECT pa.payment_id FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id ${APART} pa ON true
+     WHERE i.org_id = $1
+  ) s JOIN LATERAL (SELECT p.* FROM payments p WHERE p.id = s.payment_id ${APART} p ON p.lease_id IS DISTINCT FROM $4::uuid
+   WHERE ${PENDING_TENANT_REPORT_SQL}\n`;
+/** The step by step form for one lease: from the lease to its bills, and to the payments of those bills. */
+const leasePageSteps = (sql: string) => edited(sql, [
+  ["    FROM leases l\n", `    FROM (SELECT l.* FROM leases l WHERE l.id = $4::uuid ${APART} l\n`],
+  [`${PENDING_REPORTS}), report_leases AS MATERIALIZED (\n${REPORT_LEASES}`, LEASE_REPORTS],
+  ...LEASE_PAGE_SPACES,
+]);
+const LEASE_POPULATION_SQL = leasePageSteps(anchored(inSteps(POPULATION_SQL), ONE_LEASE_FROM, ONE_LEASE_TO));
+const B124_LEASE_POPULATION_SQL = leasePageSteps(anchored(anchored(B124_RENT_ROLL_STEPS,
   "   WHERE l.org_id = $1 AND l.status IN ('pending_signature','active','ended','terminated','cancelled')\n", ONE_LEASE_TO),
-  B124_COLLECTIBLE_MONTH, ""));
+  anchored(B124_COLLECTIBLE_MONTH, ...ENDED_MONTH_STEP), ""));
 const LEASE_MONTHS_REPORT = `(SELECT a.report_id::text FROM attachments a JOIN pending_reports pr ON pr.id = a.report_id
           WHERE a.lease_id = b.lease_id AND a.month = b.month ORDER BY pr.created_at, pr.id LIMIT 1) AS "reportId"`;
 export const LEASE_MONTHS_SQL = `${LEASE_POPULATION_SQL}
@@ -975,7 +1003,7 @@ SELECT ${TENANT_MONTHS_COLUMNS}, false AS "leaseEnded", NULL::text AS "leaseEndD
   FROM bill_rows b CROSS JOIN calendar c
  WHERE b.lease_id = $4::uuid
  ORDER BY 2 DESC`;
-export const B124_LEASE_MONTHS_SQL = `${B124_LEASE_POPULATION_SQL}, mgt180_lease_stops AS (
+export const B124_LEASE_MONTHS_SQL = ownLines(`${B124_LEASE_POPULATION_SQL}, mgt180_lease_stops AS (
   SELECT i.lease_id, date_trunc('month', i.period_start)::date AS month, min(i.currency::text) AS currency,
          count(DISTINCT i.currency)::int AS currency_count, min(i.due_date) AS due_date, e.property_today, e.lease_ended,
          (array_agg(i.status::text ORDER BY i.updated_at DESC, i.id DESC))[1] AS stop_kind,
@@ -983,8 +1011,10 @@ export const B124_LEASE_MONTHS_SQL = `${B124_LEASE_POPULATION_SQL}, mgt180_lease
          -- R11-ROW-MIXED: 「{帳單} 已作廢／已轉呆帳」 per stopped bill, oldest due first (as b124_stop_parts).
          jsonb_agg(jsonb_build_object('charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'rent') THEN 'rent'
               WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'utility') THEN 'utility' ELSE 'bill' END, 'kind', i.status::text) ORDER BY i.due_date, i.id) AS stop_items
-    FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
-   WHERE i.org_id = $1 AND i.lease_id = $4::uuid AND i.status IN ('void','written_off') AND i.total_minor > 0
+    FROM eligible_leases e
+    JOIN LATERAL (SELECT i.id, i.org_id, i.lease_id, i.period_start, i.currency, i.due_date, i.balance_minor, i.total_minor, i.status, i.updated_at FROM invoices i
+      ${LEASE_BILLS} ${APART} i ON i.org_id = $1
+   WHERE i.lease_id = $4::uuid AND i.status IN ('void','written_off') AND i.total_minor > 0
      AND i.period_start IS NOT NULL
    GROUP BY i.lease_id, date_trunc('month', i.period_start), e.property_today, e.lease_ended
 )
@@ -1000,7 +1030,7 @@ SELECT s.lease_id::text, to_char(s.month, 'YYYY-MM'), s.currency, s.currency_cou
        s.stop_count, s.stop_amount, s.stop_items, NULL::text
   FROM mgt180_lease_stops s CROSS JOIN calendar c JOIN eligible_leases e ON e.lease_id = s.lease_id
  WHERE NOT EXISTS (SELECT 1 FROM bill_rows b WHERE b.lease_id = s.lease_id AND b.month = s.month)
- ORDER BY 2 DESC`;
+ ORDER BY 2 DESC`, BILL_LINES);
 
 /** MGT-180-AC4: one lease-page month's lease-end facts (lease_end_invoices ON only), parsed as strictly as the money
  * page's rows. The lease page is read only here (「寄提醒」 and 「不再收這筆」 stay on the money page), so it carries no stop bills. */
