@@ -7,5 +7,8 @@ export function leaseEndCopy(locale: Locale) {
   const copy = sharedLeaseEndCopy(locale);
   return { ...copy, note: locale === "zh-TW"
     ? "此筆將不再計入應收款項。租客會看到此筆已停止收取，但看不到原因。"
-    : "It will no longer count as money to collect. The tenant can see it is no longer asked for, not the reason." };
+    : "It will no longer count as money to collect. The tenant can see it is no longer asked for, not the reason.",
+    // MGT-157-AC8a: a stopped bill can't be opened again.
+    final: locale === "zh-TW" ? "確定後無法復原，之後收到的款項也無法記錄在此筆帳單。"
+      : "This can't be undone, and money you receive later can't be recorded on this bill." };
 }
