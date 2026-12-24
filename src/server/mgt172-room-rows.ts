@@ -50,6 +50,8 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   let month: string | undefined;
   const statuses = new Map<string, MoneyMonthRowStatus>();
   const dueDates = new Map<string, string>();
+  // A read that failed is not the same as no right to see money, and the page says so. A refusal stays silent.
+  let moneyUnread = false;
   if (money) {
     try {
       moneyRows = (await rentRoll(session)).filter(row=>row.property_id===data.id);
@@ -57,7 +59,9 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
       // The same 3.0 rent page reader, including its month correction and report visibility.
       let page = await readMoneyPage(session, {}, {bills:moneyMonthBills,fullBill:async()=>false});
       month = String(Number(page.month.slice(5)));
+      let reportsUnread = false;
       while (page.bills.state === "ready") {
+        reportsUnread ||= page.reports.state === "unavailable";
         for (const bill of page.bills.rows) {
           if (leaseIds.has(bill.leaseId) && (bill.status !== "reported" || page.reports.state === "ready")) {
             statuses.set(bill.leaseId,bill.status === "partial" ? (moneyBillMatchesTab(bill,"future") ? "future" : "due_today") : bill.status);
@@ -68,8 +72,9 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
         if (!leaseIds.size || !page.bills.nextCursor) break;
         page = await readMoneyPage(session,{month:page.month,cursor:page.bills.nextCursor},{bills:moneyMonthBills,fullBill:async()=>false});
       }
+      moneyUnread = page.bills.state === "unavailable" || (page.bills.state === "ready" && reportsUnread);
       if (page.bills.state !== "ready") { money=false; moneyRows=[]; statuses.clear(); }
-    } catch { money=false; moneyRows=[]; statuses.clear(); }
+    } catch (error) { moneyUnread = (error as {key?:unknown} | null)?.key !== "errors.forbidden"; money=false; moneyRows=[]; statuses.clear(); }
   }
   const rows = await Promise.all(data.rows.map(async (row): Promise<Mgt172Room> => {
     const saved = row.kind === "room" ? detail.rooms.find(r=>r.id===row.id) : detail.wholes.find(r=>r.id===row.id);
@@ -114,7 +119,7 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   const addRoom = addRoomAllowed && archivedNames
     ? {propertyId:data.id,propertyName:data.name,units:detail.byRoomUnits.map(unit=>({id:unit.id,label:unit.label,rooms:roomsOf(unit.id),
       archived:archivedNames!.filter(row=>row.unit_id===unit.id).map(row=>row.label)}))} : undefined;
-  return {rows,manage,money,month,...(addRoom ? {addRoom} : {})};
+  return {rows,manage,money,month,...(moneyUnread ? {moneyUnread:true as const} : {}),...(addRoom ? {addRoom} : {})};
 }
 
 /** Audit P-6 (Brand 3.0 property page while room_invite_v1 is OFF): a let room's 月租 is the rent of the SAME

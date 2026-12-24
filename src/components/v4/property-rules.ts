@@ -1,6 +1,7 @@
 import { daysBetween } from "@/lib/b071-renewal-ui";
 import type { Locale } from "@/i18n";
 import { moneyPageCopy } from "@/i18n/lanes/brand-v3-money";
+import { centerCopy } from "@/i18n/lanes/notification-center";
 import { propertyCopy } from "@/i18n/lanes/brand-v3-property";
 import { mgt172Copy } from "@/i18n/lanes/brand-v3-mgt172";
 import { mgt173Copy } from "@/i18n/lanes/brand-v3-mgt173";
@@ -101,6 +102,7 @@ export function roomPanels(property: string, rows: PropertyRoom[], cells: RoomCe
     return [[cell.id, {
       title: [property, cell.no].filter(Boolean).join(" "),
       say: bill ? `${month}${locale === "en" ? ": " : ""}${m[bill]}`
+        : rooms.moneyUnread && row.leaseStatus === "active" && room.rent?.status !== "stopped" ? centerCopy(locale).unknown
         : row.leaseStatus ? cell.word : roomLine1({ kind: row.kind, place: cell.no, lease: null, invite: room.invite, today: "", locale }) ?? cell.word,
       tone: cell.tone === "mute" ? undefined : cell.tone,
       facts: [...(cell.name ? [[words.tenant, cell.name]] : []), ...(rooms.money ? [[words.rent, cell.amount || words.empty]] : []), ...(cell.end ? [[words.due, cell.end]] : [])] as [string, string][],
