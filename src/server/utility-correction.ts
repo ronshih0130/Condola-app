@@ -126,13 +126,15 @@ export async function registeredMonth(session: Session, unitId: string, month: s
 /**
  * The month's 試算 that isn't registered, for the fields of its form only: the person presses 試算 again, so nothing that changed since (price,
  * split, rooms, tenants, who pays Taipower) is registered as it was. `rateMajor` is null once a price or the rooms of the unit changed after it:
- * then today's price counts. As long as they didn't, it is the price that was typed for this month.
+ * then today's price counts. A room that has left the unit is found by the run's own lines. As long as they didn't, it is the price that was typed for this month.
  */
 export async function typedMonth(session: Session, unitId: string, month: string) {
   if (!isUuid(unitId) || !await brandV3ReadForOrg(session.orgId)) return null;
   session = await guardEffectiveSession(session, "leases.edit");
+  assertStaff(session, ["admin", "manager"], "leases.edit");
   const draft = await tx(session.userId, client => withEffectiveAuthority(client, session, "leases.edit", () => asService(client, () => maybe<{ id: string; changed: boolean }>(client, `SELECT r.id::text, EXISTS (SELECT 1 FROM audit_log a
-      WHERE a.org_id = r.org_id AND (a.table_name = 'units' AND a.row_id = r.unit_id::text OR a.table_name = 'rooms' AND a.row_id IN (SELECT id::text FROM rooms WHERE org_id = r.org_id AND unit_id = r.unit_id))
+      WHERE a.org_id = r.org_id AND (a.table_name = 'units' AND a.row_id = r.unit_id::text OR a.table_name = 'rooms' AND a.row_id IN (SELECT id::text FROM rooms WHERE org_id = r.org_id AND unit_id = r.unit_id
+          UNION SELECT l.room_id::text FROM utility_allocation_lines l WHERE l.run_id = r.id))
         AND a.occurred_at >= r.computed_at AND (a.action = 'insert' OR a.changed_cols && ARRAY['rate_per_kwh', 'unit_id', 'archived_at'])) AS changed
     FROM utility_allocation_runs r JOIN meters m ON m.org_id = r.org_id AND m.id = r.meter_id
     WHERE r.org_id = $1 AND r.unit_id = $2 AND r.period_start = $3::date AND r.status = 'draft' AND m.utility = 'electricity' AND m.room_id IS NULL AND m.archived_at IS NULL

@@ -18,9 +18,9 @@ import { insertTestAuthSession } from "./test-auth-session";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
-import { updateProperty } from "./portfolio";
+import { updateProperty, updateSpace } from "./portfolio";
 import { changeTaipowerPayer } from "./taipower-bill";
-import { confirmElectricityReview } from "./utility-correction";
+import { confirmElectricityReview, typedMonth } from "./utility-correction";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 Object.assign(globalThis, { React });
@@ -262,4 +262,24 @@ test("the split, who pays Taipower and a new tenant count as they are when the m
   const again = await open(late.start);
   assert.doesNotMatch(again, CONFIRM);
   assert.deepEqual(await tenants(await tryIt(again)), [{ room: late.rooms[0], amount: 450000 }, { room: late.rooms[1], amount: 50000 }]);
+});
+
+test("a room that left the unit after 「試算」 takes its price with it", async () => {
+  const h = await home(), room = await insert("INSERT INTO rooms(org_id,unit_id,label,electricity_method,rate_per_kwh) VALUES($1,$2,'0','by_reading',8)", [ORG_ID, h.unit]);
+  const form = await open(h.start);
+  assert.equal(price(form), 8, "the price of the first room");
+  await tryIt(form, { taipowerPayer: "company", prevKwh: ["0", "100", "200"], currKwh: ["10", "1000", "300"], billTotal: "6000", totalKwh: "1050" });
+  await updateSpace(manager, "room", room, { propertyId: h.property, ownerContactId: h.owner, kind: "room", floor: "2F", roomLabel: "0", roomType: "suite", area: null, rentMajor: 9000,
+    electricityMethod: "by_reading", ratePerKwh: 8, rateCapReason: "", taipowerKwh: null, taipowerAmountMajor: null, notes: "" });
+  const again = await open(h.start);
+  assert.equal(price(again), 5, "the price of the rooms that stayed");
+  assert.deepEqual(fields(again).filter(([name]) => name === "prevKwh" || name === "currKwh").map(([, value]) => value), ["100", "1000", "200", "300"]);
+  assert.deepEqual(has(again), { billTotal: "6000", totalKwh: "1050" });
+});
+
+test("only administrators and managers get what was typed, also when the server is asked directly", async () => {
+  const h = await home(), as = async (role: "admin" | "accountant"): Promise<Session> => ({ ...manager, userId: USERS[role], role, sessionId: await withClient(c => insertTestAuthSession(c, USERS[role])) });
+  await tryIt(await open(h.start), BILLED);
+  for (const session of [manager, await as("admin")]) assert.equal((await typedMonth(session, h.unit, MONTH))?.typed?.billMajor, "6000");
+  await assert.rejects(typedMonth(await as("accountant"), h.unit, MONTH), /errors\.forbidden/);
 });
