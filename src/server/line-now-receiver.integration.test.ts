@@ -3,17 +3,18 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { respondTime } from "./b088-visit";
 import { tenantRepairView } from "./b090-tenant-lease-repair";
-import { loadStaffVisit, recordStaffAgreement } from "./b095-vendor-visit";
+import { loadStaffVisit, proposeVendorVisit, recordStaffAgreement } from "./b095-vendor-visit";
 import { removeCoTenant } from "./cotenants";
 import { rejectPayment } from "./domain";
 import { ORG_ID, USERS } from "./ids";
 import { loadStaffAnswer, recordStaffAnswer } from "./staff-visit-answer";
-import { admin, allowPeople, appointment, askLine, at, cancelTheJoin, confirm, confirmed, coTenant, cutOff, day, db, earlierReports, failing, it, LATE1, LATE2, lease, leaseIs, line, lineNowWorld, link, linkIs, linkIsWell, nameOf, nextRun, noPlace,
-  note, NOT_SENT, ON, orgFlags, paid, payLine, payment, people, person, propose, rejected, renewed, repair, reporting, rows, run, sentence, setPlatform, settled, staffPhone, toTenant, toVendor, visitLine, type Repair } from "./test-line-now";
+import { admin, allowPeople, appointment, askLine, at, cancelTheJoin, confirm, confirmed, coTenant, cutOff, day, db, earlierReports, failing, handover, it, LATE1, LATE2, lease, leaseIs, line, lineNowWorld, link, linkIs, linkIsWell, nameOf, nextRun, noPlace,
+  note, NOT_SENT, ON, orgFlags, paid, payLine, payment, people, person, propose, recordLine, rejected, renewed, repair, reporting, rows, run, sentence, setPlatform, settled, staffPhone, toTenant, toVendor, visitLine, type Repair } from "./test-line-now";
 
 // PLT-55 / G4: which tenant a message is for, and what staff read when that person gets none. A visit is a matter of whoever
 // reported the repair, for as long as the app accepts their answer; a payment one of whoever paid.
 lineNowWorld();
+type Payer = Awaited<ReturnType<typeof coTenant>>;
 const to = (who: { contact: string }) => line.pushes.filter(p => p.to === people.get(who.contact)).map(sentence);
 const visits = (r: Repair) => rows({ ticket: r.ticket }, "tenant");
 /** 11:00 in Taipei in two days: inside the hours the tenant offered, so it counts as agreed. */
@@ -162,7 +163,10 @@ test("a payer who moved out gets the result; join cancelled and still on the lea
 
 // No page would open, or staff put the contact away: no message, and staff read the line ----------------------------------------------
 const without = (change: string) => (_who: { contact: string }, work: () => Promise<void>) => leaseIs(change, work);
-const NO_PAGE = [["the lease was terminated early", without("status='terminated',terminated_on=current_date")], ["the lease was cancelled", without("status='cancelled'")],
+/** Terminated, and its last day is over by the property's own calendar: on that day itself the tenant still lives there. The database's
+ * `current_date` is the day before or the same day, depending on the hour. */
+const ENDED_EARLY = "status='terminated',terminated_on=(SELECT (clock_timestamp() AT TIME ZONE p.timezone)::date-1 FROM properties p WHERE p.id=leases.property_id)";
+const NO_PAGE = [["the lease was terminated early", without(ENDED_EARLY)], ["the lease was cancelled", without("status='cancelled'")],
   ["staff put the contact away, and the lease still names it", async (who: { contact: string }, work: () => Promise<void>) => {
     await db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [who.contact]);
     try { await work(); } finally { await db.query("UPDATE contacts SET archived_at=NULL WHERE id=$1", [who.contact]); }
@@ -193,13 +197,15 @@ for (const [what, during] of NO_PAGE) for (const role of ["primary", "co_tenant"
 test("a payer who never joined: staff read the line about both results", async () => {
   const contact = (await db.query("INSERT INTO contacts(org_id,is_tenant,display_name,locale) VALUES($1,true,'Synthetic','zh-TW') RETURNING id::text", [ORG_ID])).rows[0].id as string;
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant')", [ORG_ID, lease.id, contact]);
-  const id = await payment({ contact, user: USERS.admin }), no = await payment({ contact, user: USERS.admin });
-  await db.query("UPDATE payments SET source='manager_entry' WHERE id=ANY($1::uuid[])", [[id, no]]);
-  assert.equal((await confirm(id)).status, "confirmed");
-  await rejectPayment(admin, no, "Synthetic reason", { quiet: true, bell: true });
-  await settled();
-  assert.deepEqual([line.pushes, await rows({ source: id }), await rows({ source: no })], [[], ["payment_confirmed:withheld/line_not_sent"], ["payment_rejected:withheld/line_not_sent"]]);
-  assert.deepEqual([await note.payment(id), await note.payment(no)], Array(2).fill(payLine(NOT_SENT, "Synthetic")));
+  try {
+    const id = await payment({ contact, user: USERS.admin }), no = await payment({ contact, user: USERS.admin });
+    await db.query("UPDATE payments SET source='manager_entry' WHERE id=ANY($1::uuid[])", [[id, no]]);
+    assert.equal((await confirm(id)).status, "confirmed");
+    await rejectPayment(admin, no, "Synthetic reason", { quiet: true, bell: true });
+    await settled();
+    assert.deepEqual([line.pushes, await rows({ source: id }), await rows({ source: no })], [[], ["payment_confirmed:withheld/line_not_sent"], ["payment_rejected:withheld/line_not_sent"]]);
+    assert.deepEqual([await note.payment(id), await note.payment(no)], Array(2).fill(payLine(NOT_SENT, "Synthetic")));
+  } finally { await db.query("DELETE FROM lease_parties WHERE lease_id=$1 AND contact_id=$2", [lease.id, contact]); }
 });
 
 test("the second signer paid: the result is theirs alone, the main tenant gets no copy", async () => {
@@ -399,4 +405,74 @@ for (const [name, no, yes] of [["the company's", () => orgFlags({ line_push: fal
     assert.deepEqual(await rows({ source: id }), ["payment_confirmed:suppressed/line_off"]);
     assert.deepEqual(line.pushes, []);
     assert.equal(await note.payment(id), undefined);
+  });
+
+for (const [what, during] of NO_PAGE.slice(0, 2)) for (const role of ["primary", "co_tenant", "occupant"] as const) test(`a visit, ${what} (${role}): no message and no line, in both orders`, async () => {
+  const t = role === "primary" ? { contact: lease.contact, user: lease.user, leave: async () => {} } : await coTenant(role);
+  try {
+    const [asked, picked, phoned, late] = await reporting(t, async () => [await repair(), await repair(), await repair(), await repair()]);
+    await noPlace(async () => { await propose(asked, LATE1); await propose(picked, SOON); await staffPhone(phoned, LATE1); await settled(); });
+    assert.deepEqual([await visits(asked), await visits(picked), await visits(phoned)], [["visit_proposed:pending"], ["visit_agreed_in_slots:pending"], ["visit_agreed:pending"]]);
+    await during(t, async () => {
+      for (const r of [asked, picked, phoned]) await nextRun({ ticket: r.ticket });
+      assert.deepEqual([await visits(asked), await visits(picked), await visits(phoned)], [["visit_proposed:suppressed/not_needed"], ["visit_agreed_in_slots:suppressed/not_needed"], ["visit_agreed:suppressed/not_needed"]]);
+      // Asked only now: nobody lives there who could answer, so there is no message at all.
+      await proposeVendorVisit(late.token, { requestId: randomUUID(), start: LATE1, reason: null });
+      await settled();
+      assert.deepEqual(await visits(late), []);
+      assert.deepEqual([await note.question(asked), await note.visit(picked), await note.visit(phoned), await note.question(late)], Array(4).fill(undefined));
+    });
+    assert.deepEqual([to(t), toTenant()], [[], []]);
+  } finally { await t.leave(); }
+});
+
+// The handover record: the main tenant and the second signer are named on it, whatever became of the lease. LINE isn't asked about it --
+/** Each person's message about this version. */
+const recordFor = async (version: string) => Object.fromEntries((await db.query(`SELECT r.contact_id::text c,d.status||'/'||d.reason AS state FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.id=r.event_id
+  JOIN app.b120_handoff_deliveries d ON d.recipient_id=r.id WHERE e.source_id=$1`, [version])).rows.map(r => [r.c, r.state]));
+const AFTER = [["the lease is running", async (work: () => Promise<void>) => work()], ["the lease has ended and they moved out", (work: () => Promise<void>) => leaseIs("status='ended',end_date=current_date-3", work)],
+  ["the lease was terminated early", (work: () => Promise<void>) => leaseIs(ENDED_EARLY, work)], ["the lease was cancelled", (work: () => Promise<void>) => leaseIs("status='cancelled'", work)]] as const;
+for (const [what, during] of AFTER) test(`a handover record, ${what}: a line for the main tenant and one for the second signer, nothing for an occupant and a guarantor`, async () => {
+  const second = await coTenant(), lives = await coTenant("occupant"), vouches = await coTenant("guarantor"), main = await nameOf();
+  try {
+    const earlier = await handover(), both = [recordLine(main), recordLine(second.name)].sort();
+    assert.deepEqual((await note.handover(earlier)).sort(), both);
+    await during(async () => {
+      assert.deepEqual((await note.handover(earlier)).sort(), both, "the one from before");
+      const version = await handover();
+      await settled();
+      assert.deepEqual(await recordFor(version), { [lease.contact]: "withheld/line_not_sent", [second.contact]: "withheld/line_not_sent" });
+      assert.deepEqual((await note.handover(version)).sort(), both);
+    });
+    assert.deepEqual(line.pushes, []);
+  } finally { await second.leave(); await lives.leave(); await vouches.leave(); }
+});
+test("a handover record of a renewed lease: the same two lines, while both leases run and once the old one has ended", async () => {
+  const second = await coTenant(), main = await nameOf();
+  try {
+    await renewed([lease.contact, second.contact], async () => {
+      for (const ended of [false, true]) {
+        if (ended) await db.query("UPDATE leases SET status='ended' WHERE id=$1", [lease.id]);
+        const version = await handover();
+        await settled();
+        assert.deepEqual(await recordFor(version), { [lease.contact]: "withheld/line_not_sent", [second.contact]: "withheld/line_not_sent" });
+        assert.deepEqual((await note.handover(version)).sort(), [recordLine(main), recordLine(second.name)].sort());
+      }
+    });
+    assert.deepEqual(line.pushes, []);
+  } finally { await second.leave(); }
+});
+for (const [what, off, then] of [["the second signer's join was cancelled", (t: Payer) => cancelTheJoin(t.contact), "suppressed/not_connected"], ["the second signer was taken off the lease", (t: Payer) => t.leave(), undefined]] as const)
+  test(`a handover record, ${what}: nothing for them, before and after, and the main tenant's line stays`, async () => {
+    const second = await coTenant(), main = await nameOf();
+    try {
+      const earlier = await handover();
+      await off(second);
+      assert.deepEqual(await note.handover(earlier), [recordLine(main)], "the one from before");
+      const version = await handover();
+      await settled();
+      assert.deepEqual(await recordFor(version), { [lease.contact]: "withheld/line_not_sent", ...(then ? { [second.contact]: then } : {}) });
+      assert.deepEqual(await note.handover(version), [recordLine(main)]);
+      assert.deepEqual(line.pushes, []);
+    } finally { await second.leave(); }
   });

@@ -361,6 +361,15 @@ export async function coTenant(role: "co_tenant" | "occupant" | "guarantor" = "c
   return { contact, user, name, leave: () => db.query("DELETE FROM lease_parties WHERE org_id=$1 AND lease_id=$2 AND contact_id=$3", [ORG_ID, lease.id, contact]) };
 }
 
+/** A new version of the lease's handover record, sent to its tenants. */
+export async function handover() {
+  await db.query("INSERT INTO app.handover_records(org_id,lease_id,phase) VALUES($1,$2,'move_in') ON CONFLICT(org_id,lease_id,phase) DO NOTHING", [ORG_ID, lease.id]);
+  return (await db.query(`INSERT INTO app.handover_versions(org_id,lease_id,record_id,revision,note,created_by)
+    SELECT $1,$2,r.id,coalesce((SELECT max(v.revision) FROM app.handover_versions v WHERE v.record_id=r.id),0)+1,'',$3
+    FROM app.handover_records r WHERE r.org_id=$1 AND r.lease_id=$2 AND r.phase='move_in' RETURNING id::text`, [ORG_ID, lease.id, USERS.admin])).rows[0].id as string;
+}
+export const recordLine = (name: string) => `${NOT_SENT}請直接聯絡${name}查看點交紀錄。`;
+
 /** An administrator cancels this person's join, as on the page. */
 export async function cancelTheJoin(contact: string) {
   const version = (await db.query("SELECT app.plt77_join_version($1,$2) v", [ORG_ID, contact])).rows[0].v as string;
