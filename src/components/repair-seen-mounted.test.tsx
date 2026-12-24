@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { launchMountedBrowser } from "@/server/mounted-browser";
+import { RepairSeen } from "./repair-seen";
+
+Object.assign(globalThis, { React });
 
 // The repair form while its page stays open and the repair changes, in a local headless browser with the real components.
 const source = `
@@ -49,7 +56,7 @@ test("a repair that changes while its form is open: untouched fields follow, typ
     return page.evaluate(() => (window as unknown as Page).sent!);
   };
 
-  // 派工 on the same page, with an estimate and a note typed before.
+  // The page stays and the status changes, with an estimate and a note typed before.
   await field("estimated").fill("900");
   await field("note").fill("Synthetic note");
   await change({ status: "assigned" });
@@ -96,4 +103,37 @@ test("a repair that changes while its form is open: untouched fields follow, typ
   await change({ status: "closed" });
   await sends({ status: "open" });
   for (const name of ["status", "seenStatus"]) await expect(field(name)).toHaveValue("open");
+});
+
+test("going back to the repair page: the fields and what the page showed are both the newer state", { timeout: 60000 }, async t => {
+  const { chromium } = await import("@playwright/test");
+  if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
+  let ticket = { status: "open", estimated_cost: "50000", final_cost: null, cost_bearer: "undecided", scheduled_on: null, completed_on: null };
+  // A real page load each time, as when staff open the vendor's page in the same tab.
+  const server = createServer((request, response) => {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    response.end(request.url === "/vendor" ? "<p>vendor</p>" : "<!doctype html>" + renderToStaticMarkup(<form autoComplete={request.url === "/off" ? "off" : undefined}>
+      <RepairSeen ticket={ticket} booked={false} />
+      <select name="status" defaultValue={ticket.status}><option>open</option><option>closed</option></select>
+      <input name="estimated" defaultValue={Number(ticket.estimated_cost) / 100} /><a href="/vendor">vendor</a></form>));
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  const browser = await launchMountedBrowser();
+  t.after(async () => { await browser.close(); server.closeAllConnections(); server.close(); });
+  const back = async (path: string) => {
+    ticket = { ...ticket, status: "open", estimated_cost: "50000" };
+    const page = await browser.newPage();
+    await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`);
+    await page.locator("[name=estimated]").fill("900");
+    await page.locator("a").click();
+    await page.waitForURL("**/vendor");
+    ticket = { ...ticket, status: "closed", estimated_cost: "80000" };
+    await page.goBack();
+    await page.waitForLoadState("load");
+    const sent = await page.evaluate(() => Object.fromEntries(new FormData(document.forms[0])));
+    await page.close();
+    return [sent.status, sent.seenStatus, sent.estimated, sent.seenEstimated];
+  };
+  assert.deepEqual(await back("/off"), ["closed", "closed", "800", "800"]);
+  assert.deepEqual(await back("/on"), ["open", "closed", "900", "800"], "what the attribute is for: without it this browser would undo the newer state");
 });

@@ -12,7 +12,8 @@ const shown = (ticket: Shown, booked: boolean, vendor: boolean): Record<string, 
   ...vendor ? { seenVendorName: ticket.vendor_name ?? "" } : {},
 });
 
-/** Sent along with a save, which keeps newer changes in every field that staff left alone. */
+/** Sent along with a save, which keeps newer changes in every field that staff left alone. The form around it has autoComplete="off":
+ * otherwise a browser that goes back to the page puts the old values into the fields, beside new ones here. */
 export function RepairSeen({ ticket, booked, vendor = false }: { ticket: Shown; booked: boolean; vendor?: boolean }) {
   return <RepairSeenFields shown={shown(ticket, booked, vendor)} />;
 }

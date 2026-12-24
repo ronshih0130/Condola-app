@@ -160,7 +160,7 @@ async function TicketDetailBody({
       </p>
       {ticket.description ? <p>{ticket.description}</p> : null}
       <div className="grid2">
-        <form className="card pad" action={canWrite ? actionSaveRepair : undefined} data-testid="repair-record">
+        <form className="card pad" action={canWrite ? actionSaveRepair : undefined} autoComplete="off" data-testid="repair-record">
           <input type="hidden" name="ticketId" value={ticket.id} />
           <RepairSeen ticket={ticket} booked={Boolean(booked)} vendor={!brandV3} />
           <div className="fg">

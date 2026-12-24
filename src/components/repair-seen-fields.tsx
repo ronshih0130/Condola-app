@@ -4,9 +4,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 
 const own = (name: string) => name[4].toLowerCase() + name.slice(5);
 
-/** The hidden fields of RepairSeen. When the repair changes while its page is open (派工 on the same page, a photo, another
- *  person), a field that staff left alone follows, and so does its hidden one. What they typed stays, beside the value they
- *  saw when they typed it: the save then knows whether somebody else changed the same field. */
+/** The hidden fields of RepairSeen. When the repair changes while its page stays open (a photo, another person), a field that staff left alone follows, and so does its hidden one. What they typed stays, beside the value they
+ *  saw when they typed it (指派 on the same page draws the form anew, without it): the save then knows whether somebody else changed the same field. */
 export function RepairSeenFields({ shown }: { shown: Record<string, string> }) {
   const mark = useRef<HTMLInputElement>(null), page = useRef(shown), last = useRef(shown), wasReset = useRef(false);
   const [seen, setSeen] = useState(shown), stamp = JSON.stringify(shown);

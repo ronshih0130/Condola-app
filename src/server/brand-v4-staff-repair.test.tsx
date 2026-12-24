@@ -180,6 +180,9 @@ test("the panels send the fields of the 3.0 page", () => {
   // Both pages also send what they showed, out of the one shared component.
   assert.deepEqual(names(record, "repair-record").filter(name => name.startsWith("seen")),
     ["seenStatus", "seenEstimated", "seenScheduledOn", "seenCompletedOn", "seenFinalCost", "seenCostBearer"]);
+  // The browser must not put old values back into either form.
+  assert.match(route, /<form className="card pad" [^>]*autoComplete="off" data-testid="repair-record">/);
+  assert.match(record, /<form[^>]*autoComplete="off"[^>]*data-testid="repair-record"/i);
   assert.match(form, /<RepairSeen ticket=\{ticket\} booked=\{Boolean\(booked\)\} vendor=\{!brandV3\} \/>/);
 });
 

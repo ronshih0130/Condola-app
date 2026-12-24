@@ -53,6 +53,7 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     // Spec-Change: 2026-12-24, two-month walk (section 5): the repair form also sends what the page showed, so that a page left
     // open doesn't undo newer changes. Hidden fields, for all repairs, so in every design.
     ["import { RepairSeen } from \"@/components/repair-seen\";\n", ""],
+    [' autoComplete="off" data-testid="repair-record"', ' data-testid="repair-record"'],
     ["          <RepairSeen ticket={ticket} booked={Boolean(booked)} vendor={!brandV3} />\n", ""],
     // Spec-Change: MGT-218-AC1, AC3 and AC5 (stories.md, 2026-12-22): a booked cost is text with who pays, a draft links to its page,
     // a voided one says so, and a refused owner's part names the amount. For all repairs, so in both designs.
