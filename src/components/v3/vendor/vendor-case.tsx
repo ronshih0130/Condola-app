@@ -2,7 +2,7 @@ import type { VendorVisit } from "../../../server/b095-vendor-visit";
 import { visitDisplay, visitSelection } from "../../../lib/b095-visit-time";
 import { visitAgainCopy, vendorVisitCopy as visitCopy } from "../../../i18n/lanes/brand-v3-vendor-visit";
 
-import React, { useId } from "react";
+import React, { useId, type ReactNode } from "react";
 import type { Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
 import { vendorTokenCopy } from "../../../i18n/lanes/brand-v3-vendor-token";
@@ -68,6 +68,10 @@ export type VendorCaseViewProps = {
   reopenCanSchedule?: boolean;
   /** VEN-29-AC6: a reopened case whose tenant has not chosen again. It says so, and nothing else about a time. */
   visitWaits?: boolean;
+  /** VEN-33: said right after connecting LINE, above everything. */
+  lineDone?: ReactNode;
+  /** VEN-33: the vendor's LINE, below the job's next step. */
+  line?: ReactNode;
 };
 
 export function VendorCaseView(props: VendorCaseViewProps) {
@@ -166,8 +170,10 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     {need === null || need === "photo" ? <a href={`${path}/done`}>{close.report}</a> : <span>{close.report}</span>}
     {missing ? <p className="v-case-help">{missing}</p> : null}</li> : null;
   const waitLead = waits ? visitAgainCopy(props.locale).vendor : null;
+  const report = reportButton ? <a className="v-token-primary v-case-block" href={`${path}/done`}
+    data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null;
   return <>
-    <CaseStyles />
+    {props.lineDone ? <><CaseStyles />{props.lineDone}</> : <CaseStyles />}
     {lead || waitLead || proxyLead ? <div className="v-token-lead">{lead || waitLead ? <h1>{lead ?? waitLead}</h1> : null}
       {lead && waitLead ? <p role="status">{waitLead}</p> : null}
       {reopened && acceptLead ? <p>{acceptLead}</p> : null}{proxyLead ? <p role="status">{proxyLead}</p> : null}</div> : null}
@@ -208,8 +214,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
       {(reopened && props.stage === "open" && !waits && props.reopenCanSchedule !== false) || visitPick ? <a className="v-token-primary v-case-block" href={`${path}/time`} data-testid="b095-case-visit">{reopened ? vendorCloseCopy(props.locale).timeTitle : visitCopy.title}</a> : null}
       {visitBefore ? <a className="v-token-primary v-case-block" href={`${path}/photos?phase=before`} data-testid="b095-case-before">{visitCopy.beforePhoto}</a> : null}
       {/* RV-RELAY-WAIT: while the company holds the case the vendor has no solid primary. */}
-      {reportButton ? <a className="v-token-primary v-case-block" href={`${path}/done`}
-        data-testid="vendor-case-report">{vendorCloseCopy(props.locale).report}</a> : null}
+      {props.line ? <>{report}{props.line}</> : report}
     </section>
     {others.length || completion ? <section className="v-token-card v-case-other" aria-labelledby={`${id}-other`}>
       <h2 id={`${id}-other`}>{copy.other}</h2>

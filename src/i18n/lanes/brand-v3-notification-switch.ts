@@ -28,7 +28,7 @@ const copy = {
     email: "Email", line: "LINE", mobile: "Mobile", unset: "Not set", linked: "Linked",
     unlinked: "Not linked", notFriend: "Not a friend", notAgreed: "Not agreed",
     setup: "Set up", link: "Link", addFriend: "Add friend", agree: "Agree to receive",
-    consentTitle: "Get notifications on LINE", consentBody: "I agree to receive service notifications from {company} on LINE.",
+    consentTitle: "Get notifications on LINE", consentBody: "I agree to receive service notices from {company} through LINE.",
     consentConfirm: "Agree and turn on", cancel: "Cancel",
     tokenBody: "Sign in to set up notifications.", signIn: "Sign in",
   },

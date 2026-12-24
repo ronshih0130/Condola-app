@@ -709,7 +709,7 @@ for(const change of ["locale","email"] as const)test(`PLT-55 S2: queued B120 ${c
 });
 
 test('PLT-55 S5: dispatch target never adopts a replacement, expired or wrong-scope vendor job',async()=>{
- await flag('vendor_dispatch');
+ await flag('vendor_dispatch');await flag('vendor_link'); // Spec-Change: VEN-33, nothing goes out to a vendor while the company's vendor_link isn't in effect; set-up only.
  const vendor=(await db.query("INSERT INTO contacts(org_id,is_vendor,display_name,email,locale) VALUES($1,true,'Synthetic vendor','vendor@example.invalid','zh-TW') RETURNING id",[ORG_ID])).rows[0].id;
  const ticket=(await db.query("INSERT INTO maintenance_tickets(org_id,property_id,unit_id,ticket_number,title,assigned_vendor_contact_id) VALUES($1,$2,$3,999992,'Synthetic dispatch',$4) RETURNING id",[ORG_ID,property,unit,vendor])).rows[0].id;
  const token=randomBytes(32).toString('base64url');

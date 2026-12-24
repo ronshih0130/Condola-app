@@ -191,6 +191,19 @@ test("TEN-52-AC3: 「之前的繳款」 one line per month, newest first, in ten
   assert.equal(PAY_HISTORY_MONTHS, 12);
 });
 
+test("after-start 12/24: what waits and what is confirmed in one month are two amounts, each with its own word", () => {
+  const both = month("2026-12", [rep("w", "submitted", "2026-12-06", 1_000_000), rep("c", "confirmed", "2026-12-02", 300_000), rep("n", "rejected", "2026-12-01", 500_000, "舊的")]);
+  const parts = (html: string) => [...html.matchAll(/<span class="num">([^<]+)<\/span><span class="t-pay-badge t-pay-([a-z]+)">(?:<span class="v3-(?:check|wait)"[^]*?<\/svg><\/span>)?([^<]+)<\/span>/g)].map(m => m.slice(1, 4));
+  const show = (m: PayMonthFacts) => renderToStaticMarkup(<TenantPayHistory lines={payHistoryLines([m])} today="2026-12-15" locale="zh-TW" />).match(/<summary>.*?<\/summary>/)![0];
+  const html = show(both);
+  assert.match(html, /^<summary><span>12 月<\/span><span class="t-pay-parts">/);
+  assert.deepEqual(parts(html), [["NT$10,000", "warn", "等待確認"], ["NT$3,000", "ok", "已確認"]]);
+  assert.doesNotMatch(html, /13,000/, "never both together as 「等待確認」");
+  // Only one kind: one amount, as before. A month whose reports aren't all listed keeps its own total.
+  for (const one of [month("2026-12", [rep("w", "submitted", "2026-12-06", 1_000_000)]), month("2026-12", both.reports, both.reports.slice(0, 2))])
+    assert.doesNotMatch(show(one), /t-pay-parts/);
+});
+
 test("TEN-52-AC3: the reader's SQL rows are shaped strictly; mixed currencies or unknown statuses are refused", () => {
   const row = (over: Partial<PayMonthRow> = {}): PayMonthRow => ({ ym: "2026-10", n: 2, currencies: 1, counted: "3700000", any_submitted: false, any_confirmed: true,
     newest_status: "confirmed", newest_amount: "1850000", currency: "TWD", newest_reason: null, ...over });

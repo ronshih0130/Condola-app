@@ -3556,38 +3556,6 @@ test("MGT178_ACTION_RESULTS: ON saves the form's fields; field errors pass throu
   assert.ok(crashCalls.includes("logged"), "MGT178_ACTION_RESULTS crash logged");
 });
 
-// PLT-65 (staging test, helper_group_test): 「接手急件」 joins the flag-OFF inventory. Not staging, not a manager, or the
-// company flag OFF / failing → 404 after consent, session and the custom-role guard, before the form or any write.
-function urgentAction(on: { audience?: boolean; flag?: boolean }, take: (...args: unknown[]) => unknown, calls: string[]) {
-  return compile(read("src/server/helper-urgent-actions.ts"), {
-    "next/navigation": { notFound: () => { throw new Error("NEXT_NOT_FOUND"); } },
-    "next/cache": { revalidatePath: (path: string) => { calls.push(path); } },
-    "./consent-gate": { requireCurrentConsent: async () => { calls.push("consent"); } },
-    "./b017-custom-role-governance": { guardEffectiveSession: async (session: unknown, key: string) => { calls.push(key); return session; } },
-    "./session": { getSession: async () => { calls.push("session"); return { kind: "staff", role: "admin", orgId: ORG }; } },
-    "./errors": { FlowError, logServerError: () => calls.push("logged") },
-    "./helper-urgent": { helperUrgentAudience: () => on.audience ?? true, takeUrgentItem: take,
-      helperGroupTestEnabledForOrg: async () => { calls.push("flag"); return on.flag ?? true; } },
-  }) as typeof import("./helper-urgent-actions");
-}
-test("HELPER_URGENT_FLAG_OFF: actionTakeUrgent is 404 off staging, for another role, and with the company flag OFF", async () => {
-  for (const [on, order] of [[{ audience: false }, ["consent", "session", "tickets.update"]], [{ flag: false }, ["consent", "session", "tickets.update", "flag"]]] as const) {
-    const calls: string[] = [];
-    const input = new Proxy(new FormData(), { get() { assert.fail("HELPER_URGENT_FLAG_OFF: form read"); } });
-    await assert.rejects(() => urgentAction(on, () => assert.fail("HELPER_URGENT_FLAG_OFF: writer reached"), calls).actionTakeUrgent({ failed: false }, input), /NEXT_NOT_FOUND/);
-    assert.deepEqual(calls, order);
-  }
-});
-test("HELPER_URGENT_RESULTS: a take refreshes 今天 and 通知; a failure says so and refreshes nothing", async () => {
-  const form = new FormData(); form.set("itemId", UNIT); form.set("orgId", "ignored");
-  const calls: string[] = []; let seen: unknown[] = [];
-  assert.deepEqual(await urgentAction({}, async (...args) => { seen = args; return "taken"; }, calls).actionTakeUrgent({ failed: false }, form), { failed: false });
-  assert.deepEqual(seen.slice(1), [UNIT]); assert.deepEqual(calls.slice(-2), ["/m", "/m/notifications"]);
-  const broken: string[] = [];
-  assert.deepEqual(await urgentAction({}, async () => { throw new Error("db"); }, broken).actionTakeUrgent({ failed: false }, form), { failed: true });
-  assert.equal(broken.at(-1), "logged");
-});
-
 // 「小幫手可以幫你做什麼」 (staging test, helper_group_test) only explains. Not a tenant on staging inside the test window, or the
 // company flag OFF / failing → 404 before any read. It has no action: nothing on it can be saved.
 function helperExplain(on: { audience?: boolean; flag?: boolean }, hasHelperGroup: () => unknown) {
@@ -3598,7 +3566,7 @@ function helperExplain(on: { audience?: boolean; flag?: boolean }, hasHelperGrou
     "@/server/session": { getSession: async () => ({ kind: "tenant", role: null, orgId: ORG, locale: "zh-TW" }) },
     "@/server/errors": { FlowError, logServerError: () => {} },
     "@/server/helper-report": { helperTenantAudience: () => on.audience ?? true, hasHelperGroup },
-    "@/server/helper-urgent": { helperGroupTestEnabledForOrg: async () => on.flag ?? true },
+    "@/server/helper-group-flag": { helperGroupTestEnabledForOrg: async () => on.flag ?? true },
     "@/components/v3/tenant/helper-explain": { HelperExplainPage: () => null },
     "@/server/flag-gate": { FLAG_GATE },
   };
@@ -3629,7 +3597,7 @@ function helperSheetModules(on: SheetSwitches, reached: (what: string) => unknow
     "@/server/session": { getSession: async () => ({ kind: "tenant", role: null, orgId: ORG, locale: "zh-TW" }) },
     "@/server/errors": { FlowError, logServerError: () => {} },
     "@/server/helper-report": { helperTenantAudience: () => on.audience ?? true, readHelperSheet: async () => reached("read"), readHelperSheetTicket: async () => { reached("ticket"); return null; } },
-    "@/server/helper-urgent": { helperGroupTestEnabledForOrg: lookup(on.helper) },
+    "@/server/helper-group-flag": { helperGroupTestEnabledForOrg: lookup(on.helper) },
     "@/server/brand-v3": { brandV3EnabledForOrg: lookup(on.v3) },
     "@/server/b088-visit": { tenantVisitEnabledForOrg: lookup(on.visit) },
     "@/server/b088-visit-rules": { canonicalSlots: (slots: string[]) => slots },
