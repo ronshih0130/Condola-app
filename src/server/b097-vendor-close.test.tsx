@@ -18,7 +18,7 @@ test("approved words are verbatim (RV-DONE 「回報完工・附照片就結案�
   const zh = vendorCloseCopy("zh-TW");
   assert.deepEqual({ ...zh }, {
     report: "回報完工", doneTitle: "回報完工", afterPhotos: "處理後照片", atLeastOne: "至少一張", beforeOptional: "處理前照片（選填）", note: "說明（選填）",
-    closeLine: "送出就結案，租客會看到「已完成」。{company} 7 天內可以重開。", submit: "送出完工", cancel: "取消", closedByReport: "已回報完工，本案已結案。",
+    closeLine: "送出就結案，租客會看到「已完成」。{company} 7 天內可以重開。", submit: "送出完工", cancel: "取消",
     timeTitle: "約時間", callTenant: "打電話給租客",
   });
   assert.deepEqual(Object.keys(vendorCloseCopy("en")).sort(), Object.keys(zh).sort());
