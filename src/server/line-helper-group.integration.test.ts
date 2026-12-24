@@ -215,7 +215,7 @@ test("PLT-65-AC1 gas or water is an ordinary report and makes no urgent item; wo
 test("PLT-60 a report is answered once however often it arrives, and by silence once anything is off", async () => {
   await prepare();
   const h = harness(); await h.send([say(phrase)]);
-  const report = say("冷氣不冷", other);
+  const report = say("冷氣不冷");
   assert.equal((await h.send([report])).replies.length, 1); assert.deepEqual((await h.send([report])).replies, [], "LINE sends it again");
   for (const [off, on, text] of [
     [`UPDATE organizations SET feature_flags=feature_flags-'helper_group_test' WHERE id='${ORG_ID}'`, `UPDATE organizations SET feature_flags=feature_flags||'{"helper_group_test":true}'::jsonb WHERE id='${ORG_ID}'`, "廚房的燈壞了"],
