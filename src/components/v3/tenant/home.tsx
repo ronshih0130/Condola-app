@@ -8,7 +8,7 @@ import { brandV3TenantVisitCopy, fill } from "../../../i18n/lanes/brand-v3-tenan
 import { brandV4TenantCopy } from "../../../i18n/lanes/brand-v4-tenant";
 import { mgt224Copy } from "../../../i18n/lanes/brand-v3-mgt224";
 import { tenantPaymentHistoryCopy } from "../../../i18n/tenant-payment-history";
-import { moneyLabel, signedMoneyLabel, statementSignedMoney } from "../../../server/format";
+import { moneyLabel, statementSignedMoney } from "../../../server/format";
 import type { TenantBillDetail } from "../../../server/b090-tenant-bill-detail";
 import type { TenantHomeView } from "../../../server/b090-tenant-home";
 import type { TenantHomeHeadline } from "../../../server/b090-tenant-home-rules";
@@ -89,7 +89,8 @@ function billDisplayRows(rows: TenantBillDetail["rows"]) {
  */
 export function BillTotalRows({ detail, currency, locale, strong }: { detail: TenantBillDetail; currency: string; locale: Locale; strong?: true }) {
   const copy = brandV3TenantHomeCopy(locale), paid = detail.totalMinor - detail.balanceMinor;
-  const row = (label: string, amount: string) => <div><dt>{label}</dt><dd className={strong ? "num b4-st" : "num"}>{amount}</dd></div>;
+  // Without 還差 the last row isn't the result, so it doesn't look like one.
+  const row = (label: string, amount: string) => <div className={paid > 0 && detail.pendingMinor > 0 ? "t-bill-part" : undefined}><dt>{label}</dt><dd className={strong ? "num b4-st" : "num"}>{amount}</dd></div>;
   if (paid <= 0) return row(copy.total, moneyLabel(detail.totalMinor, currency, locale));
   return <>{row(copy.billTotal, moneyLabel(detail.totalMinor, currency, locale))}{row(copy.paidSoFar, statementSignedMoney(-paid, currency, locale))}
     {detail.pendingMinor > 0 ? null : row(copy.stillDue, moneyLabel(detail.balanceMinor, currency, locale))}</>;
@@ -141,7 +142,7 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
   // TEN-68-AC1: the month a reminder's link names comes first.
   const charges = (first: boolean) => billDisplayRows(detail.rows).filter(row => (row.month === named?.month) === first).map(row => <div key={`${row.month}-${row.key}`}>
     <dt>{detail.month ? null : `${monthOf(row.month)} · `}{copy.charges[row.key]}</dt>
-    <dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd>
+    <dd className="num">{statementSignedMoney(row.amountMinor, currency, locale)}</dd>
   </div>);
   const when = detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked && !saysDate(detail) ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
       {/* With several months, which one is late: the total above holds months that are not due yet. */}

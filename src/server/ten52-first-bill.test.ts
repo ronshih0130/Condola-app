@@ -88,7 +88,7 @@ test("TEN-52-AC6: unpaid overdue leads keep both the days overdue and the full b
 
 test("TEN-52-AC6: no charge of NT$0 is listed, and an actual credit stands after the other rows", async () => {
   for (const html of await pages({ credit: true })) {
-    assert.deepEqual(detailRows(html), ["租金 NT$12,800", "押金 NT$48,000", "抵扣 -NT$100", "合計 NT$60,700"]);
+    assert.deepEqual(detailRows(html), ["租金 NT$12,800", "押金 NT$48,000", "抵扣 −NT$100", "合計 NT$60,700"]);
   }
 });
 
@@ -103,6 +103,7 @@ test("TEN-54-AC6: overdue partial keeps the original total separate from the bal
   for (const html of await pages({ paid: 1_280_000, pending: 800_000 })) {
     assert.match(html, /11 月還差 NT\$40,000。/);
     assert.deepEqual(detailRows(html).slice(-2), ["帳單金額 NT$60,800", "已繳 −NT$12,800"]);
+    assert.equal(html.match(/class="t-bill-part"/g)?.length, 2, "the last row isn't the result, so it isn't drawn as one");
   }
   for (const shown of [{ hidden: true }, { rentOnly: true, hidden: true }]) for (const html of await pages({ paid: 280_000, ...shown })) {
     assert.doesNotMatch(html, /帳單金額|<dt>已繳</, "somebody who doesn't see the lines sees none of the three");

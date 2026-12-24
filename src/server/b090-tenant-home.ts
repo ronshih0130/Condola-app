@@ -45,10 +45,9 @@ export async function tenantHomeView(session: Session, leaseId: string, deps: De
     const headline = tenantHomeHeadline(home.bill, home.facts);
     const snapshot = current ?? await deps.history?.(session, leaseId, { view: "current", turn: true });
     const detail = snapshot && await withDepositRest(tenantBillDetail(home.bill, home.facts, snapshot, leaseId), session, leaseId, deps.depositRest);
-    const own = await readRepairs(session, leaseId), open = homeRepairs(own);
     // The roommates' finished repairs are extra: a failed read never takes the page down.
-    const shared = await (deps.shared ?? tenantSharedRepairs)(session, leaseId, false)
-      .catch(error => { logServerError("b090_tenant_home_shared", error); return []; });
+    const [own, shared] = await Promise.all([readRepairs(session, leaseId), (deps.shared ?? tenantSharedRepairs)(session, leaseId, false)
+      .catch(error => { logServerError("b090_tenant_home_shared", error); return []; })]), open = homeRepairs(own);
     const finished = finishedRepairs(own, shared, (deps.today ?? taipeiToday)(), session.locale);
     const visits = open.length && await (deps.visitFlag ?? tenantVisitEnabledForOrg)(session.orgId) ? await readVisits(session, leaseId, open.map(r => r.id)) : [];
     const repairs = open.map(r => {

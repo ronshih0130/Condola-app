@@ -112,8 +112,8 @@ html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dl { margin:0
 html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dl > div,
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dl > div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:4px 0; }
 
-html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dl > div:last-child,
-html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dl > div:last-child { border-top:1px solid var(--c-border); font-weight:700; }
+html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dl > div:last-child:not(.t-bill-part),
+html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dl > div:last-child:not(.t-bill-part) { border-top:1px solid var(--c-border); font-weight:700; }
 
 html[data-brand="v2"][data-brand-v3] .v3-tenant-home .t-bill-detail dd,
 html[data-brand="v2"][data-brand-v3] .v3-tenant-pay .t-bill-detail dd { margin:0; overflow-wrap:anywhere; }

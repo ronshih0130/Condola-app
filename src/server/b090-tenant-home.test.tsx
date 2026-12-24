@@ -272,7 +272,10 @@ test("after-start 12/24: for 7 days 首頁 says that a repair is finished, below
   assert.deepEqual(names("2026-12-24"), [["a", "報修 a"], [null, "給排水"], ["b", "報修 b"]], "the seventh day of b");
   assert.deepEqual(names("2026-12-25"), [["a", "報修 a"], [null, "給排水"]]);
   assert.deepEqual(names("2026-12-27"), []);
-  assert.deepEqual(names("2026-12-17"), [], "a day that is still to come");
+  assert.equal(names("2026-12-17").length, 3, "finished before the agreed day, which is what stands as its day");
+  const shared = (values: object) => finishedRepairs([], [{ ...roommate("other", "closed", "2026-12-20"), ...values }], "2026-12-20", "zh-TW")[0].name;
+  assert.equal(shared({}), "報修", "never 「其他已完成。」, which reads as the other ones");
+  assert.equal(shared({ repairCategory: "冷氣" }), "冷氣");
   assert.equal(finishedRepairs(["1", "2", "3", "4"].map(id => own(id, "closed", "2026-12-20")), [], "2026-12-20", "zh-TW").length, 3);
 
   const view = ready({ kind: "paid", month: "2026-12" }, { repairs: [{ id: "open", title: "冷氣", step: "working" }], finished: [{ id: "a b", name: "浴室 $& 漏水" }, { name: "水管" }] });
@@ -353,6 +356,7 @@ test("TEN-54-AC4: loading has no amount; a failed read shows the approved line w
   assert.deepEqual(ok, { state: "ready", headline: { kind: "due", month: "2026-11", amountMinor: 100, dueOn: "2026-11-05" }, waiting: false, redo: false, currency: "TWD", repairs: [{ id: "r", title: "t", step: "reported" }] });
   assert.deepEqual(asked, [["l"], "l"], "only the selected lease: the v3 reader, then the existing repair reader");
   const redoView = await tenantHomeView(session, "l", { read: readOf({ ...readyRead, redo: true } as R), repairs });
+  assert.deepEqual(await tenantHomeView(session, "l", { read: readOf(readyRead), repairs, shared: async () => { throw new Error("fixture"); } }), ok, "without the roommates' repairs the page is still there");
   assert.deepEqual(redoView, { ...ok, redo: true }, "TEN-53-AC7 passes only the redo boolean, leaving the headline unchanged");
   assert.deepEqual((await tenantHomeView(session, "l", { read: readOf({ state: "off" }), repairs })).state, "off");
   assert.deepEqual((await tenantHomeView(session, "l", { read: readOf({ state: "unavailable" }), repairs })).state, "error");
