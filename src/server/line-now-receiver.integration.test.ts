@@ -163,7 +163,10 @@ test("a payer who moved out gets the result; join cancelled and still on the lea
 
 // No page would open, or staff put the contact away: no message, and staff read the line ----------------------------------------------
 const without = (change: string) => (_who: { contact: string }, work: () => Promise<void>) => leaseIs(change, work);
-const NO_PAGE = [["the lease was terminated early", without("status='terminated',terminated_on=current_date")], ["the lease was cancelled", without("status='cancelled'")],
+/** Terminated, and its last day is over by the property's own calendar: on that day itself the tenant still lives there. The database's
+ * `current_date` is the day before or the same day, depending on the hour. */
+const ENDED_EARLY = "status='terminated',terminated_on=(SELECT (clock_timestamp() AT TIME ZONE p.timezone)::date-1 FROM properties p WHERE p.id=leases.property_id)";
+const NO_PAGE = [["the lease was terminated early", without(ENDED_EARLY)], ["the lease was cancelled", without("status='cancelled'")],
   ["staff put the contact away, and the lease still names it", async (who: { contact: string }, work: () => Promise<void>) => {
     await db.query("UPDATE contacts SET archived_at=now() WHERE id=$1", [who.contact]);
     try { await work(); } finally { await db.query("UPDATE contacts SET archived_at=NULL WHERE id=$1", [who.contact]); }
@@ -426,7 +429,7 @@ for (const [what, during] of NO_PAGE.slice(0, 2)) for (const role of ["primary",
 const recordFor = async (version: string) => Object.fromEntries((await db.query(`SELECT r.contact_id::text c,d.status||'/'||d.reason AS state FROM app.b120_handoff_recipients r JOIN app.b120_handoff_events e ON e.id=r.event_id
   JOIN app.b120_handoff_deliveries d ON d.recipient_id=r.id WHERE e.source_id=$1`, [version])).rows.map(r => [r.c, r.state]));
 const AFTER = [["the lease is running", async (work: () => Promise<void>) => work()], ["the lease has ended and they moved out", (work: () => Promise<void>) => leaseIs("status='ended',end_date=current_date-3", work)],
-  ["the lease was terminated early", (work: () => Promise<void>) => leaseIs("status='terminated',terminated_on=current_date", work)], ["the lease was cancelled", (work: () => Promise<void>) => leaseIs("status='cancelled'", work)]] as const;
+  ["the lease was terminated early", (work: () => Promise<void>) => leaseIs(ENDED_EARLY, work)], ["the lease was cancelled", (work: () => Promise<void>) => leaseIs("status='cancelled'", work)]] as const;
 for (const [what, during] of AFTER) test(`a handover record, ${what}: a line for the main tenant and one for the second signer, nothing for an occupant and a guarantor`, async () => {
   const second = await coTenant(), lives = await coTenant("occupant"), vouches = await coTenant("guarantor"), main = await nameOf();
   try {
