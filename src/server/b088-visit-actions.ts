@@ -84,7 +84,10 @@ export async function actionTenantRepairV3(prev: RepairCreateState, formData: Fo
     if (key === "errors.generic") console.error("action failed:", error instanceof Error ? error.message : String(error));
     return { error: key, draft, attempt: (prev?.attempt ?? 0) + 1 };
   }
-  redirect(repairReturn(formData, id));
+  const href = repairReturn(formData, id);
+  // The photos can only be sent now that the repair exists, and the browser holds them: the form stays and sends them.
+  if (formData.get("photos") === "1") return { error: "", draft, attempt: (prev?.attempt ?? 0) + 1, sent: { id, href } };
+  redirect(href);
 }
 
 /** 「確定取消授權」 (TEN-56-AC2, AC9): 授權進入 → 在家 with at least one slot. The sheet of somebody who has moved out has no slots and

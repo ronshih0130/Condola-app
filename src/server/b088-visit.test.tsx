@@ -296,6 +296,19 @@ test("GS-02 failed 新增報修: the action returns the typed draft; the form co
   assert.match(again, /name="title"[^>]*value="浴室天花板滴水"/);
 });
 
+test("photos with a report: only a form that says so gets the repair back; a refusal is the same", async () => {
+  const { actions, redirects } = compileActions({
+    "./domain": { createTicket: async () => "ticket-1" },
+    "./b088-visit": { tenantVisitEnabledForOrg: async () => true, respondTime: async () => "recorded", withdrawEntry: async () => "recorded" },
+  });
+  const withPhotos = (() => { const f = filled(); f.set("photos", "1"); return f; })();
+  const state = await actions.actionTenantRepairV3(null, withPhotos) as { error: string; sent?: object };
+  assert.deepEqual(redirects, []); assert.deepEqual([state.error, state.sent], ["", { id: "ticket-1", href: "/t/repair?done=1&id=ticket-1" }]);
+  withPhotos.delete("slots");
+  const refused = await actions.actionTenantRepairV3(null, withPhotos) as { error: string; sent?: object };
+  assert.deepEqual([refused.error, refused.sent], ["errors.required", undefined]);
+});
+
 test("GS-02 stale 「換個時間」: the kept slots survive the failed save, a newer proposal and the reopened sheet (and 先不要)", async () => {
   const { actions, redirects } = compileActions({
     "./domain": { createTicket: async () => T1 },

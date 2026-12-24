@@ -1,9 +1,10 @@
 "use client";
 
 import { useActionState } from "react";
-import type { RepairCreateState, RepairDraft } from "../../server/b088-visit-rules";
+import { repairDraft, type RepairCreateState, type RepairDraft } from "../../server/b088-visit-rules";
 import { RepairCategoryField } from "../v3/tenant/repair-category";
 import type { NewRepairLabels } from "../v3/tenant/repair-new-visit";
+import { ReportPhotosV4, ReportSentV4, useReportPhotos, type ReportPhotoWords } from "./report-photos";
 
 type FormAction = (formData: FormData) => void | Promise<void>;
 type Lease = {
@@ -13,8 +14,8 @@ type Lease = {
   /** That draft's id: the server refuses the form when the draft is already confirmed or closed. */
   helperDraft?: string;
 };
-/** `missingTitle` is the sentence under an empty 「簡短說明」. */
-export type NewRepairWordsV4 = NewRepairLabels & { missingTitle: string };
+/** `missingTitle` is the sentence under an empty 「簡短說明」; without `photo` there is no photo field. */
+export type NewRepairWordsV4 = NewRepairLabels & { missingTitle: string; photo?: ReportPhotoWords };
 
 function Fields({ words, draft, lease, titleError }: { words: NewRepairWordsV4; draft?: RepairDraft; lease: Lease; titleError?: string }) {
   return <>
@@ -35,14 +36,24 @@ function Fields({ words, draft, lease, titleError }: { words: NewRepairWordsV4; 
 export function NewRepairVisitFormV4({ requestId, action, words, initial = null, prefill, ...lease }: Lease & {
   requestId: string; action: (state: RepairCreateState, formData: FormData) => Promise<RepairCreateState>; words: NewRepairWordsV4; initial?: RepairCreateState; prefill?: RepairDraft;
 }) {
-  const [state, formAction, pending] = useActionState(action, initial);
+  const photos = useReportPhotos(words.photo);
+  const [state, formAction, pending] = useActionState(async (before: RepairCreateState, data: FormData): Promise<RepairCreateState> => {
+    if (photos.waiting().length) data.set("photos", "1");
+    try { return await action(before, data); } catch (error) {
+      if (String((error as { digest?: unknown } | null)?.digest ?? "").startsWith("NEXT_")) throw error;
+      // No answer came. Everything typed stays, and the next try carries the same request id, so it cannot make a second repair.
+      return { error: "errors.generic", draft: repairDraft(data), attempt: (before?.attempt ?? 0) + 1 };
+    }
+  }, initial);
   const draft = state?.draft ?? prefill, required = state?.error === "errors.required";
   const noTitle = required && !state!.draft.title.trim(), noTimes = required && !state!.draft.slots.length;
   const refused = state ? words.refused[state.error] : undefined;
+  if (state?.sent && words.photo) return <ReportSentV4 control={photos} words={words.photo} sent={state.sent} />;
   // A new attempt remounts the fields so their defaults are the kept draft.
   return <form className="b4-form" action={formAction} key={state?.attempt ?? 0} noValidate data-testid="repair-new-visit">
     {state && !noTitle && !noTimes ? <p className="b4-note danger" role="alert" data-testid={required ? "repair-visit-required" : "repair-visit-failed"}>{required ? words.required : refused ?? words.saveFailed}</p> : null}
     <Fields words={words} draft={draft} lease={lease} titleError={noTitle ? words.missingTitle : undefined} />
+    {words.photo ? <ReportPhotosV4 control={photos} words={words.photo} disabled={pending} /> : null}
     <div data-testid="repair-visit">
       <p className="b4-legend">{words.visitLabel}</p>
       <p>{words.home}</p>
@@ -55,7 +66,7 @@ export function NewRepairVisitFormV4({ requestId, action, words, initial = null,
       {noTimes ? <p className="b4-err" id="repair-times-error" role="alert" data-testid="repair-times-required">{words.required}</p> : null}
     </fieldset>
     <p className="b4-m">{words.nobodyHome}</p>
-    <button className="b4-btn pri wide" type="submit" disabled={pending} aria-busy={pending || undefined} data-testid="submit-repair">{state && !required && !refused ? words.retry : words.submit}</button>
+    <button className="b4-btn pri wide" type="submit" disabled={pending || photos.preparing} aria-busy={pending || undefined} data-testid="submit-repair">{state && !required && !refused ? words.retry : words.submit}</button>
   </form>;
 }
 

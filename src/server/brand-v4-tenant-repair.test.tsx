@@ -74,7 +74,7 @@ test("list: empty says so with the way forward; without the right to report ther
 
 const fields = (html: string) => [...html.matchAll(/<(?:input|textarea)[^>]*name="([^"]+)"/g)].map(m => m[1]).sort();
 const form = (state: RepairCreateState = null) => text(<NewRepairVisitFormV4 leaseId="l" fromHelper={false} requestId="r" action={async () => null} words={words} initial={state} />);
-test("new: the same fields as the 3.0 form, no photo field, one solid button", async () => {
+test("new: the same fields as the 3.0 form, photos that are not posted with it, one solid button", async () => {
   const { NewRepairVisitForm } = await import("../components/v3/tenant/repair-new-visit");
   const group = { leaseId: "l", fromHelper: true, helperDraft: "d", requestId: "r", action: async () => null };
   assert.deepEqual(fields(text(<NewRepairVisitFormV4 {...group} words={words} />)), fields(text(<NewRepairVisitForm {...group} labels={words} />)));
@@ -82,7 +82,7 @@ test("new: the same fields as the 3.0 form, no photo field, one solid button", a
   assert.match(html, /<h1 class="b4-h1">新增報修<\/h1>/); assert.match(html, /class="b4-back"[^>]*href="\/t\/repair"|href="\/t\/repair"[^>]*class="b4-back"|data-testid="tenant-repair-back"/);
   assert.match(html, /<label class="b4-f">簡短說明<input/, "the optional fields say 選填, so this one carries no star");
   assert.match(html, /我會在家，請先與我約定時間.*如到訪時無人在家，請聯絡示範物業安排。/);
-  assert.equal(solids(html), 1); assert.doesNotMatch(html, /type="file"/);
+  assert.equal(solids(html), 1); assert.match(html, /新增照片（選填）<\/b><input type="file" multiple="" accept="[^"]*heif"\/>/, "no name: the form itself never carries a file");
   const plain = text(<TenantRepairNewV4 locale="zh-TW" leaseId="l" group={false} message="有誤" words={words} visitsOn={false} requestId="r" create={async () => null} ticket={noop} />);
   assert.doesNotMatch(plain, /name="slots"|name="visit"/); assert.match(plain, /role="alert"[^>]*>有誤/);
 });
