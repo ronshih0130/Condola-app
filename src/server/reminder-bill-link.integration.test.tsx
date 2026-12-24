@@ -17,6 +17,7 @@ import { providerUserHash } from "./line/webhook";
 import { runDeliveryAttempts, type DeliveryAdapter, type DeliveryRequest } from "./notification-delivery";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
+import { pushText } from "./test-line-text";
 import { disposableDbUrl } from "./test-disposable-db";
 
 // TEN-68-AC1, AC3: the link of each rent reminder, as it is really sent by LINE and by Email, followed to the page. The real
@@ -128,7 +129,7 @@ async function send(org = ORG_ID): Promise<{ line: Sent[]; mail: Sent[] }> {
   await runV3RentPushes(org, new Date(), { async push(request: PushRequest) { messages.push(request); return { status: "accepted" as const }; } },
     async ({ linkId }) => addresses.has(linkId) ? { to: addresses.get(linkId)!, identityPepper: pepper } : null, env);
   for (const request of messages) {
-    const { text } = request.messages[0] as { text: string }, opened = new URL(/https:\S+/.exec(text)![0]), next = opened.searchParams.get("next");
+    const text = pushText(request.messages[0]), opened = new URL(/https:\S+/.exec(text)![0]), next = opened.searchParams.get("next");
     assert.ok(next, "TEN-68-AC1 the reminder's link names its page"); assert.equal(opened.origin, "https://liff.line.me");
     assert.deepEqual([...opened.searchParams.keys()].sort(), ["next", "org"]); assert.equal(opened.searchParams.get("org"), org);
     assert.equal(handoffReturnPath("tenant", next), next, "the sign-in in LINE leads there");

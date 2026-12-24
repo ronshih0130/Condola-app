@@ -9,6 +9,7 @@ import type { Client } from "pg";
 import { providerUserHash } from "./webhook";
 import { chooseBoundContext, type BoundContext } from "./entry";
 import { LineError } from "./login-token";
+import { pushText } from "../test-line-text";
 import { ticketStatusPolicy } from "./test-first-release-events"; // Spec-Change: PLT-55 — the B-038 sender is tested with `ticket_status` still admitted.
 const requireHere = createRequire(import.meta.url);
 function load<T>(path: string, mocks: Record<string, unknown> = {}, globals: Record<string, unknown> = {}): T {
@@ -44,7 +45,7 @@ for (const unified of [false, true]) for (const missing of ["portal off", "chann
   assert.equal(result.outcome, unified ? "fallback" : "sent");
   assert.ok(dispatched);
   assert.equal(configReads, unified ? 1 : 0);
-  const text = (dispatched.messages[0] as { text: string }).text;
+  const text = pushText(dispatched.messages[0]);
   if (unified) assert.doesNotMatch(text, /liff\.line\.me/);
   else assert.ok(text.includes(`https://liff.line.me/legacy%20tenant?org=${org}`));
  });
@@ -66,7 +67,7 @@ for (const unified of [false, true]) test(`PLT-34-AC4 M1 repair ${unified ? "ON"
   "./first-release-events": ticketStatusPolicy,
   "../db": { svc: async (_: unknown, fn: (c: unknown) => unknown) => fn({ query }) }, "./handoff-policy": { legacyLineAllowed: async () => true },
   "./quota": { LINE_TRANSPORT_TIMEOUT_MS: 10_000, dispatchLinePush: async (req: import("./quota").LinePush) => {
-   dispatches++; const text = (req.messages[0] as { text: string }).text;
+   dispatches++; const text = pushText(req.messages[0]);
    if (unified) assert.doesNotMatch(text, /liff\.line\.me/); else assert.ok(text.includes(`https://liff.line.me/legacy%20tenant?org=${org}`));
    return { status: unified ? "skipped" : "accepted", emailClaim: "email" };
   } },

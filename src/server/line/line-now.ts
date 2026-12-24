@@ -7,23 +7,24 @@ import { vendorJobUrl } from "../vendor-repair";
 import { hashVendorToken } from "../vendor-repair-rules";
 import { readLineConfig, type LineEnv } from "./config";
 import { isFirstReleaseLineEvent } from "./first-release-events";
-import { handoffContent, handoffLiffUrl, handoffLineText, type HandoffContext } from "./handoff-pushes";
+import { handoffContent, handoffLiffUrl, type HandoffContext } from "./handoff-pushes";
 import { handoffTransaction } from "./handoff-policy";
 import { liffReturnPath, linePushEntryOn, type LiffMode } from "./liff-url";
 import { createLiveLineTransport, liveLineTransportReady } from "./live-transport";
+import { openButtonMessage } from "./open-button";
 import { askLineNow, LINE_TRANSPORT_TIMEOUT_MS } from "./quota";
 import { createLineRecipientResolver } from "./recipient";
 import type { LineRecipientResolver } from "./rent-pushes";
-import { openRequest, sealRequest } from "./sealed-request";
+import { openRequest, sealRequest, type StoredRequest } from "./sealed-request";
 import { resolveLineAccessToken } from "./secrets";
-import type { LineTransport } from "./transport";
+import type { LinePushMessage, LineTransport } from "./transport";
 import { vendorScopeOn } from "./vendor-scope";
 
 /**
  * PLT-55: the LINE messages somebody is waiting for. The save starts them (send-now.ts), a run every 15 minutes asks again
  * and writes the ends down, the daily run does the same work once more. All rules stand in the database (app.line_now_*):
  * when a message is over, whether it may go out, which place it takes, and what LINE's answer means. This file makes the
- * text, asks LINE and hands the answer back. No database transaction is open while LINE is asked.
+ * message, asks LINE and hands the answer back. No database transaction is open while LINE is asked.
  */
 export type LineNowSource = "payment" | "vendor_job" | "visit";
 export type LineNowDeps = {
@@ -56,7 +57,7 @@ export function lineNowHold(env: LineEnv): "switch" | "settings" | null {
 
 type Prepared = { state: string; org_id: string; recipient_id: string; kind: string; persona: "tenant" | "owner" | "vendor";
   contact_id: string; link_id: string | null; channel_id: string | null; sealed: string | null };
-type Ready = { row: Prepared & { link_id: string; channel_id: string }; text?: string; entry?: { liffId: string; mode: LiffMode }; path?: string };
+type Ready = { row: Prepared & { link_id: string; channel_id: string }; message?: LinePushMessage; entry?: { liffId: string; mode: LiffMode }; path?: string };
 
 /** The address behind the button, or null when our own way in from LINE doesn't know the page: it would open another one. */
 function lineNowLink(liffId: string, mode: LiffMode, row: Prepared, path: string, origin: string): string | null {
@@ -86,7 +87,7 @@ async function prepare(c: Client, claimId: string, envV2: boolean, origin: strin
   if (!ctx.liffId || ctx.linkId !== row.link_id || ctx.channelId !== row.channel_id) return stop("held", "settings");
   const mode = ctx.liffMode ?? "legacy", url = lineNowLink(ctx.liffId, mode, row, content.path, origin);
   if (!url) return withhold();
-  return { row: target, text: handoffLineText(content.text, ctx.locale, url), entry: { liffId: ctx.liffId, mode }, path: content.path };
+  return { row: target, message: openButtonMessage(content.text, ctx.locale, url), entry: { liffId: ctx.liffId, mode }, path: content.path };
 }
 
 async function hold(env: LineEnv, claimIds: string[], reason: string) {
@@ -107,7 +108,7 @@ async function sendOne(claimId: string, deps: LineNowDeps, origin: string): Prom
     }
     const { row } = ready;
     channelId = row.channel_id;
-    let request: { to: string; text: string } | null, sealed: string | null = null;
+    let request: StoredRequest | null, sealed: string | null = null;
     if (row.state === "again") {
       request = await openRequest(claimId, row.sealed ?? "", env);
       if (!request) {
@@ -118,7 +119,7 @@ async function sendOne(claimId: string, deps: LineNowDeps, origin: string): Prom
     } else {
       const target = await (deps.resolver ?? createLineRecipientResolver(env))({ orgId: row.org_id, channelId: row.channel_id,
         linkId: row.link_id, contactId: row.contact_id }).catch(() => null);
-      request = target?.to && ready.text ? { to: target.to, text: ready.text } : null;
+      request = target?.to && ready.message ? { to: target.to, message: ready.message } : null;
       sealed = request && await sealRequest(claimId, request, env);
       if (!request || !sealed) { await hold(env, [claimId], "settings"); return done("held", { channelId }); }
     }
@@ -139,7 +140,7 @@ async function sendOne(claimId: string, deps: LineNowDeps, origin: string): Prom
     asked = true;
     const transport = deps.transport ?? createLiveLineTransport({ env, fetchImpl: globalThis.fetch.bind(globalThis),
       resolveAccessToken: id => resolveLineAccessToken(id, { env }) });
-    const answer = await askLineNow(transport, { channelId: row.channel_id, to: request.to, messages: [{ type: "text", text: request.text }],
+    const answer = await askLineNow(transport, { channelId: row.channel_id, to: request.to, messages: [request.message],
       headers: { "X-Line-Retry-Key": claimId } }, row, deps.timeoutMs ?? LINE_TRANSPORT_TIMEOUT_MS);
     await transaction(null, c => c.query("SELECT app.line_now_answer($1,$2,$3)", [claimId, token, answer]));
     const result: Result = answer === "accepted" || answer === "refused" || answer === "unclear" ? answer

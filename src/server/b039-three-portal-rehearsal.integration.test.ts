@@ -39,6 +39,7 @@ import { GET as vendorEntry, POST as vendorEntryProof } from "../app/(line)/v/li
 import { GET as vendorJobPage } from "../app/(line)/v/liff/job/route";
 import { GET as vendorJob, POST as vendorReport } from "../app/api/line/vendor-job/route";
 import { shownTerms } from "./shown-terms";
+import { pushText } from "./test-line-text";
 
 // Local-only rehearsal of the hosted J1/J3/J5 LINE checks. ALL LINE flags ON, but only inside this disposable
 // clone; captured transports; fetch throws. The hosted staging rehearsal is a separate, pending step.
@@ -222,7 +223,7 @@ test("J5 /v: dispatch push opens only the shared job, reschedule and cancel foll
  const job = state.job!; await share(job);
  const first = createCapturedLineTransport({ mode: "accepted" });
  assert.deepEqual((await dispatchWorker(first)).map(r => [r.kind,r.status]),[["assigned","sent"]]);
- const link = linkIn(pushedTo(first)[0].messages[0].text)!; assert.equal(link,job.token); assert.equal(pushedTo(first)[0].to,subs.vendor);
+ const link = linkIn(pushText(pushedTo(first)[0].messages[0]))!; assert.equal(link,job.token); assert.equal(pushedTo(first)[0].to,subs.vendor);
  // Open the pushed link through B-035: entry proof -> flow -> LINE verification -> job claim -> read/report.
  await json("vendor entry proof", vendorEntryProof(req("/v/liff",{ jobToken:link },{ bodyOnly:true })));
  const f = await json("vendor job flow", flows(req("/api/line/flows",{ purpose:"login",persona:"vendor",orgId:ORG_ID,jobToken:link })),201);
@@ -237,7 +238,7 @@ test("J5 /v: dispatch push opens only the shared job, reschedule and cancel foll
  const again = await newJob(job.ticketId,job.contact); await share(again);
  const second = createCapturedLineTransport({ mode: "accepted" });
  assert.deepEqual((await dispatchWorker(second)).map(r => [r.kind,r.status]),[["rescheduled","sent"]]);
- assert.equal(linkIn(pushedTo(second)[0].messages[0].text),again.token);
+ assert.equal(linkIn(pushText(pushedTo(second)[0].messages[0])),again.token);
  await json("old link entry", vendorEntryProof(req("/v/liff",{ jobToken:link },{ bodyOnly:true })),404);
  await kill(() => json("old claim read", vendorJob(req("/api/line/vendor-job",undefined,{ claim })),404));
  // The current job's report goes through the existing writer.
@@ -250,7 +251,7 @@ test("J5 /v: dispatch push opens only the shared job, reschedule and cancel foll
  const third = createCapturedLineTransport({ mode: "accepted" }); await dispatchWorker(third);
  await kill(() => revokeVendorJob(admin,other.ticketId,other.jobId));
  assert.deepEqual((await dispatchWorker(third)).map(r => [r.kind,r.status]),[["cancelled","sent"]]);
- assert.equal(linkIn(pushedTo(third)[1].messages[0].text),undefined);
+ assert.equal(linkIn(pushText(pushedTo(third)[1].messages[0])),undefined);
  await json("cancelled link entry", vendorEntryProof(req("/v/liff",{ jobToken:other.token },{ bodyOnly:true })),404);
 });
 

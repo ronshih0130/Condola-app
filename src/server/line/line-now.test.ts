@@ -4,6 +4,7 @@ import test, { type TestContext } from "node:test";
 import { Client } from "pg";
 import { lineNowHold, lineNowOrigin, runLineNow, runLineNowFor } from "./line-now";
 import { createLiveLineTransport } from "./live-transport";
+import { openButtonMessage } from "./open-button";
 import { openRequest, sealRequest } from "./sealed-request";
 import type { LineAnswer, PushRequest } from "./transport";
 
@@ -21,7 +22,7 @@ function environment(t: TestContext, env: Record<string, string | undefined>) {
 }
 
 test("PLT-55 C13 what was sent comes back exactly, for this message only and with this key only", async () => {
-  const request = { to, text: "王小明，您好\nhttps://liff.line.me/1-a?x=1" }, sealed = await sealRequest(claim, request, ready);
+  const request = { to, message: openButtonMessage("王小明，您好", "zh-TW", "https://liff.line.me/1-a?x=1") }, sealed = await sealRequest(claim, request, ready);
   assert.ok(sealed);
   assert.match(sealed, /^v1:[A-Za-z0-9_-]{40,16000}$/); // What app.line_now_texts takes.
   assert.deepEqual(await openRequest(claim, sealed, ready), request);
@@ -30,8 +31,42 @@ test("PLT-55 C13 what was sent comes back exactly, for this message only and wit
   assert.equal(await openRequest(claim, sealed, { LINE_RECIPIENT_ENCRYPTION_KEY: Buffer.alloc(32, 8).toString("base64") }), null);
   for (const broken of ["", "v1:", sealed.slice(0, -2), sealed.replace("v1:", "v2:")]) assert.equal(await openRequest(claim, broken, ready), null);
   for (const missing of [undefined, "", "short"]) assert.equal(await sealRequest(claim, request, { LINE_RECIPIENT_ENCRYPTION_KEY: missing }), null);
-  // LINE's longest text still fits.
-  assert.ok((await sealRequest(claim, { to, text: "字".repeat(3000) }, ready))!.length <= 16_003);
+  assert.equal(JSON.stringify((await openRequest(claim, sealed, ready))!.message), JSON.stringify(request.message), "byte for byte");
+  // LINE's longest preview still fits, and the address behind it.
+  assert.ok((await sealRequest(claim, { to, message: openButtonMessage("字".repeat(1500), "zh-TW", `https://liff.line.me/${"x".repeat(900)}`) }, ready))!.length <= 16_003);
+});
+/** Stored as before the button: the address and the text, nothing else. */
+async function sealedBefore(claimId: string, text: string) {
+  const secret = await crypto.subtle.importKey("raw", Buffer.from(key, "base64"), "AES-GCM", false, ["encrypt"]), iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(JSON.stringify(["v1:", "line_now", claimId])), tagLength: 128 },
+    secret, new TextEncoder().encode(JSON.stringify([to, text])));
+  return "v1:" + Buffer.concat([iv, Buffer.from(sealed)]).toString("base64url");
+}
+test("PLT-55-AC3 a message is one sentence and one button; the preview is the sentence without the address", () => {
+  const url = "https://liff.line.me/1-a?org=o&next=%2Ft%2Fpay";
+  for (const [locale, label] of [["zh-TW", "開啟租多啦"], ["en", "Open Condola"]]) {
+    const message = openButtonMessage("和樂公寓的到場時間 1/6 14:00 已確認。", locale, url), all = JSON.stringify(message);
+    assert.equal(message.altText, "和樂公寓的到場時間 1/6 14:00 已確認。");
+    assert.deepEqual([all.split(url).length, all.split(label).length, all.split('"button"').length], [2, 2, 2]);
+    assert.ok(all.includes(JSON.stringify({ type: "uri", label, uri: url })));
+    assert.equal(all, JSON.stringify(openButtonMessage(message.altText, locale, url)), "the same bytes each time");
+  }
+  assert.equal(openButtonMessage("字".repeat(2000), "zh-TW", url).altText.length, 1500);
+});
+test("PLT-55 C13 a repeat is the same bytes: with the button, and as plain text when it was stored before the button", async t => {
+  environment(t, ready);
+  const text = "測試公司已確認你 1 月的繳款 NT$10。\n開啟租多啦\nhttps://liff.line.me/1-a", message = openButtonMessage("測試公司已確認你 1 月的繳款 NT$10。", "zh-TW", "https://liff.line.me/1-a");
+  for (const [sealed, wanted] of [[await sealedBefore(claim, text), { type: "text", text }], [await sealRequest(claim, { to, message }, ready), message]] as const) {
+    const db = database(t, sql => sql.includes("line_now_of(") ? [{ claim_id: claim }] : sql.includes("line_now_prepare(")
+      ? [{ state: "again", org_id: "o", recipient_id: "r", kind: "payment_confirmed", persona: "tenant", contact_id: "c", link_id: "l", channel_id: "ch", sealed }]
+      : sql.includes("line_now_start(") ? [{ state: "go" }] : undefined);
+    const bodies: string[] = [];
+    await runLineNowFor("payment", other, { deadline: Date.now() + 8000, transport: { push: async () => { throw new Error("push isn't used"); },
+      ask: async req => { bodies.push(JSON.stringify({ to: req.to, messages: req.messages }), req.headers["X-Line-Retry-Key"]); return "accepted"; } } });
+    assert.deepEqual(bodies, [JSON.stringify({ to, messages: [wanted] }), claim]);
+    assert.equal(db.of("b120_context").length, 0, "no new message is made");
+    t.mock.restoreAll();
+  }
 });
 
 const request: PushRequest = { channelId: "channel", to, messages: [{ type: "text", text: "x" }], headers: { "X-Line-Retry-Key": claim } };
@@ -107,7 +142,7 @@ const row = (id: string, over: Record<string, unknown> = {}) => ({ claim_id: id,
 async function run(t: TestContext, rows: ReturnType<typeof row>[], answers: (id: string) => LineAnswer | "month_limit" | "day_limit" | "budget") {
   environment(t, ready);
   const sealed = new Map<string, string>();
-  for (const { claim_id } of rows) sealed.set(claim_id, (await sealRequest(claim_id, { to, text: claim_id }, ready))!);
+  for (const { claim_id } of rows) sealed.set(claim_id, (await sealRequest(claim_id, { to, message: { type: "text", text: claim_id } }, ready))!);
   const noPlace = new Set(["month_limit", "day_limit", "budget"]);
   const db = database(t, (sql, values) => {
     if (sql.includes("app.line_now_due(")) return [{ due: true }];
@@ -200,7 +235,7 @@ test("PLT-55 C10 a stored request that can't be read is never sent again", async
 
 test("PLT-55 H3 only go asks LINE", async t => {
   environment(t, ready);
-  const sealed = await sealRequest(claim, { to, text: "x" }, ready);
+  const sealed = await sealRequest(claim, { to, message: { type: "text", text: "x" } }, ready);
   let state: string | null = null;
   database(t, sql => sql.includes("line_now_of(") ? [{ claim_id: claim }] : sql.includes("line_now_prepare(")
     ? [{ state: "again", org_id: "o", recipient_id: "r", kind: "payment_confirmed", persona: "tenant", contact_id: "c", link_id: "l", channel_id: "ch", sealed }]

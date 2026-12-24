@@ -16,6 +16,7 @@ import { loadRepairPushes, ticketStatusPolicy } from "./line/test-first-release-
 import { FIRST_RELEASE_LINE_DENIED } from "./line/first-release-events";
 import type { Session } from "./types";
 import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
+import { pushText } from "./test-line-text";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 // Spec-Change: PLT-55 — `ticket_status` left the first-release list; the sender is tested with a list that still has it.
@@ -238,7 +239,7 @@ test("tenant-visible repair change: tenant receives only the authorized summary 
   await saveRepairRecord(admin, ticket, repair("resolved"));
   const en = transport(); await run(en);
   assert.equal(pushes(en).length, 1);
-  assert.equal(pushes(en)[0].messages[0].text, `Repair update: request #1001 is now "Done". Sign in to view details: https://liff.line.me/${TENANT_LIFF}?org=${ORG_ID}`);
+  assert.equal(pushText(pushes(en)[0].messages[0]), `Repair update: request #1001 is now "Done". Sign in to view details: https://liff.line.me/${TENANT_LIFF}?org=${ORG_ID}`);
 });
 
 for (const restricted of [false, true]) test(`PLT-55 repair progress never goes out by LINE and queues one Email instead, restricted=${restricted}`, async () => {
@@ -311,7 +312,7 @@ test("F14 emergency owner and stale approval claims close without LINE or Email"
   assert.equal(await svc(null, async c => (await c.query("SELECT app.b038_repair_enqueue($1) n", [ORG_ID])).rows[0].n), 1);
   assert.equal((await emergency(v2.version_id)).status, "recorded");
   const stale = transport(); await run(stale);
-  assert.equal(pushes(stale).filter(p => p.messages[0].text.includes("待您決定")).length, 0);
+  assert.equal(pushes(stale).filter(p => pushText(p.messages[0]).includes("待您決定")).length, 0);
   const id = (await rows("SELECT notification_id::text id,outcome,reason FROM app.b038_repair_pushes WHERE version_id=$1 AND source_kind='approval_requested'", [v2.version_id]))[0];
   await assertSuppressed(id.id);
 });
@@ -333,7 +334,7 @@ test("F14 event replay: approved tenant progress dedupes and new owner versions 
   await saveRepairRecord(admin, ticket, repair("on_hold"));
   assert.equal((await svc(null, async c => (await c.query("SELECT app.b013_emit_reminder($1,$2,now()+interval '25 hours') r", [ORG_ID, v1.version_id])).rows[0].r)).status, "recorded");
   const next = transport(); await run(next); await run(next);
-  assert.deepEqual(pushes(next).map(p => p.messages[0].text).sort(), [
+  assert.deepEqual(pushes(next).map(p => pushText(p.messages[0])).sort(), [
     `修繕進度更新：報修單 #1001 目前為「暫停」。請登入查看詳情：https://liff.line.me/${TENANT_LIFF}?org=${ORG_ID}`,
   ].sort());
   // A new estimate version is a new event; the superseded v1 request is never re-sent.
@@ -649,14 +650,14 @@ test("re-enable after an OFF gap does not push stale events from the gap", async
   await db.query("UPDATE app.b038_repair_cursors SET scanned_at=now()-interval '1 hour',started_at=now()-interval '2 hours'");
   await saveRepairRecord(admin, ticket, repair("on_hold"));
   const t = transport(); await run(t);
-  assert.deepEqual(pushes(t).map(p => p.messages[0].text),
+  assert.deepEqual(pushes(t).map(p => pushText(p.messages[0])),
     [`修繕進度更新：報修單 #1001 目前為「暫停」。請登入查看詳情：https://liff.line.me/${TENANT_LIFF}?org=${ORG_ID}`]);
   // Continuous operation (no gap) still covers events inside the window.
   await db.query("UPDATE app.b038_repair_cursors SET started_at=now()-interval '2 hours'");
   await saveRepairRecord(admin, ticket, repair("resolved"));
   await db.query("UPDATE ticket_comments SET created_at=now()-interval '30 minutes' WHERE ticket_id=$1 AND status_to='resolved'", [ticket]);
   const recent = transport(); await run(recent);
-  assert.ok(pushes(recent).some(p => p.messages[0].text.includes("「已完成」")));
+  assert.ok(pushes(recent).some(p => pushText(p.messages[0]).includes("「已完成」")));
 });
 
 test("F14 past-SLA owner claims suppress before fallback; revoked tenant retains its reason", async () => {

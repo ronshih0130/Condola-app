@@ -106,6 +106,21 @@ test("PLT-34-AC4 signed-out manage entry displays approved LIFF-REAUTH copy and 
   assert.deepEqual(fixture.events, ["/api/line/entry"]);
  }
 });
+test("PLT-34-AC4 somebody else is signed in: the sentence and 登出, never whose account; any other conflict keeps today's panel", async () => {
+ const other = await reauthClient("?portal=tenant", Response.json({ error: "account_mismatch" }, { status: 409 }));
+ assert.equal(await other.run(), null);
+ assert.equal(other.panel.innerHTML, '<p role="status">此瀏覽器目前登入的是另一個帳號。請先登出，再從 LINE 重新開啟。</p><form method="post" action="/api/auth/sign-out"><button type="submit">登出</button></form>');
+ for (const [status, error] of [[409, "already_consumed"], [401, "account_mismatch"], [500, "account_mismatch"]] as const) {
+  const fixture = await reauthClient("?portal=tenant", Response.json({ error }, { status }));
+  assert.equal(await fixture.run(), null);
+  assert.match(fixture.panel.innerHTML, /使用 Email 登入/); assert.doesNotMatch(fixture.panel.innerHTML, /登出/);
+ }
+ // The button may send its form: only to this site.
+ const page = await createUnifiedLiffHandlers({ admission: async () => admission }).GET(new Request("https://local.test/liff"));
+ assert.match(page.headers.get("Content-Security-Policy") ?? "", /(^|; )form-action 'self'(;|$)/);
+ const en = await (await createUnifiedLiffHandlers({ admission: async () => admission }).GET(new Request("https://local.test/liff", { headers: { Cookie: "condola_locale=en" } }))).text();
+ assert.match(JSON.parse(/id="line-bootstrap">(.*?)<\/script>/.exec(en)![1]).otherAccountPanel, /Another account is signed in on this browser\. Please sign out, then open this again from LINE\..*Sign out/);
+});
 test("PLT-34-AC4 other entry failures retain the existing error panel", async () => {
  for (const [search, status, error] of [
   [`?portal=tenant&org=${org}&mode=manage`, 500, "reauth_required"],
