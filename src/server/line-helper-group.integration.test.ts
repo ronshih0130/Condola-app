@@ -212,6 +212,22 @@ test("PLT-65-AC1 gas or water is an ordinary report and makes no urgent item; wo
   assert.deepEqual(await items(), []);
 });
 
+test("PLT-60 a report is answered once however often it arrives, and by silence once anything is off", async () => {
+  await prepare();
+  const h = harness(); await h.send([say(phrase)]);
+  const report = say("冷氣不冷", other);
+  assert.equal((await h.send([report])).replies.length, 1); assert.deepEqual((await h.send([report])).replies, [], "LINE sends it again");
+  for (const [off, on, text] of [
+    [`UPDATE organizations SET feature_flags=feature_flags-'helper_group_test' WHERE id='${ORG_ID}'`, `UPDATE organizations SET feature_flags=feature_flags||'{"helper_group_test":true}'::jsonb WHERE id='${ORG_ID}'`, "廚房的燈壞了"],
+    [`UPDATE app.helper_group_setups SET created_at=now()-interval '3 days',expires_at=now()-interval '1 second'`, `UPDATE app.helper_group_setups SET expires_at=now()+interval '1 day'`, "浴室漏水"],
+  ]) {
+    await db.query(off); assert.deepEqual((await h.send([say(text)])).replies, [], off); await db.query(on);
+    assert.equal((await h.send([say(text)])).replies.length, 1, "on again");
+  }
+  await h.send([event("leave", {}, null)]);
+  assert.deepEqual((await h.send([say("大門打不開")])).replies, [], "removed from the group");
+});
+
 test("one delivery with the phrase and a report: both are answered, the report as soon as the group is linked", async () => {
   await prepare();
   const { replies } = await harness().send([say(phrase), say("冷氣不冷")]);
