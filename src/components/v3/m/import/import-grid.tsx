@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useLocale, useT } from "../../../locale";
 import { claimFormSubmit, releaseFormSubmit } from "../../../submit-once";
 import { brandV3ImportGridCopy } from "../../../../i18n/lanes/brand-v3-import-grid";
+import { importPageCopy } from "../../../../i18n/lanes/import-page";
 import { depositNote, firstMonthNote, openingNote } from "../../../../i18n/lanes/import-notes";
 import { csvDocument, readSpreadsheet } from "../../../../lib/spreadsheet";
 import { desktopStore, gateMode, type GateMode } from "../../../../lib/b058-desktop-gate";
@@ -316,7 +317,7 @@ export function ImportGridApp({ detailsEnabled, region, bills = false }: { detai
 
   const ignoredHeaders = ignoredNationalIdHeaders(headers);
   const notices = [
-    ...(ignoredHeaders.length ? [t("im_ignored", { cols: ignoredHeaders.join("、") })] : []),
+    ...(ignoredHeaders.length ? [importPageCopy(locale).ignored(ignoredHeaders)] : []),
     ...(openingNotice ? [openingNotice] : []),
     ...(parsed.missing.length ? [t("im_map_miss", { n: parsed.missing.length })] : []),
     ...(previewFailed ? [t("i_generic")] : []),

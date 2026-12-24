@@ -122,6 +122,10 @@ function historyLabel(status: PayHistoryStatus, locale: Locale): string | null {
     default: return copy.history[status];
   }
 }
+function HistoryBadge({ status, locale }: { status: PayHistoryStatus; locale: Locale }) {
+  const label = historyLabel(status, locale);
+  return label === null ? null : <span className={`t-pay-badge t-pay-${historyTone[status]}`}>{status === "confirmed" ? <CompletionCheck /> : status === "submitted" ? <WaitMark /> : null}{label}</span>;
+}
 /** B-117 (TEN-53-AC8/AC9a, Q36/Q37): what the caller may do on a report line. Without the gate: nothing. */
 export type HistoryActions = { enabled: boolean; pending: ReadonlySet<string>; company: string; home?: string };
 
@@ -167,9 +171,12 @@ export function TenantPayHistory({ lines, today, locale, older = false, ownOnly 
     {[...lines.map(line => {
       const month = payMonthLabel(line.month, today, locale);
       return { month: line.month, row: <details key={line.month} id={anchorMonth === line.month ? `pay-month-${line.month}` : undefined} className="t-pay-hrow" data-month={line.month} data-status={line.status} data-count={line.count}>
-        <summary><span>{month}{line.amountMinor === null ? null : <>　<span className="num">{money(line.amountMinor, line.currency, locale)}</span></>}</span>
-          {historyLabel(line.status, locale) === null ? null
-            : <span className={`t-pay-badge t-pay-${historyTone[line.status]}`}>{line.status === "confirmed" ? <CompletionCheck /> : line.status === "submitted" ? <WaitMark /> : null}{historyLabel(line.status, locale)}</span>}</summary>
+        <summary>{line.waitingMinor !== undefined && line.amountMinor !== null
+          // Some of it is confirmed and some waits: each amount beside its own word, never the sum as 「等待確認」.
+          ? <><span>{month}</span><span className="t-pay-parts">{([["submitted", line.waitingMinor], ["confirmed", line.amountMinor - line.waitingMinor]] as const).map(([status, amount]) =>
+            <span key={status}><span className="num">{money(amount, line.currency, locale)}</span><HistoryBadge status={status} locale={locale} /></span>)}</span></>
+          : <><span>{month}{line.amountMinor === null ? null : <>　<span className="num">{money(line.amountMinor, line.currency, locale)}</span></>}</span>
+            <HistoryBadge status={line.status} locale={locale} /></>}</summary>
         {line.status === "rejected" ? <p className="t-pay-reason">{line.reason ? `${bill.rejectionReason}${locale === "zh-TW" ? "：" : ": "}${line.reason}` : bill.rejectionReasonUnavailable}</p> : null}
         <ul aria-label={copy.reportsIn.replace("{month}", month)}>{line.reports.map((r, i) => <HistoryReport key={r.id ?? `r${i}`} r={r} locale={locale} actions={actions} showReason={r.by !== undefined && line.status !== "rejected"} />)}</ul>
       </details> };

@@ -140,6 +140,10 @@ export default async function UtilityPostingPage({
   // What was typed goes back only into the form it was typed in: the same unit and month.
   const typedHere = !v3 || (params.unit === selected?.id && params.month === formPeriod.start.slice(0, 7));
   const reading = selected ? await readingView(session, { unitId: selected.id, spaceIds: formSpaces.map((space) => space.space_id), month: formPeriod.start.slice(0, 7), error: params.error, reviewed: review?.inputs, ...(typedHere ? { typed: params.typed, rate: params.rate } : {}) }) : null;
+  // 3.0: the empty field is named. 「請輸入金額」 names no field of this form. A row with one of its two figures first: that one is certain.
+  const refusedAmount = v3 && typedHere && params.error === "errors.amount", noRate = refusedAmount && params.rate !== undefined && !params.rate.trim();
+  const typedRows = Object.entries(reading?.typed ?? {}), emptyRow = typedRows.find(([, row]) => !row.prev !== !row.curr) ?? typedRows.find(([, row]) => !row.prev && !row.curr);
+  const empty = refusedAmount && !noRate && emptyRow ? `${emptyRow[1].prev ? "curr" : "prev"}:${emptyRow[0]}` : null;
   const rc = readingCopy(session.locale);
   const monthValue = (registration?.run.period_start ?? period.start).slice(0, 7);
   const ec = againCopy(session.locale);
@@ -164,10 +168,10 @@ export default async function UtilityPostingPage({
       prev: readingValue(saved?.previousKwh ?? prior?.previousKwh ?? (registration || last?.blank ? null : last?.kwh)), curr: readingValue(saved?.currentKwh ?? prior?.currentKwh) };
   });
   const head = selected ? <>
-          <div className="row" data-testid="utility-method" style={{ gap: 16, alignItems: "center", background: "#F6EEE6", borderRadius: 10, padding: "10px 14px" }}>
+          <div className="row wrap" data-testid="utility-method" style={{ gap: 16, alignItems: "center", background: "#F6EEE6", borderRadius: 10, padding: "10px 14px" }}>
             <span>{t("i_split")}：<b>{methodLabel(t, formSpaces[0]?.method ?? null)}</b></span>
-            <span>{t("i_rate")}：<b>NT$</b></span>
-            <input className="inp" name="rate" data-testid="utility-rate" inputMode="decimal" defaultValue={reading?.rate ?? (registration ? String(registration.rateMajor) : selected.rate)} style={{ maxWidth: 120 }} />
+            <span className="row" style={{ gap: 16, alignItems: "center" }}><span style={{ whiteSpace: "nowrap" }}>{t("i_rate")}：<b>NT$</b></span>
+              <input className="inp" name="rate" data-testid="utility-rate" inputMode="decimal" defaultValue={reading?.rate ?? (registration ? String(registration.rateMajor) : selected.rate)} style={{ maxWidth: 120 }} /></span>
             <Link href={`/m/properties/${selected.propertyId}/edit`} style={{ marginLeft: "auto" }}>{t("i_utility_settings")}</Link>
           </div>
           <h3 style={{ marginTop: 16 }}>{t("i_utility_section_bill")}</h3>
@@ -179,7 +183,8 @@ export default async function UtilityPostingPage({
     <>
       <PageHeader title={t("i_utility_title")} crumb={<Link href="/m/rent">{t("i_rentroll_title")}</Link>} />
       {taipower || v3 ? <link rel="stylesheet" href="/brand/v3/taipower.css" /> : null}
-      <ErrorBanner t={t} error={unanswered || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error} />
+      {noRate ? <div className="alert bad" role="alert" data-testid="utility-incomplete" style={{ marginBottom: 12 }}>{t("i_field_incomplete", { field: t("i_rate") })}</div> : null}
+      <ErrorBanner t={t} error={noRate || empty || unanswered || (v3 && (readingRefusal(params.error) || (registered && params.error === "errors.utilityAgain"))) ? undefined : params.error} />
       {v3 ? <ReadingRefusal locale={session.locale} error={params.error} billed={reading?.billed ?? null} order={reading?.order} unit={selected ?? null}
         rooms={formSpaces.filter((space) => space.space_id !== selected?.id && reading?.order?.spaces.includes(space.space_id)).map((space) => space.space_label)} /> : null}
       {params.saved === "posted" && registration?.run.status === "posted" ? <div className="alert ok" data-testid="utility-saved">{t("i_utility_saved")}</div> : null}
@@ -232,7 +237,7 @@ export default async function UtilityPostingPage({
             one={params.meters !== undefined ? params.meters !== "2" : review ? !review.typed.twoMeters : reading?.one === true}
             values={{ bill: registered?.correctionBillMajor ?? "", total: registered ? readingValue(registered.correctionTotalKwh) : "",
               ...Object.fromEntries(fields.flatMap(({ space, prev, curr }) => [[`prev:${space.space_id}`, prev], [`curr:${space.space_id}`, curr]])) }}
-            typed={typedFields}
+            typed={typedFields} empty={empty} asks={{ prev: rc.emptyPrev, curr: rc.emptyCurr }}
             spaces={fields.map(({ space, last, kwh }) => ({ id: space.space_id, name: space.space_label, label: `${space.space_label} · ${space.tenant || t("i_vacant")} · ${methodLabel(t, space.method)}`, kwh,
               last: last ? { kwh: last.kwh, sums: last.sums === true, source: fill(rc.source, { month: readingMonth(last.month, session.locale), kwh: String(last.kwh) }),
                 filled: correctionDetail || last.blank ? null : last.sameTenant ? rc.filled : rc.filledOther, differs: rc.differs } : null }))} /> : <>

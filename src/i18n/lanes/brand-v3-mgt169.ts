@@ -42,6 +42,9 @@ const zh = {
   previewLead: "{month} 月帳單尚未產生：{n} 份租約，應繳 {amount}。",
   rentOnly: "此次僅產生租金，電費與其他費用不在此次帳單內。",
   generate: "產生 {month} 月帳單",
+  working: "處理中…",
+  // MGT-169-AC9: {n} is what this run makes.
+  making: "正在產生 {n} 份帳單，請稍候。", makingOne: "正在產生 1 份帳單，請稍候。",
   doneLead: "{month} 月帳單已產生：{n} 份租約，應繳 {amount}。",
   toMoney: "前往收款",
   partLead: "{month} 月帳單已產生 {n} 份，{k} 份未產生。",
@@ -86,6 +89,8 @@ const en: typeof zh = {
   previewLead: "Month {month} bills are not generated yet: {n} leases, {amount} due.",
   rentOnly: "Only rent is generated this time. Electricity and other charges are not on these bills.",
   generate: "Generate month {month} bills",
+  working: "Working…",
+  making: "Generating {n} bills. Please wait.", makingOne: "Generating 1 bill. Please wait.",
   doneLead: "Month {month} bills are generated: {n} leases, {amount} due.",
   toMoney: "Go to payments",
   partLead: "Month {month}: {n} bills generated, {k} not generated.",
