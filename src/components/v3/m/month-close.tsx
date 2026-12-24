@@ -80,6 +80,8 @@ export function MonthCloseChecklist({ locale, month, today, checks, left = [], a
   const problems = checks.reportProblems ?? [];
   // CoS 2026-12-23: what nobody in the company can put right only warns.
   const warnings = problems.filter(problem => !holdsClose(problem));
+  // MGT-218-AC4: it only warns too, since the cost can have been entered elsewhere.
+  const unbooked = checks.unbooked?.count ? checks.unbooked : null, looks = warnings.length + (unbooked ? 1 : 0);
   const { unread, missing } = toConfirm(problems);
   /** A box that is never ticked in advance. It names the owners, and carries exactly the reports it is about. */
   function tick(name: string, about: ReportProblem[], key: (problem: ReportProblem) => string, one: "confirmUnread" | "confirmMissing", all: "confirmUnreadAll" | "confirmMissingAll") {
@@ -94,8 +96,8 @@ export function MonthCloseChecklist({ locale, month, today, checks, left = [], a
   const earlier = checks.earlier ? { month: monthLabel(checks.earlier, checks.earlier.slice(0, 4) === month.slice(0, 4) ? today : month, locale) } : null;
   // MGT-203-AC4: a month that hasn't ended is never done, so its lead gives the reason instead; nothing is said twice.
   // MGT-182: what is only a warning is counted in the lead, so 「所有項目皆已處理完」 never stands above one.
-  const waits = pending === 0 && (checks.notEnded || (warnings.length > 0 && earlier !== null));
-  const lead = !waits ? pending === 0 ? warnings.length ? text("leadWarnings", warnings.length) : text("leadDone") : text("lead", pending) : earlier ? translate(copy, "earlier", earlier) : text("notEnded");
+  const waits = pending === 0 && (checks.notEnded || (looks > 0 && earlier !== null));
+  const lead = !waits ? pending === 0 ? looks ? text("leadWarnings", looks) : text("leadDone") : text("lead", pending) : earlier ? translate(copy, "earlier", earlier) : text("notEnded");
   const unavailable = brandV3OwnerStateCopy(locale).error;
   // MGT-228-AC10: it stands under 「屋主報表都已完成」 only, so never while a report is missing or has to be corrected.
   const leftOver = checks.statements === 0 && passed.statements && !problems.length && leftLine;
@@ -142,6 +144,13 @@ export function MonthCloseChecklist({ locale, month, today, checks, left = [], a
           {problems.map(problem => <ReportLine key={`${problem.kind}:${unreadKey(problem)}`} problem={problem} closing={month} today={today} locale={locale} />)}{leftOver}</>, leftOver && leftLink)}
       {row("expenses", checks.expenses === null ? t("i_nav_expenses") : checks.expenses === 0 ? copy.expensesDone : text("expenses", checks.expenses), copy.confirm, "/m/expenses",
         !passed.expenses && <p>{copy.expenseNote}</p>)}
+      {unbooked && <li data-check="unbooked" data-passed="look" data-testid="close-unbooked">
+        <svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="8.5" /><path d="M10 5.5v5M10 14v.2" />
+        </svg>
+        <div><strong>{unbooked.count === 1 ? copy.unbookedOne : text("unbooked", unbooked.count)}</strong></div>
+        {unbooked.repairId && <Link className="btn" href={`/m/tickets/${unbooked.repairId}`}>{leftOverCopy(locale).view}</Link>}
+      </li>}
       {row("reports", checks.reports === null ? copy.reportsTitle : checks.reports === 0 ? copy.reportsDone : text("reports", checks.reports), copy.reviewReports,
         moneyHref(checks.reportsMonth ?? month, "yours", undefined, month), !passed.reports && <p>{copy.reportsNote}</p>)}
       {row("totals", checks.totals === null ? money.due + " − " + money.confirmed : passed.totals ? copy.balanced : copy.unbalanced, copy.review, "/m/bank",

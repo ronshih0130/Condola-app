@@ -5,13 +5,14 @@ import { leasesCopy } from "../../../../i18n/lanes/brand-v3-leases";
 import type { LeasePanel } from "../../../../server/b3-lease-panel";
 import { displaySampleName } from "../../../../server/sandbox-data";
 import { OpsDrawer } from "../ops-drawer";
+import { listDate } from "../wide-list-format";
 import { LeaseGapForm } from "./lease-gap-form";
 
 // B-057 S3 R3-PANEL / R10-LEASE-GAP (MGT-113-AC1…AC7). URL state (?lease=…), so 「關閉」 and Escape return to the
 // same list place with the search and page kept (AC6); a read failure stays inside the drawer (AC7).
 const fill = (text: string, vars: Record<string, string>) => Object.entries(vars).reduce((o, [k, v]) => o.replaceAll(`{${k}}`, v), text);
 
-export function LeasePanelDrawer({ panel, locale, closeHref, retryHref }: { panel: LeasePanel; locale: Locale; closeHref: string; retryHref: string }) {
+export function LeasePanelDrawer({ panel, locale, closeHref, retryHref, v4 = false }: { panel: LeasePanel; locale: Locale; closeHref: string; retryHref: string; /** 4.0 writes dates as 2027/3/14. */ v4?: boolean }) {
   const c = leasesCopy(locale).panel;
   const head = (title: string) => <div className="v3-ops-drawer-head"><h2 id="ops-drawer-title">{title}</h2>
     <Link className="btn txt" href={closeHref} scroll={false} data-ops-close="">{c.close}</Link></div>;
@@ -20,7 +21,7 @@ export function LeasePanelDrawer({ panel, locale, closeHref, retryHref }: { pane
     {panel.state === "forbidden" ? <div className="v3-ops-empty" role="status"><h3>{leasesCopy(locale).permission}</h3><p>{leasesCopy(locale).permissionHint}</p></div>
       : <div className="v3-ops-empty" role="alert"><p>{c.failed}</p><Link className="btn pri" href={retryHref} scroll={false}>{c.retry}</Link></div>}
   </OpsDrawer>;
-  const term = `${panel.startDate}～${panel.endDate ?? ""}`;
+  const term = v4 ? [panel.startDate, panel.endDate].filter(Boolean).map(day => listDate(day, day, true)).join(" – ") : `${panel.startDate}～${panel.endDate ?? ""}`;
   return <OpsDrawer titleId="ops-drawer-title" testId="ops-lease">
     {head(fill(c.title, { 租客: displaySampleName(panel.tenant) }))}
     <dl className="v3-ops-kv">

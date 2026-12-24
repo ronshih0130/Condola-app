@@ -1957,6 +1957,7 @@
  "i_cost_change": "要更改費用負擔，請先作廢這筆支出，再重新確認費用。",
  "i_cost_payer_changed": "費用負擔剛被修改，請確認後再送出。",
  "i_cost_differs": "這筆草稿是 {draft}，報修儲存的實際費用是 {saved}。請先改成相同金額，再核准並記帳。",
+ "i_stmt_owner_part": "{title}（屋主負擔部分）",
  "i_vendor_page_title": "維修工作",
  "i_vendor_line_continue": "在 LINE 中繼續",
  "i_vendor_line_hint": "在 LINE 只會開啟這一件維修工作。",

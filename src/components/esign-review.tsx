@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { actionEsignStep } from "@/server/esign/actions";
 import { esignCopy } from "@/server/esign/copy";
 import { esignUi } from "@/i18n/lanes/esign";
@@ -40,11 +40,13 @@ export function EsignReview({ caseId, versionId, pages, locale, presentation, on
     return () => { active = false; created.forEach((url) => URL.revokeObjectURL(url)); };
   }, [caseId, versionId, pages, retry]);
 
-  function scroll() {
+  const scroll = useCallback(() => {
     const el = region.current;
     if (el && urls.length === pages && loaded.size === pages &&
         el.scrollHeight - el.scrollTop - el.clientHeight <= 4) setEnd(true);
-  }
+  }, [urls, loaded, pages]);
+  // A contract of one page fits the box, so it never scrolls: once it is shown, its last page is reached.
+  useEffect(scroll, [scroll]);
   return <div>
     {presentation ? presentation.download : <><h4>{copy.label}</h4><p>{c.read}</p></>}
     {error ? <p ref={alert} tabIndex={-1} role="alert">{copy.loadError} <button type="button" onClick={() => setRetry((n) => n + 1)}>{presentation?.retry ?? c.retry}</button></p> : null}

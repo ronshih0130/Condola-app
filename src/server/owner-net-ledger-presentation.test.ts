@@ -71,3 +71,17 @@ test("MGT-213-AC6: a deduction has a minus sign in the panel exactly where the r
   }
   for (const headings of [false, true]) assert.deepEqual(amounts("calc-s3-v1", headings), [signed, signed]);
 });
+
+test("MGT-218-AC3 with MGT-213-AC6: in the versions of a report the owner's part of a split cost has its words and its minus sign in one line", () => {
+  const snapshot = buildSnapshot({ opening: BigInt(0), companyRent: BigInt(2000000), directRent: BigInt(0), otherIncome: BigInt(0),
+    managementFee: BigInt(0), expenses: BigInt(280000), payouts: BigInt(0), prepayDraws: BigInt(0) },
+  { currency: "TWD", periodStart: "2028-01-01", periodEnd: "2028-01-31", statementId: "s", calculationFingerprint: "f", calculationPolicy: "calc-s3-v1" });
+  const whole = { line_type: "expense", amount: "180000", description: "Repair B" }, before = [{ line_type: "expense", amount: "100000", description: "Repair A" }, whole];
+  for (const [locale, name] of [["zh-TW", "Repair A（屋主負擔部分）"], ["en", "Repair A (owner's part)"]]) {
+    const view = ledgerPanelView({ latest: null, versions: [{ id: "v2", version_no: 2, reason: "r", actor_user_id: "u", actor_role: null, actor_name: null, created_at: "t", snapshot,
+      lines: [{ ...before[0], ownerPart: true }, whole] }], canRecord: false, deliveries: null, currency: "TWD", minorUnit: 2, timezone: "Asia/Taipei",
+      original: { issuedAt: "t", issuedBy: null, issuedByRole: null, snapshot, lines: before }, staff: true } as unknown as Parameters<typeof ledgerPanelView>[0], { statementId: "s", locale });
+    assert.deepEqual(view.versions.map(version => version.items?.map(item => [item.label, item.amount])),
+      [[["Repair A", "\u2212NT$1,000"], ["Repair B", "\u2212NT$1,800"]], [[name, "\u2212NT$1,000"], ["Repair B", "\u2212NT$1,800"]]], "the first version was issued before and has no such fact");
+  }
+});

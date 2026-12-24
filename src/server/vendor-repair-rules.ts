@@ -87,6 +87,9 @@ export function reportedCostStands(repair: { status: string; cost: string | null
   if (reportedCost === null || repair.hasExpense || !confirmableTicket(repair.status)) return "done";
   return repair.status === "closed" && repair.cost === "0" ? "done" : "check";
 }
+/** The same as "check" above, in SQL: the cost that the vendor of the current job `j` reported for the repair `t`. */
+export const REPORTED_COST_WAITS_SQL = `(j.active AND j.revoked_at IS NULL AND j.reported_at IS NOT NULL AND j.reported_cost_minor IS NOT NULL
+  AND t.status <> 'cancelled' AND NOT (t.status = 'closed' AND coalesce(t.final_cost_minor = 0, false)) AND NOT ${REPAIR_HAS_EXPENSE_SQL})`;
 
 /**
  * Staff took the repair up again after the vendor's report: the report itself sets 已解決 (submitVendorReportOn), so an open
