@@ -1,4 +1,5 @@
 import { admit, type Deps as OwnerDeps } from "./b092-owner-units";
+import { receiptsEnabled } from "./b011-receipts";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { svc } from "./db";
 import { depositSettlementView, type SettlementPositionView } from "./deposit-settlement";
@@ -78,6 +79,8 @@ export async function sentSettlement(session: Session, leaseId: string, deps: { 
   const read = await depositSettlementView(session, leaseId, deps);
   if (read.state !== "ready" && read.state !== "none") return { state: read.state };
   try {
+    // With deposit_settlement off the gateway answers as if nothing was sent, to anybody.
+    if (read.state === "none" && !(await receiptsEnabled(session, deps))) return { state: "off" };
     const named = await (deps.transaction ?? svc)(session.userId, async client => (await client.query<{ firm: string; place: string }>(
       `SELECT o.name AS firm, ${PLACE} AS place FROM public.leases l JOIN public.organizations o ON o.id=l.org_id ${PLACE_JOINS} WHERE l.org_id=$1 AND l.id=$2`, [session.orgId, leaseId])).rows[0]);
     if (read.state !== "ready") return { state: "none", firm: text(named?.firm) };
