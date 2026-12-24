@@ -20,7 +20,7 @@ async function openVisits(session: Session, leaseId: string, view: Extract<Tenan
 /** `/t/repair` without a repair of the tenant's own: the list, or the form behind 「新增報修」 (`?new=1`, and `?new=helper` from the LINE group). */
 export async function TenantRepairStartV4({ view, session, leaseId, company, params, helper, closed, labels, ticket }: {
   view: Extract<TenantRepairView, { state: "list" }>; session: Session; leaseId: string; company: string; params: RepairParams;
-  helper: HelperForm | null; /** The LINE group's lease is not (or no longer) the reader's: no form. */ closed: boolean; labels: NewRepairLabels; ticket: FormAction;
+  helper: HelperForm | null; /** The chat group's lease is not (or no longer) the reader's: no form. */ closed: boolean; labels: NewRepairLabels; ticket: FormAction;
 }) {
   const message = repairProblem(session.locale, closed ? "errors.notFound" : params.error, labels.refused), group = helper !== null;
   // Without the visit times the form posts to today's action, which comes back to `/t/repair?error=`.
