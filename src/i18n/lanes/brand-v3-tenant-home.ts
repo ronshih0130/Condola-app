@@ -75,7 +75,7 @@ const copy = {
     repairTitle: "Maintenance request · {title}",
     steps: { reported: "Reported", dispatched: "Dispatched", working: "In progress" },
     viewProgress: "View progress",
-    repairDone: "{repair} is done.", repairUnnamed: "The maintenance request", viewRepair: "View repair",
+    repairDone: "{repair} is done.", repairUnnamed: "The repair", viewRepair: "View maintenance request",
     readFailed: "This is temporarily unavailable. Please try again.",
     retry: "Try again",
     month: enMonth,
