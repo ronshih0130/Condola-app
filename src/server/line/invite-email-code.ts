@@ -8,8 +8,8 @@ import { HOLD_LIMIT } from "../person-lock";
 import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
 import { shownTerms } from "../shown-terms";
-import { joinCompanyOn, inviteJoinBranchOn, lineInviteJoinOn, mintedWizardJoinOn, contactRoleSql, hereAlreadyOn, ownerCannotJoinOn, staffAccountOn, waitsForAnotherInvitationOn, type JoinAccount } from "./invite-join";
-import { flowOn, inviteOn, lineTransaction, lockLineAccountOn, finishInviteLinkOn, inviteJoinPlaceOn, invitedPlaceAllowedOn, restoreSubjectOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
+import { joinCompanyOn, inviteJoinBranchOn, lineInviteJoinOn, mintedWizardJoinOn, contactRoleSql, hereAlreadyOn, staffAccountOn, waitsForAnotherInvitationOn, type JoinAccount } from "./invite-join";
+import { flowOn, inviteOn, lineTransaction, lockLineAccountOn, finishInviteLinkOn, inviteJoinPlaceOn, invitedPlaceAllowedOn, requireOwnerCanJoinOn, restoreSubjectOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
 import type { SecretResolver } from "./webhook";
 
@@ -80,7 +80,7 @@ export async function emailJoinContextOn(c: Client, handle: string, proof: Brows
   encrypted_password IS NOT NULL AND encrypted_password<>'' has_password,last_sign_in_at,${HOLD_LIMIT}
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  if (contact.user_id && account?.id !== contact.user_id) rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
- if (await ownerCannotJoinOn(c, f, account?.id ?? null)) rejectLine(409, "contact_company", await joinCompanyOn(c, f.org_id));
+ await requireOwnerCanJoinOn(c, f, account?.id ?? null);
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
  if (branch !== "existing") return null;
  if (!account?.email_confirmed_at || !normalizeEmail(account.email) || mintedLoginEmail(account.email)) rejectLine(401, "reauth_required");

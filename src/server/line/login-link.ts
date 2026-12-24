@@ -585,10 +585,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     if (input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
     const account = (await c.query<Account & JoinAccount>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at,${HOLD_LIMIT} FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
     if (contact.user_id && account && contact.user_id !== account.id) await refuseToCompany();
-    if (await ownerCannotJoinOn(c, f, account?.id ?? null)) {
-     if (await staffLineOn(c, f)) throw new LineError(409, "staff_line", await joinCompanyOn(c, f.org_id), true);
-     await refuseToCompany();
-    }
+    await requireOwnerCanJoinOn(c, f, account?.id ?? null);
     const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail);
     if (account) {
      if (branch === "existing") rejectLine(401, "email_code_required");
@@ -626,6 +623,14 @@ export async function lineLinkedToAnother(c: Client, f: Pick<LineFlow, "line_cha
 async function staffLineOn(c: Client, f: LineFlow): Promise<boolean> {
  const owner = (await c.query<{ user_id: string }>("SELECT user_id::text FROM app.b033_line_identities WHERE line_channel_id=$1 AND provider_user_hash=$2 AND status='linked' AND unlinked_at IS NULL", [f.line_channel_id, f.verified_hash])).rows[0];
  return !!owner && staffAccountOn(c, owner.user_id);
+}
+
+/** PLT-74-AC4, PLT-76-AC13: the join and its Email code refuse with the reason that the card gives. */
+export async function requireOwnerCanJoinOn(c: Client, f: LineFlow, userId: string | null) {
+ if (!await ownerCannotJoinOn(c, f, userId)) return;
+ const company = await joinCompanyOn(c, f.org_id);
+ if (await staffLineOn(c, f)) throw new LineError(409, "staff_line", company, true);
+ rejectLine(409, "contact_company", company);
 }
 
 /** PLT-59-AC10: what the login of this LINE account can do with the invitation, if both have one address. With a password it
