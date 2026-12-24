@@ -6,7 +6,7 @@ import {ticketRelayCopy} from "../../../../i18n/lanes/brand-v3-ticket-relay";
 import {vendorVisitCopy as copy} from "../../../../i18n/lanes/brand-v3-vendor-visit";
 import {staffVisitAnswerCopy} from "../../../../i18n/lanes/brand-v3-staff-visit-answer";
 import type {Locale} from "../../../../i18n";
-import {agreementWords,stopLine,type AgreementStop} from "./agreement-words";
+import {agreementWords,stopLine,visitStop,type AgreementStop} from "./agreement-words";
 import {plt77} from "../../../../i18n/lanes/brand-v3-plt77";
 
 /** PLT-77-AC11: the tenant's join was cancelled, so the permission and the times it gave are gone. Until a new time is
@@ -41,7 +41,7 @@ function noTimeLead(visit:StaffVisit,vendor:string|null,locale:Locale,stopped:st
 
 /** R13-RV-MGR, rendered only after the authorized B095 reader returned the
  * current ticket's visit. B096 owns the opener: we do not invent its value. */
-export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso,locale="zh-TW",answer,notice,lineNote,stop=null}:{
+export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso,locale="zh-TW",answer,notice,lineNote,stop:read=null}:{
  visit:StaffVisit|null;ticketId:string;subject:string;vendor:string|null;nowIso:string;locale?:Locale;notice?:"vendor"|"none"|null;
  /** MGT-205: the tenant's times with who wrote them down, and who has left; in place of the plain line. */
  answer?:React.ReactNode;
@@ -50,6 +50,7 @@ export function TicketVisitCard({visit,ticketId,subject,vendor,nowIso,locale="zh
  /** Why no time can be agreed with this vendor now: said in place of 「記下電話約好的時間」. */
  stop?:AgreementStop|null;
 }){
+ const stop=visitStop(read,visit);
  if(notice)return <TicketVisitEnded visit={visit} ticketId={ticketId} subject={subject} vendor={vendor} nowIso={nowIso} notice={notice} answer={answer} stop={stop} locale={locale}/>;
  // An arranged visit stays when the tenant who answered has left (MGT-205-AC8): then there is no choice any more.
  if(!visit||(!visit.choice&&!(visit.state==="agreed"||visit.state==="informed")))return null;

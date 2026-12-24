@@ -36,7 +36,7 @@ import { RepairSeen } from "../repair-seen";
 import { statusKey } from "../ui";
 import { vendorOption } from "../vendor-dispatch";
 import { DispatchLink } from "../v3/m/ops-drawer";
-import { agreementStop, agreementWords, stopLine } from "../v3/m/tickets/agreement-words";
+import { agreementStop, agreementWords, stopLine, visitStop } from "../v3/m/tickets/agreement-words";
 import { repairLead } from "../v3/tenant/repair";
 import { VendorLineMessageLines } from "../v3/m/vendor-line-message";
 import { PhoneAgreementDialog } from "../v3/vendor/vendor-visit-phone";
@@ -90,7 +90,7 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
     : can.progress && (now?.you && now.step === "in_progress" || relay?.state === "ready" && relay.view === "maintenance" && stage !== "reported") ? "progress" as const
     // Whose turn it is could not be read: a repair nobody has yet can still be dispatched.
     : !now && stage === "reported" && canDispatch ? "dispatch" as const : null;
-  const vendor = job && !job.revoked ? job.vendorName : detail.ticket.assigned_vendor_name ?? null, stop = agreementStop(dispatch, relay, nowIso),
+  const vendor = job && !job.revoked ? job.vendorName : detail.ticket.assigned_vendor_name ?? null, stop = visitStop(agreementStop(dispatch, relay, nowIso), visit),
     // Nobody waits for the vendor to offer a time when no time can be agreed. One that was offered can still be accepted.
     visitLine = visit && !visitNotice && !(stop && ["none", "waiting"].includes(visit.state) && !visit.blocker) ? staffVisitLead(visit, vendor, locale) : null;
   const colon = locale === "en" ? ": " : "：", upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);

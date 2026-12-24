@@ -168,6 +168,13 @@ test("nothing speaks of a visit or a valid link while the vendor can't act on it
     assert.doesNotMatch(view, /記下電話約好的時間|等廠商提時間/);
   const offered = page({ ...noted, visit: visit("question", { start: at }), relay: relay("v", "do_repair"), dispatch: with_({ linkOpen: false, expiresAt: "2026-12-01 01:00:00+00" }) });
   assert.match(offered, /等租客確認/); assert.doesNotMatch(offered, /記下電話約好的時間/);
+  // MGT-146-AC2: only the visit's own read knows that the vendor hasn't accepted yet.
+  const waits = { detail: detail("assigned"), relay: relay("v", "do_repair"), dispatch: with_({}) };
+  for (const notice of [null, "vendor"] as const) {
+    const view = page({ ...waits, visit: visit("none", { refusal: "undecided" }), visitNotice: notice });
+    assert.equal(view.split("示範水電尚未接單。接單後才能約到場時間。").length, 2); assert.doesNotMatch(view, /記下電話約好的時間|等廠商提時間/);
+    assert.match(page({ ...waits, visit: visit("none"), visitNotice: notice }), /記下電話約好的時間/);
+  }
   const checking = page({ ...noted, detail: detail("in_progress"), relay: relay("m", "confirm_cost", true), dispatch: with_({ linkOpen: false, expiresAt: "2026-12-01 01:00:00+00", reported: true, reportedCost: "100000", cost: "check" }) });
   assert.doesNotMatch(checking, /要重新分享或重新派工|記下電話約好的時間/, "nothing can be dispatched while the cost waits");
 });

@@ -9,7 +9,7 @@ import ts from "typescript";
 import { StaffRepairForm } from "../components/v3/m/tickets/new-repair-form";
 import { RecordAnswerDialog } from "../components/v3/m/tickets/record-answer";
 import { TicketVisitCard } from "../components/v3/m/tickets/ticket-visit";
-import { agreementStop } from "../components/v3/m/tickets/agreement-words";
+import { agreementStop, visitStop } from "../components/v3/m/tickets/agreement-words";
 import { TenantRepairProgressV3, type VisitControls } from "../components/v3/tenant/repair";
 import { createPhoneAgreementController } from "../components/v3/vendor/vendor-visit-controller";
 import { PhoneAgreementDialog, type PhoneAgreementAsk } from "../components/v3/vendor/vendor-visit-phone";
@@ -341,6 +341,20 @@ test("Design 2026-12-24: where no time can be agreed with the vendor, the card s
   }
   for (const v of [visit(), visit({ state: "question", start: START })]) assert.match(card(v, null), /記下電話約好的時間/);
   assert.match(card(visit(), null), /等師傅提時間/); assert.match(card(visit(), null, "vendor"), /記下電話約好的時間/);
+});
+
+test("MGT-146-AC2: the visit's own read says that the vendor hasn't accepted yet, and the card says it instead of the form", () => {
+  const line = "示範廠商尚未接單。接單後才能約到場時間。", refusal = "undecided" as const;
+  const card = (v: StaffVisit, notice?: "vendor", stop: ReturnType<typeof visitStop> = null) => renderToStaticMarkup(<TicketVisitCard visit={v} ticketId={T1} subject="漏水" vendor="示範廠商" nowIso={AT} notice={notice} stop={stop} />);
+  for (const notice of [undefined, "vendor"] as const) {
+    const out = card(visit({ refusal }), notice);
+    assert.equal(out.split(line).length, 2); assert.doesNotMatch(out, /記下電話約好的時間|等師傅提時間/);
+    assert.match(card(visit(), notice), /記下電話約好的時間/);
+  }
+  // What the page has read already comes first: it may stand in the line above.
+  assert.deepEqual([visitStop({ reason: "declined", said: true }, { refusal }), visitStop(null, { refusal }), visitStop(null, {}), visitStop(null, null)],
+    [{ reason: "declined", said: true }, { reason: "undecided", said: false }, null, null]);
+  assert.doesNotMatch(card(visit({ refusal }), undefined, { reason: "declined", said: true }), /尚未接單|記下電話約好的時間/);
 });
 
 test("the dialog asks for the times, and for the tenant only when there are several", () => {
