@@ -1,4 +1,5 @@
 import type { TenantHomeBill, TenantHomeFacts } from "./b090-tenant-home-rules";
+import type { ReminderBill } from "./reminder-bill";
 import type { DueComponentKey } from "./tenant-monthly-due-rules";
 import type { DepositRest } from "./mgt224-tenant-deposit";
 import type { TenantPaymentHistory } from "./tenant-payment-history";
@@ -21,7 +22,31 @@ export type TenantBillDetail = {
   lateMonth?: string;
   /** MGT-224-AC2: the deposit on this bill is only the rest. */
   depositRest?: DepositRest;
+  /** TEN-68-AC1: with several months open, the one a rent reminder's link names: its charges come first and are not folded away. */
+  named?: { month: string; /** What the reminder says, where no single charge shows it: the month's total, or what is left. */ total?: number; rest?: number };
+  /** The same for a signer whose bill is addressed to another one: one sentence, as there are no lines to open (MGT-204-AC7). */
+  signerNamed?: ReminderBill & { overdueDays: number };
 };
+
+/**
+ * TEN-68-AC1: with one open month the page is as without the link. While a report waits, nothing says which of the bills it is
+ * for, so no amount is asked for under one month's name.
+ */
+export function withNamedBill(detail: TenantBillDetail | undefined, bill: ReminderBill | undefined, today: string): TenantBillDetail | undefined {
+  if (!detail || !bill || detail.month) return detail;
+  if (!detail.rows.length) {
+    if (detail.pendingMinor > 0 || bill.balanceMinor > detail.balanceMinor) return detail;
+    return { ...detail, signerNamed: { ...bill, overdueDays: bill.dueOn ? Math.max(0, (Date.parse(today) - Date.parse(bill.dueOn)) / 86_400_000) : 0 } };
+  }
+  if (!detail.rows.some(row => row.month === bill.month)) return detail;
+  const { month, balanceMinor, state } = bill, charges = detail.rows.filter(row => row.month === month && row.amountMinor !== 0);
+  // Never more than is owed: nothing is left of this month, or another month's credit leaves less of the whole. Then no amount.
+  const owed = balanceMinor > 0 && balanceMinor <= detail.balanceMinor;
+  if (state === "partial") return { ...detail, named: { month, ...(owed && detail.pendingMinor === 0 && { rest: balanceMinor }) } };
+  // The month's total, as the sum of the lines above it; a month with one line has said it already.
+  const total = owed && state === "due" && charges.length > 1 && sumMinor(charges.map(row => row.amountMinor)) === balanceMinor;
+  return { ...detail, named: { month, ...(total && { total: balanceMinor }) } };
+}
 
 /** TEN-52-AC6 / TEN-54-AC6. The original components survive even when a payment cleared a whole line. */
 export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, history: TenantPaymentHistory, leaseId: string): TenantBillDetail | undefined {

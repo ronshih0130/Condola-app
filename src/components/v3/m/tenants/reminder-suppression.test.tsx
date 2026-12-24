@@ -83,7 +83,7 @@ test("PLT-55 AC11 owner and vendor staff cards render only the read-only off lab
     const vendor = renderToStaticMarkup(<VendorDispatch t={t} locale="zh-TW" calendar="gregorian" ticketId="synthetic-ticket"
       canDispatch={false} canConfirm={false} currency="TWD" selectedVendorId="" vendors={[]}
       job={{ jobId: "synthetic-job", vendorName: "Synthetic vendor", phone: "", window: "", expiresAt: "2026-11-01",
-        link: "", linkOpen: false, reported: false, reportedCost: null, confirmed: false, revoked: false, expenseId: null, notificationOff }} />);
+        link: "", linkOpen: false, reported: false, reportedCost: null, cost: "done", savedPayer: "undecided", savedCost: null, confirmed: false, revoked: false, expenseId: null, notificationOff }} />);
     for (const html of [owner, vendor]) {
       assert.equal(html.includes("通知：已關閉"), notificationOff);
       assert.doesNotMatch(html, /name="handoff(?:Action|Result)"/);

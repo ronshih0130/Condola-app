@@ -16,7 +16,7 @@ import { AuthBrand } from "@/components/brand";
 import { brandV2Enabled } from "@/server/brand-v2";
 import { actionAccept, actionAcceptInviteV3 } from "@/server/auth-actions";
 import { describeInviteForPage } from "@/server/auth";
-import { describeInviteIdentity } from "@/server/invite-identity";
+import { describeInviteIdentity, ownerInviteProperties } from "@/server/invite-identity";
 import { describeInviteSigning } from "@/server/signing-invite";
 import { signingDate3 } from "@/lib/esign-signer-v3";
 import { InviteAcceptV3 } from "@/components/v3/invite/invite-accept";
@@ -63,7 +63,7 @@ export default async function AcceptPage({
     ip: headerList.get("x-forwarded-for")?.split(",")[0]?.trim() || headerList.get("x-real-ip"),
   };
   const { view: invite, page: invitePage } = await describeInviteForPage(token, inviteMeta);
-  if (lineAgain && (invite.state !== "ready" || invite.kind !== "tenant")) redirect(phoneReturnFallback);
+  if (lineAgain && (invite.state !== "ready" || (invite.kind !== "tenant" && invite.kind !== "owner"))) redirect(phoneReturnFallback);
   if (invite.kind === "team_member") {
     return (
       <div className="auth-wrap">
@@ -111,9 +111,9 @@ export default async function AcceptPage({
     if (invite.state === "ready" && (invite.kind === "owner" || invite.kind === "tenant")) {
       const v3Copy = inviteAcceptCopy(prefs.locale);
       const company = invitePage.firm, v4 = invitePage.brandV4 === true;
-      // PLT-59: an admitted tenant's LINE join always mints a handoff (the start path also sends handoff=true), which
+      // PLT-59: an admitted LINE join always mints a handoff (the start path also sends handoff=true), which
       // needs ESIGN_EMAIL_SECRET. Without it, offer no LINE button at all: 「用 Email 加入」 is solid (PLT-56-AC5).
-      const cardOn = lineEntry?.persona === "tenant" && await lineCardEnabled(lineEntry.orgId);
+      const cardOn = !!lineEntry && await lineCardEnabled(lineEntry);
       const line = lineEntry && !(cardOn && !handoffSecretReady()) ? { orgId: lineEntry.orgId, persona: lineEntry.persona, ...(cardOn ? { handoff: true } : {}) } : null;
       const joinHere = !!line?.handoff && (returned?.trip === 1 ? lineAgain : returned?.trip === 2 && query.line === "incomplete")
         && phoneOutsideLine(headerList.get("user-agent") ?? "");
@@ -127,7 +127,9 @@ export default async function AcceptPage({
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;
       // OWN-37-AC4: only an invitation sent with a signing that is still open names the property and the deadline.
       const signing = v3Copy.signLead && identity ? await describeInviteSigning(token, invite.kind) : null;
-      const places = identity?.places.length || !signing ? identity?.places ?? [] : [signing.property];
+      // PLT-74-AC1: with LINE this page is the card, which says what the owner has here.
+      const owned = invite.kind === "owner" && line && identity ? await ownerInviteProperties(token) : identity?.places ?? [];
+      const places = owned.length || !signing ? owned : [signing.property];
       const identityLine = identity ? [role, places.join(v3Copy.placeSep)].filter(Boolean).join(v4 ? brandV4InviteCopy(prefs.locale).roleSep : v3Copy.roleSep) : null;
       const mode = query.mode === "create" || query.mode === "signin" ? query.mode : query.error ? "create" : null;
       const title = v3Copy.title.replaceAll("{company}", company);

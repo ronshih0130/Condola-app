@@ -12,6 +12,7 @@ import { ORG_ID, USERS } from "./ids";
 import { moneyMonthStatus } from "./b3-money-month";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { transactionSettings } from "./tx-settings";
 import type { Session } from "./types";
 
 // B-078 (MGT-143-AC4, MGT-143-AC4b, CAP-M-49) on a cloned disposable database: the real staff record-payment
@@ -117,7 +118,7 @@ function withoutReportCheck(name: string, entries: TraceEntry[]): TraceEntry[] {
   const isRead = (entry: TraceEntry) => /^SELECT p\.id::text, p\.lease_id::text AS "leaseId",[\s\S]* AND p\.source='tenant_portal' AND p\.status='submitted' ORDER BY p\.submitted_at,p\.id$/.test(String(entry.text));
   const recorded = name === "success" || name === "first";
   assert.deepEqual([entries.filter((entry) => entry.text === lock).length, entries.filter(isRead).length], [1, recorded ? 1 : 0], `${name}: one report lock, one read before a new payment`);
-  const counts = (entry: TraceEntry) => /^WITH entry AS \([\s\S]* h\.status='confirmed' [\s\S]* ORDER BY x\.days, x\.confirmed_at DESC, x\.id$/.test(String(entry.text));
+  const counts = (entry: TraceEntry) => /^WITH entry AS \([\s\S]* status='confirmed'\s[\s\S]* ORDER BY x\.days, x\.confirmed_at DESC, x\.id$/.test(String(entry.text));
   assert.equal(entries.filter(counts).length, recorded ? 1 : 0, `${name}: one read of the money that already counts before a new payment`);
   const collects = "SELECT app.b074_can_record_money($1,$2) AS ok";
   assert.equal(entries.filter((entry) => entry.text === collects).length, recorded ? 1 : 0, `${name}: one read of who collects the rent before a new payment`);
@@ -249,9 +250,10 @@ test("MGT-143-AC4 (Codex code-review SHOULD 1): with no method, the full query t
   // Preserve the recorded base fixture; upgrade only its exact setup pins for current-session parity.
   const setupPins = new Map([
     // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
-    ["SELECT set_config('request.jwt.claim.role', 'authenticated', true)", `SELECT set_config('request.jwt.claim.role', 'authenticated', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`],
+    // Spec-Change: PLT-55 / G4: every own transaction says our LINE switch too (src/server/tx-settings.ts).
+    ["SELECT set_config('request.jwt.claim.role', 'authenticated', true)", `SELECT set_config('request.jwt.claim.role', 'authenticated', true), ${transactionSettings()}`],
     // Spec-Change: B-120 (PLT-55) adds app.b120_env_v2 to the session setup query
-    ["SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true)", `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), set_config('app.b120_env_v2', '${process.env.BRAND_V2 === "true"}', true)`],
+    ["SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true)", `SELECT set_config('request.jwt.claim.sub', $1, true), set_config('request.jwt.claim.role', 'service_role', true), ${transactionSettings()}`],
   ]);
   for (const name of Object.keys(traces)) {
     const upgraded = fixture.traces[name].map(entry => ({ ...entry, text: typeof entry.text === "string" ? setupPins.get(entry.text) ?? entry.text : entry.text }));

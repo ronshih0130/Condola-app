@@ -2,7 +2,7 @@ import { rememberVerifiedRecipientOn } from "./recipient";
 import { createHmac } from "node:crypto";
 import type { Client } from "pg";
 import { inviteBrandV3 } from "../invite-brand";
-import { lineJoinEnabledOn } from "./invite-join";
+import { contactRoleSql, lineInviteJoinOn } from "./invite-join";
 import { buildLiffHandoffUrl } from "./liff-url";
 import { admit, channelOn, createLineFlowOn, flowOn, inviteOn, lineTransaction, randomProof, verifyFlowOn, refreshVerifiedRecipientOn, type BrowserProof } from "./login-link";
 import { LineError, lineHash, equalHash, rejectLine, verifyLoginToken } from "./login-token";
@@ -56,13 +56,13 @@ export async function mintLiffHandoffOn(c: Client, input: MintScope & { liffId: 
 type Handoff = { org_id: string; invitation_id: string; used_at: Date | null; used_subject_hash: string | null;
  redeemed_flow_id: string | null; voided_at: Date | null; restarted_at: Date | null; expires_at: Date;
  recovery_subject_hash: string | null; recovery_browser_hash: string | null; recovery_csrf_hash: string | null };
-export type HandoffResult = { kind: "flow"; flow: string } | { kind: "home"; orgId: string } |
+export type HandoffResult = { kind: "flow"; flow: string; portal?: "owner" } | { kind: "home"; orgId: string; portal?: "owner" } |
  { kind: "expired"; company: string; restartAllowed?: boolean } | { kind: "dead" };
-/** Evaluate all effective tenant scopes before touching handoff history. */
+/** Evaluate all effective scopes, a company and the role that joins there, before touching handoff history. */
 export async function handoffScopesOn(c: Client, admission: EntryAdmission) {
  const scopes: string[] = [];
  for (const scope of admission.scopes) {
-  if (scope.persona === "tenant" && await lineJoinEnabledOn(c, scope.org_id) && await lineHandoffBrandOn(c, scope.org_id)) scopes.push(scope.org_id);
+  if (await lineInviteJoinOn(c, scope.org_id, scope.persona) && await lineHandoffBrandOn(c, scope.org_id)) scopes.push(`${scope.org_id}:${scope.persona}`);
  }
  return scopes;
 }
@@ -73,7 +73,7 @@ async function admitHandoffRedeem(hash: string, admission: EntryAdmission) {
   const scopes = await handoffScopesOn(c, admission);
   if (!scopes.length) rejectLine(404, "not_found");
   const marker = (await c.query<{ org_id: string }>(`SELECT org_id FROM app.b033_line_flows
-   WHERE flow_hash=$1 AND org_id=ANY($2::uuid[]) AND line_channel_id=$3 AND kind='invite' AND persona='tenant' AND consumed_at IS NOT NULL`,
+   WHERE flow_hash=$1 AND org_id::text||':'||persona=ANY($2::text[]) AND line_channel_id=$3 AND kind='invite' AND consumed_at IS NOT NULL`,
    [hash, scopes, admission.channel.id])).rows[0];
   await admit(c, `handoff-redeem-code:${hash}`, 10);
   await admit(c, marker ? `handoff-redeem-org:${marker.org_id}` : `handoff-redeem-channel:${admission.channel.id}`, 300);
@@ -88,14 +88,15 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
   const ch = admission.channel;
   // Scope is from the consumed mint-flow marker, never the POST. Gate its
   // own org before referencing handoff history (even when another org is ON).
-  const row = (await c.query<{ id: string; org_id: string; invitation_id: string; invitation_hash: string }>(`SELECT id,org_id,invitation_id,invitation_hash FROM app.b033_line_flows
-   WHERE flow_hash=$1 AND org_id=ANY($2::uuid[]) AND line_channel_id=$3 AND kind='invite' AND persona='tenant' AND consumed_at IS NOT NULL`, [hash, scopes, ch.id])).rows[0];
+  const row = (await c.query<{ id: string; org_id: string; invitation_id: string; invitation_hash: string; persona: "tenant" | "owner" }>(`SELECT id,org_id,invitation_id,invitation_hash,persona FROM app.b033_line_flows
+   WHERE flow_hash=$1 AND org_id::text||':'||persona=ANY($2::text[]) AND line_channel_id=$3 AND kind='invite' AND consumed_at IS NOT NULL`, [hash, scopes, ch.id])).rows[0];
   if (!row || !row.invitation_id || !row.invitation_hash) rejectLine(404, "not_found");
   const scope = [row.org_id, row.invitation_id];
   const invite = (await c.query<{ status: string; expires_at: Date }>("SELECT status,expires_at FROM invitations WHERE org_id=$1 AND id=$2 FOR UPDATE", scope)).rows[0];
   if (!invite) rejectLine(404, "not_found");
-  const current = await channelOn(c, row.org_id, "tenant");
-  if (current.id !== ch.id || current.mode !== "unified" || !await lineJoinEnabledOn(c, row.org_id) || !await lineHandoffBrandOn(c, row.org_id)) rejectLine(404, "not_found");
+  const owner = row.persona === "owner" ? { portal: "owner" as const } : {};
+  const current = await channelOn(c, row.org_id, row.persona);
+  if (current.id !== ch.id || current.mode !== "unified" || !await lineInviteJoinOn(c, row.org_id, row.persona) || !await lineHandoffBrandOn(c, row.org_id)) rejectLine(404, "not_found");
   const secret = await resolve(ch.login_channel_secret_ref);
   if (!secret?.secret || !secret.identityPepper) rejectLine(503, "line_unavailable");
   const subject = await verifyLoginToken(input.idToken, secret.secret, ch.login_channel_id);
@@ -104,26 +105,25 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
    coalesce(used_at,expires_at)>clock_timestamp()-interval '30 minutes' in_window
    FROM app.plt59_liff_handoffs WHERE code_hash=$1 AND org_id=$2 AND invitation_id=$3 AND mint_flow_id=$4 FOR UPDATE`, [hash, ...scope, row.id])).rows[0];
   let state = await readState();
-  if (!state || !await lineJoinEnabledOn(c, row.org_id)) rejectLine(404, "not_found");
+  if (!state || !await lineInviteJoinOn(c, row.org_id, row.persona)) rejectLine(404, "not_found");
   // Already joined is ordinary scoped LINE login, not a session minted from the handoff.
   if (state.used_at && state.redeemed_flow_id && state.used_subject_hash === subjectHash && !state.voided_at && (invite.status === "accepted" || invite.status === "pending" && invite.expires_at.getTime() > Date.now())) {
    const joined = (await c.query(`SELECT 1 FROM app.b033_liff_bound($1,$2) ctx
-    WHERE ctx.org_id=$3 AND ctx.persona='tenant' AND EXISTS (
-     SELECT 1 FROM contacts ct JOIN lease_parties lp ON lp.org_id=ct.org_id AND lp.contact_id=ct.id
-     JOIN leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
-     WHERE ct.org_id=ctx.org_id AND ct.user_id=ctx.user_id AND ct.is_tenant AND ct.archived_at IS NULL
-      AND lp.role IN ('primary','co_tenant') AND l.status='active')`, [ch.id, subjectHash, row.org_id])).rowCount;
+    WHERE ctx.org_id=$3 AND ctx.persona=$4 AND EXISTS (
+     SELECT 1 FROM contacts ct WHERE ct.org_id=ctx.org_id AND ct.user_id=ctx.user_id AND ct.archived_at IS NULL AND ${contactRoleSql(4, "ct")}
+      AND ($4='owner' OR EXISTS (SELECT 1 FROM lease_parties lp JOIN leases l ON l.org_id=lp.org_id AND l.id=lp.lease_id
+       WHERE lp.org_id=ct.org_id AND lp.contact_id=ct.id AND lp.role IN ('primary','co_tenant') AND l.status='active')))`, [ch.id, subjectHash, row.org_id, row.persona])).rowCount;
    if (joined) {
     await rememberVerifiedRecipientOn(c, {
-     orgId: row.org_id, channelId: ch.id, persona: "tenant", providerId: ch.line_provider_id,
+     orgId: row.org_id, channelId: ch.id, persona: row.persona, providerId: ch.line_provider_id,
      subject, identityPepper: secret.identityPepper,
     });
-    return { kind: "home", orgId: row.org_id };
+    return { kind: "home", orgId: row.org_id, ...owner };
    }
   }
   try {
    const i = await inviteOn(c, row.invitation_id, row.invitation_hash);
-   if (i.org_id !== row.org_id || i.kind !== "tenant") rejectLine(404, "not_found");
+   if (i.org_id !== row.org_id || i.kind !== row.persona) rejectLine(404, "not_found");
   } catch (error) {
    if (error instanceof LineError && ["not_found", "already_consumed", "invite_expired"].includes(error.code)) return { kind: "dead" };
    throw error;
@@ -166,6 +166,6 @@ export async function redeemLiffHandoff(input: { code: string; idToken: string; 
   if (await verifyFlowOn(c, f, input.idToken, resolve) !== subjectHash) rejectLine(409, "identity_conflict");
   await refreshVerifiedRecipientOn(c, f);
   await c.query("UPDATE app.plt59_liff_handoffs SET redeemed_flow_id=$2 WHERE code_hash=$1", [hash, f.id]);
-  return { kind: "flow", flow: flow.flow };
+  return { kind: "flow", flow: flow.flow, ...owner };
  });
 }

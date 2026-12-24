@@ -153,7 +153,7 @@ async function login(token?: string, fields: Record<string, string> = {}) {
  return { response, flow: f.flow };
 }
 // Both are allowlisted for tenants. Only rent_due checks the PLT-55 action switch and requires a lease.
-const queuedEvents = ["ticket_status", "rent_due"] as const;
+const queuedEvents = ["visit_proposed", "rent_due"] as const;
 async function queued(linkId: string, eventType: (typeof queuedEvents)[number]): Promise<LinePush> {
  for (const key of ["line_push", "notification_delivery_v2"]) {
   await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);
@@ -377,8 +377,9 @@ for (const dropSession of [false, true]) test(`A5 WebView fresh cookie jar ${dro
 });
 // Spec-Change: PLT-59-AC10, joining with LINE never asks for a password and never sets one.
 test("an invitation in LINE has no form for a password: where LINE can't finish, the page asks nothing and sends nothing", async () => {
+ // Spec-Change: PLT-74-AC2, owners join with LINE like tenants: before LINE has confirmed the person, the page asks nothing.
  const f = await inviteFlow({ persona: "owner" }), entry = await ownerEntry(req(`/o/liff?flow=${f.flow}`)), html = await entry.text();
- assert.equal(entry.status, 200); assert.doesNotMatch(html, /<form|name="password"/); assert.match(html, /<p id="line-status" role="status">請聯絡[^{]+。<\/p>/);
+ assert.equal(entry.status, 200); assert.doesNotMatch(html, /<form|name="password"/); assert.match(html, /"purpose":"invite"[^<]*"lineJoin":true/);
  await db.query("UPDATE platform_settings SET value='{\"enabled\":false}'::jsonb WHERE key='plt59_line_join'");
  const t = await inviteFlow(), h = await browserHarness({ flow: t.flow });
  assert.deepEqual([h.calls, h.navigation, h.form.onsubmit], [[], [], undefined]); await unconsumed(t.id);

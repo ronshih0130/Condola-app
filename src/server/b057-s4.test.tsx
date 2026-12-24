@@ -124,7 +124,8 @@ async function renderMonth(source: string, flag: boolean, params: Record<string,
     // MGT-169 (harness only, no assertion changed): read only for a ready submitted panel, which these fixtures never return.
     "../../../../server/b169-reject": { quietRejectAvailable: async () => assert.fail("only for a submitted panel") },
     "../../../../server/b169-history": { rejectedReportHistory: async () => assert.fail("only for ?rlog=") },
-    "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => null }, "./confirmed-line": { ConfirmedLine: () => null },
+    "../../../../server/brand-v4": { pageBrandV4: async () => false }, "../../../v4/staff-money": { moneyParamsV4: (params: unknown) => params, StaffMoneyV4: () => null },
+    "../../../../server/line/staff-note": { paymentLineNotes: async () => new Map() }, "../../../../server/mgt195-after-confirm": { confirmedPayment: async () => null }, "./confirmed-line": { ConfirmedLine: () => null },
     ...mocks,
   });
   const element = await (mod.MoneyMonthPage as (p: unknown) => Promise<React.ReactElement>)({ session, params: { month: "2026-11", tab: "yours", ...params } });

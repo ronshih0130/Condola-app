@@ -31,6 +31,7 @@ export function VendorDispatch({
   t,
   locale,
   calendar,
+  lineNotes = [],
 }: {
   ticketId: string;
   canDispatch: boolean;
@@ -42,6 +43,8 @@ export function VendorDispatch({
   t: T;
   locale: Locale;
   calendar: CalendarMode;
+  /** PLT-55-AC16c: the vendor didn't get the LINE message that this repair was reopened. */
+  lineNotes?: readonly string[];
 }) {
   const dict = dictionary(locale);
   const sharingCopy = vendorLinkCopy(locale);
@@ -56,7 +59,7 @@ export function VendorDispatch({
       <p className="tiny muted" data-testid="vendor-notify-via">{t("i_vendor_notify_tenant_hint")}</p>
       {job ? (
         <p className="small" data-testid="vendor-job-status">
-          {job.confirmed
+          {job.confirmed && job.expenseId
             ? t("i_vendor_confirmed")
             : job.revoked
               ? t("i_vendor_status_revoked")
@@ -75,6 +78,7 @@ export function VendorDispatch({
           {job.notificationOff && contactNotificationCopy[locale].off && <><br />{contactNotificationCopy[locale].off}</>}
         </p>
       ) : null}
+      {lineNotes.map(note => <p key={note} className="alert warn" data-testid="reopened-line-note">{note}</p>)}
       {job?.linkOpen && job.link ? (
         <>
           <label className="f">{t("i_vendor_link")}</label>
@@ -114,7 +118,7 @@ export function VendorDispatch({
           <a href={`/m/expenses/${job.expenseId}`}>{t("i_vendor_confirmed")}</a>
         </p>
       ) : null}
-      {awaiting && canConfirm && job ? (
+      {awaiting && canConfirm && job?.cost === "book" ? (
         <form action={actionConfirmVendor}>
           <input type="hidden" name="ticketId" value={ticketId} />
           <input type="hidden" name="jobId" value={job.jobId} />
@@ -122,6 +126,16 @@ export function VendorDispatch({
             {t("i_vendor_confirm")}
           </button>
         </form>
+      ) : null}
+      {awaiting && canConfirm && job?.reportedCost && (job.cost === "payer" || job.cost === "amount") ? (
+        <div className="small" data-testid="vendor-confirm-why">
+          <p>
+            {job.cost === "payer"
+              ? t("i_vendor_confirm_payer", { payer: t(`i_bearer_${job.savedPayer}`) })
+              : t("i_vendor_confirm_amount", { saved: moneyLabel(job.savedCost ?? "0", currency, locale), reported: moneyLabel(job.reportedCost, currency, locale) })}
+          </p>
+          {job.savedCost === "0" ? null : <p>{t("i_vendor_confirm_ways", { reported: moneyLabel(job.reportedCost, currency, locale) })}</p>}
+        </div>
       ) : null}
       {job?.linkOpen && canDispatch && !job.confirmed ? (
         <form action={actionRevokeVendor} style={{ marginTop: 8 }}>

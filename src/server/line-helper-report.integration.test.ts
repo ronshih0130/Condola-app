@@ -246,7 +246,7 @@ test("PLT-69 words never outlive a day in a silent group: each run ends what cou
   assert.match(await send(say(words)), /要為你建立此筆報修嗎？/, "saying it again starts a new one");
   // The two runs are 6 and 18 hours apart: what a run leaves is younger than a day at the next one.
   const custom = readFileSync("custom-worker.mjs", "utf8"), config = readFileSync("wrangler.jsonc", "utf8");
-  assert.match(custom, /REMINDER_CRON\)[\s\S]*\/api\/cron\/reminders/); assert.match(config, /"crons": \["0 1 \* \* \*", "0 19 \* \* \*"\]/);
+  assert.match(custom, /REMINDER_CRON\)[\s\S]*\/api\/cron\/reminders/); assert.match(config, /"crons": \["0 1 \* \* \*", "0 19 \* \* \*"[,\]]/);
 });
 
 test("PLT-69 an edit keeps the day of the words before it", async () => {
