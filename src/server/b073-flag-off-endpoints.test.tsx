@@ -3281,10 +3281,13 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
  const {makeT}=await import("../i18n");
  const format=await import("./format");
  const money=await import("./money");
- for(const status of ["posted","approved"] as const)for(const deductedFromDeposit of [true,false]){
+ const zh=j32Copy("zh-TW"),asToday="電費已記入租客本期帳單";
+ // MGT-170-AC8: a part names its amount; after registering, the sentence follows where the electricity goes (null: complete bills are off).
+ for(const status of ["posted","approved"] as const)for(const [deductedFromDeposit,deductedMinor,goesTo,sentence] of [
+  [true,undefined,null,asToday],[false,undefined,"bill",zh.registered.bill],[true,"42000","settlement",zh.registered.settlement]] as const){
   const noop=()=>null;
   const detail={run:{id:ORG,unit_id:ORG,property_id:ORG,property_name:"A",unit_label:"A",currency:"TWD",status,period_start:"2030-11-01",period_end:"2030-11-30"},correctionSpaces:[],correctionAvailable:false,
-   lines:[{id:ORG,bearer:"tenant",tenant:"Synthetic Tenant",description:"電費",amount:"861",deductedFromDeposit}],adjustments:{publicKwhMilli:0,billGapWarn:false,publicAmountMinor:0,billGapMinor:0,remainderMinor:0}};
+   lines:[{id:ORG,bearer:"tenant",tenant:"Synthetic Tenant",description:"電費",amount:"861",deductedFromDeposit,deductedMinor}],adjustments:{publicKwhMilli:0,billGapWarn:false,publicAmountMinor:0,billGapMinor:0,remainderMinor:0}};
   const mod=compile(read("src/app/m/rent/utilities/page.tsx"),{
    "@/components/management-empty-state":{ManagementEmptyState:noop}, "@/server/consent-gate":{requireCurrentConsent:async()=>null},
    "@/components/link":{default:({children}:{children:React.ReactNode})=><span>{children}</span>},"next/server":{connection:async()=>{}},
@@ -3301,10 +3304,12 @@ test("MGT-170 C3 electricity registration page renders the deducted status from 
    "@/components/v3/m/utilities/electricity-fields":{ElectricityFields:noop},"@/i18n/lanes/brand-v3-electricity-again":{againCopy:()=>({})},"@/server/utility-correction":{registeredMonth:async()=>null,electricityReview:async()=>null},
    "@/components/v3/m/utilities/reading-refusal":{ReadingRefusal:noop,readingRefusal:()=>false},
    "@/i18n/lanes/brand-v3-reading":{readingCopy:()=>({})},"@/server/utility-last-reading":{readingView:async()=>null},
-   "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail},
+   "@/server/utility-posting":{listUtilityBoard:async()=>({spaces:[],runs:status==="approved"?[{...detail.run,property_name:"Synthetic board"}]:[],page:1,runPage:1,hasMore:false,runHasMore:false}),utilityRunDetail:async()=>detail,registeredElectricityGoesTo:async()=>goesTo},
   });
-  const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11"})});
+  const jsx=await (mod.default as (p:unknown)=>Promise<React.ReactElement>)({searchParams:Promise.resolve({run:ORG,month:"2030-11",saved:"posted"})});
   const html=renderToStaticMarkup(jsx);assert.match(html,/data-testid="utility-share"/);assert.equal(html.includes("已用押金扣抵"),deductedFromDeposit);
+  assert.equal(html.includes("已用押金扣抵 NT$420"),deductedMinor==="42000");
+  for(const text of [asToday,zh.registered.bill,zh.registered.settlement])assert.equal(html.includes(text),status==="posted"&&text===sentence,text);
   assert.equal(html.includes("Synthetic board"),status==="approved");
   assert.equal(html.includes('data-testid="synthetic-confirm"'),status==="approved");
  }

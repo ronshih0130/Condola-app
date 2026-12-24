@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { scheduleHarness, ORG_ID, USERS, type Who } from "./r34-handover-schedule-fixtures";
 import { ORG2_ID } from "./ids";
 import { issueMoveInInvoice } from "./move-in-invoice";
 import { moveInPreview } from "./move-in-preview";
 import { projectPostLeaseElectricity } from "./b011-r3mo-projection";
 import { r3moAction } from "./b011-r3mo";
-import { utilityRunDetail, confirmUtilityRun } from "./utility-posting";
+import { utilityRunDetail, confirmUtilityRun, registeredElectricityGoesTo } from "./utility-posting";
 import { buildStoredConsent } from "./consent";
 import type { Session } from "./types";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
@@ -34,7 +35,7 @@ async function add(f:Fixture,sid:unknown,registrationId:string,rev:unknown,reque
  return call("b011_edit_draft",[requestId,f.lease,sid,rev,"add_electricity",registrationId,null,null,null,null,null],who);
 }
 async function view(f:Fixture,who:Who="admin"){
- return await call("b011_view",["staff",f.lease],who) as unknown as {postLeaseElectricity?:{registrationId:string;state:string;amountMinor:string}[];draft:{snapshot:{lines:{lineId:string;sourceElectricityRegistrationId:string;amountMinor:string;note:string;category:string}[]}}};
+ return await call("b011_view",["staff",f.lease],who) as unknown as {postLeaseElectricity?:{registrationId:string;state:string;amountMinor:string;byHand:boolean;deductedMinor:string|null}[];draft:{snapshot:{lines:{lineId:string;sourceElectricityRegistrationId:string;amountMinor:string;note:string;category:string}[]}}};
 }
 async function fixture(opts: {
   name?: string; rent?: number; start?: string; end?: string | null; moved?: string | null; payerId?: string;
@@ -397,10 +398,11 @@ test("MGT-170 A3/C8 early move-out offers straddling period, keeps planner visib
   assert.equal((await view(f)).draft.snapshot.lines[0].note,"11/1–11/20，100 度");
  }
 });
-test("MGT-170 A3b next lease inside period suppresses card but retains unresolved planner row",async()=>{
+test("MGT-170 AC8 next lease inside period: listed for staff to add by hand, no automatic takeover, unresolved planner row stays",async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861);
  await fixture({target:f,start:"2030-11-16"});
- assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ // Spec-Change: MGT-170-AC8 the period stays listed; the automatic takeover is refused as before.
+ assert.deepEqual((await view(f)).postLeaseElectricity?.map(p=>[p.registrationId,p.state,p.byHand]),[[g.id,"unbilled",true]]);
  assert.equal((await add(f,o.settlementId,g.id,o.revision)).status,"invalid");
  const p=await plan(f);assert.equal(p.reason,"electricity_changed");assert.equal(p.parts[0].reasonCode,"electricity_after_lease_end");
 });
@@ -477,10 +479,11 @@ for(const end of ["2030-11-10","2030-11-30"])test("MGT-170 C5 inclusive actual d
  assert.equal((await add(f,o.settlementId,g.id,o.revision)).status,"saved");
 });
 
-test("MGT-170 C3 same room successor inside period suppresses the offer",async()=>{
+test("MGT-170 AC8 same room successor inside period: listed by hand, no automatic takeover",async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15",byRoom:true}),o=await open(f),g=await registration(f,861);
  await fixture({target:f,sameRoom:true,start:"2030-11-16"});
- assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ // Spec-Change: MGT-170-AC8 the period stays listed; the automatic takeover is refused as before.
+ assert.deepEqual((await view(f)).postLeaseElectricity?.map(p=>[p.registrationId,p.state,p.byHand]),[[g.id,"unbilled",true]]);
  assert.equal((await add(f,o.settlementId,g.id,o.revision)).status,"invalid");
 });
 
@@ -656,4 +659,141 @@ test("MGT-170 C1 first invoice preview and writer omit an equivalent deducted al
   assert.equal((await h.db.query("SELECT count(*)::int n FROM invoice_lines WHERE allocation_line_id=$1",[n.line])).rows[0].n,0);
   await h.db.query("COMMIT");
  }catch(e){await h.db.query("ROLLBACK");throw e;}
+});
+
+// MGT-170-AC8: the next lease starts inside the period, so staff enter this tenant's part.
+async function byHand(f:Fixture,sid:unknown,registrationId:string,rev:unknown,amount:string|null,requestId=randomUUID(),who:Who="admin",text="11/1–11/30"){
+ return call("b011_edit_draft",[requestId,f.lease,sid,rev,"add_electricity",registrationId,"電費",amount,text,null,null],who);
+}
+async function split(){
+ const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861),next=await fixture({target:f,start:"2030-11-16"});
+ return {f,o,g,next,sid:o.settlementId as string};
+}
+const row=async(f:Fixture,id:string)=>(await view(f)).postLeaseElectricity?.find(p=>p.registrationId===id);
+const removeLine=(f:Fixture,sid:unknown,rev:unknown,line:unknown)=>call("b011_edit_draft",[randomUUID(),f.lease,sid,rev,"remove_line",line,null,null,null,null,null]);
+
+test("MGT-170 AC8 by hand: linked line with staff's amount, once per period, back when removed, partly deducted after sending",async()=>{
+ const {f,o,g,sid}=await split(),request=randomUUID();
+ await h.db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) SELECT $1,$2,id,current_date-1 FROM contacts WHERE org_id=$1 AND user_id=$3 AND is_owner",[ORG_ID,f.property,USERS.owner]);
+ for(const bad of ["0","-1"])assert.equal((await byHand(f,sid,g.id,o.revision,bad)).status,"invalid");
+ const a=await byHand(f,sid,g.id,o.revision,"420",request);assert.equal(a.status,"saved");
+ assert.equal((await byHand(f,sid,g.id,o.revision,"420",request)).replayed,true);
+ assert.equal((await byHand(f,sid,g.id,o.revision,"430",request)).status,"conflict");
+ const line=(await view(f)).draft.snapshot.lines[0];
+ assert.deepEqual([line.category,line.amountMinor,line.note,line.sourceElectricityRegistrationId],["電費","420","11/1–11/30",g.id]);
+ const listed=await row(f,g.id);assert.deepEqual([listed?.state,listed?.byHand,listed?.amountMinor],["added",true,"861"]);
+ // The same period can't be deducted a second time, by hand or automatically.
+ assert.equal((await byHand(f,sid,g.id,a.revision,"100")).status,"invalid");assert.equal((await add(f,sid,g.id,a.revision)).status,"invalid");
+ const removed=await removeLine(f,sid,a.revision,a.lineId);assert.equal((await row(f,g.id))?.state,"unbilled");
+ const again=await byHand(f,sid,g.id,removed.revision,"430");assert.equal(again.status,"saved");
+ const sent=await call("b011_send",[randomUUID(),f.lease,sid,again.revision,"0","430",1,"0"]);assert.equal(sent.status,"saved");
+ const done=await row(f,g.id);assert.deepEqual([done?.state,done?.byHand,done?.deductedMinor],["deducted",true,"430"]);
+ await assert.rejects(invoice(f,{source:"utility",kind:"utility",allocation:g.line,amount:861}),{code:"23514"});
+ for(const who of ["tenant","owner"] as const){const portal=await call("b011_view",[who,f.lease],who);assert.ok(portal);assert.doesNotMatch(JSON.stringify(portal),/byHand|amount_by_hand|sourceElectricityRegistrationId|postLeaseElectricity/);}
+ const last=await correctRemove(f,sid,sent.revision);assert.equal(last.status,"saved");
+ const open2=await row(f,g.id);assert.deepEqual([open2?.state,open2?.byHand],["sent_locked",true]);
+});
+
+test("MGT-170 AC8 after sending: no addition until 「更正」, then the period can be added",async()=>{
+ const {f,o,g,sid}=await split();
+ const sent=await call("b011_send",[randomUUID(),f.lease,sid,o.revision,"0","0",0,"0"]);assert.equal(sent.status,"saved");
+ assert.equal((await row(f,g.id))?.state,"sent_locked");
+ assert.equal((await byHand(f,sid,g.id,sent.revision,"420")).status,"invalid");
+ assert.equal((await h.db.query("SELECT count(*)::int n FROM app.deposit_settlement_lines WHERE settlement_id=$1",[sid])).rows[0].n,0);
+ const c=await call("b011_edit_draft",[randomUUID(),f.lease,sid,sent.revision,"begin_correction",null,null,null,null,null,null]);
+ assert.equal((await row(f,g.id))?.state,"unbilled");
+ assert.equal((await byHand(f,sid,g.id,c.revision,"420")).status,"saved");
+});
+
+test("MGT-170 AC8 the server asks for the tick above the registered amount, for exactly the amount being sent",async()=>{
+ const {f,o,g,sid}=await split(),a=await byHand(f,sid,g.id,o.revision,"900");assert.equal(a.status,"saved");
+ const send=(revision:unknown,amount:string,electricityChecked?:{lineId:string;amountMinor:string}[])=>r3moAction(staff(),async()=>({action:"send" as const,uploadsPending:false,electricityChecked,
+  form:{requestId:randomUUID(),leaseId:f.lease,settlementId:sid,expectedRevision:String(revision),expectedDepositMinor:"0",expectedTotalDeductionMinor:amount,expectedLineCount:1,expectedReceiptSourceRevision:"0"}}));
+ const line=String(a.lineId),reason=(r:Awaited<ReturnType<typeof send>>)=>r.ok?"ok":r.reason;
+ assert.equal(reason(await send(a.revision,"900")),"electricity_unchecked");
+ assert.equal(reason(await send(a.revision,"900",[{lineId:randomUUID(),amountMinor:"900"}])),"electricity_unchecked");
+ const changed=await call("b011_edit_draft",[randomUUID(),f.lease,sid,a.revision,"save_line",line,"電費","950","11/1–11/30",null,null]);assert.equal(changed.status,"saved");
+ assert.equal(reason(await send(changed.revision,"950",[{lineId:line,amountMinor:"900"}])),"electricity_unchecked");
+ assert.equal((await row(f,g.id))?.state,"added");
+ assert.equal(reason(await send(changed.revision,"950",[{lineId:line,amountMinor:"950"}])),"ok");
+ assert.equal((await row(f,g.id))?.deductedMinor,"950");
+});
+
+test("MGT-170 AC8 up to the registered amount no tick is asked for",async()=>{
+ const {f,o,g,sid}=await split(),a=await byHand(f,sid,g.id,o.revision,"861");
+ const sent=await r3moAction(staff(),async()=>({action:"send",uploadsPending:false,form:{requestId:randomUUID(),leaseId:f.lease,settlementId:sid,expectedRevision:String(a.revision),expectedDepositMinor:"0",expectedTotalDeductionMinor:"861",expectedLineCount:1,expectedReceiptSourceRevision:"0"}}));
+ assert.equal(sent.ok,true);
+});
+
+test("MGT-170 AC8 two people add the same period at once: one line",async()=>{
+ const {f,o,g,sid}=await split();
+ const results=await Promise.all([byHand(f,sid,g.id,o.revision,"420"),byHand(f,sid,g.id,o.revision,"430",randomUUID(),"manager")]);
+ assert.equal(results.filter(r=>r.status==="saved").length,1);
+ assert.ok(["stale","invalid"].includes(String(results.find(r=>r.status!=="saved")?.status)));
+ assert.equal((await view(f)).draft.snapshot.lines.length,1);
+});
+
+test("MGT-170 AC8 another lease, another company, a withdrawn or billed period and a role without the right add nothing",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-15"}),across=await fixture({org:ORG2_ID,status:"ended",end:"2030-11-15"}),other=await fixture({status:"ended",end:"2030-11-15"});
+ const o=await open(f,[ORG2_ID]),g=await registration(f,861),foreign=await registration(across,861),elsewhere=await registration(other,861);
+ await fixture({target:f,start:"2030-11-16"});await fixture({target:across,org:ORG2_ID,start:"2030-11-16"});
+ for(const id of [foreign.id,elsewhere.id,randomUUID()])assert.equal((await byHand(f,o.settlementId,id,o.revision,"420")).status,"invalid");
+ for(const who of ["accountant","maintenance","tenant"] as const)await assert.rejects(byHand(f,o.settlementId,g.id,o.revision,"420",randomUUID(),who),{code:"42501"});
+ for(const role of ["anon","authenticated","service_role"])assert.equal((await h.db.query("SELECT has_function_privilege($1,'app.j32_postlease_open(app.j32_electricity_registrations,date,boolean)','EXECUTE') allowed",[role])).rows[0].allowed,false);
+ await invoice(f,{source:"utility",kind:"utility",allocation:g.line,amount:861});
+ assert.equal((await byHand(f,o.settlementId,g.id,o.revision,"420")).status,"invalid");assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ assert.equal((await h.db.query("SELECT count(*)::int n FROM app.deposit_settlement_lines WHERE settlement_id=$1",[o.settlementId])).rows[0].n,0);
+});
+
+test("MGT-170 AC8 a whole amount taken before the next lease existed isn't sent until staff change it",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-15"}),o=await open(f),g=await registration(f,861),a=await add(f,o.settlementId,g.id,o.revision);
+ await fixture({target:f,start:"2030-11-16"});
+ const listed=await row(f,g.id);assert.deepEqual([listed?.state,listed?.byHand],["unbilled",true]);
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,o.settlementId,a.revision,"0","861",1,"0"])).status,"stale");
+ const saved=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,a.revision,"save_line",a.lineId,"電費","420","11/1–11/30",null,null]);
+ assert.equal((await row(f,g.id))?.state,"added");
+ const sent=await call("b011_send",[randomUUID(),f.lease,o.settlementId,saved.revision,"0","420",1,"0"]);assert.equal(sent.status,"saved");
+ // 「更正」 keeps who entered the amount, so the corrected settlement can be sent as well.
+ const c=await call("b011_edit_draft",[randomUUID(),f.lease,o.settlementId,sent.revision,"begin_correction",null,null,null,null,null,null]);
+ assert.deepEqual((await h.db.query("SELECT amount_by_hand FROM app.deposit_settlement_lines WHERE settlement_id=$1 AND version_no=2",[o.settlementId])).rows,[{amount_by_hand:true}]);
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,o.settlementId,c.revision,"0","420",1,"0"])).status,"saved");
+});
+
+test("MGT-170 AC8 電費登記 names the deducted part, only where it differs and only to who may read a settlement",async()=>{
+ const {f,o,g,sid}=await split(),a=await byHand(f,sid,g.id,o.revision,"420");
+ const read=async(role:Session["role"]="admin")=>(await utilityRunDetail({...staff(),role} as Session,g.run))?.lines.find(l=>l.id===g.line);
+ assert.deepEqual([(await read())?.deductedFromDeposit,(await read())?.deductedMinor],[false,undefined]);
+ const sent=await call("b011_send",[randomUUID(),f.lease,sid,a.revision,"0","420",1,"0"]);
+ assert.deepEqual([(await read())?.deductedFromDeposit,(await read())?.deductedMinor],[true,"420"]);
+ // While a correction is open, the sent settlement still counts.
+ const c=await call("b011_edit_draft",[randomUUID(),f.lease,sid,sent.revision,"begin_correction",null,null,null,null,null,null]);
+ const line=(await view(f)).draft.snapshot.lines[0].lineId;
+ const full=await call("b011_edit_draft",[randomUUID(),f.lease,sid,c.revision,"save_line",line,"電費","861","11/1–11/30",null,null]);
+ assert.equal((await read())?.deductedMinor,"420");
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,sid,full.revision,"0","861",1,"0"])).status,"saved");
+ assert.deepEqual([(await read())?.deductedFromDeposit,(await read())?.deductedMinor],[true,undefined]);
+});
+
+test("MGT-170 AC8 after registering: next bill, or 退租結算 when every tenant of it moved out in the period or before",async()=>{
+ const f=await fixture({status:"ended",end:"2030-11-15",moved:"2030-11-15"});await open(f);const g=await registration(f,861);
+ assert.equal(await registeredElectricityGoesTo(staff(),g.run),"settlement");
+ const next=await fixture({target:f,start:"2030-11-16"});await registrationOnRun(next,g,430);
+ assert.equal(await registeredElectricityGoesTo(staff(),g.run),"bill");
+ const later=await fixture({status:"ended",end:"2030-12-15",moved:"2030-12-01"}),h2=await registration(later,861);
+ assert.equal(await registeredElectricityGoesTo(staff(),h2.run),"bill");
+});
+
+test("MGT-170 AC8 the undo brings the reviewed functions back and keeps lines; the migration applies again",async()=>{
+ const name="20261231235845_settlement_electricity_by_hand.sql",sql=(dir:string)=>readFileSync(dir+"/"+name,"utf8");
+ const texts=async()=>(await h.db.query("SELECT proname,md5(prosrc) AS body,proacl::text AS rights,prosecdef,proconfig FROM pg_proc WHERE pronamespace='app'::regnamespace AND proname IN ('b011_edit_draft','b011_send','j32_postlease_rows','j32_postlease_open') AND NOT (proname='b011_send' AND pronargs=11) ORDER BY proname")).rows;
+ const {f,o,g,sid}=await split(),a=await byHand(f,sid,g.id,o.revision,"420"),now=await texts();
+ assert.equal(now.length,4);
+ await h.db.query(sql("scripts/rollback"));
+ const before=await texts();assert.equal(before.length,3);
+ for(const old of before){const {body,...rest}=now.find(n=>n.proname===old.proname)!;assert.notEqual(old.body,body);assert.deepEqual({...old,body:undefined},{...rest,body:undefined});}
+ assert.deepEqual((await view(f)).postLeaseElectricity,[]);
+ assert.equal((await view(f)).draft.snapshot.lines[0].amountMinor,"420");
+ assert.equal((await call("b011_send",[randomUUID(),f.lease,sid,a.revision,"0","420",1,"0"])).status,"stale");
+ await h.db.query(sql("supabase/migrations"));
+ assert.deepEqual(await texts(),now);
 });

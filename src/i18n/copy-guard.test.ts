@@ -639,6 +639,8 @@ test("R16-TONE rules: Brand 3.0 lanes and v3 components follow r16; only the lis
   let unsignedBillLines = 0;
   // Spec-Change: TEN-60-AC3 (On 首頁, adopted 2026-12-22) adopts this exact sentence with 這裡 for a tenant who has signed.
   let signedBillLines = 0;
+  // Spec-Change: MGT-170-AC8 (adopted 2026-12-24) adopts this exact sentence with 這筆, after registering electricity for a tenant who left.
+  let movedOutLines = 0;
   for (const file of brandV3CopyFiles()) for (const value of r16Values(file)) {
     if (r16ApprovedSwitchValue(relative(root, file), value)) continue;
     if (relative(root, file) === "src/i18n/lanes/brand-v3-signer.ts" && value === "簽約完成後，帳單會顯示在這裡。") {
@@ -649,8 +651,13 @@ test("R16-TONE rules: Brand 3.0 lanes and v3 components follow r16; only the lis
       signedBillLines++;
       continue;
     }
+    if (relative(root, file) === "src/i18n/lanes/brand-v3-j32.ts" && value === "電費已登記。租客已登記搬離，請在退租結算處理這筆電費。") {
+      movedOutLines++;
+      continue;
+    }
     if (R16_RULES.some(([, rule]) => rule.test(value))) hits.add(`${relative(root, file)}: ${value}`);
   }
+  assert.equal(movedOutLines, 1, "MGT-170-AC8 permits one exact line in the full-bill lane");
   assert.equal(unsignedBillLines, 1, "TEN-62-AC1 permits one exact line in the signer lane");
   assert.equal(signedBillLines, 1, "TEN-60-AC3 permits one exact line in the signer lane");
   assert.deepEqual([...hits].sort(), [...R16_RULE_PENDING].sort(), "New Brand 3.0 copy follows tone-formal-r16; a fixed string leaves R16_RULE_PENDING.");
@@ -744,6 +751,8 @@ const C4_ALLOWED = new Map<string, readonly string[]>([
   // E1: only the lease document party name may be called lessor.
   ["src/i18n/lanes/brand-v3-esign.ts", ["Lessor", "lessor"]],
   ["src/i18n/lanes/brand-v3-signer.ts", ["Lessor", "lessor"]],
+  // Spec-Change: MGT-170-AC8 (adopted 2026-12-24) adopts this exact line.
+  ["src/i18n/lanes/brand-v3-j32.ts", ["{amount} taken from the deposit"]],
 ]);
 // G10 (Ron 「先只有中文，試行後再補 (Recommended)」): deposit, paper lease, vendor receipt PDF and share pages stay
 // zh-TW only during the pilot; their existing English is frozen until the post-pilot EN batch.
@@ -916,7 +925,27 @@ test("C4: directly referenced 3.0 catalog keys obey the English glossary", () =>
 // MGT-107: Design Session 2026-12-07
 test("MGT-107 approved removal copy",async()=>{
  const {R3MO_COPY:c,R3MO_ELECTRICITY_EN:en}=await import("./lanes/brand-v3-r3mo");
- assert.equal(c.removeItem,"移除項目"); assert.equal(en.removeItem,"Remove item"); assert.deepEqual(Object.keys(en),["removeItem"]);
+ // Spec-Change: MGT-170-AC8 the English list also holds this story's sentences, tested below.
+ assert.equal(c.removeItem,"移除項目"); assert.equal(en.removeItem,"Remove item");
+});
+
+// MGT-170-AC8 (Design, adopted 2026-12-24)
+test("MGT-170-AC8 approved copy, both languages",async()=>{
+ const {R3MO_COPY:c,R3MO_ELECTRICITY_EN:en}=await import("./lanes/brand-v3-r3mo"),{j32Copy}=await import("./lanes/brand-v3-j32");
+ assert.deepEqual(en,{removeItem:"Remove item",
+  electricityWhole:"{金額} for the whole period",
+  electricityByMeter:"The next lease starts during this period, so it can't be filled in automatically. Please add this tenant's electricity from the meter reading on the move-out day.",
+  electricityByDays:"The next lease starts during this period, so it can't be filled in automatically. Please add this tenant's electricity for the days they lived here.",
+  electricityAddByHand:"Add electricity deduction",electricityByHandAdded:"Electricity deduction added, with an amount entered by hand.",
+  electricityOnlyPart:"Electricity for the whole period is {金額}. Please enter only this tenant's part.",
+  electricityAbove:"This is more than the {金額} registered for the whole period. Please check it.",electricityChecked:"I've checked the electricity deduction",
+  electricityUnspecified:"There is also an electricity deduction without a period. Please check whether it already covers the periods above.",
+  electricityPart:"{金額} taken from the deposit"});
+ assert.deepEqual([c.electricityWhole,c.electricityByMeter,c.electricityByDays,c.electricityAddByHand,c.electricityByHandAdded,c.electricityOnlyPart,c.electricityAbove,c.electricityChecked,c.electricityUnspecified,c.electricityPart],
+ ["整段期間 {金額}","下一份租約在這段期間內開始，因此無法自動帶入。請依搬離日的電表度數，新增這位租客的電費扣款。","下一份租約在這段期間內開始，因此無法自動帶入。請依這位租客的入住天數，新增電費扣款。","新增電費扣款","已新增電費扣款，金額為人工填寫。",
+  "整段期間的電費為 {金額}，請只填寫這位租客的部分。","此金額高於整段期間的電費 {金額}，請確認是否正確。","我已確認電費扣款金額","另有未指定期間的電費扣款，請確認是否已包含上列期間。","已用押金扣抵 {金額}"]);
+ assert.deepEqual([j32Copy("zh-TW").deductedPart,j32Copy("zh-TW").registered.bill,j32Copy("zh-TW").registered.settlement],["已用押金扣抵 {amount}","電費已登記，會列入租客的下一張帳單。","電費已登記。租客已登記搬離，請在退租結算處理這筆電費。"]);
+ assert.deepEqual([j32Copy("en").deductedPart,j32Copy("en").registered.bill,j32Copy("en").registered.settlement],["{amount} taken from the deposit","Electricity recorded. It goes on the tenant's next bill.","Electricity recorded. The tenant's move-out is recorded, so please handle this electricity in the move-out settlement."]);
 });
 
 // MGT-170 / Round 37 (Ron 2026-12-06)

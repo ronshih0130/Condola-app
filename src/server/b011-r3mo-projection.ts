@@ -17,6 +17,8 @@ function lines(value: unknown): R3moLine[] {
 export type PostLeaseElectricity = {
  registrationId:string; periodStart:string; periodEnd:string; amountMinor:string; currency:string;
  kwh:string|null; rateMinor:string|null; shared:boolean; state:'unbilled'|'added'|'sent_locked'|'deducted';
+ /** MGT-170-AC8: the next lease starts inside this period, so staff enter the tenant's part. */ byHand?:true;
+ /** What the sent settlement really took, when that isn't the whole amount. */ deductedMinor?:string;
 };
 export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[] {
  const date=(x:unknown):string=>{
@@ -38,8 +40,14 @@ export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[
   const periodStart=date(r.periodStart),periodEnd=date(r.periodEnd);
   if(periodStart>periodEnd)throw Error('Invalid period');
   return {registrationId:r.registrationId,periodStart,periodEnd,amountMinor:money(r.amountMinor),currency:r.currency,
-   kwh:decimal(r.kwh),rateMinor:decimal(r.rateMinor),shared:r.shared,state:r.state as PostLeaseElectricity['state']};
+   kwh:decimal(r.kwh),rateMinor:decimal(r.rateMinor),shared:r.shared,state:r.state as PostLeaseElectricity['state'],
+   ...(r.byHand===true?{byHand:true as const}:{}),...(r.deductedMinor!=null&&r.deductedMinor!==r.amountMinor?{deductedMinor:money(r.deductedMinor)}:{})};
  });
+}
+/** MGT-170-AC8: the draft's lines and the listed electricity, as much as the check before sending needs. */
+export function projectDraftElectricity(view:Extract<SettlementRead,{state:'ready'}>['view']):{lines:R3moLine[];rows:PostLeaseElectricity[]} {
+ if(view.draft==null||view.postLeaseElectricity==null)return {lines:[],rows:[]};
+ return {lines:lines(object(object(view.draft).snapshot).lines),rows:projectPostLeaseElectricity(view.postLeaseElectricity)};
 }
 /** MGT-168: display projection, exact string minor units, sent history distinct from the editable draft. */
 export function projectR3mo(view: Extract<SettlementRead,{state:'ready'}>['view']) {

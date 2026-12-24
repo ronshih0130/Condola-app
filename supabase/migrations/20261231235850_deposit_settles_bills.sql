@@ -124,7 +124,7 @@ DO $patch$
 DECLARE fn regprocedure := 'app.b011_edit_draft(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,text,uuid,text,bigint,text,uuid,bigint)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '5b15f6a11ee83c5442f7e31cffc929b8' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_edit_draft differs from the reviewed text'; END IF;
+  IF md5(body) <> 'b694fd2af6b61746985c69e100549695' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_edit_draft differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$source record; g app.j32_electricity_registrations;
 $old$, $new$source record; g app.j32_electricity_registrations; bill public.invoices;
@@ -167,7 +167,7 @@ $old$, $new$  ELSIF p_op='add_bill' THEN
   ELSE -- save_line
 $new$);
   amended := replace(amended, $old$p_op IN ('save_line','add_electricity') THEN 'insert'$old$, $new$p_op IN ('save_line','add_electricity','add_bill') THEN 'insert'$new$);
-  IF md5(amended) <> 'af6ab699adc49825dd31da832238fd4c' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_edit_draft was not changed as reviewed'; END IF;
+  IF md5(amended) <> '055bae1b42c7b39eda4b967b50fb5aa3' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_edit_draft was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
@@ -175,7 +175,7 @@ DO $patch$
 DECLARE fn regprocedure := 'app.b011_send(uuid,uuid,text,uuid,uuid,uuid,uuid,bigint,bigint,bigint,integer,bigint)'::regprocedure; body text; amended text;
 BEGIN
   SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
-  IF md5(body) <> '48f1349883b8e2df5acf8d186141b07b' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_send differs from the reviewed text'; END IF;
+  IF md5(body) <> '83fa9626249830246cb8cda29786d712' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_send differs from the reviewed text'; END IF;
   amended := body;
   amended := replace(amended, $old$ IF p_lease IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('b011/lease/'$old$, $new$ PERFORM app.b011_lock_bills(p_org,p_lease,p_settlement,NULL);
  IF p_lease IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended('b011/lease/'$new$);
@@ -187,7 +187,7 @@ BEGIN
  lines :=$new$);
   amended := replace(amended, $old$ INSERT INTO app.deposit_settlement_revisions$old$, $new$ PERFORM app.b011_settle_bills(h.id);
  INSERT INTO app.deposit_settlement_revisions$new$);
-  IF md5(amended) <> 'f186f598c595f445bbdacd5fd21daf15' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_send was not changed as reviewed'; END IF;
+  IF md5(amended) <> 'c9d4cd2a903da47c0862991fa710f24a' THEN RAISE EXCEPTION 'deposit settles bills: app.b011_send was not changed as reviewed'; END IF;
   EXECUTE replace(pg_get_functiondef(fn), body, amended);
 END $patch$;
 
