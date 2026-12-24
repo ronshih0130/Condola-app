@@ -17,7 +17,10 @@ function lines(value: unknown): R3moLine[] {
 export type PostLeaseElectricity = {
  registrationId:string; periodStart:string; periodEnd:string; amountMinor:string; currency:string;
  kwh:string|null; rateMinor:string|null; shared:boolean; state:'unbilled'|'added'|'sent_locked'|'deducted';
- /** MGT-170-AC8: the next lease starts inside this period, so staff enter the tenant's part. */ byHand?:true;
+ /** MGT-170-AC8: part of this period isn't this tenant's and nobody split it, so staff enter the tenant's part. */ byHand?:true;
+ /** The next lease of the same space starts inside the period. 電費登記 divides a period only among signed ones. */ nextLease?:'signed'|'unsigned'; nextLeaseStart?:string; /** The room, or the unit of a whole flat. */ space?:string;
+ /** The registration, while no sent settlement holds it: 「更正」 is refused after that. */ runId?:string;
+ /** A line of the draft entered by hand for a registration that was corrected since. This row took its place. */ replaced?:{lineId:string;periodStart:string;periodEnd:string};
  /** What the sent settlement really took, when that isn't the whole amount. */ deductedMinor?:string;
 };
 export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[] {
@@ -30,6 +33,10 @@ export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[
   if(typeof x!=='string'||!/^\d+(?:\.\d+)?$/.test(x))throw Error('Invalid electricity calculation');
   return x;
  };
+ const replaced=(x:unknown)=>{
+  const l=object(x);if(typeof l.lineId!=='string'||!isUuid(l.lineId))throw Error('Invalid electricity row');
+  return {lineId:l.lineId,periodStart:date(l.periodStart),periodEnd:date(l.periodEnd)};
+ };
  const seen=new Set<string>();
  return array(value).map(raw=>{
   const r=object(raw);
@@ -41,7 +48,9 @@ export function projectPostLeaseElectricity(value:unknown):PostLeaseElectricity[
   if(periodStart>periodEnd)throw Error('Invalid period');
   return {registrationId:r.registrationId,periodStart,periodEnd,amountMinor:money(r.amountMinor),currency:r.currency,
    kwh:decimal(r.kwh),rateMinor:decimal(r.rateMinor),shared:r.shared,state:r.state as PostLeaseElectricity['state'],
-   ...(r.byHand===true?{byHand:true as const}:{}),...(r.deductedMinor!=null&&r.deductedMinor!==r.amountMinor?{deductedMinor:money(r.deductedMinor)}:{})};
+   ...(r.byHand===true?{byHand:true as const}:{}),...(r.nextLease==='signed'||r.nextLease==='unsigned'?{nextLease:r.nextLease as 'signed'|'unsigned'}:{}),
+   ...(r.nextLease==='unsigned'?{nextLeaseStart:date(r.nextLeaseStart),space:typeof r.space==='string'?r.space:''}:{}),
+   ...(r.byHand===true&&typeof r.runId==='string'&&isUuid(r.runId)?{runId:r.runId}:{}),...(r.replaced!=null?{replaced:replaced(r.replaced)}:{}),...(r.deductedMinor!=null&&r.deductedMinor!==r.amountMinor?{deductedMinor:money(r.deductedMinor)}:{})};
  });
 }
 /** MGT-170-AC8: the draft's lines and the listed electricity, as much as the check before sending needs. */
