@@ -101,8 +101,8 @@ const withLatePaymentImport = once("MGT-200 import", [
 
 // Spec-Change: Design 2026-12-24 — 首頁 says for 7 days that a repair is finished, so the tenant's own repairs come with that day.
 const withFinishedRepairs = once("tenantRepairs completed_on", [
-  ["title: string; status: string; category: string; created_at: string }>(\n      client,\n      `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text, t.category::text,\n              t.created_at::text\n",
-   "title: string; status: string; category: string; created_at: string; completed_on: string | null }>(\n      client,\n      `SELECT t.id::text, t.ticket_number::text AS number, t.title, t.status::text, t.category::text,\n              t.created_at::text, t.completed_on::text\n"],
+  ["status: string; category: string; created_at: string }>(\n      client,\n", "status: string; category: string; created_at: string; completed_on: string | null }>(\n      client,\n"],
+  ["t.status::text, t.category::text,\n              t.created_at::text\n", "t.status::text, t.category::text,\n              t.created_at::text, t.completed_on::text\n"],
 ]);
 
 export const withQueriesEdits = (baseline: string) => [

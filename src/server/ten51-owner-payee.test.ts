@@ -49,11 +49,11 @@ test("TEN-51-AC5: payment wait follows the current collector", () => {
 test("TEN-51-AC5 (CoS 12/21): home names no party and never reads the audited payee gateway", async () => {
   const source = readFileSync(join(__dirname, "b090-tenant-home.ts"), "utf8");
   assert.doesNotMatch(source, /from "\.\/payee"|tenantPayee\(/, "home must not call the disclosure-auditing payee gateway");
-  const session = { orgId: "o" } as Session;
+  const session = { orgId: "o", locale: "zh-TW" } as Session;
   async function home(pending: number) {
     const view = await tenantHomeView(session, "l", {
       read: async () => ({ state: "ready", bill, facts: facts(pending), redo: false }),
-      repairs: async () => [],
+      repairs: async () => [], shared: async () => [],
     });
     assert.equal(view.state, "ready");
     return renderToStaticMarkup(React.createElement(TenantHomeV3, { view, locale: "zh-TW", name: "", company }));

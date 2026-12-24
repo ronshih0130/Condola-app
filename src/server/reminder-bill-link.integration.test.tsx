@@ -191,11 +191,11 @@ test("TEN-68-AC1 one lease, last month's bill overdue and this month's coming du
     const overdue = sent.find(m => m.sentence.includes("11 月帳單尚欠 NT$10,500，已過繳款日")), due = sent.find(m => m.sentence.includes("12 月帳單尚欠 NT$19,200，將於"));
     assert.equal(overdue?.path, `/t/pay?lease=${id}&via=n&invoice=${late}`); assert.equal(due?.path, `/t/pay?lease=${id}&via=n&invoice=${next}`);
     // Two charges: the month's sum. Part of it paid: what is left.
-    assert.deepEqual(details((await page(due!.path)).html), { open: true, lines: ["2026 年 12 月 · 租金 NT$18,500", "2026 年 12 月 · 電費 NT$700", "2026 年 12 月 · 合計 NT$19,200", "2026 年 11 月 · 租金 NT$18,500", "合計 NT$37,700"] });
-    assert.deepEqual(details((await page(overdue!.path)).html), { open: true, lines: ["2026 年 11 月 · 租金 NT$18,500", "2026 年 11 月 部分已繳・還差 NT$10,500", "2026 年 12 月 · 租金 NT$18,500", "2026 年 12 月 · 電費 NT$700", "合計 NT$37,700"] });
+    assert.deepEqual(details((await page(due!.path)).html), { open: true, lines: ["2026 年 12 月 · 租金 NT$18,500", "2026 年 12 月 · 電費 NT$700", "2026 年 12 月 · 合計 NT$19,200", "2026 年 11 月 · 租金 NT$18,500", "帳單金額 NT$37,700", "已繳 −NT$8,000", "還差 NT$29,700"] });
+    assert.deepEqual(details((await page(overdue!.path)).html), { open: true, lines: ["2026 年 11 月 · 租金 NT$18,500", "2026 年 11 月 部分已繳・還差 NT$10,500", "2026 年 12 月 · 租金 NT$18,500", "2026 年 12 月 · 電費 NT$700", "帳單金額 NT$37,700", "已繳 −NT$8,000", "還差 NT$29,700"] });
   }
   // Without a bill in the link, as in the Emails sent before, and from any other way to the page: as before, folded and in the order of the months.
-  const before = { open: false, lines: ["2026 年 11 月 · 租金 NT$18,500", "2026 年 12 月 · 租金 NT$18,500", "2026 年 12 月 · 電費 NT$700", "合計 NT$37,700"] };
+  const before = { open: false, lines: ["2026 年 11 月 · 租金 NT$18,500", "2026 年 12 月 · 租金 NT$18,500", "2026 年 12 月 · 電費 NT$700", "帳單金額 NT$37,700", "已繳 −NT$8,000", "還差 NT$29,700"] };
   for (const path of [rentReminderPath(id)!, "/t/pay", `/t/pay?lease=${id}&invoice=${next}`, `/t/pay?lease=${id}&via=n&invoice=${randomUUID()}`, `/t/pay?lease=${id}&via=n&invoice=x`])
     assert.deepEqual(details((await page(path)).html), before, path);
 });
@@ -208,7 +208,7 @@ test("TEN-68-AC1 several charges and part of it paid: only what is left; rent al
   const open = async (month: string) => details((await page(line.find(m => m.sentence.includes(`${month} 月帳單`))!.path)).html);
   assert.ok(line.some(m => m.sentence.includes("11 月帳單尚欠 NT$14,200")));
   assert.deepEqual((await open("11")).lines.filter(l => l.includes("11 月")), ["2026 年 11 月 · 租金 NT$18,500", "2026 年 11 月 · 電費 NT$700", "2026 年 11 月 部分已繳・還差 NT$14,200"]);
-  assert.deepEqual((await open("12")).lines, ["2026 年 12 月 · 租金 NT$18,500", "2026 年 11 月 · 租金 NT$18,500", "2026 年 11 月 · 電費 NT$700", "合計 NT$37,700"]);
+  assert.deepEqual((await open("12")).lines, ["2026 年 12 月 · 租金 NT$18,500", "2026 年 11 月 · 租金 NT$18,500", "2026 年 11 月 · 電費 NT$700", "帳單金額 NT$37,700", "已繳 −NT$5,000", "還差 NT$32,700"]);
 });
 
 test("TEN-68-AC1 one open bill: the page is the same with and without the bill in the link", async () => {
@@ -228,7 +228,7 @@ test("TEN-68-AC1 in 4.0: the months stand above with their sums; once part of it
   const open = async (invoice?: string) => page(rentReminderPath(id, invoice)!);
   const shown = await open(next); assert.match(shown.text, /12 月 NT\$19,200/); assert.equal(details(shown.html).open, false); assert.deepEqual(details(shown.html), details((await open()).html));
   await part(late, 8000);
-  assert.deepEqual(details((await open(late)).html), { open: true, lines: ["11 月 · 租金 NT$18,500", "11 月 部分已繳・還差 NT$10,500", "12 月 · 租金 NT$18,500", "12 月 · 電費 NT$700", "合計 NT$37,700"] });
+  assert.deepEqual(details((await open(late)).html), { open: true, lines: ["11 月 · 租金 NT$18,500", "11 月 部分已繳・還差 NT$10,500", "12 月 · 租金 NT$18,500", "12 月 · 電費 NT$700", "帳單金額 NT$37,700", "已繳 −NT$8,000", "還差 NT$29,700"] });
   assert.equal(details((await open()).html).open, false);
 });
 
@@ -449,7 +449,7 @@ test("TEN-68 a credit for the month: its total and what is left are what is owed
   const t = await tenant(), id = await lease(t.contact); await bill(id, t.contact, LATE, OVERDUE, { rent: 18500 }); const next = await bill(id, t.contact, NEXT, DUE, { rent: 18500, utility: 700 }); as(t);
   const december = async () => details((await page(rentReminderPath(id, next)!)).html).lines.filter(l => l.startsWith("2026 年 12 月"));
   await credit(id, t.contact, NEXT, 300);
-  assert.deepEqual(await december(), ["2026 年 12 月 · 租金 NT$18,500", "2026 年 12 月 · 電費 NT$700", "2026 年 12 月 · 抵扣 -NT$300", "2026 年 12 月 · 合計 NT$18,900"]);
+  assert.deepEqual(await december(), ["2026 年 12 月 · 租金 NT$18,500", "2026 年 12 月 · 電費 NT$700", "2026 年 12 月 · 抵扣 −NT$300", "2026 年 12 月 · 合計 NT$18,900"]);
   await part(next, 8000); assert.equal((await december()).at(-1), "2026 年 12 月 部分已繳・還差 NT$10,900");
   // The rest of the month credited too: no amount is asked for under its name.
   await credit(id, t.contact, NEXT, 10900); const none = await december(); assert.ok(none.length > 0); assert.doesNotMatch(none.join(), /合計|還差/);
