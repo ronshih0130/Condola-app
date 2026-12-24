@@ -51,10 +51,10 @@ test("an unsigned lease: who is missing and until when; yours when you have to s
   assert.match(out, /有 6 份租約，3 份待你處理。/);
   const by = new Map(cards(out).map(card => [/租客(\d)/.exec(card)![1], card]));
   assert.deepEqual([...by.keys()], ["2", "4", "6", "1", "3", "5"]);
-  assert.match(by.get("2")!, /代表公司簽署・簽署期限 2026/);
+  assert.match(by.get("2")!, /代表公司簽署・簽署期限 (?:2026[年/])?12[月/]31/);
   assert.match(by.get("4")!, /待簽署<[\s\S]*方怡君已加入・尚未簽約/, "expired, refused or never sent: yours");
   assert.match(by.get("6")!, /方怡君的邀請已失效/);
-  assert.match(by.get("1")!, /等待簡志豪簽署・簽署期限 2026/);
+  assert.match(by.get("1")!, /等待簡志豪簽署・簽署期限 (?:2026[年/])?12[月/]31/);
   assert.match(by.get("5")!, /待方怡君加入/);
   assert.match(by.get("3")!, /b4-st[^>]*>待簽署</, "a signing that could not be read keeps the status only");
   assert.doesNotMatch(by.get("3")!, /尚未簽約/);
