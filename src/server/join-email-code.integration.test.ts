@@ -521,11 +521,11 @@ test("PLT-81-AC8 staff: an account that holds nothing gets its password, and one
 test("PLT-81-AC8 an account with LINE only: a tenant hears it where LINE joins without a password, an owner asks the company", async () => {
   assert.equal(await rightCode(await LINKS.owner(await withLine())), "company");
   assert.equal(await rightCode(await LINKS.tenant(await withLine())), "line");
-  assert.equal(await rightCode(await LINKS.staff(await withLine()), "Member"), "line");
-  // PLT-76-AC13: once that account is a tenant's, the invitation as a colleague says why instead.
-  const tenant = await withLine(), user = (await query<{ id: string }>("SELECT id::text FROM auth.users WHERE lower(email)=lower($1)", [tenant])).rows[0].id;
-  await contactFor("tenant", user, tenant, ORG2_ID);
-  assert.equal(await rightCode(await LINKS.staff(tenant), "Member"), "portal_account");
+  // PLT-76-AC13: the account is an owner's, so an invitation as a colleague says why. Without anything to lose it hears of LINE.
+  const portal = await withLine();
+  assert.equal(await rightCode(await LINKS.staff(portal), "Member"), "portal_account");
+  await query("UPDATE contacts SET archived_at=now() WHERE user_id=(SELECT id FROM auth.users WHERE lower(email)=lower($1))", [portal]);
+  assert.equal(await rightCode(await LINKS.staff(portal), "Member"), "line");
   await query("UPDATE organizations SET feature_flags=feature_flags||'{\"plt59_line_join\":false}'::jsonb WHERE id=$1", [ORG_ID]);
   try { assert.equal(await rightCode(await LINKS.tenant(await withLine())), "company"); }
   finally { await query("UPDATE organizations SET feature_flags=feature_flags||'{\"plt59_line_join\":true}'::jsonb WHERE id=$1", [ORG_ID]); }
@@ -611,7 +611,7 @@ test("PLT-76-AC13 who left the staff joins as a tenant, and who is on both sides
   const left = await withPassword(), was = await made({ token: "", email: left }, NEXT);
   await member(was, ORG2_ID, "removed");
   // The test company was copied while they were still there, and nobody removes them from it.
-  const sandbox = (await query<{ id: string }>("INSERT INTO organizations(name, environment, live_org_id) VALUES ('Test copy', 'sandbox', $1) RETURNING id::text", [ORG2_ID])).rows[0].id;
+  const sandbox = (await query<{ id: string }>("INSERT INTO organizations(name, country_code, default_currency, environment, live_org_id) VALUES ('Test copy', 'TW', 'TWD', 'sandbox', $1) RETURNING id::text", [ORG2_ID])).rows[0].id;
   await member(was, sandbox);
   const joined = await acceptInvite((await LINKS.tenant(left)).token, "", NEXT, "", meta, left, "", true, true);
   assert.ok(joined.ok, JSON.stringify(joined));
