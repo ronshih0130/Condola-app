@@ -141,6 +141,15 @@ test("the link is shown only once its content is approved, and not for a vendor 
   assert.match(view, /停用連結/); assert.doesNotMatch(view, /sheet=link|sheet=sharing|等廠商提時間/);
 });
 
+test("the vendor's name leads to the vendor's page, and the LINE message says what happened, as on the 3.0 card", () => {
+  const sent = { vendorHref: "/m/vendors/c1?ticket=t1", lineMessage: "sent" }, on = { detail: detail("assigned"), relay: relay("v", "do_repair") };
+  const view = page({ ...on, dispatch: with_(sent) });
+  assert.match(view, /<a class="b4-lk"[^>]*href="\/m\/vendors\/c1\?ticket=t1"[^>]*>示範水電<\/a>/); assert.match(view, /data-testid="vendor-line-message" data-state="sent"><p>已用 LINE 通知示範水電。/);
+  assert.match(page({ ...on, dispatch: with_({ lineMessage: "refused" }) }), /data-state="refused"/);
+  const plain = page({ ...on, dispatch: with_({}) }); assert.doesNotMatch(plain, /vendor-page|vendor-line-message/, "nobody who may not open the page gets a link");
+  assert.doesNotMatch(page({ ...on, relay: relay("v", "do_repair", false, "blocked_unshared"), dispatch: with_({ ...sent, sharing: unshared }) }), /vendor-line-message/);
+});
+
 test("nothing speaks of a visit or a valid link while the vendor can't act on it", () => {
   const gone = page(declined), unread = page({ detail: detail("assigned"), relay: relay("v", "do_repair", false, "blocked_unshared"), dispatch: with_({ sharing: unshared }), visit: visit("none") });
   for (const view of [gone, unread]) { assert.match(view, /示範水電/); assert.doesNotMatch(view, /連結有效至|等廠商提時間|記下電話約好的時間/); }
