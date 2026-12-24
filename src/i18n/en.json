@@ -982,7 +982,7 @@
  "i_pay_maybe_recorded": "This payment may already be recorded. Please view the report first.",
  "i_reject_reason_too_long": "The reason can be at most 500 characters.",
  "i_report_confirmed": "{company} just confirmed this one, so it can no longer be changed.",
- "i_match_state": "This suggestion can't be approved.",
+ "i_match_state": "This suggestion can't be approved right now. Please refresh and try again.",
  "i_currency": "This owner's properties use more than one currency. Generate them separately.",
  "i_email": "That email doesn't look right.",
  "i_email_taken": "That email is already in use. Please use a different email, or ask them to sign in.",
