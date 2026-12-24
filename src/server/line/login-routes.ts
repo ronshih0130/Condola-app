@@ -77,7 +77,7 @@ function rememberedCompany(request: Request) {
 export async function lineResponse(work: () => Promise<Response>) {
  try { return await work(); }
  // Not "invalid": the page would sign out of LINE for a fault that passes by itself.
- catch (error) { return error instanceof LineError && !error.unchecked ? response({ error: error.code, ...(["contact_company", "cannot_join", "staff_account"].includes(error.code) && error.company ? { company: error.company } : {}), ...(error.linked ? { linked: true } : {}), ...(error instanceof LineTermsError ? { terms: error.terms } : {}) }, error.status) : response({ error: "line_unavailable" }, 503); }
+ catch (error) { return error instanceof LineError && !error.unchecked ? response({ error: error.code, ...(["contact_company", "cannot_join", "staff_account", "staff_line"].includes(error.code) && error.company ? { company: error.company } : {}), ...(error.linked ? { linked: true } : {}), ...(error instanceof LineTermsError ? { terms: error.terms } : {}) }, error.status) : response({ error: "line_unavailable" }, 503); }
 }
 export function envGate() { if (!readLineConfig().platformEnabled) rejectLine(404, "not_found"); }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

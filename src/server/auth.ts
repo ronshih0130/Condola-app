@@ -1656,7 +1656,7 @@ async function acceptPortalInvite(
             return proof ? { refused: "exists" as const } : { conflict: true as const };
           }
           userId = created;
-        } else if (passwordVerified && await staffAccountOn(client, userId)) {
+        } else if (signInOnly && passwordVerified && await staffAccountOn(client, userId)) {
           // Only for who has the password, and before anything is written: the link stays good.
           await client.query("ROLLBACK");
           return { refused: "staff_account" as const };

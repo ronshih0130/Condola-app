@@ -2,7 +2,7 @@ import { maskInviteEmail } from "@/lib/invite-mask";
 import { lineCardEnabled } from "@/server/line/card-gate";
 import { handoffSecretReady } from "@/server/line/invite-handoff";
 import { LineInviteEntry } from "@/components/line-invite-entry";
-import { lineInviteEntry, signedInElsewhere } from "@/server/line/tenant-entry";
+import { lineInviteEntry, signedInAsStaff, signedInElsewhere } from "@/server/line/tenant-entry";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { lineTenantCopy } from "@/i18n/line-tenant";
@@ -25,7 +25,7 @@ import { InviteOtherAccountV3 } from "@/components/v3/invite/invite-states";
 import { InviteClosedV4, InviteFrameV4, InviteLostV4, InviteOtherAccountV4 } from "@/components/v4/invite";
 import { brandV4InviteCopy } from "@/i18n/lanes/brand-v4-invite";
 import { brandV4PublicEnabled } from "@/server/brand-v4";
-import { joinEmailCopy } from "@/i18n/lanes/join-email-code";
+import { joinEmailCopy, staffStop } from "@/i18n/lanes/join-email-code";
 import { inviteAcceptCopy } from "@/i18n/lanes/brand-v3-invite-accept";
 import { inviteStateMessageKey } from "@/server/team-invites";
 import { readSession, requestPrefs } from "@/server/session";
@@ -88,6 +88,7 @@ export default async function AcceptPage({
   const invitesOpen = false;
   const stateKey = inviteStateMessageKey(invite.kind, invite.state, invitesOpen);
   const stateMessage = stateKey ? t(stateKey) : "";
+  const stop = () => invite.state === "ready" && (invite.kind === "owner" || invite.kind === "tenant") ? staffStop(prefs.locale, invite.kind, invite.collectEmail, invitePage?.firm ?? "") : "";
   const error =
     query.error === "weak"
       ? t("i_pw_weak")
@@ -104,7 +105,7 @@ export default async function AcceptPage({
                 : query.error === "email" || query.error === "emailTaken"
                   ? t("i_portal_email_unusable")
                   : query.error === "staff_account"
-                    ? joinEmailCopy(prefs.locale).staffAccount.replaceAll("{company}", () => invitePage?.firm ?? "")
+                    ? stop()
                   : query.error === "consent"
                     ? t("i_reconsent_error")
                   : "";
@@ -122,9 +123,11 @@ export default async function AcceptPage({
         && phoneOutsideLine(headerList.get("user-agent") ?? "");
       // Back from LINE: also an invitation without an Email can tell that someone else is signed in.
       const backFromLine = joinHere || (!!line?.handoff && !!returned && query.line === "incomplete");
-      if (otherAccount || (backFromLine && session && await signedInElsewhere(token, session.userId))) {
-        const OtherAccount = v4 ? InviteOtherAccountV4 : InviteOtherAccountV3;
-        return <OtherAccount locale={prefs.locale} company={company} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}` + (returned?.trip && (lineAgain || query.line === "incomplete") ? `?line=${query.line}` : ""))}`} />;
+      const other = otherAccount || (backFromLine && session && await signedInElsewhere(token, session.userId));
+      const staffHere = !other && !!session && await signedInAsStaff(session.userId);
+      if (other || staffHere) {
+        const OtherAccount = v4 ? InviteOtherAccountV4 : InviteOtherAccountV3, copy = staffHere ? joinEmailCopy(prefs.locale) : null;
+        return <OtherAccount staff={copy ? { text: stop(), out: invite.collectEmail ? { button: copy.useOther, first: copy.signsOut } : null } : undefined} locale={prefs.locale} company={company} signOutAction={`/api/auth/sign-out?next=${encodeURIComponent(`/accept/${address}` + (returned?.trip && (lineAgain || query.line === "incomplete") ? `?line=${query.line}` : ""))}`} />;
       }
       const identity = await describeInviteIdentity(token, invite.kind, inviteMeta);
       const role = invite.kind === "tenant" ? v3Copy.tenant : v3Copy.owner;
@@ -143,7 +146,7 @@ export default async function AcceptPage({
             lead={(signing ? v3Copy.signLead : v3Copy.lead).replaceAll("{company}", company)} identity={identityLine}
             signing={signing ? { label: v3Copy.signDeadline, deadline: signingDate3(signing.signBy, signing.timezone), next: v3Copy.signNext } : null}
             line={line} lineReturn={slot ? address : undefined} lineIncomplete={!!slot && query.line === "incomplete"} lineAgain={lineAgain} joinHere={joinHere}
-            email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} company={company} held={held} />
+            email={invite.email} collectEmail={invite.collectEmail} initialMode={mode} error={error} company={company} held={held} kind={invite.kind} />
       );
       if (v4) return <InviteFrameV4 locale={prefs.locale}>{card}</InviteFrameV4>;
       return (

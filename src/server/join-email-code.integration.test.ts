@@ -584,7 +584,7 @@ async function stopped(link: Link, name: string | undefined, error: "staff_accou
 }
 for (const org of [ORG_ID, ORG2_ID]) for (const kind of ["tenant", "owner"] as const) {
   const where = org === ORG_ID ? "the same company" : "another company";
-  test(`PLT-34 until accounts can change sides: a colleague at ${where} doesn't join as ${kind}, and another Email does`, async () => {
+  test(`PLT-76-AC13 a colleague at ${where} doesn't join as ${kind}, and another Email does`, async () => {
     const email = await withPassword(), user = await made({ token: "", email }, NEXT);
     await member(user, org);
     await stopped(await LINKS[kind](email), undefined, "staff_account");
@@ -594,7 +594,7 @@ for (const org of [ORG_ID, ORG2_ID]) for (const kind of ["tenant", "owner"] as c
     assert.notEqual(await made(second), user);
     assert.equal((await withClient(c => resolveIdentity(c, user, { preferredOrg: org, envCookie: null, path: "/m", portalCookie: null, leaseId: null })))?.kind, "staff");
   });
-  test(`PLT-34 until accounts can change sides: a ${kind} of ${where} doesn't join as a colleague, and another Email does`, async () => {
+  test(`PLT-76-AC13 a ${kind} of ${where} doesn't join as a colleague, and another Email does`, async () => {
     const email = await withPassword(), user = await made({ token: "", email }, NEXT);
     await contactFor(kind, user, email, org);
     await stopped(await LINKS.staff(email), "Member", "portal_account");
@@ -603,7 +603,7 @@ for (const org of [ORG_ID, ORG2_ID]) for (const kind of ["tenant", "owner"] as c
     assert.notEqual(await made(second), user);
   });
 }
-test("PLT-34 who left the staff joins as a tenant, and who is on both sides already loses nothing by another company's staff invitation", async () => {
+test("PLT-76-AC13 who left the staff joins as a tenant, and who is on both sides already loses nothing by another company's staff invitation", async () => {
   const left = await withPassword(), was = await made({ token: "", email: left }, NEXT);
   await member(was, ORG2_ID, "removed");
   const joined = await acceptInvite((await LINKS.tenant(left)).token, "", NEXT, "", meta, left, "", true, true);

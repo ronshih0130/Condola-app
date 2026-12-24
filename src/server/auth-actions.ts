@@ -56,6 +56,7 @@ import { testMailWithheld } from "./mail";
 import { closeMonth, reversePayment } from "./domain";
 import { addExpense, approveExpense, createExpense, updateExpense, voidExpense } from "./expenses";
 import { FlowError, isDbTimeout } from "./errors";
+import { losesPortal } from "./line/tenant-entry";
 import { portalPageTarget, sameId, tenantInvitePageMatches, ticketInvitePageMatches } from "@/lib/portal-page";
 import { can } from "./perms";
 import { issuePortalInvite, portalInviteOrigin } from "./portal-invite";
@@ -309,8 +310,7 @@ export async function actionAccept(formData: FormData) {
       result.error === "timeout" ||
       result.error === "bound" ||
       result.error === "failed" ||
-      result.error === "account" ||
-      result.error === "staff_account";
+      result.error === "account";
     if (portal && !fieldError) redirect(page);
     redirect(`${page}?error=${result.error}`);
   }
@@ -441,6 +441,8 @@ export async function actionDescribeTeamJoin(token: string) {
       role: invite.role,
       firm: invite.firm,
       inviter: invite.inviter,
+      // PLT-76-AC13: signed in as a tenant or an owner. Said at once; the join decides again.
+      portal: !!current && await losesPortal(current),
     };
   } catch {
     return { ok: false as const, error: "errors.teamInviteUnavailable" };

@@ -431,7 +431,7 @@ async function runLinePortal(config, sdk) {
         if (askTermsAgain(config, form, error?.terms)) { form.hidden = false; return; }
         showError(error);
         // Another person's LINE cannot be helped by asking again. Anything else can: show the last step.
-        if (!joined && !["identity_conflict", "contact_company", "join_by_email", "staff_account"].includes(error?.message)) form.hidden = false;
+        if (!joined && !["identity_conflict", "contact_company", "join_by_email", "staff_account", "staff_line"].includes(error?.message)) form.hidden = false;
       }
     }
     // Recovery management remains usable without a LINE SDK or live provider availability.
@@ -829,7 +829,7 @@ function sayTermsChanged(form, sentence, change) {
 
 function lineResponseError(result) {
  const error = new Error(result?.error || "line_unavailable");
- if (["contact_company", "cannot_join", "join_by_email", "staff_account"].includes(result?.error) && typeof result.company === "string") error.company = result.company;
+ if (["contact_company", "cannot_join", "join_by_email", "staff_account", "staff_line"].includes(result?.error) && typeof result.company === "string") error.company = result.company;
  if (/^line-[a-f0-9]{24}$/.test(result?.way)) error.way = result.way;
  if (result?.linked === true) error.linked = true;
  if (result?.error === "terms_changed" && /^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(result.terms?.shown)) error.terms = result.terms;
@@ -853,8 +853,11 @@ function showLineStatus(status, error) {
   onlyEmailWay(status);
  } else if (["contact_company", "join_by_email"].includes(error?.message) && error.company?.trim() && copy?.contactCompany) {
   status.textContent = copy.contactCompany.replace("{company}", () => error.company);
- } else if (["cannot_join", "staff_account"].includes(error?.message) && error.company?.trim() && copy?.cannotJoin) {
-  status.textContent = (error.message === "staff_account" && copy.staffAccount || copy.cannotJoin).replace("{company}", () => error.company);
+ } else if (error?.message === "staff_line" && error.linked && copy?.staffLinked) {
+  status.textContent = copy.staffLinked;
+  onlyEmailWay(status);
+ } else if (["cannot_join", "staff_account", "staff_line"].includes(error?.message) && error.company?.trim() && copy?.cannotJoin) {
+  status.textContent = ({ staff_account: copy.staffAccount, staff_line: copy.staffLine }[error.message] || copy.cannotJoin).replace("{company}", () => error.company);
   // Nothing on this card can help.
   for (const part of status.parentElement?.children ?? []) if (part !== status) part.hidden = true;
  } else if (error?.message === "password_wrong" && copy?.passwordWrong) status.textContent = copy.passwordWrong;

@@ -95,14 +95,15 @@ async function finish(result: object, id: string, secret: string, step: "2fa" | 
 }
 
 for (const role of ["owner", "tenant", "staff"] as const) {
-  for (const step of ["2fa", "enroll", "direct", "wrong"] as const) {
+  // Spec-Change: PLT-76-AC13 — a colleague's account no longer joins as tenant or owner, and only a colleague's company asks to enroll.
+  for (const step of role === "staff" ? ["2fa", "enroll", "direct", "wrong"] as const : ["2fa", "direct", "wrong"] as const) {
     test(`PLT-34 ${role} invitation follows the account sign-in rule (${step})`, async () => {
       const invite = await invitation(role);
       const { id, secret } = await account(invite.email, step === "2fa" || step === "wrong");
       // A second grant makes the chosen invitation context observable.
-      await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG2_ID, id]);
-      if (step === "enroll") await query(`UPDATE organizations SET settings=settings || '{"require_2fa":true}'::jsonb WHERE id=$1`,
-        [role === "staff" ? ORG_ID : ORG2_ID]);
+      if (role === "staff") await query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG2_ID, id]);
+      else await query("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name,user_id) VALUES($1,$2,$3,'Portal',$4)", [ORG2_ID, role === "owner", role === "tenant", id]);
+      if (step === "enroll") await query(`UPDATE organizations SET settings=settings || '{"require_2fa":true}'::jsonb WHERE id=$1`, [ORG_ID]);
       const pass = step === "wrong" ? password + randomUUID() : password;
       const result = await acceptInvite(invite.token, "Member", pass, pass, meta, "", "", true, role !== "staff");
       const accepted = (await query("SELECT status,accepted_by FROM invitations WHERE id=$1", [invite.id])).rows[0];
