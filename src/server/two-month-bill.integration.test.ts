@@ -101,15 +101,15 @@ test("own meter: one registration for two months, on the bill of the month after
 
 test("平均分攤: the first month is registered, then the two-month bill arrives: refused with the days, and the rest makes the bill whole", async () => {
   const x = await home("even");
-  await register(x, first, { bill: 3200 });
+  await register(x, first, { bill: 1200 });
   assert.deepEqual(await openElectricity(admin, x.unit, M2), { id: null, period: second });
-  await assert.rejects(register(x, BOTH, { bill: 6400 }), flow("errors.utilityOverlap"));
+  await assert.rejects(register(x, BOTH, { bill: 3000 }), flow("errors.utilityOverlap"));
   assert.deepEqual((await openElectricity(admin, x.unit, M1, BOTH)), { id: null, period: BOTH }, "the typed days stay, and it is no correction of the first month");
   assert.deepEqual((await takenDays(admin, x.unit, BOTH))?.registered, { kind: "first", days: first, rest: "rest" });
-  await register(x, second, { bill: 3200 });
+  await register(x, second, { bill: 1800 });
   assert.deepEqual((await takenDays(admin, x.unit, BOTH))?.registered?.kind, "all");
-  assert.deepEqual(await deducted(x), [3200, 3200, 0]);
-  assert.deepEqual([await onBill(x, M2), await onBill(x, M3)], [1600, 1600]);
+  assert.deepEqual(await deducted(x), [1200, 1800, 0], "3,000 once");
+  assert.deepEqual([await onBill(x, M2), await onBill(x, M3)], [600, 900]);
 });
 
 test("own meter without a bill for the first month: the rest is registered without one, and the whole bill is entered once", async () => {
@@ -167,6 +167,14 @@ test("the first month is closed: the registration goes through, and its cost cou
     assert.deepEqual(await deducted(x), [0, 6400, 0]);
   } finally { await h.db.query("DELETE FROM month_closes WHERE org_id=$1", [ORG_ID]); }
   assert.equal(await onBill(x, M3), 3200);
+});
+
+test("the owner's report for the month of the last day is delivered: the whole bill counts in the next one", async () => {
+  const x = await home("submeter");
+  await h.db.query("INSERT INTO owner_statements(org_id,owner_contact_id,currency,period_start,period_end,status,issued_at) VALUES($1,$2,'TWD',$3,$4,'issued',now())", [ORG_ID, x.owner, second.start, second.end]);
+  await register(x, BOTH, { pairs: [[0, 640], [0, 0]], bill: 6400 });
+  assert.deepEqual(await deducted(x), [0, 0, 6400]);
+  assert.equal(await onBill(x, M3), 3200, "the tenant's part stays on the same bill");
 });
 
 test("T5: own meter, the tenant changes in the first month: both parts and the owner's rest make the bill", async () => {
