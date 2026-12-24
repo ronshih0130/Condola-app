@@ -6,6 +6,8 @@ import { lineRentPushStatusLabel, linePaymentPushText, type RentPushKind } from 
 import { b120OpenCopy } from "@/i18n/b120-handoff";
 import { RENT_REMINDER_SENTENCES } from "../b129-reminder-copy";
 import { rentReminderDates } from "../b136-rent-mail";
+import { rentReminderPath } from "@/lib/pay-link";
+import { handoffLiffUrl } from "./handoff-pushes";
 import type { Locale } from "@/i18n";
 import type { Client } from "pg";
 import { readLineConfig, type LineEnv } from "./config";
@@ -25,7 +27,7 @@ export type LineRecipientResolver = (input: { orgId: string; channelId: string; 
  => Promise<{ to: string; identityPepper: string } | null>;
 type Prepared = { liffMode?: LiffMode; state: string; reason: string | null; notification_id: string | null; channel_id: string | null;
  link_id: string | null; recipient_contact_id: string | null; kind: RentPushKind | null; locale: string | null; company: string | null;
- amount_minor: string | null; currency: string | null; due_date: string | null; period_start?: string | null; liff_id: string | null; line_reason: string | null };
+ amount_minor: string | null; currency: string | null; due_date: string | null; period_start?: string | null; path?: string | null; liff_id: string | null; line_reason: string | null };
 export type RentPushResult = { claimId: string; outcome: "sent" | "fallback" | "suppressed" | "retry" | "busy" | "disabled" | "unavailable" | "no_recipient"; reason?: string };
 /** B-137: `skipWithoutRecipient` (runLinePushes only) leaves a claim with no resolvable recipient
  * untouched by the dispatcher: no reservation, no LINE call and no fallback row. Default callers are unchanged. */
@@ -43,16 +45,19 @@ export function rentPushAmount(minor: string | null, currency: string | null, lo
  return `${code} ${group.format(value / HUNDRED)}.${(value % HUNDRED).toString().padStart(2, "0")}`;
 }
 /** LIFF deep link only: no invite/flow/session token, contact or claim id. /t/liff re-authenticates
- * and the tenant portal rechecks bill/lease permission after login. */
-export function rentPushLiffUrl(liffId: string, orgId: string, mode: LiffMode = "legacy") {
+ * and the tenant portal rechecks bill/lease permission after login. `path`: the bill of a 3.0 reminder (TEN-68-AC1). */
+export function rentPushLiffUrl(liffId: string, orgId: string, mode: LiffMode = "legacy", path?: string | null) {
+ if (path) {
+  try { return liffId ? handoffLiffUrl(liffId, orgId, path, "tenant", mode) : ""; } catch { return ""; }
+ }
  if (mode === "unified") {
   try { return liffId ? buildLiffUrl({ liffId, orgId, portal: "tenant" }) : ""; } catch { return ""; }
  }
  return `https://liff.line.me/${encodeURIComponent(liffId)}?org=${encodeURIComponent(orgId)}`;
 }
-export function rentPushMessage(p: Pick<Prepared, "kind" | "locale" | "company" | "amount_minor" | "currency" | "due_date" | "period_start" | "liff_id" | "liffMode">, orgId: string) {
+export function rentPushMessage(p: Pick<Prepared, "kind" | "locale" | "company" | "amount_minor" | "currency" | "due_date" | "period_start" | "path" | "liff_id" | "liffMode">, orgId: string) {
  const locale: Locale = p.locale === "en" ? "en" : "zh-TW";
- const company = p.company ?? "", amount = rentPushAmount(p.amount_minor, p.currency, locale), url = rentPushLiffUrl(p.liff_id ?? "", orgId, p.liffMode);
+ const company = p.company ?? "", amount = rentPushAmount(p.amount_minor, p.currency, locale), url = rentPushLiffUrl(p.liff_id ?? "", orgId, p.liffMode, p.path);
  if (p.kind !== "rent_due" && p.kind !== "rent_overdue") return linePaymentPushText(p.kind!, locale, { company, amount, url });
  if (!p.due_date) throw new Error("Rent reminder facts unavailable");
  const vars: Record<string, string> = { "{company}": company, "NT${amount}": amount, ...Object.fromEntries(
@@ -100,9 +105,9 @@ export async function dispatchRentPush(orgId: string, claimId: string, at: Remin
 }
 
 const isRent = (kind: RentPushKind | null) => kind === "rent_due" || kind === "rent_overdue";
-type RentBill = { period_start: string | null; amount_minor: string; currency: string; due_date: string | null };
+type RentBill = { period_start: string | null; amount_minor: string; currency: string; due_date: string | null; lease_id: string; invoice_id: string };
 async function rentBillOn(c: Client, orgId: string, claimId: string) {
- return (await c.query<RentBill>("SELECT period_start,amount_minor::text,currency,due_date FROM app.line_rent_bill($1,$2)", [orgId, claimId])).rows[0] ?? null;
+ return (await c.query<RentBill>("SELECT period_start,amount_minor::text,currency,due_date,lease_id::text,invoice_id::text FROM app.line_rent_bill($1,$2)", [orgId, claimId])).rows[0] ?? null;
 }
 
 async function dispatchRentPushCore(orgId: string, claimId: string, at: ReminderClock, transport: Pick<LineTransport, "push">,
@@ -120,7 +125,12 @@ async function dispatchRentPushCore(orgId: string, claimId: string, at: Reminder
   if (row?.state === "eligible" && isFirstReleaseLineEvent(row.kind, "tenant")) {
    const entry = await linePushEntryOn(c, orgId, "tenant", row.channel_id, row.liff_id);
    row.liffMode = entry.mode; row.liff_id = entry.liffId;
-   if (isRent(row.kind)) row.period_start = (await rentBillOn(c, orgId, claimId))?.period_start ?? null;
+   if (isRent(row.kind)) {
+    const bill = await rentBillOn(c, orgId, claimId);
+    row.period_start = bill?.period_start ?? null;
+    // Only 3.0 has the page that opens one bill; the older lane keeps its link.
+    if (v3) row.path = rentReminderPath(bill?.lease_id, bill?.invoice_id);
+   }
   }
   return row;
  });

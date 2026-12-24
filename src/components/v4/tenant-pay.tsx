@@ -15,7 +15,7 @@ import { tenantNotice } from "@/server/mgt176-copy";
 import { alreadyRecorded, payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
 import { PayCopyButton, ReportDraftSweep, TenantReportForm, type DraftOwner, type ReportAction } from "../v3/tenant/pay-client";
 import { SheetV4 } from "./sheet";
-import { BillFacts, BillLead, BillMonths, ReportedLead, reportedRest } from "./tenant-bill";
+import { BillFacts, BillLead, BillMonths, listsMonths, ReportedLead, reportedRest } from "./tenant-bill";
 
 type Ready = Extract<TenantPayView, { state: "ready" }>;
 
@@ -184,7 +184,7 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
     {pay.waiting ? null : <BillMonths detail={detail} currency={currency} locale={locale} />}
     {view.lateDay ? <p className="b4-m b4-t" data-testid="tenant-bill-late">{home.lateBill(view.lateDay)}</p> : null}
     {pay.canReport ? <Link className="b4-btn pri wide" href={`${page}?report=1`} data-testid="tenant-pay-report">{copy.report}</Link> : null}
-    {detail?.rows.length ? <details><summary className="b4-lk">{home.details}</summary><BillFacts detail={detail} currency={currency} locale={locale} /></details> : null}
+    {detail?.rows.length ? <details open={Boolean(detail.named) && !listsMonths(detail)}><summary className="b4-lk">{home.details}</summary><BillFacts detail={detail} currency={currency} locale={locale} /></details> : null}
     {endedLine}
     {account ? <AccountV4 account={account} locale={locale} brand={brand} page={page} /> : null}
     <RecordsV4 view={view} shown={shown} company={company} anchorMonth={anchorMonth} locale={locale} />

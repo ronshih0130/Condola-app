@@ -89,6 +89,13 @@ export function DepositRestLine({ detail, currency, locale }: { detail: TenantBi
   return rest ? <p data-testid="tenant-deposit-rest">{mgt224Copy(locale).rest(money(rest.paidMinor + rest.restMinor), money(rest.paidMinor), money(rest.restMinor))}</p> : null;
 }
 
+/** TEN-68-AC1: the amount the reminder said for that month, where no single charge above says it. */
+export function NamedBillRow({ named, month, currency, locale }: { named: NonNullable<TenantBillDetail["named"]>; month: string; currency: string; locale: Locale }) {
+  if (named.rest !== undefined) return <div data-testid="tenant-named-bill"><dt>{month}</dt><dd className="num">{brandV3TenantPayCopy(locale).badge.partial.replace("{amount}", moneyLabel(named.rest, currency, locale))}</dd></div>;
+  if (named.total !== undefined) return <div data-testid="tenant-named-bill"><dt>{month} · {brandV3TenantHomeCopy(locale).total}</dt><dd className="num">{moneyLabel(named.total, currency, locale)}</dd></div>;
+  return null;
+}
+
 export function TenantBillDetails({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }) {
   const copy = brandV3TenantHomeCopy(locale);
   const date = copy.date(detail.dueOn);
@@ -97,18 +104,22 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
   const asked = detail.pendingMinor < detail.balanceMinor || detail.overdueDays > 0;
   // MGT-204-AC7a: somebody else has reported all of it: that, then the date, never that it is late. Several months have no name.
   const reported = detail.othersReport && detail.month ? brandV4TenantCopy(locale).monthReported.replace("{month}", copy.month(detail.month)) : null;
+  const { named } = detail, monthOf = (ym: string) => pay.monthWithYear.replace("{year}", ym.slice(0, 4)).replace("{month}", copy.month(ym));
+  // TEN-68-AC1: the month a reminder's link names comes first.
+  const charges = (first: boolean) => billDisplayRows(detail.rows).filter(row => (row.month === named?.month) === first).map(row => <div key={`${row.month}-${row.key}`}>
+    <dt>{detail.month ? null : `${monthOf(row.month)} · `}{copy.charges[row.key]}</dt>
+    <dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd>
+  </div>);
   return <div className="t-bill-detail">
     {detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
       {/* With several months, which one is late: the total above holds months that are not due yet. */}
       {detail.overdueDays && detail.lateMonth ? brandV4TenantCopy(locale).lateDays.replace("{month}", copy.month(detail.lateMonth)).replace("{days}", copy.days(detail.overdueDays))
         : detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
     </div> : null}
-    {detail.rows.length ? <details><summary>{copy.details}</summary>
+    {detail.rows.length ? <details open={Boolean(named)}><summary>{copy.details}</summary>
       <dl>
-        {billDisplayRows(detail.rows).map(row => <div key={`${row.month}-${row.key}`}>
-          <dt>{detail.month ? null : pay.monthWithYear.replace("{year}", row.month.slice(0, 4)).replace("{month}", copy.month(row.month)) + " · "}{copy.charges[row.key]}</dt>
-          <dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd>
-        </div>)}
+        {named ? <>{charges(true)}<NamedBillRow named={named} month={monthOf(named.month)} currency={currency} locale={locale} /></> : null}
+        {charges(false)}
         <div><dt>{copy.total}</dt><dd className="num">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div>
       </dl>
       <DepositRestLine detail={detail} currency={currency} locale={locale} />

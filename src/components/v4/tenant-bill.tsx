@@ -7,7 +7,7 @@ import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
 import { moneyLabel, signedMoneyLabel } from "@/server/format";
 import type { TenantBillDetail } from "@/server/b090-tenant-bill-detail";
 import type { TenantHomeHeadline } from "@/server/b090-tenant-home-rules";
-import { DepositRestLine, tenantHomeSentence } from "../v3/tenant/home";
+import { DepositRestLine, NamedBillRow, tenantHomeSentence } from "../v3/tenant/home";
 
 const lateDays = (month: string, days: number, locale: Locale) => {
   const copy = brandV3TenantHomeCopy(locale);
@@ -94,8 +94,9 @@ function monthName(ym: string, all: readonly string[], locale: Locale): string {
 }
 
 /** Several unpaid months, oldest first. Only while nothing is paid: after that the months no longer add up to the amount above. */
+export const listsMonths = (detail: TenantBillDetail) => detail.rows.length > 0 && !detail.month && detail.totalMinor === detail.balanceMinor && detail.pendingMinor === 0;
 export function BillMonths({ detail, currency, locale }: { detail: TenantBillDetail | undefined; currency: string; locale: Locale }): ReactNode {
-  if (!detail?.rows.length || detail.month || detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0) return null;
+  if (!detail || !listsMonths(detail)) return null;
   const months = [...new Set(detail.rows.map(row => row.month))].sort();
   return <dl className="b4-facts" data-testid="tenant-bill-months">
     {months.map(ym => <div key={ym}><dt>{monthName(ym, months, locale)}{detail.lateMonths?.includes(ym) ? <> <span className="b4-st danger">{brandV3TenantPayCopy(locale).billOverdue}</span></> : null}</dt>
@@ -106,8 +107,12 @@ export function BillMonths({ detail, currency, locale }: { detail: TenantBillDet
 /** What the bill is made of. The total shows only when it differs from the amount above (part of it is paid or reported). */
 export function BillFacts({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }): ReactNode {
   const copy = brandV3TenantHomeCopy(locale), months = detail.rows.map(row => row.month);
+  // TEN-68-AC1: the month a reminder's link names comes first. Nothing changes where the months stand above with their sums.
+  const named = listsMonths(detail) ? undefined : detail.named;
+  const charges = (first: boolean) => detail.rows.filter(row => row.amountMinor !== 0 && (row.month === named?.month) === first).map((row, i) => <div key={`${row.month}-${row.key}-${i}`}><dt>{detail.month ? null : `${monthName(row.month, months, locale)} · `}{copy.charges[row.key]}</dt><dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd></div>);
   return <><dl className="b4-facts" data-testid="tenant-bill-facts">
-    {detail.rows.filter(row => row.amountMinor !== 0).map((row, i) => <div key={`${row.month}-${row.key}-${i}`}><dt>{detail.month ? null : `${monthName(row.month, months, locale)} · `}{copy.charges[row.key]}</dt><dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd></div>)}
+    {named ? <>{charges(true)}<NamedBillRow named={named} month={monthName(named.month, months, locale)} currency={currency} locale={locale} /></> : null}
+    {charges(false)}
     {detail.totalMinor !== detail.balanceMinor || detail.pendingMinor > 0 ? <div><dt>{copy.total}</dt><dd className="num b4-st">{moneyLabel(detail.totalMinor, currency, locale)}</dd></div> : null}
   </dl><DepositRestLine detail={detail} currency={currency} locale={locale} /></>;
 }

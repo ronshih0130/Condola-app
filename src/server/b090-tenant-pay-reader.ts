@@ -4,6 +4,7 @@ import { billWithLeaseDue, readSignerLeaseBill, readTenantLeaseDue } from "./ten
 import { consentCoversCurrent, type StoredConsent } from "./consent";
 import { logServerError } from "./errors";
 import { localReminderDate } from "./reminder-foundation";
+import { readReminderBill, type ReminderBill } from "./reminder-bill";
 import { isUuid } from "./repair-rules";
 import { sameReportsOf } from "./same-payment-reader";
 import { historyFlagEnabled, safeMinor, summarizeBill } from "./tenant-payment-history-rules";
@@ -34,13 +35,16 @@ import type { Session } from "./types";
 export type TenantPayRead =
   | { state: "off" }
   | { state: "unavailable" }
-  | { state: "ready"; bill: TenantHomeBill; facts: TenantHomeFacts; pay: TenantPayFacts };
+  | { state: "ready"; bill: TenantHomeBill; facts: TenantHomeFacts; pay: TenantPayFacts; /** TEN-68-AC1 */ named?: ReminderBill };
 
 type InvoiceRow = { status: string; total: string; paid: string; balance: string; due_on: string; period_start: string | null; issued_on: string | null; currency: string };
 const unavailable = { state: "unavailable" as const }, off = { state: "off" as const };
 
-/** `ended` (TEN-59-AC1): the same facts for a lease that has ended, never for a current one, and the other way round. */
-export async function tenantPayRead(s: Session, leaseId: string, ended = false): Promise<TenantPayRead> {
+/**
+ * `ended` (TEN-59-AC1): the same facts for a lease that has ended, never for a current one, and the other way round.
+ * `invoice` (TEN-68-AC1): the bill that a rent reminder's link names; nothing is read for it on any other way to the page.
+ */
+export async function tenantPayRead(s: Session, leaseId: string, ended = false, invoice?: string): Promise<TenantPayRead> {
   s = await guardEffectiveSession(s, null);
   if (!tenantHistorySessionValid(s) || !isUuid(leaseId)) return unavailable;
   try {
@@ -120,6 +124,8 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
         [s.orgId, s.userId, leaseId]) : { rows: [] };
       // For the people who signed: somebody who only lives there sees their own payments and the total due, no bill.
       const stopped = lease.signs ? stoppedBills(invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start }))) : [];
+      const named = !invoice || !isUuid(invoice) || !lease.signs || lease.status !== "active" || facts.leaseTotalOnly ? null
+        : await readReminderBill(c, s.orgId, leaseId, invoice);
       const known = withSignerBill({ ...bill, currency: lease.currency }, facts, signerBill, today);
       return {
         state: "ready" as const, bill: known.bill, facts: withOthersReport(known.facts, due.balanceMinor, lease.signs && lease.status === "active", pending.rows.length > 0),
@@ -128,6 +134,7 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false):
           billMonths: billMonths(invoices.rows.map(i => ({ status: i.status, total: safeMinor(i.total), balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start })), today),
           ...(stopped.length > 0 && { stopped }),
           redoReason: refused.rows[0]?.reason ?? null, ...(ended ? { canReReport: due.canReReport } : {}) },
+        ...(named && { named }),
       };
     }), { orgId: s.orgId, environment: s.environment }, { isolation: "repeatable read", readOnly: true });
   } catch (error) {

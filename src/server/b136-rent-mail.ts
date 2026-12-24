@@ -1,7 +1,7 @@
 import { dueTenantMail, dueTenantMailEn, overdueTenantMail, overdueTenantMailEn } from "./b129-reminder-copy";
 import { contactMethod, formatMailAmount, formatMailDate, spaceLabel } from "./mail-copy";
 import { replyToAddress } from "./mail";
-import { isUuid } from "./repair-rules";
+import { rentReminderPath } from "@/lib/pay-link";
 
 /** Current context returned only by the scoped, provider-start-fenced B136 SQL. */
 export type B136MailContext = {
@@ -21,6 +21,8 @@ export type B136MailContext = {
   roomLabel: string | null;
   /** TEN-64-AC7: the lease of the bill; the mail's link names it. */
   leaseId?: string | null;
+  /** TEN-68-AC1: the bill, which the link opens where the lease has several open. */
+  invoiceId?: string | null;
 };
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -48,7 +50,7 @@ export function renderB136RentMail(ctx: B136MailContext | null | undefined, orig
     || (ctx.periodStart !== null && !/^\d{4}-\d{2}-\d{2}$/.test(ctx.periodStart))) return null;
   try {
     // `via=n`, as in the notification center: the page opens this lease, also when the tenant has several or it has ended.
-    const path = ctx.leaseId && isUuid(ctx.leaseId) ? `/t/pay?lease=${ctx.leaseId.toLowerCase()}&via=n` : "/t/pay", dates = rentReminderDates(ctx.locale === "en" ? "en" : "zh-TW", ctx.periodStart, ctx.dueDate);
+    const path = rentReminderPath(ctx.leaseId, ctx.invoiceId) ?? "/t/pay", dates = rentReminderDates(ctx.locale === "en" ? "en" : "zh-TW", ctx.periodStart, ctx.dueDate);
     const vars = {
       address: ctx.address, space: spaceLabel(ctx.unitLabel, ctx.roomLabel), amount: formatMailAmount(ctx.balanceMinor),
       company: ctx.company, url: new URL(path, origin).href, ...dates,

@@ -1,4 +1,5 @@
 import type { TenantHomeBill, TenantHomeFacts } from "./b090-tenant-home-rules";
+import type { ReminderBill } from "./reminder-bill";
 import type { DueComponentKey } from "./tenant-monthly-due-rules";
 import type { DepositRest } from "./mgt224-tenant-deposit";
 import type { TenantPaymentHistory } from "./tenant-payment-history";
@@ -21,7 +22,21 @@ export type TenantBillDetail = {
   lateMonth?: string;
   /** MGT-224-AC2: the deposit on this bill is only the rest. */
   depositRest?: DepositRest;
+  /** TEN-68-AC1: with several months open, the one a rent reminder's link names: its charges come first and are not folded away. */
+  named?: { month: string; /** What the reminder says, where no single charge shows it: the month's total, or what is left. */ total?: number; rest?: number };
 };
+
+/**
+ * TEN-68-AC1: with one open month the page is as without the link. While a report waits, nothing says which of the bills it is
+ * for, so no amount is asked for under one month's name.
+ */
+export function withNamedBill(detail: TenantBillDetail | undefined, bill: ReminderBill | undefined): TenantBillDetail | undefined {
+  if (!detail || !bill || detail.month || !detail.rows.some(row => row.month === bill.month)) return detail;
+  const { month, balanceMinor, state } = bill;
+  if (state === "partial") return { ...detail, named: { month, ...(detail.pendingMinor === 0 && { rest: balanceMinor }) } };
+  const said = detail.rows.some(row => row.month === month && row.amountMinor === balanceMinor);
+  return { ...detail, named: { month, ...(state === "due" && !said && { total: balanceMinor }) } };
+}
 
 /** TEN-52-AC6 / TEN-54-AC6. The original components survive even when a payment cleared a whole line. */
 export function tenantBillDetail(bill: TenantHomeBill, facts: TenantHomeFacts, history: TenantPaymentHistory, leaseId: string): TenantBillDetail | undefined {
