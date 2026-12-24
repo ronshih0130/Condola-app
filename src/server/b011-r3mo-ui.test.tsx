@@ -9,7 +9,7 @@ import { validateLines, editableLines, mergeLatest, conflictBanner, type R3moVie
 import { launchListBrowser } from './b131-render-fixtures';
 import { R3MO_COPY } from '../i18n/lanes/brand-v3-r3mo';
 const id='10000000-0000-4000-8000-000000000001';
-const fixture={settlementId:id,revision:'1',currency:'TWD',minorUnit:0,receiptSourceRevision:'1',draftVersion:1,sentVersion:0,lines:[{lineId:id,category:'清潔',amountMinor:'500',note:null,evidence:[],evidenceCount:0}],versions:[],totals:{depositMinor:'1000',totalMinor:'500',refundedMinor:'0',toppedUpMinor:'0',remainingRefundMinor:'500',remainingTopupMinor:'0'},publishedPosition:null,refunds:[],topups:[],actualDeposit:{state:'ready',amountMinor:'1000'},canPickHandover:true,canEditTerms:true} satisfies R3moView;
+const fixture={settlementId:id,revision:'1',currency:'TWD',minorUnit:0,receiptSourceRevision:'1',draftVersion:1,sentVersion:0,lines:[{lineId:id,category:'清潔',amountMinor:'500',note:null,evidence:[],evidenceCount:0}],versions:[],totals:{depositMinor:'1000',totalMinor:'500',refundedMinor:'0',toppedUpMinor:'0',remainingRefundMinor:'500',remainingTopupMinor:'0'},publishedPosition:null,refunds:[],topups:[],actualDeposit:{state:'ready',amountMinor:'1000',keeper:null},canPickHandover:true,canEditTerms:true} satisfies R3moView;
 test('MGT-168 AC2/4 exact view mapping, validation and dirty edits preserved',()=>{
  const local=editableLines(fixture);assert.equal(local[0].amount,'500');
  const invalid=validateLines([{...local[0],category:'',amount:'0'}],0);assert.deepEqual(invalid.fields[id],{category:'請填類別。',amount:'金額要大於 0。'});
@@ -259,7 +259,7 @@ test('MGT-193-AC4: 「記下退租通知」 is a text link under the button, onl
  }finally{runtime.React=previous;}
 });
 // The agreed deposit was never recorded as received: the page says so, and sending waits for an answer.
-test('unrecorded deposit mounted: sending waits until it is recorded or said not to have been received; a line typed first is saved before leaving',{timeout:120000},async t=>{
+test('MGT-168-AC11 mounted: sending waits until it is recorded or said not to have been received; a line typed first is saved before leaving',{timeout:120000},async t=>{
  const m=await mounted(t,'unrecorded');if(!m)return;
  const notice=m.root.getByTestId('r3mo-unrecorded');await notice.waitFor();
  assert.match(await notice.innerText(),/NT\$24,000/);assert.equal(await m.root.getByText(R3MO_COPY.empty,{exact:true}).count(),0,'not said while it is an open question');
@@ -267,25 +267,43 @@ test('unrecorded deposit mounted: sending waits until it is recorded or said not
  assert.equal(await m.root.getByRole('dialog').count(),0);assert.deepEqual(await m.calls(),[]);
  // The draft doesn't wait: it goes to nobody.
  await notice.getByRole('checkbox').check();assert.equal(await notice.getByRole('alert').count(),0);await m.root.getByText(R3MO_COPY.empty,{exact:true}).waitFor();
- await m.click(R3MO_COPY.sendAction);await m.root.getByRole('dialog').waitFor();await m.click('取消');
+ await m.click(R3MO_COPY.sendAction);await m.root.getByRole('dialog').getByText('尚未記錄收到押金。送出後，實收押金會是 NT$0。',{exact:true}).waitFor();await m.click('取消');
  await notice.getByRole('checkbox').uncheck();await typeLine(m);
- const link=notice.getByRole('link');assert.equal(await link.getAttribute('href'),`/m/leases/${id}?tab=deposit`);
+ const link=notice.getByRole('link');assert.equal(await link.getAttribute('href'),`/m/leases/${id}/deposit`);
  // The new page forgets window.calls, so the session keeps the order.
  await m.page.evaluate(()=>{const ask=window.fetch;window.fetch=async(url,init)=>{if(init?.method==='POST')sessionStorage.setItem('sent',(sessionStorage.getItem('sent')??'')+JSON.parse(String(init.body)).action+' ');return ask(url,init);};});
- await link.click({noWaitAfter:true});await m.page.waitForURL(/tab=deposit$/);
+ await link.click({noWaitAfter:true});await m.page.waitForURL(/\/deposit$/);
  assert.equal(await m.page.evaluate(()=>sessionStorage.getItem('sent')),'saveDraft ');
 });
-test('unrecorded deposit: only where it is asked: an agreed deposit, nothing received, somebody who can send',async()=>{
+test('MGT-168-AC11 mounted: an answer taken back stops the retry of a lost send as well; the sent answer is part of the command',{timeout:120000},async t=>{
+ const m=await mounted(t,'unrecorded');if(!m)return;
+ const box=m.root.getByTestId('r3mo-unrecorded').getByRole('checkbox'),send=async()=>{await m.click(R3MO_COPY.sendAction);await m.root.getByRole('dialog').getByRole('button',{name:R3MO_COPY.send,exact:true}).click();};
+ await box.check();await m.page.evaluate(()=>{(window as unknown as {refusals:Record<string,string[]>}).refusals.send=['lost'];});await send();
+ await m.root.getByText(R3MO_COPY.saveFailed,{exact:false}).waitFor();await box.uncheck();
+ await m.click('再試一次');await m.root.getByTestId('r3mo-unrecorded').getByRole('alert').waitFor();
+ assert.equal((await m.calls()).filter(c=>c.action==='send').length,1,'nothing goes out without the answer');
+ assert.equal(await box.evaluate(e=>e===document.activeElement),true);
+ await box.check();await send();await m.root.getByText('系統不會另外通知，請自行告知租客和屋主。').waitFor();
+ const sent=(await m.calls()).filter(c=>c.action==='send') as unknown as Array<{notReceived?:boolean;form:{requestId:string}}>;
+ assert.deepEqual(sent.map(c=>c.notReceived),[true,true]);
+ // A correction is a new version: it is asked again.
+ await m.click('更正');await box.waitFor();assert.equal(await box.isChecked(),false);
+});
+test('MGT-168-AC11: only where it is asked: an agreed deposit, nothing received; a reader sees it without the box',async()=>{
  const runtime=globalThis as typeof globalThis & {React?:typeof React};const previous=runtime.React;runtime.React=React;
  try{
   const open={...fixture,agreedDepositMinor:'24000',lines:[],totals:{...fixture.totals,depositMinor:'0',totalMinor:'0',remainingRefundMinor:'0'},actualDeposit:{state:'ready',amountMinor:'0'}} as unknown as R3moView;
   const render=(view:R3moView)=>renderToStaticMarkup(<SettlementEditor leaseId={id} address="信義路 2 樓" tenant="林小美" owner="張先生" initial={{state:'ready',view}}/>);
   assert.match(render(open),/data-testid="r3mo-unrecorded"/);
-  for(const [name,over] of Object.entries({nothingAgreed:{agreedDepositMinor:'0'},unknown:{agreedDepositMinor:undefined},reader:{canEditTerms:false},sent:{draftVersion:null,sentVersion:1},
+  for(const [name,over] of Object.entries({nothingAgreed:{agreedDepositMinor:'0'},unknown:{agreedDepositMinor:undefined},sent:{draftVersion:null,sentVersion:1},
    received:{totals:{...open.totals,depositMinor:'1000'},actualDeposit:{state:'ready',amountMinor:'1000'}}}))
    assert.doesNotMatch(render({...open,...over} as unknown as R3moView),/r3mo-unrecorded/,name);
-  // Who pays it back depends on who holds it: the page names nobody.
-  assert.doesNotMatch(render(fixture),/由屋主|直接匯給租客/);assert.match(render(fixture),/實際退了多少，送出後另外記/);
+  const reader=render({...open,canEditTerms:false});assert.match(reader,/約定押金 NT\$24,000，尚未記錄收到/);assert.match(reader,/記錄收到押金/);assert.doesNotMatch(reader,/type="checkbox"/);
+  // MGT-168-AC12: who pays it back follows the keeper stored with the deposit.
+  const kept=(keeper:'owner'|'company'|null)=>render({...fixture,actualDeposit:{state:'ready',amountMinor:'1000',keeper}});
+  assert.match(kept('owner'),/>退款由屋主直接匯給租客，不會從屋主預付扣。實際退了多少，送出後另外記。</);
+  assert.match(kept('company'),/>押金由公司保管，退款由公司匯給租客。實際退了多少，送出後另外記。</);
+  assert.match(kept(null),/>實際退了多少，送出後另外記。</);
  }finally{runtime.React=previous;}
 });
 for(const mode of ['validation','partial','conflict','unnamedConflict','sendConflict','send'] as const)test(`MGT-168 mounted ${mode}`,{timeout:120000},async t=>{
