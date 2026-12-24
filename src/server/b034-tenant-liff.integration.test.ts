@@ -153,7 +153,7 @@ async function login(token?: string, fields: Record<string, string> = {}) {
  return { response, flow: f.flow };
 }
 // Both are allowlisted for tenants. Only rent_due checks the PLT-55 action switch and requires a lease.
-const queuedEvents = ["ticket_status", "rent_due"] as const;
+const queuedEvents = ["visit_proposed", "rent_due"] as const;
 async function queued(linkId: string, eventType: (typeof queuedEvents)[number]): Promise<LinePush> {
  for (const key of ["line_push", "notification_delivery_v2"]) {
   await db.query("UPDATE platform_settings SET value=$2 WHERE key=$1", [key, JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] })]);

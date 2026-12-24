@@ -24,6 +24,8 @@ import { MoneyRejectFeedback } from "./reject-feedback";
 import { confirmedPayment } from "../../../../server/mgt195-after-confirm";
 import { ConfirmedLine } from "./confirmed-line";
 import { paymentLineNotes } from "../../../../server/line/staff-note";
+import { pageBrandV4 } from "../../../../server/brand-v4";
+import { moneyParamsV4, StaffMoneyV4 } from "../../../v4/staff-money";
 
 export const MONEY_SUSPENSE_KEY_PARAMS = [
   "month", "tab", "close", "cursor", "confirm", "error", "rlog", "log", "billLog", "billAfter", "bill", "confirmed", "via", "nk", "nt", "nz",
@@ -59,7 +61,10 @@ export async function MoneyMonthPage({ session, params }: { session: Session; pa
     </MoneyRejectFeedback></>;
 }
 
-async function MoneyMonthBody({ session, params, payConfirm }: { session: Session; params: Params; payConfirm: boolean }) {
+async function MoneyMonthBody({ session, params: given, payConfirm }: { session: Session; params: Params; payConfirm: boolean }) {
+  // Brand 4.0 draws the same reads. Its panels need daily_ops_pay_confirm; without it the 3.0 page stays.
+  const v4 = payConfirm && await pageBrandV4(session.orgId);
+  const params = v4 ? moneyParamsV4(given) : given;
   // MGT-200-AC6: every link here keeps the month 月結 sent staff from.
   const close = params.close !== undefined && validMoneyMonth(params.close) ? params.close : undefined;
   const moneyHref = (month: string, tab: Parameters<typeof monthHref>[1], cursor?: string) => monthHref(month, tab, cursor, close);
@@ -154,7 +159,9 @@ async function MoneyMonthBody({ session, params, payConfirm }: { session: Sessio
   }
   const { markedInvoices: _markedInvoices, ...pageData } = data;
   void _markedInvoices;
-  const page = ops
+  const page = ops && v4
+    ? <StaffMoneyV4 session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} billLog={params.billLog} />
+    : ops
     ? <MoneyPage session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} {...ops} />
     : <MoneyPage session={session} {...pageData} {...(close ? { close } : {})} error={bannerError} notice={landing?.notice} highlight={landing?.highlight} leaseEnd={leaseEnd} {...(billHistory ? { billHistory } : {})} />;
   // One top-level shape whether or not lease-end rows are present.
