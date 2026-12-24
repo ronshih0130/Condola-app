@@ -67,7 +67,7 @@ test("MGT-166-AC7: repairs wide-off render equals origin/main, without wrappers"
 function withDueDateSpan(html: string) {
   return html.replace(/(2026年11月20日 到期|Due Nov 20, 2026)<\/span>/, '<span class="v3-money-due-date">$1</span></span>');
 }
-// Spec-Change: after-start 12/23: 「今天到期 0 筆」 is no filter any more. The fixture has nothing due today, so the frozen side loses exactly that button.
+// Spec-Change: after-start 12/23: 「待繳 0 筆」 is no filter any more. The fixture has nothing due today, so the frozen side loses exactly that button.
 const withoutNoneDueToday = (html: string) => html.replace(/<button type="submit" value="needs_due_today" aria-pressed="false"[^>]*>.*?<\/button>/, "");
 test("MGT-166-AC7: eligible SSR includes both projections; narrow DOM keeps responsive classes and due date grouping", () => {
   for (const kind of ["money", "repair"]) {

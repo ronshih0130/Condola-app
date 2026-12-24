@@ -509,7 +509,7 @@ function summarySubmit(html: string, state: string) {
 test("MGT-165-AC1: verbatim summary counts bill rows, amount is month overdue remainder, never reports or all-period balance", () => {
   const html = render({ bills: summaryBills });
   const group = summaryGroup(html).replace(/<[^>]*>/g, "");
-  assert.equal(group, "逾期未繳 NT$22,000・1 筆已回報・待確認 1 筆今天到期 1 筆");
+  assert.equal(group, "逾期未繳 NT$22,000・1 筆已回報・待確認 1 筆待繳 1 筆");
   assert.doesNotMatch(group, /90,000|32,000|未到期|已繳|錢包|餘額/);
   assert.equal((summaryGroup(html).match(/<button/g) ?? []).length, 3);
   assert.ok(html.indexOf('class="v3-money-lead"') < html.indexOf('aria-label="需要處理"'));
@@ -558,7 +558,7 @@ test("MGT-165-AC3: zero selected rows uses the approved month sentence and keeps
     const html = render(data);
     assert.match(html, /11 月沒有應繳的帳單。/);
     assert.equal(summarySubmit(html, state).tab, "all");
-    assert.match(summaryGroup(html).replace(/<[^>]*>/g, ""), new RegExp(state === "overdue" ? "NT\\$0・0 筆" : `${state === "reported" ? "已回報・待確認" : "今天到期"} 0 筆`));
+    assert.match(summaryGroup(html).replace(/<[^>]*>/g, ""), new RegExp(state === "overdue" ? "NT\\$0・0 筆" : `${state === "reported" ? "已回報・待確認" : "待繳"} 0 筆`));
   }
 });
 

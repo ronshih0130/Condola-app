@@ -544,11 +544,11 @@ export function LeaseWizard({
             }}
           >
             <option value="">{t("i_choose")}</option>
-            {roomList.map((item) => (
+            {[{ label: letCopy.free, list: roomList.filter((item) => !item.isLet) }, { label: letCopy.taken, list: roomList.filter((item) => item.isLet) }].map((group) => group.list.length ? <optgroup key={group.label} label={group.label}>{group.list.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.propertyName} · {item.unitLabel}{item.label ? ` ${item.label}` : ""}{item.note ? ` · ${item.note}` : ""}
               </option>
-            ))}
+            ))}</optgroup> : null)}
           </select>
           {!renewal && roomList.some((item) => item.id === roomId && item.isLet) ? <p className="hint" role="status" data-testid="lease-room-let">{letCopy.next}</p> : null}
         </div>

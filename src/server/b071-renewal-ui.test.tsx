@@ -542,8 +542,8 @@ function wizardMocks(saves: string[]) {
     '@/server/deposit-rules-actions': { actionDepositPolicy: async () => null },
   };
 }
-// Spec-Change: after-start 12/23: a let room says until when.
-const withoutLetNote = (html: string) => html.replace(/(<option value="[^"]*">[^<]*?) · (?:租約到 [^<]*|已出租)(?=<)/g, '$1').replace(/<p class="hint" role="status" data-testid="lease-room-let">[^<]*<\/p>/, '');
+// Spec-Change: after-start 12/23: the rooms stand in two groups, and a let room says until when.
+const withoutLetNote = (html: string) => html.replace(/<optgroup label="(?:待出租|已有租約)">|<\/optgroup>/g, '').replace(/(<option value="[^"]*">[^<]*?) · (?:租約到 [^<]*|已出租)(?=<)/g, '$1').replace(/<p class="hint" role="status" data-testid="lease-room-let">[^<]*<\/p>/, '');
 test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mode is prefilled, read-only on linked fields, carries only the opaque id', () => {
   const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: '信義', currency: 'TWD', baseRentMinor: 1800000, unitRooms: [], leases: [{ start: '2026-01-01', end: '2026-12-31' }] }];
   const tenants = [{ id: 'contact-1', name: '陳怡君', phone: null, email: null }];
@@ -583,6 +583,7 @@ test('after-start 12/23: vacant rooms come first, each list in the order a perso
   const select = renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" />).match(/<select[^>]*data-testid="lease-room".*?<\/select>/)![0];
   assert.deepEqual([...select.matchAll(/<option value="([^"]+)">([^<]*)</g)].map(m => [m[1], m[2]]), [['v2a', 'A 大樓 · 2F A'], ['v2b', 'A 大樓 · 2F B'], ['v10', 'A 大樓 · 10F B'],
     ['let-1', 'A 大樓 · 1F · 租約到 9998年12月31日'], ['let-2', 'B 大樓 · 2F · 已出租']]);
+  assert.deepEqual([...select.matchAll(/<optgroup label="([^"]*)">(.*?)<\/optgroup>/g)].map(m => [m[1], m[2].split('<option').length - 1]), [['待出租', 3], ['已有租約', 2]]);
   // A let room can be chosen for the next tenant, and the page says how; a vacant one needs no sentence.
   const chosen = (id: string) => renderToStaticMarkup(<Wizard rooms={rooms} tenants={[]} firmLocale="zh-TW" initialRoomId={id} />).match(/data-testid="lease-room-let">([^<]*)</)?.[1];
   assert.deepEqual([chosen('let-1'), chosen('v2a')], ['可以先為下一位租客建立租約，起租日請選在目前租約到期之後。', undefined]);
