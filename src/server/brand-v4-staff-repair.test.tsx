@@ -76,6 +76,14 @@ test("the link is shown only once its content is approved, and not for a vendor 
   assert.match(view, /停用連結/); assert.doesNotMatch(view, /sheet=link|sheet=sharing|等廠商提時間/);
 });
 
+test("nothing speaks of a visit or a valid link while the vendor can't act on it", () => {
+  const gone = page(declined), unread = page({ detail: detail("assigned"), relay: relay("v", "do_repair", false, "blocked_unshared"), dispatch: with_({ sharing: unshared }), visit: visit("none") });
+  for (const view of [gone, unread]) { assert.match(view, /示範水電/); assert.doesNotMatch(view, /連結有效至|等廠商提時間|記下電話約好的時間/); }
+  assert.doesNotMatch(gone, /尚未約定/); assert.match(unread, /尚未約定/);
+  const open = page({ detail: detail("assigned"), relay: relay("v", "do_repair"), dispatch: with_({}), visit: visit("none") });
+  assert.match(open, /連結有效至/); assert.match(open, /記下電話約好的時間/);
+});
+
 test("a cancelled join, a failed read and a missed LINE message each say what to do", () => {
   const base = { detail: detail("assigned"), relay: relay("v", "do_repair"), dispatch: with_({}) };
   const over = page({ ...base, visit: visit("none"), visitNotice: "vendor" });

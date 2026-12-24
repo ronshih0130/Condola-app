@@ -74,7 +74,7 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
   const awaiting = !!job && job.reported && !job.confirmed && !job.revoked, stage = repairStage(status), ended = stage === "cancelled" || (stage === "done" && !now && !awaiting);
   // As in 3.0: a new dispatch only without a job, or with one that is over.
   const canDispatch = !!dispatch && can.write && (!job || job.revoked || (!job.linkOpen && !awaiting && !job.confirmed));
-  const unshared = !!job && can.write && job.linkOpen && !job.unreachable && !!job.sharing && !job.sharing.approved && !job.reported;
+  const hidden = !!job && !job.revoked && !!job.sharing && !job.sharing.approved && !job.reported, unshared = hidden && can.write && job.linkOpen && !job.unreachable;
   const primary = ended ? null : awaiting && can.write && can.post ? "confirm" as const : unshared ? "sharing" as const : now?.you && now.step === "dispatch" ? canDispatch ? "dispatch" as const : declined || can.progress ? "panel" as const : null
     : can.progress && (now?.you && now.step === "in_progress" || relay?.state === "ready" && relay.view === "maintenance" && stage !== "reported") ? "progress" as const
     // Whose turn it is could not be read: a repair nobody has yet can still be dispatched.
@@ -91,7 +91,9 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
     : word;
   // The line steps back when the vendor declined, and is not over while the cost still has to be checked.
   const at = declined && now?.step === "dispatch" ? "reported" as const : stage === "done" && !ended ? "working" as const : stage;
-  return { say, why: why && c.why[why] !== say && !(declined && plan?.lead) ? c.why[why] : null, primary, awaiting, ended, canDispatch, declined, vendor, visitLine: visitLine === say || awaiting || ended || declined ? null : visitLine,
+  return { say, why: why && c.why[why] !== say && !(declined && plan?.lead) ? c.why[why] : null, primary, awaiting, ended, canDispatch, declined, vendor, visitLine: visitLine === say || awaiting || ended || declined || hidden ? null : visitLine,
+    // The vendor can't act on this link: declined, or its content isn't approved yet. No time can be agreed then (app.b095_staff_record_phone refuses it).
+    idle: declined || hidden,
     steps: at ? repairSteps(at, detail.ticket.completed_on, visit?.state) : [] };
 }
 
@@ -105,14 +107,14 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
   const linked = !!job?.linkOpen && !!job.link && (!job.sharing || job.sharing.approved);
   // As in the 3.0 card: a visit block only with an answer from the tenant, a visit that stands, or a cancelled join.
   const visiting = !!visitNotice || !!visit && (!!visit.choice || visit.state === "agreed" || visit.state === "informed"), when = visit && visitDisplay(visit.start, visit.timezone);
-  const arrival = visitNotice ? plt77.noTime : !visit || turn.ended && !when ? null : (visit.state === "agreed" || visit.state === "informed") && when ? when : visit.state === "question" && when ? translate(copy, "proposed", { when }) : vendor ? copy.noTime : null;
-  const canPhone = !!visit && visit.choice === "home" && visit.blocker === null && !!vendor && (!!visitNotice || ["none", "question", "waiting"].includes(visit.state));
+  const arrival = turn.declined ? null : visitNotice ? plt77.noTime : !visit || turn.ended && !when ? null : (visit.state === "agreed" || visit.state === "informed") && when ? when : visit.state === "question" && when ? translate(copy, "proposed", { when }) : vendor ? copy.noTime : null;
+  const canPhone = !turn.idle && !!visit && visit.choice === "home" && visit.blocker === null && !!vendor && (!!visitNotice || ["none", "question", "waiting"].includes(visit.state));
   const recorder = visit?.recordedByName ?? (visit?.recordedBy === "vendor" ? "廠商" : visit?.recordedBy === "staff" ? "管理方" : null);
   const fact = (label: string, value: ReactNode, testid?: string) => value ? <div data-testid={testid}><dt>{label}</dt><dd>{value}</dd></div> : null;
   const said = detail.comments.filter(entry => entry.body), filed = detail.comments.find(entry => entry.status_to && !entry.status_from), writes = can.write;
   const sheet = query.sheet ?? (query.vendor ? "dispatch" : undefined), sheetProps = { close: t("i_close"), back: page };
   const problem = query.error ? <p className="b4-note danger" role="alert" data-testid="error-banner">{errorText(t, query.error)}</p> : null;
-  const jobLine = !job ? null : job.confirmed ? null : job.revoked ? t("i_vendor_status_revoked") : job.unreachable ? vendorUnreachable(locale, job.vendorName) : job.linkOpen ? t("i_vendor_status_open", { when: day(job.expiresAt) }) : t("i_vendor_status_expired");
+  const jobLine = !job ? null : job.confirmed ? null : job.revoked ? t("i_vendor_status_revoked") : job.unreachable ? vendorUnreachable(locale, job.vendorName) : job.linkOpen ? turn.idle ? null : t("i_vendor_status_open", { when: day(job.expiresAt) }) : t("i_vendor_status_expired");
   const primary = turn.primary === "confirm" ? <form action={actionConfirmVendor}><Hidden ticket={ticket.id} job={job!.jobId} /><button className="b4-btn pri wide" type="submit" data-testid="vendor-confirm">{t("i_vendor_confirm")}</button></form>
     : turn.primary === "sharing" ? <Link className="b4-btn pri wide" href={open("sharing")} scroll={false}>{share.review}</Link>
     : turn.primary === "dispatch" ? <Link className="b4-btn pri wide" href={open("dispatch")} scroll={false}>{job ? brandV4TodayCopy(locale).again : ops.actDispatch}</Link>
