@@ -34,14 +34,16 @@ test("signedMoney selects the brand minus sign and keeps zero unsigned", () => {
 
 test("statement document wraps negative row amounts only when v2 is enabled", () => {
   const source = read("components/statement-document.tsx");
-  assert.match(source, /const amount = \(value: string\) => v2 && value\.startsWith\("\\u2212"\) \? <span className="amount-neg">\{value\}<\/span> : value;/);
+  assert.match(source, /const amount = \(value: string, plain = false\) => !plain && v2 && value\.startsWith\("\\u2212"\) \? <span className="amount-neg">\{value\}<\/span> : value;/);
   assert.equal((source.match(/className="amount-neg"/g) || []).length, 1);
-  assert.match(source, /\{amount\(value\)\}/);
-  assert.match(source, /\{amount\(signed\(figures\.payouts\)\)\}/);
+  // Spec-Change: MGT-213-AC6 (2026-12-24) — a deduction has a minus sign without the style of a negative amount.
+  assert.match(source, /\{amount\(value, headings && \(key === "i_fee" \|\| key === "i_expenses"\)\)\}/);
+  assert.match(source, /\{shown\("payouts", figures\.payouts\)\}/);
   assert.match(source, /\{amount\(signed\(periodNet\)\)\}/);
   assert.match(source, /\{amount\(signed\(figures\.closing\)\)\}/);
   // Spec-Change: CALC-1 (CoS 2026-12-10, Design reading CALC-1) — preserve the same signed styling without lossy parsing.
-  assert.match(source, /\{amount\(signed\(BigInt\(line\.amount\)\)\)\}/);
+  assert.match(source, /\{amount\(signed\(shownMinor\(group\.key, line\.amount\)\), isDeduction\(group\.key\)\)\}/);
+  assert.match(source, /\{shown\(line\.line_type, BigInt\(line\.amount\)\)\}/);
 });
 
 test("server pages select signed money by brand, and documents use U+2212", () => {
