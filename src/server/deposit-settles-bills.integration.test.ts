@@ -258,6 +258,22 @@ test("only what the tenant still owes after moving out is offered, and never a b
   assert.equal((await s.take(theirs)).ok, false, "another lease's bill");
 });
 
+test("a former and a next tenant in the same month: only the former tenant's own bill is offered and settled", async () => {
+  const x = await home(), own = await bill(x, [["rent", 1_000_000]]); await leave(x, `${last}-15`);
+  const contact = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic next tenant',true)", [ORG_ID]);
+  const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor,deposit_amount_minor)
+    SELECT org_id,property_id,unit_id,target_unit_id,'active','imported',$2::date,'TWD',2000000,4000000 FROM leases WHERE id=$1`, [x.lease, `${last}-16`]);
+  await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, contact]);
+  const next = { ...x, lease, tenant: contact }, theirs = await bill(next, [["rent", 1_000_000]]);
+  const s = await settlement(x);
+  assert.deepEqual((await raw(x)).unpaidBills!.map(b => b.invoiceId), [own], "the next tenant's bill of the same month is offered");
+  const refused = await s.take(theirs); assert.ok(!refused.ok && refused.reason === "invalid", JSON.stringify(refused));
+  saved(await s.take(own)); saved(await s.send());
+  assert.deepEqual([(await stored(own)).settled, (await stored(theirs)).settled, (await stored(theirs)).balance], ["1000000", "0", "1000000"]);
+  const { result } = await monthRow(x);
+  assert.deepEqual([x.lease, lease].map(id => result.rows.find(row => row.leaseId === id)?.remainingMinor), ["0", "1000000"]);
+});
+
 test("a settlement sent earlier with the rent typed by hand changes nothing by itself; 更正 can link it", async () => {
   const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
   const s = await settlement(x); saved(await s.edit({ op: "save_line", category: "逾期未繳的租金", amountMinor: "300000" })); saved(await s.send());

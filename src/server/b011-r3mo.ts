@@ -23,6 +23,7 @@ export type R3moCommand =
  | { action: 'open'; form: { requestId: string; leaseId: string } }
  | { action: 'edit'; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' }> }
  | { action: 'evidenceLink'; form: Form<typeof ds.changeEvidence> }
+ | { action: 'addBill'; form: Form<typeof ds.addUnpaidBill> }
  | { action: 'attach'; form: Form<typeof ds.attachEvidence> }
  | { action: 'prepareRefundProof'; form: Form<typeof proof.prepareRefundProofUpload> }
  | { action: 'prepareUpload'; form: Form<typeof ev.prepareSettlementEvidenceUpload> }
@@ -45,7 +46,7 @@ export type R3moDeps = {
  fullBill?: (orgId:string) => Promise<unknown>;
  enabled?: (session: Session) => Promise<boolean>;
  receipts?: ReceiptSource;
- gateways?: Partial<{ addElectricity: typeof ds.addPostLeaseElectricity; open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence; evidenceLink: typeof ds.changeEvidence;
+ gateways?: Partial<{ addElectricity: typeof ds.addPostLeaseElectricity; addBill: typeof ds.addUnpaidBill; open: typeof ds.openSettlement; edit: typeof ds.addOrUpdateLine; attach: typeof ds.attachEvidence; evidenceLink: typeof ds.changeEvidence;
  send: typeof ds.finalizeSettlement; refund: typeof ds.recordPayment; topup: typeof recordDepositTopup;
  leaving: typeof leavingSigns; preview: typeof previewSettlement; notice: (session: Session) => Promise<boolean>;
  view: typeof ds.depositSettlementView; prepare: typeof ev.prepareSettlementEvidenceUpload; picker: typeof ev.settlementHandoverEvidencePicker }>;
@@ -104,7 +105,7 @@ function validateLine(form: Form<typeof ds.addOrUpdateLine>): R3moFailure | null
  return Object.keys(fields).length ? {ok:false,reason:'invalid',fields,message:{key:'invalidFields'}} : null;
 }
 /** Server-only adapter. readInput stays lazy so OFF never reads a request, params or bytes. */
-const TERMS_ACTIONS = new Set<string>(['addElectricity','open','edit','saveDraft','evidenceLink','attach','prepareUpload','send']);
+const TERMS_ACTIONS = new Set<string>(['addElectricity','addBill','open','edit','saveDraft','evidenceLink','attach','prepareUpload','send']);
 export async function r3moAction(input: Session, readInput: () => Promise<R3moCommand>, deps: R3moDeps = {}, route?: 'addElectricity') {
  if (route === 'addElectricity' && !await fullBillEnabledForOrg(input.orgId, deps.fullBill)) return failure('disabled');
  if (!await r3moEnabled(input, deps)) return failure('disabled');
@@ -154,6 +155,7 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
   if (!f || !isUuid(f.leaseId)) return failure('invalid');
   switch (command.action) {
    case 'addElectricity': return mapped(await (g.addElectricity ?? ds.addPostLeaseElectricity)(s, command.form, deps));
+   case 'addBill': return mapped(await (g.addBill ?? ds.addUnpaidBill)(s, command.form, deps));
    case 'open': {
     // PR-097(a): SQL derives the source inside its lease lock; no pre-open amount read.
     return mapped(await (g.open ?? ds.openSettlement)(s, { requestId:command.form.requestId, leaseId:command.form.leaseId }, deps));

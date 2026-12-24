@@ -248,6 +248,24 @@ test('MGT-170 AC5/6 dedicated action checks full bill before reading input and r
  assert.equal((await r3moAction(s,async()=>command,d,'addElectricity')).ok,true);
 });
 
+test('MGT-157-AC9 a bill is added by the settlement\'s editors only, and a refused sending names the lines',async()=>{
+ const command:R3moCommand={action:'addBill',form:{requestId:id,leaseId:id,settlementId:id,invoiceId:id,expectedRevision:'1'}};
+ const refused={ok:false as const,reason:'bills' as const,lines:[{lineId:id,problem:'changed' as const}],revision:'1'};
+ const d:R3moDeps={...deps,gateways:{addBill:async(_,f)=>{assert.deepEqual(f,command.form);return saved;},send:async()=>refused,view:async()=>({state:'ready',view:{settlementId:id,position:null}})}};
+ for(const role of ['accountant','maintenance'] as const)assert.equal(reason(await r3moAction({...s,role},async()=>command,d)),'forbidden');
+ for(const kind of ['tenant','owner'] as const)assert.equal(reason(await r3moAction({...s,kind,role:null},async()=>command,d)),'forbidden');
+ assert.equal((await r3moAction(s,async()=>command,d)).ok,true);
+ assert.deepEqual(await r3moAction(s,async()=>({action:'send',form:{...form,expectedDepositMinor:'100',expectedTotalDeductionMinor:'10',expectedLineCount:1},uploadsPending:false}),d),refused);
+});
+test('MGT-157-AC9 projection of the unpaid bills is exact',async()=>{
+ const {projectUnpaidBills}=await import('./b011-r3mo-projection');
+ const row={invoiceId:id,month:'2026-10',dueOn:'2026-10-01',charge:'rent',amountMinor:'20000',state:'added',problem:'changed'};
+ const shown={invoiceId:id,month:'2026-10',charge:'rent',amountMinor:'20000',state:'added'};
+ assert.deepEqual(projectUnpaidBills([row]),[{...shown,problem:'changed'}]);assert.deepEqual(projectUnpaidBills([{...row,problem:null}]),[shown]);
+ for(const bad of [{amountMinor:1},{state:'paid'},{invoiceId:'x'},{month:'2026-13'},{charge:'deposit'},{problem:'other'},{state:'open'}])assert.throws(()=>projectUnpaidBills([{...row,...bad}]));
+ assert.throws(()=>projectUnpaidBills([row,row]));
+});
+
 test('MGT-170 projection requires precise money, dates, state and registration identity',async()=>{
  const {projectPostLeaseElectricity}=await import('./b011-r3mo-projection');
  const row={registrationId:id,periodStart:'2026-12-01',periodEnd:'2026-12-20',amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false,state:'unbilled'};

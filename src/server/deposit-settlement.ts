@@ -408,7 +408,7 @@ export async function depositSettlementView(input: Session, leaseId: string, dep
       throw new Error("Invalid settlement view");
     const position = v.position === null ? null : parsePosition(v.position);
     if (v.position !== null && !position) throw new Error("Invalid settlement position");
-    if (session.kind !== "staff" && (v.draft !== null || v.agreedDepositMinor !== null || "postLeaseElectricity" in v)) throw new Error("Staff-only fields in a portal view");
+    if (session.kind !== "staff" && (v.draft !== null || v.agreedDepositMinor !== null || "postLeaseElectricity" in v || "unpaidBills" in v)) throw new Error("Staff-only fields in a portal view");
     const normalizeLines = (lines: unknown) => {
       if (!Array.isArray(lines)) throw new Error("Invalid settlement lines");
       return lines.map((line: Record<string, unknown>) => {
