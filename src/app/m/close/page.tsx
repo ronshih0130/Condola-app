@@ -4,6 +4,7 @@ import { makeT } from "@/i18n";
 import { ErrorBanner, PageHeader } from "@/components/ui";
 import { CloseMonthSwitch, MonthCloseChecklist } from "@/components/v3/m/month-close";
 import { monthCloseReadiness } from "@/server/b3-month-close";
+import { readMonthLeft } from "@/server/report-left-over";
 import { can } from "@/server/perms";
 import { actionCloseMonth } from "@/server/auth-actions";
 import { taipeiToday } from "@/server/money";
@@ -23,6 +24,8 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
   const params = await searchParams;
   const month = params.month && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : taipeiToday().slice(0, 7);
   const checks = await monthCloseReadiness(session, month);
+  // MGT-228-AC10: only a line to read. Closing the month never asks for it.
+  const left = checks && can(session, "stmt.view") ? await readMonthLeft(session, month) : [];
   const utility = !checks || can(session, "stmt.view") ? await utilityReconciliation(session, month) : null;
   const copy = billingPreviewCopy(session.locale);
   const closed = checks ? null : await tx(session.userId, async (client) =>
@@ -52,7 +55,7 @@ export default async function ClosePage({ searchParams }: { searchParams: Promis
         <p className="small">{copy.billCaveat}</p>
         {utility.length === 0 ? <p>{copy.empty}</p> : <ul>{utility.map((row) => <li key={row.id}><strong>{row.property} · {row.unit}</strong> ({row.start} – {row.end}{checks ? "" : `, ${row.status}`}) {row.reconciliation ? <dl>{([[copy.storedBill,row.reconciliation.bill],[copy.tenant,row.reconciliation.tenant],[copy.owner,row.reconciliation.owner],[copy.publicPower,row.reconciliation.publicAmount],[copy.gap,row.reconciliation.gap],[copy.remainder,row.reconciliation.remainder],[copy.discrepancy,row.reconciliation.difference]] as const).map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{statementSignedMoney(value,row.currency,session.locale)}</dd></div>)}</dl> : <p role="alert">{copy.unknown}</p>}</li>)}</ul>}
       </section> : null}
-      {checks ? <MonthCloseChecklist checks={checks} month={month} today={taipeiToday().slice(0, 7)} locale={session.locale} action={actionCloseMonth} /> :
+      {checks ? <MonthCloseChecklist checks={checks} left={left} month={month} today={taipeiToday().slice(0, 7)} locale={session.locale} action={actionCloseMonth} /> :
       <form className="card pad" action={actionCloseMonth} style={{ maxWidth: 560 }}>
         <p className="small">{t("i_close_hint")}</p>
         {closed?.period_month ? <p className="small muted">{t("i_last_close", { month: closed.period_month.slice(0, 7) })}</p> : null}

@@ -698,7 +698,7 @@ async function pushFor(bound: { cid: string; linkId: string }, persona: Exclude<
  await db.query("UPDATE line_account_links SET is_friend=true WHERE id=$1", [bound.linkId]);
  const notification = (await db.query(`INSERT INTO notifications(org_id,recipient_contact_id,event_type,template_key,locale)
   VALUES($1,$2,$3,'local-test','en') RETURNING id`, [ORG_ID, bound.cid,
-  persona === 'vendor' ? 'vendor_time_confirmed' : 'ticket_status'])).rows[0].id;
+  persona === 'vendor' ? 'vendor_time_confirmed' : 'visit_proposed'])).rows[0].id;
  return { orgId: ORG_ID, notificationId: notification, claimId: randomUUID(), channelId: channel,
   persona, to: sub, identityPepper: pepper, messages: [{ type: "text", text: "local test" }] };
 }
