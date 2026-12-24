@@ -75,6 +75,8 @@ if(['correction','refund','r1-correction','r1-refund','accountant-refund','accou
 if(scenario==='accountant-correction')fixture.draftVersion=2;
 if(scenario?.startsWith('mgt170'))fixture.postLeaseElectricity=[{registrationId:'10000000-0000-4000-8000-000000000123',periodStart:'2026-12-01',periodEnd:'2026-12-20',amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false,state:'unbilled'}];
 if(scenario==='mgt170-two')fixture.lines.push({...fixture.lines[0],lineId:'10000000-0000-4000-8000-000000000124',category:'鑰匙'});
+// MGT-170-AC8: the next lease starts inside the period. Saving a line that carries the registration links it, as the server does.
+const hand=scenario==='mgt170-hand';if(hand)fixture.postLeaseElectricity[0].byHand=true;
 if(scenario==='mgt170-correction'){
  fixture.draftVersion=null;fixture.sentVersion=1;fixture.postLeaseElectricity[0].state='deducted';
  fixture.lines=[{...fixture.lines[0],category:'電費',amountMinor:'861',note:'12/1–12/20，210 度',sourceElectricityRegistrationId:fixture.postLeaseElectricity[0].registrationId}];
@@ -114,6 +116,10 @@ if(command.action==='refund'){if(window.response==='lost'){window.response='succ
 if(command.action==='addElectricity'){
   fixture.postLeaseElectricity[0].state='added';fixture.lines.push({lineId:crypto.randomUUID(),category:'電費',note:'12/1–12/20，210 度',amountMinor:'861',evidence:[],evidenceCount:0,sourceElectricityRegistrationId:command.form.registrationId});
   fixture.revision='3';return Response.json({ok:true,revision:'3'});
+}
+if(hand&&command.action==='saveDraft'&&window.response==='success')for(const row of command.lines)if(row.form.registrationId){
+ row.form.lineId=crypto.randomUUID();fixture.postLeaseElectricity[0].state='added';
+ fixture.lines.push({lineId:row.form.lineId,category:row.form.category,amountMinor:row.form.amountMinor,note:row.form.note,evidence:[],evidenceCount:0,sourceElectricityRegistrationId:row.form.registrationId});
 }
 if(command.action==='saveDraft'){if(scenario?.startsWith('mgt170')&&window.response==='success'){for(const row of command.lines){const line=fixture.lines.find(l=>l.lineId===row.form.lineId);if(line)line.amountMinor=row.form.amountMinor;}fixture.revision=String(Number(fixture.revision)+1);}const rows=command.lines.map((l,i)=>({clientId:l.clientId,result:['stale','unnamedStale'].includes(window.response)?{ok:false,reason:'stale',...(window.response==='stale'?{lastEditorName:'王怡君'}:{})}:window.response==='partial'&&i===1?{ok:false,reason:'failed'}:{ok:true,lineId:l.form.lineId??crypto.randomUUID(),settlementId:fixture.settlementId,revision:'2'}}));return Response.json({ok:window.response==='success',revision:'2',rows});}if(command.action==='send'){
  if(window.response==='sendStale')return Response.json({ok:false,reason:'stale',lastEditorName:'王怡君'});
@@ -763,5 +769,89 @@ for(const action of ['addElectricity','edit'] as const)for(const reason of ['sta
   await retry.click();
   if(action==='edit')await root.locator('input[inputmode=decimal]').waitFor({state:'detached'});
   else await root.getByText(R3MO_COPY.electricityAdded,{exact:true}).waitFor();
+ }
+});
+
+// MGT-170-AC8 (Design 2026-12-24): the next lease starts inside the period, so staff enter this tenant's part.
+const WHOLE='整段期間 NT$861・210 度 × NT$4.1', BY_METER='下一份租約在這段期間內開始，因此無法自動帶入。請依搬離日的電表度數，新增這位租客的電費扣款。',
+ BY_DAYS='下一份租約在這段期間內開始，因此無法自動帶入。請依這位租客的入住天數，新增電費扣款。', DONE='已新增電費扣款，金額為人工填寫。',
+ UNSPECIFIED='另有未指定期間的電費扣款，請確認是否已包含上列期間。', LOCKED='結算已送出，請按「更正」加入扣款。';
+const period=(n:number,more:Partial<NonNullable<R3moView['postLeaseElectricity']>[number]>={})=>({registrationId:`10000000-0000-4000-8000-00000000020${n}`,periodStart:`2026-1${n}-01`,periodEnd:`2026-1${n}-20`,amountMinor:'861',currency:'TWD',kwh:'210',rateMinor:'4.1',shared:false,state:'unbilled' as const,byHand:true as const,...more});
+const typed={...fixture.lines[0],lineId:'10000000-0000-4000-8000-000000000300',category:'電費',amountMinor:'420'};
+const page8=(view:Partial<R3moView>)=>{const runtime=globalThis as typeof globalThis & {React?:typeof React},previous=runtime.React;runtime.React=React;
+ try{return renderToStaticMarkup(<SettlementEditor leaseId={id} address="A" tenant="Tenant" owner={null} initial={{state:'ready',view:{...fixture,...view}}}/>);}finally{runtime.React=previous;}};
+const count=(html:string,text:string)=>html.split(text).length-1;
+test('MGT-170-AC8 row: the whole amount, the reason for its kind, one button; done says so and has none',()=>{
+ const meter=page8({postLeaseElectricity:[period(1)]});
+ for(const text of [WHOLE,BY_METER,'>新增電費扣款</button>','未列帳'])assert.ok(meter.includes(text),text);
+ for(const text of [BY_DAYS,DONE,'從押金扣'])assert.ok(!meter.includes(text),text);
+ const days=page8({postLeaseElectricity:[period(1,{shared:true,kwh:null,rateMinor:null})]});
+ assert.ok(days.includes(BY_DAYS)&&days.includes('整段期間 NT$861・分攤')&&!days.includes(BY_METER));
+ const linked=page8({postLeaseElectricity:[period(1,{state:'added'})],lines:[{...typed,sourceElectricityRegistrationId:period(1).registrationId}]});
+ assert.ok(linked.includes(DONE));for(const text of [BY_METER,'新增電費扣款</button>','未列帳','已加入扣款'])assert.ok(!linked.includes(text),text);
+ assert.ok(linked.includes('整段期間的電費為 NT$861，請只填寫這位租客的部分。'));assert.ok(!linked.includes('此金額高於'));
+ const above=page8({postLeaseElectricity:[period(1,{state:'added'})],lines:[{...typed,amountMinor:'862',sourceElectricityRegistrationId:period(1).registrationId}]});
+ assert.ok(above.includes('此金額高於整段期間的電費 NT$861，請確認是否正確。'));
+ const reader=page8({postLeaseElectricity:[period(1)],canEditTerms:false});assert.ok(reader.includes(BY_METER)&&!reader.includes('新增電費扣款</button>'));
+});
+test('MGT-170-AC8 a typed 電費 line without a period, one period listed: it is its deduction',()=>{
+ const html=page8({postLeaseElectricity:[period(1)],lines:[typed]});
+ assert.ok(html.includes(DONE));assert.ok(!html.includes('新增電費扣款</button>')&&!html.includes(UNSPECIFIED)&&!html.includes(BY_METER));
+});
+test('MGT-170-AC8 a typed 電費 line without a period, two listed: every open one keeps its button, one sentence below',()=>{
+ const html=page8({postLeaseElectricity:[period(1),period(2)],lines:[typed]});
+ assert.equal(count(html,'新增電費扣款</button>'),2);assert.equal(count(html,UNSPECIFIED),1);assert.ok(!html.includes(DONE));
+ assert.ok(html.indexOf(UNSPECIFIED)>html.lastIndexOf('新增電費扣款</button>'));
+});
+test('MGT-170-AC8 a period with 「從押金扣」 counts as listed, and keeps its button beside a typed line',()=>{
+ const html=page8({postLeaseElectricity:[period(1),period(2,{byHand:undefined})],lines:[typed]});
+ assert.equal(count(html,'新增電費扣款</button>'),1);assert.equal(count(html,'>從押金扣</button>'),1);assert.equal(count(html,UNSPECIFIED),1);
+ const alone=page8({postLeaseElectricity:[period(1,{byHand:undefined})],lines:[typed]});
+ assert.equal(count(alone,'>從押金扣</button>'),1);assert.ok(!alone.includes(UNSPECIFIED));
+});
+test('MGT-170-AC8 the sentence goes when no period is open or the typed line is gone, and never stops the sending',()=>{
+ const link=(n:number)=>({...typed,lineId:`10000000-0000-4000-8000-00000000030${n}`,sourceElectricityRegistrationId:period(n).registrationId});
+ assert.ok(!page8({postLeaseElectricity:[period(1,{state:'added'}),period(2,{state:'added'})],lines:[typed,link(1),link(2)]}).includes(UNSPECIFIED));
+ assert.ok(!page8({postLeaseElectricity:[period(1),period(2)]}).includes(UNSPECIFIED));
+ const html=page8({postLeaseElectricity:[period(1),period(2)],lines:[typed]});
+ assert.match(html,new RegExp(`<button class="r3mo-primary" type="button">${R3MO_COPY.sendAction}</button>`));
+});
+test('MGT-170-AC8 after sending an open period says to press 「更正」, a part names its amount',()=>{
+ const sent=page8({draftVersion:null,sentVersion:1,postLeaseElectricity:[period(1,{state:'sent_locked'})]});
+ assert.equal(count(sent,LOCKED),1);assert.ok(sent.includes(BY_METER)&&!sent.includes('新增電費扣款</button>'));
+ const part=page8({draftVersion:null,sentVersion:1,postLeaseElectricity:[period(1,{state:'deducted',deductedMinor:'420'})]});
+ assert.ok(part.includes('已用押金扣抵 NT$420')&&part.includes(DONE));
+});
+test('MGT-170-AC8 mounted: add by hand, empty amount refused, warning, tick for exactly this amount, removed again',{timeout:120000},async t=>{
+ const m=await mounted(t,'mgt170-hand');if(!m)return;
+ const {root}=m,amount=()=>root.locator('input[inputmode=decimal]').nth(1),above='此金額高於整段期間的電費 NT$861，請確認是否正確。';
+ const dialog=root.getByRole('dialog'),tick=dialog.getByRole('checkbox',{name:'我已確認電費扣款金額'}),send=dialog.getByRole('button',{name:R3MO_COPY.send,exact:true});
+ await m.click('新增電費扣款');assert.equal(await amount().inputValue(),'');
+ assert.equal(await root.getByRole('button',{name:'新增電費扣款',exact:true}).count(),0,'one line for one period');
+ await root.getByText(BY_METER,{exact:true}).waitFor();await root.getByText('整段期間的電費為 NT$861，請只填寫這位租客的部分。',{exact:true}).waitFor();
+ await m.click(R3MO_COPY.draft);await root.getByText('請填金額。').waitFor();assert.deepEqual(await m.calls(),[]);
+ await m.click(R3MO_COPY.sendAction);assert.equal(await dialog.count(),0);
+ await amount().fill('900');await root.getByText(above,{exact:true}).waitFor();
+ await m.click(R3MO_COPY.draft);await root.getByText(DONE,{exact:true}).waitFor();
+ const saved=(await m.calls())[0] as unknown as {lines:{form:Record<string,unknown>}[]};
+ assert.deepEqual(['category','amountMinor','note','registrationId'].map(k=>saved.lines[0].form[k]),['電費','900','12/1–12/20','10000000-0000-4000-8000-000000000123']);
+ await m.click(R3MO_COPY.sendAction);await dialog.getByText(above,{exact:true}).waitFor();assert.equal(await tick.isChecked(),false);assert.equal(await send.isEnabled(),false);
+ await tick.check();assert.equal(await send.isEnabled(),true);await dialog.getByRole('button',{name:'取消',exact:true}).click();
+ await amount().fill('950');await m.click(R3MO_COPY.sendAction);assert.equal(await tick.isChecked(),false,'a changed amount clears the tick');
+ await tick.check();await dialog.getByRole('button',{name:'取消',exact:true}).click();
+ // Removed: the reason and the button are back.
+ await root.getByRole('button',{name:R3MO_COPY.removeItem,exact:true}).nth(1).click();
+ await root.getByRole('button',{name:'新增電費扣款',exact:true}).waitFor();await root.getByText(BY_METER,{exact:true}).waitFor();
+});
+test('MGT-170-AC8 mounted: the confirmed amount goes with the sending; up to the registered amount nothing is asked',{timeout:120000},async t=>{
+ for(const value of ['900','861']){
+  const m=await mounted(t,'mgt170-hand');if(!m)return;const dialog=m.root.getByRole('dialog');
+  await m.click('新增電費扣款');await m.root.locator('input[inputmode=decimal]').nth(1).fill(value);await m.click(R3MO_COPY.sendAction);
+  assert.equal(await dialog.getByRole('checkbox').count(),value==='900'?1:0);
+  if(value==='900')await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button',{name:R3MO_COPY.send,exact:true}).click();await m.root.getByText('系統不會另外通知，請自行告知租客和屋主。').waitFor();
+  const sent=(await m.calls()).find(c=>c.action==='send') as unknown as {electricityChecked?:{lineId:string;amountMinor:string}[]};
+  assert.deepEqual(sent.electricityChecked?.map(x=>x.amountMinor),value==='900'?['900']:undefined);
+  if(value==='900')assert.match(sent.electricityChecked![0].lineId,/^[0-9a-f-]{36}$/);
  }
 });

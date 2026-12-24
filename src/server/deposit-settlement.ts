@@ -235,16 +235,20 @@ export async function addOrUpdateLine(input: Session, form: Target & DraftEdit, 
   }
 }
 
-/** MGT-170: all deduction terms are derived by the settlement writer under its lease lock. */
-export async function addPostLeaseElectricity(input:Session,form:Target & {registrationId:string},deps:Deps={}):Promise<DepositSettlementWriteResult> {
+/** MGT-170: all deduction terms are derived by the settlement writer under its lease lock. MGT-170-AC8: with `byHand`, staff entered the
+ * tenant's part of a period that can't be taken over; the writer keeps the link and checks everything else as before. */
+export async function addPostLeaseElectricity(input:Session,form:Target & {registrationId:string;byHand?:{category:string;amountMinor:string;note?:string|null}},deps:Deps={}):Promise<DepositSettlementWriteResult> {
   const guard = guardEffectiveSession(input, "pay.record");
   const session = await staffScope(await guard.catch(denied));
   if(!session)return {ok:false,reason:"forbidden"};
   if(!form||!uuid(form.requestId)||!uuid(form.leaseId)||!uuid(form.settlementId)||!uuid(form.registrationId)||!revisionText(form.expectedRevision))
     return {ok:false,reason:"invalid"};
+  const own=form.byHand,category=typeof own?.category==="string"?own.category.trim():"",note=typeof own?.note==="string"?own.note.trim():"";
+  if(own&&(!category||category.length>180||note.length>4000||!settlementMinor(own.amountMinor)||own.amountMinor==="0"))return {ok:false,reason:"invalid"};
   return call(session,`SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,
-    'add_electricity',$9::uuid,NULL,NULL,NULL,NULL,NULL) AS result`,
-    [session.orgId,session.liveOrgId,session.environment,session.sessionId,form.requestId,form.leaseId,form.settlementId,form.expectedRevision,form.registrationId],"edit",deps,form);
+    'add_electricity',$9::uuid,$10::text,$11::bigint,$12::text,NULL,NULL) AS result`,
+    [session.orgId,session.liveOrgId,session.environment,session.sessionId,form.requestId,form.leaseId,form.settlementId,form.expectedRevision,form.registrationId,
+      own?category:null,own?own.amountMinor:null,own?note:null],"edit",deps,form);
 }
 
 /** MGT-107-AC7 / MGT-131-AC6: attach verified evidence to one live draft line. */

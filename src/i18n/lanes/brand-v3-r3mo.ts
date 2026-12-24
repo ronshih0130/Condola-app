@@ -5,6 +5,15 @@ export const R3MO_COPY = {
   electricityCalculation: 'NT${金額}・{n} 度 × NT${單價}', electricityShared: '分攤', electricityCategory: '電費',
   electricityNote: '{起}–{迄}，{n} 度', electricitySharedNote: '{起}–{迄}，分攤',
   electricitySentLocked: '結算已送出，請按「更正」加入扣款。', electricityAdd: '從押金扣', electricityAdded: '已加入扣款', electricityDeducted: '已用押金扣抵',
+  // MGT-170-AC8 (adopted 2026-12-24): the next lease starts inside the period, so staff enter this tenant's part.
+  electricityWhole: '整段期間 {金額}',
+  electricityByMeter: '下一份租約在這段期間內開始，因此無法自動帶入。請依搬離日的電表度數，新增這位租客的電費扣款。',
+  electricityByDays: '下一份租約在這段期間內開始，因此無法自動帶入。請依這位租客的入住天數，新增電費扣款。',
+  electricityAddByHand: '新增電費扣款', electricityByHandAdded: '已新增電費扣款，金額為人工填寫。',
+  electricityOnlyPart: '整段期間的電費為 {金額}，請只填寫這位租客的部分。',
+  electricityAbove: '此金額高於整段期間的電費 {金額}，請確認是否正確。', electricityChecked: '我已確認電費扣款金額',
+  electricityUnspecified: '另有未指定期間的電費扣款，請確認是否已包含上列期間。',
+  electricityPart: '已用押金扣抵 {金額}',
   upload: '上傳照片或檔案', uploadingFile: '上傳中…', removeFile: '移除此檔案', removedFile: '已移除檔案', undo: '復原',
   pick: '從點交照片選取', pickTitle: '選取點交照片', pickAdd: '加入 {n} 張', pickEmpty: '本次退租點交沒有照片。',
   correct: '更正', cancelCorrection: '取消更正', history: '更正紀錄', deleted: '已刪除',
@@ -53,4 +62,13 @@ export type R3moCopyKey = keyof typeof R3MO_COPY;
 export type R3moMessage = { key: R3moCopyKey; params?: Record<string, string | number> };
 
 /** MGT-107 approved removal copy (Design 2026-12-07). */
-export const R3MO_ELECTRICITY_EN = { removeItem: 'Remove item' } as const;
+export const R3MO_ELECTRICITY_EN = { removeItem: 'Remove item',
+  electricityWhole: '{金額} for the whole period',
+  electricityByMeter: "The next lease starts during this period, so it can't be filled in automatically. Please add this tenant's electricity from the meter reading on the move-out day.",
+  electricityByDays: "The next lease starts during this period, so it can't be filled in automatically. Please add this tenant's electricity for the days they lived here.",
+  electricityAddByHand: 'Add electricity deduction', electricityByHandAdded: 'Electricity deduction added, with an amount entered by hand.',
+  electricityOnlyPart: "Electricity for the whole period is {金額}. Please enter only this tenant's part.",
+  electricityAbove: 'This is more than the {金額} registered for the whole period. Please check it.', electricityChecked: "I've checked the electricity deduction",
+  electricityUnspecified: 'There is also an electricity deduction without a period. Please check whether it already covers the periods above.',
+  electricityPart: '{金額} taken from the deposit',
+} as const;

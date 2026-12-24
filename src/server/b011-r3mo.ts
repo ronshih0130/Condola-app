@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { fullBillEnabledForOrg } from './j32-full-bill-preview';
 import { readReceipts } from './b011-receipts';
-import { projectR3mo } from './b011-r3mo-projection';
+import { projectDraftElectricity, projectR3mo } from './b011-r3mo-projection';
+import { linesAboveRegistered } from '../lib/r3mo-electricity';
 import { brandV3EnabledForOrg } from './brand-v3';
 import { svc } from './db';
 import { guardEffectiveSession } from './b017-custom-role-governance';
@@ -26,12 +27,15 @@ export type R3moCommand =
  | { action: 'prepareRefundProof'; form: Form<typeof proof.prepareRefundProofUpload> }
  | { action: 'prepareUpload'; form: Form<typeof ev.prepareSettlementEvidenceUpload> }
  | { action: 'picker'; form: Form<typeof ev.settlementHandoverEvidencePicker> }
- | { action: 'send'; form: Form<typeof ds.finalizeSettlement>; uploadsPending: boolean; notReceived?: boolean }
+ | { action: 'send'; form: Form<typeof ds.finalizeSettlement>; uploadsPending: boolean; notReceived?: boolean; electricityChecked?: ElectricityChecked }
  | { action: 'refund'; form: Form<typeof ds.recordPayment> }
  | { action: 'topup'; form: Form<typeof recordDepositTopup> }
- | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'begin_correction' | 'cancel_correction' }> }> };
+ | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'begin_correction' | 'cancel_correction' }>
+     /** MGT-170-AC8: a new line for this registered period, with an amount entered by staff. */ & { registrationId?: string } }> };
+/** MGT-170-AC8: the lines above the registered electricity that staff ticked in the confirmation, with the amounts they saw. */
+export type ElectricityChecked = { lineId: string; amountMinor: string }[];
 export type R3moCode = ds.SettlementFailure | 'stale' | 'over_refund' | 'off' | 'unavailable'
- | 'uploads_pending' | 'deposit_unrecorded' | 'deposit_source_unavailable' | 'not_attempted' | 'upload_type' | 'upload_size' | 'partial_save';
+ | 'uploads_pending' | 'deposit_unrecorded' | 'electricity_unchecked' | 'deposit_source_unavailable' | 'not_attempted' | 'upload_type' | 'upload_size' | 'partial_save';
 export type R3moFailure = { ok: false; reason: R3moCode; message?: R3moMessage; fields?: Partial<Record<'category'|'amountMinor',R3moMessage>> };
 export type R3moResult = (ds.DepositSettlementWriteResult | ds.RefundResult | Awaited<ReturnType<typeof recordDepositTopup>> | R3moFailure) & { message?: R3moMessage };
 /** A missing MF-2 source is distinct from an authoritative empty list. Never supplied by request input. */
@@ -135,7 +139,11 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
    }
    for (const row of command.lines) {
     if (stopped) { rows.push({ clientId: row.clientId, result: failure('not_attempted') }); continue; }
-    const result = validateLine(row.form) ?? await (g.edit ?? ds.addOrUpdateLine)(s, { ...row.form, expectedRevision: revision ?? row.form.expectedRevision }, deps);
+    const { registrationId, ...form } = { ...row.form, expectedRevision: revision ?? row.form.expectedRevision };
+    const result = validateLine(form) ?? (registrationId !== undefined && form.op === 'save_line' && !form.lineId
+     ? await (g.addElectricity ?? ds.addPostLeaseElectricity)(s, { requestId: form.requestId, leaseId: form.leaseId, settlementId: form.settlementId, expectedRevision: form.expectedRevision,
+      registrationId, byHand: { category: form.category, amountMinor: form.amountMinor, note: form.note } }, deps)
+     : await (g.edit ?? ds.addOrUpdateLine)(s, form, deps));
     rows.push({ clientId: row.clientId, result: mapped(result), ...(!result.ok ? {message:{key:'lineFailed'} as R3moMessage} : {}) });
     if (result.ok) revision = result.revision; else stopped = true;
    }
@@ -171,11 +179,15 @@ export async function r3moAction(input: Session, readInput: () => Promise<R3moCo
     return { ok: true, items: await (g.picker ?? ev.settlementHandoverEvidencePicker)(s, command.form, deps) };
    case 'send':
     if (command.uploadsPending !== false) return { ...failure('uploads_pending'), message: { key: 'uploading' } satisfies R3moMessage };
-    // MGT-168-AC11: with an agreed deposit and nothing received, only staff who said so send it. The sent NT$0 is the record.
-    if (command.notReceived !== true && command.form.expectedDepositMinor === '0') {
+    {
      const read = await (g.view ?? ds.depositSettlementView)(s, command.form.leaseId, deps);
      if (read.state !== 'ready') return failure('failed');
-     if (/^[1-9]/.test(String(read.view.agreedDepositMinor ?? ''))) return failure('deposit_unrecorded');
+     // MGT-168-AC11: with an agreed deposit and nothing received, only staff who said so send it. The sent NT$0 is the record.
+     if (command.notReceived !== true && command.form.expectedDepositMinor === '0' && /^[1-9]/.test(String(read.view.agreedDepositMinor ?? ''))) return failure('deposit_unrecorded');
+     // MGT-170-AC8: more than was registered is sent only with the tick for exactly this amount. The settlement can't change between this
+     // read and the send: the send refuses every revision but the one the form was read at.
+     const checked = Array.isArray(command.electricityChecked) ? command.electricityChecked : [], electricity = projectDraftElectricity(read.view);
+     if (linesAboveRegistered(electricity.lines, electricity.rows).some(l => !checked.some(x => x?.lineId === l.lineId && x.amountMinor === l.amountMinor))) return failure('electricity_unchecked');
     }
     return mapped(await (g.send ?? ds.finalizeSettlement)(s, command.form, deps));
    case 'refund': {
