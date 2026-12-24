@@ -141,7 +141,7 @@ function projectRooms(facts:RoomFact[],o:Options,kind:ListKind,callingCode:strin
     // Same facts as the property page: the shown owner and the shown address (MGT-173-AC3, audit P-4).
     const missing=missingPropertyItems(rows,id,head.moneyMissing,!head.owner,head.address!=="").length;
     const status=propertyListTurn(rows,projection,extra,missing);
-    return {id,name:head.propertyName,place:head.address,owner:head.owner,occupied:rows.filter(r=>r.leaseStatus==="active").length,rooms:rows.length,turn:status.turn,status:status.urgency?.kind??(status.vacant?"vacant":status.turn==="waiting"?(projection.rows.some(r=>r.invite?.state==="pending")?"invited":"pending_signature"):"occupied")};
+    return {id,name:head.propertyName,place:head.address,owner:head.owner,occupied:rows.filter(r=>r.leaseStatus==="active" && r.occupied).length,rooms:rows.length,turn:status.turn,status:status.urgency?.kind??(status.vacant?"vacant":status.turn==="waiting"?(projection.rows.some(r=>r.invite?.state==="pending")?"invited":"pending_signature"):"occupied")};
   });
 }
 export function leaseFactsSql(o:Options) {

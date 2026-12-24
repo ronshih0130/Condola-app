@@ -12,8 +12,9 @@ import { brandV3EnabledForOrg } from "@/server/brand-v3";
 import { can } from "@/server/perms";
 import { s3StatementRows, statementServicePeriod, statementSignedMoney, statementUnitPrice } from "@/server/statement-format";
 import { billingPreviewCopy, billingPreviewExceptions } from "@/i18n/billing-preview";
-import { calculatedTerms, chargeName, statementLines } from "@/server/statement-groups";
+import { calculatedTerms, statementLines } from "@/server/statement-groups";
 import { statementPreview } from "@/server/statement-preview";
+import { reportChargeRows } from "@/server/report-charge-rows";
 import { previewEarlierReport } from "@/server/owner-report-check";
 import { monthCloseCopy } from "@/i18n/lanes/brand-v3-close";
 import { monthLabel } from "@/components/v3/m/month-close";
@@ -27,7 +28,7 @@ export const dynamic = "force-dynamic";
 // R1-STMT-ONE uses the same two columns and negative typography as StatementDocument.
 function PreviewTable({ rows, amountLabel }: {
   amountLabel?: string;
-  rows: { key: string; label: React.ReactNode; amount: string; affectsBalance?: boolean }[];
+  rows: { key: string; label: React.ReactNode; amount: string; under?: string; affectsBalance?: boolean }[];
 }) {
   return <table className="t"><tbody>{rows.map(line => (
     <tr key={line.key} className={line.affectsBalance === false ? "muted" : undefined}>
@@ -35,6 +36,7 @@ function PreviewTable({ rows, amountLabel }: {
       <td className="num">
         {amountLabel && <div className="small muted">{amountLabel}</div>}
         {line.amount.startsWith("−") ? <span className="amount-neg">{line.amount}</span> : line.amount}
+        {line.under && <div className="small muted"><span className="v3-finance-value">{line.under}</span></div>}
       </td>
     </tr>
   ))}</tbody></table>;
@@ -125,9 +127,8 @@ function StatementAmounts({ preview, locale, v3 }: {
     { key: "residual", label: exceptions.residual, amount: statementSignedMoney(preview.payments.reduce((sum,p) => sum+p.unallocated+p.allocations.reduce((subtotal,a) => subtotal+a.residual,BigInt(0)),BigInt(0)),preview.currency,locale) },
   ];
   const charges = preview.payments.flatMap(p => p.allocations.flatMap(a => a.lines.map(line => ({
-    key: `${a.id}:${line.id}`, description: v3 ? chargeName(line, locale) : line.description, quantity: line.quantity,
-    period: (v3 ? statementServicePeriod(line.service_period) : line.service_period) ?? copy.pending,
-    unit: v3 ? statementUnitPrice(line.unit_amount_minor, preview.currency, locale) : line.unit_amount_minor,
+    key: `${a.id}:${line.id}`, description: line.description, quantity: line.quantity,
+    period: line.service_period ?? copy.pending, unit: line.unit_amount_minor,
     amount: statementSignedMoney(line.amount_minor, preview.currency, locale),
   }))));
   return <div data-testid="statement-amount-preview" className={v3 ? "v3-statement-preview" : undefined}>
@@ -148,12 +149,13 @@ function StatementAmounts({ preview, locale, v3 }: {
       {excluded.map(p => <p key={p.key}>{p.label}{sep}{p.amount}</p>)}
     </>}
     <h3>{copy.partial}</h3>
-    {v3 ? <PreviewTable amountLabel={copy.amount} rows={charges.map(line => ({
-      key: line.key,
-      label: <>{line.description}
-        <div className="small muted">{copy.service}{sep}{line.period} · {copy.quantity}{sep}{line.quantity} · <span className="v3-finance-value">{copy.unit}{sep}{line.unit}</span></div>
+    {v3 ? <PreviewTable amountLabel={copy.amount} rows={reportChargeRows(preview.payments, preview.homes, locale).map(({ key, name, line, received, bill }) => ({
+      key,
+      label: <>{name}
+        <div className="small muted">{copy.service}{sep}{statementServicePeriod(line.service_period) ?? copy.pending} · {copy.quantity}{sep}{line.quantity} · <span className="v3-finance-value">{copy.unit}{sep}{statementUnitPrice(line.unit_amount_minor, preview.currency, locale)}</span></div>
       </>,
-      amount: line.amount,
+      amount: statementSignedMoney(received, preview.currency, locale),
+      under: bill === null ? undefined : copy.bill.replace("{amount}", statementSignedMoney(bill, preview.currency, locale)),
     }))} /> : <ul>{charges.map(line => <li key={line.key}>
       {line.description} · {copy.service}{sep}{line.period} · {copy.quantity}{sep}{line.quantity} · {copy.unit}{sep}{line.unit} · {copy.amount}{sep}{line.amount}
     </li>)}</ul>}

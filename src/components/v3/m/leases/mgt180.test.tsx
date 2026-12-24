@@ -88,6 +88,22 @@ test("MGT-180-AC1 line 1: first match wins, imported leases skip 4–7", () => {
   assert.equal(one({ esign: "imported" }, "lead", [{ contactId: "c1", name: "陳怡君" }])?.kind, "active", "MGT180_AC1_L1_IMPORTED_SKIPS_4_7");
 });
 
+// Words: hub partner-walk-words-1224.md, part 4. The fixture's today is 2026-06-15.
+test("lease heading after a move-out is recorded: moved out, or moves out on that day, never the lease's old end date", () => {
+  const day = lease().propertyToday, tenants = [{ name: "陳怡君" }], notJoined = [{ contactId: "c1", name: "陳怡君" }];
+  const one = (over: Partial<Mgt180Lease>, waiting: typeof notJoined = []) => mgt180LineOne({ lease: lease(over), tenants, signingLead: null, notJoined: waiting });
+  const add = (n: number) => new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10);
+  const left = add(-1);
+  assert.deepEqual(one({ movedOutOn: left }), { kind: "ended", text: `{姓名}已於 ${left} 搬離{房間}。` });
+  for (const date of [day, add(1), add(40)]) assert.deepEqual(one({ movedOutOn: date }), { kind: "active", text: `{姓名}住{房間}，預定 ${date} 搬離。` }, "the day itself is still to come");
+  assert.equal(one({ movedOutOn: left, endDate: add(-30) })?.text, `{姓名}已於 ${left} 搬離{房間}。`, "after the end date too");
+  assert.equal(one({ movedOutOn: add(3), endDate: add(-30) })?.text, `{姓名}住{房間}，預定 ${add(3)} 搬離。`);
+  assert.equal(one({ movedOutOn: left, endDate: null })?.kind, "ended", "and without an end date");
+  assert.equal(one({ movedOutOn: left }, notJoined)?.kind, "ended", "who has left isn't asked to join");
+  assert.equal(one({ movedOutOn: add(3) }, notJoined)?.kind, "notJoined");
+  assert.equal(one({ status: "ended", movedOutOn: left })?.text, `{姓名}已於 ${left} 搬離{房間}。`);
+});
+
 test("MGT-180-AC1 line 2: active only, overdue > reported > invite > renewal, earliest month, P-ACC has no item 3", () => {
   const two = (over: Partial<Parameters<typeof mgt180LineTwo>[0]> = {}) => mgt180LineTwo({ leaseId: LEASE, role: "manager", room: "A 房", lease: lease(),
     bills: [], failedInvites: [], renewal: null, ...over });

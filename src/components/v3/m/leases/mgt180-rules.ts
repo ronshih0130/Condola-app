@@ -78,12 +78,16 @@ export function mgt180LineOne(input: { lease: Pick<Mgt180Lease, "status" | "esig
     const date = lease.movedOutOn ?? lease.endDate;
     return name && date ? { kind: "ended", text: mgt174Copy.former.replace("{單位}", "{房間}").replace("{date}", date) } : null;
   }
+  // A recorded move-out says more than the lease's end date. The day itself is still to come, as for the bills.
+  const movedOut = lease.status === "active" ? lease.movedOutOn : null;
+  if (name && movedOut && movedOut < lease.propertyToday) return { kind: "ended", text: mgt174Copy.former.replace("{單位}", "{房間}").replace("{date}", movedOut) };
   if (!imported) {
     if (signingLead) return { kind: "signing", text: signingLead };
     if (notJoined.length === 1) return { kind: "notJoined", text: inviteCardCopy("zh-TW").notJoined.replace("{name}", "{姓名}"), who: notJoined[0] };
     if (notJoined.length > 1) return { kind: "notJoined", text: mgt180Copy.notJoinedMany.replace("{n}", String(notJoined.length)) };
     if (lease.status === "draft") return { kind: tenants.length ? "notSent" : "noTenant", text: tenants.length ? mgt180Copy.notSent : mgt180Copy.noTenant };
   }
+  if (name && movedOut) return { kind: "active", text: mgt180Copy.movesOut.replace("{date}", movedOut) };
   if (lease.status !== "active" || !name || !lease.endDate) return null;
   if (lease.startDate && lease.startDate > lease.propertyToday) return { kind: "future", text: mgt174Copy.future.replace("{單位}", "{房間}").replace("{date}", lease.startDate) };
   if (lease.endDate < lease.propertyToday) return { kind: "activePast", text: mgt180Copy.activePast.replace("{date}", lease.endDate) };

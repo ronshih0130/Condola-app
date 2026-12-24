@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import { dictionary, makeT } from "@/i18n";
 import { receiptAction } from "./b011-receipts";
-import { query } from "./db";
+import { query, tx } from "./db";
 import { addOrUpdateLine, finalizeSettlement, openSettlement } from "./deposit-settlement";
 import { generateStatement, recordPayment, reversePayment } from "./domain";
 import { formatDate } from "./format";
@@ -17,6 +17,7 @@ import { ownerStatementRentPayments } from "./owner-rent-payments";
 import { statementPdfForSession } from "./pdf-download";
 import { statementDetail, statementPdfSource } from "./queries";
 import type * as grouping from "./statement-groups";
+import { calculateStatement } from "./statement-calculation";
 import { statementPreview } from "./statement-preview";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
@@ -233,4 +234,23 @@ test("MGT-213-AC1: a company without Brand 3.0 keeps its PDF", async () => {
   await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v3":false}'::jsonb WHERE id=$1`, [ORG_ID]);
   try { assert.deepEqual(await headings(), [[makeT("zh-TW")("pdf_lines"), "Synthetic rule", "Synthetic plain"]]); }
   finally { await query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v3":true}'::jsonb WHERE id=$1`, [ORG_ID]); }
+});
+
+test("the staff's list of recorded charges: the preview knows each home and what was received, and the report that is issued is the calculation's alone", async () => {
+  const month = await monthsBack(1), home = await letHome("Synthetic partly", month);
+  await pay(home.lease, 6000, `${month}-10`); await pay(home.lease, 1500, `${month}-20`);
+  const preview = await statementPreview(staff, home.owner.id, month);
+  assert.ok(preview);
+  // Loaded here, so that this file also runs on code from before the change.
+  const { reportChargeRows } = await import("./report-charge-rows");
+  const rows = reportChargeRows(preview.payments, preview.homes, "zh-TW");
+  assert.deepEqual(rows.map(row => [row.name, row.received, row.bill]), [600000, 150000].map(received => [`Synthetic partly 1F A・${Number(month.slice(5))} 月租金`, BigInt(received), BigInt(1000000)]));
+  assert.equal(rows.reduce((sum, row) => sum + row.received, BigInt(0)), preview.rent);
+  // Nothing of it is in the calculation: same fingerprint, so the owner's report and its PDF store and show what they did.
+  const calculation = await tx(staff.userId, client => calculateStatement(client, ORG_ID, home.owner.id, month), { orgId: ORG_ID, environment: "live" });
+  assert.equal(preview.fingerprint, calculation.fingerprint);
+  assert.ok(!("homes" in calculation));
+  const id = await issue(home.owner.id, month);
+  const detail = JSON.stringify((await query("SELECT detail FROM app.owner_statement_details WHERE statement_id=$1", [id])).rows);
+  assert.doesNotMatch(detail, /Synthetic partly 1F A|"homes"/);
 });

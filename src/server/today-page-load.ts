@@ -18,6 +18,7 @@ import { readTodaySignings } from "./esign/today-reads";
 import { readLeaseSteps } from "./today-lease-steps";
 import { isMoveOutNoticeGloballyEnabled, moveOutNoticeAdmitted } from "./move-out-notice";
 import { requireOrgScope } from "./org-guard";
+import { RENTED_LEASE_SQL } from "./property-occupancy";
 import { PageConnection } from "./page-connection";
 import { can } from "./perms";
 import { dashboard } from "./queries";
@@ -119,9 +120,9 @@ const INTERIM_SQL = `SELECT
      WHERE r.org_id = $1 AND r.archived_at IS NULL AND u.archived_at IS NULL AND u.rental_mode = 'by_room')
    + (SELECT count(*) FROM units u WHERE u.org_id = $1 AND u.archived_at IS NULL AND u.rental_mode = 'whole_unit'))::int AS rooms,
   ((SELECT count(DISTINCT l.target_room_id) FROM leases l JOIN rooms r ON r.id = l.target_room_id JOIN units u ON u.id = r.unit_id
-     WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'by_room')
+     WHERE l.org_id = $1 AND ${RENTED_LEASE_SQL} AND u.rental_mode = 'by_room')
    + (SELECT count(DISTINCT l.target_unit_id) FROM leases l JOIN units u ON u.id = l.target_unit_id
-     WHERE l.org_id = $1 AND l.status IN ('pending_signature','active') AND u.rental_mode = 'whole_unit'))::int AS occupied`;
+     WHERE l.org_id = $1 AND ${RENTED_LEASE_SQL} AND u.rental_mode = 'whole_unit'))::int AS occupied`;
 /** The one-row answers in one statement. $1 org, $2 now (null = the database clock), $3 to $6 which are asked, $7 the repairs
  * whose titles are asked (null = none). */
 const NUMBERS_SQL = `SELECT
@@ -130,6 +131,7 @@ const NUMBERS_SQL = `SELECT
   CASE WHEN $5::boolean THEN (SELECT to_jsonb(x) FROM (${TODAY_REPLY_SQL_FOR_TEST}) x) END AS reply,
   CASE WHEN $6::boolean THEN (SELECT to_jsonb(x) FROM (${INTERIM_SQL}) x) END AS interim,
   CASE WHEN $7::uuid[] IS NOT NULL THEN (SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM (${repairFactsSql("$1", "$7")}) x) END AS repairs`;
+export const INTERIM_SQL_FOR_TEST = INTERIM_SQL;
 type Numbers = {
   bank: { count: number; oldestMonth: string | null; since: string | null } | null; monthClose: MonthCloseSqlRow | null;
   reply: { threads: number; oldest: string | null; onlyThread: string | null } | null; interim: { tickets: number; rooms: number; occupied: number } | null;
