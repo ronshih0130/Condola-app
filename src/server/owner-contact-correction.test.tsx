@@ -326,19 +326,20 @@ test("PLT-74-AC7 the page of an owner who joined with LINE offers no invitation,
     "@/server/owner-contact-actions": { actionCorrectOwner: () => assert.fail("unexpected submit") },
     "@/components/owner-form": { OwnerForm: () => null },
     "@/components/owner-contact": { OwnerInviteArea: (props: { children?: React.ReactNode }) => <>{props.children}</> },
-    "@/components/portal-resend-entry": { PortalResendEntry: () => null },
+    "@/components/portal-resend-entry": { PortalResendEntry: () => <b>resend</b> },
     "@/components/portal-invite-button": { PortalInviteButton: (props: Record<string, unknown>) => { seen.push(props); return <i>{props.activated ? "active" : "copy"}</i>; } },
     "@/components/v3/m/invite-card": { InviteCardV3: () => <i>invite</i> },
     "@/components/v3/m/join-card": { JoinCardV3: () => <i>joined</i> },
     "@/components/ui": { PageHeader: () => null, ErrorBanner: () => null },
   }) as typeof import("../app/m/owners/[id]/page");
-  const shown = async () => /<i>(\w+)<\/i>/.exec(renderToStaticMarkup(await page.default({ params: Promise.resolve({ id }), searchParams: Promise.resolve({}) })))?.[1];
+  // A link that staff made while the page still said otherwise can be open: it isn't sent again either.
+  const shown = async () => [...renderToStaticMarkup(await page.default({ params: Promise.resolve({ id }), searchParams: Promise.resolve({}) })).matchAll(/<[ib]>(\w+)</g)].map(found => found[1]).join(" ");
   assert.equal(await shown(), "joined");
   language = "en";
   assert.equal(await shown(), "active", "the English page has no join card, and no button to invite either");
   state = "none";
   assert.equal(await shown(), "invite");
   brand = false;
-  assert.equal(await shown(), "copy", "the older design is as it was");
+  assert.equal(await shown(), "copy resend", "the older design is as it was");
   assert.equal(seen.length, 2);
 });

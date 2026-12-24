@@ -119,7 +119,7 @@ export default async function EditOwnerPage({
           ) : staffInviter ? (
             <PortalInviteButton key={owner.id} kind="owner" contactId={owner.id} activated={activated} reinviting={inviteArea.withdrawn} />
           ) : null}
-          <PortalResendEntry session={session} kind="owner" contactId={owner.id} />
+          {card?.state !== "joined" && <PortalResendEntry session={session} kind="owner" contactId={owner.id} />}
         </OwnerInviteArea>
         <OwnerForm
           key={owner.id}

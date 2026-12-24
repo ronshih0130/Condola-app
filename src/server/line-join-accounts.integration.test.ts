@@ -762,7 +762,7 @@ test("PLT-74-AC7 an owner who joined with LINE alone has joined on the staff pag
  const late = await newOwner();
  await db.query("UPDATE invitations SET created_at=now()-interval '9 days',expires_at=now()-interval '2 days' WHERE id=$1", [late.id]);
  assert.deepEqual(await staffCard(late.contact), { state: "none", lapsed: true });
- // Connected for messages only, without any invitation accepted.
+ // An account on the record, without any invitation accepted.
  const messages = await newOwner(null);
  await db.query("UPDATE invitations SET status='revoked' WHERE id=$1", [messages.id]);
  await db.query("UPDATE contacts SET user_id=$2 WHERE id=$1", [messages.contact, (await account(null)).user]);
