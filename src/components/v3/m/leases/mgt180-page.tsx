@@ -386,11 +386,10 @@ async function Summary({ viewer, id, query, lease, tenants, role, cards, joined,
     </section>;
   const idv = idCheck && !idCheck.ready && <IdvCard check={idCheck} toast={idvToast} />;
   // 4.0: what has to be done first, then the terms, the people and the record of signing. An invitation comes before the terms
-  // while the lease waits for somebody to join; the links that lead to it find the signing card when it stands there.
+  // while the lease waits for somebody to join; the links that lead to it end at the signing card when it stands there.
   if (v4) return <div className="b4-lease-body" data-testid="mgt180-summary" data-headline={v4.headline || undefined}>
     {banner && <div className="b4-keep">{banner}</div>}
-    {signingTop && slot}
-    {!invites && v4.inRow.length > 0 && <span id="tenant-invite"><InviteLanding /></span>}
+    {signingTop && (!invites && v4.inRow.length > 0 ? <div id="tenant-invite"><InviteLanding />{slot}</div> : slot)}
     {invites}
     {idv && <div className="b4-keep">{idv}</div>}
     <LeaseTermsV4 id={id} lease={lease} lessor={lessor} room={room} edit={!!editable || !!lease.correction} locked={terms.locked} depositTab={depositTab} editing={editingForm} />

@@ -16,8 +16,9 @@ export type EsignCardProps = { leaseId: string; role: OrgRole | null; view: Sign
   signerHref?: string; paperEntry?: ReactNode; onPaper?: () => void;
   /** MGT-158-AC26: the org-local 匯入日 (YYYY-MM-DD) of an imported lease; null/absent for any other lease. */
   imported?: string | null;
-  /** Brand 4.0: the long form opens in a panel; `headline`: the page heading already says the sentence of this card. */
-  v4?: { headline: boolean } };
+  /** Brand 4.0: the long form opens in a panel; `headline`: the page heading already says the sentence of this card;
+   * `inRow`: tenants whose invitation stands only in their row here. */
+  v4?: { headline: boolean; inRow?: string[] } };
 
 // Re-exported for the paper card (a client module that already depends on this one).
 export { importedSigningShown } from "./esign-model";
@@ -143,7 +144,7 @@ function SigningController({ leaseId, role, view, data, log, send, step, invitat
   return <section id="esign" className="v3-esign" data-testid="esign-v3" aria-label={c.title}><h2>{c.title}</h2>
     {view.mode === "online" && view.state === "voided" && <p className="v3-esign-note">{c.voided}</p>}
     {v4 ? <>
-      {unsent || view.mode === "online" && view.state === "expired" ? <SendSheet label={unsent ? c.send : c.resend} title={c.send} close={c.close} busy={busy}>{sendForm()}</SendSheet> : null}
+      {unsent || view.mode === "online" && view.state === "expired" ? <SendSheet label={unsent ? c.send : c.resend} title={c.send} close={c.close} busy={busy} alert={error}>{sendForm()}</SendSheet> : null}
       {unsent ? paperEntry : status}
     </> : editing ? sendForm(paperEntry) : status}
     {!editing && view.mode === "online" && view.state === "expired" && paperEntry}

@@ -45,12 +45,12 @@ async function loadSigningCard(session: Session, leaseId: string, paper: Paramet
       const card = s.role === "tenant" ? tenants?.find(t => t.contactId === s.contactId)?.data
         : s.role === "owner" ? await inviteCardV3(session, { kind: "owner", contactId: s.contactId! }) : null;
       if (!card || card.state === "joined") continue;
-      const kind = s.role === "owner" ? "owner" : "tenant";
-      const invitation = <InviteCardV3 key={`${kind}:${s.contactId}`} inline whole={v4 && kind === "tenant" ? true : undefined} kind={kind} contactId={s.contactId!}
+      const kind = s.role === "owner" ? "owner" : "tenant", only = kind === "tenant" && !!v4?.inRow?.includes(s.contactId!);
+      const invitation = <InviteCardV3 key={`${kind}:${s.contactId}`} inline whole={only || undefined} kind={kind} contactId={s.contactId!}
         leaseId={leaseId} title={kind === "tenant" ? inviteCardCopy(session.locale).tenantTitle.replace("{name}", s.name) : inviteCardCopy(session.locale).ownerTitle}
         name={s.name} data={card} requestId={randomUUID()} locale={session.locale} />;
       // 4.0 has no second card, so the links to one tenant's invitation end here.
-      signerInvitations[`${s.role}:${s.contactId}`] = v4 && kind === "tenant" ? <div id={`tenant-invite-${s.contactId}`} className="v3-invite-inline">{invitation}</div> : invitation;
+      signerInvitations[`${s.role}:${s.contactId}`] = only ? <div id={`tenant-invite-${s.contactId}`} className="v3-invite-inline">{invitation}</div> : invitation;
     }
   }
   const electronic: EsignCardProps = { leaseId, role: session.role, view, data, log, locale: session.locale, calendar: session.calendar,
