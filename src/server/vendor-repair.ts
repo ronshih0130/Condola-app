@@ -50,6 +50,9 @@ import {
   displayVendorPhone,
   hashVendorToken,
   newVendorToken,
+  booksWhatIsSaved,
+  reportedCostStands,
+  type ReportedCost,
   confirmableTicket,
   openAgainAfterReport,
   reportableTicket,
@@ -119,6 +122,8 @@ type TicketRow = {
   property_currency: string;
   expense_id: string | null;
   assigned_vendor_contact_id: string | null;
+  final_cost_minor: string | null;
+  cost_bearer: string;
 };
 
 export type VendorChoice = {
@@ -143,6 +148,10 @@ export type VendorDispatchView = {
   unreachable?: boolean;
   reported: boolean;
   reportedCost: string | null;
+  /** Whether 「確認並記入屋主支出」 may be offered, and if not, why. */
+  cost: ReportedCost;
+  savedPayer: string;
+  savedCost: string | null;
   confirmed: boolean;
   revoked: boolean;
   expenseId: string | null;
@@ -353,7 +362,7 @@ async function loadTicket(client: Client, ticketId: string, orgId: string) {
     client,
     `SELECT t.id::text, t.status::text, t.title, t.property_id::text, t.unit_id::text,
             t.scheduled_on::text, t.currency, p.currency AS property_currency, t.expense_id::text,
-            t.assigned_vendor_contact_id::text
+            t.assigned_vendor_contact_id::text, t.final_cost_minor::text, t.cost_bearer::text
        FROM maintenance_tickets t
        JOIN properties p ON p.id = t.property_id
       WHERE t.id = $1 AND t.org_id = $2
@@ -673,6 +682,10 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
       link_open: boolean;
       reported: boolean;
       reported_cost: string | null;
+      status: string;
+      saved_cost: string | null;
+      saved_payer: string;
+      has_expense: boolean;
       confirmed: boolean;
       revoked: boolean;
       expense_id: string | null;
@@ -682,10 +695,13 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
               (j.active AND j.revoked_at IS NULL AND j.expires_at > now()) AS link_open,
               j.reported_at IS NOT NULL AS reported,
               j.reported_cost_minor::text AS reported_cost,
+              t.status::text, t.final_cost_minor::text AS saved_cost, t.cost_bearer::text AS saved_payer,
+              EXISTS (SELECT 1 FROM expenses x WHERE x.org_id = t.org_id AND x.ticket_id = t.id AND x.status <> 'void') AS has_expense,
               j.confirmed_at IS NOT NULL AS confirmed,
               j.revoked_at IS NOT NULL AS revoked,
               j.expense_id::text
          FROM repair_vendor_jobs j
+         JOIN maintenance_tickets t ON t.id = j.ticket_id AND t.org_id = j.org_id
         WHERE j.ticket_id = $1 AND j.org_id = $2
         ORDER BY j.created_at DESC
         LIMIT 1`,
@@ -767,6 +783,9 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
       ...(unreachable ? { unreachable: true } : {}),
       reported: job.reported,
       reportedCost: job.reported_cost,
+      cost: reportedCostStands({ status: job.status, payer: job.saved_payer, cost: job.saved_cost, hasExpense: job.has_expense }, job.reported_cost),
+      savedPayer: job.saved_payer,
+      savedCost: job.saved_cost,
       confirmed: job.confirmed,
       revoked: job.revoked,
       expenseId: job.expense_id,
@@ -1016,6 +1035,8 @@ export async function confirmVendorCost(session: Session, ticketId: string, jobI
       [session.orgId, ticket.id],
     );
     if (existing) throw new FlowError("errors.expenseState");
+    // Decided on the locked repair, whatever the page still showed.
+    if (!booksWhatIsSaved({ payer: ticket.cost_bearer, cost: ticket.final_cost_minor }, job.reported_cost)) throw new FlowError("errors.expenseState");
     // A repair that staff took up again stays open: only the cost is booked, its status and dates are left alone.
     const openAgain = openAgainAfterReport(ticket.status), nextStatus = openAgain ? ticket.status : "closed";
     if (openAgain) await assertEstimateLetsClose(client, session.orgId, ticket.id);

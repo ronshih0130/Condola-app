@@ -61,6 +61,28 @@ export function confirmableTicket(status: string) {
 }
 
 /**
+ * 「確認並記入屋主支出」 books the reported cost to the owner, so only while the repair doesn't say something else: 屋主 or nobody
+ * chosen, and the reported amount or none. Anything else is booked with 「記入支出草稿」, which keeps the payer and the amount.
+ */
+export function booksWhatIsSaved(saved: { payer: string; cost: string | null }, reportedCost: string) {
+  return (saved.payer === "owner" || saved.payer === "undecided") && (saved.cost === null || saved.cost === reportedCost);
+}
+
+/** Where a reported cost that nobody confirmed stands: the button may book it, or the saved payer or amount forbids that. */
+export type ReportedCost = "book" | "payer" | "amount" | "done";
+
+/**
+ * Done: the repair has an expense, or it's closed with an amount and a payer other than 屋主. A cost for 屋主 that is booked
+ * nowhere is never done: 「記入支出草稿」 on the repair clears it, also after closing.
+ */
+export function reportedCostStands(repair: { status: string; payer: string; cost: string | null; hasExpense: boolean }, reportedCost: string | null): ReportedCost {
+  if (reportedCost === null || repair.hasExpense || !confirmableTicket(repair.status)) return "done";
+  if (booksWhatIsSaved(repair, reportedCost)) return "book";
+  if (repair.payer === "owner" || repair.payer === "undecided") return "amount";
+  return repair.status === "closed" && repair.cost !== null ? "done" : "payer";
+}
+
+/**
  * Staff took the repair up again after the vendor's report: the report itself sets 已解決 (submitVendorReportOn), so an open
  * status on a reported repair can only come from staff, by 重開 or on the repair form.
  */

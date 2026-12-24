@@ -1,0 +1,210 @@
+// What 「確認並記入屋主支出」 may book: only what staff have saved on the repair. On a disposable clone, with the real writers.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { Client } from "pg";
+import { staffRepairTodayTurns } from "./b3-repair-turns";
+import { loadTicketRelay } from "./b3-ticket-relay";
+import { completeVendorCase } from "./b097-vendor-close";
+import { query } from "./db";
+import { closeMonth } from "./domain";
+import { voidExpense } from "./expenses";
+import { ORG_ID, USERS } from "./ids";
+import { saveRepairRecord } from "./repairs";
+import { cloneTestDatabase } from "./test-database-clone";
+import { disposableDbUrl } from "./test-disposable-db";
+import type { Session } from "./types";
+import { confirmVendorCost, loadVendorDispatch, submitVendorReport } from "./vendor-repair";
+import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
+
+disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
+const originalUrl = process.env.DATABASE_URL!;
+const staff: Session = { userId: USERS.admin, sessionId: randomUUID(), email: "admin@example.invalid", name: "Synthetic", kind: "staff", role: "admin", orgId: ORG_ID,
+  liveOrgId: ORG_ID, environment: "live", locale: "zh-TW", calendar: "gregorian", leaseId: null };
+let clone: Awaited<ReturnType<typeof cloneTestDatabase>> | undefined;
+let property: string;
+const insert = async (sql: string, values: unknown[]) => (await query<{ id: string }>(`${sql} RETURNING id::text`, values)).rows[0].id;
+
+test.before(async () => {
+  clone = await cloneTestDatabase(); process.env.DATABASE_URL = clone.url;
+  await query("INSERT INTO auth_sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 day')", [staff.sessionId, staff.userId, randomUUID()]);
+  await query(`UPDATE organizations SET plan_tier='beta',feature_flags=feature_flags||'{"vendor_dispatch":true,"vendor_link":true,"brand_v2":true,"brand_v3":true,"vendor_job_v3":true,"repair_approvals":false}'::jsonb WHERE id=$1`, [ORG_ID]);
+  for (const key of ["vendor_link", "vendor_job_v3"]) await query(`INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text)))
+    ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [key, ORG_ID]);
+  property = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,'Synthetic home','TW','TWD','Asia/Taipei')", [ORG_ID]);
+});
+test.after(async () => { try { await clone?.cleanup(); } finally { process.env.DATABASE_URL = originalUrl; } });
+
+/** A repair whose vendor has accepted, put an after-photo on it and reported NT$1,800. */
+async function reported(before: (ticket: string) => Promise<unknown> = async () => {}, home = property) {
+  const token = newVendorToken();
+  const vendor = await insert("INSERT INTO contacts(org_id,is_vendor,display_name,phone_e164,vendor_trade) VALUES($1,true,$2,'+886900000218','plumbing')", [ORG_ID, `Synthetic vendor ${randomUUID()}`]);
+  const ticket = await insert(`INSERT INTO maintenance_tickets(org_id,ticket_number,property_id,category,priority,status,title,currency,assigned_vendor_contact_id)
+    VALUES($1,(SELECT coalesce(max(ticket_number),0)+1 FROM maintenance_tickets WHERE org_id=$1),$2,'other','normal','assigned','Synthetic repair','TWD',$3)`, [ORG_ID, home, vendor]);
+  const job = await insert(`INSERT INTO repair_vendor_jobs(org_id,ticket_id,vendor_name,vendor_phone,contact_window,token_hash,expires_at,scope,sharing_approved_at,shared_description,vendor_contact_id)
+    VALUES($1,$2,'Synthetic vendor','+886900000218','daytime',$3,now()+interval '1 day','case_collaboration',now(),'Synthetic repair',$4)`, [ORG_ID, ticket, hashVendorToken(token), vendor]);
+  await query("INSERT INTO app.b105_vendor_job_decisions(vendor_job_id,org_id,ticket_id,decision,request_id) VALUES($1,$2,$3,'accepted',$4)", [job, ORG_ID, ticket, randomUUID()]);
+  const file = randomUUID();
+  await query("INSERT INTO files(id,org_id,storage_bucket,storage_path,file_name,mime_type,size_bytes) VALUES($1,$2,'ticket-photos-private',$3,'after.jpg','image/jpeg',100)", [file, ORG_ID, `org/${ORG_ID}/tickets/${ticket}/${file}.jpg`]);
+  await query("INSERT INTO ticket_attachments(org_id,ticket_id,file_id,is_internal,vendor_job_id,phase) VALUES($1,$2,$3,false,$4,'after')", [ORG_ID, ticket, file, job]);
+  await before(ticket);
+  await submitVendorReport(token, { done: true, cost: "1800" });
+  return { ticket, job, token };
+}
+const done = async (f: { token: string }) => assert.equal((await completeVendorCase(f.token, { requestId: randomUUID(), note: null })).status, "recorded");
+const booked = async (ticket: string) => (await query(`SELECT amount_minor::text AS amount, status::text, bill_to::text FROM expenses WHERE org_id=$1 AND ticket_id=$2`, [ORG_ID, ticket])).rows;
+const refused = (key: string) => (error: unknown) => (error as { key?: string }).key === key;
+
+/** What the repair's own form sends. */
+const save = (ticket: string, status: string, finalCost: string, costBearer: string, postExpense = false) =>
+  saveRepairRecord(staff, ticket, { status, note: "", internal: false, estimated: "", finalCost, costBearer, scheduledOn: "", completedOn: "", postExpense });
+const stored = async (ticket: string) => Object.values((await query("SELECT status::text, final_cost_minor::text, cost_bearer::text FROM maintenance_tickets WHERE id=$1", [ticket])).rows[0]);
+/** What the vendor card gets: "book" is the button, "payer" and "amount" are the sentence in its place. */
+const card = async (ticket: string) => (await loadVendorDispatch(staff, ticket, "https://example.invalid"))?.job?.cost;
+/** 「核對費用」 in the row of steps on the repair. */
+async function costStep(ticket: string) {
+  const read = await loadTicketRelay(staff, ticket);
+  assert.ok(read.state === "ready", read.state);
+  return read.relay?.nodes?.find(node => node.step === "confirm_cost")?.state;
+}
+/** Whether the repair stands in 「待你處理」 on 今天. */
+async function yourTurn(ticket: string) {
+  const turns = await staffRepairTodayTurns(staff);
+  assert.ok(turns.state === "ready", turns.state);
+  return turns.mine.some(row => row.ticketId === ticket);
+}
+async function refusedAsSaved(f: { ticket: string; job: string }, why: string) {
+  const before = await stored(f.ticket), expenses = await booked(f.ticket);
+  assert.equal(await card(f.ticket), why);
+  await assert.rejects(confirmVendorCost(staff, f.ticket, f.job), refused("errors.expenseState"), "the button books something else than what is saved");
+  assert.deepEqual([await stored(f.ticket), await booked(f.ticket)], [before, expenses], "nothing is written");
+}
+
+test("staff saved 租客 before the vendor reported: the owner isn't charged, and closing the repair clears it", async () => {
+  const f = await reported(ticket => save(ticket, "assigned", "", "tenant"));
+  assert.deepEqual(await stored(f.ticket), ["resolved", "180000", "tenant"]);
+  await refusedAsSaved(f, "payer");
+  assert.equal(await yourTurn(f.ticket), true);
+  await save(f.ticket, "closed", "1800", "tenant");
+  assert.deepEqual([await yourTurn(f.ticket), await costStep(f.ticket)], [false, "done"]);
+  assert.deepEqual([await stored(f.ticket), await booked(f.ticket)], [["closed", "180000", "tenant"], []]);
+  await refusedAsSaved(f, "done");
+});
+
+test("管理公司 or 分攤 saved: booked by the draft with that payer, once, and the repair needs nobody any more", async () => {
+  for (const payer of ["manager", "split"]) {
+    const f = await reported(ticket => save(ticket, "assigned", "", payer));
+    await refusedAsSaved(f, "payer");
+    await save(f.ticket, "resolved", "1800", payer, true);
+    assert.deepEqual(await booked(f.ticket), [{ amount: "180000", status: "draft", bill_to: payer }]);
+    assert.equal(await yourTurn(f.ticket), false);
+    await refusedAsSaved(f, "done");
+    await save(f.ticket, "closed", "1800", payer, true);
+    assert.deepEqual([(await booked(f.ticket)).length, await costStep(f.ticket)], [1, "done"]);
+  }
+});
+
+test("a corrected amount isn't overwritten: refused, then booked by the draft with that amount", async () => {
+  const f = await reported();
+  await save(f.ticket, "resolved", "2000", "undecided");
+  await refusedAsSaved(f, "amount");
+  await save(f.ticket, "resolved", "2000", "owner", true);
+  assert.deepEqual(await booked(f.ticket), [{ amount: "200000", status: "draft", bill_to: "owner" }]);
+  await refusedAsSaved(f, "done");
+  assert.equal(await yourTurn(f.ticket), false);
+  await save(f.ticket, "closed", "2000", "owner");
+  assert.deepEqual([await stored(f.ticket), (await booked(f.ticket)).length, await costStep(f.ticket)], [["closed", "200000", "owner"], 1, "done"]);
+});
+
+test("closed with an own amount and 租客 while the vendor's cost is unconfirmed: nothing waits, and the month can be closed", async () => {
+  const f = await reported();
+  await done(f);
+  assert.deepEqual([await costStep(f.ticket), await card(f.ticket)], ["next", "book"], "nothing else saved: the cost still waits");
+  await save(f.ticket, "closed", "1500", "tenant");
+  await refusedAsSaved(f, "done");
+  assert.deepEqual([await stored(f.ticket), await booked(f.ticket)], [["closed", "150000", "tenant"], []]);
+  assert.deepEqual([await yourTurn(f.ticket), await costStep(f.ticket)], [false, "done"]);
+  const month = (await query<{ month: string }>("SELECT to_char(date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')-interval '1 month','YYYY-MM') AS month")).rows[0].month;
+  await query("UPDATE maintenance_tickets SET created_at=created_at-interval '1 month', completed_on=($2||'-20')::date WHERE id=$1", [f.ticket, month]);
+  await closeMonth(staff, month, "");
+  assert.equal((await query("SELECT 1 FROM month_closes WHERE org_id=$1 AND period_month=($2||'-01')::date", [ORG_ID, month])).rowCount, 1);
+});
+
+test("「核對費用」 on a closed repair is done only with an expense, or with an amount and a payer other than 屋主", async () => {
+  const rows: [string, string, "done" | "next", string][] = [
+    ["tenant", "1500", "done", "done"], ["tenant", "1800", "done", "done"], ["tenant", "", "next", "payer"],
+    ["owner", "2000", "next", "amount"], ["undecided", "2000", "next", "amount"], ["undecided", "1800", "next", "book"], ["undecided", "", "next", "book"],
+  ];
+  for (const [payer, cost, step, shown] of rows) {
+    const f = await reported(), row = `${payer} ${cost || "no amount"}`;
+    await save(f.ticket, "closed", cost, payer);
+    assert.deepEqual([await costStep(f.ticket), await card(f.ticket)], [step, shown], row);
+    if (shown !== "book") await refusedAsSaved(f, shown);
+    if (payer === "undecided") continue;
+    // Booked by 「記入支出草稿」: done. Voided again: as before it.
+    await save(f.ticket, "closed", cost || "1800", payer, true);
+    assert.deepEqual([await costStep(f.ticket), await card(f.ticket), (await booked(f.ticket)).length], ["done", "done", 1], `${row}, booked`);
+    const { id } = (await query<{ id: string }>("SELECT id::text FROM expenses WHERE org_id=$1 AND ticket_id=$2", [ORG_ID, f.ticket])).rows[0];
+    await voidExpense(staff, id, "Synthetic: entered by mistake");
+    assert.equal(await costStep(f.ticket), payer === "owner" ? "next" : "done", `${row}, voided`);
+  }
+});
+
+test("closed by the vendor's 回報完工: both ways the sentence names still work there", async () => {
+  // 改回: the amount and the payer the button books.
+  const back = await reported();
+  await done(back);
+  await save(back.ticket, "closed", "2000", "undecided");
+  await refusedAsSaved(back, "amount");
+  assert.equal(await costStep(back.ticket), "next");
+  await save(back.ticket, "closed", "1800", "owner");
+  assert.equal(await card(back.ticket), "book");
+  await confirmVendorCost(staff, back.ticket, back.job);
+  assert.deepEqual(await booked(back.ticket), [{ amount: "180000", status: "posted", bill_to: "owner" }]);
+  // 「記入支出草稿」 on a closed repair.
+  const draft = await reported();
+  await done(draft);
+  await save(draft.ticket, "closed", "2000", "undecided");
+  await save(draft.ticket, "closed", "2000", "tenant", true);
+  assert.deepEqual([await booked(draft.ticket), await costStep(draft.ticket)], [[{ amount: "200000", status: "draft", bill_to: "tenant" }], "done"]);
+});
+
+test("nothing else saved: booked as before, with nobody chosen, with 屋主, without an amount, and after the change was taken back", async () => {
+  const ways: ((f: { ticket: string }) => Promise<unknown>)[] = [async () => {}, f => save(f.ticket, "resolved", "1800", "owner"), f => save(f.ticket, "resolved", "", "undecided"),
+    async f => { await save(f.ticket, "resolved", "2000", "tenant"); assert.equal(await card(f.ticket), "payer"); await save(f.ticket, "resolved", "1800", "owner"); }];
+  for (const way of ways) {
+    const f = await reported();
+    await way(f);
+    assert.equal(await card(f.ticket), "book");
+    await confirmVendorCost(staff, f.ticket, f.job);
+    assert.deepEqual([await stored(f.ticket), await booked(f.ticket)], [["closed", "180000", "owner"], [{ amount: "180000", status: "posted", bill_to: "owner" }]]);
+  }
+});
+
+test("staff save another payer between opening the page and pressing the button: the row the server holds locked decides", async () => {
+  const f = await reported(), other = new Client({ connectionString: clone!.url });
+  assert.equal(await card(f.ticket), "book");
+  await other.connect();
+  try {
+    await other.query("BEGIN");
+    await other.query("UPDATE maintenance_tickets SET cost_bearer='tenant' WHERE id=$1", [f.ticket]);
+    const pressed = confirmVendorCost(staff, f.ticket, f.job);
+    pressed.catch(() => {});
+    for (let i = 0; ; i++) {
+      if ((await query<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity a WHERE a.datname=current_database() AND $1=ANY(pg_blocking_pids(a.pid))",
+        [(other as unknown as { processID: number }).processID])).rows[0].n) break;
+      assert.ok(i < 100, "the button never waited"); await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    await other.query("COMMIT");
+    await assert.rejects(pressed, refused("errors.expenseState"));
+  } finally { await other.end(); }
+  assert.deepEqual([await stored(f.ticket), await booked(f.ticket)], [["resolved", "180000", "tenant"], []]);
+});
+
+test("the button and the draft at the same time make one expense", async () => {
+  for (let round = 0; round < 3; round++) {
+    const f = await reported();
+    await Promise.allSettled([confirmVendorCost(staff, f.ticket, f.job), save(f.ticket, "resolved", "1800", "owner", true)]);
+    assert.equal((await booked(f.ticket)).length, 1);
+  }
+});
