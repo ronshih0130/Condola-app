@@ -9,7 +9,7 @@ import { readLineConfig, type LineEnv } from "./config";
 import { isFirstReleaseLineEvent } from "./first-release-events";
 import { handoffContent, handoffLiffUrl, handoffLineText, type HandoffContext } from "./handoff-pushes";
 import { handoffTransaction } from "./handoff-policy";
-import { linePushEntryOn, type LiffMode } from "./liff-url";
+import { liffReturnPath, linePushEntryOn, type LiffMode } from "./liff-url";
 import { createLiveLineTransport, liveLineTransportReady } from "./live-transport";
 import { askLineNow, LINE_TRANSPORT_TIMEOUT_MS } from "./quota";
 import { createLineRecipientResolver } from "./recipient";
@@ -58,6 +58,13 @@ type Prepared = { state: string; org_id: string; recipient_id: string; kind: str
   contact_id: string; link_id: string | null; channel_id: string | null; sealed: string | null };
 type Ready = { row: Prepared & { link_id: string; channel_id: string }; text?: string; entry?: { liffId: string; mode: LiffMode }; path?: string };
 
+/** The address behind the button, or null when our own way in from LINE doesn't know the page: it would open another one. */
+function lineNowLink(liffId: string, mode: LiffMode, row: Prepared, path: string, origin: string): string | null {
+  if (row.persona === "vendor" && mode !== "unified") return vendorJobUrl(origin, path.slice(3));
+  try { liffReturnPath(row.persona, path); } catch { return null; }
+  return handoffLiffUrl(liffId, row.org_id, path, row.persona, mode);
+}
+
 /** The message as it would go out now, or why it doesn't. */
 async function prepare(c: Client, claimId: string, envV2: boolean, origin: string): Promise<Ready | Outcome> {
   const stop = (result: Result, reason?: string): Outcome => ({ claimId, result, asked: false, ...(reason ? { reason } : {}) });
@@ -72,15 +79,13 @@ async function prepare(c: Client, claimId: string, envV2: boolean, origin: strin
     "SELECT app.b120_context($1,$2,$3) AS context", [row.org_id, row.recipient_id, envV2])).rows[0]?.context;
   const ctx = context && context.claimId === claimId && context.kind === row.kind && context.persona === row.persona ? await enrichHandoffContext(c, row.org_id, context, envV2) : null;
   const content = ctx && handoffContent(ctx);
-  if (!ctx || !content) {
-    // No adopted sentence fits, for example a repair whose category has no label. The database writes that end down.
-    await c.query("SELECT app.b120_withhold($1,$2,$3)", [row.org_id, row.recipient_id, envV2]);
-    return stop("ended");
-  }
+  // The database writes that end down, and staff read the line.
+  const withhold = async () => { await c.query("SELECT app.b120_withhold($1,$2,$3)", [row.org_id, row.recipient_id, envV2]); return stop("ended"); };
+  // No adopted sentence fits, for example a repair whose category has no label.
+  if (!ctx || !content) return withhold();
   if (!ctx.liffId || ctx.linkId !== row.link_id || ctx.channelId !== row.channel_id) return stop("held", "settings");
-  const mode = ctx.liffMode ?? "legacy";
-  const url = row.persona === "vendor" && mode !== "unified" ? vendorJobUrl(origin, content.path.slice(3))
-    : handoffLiffUrl(ctx.liffId, row.org_id, content.path, row.persona, mode);
+  const mode = ctx.liffMode ?? "legacy", url = lineNowLink(ctx.liffId, mode, row, content.path, origin);
+  if (!url) return withhold();
   return { row: target, text: handoffLineText(content.text, ctx.locale, url), entry: { liffId: ctx.liffId, mode }, path: content.path };
 }
 
