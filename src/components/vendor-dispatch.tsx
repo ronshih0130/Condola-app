@@ -107,7 +107,7 @@ export function VendorDispatch({
           <p className="small">{sharingCopy.guidance}</p>
           {job.sharing.approved ? <p>{sharingCopy.approved}</p> : null}
           <label className="f" htmlFor="vendor-shared-description">{sharingCopy.description}</label>
-          <textarea id="vendor-shared-description" className="inp" name="description" defaultValue="" maxLength={10000} />
+          <textarea id="vendor-shared-description" className="inp" name="description" defaultValue={job.sharing.description ?? ""} maxLength={10000} />
           <fieldset>
             <legend>{sharingCopy.photos}</legend>
             {job.sharing.photos.map((photo) => (

@@ -209,7 +209,7 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
   {sheet === "dispatch" && turn.canDispatch ? <SheetV4 title={job ? brandV4TodayCopy(locale).again : ops.dispatchTitle} {...sheetProps}>{problem}<VendorForms ticket={ticket.id} vendors={vendors} picked={query.vendor} window={job?.window ?? ""} t={t} /></SheetV4>
     : sheet === "sharing" && writes && job?.linkOpen && !job.unreachable && job.sharing ? <SheetV4 title={share.review} {...sheetProps}>{problem}<form action={actionApproveVendorSharing} className="b4-form" data-testid="vendor-sharing-form"><Hidden ticket={ticket.id} job={job.jobId} />
       <p>{share.guidance}</p>{job.sharing.approved ? <p>{share.approved}</p> : null}
-      <label className="b4-f">{share.description}<textarea className="b4-inp" name="description" rows={5} defaultValue="" maxLength={10000} /></label>
+      <label className="b4-f">{share.description}<textarea className="b4-inp" name="description" rows={5} defaultValue={job.sharing.description ?? ""} maxLength={10000} /></label>
       {job.sharing.photos.length ? <fieldset className="b4-photo-pick"><legend className="b4-legend">{share.photos}</legend>{job.sharing.photos.map((photo, index) => <div key={photo.id}><label className="b4-ck"><input type="checkbox" name="attachmentIds" value={photo.id} />
         {/* eslint-disable-next-line @next/next/no-img-element -- a short-lived signed URL */}
         <img src={`/api/tickets/photos/${photo.id}`} alt="" /><span>{t("i_repair_photo_alt", { n: index + 1 })}</span></label><a className="b4-lk" href={`/api/tickets/photos/${photo.id}`} target="_blank" rel="noreferrer" aria-label={`${ops.view} ${t("i_repair_photo_alt", { n: index + 1 })}`}>{ops.view}</a></div>)}</fieldset> : null}

@@ -161,7 +161,8 @@ export type VendorDispatchView = {
   revoked: boolean;
   /** What the button booked, while it still counts. Voiding takes the expense off the repair. */
   expenseId: string | null;
-  sharing?: { approved: boolean; photos: { id: string; name: string }[] };
+  /** description: what staff last shared with a vendor about this repair, never the tenant's own words. */
+  sharing?: { approved: boolean; photos: { id: string; name: string }[]; description?: string };
   /** VEN-33-AC5: what became of the LINE message about this job. Absent: nothing to say. */
   lineMessage?: VendorLineMessage;
   /** VEN-33-AC7: the vendor's own page, for whoever may open it. */
@@ -781,7 +782,10 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
           WHERE a.ticket_id = $1 AND a.org_id = $2 AND NOT a.is_internal
             AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $3) AND app.b097_photo_shown(a.id, a.vendor_job_id, a.phase)
           ORDER BY a.created_at`, [ticketId, session.orgId, job.id]);
-      return { vendorHref, sharing: { approved: Boolean(state?.approved), photos: photos.rows,
+      const before = await maybe<{ description: string | null }>(client,
+        `SELECT reviewed_text AS description FROM repair_vendor_sharing_history
+          WHERE ticket_id = $1 AND org_id = $2 AND event_type = 'approval' ORDER BY reviewed_at DESC, id DESC LIMIT 1`, [ticketId, session.orgId]);
+      return { vendorHref, sharing: { approved: Boolean(state?.approved), photos: photos.rows, description: before?.description || undefined,
         lineMessage: state?.approved && job.link_open ? await vendorLineMessageOn(client, session.orgId, job.id) : undefined } };
     }))
     : {};
@@ -789,7 +793,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
     job: {
       jobId: job.id,
       ...(notificationOff ? { notificationOff: true } : {}),
-      ...(sharing ? { sharing: { approved: sharing.approved, photos: sharing.photos } } : {}),
+      ...(sharing ? { sharing: { approved: sharing.approved, photos: sharing.photos, ...(sharing.description ? { description: sharing.description } : {}) } } : {}),
       ...(sharing?.lineMessage ? { lineMessage: sharing.lineMessage } : {}),
       ...(vendorHref ? { vendorHref } : {}),
       vendorName: job.vendor_name,

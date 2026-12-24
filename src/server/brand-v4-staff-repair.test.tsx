@@ -188,6 +188,10 @@ test("the panels send the fields of the 3.0 page", () => {
   const share = { detail: detail("assigned"), relay: relay("v", "do_repair", false, "blocked_unshared"), dispatch: with_({ sharing: unshared }), query: { sheet: "sharing" } };
   assert.deepEqual(names(page(share), "vendor-sharing-form"), names(old(share.dispatch), "vendor-sharing-form"));
   assert.doesNotMatch(page(share), /checked=""/); // nothing is shared unless staff tick it
+  // Design 2026-12-24: what staff shared before is there again; the tenant's words are not.
+  const before = { ...share, dispatch: with_({ sharing: { ...unshared, description: "請看冷氣" } }) };
+  for (const out of [page(before), old(before.dispatch)]) assert.match(out, /name="description"[^>]*>請看冷氣<\/textarea>/);
+  assert.match(page(share), /name="description"[^>]*><\/textarea>/);
   const route = readFileSync("src/app/m/tickets/[id]/page.tsx", "utf8"), form = route.slice(route.indexOf('data-testid="repair-record"'), route.indexOf('data-testid={canWrite ? "repair-save"'));
   const inPage = [...form.matchAll(/\bname="([^"]+)"/g)].map(m => m[1]).filter(name => name !== "vendorName"); // 2.0 only
   const record = page({ query: { sheet: "record" }, can: { write: true, post: false, photos: true, progress: true } });
