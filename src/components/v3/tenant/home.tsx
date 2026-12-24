@@ -96,6 +96,18 @@ export function NamedBillRow({ named, month, currency, locale }: { named: NonNul
   return null;
 }
 
+/**
+ * TEN-68-AC1 for a signer whose bill is addressed to another one: what the reminder said, in the sentences one bill has. It takes
+ * the place of the page's line about the earliest due date when that is this bill's (`saysDate`), so nothing stands there twice.
+ */
+export const saysDate = (detail: TenantBillDetail) => detail.signerNamed?.dueOn === detail.dueOn;
+export function signerBillLine(named: NonNullable<TenantBillDetail["signerNamed"]>, currency: string, locale: Locale): string {
+  const copy = brandV3TenantHomeCopy(locale), partial = named.state === "partial";
+  const words = named.state === "paid" ? copy.paid : named.overdueDays > 0 ? (partial ? copy.billLatePartial : copy.billOverdue)
+    : `${partial ? copy.partial : copy.billDue}${!partial ? " · " : locale === "en" ? " " : ""}${copy.dueBy.replace("{date}", copy.date(named.dueOn))}`;
+  return words.replace("{month}", copy.month(named.month)).replace("{amount}", moneyLabel(named.balanceMinor, currency, locale)).replace("{days}", copy.days(named.overdueDays));
+}
+
 export function TenantBillDetails({ detail, currency, locale }: { detail: TenantBillDetail; currency: string; locale: Locale }) {
   const copy = brandV3TenantHomeCopy(locale);
   const date = copy.date(detail.dueOn);
@@ -111,11 +123,12 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
     <dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd>
   </div>);
   return <div className="t-bill-detail">
-    {detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
+    {detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked && !saysDate(detail) ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
       {/* With several months, which one is late: the total above holds months that are not due yet. */}
       {detail.overdueDays && detail.lateMonth ? brandV4TenantCopy(locale).lateDays.replace("{month}", copy.month(detail.lateMonth)).replace("{days}", copy.days(detail.overdueDays))
         : detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
     </div> : null}
+    {detail.signerNamed ? <div data-testid="tenant-named-bill">{signerBillLine(detail.signerNamed, currency, locale)}</div> : null}
     {detail.rows.length ? <details open={Boolean(named)}><summary>{copy.details}</summary>
       <dl>
         {named ? <>{charges(true)}<NamedBillRow named={named} month={monthOf(named.month)} currency={currency} locale={locale} /></> : null}

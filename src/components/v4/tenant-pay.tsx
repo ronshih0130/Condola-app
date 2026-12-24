@@ -15,7 +15,7 @@ import { tenantNotice } from "@/server/mgt176-copy";
 import { alreadyRecorded, payMonthLabel, type ChangeActions, type TenantPayMode } from "../v3/tenant/pay";
 import { PayCopyButton, ReportDraftSweep, TenantReportForm, type DraftOwner, type ReportAction } from "../v3/tenant/pay-client";
 import { SheetV4 } from "./sheet";
-import { BillFacts, BillLead, BillMonths, listsMonths, ReportedLead, reportedRest } from "./tenant-bill";
+import { BillFacts, BillLead, BillMonths, listsMonths, ReportedLead, reportedRest, SignerNamedBill } from "./tenant-bill";
 
 type Ready = Extract<TenantPayView, { state: "ready" }>;
 
@@ -177,6 +177,7 @@ export function TenantPayV4({ view, locale, company, brand, owner, mode, action,
     {onlyStopped(pay, view.stopped) ? <h1 className="b4-h1">{copy.stopped.nothingDue}</h1>
       : reported ? <ReportedLead words={reported} rest={Boolean(pay.waiting?.restMinor)} headline={pay.headline} detail={detail} locale={locale} />
       : <BillLead headline={pay.headline} detail={detail} currency={currency} locale={locale} company={party} preparing={company} />}
+    <SignerNamedBill detail={detail} currency={currency} locale={locale} />
     {own.length ? <PendingV4 reports={own} today={view.today} editable={view.editEnabled === true && Boolean(change)} locale={locale} page={page} /> : null}
     {wait ? <p data-testid="tenant-pay-wait">{wait}</p> : null}
     {view.noticeMonth && account?.kind === "account" ? <p className="b4-note" data-testid="m176-tenant-notice">{tenantNotice(view.noticeMonth)}</p> : null}

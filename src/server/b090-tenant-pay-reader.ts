@@ -4,7 +4,7 @@ import { billWithLeaseDue, readSignerLeaseBill, readTenantLeaseDue } from "./ten
 import { consentCoversCurrent, type StoredConsent } from "./consent";
 import { logServerError } from "./errors";
 import { localReminderDate } from "./reminder-foundation";
-import { readReminderBill, type ReminderBill } from "./reminder-bill";
+import { readReminderBill, readSignerReminderBill, type ReminderBill } from "./reminder-bill";
 import { isUuid } from "./repair-rules";
 import { sameReportsOf } from "./same-payment-reader";
 import { historyFlagEnabled, safeMinor, summarizeBill } from "./tenant-payment-history-rules";
@@ -124,9 +124,10 @@ export async function tenantPayRead(s: Session, leaseId: string, ended = false, 
         [s.orgId, s.userId, leaseId]) : { rows: [] };
       // For the people who signed: somebody who only lives there sees their own payments and the total due, no bill.
       const stopped = lease.signs ? stoppedBills(invoices.rows.map(i => ({ status: i.status, balance: safeMinor(i.balance), dueOn: i.due_on, periodStart: i.period_start }))) : [];
-      const named = !invoice || !isUuid(invoice) || !lease.signs || lease.status !== "active" || facts.leaseTotalOnly ? null
-        : await readReminderBill(c, s.orgId, leaseId, invoice);
       const known = withSignerBill({ ...bill, currency: lease.currency }, facts, signerBill, today);
+      const named = !invoice || !isUuid(invoice) || !lease.signs || lease.status !== "active" ? null
+        : known.facts.signerBill ? await readSignerReminderBill(c, s.orgId, leaseId, invoice)
+          : facts.leaseTotalOnly ? null : await readReminderBill(c, s.orgId, leaseId, invoice);
       return {
         state: "ready" as const, bill: known.bill, facts: withOthersReport(known.facts, due.balanceMinor, lease.signs && lease.status === "active", pending.rows.length > 0),
         pay: { lastLast5: last.rows[0]?.last5 ?? null, today, months: history, ...(!lease.signs && { ownOnly: true }), olderMonths: months.rows.length > most,
