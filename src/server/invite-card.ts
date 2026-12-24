@@ -2,7 +2,7 @@ import type { Client } from "pg";
 import { guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { asService } from "./b109b-run-split";
 import { svc, tx } from "./db";
-import { reinviteClosedOn } from "./join-records";
+import { joinStateOn, reinviteClosedOn } from "./join-records";
 import { can } from "./perms";
 import { mintedLoginEmail, portalLoginReady } from "./portal-invite";
 import { assertCurrentArchiveCaller } from "./record-archive-caller";
@@ -21,7 +21,7 @@ import type { Session } from "./types";
  * B-005 S2a (design note s2-design-note-r2.md §3.1; Round 20 MGT-160-AC7…AC9): the 3.0 invite card readers for
  * R14-OWN-INVITE, R17-TEN-INVITE and R20-*. They mirror the one invite writer (issuePortalInvite): one pending
  * owner/tenant invitation per contact, contact-wide; "joined" is the writer's `activated` (a ready login and no
- * pending invitation).
+ * pending invitation), or a join on record: joining with LINE sets no password (PLT-74-AC7).
  * - joined: no card.
  * - elsewhere (MGT-160-AC9): the person's pending invitation belongs to another role or lease; the card only says so
  *   and links to that page. Nothing here can revoke it.
@@ -50,7 +50,7 @@ export type TenantInviteCard = { contactId: string; name: string; role: "primary
 type Pending = {
   id: string; kind: string; lease_id: string | null; target_room_id:string|null; target_unit_id:string|null; email: string | null; phone_e164: string | null; created_at: Date; company: string; place: string | null;
 };
-type Read = { userId: string | null; pending: Pending | null; used: boolean | null; joined?:boolean; closed?:boolean; lapsed?:boolean; delivery?:CreateDeliveryState };
+type Read = { userId: string | null; pending: Pending | null; used: boolean | null; joined?:boolean; recorded?:boolean; closed?:boolean; asked?:boolean; lapsed?:boolean; delivery?:CreateDeliveryState };
 
 function allowed(session: Session) {
   return session.kind === "staff" && ["admin", "manager"].includes(session.role ?? "") && can(session, "leases.edit");
@@ -58,6 +58,22 @@ function allowed(session: Session) {
 
 // Shared single live contact invitation (MGT-160 / MGT-174).
 export const LIVE_CONTACT_INVITE_SQL = "i.status = 'pending' AND i.kind IN ('owner', 'tenant') AND i.expires_at > now()";
+/** The card's second read, for a contact the first one admitted. The check for a linked LINE takes a lock, which a read-only
+ *  transaction refuses, so it has its own.
+ *  - recorded: the join itself wrote it, for this contact and the account it has now, and it's gone once the join is cancelled. A LINE
+ *    that is only connected, an invitation nobody accepted and a join at another company leave none here.
+ *  - lapsed: never for somebody who can sign in here in any way, even where that proves no join. */
+async function withJoin(session: Session, contactId: string, read: Read, ownerCard = false): Promise<Read> {
+  // While the owner's page missed a join with LINE, staff could make another link. The owner has joined all the same.
+  if (read.joined || read.pending && !(ownerCard && read.pending.kind === "owner")) return read;
+  const { signsIn, recorded } = !read.userId ? { signsIn: false, recorded: false } : await svc(session.userId, async client => {
+    const signsIn = read.joined ?? (await client.query<{ joined: boolean }>(
+      "SELECT app.mgt172_contact_joined($1, $2) AS joined", [session.orgId, contactId])).rows[0]?.joined !== false;
+    const state = signsIn ? await joinStateOn(client, session.orgId, contactId) : null;
+    return { signsIn, recorded: state?.joined === true && state.method !== "unknown" };
+  });
+  return recorded ? { ...read, pending: null, recorded } : { ...read, ...(read.asked && !signsIn ? { lapsed: true } : {}) };
+}
 /** The writer's contact-wide pending read (portal-invite.ts), without its row lock, plus the display place. */
 async function readOn(client: Client, session: Session, contact: { id: string; user_id: string | null }, tenantCard = false): Promise<Read> {
   const pending = (await client.query<Pending>(
@@ -91,16 +107,13 @@ async function readOn(client: Client, session: Session, contact: { id: string; u
   const closed = !pending && await asService(client, () => reinviteClosedOn(client, session.orgId, contact.id));
   const asked = !pending && !closed && (await client.query(
     `SELECT 1 FROM invitations WHERE org_id = $1 AND contact_id = $2 AND kind IN ('owner', 'tenant') LIMIT 1`, [session.orgId, contact.id])).rowCount === 1;
-  // Somebody who joined through LINE has no password: `joined` below can miss them, this must not.
-  const lapsed = asked && await asService(client, async () => (await client.query<{ joined: boolean }>(
-    "SELECT app.mgt172_contact_joined($1, $2) AS joined", [session.orgId, contact.id])).rows[0]?.joined === false);
-  return { userId: contact.user_id, pending, used, ...(closed ? {closed} : {}), ...(lapsed ? {lapsed} : {}),
+  return { userId: contact.user_id, pending, used, ...(closed ? {closed} : {}), ...(asked ? {asked} : {}),
     ...(facts ? {joined:facts.joined,...(facts.delivery?{delivery:facts.delivery}:{})} : {}) };
 }
 
 async function decide(read: Read, orgId: string, kind: "owner" | "tenant", contactId: string, leaseId?: string, targetId?: string): Promise<InviteCardData> {
   const { pending, used } = read;
-  if (!pending) return (read.joined ?? await portalLoginReady(read.userId)) ? { state: "joined" }
+  if (!pending) return read.recorded || (read.joined ?? await portalLoginReady(read.userId)) ? { state: "joined" }
     : { state: "none", ...(read.closed ? { closed: true as const } : {}), ...(read.lapsed ? { lapsed: true as const } : {}) };
   const mine = pending.kind === kind && (kind === "owner" || (targetId ? !pending.lease_id && sameId(pending.target_room_id ?? pending.target_unit_id ?? "", targetId) : !!leaseId && sameId(pending.lease_id ?? "", leaseId)));
   if (!mine) {
@@ -140,7 +153,7 @@ export async function inviteCardV3(session: Session, input: { kind: "owner"; con
     )).rows[0];
     return contact ? readOn(client, session, contact) : null;
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
-  return read ? decide(read, session.orgId, "owner", input.contactId) : null;
+  return read ? decide(await withJoin(session, input.contactId, read, true), session.orgId, "owner", input.contactId) : null;
 }
 
 /**
@@ -167,7 +180,7 @@ export async function leaseInviteCardsV3(session: Session, leaseId: string): Pro
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
   const cards: TenantInviteCard[] = [];
   for (const { party, read } of reads) {
-    const data = await decide(read, session.orgId, "tenant", party.id, leaseId);
+    const data = await decide(await withJoin(session, party.id, read), session.orgId, "tenant", party.id, leaseId);
     if (data.state !== "joined") cards.push({ contactId: party.id, name: party.name, role: party.role, data });
   }
   return cards;
@@ -281,7 +294,7 @@ export async function tenantPageInviteV3(session: Session, contactId: string, le
     return contact ? readOn(c,session,contact,true) : null;
   }),{orgId:session.orgId,environment:session.environment},{readOnly:true});
   if (!read) return null;
-  const data = await decide(read,session.orgId,"tenant",contactId,undefined,scope.targetId);
+  const data = await decide(await withJoin(session,contactId,read),session.orgId,"tenant",contactId,undefined,scope.targetId);
   if (data.state === "pending" && data.resend) {
     // Use the existing room/unit resend adapter and keep the card's contact-wide
     // invitation selection. A concurrent rotation must not switch its source.

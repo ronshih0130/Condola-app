@@ -178,11 +178,11 @@ test("every row with a problem is on the page, unknown columns are named, and th
   const { page, expect, script } = opened;
   const style = readFileSync("src/app/globals.css", "utf8").replace(/@import[^;]+;/g, "");
   const html = (brand: string) => `<!doctype html><html lang="zh-TW" data-brand="${brand}"><head><meta name="viewport" content="width=device-width"><style>${style}</style></head><body><div id="root"></div></body></html>`;
-  let brand = "v3";
+  let brand = "v3", known = 0;
   await page.route("**/*", async route => {
     if (!route.request().url().endsWith("/api/import")) return route.fulfill({ contentType: "text/html", body: html(brand) });
     const body = route.request().postDataJSON() as { mode: string; rows: unknown[] };
-    if (body.mode === "preview") return route.fulfill({ json: { issues: [] } });
+    if (body.mode === "preview") return route.fulfill({ json: { issues: known ? [{ line: known, severity: "warn", key: "im_row_exists" }] : [] } });
     const result = { dryRun: false, fileName: "a.csv", created: { properties: body.rows.length, units: 0, rooms: 0, owners: 0, tenants: 0, leases: 0, vacant: 0 }, reused: { units: 0, tenants: 0, leases: 0 }, duplicateRows: 0, warnings: [], errors: [] };
     return route.fulfill({ contentType: "application/x-ndjson", body: `${JSON.stringify({ type: "result", result })}\n` });
   });
@@ -208,7 +208,23 @@ test("every row with a problem is on the page, unknown columns are named, and th
       assert.ok(text!.width > box!.width * 0.8, `${width}: the question takes the whole width`);
       assert.ok(button!.y >= text!.y + text!.height && button!.x + button!.width <= box!.x + box!.width, `${width}: the button is under it, inside the box`);
     }
-    // Nothing is wrong further down: the first five rows, as before.
+    // MGT-222-AC6: the only two rows with a problem are among the first five, and still say which row they are and everything that is wrong.
+    await page.getByTestId("import-restart").click();
+    const bad = line(2, "合成屋主2", ""); bad[1] = "";
+    await page.getByTestId("import-file").setInputFiles(file(good.map((cells, at) => at === 1 ? bad : at === 3 ? line(4, "合成屋主4", "") : cells)));
+    await expect(run).toBeEnabled(); await expect(shown).toHaveCount(5);
+    const status = (at: number) => shown.nth(at).locator("td").nth(1);
+    await expect(shown.nth(1).locator("td").first()).toHaveText("3"); await expect(shown.nth(3).locator("td").first()).toHaveText("5");
+    await expect(status(1).locator("div")).toHaveText(["地址: 缺少「地址」", "月租: 缺少「月租」"]);
+    await expect(status(3).locator("div")).toHaveText(["月租: 缺少「月租」"]); await expect(status(0)).toHaveText("✓ 可匯入");
+    await expect(count).toHaveText(/^預覽前 5 列和所有有問題的列；/);
+    // A row with only a note keeps its status beside them.
+    known = 4;
+    await page.getByTestId("import-restart").click();
+    await page.getByTestId("import-file").setInputFiles(file(good.map((cells, at) => at === 1 ? bad : cells)));
+    await expect(run).toBeEnabled(); await expect(status(2)).toContainText("已經存在"); await expect(status(1).locator("div")).toHaveCount(2);
+    known = 0;
+    // Nothing is wrong: the first five rows, as before.
     await page.getByTestId("import-restart").click();
     await page.getByTestId("import-file").setInputFiles(file(good));
     await expect(run).toBeEnabled(); await expect(shown).toHaveCount(5); await expect(count).toContainText("預覽前 5 列；");

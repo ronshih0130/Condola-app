@@ -62,7 +62,8 @@ for (const width of [390, 1280]) {
         await expect(page.getByTestId("import-ok-count")).toHaveText("0");
         await expect(page.locator('[data-testid="import-issue-row"][data-line="3"]').locator(".import-ok")).toHaveCount(0);
         await expect(page.getByTestId("import-run")).toBeDisabled();
-      } else { await expect(headers).not.toContainText("原始列號"); }
+      // Spec-Change: MGT-222-AC6, without error details too the table says which row has the problem.
+      } else { await expect(headers).toContainText("原始列號"); }
       const pending = page.waitForEvent("download");
       await page.getByTestId("import-errors-csv").click();
       const download = await pending;
