@@ -80,7 +80,9 @@ test("Big5 import maps columns, skips invalid rows, and is idempotent", async ({
   await expect(page.getByTestId("import-preview")).toContainText("預覽前 5 列");
   await expect(page.getByTestId("import-bad-cell")).toHaveText("（空白）");
   await expect(page.getByTestId("import-bad-cell")).toHaveAttribute("title", "此儲存格必填");
-  await expect(page.getByTestId("import-preview")).toContainText("⚠ 租金空白");
+  // Spec-Change: MGT-222-AC6, a row with a problem shows its row number and every mistake, also among the first five.
+  await expect(page.locator('[data-testid="import-issue-row"]').nth(1)).toContainText("月租");
+  await expect(page.getByTestId("import-preview-table").locator("thead")).toContainText("原始列號");
   await expect(page.getByTestId("import-ok-count")).toHaveText("1");
   await expect(page.getByTestId("import-err-count")).toHaveText("1");
   await expect(page.getByTestId("import-ignored-id")).toHaveCount(0);

@@ -146,7 +146,8 @@ test("actual sparse XLSX 1900 dates and organization-OFF diagnostics",async({pag
     expect(await records(db,[invalid])).toHaveLength(0);
     expect(watch.requests.filter(r=>r.mode==="commit").at(-1)?.rows.map(r=>r.line)).toEqual([5]);
     await setDetails(db,false); await page.goto("/m/import"); await upload(page,"b006-sparse-1900.xlsx",file,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    await expect(page.getByTestId("import-preview-table").locator("thead")).not.toContainText("原始列號");
+    // Spec-Change: MGT-222-AC6, without error details too the table says which row has the problem.
+    await expect(page.getByTestId("import-preview-table").locator("thead")).toContainText("原始列號");
     await expect(page.getByTestId("import-err-count")).toHaveText("1");
     await expect(page.locator('[data-testid="import-issue-row"][data-line="3"]')).toBeVisible();
     expect(watch.errors).toEqual([]);
