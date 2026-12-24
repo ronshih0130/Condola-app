@@ -28,14 +28,18 @@ function idToken(person: string) {
   return `${content}.${createHmac("sha256", "synthetic").update(content).digest("base64url")}`;
 }
 
-/** This person presses the button in LINE: the first address of ours that is no entry page any more, or null when the entry
- * page stays open. `jar` holds the browser's cookies, before and after. */
-export async function throughLine(link: string, person: string, jar: Map<string, string>): Promise<string | null> {
+/** This person presses the button in LINE: the first address of ours that is no entry page any more. It fails if the entry
+ * page stays open, and says what the endpoints answered. `jar` holds the browser's cookies, before and after. */
+export async function throughLine(link: string, person: string, jar: Map<string, string>): Promise<string> {
+  // These tests press more buttons in a minute than a company's people may in a quarter of an hour.
+  await db.query("DELETE FROM app.b033_line_limits");
+  const answers: string[] = [], open = () => new Error(`the entry page stays open: ${answers.join(", ")}`);
   const ask = async (path: string, init: RequestInit = {}) => {
     const url = new URL(path, SITE), route = ROUTES[`${init.method ?? "GET"} ${url.pathname}`];
     assert.ok(route, `the entry asks for ${init.method ?? "GET"} ${url.pathname}`);
     const answer = await route(new Request(url, { method: init.method, body: init.body, headers: { ...init.headers as Record<string, string>, origin: SITE,
       cookie: [...jar].map(([key, value]) => `${key}=${value}`).join("; ") } }));
+    answers.push(`${init.method ?? "GET"} ${url.pathname} ${answer.status}${answer.ok ? "" : ` ${(await answer.clone().text()).slice(0, 100)}`}`);
     for (const set of answer.headers.getSetCookie()) {
       const [, key, value] = /^([^=]+)=([^;]*)/.exec(set)!;
       if (value && !/Max-Age=0/i.test(set)) jar.set(key, value); else jar.delete(key);
@@ -51,7 +55,7 @@ export async function throughLine(link: string, person: string, jar: Map<string,
     const page = await ask(next), moved = page.headers.get("location");
     if (moved) { const to = new URL(moved, SITE); assert.equal(to.origin, SITE); next = to.pathname + to.search; continue; }
     const config = /<script type="application\/json" id="line-bootstrap">([\s\S]*?)<\/script>/.exec(await page.text())?.[1];
-    if (!config) return null;
+    if (!config) throw open();
     const here = new URL(next, SITE), kept = new Map<string, string>(), went: string[] = [], move = (to: string) => { went.push(to); };
     const liff = { init: async () => {}, isLoggedIn: () => true, isInClient: () => true, getIDToken: () => idToken(person), getFriendship: async () => ({ friendFlag: true }),
       login: () => { throw new Error("no second sign-in"); }, logout: () => { throw new Error("no sign-out"); } };
@@ -64,7 +68,7 @@ export async function throughLine(link: string, person: string, jar: Map<string,
       sessionStorage: { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value), removeItem: (key: string) => kept.delete(key) },
       history: { replaceState: (_state: unknown, _title: string, to: string) => { here.href = new URL(to, here).href; } },
       location: { origin: SITE, get href() { return here.href; }, get pathname() { return here.pathname; }, get search() { return here.search; }, assign: move, replace: move } });
-    if (!went.length) return null;
+    if (!went.length) throw open();
     assert.equal(went.length, 1, `one way on: ${went}`);
     const to = new URL(went[0], SITE);
     assert.equal(to.origin, SITE);
