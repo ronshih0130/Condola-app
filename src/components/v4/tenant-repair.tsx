@@ -97,7 +97,7 @@ export function TenantRepairNewV4({ locale, leaseId, group, message, words, visi
 }
 
 /** The line as drawn: while a time is asked for or awaited, the repair still stands at 已派工. */
-function Steps({ steps, locale }: { steps: RepairStep[]; locale: Locale }) {
+export function RepairStepsV4({ steps, locale }: { steps: RepairStep[]; locale: Locale }) {
   const copy = brandV3TenantLeaseRepairCopy(locale).repair, now = steps.findIndex(s => s.current);
   const at = steps[now]?.id === "scheduled" && steps[now].state === "now" ? now - 1 : now;
   // list-style:none drops list semantics in some screen readers: the steps keep an explicit list role.
@@ -156,7 +156,7 @@ export function TenantRepairProgressV4({ view, kept, locale, calendar, company, 
   </>}>
     <Back href={listHref(group)} locale={locale} />
     <h1 className="b4-h1">{repair.title}</h1>
-    <Steps steps={repair.steps} locale={locale} />
+    <RepairStepsV4 steps={repair.steps} locale={locale} />
     <div className="b4-turn">
       <p className="b4-say" data-testid="tenant-repair-lead">{reopened ? copy.reopenedLead.replace("{company}", () => company) : lead ?? repairLead(repair.stage, locale, company)}</p>
       {doneOn ? <p className="b4-m">{copy.stepAt.replace("{step}", copy.steps.done).replace("{date}", day(doneOn))}</p> : null}
