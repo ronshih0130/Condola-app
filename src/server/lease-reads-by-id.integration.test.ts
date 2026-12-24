@@ -69,6 +69,8 @@ const BEFORE = `SELECT l.id::text AS "leaseId", coalesce(pt.names, '') AS tenant
  WHERE l.org_id = $1 AND l.status = 'active' AND inv.balance > 0
    AND app.b074_can_record_money(l.org_id, l.id)
  ORDER BY p.name, 3, l.id`;
+/** What MGT-157-AC14 adds: leases that are over, in the same home after the one in force. */
+const WITH_ENDED = BEFORE.replace("l.status = 'active'", "l.status IN ('active','ended','terminated')").replace("3, l.id", "3, l.status <> 'active', l.id");
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
 const q = <T extends object>(sql: string, values: unknown[] = []) => db.query(sql, values).then((r) => r.rows as T[]);
 const TABLES = ["organizations", "org_members", "properties", "units", "rooms", "contacts", "property_owners", "leases", "lease_parties", "invoices", "bank_accounts", "app.b010_lease_collectors"];
@@ -93,7 +95,7 @@ test.before(async () => {
 });
 test.after(async () => { try { await db?.end(); } finally { await clone?.cleanup(); } });
 
-/** A company with so many properties, one lease in every odd one and two in every even one, and for each lease two unpaid bills after a year of paid ones. */
+/** A company with so many properties, one lease in every odd one and two in every even one (of these the second is over for one in three), and for each lease two unpaid bills after a year of paid ones. */
 async function company(properties: number) {
   const org = randomUUID(), t = `app.zz_${org.slice(0, 8)}`;
   await plain(async () => {
@@ -106,13 +108,14 @@ async function company(properties: number) {
     await q(`INSERT INTO contacts(id,org_id,display_name,is_tenant) SELECT c,$1,'Synthetic '||k||' '||n,true FROM ${t}`, [org]);
     await q(`INSERT INTO contacts(id,org_id,display_name,is_owner) SELECT o,$1,'Owner '||k,true FROM ${t} WHERE n=1`, [org]);
     await q(`INSERT INTO property_owners(org_id,property_id,owner_contact_id,is_primary,effective_from) SELECT $1,p,o,true,'2025-01-01' FROM ${t} WHERE n=1`, [org]);
-    await q(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) SELECT l,$1,p,u,u,'active','imported','2025-01-01','2030-01-01','TWD',0 FROM ${t}`, [org]);
+    await q(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) SELECT l,$1,p,u,u,(CASE WHEN n=2 AND k%6=0 THEN 'ended' WHEN n=2 AND k%6=2 THEN 'terminated' ELSE 'active' END)::lease_status,'imported','2025-01-01','2030-01-01','TWD',0 FROM ${t}`, [org]);
     await q(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) SELECT $1,l,c,'primary' FROM ${t}`, [org]);
     await q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor) SELECT $1,p,l,gen_random_uuid()::text,'TWD',d+4,d,'open',1200000 FROM ${t},unnest(ARRAY[date '2026-11-01',date '2026-12-01']) d`, [org]);
     await q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,status,total_minor,paid_minor) SELECT $1,p,l,gen_random_uuid()::text,'TWD',d::date+4,d,'paid',1200000,1200000 FROM ${t},generate_series(date '2025-11-01',date '2026-10-01',interval '1 month') d`, [org]);
   });
   const [{ n, lease }] = await q<{ n: string; lease: string }>(`SELECT count(*) n,min(l::text) FILTER (WHERE k=1) lease FROM ${t}`);
-  return { org, leases: Number(n), lease };
+  const [{ over }] = await q<{ over: string }>("SELECT count(*) AS over FROM leases WHERE org_id=$1 AND status<>'active'", [org]);
+  return { org, leases: Number(n), over: Number(over), lease };
 }
 type Cost = { rows: number; permissions: number; decisions: number };
 /** How often one statement asks for the permission of a row, and for the decision about a lease, as a signed-in manager. Both counters also
@@ -127,9 +130,9 @@ const cost = (org: string, sql: string, values: unknown[] = [org]) => tx(USERS.m
 test("statistics from before the company existed: permissions are asked in step with the leases, however many properties there are", async (t) => {
   const each: number[] = [];
   for (const properties of [65, 150]) {
-    const { org, leases } = await company(properties), now = await cost(org, RECORD_MONEY_CHOICES_SQL), old = await cost(org, BEFORE);
-    t.diagnostic(`${properties} properties, ${leases} leases: before ${JSON.stringify(old)}, now ${JSON.stringify(now)}`);
-    assert.equal(now.rows, leases); assert.equal(old.rows, leases);
+    const { org, leases, over } = await company(properties), now = await cost(org, RECORD_MONEY_CHOICES_SQL), old = await cost(org, BEFORE);
+    t.diagnostic(`${properties} properties, ${leases} leases, ${over} of them over: before ${JSON.stringify(old)}, now ${JSON.stringify(now)}`);
+    assert.equal(now.rows, leases); assert.equal(old.rows, leases - over); assert.ok(over > 20);
     assert.equal(now.decisions, leases, `${properties} properties: the decision is asked once for each lease`);
     // Two unpaid bills, the lease, its property, unit, tenant and the tenant's name, and the decision.
     assert.ok(now.permissions <= leases * 9, `${properties} properties: the permission of a row was asked ${now.permissions} times for ${leases} leases`);
@@ -140,9 +143,9 @@ test("statistics from before the company existed: permissions are asked in step 
 });
 
 test("the page opens within its own limit after 65 properties were added since the last statistics", async () => {
-  const { org, leases } = await company(65), page = await recordMoneyChoices(await decisionSession(db, USERS.manager, "staff", "manager", org));
+  const { org, leases, over } = await company(65), page = await recordMoneyChoices(await decisionSession(db, USERS.manager, "staff", "manager", org));
   assert.ok(page.state === "ready", page.state);
-  assert.equal(page.choices.length, leases);
+  assert.equal(page.choices.length, leases); assert.equal(page.choices.filter((row) => row.ended).length, over);
   assert.ok(page.choices.every((row) => row.balanceMinor === 2_400_000 && row.paidMinor === 0 && row.tenant && row.spaceLabel && row.propertyName));
 });
 
@@ -165,13 +168,15 @@ test("statistics from before the company existed: one lease page asks for as man
 const WRONG: Record<string, [from: string, to: string]> = {
   "a paid or written-off bill counts": ["i.status IN ('open', 'partially_paid')", "i.status NOT IN ('draft', 'void')"],
   "a bill that is paid in part is left out": ["i.status IN ('open', 'partially_paid')", "i.status = 'open'"],
-  "an ended lease is offered": ["AND l.status = 'active'", ""],
+  "a cancelled or never formed lease is offered": ["AND l.status IN ('active', 'ended', 'terminated')", ""],
+  "a terminated lease is left out": [", 'terminated')", ")"],
+  "the lease in force isn't first in its home": ["l.status <> 'active', l.id", "l.id"],
   "a lease without a balance is offered": ["AND inv.balance > 0", ""],
   "the decision isn't asked": ["AND app.b074_can_record_money(l.org_id, l.id)", ""],
   "a co-tenant is named": ["AND lp.role = 'primary'", ""],
   "names in another order": ["ORDER BY c.display_name, c.id", "ORDER BY c.display_name DESC, c.id"],
   "a lease in a room is left out": ["LEFT JOIN LATERAL (SELECT r.id", "JOIN LATERAL (SELECT r.id"],
-  "another order": ["ORDER BY p.name, 3, l.id", "ORDER BY 3, p.name, l.id"],
+  "another order": ["ORDER BY p.name, 3, ", "ORDER BY 3, p.name, "],
 };
 /** The same for one lease. */
 const WRONG_LEASE: Record<string, [from: string, to: string]> = {
@@ -189,7 +194,7 @@ const WRONG_TENANTS: Record<string, [from: string, to: string]> = {
 test("random companies: the same leases, order, names and amounts as before, and the same refusal, for every role; and each lease page the same", async (t) => {
   const seed = process.env.READS_BY_ID_SEED ? Number(process.env.READS_BY_ID_SEED) : 812_1223; let state = seed;
   const pick = (n: number) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor(state / 65536) % n; }, one = <T>(from: readonly T[]) => from[pick(from.length)];
-  const told = new Map([WRONG, WRONG_LEASE, WRONG_TENANTS].flatMap((list) => Object.keys(list)).map((name) => [name, 0])), met = { offered: 0, rooms: 0, twoNames: 0, refusedByDecision: 0, nothingForRole: 0, takenOff: 0, pages: 0, cancelled: 0, notFound: 0, ownOnly: 0, owners: 0, tenants: 0 };
+  const told = new Map([WRONG, WRONG_LEASE, WRONG_TENANTS].flatMap((list) => Object.keys(list)).map((name) => [name, 0])), met = { offered: 0, over: 0, sameHome: 0, rooms: 0, twoNames: 0, refusedByDecision: 0, nothingForRole: 0, takenOff: 0, pages: 0, cancelled: 0, notFound: 0, ownOnly: 0, owners: 0, tenants: 0 };
   const people = [["admin", USERS.admin], ["manager", USERS.manager], ["accountant", USERS.accountant], ["maintenance", USERS.maintenance], [null, USERS.coastAdmin], ["owner", USERS.owner], ["tenant", USERS.tenant]] as const;
   /** An owner and a tenant see their own properties and leases only; the statements answer them by the same row security. */
   const portal = (role: string | null) => role === "owner" || role === "tenant";
@@ -251,11 +256,13 @@ test("random companies: the same leases, order, names and amounts as before, and
       }
       if (portal(role)) met.ownOnly += found > 0 && found < pages.length - 1 ? 1 : 0;
       else assert.equal(found, role ? pages.length - 1 : 0, `${about}: the company's leases, and none of another company`);
-      const ask = async (sql: string, of = org) => (await client.query<Record<string, string>>(sql, [of])).rows, old = await ask(BEFORE);
-      assert.deepEqual(await ask(RECORD_MONEY_CHOICES_SQL), old, `${about}, ${role ?? "somebody of another company"}`);
+      const ask = async (sql: string, of = org) => (await client.query<Record<string, string> & { ended?: boolean }>(sql, [of])).rows, was = await ask(BEFORE), old = await ask(RECORD_MONEY_CHOICES_SQL);
+      const words = old.map(({ ended, ...row }) => { assert.equal(typeof ended, "boolean"); return row; }), who = `${about}, ${role ?? "somebody of another company"}`;
+      assert.deepEqual(words.filter((_, n) => !old[n].ended), was, `${who}: the leases in force, as before`);
+      assert.deepEqual(words, await ask(WITH_ENDED), `${who}: and those that are over`);
       assert.deepEqual(await ask(RECORD_MONEY_CHOICES_SQL, other), [], `${about}: another company's leases`);
       if (!role || role === "maintenance" || portal(role)) { assert.deepEqual(old, []); met.nothingForRole++; return; }
-      met.offered += old.length; met.rooms += old.filter((row) => row.spaceLabel.includes("-")).length; met.twoNames += old.filter((row) => row.tenant.includes("、")).length;
+      met.offered += old.length; met.over += old.length - was.length; met.sameHome += old.filter((row, n) => row.ended && n > 0 && !old[n - 1].ended && old[n - 1].spaceLabel === row.spaceLabel && old[n - 1].propertyName === row.propertyName).length; met.rooms += old.filter((row) => row.spaceLabel.includes("-")).length; met.twoNames += old.filter((row) => row.tenant.includes("、")).length;
       met.refusedByDecision += (await ask(RECORD_MONEY_CHOICES_SQL.replace("AND app.b074_can_record_money(l.org_id, l.id)", ""))).length - old.length;
       for (const [name, [from, to]] of Object.entries(WRONG)) {
         const wrong = RECORD_MONEY_CHOICES_SQL.replace(from, to); assert.notEqual(wrong, RECORD_MONEY_CHOICES_SQL, `${name}: nothing to change`);

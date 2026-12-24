@@ -23,12 +23,15 @@ export type RecordMoneyChoice = {
   balanceMinor: number;
   /** Already paid on those open invoices, for 「已繳 {paid}・還差 {balance}」 (MGT-141). */
   paidMinor: number;
+  /** MGT-157-AC14: the lease has ended or was terminated. Absent: it's in force. */
+  ended?: true;
   /** MGT-226-AC1: reports of this lease that still wait. Absent: none. */
   reports?: WaitingReportRow[];
 };
 export type RecordMoneyChoices = { state: "forbidden" | "unavailable" } | { state: "ready"; choices: RecordMoneyChoice[] };
 
-/** $1 org (session). Active leases with an open balance, one row each; every primary party's name, joined (a lease may
+/** $1 org (session). Leases with an open balance, one row each, in force or over (MGT-157-AC14: a tenant who left may pay the
+ * last bill later); in the same home the lease in force stands first; every primary party's name, joined (a lease may
  * have several, and the writer records against the lease, not a chosen tenant).
  * MGT-143-AC4 / MGT-176-AC1 (CoS 12/21): only leases where recordPayment would accept a new manager entry.
  * app.b074_can_record_money is the writer's collector decision (MGT-176 effective payee, else the legacy B-010
@@ -40,7 +43,8 @@ export type RecordMoneyChoices = { state: "forbidden" | "unavailable" } | { stat
 export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesce(pt.names, '') AS tenant,
   CASE WHEN r.id IS NULL THEN u.label ELSE u.label || '-' || r.label END AS "spaceLabel",
   p.name AS "propertyName", l.currency::text AS currency,
-  inv.balance::text AS "balanceMinor", inv.paid::text AS "paidMinor"
+  inv.balance::text AS "balanceMinor", inv.paid::text AS "paidMinor",
+  l.status <> 'active' AS ended
   FROM (
     SELECT i.lease_id, coalesce(sum(i.balance_minor), 0) AS balance, coalesce(sum(i.paid_minor), 0) AS paid
       FROM invoices i
@@ -57,9 +61,9 @@ export const RECORD_MONEY_CHOICES_SQL = `SELECT l.id::text AS "leaseId", coalesc
       JOIN LATERAL (SELECT c.id, c.org_id, c.display_name FROM contacts c WHERE c.id = lp.contact_id OFFSET 0) c ON c.org_id = l.org_id
      WHERE lp.org_id = l.org_id AND lp.role = 'primary'
   ) pt ON true
- WHERE l.org_id = $1 AND l.status = 'active' AND inv.balance > 0
+ WHERE l.org_id = $1 AND l.status IN ('active', 'ended', 'terminated') AND inv.balance > 0
    AND app.b074_can_record_money(l.org_id, l.id)
- ORDER BY p.name, 3, l.id`;
+ ORDER BY p.name, 3, l.status <> 'active', l.id`;
 
 /** Only a same-site manager path may be the 「取消」/「返回」 target; anything else, and the form itself (no self-loop),
  * falls back to /m/payments. */
@@ -75,7 +79,7 @@ export async function recordMoneyChoices(input: Session, deps: Deps = {}): Promi
     if (session.kind !== "staff" || session.needsSandbox || !can(session, "pay.record")) return { state: "forbidden" };
     const rows = await (deps.transaction ?? tx)(session.userId, client => withEffectiveReadAuthority(client, session, "pay.record", async () => {
       await client.query("SET LOCAL statement_timeout = '2s'");
-      const choices = (await client.query<Record<string, string>>(RECORD_MONEY_CHOICES_SQL, [session.orgId])).rows;
+      const choices = (await client.query<Record<Exclude<keyof RecordMoneyChoice, "ended" | "reports">, string> & { ended: boolean }>(RECORD_MONEY_CHOICES_SQL, [session.orgId])).rows;
       return { choices, reports: choices.length ? await waitingReportsOn(client, session.orgId, choices.map(row => row.leaseId)) : [] };
     }), requireOrgScope(session), { isolation: "repeatable read", readOnly: true });
     const panel = rows.reports.length > 0 && await reportPanelOn(session);
@@ -83,6 +87,7 @@ export async function recordMoneyChoices(input: Session, deps: Deps = {}): Promi
     return { state: "ready", choices: rows.choices.map(row => ({
       leaseId: row.leaseId, tenant: displaySampleName(row.tenant), spaceLabel: row.spaceLabel, propertyName: row.propertyName,
       currency: row.currency, balanceMinor: Number(row.balanceMinor), paidMinor: Number(row.paidMinor),
+      ...(row.ended ? { ended: true as const } : {}),
       ...(rows.reports.some(report => report.leaseId === row.leaseId) ? { reports: reportsOf(row.leaseId) } : {}),
     })) };
   } catch (error) {
