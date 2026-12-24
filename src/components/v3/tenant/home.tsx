@@ -122,13 +122,18 @@ export function TenantBillDetails({ detail, currency, locale }: { detail: Tenant
     <dt>{detail.month ? null : `${monthOf(row.month)} · `}{copy.charges[row.key]}</dt>
     <dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd>
   </div>);
-  return <div className="t-bill-detail">
-    {detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked && !saysDate(detail) ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
+  const when = detail.othersReport ? <>{reported ? <div>{reported}</div> : null}<div>{copy.dueBy.replace("{date}", date)}</div></> : asked && !saysDate(detail) ? <div>{detail.pendingMinor > 0 ? `${billDueText(detail, currency, locale)} · ` : null}
       {/* With several months, which one is late: the total above holds months that are not due yet. */}
       {detail.overdueDays && detail.lateMonth ? brandV4TenantCopy(locale).lateDays.replace("{month}", copy.month(detail.lateMonth)).replace("{days}", copy.days(detail.overdueDays))
         : detail.overdueDays ? `${pay.billOverdue} · ${date}` : copy.dueBy.replace("{date}", date)}
-    </div> : null}
-    {detail.signerNamed ? <div data-testid="tenant-named-bill">{signerBillLine(detail.signerNamed, currency, locale)}</div> : null}
+    </div> : null;
+  // The earliest date names no month. When it is another bill's, it stands below on its own, so it never reads as this bill's.
+  if (detail.signerNamed) return <>
+    <div className="t-bill-detail"><div data-testid="tenant-named-bill">{signerBillLine(detail.signerNamed, currency, locale)}</div></div>
+    {when ? <div className="t-bill-detail" data-testid="tenant-other-bill-when">{when}</div> : null}
+  </>;
+  return <div className="t-bill-detail">
+    {when}
     {detail.rows.length ? <details open={Boolean(named)}><summary>{copy.details}</summary>
       <dl>
         {named ? <>{charges(true)}<NamedBillRow named={named} month={monthOf(named.month)} currency={currency} locale={locale} /></> : null}

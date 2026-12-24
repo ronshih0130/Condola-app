@@ -344,6 +344,18 @@ test("TEN-68-AC1 the second signer's reminder: the page says the month and amoun
   }
 });
 
+test("TEN-68-AC1 the second signer opens December while November is late: December's own line first, the late date below it on its own", async () => {
+  const h = await pair(); await flags([ORG_ID], false); as(h.second);
+  const { html, text } = await page(rentReminderPath(h.id, h.next)!), late = `逾期未繳 · ${md(OVERDUE)}`, december = `12 月帳單應繳 NT$19,200 · ${md(DUE)} 前繳。`;
+  assert.equal(line(html), december); assert.equal(text.split(late).length, 2, "the late date stands once"); assert.ok(text.indexOf(december) >= 0 && text.indexOf(december) < text.indexOf(late), text);
+  // Two blocks side by side: December's holds only its own line.
+  assert.match(html, new RegExp(`<div class="t-bill-detail"><div data-testid="tenant-named-bill">${december.replace("$", "\\$")}</div></div><div class="t-bill-detail" data-testid="tenant-other-bill-when"><div>${late}</div></div>`));
+});
+test("TEN-68-AC1 the second signer opens the late bill itself: its own sentence only, no second date", async () => {
+  const h = await pair(); await flags([ORG_ID], false); as(h.second);
+  const { html, text } = await page(rentReminderPath(h.id, h.late)!);
+  assert.equal(line(html), "11 月帳單已逾期 1 天，應繳 NT$18,500"); assert.ok(!html.includes("tenant-other-bill-when")); assert.ok(!text.includes("逾期未繳"));
+});
 test("TEN-68-AC1 the named line never carries the other bill's date or state, also when both are due on the same day", async () => {
   for (const v4 of [false, true]) for (const dueIn of [OVERDUE, DUE]) {
     await flags([ORG_ID], v4);
