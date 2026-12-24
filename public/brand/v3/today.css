@@ -29,6 +29,7 @@ html[data-brand="v2"][data-brand-v3] .v3-today-bills .v3-today-amount { font-siz
 html[data-brand="v2"][data-brand-v3] .v3-today-bills .v3-today-amount-empty { font-size: 28px; }
 html[data-brand="v2"][data-brand-v3] .v3-today-bills a { display: inline-flex; align-items: center; }
 html[data-brand="v2"][data-brand-v3] .v3-today-bills .v3-month-note { margin-top: 8px; }
+html[data-brand="v2"][data-brand-v3] .v3-month-note a { white-space: nowrap; }
 html[data-brand="v2"][data-brand-v3] .v3-today-monthly .v3-today-bills a,
 html[data-brand="v2"][data-brand-v3] .v3-today-interim .kpi .val,
 html[data-brand="v2"][data-brand-v3] .v3-today-snooze .v3-today-snooze-later { color: var(--c-primary); }

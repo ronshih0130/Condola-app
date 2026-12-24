@@ -7,6 +7,7 @@ html[data-brand="v2"][data-brand-v3] .v3-money-month a { min-height: 44px; min-w
 html[data-brand="v2"][data-brand-v3] .v3-money-lead { padding: 24px; margin-block-end: 20px; border-radius: var(--r-lg); background: var(--c-tint-soft); }
 html[data-brand="v2"][data-brand-v3] .v3-money-lead h1 { margin: 0; font-family: var(--font-display); font-size: 1.5rem; line-height: 1.5; }
 html[data-brand="v2"][data-brand-v3] .v3-money-lead p { margin: 8px 0 0; color: var(--c-text-2); }
+html[data-brand="v2"][data-brand-v3] .v3-month-note a { white-space: nowrap; }
 /* MGT-165 / R25-PAY-SUMMARY: wrapping, keyboard-operable summary pills, matching the approved frame. */
 html[data-brand="v2"][data-brand-v3] .v3-money-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-block-end: 16px; }
 html[data-brand="v2"][data-brand-v3] .v3-money-summary button { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 44px; padding: 8px 16px; border: 1px solid var(--c-border-strong); border-radius: var(--r-btn); background: var(--c-surface); color: var(--c-text); font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
