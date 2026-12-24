@@ -3,7 +3,7 @@ import { visitDisplay, visitSelection } from "../../../lib/b095-visit-time";
 import { visitAgainCopy, vendorVisitCopy as visitCopy } from "../../../i18n/lanes/brand-v3-vendor-visit";
 
 import React, { useId, type ReactNode } from "react";
-import type { Locale } from "../../../i18n";
+import { makeT, type Locale } from "../../../i18n";
 import { vendorCaseCopy } from "../../../i18n/lanes/brand-v3-vendor-case";
 import { vendorTokenCopy } from "../../../i18n/lanes/brand-v3-vendor-token";
 import type { VendorCase, VendorCaseStage } from "../../../server/b105-vendor-case";
@@ -33,6 +33,8 @@ export type VendorCaseViewProps = {
   heading: string;
   /** VEN-01: approved shared work description from the admitted vendor link. */
   sharedDescription?: string;
+  /** MGT-184-AC2: the photos staff ticked in the approval that counts now, as the page's own read lists them. */
+  sharedPhotos?: { id: string }[];
   /** VEN-01: only the active, shared job. Contact hours are not an appointment. */
   dispatch?: { address: string; contactWindow: string; status: string };
   company: string;
@@ -123,6 +125,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const when = visit ? visitDisplay(visit.start,visit.timezone) : null;
   const dispatch = props.stage === "closed" ? undefined : props.dispatch;
   const labels = vendorTokenCopy(props.locale);
+  const t = makeT(props.locale), photos = props.stage === "closed" ? [] : props.sharedPhotos ?? [];
   // J5.3 V-TOKEN 約定到場: the agreed visit itself, not the open-stage `visit` gate above, so an
   // agreed time stays shown while an estimate is being filled, returned or waiting on the owner.
   // Keeps the agreement gates (no blocker, not reopened); drops only the estimate/primary/stage ones.
@@ -196,6 +199,15 @@ export function VendorCaseView(props: VendorCaseViewProps) {
         </> : null}
         {props.sharedDescription ? <div className="v-case-description"><dt>{copy.workDescription}</dt><dd>{props.sharedDescription}</dd></div> : null}
       </dl> : null}
+      {photos.length ? <div className="v-case-shared" role="group" aria-labelledby={`${id}-photos`} data-testid="vendor-case-shared">
+        <h3 id={`${id}-photos`}>{t("i_vlink_photos")}</h3>
+        <ul className="v-case-tiles">{photos.map((photo, index) => {
+          // The byte route checks this link, the job and the ticked photos again on every request.
+          const src = `/api/vendor-jobs/${encodeURIComponent(props.token)}/photos/${photo.id}`;
+          // eslint-disable-next-line @next/next/no-img-element
+          return <li key={photo.id}><a href={src}><img src={src} alt={t("i_repair_photo_alt", { n: index + 1 })} loading="lazy" /></a></li>;
+        })}</ul>
+      </div> : null}
       {props.stage === "accept" || proxy ? <CaseDecision locale={props.locale} token={props.token} stage={props.stage}
         presetDate={props.stage === "accept" ? props.presetDate : null} scheduledOn={props.stage === "accept" ? props.scheduledOn : null} /> : null}
       {relay ? <VendorCaseRelay kind={relay} firm={props.company} locale={props.locale} /> : null}

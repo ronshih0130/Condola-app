@@ -17,7 +17,7 @@ import { loadVendorCase } from "./b105-vendor-case";
 import { ticketDetail } from "./queries";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { submitVendorCompletion } from "./vendor-job";
-import { loadVendorJob, streamVendorPhoto, submitVendorReport } from "./vendor-repair";
+import { approveVendorSharing, loadVendorJob, streamVendorPhoto, submitVendorReport } from "./vendor-repair";
 import { ticketPhotoPath } from "./repair-rules";
 import { issueVendorUploadGrant } from "./ticket-photos";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
@@ -572,6 +572,86 @@ test("photos on the vendor's page, their own and the ticked ones, end with a dec
     assert.deepEqual((await readable(USERS.admin, f)).photos, [ticked.id, hidden.id, own.id].sort(), "staff keep them");
   }
 });
+
+/** The vendor's job page as the server sends it, outside Next, with the cookies it reads. */
+async function jobPage(token: string): Promise<string> {
+  const React = await import("react");
+  (globalThis as Record<string, unknown>).React ??= React;
+  const [{ default: Page }, { workAsyncStorage }, { workUnitAsyncStorage }, { RequestCookies }, { RequestCookiesAdapter }, { AppRouterContext }, { renderToReadableStream }] = await Promise.all([
+    import("../app/v/[token]/page"), import("next/dist/server/app-render/work-async-storage.external"), import("next/dist/server/app-render/work-unit-async-storage.external"),
+    import("next/dist/server/web/spec-extension/cookies"), import("next/dist/server/web/spec-extension/adapters/request-cookies"),
+    import("next/dist/shared/lib/app-router-context.shared-runtime"), import("react-dom/server.edge")]);
+  const cookies = RequestCookiesAdapter.seal(new RequestCookies(new Headers({ cookie: "condola_locale=zh-TW" })));
+  const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} };
+  return workAsyncStorage.run({ route: "/v/[token]" } as never, () => workUnitAsyncStorage.run({ type: "private-cache", cookies } as never, async () => {
+    const element = await Page({ params: Promise.resolve({ token }), searchParams: Promise.resolve({}) });
+    const stream = await renderToReadableStream(React.createElement(AppRouterContext.Provider, { value: router as never }, element));
+    await stream.allReady;
+    return new Response(stream).text();
+  }));
+}
+/** The pictures the page asks for, and what the photo route itself answers for each of these photos. */
+const pictures = async (f: Fixture) => [...(await jobPage(f.token)).matchAll(/<img src="\/api\/vendor-jobs\/[^/"]+\/photos\/([0-9a-f-]{36})"/g)].map(m => m[1]);
+const answers = async (f: Fixture, ids: string[]) => {
+  const { GET } = await import("../app/api/vendor-jobs/[token]/photos/[id]/route");
+  return Promise.all(ids.map(async id => (await GET(new Request("http://localhost/photo"), { params: Promise.resolve({ token: f.token, id }) })).status));
+};
+
+test("MGT-184-AC2: the job page shows the photos staff ticked, in the approval that counts now, and the photo route refuses every other", () => withStorage(async () => {
+  const f = await fixture(null), first = await photo(f, null, false), second = await photo(f, null, false), inside = await photo(f, null, false);
+  await db.query("UPDATE public.ticket_attachments SET is_internal=true WHERE id=$1", [inside.id]);
+  await db.query("UPDATE public.repair_vendor_jobs SET sharing_approved_at=NULL WHERE id=$1", [f.job]);
+  const all = [first.id, second.id, inside.id];
+  const approve = (ids: string[]) => approveVendorSharing(admin, f.ticket, f.job, { description: "浴室天花板滴水", attachmentIds: ids });
+
+  // Before the approval nothing, also when a tick is already stored.
+  await share(f, first.id);
+  assert.deepEqual([await pictures(f), await answers(f, all)], [[], [404, 404, 404]], "before the approval");
+
+  await approve([first.id]);
+  assert.deepEqual([await pictures(f), await answers(f, all)], [[first.id], [200, 404, 404]], "one ticked, before the vendor answers");
+  assert.match(await jobPage(f.token), /<h3[^>]*>工作照片<\/h3>/);
+  await decide(f, "accepted");
+  assert.deepEqual(await pictures(f), [first.id], "accepted");
+  // Their own photo of the work stays on 「現場照片」.
+  const own = await photo(f, "before");
+  assert.deepEqual([await pictures(f), await answers(f, [own.id])], [[first.id], [200]]);
+
+  await approve([second.id]);
+  assert.deepEqual([await pictures(f), await answers(f, all)], [[second.id], [404, 200, 404]], "a second approval: only the new choice");
+  await approve([first.id, second.id]);
+  assert.deepEqual([(await pictures(f)).sort(), await answers(f, all)], [[first.id, second.id].sort(), [200, 200, 404]]);
+
+  // Never an internal photo: it can't be approved, and one that is made internal later is gone at once.
+  await assert.rejects(approve([inside.id]), notFound);
+  await db.query("UPDATE public.ticket_attachments SET is_internal=true WHERE id=$1", [first.id]);
+  assert.deepEqual([await pictures(f), await answers(f, all)], [[second.id], [404, 200, 404]], "made internal after the approval");
+
+  await approve([]);
+  assert.deepEqual([await pictures(f), await answers(f, all)], [[], [404, 404, 404]], "none ticked");
+  assert.doesNotMatch(await jobPage(f.token), /工作照片|vendor-case-shared/, "the part is left out");
+}));
+
+test("MGT-184-AC2: a stopped, expired or reassigned link and a job that has ended show no shared photo, and the route refuses it", () => withStorage(async () => {
+  for (const [label, change] of Object.entries({
+    stopped: (f: Fixture) => db.query("UPDATE public.repair_vendor_jobs SET active=false,revoked_at=now() WHERE id=$1", [f.job]),
+    expired: (f: Fixture) => db.query("UPDATE public.repair_vendor_jobs SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [f.job]),
+    reassigned: async (f: Fixture) => db.query("UPDATE public.maintenance_tickets SET assigned_vendor_contact_id=$2 WHERE id=$1", [f.ticket, await vendorContact()]),
+    declined: (f: Fixture) => decide(f, "declined"),
+    closed: (f: Fixture) => db.query("UPDATE public.maintenance_tickets SET status='closed' WHERE id=$1", [f.ticket]),
+    cancelled: (f: Fixture) => db.query("UPDATE public.maintenance_tickets SET status='cancelled' WHERE id=$1", [f.ticket]),
+  })) {
+    const f = await fixture(label === "declined" ? null : "accepted"), ticked = await photo(f, null, false);
+    await share(f, ticked.id);
+    assert.deepEqual([await pictures(f), await answers(f, [ticked.id])], [[ticked.id], [200]], `${label}: before`);
+    await change(f);
+    assert.deepEqual([await pictures(f), await answers(f, [ticked.id])], [[], [404]], label);
+  }
+  // Another vendor's link never opens it.
+  const mine = await fixture(), other = await fixture(), ticked = await photo(mine, null, false);
+  await share(mine, ticked.id);
+  assert.deepEqual([await answers(mine, [ticked.id]), await answers(other, [ticked.id])], [[200], [404]]);
+}));
 
 test("the tenant's phone is on the vendor's page while that tenant lives there, also in a new lease of the same home", async () => {
   const f = await fixture();
