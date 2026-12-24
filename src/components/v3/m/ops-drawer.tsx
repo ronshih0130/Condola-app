@@ -49,8 +49,9 @@ export function OpsDrawer({ titleId, children, testId }: {
 }
 
 /** MGT-116-AC7: only a user gesture can hand the URL to the system share sheet. */
-export function DispatchLink({ link, shareLabel, copyLabel, copied, failed }: {
-  link: string; shareLabel: string; copyLabel: string; copied: string; failed: string;
+export function DispatchLink({ link, shareLabel, copyLabel, copied, failed, quiet = false }: {
+  /** LINE already has the message: no solid button. */
+  quiet?: boolean; link: string; shareLabel: string; copyLabel: string; copied: string; failed: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [canShare, setCanShare] = useState(false);
@@ -82,8 +83,8 @@ export function DispatchLink({ link, shareLabel, copyLabel, copied, failed }: {
     <input ref={input} className="v3-ops-link" type="text" readOnly value={link} aria-label={copyLabel} />
     {feedback === "failed" ? <p className="v3-ops-note" role="alert">{failed}</p> : null}
     <div className="v3-ops-drawer-foot">
-      {canShare ? <button type="button" className="btn pri" onClick={share}>{shareLabel}</button> : null}
-      <button type="button" className={canShare ? "btn" : "btn pri"} data-testid="ops-copy-link" onClick={copy}>{copyLabel}</button>
+      {canShare ? <button type="button" className={quiet ? "btn" : "btn pri"} onClick={share}>{shareLabel}</button> : null}
+      <button type="button" className={canShare || quiet ? "btn" : "btn pri"} data-testid="ops-copy-link" onClick={copy}>{copyLabel}</button>
       <p className="v3-ops-toast" role="status" aria-live="polite">{feedback === "copied" ? copied : null}</p>
     </div>
   </>;

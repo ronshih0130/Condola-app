@@ -11,7 +11,7 @@ import type { Session } from "../types";
 /** Who may read which line: whoever does this work, for their own company. The owner's line holds the owner's name, so it
  * also needs the permission to see owners. Maintenance staff don't have that, and the database isn't asked for them. */
 const NEEDS: Record<LineNoteAbout, readonly [PermKey, ...PermKey[]]> = {
-  payment: ["pay.record"], visit: ["tickets.update"], question: ["tickets.update"], approval: ["tickets.update", "props.view"],
+  payment: ["pay.record"], visit: ["tickets.update"], question: ["tickets.update"], confirmed: ["tickets.update"], approval: ["tickets.update", "props.view"],
   reopened: ["tickets.update"], handover: ["leases.edit"],
 };
 
@@ -47,8 +47,8 @@ const one = async (session: Session, about: LineNoteAbout, id: string) => (await
 export async function paymentLineNotes(session: Session, paymentIds: string[]): Promise<Map<string, string>> {
   return new Map([...await notes(session, "payment", paymentIds)].map(([id, lines]) => [id, lines[0]]));
 }
-/** Under the visit time of one repair: the agreed time, or the time the tenant is asked about. */
-export async function visitLineNote(session: Session, ticketId: string, about: "visit" | "question" = "visit"): Promise<string | undefined> {
+/** Under the visit time of one repair: the agreed time for the tenant or for the vendor, or the time the tenant is asked about. */
+export async function visitLineNote(session: Session, ticketId: string, about: "visit" | "question" | "confirmed" = "visit"): Promise<string | undefined> {
   return (await one(session, about, ticketId))[0];
 }
 /** Under 「待屋主核准」, one line for each owner. */

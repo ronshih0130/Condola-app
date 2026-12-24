@@ -24,7 +24,7 @@ export function createHelperReplyTransport(deps: {
       if (!open() || !channelId || !replyToken || messages.length < 1 || messages.length > 5) return { status: "failed" };
       const resolve = deps.resolveAccessToken ?? (id => resolveLineAccessToken(id, { env: deps.env ?? process.env }));
       const find = async () => { try { return await resolve(channelId); } catch { return null; } };
-      // One quick second try: the reply token is still unused, and a dropped database connection must not cost the safety lines.
+      // One quick second try: the reply token is still unused, and a dropped database connection must not cost the reply.
       const token = await find() ?? await find();
       if (typeof token !== "string" || !HEADER_SAFE.test(token) || !open()) {
         console.warn("helper_group", "reply_not_configured");
