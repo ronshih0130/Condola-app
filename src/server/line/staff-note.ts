@@ -18,21 +18,24 @@ const NEEDS: Record<LineNoteAbout, readonly [PermKey, ...PermKey[]]> = {
 /**
  * PLT-55-AC16: the sentences staff read where somebody didn't get a LINE message, or may not have. The database alone
  * decides whether there is one, from what stands on the message: turning a switch off later changes nothing. A failed
- * read shows none and never fails the page.
+ * read shows none and never fails the page. `otherwise` is asked in the same transaction, when `about` has no sentence.
  */
-async function notes(input: Session, about: LineNoteAbout, ids: string[]): Promise<Map<string, string[]>> {
+async function notes(input: Session, about: LineNoteAbout, ids: string[], otherwise?: LineNoteAbout): Promise<Map<string, string[]>> {
   const found = new Map<string, string[]>();
   try {
     const key = NEEDS[about][0], session = await guardEffectiveSession(input, key);
     const wanted = [...new Set(ids.filter(isUuid).map(id => id.toLowerCase()))].slice(0, 50);
     if (!wanted.length || session.kind !== "staff" || session.needsSandbox || session.environment !== "live"
-      || session.liveOrgId !== session.orgId || !NEEDS[about].every(need => can(session, need))) return found;
+      || session.liveOrgId !== session.orgId || ![about, otherwise ?? about].every(one => NEEDS[one].every(need => can(session, need)))) return found;
     requireOrgScope(session);
-    const rows = await svc(session.userId, client => withEffectiveAuthority(client, session, key, async () =>
-      (await client.query<{ about_id: string; state: LineNoteState; person: string }>(
-        "SELECT about_id::text,state,person FROM app.line_now_staff_note($1,$2,$3::uuid[])", [session.orgId, about, wanted])).rows));
-    for (const row of rows) {
-      const line = lineStaffNote(session.locale, about, row.state, displaySampleName(row.person)), all = found.get(row.about_id) ?? [];
+    const answer = await svc(session.userId, client => withEffectiveAuthority(client, session, key, async () => {
+      const ask = async (one: LineNoteAbout) => ({ about: one, rows: (await client.query<{ about_id: string; state: LineNoteState; person: string }>(
+        "SELECT about_id::text,state,person FROM app.line_now_staff_note($1,$2,$3::uuid[])", [session.orgId, one, wanted])).rows });
+      const first = await ask(about);
+      return first.rows.length || !otherwise ? first : ask(otherwise);
+    }));
+    for (const row of answer.rows) {
+      const line = lineStaffNote(session.locale, answer.about, row.state, displaySampleName(row.person)), all = found.get(row.about_id) ?? [];
       if (!all.includes(line)) found.set(row.about_id, [...all, line]);
     }
     return found;
@@ -41,7 +44,7 @@ async function notes(input: Session, about: LineNoteAbout, ids: string[]): Promi
     return new Map();
   }
 }
-const one = async (session: Session, about: LineNoteAbout, id: string) => (await notes(session, about, [id])).get(id.toLowerCase()) ?? [];
+const one = async (session: Session, about: LineNoteAbout, id: string, otherwise?: LineNoteAbout) => (await notes(session, about, [id], otherwise)).get(id.toLowerCase()) ?? [];
 
 /** Under the result of each payment. */
 export async function paymentLineNotes(session: Session, paymentIds: string[]): Promise<Map<string, string>> {
@@ -51,6 +54,8 @@ export async function paymentLineNotes(session: Session, paymentIds: string[]): 
 export async function visitLineNote(session: Session, ticketId: string, about: "visit" | "question" | "confirmed" = "visit"): Promise<string | undefined> {
   return (await one(session, about, ticketId))[0];
 }
+/** Under the agreed time: the tenant who doesn't know it, else the vendor. */
+export const agreedTimeLineNote = async (session: Session, ticketId: string): Promise<string | undefined> => (await one(session, "visit", ticketId, "confirmed"))[0];
 /** Under 「待屋主核准」, one line for each owner. */
 export const approvalLineNotes = (session: Session, ticketId: string) => one(session, "approval", ticketId);
 /** Under the vendor of a repair that was reopened. */

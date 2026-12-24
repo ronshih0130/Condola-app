@@ -64,7 +64,7 @@ test("a draft takes the payer chosen later on the repair", async () => {
   await save(id, "owner", false);
   const [draft] = await expensesOf(id);
   assert.equal(draft.status, "draft");
-  await approveExpense(admin, draft.id);
+  await approveExpense(admin, draft.id, { seenPayer: "owner" });
   const [approved] = await expensesOf(id);
   assert.deepEqual([approved.bill_to, approved.status, approved.posted], ["owner", "posted", true]);
   await save(id, "tenant", false);
@@ -76,10 +76,10 @@ test("a draft without a payer cannot be approved until one is chosen", async () 
   await save(id, "owner", true);
   await save(id, "undecided", false);
   const [draft] = await expensesOf(id);
-  await assert.rejects(() => approveExpense(admin, draft.id), key("errors.expensePayerApprove"));
+  await assert.rejects(() => approveExpense(admin, draft.id, { seenPayer: "undecided" }), key("errors.expensePayerApprove"));
   assert.equal((await expensesOf(id))[0].status, "draft");
   await save(id, "manager", false);
-  await approveExpense(admin, draft.id);
+  await approveExpense(admin, draft.id, { seenPayer: "manager" });
   assert.deepEqual((await expensesOf(id)).map((row) => [row.bill_to, row.posted]), [["manager", false]]);
 });
 
