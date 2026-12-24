@@ -16,6 +16,7 @@ import { ManagerStatusTag } from "../status-tag";
 import { displaySampleName } from "@/sample-name";
 import { EmptyIllustration } from "../../../empty-illustration";
 import { FullBillRowGroup } from "./full-bill-row";
+import { BillsMaking, BillsMonth } from "./bills";
 
 /** 「12/16」 from 2030-12-16 (the frames' M/D). */
 export const md = (iso: string | null) => iso ? `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}` : "";
@@ -100,8 +101,8 @@ export async function submitFullBillView(view: FullBillView, action: (request: F
   return applyFullBillResult(view, result);
 }
 
-export function FullBillsPage({ view: initialView, locale, addLease = false, moveOut = null, action }: {
-  view: FullBillView; locale: Locale; addLease?: boolean; /** MGT-202-AC1: null while a move-out date can't be recorded on the lease page; act: this viewer may record it. */ moveOut?: { act: boolean } | null;
+export function FullBillsPage({ view: initialView, locale, addLease = false, moveOut = null, action, current }: {
+  view: FullBillView; locale: Locale; addLease?: boolean; /** This month, for the arrows (BillsMonth). */ current?: string; /** MGT-202-AC1: null while a move-out date can't be recorded on the lease page; act: this viewer may record it. */ moveOut?: { act: boolean } | null;
   action?: (input: FullBillRequest) => Promise<FullBillActionResult>;
 }) {
   const [view, submit, pending] = useActionState(async (previous: FullBillView | null) => {
@@ -111,7 +112,7 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, mov
   const c = j32Copy(locale), m = mgt169Copy(locale);
   const words = moveOut && moveOutBillWords(locale);
   const month = Number(initialView.month.slice(5));
-  const title = <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money} › {m.billsTitle}</span></div>;
+  const title = <div className="v3-money-title"><span>{brandV3NavigationCopy(locale).money} › {m.billsTitle}</span>{view && <BillsMonth month={view.month} current={current} locale={locale} />}</div>;
   if (!view) return <div className="v3-money v3-r169-bills" data-testid="bills-failed">
     {title}<section className="card v3-money-notice" role="alert"><p>{m.readFailed}</p>
       <button type="button" className="btn o" onClick={() => window.location.reload()}>{m.retry}</button></section>
@@ -142,10 +143,10 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, mov
     {title}
     <header className="v3-money-lead v3-r169-lead">
       <div><h1 data-testid="bills-lead">{lead}</h1>
-        {view.mode === "preview" ? <p data-testid="bills-hint">{c.hint}</p> : hasFailures ? <p data-testid="bills-part-hint">{m.partHint}</p> : null}</div>
+        <BillsMaking n={view.entries.length} pending={pending} locale={locale}>{view.mode === "preview" ? <p data-testid="bills-hint">{c.hint}</p> : hasFailures ? <p data-testid="bills-part-hint">{m.partHint}</p> : null}</BillsMaking></div>
       {view.mode === "done" ? <Link className="btn o" href={`/m/payments?month=${encodeURIComponent(view.month)}&tab=all`} data-testid="bills-to-money">{m.toMoney}</Link>
         : action && view.entries.length > 0 ? <form action={submit} className="v3-r169-generate">
-          <button type="submit" className="btn pri" disabled={pending} data-testid="bills-generate">{hasFailures ? m.retry : fill(m.generate, { month })}</button>
+          <button type="submit" className="btn pri" disabled={pending} aria-busy={pending || undefined} data-testid="bills-generate">{pending ? m.working : hasFailures ? m.retry : fill(m.generate, { month })}</button>
         </form> : null}
     </header>
     <HeldLeases held={view.held} count={view.heldCount} locale={locale} />

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState, type ReactNode } from "react";
+import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AgainCopy } from "../../../../i18n/lanes/brand-v3-electricity-again";
 import { PrevReading, type LastFigure } from "./prev-reading";
 
@@ -18,13 +18,16 @@ type Props = {
   /** AC6: this month's registration, or the last one before it, was one of two meters. */ sums: string | null; one: boolean;
   again: AgainAnswer | null; refused: boolean;
   /** What the registration has, or the figures to continue from. */ values: FieldValues; /** What was typed before. */ typed: FieldValues;
+  /** The reading that was left empty when the form was refused, and what the page asks for there. */ empty?: string | null; asks?: { prev: string; curr: string };
   children?: ReactNode; /** Between the question and the fields. */ head: ReactNode;
 };
 
 /** The fields of 電費登記 in 3.0. MGT-220: for a registered month, first whether this corrects it or adds the unit's other meter. */
-export function ElectricityFields({ copy, labels, kind, spaces, registered, sums, values, head, children, support, ...start }: Props) {
+export function ElectricityFields({ copy, labels, kind, spaces, registered, sums, values, head, children, support, empty = null, asks, ...start }: Props) {
   const [again, setAgain] = useState(start.again), [one, setOne] = useState(start.one), [missing, setMissing] = useState(start.refused);
-  const alert = useRef<HTMLParagraphElement>(null);
+  const alert = useRef<HTMLParagraphElement>(null), asked = useRef<HTMLDivElement>(null);
+  // The page starts at its top after a refusal; the field can be far below.
+  useEffect(() => { if (empty) asked.current?.querySelector<HTMLInputElement>(`input[name="${empty.startsWith("prev:") ? "prevKwh" : "currKwh"}"]`)?.focus(); }, [empty]);
   /** The registration's figures, or the last ones. The second meter's sums and a meter that is alone again start empty: those figures belong to something else. */
   const filled = (field: string, answer: AgainAnswer | null, alone: boolean) => {
     const reading = field !== "bill" && field !== "total", prev = field.startsWith("prev:");
@@ -33,6 +36,8 @@ export function ElectricityFields({ copy, labels, kind, spaces, registered, sums
   // What a person typed stays with the answer it was typed under; typed before the question was answered, it stays under either.
   const [typed, setTyped] = useState<Record<string, FieldValues>>(() => ({ [start.again ?? ""]: Object.fromEntries(Object.entries(start.typed).filter(([field, value]) => value !== filled(field, start.again, start.one))) }));
   const value = (field: string) => typed[again ?? ""]?.[field] ?? typed[""]?.[field] ?? filled(field, again, one);
+  const ask = (which: "prev" | "curr", id: string) => asks && empty === `${which}:${id}` && !value(empty).trim()
+    ? <p role="alert" className="v3-taipower-missing" data-testid="utility-empty">{asks[which]}</p> : null;
   const type = (field: string) => (value: string) => setTyped(all => ({ ...all, [again ?? ""]: { ...all[again ?? ""], [field]: value } }));
   const remind = sums !== null && !one && again !== "second" && !(registered && !again);
   const reminder = remind ? <div className="v3-electricity-sums" data-testid="electricity-sums">
@@ -69,16 +74,16 @@ export function ElectricityFields({ copy, labels, kind, spaces, registered, sums
     {kind === "even" ? <p className="small">{labels.evenHelp}</p> : <>
       <h3>{labels.rooms}</h3>
       {reminder && kind === "whole" ? reminder : null}
-      {spaces.map(space => <div className="fg" key={space.id}>
+      {spaces.map(space => <div className="fg" key={space.id} ref={empty?.endsWith(`:${space.id}`) ? asked : undefined}>
         <label className="f">{space.label}</label>
         <input type="hidden" name="spaceId" value={space.id} />
         <input type="hidden" name="kwh" value={kind === "whole" && (again === "second" || one) ? "" : space.kwh} />
         <div className="grid2">
           {/* The whole unit's last registered figure says nothing about sums, nor the last sum about one meter. A room's is its own. */}
           <PrevReading testId={`kwh-prev-${space.name}`} label={`${space.name} ${labels.prev}`} placeholder={labels.prev} value={value(`prev:${space.id}`)} onChange={type(`prev:${space.id}`)}
-            last={kind !== "whole" || space.last?.sums === twoMeters ? space.last : null} />
-          <input className="inp" name="currKwh" data-testid={`kwh-curr-${space.name}`} inputMode="decimal" value={value(`curr:${space.id}`)} onChange={event => type(`curr:${space.id}`)(event.target.value)}
-            placeholder={labels.curr} aria-label={`${space.name} ${labels.curr}`} />
+            last={kind !== "whole" || space.last?.sums === twoMeters ? space.last : null}>{ask("prev", space.id)}</PrevReading>
+          <div><input className="inp" name="currKwh" data-testid={`kwh-curr-${space.name}`} inputMode="decimal" value={value(`curr:${space.id}`)} onChange={event => type(`curr:${space.id}`)(event.target.value)}
+            placeholder={labels.curr} aria-label={`${space.name} ${labels.curr}`} />{ask("curr", space.id)}</div>
         </div>
       </div>)}
     </>}
