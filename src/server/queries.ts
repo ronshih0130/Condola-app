@@ -486,7 +486,8 @@ export async function searchTenants(session: Session, raw?: { q?: string; page?:
   return { ...result, q: parsed.q, page: parsed.page };
 }
 
-export type RoomLeaseSpan = { start: string; end: string };
+/** end: the recorded move-out day once there is one (leaves, with the tenant's name), else the end date; a lease without an end has its first day. */
+export type RoomLeaseSpan = { start: string; end: string; leaves?: true; tenant?: string };
 
 export type RoomOption = {
   id: string;
@@ -545,10 +546,16 @@ export async function vacantRooms(session: Session): Promise<RoomOption[]> {
           target_unit_id: string | null;
           start_date: string;
           end_date: string;
+          leaves: boolean;
+          tenant: string | null;
         }>(
           client,
           `SELECT l.id::text, l.unit_id::text, l.target_room_id::text, l.target_unit_id::text,
-                  l.start_date::text AS start_date, coalesce(l.end_date, l.start_date)::text AS end_date
+                  l.start_date::text AS start_date,
+                  CASE WHEN l.moved_out_on IS NULL THEN coalesce(l.end_date, l.start_date) ELSE greatest(l.start_date, l.moved_out_on) END::text AS end_date,
+                  l.moved_out_on IS NOT NULL AS leaves,
+                  CASE WHEN l.moved_out_on IS NOT NULL THEN (SELECT c.display_name FROM lease_parties lp JOIN contacts c ON c.org_id = lp.org_id AND c.id = lp.contact_id
+                    WHERE lp.org_id = l.org_id AND lp.lease_id = l.id AND lp.role = 'primary' ORDER BY lp.created_at, lp.id LIMIT 1) END AS tenant
              FROM leases l
             WHERE l.org_id = $1
               AND l.status IN ('pending_signature','active')
@@ -593,7 +600,7 @@ export async function vacantRooms(session: Session): Promise<RoomOption[]> {
             ? lease.target_room_id === row.id || lease.target_unit_id === row.unit_id
             : lease.target_unit_id === row.id || (lease.unit_id === row.unit_id && lease.target_room_id !== null),
         )
-        .map((lease) => ({ start: lease.start_date, end: lease.end_date })),
+        .map((lease) => ({ start: lease.start_date, end: lease.end_date, ...(lease.leaves ? { leaves: true as const, ...(lease.tenant ? { tenant: lease.tenant } : {}) } : {}) })),
     }));
   }), { orgId: session.orgId, environment: session.environment }, effectiveReadOptions(session));
 }
