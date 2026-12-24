@@ -32,6 +32,7 @@ import { actionApproveVendorSharing } from "@/server/vendor-link-actions";
 import { RepairCostBooked, type BookedRepairCost } from "../repair-cost-booked";
 import { RepairCostCheck } from "../repair-cost-check";
 import { RepairPayerNote, RepairPostExpense } from "../repair-post-expense";
+import { RepairSeen, repairFormKey } from "../repair-seen";
 import { statusKey } from "../ui";
 import { vendorOption } from "../vendor-dispatch";
 import { DispatchLink } from "../v3/m/ops-drawer";
@@ -236,7 +237,8 @@ function VendorForms({ ticket, vendors, picked, window, t }: { ticket: string; v
 /** 修繕紀錄 (`m-record`): the 3.0 form field by field. */
 function RecordForm({ ticket, currency, canWrite, canPost, hasExpense, booked, draft, t, locale, waitingCost }: { ticket: Detail["ticket"]; currency: string; canWrite: boolean; canPost: boolean; hasExpense: boolean; /** What stands for cost and payer once they are booked, and the way to a draft. */ booked: ReactNode; draft: ReactNode; t: T; locale: Locale; waitingCost: number }) {
   const field = (label: string, name: string, value: string, extra: object = {}) => <label className="b4-f">{label}<input className="b4-inp" name={name} defaultValue={value} {...extra} /></label>;
-  return <form action={canWrite ? actionSaveRepair : undefined} data-testid="repair-record"><fieldset className="b4-form b4-plain" disabled={!canWrite}><Hidden ticket={ticket.id} />
+  return <form key={repairFormKey(ticket, Boolean(booked))} action={canWrite ? actionSaveRepair : undefined} data-testid="repair-record"><fieldset className="b4-form b4-plain" disabled={!canWrite}><Hidden ticket={ticket.id} />
+    <RepairSeen ticket={ticket} booked={Boolean(booked)} />
     <label className="b4-f">{t("i_status")}<select className="b4-inp" name="status" defaultValue={ticket.status}>{REPAIR_STATUSES.map(status => <option key={status} value={status}>{t(statusKey(status))}</option>)}</select></label>
     {field(`${t("i_repair_estimate")} (${currency})`, "estimated", minorToInput(ticket.estimated_cost), { inputMode: "decimal" })}
     {booked ?? <>{field(`${t("i_repair_final")} (${currency})`, "finalCost", minorToInput(ticket.final_cost), { inputMode: "decimal" })}

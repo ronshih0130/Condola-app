@@ -175,7 +175,15 @@ test("the panels send the fields of the 3.0 page", () => {
   assert.doesNotMatch(page(share), /checked=""/); // nothing is shared unless staff tick it
   const route = readFileSync("src/app/m/tickets/[id]/page.tsx", "utf8"), form = route.slice(route.indexOf('data-testid="repair-record"'), route.indexOf('data-testid={canWrite ? "repair-save"'));
   const inPage = [...form.matchAll(/\bname="([^"]+)"/g)].map(m => m[1]).filter(name => name !== "vendorName"); // 2.0 only
-  assert.deepEqual(names(page({ query: { sheet: "record" }, can: { write: true, post: false, photos: true, progress: true } }), "repair-record"), inPage);
+  const record = page({ query: { sheet: "record" }, can: { write: true, post: false, photos: true, progress: true } });
+  assert.deepEqual(names(record, "repair-record").filter(name => !name.startsWith("seen")), inPage);
+  // Both pages also send what they showed, out of the one shared component.
+  assert.deepEqual(names(record, "repair-record").filter(name => name.startsWith("seen")),
+    ["seenStatus", "seenEstimated", "seenScheduledOn", "seenCompletedOn", "seenFinalCost", "seenCostBearer"]);
+  assert.match(form, /<RepairSeen ticket=\{ticket\} booked=\{Boolean\(booked\)\} vendor=\{!brandV3\} \/>/);
+  // Without the key a redrawn page keeps the old choice in a select beside the new hidden value, and a save sends the old one back.
+  assert.match(route, /<form key=\{repairFormKey\(ticket, Boolean\(booked\), !brandV3\)\} [^>]*data-testid="repair-record"/);
+  assert.match(readFileSync("src/components/v4/staff-repair.tsx", "utf8"), /<form key=\{repairFormKey\(ticket, Boolean\(booked\)\)\} [^>]*data-testid="repair-record"/);
 });
 
 test("the route draws 4.0 only behind the company's switch, after every check of the 3.0 page", () => {

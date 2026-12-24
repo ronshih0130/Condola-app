@@ -22,6 +22,9 @@ const queryEdits = [
 export function withoutRepairVendorDisplayEdits(file: string, source: string) {
   const edits = file === "src/server/queries.ts" ? queryEdits : file === "src/server/actions.ts" ? [
     ['vendorName: formData.has("vendorName") ? text(formData.get("vendorName")) : undefined,', 'vendorName: text(formData.get("vendorName")),', 1] as const,
+    // 2026-12-24: 「修繕紀錄」 also sends what the page showed, so a page left open can't undo newer changes.
+    ['import { repairSeen } from "./repair-seen-rules";\n', "", 1] as const,
+    ["      seen: repairSeen(formData),\n", "", 1] as const,
     // MGT-218-AC1: 「核對費用」 sends the chosen payer, the owner's part and what the page showed.
     ["    await confirmVendorCost(session, ticketId, text(formData.get(\"jobId\")), {\n      payer: text(formData.get(\"payer\")),\n      ownerPart: text(formData.get(\"ownerPart\")),\n      seenPayer: text(formData.get(\"seenPayer\")),\n      seenCost: text(formData.get(\"seenCost\")),\n    });\n", "    await confirmVendorCost(session, ticketId, text(formData.get(\"jobId\")));\n", 1] as const,
     // MGT-215: after a save the page says what was saved, so the action hands over the time and the draft cost.
