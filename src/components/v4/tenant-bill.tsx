@@ -4,7 +4,7 @@ import { brandV3TenantHomeCopy } from "@/i18n/lanes/brand-v3-tenant-home";
 import { brandV3TenantPayCopy } from "@/i18n/lanes/brand-v3-tenant-pay";
 import { signerCopy3 } from "@/i18n/lanes/brand-v3-signer";
 import { brandV4TenantCopy } from "@/i18n/lanes/brand-v4-tenant";
-import { moneyLabel, signedMoneyLabel } from "@/server/format";
+import { moneyLabel, signedMoneyLabel, statementSignedMoney } from "@/server/format";
 import type { TenantBillDetail } from "@/server/b090-tenant-bill-detail";
 import type { TenantHomeHeadline } from "@/server/b090-tenant-home-rules";
 import { BillTotalRows, DepositRestLine, NamedBillRow, saysDate, signerBillLine, tenantHomeSentence } from "../v3/tenant/home";
@@ -115,7 +115,7 @@ export function BillFacts({ detail, currency, locale }: { detail: TenantBillDeta
   const copy = brandV3TenantHomeCopy(locale), months = detail.rows.map(row => row.month);
   // TEN-68-AC1: the month a reminder's link names comes first. Nothing changes where the months stand above with their sums.
   const named = listsMonths(detail) ? undefined : detail.named;
-  const charges = (first: boolean) => detail.rows.filter(row => row.amountMinor !== 0 && (row.month === named?.month) === first).map((row, i) => <div key={`${row.month}-${row.key}-${i}`}><dt>{detail.month ? null : `${monthName(row.month, months, locale)} · `}{copy.charges[row.key]}</dt><dd className="num">{signedMoneyLabel(row.amountMinor, currency, locale)}</dd></div>);
+  const charges = (first: boolean) => detail.rows.filter(row => row.amountMinor !== 0 && (row.month === named?.month) === first).map((row, i) => <div key={`${row.month}-${row.key}-${i}`}><dt>{detail.month ? null : `${monthName(row.month, months, locale)} · `}{copy.charges[row.key]}</dt><dd className="num">{statementSignedMoney(row.amountMinor, currency, locale)}</dd></div>);
   return <><dl className="b4-facts" data-testid="tenant-bill-facts">
     {named ? <>{charges(true)}<NamedBillRow named={named} month={monthName(named.month, months, locale)} currency={currency} locale={locale} /></> : null}
     {charges(false)}
