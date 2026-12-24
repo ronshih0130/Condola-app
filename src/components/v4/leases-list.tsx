@@ -69,7 +69,8 @@ export function LeasesListV4({ data, turns = { signings: [], steps: [] }, locale
 
   type Row = typeof all[number];
   const open = (row: Row) => href({ q, tab, page: String(at), lease: row.id });
-  const late = (row: Row) => row.status === "overdue" && Number(row.late) > 0 && row.currency ? moneyLabel(row.late!, row.currency, locale) : "";
+  // Another matter can stand before the overdue rent (a renewal, missing details); the money is still said. A reported row asks for 確認.
+  const late = (row: Row) => row.status !== "reported" && Number(row.late) > 0 && row.currency ? moneyLabel(row.late!, row.currency, locale) : "";
   const rent = (row: Row) => row.rent != null && row.currency ? moneyLabel(row.rent, row.currency, locale) : "—", end = (row: Row) => listDate(row.endDate, row.endDate, true);
   const Word = ({ row }: { row: Row }) => { const word = status(row, locale); return <span className={`b4-st ${managerStatusTone(word.canonical) ?? "mute"}`} data-testid="mgt175-status">{word.status}</span>; };
   const confirm = (row: Row, main?: boolean) => row.turn === "mine" && row.status === "reported" && data.canConfirm && row.reportId
@@ -79,7 +80,7 @@ export function LeasesListV4({ data, turns = { signings: [], steps: [] }, locale
 
   const phone = (row: Row) => <li key={row.id} data-testid="mgt175-card-row" data-turn={row.turn}>
     <Link className="b4-lease" href={open(row)} scroll={false}><span>{who(row)}
-      <span className="b4-line">{row.line && row.turn === "waiting" ? <span className="b4-m">{row.line}</span> : <><Word row={row} />{late(row) ? <> <span className="b4-st danger num">{late(row)}</span></> : null}{row.status === "overdue" ? <span className="b4-m">{locale === "zh-TW" ? "，" : ", "}{m.waiting}</span> : null}{row.line ? <span className="b4-m b4-line">{row.line}</span> : null}</>}</span>
+      <span className="b4-line">{row.line && row.turn === "waiting" ? <span className="b4-m">{row.line}</span> : <><Word row={row} />{late(row) ? <> <span className="b4-st danger num">{row.status === "overdue" ? "" : `${c.debt} `}{late(row)}</span></> : null}{row.status === "overdue" ? <span className="b4-m">{locale === "zh-TW" ? "，" : ", "}{m.waiting}</span> : null}{row.line ? <span className="b4-m b4-line">{row.line}</span> : null}</>}</span>
       <span className="b4-m b4-line num">{c.due} {end(row)}{data.money ? `${today.separatorDot}${c.rent} ${rent(row)}` : ""}</span></span>{go}</Link>{confirm(row)}</li>;
   const columns = [c.tenant, c.status, c.end, ...(data.money ? [c.rent, c.debt] : []), ""];
   const table = <div className="v3-wide-only"><table className="b4-tb b4-leases-tb" aria-label={name}>

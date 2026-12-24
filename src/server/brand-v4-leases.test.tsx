@@ -37,6 +37,9 @@ test("欠款 is only what is past its due date, and is not written when there is
   assert.match(late, /，等租客繳款/);
   const fine = cards(html(ready([row("1", { debt: "950000" })])))[0];
   assert.doesNotMatch(fine, /danger|欠款/);
+  // A renewal or missing details stand before the overdue rent in 3.0's order; the money is still said, with its name.
+  const both = html(ready([row("3", { turn: "mine", status: "renewal", late: "950000", debt: "950000" })]));
+  assert.match(cards(both)[0], /b4-st danger num">欠款 NT\$9,500</); assert.match(both, /<td class="r num b4-st danger">NT\$9,500</);
   const hidden = html(ready([row("2", { turn: "waiting", status: "overdue", rent: undefined, debt: undefined, late: undefined, currency: undefined })], { money: false }));
   assert.doesNotMatch(hidden, /NT\$|月租|欠款/, "no money for a role that may not see it");
 });
@@ -98,8 +101,8 @@ test("the two reads run only when a lease is unsigned, and a failed one costs on
 
 test("late money is counted by the property's own day; without the money permission nothing is read", () => {
   const options: Options = { manage: true, phone: false, money: true, invites: false, delivery: false, renew: false, leaseEnd: false, directory: false, accountant: false, reports: true, financial: false, legacyInvites: false };
-  assert.match(leaseFactsSql(options), /'late',i\.due_date<m\."propertyToday"::date/);
-  assert.doesNotMatch(leaseFactsSql({ ...options, money: false }), /due_date<m\./);
+  assert.match(leaseFactsSql(options), /'late',i\.due_date<\(\$3::timestamptz AT TIME ZONE pr\.timezone\)::date/, "the property's own day, also for a lease without a bill row this month");
+  assert.doesNotMatch(leaseFactsSql({ ...options, money: false }), /due_date</);
 });
 
 test("the side panel: 2027/3/14 in 4.0, unchanged in 3.0; the page keeps 3.0 behind the switch", () => {
