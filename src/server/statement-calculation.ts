@@ -3,7 +3,7 @@ import type { Client } from "pg";
 import { stableStringify } from "@/idempotency";
 import { many, maybe, one } from "./db";
 import { FlowError } from "./errors";
-import { STATEMENT_EXPENSE_SQL, STATEMENT_EXPENSE_STATUS_SQL } from "./expenses";
+import { SPLIT_COST_SQL, STATEMENT_EXPENSE_SQL, STATEMENT_EXPENSE_STATUS_SQL } from "./expenses";
 import { feeRuleInForceSql } from "./owner-fee-rules";
 import { monthBounds } from "./money";
 import { latePaymentOwnerSql, paymentTurnDaySql } from "./payment-report-month";
@@ -19,7 +19,8 @@ type Allocation = {
   prior_minor: string; history_hash: string | null; lines: Charge[];
 };
 type Charge = { id: string; version: string; charge_type: string; amount_minor: string; description: string; service_period: string | null; quantity: string; unit_amount_minor: string };
-type Expense = { receipt_file_id: string | null; id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null; utility_run_id: string | null; correction_id?: string };
+type Expense = { receipt_file_id: string | null; id: string; version: string; amount_minor: string; description: string | null; category: string; property_id: string; status: string; incurred_on: string; ticket_id: string | null; utility_run_id: string | null; correction_id?: string;
+  /** MGT-218-AC3: of a cost that is split, only the owner's part. Absent for every other cost. */ ownerPart?: true };
 export type FeeTerms = { kind: string; hybrid_mode: string | null; percent_bp: number | null; fixed_amount_minor: string | null; minimum_minor: string | null; name: string };
 /** Without ids: the terms an issued report stored. */
 type Rule = FeeTerms & { id?: string; agreement_id?: string; agreement_version?: string; version?: string };
@@ -173,16 +174,20 @@ export async function calculateStatement(client: Client, orgId: string, ownerCon
   // MGT-198-AC8: a cost the company bore at first, and by its correction the owners'. One of them may have a report for this month already, so
   // for the others it is a cost of this month like any other. `corrected` has only what this report doesn't get as a line of a later one.
   const moved = Object.keys(corrected).filter(id => corrected[id].bill_to === "owner");
-  const counted = await many<Expense>(client, `
+  const counted = await many<Expense & { split_cost?: string | null }>(client, `
     SELECT id::text,xmin::text AS version,amount_minor::text,description,category,
-           property_id::text,receipt_file_id::text,status::text,incurred_on::text,ticket_id::text,utility_run_id::text
+           property_id::text,receipt_file_id::text,status::text,incurred_on::text,ticket_id::text,utility_run_id::text,${SPLIT_COST_SQL} AS split_cost
       FROM expenses WHERE org_id=$1 AND property_id=ANY($2::uuid[]) AND currency=$5
        AND (${STATEMENT_EXPENSE_SQL} AND (report_month IS NULL AND incurred_on BETWEEN $3 AND $4 AND property_id=ANY($6::uuid[]))
          OR ${STATEMENT_EXPENSE_SQL} AND report_month=$3 AND $7::uuid IN (SELECT app.property_owners_on(org_id,property_id,incurred_on))
          OR ${STATEMENT_EXPENSE_STATUS_SQL} AND id=ANY($8::uuid[]) AND $7::uuid IN (SELECT app.property_owners_on(org_id,property_id,incurred_on)))`,
   [orgId,propertyIds,bounds.start,bounds.end,currency,heldIds,ownerContactId,moved]);
   // MGT-198-AC8: an expense corrected before this report counts with its right amount, and only while it is the owner's.
-  const sources = counted.map(e => corrected[e.id] ? { ...e, amount_minor: corrected[e.id].amount_minor, correction_id: corrected[e.id].id } : e)
+  // MGT-218-AC3: only when less than the repair's cost counts, and only then a key of its own, so every other preview stays as it is.
+  const sources = counted.map(({ split_cost: cost, ...found }) => {
+    const e: Expense = corrected[found.id] ? { ...found, amount_minor: corrected[found.id].amount_minor, correction_id: corrected[found.id].id } : found;
+    return cost && BigInt(e.amount_minor) < BigInt(cost) ? { ...e, ownerPart: true as const } : e;
+  })
     .filter(e => !corrected[e.id] || corrected[e.id].bill_to === "owner" && corrected[e.id].amount_minor !== "0");
   const inForce = await maybe<Rule>(client, `SELECT fr.id::text,ma.id::text AS agreement_id,ma.xmin::text AS agreement_version,fr.xmin::text AS version,fr.kind::text,fr.hybrid_mode::text,fr.percent_bp,fr.fixed_amount_minor::text,fr.minimum_minor::text,fr.name ${feeRuleInForceSql("$1","$2","$3::date","$4")}`, [orgId,ownerContactId,bounds.end,currency]);
   // Unchanged terms keep the rule row, so a correction still matches the preview made from it.

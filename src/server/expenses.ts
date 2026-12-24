@@ -25,6 +25,10 @@ export const STATEMENT_EXPENSE_STATUS_SQL = "status IN ('approved','posted')";
 /** Same predicate as generateStatement and the partial index. bill_to stays owner. */
 export const STATEMENT_EXPENSE_SQL = `${STATEMENT_EXPENSE_STATUS_SQL} AND bill_to = 'owner'`;
 
+/** MGT-218-AC3: the whole cost of the repair this expense was booked for, when that cost is split. Only the amount, no word of the repair. */
+export const SPLIT_COST_SQL = `(SELECT t.final_cost_minor::text FROM maintenance_tickets t WHERE t.org_id = expenses.org_id
+  AND t.id = expenses.ticket_id AND t.expense_id = expenses.id AND t.cost_bearer = 'split')`;
+
 export const EXPENSE_CATEGORIES = ["repair", "cleaning", "utility", "tax", "insurance", "other"] as const;
 
 export const EXPENSE_STATUSES = ["draft", "submitted", "approved", "rejected", "posted", "void"] as const;
