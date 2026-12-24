@@ -5,6 +5,7 @@ import { submitScreenshotReport } from "../b086-screenshots";
 import { Client } from "pg";
 import { linePushRunners } from "./push-runner";
 import type { Session } from "../types";
+import { pushText } from "../test-line-text";
 
 const orgId = "10000000-0000-4000-8000-000000000001";
 const paymentId = "20000000-0000-4000-8000-000000000002";
@@ -190,7 +191,8 @@ test("OPR-AC1_REPORT_TIME: ordinary report returns before acceptance and only it
       assert.ok(call.method === "push");
       assert.equal(call.request.headers["X-Line-Retry-Key"], stage);
       assert.equal(call.request.to, to);
-      assert.ok(call.request.messages[0].text.endsWith(enabled.CONDOLA_SITE_URL + "/o?payment=" + paymentId));
+      assert.equal(call.request.messages[0].type, "flex");
+      assert.ok(pushText(call.request.messages[0]).endsWith(enabled.CONDOLA_SITE_URL + "/o?payment=" + paymentId));
       assert.equal(http.mock.callCount(), 0);
     } finally { release(); }
   });

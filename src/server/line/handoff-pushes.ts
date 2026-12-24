@@ -6,10 +6,11 @@ import { enrichHandoffContext } from "../b129-handoff-context";
 import { vendorScopeOn } from "./vendor-scope";
 import { hashVendorToken } from "../vendor-repair-rules";
 import { vendorJobUrl } from "../vendor-repair";
-import { b120OpenCopy, b120Message } from "@/i18n/b120-handoff";
+import { b120Message } from "@/i18n/b120-handoff";
 import { paymentCopyNoMonthEn } from "@/i18n/lanes/brand-v3-email";
 import { readLineConfig, type LineEnv } from "./config";
 import { handoffTransaction } from "./handoff-policy";
+import { openButtonMessage } from "./open-button";
 import { dispatchLinePush } from "./quota";
 import { bindFirstReleaseLinePolicy, SHARED_FIRST_RELEASE_LINE_EVENTS, isFirstReleaseLineEvent, suppressFirstReleaseLineClaim, suppressFirstReleaseLineExpiry } from "./first-release-events";
 import type { LineTransport } from "./transport";
@@ -52,9 +53,6 @@ export function handoffContent(ctx: HandoffContext): { text: string; path: strin
   : eventSentence(ctx.kind, ctx.locale, vars)?.text;
  if (!text || !/^\/(t|o|m|v|vendor-account)(\/|\?)/.test(ctx.destination) || /[\\\r\n#]/.test(ctx.destination)) return null;
  return { text, path: ctx.destination };
-}
-export function handoffLineText(text: string, locale: string, url: string) {
- return `${text}\n${b120OpenCopy(locale)}\n${url}`;
 }
 export function handoffLiffUrl(liffId: string, orgId: string, path: string, persona: LinePersona = "tenant", mode: LiffMode = "legacy") {
  if (mode === "unified") return buildLiffUrl({ liffId, orgId, portal: persona, next: path });
@@ -116,7 +114,7 @@ export async function runHandoffPushes(orgId: string, deps: HandoffDeps) {
    const target = await deps.resolveRecipient({ orgId, channelId: ctx.channelId, linkId: ctx.linkId, contactId: ctx.contactId }).catch(() => null);
    const outcome = await dispatchLinePush({ orgId, claimId: ctx.claimId, notificationId: ctx.notificationId,
     channelId: ctx.channelId, persona: ctx.persona, entry: { liffId: ctx.liffId, mode: ctx.liffMode ?? "legacy" }, to: target?.to ?? "", identityPepper: target?.identityPepper ?? "",
-    messages: [{ type: "text", text: handoffLineText(content.text, ctx.locale, ctx.persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin!, content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path, ctx.persona, ctx.liffMode)) }] },
+    messages: [openButtonMessage(content.text, ctx.locale, ctx.persona === "vendor" && ctx.liffMode !== "unified" ? vendorJobUrl(deps.origin!, content.path.slice(3)) : handoffLiffUrl(ctx.liffId, orgId, content.path, ctx.persona, ctx.liffMode))] },
    deps.transport, env, { timeoutMs: deps.timeoutMs, fallbackGateway: "b120", authorize: async c => {
     if (ctx.persona === "vendor") await vendorScopeOn(c, hashVendorToken(content.path.slice(3)), orgId, true);
     return pendingHandoff(c, orgId, row.recipient_id, ctx.claimId, envV2); } });

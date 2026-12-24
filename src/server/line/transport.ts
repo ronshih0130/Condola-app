@@ -1,12 +1,15 @@
 /** Shared contract and captured local transport. This module never performs HTTP. */
 export type LineMessage = { type: "text"; text: string };
-/** Shapes for the Reply API only (the group helper). Push stays text only. */
+/** One card. A message that is sent on its own gets it from open-button.ts, a reply of the group helper from helper/messages.ts. */
+export type LineFlexMessage = { type: "flex"; altText: string; contents: object };
+export type LinePushMessage = LineMessage | LineFlexMessage;
+/** Shapes for the Reply API only (the group helper). */
 export type LineReplyAction = { type: "uri"; label: string; uri: string } | { type: "message"; label: string; text: string }
   | { type: "postback"; label: string; data: string };
 export type LineReplyMessage = LineMessage
   | { type: "text"; text: string; quickReply: { items: { type: "action"; action: LineReplyAction }[] } }
-  | { type: "flex"; altText: string; contents: object };
-export type PushRequest = { channelId: string; to: string; messages: readonly LineMessage[]; headers: { "X-Line-Retry-Key": string } };
+  | LineFlexMessage;
+export type PushRequest = { channelId: string; to: string; messages: readonly LinePushMessage[]; headers: { "X-Line-Retry-Key": string } };
 export type PushOutcome = { status: "accepted" | "duplicateAccepted" | "failed" | "retryable" | "timeout" };
 export type PushPreparation =
   | { status: "ready"; submit: () => Promise<PushOutcome> }
