@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { Client } from "pg";
-import { B124_BILL_CURSOR_SQL_FOR_TEST, B124_BILLS_LIST_SQL_FOR_TEST, B124_BILLS_SUMMARY_SQL_FOR_TEST, B124_REPORTS_LIST_SQL_FOR_TEST, B124_REPORTS_SUMMARY_SQL_FOR_TEST,
+import * as month from "./b3-money-month";
+import { B124_BILLS_LIST_SQL_FOR_TEST, B124_BILLS_SUMMARY_SQL_FOR_TEST, B124_REPORTS_LIST_SQL_FOR_TEST, B124_REPORTS_SUMMARY_SQL_FOR_TEST,
   BILL_CURSOR_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST, MONEY_MONTH_FILTER_STATUSES, REPORTS_LIST_SQL_FOR_TEST, REPORTS_SUMMARY_SQL_FOR_TEST } from "./b3-money-month";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { tx } from "./db";
@@ -22,7 +23,9 @@ const WAYS = ["off", "on"] as const, KINDS = ["sums", "list", "reportSums", "rep
 /** As the page sends them now, without and with ended leases. */
 const NOW: Record<Way, Record<MonthStatement, string>> = {
   off: { sums: BILLS_SUMMARY_SQL_FOR_TEST, list: BILLS_LIST_SQL_FOR_TEST, reportSums: REPORTS_SUMMARY_SQL_FOR_TEST, reportList: REPORTS_LIST_SQL_FOR_TEST, place: BILL_CURSOR_SQL_FOR_TEST },
-  on: { sums: B124_BILLS_SUMMARY_SQL_FOR_TEST, list: B124_BILLS_LIST_SQL_FOR_TEST, reportSums: B124_REPORTS_SUMMARY_SQL_FOR_TEST, reportList: B124_REPORTS_LIST_SQL_FOR_TEST, place: B124_BILL_CURSOR_SQL_FOR_TEST },
+  on: { sums: B124_BILLS_SUMMARY_SQL_FOR_TEST, list: B124_BILLS_LIST_SQL_FOR_TEST, reportSums: B124_REPORTS_SUMMARY_SQL_FOR_TEST, reportList: B124_REPORTS_LIST_SQL_FOR_TEST,
+    // This one has a name of its own only since the step by step form; the first test says that it is that form.
+    place: (month as { B124_BILL_CURSOR_SQL_FOR_TEST?: string }).B124_BILL_CURSOR_SQL_FOR_TEST ?? MONEY_MONTH_BEFORE.on.place },
 };
 /** While this is on, the page gets the statements from before. */
 let before: string[] | null = null;
@@ -99,6 +102,7 @@ test("statistics that know almost no rows: twice the homes, twice the rows read;
     assert.ok(second[way][kind] <= few * 2 * 16 + 1_000, `${kind}, ended leases ${way}: the permission of a row was asked ${second[way][kind]} times for ${few * 2} leases`);
     assert.ok(second[way][kind] <= first[way][kind] * 2.2 + 50, `${kind}, ended leases ${way}: from ${first[way][kind]} to ${second[way][kind]} times`);
     assert.ok(old[kind] > few * 16 + 1_000, `${kind}: the statement from before stays within the limit too: ${old[kind]}`);
+    assert.notEqual(NOW[way][kind], MONEY_MONTH_BEFORE[way][kind]);
   }
 });
 

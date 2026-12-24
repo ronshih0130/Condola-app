@@ -6,11 +6,14 @@ import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { Client } from "pg";
 import { B124_BILL_CURSOR_SQL_FOR_TEST, B124_BILLS_LIST_SQL_FOR_TEST, B124_BILLS_SUMMARY_SQL_FOR_TEST, B124_REPORTS_LIST_SQL_FOR_TEST, B124_REPORTS_SUMMARY_SQL_FOR_TEST,
-  BILL_CURSOR_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST, MONEY_MONTH_FILTER_STATUSES, REPORTS_LIST_SQL_FOR_TEST, REPORTS_SUMMARY_SQL_FOR_TEST } from "./b3-money-month";
+  BILL_CURSOR_SQL_FOR_TEST, BILLS_LIST_SQL_FOR_TEST, BILLS_SUMMARY_SQL_FOR_TEST, MONEY_MONTH_FILTER_STATUSES, moneyMonthBills, moneyMonthReports, REPORTS_LIST_SQL_FOR_TEST, REPORTS_SUMMARY_SQL_FOR_TEST } from "./b3-money-month";
+import { brandProperty } from "./b3-property";
 import { decisionSession } from "./b062-owner-payments.test.fixture";
 import { tx } from "./db";
 import { MONEY_MONTH_BEFORE, type MonthStatement } from "./fixtures/money-month-before";
-import { readMoneyPage, type MoneyParams } from "./money-page";
+import { readMgt172RoomRows } from "./mgt172-room-rows";
+import { moneyBillMatchesTab, readMoneyPage, type MoneyParams } from "./money-page";
+import { propertyDetail, rentRoll } from "./queries";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import type { Session } from "./types";
@@ -224,11 +227,91 @@ test("the page is the same for each role: filters, both pages of a filter, both 
   t.diagnostic(`${second} second pages`); assert.ok(second >= 3 * 2 * 3, `only ${second} second pages`);
 });
 
-test("a month of one lease with bills in two currencies: both forms count it, and the reports are unavailable as before", async () => {
+/** The property page's figures as they were read until now: the whole company's rents and bills, page by page, and then this home's own. */
+async function fromTheWholeCompany(session: Session, home: string) {
+  const roll = (await rentRoll(session)).filter((row) => row.property_id === home), open = new Set(roll.flatMap((row) => row.lease_id ? [row.lease_id] : [])), words = new Map<string, [string, string]>();
+  let page = await readMoneyPage(session, {}, { bills: moneyMonthBills, fullBill: async () => false }), pages = 1, unread = false;
+  while (page.bills.state === "ready") {
+    unread ||= page.reports.state === "unavailable";
+    for (const bill of page.bills.rows) if (open.delete(bill.leaseId) && (bill.status !== "reported" || page.reports.state === "ready"))
+      words.set(bill.leaseId, [bill.status === "partial" ? moneyBillMatchesTab(bill, "future") ? "future" : "due_today" : bill.status, bill.dueDate]);
+    if (!open.size || !page.bills.nextCursor) break;
+    page = await readMoneyPage(session, { month: page.month, cursor: page.bills.nextCursor }, { bills: moneyMonthBills, fullBill: async () => false }); pages++;
+  }
+  return { unread: unread || page.bills.state === "unavailable", pages, rows: roll.map((row) => ({ space: row.space_id, lease: row.lease_id, rent: row.rent, currency: row.currency, word: words.get(row.lease_id ?? "")?.[0] ?? null, due: words.get(row.lease_id ?? "")?.[1] })) };
+}
+async function propertyPage(session: Session, home: string) {
+  const data = await brandProperty(session, home); assert.ok(data.state === "ready");
+  const rows = await readMgt172RoomRows(session, data, (await propertyDetail(session, home, true))!, true); assert.ok(rows); return rows;
+}
+const switched = async (key: string, on: boolean) => {
+  await q("INSERT INTO platform_settings(key,value) VALUES($1,jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($2::text))) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, OURS]);
+  await q("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,$3::boolean) WHERE id=$1", [OURS, key, on]);
+};
+
+test("one home alone has the figures it had when the whole company was read: each kind of lease and bill, for each role", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(AT) }); await switched("room_invite_v1", true);
+  // A home with two leases, one of them reported; one where the next lease is signed already; one without a bill.
+  const extra = company(OURS, "Ours", 100_000), pair = extra.home("two leases", { room: {} }), beside = extra.home("beside", { room: { label: "2" } });
+  Object.assign(extra.out.rooms[1], { unit_id: pair.u }); Object.assign(extra.out.leases[1], { property_id: pair.p, unit_id: pair.u }); beside.p = pair.p;
+  extra.bill(pair, MONTH, 12, { due_date: "2026-12-05" }); extra.bill(beside); extra.report(beside, 12);
+  const next = extra.home("next signed", { lease: { end_date: "2026-12-31" } }); extra.bill(next, MONTH, 12, { due_date: "2026-12-10" });
+  extra.out.leases.push({ ...extra.out.leases[2], id: randomUUID(), status: "pending_signature", start_date: "2027-01-01", end_date: "2027-12-31" });
+  const bare = extra.home("no bill");
+  // Reported by the tenant of one home, for the bill of another.
+  const friend = extra.home("pays for another"), paidFor = extra.home("paid for by another"); extra.report(friend, 12, [[extra.bill(paidFor), 12]]); await write(extra.out);
+  // 58 bills due earlier stand before these in the company's list: it takes a second page to find them.
+  const homes = { ...ours.h, pair, next, bare, paidFor }, lines: string[] = [], words = new Set<string>(); let furthest = 0, compared = 0;
+  for (const leaseEnd of [false, true]) {
+    await switched("lease_end_invoices", leaseEnd);
+    for (const role of ["admin", "manager", "accountant"] as const) for (const [name, home] of Object.entries(homes)) {
+      if (name === "archivedHome") continue; // An archived home has no such page.
+      if (role !== "admin" && !["stopped", "part", "waiting", "pair"].includes(name)) continue;
+      const before = await fromTheWholeCompany(sessions[role], home.p), now = await propertyPage(sessions[role], home.p); furthest = Math.max(furthest, before.pages);
+      assert.deepEqual([now.money, now.month, now.moneyUnread], [true, "12", undefined], `${name}, ${role}`); assert.equal(before.unread, false);
+      for (const room of now.rows) {
+        const old = before.rows.find((row) => row.space === room.id && row.lease === room.leaseId), said = `${name}, ${role}, ended leases ${leaseEnd}`; compared++;
+        if (!room.leaseId) { assert.ok(!old || old.word === null, said); continue; }
+        assert.deepEqual([room.rent?.amount, room.rent?.currency, room.rent?.status, room.rent?.dueDate], [old!.rent, old!.currency, old!.word, old!.due], said);
+        if (old!.word) words.add(old!.word); if (role === "admin") lines.push(`${name}${leaseEnd ? " (ended leases on)" : ""}: ${old!.word} ${old!.due} = ${room.rent?.status} ${room.rent?.dueDate}`);
+      }
+    }
+  }
+  t.diagnostic(`${compared} rooms compared, the company's list up to page ${furthest}`); for (const line of lines) t.diagnostic(line);
+  assert.ok(furthest > 1); for (const word of ["overdue", "reported", "due_today", "future", "paid", "stopped"]) assert.ok(words.has(word), `no home reads ${word}`);
+  // The statements themselves, for one home and for all of them at once, more than one page: the same rows as in the company's list, in its order.
+  const all = async (leaseEnd: boolean) => { const rows = []; let cursor: string | undefined; do { const page = await moneyMonthBills(sessions.admin, { month: "2026-12", cursor }, { leaseEnd: async () => leaseEnd }); assert.ok(page.state === "ready"); rows.push(...page.rows); cursor = page.nextCursor ?? undefined; } while (cursor); return rows; };
+  const allReports = async (leaseEnd: boolean) => { const rows = []; let cursor: string | undefined; do { const page = await moneyMonthReports(sessions.admin, { month: "2026-12", cursor }, { leaseEnd: async () => leaseEnd }); assert.ok(page.state === "ready"); rows.push(...page.other, ...page.attached); cursor = page.nextCursor ?? undefined; } while (cursor); return rows; };
+  for (const leaseEnd of [false, true]) {
+    const bills = await all(leaseEnd), reports = await allReports(leaseEnd), many = bills.map((row) => row.leaseId); assert.ok(many.length > 100 && reports.length > 50);
+    for (const leaseIds of [...Object.values(homes).map((home) => [home.l]), [pair.l, beside.l], many, []]) {
+      const some = await moneyMonthBills(sessions.admin, { month: "2026-12", leaseIds }, { leaseEnd: async () => leaseEnd }), told = await moneyMonthReports(sessions.admin, { month: "2026-12", leaseIds }, { leaseEnd: async () => leaseEnd });
+      assert.ok(some.state === "ready" && told.state === "ready"); assert.equal(some.nextCursor, null);
+      assert.deepEqual(some.rows, bills.filter((row) => leaseIds.includes(row.leaseId)));
+      const mine = reports.filter((row) => leaseIds.includes(row.leaseId) || row.billRows.some((bill) => leaseIds.includes(bill.leaseId)));
+      assert.equal(told.yourTurn, mine.length); assert.deepEqual([...told.other, ...told.attached], mine.slice(0, 50));
+    }
+  }
+  // Leases of the other company in the list bring nothing.
+  const foreign = [theirs.h.part.l, theirs.h.waiting.l], none = await moneyMonthBills(sessions.admin, { month: "2026-12", leaseIds: foreign }), nothing = await moneyMonthReports(sessions.admin, { month: "2026-12", leaseIds: foreign });
+  assert.ok(none.state === "ready" && nothing.state === "ready"); assert.deepEqual([none.rows, nothing.yourTurn], [[], 0]);
+  // Who may not open the page is still refused.
+  await assert.rejects(propertyPage(sessions.maintenance, ours.h.waiting.p), { key: "errors.forbidden" });
+  await switched("lease_end_invoices", false); await switched("room_invite_v1", false);
+});
+
+test("a month of one lease with bills in two currencies: both forms count it, and the reports are unavailable as before", async (t) => {
   const extra = company(OURS, "Ours", 100_000); extra.bill(ours.h.couple, "2026-09-01"); extra.bill(ours.h.couple, "2026-09-01", 1, { currency: "USD" }); await write(extra.out);
   const seen = await compare("two currencies", PEOPLE.accountant, OURS, OURS, ["2026-09-01", MONTH]); assert.ok(seen.statements > 40);
   await as(PEOPLE.accountant, OURS, async (ask) => { for (const way of WAYS) for (const month of ["2026-09-01", MONTH]) {
     assert.equal((await ask(NOW[way].reportSums, [OURS, month, AT]))[0].invalid_currencies, 1); assert.equal((await ask(NOW[way].sums, [OURS, month, AT]))[0].invalid_currencies, month === MONTH ? 0 : 1); } });
+  // The one difference on the property page: such a month hides a report of its own home, and no longer those of every other home.
+  const beside = company(OURS, "Ours", 100_000); beside.report(ours.h.couple, 12, [[ours.out.invoices.find((bill) => bill.lease_id === ours.h.couple.l)!.id as string, 12]]); await write(beside.out);
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(AT) }); await switched("room_invite_v1", true);
+  assert.equal((await fromTheWholeCompany(sessions.admin, ours.h.waiting.p)).unread, true);
+  const other = await propertyPage(sessions.admin, ours.h.waiting.p), own = await propertyPage(sessions.admin, ours.h.couple.p);
+  assert.deepEqual([other.moneyUnread, other.rows[0].rent?.status, own.moneyUnread], [undefined, "reported", true]);
+  await switched("room_invite_v1", false);
 });
 
 test("a row of another company never counts, even if one of our rows were linked to it", async (t) => {

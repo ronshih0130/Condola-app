@@ -32,14 +32,14 @@ const data: PropertyReady = { state: "ready", id: "p", name: "示範公寓", arc
 const detail: LegacyPropertyControls["detail"] = { property: { id: "p", name: "示範公寓", address_display: "示範路 1 號", currency: "TWD", rental_mode: "by_room", archiveState: "active" },
   owner: null, rooms: [], wholes: [], byRoomUnits: [], meterSerial: null, repairs: [] };
 
-type Broken = "ok" | "bills" | "reports" | "both" | "rentRoll" | "refused";
+type Broken = "ok" | "bills" | "reports" | "reports, none waiting" | "both" | "rentRoll" | "refused";
 /** The real room reader over the real money page; only the database reads are replaced. */
-async function read(broken: Broken, who: Session = session): Promise<Mgt172Rooms> {
+async function read(broken: Broken, who: Session = session, of = data): Promise<Mgt172Rooms> {
   const bill = (id: string, status: string) => ({ leaseId: `lease-${id}`, status, dueDate: "2026-12-05", propertyToday: "2026-12-24" });
   const fail = () => { throw Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" }); };
   const bills = async () => broken === "bills" || broken === "both" ? fail()
-    : { state: "ready", today: "2026-12-24", nextCursor: null, rows: [bill("A", "reported"), bill("B", "paid")] };
-  const reports = async () => broken === "reports" || broken === "both" ? fail()
+    : { state: "ready", today: "2026-12-24", nextCursor: null, rows: [bill("A", broken === "reports, none waiting" ? "overdue" : "reported"), bill("B", "paid")] };
+  const reports = async () => broken.startsWith("reports") || broken === "both" ? fail()
     : { state: "ready", today: "2026-12-24", nextCursor: null, attached: [{ id: "r", billRows: [{ month: "2026-12", leaseId: "lease-A" }] }], other: [] };
   const mocks: Record<string, unknown> = {
     "./b017-custom-role-governance": { guardEffectiveSession: async (s: unknown) => s, withEffectiveReadAuthority: async (_c: unknown, _s: unknown, _k: unknown, run: () => unknown) => run() },
@@ -60,7 +60,7 @@ async function read(broken: Broken, who: Session = session): Promise<Mgt172Rooms
   const file = "src/server/mgt172-room-rows.ts", loaded = { exports: {} as { readMgt172RoomRows: (...args: unknown[]) => Promise<Mgt172Rooms> } };
   const source = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   new Function("require", "exports", "module", source)((name: string) => { if (!(name in mocks)) throw new Error(`not expected: ${name}`); return mocks[name]; }, loaded.exports, loaded);
-  return loaded.exports.readMgt172RoomRows(who, data, detail, true);
+  return loaded.exports.readMgt172RoomRows(who, of, detail, true);
 }
 const quiet = async <T,>(run: () => Promise<T>) => { const error = console.error; console.error = () => {}; try { return await run(); } finally { console.error = error; } };
 
@@ -102,6 +102,14 @@ for (const [name, broken] of [["the bills fail", "bills"], ["only the reports fa
     }
     for (const [look, out] of Object.entries(roomPages(all))) assert.equal(times(out, 'data-testid="money-unread-task"'), 1, `room page ${look}`);
   });
+
+test("only the reports fail: a page where no payment is reported has everything and says nothing", async () => {
+  const none = await quiet(() => read("reports, none waiting"));
+  assert.equal("moneyUnread" in none, false);
+  assert.deepEqual(none.rows.map(row => row.rent?.status), ["overdue", "paid"]);
+  // The page of a room reads its own room only: B is paid, A's report is A's.
+  for (const [id, unread] of [["A", true], ["B", undefined]] as const) assert.equal((await quiet(() => read("reports", session, { ...data, rows: rows.filter(row => row.id === id) }))).moneyUnread, unread, id);
+});
 
 test("someone who may not see money, and a refusal, get the same page as before", async () => {
   const maintenance: Session = { ...session, role: "maintenance" };

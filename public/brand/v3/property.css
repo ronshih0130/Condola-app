@@ -68,6 +68,7 @@ html[data-brand="v2"][data-brand-v3] .mgt172-month-status[data-tone="ok"] {color
 }
 
 html[data-brand="v2"][data-brand-v3] .mgt172-rooms > h2 {padding:16px 16px 0;}
+html[data-brand="v2"][data-brand-v3] .mgt172-rooms > .v3-property-urgent {margin:0; padding:8px 16px 0;}
 html[data-brand="v2"][data-brand-v3] .mgt172-room-place > a:not(.btn) {text-decoration:underline;}
 html[data-brand="v2"][data-brand-v3] .mgt172-invite-dialog form {display:grid;gap:8px;}
 /* The dialog sits inside a centred row place; its form reads left-aligned (audit P-7). */
