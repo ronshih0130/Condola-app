@@ -28,11 +28,12 @@ import { prepareInvitationMail } from "./b129-invitation-mail";
 import { buildStoredConsent } from "./consent";
 import { query, svc, withClient } from "./db";
 import { createLease } from "./domain";
+import { createLeaseFromForm } from "./lease-form";
 import { ORG2_ID, ORG_ID } from "./ids";
 import { tenantPageInviteV3 } from "./invite-card";
 import { readMgt178Space } from "./mgt178-room";
 import { readNextTenant } from "./next-tenant";
-import { issuePortalInvite } from "./portal-invite";
+import { hashInviteToken, issuePortalInvite } from "./portal-invite";
 import { vacantRooms } from "./queries";
 import { readRoomInviteState } from "./room-invite";
 import { sessionTokenHash } from "./session";
@@ -129,6 +130,18 @@ for (const kind of ["room", "whole_unit"] as const) for (const [label, by] of [[
   });
 }
 
+for (const by of [-9, 40]) test(`a paper lease for somebody nobody invited, from the room's own link: the form takes it from the day after a day ${by < 0 ? "that has passed" : "ahead"}`, async () => {
+  const at = await home(), day = days(today, by); await present(at, day);
+  assert.deepEqual((await next(at))?.people, []);
+  // As the form posts it when it was opened with the room only: 「新租客」 and no contact.
+  const post = (start: string) => { const form = new FormData(); for (const [key, value] of Object.entries({ roomId: at.id, tenantMode: "new", tenantName: "紙本租客", tenantPhone: "0912345678", tenantPhoneCountry: "+886",
+    startDate: start, months: "12", rent: "9000", depositMonths: "2", dueDay: "5", splitMethod: "even", idempotencyKey: randomUUID() })) form.set(key, value); return createLeaseFromForm(staff, form); };
+  await assert.rejects(post(day), "the move-out day still belongs to the present tenant");
+  const made = await post(days(day, 1));
+  assert.equal((await one<{ start: string }>("SELECT start_date::text AS start FROM leases WHERE id=$1 AND target_room_id=$2", [made.leaseId, at.id])).start, days(day, 1));
+  assert.equal(await next(at), null);
+});
+
 test("the day is removed after the invitation was sent: the link still works, no lease is asked for, and all is back with a new day", async t => {
   allowTestMail(t);
   const at = await home(), now = await present(at, days(today, 20)), sent = await invite(at);
@@ -224,6 +237,74 @@ async function shown(work: () => Promise<unknown>): Promise<string> {
     throw error;
   }
 }
+/** Every table and view of the public schema this login may read, as text, through the row rules. */
+async function readable(user: string): Promise<string> {
+  return withClient(async c => {
+    const names = (await c.query<{ name: string }>("SELECT quote_ident(relname) AS name FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','v','p') AND has_table_privilege('authenticated',oid,'SELECT') ORDER BY 1")).rows;
+    assert.ok(names.length > 20);
+    await c.query("BEGIN");
+    try {
+      await asApiRole(c, "authenticated");
+      await c.query("SELECT set_config('request.jwt.claims',$1,true),set_config('request.jwt.claim.sub',$2,true)", [JSON.stringify({ sub: user, role: "authenticated" }), user]);
+      let out = "";
+      for (const { name } of names) {
+        await c.query("SAVEPOINT s");
+        try { out += (await c.query<{ row: string }>(`SELECT to_jsonb(t)::text AS row FROM public.${name} t`)).rows.map(x => `${name} ${x.row}\n`).join(""); }
+        catch (error) { if ((error as { code?: string }).code !== "42501") throw error; await c.query("ROLLBACK TO s"); }
+      }
+      return out;
+    } finally { await c.query("ROLLBACK"); }
+  });
+}
+/** All notices: the bell, mail and LINE, with their queues. The rows as text. */
+async function notices(): Promise<string[]> {
+  const tables = ["public.notifications", "public.deliveries", "app.b028_notification_events", "app.b028_notification_event_recipients", "app.b028_delivery_attempts", "app.b013_repair_event_outbox", "app.b033_push_reservations",
+    "app.b033_push_fallbacks", "app.b037_rent_push_claims", "app.b120_handoff_deliveries", "app.line_now_texts", "app.mgt172_invite_delivery", "public.messages"];
+  return (await Promise.all(tables.map(table => query<{ row: string }>(`SELECT to_jsonb(t)::text AS row FROM ${table} t`).then(read => read.rows.map(x => `${table} ${x.row}`))))).flat();
+}
+
+test("the other direction: the present tenant gets no notice and sees no name when somebody is invited, joins and gets a lease", async t => {
+  allowTestMail(t);
+  const at = await home(), day = days(today, 33), now = await present(at, day), token = randomUUID(), consent = buildStoredConsent("portal"), keys = ["notification_events_v2", "notification_delivery_v2", "line_push"];
+  const users = (await query<{ user_id: string }>("SELECT user_id::text FROM contacts WHERE id=ANY($1::uuid[]) ORDER BY display_name=$2 DESC", [now.people, PRESENT])).rows.map(x => x.user_id);
+  // They can be reached: an Email, and LINE.
+  const channel = (await one("SELECT id::text FROM line_channels WHERE mode='platform_default' AND is_active")).id;
+  for (const contact of now.people) {
+    const line = `U${randomUUID().replaceAll("-", "")}`;
+    await query("UPDATE contacts SET email=$2,locale='zh-TW' WHERE id=$1", [contact, newTestMailbox()]);
+    const identity = (await one(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state)
+      SELECT $1,$2,user_id,'tenant',true FROM contacts WHERE id=$3 RETURNING id::text`, [channel, hashInviteToken(line), contact])).id;
+    await query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,line_user_id,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key)
+      VALUES($1,$2,$3,'linked',now(),true,$4,$5,now(),true,now(),'local-test')`, [ORG_ID, contact, channel, line, identity]);
+  }
+  await query("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')", [users[0], sessionTokenHash(token)]);
+  await query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [users[0], consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  for (const key of keys) {
+    await query("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, { enabled: true, allowed_org_ids: [ORG_ID] }]);
+    await query("UPDATE organizations SET feature_flags=feature_flags||jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, key]);
+  }
+  const theirs = [now.lease, ...now.people, ...users], before = new Set(await notices()), NAME = "即將入住的人丙", hidden = [NAME];
+  const quiet = async (moment: string) => {
+    for (const notice of (await notices()).filter(x => !before.has(x))) for (const id of theirs) assert.ok(!notice.includes(id), `${moment}: ${notice}`);
+    jar.clear(); jar.set(SESSION_COOKIE, token); jar.set(ORG_COOKIE, ORG_ID); jar.set("condola_portal_role", "tenant");
+    const empty = Promise.resolve({}), pages: [string, () => Promise<unknown>][] = [["首頁", () => TenantHomePage({})], ["繳款", () => TenantPayPage({ searchParams: empty })], ["報修", () => TenantRepairPage({ searchParams: empty })],
+      ["租約", () => TenantLeasePage()], ["訊息", () => TenantMessagesPage({ searchParams: empty })], ["紀錄", () => TenantHistoryPage({ searchParams: empty })], ["通知", () => TenantNotificationsPage({ searchParams: empty })]];
+    for (const [name, page] of pages) { const html = await shown(page); if (name === "首頁" || name === "租約") assert.ok(html.includes(PLACE), `${name} shows their own lease`); for (const word of hidden) assert.ok(!html.includes(word), `${moment}, ${name}: ${word}`); }
+    for (const user of users) { const all = await readable(user); assert.ok(all.includes(now.lease), "their own lease"); for (const word of hidden) assert.ok(!all.includes(word), `${moment}, database: ${word}`); }
+    jar.clear();
+  };
+  try {
+    const sent = await invite(at, NAME); hidden.push(sent.contact, sent.email, sent.id);
+    assert.ok((await notices()).some(x => !before.has(x) && x.includes(sent.id)), "the invitation itself does write a notice, for the person invited");
+    await quiet("invited");
+    assert.equal((await web(sent)).ok, true);
+    hidden.push((await one<{ user_id: string }>("SELECT user_id::text FROM contacts WHERE id=$1", [sent.contact])).user_id);
+    await quiet("joined");
+    hidden.push((await lease(at, sent.contact, days(day, 1))).leaseId);
+    await quiet("lease made");
+  } finally { for (const key of keys) await query("UPDATE platform_settings SET value=jsonb_set(value,'{enabled}','false') WHERE key=$1", [key]); }
+});
+
 test("the person invited reads nothing about the present tenant: the mail, the invitation page, their pages and their own reads", async t => {
   allowTestMail(t);
   const at = await home(), day = days(today, 33), now = await present(at, day);
@@ -247,6 +328,7 @@ test("the person invited reads nothing about the present tenant: the mail, the i
   for (const [name, page] of pages.slice(0, 3)) assert.ok((await shown(page)).includes("目前沒有資料。"), name);
   // Whatever a page may ask later: the database answers this login with their own contact and nothing of the room's lease.
   const user = (await one<{ user_id: string }>("SELECT user_id::text FROM contacts WHERE id=$1", [sent.contact])).user_id;
+  clean(await readable(user), "every readable table");
   await withClient(async c => {
     await c.query("BEGIN");
     try {

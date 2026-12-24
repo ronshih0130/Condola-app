@@ -102,7 +102,7 @@ export function RoomV4({ model, locale, query = {}, archiveEntry, auditHistory, 
           {!act ? null : "invite" in act ? <RoomInviteButtonV4 targetId={space.id} place={row!.place} callingCode={row!.callingCode} locale={locale} />
             : <Link className={`b4-btn${act.solid ? " pri" : ""}`} href={act.href}>{act.label}</Link>}
           {links.map(link => <Link key={link.label} className="b4-lk" href={link.href}>{link.label}</Link>)}</div> : null}
-        {model.next ? <NextTenantCard v4 next={model.next} targetId={space.id} place={mgt172RoomPlace(space.propertyName, space.unitLabel, space.label)} locale={locale} /> : null}
+        {model.next ? <NextTenantCard v4 filled={!(act && "solid" in act && act.solid)} next={model.next} targetId={space.id} place={mgt172RoomPlace(space.propertyName, space.unitLabel, space.label)} locale={locale} /> : null}
       </div>
       <Mgt178RoomFacts v4 locale={locale} kind={space.kind} id={space.id} facts={facts} values={values} showRent={showRent}
         editable={editable} roomTypes={roomTypes} electricity={electricity} openOn={query.edit === "roomType" ? "roomType" : undefined} />

@@ -121,11 +121,24 @@ test("the next tenant, while the present one has a recorded move-out day: invite
     const part = (over: Over) => { const out = look(over), at = out.indexOf('data-testid="next-tenant"'); return at < 0 ? null : out.slice(at, out.indexOf("</section>", at)); };
     assert.equal(part({}), null, "without a recorded day the page is as it was");
     const invited = part(people())!; assert.match(invited, /可以先為下一位租客建立租約，起租日最早為搬離日的隔天。/);
-    assert.match(invited, /邀請租客/); assert.doesNotMatch(invited, /leases\/new/);
+    assert.match(invited, /邀請租客/); assert.match(invited, /<a[^>]*href="\/m\/leases\/new\?roomId=r1"[^>]*>建立租約</, "also without anybody invited, for a paper lease"); assert.doesNotMatch(invited, /tenantId/);
     for (const [state, words] of [["pending", "已邀請・尚未加入"], ["joined", "已加入・尚未建立租約"]] as const) {
       const out = part(people(state))!;
       assert.ok(out.includes(`下一位・${words}`)); assert.match(out, /href="\/m\/leases\/new\?roomId=r1&amp;tenantId=c1"[^>]*>建立租約</); assert.match(out, /href="\/m\/tenants\/c1"/);
       assert.doesNotMatch(out, /mgt172-room-invite-open/, "one person at a time, as in the room's row");
     }
   }
+});
+
+test("4.0: 「建立租約」 is filled for whoever has joined, unless the present tenant's part has a filled button; never two", () => {
+  const person = (contactId: string, state: "pending" | "joined") => ({ contactId, name: "下一位", state, tenantPage: true });
+  const page = (people: ReturnType<typeof person>[], over: Partial<Mgt178Model> = {}) => v4({ model: { next: { callingCode: "+886", people }, ...over } }).replace(/<dialog[\s\S]*?<\/dialog>/g, "");
+  const filled = (out: string) => [...out.matchAll(/<(?:a|button)[^>]*class="[^"]*\bpri\b[^"]*"[^>]*>([^<]*)/g)].map(m => m[1]);
+  assert.deepEqual(filled(page([])), [], "「邀請租客」 is outlined");
+  assert.deepEqual(filled(page([person("c1", "pending")])), [], "nobody has joined");
+  assert.deepEqual(filled(page([person("c1", "joined")])), ["建立租約"]);
+  assert.deepEqual(filled(page([person("c0", "pending"), person("c1", "joined"), person("c2", "joined")])), ["建立租約"], "one, for the first who joined");
+  for (const kind of ["reported", "renewal"] as const) for (const people of [[], [person("c1", "joined")]]) assert.equal(filled(page(people, late(kind))).length, 1, kind);
+  assert.deepEqual(filled(page([person("c1", "joined")], late("reported"))), ["去確認"]);
+  assert.doesNotMatch(v3({ model: { next: { callingCode: "+886", people: [person("c1", "joined")] } } }).replace(/<dialog[\s\S]*?<\/dialog>/g, ""), /class="[^"]*\bpri\b/, "3.0 stays outlined");
 });
