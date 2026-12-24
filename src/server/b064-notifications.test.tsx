@@ -211,7 +211,8 @@ test("registries: the migration is add-only and pinned; both 今天 flags regist
 });
 
 test("VEN-16-AC6 / PLT-55-AC13: the 3.0 token shell has no header bell; the legacy token page keeps its entry", () => {
-  const shell = read("src/components/v3/vendor/token-shell.tsx");
+  // Spec-Change: VEN-01, the tabs moved out of the shell into token-tabs.tsx; both are read.
+  const shell = read("src/components/v3/vendor/token-shell.tsx") + read("src/components/v3/vendor/token-tabs.tsx");
   // Spec-Change: PLT-55-AC13 — the notification tab opens the token notification page; no header bell.
   assert.doesNotMatch(shell, /v-token-bell"/);
   assert.match(shell, /tab.icon === "bell" && notificationHref \? <a key=\{tab.icon\} href=\{notificationHref\}/);

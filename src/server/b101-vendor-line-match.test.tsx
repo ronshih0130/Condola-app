@@ -186,13 +186,14 @@ test("finding 3: the legacy-login block applies only while B-101 is enabled for 
 });
 
 // sessionFromFlowOn with a scripted client: no PostgreSQL. Unknown statements fail the test.
-function scripted(opts: { jobs?: number; managed?: boolean }) {
+function scripted(opts: { jobs?: number; managed?: boolean; vendorLink?: boolean }) {
  const calls: { sql: string; params?: unknown[] }[] = [];
  const client = { query: async (sql: string, params?: unknown[]) => {
   calls.push({ sql, params });
   if (sql.includes("app.b101_match")) return { rows: [{ result: { userId: "user-a", identityId: "identity-a" } }] };
   if (sql.includes("app.b101_review")) return { rows: [{ result: { jobs: params![2] === "list" ? Array.from({ length: opts.jobs ?? 0 }, (_, n) => ({ id: `job-${n}`, description: "d" })) : [],
    userId: "user-a", identityId: "identity-a", orgId: "org-a" } }] };
+  if (sql.includes("AS vendor_link")) return { rows: [{ feature_flags: { vendor_link: opts.vendorLink ?? true }, vendor_link: { enabled: true, allowed_org_ids: ["org-a"] } }] };
   if (sql.includes("FROM app.b035_vendor_flows")) return { rows: [] };
   // Spec-Change: B-041 S-a2.3 (DESIGN-r3 §3): ordinary sign-in takes the canonical provider/hash lock first.
   if (sql === "SELECT app.lock_line_owner('line',$1)") return { rows: [] };
@@ -229,6 +230,12 @@ test("round-2 finding 1: zero candidates skip V-LINK; the session is issued afte
  const reviews = calls.filter(c => c.sql.includes("app.b101_review")).map(c => c.params![2]);
  assert.deepEqual(reviews, ["list", "skip"]); assert.equal(issued(calls), 1);
  assert.ok(calls.findIndex(c => c.params?.[2] === "skip") < calls.findIndex(c => c.sql.includes("INSERT INTO auth_sessions")));
+});
+test("VEN-01: without vendor_link a sign-in with open jobs goes to the account; the list is not asked for", async () => {
+ const { client, calls } = scripted({ jobs: 2, vendorLink: false });
+ const result = await sessionFromFlowOn(client, flowRow("/v/link"), metaRow, {}) as { next: string; token: string; orgId: string; persona: string };
+ assert.equal(result.next, "/consent?next=%2Fvendor-account"); assert.ok(result.token); assert.equal(result.orgId, "org-a"); assert.equal(result.persona, "vendor");
+ assert.equal(calls.filter(c => c.sql.includes("app.b101_review")).length, 0); assert.equal(issued(calls), 1);
 });
 for (const managed of [true, false]) test(`finding 3: legacy B033 vendor sign-in with B-101 ${managed ? "enabled is blocked" : "disabled issues an ordinary session"}`, async () => {
  const previous = process.env.BRAND_V2; process.env.BRAND_V2 = "true";

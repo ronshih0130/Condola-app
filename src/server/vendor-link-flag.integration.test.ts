@@ -409,14 +409,12 @@ test("flag ON serializes invalidation and proxies authorized photos; OFF retains
     assert.equal(missing.status, 404);
     assert.equal(await missing.text(), "Not found");
     __setVendorLinkKillSwitchForTests(false);
-    const legacy = await openVendorPhoto(valid.token, photo.id);
-    assert.ok(legacy && "url" in legacy);
-    assert.equal(legacy.mime, "image/png");
-    const redirect = await GET(new Request("http://localhost"), {
+    // Spec-Change: VEN-01, without vendor_link no photo is delivered, a shared one neither.
+    assert.equal(await openVendorPhoto(valid.token, photo.id), null);
+    const off = await GET(new Request("http://localhost"), {
       params: Promise.resolve({ token: valid.token, id: photo.id }),
     });
-    assert.equal(redirect.status, 302);
-    assert.equal(redirect.headers.get("location"), legacy.url);
+    assert.deepEqual([off.status, off.headers.get("location")], [404, null]);
   } finally {
     await blocker.query("ROLLBACK");
     await Promise.allSettled(pending);

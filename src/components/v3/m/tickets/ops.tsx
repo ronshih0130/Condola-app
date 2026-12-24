@@ -8,6 +8,7 @@ import { LinkedRows } from "@/components/row-links";
 import { makeT, type Locale } from "../../../../i18n";
 import { ticketRelayCopy } from "../../../../i18n/lanes/brand-v3-ticket-relay";
 import { repairsOpsCopy } from "../../../../i18n/lanes/brand-v3-repairs-ops";
+import { vendorUnreachable } from "../../../../i18n/lanes/vendor-link";
 import type { RepairListResult, RepairPanel, RepairRow } from "../../../../server/b057-repairs";
 import type { ProgressTarget } from "../../../../server/b057-repair-rules";
 import { displaySampleName } from "../../../../server/sandbox-data";
@@ -21,7 +22,8 @@ export type RepairsParams = { filter?: string; panel?: string; ticket?: string; 
 /** 幫租客新增報修: the existing full-page create form (today's /m/tickets page and its #new-ticket form), never a drawer. */
 export const NEW_REPAIR_HREF = "/m/tickets?new=1#new-ticket";
 export type VendorChoice = { id: string; name: string };
-export type DispatchedLink = { vendor: string; link: string } | null;
+/** link: null while the vendor can't open it (vendor_link is not in effect). */
+export type DispatchedLink = { vendor: string; link: string | null } | null;
 
 const fill = (text: string, vars: Record<string, string | number>) =>
   Object.entries(vars).reduce((out, [key, value]) => out.replaceAll(`{${key}}`, String(value)), text);
@@ -180,7 +182,7 @@ export function DispatchedDrawer({ locale, closeHref, dispatched, noteRetry = nu
   return <OpsDrawer titleId="ops-drawer-title" closeHref={closeHref} testId="ops-dispatched">
     <DrawerHead id="ops-drawer-title" title={dispatched ? fill(c.dispatchedTitle, { 廠商: displaySampleName(dispatched.vendor) }) : c.dispatchTitle}
       closeHref={closeHref} label={c.close} />
-    {dispatched ? <>
+    {dispatched?.link === null ? <p data-testid="ops-vendor-unreachable">{vendorUnreachable(locale, displaySampleName(dispatched.vendor))}</p> : dispatched ? <>
       <p>{c.linkHint}</p>
       <DispatchLink link={dispatched.link} shareLabel={c.shareLink} copyLabel={c.copyLink} copied={c.copied} failed={c.copyFailed} />
     </> : <div className="v3-ops-empty" role="alert"><p>{c.failed}</p></div>}

@@ -13,7 +13,7 @@ import { SnoozedList, SnoozeProvider } from "../v3/m/today/snooze";
 import { TodayGroupV4 } from "./today-group";
 import { todayGroups } from "./today-rules";
 
-const SOURCE = { payments: "sourcePayments", rentals: "sourceRentals", overdue: "sourceOverdue", repairs: "sourceRepairs", bank: "sourceBank", monthClose: "sourceMonthClose", reply: "sourceReply", inviteFailures: "sourceInvites" } as const;
+const SOURCE = { payments: "sourcePayments", rentals: "sourceRentals", overdue: "sourceOverdue", repairs: "sourceRepairs", bank: "sourceBank", monthClose: "sourceMonthClose", reply: "sourceReply", inviteFailures: "sourceInvites", reminders: "sourceReminders" } as const;
 
 /** Setting up a company (no rooms yet, or steps left), and a 今天 that is off or can't be read, are not drawn: they stay in 3.0.
  * `unread`: the set-up card or a lease list could not be read. With other rows the page says so in its place (MGT-193-AC1). */

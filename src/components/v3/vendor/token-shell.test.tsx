@@ -45,18 +45,19 @@ test("OV-SH-NONAME / locale: absent names never invent a signed-in identity", ()
   }
 });
 
+// Spec-Change: VEN-01, the shell is drawn on the server; its tabs and sheet are their own browser part (token-tabs.tsx).
 test("V-TOKEN-TABS: each actual handler opens the same native modal, return closes, zero network", t => {
   let calls = 0; let opened = 0; let closed = 0;
   t.mock.method(globalThis, "fetch", async () => { calls++; throw new Error("No network allowed"); });
   const requireHere = createRequire(import.meta.url);
-  const source = readFileSync(new URL("./token-shell.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./token-tabs.tsx", import.meta.url), "utf8");
   const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
   const exports: Record<string, unknown> = {};
   let ids = 0;
   new Function("require", "exports", output)((name: string) => name === "react" ? {
     ...React, useId: () => `test-${++ids}`, useRef: () => ({ current: { showModal() { opened++; }, close() { closed++; } } }),
   } : requireHere(name), exports);
-  const Component = exports.VendorTokenShell as (p: VendorTokenShellProps) => React.ReactNode;
+  const Component = exports.VendorTokenTabs as (p: Pick<VendorTokenShellProps, "locale">) => React.ReactNode;
   type Element = React.ReactElement<Record<string, unknown>>;
   function all(node: React.ReactNode): Element[] {
     if (Array.isArray(node)) return node.flatMap(all);
@@ -64,7 +65,7 @@ test("V-TOKEN-TABS: each actual handler opens the same native modal, return clos
     const element = node as Element;
     return [element, ...all(element.props.children as React.ReactNode)];
   }
-  const nodes = all(Component(props));
+  const nodes = all(Component({ locale: props.locale }));
   const tabs = nodes.filter(node => node.type === "button" && node.props["aria-haspopup"] === "dialog");
   assert.equal(tabs.length, 3);
   for (const tab of tabs) (tab.props.onClick as () => void)();

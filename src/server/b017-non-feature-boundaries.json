@@ -8,8 +8,8 @@
     "sha256": "bb7d10da8a1830237d15f503a646cdf3ce85f8a84203ddbd8e20ff307222ded8"
   },
   "src/app/api/cron/purge-id-documents/route.ts#POST": {
-    "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts. PLT-60 (2026-12-22): the same daily maintenance request first removes the LINE group helper's expired rows in a step of its own that never throws, on staging only. PLT-78 (Ron 2026-12-22): after everything else it deletes LINE's event log and the helper's danger records after 90 days, in small batches, never in a dry run, never throws; staging and production.",
-    "sha256": "259d47512a56bcc8a9b04424207289cf19322a60869b3a9674f60b19c7d21886"
+    "reason": "Cron secret; retention operations without member session: Privacy D contractual lease expiry (maintenance runs only after cron admission and never during dry-run) and the machine-authenticated e-sign disposal task with configured mode and aggregate counts. PLT-60 (2026-12-22): the same daily maintenance request first removes the LINE group helper's expired rows in a step of its own that never throws, on staging only. VEN-29-AC4a (2026-12-23): after the ID photos it removes photos of finished work that no report sent, once the vendor's job has ended, at most 200 a run; it never throws. PLT-78 (Ron 2026-12-22): after everything else it deletes LINE's event log and the helper's danger records after 90 days, in small batches, never in a dry run, never throws; staging and production.",
+    "sha256": "9dfed8bdb8d0687e71ab5336941c972de8209e3545cd261e21ec421fe12671cd"
   },
   "src/app/api/cron/reminders/route.ts#POST": {
     "reason": "Cron secret; scheduled operation without member session. PLT-69 (2026-12-22): after cron admission it first removes the LINE group helper's old draft words and expired rows, in a step of its own that never throws, on staging only. Since 2026-12-22 (Ron) it also sends the two rent reminders to tenants, before the older mails: only for companies listed in platform_settings.rent_reminder_mail (seeded off), one kind of delivery, never throws.",
@@ -83,14 +83,6 @@
     "reason": "Reserved native Admin audit floor plus restrictive b017_company_audit_floor RLS",
     "sha256": "d29da15320a63e3ab5e69bbb36448b21ce58a3718740a3b420279d999cb07901"
   },
-  "src/server/onboarding-progress.ts#readOnboarding": {
-    "reason": "Own onboarding preferences only; action has default-deny custom guard",
-    "sha256": "e25818504d20996c5f9d51c8f685cec37ab6e1639df73c62a53baefeabc4ff92"
-  },
-  "src/server/onboarding-progress.ts#saveOnboarding": {
-    "reason": "Own onboarding preferences only; action has default-deny custom guard",
-    "sha256": "8e0d7f7bd05f265cd19c45472bfd86cab5c1fe1d9893cfe558ec6992b4ef632f"
-  },
   "src/server/partner-consent.ts#readPartnerState": {
     "reason": "Consent admission infrastructure; no feature permission can bypass consent",
     "sha256": "25a1101f5316b6d7bf3cca73ae07158dc95f71522167afca3bbcd112db530fd9"
@@ -145,19 +137,23 @@
   },
   "src/app/v/[token]/time/page.tsx#VendorCaseTimePage": {
     "reason": "B-098 vendor bearer page RV-TIME (phone part): the same token gateways as /v/[token] plus the service-only app.b098_vendor_tenant_phone reader; 404 unless the assigned vendor's accepted open case; no staff role or session B095 R13: exact current visit reader and scoped proposal/phone controls behind existing B095 gates; phone-only OFF preserved. MGT-205-AC3: one more bearer reader (app.b088_vendor_recorded, a boolean only) so the page can name the company that wrote the tenant's times down; no staff or tenant name. VEN-29-AC6 (2026-12-22): the phone record also carries the opaque id of the latest reopen, from the same visit reader. While a reopened case waits for the tenant's new answer (app.b088_vendor_waits, the same bearer) the page shows only that, with no picker and no phone.",
-    "sha256": "40d9424c0c73c1ac6bdd0645ee10530b995da816183a7f296144b6b6f6c34bf0"
+    "sha256": "2cb2db1bee9d3363afc979a911b6b5a7aa2ceb9544707d9608484555a9d62d2f"
   },
   "src/app/api/vendor-jobs/case-decision/route.ts#POST": {
     "reason": "B-105 vendor bearer authority via the service-only app.b105_vendor_decide gateway (token-only admission, vendor_job_v3); no member session",
     "sha256": "aa9e903f8195e757a60b721e19af8ea0649bfd47a2e9d0df9589df6e80213ea5"
+  },
+  "src/app/api/vendor-jobs/case-photos/remove/route.ts#POST": {
+    "reason": "VEN-29-AC4a vendor bearer authority via the service-only app.b097_vendor_remove_photo gateway (token-only admission; only the vendor's own photo of finished work that no report has sent); no member session",
+    "sha256": "ccefedd8df8d4d9ddf967b586e0626db83f7ba8c1419b7976d9b35a30f625bcd"
   },
   "src/app/api/vendor-jobs/case-photos/confirm/route.ts#POST": {
     "reason": "B-105 vendor bearer authority: upload grant bound to the token hash, then the service-only app.b105_vendor_attach_photo gateway (token-only admission, vendor_job_v3); no member session",
     "sha256": "75a4480dc8d562a707baec34fca35101655abd02d49e3b58a7c4dfa3fc9591cc"
   },
   "src/app/v/[token]/estimate/page.tsx#VendorEstimatePage": {
-    "reason": "B-066 vendor bearer page: the unchanged legacy read (vendorEstimateContext, B-026 token gateway) first, then the existing lock-free, write-free app.b105_vendor_case_admitted probe; only when vendor_job_v3 positively admits this token, the same token gateways as /v/[token]/photos (loadVendorJob, vendorTokenBrand, app.b105_vendor_case) and a second read of the B-026 context for the 3.0 view; 404 unless admitted on an accepted, open case with estimates on; the 3.0 form posts to the existing /api/vendor-estimate writer; no staff role or session",
-    "sha256": "afcfa9d76f6e93a529175a2f12b95f34151a76fe80ec500b47e0ebf3d2b894fb"
+    "reason": "B-066 vendor bearer page: the legacy read (vendorEstimateContext, B-026 token gateway) first; VEN-01: when it is empty because the token's company is without vendor_link, a redirect to the link's own page; then the existing lock-free, write-free app.b105_vendor_case_admitted probe; only when vendor_job_v3 positively admits this token, the same token gateways as /v/[token]/photos (loadVendorJob, vendorTokenBrand, app.b105_vendor_case) and a second read of the B-026 context for the 3.0 view; 404 unless admitted on an accepted, open case with estimates on; the 3.0 form posts to the existing /api/vendor-estimate writer; no staff role or session",
+    "sha256": "efb882eaa5e5c25973c07ff422b1b846ae90d1ee2427e270043a0e0a6fc2ac03"
   },
   "src/app/v/[token]/photos/page.tsx#VendorCasePhotosPage": {
     "reason": "B-105 vendor bearer page: the same token gateways as /v/[token] (loadVendorJob, vendorTokenBrand) plus the service-only app.b105_vendor_case read; 404 unless vendor_job_v3 admits this token; no staff role or session",
@@ -181,7 +177,7 @@
   },
   "src/app/api/vendor-jobs/[token]/photos/[id]/route.ts#GET": {
     "reason": "Vendor bearer authority; no member session",
-    "sha256": "2872f5ab5a2afe2cd2d35cf6d5fff7236f0dfbdd9de7fb1ca08596ae63d3ce4b"
+    "sha256": "5ac33a476fbe6380531603ad95b0673de5772a0908177eba78906f427d92f7fa"
   },
   "src/server/signup-actions.ts#actionPreviewCode": {
     "reason": "Public signup or firm creation before staff membership exists",
@@ -216,24 +212,28 @@
     "sha256": "b14a64e2e5d17056242adf1dd58c65415936ab83ce7e0ff26f5e3707dac706a2"
   },
   "src/server/auth-actions.ts#actionAccept": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it",
-    "sha256": "09efdee9bd94a7436918b7d79765fc7309b720245d0b72fc386072ddba401be3"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token. PLT-75 re-reviewed 2026-12-22, refused legacy submissions use a strictly validated local alias for navigation only, with invitation and session checks unchanged; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it; re-reviewed 2026-12-23 (PLT-81): the invitation of a 3.0 company goes back to its page, so this old form opens nothing there",
+    "sha256": "9804221820d36877496690a667279ba26a61e4f1ded73ba8e26dba1c3ce4dd48"
   },
   "src/server/auth-actions.ts#actionAcceptInviteV3": {
-    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority ; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority",
-    "sha256": "599f200a0b9ef013f07b43f30e91ed1b58f5a1eab6580e620f64406fe08e5fc3"
+    "reason": "Public invitation bearer (B-005 S1, 3.0 in-place accept); same acceptInvite path as actionAccept; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22 for PLT-75: on a refused submit it renews this browser's own sealed return cookie, only when that cookie already opens the same invitation. PLT-75 re-reviewed 2026-12-22, renewal keeps the original slot creation time and still requires a live matching invitation cookie; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority ; OWN-37-AC4 re-reviewed 2026-12-22: a completed owner or tenant Email join also stores that invitation's company as the browser's company preference and drops the earlier lease choice; the company comes only from the invitation the server accepted for this person, and the preference picks among companies the person already belongs to, no new authority; re-reviewed 2026-12-22 (PLT-34): the company remembered after a completed join is kept for this host only, and stays as it was for someone who works at it (read from the session just made); no access is decided from it; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority; re-reviewed 2026-12-23 (PLT-81): a new account only with a code from a mail to the address, checked for this browser, this invitation and this address; the sealed cookie it keeps opens nothing by itself",
+    "sha256": "6db13f193df9be174bc232cc522801a291f37c3253909d730fbd5e0ed8948a64"
   },
   "src/server/auth-actions.ts#actionDescribeTeamJoin": {
     "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-23: also returns the name typed for this open invitation, to its bearer",
     "sha256": "4d037472ed3c126db70886376dce8aad5aea9a4f237aaf9465caa936882bbe48"
   },
+  "src/server/auth-actions.ts#actionResumeTeamJoin": {
+    "reason": "Public invitation bearer, from this browser's own sealed cookie; describes the open invitation and the state of its code, sends nothing and grants nothing; reviewed 2026-12-23 (PLT-81)",
+    "sha256": "cd479d21b2e7e860a5354df7ad702e2d7904f304d225e04697713343acdcd16d"
+  },
   "src/server/auth-actions.ts#actionAcceptTeamJoin": {
-    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority",
-    "sha256": "f070bfbe25a0e8f743de0541f2f7c7d86edab75d7632acd61bbd430a5f03b8b5"
+    "reason": "Public invitation bearer; no staff authority is granted by describing or accepting a token; re-reviewed 2026-12-22: only hands over to the standard sign-in step or its fixed destination, no new authority; re-reviewed 2026-12-23: refuses before anything is written when the shown legal text isn't the served one, no new authority; re-reviewed 2026-12-23 (PLT-81): a new account only with a code from a mail to the invited address; the sealed cookie it keeps opens nothing by itself",
+    "sha256": "eb68b7f916a9aa8a231be5675ba888d46ae7daac53d3ffa68cf13278518a2210"
   },
   "src/app/accept/[token]/page.tsx#AcceptPage": {
-    "reason": "Spec-Change: Brand 4.0 look behind brand_v4 (company) and BRAND_V4_PUBLIC (links without a company); same reads, checks, redirects and forms. Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady; re-reviewed 2026-12-22 for PLT-75: a line-<slot> address opens the sealed invitation from this browser's own HttpOnly cookie, the sign-out link keeps that address, and without the cookie it goes to login): no new authority, read or write. PLT-75 re-reviewed 2026-12-22, the sealed cookie alone resolves an alias, the fixed failure hint only changes retry presentation, and legacy sign-out and form errors preserve the alias. AC7 adds a display-only prompt on a recovered invitation and generic guidance without an invitation lookup if recovery is lost. The account mismatch guard is unchanged. OWN-37-AC4 re-reviewed 2026-12-22: a ready 3.0 invitation that was sent with a signing that is still open also shows that signing's property and deadline to the holder of the link (describeInviteSigning, server/signing-invite.ts), read only from the signing the server bound to it; no name, rent, lease date, file or other signer, no write and no staff authority.; re-reviewed 2026-12-23: the form gets the checksums of the texts it links to, nothing else is read",
-    "sha256": "2c751b32fce59c04763c9ce911138dea4d24cf667142e248e1a96d89013c6337"
+    "reason": "Spec-Change: Brand 4.0 look behind brand_v4 (company) and BRAND_V4_PUBLIC (links without a company); same reads, checks, redirects and forms. Public invitation bearer; no staff authority is granted by describing or accepting a token. Re-reviewed 2026-12-09 (wrong-account screen masks the invitee email via maskInviteEmail; tone 你; LINE card hidden when ESIGN_EMAIL_SECRET is not ready via handoffSecretReady; re-reviewed 2026-12-22 for PLT-75: a line-<slot> address opens the sealed invitation from this browser's own HttpOnly cookie, the sign-out link keeps that address, and without the cookie it goes to login): no new authority, read or write. PLT-75 re-reviewed 2026-12-22, the sealed cookie alone resolves an alias, the fixed failure hint only changes retry presentation, and legacy sign-out and form errors preserve the alias. AC7 adds a display-only prompt on a recovered invitation and generic guidance without an invitation lookup if recovery is lost. The account mismatch guard is unchanged. OWN-37-AC4 re-reviewed 2026-12-22: a ready 3.0 invitation that was sent with a signing that is still open also shows that signing's property and deadline to the holder of the link (describeInviteSigning, server/signing-invite.ts), read only from the signing the server bound to it; no name, rent, lease date, file or other signer, no write and no staff authority.; re-reviewed 2026-12-23: the form gets the checksums of the texts it links to, nothing else is read; re-reviewed 2026-12-23 (PLT-81): shows the state of the code that this browser asked for, read from its own sealed cookie; sends nothing and writes nothing",
+    "sha256": "5a532e3cad1dedc273caa8d899a93cd4e6fceba4b67cf618cc19eeac4b8d72c2"
   },
   "src/app/consent/portal/page.tsx#PortalConsentPage": {
     "reason": "Portal consent gate for the signed-in tenant/owner itself; B-005 S1 reads only its own session organization's name and brand flags when the 3.0 invite marker is present; no staff authority; Brand 4.0 (2026-12-22) reads the same organization's brand switches after the existing redirects, with or without the marker, and only draws the same form in the 4.0 look; re-reviewed 2026-12-23: the form gets the checksums of the texts it links to, nothing else is read",
@@ -380,12 +380,12 @@
     "sha256": "7cc75ff2b5aea484974dc6e599b1baf2984f5870837b0cfbd265c6edfd10e60e"
   },
   "src/app/v/documents/[token]/page.tsx#VendorDocumentsPage": {
-    "reason": "B-025 vendor document-grant bearer page (vendorDocumentContext admits the grant token, no staff role or session). GS-32 adds one presentation read through the same grant admission (vendorDocsV3Brand) gated by vendor_docs_v3 + brand_v3; writes stay on the existing B-025 actions.",
-    "sha256": "0ddd9ba58846da8ffb49009a5adccf7957f769dfa8f1a7424d8b3ad39d916fa7"
+    "reason": "B-025 vendor document-grant bearer page (vendorDocumentContext admits the grant token, no staff role or session). GS-32 adds one presentation read through the same grant admission (vendorDocsV3Brand) gated by vendor_docs_v3 + brand_v3; writes stay on the existing B-025 actions. VEN-01 (2026-12-23): the repair is named by what staff shared, else by its category, from the same grant.",
+    "sha256": "cddef6d8c011c0509f790b512314edec8953d8f1f083bbad7edd6089b5ced368"
   },
   "src/app/v/[token]/page.tsx#VendorJobPage": {
-    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only. B095 R13: current admitted vendor visit read for picker/status; no staff session or broader write. B-119 B4: passes the read's optional proxy {recordedOn} date to the case view; no new read, gate or authority. Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Pins the earlier RM-REOPEN page change at 25819ca0. The reopen fact read uses the current B105 bearer job, and the scheduling fallback uses the existing B098 bearer phone admission. Both are token-scoped reads. Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a) and timezone fix. The same bearer can receive the latest same-contact reopen facts while awaiting acceptance, with the admitted property timezone. PLT-55-AC13 adds only the v3 token notification tab link after loadVendorJob and vendorTokenBrand; the destination re-admits the bearer and provides no account session or preferences. VEN-01: passes the already-allowlisted job.description (shared text only, enhanced path, after sharing approval) to the case view; the heading drops job.title, which is always empty there. No new read, authority or write. J5.3 renders the same admitted job address and contact window inside the shared writable case only. The agreed start comes from the existing case visit. No change to admission, readers or writes. J5.3 review: owner_wait also calls the existing token-scoped loadVendorVisit, only for the 約定到場 row; its read error stays open-stage only. No new read, authority or write. VEN-29-AC6 (2026-12-22): one more token-scoped read, app.b088_vendor_waits (service only, the same B105 bearer job), answers true or false: the reopened case waits for the tenant's new answer. Then the page says so and has no link to a visit time. No new authority or write.",
-    "sha256": "a395bc94198bbaec3e045b208dfec2deb5b67755f1b63dfaf4ee42321bf5eb6b"
+    "reason": "Vendor bearer gateway authenticates token, never staff native role; v3 notification links reuse legacy sharing visibility and centerVendorAdmission B101: adds only a strict B035/B026/brand_v3 gate and login CTA; no account list or session is granted by this token page. OFF markup remains pinned to 3e87c93. B-105: adds one vendor_job_v3 case read through the service-only app.b105_vendor_case bearer gateway and an early return to the RV case view; still token-only, no staff role or session. B-097: passes the 回報完工 stage flag (derived from the same case read) to the RV case view; no new authority. PLT-52-AC9/AC10: for an open case only, one more bearer read (loadVendorCaseRelay: token admission, brand_v3, capability, the M3 projection and the B-105 case on one service RR client) yields an allowlisted relay kind (plus that snapshot's 回報完工 readiness, which must match the page's) or null; no new authority, still token-only. B-066: passes the estimate lead, revision placement and own wait-version number derived from the same app.b105_vendor_case read (b066CaseProps, pure); no new read, authority or write; still token-only. B095 R13: current admitted vendor visit read for picker/status; no staff session or broader write. B-119 B4: passes the read's optional proxy {recordedOn} date to the case view; no new read, gate or authority. Spec-Change: CoS 2026-12-11 RM-REOPEN bell. Pins the earlier RM-REOPEN page change at 25819ca0. The reopen fact read uses the current B105 bearer job, and the scheduling fallback uses the existing B098 bearer phone admission. Both are token-scoped reads. Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a) and timezone fix. The same bearer can receive the latest same-contact reopen facts while awaiting acceptance, with the admitted property timezone. PLT-55-AC13 adds only the v3 token notification tab link after loadVendorJob and vendorTokenBrand; the destination re-admits the bearer and provides no account session or preferences. VEN-01: passes the already-allowlisted job.description (shared text only, enhanced path, after sharing approval) to the case view; the heading drops job.title, which is always empty there. No new read, authority or write. J5.3 renders the same admitted job address and contact window inside the shared writable case only. The agreed start comes from the existing case visit. No change to admission, readers or writes. J5.3 review: owner_wait also calls the existing token-scoped loadVendorVisit, only for the 約定到場 row; its read error stays open-stage only. No new read, authority or write. VEN-29-AC6 (2026-12-22): one more token-scoped read, app.b088_vendor_waits (service only, the same B105 bearer job), answers true or false: the reopened case waits for the tenant's new answer. Then the page says so and has no link to a visit time. No new authority or write. VEN-01 (2026-12-23): only the layout for a link that staff can share or not is left, as the loader always says which; reads, authority and writes are unchanged.",
+    "sha256": "743fb855a759e6be0200cbde5a4c06f76cc46ab713404fcb90c353f8c8432733"
   },
   "src/server/notification-center.ts#centerVendorAdmission": {
     "reason": "Vendor bearer gateway authenticates token, never staff native role",
@@ -672,7 +672,7 @@
   },
   "src/server/vendor-repair.ts#loadVendorJobOn": {
     "reason": "Internal vendor token loader: caller-owned client and token lookup; repeats capability/sharing/identity admission on that client; no independent transaction.",
-    "sha256": "f6f123ecfde27e694234128d35c36644ca62b35527640f6ed4d7e9c0821aa8e0"
+    "sha256": "f57db9165011dcbf0abffe974916bfb758328c34c883c0fd45d18abe32a407cf"
   },
   "src/server/brand-v3.ts#brandV3ReadForOrg": {
     "reason": "Presentation flag lookup only, before business admission. Failure throws; does not disclose business data or authorize any party.",
@@ -789,15 +789,15 @@
     "sha256": "ed68c1d0bb7a65756ae68db4eddcedf14b3bed4c8e8d49f89bf75e5d8dd8a03f"
   },
   "src/server/signup-admission.ts#brandV3SignupEnabled": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 sign-up switch: also read by the public sign-up pages, before anybody is verified. Returns only yes or no, and no when the read fails; no business data; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "719b00bff4f15bf9c08a8fe3a1425c3509061973cac337439db86e368cebce89"
   },
   "src/server/signup-admission.ts#signupCohort": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 sign-up path of one user: also read before that user is verified. The answer stays inside the server, where it chooses the sign-up path; no business-data authority; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "a7d687b59f018662d498de34b29085e60c7595562d4232c93a89a2509f6e32b1"
   },
   "src/server/signup-admission.ts#lockSignupUser": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 lock for one user's sign-up: also taken before that user is verified. It only takes the lock until the transaction ends and returns no data; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "59db09f9aa55fe2d96cf6198101e802c3c3c8d88ce232000b0ca989abe41af06"
   },
   "src/server/signup-admission.ts#guardSignupUser": {
@@ -809,7 +809,7 @@
     "sha256": "ad02c064d165038ad240de869971125bf2af9d02746bde6f2681035a59154b12"
   },
   "src/server/signup-admission.ts#signupSchemaReady": {
-    "reason": "MGT-159/161 internal auth/status-only helper: verified session user or password proof, no business-data authority; acquisition guard and shared admission deny remain mandatory.",
+    "reason": "MGT-159/161 sign-up readiness: also read before anybody is verified. Returns only yes or no, and no when the read fails; no business data; acquisition guard and shared admission deny remain mandatory.",
     "sha256": "270fd5731a4fd1be8322c35b7b5e6cbee4ad89a0ecc1e34f3dff56016ad73699"
   },
   "src/server/r34-handover-schedule.ts#readHandoverSchedule": {

@@ -3,7 +3,7 @@ import { asService } from "./b109b-run-split";
 import { assertCustomAuthorityOn, guardEffectiveSession, withEffectiveAuthority } from "./b017-custom-role-governance";
 import { isOwnerPaymentPersona, lockOwnerDecision, ownerPaymentsEnabled } from "./b062-owner-payment-context";
 import { tx } from "./db";
-import { retryPaymentRowBusy } from "./domain";
+import { dbCodeOf, retryPaymentRowBusy } from "./domain";
 import { FlowError, logServerError } from "./errors";
 import { paymentsToShow, recordedPaymentsOn, recordedValue } from "./one-transfer";
 import { requireOrgScope } from "./org-guard";
@@ -62,7 +62,8 @@ async function save(session: Session, body: unknown, close: (client: Client, pay
     const saved = await retryPaymentRowBusy(() => tx(session.userId, client => close(client, paymentId, recordedShown), requireOrgScope(session)));
     return saved ? { ok: true } : { ok: false, reason: "changed" };
   } catch (error) {
-    if (error instanceof FlowError && error.key === "errors.notFound") return { ok: false, reason: "changed" };
+    // 23514: a recorded payment was reversed at the same moment, so app.close_same_payment_report refused it.
+    if (error instanceof FlowError && error.key === "errors.notFound" || dbCodeOf(error) === "23514") return { ok: false, reason: "changed" };
     if (!(error instanceof FlowError && error.key === "errors.forbidden")) logServerError("mgt226_same_payment", error);
     return { ok: false, reason: "failed" };
   }
@@ -81,7 +82,7 @@ async function closeOn(client: Client, session: Session, reportId: string, shown
   const invoices = (await client.query<AllocationInvoice>(
     `SELECT id::text,balance_minor::text,period_start::text FROM invoices WHERE org_id=$1 AND lease_id=$2 AND ${ALLOCATION_BILLS_SQL}`, [org, leaseId])).rows;
   const payments = await recordedPaymentsOn(client, org, report, invoices);
-  if (!payments.length || recordedValue(reportId, payments) !== shown) return null;
+  if (!payments.length || recordedValue(report, payments) !== shown) return null;
   // The app version before this one shows the stored reason, so it is the sentence without an amount, in the tenant's language.
   const locale: Locale = report.locale === "en" ? "en" : "zh-TW";
   const closed = (await client.query<{ closed: boolean }>("SELECT app.close_same_payment_report($1,$2,$3::uuid[],$4,$5,$6) AS closed",

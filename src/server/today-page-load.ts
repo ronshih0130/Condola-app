@@ -22,6 +22,7 @@ import { requireOrgScope } from "./org-guard";
 import { PageConnection } from "./page-connection";
 import { can } from "./perms";
 import { dashboard } from "./queries";
+import { remindersNamed } from "./reminders-not-sent";
 import { SharedRead, type Answers, type Ask, type ReadSettings } from "./shared-read";
 import { tenantThreadCreateOn } from "./tenant-thread";
 import { readTodayMonthlyTurn, readTodayTurn, readTodayTurns, TODAY_READS, todayAccess, type TodayFigure } from "./today-v3";
@@ -36,7 +37,7 @@ import { vendorLinkOn } from "./vendor-link-rules";
  *  - the service gateway's repairs, which share-lock the viewer's session row until it commits, so nothing waits in it;
  *  - the signed-in person's (row security, one read-only snapshot, one admission): payments, rentals, overdue bills, bank,
  *    month close, replies, the month's bills, the small numbers, urgent items and the repairs' titles;
- *  - the service gateway's signings, failed signing invitations and 「稍後再說」.
+ *  - the service gateway's signings, failed signing invitations, reminders that weren't sent and 「稍後再說」.
  * With the company's switch `today_pipeline` the statements of one transaction leave together instead of each waiting for
  * the answer to the one before (page-connection.ts, shared-read.ts). The first group is the opening statements and the
  * role check; no list is sent before all of them have been answered. Without the switch the same statements go one by one.
@@ -89,7 +90,7 @@ export async function readTodaySeparately(session: Session): Promise<TodayPageDa
       rentals: s => turn(() => TODAY_READS.rentals(s)), overdue: s => turn(() => TODAY_READS.overdue(s)),
       roomUnits: (s, rentals) => turn(() => TODAY_READS.roomUnits(s, rentals)), repairs: s => turn(() => TODAY_READS.repairs(s)),
       bank: s => turn(() => TODAY_READS.bank(s)), monthClose: s => turn(() => TODAY_READS.monthClose(s)),
-      reply: s => turn(() => TODAY_READS.reply(s)), inviteFailures: s => turn(() => TODAY_READS.inviteFailures(s)),
+      reply: s => turn(() => TODAY_READS.reply(s)), inviteFailures: s => turn(() => TODAY_READS.inviteFailures(s)), reminders: s => turn(() => TODAY_READS.reminders(s)),
       snoozes: (s, candidates) => turn(() => TODAY_READS.snoozes(s, candidates)),
     }),
     turn(() => readTodayMonthlyTurn(session)),
@@ -322,10 +323,13 @@ async function readTodayTogether(session: Session): Promise<TodayPageData> {
 
     // 3. The signings, and last 「稍後再說」 for the rows that are there: its lock on the session row ends with the commit.
     const last = service("2s", Date.now() + TODAY_READ_MS);
-    const signing = await readTodaySignings(session, switches !== null && access.rentalAllowed, work => last.read(client => work(client)));
+    // MGT-229: a company without reminders is asked nothing about them.
+    const remindersAt = switches && access.remindersAllowed && remindersNamed(switches.rent_mail, org) ? new Date() : null;
+    const signing = await readTodaySignings(session, switches !== null && access.rentalAllowed, work => last.read(client => work(client)), remindersAt);
     const inviteFailures = switches && access.rentalAllowed
       ? await readTodayTurn(async () => { if (signing.inviteFailures.status === "rejected") throw signing.inviteFailures.reason; return signing.inviteFailures.value; }, "invites") : off;
-    const turns: TodayTurns = { ...lists, repairs: await repairs, ...(inviteFailures.state !== "off" ? { inviteFailures } : {}) };
+    const reminders = await readTodayTurn(async () => { if (signing.reminders.status === "rejected") throw signing.reminders.reason; return signing.reminders.value; }, "reminders");
+    const turns: TodayTurns = { ...lists, repairs: await repairs, ...(inviteFailures.state !== "off" ? { inviteFailures } : {}), ...(reminders.state !== "off" ? { reminders } : {}) };
     // B-077 / MGT-142-AC7: after the lists, one read for the viewer's current candidates; a failure fails open.
     const snoozes = async () => readTodaySnoozes(session, snoozeCandidates(turns).map(x => x.candidate), { transaction: gateway(last), begun: true });
     // In its own transaction this read waited for a parallel page load of the same viewer; here it asks once more instead.

@@ -145,7 +145,6 @@ test("B-063 vendor workbench: own linked jobs only, amounts waiting, denial matr
     const expiring = await issue(visit.contact);
     const stranger = await issue();
     const foreign = await issue(undefined, coast);
-    __setVendorLinkKillSwitchForTests(false);
     const fixtures = [visit, working, billed, tombstoned, expiring, stranger, foreign];
     await vendorAccountGate([ORG_ID, ORG2_ID]);
     for (const [contact, principal, session] of [[visit.contact, user, credential], [stranger.contact, other, otherCredential]]) {

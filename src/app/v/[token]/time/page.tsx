@@ -46,7 +46,8 @@ export default async function VendorCaseTimePage({ params }: { params: Promise<{
       <a className="v-token-secondary" href={`/v/${encodeURIComponent(token)}/time`}>{vendorVisitCopy.retry}</a></section>:null}
     {/* VEN-29-AC6: after a reopen, no time in any way until the tenant has chosen again. */}
     {visitRead.waits?<section className="v-token-card v-case-card" data-testid="b095-visit-waits"><p role="status">{visitAgainCopy(prefs.locale).vendor}</p></section>
-      :canPick&&visit?<VendorVisitTimeForm token={token} visit={visit} nowIso={new Date().toISOString()} autoAgree={visit.autoAgreementSupported===true}
+      :canPick&&visit?<VendorVisitTimeForm token={token} visit={{choice:visit.choice,slots:visit.slots,state:visit.state,start:null,phoneAgreed:false,
+      timezone:visit.timezone,blocker:null,reopenId:visit.reopenId}} nowIso={new Date().toISOString()} autoAgree={visit.autoAgreementSupported===true}
       phone={phone?.phone??null} locale={prefs.locale} recordedBy={visitRead.recorded?brand.company:null}/>:phone?<VendorTimeCard locale={prefs.locale} phone={phone.phone} />:null}
     {canPhone&&visit?<section className="v-token-card v-case-card"><PhoneAgreementDialog scope={{type:"vendor",token,reopenId:visit.reopenId}}
       timezone={visit.timezone} slots={visit.slots} nowIso={new Date().toISOString()} prefill={visitSelection(visit.start,visit.timezone)}/></section>:null}</>;

@@ -1,11 +1,12 @@
 // Each waiting reminder mail is checked once: how often the check runs doesn't depend on the statistics of the tables,
 // and which mails go out, in which order, is what the check says for each of them.
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
-import { ORG_ID, USERS } from "./ids";
+import { ORG_ID } from "./ids";
 import type { DeliveryAdapter, DeliveryResult } from "./notification-delivery";
+import { rentReminderHomes, type Home } from "./rent-reminder-homes-fixture";
 import { runRentReminderMail } from "./rent-reminder-mail";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
@@ -15,8 +16,7 @@ disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 const saved = { ...process.env };
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
 const q = (sql: string, values: unknown[] = []) => db.query(sql, values);
-const setting = (key: string, value: unknown) =>
-  q("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, JSON.stringify(value)]);
+const { remindersOn, plain, homes, alone, calls } = rentReminderHomes(q, () => clone.url);
 
 test.before(async () => {
   clone = await cloneTestDatabase();
@@ -37,55 +37,9 @@ test.beforeEach(async () => {
   process.env = { ...saved, DATABASE_URL: clone.url, HYPERDRIVE_ENABLED: "false", DEMO_MODE: "true", ID_DOC_ENCRYPTION_KEY: randomBytes(32).toString("hex") } as NodeJS.ProcessEnv;
   await resetAndSeed();
   process.env.CONDOLA_ENV = "staging"; // The seed runs only without it. The links in the mails need it.
-  await q("UPDATE invoices SET due_date=due_date-400 WHERE due_date > now()::date-60"); // No seeded bill is near a reminder day.
-  const listed = { enabled: true, allowed_org_ids: [ORG_ID] };
-  for (const key of ["notification_delivery_v2", "handoff_notifications_v3", "rent_reminder_mail", "notification_center_v2"]) await setting(key, listed);
-  await setting("rent_reminders_v2", { enabled: false, allowed_org_ids: [] });
-  await q(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"notification_delivery_v2":true,"handoff_notifications_v3":true,"notification_center_v2":true,"rent_reminders_v2":false}' WHERE id=$1`, [ORG_ID]);
-  for (const [type, offset] of [["rent_due", -3], ["rent_overdue", 1]]) {
-    await q(`INSERT INTO reminder_rules(org_id,event_type,offsets_days,channels,is_enabled) VALUES($1,$2,ARRAY[$3::smallint],'{email}',true)
-      ON CONFLICT(org_id,event_type) DO UPDATE SET offsets_days=excluded.offsets_days,channels=excluded.channels,is_enabled=true`, [ORG_ID, type, offset]);
-  }
+  await remindersOn();
 });
 
-/** Rows only, without what the app adds to them (documents, notices, money postings). */
-async function plain(tables: string[], work: () => Promise<unknown>) {
-  for (const table of tables) await q(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
-  try { await work(); } finally { for (const table of tables) await q(`ALTER TABLE ${table} ENABLE TRIGGER USER`); }
-}
-type Home = { lease: string; invoice: string; contacts: string[] };
-const columns = async (table: string) => (await q(`SELECT string_agg('n.'||quote_ident(column_name),',' ORDER BY ordinal_position) n, string_agg(quote_ident(column_name),',' ORDER BY ordinal_position) c
-  FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 AND is_generated='NEVER'`, [table])).rows[0] as { n: string; c: string };
-/** `count` homes, each with its own lease, joined tenants (one, or two on every third) and a bill due in `days`. */
-async function homes(count: number, days: number): Promise<Home[]> {
-  const from = (await q(`SELECT l.id::text lease,l.unit_id::text unit,lp.contact_id::text contact FROM leases l JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
-    JOIN contacts c ON c.id=lp.contact_id WHERE l.org_id=$1 AND c.user_id=$2 AND l.status='active'`, [ORG_ID, USERS.tenant2])).rows[0] as { lease: string; unit: string; contact: string };
-  const copy = async (table: string, id: string, change: Record<string, unknown>) => {
-    const { n, c } = await columns(table);
-    await q(`INSERT INTO ${table}(${c}) SELECT ${n} FROM ${table} s,LATERAL jsonb_populate_record(s,$2::jsonb) n WHERE s.id=$1`, [id, JSON.stringify(change)]);
-  };
-  const made: Home[] = [];
-  for (let i = 0; i < count; i++) {
-    const unit = randomUUID(), lease = randomUUID(), contacts: string[] = [];
-    await plain(["units", "leases", "contacts", "lease_parties"], async () => {
-      await copy("units", from.unit, { id: unit, label: `Synthetic ${unit}`, rental_mode: "whole_unit" });
-      await copy("leases", from.lease, { id: lease, unit_id: unit, target_unit_id: unit, target_room_id: null, idempotency_key: null });
-      for (const role of i % 3 === 2 ? ["primary", "co_tenant"] : ["primary"]) {
-        const contact = randomUUID(), user = randomUUID();
-        await q("INSERT INTO auth.users(id,email,last_sign_in_at) VALUES($1,$2,now())", [user, `${user}@example.invalid`]);
-        await copy("contacts", from.contact, { id: contact, user_id: user, email: `${contact}@example.invalid`, line_user_id: null, locale: "zh-TW" });
-        await q("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,$4)", [ORG_ID, lease, contact, role]);
-        contacts.push(contact);
-      }
-    });
-    const invoice = (await q(`INSERT INTO invoices(org_id,property_id,lease_id,invoice_number,currency,due_date,period_start,period_end,status,source)
-      SELECT l.org_id,l.property_id,l.id,$2,'TWD',(now() AT TIME ZONE o.timezone)::date+$3::int,'2026-04-01','2026-04-30','open','one_off'
-      FROM leases l JOIN organizations o ON o.id=l.org_id WHERE l.id=$1 RETURNING id::text`, [lease, randomUUID(), days])).rows[0].id as string;
-    await q("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Rent',1850000,1850000)", [ORG_ID, invoice]);
-    made.push({ lease, invoice, contacts });
-  }
-  return made;
-}
 /** The same plans and bills, as if they had been made the day before. */
 const dayLater = (made: Home[]) => plain(["app.b010_source_events", "invoices"], async () => {
   await q("UPDATE app.b010_source_events SET local_date=local_date-1");
@@ -93,25 +47,6 @@ const dayLater = (made: Home[]) => plain(["app.b010_source_events", "invoices"],
 });
 const schedule = async (home: Home) => (await q("SELECT app.rent_reminder_mail_schedule($1,$2,now()) AS n", [ORG_ID, home.invoice])).rows[0].n as number | null;
 const claim = async (client: Client = db) => (await client.query<{ attempt_id: string; token: string }>("SELECT * FROM app.rent_reminder_mail_claim($1,120)", [ORG_ID])).rows[0];
-/** Until every other connection to this database is gone: it has finished its work and handed in its counts. */
-async function alone() {
-  for (let tries = 0; tries < 1200; tries++) {
-    if (!(await q("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend' AND pid<>pg_backend_pid()")).rowCount) return;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  assert.fail("a connection stays open");
-}
-/** The calls that `work` makes on connections of its own, by name of the function. */
-async function calls(work: (client: Client) => Promise<unknown>) {
-  const read = async () => new Map((await q("SELECT funcname,sum(calls)::int n FROM pg_stat_user_functions WHERE schemaname='app' GROUP BY 1")).rows.map(row => [row.funcname as string, row.n as number]));
-  await alone();
-  const before = await read(), client = new Client({ connectionString: clone.url });
-  await client.connect();
-  try { await work(client); } finally { await client.end(); }
-  await alone();
-  const after = await read();
-  return (name: string) => (after.get(name) ?? 0) - (before.get(name) ?? 0);
-}
 const waitingIds = async () => (await q("SELECT id::text FROM app.b028_delivery_attempts WHERE source_kind='b136_rent' ORDER BY created_at,id")).rows.map(row => row.id as string);
 /** A sender that sends nothing. It keeps what it was given. */
 function fake(answer: (given: string[]) => Promise<DeliveryResult> = async () => ({ result: "accepted" })) {
