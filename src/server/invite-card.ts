@@ -32,7 +32,7 @@ export type InviteCardData =
   | { state: "joined" }
   | { state: "elsewhere"; role: "owner" | "tenant"; place: string; href: string }
   /** closed: PLT-77-AC9, a cancelled join left data on this contact. */
-  /** lapsed: invited before, and that invitation is over (the rule of 今天, MGT-191). */
+  /** lapsed: invited before, not joined, and that invitation is over (the rule of 今天, MGT-191). */
   | { state: "none"; closed?: true; lapsed?: true }
   | {
       state: "pending";
@@ -89,8 +89,11 @@ async function readOn(client: Client, session: Session, contact: { id: string; u
   const facts = tenantCard
     ? await readCreateSigningCardFacts(session,contact.id,pending?.id) : null;
   const closed = !pending && await asService(client, () => reinviteClosedOn(client, session.orgId, contact.id));
-  const lapsed = !pending && !closed && (await client.query(
+  const asked = !pending && !closed && (await client.query(
     `SELECT 1 FROM invitations WHERE org_id = $1 AND contact_id = $2 AND kind IN ('owner', 'tenant') LIMIT 1`, [session.orgId, contact.id])).rowCount === 1;
+  // Somebody who joined through LINE has no password: `joined` below can miss them, this must not.
+  const lapsed = asked && await asService(client, async () => (await client.query<{ joined: boolean }>(
+    "SELECT app.mgt172_contact_joined($1, $2) AS joined", [session.orgId, contact.id])).rows[0]?.joined === false);
   return { userId: contact.user_id, pending, used, ...(closed ? {closed} : {}), ...(lapsed ? {lapsed} : {}),
     ...(facts ? {joined:facts.joined,...(facts.delivery?{delivery:facts.delivery}:{})} : {}) };
 }

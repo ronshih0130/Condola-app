@@ -26,6 +26,7 @@ export async function LeasesV3Page({ session, params }: { session: Session; para
   try {
     if (ops) {
       const [data, v4] = await Promise.all([readMgt175List(session,"leases"), pageBrandV4(session.orgId)]);
+      const reading = readLeaseTurns(session, data); // beside the drawer's own reads
       let canCreate = false;
       let panel:React.ReactNode = null;
       if(data.state==="ready") {
@@ -37,7 +38,7 @@ export async function LeasesV3Page({ session, params }: { session: Session; para
           closeHref={mgt175Href("leases",list)} retryHref={mgt175Href("leases",{...list,lease:params.lease})}/></>;
         }
       }
-      const turns = await readLeaseTurns(session, data);
+      const turns = await reading;
       if (v4 && data.state !== "off") return <LeasesListV4 data={data} turns={turns} locale={session.locale} params={params} canCreate={canCreate} panel={panel}/>;
       // MGT-175-AC1: an unsigned lease stands under whoever has to act, by the rule of 今天 and of the 4.0 list.
       const list = data.state === "ready" ? {...data,rows:leaseRows(data.rows,turns,session.locale)} : data;

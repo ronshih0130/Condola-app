@@ -107,7 +107,7 @@ test("PLT-77-AC4/AC7/AC9: after the cancellation the page keeps the record and s
   assert.deepEqual(a.records.map(r => [r.by, r.reason]), [["Admin Fixture", REASON]]);
   // The existing invitation card follows the same answer, so no page offers an invitation the server refuses.
   assert.deepEqual((await tenantPageInviteV3(staff, left.contact, left.lease))?.data, { state: "none", closed: true });
-  assert.deepEqual((await tenantPageInviteV3(staff, clean.contact, clean.lease))?.data, { state: "none" });
+  assert.deepEqual((await tenantPageInviteV3(staff, clean.contact, clean.lease))?.data, { state: "none", lapsed: true });
 });
 
 test("PLT-77-AC11: the repairs to arrange stay on the page, and the repair says it to everyone who works on it", async () => {
