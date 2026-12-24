@@ -92,6 +92,13 @@ function failUnifiedEntry(config) {
  if (panel && typeof config.fallbackPanel === "string") panel.innerHTML = config.fallbackPanel;
  return null;
 }
+/** Somebody else is signed in here, and signing in with LINE again wouldn't change that. Only the sentence and 「登出」 stay. */
+function signedInAsOther(error) {
+ const panel = document.getElementById("line-panel");
+ if (error !== "account_mismatch" || !panel || typeof wayIn.otherAccountPanel !== "string") return false;
+ panel.innerHTML = wayIn.otherAccountPanel;
+ return true;
+}
 /** How this page was opened, kept for the ways in further down. */
 let wayIn = {};
 /** Back and a reload are no press. */
@@ -195,6 +202,7 @@ async function runUnifiedEntry(config, sdk) {
   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, ...(later ? {} : { idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "" }), ...(config.alias ? { alias: config.alias } : {}), ...(config.entry === "sheet" ? { entry: "sheet" } : {}) }) });
  if (!response.ok) {
   const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
+  if (response.status === 409 && signedInAsOther((await response.json().catch(() => null))?.error)) return null;
   if (error === "invalid_line_token" && sdk.isLoggedIn()) return goToLine(sdk, entryLoginRedirect(config, restored));
   if (response.status === 401 && restored.searchParams.get("mode") === "manage"
       && ["tenant", "owner"].includes(restored.searchParams.get("portal") ?? config.alias)
@@ -572,7 +580,7 @@ async function runLinePortal(config, sdk) {
       reportFriendship(flow);
       if (result.next) await confirmSession();
       next(result.next || "/login");
-    } catch (error) { showError(error); }
+    } catch (error) { if (config.purpose !== "login" || !signedInAsOther(error?.message)) showError(error); }
   }
 
   async function vendor(config) {
@@ -617,7 +625,7 @@ async function runLinePortal(config, sdk) {
       if (!sdk.isLoggedIn()) { sdk.login({ redirectUri: location.origin + redirect }); return; }
       const post = async (path, value) => {
         const response = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
-        if (!response.ok) throw new Error("authentication_required");
+        if (!response.ok) throw new Error(response.status === 409 ? (await response.json().catch(() => null))?.error : "authentication_required");
         return response.json();
       };
       const flow = config.flow || (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf })).flow;
@@ -629,7 +637,7 @@ async function runLinePortal(config, sdk) {
       } else if (config.unified && result.next && (await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) {
         location.assign(signedInLanding(config.persona, result.next));
       } else if (config.unified) throw new Error("unavailable"); // This LINE account has no way in here.
-    } catch (error) { showLineStatus(document.getElementById("line-status"), error); } // Beside it stands the way by Email.
+    } catch (error) { if (!signedInAsOther(error?.message)) showLineStatus(document.getElementById("line-status"), error); } // Beside it stands the way by Email.
   }
 
   async function owner(config) {
@@ -637,7 +645,10 @@ async function runLinePortal(config, sdk) {
       const post = async function (path, body) {
         const response = await fetch(path, { method: "POST", credentials: "same-origin",
           headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-        if (!response.ok) return null;
+        if (!response.ok) {
+          if (response.status === 409) throw new Error((await response.json().catch(() => null))?.error);
+          return null;
+        }
         return response.json();
       };
       const navigate = function (result) {
@@ -684,7 +695,7 @@ async function runLinePortal(config, sdk) {
       // Server and client allowlists apply; never copy tokens to navigation or storage.
       if (config.unified && !(result.next && (await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok)) throw new Error("unavailable");
       navigate(result);
-    } catch (error) { showLineStatus(document.getElementById("line-status"), error); } // Beside it stands the way by Email.
+    } catch (error) { if (!signedInAsOther(error?.message)) showLineStatus(document.getElementById("line-status"), error); } // Beside it stands the way by Email.
   }
 }
 
