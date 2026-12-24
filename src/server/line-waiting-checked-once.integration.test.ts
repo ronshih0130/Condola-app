@@ -40,6 +40,11 @@ test.before(async () => {
   await q("ALTER TABLE payments SET (autovacuum_enabled=false)");
   await q("SET track_functions='all'");
   await q(before());
+  // Spec-Change: PLT-55 / G4: a message now closes by its own time, so app.b120_repair_fresh always says yes. The loops still ask it once
+  // per row and close what it refuses. To check that, this database has the rule that names stale visits, as it was.
+  const visit = readFileSync("supabase/migrations/20261231202000_b120_visit_handoff.sql", "utf8"), rule = "CREATE FUNCTION app.b120_repair_fresh(", start = visit.indexOf(rule);
+  assert.ok(start >= 0);
+  await q(visit.slice(start, visit.indexOf("END $$;", start) + 7).replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION"));
   const on = JSON.stringify({ enabled: true, allowed_org_ids: [ORG_ID] });
   for (const key of ["line_platform", "line_push", "notification_delivery_v2", "payment_results_v2", "line_tenant_portal", "handoff_notifications_v3", "notification_events_v2", "handover_records"]) {
     await q("INSERT INTO platform_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [key, on]);
@@ -81,7 +86,8 @@ async function wait(rows: Row[]) {
       await q("INSERT INTO app.b120_handoff_recipients(id,org_id,event_id,persona,contact_id,principal_id,preference_key,member_id,member_org_id) VALUES($1,$2,$3,$4,$5,$6,'handoff_result',$7,CASE WHEN $7::uuid IS NOT NULL THEN $2::uuid END)",
         [recipient, ORG_ID, event, staff ? "staff" : "tenant", staff ? null : tenant.contact, staff ? USERS.manager : tenant.principal, staff ? member : null]);
       const reserved = row.reserved ? await message(row.reserved === "own" ? kind : "rent_due") : null;
-      await q("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id,attempted_at,notification_id) VALUES($1,$2,CASE WHEN $3 THEN now()-interval '1 minute' END,$4)", [ORG_ID, recipient, row.attempted === true, reserved]);
+      // Spec-Change: PLT-55 / G4: a message goes out only when the switch was on at the save and the message was checked, so the rows say so.
+      await q("INSERT INTO app.b120_handoff_deliveries(org_id,recipient_id,attempted_at,notification_id,line_switch,checked) VALUES($1,$2,CASE WHEN $3 THEN now()-interval '1 minute' END,$4,'on',true)", [ORG_ID, recipient, row.attempted === true, reserved]);
     }
   });
 }

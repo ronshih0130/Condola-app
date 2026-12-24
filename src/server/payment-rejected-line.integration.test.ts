@@ -8,21 +8,22 @@ import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, USERS } from "./ids";
-import { runHandoffPushes } from "./line/handoff-pushes";
-import { createCapturedLineTransport } from "./line/transport";
-import { providerUserHash } from "./line/webhook";
 import { createCaptureAdapter, runDeliveryAttempts } from "./notification-delivery";
 import { confirmPayment, rejectPayment } from "./domain";
 import { buildStoredConsent } from "./consent";
+import { link, people, sentBy, useDatabase, workerSwitchesOn } from "./test-line-now";
 import type { Session } from "./types";
 
 // No .env loader. The integrator must supply a disposable database explicitly.
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 let clone: Awaited<ReturnType<typeof cloneTestDatabase>>, db: Client;
-let lease: string, contact: string, property: string, channel: string;
+let lease: string, contact: string, property: string;
 const env = { BRAND_V2: "true", LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true" };
 const flags = ["handoff_notifications_v3", "notification_delivery_v2", "handover_records", "maint_unit_assign", "notification_center_v2"];
 const savedV2 = process.env.BRAND_V2;
+// Spec-Change: PLT-55 / G4: a payment result goes out right after the save and nobody gets an Email. The person has to be connected
+// and listed before the save, with LINE switched on, and what isn't sent ends there. The run every 15 minutes sends the rest.
+workerSwitchesOn();
 let fetchCalls = 0;
 const oldFetch = globalThis.fetch;
 async function flag(key: string, on = true, org = ORG_ID) {
@@ -41,21 +42,13 @@ test.beforeEach(async () => {
  const r=(await db.query("SELECT l.id lease,l.unit_id unit,l.property_id property,c.id contact FROM leases l JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary' JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id WHERE l.org_id=$1 AND c.user_id=$2 AND l.unit_id IS NOT NULL LIMIT 1",[ORG_ID,USERS.tenant])).rows[0];
  assert.ok(r);({lease,property,contact}=r);
  await db.query("UPDATE contacts SET locale='zh-TW',email='synthetic@example.invalid' WHERE id=$1",[contact]);
- channel=(await db.query("SELECT id FROM line_channels WHERE mode='platform_default' AND is_active LIMIT 1")).rows[0].id;
+ await useDatabase(db);
 });
 test.after(async()=>{ assert.equal(fetchCalls,0);globalThis.fetch=oldFetch;if(savedV2===undefined)delete process.env.BRAND_V2;else process.env.BRAND_V2=savedV2;await db?.end();await clone?.cleanup(); });
 
 async function linked(targetContact = contact, userId: string = USERS.tenant) {
  for(const key of ['line_platform','line_push','line_tenant_portal']) await flag(key);
- await db.query("SELECT app.b033_liff_configure($1,'b120-test-tenant','b120-test-vendor','b120-test-owner')",[channel]);
- await db.query("SELECT app.b033_channel_verify($1)",[channel]);
- await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)",[channel,ORG_ID]);
- const to='U'+randomBytes(16).toString('hex'),pepper='b120-synthetic-pepper';
- const provider=(await db.query("SELECT line_provider_id FROM line_channels WHERE id=$1",[channel])).rows[0].line_provider_id;
- const identity=(await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state) VALUES($1,$2,$3,'tenant',true) RETURNING id",[channel,providerUserHash(provider,to,pepper),userId])).rows[0].id;
- await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,targetContact]);
- await db.query("INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona) VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1','tenant')",[ORG_ID,targetContact,channel,identity]);
- return async()=>({to,identityPepper:pepper});
+ await link(targetContact, userId, "tenant");
 }
 async function sessionFor(userId: string, role: Session["role"], kind: Session["kind"] = "staff"): Promise<Session> {
  const sessionId=randomUUID(),consent=buildStoredConsent('signup');
@@ -70,24 +63,19 @@ for (const result of ["rejected", "confirmed"] as const) {
   {bound:true,locale:"en",coBound:false},
   {bound:false,locale:"en",coBound:false},
   {bound:true,locale:"zh-TW",coBound:true},
- ]) test(`TEN-53 payment ${result}${locale==="en"?" (en)":""}: ${bound ? "one payer LINE" : locale==="en" ? "withheld, no LINE or Email" : "one fallback Email"}, one bell, no ${coBound?"LINE-bound ":""}co-tenant delivery`, async () => {
+ ]) test(`TEN-53 payment ${result}${locale==="en"?" (en)":""}: ${bound ? "one payer LINE" : "no LINE and no Email"}, one bell, no ${coBound?"LINE-bound ":""}co-tenant delivery`, async () => {
   for (const key of ["payment_results_v2", "notification_events_v2", "line_rent_push"]) await flag(key);
   await db.query("UPDATE contacts SET locale=$2 WHERE id=$1",[contact,locale]);
   if (!bound) await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now() WHERE org_id=$1 AND contact_id=$2",[ORG_ID,contact]);
-  if (!bound && locale==="en") {
+  if (!bound) {
    for (const key of ["line_platform","line_push","line_tenant_portal"]) await flag(key);
    assert.equal((await db.query("SELECT email FROM contacts WHERE id=$1",[contact])).rows[0].email,"synthetic@example.invalid");
   }
-  const payerTarget = bound ? await linked() : async () => null;
+  if (bound) await linked();
   const company = (await db.query("SELECT name FROM organizations WHERE id=$1",[ORG_ID])).rows[0].name;
   const co = (await db.query("SELECT id FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant LIMIT 1",[ORG_ID,USERS.tenant2])).rows[0].id;
   await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'co_tenant') ON CONFLICT DO NOTHING",[ORG_ID,lease,co]);
-  const coTarget = coBound ? await linked(co, USERS.tenant2) : async () => null;
-  const resolveRecipient = async (target: {contactId: string}) => {
-   if (target.contactId === contact) return payerTarget();
-   if (target.contactId === co) return coTarget();
-   return null;
-  };
+  if (coBound) await linked(co, USERS.tenant2);
   const period = new Date().toISOString().slice(0,7)+"-01";
   const invoice = (await db.query("INSERT INTO invoices(org_id,property_id,lease_id,bill_to_contact_id,invoice_number,currency,due_date,period_start,status) VALUES($1,$2,$3,$4,$5,'TWD',$6,$6,'open') RETURNING id",[ORG_ID,property,lease,contact,randomUUID(),period])).rows[0].id;
   await db.query("INSERT INTO invoice_lines(org_id,invoice_id,line_no,charge_type,description,unit_amount_minor,amount_minor) VALUES($1,$2,1,'rent','Synthetic result',1000,1000)",[ORG_ID,invoice]);
@@ -103,27 +91,25 @@ for (const result of ["rejected", "confirmed"] as const) {
    await asApiRole(db,"service_role");
    await db.query("SELECT set_config('app.active_org_id',$1,true)",[ORG_ID]);
    const pending = (await db.query("SELECT * FROM app.b120_pending($1,true,25)",[ORG_ID])).rows;
-   assert.equal(pending.length,1,"exactly one pending handoff");
-   if (bound && locale==="en") {
+   assert.equal(pending.length,bound?1:0,"exactly one pending handoff for a connected payer");
+   if (bound) {
     const recipientId=pending[0].recipient_id;
     const context=(await db.query("SELECT app.b120_context($1,$2,true) AS context",[ORG_ID,recipientId])).rows[0].context;
-    assert.equal(context.locale,"en");
-    assert.equal(context.email,null,"LINE-eligible EN context has no Email destination");
+    assert.equal(context.locale,locale);
+    if (locale==="en") assert.equal(context.email,null,"LINE-eligible EN context has no Email destination");
     assert.equal((await db.query("SELECT app.b120_email($1,$2,true,'line_unavailable') AS attempt",[ORG_ID,recipientId])).rows[0].attempt,null);
    }
   } finally {
    await db.query("ROLLBACK");
   }
-  const line = createCapturedLineTransport({mode:"accepted"});
-  const email = createCaptureAdapter("email");
+  const email = createCaptureAdapter("email"), pushes: Awaited<ReturnType<typeof sentBy>> = [];
   for (let attempt=0;attempt<2;attempt++) {
-   await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient,env});
+   pushes.push(...await sentBy());
    await runDeliveryAttempts(ORG_ID,email,100,{env});
   }
-  const pushes = line.calls.filter(c=>c.method==="push");
   assert.equal(pushes.length,bound?1:0);
-  assert.equal(email.captures.length,bound||locale==="en"?0:1);
-  if (!bound && locale==="en") {
+  assert.equal(email.captures.length,0);
+  if (!bound) {
    assert.deepEqual((await db.query(`SELECT d.status,d.email_attempt_id FROM app.b120_handoff_deliveries d
     JOIN app.b120_handoff_recipients r ON r.org_id=d.org_id AND r.id=d.recipient_id
     JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id
@@ -139,36 +125,36 @@ for (const result of ["rejected", "confirmed"] as const) {
    const monthName = new Intl.DateTimeFormat("en", {month:"long",timeZone:"UTC"}).format(new Date(Date.UTC(2000,month-1,1)));
    const english = result==="rejected" ? `${company} couldn't confirm your payment report for ${monthName}. Please check the reason.` : `${company} has confirmed your ${monthName} payment of NT$10.`;
    if (locale==="en") {
-    assert.equal(pushes[0].request.messages[0].text.split("\n")[0],english);
-    assert.equal(pushes[0].request.messages[0].text.split("\n")[1],"Open Condola");
+    assert.equal(pushes[0].text.split("\n")[0],english);
+    assert.equal(pushes[0].text.split("\n")[1],"Open Condola");
    } else {
     const next = `/t/pay?lease=${lease}&payment=${payment}&month=${actualPeriod}`;
-    const url = `https://liff.line.me/b120-test-tenant?${new URLSearchParams({org:ORG_ID,next})}`;
-    assert.equal(pushes[0].request.messages[0].text,`${expected}\n開啟租多啦\n${url}`);
+    const url = `https://liff.line.me/local-tenant?${new URLSearchParams({org:ORG_ID,next})}`;
+    assert.equal(pushes[0].text,`${expected}\n開啟租多啦\n${url}`);
    }
-   assert.equal(pushes[0].request.to,(await payerTarget())?.to);
+   assert.equal(pushes[0].to,people.get(contact));
   }
-  else if (locale==="zh-TW") assert.ok(email.captures[0].message?.text.includes(expected));
   const bells = (await db.query("SELECT r.contact_id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b017_occurrences o ON o.org_id=e.org_id AND o.id=e.neutral_source_id WHERE e.org_id=$1 AND o.payment_id=$2 AND e.kind=$3",[ORG_ID,payment,kind])).rows;
   assert.deepEqual(bells,[{contact_id:contact}]);
  });
 }
 
-test("TEN-53 payment rejected: no bill month, payer bell only", async () => {
+// Spec-Change: PLT-55 / G4: a report without a bill has its LINE message too, in the sentence without a month.
+test("TEN-53 payment rejected: no bill month, one payer LINE and one bell", async () => {
  for (const key of ["payment_results_v2", "notification_events_v2", "line_rent_push"]) await flag(key);
- const resolveRecipient = await linked();
+ await linked();
  const unit = (await db.query("INSERT INTO units(org_id,property_id,label) VALUES($1,$2,$3) RETURNING id",[ORG_ID,property,randomUUID()])).rows[0].id;
  const emptyLease = (await db.query("INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,end_date,currency,rent_amount_minor) VALUES($1,$2,$3,$3,'active','imported','2090-01-01','2090-12-31','TWD',0) RETURNING id",[ORG_ID,property,unit])).rows[0].id;
  await db.query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')",[ORG_ID,emptyLease,contact]);
  const payment = (await db.query("INSERT INTO payments(org_id,property_id,lease_id,payer_contact_id,currency,amount_minor,paid_on,method,status,source,submitted_by) VALUES($1,$2,$3,$4,'TWD',1000,'2090-03-01','bank_transfer','submitted','tenant_portal',$5) RETURNING id",[ORG_ID,property,emptyLease,contact,USERS.tenant])).rows[0].id;
  await rejectPayment(await sessionFor(USERS.manager,"manager"),payment,"Synthetic reason",{quiet:true,bell:true});
  assert.deepEqual((await db.query("SELECT status::text,rejected_row_invoice_id FROM payments WHERE id=$1",[payment])).rows,[{status:"rejected",rejected_row_invoice_id:null}]);
- assert.equal((await db.query("SELECT id FROM app.b120_handoff_events WHERE org_id=$1 AND source_id=$2",[ORG_ID,payment])).rowCount,0);
- const line = createCapturedLineTransport({mode:"accepted"});
- const email = createCaptureAdapter("email");
- await runHandoffPushes(ORG_ID,{transport:line,resolveRecipient,env});
+ assert.equal((await db.query("SELECT id FROM app.b120_handoff_events WHERE org_id=$1 AND source_id=$2",[ORG_ID,payment])).rowCount,1);
+ const email = createCaptureAdapter("email"), company = (await db.query("SELECT name FROM organizations WHERE id=$1",[ORG_ID])).rows[0].name;
+ const next = `/t/pay?lease=${emptyLease}&payment=${payment}`;
+ assert.deepEqual((await sentBy()).map(push => push.text),
+  [`${company}未能確認你的繳款回報，請查看原因。\n開啟租多啦\nhttps://liff.line.me/local-tenant?${new URLSearchParams({org:ORG_ID,next})}`]);
  await runDeliveryAttempts(ORG_ID,email,100,{env});
- assert.equal(line.calls.length,0);
  assert.equal(email.captures.length,0);
  const bells = (await db.query("SELECT r.contact_id FROM app.b028_center_recipients r JOIN app.b028_center_events e ON e.org_id=r.org_id AND e.id=r.event_id JOIN app.b017_occurrences o ON o.org_id=e.org_id AND o.id=e.neutral_source_id WHERE e.org_id=$1 AND o.payment_id=$2 AND e.kind='payment_rejected'",[ORG_ID,payment])).rows;
  assert.deepEqual(bells,[{contact_id:contact}]);

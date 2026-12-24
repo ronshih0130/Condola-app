@@ -275,6 +275,8 @@ test("TEN-56-AC11: migration is transactional, bounded, nullable and constrained
   const page = "src/app/t/repair/page.tsx";
   // Spec-Change: TEN-64-AC7 — a Brand 3.0 page opens the company of the lease it shows; the page is otherwise the one below.
   const added = ['import { openLeaseCompany } from "@/lib/lease-open";\n', '    if (!helper?.lease) openLeaseCompany(session, lease, "/t/repair");\n'];
+  // Spec-Change: PLT-55 / G4 — a LINE message about a repair on another of the tenant's leases opens that lease first, under brand_v3 only.
+  added.push('openRepairLease, ', '  if (scope?.state === "none" && !helper) await openRepairLease(current, asked.id);\n');
   for (const line of added) assert.equal(source(page).split(line).length, 2, line);
   assert.equal(added.reduce((text, line) => text.replace(line, ""), source(page)), execFileSync("git", ["show", `${BASE}:${page}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";')
     // Spec-Change: PLT-78-AC4 under brand_v3 only, a link from the LINE group opens the group's lease; the v2 page below is unchanged.

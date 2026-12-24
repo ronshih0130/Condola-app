@@ -18,12 +18,13 @@ import { runLineRentPushes, runV3RentPushes } from "./line/rent-pushes";
 import { runLineRepairPushes } from "./line/repair-push";
 import { runVendorDispatchPushes } from "./line/dispatch-push";
 import { runHandoffPushes } from "./line/handoff-pushes";
-import { providerUserHash } from "./line/webhook";
+import { runLineNow } from "./line/line-now";
 import type { LineRecipientResolver } from "./line/rent-pushes";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
 import { resetAndSeed } from "./seed";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
+import { it, link, people, switches, useDatabase } from "./test-line-now";
 import type { Session } from "./types";
 
 // MGT-169 J3 bell (TEN-53-AC7; Ron 2026-11-30 「B」; hub stories.md § MGT-169 build clarifications, "Bell for a rejected
@@ -51,9 +52,10 @@ function sendFlags() {
     .filter(f => SEND_KEY.test(f.key) || SEND_TEXT.test(f.body)).map(f => f.key);
 }
 const PILOT = ["brand_v2", "brand_v3", "tenant_report_edit", "tenant_payment_history"];
-const ENV_GATES = { LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LOGIN_ENABLED: "true", ESIGN_ENABLED: "true", ESIGN_LINE_ENABLED: "true",
+// Spec-Change: PLT-55 / G4: the payer's LINE result needs all three switches of the Worker and its settings, at the save too.
+const ENV_GATES = { ...switches, LINE_PLATFORM_ENABLED: "true", LINE_PUSH_QUOTA_GUARD: "true", LINE_LOGIN_ENABLED: "true", ESIGN_ENABLED: "true", ESIGN_LINE_ENABLED: "true",
   ESIGN_V3_MAIL_ENABLED: "true", MOVE_OUT_NOTICE_ENABLED: "true", BRAND_V2: "true", SMS_TRANSPORT_MODE: "live",
-  TWILIO_ACCOUNT_SID: "synthetic-test", TWILIO_AUTH_TOKEN: "synthetic-test", TWILIO_VERIFY_SERVICE_SID: "synthetic-test" } as const;
+  TWILIO_ACCOUNT_SID: "synthetic-test", TWILIO_AUTH_TOKEN: "synthetic-test", TWILIO_VERIFY_SERVICE_SID: "synthetic-test" };
 async function setFlags(keys: string[], on: boolean) {
   for (const key of keys) {
     await db.query(`INSERT INTO platform_settings(key, value) VALUES ($1, jsonb_build_object('enabled', $2::boolean, 'allowed_org_ids', jsonb_build_array($3::text, $4::text),
@@ -97,6 +99,8 @@ async function runSenders(spies: Spies, handoffResolver?: LineRecipientResolver)
   const transport = createCapturedLineTransport({ mode: "accepted" });
   const resolve = async () => { spies.resolved++; return { to: `U${randomBytes(16).toString("hex")}`, identityPepper: "local-mgt169-bell" }; };
   const env = { ...process.env, ...ENV_GATES };
+  // Spec-Change: PLT-55 / G4: a payment result goes out with the run every 15 minutes, for all companies at once.
+  await runLineNow({ env, transport, resolver: handoffResolver ? async target => { spies.resolved++; return handoffResolver(target); } : resolve });
   for (const org of [ORG_ID, ORG2_ID]) {
     for (const channel of ["email", "line"] as const) {
       const adapter = createCaptureAdapter(channel);
@@ -106,7 +110,7 @@ async function runSenders(spies: Spies, handoffResolver?: LineRecipientResolver)
     await runV3RentPushes(org, new Date(), transport, resolve, env, { limit: 100 });
     await runLineRepairPushes(org, { transport, resolveTarget: resolve, env, limit: 100 });
     await runVendorDispatchPushes(org, { transport, origin: "https://example.test", resolveRecipient: resolve, env, limit: 100 });
-    await runHandoffPushes(org, { transport, resolveRecipient: handoffResolver ? async target => { spies.resolved++; return handoffResolver(target); } : resolve, env, limit: 100, origin: "https://example.test" });
+    await runHandoffPushes(org, { transport, resolveRecipient: resolve, env, limit: 100, origin: "https://example.test" });
   }
   await runLineRentPushes(new Date(), transport, resolve, env, { limit: 100 });
   spies.line += transport.calls.length;
@@ -274,19 +278,17 @@ test("J3 bell P56 v2 ON: with every send flag and gate ON, quiet rejection sends
   const on = await allSendFlagsOn(true);
   await withEnvGates(() => withSenderSpies(async spies => {
     const sources: string[] = [];
-    const channel = (await db.query("SELECT id,line_provider_id FROM line_channels WHERE mode='platform_default' AND is_active LIMIT 1")).rows[0];
-    await db.query("SELECT app.b033_liff_configure($1,'b120-test-tenant','b120-test-vendor','b120-test-owner')",[channel.id]);
-    await db.query("SELECT app.b033_liff_configure_unified($1,$2)",[channel.id,"1234567890-b120-test"]);
-    await db.query("SELECT app.b033_channel_verify($1)",[channel.id]);
-    await db.query("SELECT app.b033_org_budget_set($1,$2,date_trunc('month',now() AT TIME ZONE 'Asia/Taipei')::date,180)",[channel.id,ORG_ID]);
+    await useDatabase(db);
+    const channel = it.channel;
+    await db.query("SELECT app.b033_liff_configure_unified($1,$2)",[channel,"1234567890-b120-test"]);
+    await db.query("SELECT app.b033_channel_verify($1)",[channel]);
     for (const withBell of [true, false]) {
       const f = await lease();
       const id = await report(f.payer.s, f.lease);
       await runSenders(spies);
       const drained = { ...spies, network: [...spies.network] };
-      const to = 'U'+randomBytes(16).toString("hex"), identityPepper = "local-mgt169-bell";
-      const identity = (await db.query("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state) VALUES($1,$2,$3,'tenant',true) RETURNING id",[channel.id,providerUserHash(channel.line_provider_id,to,identityPepper),f.payer.s.userId])).rows[0].id;
-      await db.query("INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,identity_verified_at,notification_opt_in,consented_at,consent_text_key,persona) VALUES($1,$2,$3,'linked',now(),true,$4,now(),true,now(),'line.binding.v1','tenant')",[ORG_ID,f.payer.contact,channel.id,identity]);
+      await link(f.payer.contact, f.payer.s.userId, "tenant");
+      const to = people.get(f.payer.contact)!, identityPepper = "local-mgt169-bell";
       const priorRecipients = (await db.query<{ id: string }>("SELECT id::text FROM app.b120_handoff_recipients")).rows.map(r => r.id);
       const priorDeliveries = (await db.query<{ id: string }>("SELECT id::text FROM public.deliveries")).rows.map(r => r.id);
       const before = await fingerprint();
