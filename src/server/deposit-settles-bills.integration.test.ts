@@ -12,7 +12,7 @@ import { monthCloseReadiness, reconciles, unexplained } from "./b3-month-close";
 import { moneyMonthBills } from "./b3-money-month";
 import { recordMoneyChoices } from "./b074-record-money";
 import { invoiceRecordHistory } from "./b076-record-history";
-import { query, tx } from "./db";
+import { query, svc, tx } from "./db";
 import { addUnpaidBill, finalizeSettlement } from "./deposit-settlement";
 import { recordPayment } from "./domain";
 import { enableFullBillForTest } from "./fixtures/j32-full-bill";
@@ -49,15 +49,17 @@ test.before(async () => {
 test.after(async () => { try { await db?.end(); await clone?.cleanup(); } finally { process.env.DATABASE_URL = originalUrl; } });
 
 type Home = { property: string; owner: string; lease: string; tenant: string };
-async function home(depositMinor = 4_000_000, keeper: "company" | "owner" = "company"): Promise<Home> {
+async function home(depositMinor = 4_000_000, keeper: "company" | "owner" = "company", billed?: (x: Home) => Promise<unknown>): Promise<Home> {
   const property = await insert("INSERT INTO properties(org_id,name,country_code,currency,timezone) VALUES($1,$2,'TW','TWD','Asia/Taipei')", [ORG_ID, `Synthetic ${randomUUID()}`]);
   await query("INSERT INTO app.b135_property_custodian_versions(org_id,property_id,custodian,recorded_by,request_id) VALUES($1,$2,$3,$4,$5)", [ORG_ID, property, keeper, USERS.admin, randomUUID()]);
   const unit = await insert("INSERT INTO units(org_id,property_id,label,rental_mode) VALUES($1,$2,'1F','whole_unit')", [ORG_ID, property]);
   const owner = await insert("INSERT INTO contacts(org_id,display_name,is_owner) VALUES($1,'Synthetic owner',true)", [ORG_ID]);
   await query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,effective_from) VALUES($1,$2,$3,'2020-01-01')", [ORG_ID, property, owner]);
-  const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor,deposit_amount_minor) VALUES($1,$2,$3,$3,'active','imported','2026-01-01','TWD',2000000,$4)`, [ORG_ID, property, unit, depositMinor]);
+  const lease = await insert(`INSERT INTO leases(org_id,property_id,unit_id,target_unit_id,status,esign_status,start_date,currency,rent_amount_minor,deposit_amount_minor) VALUES($1,$2,$3,$3,'active','imported',$5::date,'TWD',2000000,$4)`, [ORG_ID, property, unit, depositMinor, billed ? new Date(Date.now() + 172_800_000).toISOString().slice(0, 10) : "2026-01-01"]);
   const tenant = await insert("INSERT INTO contacts(org_id,display_name,is_tenant) VALUES($1,'Synthetic tenant',true)", [ORG_ID]);
   await query("INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES($1,$2,$3,'primary')", [ORG_ID, lease, tenant]);
+  // The deposit can only be billed to a lease that was entered before it started.
+  if (billed) { await billed({ property, owner, lease, tenant }); await query("UPDATE leases SET start_date='2026-01-01' WHERE id=$1", [lease]); }
   assert.equal((await receiptAction(staff, async () => ({ action: "record", form: { requestId: randomUUID(), leaseId: lease, amountMinor: String(depositMinor), receivedOn: "2026-01-01" } }))).status, "saved");
   return { property, owner, lease, tenant };
 }
@@ -71,13 +73,15 @@ async function bill(x: Home, charges: Charge[], month = last) {
 const leave = (x: Home, day = end) => query("UPDATE leases SET status='ended',moved_out_on=$2::date WHERE id=$1", [x.lease, day]);
 const stored = (id: string) => one<{ status: string; paid: string; settled: string; balance: string }>("SELECT status::text,paid_minor::text AS paid,deposit_settled_minor::text AS settled,balance_minor::text AS balance FROM invoices WHERE id=$1", [id]);
 
-type Line = { id: string; category: string; amountMinor: string; sourceInvoiceId?: string | null };
+type Line = { lineId: string; category: string; amountMinor: string; sourceInvoiceId?: string | null };
 type Bill = { invoiceId: string; month: string; amountMinor: string; state: string; problem: string | null };
-type Raw = { settlementId: string; revision: number; actual: { depositMinor: string }; draft: { version: number; lines: Line[]; totalMinor: string } | null; unpaidBills?: Bill[]; topups: unknown[] };
+type Raw = { settlementId: string; revision: number; draft: { versionNo: number; snapshot: { lines: Line[]; totals: { depositMinor: string; totalMinor: string } } } | null; unpaidBills?: Bill[]; topups: unknown[] };
 /** The gateway's own answer: what the page is built from. */
 async function raw(x: Home, kind = "staff"): Promise<Raw> {
-  const row = await one<{ r: Raw }>("SELECT app.b011_view($1,$2,$3,$4,$5,$6) AS r", [ORG_ID, ORG_ID, "live", staff.sessionId, kind, x.lease]);
-  return row.r;
+  return svc(staff.userId, async client => {
+    await client.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [ORG_ID]);
+    return (await client.query<{ r: Raw }>("SELECT app.b011_view($1,$1,'live',$2,$3,$4) AS r", [ORG_ID, staff.sessionId, kind, x.lease])).rows[0].r;
+  });
 }
 /** 退租結算 of one lease, step by step, as staff do it. */
 async function settlement(x: Home) {
@@ -85,13 +89,13 @@ async function settlement(x: Home) {
   assert.ok(opened.ok, JSON.stringify(opened));
   const target = async () => { const v = await raw(x); return { leaseId: x.lease, settlementId: v.settlementId, requestId: randomUUID(), expectedRevision: String(v.revision) }; };
   const edit = async (form: object) => r3moAction(staff, async () => ({ action: "edit", form: { ...await target(), ...form } as never }));
-  const figures = async () => { const v = await raw(x), lines = v.draft!.lines; return { expectedReceiptSourceRevision: "1", expectedDepositMinor: v.actual.depositMinor,
+  const figures = async () => { const { lines, totals } = (await raw(x)).draft!.snapshot; return { expectedReceiptSourceRevision: "1", expectedDepositMinor: totals.depositMinor,
     expectedTotalDeductionMinor: String(lines.reduce((sum, line) => sum + Number(line.amountMinor), 0)), expectedLineCount: lines.length }; };
   return {
     target, edit, figures,
     async take(invoiceId: string) { return addUnpaidBill(staff, { ...await target(), invoiceId }); },
     async send() { return finalizeSettlement(staff, { ...await target(), ...await figures() }); },
-    async line(invoiceId: string) { return (await raw(x)).draft!.lines.find(line => line.sourceInvoiceId === invoiceId)!; },
+    async line(invoiceId: string) { return (await raw(x)).draft!.snapshot.lines.find(line => line.sourceInvoiceId === invoiceId)!; },
     async row(invoiceId: string) { return (await raw(x)).unpaidBills!.find(b => b.invoiceId === invoiceId); },
   };
 }
@@ -125,8 +129,8 @@ test("a bill taken from the deposit is settled when the settlement is sent, and 
 for (const keeper of ["company", "owner"] as const) test(`it isn't a payment anywhere (deposit with the ${keeper})`, async () => {
   const x = await home(4_000_000, keeper), rent = await bill(x, [["rent", 2_000_000]]); await leave(x);
   const money = async () => one(`SELECT (SELECT count(*) FROM payments WHERE org_id=$1)::int AS payments, (SELECT count(*) FROM payment_allocations WHERE org_id=$1)::int AS allocations,
-    (SELECT count(*) FROM ledger_transactions WHERE org_id=$1)::int AS ledger, (SELECT count(*) FROM bank_transactions WHERE org_id=$1 AND match_status::text NOT IN ('unmatched'))::int AS matched,
-    (SELECT count(*) FROM app.deposit_receipt_records WHERE org_id=$1)::int AS receipts`, [ORG_ID]);
+    (SELECT count(*) FROM ledger_transactions WHERE org_id=$1)::int AS ledger, (SELECT count(*) FROM bank_transactions WHERE org_id=$1 AND status::text<>'unmatched')::int AS matched,
+    (SELECT count(*) FROM app.deposit_receipts WHERE org_id=$1)::int AS receipts`, [ORG_ID]);
   const income = async () => { const r = await incomeExpenseLines(staff, { mode: "month", month: last, property: x.property }); assert.ok(r.state === "ready", JSON.stringify(r)); return r; };
   const before = { money: await money(), owner: await report(x.owner, last), income: await income(), month: (await monthRow(x)).result.totals, close: await totals() };
   const s = await settlement(x); saved(await s.take(rent)); saved(await s.send());
@@ -169,13 +173,13 @@ test("未結餘額 and the open settlements together are what the tenant really 
   await topUp(x, 100_000); assert.deepEqual(await now(), [0, "200000", 1], "1,000 received");
   const thisMonth = new Date(Date.parse(`${end}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 7);
   assert.equal(await outstanding(thisMonth) - others, 0); assert.equal(await openOf(x), "200000", "it belongs to no month");
-  saved(await s.edit({ op: "begin_correction" })); const line = await s.line(rent); saved(await s.edit({ op: "save_line", lineId: line.id, category: line.category, amountMinor: "700000" }));
+  saved(await s.edit({ op: "begin_correction" })); const line = await s.line(rent); saved(await s.edit({ op: "save_line", lineId: line.lineId, category: line.category, amountMinor: "700000" }));
   assert.deepEqual(await now(), [0, "200000", 1], "a correction that isn't sent changes nothing");
   saved(await s.send()); assert.deepEqual(await now(), [200_000, null, 0], "should pay 1,000 and has paid 1,000: gone, never NT$0");
   // Paid too much on this lease: 0, and another lease's amount stays as it is.
   const y = await home(100_000), theirs = await bill(y, [["rent", 150_000]]); await leave(y); const t = await settlement(y); saved(await t.take(theirs)); saved(await t.send());
   await topUp(y, 50_000); assert.equal(await openOf(y), null);
-  saved(await s.edit({ op: "begin_correction" })); saved(await s.edit({ op: "save_line", lineId: (await s.line(rent)).id, category: line.category, amountMinor: "650000" })); saved(await s.send());
+  saved(await s.edit({ op: "begin_correction" })); saved(await s.edit({ op: "save_line", lineId: (await s.line(rent)).lineId, category: line.category, amountMinor: "650000" })); saved(await s.send());
   assert.deepEqual(await now(), [250_000, null, 0], "1,000 paid of 500");
   const z = await home(100_000), last2 = await bill(z, [["rent", 150_000]]); await leave(z); const u = await settlement(z); saved(await u.take(last2)); saved(await u.send());
   assert.equal(await openOf(z), "50000"); assert.equal(await openOf(x), null);
@@ -192,13 +196,13 @@ test("money for a settlement can't land on a bill: 記錄收到的錢 has no bil
   assert.notEqual((await openTopups(maintenance)).state, "ready", "only those who may read the settlement");
 });
 
-test("a corrected settlement gives the balance back, also with two months and a payment in between", async () => {
+test("a corrected settlement gives the balance back, also with a payment in between", async () => {
   const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
   const s = await settlement(x); saved(await s.take(rent)); saved(await s.send());
   saved(await s.edit({ op: "begin_correction" }));
   assert.equal((await stored(rent)).balance, "0", "a draft of a correction changes nothing");
   const line = await s.line(rent);
-  saved(await s.edit({ op: "save_line", lineId: line.id, category: line.category, amountMinor: "100000" }));
+  saved(await s.edit({ op: "save_line", lineId: line.lineId, category: line.category, amountMinor: "100000" }));
   assert.equal((await stored(rent)).balance, "0");
   saved(await s.send());
   assert.deepEqual(await stored(rent), { status: "open", paid: "0", settled: "100000", balance: "200000" });
@@ -207,7 +211,7 @@ test("a corrected settlement gives the balance back, also with two months and a 
   await recordPayment(staff, { leaseId: x.lease, amountMajor: 2000, paidOn: end, last5: "12345", reference: "", requestId: randomUUID() });
   assert.deepEqual(await stored(rent), { status: "paid", paid: "200000", settled: "100000", balance: "0" });
   saved(await s.edit({ op: "begin_correction" }));
-  saved(await s.edit({ op: "remove_line", lineId: (await s.line(rent)).id }));
+  saved(await s.edit({ op: "remove_line", lineId: (await s.line(rent)).lineId }));
   saved(await s.send());
   assert.deepEqual(await stored(rent), { status: "partially_paid", paid: "200000", settled: "0", balance: "100000" });
   const history = await invoiceRecordHistory(staff, rent); assert.ok(history.state === "ready", JSON.stringify(history));
@@ -231,14 +235,14 @@ test("a bill that changed after it was added stops the sending; the draft stays 
     const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
     const s = await settlement(x); saved(await s.take(rent)); const line = await s.line(rent);
     if (change === "stopped") assert.deepEqual((await stopLeaseEndBill(staff, { leaseId: x.lease, month: last, kind: "written_off", reason: "synthetic", invoiceIds: [rent], requestId: randomUUID() })).ok, true);
-    else if (change === "reported") await insert(`INSERT INTO payments(org_id,lease_id,amount_minor,currency,paid_on,method,status,source,submitted_by) VALUES($1,$2,100000,'TWD',$3,'bank_transfer','submitted','tenant_portal',$4)`, [ORG_ID, x.lease, end, USERS.admin]);
+    else if (change === "reported") await insert(`INSERT INTO payments(org_id,property_id,lease_id,amount_minor,currency,paid_on,method,status,source,submitted_by) VALUES($1,$5,$2,100000,'TWD',$3,'bank_transfer','submitted','tenant_portal',$4)`, [ORG_ID, x.lease, end, USERS.admin, x.property]);
     else await recordPayment(staff, { leaseId: x.lease, amountMajor: change === "paid" ? 3000 : 1000, paidOn: end, last5: "12345", reference: "", requestId: randomUUID() });
     const before = await stored(rent), draft = (await raw(x)).draft, r = await s.send();
-    assert.deepEqual(r, { ok: false, reason: "bills", lines: [{ lineId: line.id, problem: change === "reported" ? "reported" : "changed" }] }, change);
+    assert.deepEqual(r, { ok: false, reason: "bills", lines: [{ lineId: line.lineId, problem: change === "reported" ? "reported" : "changed" }] }, change);
     assert.deepEqual(await stored(rent), before, change); assert.deepEqual((await raw(x)).draft, draft, change);
     assert.equal((await s.row(rent))!.problem, change === "reported" ? "reported" : "changed", change);
     if (change === "part paid") {
-      saved(await s.edit({ op: "save_line", lineId: line.id, category: line.category, amountMinor: "200000" })); saved(await s.send());
+      saved(await s.edit({ op: "save_line", lineId: line.lineId, category: line.category, amountMinor: "200000" })); saved(await s.send());
       assert.deepEqual(await stored(rent), { status: "paid", paid: "100000", settled: "200000", balance: "0" });
       assert.equal((await monthRow(x)).row?.status, "settled");
     }
@@ -246,7 +250,8 @@ test("a bill that changed after it was added stops the sending; the draft stays 
 });
 
 test("only what the tenant still owes after moving out is offered, and never a bill with the deposit on it", async () => {
-  const x = await home(), rent = await bill(x, [["rent", 300_000]]), deposit = await bill(x, [["deposit", 400_000]]), both = await bill(x, [["deposit", 400_000], ["rent", 300_000]]);
+  let deposit = "", both = "";
+  const x = await home(4_000_000, "company", async h => { deposit = await bill(h, [["deposit", 400_000]]); both = await bill(h, [["deposit", 400_000], ["rent", 300_000]]); }), rent = await bill(x, [["rent", 300_000]]);
   const paid = await bill(x, [["rent", 100_000]]); await query("UPDATE invoices SET status='void' WHERE id=$1", [paid]);
   const s = await settlement(x);
   assert.deepEqual((await raw(x)).unpaidBills, [], "the tenant hasn't moved out");
@@ -278,8 +283,8 @@ test("a settlement sent earlier with the rent typed by hand changes nothing by i
   const x = await home(), rent = await bill(x, [["rent", 300_000]]); await leave(x);
   const s = await settlement(x); saved(await s.edit({ op: "save_line", category: "逾期未繳的租金", amountMinor: "300000" })); saved(await s.send());
   assert.equal((await stored(rent)).balance, "300000"); assert.equal((await s.row(rent))!.state, "sent_locked");
-  saved(await s.edit({ op: "begin_correction" })); const typed = (await raw(x)).draft!.lines[0];
-  saved(await s.edit({ op: "remove_line", lineId: typed.id })); saved(await s.take(rent)); saved(await s.send());
+  saved(await s.edit({ op: "begin_correction" })); const typed = (await raw(x)).draft!.snapshot.lines[0];
+  saved(await s.edit({ op: "remove_line", lineId: typed.lineId })); saved(await s.take(rent)); saved(await s.send());
   assert.deepEqual(await stored(rent), { status: "paid", paid: "0", settled: "300000", balance: "0" });
 });
 
@@ -304,11 +309,11 @@ test("a payment and the sending at the same moment: whichever is first, the bill
       if (first === "payment") {
         // The payment's own order: its bills are locked and paid, not yet committed.
         await a.query("SELECT id FROM invoices WHERE org_id=$1 AND lease_id=$2 AND status IN ('open','partially_paid') ORDER BY id FOR UPDATE", [ORG_ID, x.lease]);
-        const payment = (await a.query(`INSERT INTO payments(org_id,lease_id,amount_minor,currency,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at) VALUES($1,$2,300000,'TWD',$3,'bank_transfer','confirmed','manager_entry',$4,$4,now()) RETURNING id`, [ORG_ID, x.lease, end, USERS.admin])).rows[0].id;
+        const payment = (await a.query(`INSERT INTO payments(org_id,property_id,lease_id,amount_minor,currency,paid_on,method,status,source,submitted_by,confirmed_by,confirmed_at) VALUES($1,$5,$2,300000,'TWD',$3,'bank_transfer','confirmed','manager_entry',$4,$4,now()) RETURNING id`, [ORG_ID, x.lease, end, USERS.admin, x.property])).rows[0].id;
         await a.query("INSERT INTO payment_allocations(org_id,payment_id,invoice_id,amount_minor) VALUES($1,$2,$3,300000)", [ORG_ID, payment, rent]);
         second = finalizeSettlement(staff, form);
       } else {
-        await a.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [ORG_ID]);
+        await a.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true),set_config('request.jwt.claim.sub',$2,true),set_config('request.jwt.claim.role','service_role',true)", [ORG_ID, staff.userId]);
         const r = (await a.query("SELECT app.b011_send($1,$1,'live',$2,$3,$4,$5,$6,$7,$8,$9,$10) AS r", [ORG_ID, staff.sessionId, form.requestId, form.leaseId, form.settlementId, form.expectedRevision, form.expectedDepositMinor, form.expectedTotalDeductionMinor, form.expectedLineCount, form.expectedReceiptSourceRevision])).rows[0].r;
         assert.equal(r.status, "saved"); second = pay();
       }
