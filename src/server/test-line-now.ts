@@ -70,7 +70,7 @@ export async function person(userId: string, kind: "staff" | "tenant" | "owner",
 }
 export async function newUser() {
   const user = randomUUID();
-  await db.query("INSERT INTO auth.users(id,email,role,aud) VALUES($1,$2,'authenticated','authenticated')", [user, user + "@example.invalid"]);
+  await db.query("INSERT INTO auth.users(id,email,email_confirmed_at,role,aud) VALUES($1,$2,now(),'authenticated','authenticated')", [user, user + "@example.invalid"]);
   return user;
 }
 /** Connected two months ago, so that a message moved into the past still finds the connection it was made for. `since` 0: just now. */
@@ -165,10 +165,12 @@ export function lineNowWorld() {
     await orgFlags({ ...Object.fromEntries(FLAGS.map(key => [key, true])), vendor_dispatch: true, brand_v2: true, brand_v3: true });
     for (const key of FLAGS) await setPlatform(key, ON);
     await lineAccount();
+    // Somebody who rents this one home only: one of the seeded tenants has another home in the other company.
     const l = (await db.query(`SELECT l.id,l.property_id,l.unit_id,l.target_room_id,c.id contact,c.user_id::text uid FROM leases l
       JOIN lease_parties lp ON lp.org_id=l.org_id AND lp.lease_id=l.id AND lp.role='primary'
       JOIN contacts c ON c.org_id=lp.org_id AND c.id=lp.contact_id AND c.is_tenant AND c.archived_at IS NULL AND c.user_id IS NOT NULL
-      WHERE l.org_id=$1 AND l.status='active' AND l.start_date<=current_date AND (l.end_date IS NULL OR l.end_date>=current_date) ORDER BY l.id LIMIT 1`, [ORG_ID])).rows[0];
+      WHERE l.org_id=$1 AND l.status='active' AND l.start_date<=current_date AND (l.end_date IS NULL OR l.end_date>=current_date)
+       AND NOT EXISTS(SELECT 1 FROM contacts o WHERE o.user_id=c.user_id AND o.org_id<>c.org_id) ORDER BY l.id LIMIT 1`, [ORG_ID])).rows[0];
     lease = { id: l.id, property: l.property_id, unit: l.unit_id, room: l.target_room_id, contact: l.contact, user: l.uid };
     await db.query("UPDATE contacts SET locale='zh-TW',email=NULL WHERE id=$1", [lease.contact]);
     const names = (await db.query("SELECT o.name company,p.name property,p.timezone FROM properties p JOIN organizations o ON o.id=p.org_id WHERE p.id=$1", [lease.property])).rows[0];
