@@ -13,7 +13,7 @@ import { cookieName, LEASE_COOKIE, ORG_COOKIE, PORTAL_ROLE_COOKIE, SESSION_COOKI
 import { buildStoredConsent } from "./consent";
 import { rejectPayment } from "./domain";
 import { ORG2_ID, ORG_ID } from "./ids";
-import { admin, confirm, coTenant, day, db, LATE1, lease, leaseIs, line, lineNowWorld, ON, orgFlags, payment, people, propose, repair, reporting, rows, setPlatform, settled, staffPhone } from "./test-line-now";
+import { admin, confirm, coTenant, day, db, LATE1, lease, leaseIs, line, lineNowWorld, ON, orgFlags, payment, people, propose, repair, reporting, renewed, rows, setPlatform, settled, staffPhone } from "./test-line-now";
 
 // PLT-55 / G4: the button of a payment result opens a page on which its payer can read that result: also somebody who may live
 // there without having signed, and also after moving out. The real pages and their real readers. Synthetic people.
@@ -159,17 +159,33 @@ test("one home: every button opens its page at once, for the main tenant and som
 });
 test("the lease has ended, the payer is the main tenant", () => leaseIs("status='ended',end_date=current_date-3", () => readsBoth({ contact: lease.contact, user: lease.user }, new RegExp(`^/t/history/${lease.id}$`))));
 
+/** Every button opens the lease its message is about, with none, the other one or this one chosen. */
+async function opensItsOwn(who: Person, one: { id: string; all: Awaited<ReturnType<typeof everyButton>> }, two: typeof one) {
+  for (const [mine, not] of [[one, two], [two, one]]) for (const m of mine.all) for (const chosen of [undefined, not.id, mine.id]) {
+    await signIn(who, chosen);
+    const page = await opened(m.next), what = `${m.name}, ${chosen === undefined ? "none" : chosen === not.id ? "the other one" : "this one"} chosen`;
+    reads(page, m.says, what);
+    assert.deepEqual([jar.get(cookieName(LEASE_COOKIE)), page.way.length], [mine.id, chosen === mine.id ? 1 : 3], `${what}: ${page.way}`);
+  }
+}
 test("two homes with a matter each: every button opens its own, right after a sign-in and with the other home chosen", async () => {
   const t = await coTenant(), second = await another(t);
   try {
     const first = await everyButton(t), other = await second.there(() => everyButton(t));
-    for (const [mine, not, all] of [[lease.id, second.id, first], [second.id, lease.id, other]] as const) for (const m of all) for (const chosen of [undefined, not, mine]) {
-      await signIn(t, chosen);
-      const page = await opened(m.next), what = `${m.name}, ${chosen === undefined ? "none" : chosen === not ? "the other one" : "this one"} chosen`;
-      reads(page, m.says, what);
-      assert.deepEqual([jar.get(cookieName(LEASE_COOKIE)), page.way.length], [mine, chosen === mine ? 1 : 3], `${what}: ${page.way}`);
-    }
+    await opensItsOwn(t, { id: lease.id, all: first }, { id: second.id, all: other });
   } finally { await second.gone(); await t.leave(); }
+});
+test("the lease was renewed and both leases run, with a matter on each: every button opens its own", async () => {
+  const t = await coTenant();
+  try {
+    await renewed([lease.contact, t.contact], async next => {
+      const old = lease.id, first = await everyButton(t);
+      let other: typeof first;
+      Object.assign(lease, { id: next });
+      try { other = await everyButton(t); } finally { Object.assign(lease, { id: old }); }
+      await opensItsOwn(t, { id: old, all: first }, { id: next, all: other });
+    });
+  } finally { await t.leave(); }
 });
 
 test("a link to somebody else's lease or repair, to the reader's repair in another company, and to nothing at all read the same", async () => {

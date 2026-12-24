@@ -80,6 +80,7 @@ test.before(async () => {
   }
   channel = (await q("SELECT id::text FROM line_channels ORDER BY (mode='platform_default') DESC,id LIMIT 1")).rows[0].id;
 });
+test.beforeEach(() => over());
 test.after(async () => { await other.end(); await db.end(); await clone.cleanup(); });
 
 /** One waiting message. `who`: whom it is for. `note`: what is reserved for it already: a message of its own kind, of a kind that isn't
@@ -113,7 +114,7 @@ async function wait(rows: Row[]) {
   } finally { for (const table of TABLES) await q(`ALTER TABLE ${table} ENABLE TRIGGER ALL`); }
   return claims;
 }
-const over = () => q("UPDATE app.b120_handoff_deliveries SET status='suppressed',reason='test' WHERE status='pending'");
+const over = async () => { await q("UPDATE app.b120_handoff_deliveries SET status='suppressed',reason='test' WHERE status='pending'"); };
 const COUNTED = ["b120_authorized", "b120_repair_fresh", "b120_category_allowed", "f14_reservation_allowed", "line_now_kind"];
 /** Runs the work in a transaction that is undone. Counts the calls of the functions in it, and the rows it read of messages, persons and events. */
 async function undone<T>(work: () => Promise<T>) {
@@ -122,7 +123,7 @@ async function undone<T>(work: () => Promise<T>) {
     await q("SELECT set_config('app.b120_env_v2','true',true),set_config('app.f14_line_events',$1,true)", [ALLOWED]);
     await q("SET LOCAL statement_timeout='30s'");
     const read = async () => new Map((await q(`SELECT p.proname name,pg_stat_get_xact_function_calls(p.oid)::int n FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname=ANY($1)
-      UNION ALL SELECT 'rows',sum(coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int FROM pg_stat_xact_user_tables WHERE relname LIKE 'b120\\_handoff\\_%'`, [COUNTED])).rows.map(row => [row.name as string, (row.n as number | null) ?? 0]));
+      UNION ALL SELECT 'rows',sum(coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int FROM pg_stat_xact_user_tables WHERE relname IN ('b120_handoff_events','b120_handoff_recipients','b120_handoff_deliveries')`, [COUNTED])).rows.map(row => [row.name as string, (row.n as number | null) ?? 0]));
     const start = await read(), result = await work(), end = await read();
     return { result, count: (name: string) => (end.get(name) ?? 0) - (start.get(name) ?? 0) };
   } finally { await q("ROLLBACK"); }
@@ -144,7 +145,7 @@ test("with statistics from one message, 1,000 waiting messages are read by numbe
   const first = await undone(() => page("b120_pending", 1));
   assert.equal(first.result.length, 1);
   assert.deepEqual([first.count("b120_authorized"), first.count("b120_category_allowed")], [1, 1000]);
-  assert.ok(first.count("rows") <= 12_000, `${first.count("rows")} rows`);
+  assert.ok(first.count("rows") <= 5_000, `${first.count("rows")} rows`);
   const full = await undone(() => page("b120_pending", 25));
   assert.deepEqual([full.result.length, full.count("b120_authorized"), full.count("b120_category_allowed")], [25, 25, 1000]);
   await over();
@@ -158,12 +159,12 @@ test("with statistics from one message, 1,000 waiting messages are read by numbe
   } catch (error) { await q("ROLLBACK"); throw error; }
   try {
     await q("SELECT set_config('app.b120_env_v2','true',true)"); await q("SET LOCAL statement_timeout='30s'");
-    const count = async () => (await q(`SELECT (SELECT sum(coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int FROM pg_stat_xact_user_tables WHERE relname LIKE 'b120\\_handoff\\_%') "rows",
+    const count = async () => (await q(`SELECT (SELECT sum(coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0))::int FROM pg_stat_xact_user_tables WHERE relname IN ('b120_handoff_events','b120_handoff_recipients','b120_handoff_deliveries')) "rows",
       (SELECT coalesce(sum(pg_stat_get_xact_function_calls(p.oid)),0)::int FROM pg_proc p WHERE p.pronamespace='app'::regnamespace AND p.proname='b120_category_allowed') choices`)).rows[0] as { rows: number; choices: number };
     const start = await count(), closed = await sweep("f14_suppress_handoff_queue"), end = await count();
     assert.equal(closed.length, 25);
     assert.equal(end.choices - start.choices, 970);
-    assert.ok(end.rows - start.rows <= 12_000, `${end.rows - start.rows} rows`);
+    assert.ok(end.rows - start.rows <= 5_000, `${end.rows - start.rows} rows`);
     assert.equal((await q("SELECT count(*)::int n FROM app.b120_handoff_deliveries WHERE reason='suppressed_by_preference'")).rows[0].n, 10);
   } finally { await q("ROLLBACK"); }
   await over();
@@ -191,6 +192,9 @@ test("the same messages come back in the same order and the same ones are closed
         note: one(undefined, undefined, "own", "own", "kind", "person", "company"), reserved: one(undefined, "reserved", "unknown", "settled"), over: pick(5) === 0, status: pick(8) === 0 ? "sent" : undefined,
         attempted: pick(3) === 0, minutes: pick(5) - 2, event: pick(12) === 0 ? else_ : undefined, person: pick(12) === 0 ? else_ : undefined, source: pick(4) === 0 ? one(...shared) : undefined };
     });
+    // One event for one matter, kind and company.
+    const matters = new Set<string>();
+    for (const row of rows) if (row.source) { const matter = [row.event ?? row.org, row.kind, row.source].join(); if (matters.has(matter)) row.source = undefined; matters.add(matter); }
     const claims = await wait(rows);
     seen.foreign += rows.filter(r => r.event || r.person).length;
     for (const row of rows) seen.kinds.add(row.kind!);
