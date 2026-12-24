@@ -596,10 +596,11 @@ test("PLT-59 handoff invalid cached LINE token retries once, cleaning the addres
   sdk:{init:async()=>{},isLoggedIn:()=>true,getIDToken:()=>"fixture",logout:()=>calls.push("logout"),login:({redirectUri}:{redirectUri:string})=>calls.push(redirectUri)}};
  runInNewContext(script,sandbox);
  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
- assert.deepEqual(calls,["/liff","logout","https://local.test/liff?handoff="+code]);
+ // Spec-Change: what LINE added is cleaned as before; the invitation stays in the address until LINE's proof is accepted.
+ assert.deepEqual(calls,["/liff?handoff="+code,"logout","https://local.test/liff?handoff="+code]);
  await runInNewContext("runUnifiedEntry(config,sdk)",sandbox);
  // Spec-Change: refused again, the page also signs out of LINE. It still makes no second trip.
- assert.deepEqual(calls.slice(3),["/liff","logout"]);
+ assert.deepEqual(calls.slice(3),["/liff?handoff="+code,"logout"]);
  assert.equal(panel.innerHTML,"<p>existing fallback</p>");
 });
 
