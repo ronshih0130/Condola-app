@@ -1,2 +1,0 @@
-tsx --test --test-concurrency=1
-src/server/record-money-once.integration.test.ts
