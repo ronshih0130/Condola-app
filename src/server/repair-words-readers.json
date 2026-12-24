@@ -56,6 +56,7 @@
     "app.revoke_reassigned_vendor_jobs": {"gives": "none", "who": "trigger", "check": "writes", "off": "unchanged: not a vendor's screen", "test": "src/server/vendor-batch-migration.integration.test.ts"},
     "app.rm_reopen_bell_vars": {"gives": "repair title", "who": "the server's own steps (b120_bell_content, b120_context, b120_deliverable)", "check": "own message, own job", "off": "as its callers", "test": "src/server/rm-reopen.integration.test.ts"},
     "app.rm_reopen_vendor_facts": {"gives": "day and reason of the reopening", "who": "vendor, by the link", "check": "b105_read_job", "off": "nothing", "test": "src/server/rm-reopen.integration.test.ts"},
+    "app.ven33_vendor_repairs": {"gives": "repair title", "who": "staff", "check": "tickets.update, and only repairs this person may open (ven33_staff_sees, ven33_staff_opens)", "off": "unchanged: not a vendor's screen", "test": "src/server/vendor-line-connect.integration.test.ts"},
     "public.fn_ticket_photo_limit": {"gives": "none", "who": "trigger", "check": "a number", "off": "unchanged: not a vendor's screen", "test": "src/server/b031-upload-recovery.integration.test.ts"}
   },
   "source": {
@@ -81,6 +82,7 @@
     "src/server/line/vendor-match.ts#vendorMatchReviewOn": {"gives": "shared text", "who": "vendor, during the LINE sign-in", "check": "vendor_link, the sign-in's own flow, snapshot", "off": "refused: list, remove and confirm", "test": "src/server/b101-vendor-line-match.integration.test.ts"},
     "src/server/line/vendor-scope.ts#vendorScopeOn": {"gives": "none", "who": "vendor, in LINE", "check": "own job, assigned, shared, revoked, expired; ids, times and own cost", "off": "no repair words", "test": "src/server/b035-vendor-liff.integration.test.ts"},
     "src/server/line/vendor-scope.ts#vendorViewOn": {"gives": "shared text, address", "who": "vendor, in LINE", "check": "vendor_link, then vendorScopeOn", "off": "not found", "test": "src/server/b035-vendor-liff.integration.test.ts"},
+    "src/server/line/vendor-staff.ts#vendorPage": {"gives": "repair title", "who": "staff", "check": "tickets.update, and only repairs this person may open (ven33_staff_sees, ven33_staff_opens)", "off": "unchanged: not a vendor's screen", "test": "src/server/vendor-line-connect.integration.test.ts"},
     "src/server/notification-center.ts#bellCopy": {"gives": "repair title", "who": "staff, tenant, owner, vendor", "check": "own message; for a vendor vendor_link, and the name by vendorRepairWordsOn", "off": "the vendor's list has no message of the company", "test": "src/server/vendor-link-off.integration.test.ts"},
     "src/server/queries.ts#listTickets": {"gives": "repair title", "who": "staff", "check": "signed-in staff of the company, their role", "off": "unchanged: not a vendor's screen", "test": "src/server/b059-maint-unit-assign.integration.test.ts"},
     "src/server/queries.ts#propertyDetail": {"gives": "repair title", "who": "staff", "check": "signed-in staff of the company, their role", "off": "unchanged: not a vendor's screen", "test": "src/server/b059-maint-unit-assign.integration.test.ts"},

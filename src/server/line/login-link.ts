@@ -202,9 +202,12 @@ export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, pr
   }
   if (!org || !persona) rejectLine(404, "not_found");
   const ch = await channelOn(c, org, persona);
+  // VEN-33: from a job page the vendor connects this LINE for messages, or opens their page 「通知」 with it.
+  const jobPurpose = job && ["connect", "settings"].includes(input.vendorMatch ?? "") ? input.vendorMatch : null;
   if (input.vendorMatch !== undefined) {
-   if (input.vendorMatch !== "true" || input.purpose !== "login" || persona !== "vendor" || input.contactId || input.inviteToken || input.returnPath
+   if (!jobPurpose && input.vendorMatch !== "true" || input.purpose !== "login" || persona !== "vendor" || input.contactId || input.inviteToken || input.returnPath
     || !(await c.query("SELECT app.b101_enabled($1,$2) enabled", [org, brandV2Enabled()])).rows[0].enabled) rejectLine(404, "not_found");
+   if (jobPurpose && !(await c.query('SELECT app.ven33_messages_on($1) AS "on"', [org])).rows[0].on) rejectLine(404, "not_found");
   }
   if (invitation) {
    invitation = await inviteOn(c, invitation.id, invitation.code_hash);
@@ -220,7 +223,7 @@ export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, pr
   }
   // A login hint carries no authority over a contact. The verified identity selects owned links later.
   if (input.purpose === "login") contact = null;
-  const next = input.vendorMatch === "true" ? "/v/link" : returnPath(persona, input.returnPath);
+  const next = input.vendorMatch ? "/v/link" : returnPath(persona, input.returnPath);
   const joinEnabled = input.purpose === "invite" && await lineInviteJoinOn(c, org, persona);
   const handoffEnabled = input.handoff === "true" && !!invitation && joinEnabled && ch.mode === "unified" && !!ch.liff_id && await lineHandoffBrandOn(c, org);
   if (entry?.phoneInvite && (!handoffEnabled || (await unifiedChannelOn(c))?.id !== ch.id)) rejectLine(404, "not_found");
@@ -233,9 +236,9 @@ export async function createLineFlowOn(c: Client, input: CreateLineFlowInput, pr
    VALUES($1,$2,$3,$4,$5,$6,now()+($15::int * interval '1 second'),$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id,expires_at`,
    [lineHash(flow), input.purpose, ch.id, persona, lineHash(randomProof()), lineHash(randomProof()), org, contact,
     invitation?.id ?? null, invitation?.code_hash ?? null, user, lineHash(proof.browser), lineHash(proof.csrf), next, ttl]);
-  if (job && input.vendorMatch === "true") await c.query(`INSERT INTO app.b035_vendor_flows(flow_id,job_id,token_hash,b101_contact_id)
-   SELECT $1,id,$3,vendor_contact_id FROM repair_vendor_jobs WHERE id=$2`,
-   [result.rows[0].id, job.job_id, hashVendorToken(input.jobToken!)]);
+  if (job && input.vendorMatch) await c.query(`INSERT INTO app.b035_vendor_flows(flow_id,job_id,token_hash,b101_contact_id,ven33_purpose)
+   SELECT $1,id,$3,vendor_contact_id,$4 FROM repair_vendor_jobs WHERE id=$2`,
+   [result.rows[0].id, job.job_id, hashVendorToken(input.jobToken!), jobPurpose]);
   else if (job) await c.query("INSERT INTO app.b035_vendor_flows(flow_id,job_id,token_hash) VALUES($1,$2,$3)",
    [result.rows[0].id, job.job_id, hashVendorToken(input.jobToken!)]);
   if (ch.mode === "unified") await c.query("UPDATE app.b033_line_flows SET entry_unified=true,entry_identity_id=$2,entry_show_switch=$3 WHERE id=$1",
@@ -763,9 +766,10 @@ async function startLineLoginOn(c: Client, handle: string, proof: BrowserProof, 
   if (phone && !ttl) rejectLine(404, "not_found");
   // A phone's invitation page checks this address itself: only a page that knows the full list gets it.
   const more = (!phone || phone.morePermissions) && await friendCheckOn(c, f.org_id);
+  const joins = f.kind === "invite" || more && (await vendorJobFlowOn(c, f))?.purpose === "connect";
   return { joinRecovery: Boolean(ttl), ...(ttl ? { cookieMaxAge: ttl } : {}), url: lineAuthorizationUrl({ channelId: channel.login_channel_id,
    redirectUri: `${origin}/api/line/login/callback`, state, nonce, verifier, disableAutoLogin: phone?.retry, permissions: linePermissions(f.persona, more),
-   addFriend: more && f.kind === "invite" && await friendPromptOn(c, f.org_id) }), verifier };
+   addFriend: more && joins && await friendPromptOn(c, f.org_id) }), verifier };
 }
 /** PLT-75-AC7. Lock the invitation before the flow, as for acceptance. Never admit an
  * exchange, mint a flow, or expose a handle to the returning browser. One attempt at a time:
@@ -805,6 +809,47 @@ export async function recoverPhoneInvite(state: string) {
    !await invitedPlaceAllowedOn(c, peek, invite)) return null;
   return Math.min(invite.expires_at.getTime(), peek.expires_at.getTime()) > Date.now() ? token : null;
  });
+}
+
+type VendorJobFlow = { purpose: "connect" | "settings"; contact_id: string; back: string };
+/** VEN-33: the job page a vendor came from, and what for. Null for every other sign-in. Only the flow's own job gives the way back. */
+async function vendorJobFlowOn(c: Client, f: LineFlow): Promise<VendorJobFlow | null> {
+ if (f.return_path !== "/v/link") return null;
+ const row = (await c.query<{ purpose: "connect" | "settings"; contact_id: string; token: string | null }>(`SELECT v.ven33_purpose AS purpose,v.b101_contact_id AS contact_id,s.token
+  FROM app.b035_vendor_flows v LEFT JOIN repair_vendor_jobs j ON j.id=v.job_id AND j.org_id=$2 AND j.token_hash=v.token_hash
+  LEFT JOIN repair_vendor_secrets s ON s.job_id=j.id WHERE v.flow_id=$1 AND v.ven33_purpose IS NOT NULL`, [f.id, f.org_id])).rows[0];
+ return row ? { purpose: row.purpose, contact_id: row.contact_id, back: row.token ? `/v/${encodeURIComponent(row.token)}` : "/login" } : null;
+}
+/** VEN-33, after LINE's answer. "settings" signs in to the vendor's own existing connection. "connect" only finds out whether this LINE
+ * can be connected (tried and undone) and then waits for the vendor's agreement at /v/connect: no account, no link and no address is written. */
+type VendorReturn = { next: string; token?: undefined } | { next: string; token: string; orgId: string; persona: LinePersona }
+ | { next: string; cookieMaxAge: number; subject: string | null };
+async function vendorReturnOn(c: Client, f: LineFlow, job: VendorJobFlow, meta: RequestMeta, auth: AuthInput): Promise<VendorReturn> {
+ const leave = async (next: string) => { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next }; };
+ const match = async () => (await c.query<{ result: { userId: string; identityId: string } }>(`SELECT ${HOLD_LIMIT}, app.b101_match($1,$2) result`, [f.id, brandV2Enabled()])).rows[0].result;
+ if (job.purpose === "settings") {
+  if (!(await c.query(`SELECT 1 FROM line_account_links l JOIN app.b033_line_identities i ON i.id=l.login_identity_id
+   WHERE l.org_id=$1 AND l.contact_id=$2 AND l.persona='vendor' AND l.status='linked' AND l.unlinked_at IS NULL
+    AND i.line_channel_id=$3 AND i.provider_user_hash=$4`, [f.org_id, job.contact_id, f.line_channel_id, f.verified_hash])).rows[0]) return leave(`${job.back}?line=error`);
+  const { userId, identityId } = await match();
+  await credentialsOn(c, userId, auth, false);
+  const token = await lineSessionOn(c, f, userId, identityId, meta, auth.sessionToken);
+  await refreshVerifiedRecipientOn(c, f);
+  return { next: await consentNextOn(c, userId, { persona: "vendor", return_path: "/vendor-account/notifications" }), token, orgId: f.org_id, persona: f.persona };
+ }
+ let refused: string | undefined;
+ await c.query("SAVEPOINT vendor_connect");
+ try { await match(); }
+ catch (error) {
+  const { code, message } = error as { code?: string; message?: string };
+  if (code === "P0033" && message === "not_found") refused = job.back;
+  else if (code === "P0033" || code === "23505" || code === "23514") refused = `${job.back}?line=refused`;
+  else throw error;
+ }
+ await c.query("ROLLBACK TO SAVEPOINT vendor_connect");
+ if (refused) return leave(refused);
+ await c.query("UPDATE app.b033_line_flows SET expires_at=clock_timestamp()+interval '15 minutes' WHERE id=$1", [f.id]);
+ return { next: "/v/connect", cookieMaxAge: 900, subject: await sealSubject(f) };
 }
 
 /** Token-endpoint exchange contract; the live implementation is createLineCodeExchange in oauth-exchange.ts. */
@@ -854,6 +899,9 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
   // Another callback may have completed between admission and this lock.
   if (proof.phoneSlot && f.verified_hash) return { next: `/liff?join=${proof.phoneSlot}` };
   if (proof.phoneSlot && !input.code) rejectLine(401, "invalid_line_token");
+  const job = await vendorJobFlowOn(c, f);
+  // Pressed cancel in LINE: the job is as it was.
+  if (input.error && job) { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next: job.back }; }
   if (input.error && f.return_path === "/v/link") rejectLine(401, "invalid_line_token");
   if (input.error) { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next: "/login" }; }
   if (!input.code || f.verified_hash) rejectLine(409, "already_consumed");
@@ -884,6 +932,7 @@ export async function callbackLineLogin(input: { flow: string; state: string; co
    }
    return { next: buildLiffFlowPath(f.persona, input.flow, ch.mode), subject };
   }
+  if (job) return vendorReturnOn(c, f, job, meta, auth);
   const result = await sessionFromFlowOn(c, f, meta, auth);
   await refreshVerifiedRecipientOn(c, f);
   if ("action" in result) { await c.query("UPDATE app.b033_line_flows SET consumed_at=now() WHERE id=$1", [f.id]); return { next: "/login" }; }

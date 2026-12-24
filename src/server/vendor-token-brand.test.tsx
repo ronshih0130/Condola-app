@@ -15,6 +15,9 @@ import * as rules from "./vendor-repair-rules";
 import { estimateDay } from "../lib/b066-estimate";
 import { VendorCaseView } from "../components/v3/vendor/vendor-case";
 import { VendorTokenShell } from "../components/v3/vendor/token-shell";
+import { VendorLineDone, VendorLineSection } from "../components/v3/vendor/line-connect";
+import { vendorLineReturn } from "../lib/vendor-line-return";
+import * as cookieNames from "../lib/cookie-names";
 import { statusKey } from "../components/ui";
 import type { VendorVisit } from "./b095-vendor-visit";
 import type { VendorReopenFacts } from "./b097-vendor-close";
@@ -90,6 +93,12 @@ function page(text: string, scenario: Scenario) {
     "@/server/brand-v2": { brandV2Enabled: () => v2 },
     "@/server/session": { requestPrefs: async () => ({ locale }) },
     "@/server/line/vendor-entry": { vendorLineEntryEnabled: async (_token: string, match = false) => { calls.push(match ? "line-match" : "line"); return match ? scenario.match ?? false : scenario.line ?? false; } },
+    // Spec-Change: VEN-33, the 3.0 case asks once for the vendor's LINE. Nothing to say here, so nothing is drawn.
+    "@/server/line/vendor-connect": { vendorJobLine: async (value: string, session: string | undefined, just: boolean) => {
+      assert.deepEqual([value, session, just], [token, undefined, false]); calls.push("line-state"); return { state: "none" };
+    } },
+    "@/components/v3/vendor/line-connect": { VendorLineDone, VendorLineSection }, "@/lib/vendor-line-return": { vendorLineReturn },
+    "@/lib/cookie-names": cookieNames, "next/headers": { cookies: async () => ({ get: () => undefined }) },
     "@/components/notification-center-entry": notificationEntry,
     "@/components/vendor-link-details": details,
     "@/components/ticket-photos": { TicketPhotoUpload: (props: { inputTestId: string; signPath: string; confirmPath: string; extra: { token: string } }) => {
@@ -398,7 +407,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(source(file))))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(source(file)))))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
@@ -466,6 +475,29 @@ function withoutUnsentPhotos(text: string) {
     ["            AND app.b097_photos_open(j.id) AND (a.vendor_job_id = j.id OR EXISTS (",
       "            AND ((a.vendor_job_id = j.id\n              AND t.status IN ('open', 'triaged', 'assigned', 'in_progress', 'on_hold', 'resolved')) OR EXISTS ("],
   ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
+// Spec-Change: VEN-33-AC5 and AC7, the company's repair page says what became of the LINE message and links the vendor's page.
+function withoutVen33(text: string) {
+  for (const [from, to] of [
+    ['import { vendorLineMessageOn, vendorPageHref, type VendorLineMessage } from "./line/vendor-staff";\n', ""],
+    [`  /** VEN-33-AC5: what became of the LINE message about this job. Absent: nothing to say. */
+  lineMessage?: VendorLineMessage;
+  /** VEN-33-AC7: the vendor's own page, for whoever may open it. */
+  vendorHref?: string;
+`, ""],
+    [`photos: photos.rows,
+        lineMessage: state?.approved && job.link_open ? await vendorLineMessageOn(client, session.orgId, job.id) : undefined };`, "photos: photos.rows };"],
+    ["  const vendorHref = await vendorPageHref(session, job.vendor_contact_id, ticketId);\n", ""],
+    [`      ...(sharing ? { sharing: { approved: sharing.approved, photos: sharing.photos } } : {}),
+      ...(sharing?.lineMessage ? { lineMessage: sharing.lineMessage } : {}),
+      ...(vendorHref ? { vendorHref } : {}),
+`, "      ...(sharing ? { sharing } : {}),\n"],
+  ] as const) {
     assert.equal(text.split(from).length, 2, from);
     text = text.replace(from, () => to);
   }
@@ -646,7 +678,8 @@ test("B-105 case view replaces the V-TOKEN job content; no legacy report, appoin
   const current = page(pageSource, { enabled: true, job: shared, state: { locked: false, requestId: "request", versionId: "version" }, vendorCase: { state: "ready", value } });
   const html = await current.html();
   // Spec-Change: CoS 2026-12-11 RM-REOPEN expired-link ruling (a), facts before acceptance.
-  assert.deepEqual(current.calls, ["job", "brand:true", "case", "reopen-facts", "line-match"], "no B-024 state read under the case view");
+  // Spec-Change: VEN-33-AC4, a new job also asks once what this link may say about the vendor's LINE.
+  assert.deepEqual(current.calls, ["job", "brand:true", "case", "reopen-facts", "line-match", "line-state"], "no B-024 state read under the case view");
   assert.match(html, /data-testid="v-token-v3"/);
   assert.match(html, /data-testid="vendor-case" data-stage="accept">Property A\|Company A</);
   for (const marker of ["vendor-submit", "vendor-propose", "vendor-reject", "vendor-complete", "vendor-photo", "existing-error"]) assert.ok(!html.includes(marker), marker);

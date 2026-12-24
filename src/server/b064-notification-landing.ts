@@ -57,6 +57,8 @@ export async function sessionLanding(session: Session, opened: CenterOpened | nu
     return { location: withContext("/o", opened, { property: dest.property, ticket: dest.ref, unit: dest.unit, room: dest.room }) };
   }
   if (dest.kind === "report") return { location: list("m", "denied=1"), noticeCookie: true };
+  // VEN-33-AC7: from the bell the vendor's page leads back to the repairs, not to one repair.
+  if (dest.kind === "vendor") return { location: withContext(`/m/vendors/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
   if (dest.kind === "tenant") return { location: withContext(`/m/tenants/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };
   // PLT-74-AC7: the owner who has joined.
   if (dest.kind === "owner") return { location: withContext(`/m/owners/${encodeURIComponent(dest.ref)}`, opened, {}), noticeCookie: true };

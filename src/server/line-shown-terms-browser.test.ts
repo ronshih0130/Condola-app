@@ -199,7 +199,10 @@ test("guard: LINE's box for the two texts comes with their checksums, and every 
   const gate = accept.indexOf('if (purpose === "invite" && (ticks || input.portalConsent === "true")) await requireShownTerms(ticks ? ticks.shown : input.shownTerms);');
   assert.ok(gate > 0 && gate < accept.indexOf("acceptInviteEmailCode(") && gate < accept.indexOf("admitFlow("), "before an attempt, a code or LINE's answer is used");
   // Both ways that store it start in that one function.
-  assert.deepEqual(files.filter(file => /writeConsentSql\(|appendConsentOn\(/.test(readFileSync(file, "utf8"))), ["src/server/line/login-link.ts"]);
+  // Spec-Change: VEN-33-AC2. A vendor agrees on a page of their own, /v/connect. It sends the checksums too, compared before anything else happens.
+  assert.deepEqual(files.filter(file => /writeConsentSql\(|appendConsentOn\(/.test(readFileSync(file, "utf8"))), ["src/server/line/login-link.ts", "src/server/line/vendor-connect-routes.ts"]);
+  const connect = readFileSync("src/server/line/vendor-connect-routes.ts", "utf8"), post = connect.slice(connect.indexOf("export const makeVendorConnectPOST")), compared = post.indexOf(" await requireShownTerms(b.shownTerms);");
+  assert.ok(connect.includes("shownTerms: await shownTerms()") && compared > 0 && compared < post.indexOf("lineTransaction") && connect.indexOf("agreeOn(c, request, f") > connect.indexOf("requireShownTerms(b"), "before the visit to LINE is used");
   assert.deepEqual(files.filter(file => /\bacceptInviteEmailCode\(/.test(readFileSync(file, "utf8"))).sort(), ["src/server/line/invite-email-code.ts", "src/server/line/login-link.ts"]);
   assert.deepEqual(files.filter(file => /\bfinishInviteLinkOn\(/.test(readFileSync(file, "utf8"))).sort(), ["src/server/line/invite-email-code.ts", "src/server/line/login-link.ts"]);
 });

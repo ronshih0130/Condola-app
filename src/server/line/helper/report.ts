@@ -172,6 +172,8 @@ export function createRepairReport({ store, extract, log, speaker, waitMs = EXTR
       return (draft.presented ? await press(event, at, sentences(draft.fields).send) : null) ?? next(at, turn.place, draft, draft.fields, { after: true, called: true });
     }
     if (says(event.text, copy.noRepair) && !event.others) return draft && await store.drop(draft.id, draft.version, true) ? [textMessage(copy.noRepairDone)] : [];
+    // 「週末」 typed instead of tapped is read without AI, so it counts whenever it was said.
+    if (event.kind === "message" && !turn.reads && !turn.tell && turn.draft?.state === "ask_time" && answers && labelledSlots(event.text)) return answer(at, event, turn, turn.draft);
     if (answers && turn.reads) {
       // 「馬桶不通」 while the helper asks about the 冷氣 is a second report, not the answer.
       const other = starts ? await read(at, event.text, "none", NO_FIELDS) : null;
