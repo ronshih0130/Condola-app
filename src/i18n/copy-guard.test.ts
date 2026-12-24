@@ -606,10 +606,11 @@ test("R16-TONE: strings tone-formal-r16 replaced stay out of rendered copy; ever
 
 // PLT-55-AC5/AC8…AC14 notification switch: Ron re-approved these 6 strings verbatim on 2026-12-18, after r16.
 // Source: hub 07-brand/brand-3.0-1113/tone-formal-r16.md「核准例外：通知開關文字」. Exact whole values, switch lane only.
+// PLT-55-AC16b (Ron, 2026-12-23): the three sentences no longer promise an Email that nothing sends.
 const R16_SWITCH_LANE = "src/i18n/lanes/brand-v3-notification-switch.ts";
 const R16_SWITCH_APPROVED: readonly string[] = [
-  "輪到我", "有結果了", "輪到我處理時，用 LINE 或 Email 告訴我。", "輪到我處理時（包括繳費提醒），用 LINE 或 Email 告訴我。",
-  "我處理過的事有結果時，用 LINE 或 Email 告訴我。", "關掉也不會漏：App 裡的鈴鐺照樣會有。",
+  "輪到我", "有結果了", "輪到我處理時，用 LINE 告訴我。", "輪到我處理時，用 LINE 告訴我；繳費提醒會用 LINE 或 Email。",
+  "我處理過的事有結果時，用 LINE 告訴我。", "關掉也不會漏：App 裡的鈴鐺照樣會有。",
 ];
 function r16ApprovedSwitchValue(rel: string, value: string) {
   return rel === R16_SWITCH_LANE && R16_SWITCH_APPROVED.includes(value);

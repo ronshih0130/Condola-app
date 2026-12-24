@@ -1716,6 +1716,8 @@
  "i_audit_masked": "Sensitive fields are masked",
  "i_audit_system": "System",
  "i_audit_member": "Member",
+ "i_audit_r_operator_drain": "No longer needed. Closed by Condola support, not sent",
+ "i_audit_r_operator_settle": "We can't confirm that it was sent. Closed by Condola support",
  "i_audit_deleted": "Deleted",
  "i_audit_all": "All",
  "i_audit_act_insert": "Added",

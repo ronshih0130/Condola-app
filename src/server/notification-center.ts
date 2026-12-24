@@ -11,6 +11,7 @@ import { hashVendorToken, vendorTokenAcceptable } from "./vendor-repair-rules";
 import type { Session } from "./types";
 import type { Client } from "pg";
 import { createHash } from "node:crypto";
+import { transactionSettings } from "./tx-settings";
 
 /** B001-S3-bell (migration 20261124100000, behind org esign_bell): the e-sign kinds; list titles MGT-158-AC20/AC21 (Round 21). */
 export const ESIGN_CENTER_KINDS = ["esign_sign_requested", "esign_signer_assigned", "esign_objected", "esign_identity_failed", "esign_expired", "esign_document_checked"] as const;
@@ -35,8 +36,8 @@ async function centerCall<T>(userId:string|null, query:(client:Client)=>Promise<
       let begun=false,committing=false,gatewayStarted=false;
       try {
         await client.query("BEGIN"); begun=true;
-        if(userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`,[userId]);
-        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`);
+        if(userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),${transactionSettings()}`,[userId]);
+        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true),${transactionSettings()}`);
         await client.query("SET LOCAL ROLE service_role");
         gatewayStarted=true; const value=await query(client);
         committing=true; await client.query("COMMIT"); begun=false;
@@ -104,7 +105,7 @@ export async function centerVendorItems(token:string, mark:string|null=null,curs
     const rows=(await c.query<CenterRow & {read_only:boolean|null}>(`SELECT recipient_id::text,kind,occurred_at::text,read_at::text,continuation::text,read_only FROM app.b026_center_vendor($1,$2,$3)`,[hashVendorToken(token),mark,cursor ?? null])).rows;
     const readOnly=rows.some(row=>row.read_only===true);
     // Strip the gateway-only column so delegated pages equal the B-028 shape exactly.
-    const result=page(rows.map(({read_only:_readOnly,...row})=>row));
+    const result=page(rows.map(row=>{ const item:Partial<typeof row>&CenterRow={...row}; delete item.read_only; return item; }));
     return readOnly ? {...result,readOnly:true} : result;
   });
   if(result.kind==="busy") throw new CenterBusyError(); if(result.kind==="denied") throw new CenterDeniedError(); return result.value;
@@ -137,8 +138,8 @@ async function centerOpenCall<T>(userId: string | null, query: (client: Client) 
       let begun = false, committing = false, gatewayStarted = false;
       try {
         await client.query("BEGIN"); begun = true;
-        if (userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`, [userId]);
-        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true),set_config('app.b120_env_v2','${process.env.BRAND_V2 === "true" ? "true" : "false"}',true)`);
+        if (userId) await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claim.role','service_role',true),${transactionSettings()}`, [userId]);
+        else await client.query(`SELECT set_config('request.jwt.claim.role','service_role',true),${transactionSettings()}`);
         await client.query("SET LOCAL ROLE service_role");
         gatewayStarted = true; const value = await query(client);
         committing = true; await client.query("COMMIT"); begun = false;

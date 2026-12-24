@@ -100,11 +100,3 @@ export const tooMuchText = (found: TooMuch, locale: Locale) => {
   const { c, abs, named } = helpers(locale, found.currency), next = found.next && monthName(found.next, locale);
   return fill(next ? c.tooMuch : c.tooMuchReturn, { amount: abs(BigInt(found.amount)), what: found.expenses.map(named).join(c.and), owner: found.owner, next: next ?? "" });
 };
-
-/** An expense that a report about to be issued can't deduct in full (MGT-198-AC5). */
-export type LeftOver = { property: string; unit: string | null; name: string; bill: boolean; assessed: string; applied: string; open: string };
-/** On the preview, for staff: one sentence for each such expense, and why. */
-export const leftOverText = (rows: LeftOver[], currency: string, locale: Locale) => {
-  const { c, money, named } = helpers(locale, currency);
-  return rows.map(row => fill(row.bill ? c.leftBill : c.leftExpense, { place: [row.property, row.unit].filter(Boolean).join(locale === "en" ? " " : ""), what: named(row.name), total: money(row.assessed), deducted: money(row.applied), left: money(row.open) }) + (locale === "en" ? " " : "") + c.leftWhy);
-};

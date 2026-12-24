@@ -261,143 +261,92 @@ test("F14 handoff worker retains handover Email and closes in-app-only owner app
   assert.equal(pushed, 0);
 });
 
-// ns2's app.b120_pending can update unrelated deliveries even inside EXISTS.
-function handoffPolicyMock(query: (sql: string, params?: unknown[]) => Promise<unknown>) {
-  return { handoffTransaction: () => async (_: unknown, fn: (c: unknown) => unknown) => {
-    let bound = false;
-    return fn({ query: async (sql: string, params?: unknown[]) => {
-      if (sql.includes("set_config('app.f14_line_events'")) {
-        bound = JSON.parse(String(params?.[0])).payment_confirmed === "tenant";
-        return rows();
-      }
-      if (sql.includes("b120_pending(")) {
-        assert.match(sql, /app\.f14_b120_pending\(/);
-        assert.ok(bound, "policy must be bound in the pending read transaction");
-      }
-      return query(sql, params);
-    } });
-  } };
-}
-
-test("F14 B-137 P0.1 discovery reads handoff eligibility without mutating other pending rows", async () => {
-  const policy = handoffPolicyMock(async sql => {
+// Spec-Change: PLT-55 / G4: the messages somebody is waiting for go out through line-now.ts instead of the LINE-only worker.
+// The tests below ask it for the same things: the list of kinds and persons, no text for anything else, the adopted words.
+test("F14 B-137 P0.1 the runner's own discovery never touches a handoff row", async () => {
+  const asked: string[] = [];
+  const policy = { handoffTransaction: () => async (_: unknown, fn: (c: unknown) => unknown) => fn({ query: async (sql: string) => {
+    asked.push(sql);
     if (sql.includes("allowed_contact_ids")) return rows([{ ids: ["00000000-0000-4000-8000-000000000001"] }]);
-    assert.match(sql, /app\.f14_b120_pending\(o\.id,\$2::boolean,1\)/);
+    if (sql.includes("app.line_now_due(")) return rows([{ due: false }]);
     return rows();
-  });
-  const mod = load<typeof import("./line/push-runner")>("line/push-runner", { "./handoff-policy": policy, "./rent-pushes": {} });
+  } }) };
+  const mod = load<typeof import("./line/push-runner")>("line/push-runner", { "./handoff-policy": policy, "./rent-pushes": {},
+    "./line-now": load("line/line-now", { "./handoff-policy": policy }) });
   const run = await mod.runLinePushes({ env: { ...env, B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_MONTHLY_LIMIT: "50" },
     transport: pushTransport, resolver: forbidden });
   assert.deepEqual(run.runners.find(r => r.runner === "handoff"), { runner: "handoff", skipped: "flag_off" });
+  assert.ok(asked.some(sql => sql.includes("app.line_now_due(")));
+  for (const sql of asked) assert.doesNotMatch(sql, /b120_pending|line_now_(?:close|next|prepare|start)/);
 });
 
-test("F14 B-137 P0.1 checks both row and context before rendering, rolls back skips and sends only tenant payment confirmation", async () => {
-  const calls: string[] = [];
-  const payment = { kind: "payment_confirmed", persona: "tenant" };
-  const { SHARED_FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
-  const backlog = ["wrong-kind", "wrong-persona", "changed-kind", "changed-persona", "missing", "ok"];
-  let discoveries = 0;
-  const policy = handoffPolicyMock(async (sql, params) => {
-    if (sql === "SAVEPOINT b120_discovery") { discoveries++; return rows(); }
-    if (sql.includes("app.b120_pending_line(")) {
-      assert.match(sql, /app\.b120_pending_line\(\$1,\$2,\$3,\$4,\$5::jsonb\)/);
-      assert.deepEqual(params, ["org", true, ["payment_confirmed"], 2, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)]);
-      return rows(backlog.splice(0, 2).map(id => ({
-        claim_id: id, recipient_id: id, kind: id === "wrong-kind" ? "payment_rejected" : payment.kind,
-        persona: id === "wrong-persona" ? "owner" : payment.persona,
-      })));
-    }
-    if (sql.startsWith("SAVEPOINT")) { calls.push("save"); return rows(); }
-    if (sql.startsWith("ROLLBACK TO SAVEPOINT")) { calls.push("rollback"); return rows(); }
-    if (sql.includes("b120_context")) {
-      const id = params?.[1];
-      calls.push(String(id));
-      return rows([{ context: { kind: id === "changed-kind" ? "payment_rejected" : payment.kind,
-        persona: id === "changed-persona" ? "vendor" : payment.persona, claimId: id, notificationId: "notice",
-        vars: { month: "12", amount_minor: "100" }, locale: "zh-TW", company: "Fixture",
-        contactId: id, channelId: "channel", linkId: "link", liffId: "legacy", destination: "/t/payments" } }]);
-    }
-    if (sql.includes("b129_handoff_labels")) return rows([{ name: "Fixture" }]);
-    if (sql.includes("b120_sent")) { calls.push("sent"); return rows(); }
-    assert.fail("unexpected handoff write, Email or expiry");
-  });
-  const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", {
-    "./handoff-policy": policy,
-    "../b129-email-copy": { ...await import("./b129-email-copy"), eventSentence: () => { calls.push("render"); return { text: "fixture" }; } },
-    "./quota": { dispatchLinePush: async () => { calls.push("dispatch"); return { status: "accepted" }; } },
-  });
-  // GAP1 admits rejection too. Request only confirmations here, across three bounded MED2 pages.
-  const result = [];
-  for (let page = 0; page < 3; page++) {
-    result.push(...await mod.runHandoffPushes("org", { env, limit: 2, lineOnlyKinds: new Set([payment.kind]), transport: pushTransport,
-      resolveRecipient: async ({ contactId }) => { calls.push("resolve"); return contactId === "ok" ? fixed : null; } }));
+/** What the database would hand out for one message, and what the app does with it. */
+async function sendNow(row: Record<string, unknown>, context: Record<string, unknown> | null, label: Record<string, unknown> = { name: "Fixture" }) {
+  const calls: string[] = [], sent: string[] = [], claim = "30000000-0000-4000-8000-000000000003";
+  const prepared = { state: "first", org_id: "org", recipient_id: "recipient", contact_id: "contact", link_id: "link", channel_id: "channel", sealed: null, ...row };
+  const query = async (sql: string, params: unknown[] = []) => {
+    if (sql.includes("app.line_now_of(")) return rows([{ claim_id: claim }]);
+    if (sql.includes("app.line_now_prepare(")) return rows([prepared]);
+    if (sql.includes("app.b120_context(")) { calls.push("context"); return rows([{ context: context && { claimId: claim, notificationId: "notice", contactId: "contact",
+      channelId: "channel", linkId: "link", liffId: "1-synthetic", company: "Example Co", locale: "en", email: null, ...context } }]); }
+    if (sql.includes("app.b129_handoff_labels(")) { calls.push("labels"); return rows([label]); }
+    if (sql.includes("app.b120_withhold(")) { calls.push("withhold"); return rows(); }
+    if (sql.includes("app.line_now_hold(")) { calls.push(`hold ${params[1]}`); return rows(); }
+    if (sql.includes("app.line_now_start(")) { calls.push("start"); return rows([{ state: "go" }]); }
+    if (sql.includes("app.line_now_answer(")) { calls.push(`answer ${params[2]}`); return rows(); }
+    assert.fail("unexpected query of a message that is sent right after a save");
+  };
+  const mod = load<typeof import("./line/line-now")>("line/line-now", { ...workerMocks(query),
+    "./liff-url": { ...await import("./line/liff-url"), linePushEntryOn: async () => ({ liffId: "1-synthetic", mode: "legacy" }) } });
+  const saved = process.env.CONDOLA_SITE_URL;
+  process.env.CONDOLA_SITE_URL = "https://staging.condola.app";
+  try {
+    const result = await mod.runLineNowFor("payment", claim, { deadline: Date.now() + 8000,
+      env: { ...env, B137_LINE_PUSH_ENABLED: "true", LINE_LIVE_TRANSPORT: "true", LINE_PUSH_MONTHLY_LIMIT: "50", LINE_RECIPIENT_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64") },
+      resolver: async () => { calls.push("resolve"); return { to: target, identityPepper: "fixture" }; },
+      transport: { push: forbidden, ask: async request => { calls.push("ask"); sent.push(request.messages[0].text.split("\n")[0]); return "accepted"; } } });
+    return { result, calls, sent };
+  } finally { if (saved === undefined) delete process.env.CONDOLA_SITE_URL; else process.env.CONDOLA_SITE_URL = saved; }
+}
+// Whole addresses, as the database makes them: a message whose page LINE's entry doesn't know isn't sent.
+const ID = "11111111-1111-4111-8111-111111111111";
+const PAYMENT = { kind: "payment_confirmed", persona: "tenant" }, paid = { ...PAYMENT, vars: { month: "12", amount_minor: "100" }, destination: `/t/pay?lease=${ID}&payment=${ID}&month=2026-12` };
+
+test("F14 B-137 P0.1 checks both row and context before rendering and sends only to the right person", async () => {
+  // A kind or a person that isn't on the list: no text is made.
+  for (const row of [{ ...PAYMENT, persona: "owner" }, { kind: "handover_published", persona: "tenant" }, { kind: "repair_approval_requested", persona: "owner" },
+    { kind: "rent_due", persona: "vendor" }]) {
+    assert.deepEqual(await sendNow(row, paid), { result: ["held"], calls: ["hold settings"], sent: [] }, JSON.stringify(row));
   }
-  assert.equal(discoveries, 3);
-  assert.deepEqual(result.map(r => r.status), ["not_in_scope", "not_in_scope", "not_in_scope", "not_in_scope", "no_recipient", "accepted"]);
-  assert.deepEqual(calls, ["save", "changed-kind", "rollback", "save", "changed-persona", "rollback",
-    "save", "missing", "render", "resolve", "rollback", "save", "ok", "render", "resolve", "dispatch", "sent"]);
+  // The context is about something else than the row.
+  for (const context of [{ ...paid, kind: "payment_rejected" }, { ...paid, persona: "vendor" }, { ...paid, claimId: "another" }, null]) {
+    assert.deepEqual(await sendNow(PAYMENT, context), { result: ["ended"], calls: ["context", "withhold"], sent: [] }, JSON.stringify(context));
+  }
+  assert.deepEqual((await sendNow(PAYMENT, paid)).calls, ["context", "labels", "resolve", "start", "ask", "answer accepted"]);
 });
 
-test("F14 MED2 discovery caps pages at 100 and excludes handover even with a wider request", async () => {
-  const { SHARED_FIRST_RELEASE_LINE_EVENTS } = await import("./line/first-release-events");
-  const kinds = ["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "vendor_time_confirmed"];
-  const policy = handoffPolicyMock(async (sql, params) => {
-    if (sql === "SAVEPOINT b120_discovery") return rows();
-    assert.match(sql, /app\.b120_pending_line\(/);
-    assert.deepEqual(params, ["org", true, kinds, 100, JSON.stringify(SHARED_FIRST_RELEASE_LINE_EVENTS)]);
-    return rows([{ claim_id: "handover", recipient_id: "r", kind: "handover_published", persona: "tenant" }]);
-  });
-  const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", { "./handoff-policy": policy });
-  assert.deepEqual(mod.P01_HANDOFF_KINDS, new Set(kinds));
-  const deps = { env, limit: 101, transport: pushTransport, resolveRecipient: forbidden };
-  assert.deepEqual(await mod.runHandoffPushes("org", { ...deps, lineOnlyKinds: new Set(["handover_published"]) }), []);
-  assert.deepEqual(await mod.runHandoffPushes("org", { ...deps, lineOnlyKinds: new Set([...kinds, "handover_published", "rent_due"]) }),
-    [{ claimId: "handover", status: "not_in_scope" }]);
+test("F14 MED2 exactly seven kinds are sent right after a save, each to the person on the list, and handover never", async () => {
+  const { SHARED_FIRST_RELEASE_LINE_EVENTS: list } = await import("./line/first-release-events");
+  const sql = readFileSync("supabase/migrations/20261231235655_line_send_at_once.sql", "utf8");
+  const body = sql.split("CREATE FUNCTION app.line_now_kind(")[1].split("$$;")[0];
+  const now = body.match(/IN \(([^)]*)\)\s*THEN 'now'/)![1].split(",").map(kind => kind.trim().replaceAll("'", ""));
+  assert.deepEqual(new Set(now), new Set(["payment_confirmed", "payment_rejected", "dispatch_assigned", "visit_proposed", "visit_agreed", "visit_agreed_in_slots", "vendor_time_confirmed"]));
+  for (const kind of now) assert.ok(kind in list, `${kind} is on the list of the first release`);
+  assert.equal("handover_published" in list, false);
 });
 
 test("F14 / F15 MED2 renders only matching claims with fixed payment and TEN-56 visit copy", async () => {
-  const page = ["changed-kind", "changed-claim", "missing-category", "visit", "rejection"].map(id => ({
-    recipient_id: id, claim_id: id, persona: "tenant", kind: id === "rejection" ? "payment_rejected" : "visit_proposed",
-  }));
-  const labels: string[] = [], resolutions: string[] = [], sent: string[] = [], messages: string[] = [];
-  let rollbacks = 0;
-  const policy = handoffPolicyMock(async (sql, params) => {
-    if (sql.startsWith("SAVEPOINT")) return rows();
-    if (sql.startsWith("ROLLBACK TO SAVEPOINT")) { rollbacks++; return rows(); }
-    if (sql.includes("app.b120_pending_line(")) return rows(page);
-    const id = String(params?.[1]);
-    if (sql.includes("app.b120_context(")) {
-      const kind = id === "rejection" || id === "changed-kind" ? "payment_rejected" : "visit_proposed";
-      return rows([{ context: { kind, claimId: id === "changed-claim" ? "visit" : id, notificationId: "notice",
-        persona: "tenant", channelId: "channel", linkId: "link", liffId: "legacy", contactId: id,
-        company: "Example Co", locale: "en", destination: kind === "visit_proposed" ? "/t/repair" : "/t/pay",
-        vars: { date: "2026-12-20", time: "14:00", item: "Private title", month: "12" } } }]);
-    }
-    if (sql.includes("app.b129_handoff_labels(")) {
-      labels.push(id);
-      return rows([{ name: "Fixture", item: id === "visit" ? "plumbing" : null }]);
-    }
-    if (sql.includes("app.b120_sent(")) { sent.push(id); return rows(); }
-    assert.fail("Unexpected query in LINE-only handoff");
-  });
-  const mod = load<typeof import("./line/handoff-pushes")>("line/handoff-pushes", {
-    "./handoff-policy": policy,
-    "./quota": { dispatchLinePush: async (request: import("./line/quota").LinePush) => {
-      messages.push(request.messages[0].text.split("\n")[0]);
-      return { status: "accepted" };
-    } },
-  });
-  const results = await mod.runHandoffPushes("org", { env, lineOnlyKinds: mod.P01_HANDOFF_KINDS, transport: pushTransport,
-    resolveRecipient: async ({ contactId }) => { resolutions.push(contactId); return fixed; } });
-  assert.deepEqual(results.map(r => r.status), ["not_in_scope", "not_in_scope", "not_in_scope", "accepted", "accepted"]);
-  assert.equal(rollbacks, 3);
-  assert.deepEqual(labels, ["missing-category", "visit", "rejection"]);
-  assert.deepEqual(resolutions, ["visit", "rejection"]);
-  assert.deepEqual(sent, resolutions);
-  assert.deepEqual(messages, [
-    'Example Co\'s technician would like to come on 2026-12-20 at 14:00 to handle "漏水". Please confirm whether that works for you.',
-    "Example Co couldn't confirm your payment report for December. Please check the reason.",
-  ]);
+  const VISIT = { kind: "visit_proposed", persona: "tenant" }, visit = { ...VISIT, vars: { date: "2026-12-20", time: "14:00", item: "Private title" }, destination: `/t/repair?id=${ID}` };
+  // Without a category there is only the tenant's own free text, and that never goes to LINE.
+  assert.deepEqual(await sendNow(VISIT, visit, { name: "Fixture", item: null }), { result: ["ended"], calls: ["context", "labels", "withhold"], sent: [] });
+  assert.deepEqual((await sendNow(VISIT, visit, { name: "Fixture", item: "plumbing" })).sent,
+    ['Example Co\'s technician would like to come on 2026-12-20 at 14:00 to handle "漏水". Please confirm whether that works for you.']);
+  assert.deepEqual((await sendNow({ ...PAYMENT, kind: "payment_rejected" }, { ...paid, kind: "payment_rejected" })).sent,
+    ["Example Co couldn't confirm your payment report for December. Please check the reason."]);
+  // Several months, or none that can be named.
+  assert.deepEqual((await sendNow({ ...PAYMENT, kind: "payment_rejected" }, { ...paid, kind: "payment_rejected", vars: {} })).sent,
+    ["Example Co couldn't confirm your payment report. Please check the reason."]);
+  assert.deepEqual((await sendNow(PAYMENT, { ...paid, vars: { amount_minor: "200000" } })).sent, ["Example Co has confirmed your payment of NT$2,000."]);
 });
 
 test("F14 GAP3 stale-only orgs reach scoped settlement without mutating discovery or admitting stale sends", () => {
@@ -560,8 +509,8 @@ test("F14 source scan every LINE push is gated and Reply API is restricted to we
         const method = declaration && (ts.isMethodSignature(declaration) || ts.isMethodDeclaration(declaration) || ts.isFunctionDeclaration(declaration))
           ? declaration.name?.getText() : undefined;
         const transportCall = declaredAt?.endsWith("/src/server/line/transport.ts")
-          && (method === "push" || method === "reply")
-          || /(?:^|\.)transport\.(?:push|reply)$/.test(expression.getText());
+          && (method === "push" || method === "ask" || method === "reply")
+          || /(?:^|\.)transport\.(?:push|ask|reply)$/.test(expression.getText());
         if ((declaredAt?.endsWith("/src/server/line/transport.ts") && declaration && ts.isPropertySignature(declaration.parent)
             && declaration.parent.name.getText() === "submit")
             || expression.getText() === "prepared.submit") {
@@ -594,7 +543,10 @@ test("F14 source scan every LINE push is gated and Reply API is restricted to we
     }
     visit(source);
   }
-  assert.deepEqual(transports.sort(), ["src/server/line/quota.ts#transport.push", "src/server/line/webhook.ts#deps.transport.reply"]);
+  // Spec-Change: PLT-55 / G4: the messages right after the save have their own question to LINE, askLineNow in quota.ts, behind the
+  // same guard. The scan now also finds `ask`.
+  assert.deepEqual(transports.sort(), ["src/server/line/quota.ts#transport.ask", "src/server/line/quota.ts#transport.push",
+    "src/server/line/quota.ts#transport.push", "src/server/line/webhook.ts#deps.transport.reply"]);
   assert.deepEqual(adapterCalls, ["src/server/notification-delivery.ts#adapter.deliver"]);
 });
 

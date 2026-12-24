@@ -5,7 +5,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CorrectForm, SettleCorrection } from "../components/v3/m/expenses/correct-form";
 import { expenseCorrectStaffCopy } from "../i18n/lanes/brand-v3-expense-correct-staff";
-import { calculatedText, correctionText, leftOverText, olderText, tooMuchText } from "./expense-correction-view";
+import { calculatedText, correctionText, olderText, tooMuchText } from "./expense-correction-view";
 import type { CorrectedReport, CorrectionOverview } from "./statement-corrections";
 
 const minor = (major: number) => String(major * 100);
@@ -104,11 +104,7 @@ test("AC8k: what staff read before a corrected report that deducts too much", ()
   assert.equal(tooMuchText(found, "en"), 'This corrected report deducts NT$3,000 too much, because "Heater" was corrected before. The amount is added back on the February report.');
 });
 
-test("AC8n, AC5: an older report, and what the report that is about to be issued can't deduct", () => {
+test("AC8n: an older report", () => {
   assert.equal(text({ ...overview([]), older: ["2026-12"] }).older, "12 月的報表是舊版，未保存扣款明細，因此無法在此更正。請與屋主另行處理。");
   assert.equal(olderText(["2026-12"], "en"), "The December report is an older version without its deductions, so this can't be corrected here. Please settle it with the owner directly.");
-  const bill = { property: "Home", unit: "1F", name: "台電帳單", bill: true, assessed: minor(6000), applied: minor(4000), open: minor(2000) }, why = "當月收到的房租和水電費不足以扣完。此筆不會自動扣在下個月，請與屋主另行處理。";
-  assert.deepEqual(leftOverText([bill, { ...bill, unit: null, name: "repair", bill: false }], "TWD", "zh-TW"),
-    [`Home1F：台電帳單 NT$6,000，這份報表扣了 NT$4,000，尚有 NT$2,000 未扣。${why}`, `Home：維修 NT$6,000，報表扣了 NT$4,000，尚有 NT$2,000 未扣。${why}`]);
-  assert.match(leftOverText([bill], "TWD", "en")[0], /^Home 1F: of the NT\$6,000 Taipower bill, this report deducts NT\$4,000. NT\$2,000 is still open. That month's rent/);
 });

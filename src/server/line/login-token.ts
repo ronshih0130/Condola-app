@@ -4,7 +4,10 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 export const lineHash = (value: string) => createHash("sha256").update(value).digest("hex");
 export class LineError extends Error {
   constructor(public status: number, public code: string, public company?: string, public linked = false) { super(code); }
+  /** LINE's signing keys couldn't be read, so the proof was not checked. It isn't accepted, but it isn't known to be old either. */
+  unchecked = false;
 }
+class LineKeysUnavailable extends Error {}
 /** PLT-59-AC10: this LINE no longer signs anybody in, and the invitation works by Email. `invite` opens it; it never goes into an answer. */
 export class JoinByEmailError extends LineError {
   constructor(company: string, public invite: string | null) { super(409, "join_by_email", company); }
@@ -42,9 +45,9 @@ async function fetchJwks(fetcher: typeof fetch): Promise<JwksCache> {
         timer = setTimeout(() => { controller.abort(); reject(new Error()); }, 3000);
       }),
     ]);
-  } catch (error) {
+  } catch {
     console.error("line_jwks_fetch_failed");
-    throw error;
+    throw new LineKeysUnavailable();
   } finally {
     clearTimeout(timer);
   }
@@ -111,7 +114,7 @@ export async function verifyLoginClaims(token: string, secret: string, channelId
       || typeof claims.sub !== "string" || !/^U[0-9a-f]{32}$/.test(claims.sub)
       || (nonceHash !== undefined && (typeof claims.nonce !== "string" || !equalHash(claims.nonce, nonceHash)))) throw new Error();
     return { sub: claims.sub as string, iat: claims.iat as number, authTime: claims.auth_time as unknown };
-  } catch { return rejectLine(401, "invalid_line_token"); }
+  } catch (error) { throw Object.assign(new LineError(401, "invalid_line_token"), { unchecked: error instanceof LineKeysUnavailable }); }
 }
 /** Preserve the B-033 subject-only result (now asynchronous). */
 export async function verifyLoginToken(token: string, secret: string, channelId: string, nonceHash?: string, now = Date.now(), fetcher: typeof fetch = fetch) {

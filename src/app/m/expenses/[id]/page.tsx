@@ -16,6 +16,8 @@ import { correctionText } from "@/server/expense-correction-view";
 import { taipeiToday } from "@/server/money";
 import { can } from "@/server/perms";
 import { readExpenseCorrections } from "@/server/statement-corrections";
+import { ExpenseIncluded } from "@/components/v3/m/expenses/included";
+import { readExpensesLeft } from "@/server/report-left-over";
 import { actionApproveExpense, actionUpdateExpense, actionVoidExpense } from "@/server/auth-actions";
 import { EXPENSE_CATEGORIES, expenseCanBeApproved, expenseFormOptions, getExpense, majorInput } from "@/server/expenses";
 import { formatDate, moneyLabel } from "@/server/format";
@@ -50,6 +52,8 @@ export default async function ExpenseDetailPage({
   const categoryLabel = expenseCategoryKey(row.category) ? t(expenseCategoryKey(row.category)) : row.category;
   // MGT-198-AC8, 3.0 only. A failed read shows the page's error, never an expense that seems uncorrected.
   const v3 = await brandV3ReadForOrg(session.orgId), overview = v3 ? (await readExpenseCorrections(session, [row.id])).get(row.id) : undefined;
+  // MGT-228-AC9.
+  const left = v3 ? await readExpensesLeft(session, [row.id]) : null;
   const c = expenseCorrectStaffCopy(session.locale), tc = taipowerCopy(session.locale), bill = Boolean(row.period_end);
   const said = correctionText({ amount: row.amount_minor, owner: row.bill_to === "owner", bill, currency: row.currency }, overview, session.locale);
   const last = overview?.steps[overview.steps.length - 1], ownerBears = last ? last.nowOwner : row.bill_to === "owner";
@@ -85,7 +89,9 @@ export default async function ExpenseDetailPage({
           <span className={`chip ${expenseStatusClass(row.status)}`} data-testid="expense-status">
             {t(expenseStatusKey(row.status))}
           </span>
-          <span data-testid="expense-included">{row.included ? t("i_expense_included") : t("i_expense_excluded")}</span>
+          <span data-testid="expense-included"><ExpenseIncluded id={row.id} date={row.incurred_on} left={left} reported={Boolean(overview?.reported.length)} locale={session.locale} open>
+            {row.included ? t("i_expense_included") : t("i_expense_excluded")}
+          </ExpenseIncluded></span>
         </div>
         <p>
           {displaySampleName(row.property_name)}

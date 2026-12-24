@@ -8,8 +8,8 @@ export const SHARED_FIRST_RELEASE_LINE_EVENTS = Object.freeze({
   payment_confirmed: "tenant", // B-037, PLT-55-AC1 / TEN-53, RD-08 #461
   payment_rejected: "tenant", // B-037, PLT-55-AC1 / TEN-53, RD-08 #461
   visit_proposed: "tenant", // PLT-55-AC1 / TEN-56-AC8
-  visit_agreed_in_slots: "tenant", // PLT-55-AC1 / TEN-56-AC8
-  visit_agreed: "tenant", // PLT-55-AC1 / TEN-56-AC8
+  visit_agreed_in_slots: "tenant", // PLT-55-AC1 / TEN-56-AC8, the vendor picked a time inside the offered hours
+  visit_agreed: "tenant", // PLT-55-AC1 / TEN-56-AC8, staff recorded a time agreed by phone
   dispatch_assigned: "vendor", // B-039 VEN-10 / PLT-05, PLT-55-AC1
   dispatch_rescheduled: "vendor", // B-039 VEN-10 / PLT-05, RD-08
   dispatch_cancelled: "vendor", // B-039 VEN-10 / PLT-05, RD-08

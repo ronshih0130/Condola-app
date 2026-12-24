@@ -44,6 +44,7 @@ Other secret-like names read by code but not in the required list: `B030_MOCK_PR
 | Cron (UTC) | Asia/Taipei | Route called | Guard |
 |---|---|---|---|
 | `0 1 * * *` | 09:00 | `POST /api/cron/reminders` | header `x-cron-secret` = `CRON_SECRET`; skipped with a warning if the secret is missing |
+| `7,22,37,52 * * * *` | every 15 minutes | `POST /api/cron/line-now` | same header; writes down the ends of the LINE messages that are sent right after a save, with any switch. It asks LINE only while every send switch is on (`docs/design/line-send-at-once.md`) |
 | `0 19 * * *` | 03:00 | `POST /api/cron/purge-id-documents` | same header; work also gated by a `platform_settings` mode (`off` / `dry_run` / `on`, `docs/DEPLOY.md`) — `ID_PURGE` stays OFF (handoff §5) |
 
 There is **no cron at 00:00 Asia/Taipei (16:00 UTC)**. B-056 expiry needs a scheduling decision (see §13 G6).

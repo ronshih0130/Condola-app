@@ -16,6 +16,7 @@ import { changeTenantReport } from "./b117-report-change";
 import { submitEstimate } from "./repair-approval";
 import { recordProxyAcceptance } from "./b119-vendor-acceptance";
 import { buildStoredConsent } from "./consent";
+import { asIfOpen } from "./test-line-now";
 import type { Session } from "./types";
 import { hashVendorToken, newVendorToken } from "./vendor-repair-rules";
 
@@ -415,11 +416,12 @@ for (const handoff of [false, true]) {
       app.b120_recipient_current($1,id,true,true) outbound FROM app.b120_handoff_recipients WHERE org_id=$1 AND id=$2`,
       [ORG_ID, recipient])).rows[0];
     assert.deepEqual(check, { principal_id: null, bell: true, outbound: false }, "late claim is in-app only, never an outbound recipient rewrite");
-    // ON at dispatch already admits a contact-addressed pending record (not a sent message).
+    // ON at dispatch already admits a contact-addressed record (not a sent message).
+    // Spec-Change: PLT-55 / G4: the vendor isn't connected to LINE at dispatch, so that record ends with the save. It stays as it is.
     // Claim must not add a delivery or make the old record eligible for the new principal.
     const delivery = (await db.query("SELECT status,attempted_at,notification_id,email_attempt_id FROM app.b120_handoff_deliveries WHERE org_id=$1 AND recipient_id=$2",
       [ORG_ID, recipient])).rows;
-    assert.deepEqual(delivery, handoff ? [{ status: "pending", attempted_at: null, notification_id: null, email_attempt_id: null }] : []);
+    assert.deepEqual(delivery, handoff ? [{ status: "suppressed", attempted_at: null, notification_id: null, email_attempt_id: null }] : []);
     assert.ok(!(await db.query("SELECT recipient_id FROM app.b120_pending($1,true,100)", [ORG_ID])).rows.some(r => r.recipient_id === recipient));
 
   });
@@ -660,12 +662,20 @@ test("PLT-55: outbound OFF and re-enable preserve delivery-row requirement and a
   const current = async (id: string, outbound: boolean) => (await db.query("SELECT app.b120_recipient_current($1,$2,true,$3) ok", [ORG_ID, id, outbound])).rows[0].ok;
   const pending = async () => (await db.query("SELECT recipient_id FROM app.b120_pending($1,true,100)", [ORG_ID])).rows.map(r => r.recipient_id);
   const before = await recipient(old);
+  // Spec-Change: PLT-55 / G4: LINE isn't asked about a handover record yet, so its message ends with the save. Here it is
+  // opened again, so that only the flag can answer. While the flag is off the message ends, and nothing opens it any more.
+  await asIfOpen(old, db);
   assert.equal(await current(before, true), true);
   assert.ok((await pending()).includes(before));
   await flag("handoff_notifications_v3", false);
+  await asIfOpen(old, db);
   assert.deepEqual(await pending(), []);
   assert.equal(await current(before, false), true);
-  // Re-enable without a newer handover: only the admission epoch can remove this old delivery.
+  await db.query("SELECT app.line_now_close()");
+  // Its time is what the save gave it again: a handover record's message is over right away.
+  await db.query(`UPDATE app.b120_handoff_deliveries d SET close_at=app.line_now_close_at(e) FROM app.b120_handoff_recipients r
+    JOIN app.b120_handoff_events e ON e.org_id=r.org_id AND e.id=r.event_id WHERE d.recipient_id=r.id AND r.id=$1`, [before]);
+  // Re-enable without a newer handover: the old delivery stays over.
   await flag("handoff_notifications_v3");
   assert.equal(await current(before, false), true);
   assert.equal(await current(before, true), false);
@@ -681,7 +691,8 @@ test("PLT-55: outbound OFF and re-enable preserve delivery-row requirement and a
   assert.equal(await current(noClaim, true), false);
   assert.equal((await db.query("SELECT count(*)::int n FROM app.b120_handoff_deliveries WHERE recipient_id=$1", [noClaim])).rows[0].n, 0);
   assert.ok(!(await pending()).includes(noClaim));
-  const fresh = await recipient(await handover());
+  const newer = await handover(), fresh = await recipient(newer);
+  await asIfOpen(newer, db);
   assert.equal(await current(fresh, true), true);
   assert.ok((await pending()).includes(fresh));
   // Isolate the delivery-row requirement from the epoch: remove only the synthetic fresh
@@ -717,8 +728,10 @@ for (const [center, handoff] of [[true, false], [true, true], [false, true]] as 
     const b120 = (await db.query(`SELECT e.kind,(SELECT count(*)::int FROM app.b120_handoff_deliveries d JOIN app.b120_handoff_recipients r
       ON r.org_id=d.org_id AND r.id=d.recipient_id WHERE r.org_id=e.org_id AND r.event_id=e.id) deliveries,
       (SELECT count(*)::int FROM app.b028_center_events c WHERE c.org_id=e.org_id AND c.b120_event_id=e.id) bells
-      FROM app.b120_handoff_events e WHERE e.org_id=$1 AND e.source_id=ANY($2::uuid[])`, [ORG_ID, [confirmed, rejected]])).rows;
-    assert.deepEqual(b120, [{ kind: "payment_confirmed", deliveries: handoff ? 1 : 0, bells: 0 }]);
+      FROM app.b120_handoff_events e WHERE e.org_id=$1 AND e.source_id=ANY($2::uuid[]) ORDER BY e.kind`, [ORG_ID, [confirmed, rejected]])).rows;
+    // Spec-Change: PLT-55 / G4: a refused report has its message too if it stood on no bill. Its bell stays the one of B010.
+    assert.deepEqual(b120, handoff ? ["payment_confirmed", "payment_rejected"].map(kind => ({ kind, deliveries: 1, bells: 0 }))
+      : [{ kind: "payment_confirmed", deliveries: 0, bells: 0 }]);
   });
 }
 
