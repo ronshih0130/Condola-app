@@ -7,7 +7,7 @@ import { can } from "./perms";
 import { roomInviteEnabledForOrg, readRoomInviteState } from "./room-invite";
 import { loadOrgCountry } from "./org-country";
 import { rentRoll, leaseDetail, type propertyDetail } from "./queries";
-import { moneyMonthBills, type MoneyMonthRowStatus } from "./b3-money-month";
+import { moneyMonthBills, moneyMonthReports, type MoneyMonthRowStatus } from "./b3-money-month";
 import { readMoneyPage, moneyBillMatchesTab } from "./money-page";
 import { tenantOverviewEnabledForOrg } from "./b3-tenant-one";
 import { brandLeasePanel } from "./b3-lease-panel";
@@ -54,25 +54,20 @@ export async function readMgt172RoomRows(session: Session, data: PropertyReady, 
   let moneyUnread = false;
   if (money) {
     try {
-      moneyRows = (await rentRoll(session)).filter(row=>row.property_id===data.id);
-      const leaseIds = new Set(moneyRows.flatMap(row=>row.lease_id ? [row.lease_id] : []));
-      // The same 3.0 rent page reader, including its month correction and report visibility.
-      let page = await readMoneyPage(session, {}, {bills:moneyMonthBills,fullBill:async()=>false});
+      moneyRows = await rentRoll(session,data.id);
+      const leaseIds = moneyRows.flatMap(row=>row.lease_id ? [row.lease_id] : []);
+      // The same 3.0 rent page reader, including its month correction and report visibility, asked for this home's leases only.
+      const page = await readMoneyPage(session, {}, {bills:(s,input,deps)=>moneyMonthBills(s,{...input,leaseIds},deps),
+        reports:(s,input,deps)=>moneyMonthReports(s,{...input,leaseIds},deps),fullBill:async()=>false});
       month = String(Number(page.month.slice(5)));
-      let reportsUnread = false;
-      while (page.bills.state === "ready") {
-        reportsUnread ||= page.reports.state === "unavailable";
-        for (const bill of page.bills.rows) {
-          if (leaseIds.has(bill.leaseId) && (bill.status !== "reported" || page.reports.state === "ready")) {
-            statuses.set(bill.leaseId,bill.status === "partial" ? (moneyBillMatchesTab(bill,"future") ? "future" : "due_today") : bill.status);
-            if (includeOverviewFacts) dueDates.set(bill.leaseId,bill.dueDate);
-          }
-          leaseIds.delete(bill.leaseId);
+      const first = new Set(leaseIds);
+      if (page.bills.state === "ready") for (const bill of page.bills.rows) {
+        if (first.delete(bill.leaseId) && (bill.status !== "reported" || page.reports.state === "ready")) {
+          statuses.set(bill.leaseId,bill.status === "partial" ? (moneyBillMatchesTab(bill,"future") ? "future" : "due_today") : bill.status);
+          if (includeOverviewFacts) dueDates.set(bill.leaseId,bill.dueDate);
         }
-        if (!leaseIds.size || !page.bills.nextCursor) break;
-        page = await readMoneyPage(session,{month:page.month,cursor:page.bills.nextCursor},{bills:moneyMonthBills,fullBill:async()=>false});
       }
-      moneyUnread = page.bills.state === "unavailable" || (page.bills.state === "ready" && reportsUnread);
+      moneyUnread = page.bills.state === "unavailable" || (page.bills.state === "ready" && page.reports.state === "unavailable");
       if (page.bills.state !== "ready") { money=false; moneyRows=[]; statuses.clear(); }
     } catch (error) { moneyUnread = (error as {key?:unknown} | null)?.key !== "errors.forbidden"; money=false; moneyRows=[]; statuses.clear(); }
   }
