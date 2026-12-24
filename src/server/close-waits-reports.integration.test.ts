@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Client } from "pg";
-import { closeStatus, monthCloseReadiness } from "./b3-month-close";
+import { closeStatus, monthCloseReadiness, monthToClose } from "./b3-month-close";
 import { quietRejectAvailable, rejectReport } from "./b169-reject";
 import { buildStoredConsent } from "./consent";
 import { closeMonth, confirmPayment, recordPayment } from "./domain";
@@ -142,4 +142,27 @@ test("MGT-218-AC4: 月結 counts exactly the repairs that show 「核對費用�
     assert.equal((await c.checks("2025-11")).unbooked?.count, expected, `${status}, saved ${saved}, reported ${cost}`);
   }
   assert.ok(expected > 0);
+});
+
+test("MGT-193-AC2: 月結 without a month opens the earliest ended month that is open, then last month, else this month", async () => {
+  const { org, accountant, checks } = await company();
+  const at = (day: string) => monthToClose(accountant, new Date(`${day}T04:00:00Z`));
+  const close = (month: string) => db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2::date,$3)", [org, `${month}-01`, accountant.userId]);
+  // The only money is November 2025's bill.
+  assert.equal(await at("2025-11-20"), "2025-11", "the month itself isn't over: this month, as before");
+  assert.equal(await at("2025-12-02"), "2025-11");
+  assert.equal(await at("2026-03-15"), "2025-11", "an older month comes first");
+  assert.equal((await checks("2026-03")).earlier, "2025-11", "the page asks for the same month");
+  // Taipei is already in December while UTC is still in November.
+  assert.equal(await monthToClose(accountant, new Date("2025-11-30T17:00:00Z")), "2025-11");
+  await close("2025-11");
+  assert.equal(await at("2025-12-15"), "2025-11", "all closed: last month, which reads as closed");
+  assert.equal(await at("2026-03-15"), "2026-03", "nothing recorded since, and last month isn't closed");
+  assert.equal(await at("2025-10-15"), "2025-09", "a later close covers the months before it");
+
+  const other = await company();
+  assert.equal(await monthToClose(other.accountant, new Date("2026-03-15T04:00:00Z")), "2025-11", "another company's close counts nothing");
+  await db.query("UPDATE organizations SET feature_flags=feature_flags-'brand_v3' WHERE id=$1", [org]);
+  assert.equal(await at("2026-03-15"), null, "the older design keeps its own default");
+  await assert.rejects(monthToClose(await person(other.org, "staff", "maintenance")), { key: "errors.forbidden" });
 });

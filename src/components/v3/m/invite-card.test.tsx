@@ -88,6 +88,13 @@ test("MGT-160-AC3: with no invitation the card shows the none line and only 複�
   assert.equal(out.includes(" open"), false);
 });
 
+test("an invitation that is over says so, not 「尚未邀請」, and offers the same button", () => {
+  const over = text(html({ state: "none", lapsed: true }, "tenant", "primary", "陳怡君"));
+  assert.ok(over.includes("陳怡君的邀請已失效。按「複製連結」即產生新的邀請連結。"));
+  assert.ok(over.includes("複製連結"));
+  for (const s of ["尚未邀請", "邀請時間", "顯示 QR", "重新產生後"]) assert.equal(over.includes(s), false, s);
+});
+
 test("MGT-160-AC4: after the one resend, the resent line replaces 再寄一次 (no regenerate line); flag OFF shows neither", () => {
   const used = text(html(pending({ resend: { sourceId: "i1", company: "安居物業", used: true } })));
   assert.ok(used.includes("此邀請已重寄過。如需再次寄送，請重新產生連結。"));

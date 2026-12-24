@@ -4,6 +4,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LeasePanelDrawer } from "../components/v3/m/leases/lease-panel";
+import { Mgt175List } from "../components/v3/m/lists/list";
 import { readLeaseTurns, type LeaseTurnsV4 } from "../components/v4/lease-turns";
 import { leaseRows, LeasesListV4 } from "../components/v4/leases-list";
 import type { LeaseStepRow } from "../lib/b3-today";
@@ -114,4 +115,20 @@ test("the side panel: 2027/3/14 in 4.0, unchanged in 3.0; the page keeps 3.0 beh
   const source = readFileSync("src/components/v3/m/leases/page.tsx", "utf8");
   assert.match(source, /if \(v4 && data\.state !== "off"\) return <LeasesListV4/);
   assert.ok(source.indexOf("<LeasesListV4 data") < source.indexOf('<LeasesView data={{state:"mgt175"'));
+});
+
+test("MGT-175-AC1: the 3.0 list puts an unsigned lease under whoever has to act, by the same rule, and says why", () => {
+  const rows = ["1", "2", "3", "4"].map(id => row(id, { turn: "waiting", status: "pending_signature" }));
+  const step = (leaseId: string, kind: LeaseStepRow["kind"]): LeaseStepRow => ({ kind, leaseId, targetId: null, contactId: "c", name: "方怡君", place: "", room: null, lapsed: false, since: null, signingOpen: false });
+  const list = ready(leaseRows(rows, { signings: [signing("1"), signing("2", { mine: true, missing: [] })], steps: [step("3", "sign"), step("4", "join")] }, "zh-TW"));
+  const draw = (tab: string) => renderToStaticMarkup(<Mgt175List kind="leases" data={list} locale="zh-TW" params={{ tab }} />).replaceAll("<!-- -->", "");
+  const shown = (tab: string) => cards(draw(tab)).map(card => /租客(\d)/.exec(card)![1]);
+  assert.deepEqual(shown("mine"), ["2", "3"], "the company signs, and an expired or refused signing has to be sent again");
+  assert.deepEqual(shown("waiting"), ["1", "4"]);
+  assert.match(draw("mine"), /待你處理 <span class="num">2<\/span>/);
+  assert.match(cards(draw("mine"))[1], /待簽署<\/[a-z]+><small data-testid="mgt175-line">方怡君已加入・尚未簽約<\/small>/);
+  assert.match(cards(draw("waiting"))[1], /待方怡君加入/);
+  assert.doesNotMatch(renderToStaticMarkup(<Mgt175List kind="leases" data={ready([row("9")])} locale="zh-TW" params={{}} />), /mgt175-line/);
+  const page = readFileSync("src/components/v3/m/leases/page.tsx", "utf8");
+  assert.match(page, /rows:leaseRows\(data\.rows,turns,session\.locale\)/, "the 3.0 page asks the same rule");
 });

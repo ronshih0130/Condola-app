@@ -264,3 +264,16 @@ test("#324 explicit OFF/missing/malformed opt-in leaves synthetic co-tenant issu
     }
   }
 });
+
+test("an invitation that ran out is told apart from a person nobody has invited", async () => {
+  const card = async (contact: string) => (await leaseInviteCardsV3(admin(), lease))!.find((item) => item.contactId === contact)!.data;
+  const never = await party("co_tenant"), late = await party("co_tenant");
+  assert.deepEqual(await card(never), { state: "none" });
+  const invitation = await rawInvite(late);
+  assert.equal((await card(late)).state, "pending");
+  await query(`UPDATE invitations SET created_at = now() - interval '9 days', expires_at = now() - interval '1 minute' WHERE id = $1`, [invitation]);
+  assert.deepEqual(await card(late), { state: "none", lapsed: true });
+  assert.deepEqual(await card(never), { state: "none" }, "nobody else's card changes");
+  await issue(late);
+  assert.equal((await card(late)).state, "pending", "a new invitation stands before the old one");
+});
