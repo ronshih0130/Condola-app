@@ -726,6 +726,8 @@ export type IndexedLease = {
   rentMinor: number;
   depositMinor: number;
   dueDay: number;
+  /** From an earlier row of the same file. */
+  inFile?: true;
 };
 
 export function emptyIndex(): ExistingIndex {
@@ -762,6 +764,8 @@ export type RowPlan = {
   reuseUnit: boolean;
   reuseTenant: boolean;
   reuseLease: boolean;
+  /** What of it was in 租多啦 before this file. An earlier row of the same file isn't. */
+  before: { unit: string | null; tenant: string | null; lease: boolean };
   vacant: boolean;
   propertyId: string | null;
   unitId: string | null;
@@ -840,6 +844,7 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     reuseUnit: false,
     reuseTenant: false,
     reuseLease: false,
+    before: { unit: null, tenant: null, lease: false },
     vacant: false,
     propertyId: null,
     unitId: null,
@@ -885,6 +890,7 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     base.unitId = existingUnit.id;
     base.propertyId = existingUnit.propertyId;
     base.reuseUnit = true;
+    if (!existingUnit.id.startsWith("new-")) base.before.unit = existingUnit.id;
   } else if (named && (!named.addressKey || named.addressKey === row.addressKey)) {
     base.propertyId = named.id;
   } else {
@@ -918,10 +924,14 @@ function planRow(row: ParsedImportRow, index: ExistingIndex, sameOwners?: SameOw
     if (matched) {
       base.tenantId = matched;
       base.reuseTenant = true;
+      if (!matched.startsWith("new-")) base.before.tenant = matched;
     } else base.createTenant = true;
     const spaceKey = roomSpaceKey(row, base.unitId);
     const overlaps = index.leases.filter((lease) => lease.spaceKey === spaceKey && rangesOverlap(lease.start, lease.end, row.startDate, row.endDate));
-    if (overlaps.length === 1 && sameLeaseTerms(overlaps[0], row, base.tenantId)) base.reuseLease = true;
+    if (overlaps.length === 1 && sameLeaseTerms(overlaps[0], row, base.tenantId)) {
+      base.reuseLease = true;
+      base.before.lease = !overlaps[0].inFile;
+    }
     else if (overlaps.length > 0) {
       const samePerson = Boolean(base.tenantId) && overlaps.some((lease) => lease.tenantId === base.tenantId);
       issues.push({ line: row.line, severity: "error", key: samePerson ? "im_e_terms" : "im_e_occupied" });
@@ -1037,6 +1047,7 @@ function remember(index: ExistingIndex, plan: RowPlan) {
       rentMinor: row.rentMinor,
       depositMinor: row.depositMinor,
       dueDay: row.dueDay ?? -1,
+      inFile: true,
     });
   }
 }
@@ -1110,7 +1121,8 @@ export type ImportResult = {
 
 export function totalsFromPlans(plans: RowPlan[], fileName: string, dryRun: boolean): ImportResult {
   const created: ImportTotals = { properties: 0, units: 0, rooms: 0, owners: 0, tenants: 0, leases: 0, vacant: 0 };
-  const reused = { units: 0, tenants: 0, leases: 0 };
+  const units = new Set<string>(), tenants = new Set<string>();
+  let leases = 0;
   const errors: ImportIssue[] = [];
   const warnings: ImportIssue[] = [];
   let duplicateRows = 0;
@@ -1128,13 +1140,13 @@ export function totalsFromPlans(plans: RowPlan[], fileName: string, dryRun: bool
     if (plan.createOwner) created.owners += 1;
     if (plan.createTenant) created.tenants += 1;
     if (plan.createLease) created.leases += 1;
-    if (plan.reuseUnit) reused.units += 1;
-    if (plan.reuseTenant) reused.tenants += 1;
-    if (plan.reuseLease) reused.leases += 1;
+    if (plan.before.unit) units.add(plan.before.unit);
+    if (plan.before.tenant) tenants.add(plan.before.tenant);
+    if (plan.before.lease) leases += 1;
     if (plan.vacant) created.vacant += 1;
     if (planIsDuplicate(plan)) duplicateRows += 1;
   }
-  return { dryRun, fileName, created, reused, duplicateRows, errors, warnings };
+  return { dryRun, fileName, created, reused: { units: units.size, tenants: tenants.size, leases }, duplicateRows, errors, warnings };
 }
 
 /** A confirmed row that matched data already stored, so this import does not insert it again. */

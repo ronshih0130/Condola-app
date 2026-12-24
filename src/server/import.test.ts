@@ -454,6 +454,21 @@ test("one blocked row zeroes the commit totals and a dry run still counts the va
   assert.ok(dry.errors.some((issue) => issue.key === "im_e_dep"));
 });
 
+test("the result counts what was in 租多啦 before the file, not what an earlier row of it made", () => {
+  const rows = validateImportRows([lease({ rentalMode: "分租", roomLabel: "A" }), lease({ line: 3, rentalMode: "分租", roomLabel: "B" })], "2026-10-21");
+  const inFile = planRows(rows, emptyIndex());
+  assert.deepEqual(inFile.map(plan => [plan.blocked, plan.reuseUnit, plan.reuseTenant]), [[false, false, false], [false, true, true]]);
+  assert.deepEqual(totalsFromPlans(inFile, "new.csv", false).reused, { units: 0, tenants: 0, leases: 0 });
+  // The same home and tenant, both already there: each counts once, however many rows name it.
+  const index = emptyIndex();
+  planRows(rows, index);
+  const kept = (id: string) => id.replace("new-", "");
+  for (const unit of index.units.values()) unit.id = kept(unit.id);
+  for (const list of index.tenantsByPhone.values()) for (const tenant of list) tenant.id = kept(tenant.id);
+  index.leases = index.leases.map(lease => ({ ...lease, inFile: undefined, tenantId: kept(lease.tenantId), spaceKey: kept(lease.spaceKey) }));
+  assert.deepEqual(totalsFromPlans(planRows(rows, index), "again.csv", false).reused, { units: 1, tenants: 1, leases: 2 });
+});
+
 test("over-long fields and out-of-range amounts are rejected", () => {
   assert.throws(
     () => coerceImportRows([{ propertyName: "x".repeat(IMPORT_FIELD_MAX + 1) }]),

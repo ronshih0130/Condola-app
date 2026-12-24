@@ -11,7 +11,7 @@ import { j32Copy, type J32Copy } from "../../../../i18n/lanes/brand-v3-j32";
 import { moveOutBillWords, recordMoveOutLabel } from "../../../../i18n/lanes/brand-v3-mgt202";
 import { monthlyRentCopy } from "../../../../i18n/monthly-rent-preview";
 import { moneyLabel } from "../../../../server/format";
-import { applyFullBillResult, fullBillCell, fullBillRequest, type FullBillActionResult, type FullBillRequest, type ExcludedItem, type FullBillPart, type FullBillRow, type FullBillView, type PartKind } from "../../../../server/j32-full-bill-view";
+import { applyFullBillResult, fullBillCell, fullBillTotals, fullBillRequest, type FullBillActionResult, type FullBillRequest, type ExcludedItem, type FullBillPart, type FullBillRow, type FullBillView, type PartKind } from "../../../../server/j32-full-bill-view";
 import { ManagerStatusTag } from "../status-tag";
 import { displaySampleName } from "@/sample-name";
 import { EmptyIllustration } from "../../../empty-illustration";
@@ -133,6 +133,12 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, mov
   const head: Record<PartKind, string> = { rent: m.rent, electricity: c.electricity, deposit: c.deposit, other: c.other };
   const money = (amount: string | null, currency: string | null) => amount !== null && currency ? moneyLabel(amount, currency, locale) : "—";
   const total = money(view.counted.totalMinor, view.counted.currency);
+  // While some bills are made, what is made and what isn't stand apart, with their sum below.
+  const waiting = new Set(view.entries.map(entry => entry.leaseId)), left = view.rows.filter(row => waiting.has(row.leaseId));
+  const totalRows = view.mode !== "part" ? [{ key: "all", label: fill(m.leases, { n: view.counted.count }), sum: view.counted }]
+    : [{ key: "made", label: fill(m.generated, { n: view.counted.count }), sum: view.counted },
+      ...view.counted.count && left.length ? [{ key: "left", label: fill(c.notMade, { n: left.length }), sum: fullBillTotals(left) },
+        { key: "all", label: fill(c.madeAndLeft, { n: view.counted.count + left.length }), sum: fullBillTotals(view.rows.filter(row => waiting.has(row.leaseId) || row.state === "generated")) }] : []];
   const lead = view.mode === "nothing" ? fill(m.emptyTitle, { month })
     : view.mode === "preview" ? fill(m.previewLead, { month, n: view.counted.count, amount: total })
     : view.mode === "done" ? fill(m.doneLead, { month, n: view.counted.count, amount: total })
@@ -202,11 +208,11 @@ export function FullBillsPage({ view: initialView, locale, addLease = false, mov
           return <FullBillRowGroup key={row.leaseId} leaseId={row.leaseId} state={row.state} place={place} cells={tds} breakdown={breakdown}
             colSpan={kinds.length + 2} collapse={c.collapse} />;
         })}
-        {view.mode === "nothing" ? null : <tfoot><tr className="v3-r169-total" data-testid="bills-total">
-          <td>{view.mode === "part" ? fill(m.generated, { n: view.counted.count }) : fill(m.leases, { n: view.counted.count })}</td>
-          {kinds.map(k => <td key={k} data-label={head[k]} data-kind={k} className="v3-money-amount v3-j32-col">{money(view.counted.byKind[k], view.counted.currency)}</td>)}
-          <td data-label={m.total} className="v3-money-amount">{total}</td>
-        </tr></tfoot>}
+        {view.mode === "nothing" ? null : <tfoot>{totalRows.map(({ key, label, sum }) => <tr key={key} className="v3-r169-total" data-testid="bills-total" data-sum={key}>
+          <td>{label}</td>
+          {kinds.map(k => <td key={k} data-label={head[k]} data-kind={k} className="v3-money-amount v3-j32-col">{money(sum.byKind[k], sum.currency)}</td>)}
+          <td data-label={m.total} className="v3-money-amount">{money(sum.totalMinor, sum.currency)}</td>
+        </tr>)}</tfoot>}
       </table>
     </section>
   </div>;

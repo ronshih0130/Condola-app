@@ -56,7 +56,11 @@ html[data-brand="v2"][data-brand-v3] .v3-j32-actions { display:flex; flex-wrap:w
 /* A closed breakdown stays closed at every width (the phone table turns rows into blocks). */
 html[data-brand="v2"][data-brand-v3] .v3-j32-table .v3-j32-breakdown-row[hidden] { display:none; }
 html[data-brand="v2"][data-brand-v3] .v3-r169-bills .btn.txt { border:0; background:none; color:var(--c-brand-ink); padding-inline:4px; }
-html[data-brand="v2"][data-brand-v3] .v3-j32-table th:not(:first-child) { width:8em; text-align:end; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-table th:not(:first-child) { width:9.6em; text-align:end; }
+html[data-brand="v2"][data-brand-v3] .v3-j32-table th:is(:nth-child(3), :nth-last-child(2)) { width:7.7em; }
+/* 電費 and 其他 hold smaller amounts. An amount never breaks over two lines: a total of a million has room in its column. */
+html[data-brand="v2"][data-brand-v3] .v3-r169-table .v3-money-amount { white-space:nowrap; }
+@media (min-width: 64em) { html[data-brand="v2"][data-brand-v3] .v3-j32-table tr > :not(:first-child) { padding-inline:8px; } html[data-brand="v2"][data-brand-v3] .v3-j32-table tr > :last-child:not(:first-child) { width:9.9em; padding-inline-end:12px; } }
 html[data-brand="v2"][data-brand-v3] .v3-j32-table td[data-cell="next"], html[data-brand="v2"][data-brand-v3] .v3-j32-table td[data-cell="pending"] { color:var(--c-text-2); }
 html[data-brand="v2"][data-brand-v3] .v3-j32-open { display:block; width:100%; min-height:44px; padding:0; border:0; background:none; font:inherit; color:inherit; text-align:start; cursor:pointer; }
 /* MGT-202: 「登記搬離日」 under a lease's note. */
