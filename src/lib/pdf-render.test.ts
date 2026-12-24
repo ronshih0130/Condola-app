@@ -198,7 +198,8 @@ test("MGT-60-AC1 / RD-03: S3 PDF renders gross collections, non-cash use and sig
     const text = execFileSync("pdftotext",["-layout","-","-"],{input:bytes,encoding:"utf8"}).replace(/\s+/g,"");
     const keys = ["i_opening","i_charge_rent","i_stmt_collected_charges","i_stmt_direct_rent","i_fee",
       "i_stmt_advances","i_stmt_prepay_draws","i_payouts","i_stmt_payable_closing"];
-    const values = ["NT$2","NT$0","NT$500","NT$3","NT$0","NT$500","NT$4","-NT$1","NT$3"];
+    // Spec-Change: MGT-213-AC6 (2026-12-24) — advances are deducted, and a transfer that came back adds.
+    const values = ["NT$2","NT$0","NT$500","NT$3","NT$0","-NT$500","NT$4","NT$1","NT$3"];
     assert.ok(text.includes(keys.map((key,i)=>t(key).replace(/\s+/g,"")+values[i]).join("")),text);
   }
 });
@@ -213,7 +214,8 @@ test("MGT-213-AC5: the PDF has the reason under a limited fee, before the next g
       lines:[{lineType:"rent",description:"Home",amount:60000},{lineType:"management_fee",description:"fee",amount:60000},{lineType:"expense",description:"Synthetic",amount:-5000}], addresses:[], audience:"owner",
     },locale,"gregorian",t);
     const text = execFileSync("pdftotext",["-layout","-","-"],{input:await renderPdf(doc,font),encoding:"utf8"}).replace(/\s+/g,"");
-    const expected = [t("i_fee"),fee.fixed,"NT$600",fee.limited,t("i_stmt_advances"),"Synthetic"].join("").replace(/\s+/g,"");
+    // Spec-Change: MGT-213-AC6 (2026-12-24) — the fee has a minus sign.
+    const expected = [t("i_fee"),fee.fixed,"-NT$600",fee.limited,t("i_stmt_advances"),"Synthetic"].join("").replace(/\s+/g,"");
     assert.ok(text.includes(expected),text);
   }
 });

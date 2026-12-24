@@ -351,7 +351,9 @@ test.describe("MGT-26 · month close", () => {
       [{ period_month: "2025-11-01", closed_by: f.accountant.userId, note: "clear" }]);
     assert.equal(closeStatus(await ready(f.admin)).enabled,false);
     const before = await versions(f.org);
-    await assert.rejects(closeMonth(f.admin,month,"duplicate"),{ key: "errors.paymentState" });
+    // Spec-Change: Design's words of 2026-12-24 — a colleague's close says so; closing a month twice oneself stays as it was.
+    await assert.rejects(closeMonth(f.admin,month,"duplicate"),{ key: "errors.monthClosedFirst" });
+    await assert.rejects(closeMonth(f.accountant,month,"duplicate"),{ key: "errors.paymentState" });
     assert.deepEqual(await versions(f.org),before);
   });
 
@@ -372,7 +374,7 @@ test.describe("MGT-26 · month close", () => {
     const before = await versions(f.org);
     const [winner] = await ordered(db, f.org,
       () => closeMonth(f.accountant, month, "first"),
-      () => assert.rejects(closeMonth(f.admin, month, "second"), { key: "errors.paymentState" }));
+      () => assert.rejects(closeMonth(f.admin, month, "second"), { key: "errors.monthClosedFirst" }));
     assert.equal(winner, true);
     assert.deepEqual((await db.query("SELECT note,closed_by FROM month_closes WHERE org_id=$1", [f.org])).rows,
       [{ note: "first", closed_by: f.accountant.userId }]);
