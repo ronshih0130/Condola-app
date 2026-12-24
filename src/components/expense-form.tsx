@@ -173,9 +173,9 @@ export function ExpenseForm({
         <label className="f">{t("i_note")}</label>
         <input className="inp" name="note" data-testid="expense-note" defaultValue={defaults.note} />
       </div>
-      {check && warning ? <div className="alert warn" role="alert" data-testid="same-bill">
-        <p style={{ marginTop: 0 }}>{warning}</p>
-        <div className="row">
+      {check && warning ? <div data-testid="same-bill">
+        <p className="alert warn" role="alert">{warning}</p>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
           {check.leave}
           <button className="btn" type="button" data-testid="same-bill-keep" onClick={(event) => { checked.current = true; event.currentTarget.form?.requestSubmit(); }}>{sameBillCopy(locale).keep}</button>
         </div>
