@@ -17,7 +17,7 @@ function portalConsentCheckbox(locale: Locale, shown = "") {
 function lastStepStatus(config: { flow?: string | null }, locale: Locale) {
  const line = lineTenantCopy(locale), email = phoneAlias.test(config.flow ?? "")
   ? `<a id="line-email-way" class="inv-v3-btn pri" href="/accept/${config.flow}?mode=create" hidden>${escape(inviteAcceptCopy(locale).email)}</a>` : "";
- return `<p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-cannot-join="${escape(joinEmailCopy(locale).cannotJoin)}" data-unavailable="${escape(line.unavailable)}" data-linked="${escape(line.linked)}" data-by-email="${escape(line.byEmail)}" data-email-way="${escape(inviteAcceptCopy(locale).email)}" data-wait="${escape(makeT(locale)("i_portal_invite_locked"))}" hidden>${escape(line.unavailable)}</p>${email}`;
+ return `<p id="line-status" role="status" data-contact-company="${escape(line.contactCompany)}" data-cannot-join="${escape(joinEmailCopy(locale).cannotJoin)}" data-staff-account="${escape(joinEmailCopy(locale).staffAccount)}" data-unavailable="${escape(line.unavailable)}" data-linked="${escape(line.linked)}" data-by-email="${escape(line.byEmail)}" data-email-way="${escape(inviteAcceptCopy(locale).email)}" data-wait="${escape(makeT(locale)("i_portal_invite_locked"))}" hidden>${escape(line.unavailable)}</p>${email}`;
 }
 /** 身分: the role and where, a tenant's room or an owner's properties. */
 function joinIdentityText(config: JoinView & { persona?: string }, c: ReturnType<typeof inviteAcceptCopy>) {

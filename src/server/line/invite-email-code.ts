@@ -8,7 +8,7 @@ import { HOLD_LIMIT } from "../person-lock";
 import { MAIL_RECIPIENT_REFUSED, sendMail, SERVICE_EMAIL, type MailMessage } from "../mail";
 import { escapeHtml } from "../mail-copy";
 import { shownTerms } from "../shown-terms";
-import { joinCompanyOn, inviteJoinBranchOn, lineInviteJoinOn, mintedWizardJoinOn, contactRoleSql, hereAlreadyOn, ownerCannotJoinOn, waitsForAnotherInvitationOn, type JoinAccount } from "./invite-join";
+import { joinCompanyOn, inviteJoinBranchOn, lineInviteJoinOn, mintedWizardJoinOn, contactRoleSql, hereAlreadyOn, ownerCannotJoinOn, staffAccountOn, waitsForAnotherInvitationOn, type JoinAccount } from "./invite-join";
 import { flowOn, inviteOn, lineTransaction, lockLineAccountOn, finishInviteLinkOn, inviteJoinPlaceOn, invitedPlaceAllowedOn, restoreSubjectOn, verifyFlowOn, type AuthInput, type BrowserProof, type LineFlow } from "./login-link";
 import { LineError, lineHash, rejectLine } from "./login-token";
 import type { SecretResolver } from "./webhook";
@@ -210,8 +210,9 @@ export async function acceptInviteEmailCode(input: AuthInput & { flow: string; i
   const matches = joinCodeMatches(row, input.emailCode ?? "", row.code_hash);
   // Only after the right code. Nothing is written, not even in the inviting company's record, and the code stays good.
   if (matches) {
-   const refuse = async (error: "cannot_join" | "contact_company") => ({ error, status: 409, company: await joinCompanyOn(c, f.org_id) } as const);
+   const refuse = async (error: "cannot_join" | "contact_company" | "staff_account") => ({ error, status: 409, company: await joinCompanyOn(c, f.org_id) } as const);
    if (await waitsForAnotherInvitationOn(c, account.id, f.contact_id)) return refuse("cannot_join");
+   if (await staffAccountOn(c, account.id)) return refuse("staff_account");
    if (await hereAlreadyOn(c, f, account.id)) return refuse("contact_company");
   }
   let factor = !mfa.required;

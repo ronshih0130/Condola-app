@@ -567,16 +567,53 @@ for (const org of [ORG_ID, ORG2_ID]) {
     assert.deepEqual(await seenBy(user, "owner", org), [property]);
   });
 }
-test("PLT-81-AC8 one Email for a tenant and for a colleague: join as tenant first, then sign in and join, and the lease stays theirs", async () => {
-  const own = await rented(), asStaff = await LINKS.staff(own.email);
-  assert.equal(await rightCode(asStaff, "Member"), "company");
-  await later(own.email);
-  assert.equal(await rightCode(await own.link()), "joined");
-  const user = await made({ token: "", email: own.email });
-  const joined = await acceptInvite(asStaff.token, "Member", password, password, meta, "", "", true, true);
+/** Somebody at work: a tenant or an owner of this company or another one, or a colleague there. */
+const contactFor = async (kind: "tenant" | "owner", user: string, email: string, org: string) =>
+  (await one("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name,email,user_id) VALUES($1,$2,$3,'Portal',$4,$5) RETURNING id::text", [org, kind === "owner", kind === "tenant", email, user])).id as string;
+const member = (user: string, org: string, status = "active") =>
+  query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager',$3)", [org, user, status]);
+/** Both ways to the join by Email: the code first, or signing in with the password at once. */
+async function stopped(link: Link, name: string | undefined, error: "staff_account" | "portal_account") {
+  const before = await state(link);
+  assert.equal(await rightCode(link, name), error);
+  const signedIn = await acceptInvite(link.token, name ?? "", NEXT, NEXT, meta, link.email, "", true, true);
+  assert.deepEqual([signedIn.ok, "error" in signedIn && signedIn.error], [false, error]);
+  const wrong = await acceptInvite(link.token, name ?? "", password, password, meta, link.email, "", true, true);
+  assert.deepEqual([wrong.ok, "error" in wrong && wrong.error], [false, "auth"], "only who has the password hears about the account");
+  assert.deepEqual(await state(link), before, "nothing is written, and the link stays good");
+}
+for (const org of [ORG_ID, ORG2_ID]) for (const kind of ["tenant", "owner"] as const) {
+  const where = org === ORG_ID ? "the same company" : "another company";
+  test(`PLT-34 until accounts can change sides: a colleague at ${where} doesn't join as ${kind}, and another Email does`, async () => {
+    const email = await withPassword(), user = await made({ token: "", email }, NEXT);
+    await member(user, org);
+    await stopped(await LINKS[kind](email), undefined, "staff_account");
+    // What the sentence says: the company invites the same person at another Email.
+    const second = await LINKS[kind](address());
+    assert.equal(await rightCode(second), "joined");
+    assert.notEqual(await made(second), user);
+    assert.equal((await withClient(c => resolveIdentity(c, user, { preferredOrg: org, envCookie: null, path: "/m", portalCookie: null, leaseId: null })))?.kind, "staff");
+  });
+  test(`PLT-34 until accounts can change sides: a ${kind} of ${where} doesn't join as a colleague, and another Email does`, async () => {
+    const email = await withPassword(), user = await made({ token: "", email }, NEXT);
+    await contactFor(kind, user, email, org);
+    await stopped(await LINKS.staff(email), "Member", "portal_account");
+    const second = await LINKS.staff();
+    assert.equal(await rightCode(second, "Member"), "joined");
+    assert.notEqual(await made(second), user);
+  });
+}
+test("PLT-34 who left the staff joins as a tenant, and who is on both sides already loses nothing by another company's staff invitation", async () => {
+  const left = await withPassword(), was = await made({ token: "", email: left }, NEXT);
+  await member(was, ORG2_ID, "removed");
+  const joined = await acceptInvite((await LINKS.tenant(left)).token, "", NEXT, "", meta, left, "", true, true);
   assert.ok(joined.ok, JSON.stringify(joined));
-  assert.deepEqual(await one("SELECT role::text, status::text FROM org_members WHERE org_id=$1 AND user_id=$2", [ORG_ID, user]), { role: "manager", status: "active" });
-  assert.equal((await one("SELECT user_id::text FROM contacts WHERE id=$1", [own.contact])).user_id, user);
+
+  const email = await withPassword(), both = await made({ token: "", email }, NEXT);
+  await member(both, ORG2_ID);
+  await contactFor("owner", both, email, ORG_ID);
+  const again = await acceptInvite((await LINKS.staff(email)).token, "Member", NEXT, NEXT, meta, "", "", true, true);
+  assert.ok(again.ok, JSON.stringify(again));
 });
 test("PLT-81 when a code can't be made, the log has the database's code and no address", async t => {
   const link = await LINKS.tenant(), page = browser(link), lines: string[] = [];

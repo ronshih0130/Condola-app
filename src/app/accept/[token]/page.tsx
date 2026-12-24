@@ -25,6 +25,7 @@ import { InviteOtherAccountV3 } from "@/components/v3/invite/invite-states";
 import { InviteClosedV4, InviteFrameV4, InviteLostV4, InviteOtherAccountV4 } from "@/components/v4/invite";
 import { brandV4InviteCopy } from "@/i18n/lanes/brand-v4-invite";
 import { brandV4PublicEnabled } from "@/server/brand-v4";
+import { joinEmailCopy } from "@/i18n/lanes/join-email-code";
 import { inviteAcceptCopy } from "@/i18n/lanes/brand-v3-invite-accept";
 import { inviteStateMessageKey } from "@/server/team-invites";
 import { readSession, requestPrefs } from "@/server/session";
@@ -102,6 +103,8 @@ export default async function AcceptPage({
                 ? t("i_portal_accept_failed")
                 : query.error === "email" || query.error === "emailTaken"
                   ? t("i_portal_email_unusable")
+                  : query.error === "staff_account"
+                    ? joinEmailCopy(prefs.locale).staffAccount.replaceAll("{company}", () => invitePage?.firm ?? "")
                   : query.error === "consent"
                     ? t("i_reconsent_error")
                   : "";

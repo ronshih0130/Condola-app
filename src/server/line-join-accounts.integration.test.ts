@@ -281,6 +281,37 @@ for (const way of ["LINE", "Email"] as const) {
  });
 }
 
+for (const kind of ["tenant", "owner"] as const) for (const org of [ORG_ID, ORG2_ID])
+ test(`PLT-34 until accounts can change sides: a colleague at ${org === ORG_ID ? "the same company" : "another company"} doesn't join as ${kind} with LINE, and hears why only after the code`, async () => {
+  const known = await account(PASSWORD), invitation = await invite(kind, known.email), flow = await start(invitation.token);
+  await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [org, known.user]);
+  await verified(flow);
+  const asked = await sendCode(flow);
+  assert.equal(asked.status, 200, JSON.stringify(asked.body));
+  assert.ok(!JSON.stringify(asked.body).includes("staff_account"));
+  const before = await written();
+  for (let n = 0; n < 2; n++) { // The code stays good.
+   const answer = await join(flow, { portalConsent: "true", emailCode: code() });
+   assert.deepEqual([answer.status, answer.body], [409, { error: "staff_account", company }]);
+   assert.doesNotMatch(answer.cookies, /condola_session=[^;]/);
+  }
+  assert.deepEqual(await written(), before);
+  assert.deepEqual(await inviteState(invitation.id), { status: "pending", accepted_by: null });
+  assert.match(await card(kind, flow), /data-staff-account="[^"]*\{company\}/);
+ });
+test("PLT-34 until accounts can change sides: a tenant who joined with LINE and is a colleague since then doesn't join as an owner with that LINE", async () => {
+ const known = `new.${randomUUID()}@example.test`, first = await invite("tenant", known);
+ assert.equal((await join(await start(first.token), { portalConsent: "true" })).status, 200);
+ const user = (await contactUser(first.contact))!;
+ await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG_ID, user]);
+ const second = await invite("owner", known), flow = await start(second.token);
+ await verified(flow);
+ const before = await written();
+ const answer = await join(flow, { portalConsent: "true" });
+ assert.deepEqual([answer.status, answer.body], [409, { error: "staff_account", company }]);
+ assert.deepEqual(await written(), before);
+});
+
 test("PLT-59-AC10 the end date passes while the card is open: the same sentence, and nothing is written", async () => {
  const NEW = `new.${randomUUID()}@example.test`;
  for (const address of [NEW, (await account(PASSWORD)).email]) {

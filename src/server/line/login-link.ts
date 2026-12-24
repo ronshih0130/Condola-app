@@ -1,5 +1,5 @@
 import { acceptInviteEmailCode, emailCodeViewOn } from "./invite-email-code";
-import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, contactRoleSql, hereAlreadyOn, lineInviteJoinOn, mintedWizardJoinOn, ownerCannotJoinOn, type JoinAccount, type JoinView } from "./invite-join";
+import { joinCompanyOn, inviteFlowSeconds, inviteJoinBranchOn, contactRoleSql, hereAlreadyOn, lineInviteJoinOn, mintedWizardJoinOn, ownerCannotJoinOn, staffAccountOn, type JoinAccount, type JoinView } from "./invite-join";
 import { portalTenantPartyAllowedOn, roomInviteTargetSql, roomInviteTargetAllowedOn } from "../portal-tenant-gate";
 import { lineHandoffBrandOn, mintLiffHandoffOn, recordPhoneMintOn } from "./invite-handoff";
 import { buildLiffFlowPath, unifiedChannelOn, type LiffMode } from "./liff-url";
@@ -599,6 +599,7 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
      if (!userId) rejectLine(409, "account_mismatch");
     }
     if (session && session.user_id !== userId) rejectLine(409, "account_mismatch");
+    if (account && await staffAccountOn(c, userId)) rejectLine(409, "staff_account", await joinCompanyOn(c, f.org_id));
     if (await hereAlreadyOn(c, f, userId)) await refuseToCompany();
     await c.query("UPDATE contacts SET user_id=$3 WHERE org_id=$1 AND id=$2 AND (user_id IS NULL OR user_id=$3)", [f.org_id, f.contact_id, userId]);
    }

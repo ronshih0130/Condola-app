@@ -123,6 +123,17 @@ export async function ownerCannotJoinOn(c: Client, f: LineFlow, userId: string |
  return userId !== null && hereAlreadyOn(c, f, userId);
 }
 
+/** Whoever is staff at any company sees only the staff pages (identity.ts: staff first, and no way to change it yet). Until there
+ * is one, a staff account doesn't join as a tenant or an owner. A paused colleague is staff again later. */
+export async function staffAccountOn(c: Client, userId: string): Promise<boolean> {
+ return (await c.query("SELECT 1 FROM org_members WHERE user_id=$1 AND status='active' LIMIT 1", [userId])).rowCount === 1;
+}
+/** The other way round: a tenant or an owner who became staff would lose their pages. Who is staff already loses nothing. */
+export async function losesPortalOn(c: Client, userId: string): Promise<boolean> {
+ return (await c.query("SELECT 1 FROM contacts WHERE user_id=$1 AND archived_at IS NULL AND (is_tenant OR is_owner) LIMIT 1", [userId])).rowCount === 1
+  && !await staffAccountOn(c, userId);
+}
+
 /** PLT-81-AC8 for staff: an account that was made once, that nobody has used and that holds nothing: no contact, and with it
  * no lease or ownership, no vendor link, no membership, at any company. Takes no lock, because the caller then asks the
  * sign-in service to write this very row. */

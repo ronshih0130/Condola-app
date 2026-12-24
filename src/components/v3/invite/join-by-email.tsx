@@ -113,9 +113,9 @@ export function JoinByEmail({ terms, css, look, locale, company, token, lineRetu
     {facts}
     {lineButton}
   </>;
-  else if (step === "company") body = <>
+  else if (step === "company" || step === "staff_account") body = <>
     {head}
-    <p style={{ margin: 0 }} role="status" data-testid="join-cannot">{copy.cannotJoin.replaceAll("{company}", () => company)}</p>
+    <p style={{ margin: 0 }} role="status" data-testid="join-cannot">{(step === "company" ? copy.cannotJoin : copy.staffAccount).replaceAll("{company}", () => company)}</p>
     {collectEmail ? <button className={css.txt} type="button" onClick={changeEmail} data-testid="join-change-email">{copy.change}</button> : null}
   </>;
   else {

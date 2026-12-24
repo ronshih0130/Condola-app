@@ -17,6 +17,8 @@ const zh = {
   hasAccount: "這個 Email 已經有租多啦帳號", existsHelp: "請輸入原本的密碼，登入並加入。",
   lineAccount: "這個帳號使用 LINE 登入，請改用 LINE 加入。", lineAccountContact: "這個帳號使用 LINE 登入，請聯絡{company}。",
   cannotJoin: "目前無法用這個 Email 加入，請聯絡{company}。",
+  staffAccount: "這個 Email 是公司同事的帳號，目前無法同時以租客或屋主身分加入。請聯絡{company}，改用另一個 Email 邀請你。",
+  portalAccount: "這個 Email 已用於租客或屋主帳號，目前無法同時加入為同事。請聯絡{company}，改用另一個 Email 邀請你。",
 };
 const en: typeof zh = {
   mailSubject: "Your Condola verification code",
@@ -34,6 +36,8 @@ const en: typeof zh = {
   hasAccount: "This email already has a Condola account", existsHelp: "Please enter your existing password to sign in and join.",
   lineAccount: "You sign in to this account with LINE. Please join with LINE instead.", lineAccountContact: "You sign in to this account with LINE. Please contact {company}.",
   cannotJoin: "You can't join with this email right now. Please contact {company}.",
+  staffAccount: "This email belongs to a staff account, which can't also join as a tenant or owner yet. Please ask {company} to invite you at another email.",
+  portalAccount: "This email is already used for a tenant or owner account, which can't also join as staff yet. Please ask {company} to invite you at another email.",
 };
 export type JoinEmailCopy = typeof zh;
 export const joinEmailCopy = (locale: Locale): JoinEmailCopy => locale === "en" ? en : zh;
