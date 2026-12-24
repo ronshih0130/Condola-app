@@ -4,6 +4,9 @@ import { logServerError } from "./errors";
 import { withDepositRest, type tenantDepositRest } from "./mgt224-tenant-deposit";
 import { tenantVisitEnabledForOrg, tenantVisits } from "./b088-visit";
 import { timeLeadApplies, visitWhen } from "./b088-visit-rules";
+import { finishedRepairs, type FinishedRepair } from "./b090-finished-repairs";
+import { tenantSharedRepairs } from "./mgt204-shared-repairs";
+import { taipeiToday } from "./money";
 import { tenantRepairs } from "./queries";
 import { tenantHomeRead } from "./b090-tenant-home-reader";
 import { homeRepairs, lateBillNote, tenantHomeHeadline, tenantHomeWaiting, type HomeRepairStep, type TenantHomeHeadline } from "./b090-tenant-home-rules";
@@ -22,9 +25,9 @@ export type TenantHomeRepair = { id: string; title: string; step: HomeRepairStep
 export type TenantHomeView =
   | { state: "off" }
   | { state: "error" }
-  | { state: "ready"; headline: TenantHomeHeadline; detail?: TenantBillDetail; /** MGT-203-AC1 */ lateDay?: number; waiting: boolean; redo: boolean; currency: string; repairs: TenantHomeRepair[] };
+  | { state: "ready"; headline: TenantHomeHeadline; detail?: TenantBillDetail; /** MGT-203-AC1 */ lateDay?: number; waiting: boolean; redo: boolean; currency: string; repairs: TenantHomeRepair[]; /** Finished in the last 7 days. */ finished?: FinishedRepair[] };
 
-type Deps = { depositRest?: typeof tenantDepositRest; history?: typeof tenantPaymentHistory; read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
+type Deps = { shared?: typeof tenantSharedRepairs; today?: () => string; depositRest?: typeof tenantDepositRest; history?: typeof tenantPaymentHistory; read?: typeof tenantHomeRead; repairs?: typeof tenantRepairs; visits?: typeof tenantVisits; visitFlag?: typeof tenantVisitEnabledForOrg };
 
 export async function tenantHomeView(session: Session, leaseId: string, deps: Deps = {}): Promise<TenantHomeView> {
   // Share this request's gated history read between the redo check and the bill presentation.
@@ -42,7 +45,11 @@ export async function tenantHomeView(session: Session, leaseId: string, deps: De
     const headline = tenantHomeHeadline(home.bill, home.facts);
     const snapshot = current ?? await deps.history?.(session, leaseId, { view: "current", turn: true });
     const detail = snapshot && await withDepositRest(tenantBillDetail(home.bill, home.facts, snapshot, leaseId), session, leaseId, deps.depositRest);
-    const open = homeRepairs(await readRepairs(session, leaseId));
+    const own = await readRepairs(session, leaseId), open = homeRepairs(own);
+    // The roommates' finished repairs are extra: a failed read never takes the page down.
+    const shared = await (deps.shared ?? tenantSharedRepairs)(session, leaseId, false)
+      .catch(error => { logServerError("b090_tenant_home_shared", error); return []; });
+    const finished = finishedRepairs(own, shared, (deps.today ?? taipeiToday)(), session.locale);
     const visits = open.length && await (deps.visitFlag ?? tenantVisitEnabledForOrg)(session.orgId) ? await readVisits(session, leaseId, open.map(r => r.id)) : [];
     const repairs = open.map(r => {
       const v = visits.find(x => x.ticketId === r.id);
@@ -51,7 +58,7 @@ export async function tenantHomeView(session: Session, leaseId: string, deps: De
       return time ? { id: r.id, title: r.title, step: r.step, time } : { id: r.id, title: r.title, step: r.step };
     });
     const lateDay = lateBillNote(headline, home.facts);
-    return { state: "ready", headline, ...(detail && { detail }), ...(lateDay && { lateDay }), waiting: tenantHomeWaiting(headline, home.facts), redo: home.redo, currency: home.bill.currency, repairs };
+    return { state: "ready", headline, ...(detail && { detail }), ...(lateDay && { lateDay }), waiting: tenantHomeWaiting(headline, home.facts), redo: home.redo, currency: home.bill.currency, repairs, ...(finished.length && { finished }) };
   } catch (error) {
     logServerError("b090_tenant_home", error);
     return { state: "error" };
