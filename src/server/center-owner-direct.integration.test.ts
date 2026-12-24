@@ -389,7 +389,8 @@ test("B-010 CAP-M-35 / B-028: owner-direct confirmation composes with the payer-
         assert.equal(rows[0].actor_id,owner.userId);
         assert.equal(rows[0].principal_user_id,tenant.userId);
         assert.deepEqual(await delivery(id),[]);
-        assert.deepEqual(await handoff(id),[]);
+        // Spec-Change: PLT-55 (CoS 12/23): the owner's own bell line about the report, without a message. Still nothing for the payer.
+        assert.deepEqual(await handoff(id),[{kind:"owner_payment_reported",persona:"owner",contact_id:ownerContact,principal_id:owner.userId,status:null,notification_id:null,email_attempt_id:null}]);
       });
       assert.deepEqual(await snapshot(id),before);
       for (const actor of [otherOwner,nonCollecting.session,tenant]) {

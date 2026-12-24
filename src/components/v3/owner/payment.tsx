@@ -8,7 +8,7 @@ import { mgt226Copy } from "../../../i18n/lanes/brand-v3-mgt226";
 import { ownerConfirmPaymentAction, ownerRejectPaymentAction, ownerSamePaymentAction } from "../../../server/b062-owner-payment-actions";
 import type { ownerPendingPayments } from "../../../server/b062-owner-payments";
 import { moneyLabel } from "../../../server/format";
-import { ownerPaymentCopy, ownerPaymentMonth } from "../../../i18n/lanes/brand-v3-owner-payment";
+import { ownerPaymentCopy, ownerPaymentMonth, ownerPaymentPeriod, ownerPaymentWords } from "../../../i18n/lanes/brand-v3-owner-payment";
 import type { Locale } from "../../../i18n";
 
 export type PaymentState = Awaited<ReturnType<typeof ownerPendingPayments>>;
@@ -16,16 +16,12 @@ export type PaymentRow = Extract<PaymentState, {state: "ready"}>["rows"][number]
 export const paymentHref = (id: string) => "/o?payment=" + encodeURIComponent(id);
 const amount = (row: PaymentRow, value = row.amountMinor, locale: Locale = "zh-TW") => moneyLabel(value, row.currency, locale);
 export function paymentMonths(row: PaymentRow, locale: Locale = "zh-TW") {
-  const months = row.preview?.plan.map(p => p.periodStart).filter((p): p is string => Boolean(p)) ?? [];
-  if (!months.length) return "—";
-  const first = Number(months[0].slice(5, 7));
-  const last = Number(months[months.length - 1].slice(5, 7));
-  return first === last ? ownerPaymentMonth(first, locale) : ownerPaymentMonth(first, locale) + "–" + ownerPaymentMonth(last, locale);
+  return ownerPaymentPeriod(row.preview?.plan.map(p => p.periodStart).filter((p): p is string => Boolean(p)) ?? [], locale);
 }
 export function PaymentRows({ rows, locale = "zh-TW" }: { rows: PaymentRow[]; locale?: Locale }) {
   const copy = ownerPaymentCopy(locale);
   return <ul className="owner-estimates">{rows.map(row => <li key={row.id}>
-    <div><b>{copy.row(row.property, paymentMonths(row, locale), amount(row, row.amountMinor, locale))}</b><div className="owner-badges"><span>{copy.pending}</span></div></div>
+    <div><b>{ownerPaymentWords(locale, Boolean(row.moreThanRent)).row(row.property, paymentMonths(row, locale), amount(row, row.amountMinor, locale))}</b><div className="owner-badges"><span>{copy.pending}</span></div></div>
     <Link className="owner-action" href={paymentHref(row.id)}>{copy.confirm}</Link>
   </li>)}</ul>;
 }
@@ -91,7 +87,7 @@ export function PaymentDrawer({ row, onClose, onDone, locale = "zh-TW" }: {
   const toReject = <button className="owner-action owner-text" disabled={busy || blocked} onClick={() => { setReject(true); setMessage(""); }}>{copy.reject}</button>;
   return <dialog ref={dialog} className="owner-estimate-panel" aria-labelledby={title}
     onCancel={e => { e.preventDefault(); if (!inFlight.current) onClose(); }}>
-    <h2 id={title}>{reject ? copy.rejectTitle : question && same ? words.sameTitle : copy.title}</h2>
+    <h2 id={title}>{reject ? copy.rejectTitle : question && same ? words.sameTitle : ownerPaymentWords(locale, Boolean(row?.moreThanRent)).title}</h2>
     {row && question && !reject ? <>
       {!same && <p data-testid="recorded-question">{words.question}</p>}
       <dl><dt>{words.report}</dt><dd>{words.transferred(amount(row, row.amountMinor, locale), row.paidOn)}</dd></dl>
@@ -106,11 +102,11 @@ export function PaymentDrawer({ row, onClose, onDone, locale = "zh-TW" }: {
         {toReject}{cancel}
       </>}
     </> : row ? <>
-      {!reject && <p>{copy.lead(paymentMonths(row, locale), amount(row, row.amountMinor, locale))}</p>}
+      {!reject && <p>{ownerPaymentWords(locale, Boolean(row.moreThanRent)).lead(paymentMonths(row, locale), amount(row, row.amountMinor, locale))}</p>}
       <dl><dt>{copy.amount}</dt><dd>{amount(row, row.amountMinor, locale)}</dd><dt>{copy.paidOn}</dt><dd>{row.paidOn}</dd><dt>{copy.last5}</dt><dd>{row.last5 ?? "—"}</dd></dl>
       {!reject && (plan.length > 1 || plan.some(p => p.status === "partially_paid")) && <section>
         <h3>{copy.allocation}</h3><dl>{plan.map(p => <React.Fragment key={p.invoiceId}>
-          <dt>{copy.monthRent(p.periodStart ? ownerPaymentMonth(Number(p.periodStart.slice(5, 7)), locale) : "—")}</dt>
+          <dt>{ownerPaymentWords(locale, Boolean(row.moreThanRent?.includes(p.invoiceId))).monthRent(p.periodStart ? ownerPaymentMonth(Number(p.periodStart.slice(5, 7)), locale) : "—")}</dt>
           <dd>{amount(row, p.amountMinor, locale)}　{p.status === "paid" ? copy.paid : copy.partial}
             {p.status === "partially_paid" && <div>{copy.remaining(amount(row, p.remainingMinor, locale))}</div>}</dd>
         </React.Fragment>)}</dl></section>}
