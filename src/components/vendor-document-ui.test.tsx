@@ -56,7 +56,8 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['{visit||visitNotice?<>', '{visit?<>'],
     // Spec-Change: PLT-55-AC16, AC16c. The visit card, the estimate and the vendor's job also say what wasn't sent by LINE; v3 only.
     ['import { approvalLineNotes, reopenedLineNotes, visitLineNote } from "@/server/line/staff-note";\n', ''],
-    ['  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id)\n    : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;\n', ''],
+    // Spec-Change: PLT-55-AC16a (VEN-33). A vendor who wasn't told that the time is confirmed gets the same place.
+    ['  // PLT-55-AC16a: the tenant who doesn\'t know the agreed time, else the vendor.\n  const lineNote = visit?.state === "agreed" ? await visitLineNote(session, ticket.id) ?? await visitLineNote(session, ticket.id, "confirmed")\n    : visit?.state === "question" ? await visitLineNote(session, ticket.id, "question") : undefined;\n', ''],
     ['  const reopenedNotes = relay && canWrite && dispatch?.job ? await reopenedLineNotes(session, ticket.id) : [];\n', ''],
     ['  const approvalNotes = estimates?.state === "ready" && estimates.rows.some(row => row.isCurrent && row.state === "pending_approval")\n    ? await approvalLineNotes(session, ticket.id) : [];\n', ''],
     [' estimates={estimates} lineNotes={approvalNotes} />', ' estimates={estimates} />'],

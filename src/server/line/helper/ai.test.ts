@@ -9,7 +9,6 @@ import { AI_CHECK_LIST, judge, nextStep } from "./ai-check-list";
 import { aiRequest, createAiExtract, HELPER_AI_KEY, mostNano, type AiDeps } from "./ai-extract";
 import type { AiSpend, AiUsage } from "./ai-spend";
 import { forAi, saidFields, textForAi } from "./ai-text";
-import { findDanger } from "./danger";
 import { NO_FIELDS, type RepairContext } from "./extract";
 import { createHelperResponder } from "./respond";
 import type { HelperDraft, HelperStore } from "./store";
@@ -210,7 +209,7 @@ const say = (text: string, userId = ron) => ({ webhookEventId: `e-${++serial}`, 
 function group(m: ReturnType<typeof model>, spend = counter().spend, draft: HelperDraft | null = null, log: (code: string) => void = () => {}) {
   let tenant = "", confirms = 0;
   const refuse = async () => assert.fail("not expected");
-  const store: HelperStore = { greet: refuse, joined: refuse, parted: refuse, speaker: async () => "staff", redeem: refuse, saveUrgent: async () => true, left: refuse, noticeRound: async () => 0, told: refuse, presented: async () => true, unclear: async () => true, gone: refuse, answer: refuse,
+  const store: HelperStore = { greet: refuse, joined: refuse, parted: refuse, speaker: async () => "staff", redeem: refuse, left: refuse, noticeRound: async () => 0, told: refuse, presented: async () => true, unclear: async () => true, gone: refuse, answer: refuse,
     context: async () => ({ setupId: "22222222-2222-4222-8222-222222222222", orgId: org, company: "範例物業", phone: "", isTenant: false }), entry: async () => ({ mode: "unified", liffId: "1234567890-local" }),
     turn: async (_c, _g, person) => { tenant ||= person; return person === tenant ? { place: "範例公寓 3A", reads: true, tell: false, draft } : null; },
     begin: async (_c, _g, _p, _m, text) => ({ id: "d", version: 1, text, replaced: false }), show: async () => true, press: async () => null, drop: async () => true, sayOnce: async () => true,
@@ -231,16 +230,11 @@ test("PLT-42 in the group: the outgoing request has no LINE id, name, company, p
   assert.equal(m.sent.length, 1); assert.equal(g.confirms(), 0);
   assert.equal(await g.run(say("大家好")), "[]"); assert.equal(m.sent.length, 1, "ordinary talk is not read");
 });
-test("PLT-42 in the group: every failure ends in the approved button, and danger words never wait for the model", async () => {
+test("PLT-42 in the group: every failure ends in the approved button", async () => {
   for (const reply of [{ stop: "refusal" }, { text: "?" }, { hang: true }, { status: 500 }] as Reply[])
     assert.match(await group(model(reply)).run(say("冷氣不冷")), /要建立報修嗎？.*建立報修/);
   for (const reserve of [async () => null, async () => { throw new Error("down"); }])
     assert.match(await group(model(says({})), counter({ reserve }).spend).run(say("冷氣不冷")), /要建立報修嗎？.*建立報修/);
-  for (const word of ["瓦斯味", "一氧化碳", "觸電", "有人受傷", "漏電", "冒煙", "淹水", "漏水漏到插座"]) {
-    const m = model({ throws: new Error("off") });
-    assert.ok((await group(m, counter({ reserve: async () => assert.fail("no counter for danger") }).spend).run(say(`冷氣壞了，${word}`))).includes("急件已建立，等待管理方接手。"), word);
-    assert.equal(m.sent.length, 0);
-  }
 });
 
 // https://platform.claude.com/docs/en/api/errors: a limit set in the Console, the account's own monthly cap, and a billing problem.
@@ -250,7 +244,7 @@ const SPENT: [Reply, number][] = [
   [{ status: 429, error: { type: "rate_limit_error", message: "You have reached your API usage limits: private detail", details: { error_code: "enforced_spend_limit_reached" } } }, 2],
   [{ status: 402, error: { type: "billing_error", message: "private detail" } }, 1],
 ];
-test("PLT-42-AC1 the money at the API is used up: the approved button at once, no draft, nothing about money, danger words still answered", async () => {
+test("PLT-42-AC1 the money at the API is used up: the approved button at once, no draft, nothing about money", async () => {
   const asked: HelperDraft = { id: "33333333-3333-4333-8333-333333333333", version: 2, state: "ask_time", fields: { ...NO_FIELDS, item: "冷氣", symptom: "不冷" }, presented: false, hasMessage: true };
   for (const [reply, calls] of SPENT) for (const [draft, text] of [[null, "冷氣不冷"], [asked, "看你們方便"]] as const) {
     const logs: string[] = [], m = model(reply), g = group(m, counter().spend, draft, code => { logs.push(code); });
@@ -259,8 +253,6 @@ test("PLT-42-AC1 the money at the API is used up: the approved button at once, n
     assert.doesNotMatch(said, /private detail|limit|額度|費用|US\$|為你建立此筆報修/);
     assert.equal(m.sent.length, calls, "at most one retry"); assert.equal(g.confirms(), 0);
     assert.deepEqual(logs, Array(calls).fill("http_error"), "a code only");
-    assert.match(await g.run(say("冷氣壞了，有瓦斯味")), /急件已建立/);
-    assert.equal(m.sent.length, calls, "danger words make no call");
   }
 });
 
@@ -270,17 +262,16 @@ test("PLT-42 several messages in one delivery share one reading time; after it t
   assert.match(JSON.stringify((await g.helper.answer(say("冷氣不冷"), channel, true, performance.now() + 5_000)).messages), /你什麼時候在家/);
   const until: (number | undefined)[] = [], begin = performance.now();
   await answerEvents([say("一"), say("二"), say("三")].map(e => ({ e, fresh: true })), channel, { transport: { reply: async () => ({ status: "accepted" }) },
-    helper: { urgent: () => false, answer: async (_e, _c, _f, readBy) => { until.push(readBy); return { messages: [] }; } } });
+    helper: { answer: async (_e, _c, _f, readBy) => { until.push(readBy); return { messages: [] }; } } });
   assert.equal(until.length, 3); assert.equal(new Set(until).size, 1, "the webhook gives every event the same end");
   assert.ok(until[0]! > begin && until[0]! <= performance.now() + 15_000);
 });
 
 // ---- The made-up list ----
-test("PLT-42 check 6: at least 30 made-up messages, each with an expected result, no danger word, nothing private", () => {
+test("PLT-42 check 6: at least 30 made-up messages, each with an expected result, nothing private", () => {
   assert.ok(AI_CHECK_LIST.length >= 30);
   assert.equal(new Set(AI_CHECK_LIST.map(one => one.text)).size, AI_CHECK_LIST.length);
   for (const one of AI_CHECK_LIST) {
-    assert.equal(findDanger(one.text), null, one.text);
     for (const key of ["item", "symptom", "started"] as const) if (one.want[key]) assert.match(textForAi(one.text) ?? "", one.want[key], `${one.text}: ${key} must be in the message`);
   }
   const unclear = AI_CHECK_LIST.filter(one => !one.want.symptom && !one.want.slots);
@@ -291,7 +282,7 @@ test("PLT-42 check 6: at least 30 made-up messages, each with an expected result
   // PLT-78-AC8: at least ten everyday sentences whose only right answer is silence, and they get here by an added word only.
   const quiet = AI_CHECK_LIST.filter(one => one.quiet); assert.ok(quiet.length >= 10);
   for (const one of quiet) {
-    assert.equal(startsRepair(one.text), "maybe", one.text); assert.equal(findDanger(one.text), null, one.text);
+    assert.equal(startsRepair(one.text), "maybe", one.text);
     assert.equal(nextStep(one.question, { status: "ok", fields: { item: "車子", symptom: "卡住", started: null, slots: [] } }, one.text), "silent", one.text);
     assert.notEqual(nextStep(one.question, { status: "unclear", broken: true }, one.text), "silent", one.text);
   }

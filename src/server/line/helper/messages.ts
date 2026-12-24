@@ -22,17 +22,6 @@ export function cardMessage(lines: string[], buttons: LineReplyAction[], styles?
   };
 }
 
-/** One line of plain text that LINE cannot refuse: no control characters, no half character. */
-const plain = (text: string, max: number) => [...text.replace(/\p{C}/gu, " ").trim()].slice(0, max).join("");
-/**
- * PLT-65-AC1, amended 2026-12-23: one sentence and no question. Who to contact follows only where the sentence asks for it. Text messages only:
- * LINE refuses a whole reply when one message in it is invalid, and its documents do not say that the reply token still works after that.
- */
-export function dangerMessages(company: { name: string; phone: string }, urgent: "saved" | "failed" | "unknown"): LineReplyMessage[] {
-  if (urgent === "saved") return [textMessage(copy.urgentSaved)];
-  const contact = [plain(company.name, 200), plain(company.phone, 60)].filter(Boolean).join(" ");
-  return [textMessage(urgent === "failed" ? copy.urgentFailed : copy.dangerContact), ...(contact ? [textMessage(contact)] : [])];
-}
 export const joinMessages = () => [textMessage(copy.joined, copy.aiNotice)];
 /** The notice alone, in a group that is already set up. Whoever sends it, or setUpMessages, also notes that LINE took it (`store.told`). */
 export const aiNoticeMessages = () => [textMessage(copy.hello, copy.aiNotice, copy.setUpVisible)];

@@ -18,6 +18,11 @@ import { loadVendorJob } from "@/server/vendor-repair";
 import { resolveVendorJobState } from "@/server/vendor-job";
 import { requestPrefs } from "@/server/session";
 import { vendorLineEntryEnabled } from "@/server/line/vendor-entry";
+import { vendorJobLine } from "@/server/line/vendor-connect";
+import { VendorLineDone, VendorLineSection } from "@/components/v3/vendor/line-connect";
+import { vendorLineReturn } from "@/lib/vendor-line-return";
+import { cookieName, SESSION_COOKIE } from "@/lib/cookie-names";
+import { cookies } from "next/headers";
 import { loadVendorCase, vendorCaseReportReady, vendorCaseStage } from "@/server/b105-vendor-case";
 import { VendorCaseView } from "@/components/v3/vendor/vendor-case";
 import { b066CaseProps } from "@/server/b066-estimate-versions";
@@ -32,7 +37,7 @@ export default async function VendorJobPage({
   searchParams,
 }: {
   params: Promise<{ token: string }>;
-  searchParams: Promise<{ error?: string; visit?: string }>;
+  searchParams: Promise<{ error?: string; visit?: string; line?: string }>;
 }) {
   const v2 = brandV2Enabled();
   const { token } = await params;
@@ -76,14 +81,21 @@ export default async function VendorJobPage({
     // After a reopen neither does anything until the tenant has chosen again (VEN-29-AC6).
     const reopenCanSchedule = stage === "open" && !!reopened && !visitRead.waits && (visit?.choice === "home" && visit.blocker === null ||
       !!await vendorTenantPhone(token).catch(() => null));
+    // VEN-33: read only where it can show. A connected vendor finds 「通知設定」 on a new job as well.
+    const showLine = await vendorLineEntryEnabled(token, true);
+    const lineReturned = vendorLineReturn(query.line);
+    const line = stage === "accept" || stage === "open" || stage === "owner_wait"
+      ? await vendorJobLine(token, (await cookies()).get(cookieName(SESSION_COOKIE))?.value, lineReturned === "connected") : { state: "none" as const };
+    const lineSection = <VendorLineSection locale={prefs.locale} token={token} company={tokenBrand.company} line={line} offer={showLine}
+      accepted={stage === "open" || stage === "owner_wait"} returned={lineReturned} failed={t("i_vendor_line_failed")} />;
     const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading} sharedDescription={job.description}
       dispatch={job.vendorLink.capability === "write" && (stage === "accept" || stage === "open" || stage === "owner_wait")
         ? { address: job.address, contactWindow: job.window, status: t(statusKey(tokenBrand.status)) } : undefined}
       company={vendorCase.value.company} stage={stage} presetDate={null}
       proxy={vendorCase.value.proxy} scheduledOn={vendorCase.value.scheduledOn} ownerWaitVersion={vendorCase.value.ownerWaitVersion}
-      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={(stage === "open" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit==="sent"} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
+      estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={(stage === "open" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit==="sent"} lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
       company="" stage="unavailable" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} />;
-    const caseMatch = await vendorLineEntryEnabled(token, true) ? <VendorLineMatchEntry token={token} /> : null;
+    const caseMatch = showLine ? <VendorLineMatchEntry token={token} /> : null;
     return <VendorTokenShell locale={prefs.locale} context={tokenBrand} notificationHref={`/v/${encodeURIComponent(token)}/notifications`}
       loginEntry={caseMatch} title="" address="" window="" status=""
       reported={false} canReport={false} caseView={caseView}>{null}</VendorTokenShell>;

@@ -59,7 +59,7 @@ export function VendorTokenShell({ locale, context, title, address, window, stat
       <div className="v-token-existing" id={reportId} tabIndex={-1}>{children}</div>
       </>}
     </main>
-    {/* MGT-206-AC5: with vendor accounts off there is nothing to sign in to, so the link has no tabs. */}
-    {context.accounts && !notificationOnly ? <VendorTokenTabs locale={locale} notificationHref={notificationHref} loginEntry={loginEntry} /> : null}
+    {/* MGT-206-AC5, VEN-33-AC4: with vendor accounts or the workbench off there is nothing to sign in to, so the link has no tabs. */}
+    {context.accounts && context.workbench !== false && !notificationOnly ? <VendorTokenTabs locale={locale} notificationHref={notificationHref} loginEntry={loginEntry} /> : null}
   </div>;
 }
