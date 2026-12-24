@@ -187,6 +187,17 @@ test("a reading below the billed one, and the price check, say how to go on", as
   assert.match(renderToStaticMarkup(<ReadingRefusal locale="en" error="errors.utilityLower" billed={null} unit={null} />), /so this month&#x27;s electricity is 0\./);
 });
 
+test("an empty field is named, never 「請輸入金額」", async () => {
+  const asks = async (row: { prev: string; curr: string } | null, rate: string) => text((await page(view({ typed: row ? { [ROOM]: row } : {} }), { error: "errors.amount", unit: UNIT, rate })).match(/data-testid="utility-incomplete".*?<\/div>|<p role="alert"[^>]*data-testid="utility-empty">.*?<\/p>|<b>banner [^<]*<\/b>/)![0]);
+  assert.match(await asks({ prev: "", curr: "1170" }, "4"), /請填寫上期度數。/);
+  assert.match(await asks({ prev: "1100", curr: "" }, "4"), /請填寫本期度數。/);
+  assert.match(await asks({ prev: "", curr: "" }, "4"), /請填寫上期度數。/);
+  assert.match(await asks({ prev: "1100", curr: "1170" }, ""), /每度電價未完成/);
+  assert.match(await asks({ prev: "1100", curr: "1170" }, "4"), /banner errors.amount/, "nothing is empty: what is wrong isn't known here");
+  const html = await page(view({ typed: { [ROOM]: { prev: "", curr: "1170" } } }), { error: "errors.amount", unit: UNIT, rate: "4" });
+  assert.ok(html.indexOf('data-testid="kwh-prev-A"') < html.indexOf('data-testid="utility-empty"') && html.indexOf('data-testid="utility-empty"') < html.indexOf('data-testid="kwh-curr-A"'), "right below the field that is empty");
+});
+
 test("outside 3.0 the page is as before", async () => {
   const html = await page(null, { error: "errors.utilityState", rate: "9" });
   assert.match(html, /banner errors\.utilityState/);
