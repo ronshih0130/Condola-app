@@ -31,6 +31,7 @@ const REVIEWED: Record<string, [count: number, why: string]> = {
   "src/server/b041-account-context.ts": [2, "reads, and switches the company of a session"],
   "src/server/esign/line-identity.ts": [1, "the signer's LINE identity"],
   "src/server/id-docs.ts": [1, "the watermarked copy of an ID photo"],
+  "src/server/join-code.ts": [1, "the code sent by Email before somebody joins; the join itself is in auth.ts"],
   "src/server/move-out-notice.ts": [1, "a move-out notice on a lease"],
   "src/server/onboarding-progress.ts": [2, "the setup steps of a company"],
   "src/server/partners.ts": [1, "the number of partner prices"],
