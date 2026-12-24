@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { B062_HOST_BASE, B062_HOST_EDITS, withoutB062HostEdits, M176_OWNER_LAYOUT_EDITS, OWNER_MAIL_LAYOUT_EDITS, withoutM176OwnerLayoutEdits, withoutOwnerMailLayoutEdits } from "./b062-owner-overview-reviewed-edits";
+import { B062_HOST_BASE, B062_HOST_EDITS, withoutB062HostEdits, M176_OWNER_LAYOUT_EDITS, OWNER_MAIL_LAYOUT_EDITS, withoutM176OwnerLayoutEdits, withoutOwnerMailLayoutEdits, OWNER_PAYMENT_LINK_LAYOUT_EDITS, withoutOwnerPaymentLinkLayoutEdits } from "./b062-owner-overview-reviewed-edits";
 import { createRequire } from "node:module";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -261,7 +261,13 @@ test("CSS: its own file, every rule scoped to html[data-brand=v2][data-brand-v3]
 
 test("host files: /o layout and /o page differ from origin/main only by the reviewed B-062 edits, each exactly once", () => {
   for (const file of Object.keys(B062_HOST_EDITS)) {
-    const source = readFileSync(file, "utf8"), isLayout = file === "src/app/o/layout.tsx";
+    const host = readFileSync(file, "utf8"), isLayout = file === "src/app/o/layout.tsx";
+    // Spec-Change: PLT-55-AC8 — prove each edit for the reminder's payment the same way, before the others.
+    if (isLayout) for (const [, added] of OWNER_PAYMENT_LINK_LAYOUT_EDITS) {
+      assert.throws(() => withoutOwnerPaymentLinkLayoutEdits(host.replace(added, "")), /exactly once/);
+      assert.throws(() => withoutOwnerPaymentLinkLayoutEdits(host + added), /exactly once/);
+    }
+    const source = isLayout ? withoutOwnerPaymentLinkLayoutEdits(host) : host;
     // Spec-Change: OWN-37-AC1 — prove each signing-mail edit the same way; the proofs below run on the source without them.
     if (isLayout) for (const [, added] of OWNER_MAIL_LAYOUT_EDITS) {
       assert.throws(() => withoutOwnerMailLayoutEdits(source.replace(added, "")), /exactly once/);
@@ -286,7 +292,7 @@ test("host files: /o layout and /o page differ from origin/main only by the revi
   // The layout branch sits after consent and before the first data read (B-071 S2 order).
   const layout = readFileSync("src/app/o/layout.tsx", "utf8");
   const at = (needle: string) => layout.indexOf(needle);
-  // Spec-Change: OWN-37-AC1 — consent returns to an earlier signing mail's target when there is one.
-  assert.ok(at('await requireCurrentConsent(session, "page", mail || path || "/o");') < at("if (await ownerOverviewLayoutBypass(session.orgId, path)) return children;"));
+  // Spec-Change: OWN-37-AC1 / PLT-55-AC8 — consent returns to an earlier signing mail's target or a reminder's payment when there is one.
+  assert.ok(at('await requireCurrentConsent(session, "page", kept || path || "/o");') < at("if (await ownerOverviewLayoutBypass(session.orgId, path)) return children;"));
   assert.ok(at("if (await ownerOverviewLayoutBypass(session.orgId, path)) return children;") < at("await ownerPropertyNames(session)"));
 });

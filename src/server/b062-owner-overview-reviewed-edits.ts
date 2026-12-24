@@ -46,6 +46,23 @@ export function withoutOwnerMailLayoutEdits(text: string): string {
   }, text);
 }
 
+// Spec-Change: PLT-55-AC8 — reverse the exact edits that keep the reminder's payment, before the same proof.
+export const OWNER_PAYMENT_LINK_LAYOUT_EDITS = [
+  ["", "import { ownerPaymentLink } from \"@/lib/pay-link\";\n"],
+  ["  if (mail && !await readSession()) redirect(`/login?next=${encodeURIComponent(mail)}`);\n",
+    `  // So does a reminder's link to the payment to be confirmed.
+  const kept = mail || ownerPaymentLink(request.get("x-pay-link"));
+  if (kept && !await readSession()) redirect(\`/login?next=\${encodeURIComponent(kept)}\`);
+`],
+  ["mail || path || \"/o\"", "kept || path || \"/o\""],
+] as const;
+export function withoutOwnerPaymentLinkLayoutEdits(text: string): string {
+  return OWNER_PAYMENT_LINK_LAYOUT_EDITS.reduce((out, [before, after]) => {
+    if (out.split(after).length - 1 !== 1) throw new Error("PLT-55 host edit must apply exactly once");
+    return out.replace(after, () => before);
+  }, text);
+}
+
 export const B062_HOST_BASE = "135bb2ea8da6cdfb2a2e280b0e9f440f070bbdda";
 export const B062_HOST_EDITS: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
   "src/app/o/layout.tsx": [

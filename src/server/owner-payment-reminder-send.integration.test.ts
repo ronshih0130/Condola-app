@@ -1,11 +1,12 @@
 // OPR-AC1–AC6 / RD-08: normal B-137 entrypoint with disposable data only.
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { Client } from "pg";
 import { decisionSession, selectOwnerAccount, setOwnerPaymentFlags, syntheticOwner } from "./b062-owner-payments.test.fixture";
 import { prepareScreenshot, uploadScreenshot } from "./b086-screenshots";
 import { changeTenantReport } from "./b117-report-change";
+import { ownerPendingPayments } from "./b062-owner-payments";
 import { confirmPayment, recordPayment, rejectPayment } from "./domain";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
@@ -13,6 +14,9 @@ import { providerUserHash } from "./line/identity-hash";
 import { dispatchLinePush } from "./line/quota";
 import { createLiveLineTransport } from "./line/live-transport";
 import { linePushRunners, noRecipientResolver, runLinePushes } from "./line/push-runner";
+import { parseLiffSelectors } from "./line/liff-url";
+import { createLineFlow, exchangeLineSession, randomProof } from "./line/login-link";
+import { lineHash } from "./line/login-token";
 import { createLineRecipientResolver, rememberVerifiedRecipientOn } from "./line/recipient";
 import type { LineRecipientResolver } from "./line/rent-pushes";
 import { createCapturedLineTransport, type PushOutcome, type LineTransport } from "./line/transport";
@@ -105,6 +109,8 @@ async function one(sql: string, values: unknown[]) {
 async function bindOwner(owner: Owner, capture = true) {
   const subject = "U" + randomBytes(16).toString("hex");
   const orgId = owner.session.orgId;
+  // Somebody who has joined: their address is confirmed.
+  await db.query("UPDATE auth.users SET email_confirmed_at=coalesce(email_confirmed_at,now()) WHERE id=$1", [owner.session.userId]);
   const identity = await one(`INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona,friend_state)
     VALUES($1,$2,$3,'owner',true) RETURNING id`, [channel, providerUserHash(provider, subject, pepper), owner.session.userId]);
   const linkId = await one(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,is_friend,login_identity_id,
@@ -226,8 +232,9 @@ function assertPush(calls: Awaited<ReturnType<typeof run>>["calls"], destination
   assert.equal(call.request.channelId === channel, true, "OPR selected channel");
   assert.equal(call.request.headers["X-Line-Retry-Key"] === stageId, true, "OPR stable stage retry key");
   assert.equal(call.request.messages.length, 1, "OPR one message");
-  assert.equal(call.request.messages[0].text === `${sentence}\n開啟租多啦\n${site}/o?payment=${encodeURIComponent(payment)}`,
-    true, "OPR approved copy and absolute payment link");
+  // Spec-Change: PLT-55-AC8 — the link goes through LINE, for this company, to this payment. It was the page's own address.
+  assert.equal(call.request.messages[0].text === `${sentence}\n開啟租多啦\nhttps://liff.line.me/local-owner?${new URLSearchParams({ org: ORG_ID, next: `/o?payment=${payment}` })}`,
+    true, "OPR approved copy and the payment's link");
 }
 
 function requestWindow(t: TestContext, transport: Pick<LineTransport, "push" | "preparePush">) {
@@ -1420,4 +1427,140 @@ test("OPR-AC4 Gate b counts both stages and a real quota hold without touching t
   assert.equal(census.opr_switch_off, false);
   assert.equal(census.clear, false);
   assert.deepEqual(await stageAndQuotaSnapshot([f.payment]), before);
+});
+
+// PLT-55-AC8: where the message leads. The link that was really sent, pressed inside LINE, up to what the page shows.
+const lineSecret = randomBytes(32).toString("hex");
+const linkOf = (calls: Awaited<ReturnType<typeof run>>["calls"]) => {
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].method === "push");
+  return new URL(calls[0].request.messages[0].text!.split("\n").at(-1)!);
+};
+/** The one LINE page for all roles, as companies have it. Before an owner is connected: new channel settings forget the recipients. */
+async function oneEntry(on = true) {
+  await db.query("SELECT app.b033_liff_configure_unified($1,'1234567890-Shared')", [channel]);
+  await db.query("SELECT app.b033_channel_verify($1)", [channel]);
+  if (on) await setOwnerPaymentFlags(db, true, ["line_unified_entry"]);
+}
+/** LINE says who pressed; our own sign-in decides what they get. `token`: who was signed in here before. */
+async function press(link: URL, subject: string, token?: string) {
+  process.env.LINE_PLATFORM_ENABLED = "true";
+  const to = parseLiffSelectors(link.search);
+  assert.ok(to.kind === "portal");
+  const now = Math.floor(Date.now() / 1000), proof = { browser: randomProof(), csrf: randomProof() };
+  const claims = [{ alg: "HS256" }, { iss: "https://access.line.me", aud: "local-login", sub: subject, iat: now - 1, exp: now + 300 }]
+    .map(value => Buffer.from(JSON.stringify(value)).toString("base64url")).join(".");
+  const flow = await createLineFlow({ purpose: "login", orgId: to.org, persona: to.portal, returnPath: to.next }, proof);
+  const result = await exchangeLineSession(flow.flow, proof, `${claims}.${createHmac("sha256", lineSecret).update(claims).digest("base64url")}`,
+    async () => ({ secret: lineSecret, identityPepper: pepper, destination: "synthetic-bot" }), { ua: "synthetic", ip: null }, token ? { sessionToken: token } : {});
+  if (!("token" in result) || !result.token) return { result, next: undefined };
+  const user = (await db.query("SELECT user_id FROM auth_sessions WHERE token_hash=$1", [lineHash(result.token)])).rows[0].user_id as string;
+  return { result, user, org: result.orgId, next: result.next, token: result.token };
+}
+/** The rows that the page at `next` looks the payment up in. */
+async function shown(session: Awaited<ReturnType<typeof syntheticOwner>>["session"], orgId = session.orgId) {
+  const list = await ownerPendingPayments({ ...session, orgId, liveOrgId: orgId });
+  return list.state === "ready" ? list.rows.map(row => row.id) : list.state;
+}
+
+test("PLT-55-AC8: both messages open their payment through LINE, also after the terms", async () => {
+  await oneEntry();
+  const f = await fixture();
+  const next = `/o?payment=${f.payment}`, first = linkOf((await run()).calls);
+  await advanceToDay3(f.payment);
+  const second = linkOf((await run()).calls);
+  assert.equal(second.href, first.href);
+  assert.equal(first.href, `https://liff.line.me/1234567890-Shared?${new URLSearchParams({ portal: "owner", org: ORG_ID, next })}`);
+  const pressed = await press(first, f.binding!.subject);
+  assert.deepEqual([pressed.user, pressed.org, pressed.next], [f.owner.session.userId, ORG_ID, next]);
+  assert.deepEqual(await shown(f.owner.session), [f.payment]);
+  // The terms have to be accepted first: the payment waits behind them.
+  await db.query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source,recorded_at) SELECT user_id,accepted_at,'2020-01-01',privacy_version,source,clock_timestamp() FROM consents WHERE user_id=$1 LIMIT 1", [f.owner.session.userId]);
+  assert.equal((await press(first, f.binding!.subject)).next, `/consent/portal?next=${encodeURIComponent(next)}`);
+});
+
+test("PLT-55-AC8: an owner at two companies gets the payment's company, whichever was open", async () => {
+  await oneEntry();
+  const f = await fixture();
+  await db.query("INSERT INTO contacts(org_id,user_id,display_name,is_owner) VALUES($1,$2,'Synthetic owner',true)", [ORG2_ID, f.owner.session.userId]);
+  const link = linkOf((await run()).calls);
+  assert.equal(link.searchParams.get("org"), ORG_ID);
+  const before = await press(link, f.binding!.subject);
+  // Signed in already, with the other company open. There the payment isn't in the list, which the page reads as changed.
+  assert.deepEqual(await shown(f.owner.session, ORG2_ID), []);
+  const again = await press(link, f.binding!.subject, before.token);
+  assert.equal(again.org, ORG_ID);
+  assert.deepEqual(await shown(f.owner.session, again.org), [f.payment]);
+});
+
+test("PLT-55-AC8: the payment's id gives nobody anything", async () => {
+  await oneEntry();
+  const f = await fixture();
+  const link = linkOf((await run()).calls), next = `/o?payment=${f.payment}`;
+  // Another owner of this company, and a co-owner of this home who doesn't collect: signed in as themselves, without the payment.
+  const other = await syntheticOwner(db), coOwner = await syntheticOwner(db);
+  await db.query("UPDATE property_owners SET ownership_bp=5000 WHERE property_id=$1", [f.property]);
+  await db.query("INSERT INTO property_owners(org_id,property_id,owner_contact_id,ownership_bp,is_primary,effective_from) VALUES($1,$2,$3,5000,false,current_date-365)", [ORG_ID, f.property, coOwner.contact]);
+  for (const one of [other, coOwner]) {
+    const pressed = await press(link, (await bindOwner(one)).subject);
+    assert.deepEqual([pressed.user, pressed.org, pressed.next], [one.session.userId, ORG_ID, next]);
+    assert.deepEqual(await shown(one.session), []);
+  }
+  // An owner of another company, a tenant of this one and somebody unknown: not signed in at all.
+  const elsewhere = await bindOwner(await syntheticOwner(db, ORG2_ID)), tenant = "U" + randomBytes(16).toString("hex");
+  const identity = await one("INSERT INTO app.b033_line_identities(line_channel_id,provider_user_hash,user_id,persona) VALUES($1,$2,$3,'tenant') RETURNING id", [channel, providerUserHash(provider, tenant, pepper), f.payer.userId]);
+  await db.query(`INSERT INTO line_account_links(org_id,contact_id,line_channel_id,status,linked_at,login_identity_id,identity_verified_at,persona)
+    SELECT org_id,id,$3,'linked',now(),$4,now(),'tenant' FROM contacts WHERE org_id=$1 AND user_id=$2 AND is_tenant AND archived_at IS NULL
+      AND NOT EXISTS(SELECT 1 FROM line_account_links l WHERE l.contact_id=contacts.id AND l.unlinked_at IS NULL) LIMIT 1`, [ORG_ID, f.payer.userId, channel, identity]);
+  for (const subject of [elsewhere.subject, tenant, "U" + randomBytes(16).toString("hex")])
+    assert.deepEqual((await press(link, subject)).result, { action: "account_required" });
+  assert.equal(await shown({ ...f.payer }), "forbidden");
+});
+
+for (const action of ["confirmed", "withdrawn"] as const) test(`PLT-55-AC8: the payment is ${action} between the message and the press`, async () => {
+  await oneEntry();
+  const f = await fixture();
+  const link = linkOf((await run()).calls);
+  if (action === "confirmed") await confirmPayment(f.manager, f.payment, { proxyOwnerConfirmed: true, proxyOwnerContactId: f.owner.contact });
+  else assert.equal((await changeTenantReport(f.payer, { paymentId: f.payment, requestId: randomUUID(), kind: "withdraw" })).state, "changed");
+  // Signed in at the right company; the payment is gone from the list, so the page says that it has changed.
+  const pressed = await press(link, f.binding!.subject);
+  assert.deepEqual([pressed.org, pressed.next], [ORG_ID, `/o?payment=${f.payment}`]);
+  assert.deepEqual(await shown(f.owner.session), []);
+});
+
+test("PLT-55-AC8: an owner who has disconnected LINE gets no message, and an earlier link signs nobody in", async () => {
+  await oneEntry();
+  const f = await fixture();
+  const link = linkOf((await run()).calls);
+  await db.query("UPDATE line_account_links SET status='unlinked',unlinked_at=now(),notification_opt_in=false WHERE id=$1", [f.binding!.linkId]);
+  assert.deepEqual((await press(link, f.binding!.subject)).result, { action: "account_required" });
+  await advanceToDay3(f.payment);
+  assert.equal((await run()).calls.length, 0);
+  assert.equal((await stages(f.payment))[1].state, "suppressed");
+});
+
+test("PLT-55-AC8: an owner who hasn't joined yet gets no message", async () => {
+  await oneEntry();
+  const f = await fixture({ bind: false });
+  assert.equal((await run()).calls.length, 0);
+  assert.equal((await stages(f.payment))[0].state, "suppressed");
+});
+
+test("PLT-34-AC4: while the channel has no address for its LINE page the link is the page's own address", async () => {
+  const f = await fixture();
+  await setOwnerPaymentFlags(db, true, ["line_unified_entry"]);
+  assert.equal(linkOf((await run()).calls).href, `${site}/o?payment=${f.payment}`);
+});
+
+test("PLT-34-AC4: a link built before the LINE settings changed isn't sent; the next run builds it anew", async () => {
+  await oneEntry(false);
+  const f = await fixture();
+  const first = await run(async input => { await setOwnerPaymentFlags(db, true, ["line_unified_entry"]); return resolver(input); });
+  assert.equal(first.calls.length, 0);
+  const [stage] = await stages(f.payment);
+  assertDeferred(stage, "waits for the next run");
+  assert.deepEqual(await usage(), { pushed: 0, reserved: 0 });
+  await expireBackoff(stage.id);
+  assert.equal(linkOf((await run()).calls).pathname, "/1234567890-Shared");
 });

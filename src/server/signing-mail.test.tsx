@@ -154,13 +154,13 @@ test("TEN-63-AC3 signed out, then back in: the whole address with its query surv
 });
 
 /** The owner's shell. Everything after the redirect is another page's business, so reaching it is "stays". */
-async function ownerLayout(mail: string | null, state: { session?: unknown; consent?: boolean; v3?: boolean } = {}) {
+async function ownerLayout(mail: string | null, state: { session?: unknown; consent?: boolean; v3?: boolean; pay?: string } = {}) {
   const session = state.session === undefined ? { kind: "owner", orgId: "org", locale: "zh-TW" } : state.session;
   const any: unknown = new Proxy(() => undefined, { get: (_t, key) => key === "then" ? undefined : any });
   const source = readFileSync(new URL("app/o/layout.tsx", src), "utf8");
   const mocks = Object.fromEntries([...source.matchAll(/from "(@\/(?:server|components)\/[^"]+)"/g)].map(m => [m[1], any]));
   const { default: Layout } = load("app/o/layout.tsx", { ...mocks,
-    "next/navigation": { redirect }, "next/headers": { headers: async () => new Headers({ "x-pathname": ownerPage, ...(mail ? { "x-signing-mail": mail } : {}) }) },
+    "next/navigation": { redirect }, "next/headers": { headers: async () => new Headers({ "x-pathname": state.pay ? "/o" : ownerPage, ...(mail ? { "x-signing-mail": mail } : {}), ...(state.pay ? { "x-pay-link": state.pay } : {}) }) },
     "@/server/session": { readSession: async () => session, getSession: async () => session ?? redirect("/login") },
     "@/server/consent-gate": { requireCurrentConsent: async (_s: unknown, _m: unknown, next: string) => { if (state.consent === false) redirect(`/consent/portal?next=${encodeURIComponent(consentNextPath(next, "/o"))}`); } },
     "@/server/brand-v2": { brandV2EnabledForOrg: async () => false }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => state.v3 !== false },
@@ -239,4 +239,27 @@ test("a reminder's link leads nowhere else: another host, or the staff and owner
   for (const pay of ["https://evil.test", "//evil.test", "/\\evil.test", "\\\\evil.test", "/\tevil.test", "javascript:alert(1)"]) assert.equal(await layout(null, { session: null, pay }), "/login", pay);
   // Somebody else signs in on that device: staff and owners are sent to their own side, as from any tenant page.
   for (const kind of ["staff", "owner"]) assert.equal(await layout(null, { session: { kind, orgId: "org", locale: "zh-TW" }, pay: bill }), "/m", kind);
+});
+
+// And for the link in the owner's reminder, which names the payment to be confirmed.
+const paid = `/o?payment=${lease}`;
+test("PLT-55-AC8 the owner's reminder is passed on as one payment, and nothing else", () => {
+  assert.equal(payLink(paid), paid);
+  assert.equal(payLink(`/o?payment=${lease.toUpperCase()}`, { "x-pay-link": "https://evil.test" }), paid);
+  for (const address of ["/o", "/o?payment=", "/o?payment=1", "/o?payment=//evil.test", `${paid}&payment=${lease}`, `${paid}&next=/m`, `${paid}&paymentRecords=1`, `/o?Payment=${lease}`, `/o?payments=${lease}`, `${paid}%0a`,
+    `/o/statements?payment=${lease}`, `/t?payment=${lease}`, `/m?payment=${lease}`]) assert.equal(payLink(address, { "x-pay-link": "https://evil.test" }), null, address);
+});
+test("PLT-55-AC8 the owner's reminder keeps its payment when signed out and before the terms, and signing in leads there", async () => {
+  assert.equal(await ownerLayout(null, { session: null, pay: paid }), `/login?next=${encodeURIComponent(paid)}`);
+  assert.equal(await ownerLayout(null, { consent: false, pay: paid }), `/consent/portal?next=${encodeURIComponent(paid)}`);
+  assert.equal(await ownerLayout(null, { pay: paid }), "stays", "signed in: the page itself opens");
+  assert.equal(await signInWith(paid), sessionEntryPath(paid));
+  const entry = new URL(sessionEntryPath(paid), "https://app.test").searchParams.get("next")!;
+  assert.equal(consentGateTarget(buildStoredConsent("portal"), "portal", entry), null, "terms accepted: /auth/enter goes on to the payment");
+  const consent = new URL(consentGateTarget(null, "portal", entry)!, "https://app.test");
+  assert.equal(consentNextPath(consent.searchParams.get("next")!, "/o"), paid);
+});
+test("PLT-55-AC8 the owner's reminder leads nowhere else, whoever signs in on that device", async () => {
+  for (const pay of ["https://evil.test", "//evil.test", `//evil.test${paid}`, `${paid}&x=1`, `/o/statements?payment=${lease}`, bill, "/o", "?"]) assert.equal(await ownerLayout(null, { session: null, pay }), "/login", pay);
+  for (const kind of ["staff", "tenant"]) assert.equal(await ownerLayout(null, { session: { kind, orgId: "org", locale: "zh-TW" }, pay: paid }), "/m", kind);
 });

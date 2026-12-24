@@ -25,6 +25,8 @@ function handoffReturnPath(persona, value) {
  // PLT-78-AC4: the helper's sheet names one group and, for a card, one repair. The page asks the database who may see them.
  if (persona === "tenant" && path === "/t/repair/new" && (exact(["group"]) || exact(["group", "card"]) && id("card")) && id("group")) return value;
  if (persona === "owner" && path === "/o" && exact(["property", "ticket", "version"]) && id("property") && id("ticket") && id("version")) return value;
+ // PLT-55-AC8: the payment an owner is asked to confirm. The id is only asked for; the page reads it as this owner, in this company.
+ if (persona === "owner" && path === "/o" && exact(["payment"]) && id("payment")) return value;
  return null;
 }
 

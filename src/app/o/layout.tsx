@@ -19,6 +19,7 @@ import { ownerRulesAvailable } from "@/server/b094-owner-rules";
 import { ownerHomeV1EnabledForOrg, ownerOverviewLayoutBypass } from "@/server/b062-owner-overview";
 import { getSession, readSession } from "@/server/session";
 import { OWNER_SIGNING_MAIL_PATH, signingMailTarget } from "@/lib/signing-mail";
+import { ownerPaymentLink } from "@/lib/pay-link";
 
 export const dynamic = "force-dynamic";
 
@@ -26,12 +27,14 @@ export default async function OwnerLayout({ children }: { children: React.ReactN
   // OWN-37-AC1: a signing mail sent earlier (/o/leases/<lease>/esign?caseId&versionId) keeps its target through sign-in and consent.
   const request = await headers();
   const mail = signingMailTarget(request.get("x-signing-mail"), OWNER_SIGNING_MAIL_PATH);
-  if (mail && !await readSession()) redirect(`/login?next=${encodeURIComponent(mail)}`);
+  // So does a reminder's link to the payment to be confirmed.
+  const kept = mail || ownerPaymentLink(request.get("x-pay-link"));
+  if (kept && !await readSession()) redirect(`/login?next=${encodeURIComponent(kept)}`);
   const session = await getSession();
   const v2 = await brandV2EnabledForOrg(session.orgId);
   if (session.kind !== "owner") redirect("/m");
   const path = request.get("x-pathname") || "";
-  await requireCurrentConsent(session, "page", mail || path || "/o");
+  await requireCurrentConsent(session, "page", kept || path || "/o");
   // Whichever company is open: the route finds the signing's own company and asks that one's setting.
   if (mail) redirect(mail);
   // B-062 (B-071 S2 precedent): static 總覽 route identity before any layout data read; OFF → the page alone (its 404).

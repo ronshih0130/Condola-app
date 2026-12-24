@@ -46,6 +46,14 @@ test("PLT-55 a road with a number and a link never stand in a message; a buildin
   }
 });
 
+test("PLT-55 one real address (the Taipei City Hall's) stays out, however it is written; its road alone is a name", () => {
+  for (const label of ["臺北市信義區市府路1號", "台北市市府路１號", "市府路 1 號", "市府路1號3樓", "市府路1號之2", "市府路1-1號", "市府路 1", "市府路1F", "市府路，1號", "市府路·1", "市府路(1)", "市府路：1", "市府路/1", "市府路 #1", "市府路No.1", "市府路 no 1", "市府路第1號",
+    "市府路 B1", "市府路一號", "市府路壹號", "市府路 第一號", "市府路\u30001號", "市府路 1 號（市政大樓）", "市政大樓 市府路1號", "市政大樓 1號", "1 Shifu Road, Taipei", "No. 1, Shifu Rd.", "Shifu Rd No 1"]) {
+    assert.equal(ownerReminderPropertyLabel(label), null, label);
+  }
+  for (const label of ["市政大樓", "市府路", "市府路公寓 3A"]) assert.equal(ownerReminderPropertyLabel(label), label, label);
+});
+
 test("OPR-AC1/AC2 F15: reject address-like display labels", () => {
   for (const label of ["信義路五段7號3樓", "7號", "大安街１２", "２樓花園", "5巷", "3弄"]) {
     assert.equal(ownerReminderPropertyLabel(label), null, "OPR_ADDRESS_LABEL: address-like label must be suppressed");

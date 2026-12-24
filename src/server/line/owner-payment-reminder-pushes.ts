@@ -1,4 +1,5 @@
 import { b120Copy } from "@/i18n/b120-handoff";
+import { ownerPaymentPath } from "@/lib/pay-link";
 import { ownerPaymentReminderCopy } from "@/i18n/lanes/owner-payment-reminders";
 import { isUuid } from "../repair-rules";
 import { svc } from "../db";
@@ -7,15 +8,14 @@ import type { Client } from "pg";
 import { portalInviteOrigin } from "../portal-invite";
 import { readLineConfig, type LineEnv } from "./config";
 import { FIRST_RELEASE_LINE_DENIED, isFirstReleaseLineEvent } from "./first-release-events";
+import { handoffLiffUrl } from "./handoff-pushes";
 import { providerUserHash } from "./identity-hash";
+import type { LiffMode } from "./liff-url";
 import { liveLineTransportReady } from "./live-transport";
 import { submitOwnerReminderPush } from "./quota";
 import type { LineRecipientResolver } from "./rent-pushes";
 import type { LineTransport, PushRequest } from "./transport";
 
-// Match O-PAY's paymentHref(id) in src/components/v3/owner/payment.tsx.
-// Unify the helpers when both branches have landed.
-const OWNER_PAYMENT_PATH = "/o?payment=";
 const RENT = "月租金";
 type Stage = keyof typeof ownerPaymentReminderCopy["zh-TW"];
 type Claim = { stage_id: string; payment_id: string; owner_contact_id: string; stage: Stage; claim_id: string };
@@ -28,10 +28,10 @@ type Status = "sent" | "no_recipient" | "suppressed" | "retry" | "unknown";
 type Admission = "reserved" | "suppressed" | "no_recipient" | "retry";
 type Ready = Extract<Context, { status: "ready" }>;
 
-const NUMBER = "[0-9〇零一二三四五六七八九十百廿卅兩]+";
+const NUMBER = "[0-9〇零一二三四五六七八九十百廿卅兩壹貳貮參叁肆伍陸柒捌玖拾佰]+", BETWEEN = "[^\\p{L}\\p{N}]*";
 /** A road with a number, or a number that only an address has. 「光復大樓 3F」 is a name. */
 const ADDRESS = [
-  new RegExp(`(?:[路街巷弄段]|大道)[\\s,、-]*(?:[0-9]|${NUMBER}\\s*[段巷弄號樓之])`),
+  new RegExp(`(?:[路街巷弄段]|大道)${BETWEEN}(?:(?:no|第|[a-z])${BETWEEN})?(?:[0-9]|${NUMBER}\\s*[段巷弄號樓之])`, "iu"),
   /[0-9]\s*[段巷弄號樓]/,
   new RegExp(`${NUMBER}\\s*[巷弄]`),
   /^(?=.*[0-9]).*\b(?:road|rd|street|lane|alley|avenue|ave|boulevard|blvd|section)\b/i,
@@ -62,7 +62,7 @@ function reminderMonths({ month, months }: Ready): string | null {
 }
 
 /** Without a property when its label was refused. */
-function reminderMessage(context: Ready, property: string | null, paymentId: string, origin: string): string | null {
+function reminderMessage(context: Ready, property: string | null, url: string): string | null {
   const month = reminderMonths(context);
   if (!month || !/^[1-9][0-9]{0,19}$/.test(context.amountMinor)) return null;
   const template = ownerPaymentReminderCopy["zh-TW"][context.stage];
@@ -72,7 +72,16 @@ function reminderMessage(context: Ready, property: string | null, paymentId: str
     amount: new Intl.NumberFormat("zh-TW").format((BigInt(context.amountMinor) + BigInt(50)) / BigInt(100)),
   };
   const sentence = template.replace(/\{(month|amount)\}/g, (_, key: keyof typeof vars) => vars[key]);
-  return `${property ? `${property} ` : ""}${sentence}\n${b120Copy.open}\n${origin}${OWNER_PAYMENT_PATH}${encodeURIComponent(paymentId)}`;
+  return `${property ? `${property} ` : ""}${sentence}\n${b120Copy.open}\n${url}`;
+}
+
+/** Through LINE, which signs the owner in at the reminder's company and opens the payment. While this
+ * channel has no address for that LINE page: the page's own address, where the owner signs in. */
+async function paymentUrlOn(c: Client, orgId: string, channelId: string, paymentId: string, origin: string) {
+  const entry = (await c.query<{ channel_id: string; liff_id: string | null; mode: LiffMode }>(
+    "SELECT channel_id,liff_id,mode FROM app.b033_liff_entry_config($1,'owner')", [orgId])).rows[0];
+  const path = ownerPaymentPath(paymentId);
+  return entry?.channel_id === channelId && entry.liff_id ? handoffLiffUrl(entry.liff_id, orgId, path, "owner", entry.mode) : origin + path;
 }
 
 type Options = {
@@ -165,8 +174,12 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
       }
       claim = next.claim;
       const args = [orgId, claim.stage_id, claim.payment_id, claim.claim_id];
-      const context = await transaction(async c => (await c.query<{ context: Context }>(
-        "SELECT app.owner_payment_reminder_line_context($1,$2,$3,$4) AS context", args)).rows[0]?.context);
+      const paymentId = claim.payment_id;
+      const { context, url } = await transaction(async c => {
+        const context = (await c.query<{ context: Context }>(
+          "SELECT app.owner_payment_reminder_line_context($1,$2,$3,$4) AS context", args)).rows[0]?.context;
+        return { context, url: context?.status === "ready" ? await paymentUrlOn(c, orgId, context.channelId, paymentId, origin) : "" };
+      });
       if (!context || context.status !== "ready") {
         await finishRefusal(context?.status ?? "suppressed");
         return;
@@ -174,7 +187,7 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
       const property = ownerReminderPropertyLabel(context.propertyLabel);
       // The message still goes out, without the property.
       if (!property) console.warn("owner_payment_reminder_unsafe_property_label");
-      const message = reminderMessage(context, property, claim.payment_id, origin);
+      const message = reminderMessage(context, property, url);
       if (!message || context.contactId !== claim.owner_contact_id || context.stage !== claim.stage) {
         await finishRefusal("suppressed");
         return;
@@ -214,9 +227,13 @@ export async function runOwnerPaymentReminderPushes(orgId: string, options: Opti
         return;
       }
       // Final authorization and quota reservation follow all credential I/O.
-      const admission = await transaction(async c => (await c.query<{ status: Admission }>(
-        "SELECT app.owner_payment_reminder_line_reserve($1,$2,$3,$4,$5,$6) AS status",
-        [...args, context, readLineConfig(env).monthlyLimit])).rows[0]?.status);
+      const admission = await transaction(async c => {
+        // PLT-34-AC4: never send a link that was built for other LINE settings. The next run builds it anew.
+        if (await paymentUrlOn(c, orgId, context.channelId, paymentId, origin) !== url) return "retry";
+        return (await c.query<{ status: Admission }>(
+          "SELECT app.owner_payment_reminder_line_reserve($1,$2,$3,$4,$5,$6) AS status",
+          [...args, context, readLineConfig(env).monthlyLimit])).rows[0]?.status;
+      });
       if (admission !== "reserved") {
         await finishRefusal(admission ?? "suppressed");
         return;
