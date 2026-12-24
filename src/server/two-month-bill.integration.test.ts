@@ -181,10 +181,10 @@ test("T5: own meter, the tenant changes in the first month: both parts and the o
   const x = await home("submeter"), days = (Date.parse(BOTH.end) - Date.parse(BOTH.start)) / 86_400_000 + 1;
   await h.db.query("UPDATE leases SET status='ended', start_date=$2, end_date=$3, moved_out_on=$3 WHERE id=$1", [x.lease, `${addMonth(M1, -6)}-01`, addDays(first.start, 14)]);
   const following = await lease(x, addDays(first.start, 15));
-  const run = await register(x, BOTH, { pairs: [[0, 480], [0, 0]], bill: 6400 });
+  const run = await register(x, BOTH, { pairs: [[0, 8 * days], [0, 0]], bill: 6400 }); // 8 kWh a day at NT$5: 600 and 1,840 for 61 days, without rounding
   const lines = await rows<{ lease: string; amount: number }>("SELECT lease_id::text AS lease, amount_minor::int/100 AS amount FROM utility_allocation_lines WHERE run_id=$1 AND bearer='tenant'", [run]);
   const amount = Object.fromEntries(lines.map(line => [line.lease, line.amount]));
-  assert.deepEqual(amount, { [x.lease]: 2400 * 15 / days | 0, [following]: 2400 * (days - 15) / days | 0 });
+  assert.deepEqual(amount, { [x.lease]: 40 * 15, [following]: 40 * (days - 15) });
   assert.equal(await onBill(x, M3, following), amount[following], "the former tenant's part goes through 退租結算");
   assert.deepEqual(await deducted(x), [0, 6400, 0]);
 });
