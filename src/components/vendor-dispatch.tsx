@@ -9,7 +9,7 @@ import { vendorLinkCopy, vendorUnreachable } from "@/i18n/lanes/vendor-link";
 import { actionApproveVendorSharing } from "@/server/vendor-link-actions";
 import { VendorLinkField } from "./vendor-link-field";
 
-function vendorOption(vendor: VendorChoice, t: T) {
+export function vendorOption(vendor: VendorChoice, t: T) {
   const tradeKey = VENDOR_CATEGORY_KEY[vendor.trade as (typeof VENDOR_CATEGORIES)[number]];
   const trade = tradeKey ? t(tradeKey) : vendor.trade;
   const menu = vendorMenuLabel({ name: vendor.name, trade, lastOn: vendor.lastOn });

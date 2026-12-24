@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { StaffRepairV4, staffRepairTurn, type StaffRepairPropsV4 } from "../components/v4/staff-repair";
+import { VendorDispatch } from "../components/vendor-dispatch";
+import { makeT } from "../i18n";
+
+(globalThis as { React?: typeof React }).React = React;
+// Made-up data only.
+const id = "00000000-0000-4000-8000-0000000000c1", router = { push() {}, replace() {}, refresh() {}, back() {}, forward() {}, prefetch() {} } as never;
+type P = StaffRepairPropsV4;
+const detail = (status = "open", extra: object = {}) => ({ ticket: { id, number: "42", title: "冷氣不冷", description: "開機沒有冷風", status, category: "appliance", place: "示範公寓 4A", property_id: "p1", property_name: "示範公寓", currency: "TWD", property_currency: "TWD",
+  vendor_name: null, assigned_vendor_name: null, estimated_cost: null, final_cost: null, cost_bearer: "owner", scheduled_on: null, completed_on: null, expense_id: null, expense_status: null, ...extra },
+  comments: [{ id: "1", author: "王小明", at: "2026-12-21 04:00:00+00", body: null, internal: false, status_from: null, status_to: "open" }, { id: "2", author: "陳安禾", at: "2026-12-21 05:00:00+00", body: "換過電容", internal: true, status_from: null, status_to: null }],
+  photos: [{ id: "f1", name: "secret-name.jpg", path: "", mime: null, internal: false }], hiddenPhotoCount: 0 }) as unknown as P["detail"];
+const relay = (party: string | null, step = "", you = false, why: string | null = null, lead: object | null = null) => ({ state: "ready", view: "estimate", relay: { nodes: [], end: null, why, lead, hidden: [], now: party ? { party, step, you, name: null } : null } }) as unknown as P["relay"];
+const maintenance = { state: "ready", view: "maintenance", relay: {} } as unknown as P["relay"];
+const job = (extra: object = {}) => ({ jobId: "j1", vendorName: "示範水電", phone: "02-5550-0100", window: "平日晚上", expiresAt: "2027-01-05 01:00:00+00", link: "https://example.com/v/abc", linkOpen: true, reported: false, reportedCost: null, confirmed: false, revoked: false, expenseId: null,
+  unreachable: false, notificationOff: false, sharing: { approved: true, photos: [] }, ...extra }) as unknown as NonNullable<NonNullable<P["dispatch"]>["job"]>;
+const vendors = [{ id: "v1", name: "示範水電", trade: "water", phone: "", lastOn: null }] as unknown as NonNullable<P["dispatch"]>["vendors"];
+const visit = (state: string, extra: object = {}) => ({ choice: "home", slots: [], chosenAt: null, chosenBy: null, currentSlots: ["weekend"], state, start: null, proposedAt: null, phoneAgreed: false, recordedBy: null, recordedByName: null, recordedAt: null, timezone: "Asia/Taipei", blocker: null, ...extra }) as unknown as NonNullable<P["visit"]>;
+const at = "2026-12-24T11:00:00Z", unshared = { approved: false, photos: [{ id: "f1", name: "secret-name.jpg" }] };
+const props = (extra: Partial<P> = {}): P => ({ detail: detail(), relay: relay("m", "dispatch", true), dispatch: { job: null, vendors }, visit: null, visitFailed: false, visitNotice: null, reopenedNotes: [], answer: null, asks: null, reopen: null, more: null,
+  can: { write: true, post: true, photos: true, progress: true }, uploadRecovery: null, savedExpense: null, query: {}, progress: null, nowIso: "2026-12-23T03:00:00Z", locale: "zh-TW", calendar: "gregorian", ...extra });
+const html = (node: React.ReactNode) => renderToStaticMarkup(<AppRouterContext.Provider value={router}>{node}</AppRouterContext.Provider>).replaceAll("<!-- -->", "").replaceAll("&amp;", "&");
+const page = (extra: Partial<P> = {}) => html(<StaffRepairV4 {...props(extra)} />);
+const with_ = (value: object) => ({ job: job(value), vendors });
+const reported = { detail: detail("resolved"), relay: relay("m", "confirm_cost", true, "resolved_need_cost"), dispatch: with_({ reported: true, reportedCost: "180000", linkOpen: false }) };
+const declined = { detail: detail("assigned"), relay: relay("m", "dispatch", true, "blocked_declined", { kind: "declined", name: "示範水電" }), dispatch: with_({}), visit: visit("none") };
+
+test("one sentence says whose turn it is, and at most one button is solid", () => {
+  const rows: [string, Partial<P>, string, string | null, string | undefined][] = [
+    ["new", {}, "待你處理：派工", "dispatch", "reported"],
+    ["not shared", { relay: relay("v", "do_repair", false, "blocked_unshared"), detail: detail("assigned"), dispatch: with_({ sharing: unshared }) }, "尚未把連結傳給廠商。請先確認分享內容。", "sharing", "dispatched"],
+    ["waits for a time", { relay: relay("v", "do_repair"), detail: detail("assigned"), dispatch: with_({}), visit: visit("none") }, "等廠商提時間", null, "dispatched"],
+    ["time offered", { relay: relay("v", "do_repair"), detail: detail("assigned"), dispatch: with_({}), visit: visit("question", { start: at }) }, "等租客確認", null, "scheduled"],
+    ["time agreed", { relay: relay("v", "do_repair"), detail: detail("assigned"), dispatch: with_({}), visit: visit("agreed", { start: at }) }, "12/24 19:00 到場・已確認", null, "scheduled"],
+    ["owner", { relay: relay("o", "approve_estimate"), detail: detail("assigned"), dispatch: with_({}) }, "等屋主核准估價", null, "dispatched"],
+    ["declined", declined, "廠商示範水電未接單，請重新派工。", "panel", "reported"],
+    ["link over", { relay: relay("m", "dispatch", true, "blocked_link"), detail: detail("assigned"), dispatch: with_({ linkOpen: false }) }, "待你處理：派工", "dispatch", "dispatched"],
+    ["own staff", { relay: relay("m", "in_progress", true), detail: detail("in_progress") }, "待你處理：更新進度", "progress", "working"],
+    ["cost", reported, "待你處理：核對費用", "confirm", "working"],
+    ["done", { relay: relay(null), detail: detail("resolved"), dispatch: with_({ reported: true, confirmed: true, linkOpen: false }) }, "這件報修已經完成。", null, "done"],
+    ["cancelled", { relay: relay(null), detail: detail("cancelled") }, "這件報修已取消。", null, undefined],
+    ["no answer", { relay: { state: "unavailable" } }, "狀態：待派工", "dispatch", "reported"],
+  ];
+  for (const [name, extra, say, primary, step] of rows) {
+    const turn = staffRepairTurn(props(extra)), view = page(extra);
+    assert.deepEqual([turn.say, turn.primary, turn.steps.find(s => s.current)?.id], [say, primary, step], name);
+    assert.equal((view.match(/b4-btn pri/g) ?? []).length, primary ? 1 : 0, name);
+    assert.doesNotMatch(view, /師傅|secret-name/, name);
+  }
+  // A repair one of the company's own people has can still go to a vendor, as on the 3.0 page.
+  assert.match(page({ relay: relay("m", "in_progress", true), detail: detail("in_progress") }), /b4-lk" href="[^"]*sheet=dispatch"[^>]*>派工/);
+});
+
+test("what a person may not do is not offered", () => {
+  const read = page({ can: { write: false, post: false, photos: false, progress: false }, detail: { ...detail(), photos: [], hiddenPhotoCount: 2 }, query: { sheet: "record" } });
+  assert.match(read, /無權限查看照片/); assert.match(read, /<fieldset[^>]* disabled=""/); assert.match(read, /你的角色只能查看報修/);
+  assert.doesNotMatch(read, /<button[^>]*type="submit"|sheet=progress|sheet=dispatch|sheet=sharing/);
+  for (const sheet of ["dispatch", "sharing"]) assert.doesNotMatch(page({ can: { write: false, post: true, photos: true, progress: false }, dispatch: with_({ sharing: unshared }), query: { sheet } }), /<dialog/);
+  assert.equal(staffRepairTurn(props({ ...reported, can: { write: true, post: false, photos: true, progress: true } })).primary, null);
+  const maint = page({ relay: maintenance, dispatch: null, detail: detail("in_progress", { final_cost: "180000" }) });
+  assert.match(maint, /狀態：處理中/); assert.match(maint, /b4-btn pri wide" href="[^"]*sheet=progress"/); assert.doesNotMatch(maint, /1,800|派工<\/a>/);
+  assert.doesNotMatch(page({ relay: maintenance, dispatch: null, detail: detail("resolved", { final_cost: "180000" }) }), /1,800/);
+});
+
+test("the link is shown only once its content is approved, and not for a vendor who declined", () => {
+  assert.doesNotMatch(page({ detail: detail("assigned"), relay: relay("v", "do_repair", false, "blocked_unshared"), dispatch: with_({ sharing: unshared }), query: { sheet: "link" } }), /example\.com|sheet=link|<dialog/);
+  assert.match(page({ detail: detail("assigned"), relay: relay("v", "do_repair"), dispatch: with_({}), query: { sheet: "link" } }), /<dialog.*https:\/\/example\.com\/v\/abc/);
+  const view = page(declined);
+  assert.match(view, new RegExp(`href="/m/tickets\\?panel=dispatch&ticket=${id}"[^>]*>重新派工`));
+  assert.match(view, /停用連結/); assert.doesNotMatch(view, /sheet=link|sheet=sharing|等廠商提時間/);
+});
+
+test("a cancelled join, a failed read and a missed LINE message each say what to do", () => {
+  const base = { detail: detail("assigned"), relay: relay("v", "do_repair"), dispatch: with_({}) };
+  const over = page({ ...base, visit: visit("none"), visitNotice: "vendor" });
+  assert.match(over, /先前的進門授權和時段已取消。請通知廠商/); assert.match(over, /記下電話約好的時間/);
+  assert.match(page({ ...base, visitFailed: true }), new RegExp(`role="alert"><p>目前無法載入，請再試一次。</p><a[^>]*href="/m/tickets/${id}"`));
+  assert.match(page({ ...base, visit: visit("agreed", { start: at }), lineNote: "請打電話告知。" }), /visit-line-note">請打電話告知。/);
+  assert.doesNotMatch(page({ ...base, visit: visit("none"), lineNote: "請打電話告知。" }), /visit-line-note/);
+  assert.equal((page({ query: { error: "errors.generic" } }).match(/error-banner/g) ?? []).length, 1);
+});
+
+test("a message only the company sees is marked, and the first report stands in the history", () => {
+  assert.match(page(), /<b>陳安禾<\/b>[^/]*，僅管理公司可見<\/span>.*換過電容/); assert.match(page({ query: { sheet: "history" } }), /<dialog.*王小明.*已送出報修/);
+});
+
+/** Names an action gets, in order. */
+const names = (view: string, form: string) => { const part = view.match(new RegExp(`<form(?=[^>]*data-testid="${form}")[^>]*>.*?</form>`))?.[0] ?? ""; return [...part.matchAll(/<(?:input|select|textarea)\b[^>]*?\bname="([^"]+)"/g)].map(m => m[1]); };
+test("the panels send the fields of the 3.0 page", () => {
+  const old = (value: P["dispatch"], picked = "") => html(<VendorDispatch ticketId={id} canDispatch canConfirm job={value!.job} vendors={value!.vendors} currency="TWD" selectedVendorId={picked} t={makeT("zh-TW")} locale="zh-TW" calendar="gregorian" />);
+  for (const list of [vendors, []]) {
+    const mine = page({ dispatch: { job: null, vendors: list }, query: { vendor: "v1" } }), before = old({ job: null, vendors: list }, "v1");
+    assert.deepEqual(names(mine, "vendor-add-form"), names(before, "vendor-add-form")); assert.equal(names(mine, "vendor-add-form").length, 4);
+    if (list.length) { assert.deepEqual(names(mine, "vendor-dispatch-form"), names(before, "vendor-dispatch-form")); assert.match(mine, /<option value="v1" selected="">/); }
+  }
+  const share = { detail: detail("assigned"), relay: relay("v", "do_repair", false, "blocked_unshared"), dispatch: with_({ sharing: unshared }), query: { sheet: "sharing" } };
+  assert.deepEqual(names(page(share), "vendor-sharing-form"), names(old(share.dispatch), "vendor-sharing-form"));
+  assert.doesNotMatch(page(share), /checked=""/); // nothing is shared unless staff tick it
+  const route = readFileSync("src/app/m/tickets/[id]/page.tsx", "utf8"), form = route.slice(route.indexOf('data-testid="repair-record"'), route.indexOf('data-testid={canWrite ? "repair-save"'));
+  const inPage = [...form.matchAll(/\bname="([^"]+)"/g)].map(m => m[1]).filter(name => name !== "vendorName"); // 2.0 only
+  assert.deepEqual(names(page({ query: { sheet: "record" }, can: { write: true, post: false, photos: true, progress: true } }), "repair-record"), inPage);
+});
+
+test("the route draws 4.0 only behind the company's switch, after every check of the 3.0 page", () => {
+  const route = readFileSync("src/app/m/tickets/[id]/page.tsx", "utf8"), gate = route.indexOf("if (relay && await pageBrandV4(session.orgId)) return <StaffRepairRouteV4 ");
+  assert.ok(gate > route.indexOf("loadProxyAcceptanceContext(session")); assert.equal(route.split("<StaffRepairRouteV4").length, 2);
+});
