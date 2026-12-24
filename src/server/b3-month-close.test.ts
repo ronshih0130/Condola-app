@@ -110,7 +110,7 @@ test("after-start 12/24: 月結 says that a colleague closed the month first, an
   const said = (locale: "zh-TW" | "en", month: string) => errorText(makeT(locale), "errors.monthClosedFirst", { month });
   assert.equal(said("zh-TW", "11 月"), "同事已先完成 11 月月結，你這次的操作未儲存。請重新整理。");
   assert.equal(said("en", "November"), "A colleague has already closed November. Your action wasn't saved. Please refresh.");
-  assert.match(readFileSync("src/app/m/close/page.tsx", "utf8"), /error=\{params\.error\} vars=\{\{ month: monthName\(month, session\.locale\) \}\}/);
+  assert.match(readFileSync("src/app/m/close/page.tsx", "utf8"), /errorText\(t, params\.error, \{ month: monthName\(month, session\.locale\) \}\)/);
 });
 
 test("MGT-26 R1-CLOSE: both retry and stale banners retain the selected month", () => {

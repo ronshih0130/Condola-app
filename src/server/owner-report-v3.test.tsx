@@ -1097,7 +1097,8 @@ test("MGT-213-AC6: from top to bottom the shown amounts add up to 應匯, on the
     const under = groupsOf(html).map(([, ...rows]) => rows.map(text => text.split("｜").at(-1)!)).flat();
     assert.deepEqual(under, groups.flat().map(([, amount]) => amount));
     if (Number(figures.expenses)) assert.equal(under.at(-1), `${minus(figures.expenses)}NT$${Math.abs(Number(figures.expenses) / 100).toLocaleString("en-US")}`);
-    for (const [, red] of html.matchAll(/data-testid="statement-(\S+)"><span class="amount-neg">/g)) assert.ok(["opening", "closing", "net"].includes(red), red);
+    const reds = [...html.matchAll(/<tr[^>]*>(.*?)<\/tr>/gs)].filter(([, cells]) => cells.includes('class="amount-neg"')).map(([, cells]) => cells.match(/<td>(.*?)<\/td>/)![1].replace(/<[^>]+>/g, ""));
+    for (const label of reds) assert.ok(![t("i_fee"), t("i_stmt_advances"), t("i_payouts"), "fee", "Heater"].includes(label), label);
   }
 });
 
@@ -1128,6 +1129,7 @@ test("MGT-213-AC5: when less than the full fee was deducted, down to 0, the reas
     const under = limited ? `<p class="small muted" data-testid="statement-line-under">${sentences[locale]}</p>` : "";
     // MGT-198-AC5, MGT-197-AC8: what is left is for staff, before they issue the report. The owner's report doesn't say it.
     const left = preview.match(/data-testid="statement-left-over">(.*?)<\/div>/)?.[1].replace(/<[^>]+>/g, "|");
+    assert.doesNotMatch(preview, /amount-neg/, "MGT-213-AC6: a deduction isn't red");
     if (!limited) assert.equal(left, undefined);
     else if (locale === "zh-TW") assert.equal(left?.replace(/\|+/g, "|"), `|尚有 ${money(assessed - applied + 2000)} 未扣|管理費| ${money(assessed)}，這份報表扣了 ${money(applied)}，尚有 ${money(assessed - applied)} 未扣。|測試物件A：|Heater（10/12）|NT$60，這份報表扣了 NT$40，尚有 NT$20 未扣。|公司當月收到的房租不足以扣完。未扣的金額不會自動扣在下個月，請與屋主另行處理。|`);
     else assert.match(left?.replace(/\|+/g, "|") ?? "", /^\|NT\$[\d,.]+ still open\|Of the NT\$[\d,]+ \|management fee\|, this report deducts .+ is still open\..+What is still open isn&#x27;t deducted next month/);

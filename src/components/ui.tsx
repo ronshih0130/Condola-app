@@ -41,11 +41,11 @@ export function PageHeader({
   );
 }
 
-export function ErrorBanner({ t, error, vars }: { t: T; error?: string; vars?: Record<string, string> }) {
+export function ErrorBanner({ t, error }: { t: T; error?: string }) {
   if (!error) return null;
   return (
     <div className="alert bad" data-testid="error-banner" style={{ marginBottom: 12 }}>
-      {errorText(t, error, vars)}
+      {errorText(t, error)}
     </div>
   );
 }

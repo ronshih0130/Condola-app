@@ -41,10 +41,15 @@ export function statementHistoryTime(value: string | null, timezone: string) {
   }
 }
 
-/** Original statement row = version 1; later versions come from the B-014 history. */
-export function ledgerPanelView(ledger: Ledger, input: { statementId: string; locale: string }): LedgerPanelView {
+/** Original statement row = version 1; later versions come from the B-014 history. `headings`: the report beside it is Brand 3.0's.
+ * An older calculation elsewhere keeps its amounts without the signs of MGT-213-AC6, as the document beside it does. */
+export function ledgerPanelView(ledger: Ledger, input: { statementId: string; locale: string; headings?: boolean }): LedgerPanelView {
   const fmt = (v: bigint) => formatLedgerMinor(v, ledger.currency, ledger.minorUnit, input.locale);
   const original = ledger.original;
+  const shown = (snapshot: unknown, key: string, minor: bigint | string) => {
+    const policy = (snapshot as { calculation_policy?: string } | null | undefined)?.calculation_policy;
+    return fmt(input.headings || isS3Statement(policy) ? shownMinor(key, minor) : BigInt(minor));
+  };
   const breakdown = (snapshot: unknown): LedgerBreakdown | null => {
     if (!reconcileSnapshot(snapshot)) return null;
     const s = snapshot as Record<string, string>, n = (k: string) => BigInt(s[k]);
@@ -63,7 +68,7 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
       payouts: n("payouts_minor"), prepayDraws: n("prepay_draws_minor"),
     });
     return {
-      lines: result.lines.map((l) => ({ key: l.key, amount: fmt(shownMinor(l.key, l.amountMinor)), affectsBalance: l.affectsBalance })),
+      lines: result.lines.map((l) => ({ key: l.key, amount: shown(snapshot, l.key, l.amountMinor), affectsBalance: l.affectsBalance })),
       // 「本期淨額為負」 describes the period net, not the closing balance.
       net: fmt(result.net), negative: result.net < BigInt(0), reconciles: result.closing === n("closing_minor"),
       hasDirectRent: n("direct_rent_minor") !== BigInt(0),
@@ -75,8 +80,8 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
     return ledger.staff ? name : ownerActorLabel(role, name, input.locale === "zh-TW" ? "zh-TW" : "en");
   };
   const time = (value: string | null) => statementHistoryTime(value, ledger.timezone);
-  const items = (lines: Ledger["original"]["lines"]) => lines?.map(line => ({
-    label: line.description ?? "—", amount: fmt(shownMinor(line.line_type, line.amount)),
+  const items = (lines: Ledger["original"]["lines"], snapshot: unknown) => lines?.map(line => ({
+    label: line.description ?? "—", amount: shown(snapshot, line.line_type, line.amount),
   }));
   const deposit = (value?: string | null) => value && BigInt(value) !== BigInt(0)
     ? makeT(input.locale === "zh-TW" ? "zh-TW" : "en")("i_deposit_separate", { amount: fmt(BigInt(value)) })
@@ -88,9 +93,9 @@ export function ledgerPanelView(ledger: Ledger, input: { statementId: string; lo
     latest: ledger.latest && latestBreakdown ? { ...latestBreakdown, versionNo: ledger.latest.version_no } : null,
     latestVersionId: ledger.latest?.id ?? null,
     versions: [
-      { id: null, versionNo: 1, createdAt: time(original.issuedAt), actor: actorLabel(original.issuedByRole, original.issuedBy), reason: null, breakdown: breakdown(original.snapshot), items: items(original.lines), deposit: deposit(original.deposit) },
+      { id: null, versionNo: 1, createdAt: time(original.issuedAt), actor: actorLabel(original.issuedByRole, original.issuedBy), reason: null, breakdown: breakdown(original.snapshot), items: items(original.lines, original.snapshot), deposit: deposit(original.deposit) },
       ...[...ledger.versions].sort((a, b) => a.version_no - b.version_no).map((v) => ({
-        id: v.id, versionNo: v.version_no, createdAt: time(v.created_at), actor: actorLabel(v.actor_role, v.actor_name), reason: v.reason, breakdown: breakdown(v.snapshot), items: items(v.lines), deposit: deposit(v.deposit),
+        id: v.id, versionNo: v.version_no, createdAt: time(v.created_at), actor: actorLabel(v.actor_role, v.actor_name), reason: v.reason, breakdown: breakdown(v.snapshot), items: items(v.lines, v.snapshot), deposit: deposit(v.deposit),
       })),
     ],
     canRecord: ledger.canRecord,
