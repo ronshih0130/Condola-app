@@ -755,7 +755,19 @@ test("PLT-74-AC7 an owner who joined with LINE alone has joined on the staff pag
  assert.deepEqual((await passwords(owner.email!)).map(row => row.encrypted_password), [null]);
  assert.deepEqual(await staffCard(owner.contact), { state: "joined" });
  assert.equal((await joinCard(here.admin, owner.contact))?.joined?.method, "line");
- // The same account and LINE, on another record here and at another company: nobody joined there.
+ // A link that staff made while the page still said otherwise doesn't take the join back.
+ await inviteOwner(owner.contact, owner.email);
+ assert.deepEqual(await staffCard(owner.contact), { state: "joined" });
+ // An invitation that ran out is no join either.
+ const late = await newOwner();
+ await db.query("UPDATE invitations SET created_at=now()-interval '9 days',expires_at=now()-interval '2 days' WHERE id=$1", [late.id]);
+ assert.deepEqual(await staffCard(late.contact), { state: "none", lapsed: true });
+ // Connected for messages only, without any invitation accepted.
+ const messages = await newOwner(null);
+ await db.query("UPDATE invitations SET status='revoked' WHERE id=$1", [messages.id]);
+ await db.query("UPDATE contacts SET user_id=$2 WHERE id=$1", [messages.contact, (await account(null)).user]);
+ assert.equal(await state(messages.contact), "none", "an account on the record is no join");
+ // The same account and LINE at another company: nobody joined there.
  const user = (await contactUser(owner.contact))!;
  const abroad = (await db.query("INSERT INTO contacts(org_id,is_owner,is_tenant,display_name,user_id) VALUES($1,true,false,'Fixture',$2) RETURNING id::text", [ORG2_ID, user])).rows[0].id as string;
  assert.deepEqual(await inviteCardV3(there.admin, { kind: "owner", contactId: abroad }), { state: "none" }, "joined at another company");

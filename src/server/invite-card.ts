@@ -58,6 +58,12 @@ function allowed(session: Session) {
 
 // Shared single live contact invitation (MGT-160 / MGT-174).
 export const LIVE_CONTACT_INVITE_SQL = "i.status = 'pending' AND i.kind IN ('owner', 'tenant') AND i.expires_at > now()";
+/** Whether a join is on record: written by the join itself, for this contact and the account it has now, and gone once the join is
+ *  cancelled. A LINE that is only connected, an invitation nobody accepted and a join at another company leave none here. */
+async function joinedOn(client: Client, orgId: string, contactId: string): Promise<boolean> {
+  const state = await asService(client, () => joinStateOn(client, orgId, contactId));
+  return state?.joined === true && state.method !== "unknown";
+}
 /** The writer's contact-wide pending read (portal-invite.ts), without its row lock, plus the display place. */
 async function readOn(client: Client, session: Session, contact: { id: string; user_id: string | null }, tenantCard = false): Promise<Read> {
   const pending = (await client.query<Pending>(
@@ -89,15 +95,13 @@ async function readOn(client: Client, session: Session, contact: { id: string; u
   const facts = tenantCard
     ? await readCreateSigningCardFacts(session,contact.id,pending?.id) : null;
   const closed = !pending && await asService(client, () => reinviteClosedOn(client, session.orgId, contact.id));
-  // Written by the join itself, for this contact and the account it has now, and gone once the join is cancelled. A LINE that is
-  // only connected, an invitation nobody accepted and a join at another company leave nothing here.
-  const join = !pending && contact.user_id && !facts?.joined ? await asService(client, () => joinStateOn(client, session.orgId, contact.id)) : null;
-  const recorded = join?.joined === true && join.method !== "unknown";
+  // Whoever can sign in here in any way. It doesn't prove a join (joinedOn), but they never read that an invitation is over.
+  const signsIn = !pending && (facts ? facts.joined : await asService(client, async () => (await client.query<{ joined: boolean }>(
+    "SELECT app.mgt172_contact_joined($1, $2) AS joined", [session.orgId, contact.id])).rows[0]?.joined !== false));
+  const recorded = signsIn && !facts && await joinedOn(client, session.orgId, contact.id);
   const asked = !pending && !closed && !recorded && (await client.query(
     `SELECT 1 FROM invitations WHERE org_id = $1 AND contact_id = $2 AND kind IN ('owner', 'tenant') LIMIT 1`, [session.orgId, contact.id])).rowCount === 1;
-  // Whoever can sign in here in any way never reads that an invitation is over.
-  const lapsed = asked && await asService(client, async () => (await client.query<{ joined: boolean }>(
-    "SELECT app.mgt172_contact_joined($1, $2) AS joined", [session.orgId, contact.id])).rows[0]?.joined === false);
+  const lapsed = asked && !signsIn;
   return { userId: contact.user_id, pending, used, ...(closed ? {closed} : {}), ...(lapsed ? {lapsed} : {}), ...(recorded ? {recorded} : {}),
     ...(facts ? {joined:facts.joined,...(facts.delivery?{delivery:facts.delivery}:{})} : {}) };
 }
@@ -142,7 +146,11 @@ export async function inviteCardV3(session: Session, input: { kind: "owner"; con
         WHERE c.id = $1 AND c.org_id = $2 AND c.archived_at IS NULL AND c.is_owner`,
       [input.contactId, session.orgId],
     )).rows[0];
-    return contact ? readOn(client, session, contact) : null;
+    if (!contact) return null;
+    const read = await readOn(client, session, contact);
+    // While the page missed a join with LINE, staff could make another link. The owner has joined all the same.
+    return read.pending?.kind === "owner" && contact.user_id && await joinedOn(client, session.orgId, contact.id)
+      ? { ...read, pending: null, recorded: true } : read;
   }), { orgId: session.orgId, environment: session.environment }, { readOnly: true });
   return read ? decide(read, session.orgId, "owner", input.contactId) : null;
 }
