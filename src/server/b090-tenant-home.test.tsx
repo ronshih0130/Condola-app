@@ -274,7 +274,7 @@ test("after-start 12/24: for 7 days 首頁 says that a repair is finished, below
   assert.deepEqual(names("2026-12-27"), []);
   assert.equal(names("2026-12-17").length, 3, "finished before the agreed day, which is what stands as its day");
   const shared = (values: object) => finishedRepairs([], [{ ...roommate("other", "closed", "2026-12-20"), ...values }], "2026-12-20", "zh-TW")[0].name;
-  assert.equal(finishedRepairs([], [roommate("other", "closed", "2026-12-20")], "2026-12-20", "en")[0].name, "The repair", "The repair is done.");
+  assert.equal(finishedRepairs([], [roommate("other", "closed", "2026-12-20")], "2026-12-20", "en")[0].name, "The maintenance request");
   assert.equal(shared({}), "報修", "never 「其他已完成。」, which reads as the other ones");
   assert.equal(shared({ repairCategory: "冷氣" }), "冷氣");
   assert.equal(finishedRepairs(["1", "2", "3", "4"].map(id => own(id, "closed", "2026-12-20")), [], "2026-12-20", "zh-TW").length, 3);
