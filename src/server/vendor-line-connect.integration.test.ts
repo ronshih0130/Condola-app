@@ -1,4 +1,5 @@
 import "next/dist/server/node-environment-baseline";
+import "./legal-texts-test-loader";
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -7,11 +8,14 @@ import { GET as openJob } from "../app/vendor-account/jobs/[jobId]/route";
 import { GET as page, POST as agreeRoute } from "../app/(line)/v/connect/route";
 import { cookieName, SESSION_COOKIE } from "../lib/cookie-names";
 import { createSession } from "./auth";
+import { svc } from "./db";
 import { sessionLanding } from "./b064-notification-landing";
 import { ORG_COOKIE } from "./org-scope";
+import { PORTAL_ROLE_COOKIE } from "./portal-role";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { PRIVACY_VERSION, TERMS_VERSION } from "./legal-versions";
 import { randomProof } from "./line/login-link";
+import { vendorMatchGET, vendorMatchPOST } from "./line/vendor-match-routes";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
 import { runLineNow } from "./line/line-now";
 import { runLinePushes } from "./line/push-runner";
@@ -162,6 +166,23 @@ async function connected() {
   await allow(j.vendor);
   return { ...j, sub, jar, session: jar.get(cookieName(SESSION_COOKIE)) };
 }
+/** The job page as this browser gets it: what is drawn, and what is sent to its client components. */
+async function jobPage(token: string, jar: Jar, line: string) {
+  const [React, { workAsyncStorage }, { workUnitAsyncStorage }, { RequestCookies }, { RequestCookiesAdapter }, { AppRouterContext }, { renderToReadableStream }, { default: Page }] = await Promise.all([
+    import("react"), import("next/dist/server/app-render/work-async-storage.external"), import("next/dist/server/app-render/work-unit-async-storage.external"),
+    import("next/dist/server/web/spec-extension/cookies"), import("next/dist/server/web/spec-extension/adapters/request-cookies"),
+    import("next/dist/shared/lib/app-router-context.shared-runtime"), import("react-dom/server.edge"), import("../app/v/[token]/page")]);
+  (globalThis as Record<string, unknown>).React ??= React;
+  const cookies = RequestCookiesAdapter.seal(new RequestCookies(new Headers({ cookie: Array.from(jar, ([name, value]) => `${name}=${value}`).join("; ") })));
+  const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} };
+  return workAsyncStorage.run({ route: "/v/[token]" } as never, () => workUnitAsyncStorage.run({ type: "private-cache", cookies } as never, async () => {
+    const element = await Page({ params: Promise.resolve({ token }), searchParams: Promise.resolve({ line }) });
+    const sent = JSON.stringify(element, (k, v) => ["_owner", "_store", "_debugInfo", "_debugStack", "_debugTask"].includes(k) ? undefined : v);
+    const stream = await renderToReadableStream(React.createElement(AppRouterContext.Provider, { value: router as never }, element));
+    await stream.allReady;
+    return await new Response(stream).text() + sent;
+  }));
+}
 /** The platform's list of people LINE may write to. */
 const allow = async (...contacts: string[]) => {
   const now = (await db.query("SELECT value->'allowed_contact_ids' AS ids FROM platform_settings WHERE key='line_push'")).rows[0].ids ?? [];
@@ -237,6 +258,47 @@ test("AC2: VEN-31's list comes only when the vendor has another open job", async
   const first = await job(), second = await job({ vendor: first.vendor }), { jar } = await visit(second.token, person());
   assert.equal((await agree(jar)).next, "/v/link");
   assert.equal((await links(first.vendor))[0].notification_opt_in, true);
+});
+
+test("AC2: where somebody else is signed in, the vendor is connected all the same, and no page shows anything of that person", async t => {
+  const other = await connected(), adminToken = await createSession(USERS.admin, false, { ua: "local", ip: null });
+  const adminName = (await db.query("SELECT display_name FROM profiles WHERE id=$1", [USERS.admin])).rows[0].display_name as string;
+  for (const [who, session, role, theirs] of [
+    ["another vendor", other.session!, "vendor", [other.name, other.token, other.job]],
+    ["an administrator of the company", adminToken, "", [adminName, "href=\"/m/"]],
+  ] as const) await t.test(who, async () => {
+    const jar = jarOf(), signedIn = { [cookieName(SESSION_COOKIE)]: session, [cookieName(ORG_COOKIE)]: ORG_ID, [cookieName(PORTAL_ROLE_COOKIE)]: role as string };
+    for (const [name, value] of Object.entries(signedIn)) jar.set(name, value);
+    const stays = async (html: string, label: string) => {
+      for (const word of [...theirs, "/vendor-account"]) assert.ok(!html.includes(word), `${label}: ${word}`);
+      for (const [name, value] of Object.entries(signedIn)) assert.equal(jar.get(name), value, `${label}: ${name}`);
+      assert.equal((await db.query("SELECT revoked_at FROM auth_sessions WHERE token_hash=$1", [sha(session)])).rows[0].revoked_at, null, label);
+    };
+    // One job: straight back to it.
+    const j = await job();
+    assert.equal((await visit(j.token, person(), "connect", jar)).next, "/v/connect");
+    await stays((await shown(jar)).html, "/v/connect");
+    assert.deepEqual(await agree(jar), { status: 200, next: `/v/${j.token}?line=connected` });
+    assert.equal((await links(j.vendor)).filter(l => l.status === "linked").length, 1, "connected");
+    const back = await jobPage(j.token, jar, "connected");
+    assert.ok(back.includes("vendor-line") && back.includes(company), "the job page with its LINE part");
+    await stays(back, "the job page");
+    assert.equal((await line(j, session, true) as { signedIn: boolean }).signedIn, false);
+    assert.deepEqual(await line(j, session), { state: "taken" });
+    // Two jobs: the list has this vendor's own, and ends at the job without a sign-in.
+    const first = await job(), second = await job({ vendor: first.vendor });
+    await visit(first.token, person(), "connect", jar);
+    assert.deepEqual(await agree(jar), { status: 200, next: "/v/link" });
+    const html = await (await vendorMatchGET(request("/v/link", jar))).text();
+    assert.deepEqual([...html.matchAll(/data-job="([^"]+)"/g)].map(hit => hit[1]).sort(), [first.job, second.job].sort());
+    await stays(html, "/v/link");
+    const { flow, snapshot } = JSON.parse(/id="match-bootstrap">([^<]+)</.exec(html)![1]);
+    const confirmed = await vendorMatchPOST(request("/v/link", jar, { action: "confirm", flow, snapshot }));
+    take(jar, confirmed);
+    assert.deepEqual(await confirmed.json(), { next: `/v/${first.token}?line=connected` });
+    await stays(await jobPage(first.token, jar, "connected"), "the job page after the list");
+  });
+  assert.deepEqual((await links(other.vendor)).map(l => [l.status, l.notification_opt_in]), [["linked", true]]);
 });
 
 test("AC3: not a friend, not known and later a friend, with LINE's events alone too", async t => {
@@ -406,7 +468,21 @@ test("AC7: who may open the vendor's page, and who gets 「取消 LINE 連結」
   await orgFlags({ maint_unit_assign: false });
   // Cancelling is refused to everybody but an administrator of this company, whatever their page showed.
   const input = { contactId: v.vendor, linkId: seen!.line!.cancel! }, was = await written();
-  for (const who of [manager, accountant, maintenance, foreign]) await assert.rejects(cancelVendorLine(who, input), who.role!);
+  // They all get one answer, whether there is a connection or not. The database gives one as well, although it takes its locks first.
+  const nobody = { contactId: randomUUID(), linkId: randomUUID() }, asked = [input, { ...input, linkId: randomUUID() }, { ...input, contactId: before.vendor }, nobody];
+  const answer = (work: Promise<unknown>) => work.then(() => "cancelled", (error: { code?: string; message: string }) => `${error.code ?? ""} ${error.message}`);
+  const inDatabase = (who: Session, org: string, one: typeof input) => answer(svc(who.userId, async c => {
+    await c.query("SELECT set_config('app.active_org_id',$1,true),set_config('app.env','live',true)", [org]);
+    await c.query("SELECT app.ven33_cancel($1,$1,'live',$2,$3,$4)", [org, who.sessionId, one.contactId, one.linkId]);
+  }));
+  for (const who of [manager, accountant, maintenance, foreign]) {
+    const [page, database] = [new Set<string>(), new Set<string>()];
+    for (const one of asked) { page.add(await answer(cancelVendorLine(who, one))); database.add(await inDatabase(who, ORG_ID, one)); }
+    assert.deepEqual([[...page].length, [...page][0] !== "cancelled"], [1, true], `${who.role}: ${[...page]}`);
+    assert.deepEqual([...database], ["42501 errors.forbidden"], who.role!);
+  }
+  // An administrator of another company asks in their own: this connection doesn't exist there.
+  assert.deepEqual([...new Set(await Promise.all(asked.map(one => inDatabase(foreign, ORG2_ID, one))))], ["P0078 notFound"]);
   assert.deepEqual(await written(), was);
 });
 
