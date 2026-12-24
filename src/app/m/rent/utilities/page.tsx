@@ -13,6 +13,7 @@ import { brandV3ReadForOrg } from "@/server/brand-v3";
 import { PendingSubmit, UtilityConfirmForm } from "@/components/utility-confirm";
 import { UtilityUnitSelect } from "@/components/utility-unit-select";
 import { electricityMonthLabel, signedMoney } from "@/server/format";
+import { monthDay } from "@/server/utility-post";
 import { monthBounds, taipeiToday, toMinor } from "@/server/money";
 import { can } from "@/server/perms";
 import { listUtilityBoard, registeredElectricityGoesTo, utilityRunDetail } from "@/server/utility-posting";
@@ -42,6 +43,8 @@ function utilityStatusLabel(t: (key: string) => string, status: string | undefin
   if (status === "void") return t("i_utility_voided");
   return t("i_utility_draft");
 }
+
+const dayWords = (part: { from: string; to: string; days: number }) => ({ from: monthDay(part.from), to: monthDay(part.to), n: String(part.days) });
 
 function utilityMonth(raw: string | undefined) {
   const today = taipeiToday().slice(0, 7);
@@ -319,10 +322,18 @@ export default async function UtilityPostingPage({
           ) : null}
           <table className="t">
             <tbody>
-              {detail.lines.map((line) => (
+              {detail.lines.map((line) => line.empty ? line.empty.map((gap) => (
+                <tr key={`${line.id}-${gap.from}`} data-testid="utility-share-empty">
+                  <td>
+                    {t("i_utility_part_empty", dayWords(gap))}
+                    <div className="small muted">{electricityMonthLabel(detail.run.period_start, line.description)}</div>
+                  </td>
+                  <td className="num">{money(gap.amountMinor, detail.run.currency)}</td>
+                </tr>
+              )) : (
                 <tr key={line.id} data-testid="utility-share">
                   <td>
-                    {line.bearer === "owner" ? t("i_utility_owner_vacant") : line.tenant || t("i_vacant")}
+                    {line.bearer === "owner" ? t("i_utility_owner_vacant") : line.part ? t("i_utility_part", { tenant: line.tenant || t("i_vacant"), ...dayWords(line.part) }) : line.tenant || t("i_vacant")}
                     <div className="small muted" data-testid="utility-share-desc">{electricityMonthLabel(detail.run.period_start, line.description)}</div>
                     {line.deductedFromDeposit&&<div className="small muted">{line.deductedMinor ? j32Copy(session.locale).deductedPart.replace("{amount}", money(Number(line.deductedMinor), detail.run.currency)) : j32Copy(session.locale).reasons.deducted_from_deposit}</div>}
                   </td>

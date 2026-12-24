@@ -774,11 +774,12 @@ test("MGT-170 AC8 電費登記 names the deducted part, only where it differs an
  assert.deepEqual([(await read())?.deductedFromDeposit,(await read())?.deductedMinor],[true,undefined]);
 });
 
-test("MGT-170 AC8 after registering: next bill, or 退租結算 when every tenant of it moved out in the period or before",async()=>{
+test("MGT-170 AC8 after registering: next bill, 退租結算 when every tenant of it moved out in the period or before, or both ways",async()=>{
  const f=await fixture({status:"ended",end:"2030-11-15",moved:"2030-11-15"});await open(f);const g=await registration(f,861);
  assert.equal(await registeredElectricityGoesTo(staff(),g.run),"settlement");
  const next=await fixture({target:f,start:"2030-11-16"});await registrationOnRun(next,g,430);
- assert.equal(await registeredElectricityGoesTo(staff(),g.run),"bill");
+ // Spec-Change (MGT-170-AC8): one tenant gone and one not has a sentence of its own; it had named the next bill for both.
+ assert.equal(await registeredElectricityGoesTo(staff(),g.run),"both");
  const later=await fixture({status:"ended",end:"2030-12-15",moved:"2030-12-01"}),h2=await registration(later,861);
  assert.equal(await registeredElectricityGoesTo(staff(),h2.run),"bill");
 });

@@ -1,0 +1,94 @@
+-- MGT-208 undo: registrations have the days of the whole bill again. Run as migration owner, after the app version that splits by days is
+-- gone. Bills, settlements and registrations stay. A registration with a tenant's own days that isn't on a bill yet is then no longer
+-- current: its electricity shows as changed until the month is corrected and registered again.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
+
+DO $undo$
+DECLARE fn regprocedure := 'app.j32_full_bill_issue(uuid,uuid,text,uuid,uuid,uuid,date,text)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> '8245a425ec8d2fe403557c5e0928102e' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_issue differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$posted_description = v_text$old$, $new$posted_description = '電費'$new$);
+  amended := replace(amended, $old$v_currency, v_today, v_text, 'utility_allocation_lines'$old$, $new$v_currency, v_today, '電費', 'utility_allocation_lines'$new$);
+  amended := replace(amended, $old$v_line_no, 'utility', v_text, 1,$old$, $new$v_line_no, 'utility', '電費', 1,$new$);
+  amended := replace(amended, $old$      v_etx := pg_catalog.gen_random_uuid();
+      -- MGT-208-AC4: a tenant who pays for fewer days than the bill has reads their own days. src/server/utility-post.ts has the same text.
+      v_text := CASE WHEN v_part -> 'calculation' ? 'days' AND (SELECT r.period_end - r.period_start + 1 FROM public.utility_allocation_runs r
+          WHERE r.org_id = p_org AND r.id = (v_part -> 'calculation' ->> 'runId')::uuid) > (v_part -> 'calculation' ->> 'days')::integer
+        THEN '電費（平均分攤，' || pg_catalog.to_char((v_part ->> 'periodStart')::date, 'FMMM/FMDD') || ' 至 '
+          || pg_catalog.to_char((v_part ->> 'periodEnd')::date, 'FMMM/FMDD') || '，共 ' || (v_part -> 'calculation' ->> 'days') || ' 天）'
+        ELSE '電費' END;
+$old$, $new$      v_etx := pg_catalog.gen_random_uuid();
+$new$);
+  amended := replace(amended, $old$  v_text text; v_hold_unit uuid; v_actor uuid;$old$, $new$  v_hold_unit uuid; v_actor uuid;$new$);
+  IF md5(amended) <> '82c75e14116e3fbe6ead5c1806f511a2' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_issue was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
+
+DO $undo$
+DECLARE fn regprocedure := 'app.j32_full_bill_plans(uuid,uuid[],date,date)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'b16f6d6e437e3fa9604971be28dc28fb' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$AND g.own_start = g.period_start AND g.own_end = g.period_end
+$old$, $new$AND g.run_start = g.period_start AND g.run_end = g.period_end
+$new$);
+  amended := replace(amended, $old$         ru.period_start AS run_start, ru.period_end AS run_end,
+         coalesce((al.explanation->>'from')::date, ru.period_start) AS own_start,
+         coalesce((al.explanation->>'to')::date, ru.period_end) AS own_end, $old$, $new$         ru.period_start AS run_start, ru.period_end AS run_end, $new$);
+  IF md5(amended) <> 'c2fbabf0a85693c4df026111eea0ee21' THEN RAISE EXCEPTION 'even split by days: app.j32_full_bill_plans was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
+
+DO $check$
+BEGIN
+  IF md5((SELECT prosrc FROM pg_catalog.pg_proc WHERE oid = 'app.j32_registration_current(app.j32_electricity_registrations)'::regprocedure)) <> '2a9504e9b9cf0dcb38b48ac9e363793f' THEN
+    RAISE EXCEPTION 'even split by days: app.j32_registration_current differs from the reviewed text';
+  END IF;
+END $check$;
+CREATE OR REPLACE FUNCTION app.j32_registration_current(g app.j32_electricity_registrations) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT EXISTS (
+  SELECT 1 FROM public.utility_allocation_runs ru
+  JOIN public.utility_allocation_lines al ON al.org_id=ru.org_id AND al.run_id=ru.id
+  JOIN public.meters m ON m.org_id=ru.org_id AND m.id=ru.meter_id
+  JOIN public.units u ON u.org_id=m.org_id AND u.id=m.unit_id
+  LEFT JOIN public.rooms r ON r.org_id=al.org_id AND r.id=al.room_id
+  WHERE ru.org_id=g.org_id AND ru.id=g.run_id AND al.id=g.allocation_line_id
+   AND ru.status IN ('approved','posted') AND al.lease_id=g.lease_id AND al.bearer='tenant'
+   AND m.utility='electricity' AND coalesce(r.electricity_method,u.electricity_method) IN ('submeter','by_reading','even')
+   AND al.amount_minor=g.amount_minor AND ru.period_start=g.period_start AND ru.period_end=g.period_end
+   AND btrim(ru.currency)=btrim(g.currency)
+   AND al.posted_invoice_id IS NULL AND al.posted_invoice_line_id IS NULL
+   AND al.posted_ledger_transaction_id IS NULL AND al.posted_amount_minor IS NULL
+ )
+$$;
+REVOKE ALL ON FUNCTION app.j32_registration_current(app.j32_electricity_registrations) FROM PUBLIC,anon,authenticated,service_role;
+
+DO $undo$
+DECLARE fn regprocedure := 'app.j32_electricity_sync(uuid,uuid,text,uuid,uuid,text)'::regprocedure; body text; amended text;
+BEGIN
+  SELECT prosrc INTO STRICT body FROM pg_catalog.pg_proc WHERE oid = fn;
+  IF md5(body) <> 'f7545de434a50d8f57e8acb3f30d129b' THEN RAISE EXCEPTION 'even split by days: app.j32_electricity_sync differs from the reviewed text'; END IF;
+  amended := body;
+  amended := replace(amended, $old$VALUES (p_org, l.lease_id, p_run, l.id, l.own_from, l.own_to, l.amount_minor$old$, $new$VALUES (p_org, l.lease_id, p_run, l.id, v_run.period_start, v_run.period_end, l.amount_minor$new$);
+  amended := replace(amended, $old$    IF l.own_days THEN v_calc := v_calc || pg_catalog.jsonb_build_object('days', l.own_to - l.own_from + 1); END IF;
+    INSERT INTO app.j32_electricity_registrations($old$, $new$    INSERT INTO app.j32_electricity_registrations($new$);
+  amended := replace(amended, $old$AND g.amount_minor = l.amount_minor AND g.period_start = l.own_from
+       AND g.period_end = l.own_to AND g.calculation ? 'days' = l.own_days AND pg_catalog.btrim$old$, $new$AND g.amount_minor = l.amount_minor AND g.period_start = v_run.period_start
+       AND g.period_end = v_run.period_end AND pg_catalog.btrim$new$);
+  amended := replace(amended, $old$    SELECT al.id, al.lease_id, al.amount_minor, al.bearer::text AS bearer, al.allocated_usage, al.posted_amount_minor,
+           -- MGT-208: a part of 平均分攤 is registered with the tenant's own days. Any other line has the days of the run.
+           coalesce(al.explanation ? 'from', false) AS own_days, coalesce((al.explanation ->> 'from')::date, r.period_start) AS own_from,
+           coalesce((al.explanation ->> 'to')::date, r.period_end) AS own_to,
+$old$, $new$    SELECT al.id, al.lease_id, al.amount_minor, al.bearer::text AS bearer, al.allocated_usage, al.posted_amount_minor,
+$new$);
+  IF md5(amended) <> '7ef67290c2d9c9afe1cb578a4b703cf5' THEN RAISE EXCEPTION 'even split by days: app.j32_electricity_sync was not changed as reviewed'; END IF;
+  EXECUTE replace(pg_get_functiondef(fn), body, amended);
+END $undo$;
+
+COMMIT;
