@@ -15,7 +15,6 @@ import VendorPage from "../app/v/[token]/page";
 import { actionConfirmVendor } from "./actions";
 import { actionApproveExpense, actionVoidExpense } from "./auth-actions";
 import { incomeExpenseExportData } from "./b3-income-report";
-import { confirmCost } from "./confirm-cost-fixture";
 import { buildStoredConsent } from "./consent";
 import { query, tx } from "./db";
 import { generateStatement } from "./domain";
@@ -97,6 +96,11 @@ async function giveOut(ticket: string) {
   await query("INSERT INTO ticket_attachments(org_id,ticket_id,file_id,is_internal,vendor_job_id,phase) VALUES($1,$2,$3,false,$4,'after')", [ORG_ID, ticket, file, job]);
   return { job, token };
 }
+/** 「核對費用」 pressed on a page opened just now. As in confirm-cost-fixture.ts, but this file also runs on the code before MGT-218. */
+async function confirmCost(session: Session, ticket: string, id: string, payer = "owner", ownerPart = "") {
+  const job = await card(ticket);
+  await confirmVendorCost(session, ticket, id, { payer, ownerPart, seenPayer: job?.savedPayer ?? "", seenCost: job?.savedCost ?? job?.reportedCost ?? "" });
+}
 type Repair = Home & { ticket: string; job: string; token: string };
 /** A repair whose vendor has accepted and reported NT$1,800; `before` runs between the two. */
 async function reported(before: (ticket: string) => Promise<unknown> = async () => {}, at?: Home): Promise<Repair> {
@@ -176,7 +180,7 @@ for (const row of table) for (const way of ["button", "draft"] as const) test(`$
     assert.equal((await reports(f))[2], 0);
     await save(f.ticket, "1800", row.payer, { status: "closed" });
   }
-  assert.deepEqual([await booked(f.ticket), await saved(f.ticket), await reports(f)], [row.expense, [row.payer, "180000"], row.reports]);
+  assert.deepEqual([await booked(f.ticket), await saved(f.ticket), await reports(f)], [row.expense, [row.payer, "180000"], row.reports], "booked for the one who was chosen");
   assert.equal(await billed(), bills, "nothing on a bill");
   // Pressed again: nothing more.
   await assert.rejects(confirmCost(admin, f.ticket, f.job, row.payer, row.part), refused("errors.expenseState"));
