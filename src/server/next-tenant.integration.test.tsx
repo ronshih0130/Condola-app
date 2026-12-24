@@ -16,10 +16,13 @@ import TenantNotificationsPage from "../app/t/notifications/page";
 import TenantHomePage from "../app/t/page";
 import TenantPayPage from "../app/t/pay/page";
 import TenantRepairPage from "../app/t/repair/page";
+import { mgt202 } from "../i18n/lanes/brand-v3-mgt202";
+import { ENV_COOKIE, ORG_COOKIE, SESSION_COOKIE } from "../lib/cookie-names";
 import { mgt178Parts } from "../components/v3/m/properties/room-page";
 import { readMgt178Model } from "../components/v3/m/properties/room-host";
 import { asApiRole } from "./esign/line-source-guard.test";
 import { setup, staff, web } from "./b005-s2b-test-fixture";
+import { actionRecordMoveOut } from "./b002-move-out-actions";
 import { governCustomRole } from "./b017-custom-role-governance";
 import { prepareInvitationMail } from "./b129-invitation-mail";
 import { buildStoredConsent } from "./consent";
@@ -32,6 +35,7 @@ import { readNextTenant } from "./next-tenant";
 import { issuePortalInvite } from "./portal-invite";
 import { vacantRooms } from "./queries";
 import { readRoomInviteState } from "./room-invite";
+import { sessionTokenHash } from "./session";
 import { insertTestAuthSession } from "./test-auth-session";
 import { inRequest } from "./test-request-cache";
 import { readLeaseSteps } from "./today-lease-steps";
@@ -192,6 +196,24 @@ test("another company, roles without lease editing and a custom role without it 
   }
 });
 
+test("the older move-out action refuses a day before the lease's start, as the 3.0 form does, and takes the start itself", async () => {
+  const at = await home(), now = await present(at), token = randomUUID(), saved = process.env.MOVE_OUT_NOTICE_ENABLED;
+  const consent = buildStoredConsent("reconsent"), stored = async () => (await one<{ day: string | null }>("SELECT moved_out_on::text AS day FROM leases WHERE id=$1", [now.lease])).day;
+  await query("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '1 hour')", [staff.userId, sessionTokenHash(token)]);
+  await query("INSERT INTO consents(user_id,accepted_at,terms_version,privacy_version,source) VALUES($1,$2,$3,$4,$5)", [staff.userId, consent.accepted_at, consent.terms_version, consent.privacy_version, consent.source]);
+  await query("INSERT INTO platform_settings(key,value) VALUES('move_out_notice',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [{ enabled: true, allowed_org_ids: [ORG_ID] }]);
+  await query(`UPDATE organizations SET feature_flags=feature_flags||'{"move_out_notice":true}' WHERE id=$1`, [ORG_ID]);
+  jar.clear(); jar.set(SESSION_COOKIE, token); jar.set(ORG_COOKIE, ORG_ID); jar.set(ENV_COOKIE, "live");
+  process.env.MOVE_OUT_NOTICE_ENABLED = "true";
+  try {
+    assert.deepEqual(await inRequest(() => actionRecordMoveOut(now.lease, "2023-02-16")), { ok: false, reason: "before_start" });
+    assert.equal(await stored(), null);
+    assert.deepEqual(await inRequest(() => actionRecordMoveOut(now.lease, "2023-02-17")), { ok: true });
+    assert.equal(await stored(), "2023-02-17");
+    assert.equal(mgt202.beforeStart, "搬離日不能早於起租日。");
+  } finally { jar.clear(); if (saved === undefined) delete process.env.MOVE_OUT_NOTICE_ENABLED; else process.env.MOVE_OUT_NOTICE_ENABLED = saved; }
+});
+
 async function shown(work: () => Promise<unknown>): Promise<string> {
   const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} } as never;
   try {
@@ -222,7 +244,7 @@ test("the person invited reads nothing about the present tenant: the mail, the i
   const pages: [string, () => Promise<unknown>][] = [["首頁", () => TenantHomePage({})], ["繳款", () => TenantPayPage({ searchParams: Promise.resolve({}) })], ["報修", () => TenantRepairPage({ searchParams: Promise.resolve({}) })],
     ["租約", () => TenantLeasePage()], ["訊息", () => TenantMessagesPage({ searchParams: Promise.resolve({}) })], ["紀錄", () => TenantHistoryPage({ searchParams: Promise.resolve({}) })], ["通知", () => TenantNotificationsPage({ searchParams: Promise.resolve({}) })]];
   for (const [name, page] of pages) { const html = await shown(page); assert.ok(html.length > 0, name); clean(html, name); }
-  assert.ok((await shown(pages[0][1])).includes("目前沒有資料。"));
+  for (const [name, page] of pages.slice(0, 3)) assert.ok((await shown(page)).includes("目前沒有資料。"), name);
   // Whatever a page may ask later: the database answers this login with their own contact and nothing of the room's lease.
   const user = (await one<{ user_id: string }>("SELECT user_id::text FROM contacts WHERE id=$1", [sent.contact])).user_id;
   await withClient(async c => {
