@@ -92,7 +92,9 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
     : !now && stage === "reported" && canDispatch ? "dispatch" as const : null;
   const vendor = job && !job.revoked ? job.vendorName : detail.ticket.assigned_vendor_name ?? null, stop = visitStop(agreementStop(dispatch, relay, nowIso), visit),
     // Nobody waits for the vendor to offer a time when no time can be agreed. One that was offered can still be accepted.
-    visitLine = visit && !visitNotice && !(stop && ["none", "waiting"].includes(visit.state) && !visit.blocker) ? staffVisitLead(visit, vendor, locale) : null;
+    // A vendor who hasn't accepted the job is what everybody waits for, as in the 3.0 card.
+    visitLine = !visit || visitNotice ? null : !stop || !["none", "waiting"].includes(visit.state) || visit.blocker ? staffVisitLead(visit, vendor, locale)
+      : stop.reason === "undecided" && vendor ? stopLine(stop, displaySampleName(vendor), locale) : null;
   const colon = locale === "en" ? ": " : "：", upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
   const word = c.statusLine.replace("{status}", c.mntStatus[MAINTENANCE_STATUS_WORD[status as keyof typeof MAINTENANCE_STATUS_WORD]] ?? "");
   const say = ended ? repairLead(stage!, locale, "")
@@ -177,7 +179,7 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
           {visit.phoneAgreed && recorder && visit.recordedAt ? <p className="b4-m">記下 {recorder}・{visitDisplay(visit.recordedAt, visit.timezone)}</p> : null}
           {visit.choice === "authorised_entry" && visit.chosenBy && visit.chosenAt ? <p className="b4-m">授權 {name(visit.chosenBy)}・{visitDisplay(visit.chosenAt, visit.timezone)}</p> : null}</>}
         {!running ? null : visit.choice === "home" || !visitNotice && visit.choice !== "authorised_entry" ? props.answer : null}
-        {mayPhone && running && stopped && ![turn.say, turn.why].includes(stopped) ? <p data-testid="visit-agreement-refusal">{stopped}</p> : null}
+        {mayPhone && running && stopped && ![turn.say, turn.why, turn.visitLine].includes(stopped) ? <p data-testid="visit-agreement-refusal">{stopped}</p> : null}
         {canPhone ? <PhoneAgreementDialog words={words} scope={{ type: "staff", ticketId: ticket.id, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.currentSlots} nowIso={props.nowIso}
           subject={`${ticket.title}・${vendor}`} prefill={visitNotice ? null : visitSelection(visit.start ?? visit.priorStart, visit.timezone)} /> : null}
       </div> : null}

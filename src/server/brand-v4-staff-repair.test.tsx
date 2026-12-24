@@ -175,6 +175,10 @@ test("nothing speaks of a visit or a valid link while the vendor can't act on it
     assert.equal(view.split("示範水電尚未接單。接單後才能約到場時間。").length, 2); assert.doesNotMatch(view, /記下電話約好的時間|等廠商提時間/);
     assert.match(page({ ...waits, visit: visit("none"), visitNotice: notice }), /記下電話約好的時間/);
   }
+  // It is what everybody waits for; when it is somebody else's turn it stands once below.
+  assert.equal(staffRepairTurn(props({ ...waits, visit: visit("none", { refusal: "undecided" }) })).say, "示範水電尚未接單。接單後才能約到場時間。");
+  const theirs = page({ ...waits, relay: relay("o", "approve_estimate"), visit: visit("none", { refusal: "undecided" }) });
+  assert.match(theirs, /等屋主核准估價/); assert.equal(theirs.split("示範水電尚未接單。接單後才能約到場時間。").length, 2);
   const checking = page({ ...noted, detail: detail("in_progress"), relay: relay("m", "confirm_cost", true), dispatch: with_({ linkOpen: false, expiresAt: "2026-12-01 01:00:00+00", reported: true, reportedCost: "100000", cost: "check" }) });
   assert.doesNotMatch(checking, /要重新分享或重新派工|記下電話約好的時間/, "nothing can be dispatched while the cost waits");
 });
