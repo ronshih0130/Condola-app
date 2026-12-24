@@ -61,7 +61,13 @@ export type StaffPaymentTurns =
 export const PAYMENT_TURN_LIST_LIMIT = 50;
 const STAFF_ROLES = "{admin,manager,accountant}";
 
-/** The matters of one org. $1 = org id. Reads payments and invoices only. */
+/**
+ * The matters of one org. $1 = org id. Reads payments and invoices only.
+ *
+ * Each step searches its table by the ids that the step before found, and the org is compared outside that search (OFFSET 0 keeps
+ * the planner from merging the two). Joined in one go, the time depended on what the statistics know: while they know almost no
+ * payments, as after an import, every lease that owes money went through all payments of the org again.
+ */
 export const PAYMENT_TURN_MATTERS_SQL = `
 WITH open_leases AS (
   SELECT i.lease_id
@@ -69,29 +75,25 @@ WITH open_leases AS (
    WHERE i.org_id = $1 AND i.status IN ('open','partially_paid')
    GROUP BY i.lease_id
   HAVING sum(i.balance_minor) > 0
-), p2 AS (
-  SELECT latest.id
-    FROM open_leases ol
-   CROSS JOIN LATERAL (
-     SELECT p.id
-       FROM payments p
-      WHERE p.org_id = $1 AND p.lease_id = ol.lease_id AND p.source = 'tenant_portal' AND p.status = 'rejected'
-      ORDER BY p.submitted_at DESC, p.id DESC
-      LIMIT 1
-   ) latest
-   WHERE NOT app.staff_report_same($1, latest.id) -- MGT-226: that money was already recorded; nobody has to report again.
-     AND NOT EXISTS (
-     SELECT 1 FROM payments s
-      WHERE s.org_id = $1 AND s.lease_id = ol.lease_id AND s.source = 'tenant_portal' AND s.status = 'submitted')
+), reports AS (
+  SELECT p.id, p.lease_id, p.status, p.submitted_at, p.updated_at
+    FROM (SELECT a.id, a.org_id, a.lease_id, a.source, a.status, a.submitted_at, a.updated_at FROM payments a
+           WHERE a.lease_id = ANY(ARRAY(SELECT ol.lease_id FROM open_leases ol)) OFFSET 0) p
+   WHERE p.org_id = $1 AND p.source = 'tenant_portal' AND p.status IN ('submitted','rejected')
+), latest AS (
+  SELECT DISTINCT ON (r.lease_id) r.id, r.lease_id, r.updated_at, bool_or(r.status = 'submitted') OVER (PARTITION BY r.lease_id) AS waiting
+    FROM reports r
+   ORDER BY r.lease_id, r.submitted_at DESC, r.id DESC
 ), matters AS (
-  SELECT p.id, 'P1'::text AS rule, 'manager'::text AS holder, 'confirm_payment'::text AS step,
+  SELECT p.id, p.lease_id, 'P1'::text AS rule, 'manager'::text AS holder, 'confirm_payment'::text AS step,
          p.submitted_at AS since, true AS since_exact
     FROM payments p
    WHERE ${PENDING_TENANT_REPORT_SQL}
   UNION ALL
-  SELECT p.id, 'P2', 'tenant', 're_report', p.updated_at, false
-    FROM payments p JOIN p2 ON p2.id = p.id
-   WHERE p.org_id = $1
+  SELECT l.id, l.lease_id, 'P2', 'tenant', 're_report', l.updated_at, false
+    FROM latest l
+   WHERE NOT l.waiting -- So every report of the lease was rejected.
+     AND NOT app.staff_report_same($1, l.id) -- MGT-226: that money was already recorded; nobody has to report again.
 )`;
 
 const COUNTS = `SELECT holder, step, count(*)::int AS count FROM matters GROUP BY holder, step ORDER BY holder, step`;
@@ -103,11 +105,11 @@ const LISTS = `SELECT m.id::text, m.rule, m.holder, m.step,
        pr.timezone, p.amount_minor::text AS amount, p.currency::text AS currency, p.paid_on::text AS paid_on,
        p.lease_id::text AS lease_id, pr.name || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
   FROM (SELECT x.*, row_number() OVER (PARTITION BY x.holder ORDER BY x.since, x.id) AS rn FROM matters x) m
-  JOIN payments p ON p.id = m.id AND p.org_id = $1
-  JOIN leases l ON l.id = p.lease_id
-  JOIN properties pr ON pr.id = l.property_id
-  LEFT JOIN rooms r ON r.id = l.target_room_id
-  LEFT JOIN contacts c ON c.id = p.payer_contact_id
+  JOIN LATERAL (SELECT x.org_id, x.lease_id, x.payer_contact_id, x.amount_minor, x.currency, x.paid_on FROM payments x WHERE x.id = m.id OFFSET 0) p ON p.org_id = $1
+  JOIN LATERAL (SELECT x.org_id, x.property_id, x.target_room_id FROM leases x WHERE x.id = p.lease_id OFFSET 0) l ON l.org_id = $1
+  JOIN LATERAL (SELECT x.org_id, x.name, x.timezone FROM properties x WHERE x.id = l.property_id OFFSET 0) pr ON pr.org_id = $1
+  LEFT JOIN LATERAL (SELECT x.org_id, x.label FROM rooms x WHERE x.id = l.target_room_id OFFSET 0) r ON r.org_id = $1
+  LEFT JOIN LATERAL (SELECT x.org_id, x.display_name FROM contacts x WHERE x.id = p.payer_contact_id OFFSET 0) c ON c.org_id = $1
  WHERE m.rn <= $2
  ORDER BY m.holder, m.since, m.id`;
 const LISTS_SQL = `${PAYMENT_TURN_MATTERS_SQL}
