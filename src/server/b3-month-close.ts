@@ -284,13 +284,12 @@ async function unbookedRepairs(client: Client, s: Session, month: string): Promi
 }
 
 /** The month 月結 opens when the address names none: the earliest ended month with money that is still open, the one the
- * page asks for first (MGT-193-AC2). With all of them closed it is last month, which then reads as closed; with nothing
- * recorded before this month, this month as before. Only 3.0; null leaves the page's own default. */
+ * page asks for first (MGT-193-AC2), else last month. Only 3.0; null leaves the page's own default. */
 export const MONTH_TO_CLOSE_SQL_FOR_TEST = `SELECT to_char(coalesce(
     (SELECT min(m.period) FROM (${moneyMonthsSql("$1::uuid")}) m WHERE m.period < cal.this_month AND NOT ${monthClosedSql("$1::uuid", "m.period")}),
-    CASE WHEN ${monthClosedSql("$1::uuid", "cal.last_month")} THEN cal.last_month ELSE cal.this_month END), 'YYYY-MM') AS month
-  FROM (SELECT date_trunc('month', d.today)::date AS this_month, (date_trunc('month', d.today) - interval '1 month')::date AS last_month
-          FROM (SELECT (coalesce($2::timestamptz, CURRENT_TIMESTAMP) AT TIME ZONE o.timezone)::date AS today FROM public.organizations o WHERE o.id=$1::uuid) d) cal`;
+    cal.this_month - interval '1 month'), 'YYYY-MM') AS month
+  FROM (SELECT date_trunc('month', (coalesce($2::timestamptz, CURRENT_TIMESTAMP) AT TIME ZONE o.timezone)::date)::date AS this_month
+          FROM public.organizations o WHERE o.id=$1::uuid) cal`;
 export async function monthToClose(session: Session, now?: Date, transaction: typeof tx = tx): Promise<string | null> {
   const s = await guardEffectiveSession(session, "month.close");
   assertPerm(s, "month.close");

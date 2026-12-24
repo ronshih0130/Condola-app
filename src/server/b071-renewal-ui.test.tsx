@@ -543,7 +543,7 @@ function wizardMocks(saves: string[]) {
   };
 }
 // Spec-Change: after-start 12/23: the rooms stand in two groups, and a let room says until when.
-const LIST_RENT_HINT = '<div class="hint">預設帶入房間牌價</div>';
+const LIST_RENT_HINT = '<div class="hint">s_759b7ba</div>'; // the retired key, as its name
 const withoutLetNote = (html: string) => html.replace(/<optgroup label="(?:待出租|已有租約)">|<\/optgroup>/g, '').replace(/(<option value="[^"]*">[^<]*?) · (?:租約到 [^<]*|已出租)(?=<)/g, '$1').replace(/<p class="hint" role="status" data-testid="lease-room-let">[^<]*<\/p>/, '');
 test('MGT-130-AC6: ordinary 新增租約 wizard markup is unchanged; renewal mode is prefilled, read-only on linked fields, carries only the opaque id', () => {
   const rooms = [{ id: 'room-1', label: 'A', unitLabel: '2F', propertyName: '信義', currency: 'TWD', baseRentMinor: 1800000, unitRooms: [], leases: [{ start: '2026-01-01', end: '2026-12-31' }] }];

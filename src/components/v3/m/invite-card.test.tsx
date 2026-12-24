@@ -93,6 +93,8 @@ test("an invitation that is over says so, not 「尚未邀請」, and offers the
   assert.ok(over.includes("陳怡君的邀請已失效。按「複製連結」即產生新的邀請連結。"));
   assert.ok(over.includes("複製連結"));
   for (const s of ["尚未邀請", "邀請時間", "顯示 QR", "重新產生後"]) assert.equal(over.includes(s), false, s);
+  const shut = html({ state: "none", closed: true, lapsed: true }, "tenant", "primary", "陳怡君");
+  for (const s of ["已失效", "複製連結", "<button"]) assert.equal(shut.includes(s), false, `no promise of a link: ${s}`);
 });
 
 test("MGT-160-AC4: after the one resend, the resent line replaces 再寄一次 (no regenerate line); flag OFF shows neither", () => {

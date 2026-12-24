@@ -144,12 +144,14 @@ test("MGT-218-AC4: 月結 counts exactly the repairs that show 「核對費用�
   assert.ok(expected > 0);
 });
 
-test("MGT-193-AC2: 月結 without a month opens the earliest ended month that is open, then last month, else this month", async () => {
+test("MGT-193-AC2: 月結 without a month opens the earliest ended month that is open, else last month", async () => {
   const { org, accountant, checks } = await company();
   const at = (day: string) => monthToClose(accountant, new Date(`${day}T04:00:00Z`));
   const close = (month: string) => db.query("INSERT INTO month_closes(org_id,period_month,closed_by) VALUES($1,$2::date,$3)", [org, `${month}-01`, accountant.userId]);
   // The only money is November 2025's bill.
-  assert.equal(await at("2025-11-20"), "2025-11", "the month itself isn't over: this month, as before");
+  assert.equal(await at("2025-11-20"), "2025-10", "November isn't over and nothing is older: last month");
+  const empty = await checks("2025-10");
+  assert.deepEqual([empty.closedAt, empty.earlier, empty.notEnded, closeStatus(empty).pending], [null, null, false, 0], "nothing is said to be missing there");
   assert.equal(await at("2025-12-02"), "2025-11");
   assert.equal(await at("2026-03-15"), "2025-11", "an older month comes first");
   assert.equal((await checks("2026-03")).earlier, "2025-11", "the page asks for the same month");
@@ -157,7 +159,7 @@ test("MGT-193-AC2: 月結 without a month opens the earliest ended month that is
   assert.equal(await monthToClose(accountant, new Date("2025-11-30T17:00:00Z")), "2025-11");
   await close("2025-11");
   assert.equal(await at("2025-12-15"), "2025-11", "all closed: last month, which reads as closed");
-  assert.equal(await at("2026-03-15"), "2026-03", "nothing recorded since, and last month isn't closed");
+  assert.equal(await at("2026-03-15"), "2026-02", "nothing recorded since: last month");
   assert.equal(await at("2025-10-15"), "2025-09", "a later close covers the months before it");
 
   const other = await company();
