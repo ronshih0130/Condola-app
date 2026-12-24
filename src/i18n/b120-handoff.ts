@@ -44,6 +44,12 @@ export function b120Message(kind: string, locale: string, input: Record<string, 
   if (vars.phase) vars.phase = vars.phase === "move_in" ? "入住" : vars.phase === "move_out" ? "退租" : "";
   return renderB120Copy(kind, locale, vars);
 }
+/** The bell's own English (Design 2026-12-24). LINE and Email still take only the approved Chinese from b120Message. */
+const bellEn: Partial<Record<string, string>> = { tenant_joined: "{tenant} has joined", owner_joined: "{owner} has joined" };
+export function b120BellMessage(kind: string, locale: string, vars: Record<string, string | undefined>): string | null {
+  const english = locale === "en" && Object.hasOwn(bellEn, kind) ? bellEn[kind] : undefined;
+  return english ? renderTemplate(english, vars) : b120Message(kind, locale, vars);
+}
 export function renderB120Copy(kind: string, locale: string, vars: Record<string, string | undefined>): string | null {
   if (locale !== "zh-TW" || kind === "open" || kind === "report_version_updated" || kind === "reportPlaceMany"
     || !Object.hasOwn(b120Copy, kind)) return null;

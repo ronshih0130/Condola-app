@@ -1,5 +1,5 @@
 import { vendorTenantPhone } from "@/server/b098-vendor-phone";
-import { loadVendorReopenFacts } from "@/server/b097-vendor-close";
+import { loadVendorDone, loadVendorReopenFacts } from "@/server/b097-vendor-close";
 import { estimateDay } from "@/lib/b066-estimate";
 import { loadVendorVisit, vendorVisitWaits } from "@/server/b095-vendor-visit";
 import { VendorLineMatchEntry } from "@/components/v3/vendor/line-match-entry";
@@ -81,6 +81,8 @@ export default async function VendorJobPage({
     // After a reopen neither does anything until the tenant has chosen again (VEN-29-AC6).
     const reopenCanSchedule = stage === "open" && !!reopened && !visitRead.waits && (visit?.choice === "home" && visit.blocker === null ||
       !!await vendorTenantPhone(token).catch(() => null));
+    // MGT-206-AC6: closed by this vendor's own report, not by the company. Without an answer the page says neither.
+    const closedByReport = stage === "closed" && (await loadVendorDone(token).catch(() => null))?.closedByThisJob === true;
     // VEN-33: read only where it can show. A connected vendor finds 「通知設定」 on a new job as well.
     const showLine = await vendorLineEntryEnabled(token, true);
     const lineReturned = vendorLineReturn(query.line);
@@ -91,7 +93,7 @@ export default async function VendorJobPage({
     const caseView = vendorCase.state === "ready" ? <VendorCaseView locale={prefs.locale} token={token} heading={heading} sharedDescription={job.description}
       dispatch={job.vendorLink.capability === "write" && (stage === "accept" || stage === "open" || stage === "owner_wait")
         ? { address: job.address, contactWindow: job.window, status: t(statusKey(tokenBrand.status)) } : undefined}
-      company={vendorCase.value.company} stage={stage} presetDate={null}
+      company={vendorCase.value.company} stage={stage} closedByReport={closedByReport} presetDate={null}
       proxy={vendorCase.value.proxy} scheduledOn={vendorCase.value.scheduledOn} ownerWaitVersion={vendorCase.value.ownerWaitVersion}
       estimates={vendorCase.value.estimates} report={vendorCaseReportReady(vendorCase.value)} relay={relay} visit={visit} visitUnavailable={(stage === "open" && visitRead.failed) || reopenRead.failed} reopened={reopened} reopenCanSchedule={reopenCanSchedule} visitWaits={visitRead.waits} visitSent={query.visit==="sent"} lineDone={<VendorLineDone locale={prefs.locale} line={line} returned={lineReturned} />} line={lineSection} {...b066CaseProps(vendorCase.value)} /> : <VendorCaseView locale={prefs.locale} token={token} heading={heading}
       company="" stage="unavailable" presetDate={null} scheduledOn={null} ownerWaitVersion={null} estimates={false} />;
