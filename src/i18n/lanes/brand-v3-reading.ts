@@ -14,6 +14,27 @@ const zh = {
   filledOther: "已帶入上次登記的本期度數。租客已不同，請確認是否為本期開始時的度數。",
   source: "上次登記：{month}，{kwh} 度",
   differs: "上期度數與上次登記不同，這期帳單不會接續上次的度數。",
+  // MGT-219-AC5: {other} is a month, earlier or later, whose readings overlap these. One sentence per month.
+  overlaps: "度數與{other}的電費有部分重疊。",
+  overlapsCheck: "如果更換過電表，且度數正確，即可繼續。如果沒有更換，請核對兩個月的度數；如果都正確，請先聯絡租多啦，以免重複收費。",
+  // MGT-219: {this} is the month on the page, {other} the other one. AC1.
+  order: "{other}的電費已從相同的上期度數登記，再確認會重複收費。",
+  orderDo: "請先到{other}的電費登記，將上期度數改為{this}的本期度數，重新試算並確認登記電費，再回來確認{this}。",
+  orderNext: "前往{other}的電費登記",
+  // AC2: `orderSame` only for the same tenant in both months, `orderOther` only for another one.
+  orderBilled: "{other}的帳單已從相同的上期度數計算電費，再確認會重複收費。",
+  orderSame: "如果這兩個月是同一位租客，請將{this}的本期度數改為與上期度數相同，讓{this}的電費為 0，再重新試算並確認登記電費。",
+  orderOther: "如果租客不同，請勿修改，請聯絡租多啦。",
+  // AC3.
+  orderEarlier: "{this}試算後，{other}的電費已登記，兩個月的度數重疊，再確認會重複收費。",
+  orderEarlierDo: "請將{this}的上期度數改為{other}的本期度數，再重新試算並確認登記電費。",
+  // AC4: the later month ends below the earlier one. `restartContact` until a registered month can be voided (MGT-220-AC8).
+  restart: "{other}的電費已從相同的上期度數登記，本期度數卻低於{this}。",
+  restartContact: "如果更換過電表，且兩個月的度數都正確，請勿修改，請聯絡租多啦。",
+  restartBilled: "{other}的電費已列入帳單，請勿修改，請聯絡租多啦。",
+  restartEarlier: "{this}試算後，{other}的電費已登記，{this}的本期度數卻低於{other}。",
+  restartAgain: "如果更換過電表，且兩個月的度數都正確，請重新試算並確認登記電費。",
+  restartCheck: "如果沒有更換電表，請核對兩個月的度數。",
 };
 const en: typeof zh = {
   billed: "This electricity is already on a bill and can't be changed. Correct it in next month's registration: keep this month's current reading as the previous reading, and the next bill makes up the difference.",
@@ -26,6 +47,22 @@ const en: typeof zh = {
   filledOther: "Filled in from the last registered reading. The tenant is different now, so check that this was the reading at the start of this month.",
   source: "Last registered: {month}, {kwh} kWh",
   differs: "This differs from the last registered reading, so this bill won't continue from it.",
+  overlaps: "These readings partially overlap those registered for {other}.",
+  overlapsCheck: "If the meter was replaced and the readings are correct, you can continue. If it wasn't, check the readings of both months. If both are correct, contact Condola support first, so that nothing is charged twice.",
+  order: "{other} is already registered from the same previous reading. Confirming would charge the same electricity twice.",
+  orderDo: "First open the {other} registration, change its previous reading to {this}'s current reading, review it and confirm it. Then come back and confirm {this}.",
+  orderNext: "Go to the {other} registration",
+  orderBilled: "The {other} bill already charges electricity from the same previous reading. Confirming would charge it twice.",
+  orderSame: "If both months have the same tenant, change {this}'s current reading to the same number as its previous reading, so {this}'s electricity is 0. Then review and confirm again.",
+  orderOther: "If the tenants are different, don't change anything and contact Condola support.",
+  orderEarlier: "After {this} was reviewed, {other} was registered. The readings of the two months overlap, so confirming would charge the same electricity twice.",
+  orderEarlierDo: "Change {this}'s previous reading to {other}'s current reading. Then review and confirm again.",
+  restart: "{other} is already registered from the same previous reading, but its current reading is lower than {this}'s.",
+  restartContact: "If the meter was replaced and both months are right, don't change anything and contact Condola support.",
+  restartBilled: "The electricity for {other} is already on a bill. Don't change anything and contact Condola support.",
+  restartEarlier: "After {this} was reviewed, {other} was registered, and {this}'s current reading is lower than {other}'s.",
+  restartAgain: "If the meter was replaced and both months are right, review and confirm again.",
+  restartCheck: "If the meter wasn't replaced, check the readings of both months.",
 };
 
 export type ReadingCopy = typeof zh;

@@ -2,6 +2,7 @@ import { importErrorDetailsEnabled } from "./import-feature";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
+import { depositNote, firstMonthNote, openingNote } from "../i18n/lanes/import-notes";
 import { buildXlsx, csvDocument, decodeBytes, readSpreadsheet, SpreadsheetError } from "../lib/spreadsheet";
 import { exactDepositMonths } from "../lib/deposit-months";
 import { FlowError } from "./errors";
@@ -23,9 +24,13 @@ import {
   coerceImportRows,
   emptyIndex,
   ignoredNationalIdHeaders,
+  importDateIso,
   indexTenantPhone,
   issuePreviewColumns,
   matchColumns,
+  hasFullFirstMonth,
+  hasOpenDeposit,
+  openingBalanceRows,
   phoneMatchKeys,
   planOne,
   planRows,
@@ -68,7 +73,6 @@ function blank(line = 2): ImportRequestRow {
     rate: "",
     billKwh: "",
     billAmount: "",
-    opening: "",
     depositReason: "",
     rateReason: "",
     notes: "",
@@ -364,6 +368,71 @@ test("ROC year 115 is 2026-01-05 for era text, separators, and full-width digits
   }
 });
 
+test("MGT-185a-AC5: 期初欠款 is no column of the template, and a file that has it is counted, never read or refused", () => {
+  for (const locale of ["zh-TW", "en"] as const) assert.equal(templateHeaders(locale).some((header) => /欠款|opening|arrears/i.test(header)), false, locale);
+  const amounts = ["5000", "３，５００", "NT$ 1,200", "-500", "約五千", "0", "0.00", "NT$0", " ", "無", "-", "（無）", "無欠款", "已繳清", "結清", "未欠", "零元", "/", "NA", "no"];
+  for (const header of ["期初欠款", "期初欠款（元）", "欠款", "Opening balance", "opening arrears", "期初欠款（含電費）", "累計欠款：", "期初欠款*", "租客欠款", "Opening balances NT$", "Arrears to date", "Rent in arrears", "期初欠款（截至日期 10/1）"]) {
+    const table = [[...templateHeaders("zh-TW"), header], ...amounts.map((amount, index) => [...IMPORT_FIELDS.map((field) => lease({ unitLabel: `${index + 1}F` })[field]), amount])];
+    assert.equal(openingBalanceRows(table), 5, header);
+    const rows = tableToRows(table, matchColumns(table[0]));
+    assert.equal(rows.some((row) => "opening" in row), false, header);
+    assert.deepEqual(validateImportRows(rows, "2026-10-21").flatMap((row) => row.issues.filter((issue) => issue.severity === "error")).filter((issue) => issue.key !== "im_e_phone_dup"), [], header);
+  }
+  assert.equal(openingBalanceRows([[...templateHeaders("zh-TW")], IMPORT_FIELDS.map((field) => lease()[field])]), 0, "without the column");
+  assert.equal(openingBalanceRows([["期初欠款備註", "欠款日期："], ["一月份", "2026-01-01"]]), 0, "a note or a date about a debt is no amount");
+  assert.equal(openingBalanceRows([]), 0);
+  assert.equal("openingMinor" in totalsFromPlans([], "a.csv", true), false);
+});
+
+test("MGT-186-AC8: the note about deposits counts the leases that began before today and have one", () => {
+  const started = (over: Partial<ImportRequestRow>) => Number(hasOpenDeposit(validateImportRows([lease({ startDate: "2026-01-01", endDate: "2027-12-31", ...over })], "2026-10-21")[0], "2026-10-21"));
+  assert.deepEqual([started({}), started({ startDate: "2026-10-20" }), started({ startDate: "2026-10-21" }), started({ startDate: "2026-11-01" }), started({ deposit: "0" }),
+    started({ tenantName: "", tenantPhone: "", tenantEmail: "", startDate: "", endDate: "", deposit: "", dueDay: "" })], [1, 1, 0, 0, 0, 0]);
+  assert.deepEqual([depositNote("zh-TW", 2), depositNote("en", 0)], ["2 份已經開始的租約，押金待確認。押金不會列入帳單，租金照常出帳。產生帳單前，請在帳單預覽逐份核對。", ""]);
+  assert.match(depositNote("en", 1), /^1 lease has already started\. .* please check this lease in the bill preview\.$/);
+});
+
+test("MGT-185a-AC5: the note about a full first month names the leases that start in the import month or later, not on the 1st", () => {
+  const full = (startDate: string, rent = "20000") => Number(hasFullFirstMonth(validateImportRows([lease({ startDate, endDate: "2027-12-31", rent, deposit: "0" })], "2026-10-21")[0], "2026-10-21"));
+  assert.deepEqual(["2026-09-30", "2026-10-01", "2026-10-02", "2026-10-21", "2026-11-01", "2026-11-15", "2027-01-31"].map((day) => full(day)), [0, 0, 1, 1, 0, 1, 1]);
+  assert.equal(full("2026-10-02", "0"), 0);
+  assert.equal(firstMonthNote("zh-TW", [3, 7], false), "2 份租約不是從 1 日起租，第一個月會收整月租金。在檔案的第 3、7 列。如要按天數計算，請先清空該列的租客資料、起租日、到期日與押金，只匯入空房，再用「新增租約」建立，並勾選「首月未滿月時按日計算租金」。匯入後無法更改。");
+  assert.match(firstMonthNote("zh-TW", Array.from({ length: 12 }, (_, at) => at + 2), false), /^12 份.*第 2、3、4、5、6、7、8、9、10、11 等列。/);
+  assert.equal(firstMonthNote("zh-TW", [3], true), "1 份租約不是從 1 日起租，第一個月會收整月租金。匯入後無法改為按天數計算。");
+  assert.match(firstMonthNote("en", [3], false), /^1 lease doesn't start on the 1st\. Its first month is billed as a full month\. Row 3 of the file\./);
+  assert.equal(firstMonthNote("en", [3, 4], true), "2 leases don't start on the 1st. Their first month is billed as a full month. This can't be changed to charging by day after the import.");
+  assert.equal(firstMonthNote("zh-TW", [], false), "");
+});
+
+test("MGT-185a-AC5: the note names the rows, before and after the import, and says nothing without any", () => {
+  assert.deepEqual([openingNote("zh-TW", 3, false), openingNote("zh-TW", 1, true)], [
+    "3 列的「期初欠款」不會匯入。欠款不會出現在租多啦，請另外追蹤。", "1 列的「期初欠款」未匯入。欠款不會出現在租多啦，請另外追蹤。"]);
+  assert.deepEqual([[2, false], [2, true], [1, false], [1, true]].map(([rows, done]) => openingNote("en", rows as number, done as boolean)), [
+    "Opening balances in 2 rows won't be imported. These debts won't appear in Condola, so please track them separately.",
+    "Opening balances in 2 rows weren't imported. These debts won't appear in Condola, so please track them separately.",
+    "The opening balance in 1 row won't be imported. This debt won't appear in Condola, so please track it separately.",
+    "The opening balance in 1 row wasn't imported. This debt won't appear in Condola, so please track it separately."]);
+  assert.equal(openingNote("zh-TW", 0, false) + openingNote("en", 0, true), "");
+});
+
+test("a lease date before 1991 is refused, never guessed: a two-digit year reads as an early ROC year", () => {
+  // 「26/12/1」 is ROC 26, 1937-12-01; an American 「12/1/26」 is ROC 12, 1923-01-26. 33238 is Excel's 1990-12-31.
+  const refused = ["26/12/1", "12/1/26", "民國26年12月1日", "26年12月1日", "79/12/31", "1937/12/1", "1990-12-31", "33238", "0026-12-01"];
+  const kept: [string, string][] = [["115/1/5", "2026-01-05"], ["99/3/1", "2010-03-01"], ["80/1/1", "1991-01-01"], ["1991-01-01", "1991-01-01"], ["33239", "1991-01-01"], ["2026/12/1", "2026-12-01"], ["46357", "2026-12-01"]];
+  for (const field of ["startDate", "endDate"] as const) {
+    for (const typed of refused) {
+      const [row] = validateImportRows([lease({ [field]: typed })], "2026-10-21");
+      assert.deepEqual(row.issues.filter((issue) => issue.severity === "error"), [{ line: row.line, severity: "error", key: "im_e_date", vars: { v: typed }, fields: [field] }], `${field} ${typed}`);
+      assert.equal(row[field], null, `${field} ${typed}`);
+      assert.equal(importDateIso(typed), null, typed);
+    }
+  }
+  for (const [typed, iso] of kept) {
+    const [row] = validateImportRows([lease({ startDate: typed })], "2026-10-21");
+    assert.deepEqual([row.startDate, row.issues.some((issue) => issue.severity === "error"), importDateIso(typed)], [iso, false, iso], typed);
+  }
+});
+
 test("one blocked row zeroes the commit totals and a dry run still counts the valid rows", () => {
   const rows = validateImportRows(
     [lease({ unitLabel: "1F" }), lease({ line: 3, unitLabel: "2F", deposit: "90000" })],
@@ -558,6 +627,9 @@ test("a confirmed import is one transaction and the screen posts it once", () =>
   assert.doesNotMatch(source, /IMPORT_COMMIT_BATCH/);
   assert.equal(wizard.match(/postImport\("commit"/g)?.length, 1);
   assert.match(wizard, /import-ignored-id/);
+  // MGT-222-AC5: a row whose lease goes to another property is shown wherever it is in the file, with the sentence.
+  assert.match(wizard, /viewed\.filter\(\(row, at\) => at < PREVIEW_ROWS \|\| row\.issues\.some\(\(issue\) => issue\.key === IMPORT_NOTICE\)\)/);
+  assert.match(wizard, /t\(notice\.key, notice\.vars\)/);
   assert.match(wizard, /im_progress_n/);
   assert.match(wizard, /previewDone/);
   assert.match(wizard, /im_checking/);

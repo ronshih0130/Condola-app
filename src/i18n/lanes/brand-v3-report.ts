@@ -11,6 +11,8 @@ const copy = {
     prepayment: "預付",
     serviceMonth: "服務月份", serviceMonthHint: "服務月份以帳單期間起日為準，在包含該起日的期間才算收入。",
     lease: "租約", paidOn: "付款日期", section: "區塊",
+    // MGT-198-AC8m (adopted 2026-12-23): a corrected expense of an earlier month.
+    correction: "更正：{description}", corrections: "支出包含先前支出的更正，合計 {amount}。",
     tax: "這是已記錄收支的整理，不是稅務證明，也不幫你算稅",
     period: "期間", source: "查來源", empty: "這個範圍沒有物件。",
     failed: "資料載入失敗", retry: "再試一次", date: "日期", item: "項目", amount: "金額",
@@ -24,6 +26,7 @@ const copy = {
     earlyRent: "Rent received in advance", earlyRentHeading: "Listed separately: rent received in advance", prepayment: "Prepayments",
     serviceMonth: "Service month", serviceMonthHint: "The service month is defined by the bill period start date. Rent received in advance is income in the period containing that date.",
     lease: "Lease", paidOn: "Payment date", section: "Section",
+    correction: "Correction: {description}", corrections: "Expenses include corrections of earlier expenses, {amount} in total.",
     tax: "This summarizes recorded income and expenses. It is not tax documentation and does not calculate your taxes.",
     period: "Period", source: "View source", empty: "No properties in this view.",
     failed: "Could not load data", retry: "Try again", date: "Date", item: "Item", amount: "Amount",

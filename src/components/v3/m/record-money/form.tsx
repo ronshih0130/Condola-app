@@ -6,6 +6,11 @@ import { recordMoneyCopy as c } from "../../../../i18n/lanes/brand-v3-record-mon
 import { moneyPageCopy } from "../../../../i18n/lanes/brand-v3-money";
 import { lateMoneyText, type LateMoney } from "../../../../i18n/lanes/brand-v3-late-payment";
 import { PaymentMonthNote } from "../money/payment-month-note";
+import { mgt226Copy } from "../../../../i18n/lanes/brand-v3-mgt226";
+import { MaybeRecorded, StillWaiting, WaitingReports } from "../../../waiting-reports";
+import type { RecordingQuestion } from "../../../../server/recording-question";
+import { recordingQuestionAction } from "../../../../server/recording-question-actions";
+import type { WaitingReportRow } from "../../../../server/waiting-report-rows";
 import { ManagerStatusTag } from "../status-tag";
 
 export type RecordMoneyChoice = {
@@ -16,6 +21,7 @@ export type RecordMoneyChoice = {
   currency: string;
   balanceMinor: number;
   paidMinor: number;
+  reports?: readonly WaitingReportRow[];
 };
 
 function money(minor: number, currency: string) {
@@ -25,14 +31,14 @@ function money(minor: number, currency: string) {
   });
 }
 
-type Payload = { leaseId: string; amountMajor: number; paidOn: string; method: "cash" | "bank_transfer"; last5: string; reference: string; requestId: string };
+type Payload = { leaseId: string; amountMajor: number; paidOn: string; method: "cash" | "bank_transfer"; last5: string; reference: string; requestId: string; reportsShown?: string[]; recordedShown?: string };
 
 /**
  * Refusals that prove a request id never recorded money: errors.amount and errors.last5 depend only on the payload (the
  * first try failed the same way). errors.amountTooHigh and the date refusals are raised after the B-010 replay lookup in
- * recordPayment, and roll the payment back.
+ * recordPayment, and roll the payment back. So are errors.paymentReportWaiting and errors.paymentMaybeRecorded (MGT-226-AC2, AC10).
  */
-const PROVES_NOT_RECORDED = new Set(["errors.amount", "errors.last5", "errors.amountTooHigh", "errors.date", "errors.paidFuture"]);
+const PROVES_NOT_RECORDED = new Set(["errors.amount", "errors.last5", "errors.amountTooHigh", "errors.date", "errors.paidFuture", "errors.paymentReportWaiting", "errors.paymentMaybeRecorded"]);
 
 function errorLine(key: unknown) {
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(c.errors, key)
@@ -73,7 +79,7 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
   const inFlight = useRef(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<Payload | null>(null);
-  const [done, setDone] = useState<{ remainder: number; paid: number; currency: string; late: LateMoney | null } | null>(null);
+  const [done, setDone] = useState<{ remainder: number; paid: number; currency: string; late: LateMoney | null } | "same" | null>(null);
   const alertRef = useRef<HTMLParagraphElement>(null);
   // On a phone the line sits below the fold: bring it into view and announce it.
   useEffect(() => { if (error) { alertRef.current?.scrollIntoView?.({ block: "center" }); alertRef.current?.focus({ preventScroll: true }); } }, [error]);
@@ -83,13 +89,26 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
     if (pending === null && !choices.some(choice => choice.leaseId === leaseId)) setLeaseId(choices[0]?.leaseId ?? "");
   }, [choices, leaseId, pending]);
   const lease = choices.find(choice => choice.leaseId === leaseId);
+  // MGT-226: the reports of this lease that the person said are another payment. Null: the question still stands before the
+  // fields. A report that arrives later is asked about in place of 儲存, so nothing typed is lost.
+  const reports = lease?.reports ?? [];
+  const [answered, setAnswered] = useState<{ leaseId: string; ids: string[] } | null>(null);
+  const seen = answered?.leaseId === leaseId ? answered.ids : reports.length ? null : [];
+  const unseen = pending === null && reports.some(report => !seen?.includes(report.id));
+  const other = () => { setAnswered({ leaseId, ids: reports.map(report => report.id) }); setError(""); };
+  // Once the fields are open on a lease without a report, they stay open when one arrives.
+  useEffect(() => { if (answered?.leaseId !== leaseId && lease && !reports.length) setAnswered({ leaseId, ids: [] }); }, [answered, lease, leaseId, reports.length]);
+  // MGT-226-AC10: money that already counts and may be what was typed. Another tenant, amount or date: the question and its answer go.
+  const typed = `${leaseId}|${Number(amount)}|${paidOn}`;
+  const [maybe, setMaybe] = useState<{ typed: string; question: RecordingQuestion; other: boolean } | null>(null);
+  const recorded = maybe?.typed === typed ? maybe : null, asks = pending === null && recorded !== null && !recorded.other;
   const needsLast5 = method === "bank_transfer" && lease?.currency === "TWD";
   const partial = moneyPageCopy("zh-TW");
 
   function reset() {
     if (!choices.some(choice => choice.leaseId === leaseId)) setLeaseId(choices[0]?.leaseId ?? "");
     setAmount(""); setPaidOn(today); setMethod("cash"); setLast5(""); setReference("");
-    setRequestId(crypto.randomUUID()); setError(""); setDone(null); setPending(null);
+    setRequestId(crypto.randomUUID()); setError(""); setDone(null); setPending(null); setAnswered(null); setMaybe(null);
   }
 
   // One attempt = one payload + request id. After an UNCERTAIN failure (no readable answer: the save may have committed)
@@ -97,8 +116,8 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
   // replay answers with the original payment if it landed. Only a definite answer for that same payload releases it.
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!lease || inFlight.current) return;
-    const payload: Payload = pending ?? { leaseId, amountMajor: Number(amount), paidOn, method, last5: method === "cash" ? "" : last5.trim(), reference, requestId };
+    if (!lease || unseen || asks || inFlight.current) return;
+    const payload: Payload = pending ?? { leaseId, amountMajor: Number(amount), paidOn, method, last5: method === "cash" ? "" : last5.trim(), reference, requestId, ...(seen?.length ? { reportsShown: seen } : {}), ...(recorded?.other ? { recordedShown: recorded.question.shown } : {}) };
     inFlight.current = true;
     setSaving(true); setError("");
     try {
@@ -121,9 +140,13 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
         // corrected try is a new request. A refused REPLAY of an uncertain attempt proves nothing landed only when the
         // refusal comes from the payload itself or after the replay lookup (PROVES_NOT_RECORDED); anything else (e.g. a
         // transient failure before the lookup) keeps the attempt pending and the inputs frozen (Codex astra review r2).
-        setError(errorLine(result.error));
+        const question = result.error !== "errors.paymentMaybeRecorded" ? null
+          : await recordingQuestionAction({ leaseId: payload.leaseId, amountMajor: payload.amountMajor, paidOn: payload.paidOn }).catch(() => null);
+        if (question) setMaybe({ typed: `${payload.leaseId}|${payload.amountMajor}|${payload.paidOn}`, question, other: false });
+        else setError(errorLine(result.error));
         if (pending && !PROVES_NOT_RECORDED.has(String(result.error))) { setPending(payload); return; }
         setPending(null); setRequestId(crypto.randomUUID());
+        if (result.error === "errors.paymentReportWaiting") router.refresh(); // Brings the report that arrived meanwhile.
         return;
       }
       setPending(null);
@@ -142,7 +165,11 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
 
   return <>
     <link rel="stylesheet" href="/brand/v3/record-money.css" />
-    {done ? <section className="v3-record-money" aria-live="polite">
+    {done === "same" ? <section className="v3-record-money" aria-live="polite">
+      <p data-testid="not-recorded-again">{mgt226Copy("zh-TW").notAgain}</p>
+      <button className="btn pri" type="button" onClick={reset}>{c.again}</button>
+      <a className="v3-record-link" href={cancelHref}>{c.back}</a>
+    </section> : done ? <section className="v3-record-money" aria-live="polite">
       {/* The save is confirmed on both done states; a remainder adds 部分已繳 under it (CoS 12/05). */}
       <p>{c.done}</p>
       {done.late ? <p data-testid="payment-month-saved">{lateMoneyText("zh-TW", "saved", done.late)}</p> : null}
@@ -156,11 +183,12 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
       <fieldset className="v3-record-fields" disabled={saving || pending !== null}>
         <label>{c.tenant}
           <select required value={leaseId} onChange={event => {
-            setLeaseId(event.target.value); setRequestId(crypto.randomUUID()); setLast5(""); setError("");
+            setLeaseId(event.target.value); setRequestId(crypto.randomUUID()); setLast5(""); setError(""); setAnswered(null);
           }}>
             {choices.map(choice => <option key={choice.leaseId} value={choice.leaseId}>{optionLabel(choice)}</option>)}
           </select>
         </label>
+        {seen === null ? <WaitingReports locale="zh-TW" reports={reports} onOther={other} /> : <>
         {lease && <p className="v3-record-balance">{c.balance.replace("{money}", money(lease.balanceMinor, lease.currency))}</p>}
         <label>{c.amount}<input required type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} /></label>
         <label>{c.date}<input required type="date" value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>
@@ -171,9 +199,12 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
         </fieldset>
         {needsLast5 && <label>{c.last5}<input required inputMode="numeric" maxLength={5} pattern="[0-9]{5}" value={last5} onChange={event => setLast5(event.target.value)} /></label>}
         <label>{c.reference}<textarea value={reference} onChange={event => setReference(event.target.value)} /></label>
-        <button className="btn pri" type="submit" disabled={saving || !lease}>{c.submit}</button>
+        {unseen ? <WaitingReports locale="zh-TW" reports={reports.filter(report => !seen.includes(report.id))} onOther={other} />
+          : asks ? <MaybeRecorded key={recorded.question.shown} locale="zh-TW" question={recorded.question} onSame={() => setDone("same")} onOther={() => setMaybe({ ...recorded, other: true })} />
+          : <>{reports.length > 0 && <StillWaiting locale="zh-TW" />}<button className="btn pri" type="submit" disabled={saving || !lease}>{c.submit}</button></>}
+        </>}
       </fieldset>
-      {error && <><p role="alert" ref={alertRef} tabIndex={-1}>{error}</p><button className="v3-record-link" type="submit" disabled={saving || !lease}>{c.retry}</button></>}
+      {error && !unseen && !asks && <><p role="alert" ref={alertRef} tabIndex={-1}>{error}</p><button className="v3-record-link" type="submit" disabled={saving || !lease}>{c.retry}</button></>}
       <a className="v3-record-link" href={cancelHref}>{c.cancel}</a>
     </form>}
   </>;

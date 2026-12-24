@@ -1,3 +1,4 @@
+import { enterJoinCode } from "./join-code";
 import { expect, test, type Page } from "@playwright/test";
 import { Client } from "pg";
 import { ACCOUNTS, resetDemo, signIn } from "./session";
@@ -159,6 +160,8 @@ test("admin hands over a masked fragment link; join is private, account-bound an
     await invitee.getByTestId("password-confirm").fill(password);
     await invitee.getByTestId("invite-consent").check();
     await invitee.getByTestId("accept-submit").click();
+    await expect(invitee.getByTestId("team-join-form").getByRole("alert")).toBeVisible(); // No mail leaves this run.
+    await enterJoinCode(invitee, new URLSearchParams(replacement.hash.slice(1)).get("t")!, target, password, "Link invitee");
     await invitee.waitForURL((url) =>
       url.pathname !== "/join" && !url.pathname.startsWith("/auth/"));
     const landed = new URL(invitee.url());

@@ -18,6 +18,7 @@ import { confirmPlanValue } from "../../../../lib/confirm-plan";
 import { chargeKey } from "../../../ui";
 import { OpsDrawer } from "../ops-drawer";
 import { PayConfirmChoice } from "./reject-panel";
+import { recordedTexts } from "./recorded";
 import { PlanChangedAlert } from "./rejected-toast";
 
 /** AC11: panel-only keys must not escape to the page banner if the drawer cannot render them. */
@@ -52,10 +53,12 @@ function PlanRows({ plan, amountMinor, currency, locale }: { plan: ConfirmPlan; 
 // Round 10 Q14 繳款日期, batch 4 Q54 「確認已繳款」). Read-only rows (D2 = A). 「取消」 and Escape only change the URL;
 // 「確認已繳款」 posts to the unchanged actionConfirmPayment, whose returnTo is the month page, so success closes the
 // panel and the row turns 已繳 with the tick. MGT-120-AC9 adds the owner mode.
-export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action, screenshot, reject, error }: {
+export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnTo, action, screenshot, reject, sameHref, error }: {
   error?: string; screenshot?: React.ReactNode; session: Session; panel: PayConfirmPanel; closeHref: string; retryHref: string; returnTo: string; action: (formData: FormData) => void | Promise<void>;
   /** MGT-169-AC1 (with daily_ops_pay_confirm): 「不通過」 on a submitted report; success returns to doneHref (the toast). */
   reject?: { doneHref: string };
+  /** MGT-226-AC5: where 「確認是同一筆」 leads. */
+  sameHref?: string;
 }) {
   if (!can(session, "pay.record")) panel = { state: "forbidden" };
   const locale: Locale = session.locale, c = payConfirmCopy(locale);
@@ -71,8 +74,10 @@ export function PayConfirmDrawer({ session, panel, closeHref, retryHref, returnT
   const heading = proxy ? proxyCopy.proxyTitle : c.title;
   const title = panel.state === "ready" && panel.tenant ? `${heading}．${displaySampleName(panel.tenant)}` : heading;
   // eslint-disable-next-line @next/next/no-css-tags
-  if (reject && panel.state === "ready" && panel.status === "submitted") return <><link rel="stylesheet" href="/brand/v3/mgt169.css" />
-    <PayConfirmChoice locale={locale} title={title} paymentId={panel.id} returnTo={returnTo} closeHref={closeHref} doneHref={reject.doneHref}
+  if (panel.state === "ready" && panel.status === "submitted" && (reject || panel.recorded)) return <><link rel="stylesheet" href="/brand/v3/mgt169.css" />
+    <PayConfirmChoice key={panel.recorded?.shown} locale={locale} title={title} paymentId={panel.id} returnTo={returnTo} closeHref={closeHref} doneHref={reject?.doneHref}
+      recorded={panel.recorded && { texts: recordedTexts(panel.recorded, panel, session), doneHref: sameHref ?? closeHref,
+        alerts: <>{refusal}{error === "errors.paymentChangedByTenant" && <p role="alert">{makeT(locale)("i_pay_changed_by_tenant")}</p>}{failed && <p className="v3-ops-fail" role="alert">{mgt169Copy(locale).saveFailed}</p>}</> }}
       raceLine={makeT(locale)("i_pay_changed_by_tenant")} proxy={proxy} proxyOwnerContactId={panel.proxyOwnerContactId} confirmLabel={label} cancelLabel={c.cancel} confirmAction={action} confirmPlan={confirmPlanValue(panel.plan)}
       details={<>{refusal}{error === "errors.paymentChangedByTenant" && <p role="alert">{makeT(locale)("i_pay_changed_by_tenant")}</p>}{proxy && <p className="v3-ops-note v3-proxy-note">{proxyCopy.proxyNote}</p>}<p className="v3-ops-note">{[displaySampleName(panel.place), panel.tenant ? displaySampleName(panel.tenant) : ""].filter(Boolean).join("・")}</p>
         {screenshot}

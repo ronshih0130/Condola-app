@@ -38,6 +38,7 @@ async function list({ v3 = true, panel = true, role = "admin" as Session["role"]
     "@/server/queries": { listPayments: async () => [payment(11), payment(12), payment(13, "confirmed"), payment(14, "withdrawn")] },
     "@/server/sandbox-data": { displaySampleName: (name: string) => name }, "@/server/brand-v3": { brandV3EnabledForOrg: async () => v3 }, "@/server/consent-gate": { requireCurrentConsent: async () => {} },
     "@/server/session": { getSession: async () => ({ ...session, role }) }, "@/server/b057-daily-ops-flags": { dailyOpsPayConfirmEnabledForOrg: async () => { calls.push("switch"); return panel; } },
+    "@/components/recorded-row": { recordedStep: () => undefined }, "@/server/waiting-report-rows": { recordedReportIds: async () => new Set() },
     "@/server/payment-panel-links": { paymentPanelLinks: (s: Session, ids: string[]) => { calls.push(ids.join()); return paymentPanelLinks(s, ids, { months }); } },
   };
   mocks["@/components/legacy-payments-list"] = compile("src/components/legacy-payments-list.tsx", mocks);

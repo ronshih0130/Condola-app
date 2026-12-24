@@ -5,7 +5,7 @@ import { linkShellV4 } from "../link-shell-v4";
 
 // Bearer page: RootLayout has no session org, so the canonical v2 + v3 tokens are scoped to this shell
 // (the same pattern as the vendor token shell). Rendered only when the invitation's org has brand_v3 ON.
-const tokens = Object.fromEntries(
+export const inviteTokens = Object.fromEntries(
   [baseTokens.color, baseTokens.font, baseTokens.size, baseTokens.space, baseTokens.radius,
     baseTokens.shadow, baseTokens.layout, brandTokens.color, brandTokens.radius]
     .flatMap(group => Object.entries(group).map(([key, entry]) => [`--${key}`, entry.value])),
@@ -17,7 +17,7 @@ export function InviteShellV3({ brand, context, title, children, v4 }: {
   /** Brand 4.0 step 0: brand_v4 of the organization that owns the link (BRAND_V4_PUBLIC on sign-up). */
   v4?: boolean;
 }) {
-  const shell = linkShellV4(v4, tokens);
+  const shell = linkShellV4(v4, inviteTokens);
   return <div className="inv-v3" data-testid="invite-accept-v3" {...shell.attributes}>
     {/* eslint-disable-next-line @next/next/no-css-tags -- bearer-org ON-only stylesheet, like the vendor token shell */}
     <link rel="stylesheet" href="/brand/v3/invite-accept.css" />

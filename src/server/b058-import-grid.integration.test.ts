@@ -153,6 +153,8 @@ test("MGT-117-AC10: A → B → A restores A's mapping, newest within the signat
     assert.deepEqual(await rememberedImportMapping(admin(), sigA), ["propertyName", null]);
     assert.deepEqual(await rememberedImportMapping(coast(), sigA), ["address", "notes"], "the other organization sees only its own");
     assert.equal(await rememberedImportMapping(coast(), sigB), null);
+    await query("UPDATE import_jobs SET column_map=jsonb_set(column_map,'{mapping}','[\"propertyName\",\"opening\",\"notes\"]') WHERE column_map->>'headerSignature'=$1 AND org_id=$2", [sigA, ORG2_ID]);
+    assert.deepEqual(await rememberedImportMapping(coast(), sigA), ["propertyName", null, "notes"], "a mapping from before that names 期初欠款 keeps its other columns");
     // MGT-117-AC12: an accountant has no import permission.
     await assert.rejects(() => rememberedImportMapping(accountant(), sigA), (error: unknown) => error instanceof FlowError && error.key === "errors.forbidden");
     await assert.rejects(() => rememberedImportMapping(admin(), "not-a-signature"), (error: unknown) => error instanceof FlowError && error.key === "im_body");

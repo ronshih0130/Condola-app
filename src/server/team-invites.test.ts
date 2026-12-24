@@ -1,3 +1,4 @@
+import { madeUpCode } from "./join-code-test-helper";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { mock } from "node:test";
@@ -192,6 +193,7 @@ async function withInviteAuthEnv(run: () => Promise<void>, remote = true) {
   }
 }
 
+const CODE = madeUpCode({ id: INVITEE_ID, orgId: INVITEE_ID }, "invitee@example.com");
 function inviteClient(account?: { id: string; has_password: boolean; matches: boolean; claimed?: boolean }) {
   const statements: string[] = [];
   const client = {
@@ -207,6 +209,11 @@ function inviteClient(account?: { id: string; has_password: boolean; matches: bo
           code_hash: hashInviteToken("token"), status: "pending", unexpired: true,
         }] };
       }
+      if (sql.includes("AS eligible")) return { rows: [{ eligible: !account?.claimed }] };
+      if (sql.includes("FROM app.b033_line_identities")) return { rows: [], rowCount: 0 }; // No LINE on it.
+      if (sql.includes("FROM app.plt59_email_codes")) return { rows: [CODE.row] };
+      if (sql.includes("UPDATE app.plt59_email_codes")) return { rows: [] };
+      if (sql.includes("AS mark FROM auth.users")) return { rows: account ? [{ has: account.has_password, mark: "" }] : [] };
       if (sql.includes("SELECT id::text")) return { rows: account ? [account] : [] };
       if (sql.includes("INSERT INTO auth.users")) return { rows: [{ id: INVITEE_ID }] };
       if (/^(BEGIN|ROLLBACK)$/.test(sql) || sql.includes("INSERT INTO profiles") || sql.includes("UPDATE auth.users")) {
@@ -290,11 +297,19 @@ test("a passwordless login that serves a contact or a firm never gets a password
       const accept = inviteClient(claimed);
       assert.deepEqual(
         await acceptTeamInvite(accept.client, "token", "新人", "Fresh1234", { ua: null, ip: null }),
-        { ok: false, error: "auth", kind: "team_member" },
+        { ok: false, error: "code", kind: "team_member" },
       );
-      assert.equal(accept.statements.at(-1), "ROLLBACK");
-      assert.equal(accept.statements.includes("COMMIT"), false);
-      assert.equal(accept.statements.some((sql) => /^\s*(INSERT|UPDATE)\b/.test(sql)), false);
+      // Spec-Change: PLT-81-AC8/AC10 — with the right code the answer names the account; it still gets no password.
+      const proved = inviteClient(claimed);
+      assert.deepEqual(
+        await acceptTeamInvite(proved.client, "token", "新人", "Fresh1234", { ua: null, ip: null }, "", CODE.proof),
+        { ok: false, error: "company", kind: "team_member" },
+      );
+      for (const { statements } of [accept, proved]) {
+        assert.equal(statements.at(-1), "ROLLBACK");
+        assert.equal(statements.includes("COMMIT"), false);
+        assert.equal(statements.some((sql) => /^\s*(INSERT|UPDATE)\b/.test(sql) && !sql.includes("plt59_email_codes")), false);
+      }
     }, remote);
   }
 });
@@ -312,12 +327,12 @@ test("GoTrue failures roll back acceptance without SQL fallback or consuming the
         return mode === "http" ? Response.json({}, { status: 503 }) : Response.json({});
       };
       assert.deepEqual(
-        await acceptTeamInvite(client, "token", "新人", "Fresh1234", { ua: null, ip: null }),
+        await acceptTeamInvite(client, "token", "新人", "Fresh1234", { ua: null, ip: null }, "", CODE.proof),
         { ok: false, error: "failed", kind: "team_member" },
       );
       assert.equal(statements.at(-1), "ROLLBACK");
       assert.equal(statements.includes("COMMIT"), false);
-      assert.equal(statements.some((sql) => /^\s*(INSERT|UPDATE)\b/.test(sql)), false);
+      assert.equal(statements.some((sql) => /^\s*(INSERT|UPDATE)\b/.test(sql) && !sql.includes("plt59_email_codes")), false, "only the code was used, and that is rolled back");
     }
   });
 });

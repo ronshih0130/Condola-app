@@ -7,6 +7,8 @@ import { passConsentGate, consentNextPath } from "./consent-gate";
 import { roleHomeForSession } from "./role-home-v3";
 import { readSignupIdentity } from "./signup";
 import { readSession } from "./session";
+import { refuseOtherTerms } from "./shown-terms";
+import { TERMS_CHANGED } from "../lib/shown-terms";
 
 function text(value: FormDataEntryValue | null) {
   return String(value ?? "").trim();
@@ -27,7 +29,9 @@ export async function actionAcceptReconsent(formData: FormData) {
   if (session && (session.kind === "owner" || session.kind === "tenant")) {
     redirect(`/consent/portal?next=${encodeURIComponent(next)}`);
   }
-  const gate = await passConsentGate(identity.user_id, "reconsent", formData.get("consent") === "on");
+  const refused = await refuseOtherTerms(formData, () => redirect(`/consent?next=${encodeURIComponent(next)}&error=${TERMS_CHANGED}`));
+  const gate = await passConsentGate(identity.user_id, "reconsent", formData.get("consent") === "on" && !refused);
+  if (!gate.ok && refused) return refused;
   if (!gate.ok) redirect(`/consent?next=${encodeURIComponent(next)}&error=consent`);
   redirect(next);
 }
@@ -40,7 +44,10 @@ export async function actionAcceptPortalConsent(formData: FormData) {
   if (session.kind !== "owner" && session.kind !== "tenant") {
     redirect(`/consent?next=${encodeURIComponent(next)}`);
   }
-  const gate = await passConsentGate(session.userId, "portal", formData.get("consent") === "on");
+  const refused = await refuseOtherTerms(formData, () =>
+    redirect(`/consent/portal?next=${encodeURIComponent(next)}&error=${TERMS_CHANGED}${formData.get("v") === "3" ? "&v=3" : ""}`));
+  const gate = await passConsentGate(session.userId, "portal", formData.get("consent") === "on" && !refused);
+  if (!gate.ok && refused) return refused;
   // B-005 S1 (PLT-56-AC7): the 3.0 invite marker survives a consent error; the page still re-checks the org's brand_v3.
   if (!gate.ok) redirect(`/consent/portal?next=${encodeURIComponent(next)}&error=consent${formData.get("v") === "3" ? "&v=3" : ""}`);
   redirect(next);

@@ -49,8 +49,7 @@ async function issue() {
   const job = await dispatchVendor(admin, ticketId, { vendorName: `S3-${randomUUID()}`, vendorPhone: "0912000111",
     vendorTrade: "plumbing", contactWindow: "Monday" }, origin);
   __setVendorLinkKillSwitchForTests(true);
-  try { await approveVendorSharing(admin, ticketId, job.jobId, { description: "Approved work", attachmentIds: [] }); }
-  finally { __setVendorLinkKillSwitchForTests(false); }
+  await approveVendorSharing(admin, ticketId, job.jobId, { description: "Approved work", attachmentIds: [] });
   await withClient(client => client.query("UPDATE organizations SET feature_flags=feature_flags||'{\"repair_approvals\":true}' WHERE id=$1", [ORG_ID]));
   const token = new URL(job.url).pathname.slice(3);
   const region = await withClient(async client => (await client.query(`SELECT p.currency::text currency,r.minor_unit FROM maintenance_tickets t

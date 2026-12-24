@@ -22,6 +22,8 @@ function handoffReturnPath(persona, value) {
  if (persona === "tenant" && new RegExp(`^/t/handover/${uuid}$`, "i").test(path) && exact(["phase", "version"]) && id("version") && ["move_in", "move_out"].includes(params.get("phase"))) return value;
  if (persona === "tenant" && path === "/t/repair" && exact(["id"]) && id("id")) return value;
  if (persona === "tenant" && ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list"].includes(value)) return value;
+ // PLT-78-AC4: the helper's sheet names one group and, for a card, one repair. The page asks the database who may see them.
+ if (persona === "tenant" && path === "/t/repair/new" && (exact(["group"]) || exact(["group", "card"]) && id("card")) && id("group")) return value;
  if (persona === "owner" && path === "/o" && exact(["property", "ticket", "version"]) && id("property") && id("ticket") && id("version")) return value;
  return null;
 }
@@ -36,13 +38,15 @@ function stripLineRedirectParams(url) {
  }
  return url;
 }
+/** PLT-78-AC4: the only two addresses a sign-in may come back to. Never taken from the page's own address. */
+function entryPath(config) { return config.entry === "sheet" ? "/liff/sheet" : "/liff"; }
 function entryLoginRedirect(config, restored) {
  const clean = stripLineRedirectParams(new URL(restored.href));
  for (const key of [...clean.searchParams.keys()]) {
   if (!["portal", "org", "next", "flow", "mode", "handoff"].includes(key)) clean.searchParams.delete(key);
  }
  if (config.alias) { clean.searchParams.delete("handoff"); if (!clean.searchParams.has("portal")) clean.searchParams.set("portal", config.alias); }
- return location.origin + "/liff" + clean.search;
+ return location.origin + entryPath(config) + clean.search;
 }
 function claimLineRetry() {
  try {
@@ -71,6 +75,8 @@ async function runUnifiedEntry(config, sdk) {
   return null;
  }
  if (restored.searchParams.has("liff.state")) return failUnifiedEntry(config);
+ // The sheet takes neither a phone handoff nor a flow: whatever began at /liff ends there.
+ if (config.entry === "sheet" && (restored.searchParams.has("handoff") || restored.searchParams.has("flow"))) return failUnifiedEntry(config);
  if (restored.searchParams.has("handoff")) {
   const code = restored.searchParams.get("handoff");
   const app = stripLineRedirectParams(new URL(restored.href));
@@ -122,7 +128,7 @@ async function runUnifiedEntry(config, sdk) {
   return null;
  }
  const response = await fetch("/api/line/entry", { method: "POST", credentials: "same-origin", cache: "no-store",
-  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}) }) });
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: restored.search, csrf: config.recoveredProof && !restored.searchParams.has("flow") ? "" : config.csrf, idToken: sdk.isLoggedIn() ? sdk.getIDToken() || "" : "", ...(config.alias ? { alias: config.alias } : {}), ...(config.entry === "sheet" ? { entry: "sheet" } : {}) }) });
  if (!response.ok) {
   const error = response.status === 401 ? (await response.json().catch(() => null))?.error : null;
   if (error === "invalid_line_token" && sdk.isLoggedIn() && !restored.searchParams.has("flow") && claimLineRetry()) {
@@ -173,7 +179,7 @@ async function runUnifiedEntry(config, sdk) {
  clearLineRetry();
  // Same-origin, server-escaped HTML only. Scripts from panels are never executed.
  panel.innerHTML = result.panel;
- return { ...result.config, unified: true };
+ return { ...result.config, unified: true, ...(config.entry === "sheet" ? { entry: "sheet" } : {}) };
 }
 function cleanLineAppQuery() {
  const url = stripLineRedirectParams(new URL(location.href));
@@ -188,7 +194,7 @@ function unifiedRedirect(config) {
   if (config.purpose === "manage") params.set("mode", "manage");
   if (config.returnPath) params.set("next", config.returnPath);
  }
- return location.origin + "/liff?" + params;
+ return location.origin + entryPath(config) + "?" + params;
 }
 
 function failUnifiedLoad(config) {
@@ -197,11 +203,12 @@ function failUnifiedLoad(config) {
   panel.innerHTML = config.loadFailedPanel;
   const retry = document.getElementById("line-load-retry");
   const url = stripLineRedirectParams(new URL(location.href));
-  if (retry) retry.href = (["/t/liff", "/o/liff", "/v/liff"].includes(url.pathname) ? url.pathname : "/liff") + url.search;
+  if (retry) retry.href = (["/t/liff", "/o/liff", "/v/liff"].includes(url.pathname) ? url.pathname : entryPath(config)) + url.search;
  }
  return null;
 }
 async function recoverUnifiedStartup(config) {
+ if (config.entry === "sheet") return failUnifiedLoad(config);
  try {
   const resumed = await resumeUnifiedFlow(config);
   if (resumed) { clearLineRetry(); return { config: resumed, sdk: null }; }
@@ -210,7 +217,7 @@ async function recoverUnifiedStartup(config) {
 }
 async function startUnifiedEntry(config, loadSdk) {
  // PLT-75: this is our own completed web OAuth redirect, never a LIFF primary URL.
- const slot = !config.alias && /^\?join=([a-f0-9]{24})$/.exec(location.search)?.[1];
+ const slot = !config.alias && config.entry !== "sheet" && /^\?join=([a-f0-9]{24})$/.exec(location.search)?.[1];
  if (slot) {
   try {
    const prefix = config.joinCsrfPrefix + slot + "=";
@@ -268,7 +275,38 @@ function phonePostOptions(flow) {
  return /^line-[a-f0-9]{24}$/.test(flow) ? { referrer: "", referrerPolicy: "origin", redirect: "error" } : {};
 }
 
+/** PLT-55. Inside LINE only the page can ask whether this person has added the official account. One question beside the
+ * sign-in: nothing waits for it and nothing fails with it. Only LINE's own yes or no is sent, with the ID token that
+ * proves who it is and with the time since the question. An error, no permission or no answer within three seconds sends nothing. */
+function askFriendship(config, sdk) {
+ let answer = Promise.resolve(null), age = () => -1;
+ try {
+  if (config.askFriend === true && sdk && sdk.isLoggedIn()) {
+   // One of the two clocks can stand still while the phone sleeps, the other can be set.
+   const ticks = performance.now(), clock = Date.now();
+   age = () => Math.ceil(Math.max(performance.now() - ticks, Date.now() - clock));
+   answer = Promise.race([
+    Promise.resolve(sdk.getFriendship()).then(result => result?.friendFlag),
+    new Promise(resolve => setTimeout(resolve, 3000)),
+   ]).catch(() => null);
+  }
+ } catch { /* No answer. */ }
+ return flow => {
+  void answer.then(friend => {
+   if (typeof friend !== "boolean" || !flow) return;
+   return fetch("/api/line/friendship", { method: "POST", credentials: "same-origin", cache: "no-store", keepalive: true,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flow, csrf: config.csrf, idToken: sdk.getIDToken() || "", friend: String(friend), age: String(age()) }) });
+  }).catch(() => {});
+ };
+}
+
 async function runLinePortal(config, sdk) {
+ // A page that waits for a form asks when the form is sent: an answer from the opening of the page would be too old by then.
+ const form = !config.verified && (config.purpose === "invite" && !config.lineJoin
+  || config.persona === "tenant" && ["bind", "manage"].includes(config.purpose));
+ const reportFriendship = form ? () => {} : askFriendship(config, sdk);
+ // LINE has already confirmed the person and the page waits for them to agree. Otherwise the sign-in below reports.
+ if (config.verified) reportFriendship(config.flow);
  if (config.lineJoin && (config.joinDead || config.joinContactCompany)) return;
  if (config.lineJoin && (config.joinExpired || config.verified && config.emailCode)) return runInviteEmailCode(config);
   const init = async value => { if (!value.unified) await sdk.init({ liffId: value.liffId }); };
@@ -305,7 +343,7 @@ async function runLinePortal(config, sdk) {
     async function once(work) {
       if (busy) return;
       busy = true;
-      try { await work(); } catch (error) { if (!recoverPhoneJoin(config.flow, error)) showError(error); } finally { busy = false; }
+      try { await work(); } catch (error) { if (!askTermsAgain(config, form, error?.terms) && !recoverPhoneJoin(config.flow, error)) showError(error); } finally { busy = false; }
     }
     async function finishTicked() {
       const waiting = document.getElementById("line-finishing");
@@ -318,6 +356,7 @@ async function runLinePortal(config, sdk) {
       } catch (error) {
         if (recoverPhoneJoin(config.flow, error)) return;
         if (waiting) waiting.hidden = true;
+        if (askTermsAgain(config, form, error?.terms)) { form.hidden = false; return; }
         showError(error);
         // Another person's LINE cannot be helped by asking again. Anything else can: show the last step.
         if (!joined && !["identity_conflict", "contact_company"].includes(error?.message)) form.hidden = false;
@@ -343,18 +382,19 @@ async function runLinePortal(config, sdk) {
       // No LIFF SDK: drive the LINE Login v2.1 WEB OAuth redirect instead.
       if ((config.purpose === "invite" || config.purpose === "bind") && config.verified) {
         // The OAuth callback already verified the LINE identity; bind without an id_token.
-        const missing = document.getElementById("line-consent-missing");
+        const missing = document.getElementById("line-consent-missing"), changed = document.getElementById("line-terms-changed");
         form.onsubmit = event => {
           event.preventDefault();
           return once(async () => {
             if (!form.elements.consent.checked || (config.lineJoin && config.joinWithoutCredentials && !form.elements.portalConsent?.checked)) {
               if (missing) missing.hidden = false;
+              if (changed) changed.hidden = true; // Only the newest sentence.
               return;
             }
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: config.flow, password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
-              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
+              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true", shownTerms: form.elements.shownTerms?.value } : {}),
             });
             if (form.elements.password) form.elements.password.value = "";
             if (form.elements.secondFactor) form.elements.secondFactor.value = "";
@@ -375,6 +415,7 @@ async function runLinePortal(config, sdk) {
           }
           submit.disabled = false;
         }
+        if (config.termsChange && changed) sayTermsChanged(form, changed, config.termsChange);
         // PLT-76-AC11: both boxes were ticked in this window before LINE. The server holds them; finish without a card.
         if (config.joinTicked === true && config.purpose === "invite" && config.joinWithoutCredentials) await finishTicked();
         return;
@@ -403,6 +444,7 @@ async function runLinePortal(config, sdk) {
       }
       if (config.lineJoin && config.purpose === "invite" && !config.verified) {
         await post("/api/line/session", { flow: config.flow, idToken: liff.getIDToken() });
+        reportFriendship(config.flow);
         // Re-render only after this proof-bound flow has verified LINE. No account hints in the URL.
         location.assign(config.unified ? unifiedRedirect(config) : location.pathname + "?flow=" + encodeURIComponent(config.flow));
         return;
@@ -416,6 +458,7 @@ async function runLinePortal(config, sdk) {
               liff.login({ redirectUri: config.unified ? unifiedRedirect(config) : `${location.origin}${location.pathname}?org=${encodeURIComponent(config.orgId)}&mode=manage` });
               return;
             }
+            const reportFriendship = askFriendship(config, sdk);
             let handle = config.flow;
             if (config.purpose === "manage") {
               await verifyPassword(form);
@@ -425,8 +468,9 @@ async function runLinePortal(config, sdk) {
             const result = await post(config.purpose === "invite" ? "/api/line/invites/accept" : "/api/line/bind", {
               flow: handle, idToken: liff.getIDToken(), password: form.elements.password?.value,
               secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1",
-              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true" } : {}),
+              ...(config.lineJoin && config.joinWithoutCredentials ? { portalConsent: "true", shownTerms: form.elements.shownTerms?.value } : {}),
             });
+            reportFriendship(handle);
             if (form.elements.password) form.elements.password.value = "";
             if (form.elements.secondFactor) form.elements.secondFactor.value = "";
             await confirmSession();
@@ -447,6 +491,7 @@ async function runLinePortal(config, sdk) {
       let flow = config.flow;
       if (!flow) flow = (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}) })).flow;
       const result = await post("/api/line/session", { flow, idToken: liff.getIDToken() });
+      reportFriendship(flow);
       if (result.next) await confirmSession();
       next(result.next || "/login");
     } catch (error) { showError(error); }
@@ -498,6 +543,7 @@ async function runLinePortal(config, sdk) {
       };
       const flow = config.flow || (await post("/api/line/flows", { purpose: "login", orgId: config.orgId, persona: config.persona, ...(config.returnPath ? { returnPath: config.returnPath } : {}), csrf: config.csrf })).flow;
       const result = await post("/api/line/session", { flow, idToken: sdk.getIDToken(), csrf: config.csrf });
+      reportFriendship(flow);
       if (landings.includes(result.next) || handoffReturnPath(config.persona, result.next)) {
         if (config.unified && result.next !== "/v/liff/job" && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
         location.assign(result.next);
@@ -555,6 +601,7 @@ async function runLinePortal(config, sdk) {
       });
       if (!flow) return;
       const result = await post("/api/line/session", { flow: flow.flow, idToken: sdk.getIDToken(), csrf: config.csrf });
+      if (result) reportFriendship(flow.flow);
       // Server and client allowlists apply; never copy tokens to navigation or storage.
       if (config.unified && result?.next && !(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) return;
       navigate(result);
@@ -638,7 +685,7 @@ function runInviteEmailCode(config) {
   busy = true; sync();
   try { await task(); }
   catch (error) {
-   if (recoverPhoneJoin(config.flow, error)) return;
+   if (askTermsAgain(config, form, error.terms) || recoverPhoneJoin(config.flow, error)) return;
    if (error.message === "flow_expired") { reload(); return; }
    if (["code_locked", "send_locked", "code_expired", "resend_wait"].includes(error.message)) {
     try { install(await post({ emailAction: "view", emailError: error.message })); } catch (error) {
@@ -661,7 +708,7 @@ function runInviteEmailCode(config) {
   form.onsubmit = event => {
    event.preventDefault(); sync(); if (submit.disabled) return;
    return work(async () => {
-    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true" });
+    const result = await post({ emailCode: form.elements.emailCode.value, secondFactor: form.elements.secondFactor?.value, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: form.elements.shownTerms?.value });
     form.elements.emailCode.value = ""; if (form.elements.secondFactor) form.elements.secondFactor.value = "";
     if (!result.next) throw new Error("line_unavailable");
     if (!(await fetch("/api/line/links", { credentials: "same-origin", cache: "no-store" })).ok) throw new Error("line_unavailable");
@@ -672,10 +719,31 @@ function runInviteEmailCode(config) {
  sync(); if (send) timer = setInterval(sync, 1000);
 }
 
+/** Nothing was saved: the texts are other ones now, or the page didn't say which it showed. Everything stays in place but
+ * the tick, and the next click names the current texts. A panel of an earlier release has no room for that: load it anew. */
+function askTermsAgain(config, form, terms) {
+ if (!terms) return false;
+ const { portalConsent, shownTerms } = form?.elements ?? {}, sentence = document.getElementById("line-terms-changed");
+ if (!portalConsent || !shownTerms || !sentence) { location.reload(); return true; }
+ shownTerms.value = terms.shown;
+ portalConsent.checked = false;
+ portalConsent.onchange?.();
+ sayTermsChanged(form, sentence, terms.change);
+ return true;
+}
+function sayTermsChanged(form, sentence, change) {
+ for (const id of ["line-consent-missing", "line-status", "plt59-code-error"]) { const other = document.getElementById(id); if (other) other.hidden = true; }
+ // Screen readers read an alert when its text is put in.
+ sentence.textContent = sentence.dataset[change] ?? sentence.dataset.unknown;
+ sentence.hidden = false;
+ form.elements.portalConsent.addEventListener("change", () => { sentence.hidden = true; }, { once: true });
+}
+
 function lineResponseError(result) {
  const error = new Error(result?.error || "line_unavailable");
  if (result?.error === "contact_company" && typeof result.company === "string") error.company = result.company;
  if (result?.linked === true) error.linked = true;
+ if (result?.error === "terms_changed" && /^[0-9a-f]{64}\.[0-9a-f]{64}$/.test(result.terms?.shown)) error.terms = result.terms;
  return error;
 }
 function showLineStatus(status, error) {

@@ -90,7 +90,7 @@ src/server/vendor-job-rules.test.ts
 src/app/api/vendor-job/request-id.test.ts
 src/app/api/vendor-job-response/route.http-retry.test.ts
 src/app/api/vendor-job-completion/route.http-retry.test.ts
-src/app/v/[token]/vendor-job-off.test.ts
+src/app/v/vendor-job-off.test.ts
 src/app/api/owner-repair-decision/request-id.test.ts
 src/server/repair-approval-display.test.ts
 src/server/repair-approval-reads.schema.test.ts
@@ -289,7 +289,7 @@ src/server/b3-archive.test.tsx
 src/server/b066-estimate-versions.test.ts
 src/server/b066-estimate-render.test.tsx
 src/server/b066-estimate-submit.test.ts
-src/app/v/[token]/estimate/estimate-v3.test.tsx
+src/app/v/estimate-v3.test.tsx
 src/server/b129-email-copy.test.ts
 src/server/b011-mgt110-receipts.test.ts
 src/server/b135-deposit-custodian.test.ts

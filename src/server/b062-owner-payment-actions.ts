@@ -6,6 +6,7 @@ import { guardEffectiveSession } from "./b017-custom-role-governance";
 import { brandV3EnabledForOrg } from "./brand-v3";
 import { getSession } from "./session";
 import { ownerPaymentsEnabled, isOwnerPaymentPersona } from "./b062-owner-payment-context";
+import { ownerRecordSamePayment } from "./same-payment";
 import { decideOwnerPayment, ownerPendingPayments } from "./b062-owner-payments";
 
 async function admitted() {
@@ -24,6 +25,11 @@ export async function ownerPendingPaymentsAction(paymentId: string | null = null
 export async function ownerConfirmPaymentAction(body: unknown) {
   await requireCurrentConsent();
   return decideOwnerPayment(await admitted(),"confirm",body);
+}
+/** MGT-226-AC8: 「確認是同一筆」. */
+export async function ownerSamePaymentAction(body: unknown) {
+  await requireCurrentConsent();
+  return ownerRecordSamePayment(await admitted(),body);
 }
 /** OWN-38 AC9 — no delivery policy argument. */
 export async function ownerRejectPaymentAction(body: unknown) {

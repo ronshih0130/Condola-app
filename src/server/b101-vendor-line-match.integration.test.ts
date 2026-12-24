@@ -495,3 +495,48 @@ test("LPQ-19 / MGT-136-AC6: the same LINE identity, unlinked by the vendor while
  await signedIn(await flow());
  assert.deepEqual(await events(),["line_first_binding","line_relink"]);
 });
+
+// VEN-01: vendor_link is a list of companies plus the company's own switch; without both, /v/link has no words and links nothing.
+async function vendorLink(value: unknown, company: unknown) {
+ await db.query("UPDATE platform_settings SET value=$1::jsonb WHERE key='vendor_link'",[JSON.stringify(value)]);
+ await db.query("UPDATE organizations SET feature_flags=(feature_flags-'vendor_link')||jsonb_strip_nulls(jsonb_build_object('vendor_link',$2::jsonb)) WHERE id=$1",[ORG_ID,JSON.stringify(company)]);
+}
+const everyone={enabled:true,allowed_org_ids:[ORG_ID,ORG2_ID]};
+for(const [label,value,company] of [["the company's own switch is off",everyone,false],["the company's own switch was never set",everyone,null],
+ ["the company is not on the list",{enabled:true,allowed_org_ids:[ORG2_ID]},true],["the list is off",{...everyone,enabled:false},true],["the list is not a list",{enabled:true},true]] as const)test(`VEN-01: /v/link while ${label}`,async()=>{
+ const linked=async(ids:string[])=>(await db.query("SELECT count(*)::int n FROM app.b026_vendor_job_accounts WHERE job_id=ANY($1)",[ids])).rows[0].n as number;
+ const first=await issue(),f0=await matched(first.token);await list(f0);
+ const signed=await act(vlink(f0,{action:"confirm"}));await parsed(signed);const session=cookieValue(signed,"condola_session")!;
+ const jobs=[await issue(admin,first.contact),await issue(admin,first.contact)],ids=jobs.map(j=>j.jobId),words=["SHARED-SECOND","SHARED-THIRD"];
+ for(const [i,j] of jobs.entries())await db.query("UPDATE repair_vendor_jobs SET shared_description=$2,sharing_approved_by=$3 WHERE id=$1",[j.jobId,words[i],USERS.admin]);
+ const none=(text:string)=>{for(const word of [...words,...ids,"PRIVATE INTERNAL"])assert.ok(!text.includes(word),word);};
+ // The page of an earlier moment, still open in the browser.
+ const open=await matched(),shown=await list(open);for(const word of words)assert.ok(shown.includes(word));
+ await vendorLink(value,company);
+ const before=await snapshot();
+ for(const input of [{action:"remove",jobId:ids[0]},{action:"confirm"}] as Record<string,string>[]){
+  const r=await act(vlink(open,input)),text=await r.clone().text();
+  assert.equal(r.status,404,text);none(text);assert.ok(!cookieValue(r,"condola_session"));
+ }
+ // Loaded again, the page itself says so, with a way on; it is not an error page.
+ const again=await review(req("/v/link",undefined,open)),html=await again.text();
+ assert.equal(again.status,200);none(html);assert.ok(html.includes('id="match-review" hidden'));
+ assert.ok(html.includes(`<div id="match-error"><p role="alert">${copy.error}</p>`));assert.ok(html.includes(copy.retry));
+ assert.deepEqual(await snapshot(),before,"nothing linked, removed, confirmed or signed in");
+ const retry=await parsed(await act(vlink(open,{action:"retry"})));
+ // From that page, from no link at all and from a repair's own link: signed in without the page, and nothing is linked.
+ for(const next of [{flow:/^\/v\/liff\?flow=([\w-]{43})$/.exec(retry.next)![1]},await flow(),await flow(jobs[1].token)]){
+  await signedIn(next);
+  const late=await review(req("/v/link",undefined,next));none(await late.text());
+ }
+ const own=await issue(),other=`U${"f".repeat(32)}`;
+ await vendorLink(value,company);
+ const opened=await signedIn(await flow(own.token),other); // a vendor's first sign-in
+ for(const credential of [session,opened])assert.deepEqual((await vendorAccountHistory(credential)).jobs,[]);
+ assert.equal(await linked([...ids,own.jobId]),0);
+ assert.equal((await db.query("SELECT count(*)::int n FROM app.b026_vendor_link_events WHERE job_id=ANY($1) AND reason<>'line_first_binding'",[[...ids,own.jobId]])).rows[0].n,0);
+ // In effect again: the next sign-in lists what is still waiting, and the vendor confirms it.
+ await vendorLink(everyone,true);
+ const back=await matched(),listed=await list(back);for(const word of words)assert.ok(listed.includes(word));
+ await parsed(await act(vlink(back,{action:"confirm"})));assert.equal(await linked(ids),2);
+});

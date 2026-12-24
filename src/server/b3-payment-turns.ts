@@ -21,6 +21,7 @@ import type { Session } from "./types";
 //   P2 rejected AND the lease's most recently submitted rejected report AND the lease has an
 //      open balance AND the lease has no report currently submitted
 //                                                  -> 租, since updated_at (approximate), re_report
+//      MGT-226: not when that report was closed as a payment staff had already recorded.
 //   P3 other rejected, P4 confirmed, P5 reversed   -> nobody (never listed, never counted)
 
 export type TurnHolder = "manager" | "tenant";
@@ -78,7 +79,8 @@ WITH open_leases AS (
       ORDER BY p.submitted_at DESC, p.id DESC
       LIMIT 1
    ) latest
-   WHERE NOT EXISTS (
+   WHERE NOT app.staff_report_same($1, latest.id) -- MGT-226: that money was already recorded; nobody has to report again.
+     AND NOT EXISTS (
      SELECT 1 FROM payments s
       WHERE s.org_id = $1 AND s.lease_id = ol.lease_id AND s.source = 'tenant_portal' AND s.status = 'submitted')
 ), matters AS (

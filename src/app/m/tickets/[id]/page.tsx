@@ -25,6 +25,8 @@ import { TicketRelayV3 } from "@/components/v3/m/tickets/ticket-relay";
 import { TicketDocumentsV3 } from "@/components/v3/m/tickets/ticket-documents";
 import { loadTicketDocuments } from "@/server/gs32-vendor-docs";
 import { EstimateApproverRemoved, TicketEstimatesV3 } from "@/components/v3/m/tickets/ticket-estimates";
+import { VisitAgainCard } from "@/components/v3/m/tickets/visit-again";
+import { VisitAnswer, VisitAnswerCard } from "@/components/v3/m/tickets/visit-answer";
 import { TicketVisitCard } from "@/components/v3/m/tickets/ticket-visit";
 import { vendorVisitCopy } from "@/i18n/lanes/brand-v3-vendor-visit";
 import { loadStaffVisit } from "@/server/b095-vendor-visit";
@@ -112,7 +114,12 @@ async function TicketDetailBody({
       {visit||visitNotice?<>{/* eslint-disable-next-line @next/next/no-css-tags */}
         <link rel="stylesheet" href="/brand/v3/ticket-visit.css"/>
         <TicketVisitCard visit={visit} ticketId={ticket.id} subject={ticket.title}
-          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()} notice={visitNotice}/></>:null}
+          vendor={dispatch?.job?.vendorName??assignedVendorName} nowIso={new Date().toISOString()} locale={session.locale} notice={visitNotice}
+          answer={visit?<VisitAnswer session={session} ticketId={ticket.id} visit={visit}
+            phone={{subject:ticket.title,vendor:dispatch?.job?.vendorName??assignedVendorName,nowIso:new Date().toISOString()}}/>:null}/></>:null}
+      {relay&&canWrite&&session.kind==="staff"&&["admin","manager"].includes(session.role??"")&&!visitRead.failed&&!visit?.choice
+        ?<VisitAgainCard session={session} ticketId={ticket.id}/>:null}
+      {visit&&!visit.choice?<VisitAnswerCard session={session} ticketId={ticket.id} visit={visit}/>:null}
       <ErrorBanner t={t} error={query.error} />
       {relay ? null : <h2>
         #{ticket.number} {ticket.title}

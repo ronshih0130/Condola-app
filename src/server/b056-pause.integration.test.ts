@@ -249,8 +249,9 @@ const CLASSIFIED: Record<string, Entry> = {
   // caller with an active live staff membership (a staff session is not a tenant session); the tenant's authority is
   // the session, sender and lease party, not membership. A paused staff member must stay refused, so no predicate.
   // Its second 'active' literal is the lease status (active/pending_signature).
+  // TEN-64 20261231235640: that lease status check is spelled out in the body again; no new membership test. Re-pinned.
   // B-086 (#355): 13-argument overload adds only the screenshot intent; still a tenant-path staff exclusion (non-author code review PASS).
-  "app.b117_change_report(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid, p_payment uuid, p_kind text, p_amount_minor bigint, p_paid_on date, p_last5 text, p_reference text, p_env_v2 boolean, p_intent uuid)": { cls: "staff_exclusion", active: 1, guarded: 0, fp: "5de32ffcb4581d938f35e6e512ab2cf1" },
+  "app.b117_change_report(p_org uuid, p_live uuid, p_env text, p_session uuid, p_request uuid, p_payment uuid, p_kind text, p_amount_minor bigint, p_paid_on date, p_last5 text, p_reference text, p_env_v2 boolean, p_intent uuid)": { cls: "staff_exclusion", active: 2, guarded: 0, fp: "3a6ece02f22e3e553e6afaa22da31818" },
   // invariant: raises when no usable native admin would remain; grants nothing. It calls the
   // guarded app.b017_effective, so a paused admin does not count as usable.
   "app.b017_preserve_admin(p_org uuid)": { cls: "invariant", active: 2, guarded: 0, fp: "d79c4ec436784e12e988a94cd5b626e9" },
@@ -276,7 +277,7 @@ const CLASSIFIED: Record<string, Entry> = {
   // B001-S3-bell-2 / Round 22 Q4: tenant/owner document-checked kind retained with B-120 recipient validation.
   // Same classification and active counts; fingerprint covers the final combined body and execution context.
   // Spec-Change: MGT-202-AC6 adds one tenant-only branch (the move-out date notice); it reads no member row, so class and counts stay.
-  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "b36e5933f4661e2d0487582de7edf2fe" }, // validates the RECIPIENT of a notification row; MGT-176-AC10 center-only owner notice; MGT-201-AC6 adds a tenant/owner branch that reads no membership; MGT-202-AC6 adds a tenant one
+  "app.b028_center_recipient_valid()": { cls: "not_a_caller_grant", active: 3, guarded: 0, fp: "2cc8d8c0282eaee992c18d3021da3892" }, // validates the RECIPIENT of a notification row; MGT-176-AC10 center-only owner notice; MGT-201-AC6 adds a tenant/owner branch that reads no membership; MGT-202-AC6 adds a tenant one; TEN-53-AC7 lets the occupant who reported the payment through the tenant condition and reads no membership
   "app.b056_member_paused(p_org uuid, p_user uuid)": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "f602004a04b778feb545a5f935379207" }, // the predicate itself (kept-member lookup)
   "public.fn_org_bootstrap()": { cls: "not_a_caller_grant", active: 1, guarded: 0, fp: "6e55553fa6d14401368d74b850b5806f" }, // inserts the creator's own row with the literal 'active'
   // B-059 RLS helpers: they only NARROW ticket visibility for an active maintenance member while maint_unit_assign is

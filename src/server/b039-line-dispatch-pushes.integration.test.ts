@@ -202,9 +202,11 @@ for (const locale of ["zh-TW","en"] as const) test(`${locale}: committed assignm
  assert.equal((await db.query("SELECT status FROM notifications WHERE id=$1",[notification[0].id])).rows[0].status,"succeeded");
  // The pushed link is the job capability; B-035 opens exactly this job.
  const opened = await claimFrom(linkIn(push.messages[0].text)!); assert.equal(opened.status,200);
- const view = await parsed(await read(req("/api/line/vendor-job",undefined,{claim:opened.credential})));
+ // Spec-Change: VEN-01, the job page shows what was shared only while vendor_link is in effect.
+ await parsed(await read(req("/api/line/vendor-job",undefined,{claim:opened.credential})),404);
+ const view = await parsed(await withKill(() => read(req("/api/line/vendor-job",undefined,{claim:opened.credential}))));
  assert.equal(view.description,"Approved scoped repair");
- await parsed(await read(req(`/api/line/vendor-job?jobId=${other.jobId}`,undefined,{claim:opened.credential})),404);
+ await parsed(await withKill(() => read(req(`/api/line/vendor-job?jobId=${other.jobId}`,undefined,{claim:opened.credential}))),404);
  const before = await snapshot(); assert.deepEqual(await run(t),[]); assert.equal(pushes(t).length,1); assert.deepEqual(await snapshot(),before);
  await share(j); assert.equal((await events()).length,1); // re-approval never re-notifies
 });

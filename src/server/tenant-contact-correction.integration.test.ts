@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { PDFDocument } from "pdf-lib";
 import { normalizeContactPhone } from "../lib/owner-contact";
-import { describeInviteForPage, describeReset, resetPassword } from "./auth";
+import { describeInviteForPage, resetPassword } from "./auth";
 import { issue, line, meta, password, setup, staff, web, type Fixture } from "./b005-s2b-test-fixture";
 import { buildStoredConsent } from "./consent";
 import { query, withClient } from "./db";
@@ -23,6 +23,7 @@ import { portalResendControl, resendPortalInvite } from "./portal-resend";
 import { readRoomInviteState } from "./room-invite";
 import { closeDirectoryEdit, directoryContactEditView, directoryEditStatus, editDirectoryContact } from "./tenant-directory-edit";
 import { insertTestAuthSession } from "./test-auth-session";
+import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import type { Session } from "./types";
 
@@ -131,11 +132,15 @@ async function localReset(user:string) {
     [user,createHash("sha256").update(token).digest("hex")]);
   return token;
 }
+const openLink=async(token:string)=>(await query("SELECT 1 FROM auth_password_resets WHERE token_hash=$1 AND used_at IS NULL",
+  [createHash("sha256").update(token).digest("hex")])).rowCount;
+const setPassword=(user:string)=>query("UPDATE auth.users SET encrypted_password=crypt($2,gen_salt('bf')) WHERE id=$1",[user,password]);
 
 test("MGT-177-AC9 wizard correction invalidates old recovery links before reissue and password join",async()=>{
   const f=await wizardTenant(), intent=await edit(f), token=await localReset(f.user);
   await query("UPDATE auth.users SET recovery_token=$2,confirmation_token=$3 WHERE id=$1",[f.user,randomUUID(),randomUUID()]);
-  assert.equal(await describeReset(token),"ready");
+  // Spec-Change: PLT-81-AC11, a sign-in without a password has no reset at all; the correction still ends the open link itself.
+  assert.equal(await openLink(token),1);
   await withClient(async c=>{
     await c.query("BEGIN");
     try {
@@ -148,6 +153,7 @@ test("MGT-177-AC9 wizard correction invalidates old recovery links before reissu
   assert.ok(saved.status==="recorded" && saved.outcome==="changed");
   assert.equal((await state(f)).status,"revoked");
   await checkLogin(f,intent.email);
+  assert.equal(await openLink(token),0);
   assert.deepEqual(await resetPassword(token,password,password),{ok:false,error:"expired"});
   const next=await issue(f,false);
   assert.ok(!next.activated && next.email===intent.email && (await web({...f,token:next.token})).ok);
@@ -158,8 +164,8 @@ test("MGT-177-AC9 wizard correction invalidates old recovery links before reissu
   await checkLogin(f,intent.email);
 });
 
-test("MGT-177-AC9 a password set from the old mailbox while the correction saves refuses the whole correction",async()=>{
-  const f=await wizardTenant(), intent=await edit(f), token=await localReset(f.user), before=await state(f);
+test("MGT-177-AC9 a password set while the correction saves refuses the whole correction",async()=>{
+  const f=await wizardTenant(), intent=await edit(f), before=await state(f);
   // Hold the save between its first joined check and its lock on the login.
   await query(`CREATE FUNCTION public.fixture_slow_correction() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$`);
@@ -172,7 +178,8 @@ test("MGT-177-AC9 a password set from the old mailbox while the correction saves
       assert.ok(n<100,"the save never reached the contact");
       await new Promise(done=>setTimeout(done,20));
     }
-    assert.ok((await resetPassword(token,password,password)).ok);
+    // Spec-Change: PLT-81-AC11, a reset link counts as expired for this account, so the password is written directly.
+    await setPassword(f.user);
     assert.deepEqual(await saving,{status:"joined"});
   } finally {
     await query("DROP TRIGGER fixture_slow_correction ON contacts");
@@ -226,7 +233,7 @@ test("MGT-177-AC9 LINE reissue uses the corrected wizard login both directly and
       const next=await issue(f,false);
       assert.ok(!next.activated && next.email===intent.email);
       // PLT-59 only sends a code if the login has since gained credentials.
-      if(codeRequired) assert.ok((await resetPassword(await localReset(f.user),password,password)).ok);
+      if(codeRequired) await setPassword(f.user);
       const join=await line({...f,token:next.token});
       await join.callback(await join.start());
       if(codeRequired) {
@@ -237,7 +244,7 @@ test("MGT-177-AC9 LINE reissue uses the corrected wizard login both directly and
           return {ok:true,provider:"cloudflare",messageId:"local"};
         });
         assert.ok(code);
-        await acceptLineLink({flow:join.flow,emailCode:code,consentTextKey:"line.binding.v1",portalConsent:"true"},
+        await acceptLineLink({flow:join.flow,emailCode:code,consentTextKey:"line.binding.v1",portalConsent:"true",shownTerms:await shownTerms()},
           join.proof,async()=>null,meta,"invite");
       } else assert.equal(await join.run(true,"true"),200);
       assert.ok((await query("SELECT 1 FROM invitations WHERE contact_id=$1 AND status='accepted' AND accepted_by=$2",
