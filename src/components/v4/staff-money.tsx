@@ -46,7 +46,7 @@ const TONES: Partial<Record<MoneyMonthBill["status"], string>> = { overdue: "dan
 const Arrow = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 const BACK = "m15 5-7 7 7 7", NEXT = "m9 5 7 7-7 7";
 
-/** Brand 4.0 收款 (wave4 `r-*`): /m/rent and /m/payments, from the same reads as the 3.0 page. */
+/** Brand 4.0 money page (wave4 `r-*`): /m/rent and /m/payments, from the same reads as the 3.0 page. */
 export function StaffMoneyV4({ session, month, tab, bills, reports, error, cursor, notice, highlight, changes, leaseEnd, panel, emptyMonth, confirmed, rejectedToast = false, rejectedRetryHref, rejectedHistory, billHistory, proxyAudit, close, billLog }: StaffMoneyPropsV4) {
   const locale = session.locale, t = makeT(locale), c = moneyPageCopy(locale), summary = moneySummaryCopy(locale), c169 = mgt169Copy(locale), c226 = mgt226Copy(locale), end = leaseEndCopy(locale);
   const ready = bills.state === "ready" ? bills : null, reported = reports.state === "ready" ? reports : null, zone = ready?.timezone ?? reported?.timezone ?? null, today = ready?.today ?? reported?.today;
