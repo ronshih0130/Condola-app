@@ -7,6 +7,7 @@ import { ORG_ID, ORG2_ID, USERS } from "../ids";
 import { insertSandboxOrg } from "../sandbox";
 import { insertTestAuthSession } from "../test-auth-session";
 import { EsignRepo, type TransactionRunner } from "./repo";
+import { joinSigners } from "./signing-party-fixture";
 
 disposableDbUrl(process.env.DATABASE_URL, process.env.CONDOLA_RLS_DISPOSABLE);
 process.env.ESIGN_ENABLED = "true";
@@ -40,6 +41,7 @@ test("e-sign RLS helpers preserve intended access and honor environment pins", a
       await client.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'Synthetic','TW','TWD','Asia/Taipei')`, [property, ORG_ID]);
       await client.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'Synthetic')`, [unit, ORG_ID, property]);
       await client.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0)`, [lease, ORG_ID, property, unit]);
+      await joinSigners(client, lease, { owner: [USERS.owner, USERS.owner2], tenant: [USERS.tenant] });
       const run: TransactionRunner = async (actor, fn) => {
         await client.query(`SELECT set_config('request.jwt.claim.sub',$1,true), set_config('request.jwt.claim.role','service_role',true)`, [actor]);
         await client.query("SET LOCAL ROLE service_role");
@@ -66,6 +68,7 @@ test("e-sign RLS helpers preserve intended access and honor environment pins", a
       // (same property and unit; fixture setup only, every assertion below is unchanged).
       const assignedLease = randomUUID();
       await client.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0)`, [assignedLease, ORG_ID, property, unit]);
+      await joinSigners(client, assignedLease, { owner: [USERS.accountant], tenant: [USERS.maintenance] });
       await repo.createCase({ userId: USERS.admin, sessionId, orgId: ORG_ID, liveOrgId: ORG_ID, environment: "live", kind: "staff", role: "admin" } as const, {
         caseId: assignedCase, leaseId: assignedLease, versionId: assignedVersion, body: "Synthetic assigned signer contract",
         pdfBytes: new TextEncoder().encode("%PDF synthetic assigned signer"),
@@ -81,6 +84,7 @@ test("e-sign RLS helpers preserve intended access and honor environment pins", a
       await client.query(`INSERT INTO properties(id,org_id,name,country_code,currency,timezone) VALUES ($1,$2,'Synthetic sandbox','TW','TWD','Asia/Taipei')`, [sandboxProperty, sandbox]);
       await client.query(`INSERT INTO units(id,org_id,property_id,label) VALUES ($1,$2,$3,'Synthetic')`, [sandboxUnit, sandbox, sandboxProperty]);
       await client.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_unit_id,start_date,end_date,currency,rent_amount_minor) VALUES ($1,$2,$3,$4,$4,'2032-01-01','2033-01-31','TWD',0)`, [sandboxLease, sandbox, sandboxProperty, sandboxUnit]);
+      await joinSigners(client, sandboxLease, { owner: [USERS.owner], tenant: [USERS.tenant] });
       await repo.createCase({ userId: USERS.admin, sessionId, orgId: sandbox, liveOrgId: ORG_ID, environment: "sandbox", kind: "staff", role: "admin" } as const, {
         caseId: sandboxCase, leaseId: sandboxLease, versionId: sandboxVersion, body: "Synthetic sandbox contract",
         pdfBytes: new TextEncoder().encode("%PDF synthetic sandbox"),

@@ -7,6 +7,7 @@ import { svcOn, withClient } from "../db";
 import { FlowError } from "../errors";
 import { ORG_ID, ORG2_ID, USERS } from "../ids";
 import { EsignRepo, type Actor, type TransactionRunner } from "./repo";
+import { joinSigners } from "./signing-party-fixture";
 import { generateContractPdf } from "./stamp";
 import type { SigningCase } from "./rules";
 import { PDFDocument } from "pdf-lib";
@@ -152,6 +153,7 @@ test("e-sign schema, service adapter, permissions and retained evidence", async 
 
         const contact = (await client.query<{id:string}>(`SELECT id::text FROM contacts WHERE org_id=$1 AND user_id=$2`, [org, tenantId])).rows[0].id;
         await client.query(`INSERT INTO lease_parties(org_id,lease_id,contact_id,role) VALUES ($1,$2,$3,'primary')`, [org,leaseId,contact]);
+        await joinSigners(client, leaseId, { owner: [ownerId] });
 
         let state = await repo.createCase(admin, {
           caseId, leaseId, versionId: firstId, body: "Synthetic contract",
