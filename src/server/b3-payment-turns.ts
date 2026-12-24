@@ -103,11 +103,12 @@ ${COUNTS}`;
 const LISTS = `SELECT m.id::text, m.rule, m.holder, m.step,
        to_char(m.since AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS since, m.since_exact,
        pr.timezone, p.amount_minor::text AS amount, p.currency::text AS currency, p.paid_on::text AS paid_on,
-       p.lease_id::text AS lease_id, pr.name || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
+       p.lease_id::text AS lease_id, pr.name || ' ' || u.label || coalesce(' ' || r.label, '') AS place, c.display_name AS tenant
   FROM (SELECT x.*, row_number() OVER (PARTITION BY x.holder ORDER BY x.since, x.id) AS rn FROM matters x) m
   JOIN LATERAL (SELECT x.org_id, x.lease_id, x.payer_contact_id, x.amount_minor, x.currency, x.paid_on FROM payments x WHERE x.id = m.id OFFSET 0) p ON p.org_id = $1
-  JOIN LATERAL (SELECT x.org_id, x.property_id, x.target_room_id FROM leases x WHERE x.id = p.lease_id OFFSET 0) l ON l.org_id = $1
+  JOIN LATERAL (SELECT x.org_id, x.property_id, x.unit_id, x.target_room_id FROM leases x WHERE x.id = p.lease_id OFFSET 0) l ON l.org_id = $1
   JOIN LATERAL (SELECT x.org_id, x.name, x.timezone FROM properties x WHERE x.id = l.property_id OFFSET 0) pr ON pr.org_id = $1
+  JOIN LATERAL (SELECT x.org_id, x.label FROM units x WHERE x.id = l.unit_id OFFSET 0) u ON u.org_id = $1
   LEFT JOIN LATERAL (SELECT x.org_id, x.label FROM rooms x WHERE x.id = l.target_room_id OFFSET 0) r ON r.org_id = $1
   LEFT JOIN LATERAL (SELECT x.org_id, x.display_name FROM contacts x WHERE x.id = p.payer_contact_id OFFSET 0) c ON c.org_id = $1
  WHERE m.rn <= $2
