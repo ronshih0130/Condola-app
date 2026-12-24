@@ -126,7 +126,7 @@ test("MGT-175-AC1: the 3.0 list puts an unsigned lease under whoever has to act,
   assert.deepEqual(shown("mine"), ["2", "3"], "the company signs, and an expired or refused signing has to be sent again");
   assert.deepEqual(shown("waiting"), ["1", "4"]);
   assert.match(draw("mine"), /待你處理 <span class="num">2<\/span>/);
-  assert.match(cards(draw("mine"))[1], /待簽署<\/[a-z]+><small data-testid="mgt175-line">方怡君已加入・尚未簽約<\/small>/);
+  assert.match(cards(draw("mine"))[1], /待簽署<\/span><\/div><small class="mgt175-line" data-testid="mgt175-line">方怡君已加入・尚未簽約<\/small>/);
   assert.match(cards(draw("waiting"))[1], /待方怡君加入/);
   assert.doesNotMatch(renderToStaticMarkup(<Mgt175List kind="leases" data={ready([row("9")])} locale="zh-TW" params={{}} />), /mgt175-line/);
   const page = readFileSync("src/components/v3/m/leases/page.tsx", "utf8");
