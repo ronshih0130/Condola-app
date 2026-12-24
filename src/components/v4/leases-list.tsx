@@ -42,7 +42,7 @@ const Frame = ({ children, panel }: { children: ReactNode; panel?: ReactNode }) 
   {panel ? <div className="b4-money-panel">{panel}</div> : null}</section></div></div>;
 
 /** Brand 4.0 租約 (hub wave5 `l-list`, `l-desktop`): the rows, search, tabs, permissions and 50 a page of MGT-175, in three
- * parts by whose turn it is. 「欠款」 is only what is past its due date. */
+ * parts by whose turn it is. 「逾期未繳」 is only what is past its due date. */
 export function LeasesListV4({ data, turns = { signings: [], steps: [] }, locale, params, canCreate = false, panel }: {
   data: Exclude<ListData, { state: "off" }>; turns?: LeaseTurnsV4; locale: Locale; params: ListParams; canCreate?: boolean; panel?: ReactNode;
 }) {
@@ -69,8 +69,8 @@ export function LeasesListV4({ data, turns = { signings: [], steps: [] }, locale
 
   type Row = typeof all[number];
   const open = (row: Row) => href({ q, tab, page: String(at), lease: row.id });
-  // Another matter can stand before the overdue rent (a renewal, missing details); the money is still said. A reported row asks for 確認.
-  const late = (row: Row) => row.status !== "reported" && Number(row.late) > 0 && row.currency ? moneyLabel(row.late!, row.currency, locale) : "";
+  // `debt` is only what is past its due date. Another matter can stand before the overdue rent (a renewal, missing details); the money is still said. A reported row asks for 確認.
+  const late = (row: Row) => row.status !== "reported" && Number(row.debt) > 0 && row.currency ? moneyLabel(row.debt!, row.currency, locale) : "";
   const rent = (row: Row) => row.rent != null && row.currency ? moneyLabel(row.rent, row.currency, locale) : "—", end = (row: Row) => listDate(row.endDate, row.endDate, true);
   const Word = ({ row }: { row: Row }) => { const word = status(row, locale); return <span className={`b4-st ${managerStatusTone(word.canonical) ?? "mute"}`} data-testid="mgt175-status">{word.status}</span>; };
   const confirm = (row: Row, main?: boolean) => row.turn === "mine" && row.status === "reported" && data.canConfirm && row.reportId
