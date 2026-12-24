@@ -1,3 +1,4 @@
+import { provedJoin } from "./join-code-test-helper";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -106,7 +107,7 @@ test("invite rejects a duplicate and accept signs the member in once", async () 
     const weak = await acceptInvite(invited.token, "新人", "short", "short", meta, "", "", true);
     assert.equal(weak.ok, false);
     if (!weak.ok) assert.equal(weak.error, "weak");
-    const accepted = await acceptInvite(invited.token, "新人", "Fresh1234", "Fresh1234", meta, "", "", true);
+    const accepted = await acceptInvite(invited.token, "新人", "Fresh1234", "Fresh1234", meta, "", "", true, false, await provedJoin(invited.token));
     assert.equal(accepted.ok, true);
     const again = await describeInvite(invited.token);
     assert.equal(again.state, "invalid");

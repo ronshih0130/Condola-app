@@ -10,7 +10,8 @@ import ts from "typescript";
 // The legacy read comes first and is unchanged; only a positive, lock-free vendor_job_v3 probe opens the 3.0 page,
 // and after it a failure never falls back to legacy, except the not-built superseded state (Q3s).
 const requireHere = createRequire(import.meta.url);
-const here = (name: string) => new URL(name, import.meta.url);
+// This file stays outside [token]: the test runner reads square brackets in a path as a pattern.
+const here = (name: string) => new URL(name, new URL("./[token]/estimate/", import.meta.url));
 const NOT_FOUND = new Error("NEXT_NOT_FOUND");
 function compile(path: URL, mocks: Record<string, unknown>) {
   const code = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;

@@ -288,6 +288,45 @@ test('B017 every route export is scanned or carries an inventoried classificatio
   assert.deepEqual(failures,[]);
 });
 
+// The scans above compare an entry only when they reach its function. This goes through the list itself: every entry
+// names a function (for a classified route, its export) that is in that file and has the listed fingerprint.
+function listFailures(list:Record<string,RouteBoundary>,sourceOf:(file:string)=>ts.SourceFile|undefined):string[] {
+  const failures:string[]=[];
+  for(const [id,entry] of Object.entries(list)) {
+    const [file,name]=id.split('#'),source=sourceOf(file);
+    if(!source){failures.push(`${id}: file not found`);continue;}
+    const found=entry.classification ? routeExports(source).filter(e=>e.name===name).map(e=>e.node)
+      : nodes(source).filter(n=>(ts.isFunctionDeclaration(n)||ts.isArrowFunction(n)||ts.isFunctionExpression(n))&&idOf(n)===id);
+    if(!found.length)failures.push(`${id}: function not found`);
+    else if(found.some(n=>createHash("sha256").update(n.getText()).digest("hex")!==entry.sha256))failures.push(`${id}: fingerprint differs`);
+  }
+  return failures;
+}
+test('B017 every entry of the boundary list names a function that exists and has its fingerprint',()=>{
+  assert.deepEqual(listFailures(boundaries as Record<string,RouteBoundary>,file=>program.getSourceFile(file)),[]);
+});
+
+test('B017 the list check refuses a missing file, a missing function and a wrong fingerprint',()=>{
+  const texts:Record<string,string>={
+    'src/server/one.ts':'export async function read() { return 1; }\nexport const write = async () => 2;\n',
+    'src/app/api/one/route.ts':'const handlers = { GET() {} };\nexport const GET = handlers.GET;\n',
+  };
+  const sources=new Map(Object.entries(texts).map(([file,text])=>[file,ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true)]));
+  const entry=(text:string,classification?:string):RouteBoundary=>({reason:'fixture entry',sha256:createHash("sha256").update(text).digest("hex"),classification});
+  const good:Record<string,RouteBoundary>={
+    'src/server/one.ts#read':entry('export async function read() { return 1; }'),
+    'src/server/one.ts#write':entry('async () => 2'),
+    'src/app/api/one/route.ts#GET':entry('export const GET = handlers.GET;','bearer'),
+  };
+  const check=(list:Record<string,RouteBoundary>)=>listFailures(list,file=>sources.get(file));
+  assert.deepEqual(check(good),[]);
+  assert.deepEqual(check({...good,'src/server/two.ts#read':entry('gone')}),['src/server/two.ts#read: file not found']);
+  assert.deepEqual(check({...good,'src/server/one.ts#gone':entry('gone')}),['src/server/one.ts#gone: function not found']);
+  assert.deepEqual(check({...good,'src/app/api/one/route.ts#POST':entry('gone','bearer')}),['src/app/api/one/route.ts#POST: function not found']);
+  for(const id of Object.keys(good))
+    assert.deepEqual(check({...good,[id]:{...good[id],sha256:'0'.repeat(64)}}),[`${id}: fingerprint differs`]);
+});
+
 // Token-authenticated LINE handlers receive no Session, so the Session-parameter scan cannot see
 // them. Any LINE function that admits staff by native org role must also apply a B017 key.
 test('B017 LINE staff-role admission is paired with an effective-authority guard',()=>{

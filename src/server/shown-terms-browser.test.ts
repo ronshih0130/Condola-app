@@ -24,17 +24,17 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
         signup: () => <SignupForm shown={old} error="terms" />, signup3: () => <AccountV3 shown={old} error="terms" />,
         partner: l => <PartnerConsentScreen locale={l} documents={doc} admin name="Stored" action={act} logout={act} error="terms" />,
         firm: () => <FirmSteps partnerCode="" partnerDocuments={doc} error="terms" />, firm3: () => <FirmV3 partnerDocuments={doc} error="terms" />,
-        accept: l => <InviteAcceptV3 shown={old} termsChanged locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
-        accept4: l => <InviteAcceptV3 shown={old} termsChanged look="v4" joinTitle="Join" locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
+        accept: l => <InviteAcceptV3 shown={old} termsChanged locale={l} token="t" action={act} lead="" identity="" company="" email="" collectEmail initialMode="create" error="" />,
+        accept4: l => <InviteAcceptV3 shown={old} termsChanged look="v4" joinTitle="Join" locale={l} token="t" action={act} lead="" identity="" company="" email="" collectEmail initialMode="create" error="" />,
       };
       const forms = {
         gate: () => <ConsentGateForm shown={old} action={act} variant="service" next="/m" titleKey="i_reconsent_title" />,
         signup: () => <SignupForm shown={old} />, signup3: () => <AccountV3 shown={old} />,
         partner: l => <PartnerConsentScreen locale={l} documents={doc} admin name="Stored" action={act} logout={act} />,
         firm: () => <FirmSteps partnerCode="" partnerDocuments={doc} />, firm3: () => <FirmV3 partnerDocuments={doc} />, join: () => <TeamJoin shown={old} />,
-        accept: l => <InviteAcceptV3 shown={old} locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
-        accept4: l => <InviteAcceptV3 shown={old} look="v4" joinTitle="Join" locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="create" error="" />,
-        signin: l => <InviteAcceptV3 shown={old} locale={l} token="t" action={act} lead="" identity="" email="" collectEmail initialMode="signin" error="" />,
+        accept: l => <InviteAcceptV3 shown={old} locale={l} token="t" action={act} lead="" identity="" company="" email="" collectEmail initialMode="create" error="" />,
+        accept4: l => <InviteAcceptV3 shown={old} look="v4" joinTitle="Join" locale={l} token="t" action={act} lead="" identity="" company="" email="" collectEmail initialMode="create" error="" />,
+        signin: l => <InviteAcceptV3 shown={old} locale={l} token="t" action={act} lead="" identity="" company="" email="" collectEmail initialMode="signin" error="" />,
       };
       let root; window.calls = []; window.mount = (what, locale = "zh-TW", loaded = false) => { root?.unmount(); window.calls = []; window.answer = "refuse";
         root = createRoot(document.getElementById("root")); root.render(<LocaleProvider locale={locale}>{(loaded ? again : forms)[what](locale)}</LocaleProvider>); };
@@ -62,7 +62,7 @@ test("after a refusal the tick is empty, what was typed stays, passwords don't, 
             return "";
           }
           export const actionStartSignup = act, startSignupV3 = act, actionCreateFirm = act, createFirmV3 = act, actionAcceptTeamJoin = act, actionPreviewCode = async () => ({ state: "empty" }), previewSignupV3 = async () => "empty";
-          export const actionDescribeTeamJoin = async () => ({ ok: true, email: "mei@example.test", firm: "F", inviter: "I", role: "manager" });` }));
+          export const actionResumeTeamJoin = async () => null; export const actionDescribeTeamJoin = async () => ({ ok: true, email: "mei@example.test", firm: "F", inviter: "I", role: "manager" });` }));
     } }],
   });
   const browser = await launchMountedBrowser();

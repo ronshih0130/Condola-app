@@ -1,5 +1,6 @@
 // OWN-37-AC4 / TEN-60-AC8: an invitation that carries a pending signing says so, and joining lands on step 1.
 // Synthetic rows in a disposable clone. No mail, LINE or storage call leaves this process.
+import { provedJoin } from "../join-code-test-helper";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -146,7 +147,7 @@ for (const kind of ["owner", "tenant"] as const) {
       const f = (await signing())[kind], secret = randomBase32();
       const user = await withClient(c => upsertInvitedUser(c, f.email, "Member", password)); assert.ok(user);
       await query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2)", [user, secret]);
-      const first = await acceptInvite(f.token, "", password, password, meta, "", "", true);
+      const first = await acceptInvite(f.token, "", password, "", meta, "", "", false, true);
       assert.ok("step" in first && typeof first.challengeId === "string"); assert.equal("destination" in first && first.destination, step1(f));
       if (voidedMeanwhile) await flow.step(staff, { type: "void", caseId: f.caseId, versionId: f.versionId, reason: "Fixture" });
       const done = await completeSecondFactor(first.challengeId, totpCode(secret), meta);
@@ -197,7 +198,7 @@ function browser(before: Record<string, string>) {
     "next/navigation": { redirect: (to: string) => { throw Object.assign(new Error(to), { digest: "NEXT_REDIRECT" }); } },
     "./session": { readSession: async () => null }, "@/server/b017-custom-role-governance": { guardEffectiveSession: async () => null },
   };
-  const real = /^(?:@\/lib\/cookie-names|\.\/(?:auth|invite-accept-v3|joined-company|org-scope|portal-role|public-origin|sign-out|errors|backup|line\/phone-return))$/;
+  const real = /^(?:@\/lib\/cookie-names|\.\/(?:auth|invite-accept-v3|join-code|join-by-code|joined-company|org-scope|portal-role|public-origin|sign-out|errors|backup|line\/phone-return))$/;
   const { outputText } = ts.transpileModule(readFileSync(new URL("../auth-actions.ts", import.meta.url), "utf8"),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
   const actions = {} as typeof import("../auth-actions");
@@ -214,7 +215,8 @@ function browser(before: Record<string, string>) {
 
 for (const kind of ["owner", "tenant"] as const) for (const side of ["before", "after"] as const) for (const factor of [false, true]) {
   test(`OWN-37-AC4 ${kind} of another company whose id sorts ${side}, ${factor ? "with" : "without"} a second step: an Email join opens the signing's company`, async () => {
-    for (const entry of ["actionAcceptInviteV3", "actionAccept"] as const) {
+    // Spec-Change: PLT-81-AC10 — the 2.0 form ("actionAccept") joins nobody at a 3.0 company any more. Its answer is the last test here.
+    for (const entry of ["actionAcceptInviteV3"] as const) {
       const f = (await signing())[kind], other = (side === "before" ? "0" : "f") + randomUUID().slice(1), secret = randomBase32();
       const user = await withClient(c => upsertInvitedUser(c, f.email, "Member", password)); assert.ok(user);
       if (factor) await query("INSERT INTO user_mfa(user_id,enabled,totp_secret) VALUES($1,true,$2)", [user, secret]);
@@ -247,7 +249,7 @@ for (const kind of ["owner", "tenant"] as const) for (const side of ["before", "
         assert.deepEqual(chosen(), before, "nor a wrong code");
         landed = await submit("actionSecondFactor", { code: totpCode(secret), next, orgId: other });
       }
-      assert.equal(entry === "actionAccept" ? landed.pathname + landed.search : landed.searchParams.get("next"), step1(f));
+      assert.equal(landed.searchParams.get("next"), step1(f));
       assert.deepEqual(chosen(), { [ORG_COOKIE]: ORG_ID });
       assert.equal(await company(), ORG_ID, "the page they land on belongs to the company that invited them");
       if (kind === "tenant") {
@@ -279,7 +281,7 @@ test("OWN-37-AC4 with e-signing or Brand 3.0 off, nothing is shown and the landi
     await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,false) WHERE id=$1", [ORG_ID, flag]);
     try {
       assert.equal(await read(f), null, flag);
-      const done = await acceptInvite(f.token, "", password, password, meta, "", "", true);
+      const done = await acceptInvite(f.token, "", password, password, meta, "", "", true, false, flag === "brand_v3" ? null : await provedJoin(f.token)); // A 2.0 company has no codes.
       assert.ok(done.ok); assert.equal("destination" in done && done.destination, home.owner, flag);
     } finally { await query("UPDATE organizations SET feature_flags=feature_flags || jsonb_build_object($2::text,true) WHERE id=$1", [ORG_ID, flag]); }
   }
@@ -434,7 +436,7 @@ test("OWN-37-AC1 / TEN-63-AC3 owner here and tenant of another company: each mai
 
 for (const kind of ["owner", "tenant"] as const) {
   test(`PLT-34 staff of two companies who joins a third as ${kind} by Email, with and without a second step, keeps the remembered company`, async () => {
-    for (const factor of [false, true]) for (const entry of ["actionAcceptInviteV3", "actionAccept"] as const) {
+    for (const factor of [false, true]) for (const entry of ["actionAcceptInviteV3"] as const) {
       const f = (await signing())[kind], user = await account(f), secret = randomBase32();
       await elsewhere(user, "staff", "0", "2026-01-01");
       const second = await elsewhere(user, "staff", "f", "2026-06-01");
@@ -448,7 +450,7 @@ for (const kind of ["owner", "tenant"] as const) {
       if (factor) landed = await submit("actionSecondFactor", { code: totpCode(secret), next: landed.searchParams.get("next")! });
       assert.equal((await query("SELECT status::text FROM invitations WHERE id=$1", [f.id])).rows[0].status, "accepted");
       // Sent to the signing once, with the company they work at still the remembered one.
-      assert.equal(entry === "actionAccept" ? landed.pathname + landed.search : landed.searchParams.get("next"), step1(f));
+      assert.equal(landed.searchParams.get("next"), step1(f));
       assert.deepEqual(chosen(), before);
       assert.deepEqual(await seen(user, "/m", second.org), ["staff", second.org]);
       // True today for everyone who is staff anywhere: every address resolves as staff, so the portal page is not theirs to see yet.
@@ -509,4 +511,15 @@ test("OWN-37-AC1 / TEN-63-AC3 the mail of a signing links each joined signer to 
   const paths = sent.flatMap(m => [...m.text.matchAll(/https?:\/\/[^\s/]+(\/[^\s]+)/g)].map(found => found[1]));
   for (const route of ["/o/leases/signing", "/t/lease/signing"]) assert.ok(paths.includes(`${route}?caseId=${made.caseId}&versionId=${made.versionId}`), `${route} in ${paths}`);
   assert.equal(paths.some(path => path.includes(lease)), false);
+});
+
+test("PLT-81-AC10 the 2.0 form of a page from before goes back to the company's own page and changes nothing", async () => {
+  for (const kind of ["owner", "tenant"] as const) {
+    const f = (await signing())[kind], user = await account(f), before = { [ORG_COOKIE]: randomUUID() }, { jar, submit } = browser(before);
+    const landed = await submit("actionAccept", { token: f.token, password, confirm: password, consent: "on" });
+    assert.equal(landed.pathname, `/accept/${f.token}`);
+    assert.deepEqual(Object.fromEntries(jar), before);
+    assert.equal((await query("SELECT status::text FROM invitations WHERE id=$1", [f.id])).rows[0].status, "pending");
+    assert.equal((await query("SELECT count(*)::int AS n FROM auth_sessions WHERE user_id=$1", [user])).rows[0].n, 0);
+  }
 });
