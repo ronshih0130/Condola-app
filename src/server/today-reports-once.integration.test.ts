@@ -5,8 +5,9 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { Client } from "pg";
-import { COUNTS_SQL_FOR_TEST as OVERDUE_COUNTS, LISTS_SQL_FOR_TEST as OVERDUE_LISTS, OVERDUE_TURNS_SQL } from "./b3-overdue-turns";
-import { COUNTS_SQL_FOR_TEST as REPORT_COUNTS, LISTS_SQL_FOR_TEST as REPORT_LISTS, PAYMENT_TURNS_SQL } from "./b3-payment-turns";
+import { decisionSession } from "./b062-owner-payments.test.fixture";
+import { COUNTS_SQL_FOR_TEST as OVERDUE_COUNTS, LISTS_SQL_FOR_TEST as OVERDUE_LISTS, OVERDUE_TURNS_SQL, staffOverdueTurns } from "./b3-overdue-turns";
+import { COUNTS_SQL_FOR_TEST as REPORT_COUNTS, LISTS_SQL_FOR_TEST as REPORT_LISTS, PAYMENT_TURNS_SQL, staffPaymentTurns } from "./b3-payment-turns";
 import { countsAndRows } from "./counts-and-rows";
 import { tx } from "./db";
 import { ORG2_ID, ORG_ID, USERS } from "./ids";
@@ -168,14 +169,22 @@ const permissions = (statements: typeof NOW, rowByRow = false) => staff(ORG_ID, 
 /** Two bills a home that nobody paid, and each payment: a bill's own rows are its lease, home, room, property and lines. */
 const enough = async () => { const [{ bills, payments }] = await q<{ bills: number; payments: number }>("SELECT (SELECT count(*) FROM invoices WHERE org_id=$1 AND status IN ('open','partially_paid'))::int bills,(SELECT count(*) FROM payments WHERE org_id=$1)::int payments", [ORG_ID]); return bills * 8 + payments * 3 + 800; };
 
-// This case comes first, while the database has the few rows of the demo data: its statistics know almost none, as right after an import.
+// These cases come first, while the database has the few rows of the demo data: its statistics know almost none, as right after an import.
+test("right after an import both lists can be read within the page's own limit of 2 seconds", async () => {
+  await q("ANALYZE"); await months(24, 6, "zz_first");
+  const admin = await decisionSession(db, USERS.admin, "staff", "admin"), on = { v3: async () => true };
+  const reports = await staffPaymentTurns(admin, on), overdue = await staffOverdueTurns(admin, { ...on, gates: async () => ({ enabled: true }) });
+  assert.equal(overdue.state, "ready", "the overdue list can't be read"); assert.equal(reports.state, "ready", "the reports can't be read");
+  assert.ok(overdue.state === "ready" && overdue.count >= 15 && reports.state === "ready" && reports.mine.length >= 2 && reports.others.length >= 2, JSON.stringify([overdue, reports]).slice(0, 300));
+});
+
 test("statistics that know almost no rows: twice the homes, twice the rows read; the statements from before read far more", async (t) => {
-  await q("ANALYZE");
-  await months(24, 6, "zz_first"); const first = await permissions(NOW), old = await permissions(BEFORE), limit = await enough(), slow = await permissions(NOW, true);
+  const first = await permissions(NOW), old = await permissions(BEFORE), limit = await enough(), slow = await permissions(NOW, true);
+  for (const list of LISTS) assert.ok(first[list] <= limit, `${list}: the permission of a row was asked ${first[list]} times for 24 homes`);
   await months(24, 6, "zz_second"); const second = await permissions(NOW), most = await enough();
   t.diagnostic(`24 homes: before ${JSON.stringify(old)}, now ${JSON.stringify(first)}, joined row by row ${JSON.stringify(slow)}, limit ${limit}; 48 homes: now ${JSON.stringify(second)}, limit ${most}`);
   for (const list of LISTS) {
-    assert.ok(first[list] <= limit && second[list] <= most, `${list}: the permission of a row was asked ${first[list]} times for 24 homes and ${second[list]} for 48`);
+    assert.ok(second[list] <= most, `${list}: the permission of a row was asked ${second[list]} times for 48 homes`);
     assert.ok(slow[list] <= limit, `${list}: with a plan that joins row by row ${slow[list]} times`);
     assert.ok(second[list] <= first[list] * 2.2 + 50, `${list}: from ${first[list]} to ${second[list]} times`);
     assert.ok(old[list] > limit, `${list}: the statement from before stays within the limit too: ${old[list]}`);
