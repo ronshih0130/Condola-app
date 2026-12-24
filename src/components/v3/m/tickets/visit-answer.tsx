@@ -1,9 +1,7 @@
 import React from "react";
 import Link from "@/components/link";
-import { makeT } from "../../../../i18n";
 import { staffVisitAnswerCopy } from "../../../../i18n/lanes/brand-v3-staff-visit-answer";
 import { brandV3TenantVisitCopy, fill } from "../../../../i18n/lanes/brand-v3-tenant-visit";
-import { ticketRelayCopy } from "../../../../i18n/lanes/brand-v3-ticket-relay";
 import { vendorVisitCopy, visitAgainCopy } from "../../../../i18n/lanes/brand-v3-vendor-visit";
 import { visitDisplay, visitSelection } from "../../../../lib/b095-visit-time";
 import { displaySampleName } from "../../../../sample-name";
@@ -14,6 +12,7 @@ import { actionRecordStaffAnswer } from "../../../../server/staff-visit-actions"
 import { loadStaffAnswer, type StaffAnswer } from "../../../../server/staff-visit-answer";
 import type { Session } from "../../../../server/types";
 import { PhoneAgreementDialog, type PhoneAgreementAsk } from "../../vendor/vendor-visit-phone";
+import { agreementWords } from "./agreement-words";
 import { RecordAnswerDialog } from "./record-answer";
 
 type Props = { session: Session; ticketId: string; visit: StaffVisit };
@@ -48,11 +47,9 @@ export function VisitFacts({ answer, visit, session }: { answer: StaffAnswer; vi
 /** The tenant and their times in 「記下電話約好的時間」, and why no time can be agreed: in place of the button, and in the open form when it
  * changed meanwhile (AC13). */
 export function agreementAsk(answer: StaffAnswer, vendor: string, locale: Session["locale"]): PhoneAgreementAsk & { refused: Record<AgreementRefusal, string> } {
-  const copy = staffVisitAnswerCopy(locale), tenantCopy = brandV3TenantVisitCopy(locale), why = ticketRelayCopy(locale).why;
-  const refused = { no_version: vendorVisitCopy.estimateFirst, work_not_allowed: vendorVisitCopy.estimateApproval,
-    link: why.blocked_link, unshared: why.blocked_unshared, undecided: fill(copy.vendorUndecided, { name: vendor }), declined: why.blocked_declined };
+  const copy = staffVisitAnswerCopy(locale), tenantCopy = brandV3TenantVisitCopy(locale);
   return { tenants: answer.tenants.map(t => ({ contactId: t.contactId, name: displaySampleName(t.name) })), kinds: SLOT_KINDS.map(kind => ({ kind, label: tenantCopy.slots[kind] })),
-    which: copy.whichAsked, when: copy.slotsLabel, refused, changed: makeT(locale)("i_join_changed"), failed: tenantCopy.saveFailed };
+    which: copy.whichAsked, when: copy.slotsLabel, ...agreementWords(vendor, locale) };
 }
 
 /** Inside 「來訪」 (AC3, AC4, AC6): the times, and by whom and when they were written down. */
@@ -82,7 +79,7 @@ export async function VisitAnswer(props: Props & {
       locale={session.locale} action={actionRecordStaffAnswer} /> : null}
     {!ask || !nobody || !phone ? null : nobody.refusal ? <p data-testid="visit-agreement-refusal">{ask.refused[nobody.refusal]}</p>
       : nobody.canRecord || visit.blocker === null ? <PhoneAgreementDialog scope={{ type: "staff", ticketId, reopenId: visit.reopenId }} timezone={visit.timezone} slots={nobody.canRecord ? [] : visit.currentSlots}
-        nowIso={phone.nowIso} subject={`${phone.subject}・${phone.vendor}`} prefill={visitSelection(visit.start, visit.timezone)} ask={nobody.canRecord ? ask : undefined} /> : null}
+        nowIso={phone.nowIso} subject={`${phone.subject}・${phone.vendor}`} prefill={visitSelection(visit.start, visit.timezone)} ask={nobody.canRecord ? ask : undefined} words={ask} /> : null}
   </>;
 }
 

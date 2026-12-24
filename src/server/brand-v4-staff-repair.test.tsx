@@ -156,6 +156,12 @@ test("nothing speaks of a visit or a valid link while the vendor can't act on it
   assert.doesNotMatch(gone, /尚未約定/); assert.match(unread, /尚未約定/);
   const open = page({ detail: detail("assigned"), relay: relay("v", "do_repair"), dispatch: with_({}), visit: visit("none") });
   assert.match(open, /連結有效至/); assert.match(open, /記下電話約好的時間/);
+  // Design 2026-12-24: the reason stands in place of the button, once.
+  assert.equal(unread.split("尚未把連結傳給廠商。請先確認分享內容。").length, 2);
+  for (const over of [{ revoked: true, linkOpen: false }, { linkOpen: false, expiresAt: "2026-12-01 01:00:00+00" }]) for (const why of [null, "blocked_link"]) {
+    const closed = page({ detail: detail("assigned", { assigned_vendor_name: "示範水電" }), relay: relay("v", "do_repair", false, why), dispatch: with_(over), visit: visit("none") });
+    assert.equal(closed.split("廠商的連結已失效，要重新分享或重新派工。").length, 2); assert.doesNotMatch(closed, /記下電話約好的時間/);
+  }
 });
 
 test("a cancelled join, a failed read and a missed LINE message each say what to do", () => {

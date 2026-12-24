@@ -92,7 +92,9 @@ test('OFF baseline: staff ticket page is byte-for-byte unchanged and layout retu
     ['  const approvalNotes = estimates?.state === "ready" && estimates.rows.some(row => row.isCurrent && row.state === "pending_approval")\n    ? await approvalLineNotes(session, ticket.id) : [];\n', ''],
     [' estimates={estimates} lineNotes={approvalNotes} />', ' estimates={estimates} />'],
     ['          lineNotes={reopenedNotes}\n', ''],
-    [' notice={visitNotice} lineNote={lineNote}\n', ' notice={visitNotice}\n'],
+    // Spec-Change: MGT-146-AC1, AC11 (Design 2026-12-24): the visit card says why no time can be agreed in place of the form; v3 only.
+    ['import { agreementStop } from "@/components/v3/m/tickets/agreement-words";\n', ''],
+    [' notice={visitNotice} lineNote={lineNote} stop={agreementStop(dispatch?.job,relay,new Date().toISOString())}\n', ' notice={visitNotice}\n'],
     [' locale={session.locale} notice={visitNotice}\n', ' locale={session.locale}\n'], // Spec-Change: MGT-205-AC3: after the card gained `locale` and `answer`
     // Spec-Change: PLT-77 (review 2026-12-22): the sentence about a removed approver comes from the same v3 file.
     ['import { EstimateApproverRemoved, TicketEstimatesV3 } from', 'import { TicketEstimatesV3 } from'],

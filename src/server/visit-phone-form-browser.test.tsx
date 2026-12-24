@@ -78,3 +78,38 @@ test("MGT-205-AC13 mounted: the form asks, saves once, and stays open with what 
   await expect.poll(() => loads).toBe(2);
   assert.deepEqual({ ...sent.at(-1), requestId: null }, { ticketId: TICKET, start: "2026-12-26T02:00:00.000Z", confirmed: true, answer: { contactId: C2, slots: ["weekend"] }, requestId: null });
 });
+
+test("Design 2026-12-24 mounted: the form for a tenant who has answered also stays with what was entered when it is refused", { timeout: 180000 }, async t => {
+  const { build } = await import("esbuild");
+  const { chromium, expect } = await import("@playwright/test");
+  if (!existsSync(chromium.executablePath()) && !existsSync("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")) { t.skip("No local Chromium or Chrome"); return; }
+  const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" }, bundle: true, write: false, platform: "browser", jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"test"' }, alias: { "@": `${process.cwd()}/src` } });
+  const browser = await launchMountedBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 900 } });
+  const replies: { status: string; reason?: string }[] = []; let loads = 0;
+  await page.route("**/*", route => {
+    if (route.request().url().endsWith("/api/repair-visit-phone")) { const reply = replies.shift()!;
+      return route.fulfill({ status: reply.status === "recorded" ? 200 : 409, contentType: "application/json", body: JSON.stringify(reply) }); }
+    if (route.request().isNavigationRequest()) loads++;
+    return route.fulfill({ contentType: "text/html", body: '<!doctype html><html lang="zh-TW"><body><div id="root"></div></body></html>' });
+  });
+  await page.goto("http://127.0.0.1/m/tickets/x");
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  const { ask, ...rest } = props;
+  await page.evaluate(p => (window as unknown as W).mount(p), { ...rest, slots: ["weekend"], words: { refused: ask.refused, changed: ask.changed, failed: ask.failed } });
+  await page.getByRole("button", { name: "記下電話約好的時間" }).click();
+  const form = page.getByTestId("b095-phone-dialog"), save = form.getByRole("button", { name: "記下這個時間" });
+  await form.getByRole("checkbox").check();
+  const chosen = await form.locator('[aria-pressed="true"]').allTextContents();
+  assert.deepEqual(chosen, ["12/26（六）", "10:00"]);
+  for (const [reply, line] of [[{ status: "rejected_state" }, "狀態已變更，請重新整理。"], [{ status: "rejected_state", reason: "undecided" }, refused.undecided], [{ status: "rejected_closed" }, "狀態已變更，請重新整理。"]] as const) {
+    replies.push(reply); await save.click();
+    await expect(form.getByRole("alert")).toHaveText(line);
+    assert.deepEqual(await form.locator('[aria-pressed="true"]').allTextContents(), chosen); await expect(form.getByRole("checkbox")).toBeChecked();
+  }
+  assert.equal(loads, 1, "the page didn't reload under the form");
+  replies.push({ status: "recorded" }); await save.click();
+  await expect.poll(() => loads).toBe(2);
+});

@@ -36,6 +36,7 @@ import { RepairSeen } from "../repair-seen";
 import { statusKey } from "../ui";
 import { vendorOption } from "../vendor-dispatch";
 import { DispatchLink } from "../v3/m/ops-drawer";
+import { agreementStop, agreementWords } from "../v3/m/tickets/agreement-words";
 import { repairLead } from "../v3/tenant/repair";
 import { VendorLineMessageLines } from "../v3/m/vendor-line-message";
 import { PhoneAgreementDialog } from "../v3/vendor/vendor-visit-phone";
@@ -120,7 +121,8 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
   // As in the 3.0 card: a visit block only with an answer from the tenant, a visit that stands, or a cancelled join.
   const visiting = !!visitNotice || !!visit && (!!visit.choice || visit.state === "agreed" || visit.state === "informed"), when = visit && visitDisplay(visit.start, visit.timezone);
   const arrival = turn.declined ? null : visitNotice ? plt77.noTime : !visit || turn.ended && !when ? null : (visit.state === "agreed" || visit.state === "informed") && when ? when : visit.state === "question" && when ? translate(copy, "proposed", { when }) : vendor ? copy.noTime : null;
-  const canPhone = !turn.idle && !!visit && visit.choice === "home" && visit.blocker === null && !!vendor && (!!visitNotice || ["none", "question", "waiting"].includes(visit.state));
+  const words = agreementWords(vendor, locale), stop = agreementStop(job, props.relay, props.nowIso);
+  const mayPhone = !!visit && visit.choice === "home" && visit.blocker === null && !!vendor && (!!visitNotice || ["none", "question", "waiting"].includes(visit.state)), canPhone = mayPhone && !turn.idle && !stop;
   const recorder = visit?.recordedByName ?? (visit?.recordedBy === "vendor" ? "廠商" : visit?.recordedBy === "staff" ? "管理方" : null);
   const fact = (label: string, value: ReactNode, testid?: string) => value ? <div data-testid={testid}><dt>{label}</dt><dd>{value}</dd></div> : null;
   const said = detail.comments.filter(entry => entry.body), filed = detail.comments.find(entry => entry.status_to && !entry.status_from), writes = can.write;
@@ -173,7 +175,9 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
           {visit.phoneAgreed && recorder && visit.recordedAt ? <p className="b4-m">記下 {recorder}・{visitDisplay(visit.recordedAt, visit.timezone)}</p> : null}
           {visit.choice === "authorised_entry" && visit.chosenBy && visit.chosenAt ? <p className="b4-m">授權 {name(visit.chosenBy)}・{visitDisplay(visit.chosenAt, visit.timezone)}</p> : null}</>}
         {!running ? null : visit.choice === "home" || !visitNotice && visit.choice !== "authorised_entry" ? props.answer : null}
-        {canPhone ? <PhoneAgreementDialog scope={{ type: "staff", ticketId: ticket.id, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.currentSlots} nowIso={props.nowIso}
+        {/* The line above the button already says that the vendor declined. */}
+        {mayPhone && stop && !turn.declined && ![turn.say, turn.why].includes(words.refused[stop]) ? <p data-testid="visit-agreement-refusal">{words.refused[stop]}</p> : null}
+        {canPhone ? <PhoneAgreementDialog words={words} scope={{ type: "staff", ticketId: ticket.id, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.currentSlots} nowIso={props.nowIso}
           subject={`${ticket.title}・${vendor}`} prefill={visitNotice ? null : visitSelection(visit.start ?? visit.priorStart, visit.timezone)} /> : null}
       </div> : null}
       {job && !turn.ended && (linked || (job.linkOpen && writes)) ? <div className="b4-row b4-ways">
