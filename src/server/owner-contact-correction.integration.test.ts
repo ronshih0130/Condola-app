@@ -112,8 +112,8 @@ test("MGT-160-AC10 first fills, formatting, casing and name changes preserve the
   assert.equal((await web(f)).ok, false);
   const next = await issue(f, false);
   assert.ok(!next.activated);
-  // Spec-Change: PLT-74-AC5, an owner joins by Email and connects LINE after signing in.
-  assert.equal((await web({ ...f, token: next.token })).ok, true);
+  // Spec-Change: PLT-74-AC2, an owner joins with LINE like a tenant.
+  assert.equal(await (await line({ ...f, token: next.token })).run(), 200);
 });
 
 test("MGT-160-AC10 a failed property save rolls back the correction, withdrawal, audit and secret removal", async () => {
@@ -234,20 +234,22 @@ test("MGT-177-AC9 owner correction updates a shared tenant login and leaves a no
   assert.equal((await state(f)).user_id,user);
 });
 
-// Only by Email: joining with LINE writes nothing for an owner (line-join-accounts).
-for (const first of ["join", "correction"] as const) {
-  test(`MGT-160-AC10 web race, ${first} locks first`, async () => {
+for (const mode of ["web", "LINE"] as const) for (const first of ["join", "correction"] as const) {
+  test(`MGT-160-AC10 ${mode} race, ${first} locks first`, async () => {
     const f = await fixture("owner"), email = address();
-    const join = async () => (await web(f)).ok;
+    const flow = mode === "LINE" ? await line(f) : null;
+    const join = async () => flow ? await flow.run() === 200 : (await web(f)).ok;
+    // A join with LINE first asks, in a short transaction, whether the account needs a code. It is held where it makes the account.
+    const byLine = mode === "LINE" && first === "join";
     const save = () => updateOwner(staff, f.contact, edit(email));
     await withClient(async observer => {
       await observer.query("BEGIN");
       const tasks: Promise<unknown>[] = [];
       try {
-        await observer.query("SELECT id FROM contacts WHERE id=$1 FOR NO KEY UPDATE", [f.contact]);
+        await observer.query(byLine ? "LOCK TABLE auth.users IN SHARE MODE" : "SELECT id FROM contacts WHERE id=$1 FOR NO KEY UPDATE", byLine ? [] : [f.contact]);
         const a = first === "join" ? join() : save();
         tasks.push(a);
-        const holder = await blocked(await pid(observer), /FROM contacts/);
+        const holder = await blocked(await pid(observer), byLine ? /INSERT INTO auth.users|app.provision_portal_user/ : /FROM contacts/);
         const b = first === "join" ? save() : join();
         tasks.push(b);
         await blocked(holder, /pg_advisory_xact_lock/);

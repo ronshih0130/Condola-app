@@ -8,7 +8,7 @@ import { Client } from "pg";
 import { shownTerms } from "./shown-terms";
 import { cloneTestDatabase } from "./test-database-clone";
 import { disposableDbUrl } from "./test-disposable-db";
-import { phoneInvitation, seedPhoneTenant } from "./test-phone-tenant";
+import { phoneInvitation, seedPhoneTenant, seedPhoneOwner } from "./test-phone-tenant";
 import { resetAndSeed } from "./seed";
 import { ORG_ID, ORG2_ID, USERS } from "./ids";
 import { createLineHandlers, LINE_BROWSER_COOKIE, LINE_CSRF_COOKIE } from "./line/login-routes";
@@ -780,4 +780,28 @@ test("PLT-75 AC3 another website opening the callback cannot use up the invitati
  assert.equal(exchanges, 1);
  assert.equal((await db.query("SELECT return_seal IS NULL AS cleared FROM app.b033_line_flows WHERE flow_hash=$1", [lineHash(p.handle)])).rows[0].cleared, true);
  assert.ok(genuine.headers.getSetCookie().some(value => value.startsWith(phoneCookieNames(p.slot).recovery + "=")), "the way back is renewed too");
+});
+
+test("PLT-74-AC2 an owner's invitation opens in LINE as a tenant's does: one card, the join, and the way home afterwards", async () => {
+ const owner = await seedPhoneOwner(db), code = await codeFrom(owner.token), opened = await result(await open(code));
+ assert.deepEqual([opened.kind, opened.portal], ["flow", "owner"]);
+ // The role is the attempt's own: on the tenant's address there is nothing.
+ assert.equal((await createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: "?portal=tenant&flow=" + opened.flow }))).status, 404);
+ const card = await result(await createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: "?portal=owner&flow=" + opened.flow })));
+ assert.match(card.panel, /plt59-line-new/); assert.match(card.panel, /屋主/);
+ const accepted = await handlers.accept(req("/api/line/invites/accept", { flow: opened.flow, consentTextKey: "line.binding.v1", portalConsent: "true", shownTerms: await shownTerms() }));
+ assert.equal((await result(accepted)).next, "/o/statements");
+ assert.deepEqual(await result(await open(code)), { kind: "home", orgId: ORG_ID, portal: "owner" });
+});
+test("PLT-74-AC5 LINE is turned off for owners while the page is open in LINE: this browser is sent to the company, another one learns nothing", async () => {
+ const owner = await seedPhoneOwner(db), opened = await result(await open(await codeFrom(owner.token)));
+ await db.query("UPDATE organizations SET feature_flags=feature_flags||'{\"line_owner_portal\":false}'::jsonb WHERE id=$1", [ORG_ID]);
+ const page = () => createUnifiedLiffHandlers().POST(req("/api/line/entry", { query: "?portal=owner&flow=" + opened.flow }));
+ const mine = await result(await page()), company = (await db.query("SELECT name FROM organizations WHERE id=$1", [ORG_ID])).rows[0].name as string;
+ assert.ok(mine.panel.includes(`<p id="line-status" role="status">請聯絡${company}。</p>`), mine.panel);
+ assert.doesNotMatch(mine.panel, /<form|<button/);
+ browser = randomProof(); csrf = randomProof();
+ const other = await page();
+ assert.equal(other.status, 404); assert.ok(!(await other.text()).includes(company));
+ assert.equal((await db.query("SELECT status FROM invitations WHERE id=$1", [owner.id])).rows[0].status, "pending");
 });
