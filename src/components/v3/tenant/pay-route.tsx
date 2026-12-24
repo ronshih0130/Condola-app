@@ -26,7 +26,9 @@ async function TenantPayBody({ session, leaseId: pageLease, place: pagePlace, co
   const landed = landing ? await tenantLanding(session, { ...landing, lease: pageLease }, pageLease) : null;
   if (landed?.state === "denied") return <>{landed.page}</>;
   const leaseId = pageLease, place = pagePlace;
-  const view = await (ended ? tenantPayView(session, leaseId, {}, true) : tenantPayView(session, leaseId));
+  const view = await (ended ? tenantPayView(session, leaseId, {}, true)
+    // TEN-68-AC1: the bill that a rent reminder's link names.
+    : typeof landing?.invoice === "string" ? tenantPayView(session, leaseId, {}, false, landing.invoice) : tenantPayView(session, leaseId));
   // PLT-43-AC8: 繳款 is the parent of every payment and rent notification (line + month anchor); a rejected report that
   // is still the newest one with a redo is its own page (no line).
   const payment = landing && typeof landing.payment === "string" ? landing.payment.toLowerCase() : null;

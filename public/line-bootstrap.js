@@ -21,6 +21,8 @@ function handoffReturnPath(persona, value) {
  // PLT-55-AC1: a payment that isn't for one single month. Exactly these two; the page asks the database who may see it.
  if (persona === "tenant" && path === "/t/pay" && exact(["lease", "payment"]) && id("lease") && id("payment")) return value;
  if (persona === "tenant" && path === "/t/pay" && exact(["lease", "payment", "month"]) && id("lease") && id("payment") && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.get("month"))) return value;
+ // TEN-68-AC1: the bill a rent reminder is about. Exactly these three, no other `via`; the page asks the database who may see it.
+ if (persona === "tenant" && path === "/t/pay" && exact(["lease", "via", "invoice"]) && id("lease") && id("invoice") && params.get("via") === "n") return value;
  if (persona === "tenant" && new RegExp(`^/t/handover/${uuid}$`, "i").test(path) && exact(["phase", "version"]) && id("version") && ["move_in", "move_out"].includes(params.get("phase"))) return value;
  if (persona === "tenant" && path === "/t/repair" && exact(["id"]) && id("id")) return value;
  if (persona === "tenant" && ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list"].includes(value)) return value;

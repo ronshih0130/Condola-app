@@ -232,7 +232,7 @@ test("PLT-55 B2: every replaced function has its latest-source md5 preflight", (
 test("PLT-55 B3: browser allowlist exactly matches server handoff destinations", () => {
  const source=readFileSync("public/line-bootstrap.js","utf8");
  const browser=runInNewContext(source.slice(0,source.indexOf("(async function"))+";handoffReturnPath",{URLSearchParams});
- const paths=[ctx.destination,`/t/pay?lease=${id}&payment=${id}&month=2026-11`,`/o?property=${id}&ticket=${id}&version=${id}`,`/t/repair?id=${id}`];
+ const paths=[ctx.destination,`/t/pay?lease=${id}&payment=${id}&month=2026-11`,`/t/pay?lease=${id}&via=n&invoice=${id}`,`/o?property=${id}&ticket=${id}&version=${id}`,`/t/repair?id=${id}`];
  for (const persona of ["tenant","owner","vendor"] as const) for (const path of paths) {
   for (const value of [path,path+"&next=/evil",path+"#x",path+"?x",path+"&version="+id,path+"&id="+id,path.replace(id,"%31"),"//evil.test",path.replace("2026-11","2026-13")])
    assert.equal(browser(persona,value),handoffReturnPath(persona,value),persona+" "+value);
@@ -286,7 +286,7 @@ test('PLT-55 S1/S5: hook rejects before savepoint and vendor lookup binds curren
 test('PLT-55 r2 S1: consent wraps exactly one allowed persona destination', () => {
  const source=readFileSync('public/line-bootstrap.js','utf8');
  const browser=runInNewContext(source.slice(0,source.indexOf('(async function'))+';handoffReturnPath',{URLSearchParams});
- for(const [persona,path] of [['tenant',ctx.destination],['tenant',`/t/pay?lease=${id}&payment=${id}&month=2026-11`],['owner',`/o?property=${id}&ticket=${id}&version=${id}`],['tenant',`/t/repair?id=${id}`]]) {
+ for(const [persona,path] of [['tenant',ctx.destination],['tenant',`/t/pay?lease=${id}&payment=${id}&month=2026-11`],['tenant',`/t/pay?lease=${id}&via=n&invoice=${id}`],['owner',`/o?property=${id}&ticket=${id}&version=${id}`],['tenant',`/t/repair?id=${id}`]]) {
   const wrapper='/consent/portal?next='+encodeURIComponent(path);
   assert.equal(browser(persona,wrapper),wrapper);
   for(const bad of [wrapper+'&extra=1',wrapper+'&next='+encodeURIComponent(path),wrapper+'#x',

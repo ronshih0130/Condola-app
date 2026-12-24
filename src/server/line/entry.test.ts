@@ -203,10 +203,13 @@ test("PLT-60 the browser and the server accept exactly the same return addresses
  const loaded = () => { const sandbox = { URL, URLSearchParams, document: { getElementById: () => null, querySelectorAll: () => [] }, window: {} }; runInNewContext(script, sandbox); return sandbox; };
  const browser = (persona: string, value: string) => runInNewContext(`handoffReturnPath(${JSON.stringify(persona)},${JSON.stringify(value)})`, loaded()) as string | null;
  const helper = ["/t/helper", "/t/repair?new=helper", "/t/repair?view=list", `/t/repair/new?group=${id}`, `/t/repair/new?group=${id}&card=${id}`];
- const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`],
+ const good: [LinePersona, string][] = [...helper.map((path): [LinePersona, string] => ["tenant", path]), ["tenant", `/t/repair?id=${id}`], ["tenant", `/t/pay?lease=${id}&payment=${id}&month=2026-12`], ["tenant", `/t/pay?lease=${id}&via=n&invoice=${id}`],
   ["tenant", `/t/handover/${id}?phase=move_in&version=${id}`], ["owner", `/o?property=${id}&ticket=${id}&version=${id}`]];
  const bad = ["", "/", "/t", "/t/helper/", "/t/helper/x", "/t/helperx", "/T/helper", "/t/repair", "/t/repair?new=", "/t/repair?new=other", "/t/repair?view=", "/t/repair?view=all", "/t/repair?new=helper&view=list",
   "/t/repair?id=1", "/t/repair/new", `/t/repair/new?card=${id}`, "/t/repair/new?group=1", `/t/repair/new?group=${id}&card=1`, `/t/repair/new?group=${id}&group=${id}`, `/t/repair/new?group=${id}&card=${id}&card=${id}`, "/t/pay", "/o", "/m", "/login", "https://evil.test/t/helper", "javascript:alert(1)"];
+ // TEN-68-AC1 a rent reminder's bill: exactly these three keys, once each, both ids, no other `via`.
+ bad.push(`/t/pay?lease=${id}&via=n`, `/t/pay?lease=${id}&invoice=${id}`, `/t/pay?via=n&invoice=${id}`, `/t/pay?lease=${id}&via=x&invoice=${id}`, `/t/pay?lease=${id}&via=N&invoice=${id}`, `/t/pay?lease=${id}&via=&invoice=${id}`, `/t/pay?lease=1&via=n&invoice=${id}`,
+  `/t/pay?lease=${id}&via=n&invoice=1`, `/t/pay?lease=${id}&via=n&invoice=${id}&invoice=${id}`, `/t/pay?lease=${id}&via=n&invoice=${id}&report=1`, `/t/pay?lease=${id}&via=n&invoice=${id}&payment=${id}&month=2026-12`, `/t/pay/x?lease=${id}&via=n&invoice=${id}`);
  const changed = (path: string) => [`${path}${path.includes("?") ? "&" : "?"}x=1`, `${path}#x`, `${path}?`, `${path}&id=${id}`, `/${path}`, ` ${path}`, `${path} `, `${path}\n`, path.replace("/t/", "/t/../m/"), path.replace("e", "%65"), path.replace("/", "\\"), path + "x".repeat(500)];
  for (const [persona, path] of good) { assert.equal(handoffReturnPath(persona, path), path); assert.equal(browser(persona, path), path); }
  // One list for both. An address that only one side knows fails here, whichever side it is.

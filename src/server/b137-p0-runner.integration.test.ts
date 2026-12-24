@@ -366,8 +366,10 @@ for (const lane of Object.keys(LANE_FLAGS) as (keyof typeof LANE_FLAGS)[]) {
     const after = await snapshot();
     for (const [other, list] of Object.entries(laneTables)) if (other !== lane) for (const table of list)
       assert.equal(after[table], before[table], `B137_RUNNER_ONLY_ITS_KIND ${lane} leaves ${table}`);
-    for (const table of fallbackTables) assert.equal(after[table], before[table], `B137_RUNNER_ONLY_ITS_KIND ${lane} no fallback ${table}`);
-    assert.equal(await emailDeliveries(), emailBefore, `B137_RUNNER_ONLY_ITS_KIND ${lane} no Email delivery`);
+    // Spec-Change: LINE never sends the repair progress (`ticket_status`) any more; its Email row is queued instead.
+    for (const table of fallbackTables) if (lane !== "repair" || !["app.b028_delivery_attempts", "app.b028_delivery_attempt_events", "app.b033_push_fallbacks"].includes(table))
+      assert.equal(after[table], before[table], `B137_RUNNER_ONLY_ITS_KIND ${lane} no fallback ${table}`);
+    assert.equal(await emailDeliveries(), emailBefore + (lane === "repair" ? 1 : 0), `B137_RUNNER_ONLY_ITS_KIND ${lane} Email delivery rows`);
     // Every send carries a claim id of this lane's own queue as its retry key.
     const ownClaims = new Set((await db.query(lane === "legacyRent"
       ? "SELECT claim_id::text id FROM app.b037_rent_push_claims WHERE org_id=$1"
@@ -381,6 +383,12 @@ for (const lane of Object.keys(LANE_FLAGS) as (keyof typeof LANE_FLAGS)[]) {
       assert.equal(sends.length, 0);
       assert.ok(result.noRecipient > 0, "B137_RUNNER_ONLY_ITS_KIND dispatch without recipient is skipped");
       assert.ok((await db.query("SELECT 1 FROM app.b039_dispatch_events WHERE org_id=$1 AND status='pending'", [ORG_ID])).rowCount);
+    } else if (lane === "repair") {
+      assert.equal(sends.length, 0, "B137_RUNNER_ONLY_ITS_KIND repair: nothing by LINE");
+      assert.deepEqual((await db.query(`SELECT d.source_kind,d.channel,d.status,n.payload->>'kind' AS kind,f.reason,
+          (SELECT array_agg(x.channel||' '||x.status ORDER BY x.channel::text) FROM deliveries x WHERE x.notification_id=n.id) AS history
+        FROM app.b028_delivery_attempts d
+        JOIN notifications n ON n.id=d.source_id LEFT JOIN app.b033_push_fallbacks f ON f.notification_id=n.id WHERE d.org_id=$1`, [ORG_ID])).rows, [{ source_kind: "line_notification", channel: "email", status: "queued", kind: "ticket_status", reason: "line_unavailable", history: ["email queued", "line skipped"] }]);
     } else {
       assert.ok(sends.length > 0, `B137_RUNNER_ONLY_ITS_KIND ${lane} sends through the transport`);
       for (const c of sends) if (c.method === "push") assert.ok([...targets.values()].some(t => t.to === c.request.to));
