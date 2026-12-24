@@ -21,6 +21,10 @@ export const RENTED_LEASE_SQL = `l.status IN (${occupyingStatuses.map(status => 
 const TENANT_LEFT_SQL = `CASE WHEN l.moved_out_on IS NULL AND l.terminated_on IS NULL THEN false
  ELSE app.b124_lease_ended(l.status::text,l.terminated_on,l.moved_out_on,(SELECT (now() AT TIME ZONE rp.timezone)::date FROM properties rp WHERE rp.id=l.property_id)) END`;
 
+/** Lease `l` has started, on the same calendar. The property is read only for a start within two days, where the calendars can differ. */
+const STARTED_SQL = `CASE WHEN l.start_date < current_date-2 THEN true WHEN l.start_date > current_date+2 THEN false
+ ELSE l.start_date <= (SELECT (now() AT TIME ZONE rp.timezone)::date FROM properties rp WHERE rp.id=l.property_id) END`;
+
 export function propertyTargetsSql(org: string, property: string) {
   return `SELECT r.id,r.unit_id,u.label AS unit_label,r.label,r.room_type::text AS room_type,'room' AS kind,u.floor
  FROM rooms r JOIN units u ON u.id=r.unit_id AND u.org_id=r.org_id
@@ -31,12 +35,15 @@ export function propertyTargetsSql(org: string, property: string) {
  WHERE u.org_id=${org} AND u.property_id=${property} AND u.rental_mode = 'whole_unit' AND u.archived_at IS NULL`;
 }
 
-/** The one lease a room shows: active, else pending_signature, else draft. A lease whose tenant has left comes last, so the next one stands (MGT-231-AC3). */
+/** The one lease a room shows (MGT-202-AC5c). 0: who lives there today, an active lease that has started and whose tenant hasn't left; of several the
+ * last to start. 1: who comes next, a lease that hasn't started or isn't signed by everybody; the earliest start, and on the same day the one
+ * further on in signing. 2: only a tenant who has left (MGT-231). The number of the lease decides nothing but a full tie. */
 export function propertyLeaseStatusSql(org: string, property: string, projection: "status" | "id" | "end_date" | "renewal_status" = "status") {
-  return `(SELECT l.${projection}::text FROM leases l WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
+  return `(SELECT l.${projection}::text FROM leases l CROSS JOIN LATERAL (SELECT CASE WHEN l.status<>'active' THEN 1 WHEN ${TENANT_LEFT_SQL} THEN 2 WHEN ${STARTED_SQL} THEN 0 ELSE 1 END AS turn) o WHERE l.org_id=${org} AND l.property_id=${property} AND l.unit_id=t.unit_id
  AND ((t.kind='room' AND l.target_room_id=t.id) OR (t.kind='whole_unit' AND l.target_unit_id=t.id))
  AND l.status IN ('draft','pending_signature','active')
- ORDER BY CASE l.status WHEN 'active' THEN CASE WHEN ${TENANT_LEFT_SQL} THEN 3 ELSE 0 END WHEN 'pending_signature' THEN 1 ELSE 2 END,l.id LIMIT 1)`;
+ ORDER BY o.turn,CASE WHEN o.turn=1 THEN l.start_date-date '2000-01-01' ELSE date '2000-01-01'-l.start_date END,
+ CASE l.status WHEN 'active' THEN 0 WHEN 'pending_signature' THEN 1 ELSE 2 END,l.id LIMIT 1)`;
 }
 
 /** One target `t` of propertyTargetsSql is rented today. */

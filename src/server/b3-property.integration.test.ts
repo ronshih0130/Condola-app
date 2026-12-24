@@ -288,3 +288,48 @@ test("MGT-231: 「待出租」 from the day after the move-out on the property's
     }
   assert.deepEqual(await word(moves), ["vacant", old, false]);
 });
+
+test("MGT-202-AC5c: with several leases a room shows who lives there today, then who comes next, whatever their numbers", async () => {
+  const { readMgt175List } = await import("./mgt175-lists"), { readPropertyLeaseRents } = await import("./mgt172-room-rows");
+  const { buildStoredConsent } = await import("./consent");
+  const f = await fixture(1), s = { ...f.staff.manager, consent: buildStoredConsent("reconsent") }, [room] = f.rooms;
+  await db.query(`UPDATE organizations SET feature_flags=feature_flags||'{"brand_v2":true,"brand_v3":true,"daily_ops_panel":true}'::jsonb WHERE id=$1`, [f.org]);
+  await db.query(`INSERT INTO platform_settings(key,value) VALUES('daily_ops_panel',jsonb_build_object('enabled',true,'allowed_org_ids',jsonb_build_array($1::text)))
+    ON CONFLICT (key) DO UPDATE SET value=excluded.value`, [f.org]);
+  const LOW = "00000000-0000-4000-8000-00000000000", HIGH = "ffffffff-ffff-4fff-bfff-fffffffffff";
+  /** Leases of the one room: name, status, start and end in days from today on the property's calendar, the move-out day, the rent. */
+  type Given = [name: string, status: string, start: number, end: number, out?: number | null];
+  const shown = async (given: Given[], ids: (n: number) => string) => {
+    await db.query("DELETE FROM leases WHERE org_id=$1", [f.org]);
+    for (const [n, [, status, start, end, out]] of given.entries()) await db.query(`INSERT INTO leases(id,org_id,property_id,unit_id,target_room_id,status,esign_status,start_date,end_date,moved_out_on,currency,rent_amount_minor)
+      SELECT $1,$2,$3,$4,$5,$6::lease_status,'imported',d+$7::int,d+$8::int,d+$9::int,'USD',$10 FROM (SELECT (now() AT TIME ZONE timezone)::date AS d FROM properties WHERE id=$3) t`,
+      [ids(n), f.org, f.property, f.unit, room, status, start, end, out ?? null, (n + 1) * 1000]);
+    const row = (await read(s, f.property)).rows[0], units = await readMgt175List(s, "units"); assert.ok(units.state === "ready");
+    const listed = units.rows.find(entry => entry.id === room)!.room!, at = given.findIndex((_, n) => ids(n) === row.leaseId), rents = await readPropertyLeaseRents(s, f.property);
+    // Word, end date, rent and link come from that one lease, on the property's page and in 單位與房間.
+    const own = (await db.query("SELECT end_date::text AS e,status::text AS s,rent_amount_minor::text AS r FROM leases WHERE id=$1", [row.leaseId])).rows[0];
+    assert.deepEqual([row.endDate, row.leaseStatus, rents[room].amount], [own.e, own.s, own.r]);
+    assert.deepEqual([listed.leaseId, listed.leaseStatus, listed.endDate, listed.rent?.amount], [row.leaseId, own.s, own.e, own.r]);
+    return given[at][0];
+  };
+  const cases: [string, Given[]][] = [
+    ["present", [["present", "active", -300, 8], ["next, signed by everybody", "active", 9, 400]]],
+    ["present", [["present", "active", -300, 8], ["next, being signed", "pending_signature", 9, 400], ["a draft with an old start", "draft", -500, 400]]],
+    ["leaves today", [["leaves today", "active", -300, 200, 0], ["next, signed by everybody", "active", 201, 400]]],
+    ["leaves in five days", [["leaves in five days", "active", -300, 200, 5], ["next, signed by everybody", "active", 201, 400]]],
+    ["the new tenant", [["left", "active", -300, -4, -5], ["the new tenant", "active", -3, 400]]],
+    ["next", [["left", "active", -300, 8, -1], ["next", "active", 9, 400]]],
+    ["next", [["left", "active", -300, 8, -1], ["next", "pending_signature", 9, 400]]],
+    ["starts today", [["over, no move-out", "active", -300, -1], ["starts today", "active", 0, 400]]],
+    ["over, no move-out", [["over, no move-out", "active", -300, 0], ["starts tomorrow", "active", 1, 400]]],
+    ["the later of two that have started", [["the earlier", "active", -300, -100], ["the later of two that have started", "active", -99, 400]]],
+    ["the earliest start", [["a later start", "active", 200, 400], ["the earliest start", "pending_signature", 9, 100], ["the last start", "draft", 500, 600]]],
+    ["further on in signing", [["a draft of the same day", "draft", 9, 400], ["further on in signing", "pending_signature", 9, 400]]],
+    ["the last to leave", [["left long ago", "active", -900, -500, -500], ["the last to leave", "active", -300, 8, -1]]],
+  ];
+  // At any hour one of these two calendars has another date than the server.
+  for (const zone of ["Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+    await db.query("UPDATE properties SET timezone=$2 WHERE id=$1", [f.property, zone]);
+    for (const [expected, given] of cases) for (const ids of [(n: number) => (n ? HIGH : LOW) + n, (n: number) => (n ? LOW : HIGH) + n]) assert.equal(await shown(given, ids), expected, `${zone}: ${JSON.stringify(given)}`);
+  }
+});
