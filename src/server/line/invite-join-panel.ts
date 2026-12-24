@@ -33,6 +33,9 @@ export function inviteJoinPanel(config: JoinView & { persona?: string; verified?
  }
  if (config.lineJoin && config.joinContactCompany) {
   const line = lineTenantCopy(locale);
+  // PLT-76-AC13: the way on is the other one, by Email. Inside LINE without the invitation's address, the sentence alone says it.
+  if (config.joinStaffLine) return `<p id="line-status" role="status">${escape(staffStop(locale, config.persona === "owner" ? "owner" : "tenant", true, "", "staffLine"))}</p>${phoneAlias.test(config.flow ?? "")
+   ? `<a id="line-email-way" class="inv-v3-btn pri" href="/accept/${config.flow}?mode=create">${escape(inviteAcceptCopy(locale).email)}</a>` : ""}`;
   return `<p id="line-status" role="status">${escape(line.contactCompany.replace("{company}", config.company ?? ""))}</p>`;
  }
  if (config.lineJoin && config.joinExpired) return emailJoinPanel(config, locale);

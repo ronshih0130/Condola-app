@@ -585,7 +585,10 @@ export async function acceptLineLink(input: AuthInput & { flow: string; idToken?
     if (input.email && normalizeEmail(input.email) !== target) rejectLine(409, "account_mismatch");
     const account = (await c.query<Account & JoinAccount>(`SELECT id,email,email_confirmed_at,encrypted_password IS NOT NULL AND encrypted_password<>'' AS has_password,last_sign_in_at,${HOLD_LIMIT} FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
     if (contact.user_id && account && contact.user_id !== account.id) await refuseToCompany();
-    if (await ownerCannotJoinOn(c, f, account?.id ?? null)) await refuseToCompany();
+    if (await ownerCannotJoinOn(c, f, account?.id ?? null)) {
+     if (await staffLineOn(c, f)) throw new LineError(409, "staff_line", await joinCompanyOn(c, f.org_id), true);
+     await refuseToCompany();
+    }
     const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinnedEmail);
     if (account) {
      if (branch === "existing") rejectLine(401, "email_code_required");
@@ -717,7 +720,7 @@ export async function inviteJoinViewOn(c: Client, handle: string, proof: Browser
   FROM auth.users WHERE lower(btrim(email))=lower($1) FOR UPDATE`, [target])).rows[0];
  if (contact.user_id && account?.id !== contact.user_id) return { lineJoin: true, joinContactCompany: true };
  // PLT-74-AC4: an owner reads this before anything is ticked.
- if (await ownerCannotJoinOn(c, f, account?.id ?? null)) return { lineJoin: true, joinContactCompany: true };
+ if (await ownerCannotJoinOn(c, f, account?.id ?? null)) return { lineJoin: true, joinContactCompany: true, ...(await staffLineOn(c, f) ? { joinStaffLine: true as const } : {}) };
  const branch = await inviteJoinBranchOn(c, f, contact.user_id, account, pinned);
  if (branch === "existing" && (!account?.email_confirmed_at || mintedLoginEmail(account.email))) return { lineJoin: true, joinContactCompany: true };
  const place = await inviteJoinPlaceOn(c, f, invitation.lease_id);

@@ -1905,11 +1905,17 @@ export async function acceptTeamInvite(
     const passwordNow = async () => (await client.query<{ id: string; has: boolean; mark: string }>(
       `SELECT id::text, coalesce(btrim(encrypted_password), '') <> '' AS has, ${PERSON_MARK} AS mark FROM auth.users WHERE lower(email) = lower($1)`, [row.email])).rows[0];
     const before = await passwordNow();
+    // PLT-76-AC13: a tenant or an owner who signs in with LINE hears the same as one with a password.
+    const answerWithoutPassword = async (id: string) => {
+      const answer = await noPasswordAnswerOn(client, row.email, "team_member", row.org_id);
+      return answer === "line" && await losesPortalOn(client, id) ? "portal_account" as const : answer;
+    };
     // PLT-81-AC10: a new account comes with a code. Before the sign-in service is asked, because it keeps what it makes.
     // The code comes first: only who has it hears about an account. A refusal rolls back, so the code stays good.
     const refused = proof
       ? normalizeEmail(row.email) !== proof.email || !(await spendJoinCodeOn(client, proof, { id: row.id, orgId: row.org_id })) ? "code_expired" as const
-        : before?.has ? await losesPortalOn(client, before.id) ? "portal_account" as const : "exists" as const : before && !(await unusedAccountOn(client, row.email)) ? await noPasswordAnswerOn(client, row.email, "team_member", row.org_id) : null
+        : before?.has ? await losesPortalOn(client, before.id) ? "portal_account" as const : "exists" as const
+        : before && !(await unusedAccountOn(client, row.email)) ? await answerWithoutPassword(before.id) : null
       : before?.has ? null : "code" as const;
     if (refused) {
       await client.query("ROLLBACK");

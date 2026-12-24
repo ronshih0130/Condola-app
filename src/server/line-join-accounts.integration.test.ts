@@ -667,6 +667,19 @@ test("PLT-74-AC4 an owner who can't join reads it before anything is ticked, and
  await joinsAsOwner(other.token);
  const next = await newOwner(), taken = await start(next.token);
  await verified(taken); await companyOnly(next, taken); await byEmailToo(next.token);
+ // PLT-76-AC13: that account is a colleague's. The reason and the other way stand there before anything is ticked.
+ const person2 = (await contactUser(other.contact))!;
+ await db.query("INSERT INTO org_members(org_id,user_id,role,status) VALUES($1,$2,'manager','active')", [ORG2_ID, person2]);
+ const third = await newOwner(), colleague = await start(third.token);
+ await verified(colleague);
+ const before = await written(), html = await card("owner", colleague);
+ assert.match(html, /這個 LINE 已用於管理方帳號，暫時無法用來加入為屋主。請改用其他 Email 加入，邀請仍然有效。/);
+ assert.doesNotMatch(html, /name="portalConsent"/);
+ const answer = await join(colleague, AGREED);
+ assert.deepEqual([answer.status, answer.body], [409, { error: "staff_line", company, linked: true }]);
+ assert.deepEqual(await written(), before);
+ await byEmailToo(third.token);
+ await db.query("DELETE FROM org_members WHERE user_id=$1", [person2]);
  // The account is another owner of this company already.
  const again = await newOwner(other.email), twice = await start(again.token);
  await verified(twice); await companyOnly(again, twice);

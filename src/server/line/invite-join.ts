@@ -6,7 +6,7 @@ import { mintedLoginEmail } from "../portal-login";
 export type JoinAccount = { id: string; has_password: boolean; last_sign_in_at: Date | null };
 export type JoinBranch = "new" | "same_line" | "existing";
 /** `shownTerms`: checksums of the texts behind the links of the consent box. `termsChange`: a tick made before LINE was about other texts. */
-export type JoinView = { lineJoin?: true; joinWithoutCredentials?: boolean; joinTicked?: true; shownTerms?: string; termsChange?: import("./line-terms").LineTermsRefusal["change"]; joinIdentity?: string | string[]; emailCode?: import("./invite-email-code").EmailCodeView; joinExpired?: boolean; joinDead?: boolean; joinContactCompany?: boolean };
+export type JoinView = { lineJoin?: true; joinWithoutCredentials?: boolean; joinTicked?: true; shownTerms?: string; termsChange?: import("./line-terms").LineTermsRefusal["change"]; joinIdentity?: string | string[]; emailCode?: import("./invite-email-code").EmailCodeView; joinExpired?: boolean; joinDead?: boolean; joinContactCompany?: boolean; /** With joinContactCompany: this LINE is a colleague's, and another Email joins. */ joinStaffLine?: true };
 
 /** PLT-59: flag metadata only, held through the enclosing transaction. Missing/malformed is OFF. */
 export async function lineJoinEnabledOn(c: Client, orgId: string): Promise<boolean> {
@@ -124,9 +124,10 @@ export async function ownerCannotJoinOn(c: Client, f: LineFlow, userId: string |
 }
 
 /** Whoever is staff at any company sees only the staff pages (identity.ts: staff first, and no way to change it yet). Until there
- * is one, a staff account doesn't join as a tenant or an owner. A paused colleague is staff again later. */
+ * is one, a staff account doesn't join as a tenant or an owner. A paused colleague is staff again later. As in resolveStaffOrg, only a
+ * real company counts: the test company keeps its copy of a colleague who left. */
 export async function staffAccountOn(c: Client, userId: string): Promise<boolean> {
- return (await c.query("SELECT 1 FROM org_members WHERE user_id=$1 AND status='active' LIMIT 1", [userId])).rowCount === 1;
+ return (await c.query("SELECT 1 FROM org_members m JOIN organizations o ON o.id=m.org_id WHERE m.user_id=$1 AND m.status='active' AND o.environment='live' LIMIT 1", [userId])).rowCount === 1;
 }
 /** The other way round: a tenant or an owner who became staff would lose their pages. Who is staff already loses nothing. */
 export async function losesPortalOn(c: Client, userId: string): Promise<boolean> {
