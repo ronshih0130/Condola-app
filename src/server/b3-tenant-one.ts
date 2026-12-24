@@ -243,7 +243,7 @@ async function monthsOf(client: import("pg").Client, orgId: string, leaseIds: st
     if (row.currency_count !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(row.propertyToday)) throw new Error("Incomplete tenant month");
     return { leaseId: row.leaseId, month: row.month, currency: row.currency, dueDate: row.dueDate, totalMinor: row.totalMinor,
       confirmedMinor: row.confirmedMinor, remainingMinor: row.remainingMinor,
-      status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday) : "stopped" };
+      status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday, row.remainingMinor) : "stopped" };
   });
   return { currentMonth: current, months };
 }
@@ -366,7 +366,7 @@ export async function tenantContext(session: Session, leaseId: string, deps: Ove
         if (reach.payments) out.rent = await section(client, "rent", async () => {
           const { currentMonth, months } = await monthsOf(client, admitted.orgId, [leaseId], now, leaseEnd);
           // Not 已繳 and still owed: a stopped month (R11-STOPPED-ROW) is not receivable, so it shows no chip.
-          const month = months.find(m => m.month === currentMonth && m.status !== "paid" && m.status !== "stopped") ?? null;
+          const month = months.find(m => m.month === currentMonth && m.status !== "paid" && m.status !== "settled" && m.status !== "stopped") ?? null;
           return { month };
         });
         if (reach.repairs) out.repairs = await section(client, "context_repairs", async () => ({ open: await repairCount(client, admitted.orgId, [leaseId], null) }));

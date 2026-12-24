@@ -59,7 +59,10 @@ export type DepositSettlementWriteResult =
   | { ok: true; settlementId: string; revision: string; draftVersion?: number; lineId?: string | null; versionNo?: number;
       cancelled?: true; evidenceId?: string; assetId?: string; position?: SettlementPositionView; replayed: boolean }
   | { ok: false; reason: "stale"; revision: string; depositMinor?: string; totalMinor?: string; lineCount?: number; lastEditorName?: string }
+  /** MGT-168-AC10: nothing was sent; these bill deductions no longer match their bill, or a payment report still waits. */
+  | { ok: false; reason: "bills"; lines: BillLineProblem[] }
   | { ok: false; reason: SettlementFailure; settlementId?: string };
+export type BillLineProblem = { lineId: string; problem: "changed" | "reported" };
 type Deps = { transaction?: typeof svc };
 
 const str = (value: unknown): value is string => typeof value === "string";
@@ -118,6 +121,9 @@ export function parseWriteAnswer(op: "open" | "edit" | "send" | "attach", value:
       return { ...out, depositMinor: v!.depositMinor as string, totalMinor: v!.totalMinor as string, lineCount: v!.lineCount as number };
     return out;
   }
+  if (status === "bills" && op === "send" && Array.isArray(v?.lines) && v.lines.length > 0
+    && v.lines.every((line: Record<string, unknown> | null) => uuid(line?.lineId) && (line?.problem === "changed" || line?.problem === "reported")))
+    return { ok: false, reason: "bills", lines: v.lines.map((line: BillLineProblem) => ({ lineId: line.lineId, problem: line.problem })) };
   if (status === "exists" && uuid(v?.settlementId)) return { ok: false, reason: "exists", settlementId: v!.settlementId as string };
   if (status === "disabled" || status === "invalid" || status === "state" || status === "conflict" || status === "limit") return { ok: false, reason: status };
   logServerError("b011_write", new Error(`Unexpected settlement answer ${String(status)}`));
@@ -245,6 +251,17 @@ export async function addPostLeaseElectricity(input:Session,form:Target & {regis
   return call(session,`SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,
     'add_electricity',$9::uuid,NULL,NULL,NULL,NULL,NULL) AS result`,
     [session.orgId,session.liveOrgId,session.environment,session.sessionId,form.requestId,form.leaseId,form.settlementId,form.expectedRevision,form.registrationId],"edit",deps,form);
+}
+
+/** MGT-157-AC9: take an unpaid bill from the deposit. The writer reads the bill and what is still owed on it, under its locks. */
+export async function addUnpaidBill(input: Session, form: Target & { invoiceId: string }, deps: Deps = {}): Promise<DepositSettlementWriteResult> {
+  const guard = guardEffectiveSession(input, "pay.record");
+  const session = await staffScope(await guard.catch(denied));
+  if (!session) return { ok: false, reason: "forbidden" };
+  if (!form || ![form.requestId, form.leaseId, form.settlementId, form.invoiceId].every(uuid) || !revisionText(form.expectedRevision)) return { ok: false, reason: "invalid" };
+  return call(session, `SELECT app.b011_edit_draft($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::uuid,$8::bigint,
+    'add_bill',$9::uuid,NULL,NULL,NULL,NULL,NULL) AS result`,
+    [session.orgId, session.liveOrgId, session.environment, session.sessionId, form.requestId, form.leaseId, form.settlementId, form.expectedRevision, form.invoiceId], "edit", deps, form);
 }
 
 /** MGT-107-AC7 / MGT-131-AC6: attach verified evidence to one live draft line. */

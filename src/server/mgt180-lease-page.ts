@@ -210,7 +210,7 @@ export async function readMgt180Bills(session: Session, leaseId: string, deps: D
           if (row.currency_count !== 1 || row.leaseId !== leaseId.toLowerCase() || !/^\d{4}-\d{2}-\d{2}$/.test(row.propertyToday)) throw new Error("Incomplete lease month");
           return { leaseId: row.leaseId, month: row.month, place: "", tenantName: null, currency: row.currency, dueDate: row.dueDate,
             totalMinor: row.totalMinor, confirmedMinor: row.confirmedMinor, remainingMinor: row.remainingMinor, propertyToday: row.propertyToday,
-            status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday) : "stopped",
+            status: row.counted ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, row.has_pending_report, row.dueDate, row.propertyToday, row.remainingMinor) : "stopped",
             ...(leaseEnd ? { leaseEnd: leaseMonthEnd(row) } : {}),
             reportId: row.reportId && isUuid(row.reportId) ? row.reportId : null };
         });

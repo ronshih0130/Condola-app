@@ -244,7 +244,7 @@ export function moneyStopPresentation(status: string, leaseEnd: MoneyLeaseEnd | 
   if (!leaseEnd) return { status: "keep", chip: null, history: false };
   const stop = leaseEnd.stop?.kind ?? null;
   if (!leaseEnd.counted) return { status: "stop", chip: null, history: stop !== null };
-  const collectible = status !== "paid" && status !== "reported";
+  const collectible = status !== "paid" && status !== "settled" && status !== "reported";
   return { status: leaseEnd.ended && collectible ? "leaseEnd" : "keep", chip: stop, history: stop !== null };
 }
 

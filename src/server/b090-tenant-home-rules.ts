@@ -76,8 +76,9 @@ export type TenantHomeBill = { state: BillState; overdue: boolean; balanceMinor:
  * enough while they add up to the open total; with nothing open, the last paid month is the lease's.
  */
 export function withSignerBill(bill: TenantHomeBill, facts: TenantHomeFacts, signer: SignerLeaseBill | null, today: string): { bill: TenantHomeBill; facts: TenantHomeFacts } {
-  if (!signer || (signer.state === "paid") !== (bill.balanceMinor === 0) || (bill.balanceMinor !== 0 && !facts.leaseTotalOnly)) return { bill, facts };
+  if (!signer || (signer.state === "paid" || signer.state === "settled") !== (bill.balanceMinor === 0) || (bill.balanceMinor !== 0 && !facts.leaseTotalOnly)) return { bill, facts };
   const { pendingMinor } = facts;
+  if (signer.state === "settled") return { bill: { ...bill, state: "nonpayable", overdue: false }, facts: { pendingMinor, nextDue: null, overdue: null, paidMonth: null } };
   if (signer.state === "paid") return { bill: { ...bill, state: "paid", overdue: false }, facts: { pendingMinor, nextDue: null, overdue: null, paidMonth: signer.month } };
   const { month, dueOn } = signer, overdueDays = Math.max(0, dayNumber(today) - dayNumber(dueOn));
   return {

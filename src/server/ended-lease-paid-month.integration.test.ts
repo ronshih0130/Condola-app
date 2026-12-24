@@ -184,6 +184,21 @@ test("older months: a closed one stays closed with its record as it was; an open
   assert.deepEqual(await kept(), before);
 });
 
+// MGT-157-AC9. The settled part itself is written by the settlement's own functions (deposit-settles-bills.integration.test.ts); here it is set by hand.
+for (const [name, paid, want, status] of [
+  ["9,000 settled from the deposit", 0, NOTHING, "settled"],
+  ["4,000 paid of 9,000, 5,000 settled from the deposit", 4000, { due: 4000, confirmed: 4000, paid: 1, bills: 1 }, "settled"],
+] as const) test(`${name}: neither due nor received, and the same open amount in 收款, 今天 and 月結`, async () => {
+  const c = await company(), at = await home(c), id = await lease(c, at), rent = await bill(c, at, id, 9000); if (paid) await pay(c, at, id, rent, paid); await moveOut(id);
+  const open = (r: Awaited<ReturnType<typeof read>>) => [r.page.outstanding.currencies.reduce((sum, o) => sum + major(o.amountMinor), 0), r.money.due - r.money.confirmed, r.today.due - r.today.confirmed, r.todayPage.due - r.todayPage.confirmed, r.close.open];
+  const owed = 9000 - paid; assert.deepEqual(open(await read(c, true)), [owed, owed, owed, owed, owed], "before");
+  await q("ALTER TABLE invoices DISABLE TRIGGER USER"); try { await q("UPDATE invoices SET deposit_settled_minor=$2,status='paid' WHERE id=$1", [rent, owed * 100]); } finally { await q("ALTER TABLE invoices ENABLE TRIGGER USER"); }
+  const on = await read(c, true); assert.deepEqual([on.money, on.today, on.todayPage], [want, want, want]); assert.deepEqual(open(on), [0, 0, 0, 0, 0], "after");
+  assert.deepEqual(on.close, { due: 9000, confirmed: paid, open: 0 });
+  assert.equal((await monthCloseReadiness(c.admin, month))?.totals?.[0].deducted, String(owed * 100), "月結 shows what makes the difference");
+  const one = row(on.page, id)!; assert.deepEqual([one.status, major(one.totalMinor), major(one.confirmedMinor), major(one.remainingMinor)], [status, 9000, paid, 0]);
+});
+
 for (const since of ["archived", "let by the room"] as const) test(`a home that is ${since} since, with 5,000 of 9,000 still owed on the ended lease: 收款, 今天 and 月結 show the same amounts`, async () => {
   const c = await company(), at = await home(c), id = await lease(c, at); await pay(c, at, id, await bill(c, at, id, 9000), 4000); await moveOut(id);
   if (since === "archived") await q("UPDATE properties SET archived_at=now() WHERE id=$1", [at.property]);

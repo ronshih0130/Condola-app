@@ -12,6 +12,8 @@ const copy = {
     title: "我的物件",
     tenantHidden: "租客",
     paid: "已確認繳款",
+    // MGT-157-AC9: settled in 退租結算. Nothing here says who holds the deposit.
+    settled: "已用押金扣抵",
     partial: (rest: string) => `部分已繳・還差 ${rest}`,
     overdue: "逾期未繳",
     vacant: (days: number) => `空租 ${days} 天`,
@@ -31,6 +33,7 @@ const copy = {
     title: "My properties",
     tenantHidden: "Tenant",
     paid: "Payment confirmed",
+    settled: "Deducted from deposit",
     partial: (rest: string) => `Partially paid · ${rest} to go`,
     overdue: "Overdue",
     vacant: (days: number) => `Vacant ${days} ${days === 1 ? "day" : "days"}`,

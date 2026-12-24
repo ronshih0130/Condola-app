@@ -13,6 +13,9 @@ import type { RecordingQuestion } from "../../../../server/recording-question";
 import { recordingQuestionAction } from "../../../../server/recording-question-actions";
 import type { WaitingReportRow } from "../../../../server/waiting-report-rows";
 import { ManagerStatusTag } from "../status-tag";
+import { openTopupCopy } from "../../../../i18n/lanes/brand-v3-open-topup";
+import { topupMoney } from "../../../../lib/deposit-topup";
+import type { OpenTopup } from "../../../../server/open-topups";
 
 export type RecordMoneyChoice = {
   leaseId: string;
@@ -49,7 +52,7 @@ function errorLine(key: unknown) {
 
 /** 「{tenant}・{spaceLabel}・{propertyName}」, with replacer functions (a name may contain `$&`) and no leading 「・」
  * when a lease has no primary tenant name. A lease that is over says so at the end (MGT-157-AC14). */
-function optionLabel(choice: RecordMoneyChoice) {
+function optionLabel(choice: Pick<RecordMoneyChoice, "tenant" | "spaceLabel" | "propertyName" | "ended">) {
   const text = c.option.replace("{tenant}", () => choice.tenant).replace("{spaceLabel}", () => choice.spaceLabel).replace("{propertyName}", () => choice.propertyName);
   return (choice.tenant ? text : text.replace(/^・/, "")) + (choice.ended ? `・${leaseEndCopy("zh-TW").leaseEnded}` : "");
 }
@@ -61,16 +64,20 @@ function definiteRefusal(status: number, result: unknown): result is { ok: false
     && (result as { ok?: unknown }).ok === false && typeof (result as { error?: unknown }).error === "string";
 }
 
-export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, endpoint }: {
+export function RecordMoneyForm({ choices, topups = [], today, initialLeaseId, cancelHref, endpoint }: {
   /** May become empty after a save refreshes the page (the last owing lease paid off); the done view stays. */
   choices: readonly RecordMoneyChoice[];
+  /** MGT-151-AC7: leases that still owe something after a sent 退租結算. That money is recorded there, never on a bill here. */
+  topups?: readonly OpenTopup[];
   today: string;
   initialLeaseId?: string | null;
   cancelHref: string;
   endpoint: string;
 }) {
   const router = useRouter();
-  const [leaseId, setLeaseId] = useState(() => choices.find(choice => choice.leaseId === initialLeaseId)?.leaseId ?? choices[0]?.leaseId ?? "");
+  const settlementOnly = topups.filter(row => !choices.some(choice => choice.leaseId === row.leaseId));
+  const known = [...choices, ...settlementOnly];
+  const [leaseId, setLeaseId] = useState(() => known.find(choice => choice.leaseId === initialLeaseId)?.leaseId ?? known[0]?.leaseId ?? "");
   const [amount, setAmount] = useState("");
   const [paidOn, setPaidOn] = useState(today);
   const [method, setMethod] = useState<"cash" | "bank_transfer">("cash");
@@ -88,9 +95,9 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
   // A save refreshes the choices: a lease that was paid off disappears. Outside a pending attempt (whose payload is
   // frozen) the selection follows the refreshed list, so 「再記一筆」 never leaves 儲存 stuck on a vanished lease.
   useEffect(() => {
-    if (pending === null && !choices.some(choice => choice.leaseId === leaseId)) setLeaseId(choices[0]?.leaseId ?? "");
-  }, [choices, leaseId, pending]);
-  const lease = choices.find(choice => choice.leaseId === leaseId);
+    if (pending === null && !choices.some(choice => choice.leaseId === leaseId) && !topups.some(row => row.leaseId === leaseId)) setLeaseId(choices[0]?.leaseId ?? topups[0]?.leaseId ?? "");
+  }, [choices, topups, leaseId, pending]);
+  const lease = choices.find(choice => choice.leaseId === leaseId), topup = topups.find(row => row.leaseId === leaseId);
   // MGT-226: the reports of this lease that the person said are another payment. Null: the question still stands before the
   // fields. A report that arrives later is asked about in place of 儲存, so nothing typed is lost.
   const reports = lease?.reports ?? [];
@@ -105,10 +112,10 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
   const [maybe, setMaybe] = useState<{ typed: string; question: RecordingQuestion; other: boolean } | null>(null);
   const recorded = maybe?.typed === typed ? maybe : null, asks = pending === null && recorded !== null && !recorded.other;
   const needsLast5 = method === "bank_transfer" && lease?.currency === "TWD";
-  const partial = moneyPageCopy("zh-TW");
+  const partial = moneyPageCopy("zh-TW"), owed = openTopupCopy("zh-TW");
 
   function reset() {
-    if (!choices.some(choice => choice.leaseId === leaseId)) setLeaseId(choices[0]?.leaseId ?? "");
+    if (!known.some(choice => choice.leaseId === leaseId)) setLeaseId(known[0]?.leaseId ?? "");
     setAmount(""); setPaidOn(today); setMethod("cash"); setLast5(""); setReference("");
     setRequestId(crypto.randomUUID()); setError(""); setDone(null); setPending(null); setAnswered(null); setMaybe(null);
   }
@@ -181,16 +188,19 @@ export function RecordMoneyForm({ choices, today, initialLeaseId, cancelHref, en
       </> : null}
       <button className="btn pri" type="button" onClick={reset}>{c.again}</button>
       <a className="v3-record-link" href={cancelHref}>{c.back}</a>
-    </section> : !choices.length ? <p data-testid="record-money-empty">{c.empty}</p> : <form className="v3-record-money" onSubmit={submit}>
+    </section> : !known.length ? <p data-testid="record-money-empty">{c.empty}</p> : <form className="v3-record-money" onSubmit={submit}>
       <fieldset className="v3-record-fields" disabled={saving || pending !== null}>
         <label>{c.tenant}
           <select required value={leaseId} onChange={event => {
             setLeaseId(event.target.value); setRequestId(crypto.randomUUID()); setLast5(""); setError(""); setAnswered(null);
           }}>
             {choices.map(choice => <option key={choice.leaseId} value={choice.leaseId}>{optionLabel(choice)}</option>)}
+            {settlementOnly.length ? <optgroup label={owed.list}>{settlementOnly.map(row => <option key={row.leaseId} value={row.leaseId}>{optionLabel(row)}</option>)}</optgroup> : null}
           </select>
         </label>
-        {seen === null ? <WaitingReports locale="zh-TW" reports={reports} onOther={other} /> : <>
+        {topup ? <div data-testid="record-money-topup"><p>{(lease ? owed.withBills : owed.noBill).replace("{amount}", topupMoney(topup.amountMinor, topup.currency, topup.minorUnit))}</p>
+          <a className="v3-record-link" href={`/m/leases/${topup.leaseId}?tab=settlement`}>{owed.go}</a></div> : null}
+        {!lease && topup ? null : seen === null ? <WaitingReports locale="zh-TW" reports={reports} onOther={other} /> : <>
         {lease && <p className="v3-record-balance">{c.balance.replace("{money}", money(lease.balanceMinor, lease.currency))}</p>}
         <label>{c.amount}<input required type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={event => setAmount(event.target.value)} /></label>
         <label>{c.date}<input required type="date" value={paidOn} onChange={event => setPaidOn(event.target.value)} /></label>

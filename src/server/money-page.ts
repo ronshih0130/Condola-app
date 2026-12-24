@@ -118,7 +118,7 @@ export async function readMoneyPage(session: Session, params: MoneyParams, given
       .filter(target => target.month === month).map(target => target.leaseId)));
     const conflictingReport = [...attachedIds].some(id => {
       const bill = visibleBills.get(id);
-      return bill && bill.status !== "reported" && bill.status !== "paid";
+      return bill && bill.status !== "reported" && bill.status !== "paid" && bill.status !== "settled";
     });
     const completeReports = reportCursor() === undefined && reports.nextCursor === null;
     if (conflictingReport || (completeReports && bills.rows.some(row => row.status === "reported" && !attachedIds.has(row.leaseId)))) {

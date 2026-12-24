@@ -16,8 +16,9 @@ export const MONEY_MONTH_LIST_LIMIT = 50;
 export const MONEY_MONTH_FILTER_STATUSES = ["paid", "reported", "overdue", "due_today", "future"] as const;
 export type MoneyMonthFilterStatus = typeof MONEY_MONTH_FILTER_STATUSES[number];
 export const MONEY_MONTH_STATUSES = [...MONEY_MONTH_FILTER_STATUSES, "partial"] as const;
-/** B-124 (R11-STOPPED-ROW): a month whose every bill was stopped. Display only: no tab, never counted. */
-export type MoneyMonthRowStatus = MoneyMonthStatus | "stopped";
+/** B-124 (R11-STOPPED-ROW): a month whose every bill was stopped. Display only: no tab, never counted.
+ * MGT-157-AC9: `settled`, nothing is owed because a sent 退租結算 took it from the deposit. Billed, but not received; no tab either. */
+export type MoneyMonthRowStatus = MoneyMonthStatus | "stopped" | "settled";
 export type MoneyMonthStatus = typeof MONEY_MONTH_STATUSES[number];
 export type MoneyMonthBill = {
   leaseId: string; month: string; place: string; tenantName: string | null; currency: string;
@@ -79,8 +80,10 @@ type ReportsInput = { month: string; cursor?: string };
  * Paid > reported > overdue > partial (before/on due) > due today > future.
  * Only confirmed allocations determine partial/paid; invoice status/balance cannot override them.
  * The SQL CASE mirrors this projection, with separate due-state filter buckets. */
-export function moneyMonthStatus(total: string, confirmed: string, pending: boolean, dueDate: string, today: string): MoneyMonthStatus {
+export function moneyMonthStatus(total: string, confirmed: string, pending: boolean, dueDate: string, today: string, remaining?: string): MoneyMonthStatus | "settled" {
   if (BigInt(total) > BigInt(0) && BigInt(confirmed) >= BigInt(total)) return "paid";
+  // Nothing is owed although less was received: the rest was taken from the deposit.
+  if (BigInt(total) > BigInt(0) && remaining === "0") return "settled";
   if (pending) return "reported";
   if (dueDate < today) return "overdue";
   if (BigInt(confirmed) > BigInt(0) && BigInt(confirmed) < BigInt(total)) return "partial";
@@ -134,7 +137,7 @@ WITH calendar AS (
   -- Driven from the invoice (one row per invoice) joined to its eligible lease.
   SELECT i.id, e.lease_id, date_trunc('month', i.period_start)::date AS month,
          i.currency::text AS currency, i.due_date, i.total_minor,
-         coalesce(a.confirmed, 0) AS confirmed, e.place, e.property_today
+         coalesce(a.confirmed, 0) AS confirmed, i.deposit_settled_minor AS settled, e.place, e.property_today
     FROM invoices i
     JOIN eligible_leases e ON e.lease_id = i.lease_id
     LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
@@ -142,9 +145,9 @@ WITH calendar AS (
      AND i.status NOT IN ('draft','void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
 ), bill_rows AS (
   SELECT lease_id, month, min(currency) AS currency, count(DISTINCT currency)::int AS currency_count,
-         min(place) AS place, sum(total_minor) AS total, sum(confirmed) AS confirmed,
-         greatest(sum(total_minor) - sum(confirmed), 0) AS remaining,
-         coalesce(min(due_date) FILTER (WHERE confirmed < total_minor), min(due_date)) AS due_date,
+         min(place) AS place, sum(total_minor) AS total, sum(confirmed) AS confirmed, sum(settled) AS settled,
+         greatest(sum(total_minor) - sum(confirmed) - sum(settled), 0) AS remaining,
+         coalesce(min(due_date) FILTER (WHERE confirmed + settled < total_minor), min(due_date)) AS due_date,
          property_today
     FROM eligible_invoices GROUP BY lease_id, month, property_today
 ), pending_reports AS (
@@ -160,7 +163,7 @@ WITH calendar AS (
     FROM pending_reports p
     CROSS JOIN LATERAL (
       SELECT b.lease_id, b.month FROM bill_rows b
-       WHERE b.lease_id = p.lease_id AND b.currency = p.currency AND b.confirmed < b.total
+       WHERE b.lease_id = p.lease_id AND b.currency = p.currency AND b.confirmed + b.settled < b.total
        ORDER BY b.due_date, b.month, b.lease_id LIMIT 1
     ) b
    WHERE NOT EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.payment_id = p.id)
@@ -170,6 +173,7 @@ WITH calendar AS (
 ), selected_bill_states AS (
   SELECT b.*, CASE
            WHEN b.confirmed >= b.total THEN 'paid'
+           WHEN b.confirmed + b.settled >= b.total THEN CASE WHEN b.confirmed > 0 THEN 'paid' ELSE 'settled' END
            WHEN b.has_pending_report THEN 'reported'
            WHEN b.due_date < b.property_today THEN 'overdue'
            WHEN b.confirmed > 0 AND b.confirmed < b.total THEN 'partial'
@@ -256,7 +260,7 @@ const STEPS: [from: string, to: string][] = [
    "    JOIN eligible_leases e ON e.lease_id = i.lease_id\n" +
    "    LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id\n",
    `    FROM eligible_leases e
-    JOIN LATERAL (SELECT i.id, i.org_id, i.lease_id, i.period_start, i.currency, i.due_date, i.total_minor, i.status FROM invoices i
+    JOIN LATERAL (SELECT i.id, i.org_id, i.lease_id, i.period_start, i.currency, i.due_date, i.total_minor, i.deposit_settled_minor, i.status FROM invoices i
       ${LEASE_BILLS} ${APART} i ON i.org_id = $1
 ${CONFIRMED_OF_BILL}`],
   ["JOIN payment_allocations pa ON pa.payment_id = p.id AND pa.org_id = $1\n", `${SHARE_LEASES}\n`],
@@ -289,25 +293,28 @@ const HOMES_OF_ENDED: [from: string, to: string][] = [
 ];
 const BILLS_POPULATION_SQL = billsOnly(inSteps(POPULATION_SQL)), REPORTS_POPULATION_SQL = reportsOnly(inSteps(POPULATION_SQL));
 
-/** With ended leases a month whose bills were all stopped counts as paid when money was received for it; it has no status of its own. */
-const billsSummarySql = (population: string, rows: "selected_bills" | "b124_counted", status = rows === "selected_bills" ? "status" : "filter_status") => `${population}
+/** With ended leases a month whose bills were all stopped counts as paid when money was received for it; it has no status of its own.
+ * MGT-157-AC9: what was taken from the deposit isn't due, and a month settled without any payment is in no count, as with a write-off. */
+const billsSummarySql = (population: string, rows: "selected_bills" | "b124_counted", status = rows === "selected_bills" ? "status" : "filter_status") => `${population}, counted_bills AS (
+  SELECT * FROM ${rows} WHERE filter_status <> 'settled'
+)
 SELECT c.today::text, c.timezone,
        (SELECT count(*)::int FROM ${rows} WHERE currency_count <> 1) AS invalid_currencies,
-       (SELECT count(*)::int FROM ${rows}) AS all_count,
+       (SELECT count(*)::int FROM counted_bills) AS all_count,
        (SELECT coalesce(jsonb_object_agg(status, n), '{}'::jsonb) FROM
-         (SELECT filter_status AS status, count(*)::int AS n FROM ${rows} GROUP BY filter_status) s) AS counts,
+         (SELECT filter_status AS status, count(*)::int AS n FROM counted_bills GROUP BY filter_status) s) AS counts,
        (SELECT coalesce(jsonb_agg(t ORDER BY t.currency), '[]'::jsonb) FROM (
-         SELECT currency, sum(total)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
+         SELECT currency, sum(total - settled)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
                 count(*)::int AS "billedRows", count(*) FILTER (WHERE ${status} = 'paid')::int AS "paidRows"
-           FROM ${rows} GROUP BY currency) t) AS totals,
+           FROM counted_bills GROUP BY currency) t) AS totals,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
          SELECT currency, sum(remaining)::text AS "amountMinor"
-           FROM ${rows} WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
+           FROM counted_bills WHERE filter_status = 'overdue' GROUP BY currency) o) AS overdue,
        (SELECT coalesce(jsonb_agg(f ORDER BY f.status, f.currency), '[]'::jsonb) FROM (
          SELECT filter_status AS status, currency, count(*)::int AS count,
-                sum(total)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
+                sum(total - settled)::text AS "totalMinor", sum(confirmed)::text AS "confirmedMinor",
                 sum(remaining)::text AS "remainingMinor"
-           FROM ${rows} GROUP BY filter_status, currency) f) AS filtered_totals,
+           FROM counted_bills GROUP BY filter_status, currency) f) AS filtered_totals,
        (SELECT count(DISTINCT lease_id)::int FROM invoices WHERE org_id = $1
           AND status IN ('open','partially_paid') AND balance_minor > 0) AS owing,
        (SELECT coalesce(jsonb_agg(o ORDER BY o.currency), '[]'::jsonb) FROM (
@@ -403,14 +410,14 @@ SELECT b.lease_id::text AS "leaseId", to_char(b.month, 'YYYY-MM') AS month, b.pl
 const B124_COLLECTIBLE_MONTH =
     "     AND (e.lease_status IN ('pending_signature','active') OR EXISTS (SELECT 1 FROM invoices x WHERE x.org_id = $1 AND x.lease_id = i.lease_id\n" +
     "       AND x.period_start IS NOT NULL AND date_trunc('month', x.period_start) = date_trunc('month', i.period_start)\n" +
-    "       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))) OR coalesce(a.confirmed, 0) > 0)\n";
+    "       AND (x.status IN ('void','written_off') OR (x.status IN ('open','partially_paid') AND x.balance_minor > 0))) OR coalesce(a.confirmed, 0) + i.deposit_settled_minor > 0)\n";
 const B124_TARGETS = `  SELECT i.lease_id, bool_or(i.einvoice_status IN ('issued','allowance_issued')) AS einvoice,
-         bool_or(i.paid_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id)) AS paid,
+         bool_or(i.paid_minor > 0 OR i.deposit_settled_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id)) AS paid,
          -- MGT-157-AC8 amended (Ron Q13 = A): the dialog's checkboxes, one per collectible bill, oldest due first.
          jsonb_agg(jsonb_build_object('id', i.id::text, 'charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'rent') THEN 'rent'
               WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = i.id AND il.charge_type <> 'utility') THEN 'utility' ELSE 'bill' END,
            'amountMinor', i.balance_minor::text,
-           'paid', i.paid_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id))
+           'paid', i.paid_minor > 0 OR i.deposit_settled_minor > 0 OR EXISTS (SELECT 1 FROM payment_allocations pa WHERE pa.org_id = $1 AND pa.invoice_id = i.id))
            ORDER BY i.due_date, i.id) AS bills
     FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
    WHERE i.org_id = $1 AND i.status IN ('open','partially_paid') AND i.balance_minor > 0 AND i.total_minor > 0
@@ -430,14 +437,14 @@ const B124_RENT_ROLL_SQL = [
 ].reduce((sql, [from, to]) => anchored(sql, from, to), POPULATION_SQL) + `, b124_stop_invoices AS (
   SELECT i.id, e.lease_id, date_trunc('month', i.period_start)::date AS month, i.currency::text AS currency, i.due_date,
          i.balance_minor, i.status::text AS status, i.updated_at, e.place, e.property_today,
-         CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received
+         CASE WHEN i.status = 'written_off' THEN coalesce(a.confirmed, 0) ELSE 0 END AS received, i.deposit_settled_minor AS settled
     FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id
     LEFT JOIN confirmed_allocations a ON a.invoice_id = i.id
    WHERE i.org_id = $1 AND i.status IN ('void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL
      AND date_trunc('month', i.period_start)::date = $2::date
 ), b124_stop_parts AS (
   SELECT s.lease_id, s.month, min(s.currency) AS currency, count(DISTINCT s.currency)::int AS currency_count, min(s.place) AS place,
-         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount, sum(s.received) AS received,
+         count(*)::int AS stop_count, sum(s.balance_minor) AS stop_amount, sum(s.received) AS received, sum(s.settled) AS settled,
          (array_agg(s.status ORDER BY s.updated_at DESC, s.id DESC))[1] AS stop_kind, min(s.due_date) AS due_date, s.property_today,
          -- R11-ROW-MIXED: 「{帳單} 已作廢／已轉呆帳」 per stopped bill, oldest due first.
          jsonb_agg(jsonb_build_object('charge', CASE WHEN NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.org_id = $1 AND il.invoice_id = s.id AND il.charge_type <> 'rent') THEN 'rent'
@@ -445,17 +452,19 @@ const B124_RENT_ROLL_SQL = [
     FROM b124_stop_invoices s GROUP BY s.lease_id, s.month, s.property_today
 ), b124_targets AS (
 ${B124_TARGETS}), b124_rows AS (
-  SELECT b.lease_id, b.month, b.currency, CASE WHEN s.received > 0 AND s.currency <> b.currency THEN 2 ELSE b.currency_count END AS currency_count, b.place,
-         b.total + coalesce(s.received, 0) AS total, b.confirmed + coalesce(s.received, 0) AS confirmed, b.remaining, b.due_date,
-         b.property_today, b.has_pending_report, b.filter_status, true AS counted, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
+  SELECT b.lease_id, b.month, b.currency, CASE WHEN s.received + s.settled > 0 AND s.currency <> b.currency THEN 2 ELSE b.currency_count END AS currency_count, b.place,
+         b.total + coalesce(s.received + s.settled, 0) AS total, b.confirmed + coalesce(s.received, 0) AS confirmed,
+         b.settled + coalesce(s.settled, 0) AS settled, b.remaining, b.due_date,
+         b.property_today, b.has_pending_report,
+         CASE WHEN b.filter_status = 'settled' AND s.received > 0 THEN 'paid' ELSE b.filter_status END AS filter_status, true AS counted, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM selected_bills b LEFT JOIN b124_stop_parts s ON s.lease_id = b.lease_id AND s.month = b.month
   UNION ALL
-  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, s.received, s.received, 0, s.due_date,
-         s.property_today, false, CASE WHEN s.received > 0 THEN 'paid' ELSE 'stopped' END, false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
+  SELECT s.lease_id, s.month, s.currency, s.currency_count, s.place, s.received + s.settled, s.received, s.settled, 0, s.due_date,
+         s.property_today, false, CASE WHEN s.received > 0 THEN 'paid' WHEN s.settled > 0 THEN 'settled' ELSE 'stopped' END, false, s.stop_count, s.stop_amount, s.stop_kind, s.stop_items
     FROM b124_stop_parts s
    WHERE NOT EXISTS (SELECT 1 FROM selected_bills b WHERE b.lease_id = s.lease_id AND b.month = s.month)
 ), b124_counted AS (
-  SELECT * FROM b124_rows WHERE filter_status <> 'stopped'
+  SELECT * FROM b124_rows WHERE filter_status NOT IN ('stopped', 'settled')
 )`;
 const B124_POPULATION_SQL = edited(B124_RENT_ROLL_SQL, HOMES_OF_ENDED);
 
@@ -471,7 +480,7 @@ const B124_STEPS = ownLines(edited(inSteps(B124_RENT_ROLL_SQL, [
    "   WHERE i.org_id = $1 AND i.status IN ('void','written_off') AND i.total_minor > 0 AND i.period_start IS NOT NULL\n" +
    "     AND date_trunc('month', i.period_start)::date = $2::date\n",
    `    FROM eligible_leases e
-    JOIN LATERAL (SELECT i.id, i.org_id, i.period_start, i.currency, i.due_date, i.balance_minor, i.total_minor, i.status, i.updated_at FROM invoices i
+    JOIN LATERAL (SELECT i.id, i.org_id, i.period_start, i.currency, i.due_date, i.balance_minor, i.total_minor, i.deposit_settled_minor, i.status, i.updated_at FROM invoices i
       ${LEASE_BILLS} AND ${IN_MONTH} ${APART} i ON i.org_id = $1
 ${CONFIRMED_OF_BILL}   WHERE i.status IN ('void','written_off') AND i.total_minor > 0\n`],
   // Read by the list for the rows of its page, below.
@@ -481,7 +490,7 @@ ${CONFIRMED_OF_BILL}   WHERE i.status IN ('void','written_off') AND i.total_mino
 const TARGETS_OF_ROW = ownLines([
   ["  SELECT i.lease_id, bool_or(", "  SELECT bool_or("],
   ["    FROM invoices i JOIN eligible_leases e ON e.lease_id = i.lease_id\n",
-   `    FROM (SELECT i.id, i.org_id, i.period_start, i.due_date, i.balance_minor, i.total_minor, i.paid_minor, i.status, i.einvoice_status FROM invoices i
+   `    FROM (SELECT i.id, i.org_id, i.period_start, i.due_date, i.balance_minor, i.total_minor, i.paid_minor, i.deposit_settled_minor, i.status, i.einvoice_status FROM invoices i
       WHERE i.lease_id = b.lease_id AND ${IN_MONTH} ${APART} i\n`],
   ["   GROUP BY i.lease_id\n", "  HAVING count(*) > 0\n"],
 ].reduce((sql, [from, to]) => anchored(sql, from, to), B124_TARGETS), BILL_LINES);
@@ -517,7 +526,7 @@ export function mgt175CurrentMonthSql(leaseEnd: boolean, ids: string, reports: b
     SELECT ${allOpen?"DISTINCT ON (b.lease_id)":""} ${TENANT_MONTHS_COLUMNS},
       ${reports ? "(SELECT a.report_id::text FROM attachments a JOIN pending_reports pr ON pr.id=a.report_id WHERE a.lease_id=b.lease_id AND a.month=b.month ORDER BY pr.created_at,pr.id LIMIT 1)" : "NULL::text"} AS "reportId"
     FROM bill_rows b CROSS JOIN calendar c WHERE b.lease_id = ANY(${ids})
-    ${allOpen ? `AND b.confirmed<b.total AND (b.due_date<b.property_today ${reports?`OR ${attached}`:""})
+    ${allOpen ? `AND b.confirmed+b.settled<b.total AND (b.due_date<b.property_today ${reports?`OR ${attached}`:""})
       ORDER BY b.lease_id,${reports?`CASE WHEN ${attached} THEN 0 ELSE 1 END,`:""} b.due_date,b.month` : "AND b.month=date_trunc('month',c.today)::date"}`;
 }
 /** lease_end_invoices ON: the B-124 population (ended leases with a collectible or stopped bill that month) plus the
@@ -690,10 +699,10 @@ export async function moneyMonthBills(session: Session, input: BillsInput, deps:
             totalMinor: raw.totalMinor, confirmedMinor: raw.confirmedMinor, remainingMinor: raw.remainingMinor, propertyToday: raw.propertyToday, billInvoiceId: raw.billInvoiceId ?? null };
           // PLT-54: never fall back to the organization date; a missing property date is unavailable.
           if (!validDate(row.propertyToday)) throw new Error("Missing property date");
-          if (!leaseEnd) return { ...row, status: moneyMonthStatus(row.totalMinor, row.confirmedMinor, has_pending_report, row.dueDate, row.propertyToday) };
+          if (!leaseEnd) return { ...row, status: moneyMonthStatus(row.totalMinor, row.confirmedMinor, has_pending_report, row.dueDate, row.propertyToday, row.remainingMinor) };
           const facts = leaseEndOf(raw);
           return { ...row, leaseEnd: facts, status: facts.counted
-            ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, has_pending_report, row.dueDate, row.propertyToday) : "stopped" };
+            ? moneyMonthStatus(row.totalMinor, row.confirmedMinor, has_pending_report, row.dueDate, row.propertyToday, row.remainingMinor) : "stopped" };
         });
         const last = rows.at(-1);
         return { state: "ready" as const, month: input.month, today: summary.today, timezone: summary.timezone,

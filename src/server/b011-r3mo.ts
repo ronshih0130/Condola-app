@@ -30,7 +30,7 @@ export type R3moCommand =
  | { action: 'refund'; form: Form<typeof ds.recordPayment> }
  | { action: 'topup'; form: Form<typeof recordDepositTopup> }
  | { action: 'saveDraft'; lines: Array<{ clientId: string; form: Exclude<Form<typeof ds.addOrUpdateLine>, { op: 'set_deposit' } | { op: 'begin_correction' | 'cancel_correction' }> }> };
-export type R3moCode = ds.SettlementFailure | 'stale' | 'over_refund' | 'off' | 'unavailable'
+export type R3moCode = ds.SettlementFailure | 'stale' | 'bills' | 'over_refund' | 'off' | 'unavailable'
  | 'uploads_pending' | 'deposit_unrecorded' | 'deposit_source_unavailable' | 'not_attempted' | 'upload_type' | 'upload_size' | 'partial_save';
 export type R3moFailure = { ok: false; reason: R3moCode; message?: R3moMessage; fields?: Partial<Record<'category'|'amountMinor',R3moMessage>> };
 export type R3moResult = (ds.DepositSettlementWriteResult | ds.RefundResult | Awaited<ReturnType<typeof recordDepositTopup>> | R3moFailure) & { message?: R3moMessage };
