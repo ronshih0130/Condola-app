@@ -139,6 +139,22 @@ test("undrawn stages (GS-01, GS-44): open and closed show the card and photos on
   assert.ok(failed.includes("目前無法載入，請再試一次。") && failed.includes(">再試一次<"));
 });
 
+test("MGT-206-AC6: after 送出完工 the job page says that the job is reported and closed; closed by the company it says nothing", () => {
+  const html = view({ stage: "closed", closedByReport: true });
+  assert.match(html, /<div class="v-token-lead"><h1>已回報完工，本案已結案。<\/h1><\/div>/);
+  assert.ok(html.includes("處理前／後照片")); assert.equal(solids(html), 0);
+  assert.match(view({ stage: "closed", closedByReport: true, locale: "en" }), /<h1>You reported this work order as done\. It is now closed\.<\/h1>/);
+  assert.doesNotMatch(view({ stage: "closed", closedByReport: false }), /<h1/);
+  // MGT-218-AC9 stays: what became of the cost, below it.
+  for (const [checked, words] of [[false, "費用已送出，等示範公司核對。"], [true, "示範公司已核對費用。"]] as const) {
+    const out = view({ stage: "closed", closedByReport: true, cost: { company: "示範公司", checked } });
+    assert.ok(out.includes(`<h1>已回報完工，本案已結案。</h1><p role="status">${words}</p>`), out); assert.ok(view({ stage: "closed", cost: { company: "示範公司", checked } }).includes(`<h1>${words}</h1>`));
+  }
+  assert.doesNotMatch(view({ stage: "open", closedByReport: true }), /已結案/, "opened again: the sentence goes");
+  const page = readFileSync("src/app/v/[token]/page.tsx", "utf8");
+  assert.match(page, /const closedByReport = stage === "closed" && \(await loadVendorDone\(token\)\.catch\(\(\) => null\)\)\?\.closedByThisJob === true;/);
+});
+
 test("RV-PHOTOS: crumb, segmented 處理前／處理後, this set's tiles, one solid upload for that set", () => {
   const photos = [
     { id: "00000000-0000-4000-8000-0000000000a1", name: "天花板_修好.jpg", phase: "after" as const, viewable: true },

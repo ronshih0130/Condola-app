@@ -414,7 +414,7 @@ test("estimate and document routes retain baseline bytes; dispatch stamps the po
     // that reviewed change is its baseline. Every other file must still equal the pre-V-TOKEN source.
     const baseline = file === "src/server/vendor-repair.ts" ? "d6d738a" : "3e87c93";
     // Spec-Change: copy audit Ruling 3, Z15
-    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(source(file))))))))))) : source(file);
+    let actual = file === "src/server/vendor-repair.ts" ? withoutVen33(withoutLineSend(withoutUnsentPhotos(withoutContactMatch(withoutPlt55Pr3(withoutReopenDispatchClock(withoutClosedCost(withoutCostAsSaved(withoutVendorLinkOff(withoutCostPayer(withoutSharedBefore(source(file)))))))))))) : source(file);
     actual = withoutPlt55Pr4(file, actual);
     actual = withoutPhotosOver(file, actual);
     assert.equal(withoutB066(file, withoutGs32(file, withoutCopyC2Edits(file, actual))), execFileSync("git", ["show", `${baseline}:${file}`], { encoding: "utf8" }).replace('import Link from "next/link";', 'import Link from "@/components/link";'));
@@ -482,6 +482,27 @@ function withoutUnsentPhotos(text: string) {
     ["            AND app.b097_photos_open(j.id) AND (a.vendor_job_id = j.id OR EXISTS (",
       "            AND ((a.vendor_job_id = j.id\n              AND t.status IN ('open', 'triaged', 'assigned', 'in_progress', 'on_hold', 'resolved')) OR EXISTS ("],
   ]) {
+    assert.equal(text.split(from).length, 2, from);
+    text = text.replace(from, () => to);
+  }
+  return text;
+}
+
+// Spec-Change: Design 2026-12-24, the form to share with a vendor starts with what staff shared last (brand_v3), read in the same statement.
+function withoutSharedBefore(text: string) {
+  for (const [from, to] of [
+    ["  /** description: what staff last shared with a vendor about this repair, never the tenant's own words. */\n", ""],
+    ["photos: { id: string; name: string }[]; description?: string };", "photos: { id: string; name: string }[] };"],
+    ["maybe<{ approved: boolean; before: string | null }>(client,", "maybe<{ approved: boolean }>(client,"],
+    [`        \`SELECT sharing_approved_at IS NOT NULL AS approved,
+                (SELECT h.reviewed_text FROM repair_vendor_sharing_history h WHERE h.ticket_id = $2 AND h.org_id = $3
+                    AND h.event_type = 'approval' ORDER BY h.reviewed_at DESC, h.id DESC LIMIT 1) AS before
+           FROM repair_vendor_jobs
+`, `        \`SELECT sharing_approved_at IS NOT NULL AS approved FROM repair_vendor_jobs
+`],
+    [" description: brandV3 && state?.before || undefined,", ""],
+    [", ...(sharing.description ? { description: sharing.description } : {}) } } : {}),", " } } : {}),"],
+  ] as const) {
     assert.equal(text.split(from).length, 2, from);
     text = text.replace(from, () => to);
   }

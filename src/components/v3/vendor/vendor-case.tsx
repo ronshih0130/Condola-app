@@ -72,6 +72,8 @@ export type VendorCaseViewProps = {
   reopenCanSchedule?: boolean;
   /** VEN-29-AC6: a reopened case whose tenant has not chosen again. It says so, and nothing else about a time. */
   visitWaits?: boolean;
+  /** MGT-206-AC6: the repair is closed by the completion this job reported. */
+  closedByReport?: boolean;
   /** VEN-33: said right after connecting LINE, above everything. */
   lineDone?: ReactNode;
   /** VEN-33: the vendor's LINE, below the job's next step. */
@@ -138,7 +140,8 @@ export function VendorCaseView(props: VendorCaseViewProps) {
   const visitPick = visit?.state === "none" || visit?.state === "waiting";
   const visitBefore = visit?.state === "agreed" && !props.report;
   const acceptLead = props.stage === "accept" ? copy.leadAccept.replace("{company}", props.company) : null;
-  const lead = reopened ? copy.leadReopened.replace(/\{(company|date|原因)\}/g, (_, key: string) =>
+  const lead = props.stage === "closed" && props.closedByReport ? vendorCloseCopy(props.locale).closedByReport
+    : reopened ? copy.leadReopened.replace(/\{(company|date|原因)\}/g, (_, key: string) =>
       key === "company" ? props.company : key === "date" ? reopened.date : reopened.reason)
     : acceptLead ? acceptLead
     : props.stage === "owner_wait" ? copy.leadWait
@@ -204,6 +207,7 @@ export function VendorCaseView(props: VendorCaseViewProps) {
     {props.lineDone ? <><CaseStyles />{props.lineDone}</> : <CaseStyles />}
     {lead || waitLead || proxyLead ? <div className="v-token-lead">{lead || waitLead ? <h1>{lead ?? waitLead}</h1> : null}
       {lead && waitLead ? <p role="status">{waitLead}</p> : null}
+      {props.stage === "closed" && props.closedByReport && props.cost ? <p role="status">{vendorCostLine(props.locale, props.cost)}</p> : null}
       {reopened && acceptLead ? <p>{acceptLead}</p> : null}{proxyLead ? <p role="status">{proxyLead}</p> : null}</div> : null}
     {props.visitSent && visit && (visit.state==="question"||visit.state==="agreed") ? <p className="v-case-toast" role="status">{visitCopy.sent}</p> : null}
     <section className="v-token-card v-case-card" aria-labelledby={`${id}-job`} data-stage={props.stage}>

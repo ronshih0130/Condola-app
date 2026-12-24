@@ -161,7 +161,8 @@ export type VendorDispatchView = {
   revoked: boolean;
   /** What the button booked, while it still counts. Voiding takes the expense off the repair. */
   expenseId: string | null;
-  sharing?: { approved: boolean; photos: { id: string; name: string }[] };
+  /** description: what staff last shared with a vendor about this repair, never the tenant's own words. */
+  sharing?: { approved: boolean; photos: { id: string; name: string }[]; description?: string };
   /** VEN-33-AC5: what became of the LINE message about this job. Absent: nothing to say. */
   lineMessage?: VendorLineMessage;
   /** VEN-33-AC7: the vendor's own page, for whoever may open it. */
@@ -771,8 +772,11 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
     ? await svc(session.userId, async (client) => withEffectiveAuthority(client, session, "tickets.update", async () => {
       const vendorHref = brandV3 && job.vendor_contact_id ? await vendorPageHrefOn(client, session.orgId, session.userId, job.vendor_contact_id, ticketId) : undefined;
       if (!canTicketPhotos(session) || !(await vendorLinkEnabledOn(client, session.orgId))) return { vendorHref };
-      const state = await maybe<{ approved: boolean }>(client,
-        `SELECT sharing_approved_at IS NOT NULL AS approved FROM repair_vendor_jobs
+      const state = await maybe<{ approved: boolean; before: string | null }>(client,
+        `SELECT sharing_approved_at IS NOT NULL AS approved,
+                (SELECT h.reviewed_text FROM repair_vendor_sharing_history h WHERE h.ticket_id = $2 AND h.org_id = $3
+                    AND h.event_type = 'approval' ORDER BY h.reviewed_at DESC, h.id DESC LIMIT 1) AS before
+           FROM repair_vendor_jobs
           WHERE id = $1 AND ticket_id = $2 AND org_id = $3`,
         [job.id, ticketId, session.orgId]);
       const photos = await client.query<{ id: string; name: string }>(
@@ -781,7 +785,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
           WHERE a.ticket_id = $1 AND a.org_id = $2 AND NOT a.is_internal
             AND (a.vendor_job_id IS NULL OR a.vendor_job_id = $3) AND app.b097_photo_shown(a.id, a.vendor_job_id, a.phase)
           ORDER BY a.created_at`, [ticketId, session.orgId, job.id]);
-      return { vendorHref, sharing: { approved: Boolean(state?.approved), photos: photos.rows,
+      return { vendorHref, sharing: { approved: Boolean(state?.approved), photos: photos.rows, description: brandV3 && state?.before || undefined,
         lineMessage: state?.approved && job.link_open ? await vendorLineMessageOn(client, session.orgId, job.id) : undefined } };
     }))
     : {};
@@ -789,7 +793,7 @@ export async function loadVendorDispatch(session: Session, ticketId: string, ori
     job: {
       jobId: job.id,
       ...(notificationOff ? { notificationOff: true } : {}),
-      ...(sharing ? { sharing: { approved: sharing.approved, photos: sharing.photos } } : {}),
+      ...(sharing ? { sharing: { approved: sharing.approved, photos: sharing.photos, ...(sharing.description ? { description: sharing.description } : {}) } } : {}),
       ...(sharing?.lineMessage ? { lineMessage: sharing.lineMessage } : {}),
       ...(vendorHref ? { vendorHref } : {}),
       vendorName: job.vendor_name,

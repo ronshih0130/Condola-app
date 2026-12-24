@@ -36,6 +36,7 @@ import { RepairSeen } from "../repair-seen";
 import { statusKey } from "../ui";
 import { vendorOption } from "../vendor-dispatch";
 import { DispatchLink } from "../v3/m/ops-drawer";
+import { agreementStop, agreementWords, stopLine, visitStop } from "../v3/m/tickets/agreement-words";
 import { repairLead } from "../v3/tenant/repair";
 import { VendorLineMessageLines } from "../v3/m/vendor-line-message";
 import { PhoneAgreementDialog } from "../v3/vendor/vendor-visit-phone";
@@ -75,7 +76,7 @@ export function staffVisitLead(visit: StaffVisit, vendor: string | null, locale:
 }
 
 /** What one repair says first and the one solid button it may have. Pure: the page's own rules, tested on their own. */
-export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, can, locale }: Pick<StaffRepairPropsV4, "detail" | "relay" | "dispatch" | "visit" | "visitNotice" | "can" | "locale">) {
+export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, can, locale, nowIso }: Pick<StaffRepairPropsV4, "detail" | "relay" | "dispatch" | "visit" | "visitNotice" | "can" | "locale" | "nowIso">) {
   const c = ticketRelayCopy(locale), old = brandV3TodayCopy(locale), { status } = detail.ticket, job = dispatch?.job ?? null, steps = repairStepWords(locale);
   const plan = relay?.state === "ready" && relay.view === "estimate" ? relay.relay : null, now = plan?.now ?? null, why = plan?.why ?? null, declined = why === "blocked_declined";
   // MGT-218-AC4: a reported cost waits until it is booked, whoever pays; again once that expense is voided.
@@ -89,7 +90,11 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
     : can.progress && (now?.you && now.step === "in_progress" || relay?.state === "ready" && relay.view === "maintenance" && stage !== "reported") ? "progress" as const
     // Whose turn it is could not be read: a repair nobody has yet can still be dispatched.
     : !now && stage === "reported" && canDispatch ? "dispatch" as const : null;
-  const vendor = job && !job.revoked ? job.vendorName : detail.ticket.assigned_vendor_name ?? null, visitLine = visit && !visitNotice ? staffVisitLead(visit, vendor, locale) : null;
+  const vendor = job && !job.revoked ? job.vendorName : detail.ticket.assigned_vendor_name ?? null, stop = visitStop(agreementStop(dispatch, relay, nowIso), visit),
+    // Nobody waits for the vendor to offer a time when no time can be agreed. One that was offered can still be accepted.
+    // A vendor who hasn't accepted the job is what everybody waits for, as in the 3.0 card.
+    visitLine = !visit || visitNotice ? null : !stop || !["none", "waiting"].includes(visit.state) || visit.blocker ? staffVisitLead(visit, vendor, locale)
+      : stop.reason === "undecided" && vendor ? stopLine(stop, displaySampleName(vendor), locale) : null;
   const colon = locale === "en" ? ": " : "：", upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
   const word = c.statusLine.replace("{status}", c.mntStatus[MAINTENANCE_STATUS_WORD[status as keyof typeof MAINTENANCE_STATUS_WORD]] ?? "");
   const say = ended ? repairLead(stage!, locale, "")
@@ -105,7 +110,7 @@ export function staffRepairTurn({ detail, relay, dispatch, visit, visitNotice, c
   const at = declined && now?.step === "dispatch" ? "reported" as const : stage === "done" && !ended ? "working" as const : stage;
   return { say, why: why && c.why[why] !== say && !(declined && plan?.lead) ? c.why[why] : null, primary, awaiting, checks, hasExpense, ended, canDispatch, declined, vendor, visitLine: visitLine === say || awaiting || ended || declined || hidden ? null : visitLine,
     // The vendor can't act on this link: declined, or its content isn't approved yet. No time can be agreed then (app.b095_staff_record_phone refuses it).
-    idle: declined || hidden,
+    idle: declined || hidden || stop?.reason === "unshared", stop,
     steps: at ? repairSteps(at, detail.ticket.completed_on, visit?.state) : [] };
 }
 
@@ -120,7 +125,8 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
   // As in the 3.0 card: a visit block only with an answer from the tenant, a visit that stands, or a cancelled join.
   const visiting = !!visitNotice || !!visit && (!!visit.choice || visit.state === "agreed" || visit.state === "informed"), when = visit && visitDisplay(visit.start, visit.timezone);
   const arrival = turn.declined ? null : visitNotice ? plt77.noTime : !visit || turn.ended && !when ? null : (visit.state === "agreed" || visit.state === "informed") && when ? when : visit.state === "question" && when ? translate(copy, "proposed", { when }) : vendor ? copy.noTime : null;
-  const canPhone = !turn.idle && !!visit && visit.choice === "home" && visit.blocker === null && !!vendor && (!!visitNotice || ["none", "question", "waiting"].includes(visit.state));
+  const words = agreementWords(vendor, locale), { stop } = turn, stopped = stop && stop.reason !== "no_job" ? stopLine(stop, vendor, locale) : null;
+  const mayPhone = !!visit && visit.choice === "home" && visit.blocker === null && !!vendor && (!!visitNotice || ["none", "question", "waiting"].includes(visit.state)), canPhone = mayPhone && !turn.idle && !stop;
   const recorder = visit?.recordedByName ?? (visit?.recordedBy === "vendor" ? "廠商" : visit?.recordedBy === "staff" ? "管理方" : null);
   const fact = (label: string, value: ReactNode, testid?: string) => value ? <div data-testid={testid}><dt>{label}</dt><dd>{value}</dd></div> : null;
   const said = detail.comments.filter(entry => entry.body), filed = detail.comments.find(entry => entry.status_to && !entry.status_from), writes = can.write;
@@ -173,7 +179,8 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
           {visit.phoneAgreed && recorder && visit.recordedAt ? <p className="b4-m">記下 {recorder}・{visitDisplay(visit.recordedAt, visit.timezone)}</p> : null}
           {visit.choice === "authorised_entry" && visit.chosenBy && visit.chosenAt ? <p className="b4-m">授權 {name(visit.chosenBy)}・{visitDisplay(visit.chosenAt, visit.timezone)}</p> : null}</>}
         {!running ? null : visit.choice === "home" || !visitNotice && visit.choice !== "authorised_entry" ? props.answer : null}
-        {canPhone ? <PhoneAgreementDialog scope={{ type: "staff", ticketId: ticket.id, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.currentSlots} nowIso={props.nowIso}
+        {mayPhone && running && stopped && ![turn.say, turn.why, turn.visitLine].includes(stopped) ? <p data-testid="visit-agreement-refusal">{stopped}</p> : null}
+        {canPhone ? <PhoneAgreementDialog words={words} scope={{ type: "staff", ticketId: ticket.id, reopenId: visit.reopenId }} timezone={visit.timezone} slots={visit.currentSlots} nowIso={props.nowIso}
           subject={`${ticket.title}・${vendor}`} prefill={visitNotice ? null : visitSelection(visit.start ?? visit.priorStart, visit.timezone)} /> : null}
       </div> : null}
       {job && !turn.ended && (linked || (job.linkOpen && writes)) ? <div className="b4-row b4-ways">
@@ -205,7 +212,7 @@ export function StaffRepairV4(props: StaffRepairPropsV4) {
   {sheet === "dispatch" && turn.canDispatch ? <SheetV4 title={job ? brandV4TodayCopy(locale).again : ops.dispatchTitle} {...sheetProps}>{problem}<VendorForms ticket={ticket.id} vendors={vendors} picked={query.vendor} window={job?.window ?? ""} t={t} /></SheetV4>
     : sheet === "sharing" && writes && job?.linkOpen && !job.unreachable && job.sharing ? <SheetV4 title={share.review} {...sheetProps}>{problem}<form action={actionApproveVendorSharing} className="b4-form" data-testid="vendor-sharing-form"><Hidden ticket={ticket.id} job={job.jobId} />
       <p>{share.guidance}</p>{job.sharing.approved ? <p>{share.approved}</p> : null}
-      <label className="b4-f">{share.description}<textarea className="b4-inp" name="description" rows={5} defaultValue="" maxLength={10000} /></label>
+      <label className="b4-f">{share.description}<textarea className="b4-inp" name="description" rows={5} defaultValue={job.sharing.description ?? ""} maxLength={10000} /></label>
       {job.sharing.photos.length ? <fieldset className="b4-photo-pick"><legend className="b4-legend">{share.photos}</legend>{job.sharing.photos.map((photo, index) => <div key={photo.id}><label className="b4-ck"><input type="checkbox" name="attachmentIds" value={photo.id} />
         {/* eslint-disable-next-line @next/next/no-img-element -- a short-lived signed URL */}
         <img src={`/api/tickets/photos/${photo.id}`} alt="" /><span>{t("i_repair_photo_alt", { n: index + 1 })}</span></label><a className="b4-lk" href={`/api/tickets/photos/${photo.id}`} target="_blank" rel="noreferrer" aria-label={`${ops.view} ${t("i_repair_photo_alt", { n: index + 1 })}`}>{ops.view}</a></div>)}</fieldset> : null}

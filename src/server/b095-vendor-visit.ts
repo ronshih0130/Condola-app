@@ -51,6 +51,9 @@ export type StaffVisit = {
   autoSlot?: SlotKind | null;
   /** The repair's latest reopen; the phone record sends it back. */
   reopenId?: string;
+  /** Why no time can be agreed by phone with the vendor now, when the tenant's side allows one; left out when nothing stops it, and
+   * on a database without app.b088_staff_agreement_refusal. */
+  refusal?: AgreementRefusal;
 };
 
 export const VENDOR_VISIT_KEYS = ["blocker", "choice", "phoneAgreed", "slots", "start", "state", "timezone"] as const;
@@ -290,6 +293,16 @@ function staffContext(session: Session) {
   return [session.orgId, session.liveOrgId, session.environment, session.sessionId, brandV2Enabled()];
 }
 
+/** Asked only when the page would offer the phone form. Without an answer, also on a database that doesn't have the function yet,
+ * the form stays and the save decides as before. svc notes a failed query. */
+async function agreementRefusal(session: Session, context: unknown[], ticketId: string): Promise<AgreementRefusal | null> {
+  try {
+    const word = await svc(session.userId, client => withEffectiveAuthority(client, session, "tickets.update", async () =>
+      (await client.query<{ r: string | null }>("SELECT app.b088_staff_agreement_refusal($1,$2,$3,$4,$5,$6::uuid) AS r", [...context, ticketId])).rows[0]?.r ?? null));
+    return AGREEMENT_REFUSALS.find(reason => reason === word) ?? null;
+  } catch { return null; }
+}
+
 /** RV-MGR read (MGT-146-AC1). null: OFF. Throws FlowError("errors.forbidden") without tickets.update or for another org. */
 export async function loadStaffVisit(session: Session, ticketId: string): Promise<StaffVisit | null> {
   session = await guardEffectiveSession(session, "tickets.update");
@@ -305,7 +318,9 @@ export async function loadStaffVisit(session: Session, ticketId: string): Promis
     if (sqlState(error) === "42501") throw new FlowError("errors.forbidden");
     throw error;
   }
-  return row?.r == null ? null : { ...parseStaffVisit(row.r), ...(row.reopen ? { reopenId: row.reopen } : {}) };
+  if (row?.r == null) return null;
+  const visit = parseStaffVisit(row.r), refusal = visit.choice === "home" && visit.blocker === null ? await agreementRefusal(session, context, ticketId) : null;
+  return { ...visit, ...(row.reopen ? { reopenId: row.reopen } : {}), ...(refusal ? { refusal } : {}) };
 }
 
 /** MGT-205-AC8: a reopened repair that waits for the tenant's new times, and the tenants who can choose them. */
