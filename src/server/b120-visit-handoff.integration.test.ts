@@ -460,7 +460,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
     const second=await propose(next,T2);
     const calls=await run();
     assert.equal(calls.length,1);
-    const local=(await db.query("SELECT to_char($1::timestamptz AT TIME ZONE timezone,'YYYY-MM-DD HH24:MI') AS time FROM properties WHERE id=$2",[T2,lease.property])).rows[0].time;
+    const local=(await db.query("SELECT to_char($1::timestamptz AT TIME ZONE timezone,'FMMM/FMDD HH24:MI') AS time FROM properties WHERE id=$2",[T2,lease.property])).rows[0].time;
     expectPush(calls,lease.contact,`${labels.company}安排的師傅希望於 ${local} 到場處理「${repairLabel}」，請確認是否方便。`,"latest proposal only");
     await respond(next,second,"accepted");
     await respond(next,second,"change_requested");
@@ -566,7 +566,7 @@ test("PLT55_REPAIR_HANDOFFS: dispatch, tenant visit question, tenant acceptance;
       // Spec-Change: PLT-55 / G4: a message that has ended stays over. The next question goes to the reporter again.
       assert.equal((await run()).length,0,"a question that has ended isn't sent later");
       await propose(next,T2);
-      const local=(await db.query("SELECT to_char($1::timestamptz AT TIME ZONE timezone,'YYYY-MM-DD HH24:MI') AS time FROM properties WHERE id=$2",[T2,lease.property])).rows[0].time;
+      const local=(await db.query("SELECT to_char($1::timestamptz AT TIME ZONE timezone,'FMMM/FMDD HH24:MI') AS time FROM properties WHERE id=$2",[T2,lease.property])).rows[0].time;
       expectPush(await run(),lease.contact,`${labels.company}安排的師傅希望於 ${local} 到場處理「${repairLabel}」，請確認是否方便。`,"reporter included on the newer overlapping lease");
       assert.equal((await run()).length,0,"no duplicate send");
     } finally {
